@@ -1253,8 +1253,10 @@ expect(qb::ScopedCoroContext ctx, qb::ActorId probe, qb::duration timeout) {
     const auto own = detail::expectation_scope::own(*asker);
     if (own.is_cancelled())
         throw qb::io::async::cancelled_error();
-    if (!detail::probes().departs(probe, ctx.id()))
-        throw co_await detail::gone(own, ctx, detail::no_live_probe); // nothing sent: nothing would answer
+    if (!detail::probes().departs(probe, ctx.id())) {
+        auto error = co_await detail::gone(own, ctx, detail::no_live_probe); // nothing sent: nothing would answer
+        throw error; // awaited, then thrown: MSVC makes no tail call of a transfer inside `throw co_await` (C4737)
+    }
     // Counted as sent from here. Nothing below stops before the expectation is in the pipe but a failed allocation,
     // and a count that never arrives ends with its asker: a killed probe watches the askers it waits for.
     const auto                wait  = timeout > qb::duration::zero() ? timeout : qb::duration::zero();
@@ -1278,8 +1280,10 @@ expect(qb::ScopedCoroContext ctx, qb::ActorId probe, qb::duration timeout) {
         withdraw.armed = false; // the watch: the probe is gone, nothing to withdraw from
         ended          = scope.ended();
     }
-    if (ended != nullptr)
-        throw co_await detail::gone(own, ctx, ended);
+    if (ended != nullptr) {
+        auto error = co_await detail::gone(own, ctx, ended);
+        throw error;
+    }
     auto const &answer = *met;
     withdraw.armed     = false; // answered: the probe holds nothing more for it
     if (answer.gone)
@@ -1322,8 +1326,10 @@ expect_none(qb::ScopedCoroContext ctx, qb::ActorId probe, qb::duration window) {
     const auto own = detail::expectation_scope::own(*asker);
     if (own.is_cancelled())
         throw qb::io::async::cancelled_error();
-    if (!detail::probes().departs(probe, ctx.id()))
-        throw co_await detail::gone(own, ctx, detail::no_live_probe);
+    if (!detail::probes().departs(probe, ctx.id())) {
+        auto error = co_await detail::gone(own, ctx, detail::no_live_probe);
+        throw error; // not `throw co_await` (see `expect`)
+    }
     const auto                wait  = window > qb::duration::zero() ? window : qb::duration::zero();
     const auto                token = ++detail::expectation_tokens;
     detail::WithdrawOnExit    withdraw{ctx, own, probe, token};
@@ -1344,8 +1350,10 @@ expect_none(qb::ScopedCoroContext ctx, qb::ActorId probe, qb::duration window) {
         withdraw.armed = false;
         ended          = scope.ended();
     }
-    if (ended != nullptr)
-        throw co_await detail::gone(own, ctx, ended);
+    if (ended != nullptr) {
+        auto error = co_await detail::gone(own, ctx, ended);
+        throw error;
+    }
     auto const &answer = *met;
     withdraw.armed     = false;
     if (answer.gone)

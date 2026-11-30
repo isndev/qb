@@ -17,7 +17,7 @@ A test of actor code has the same shape every time: an engine, the actors under 
 
 The engine runs for real, on its own threads: a test asserts on what arrives within a deadline, never on an interleaving. The kit depends on no test framework.
 
-<!-- src: qb/src/qb/core/TestKit.h:1381-1492 (TestKit); qb/src/qb/core/TestKit.h:901-1196 (TestProbe); qb/src/qb/core/TestKit.h:1243-1294 (expect); qb/src/qb/core/TestKit.h:1313-1356 (expect_none); qb/src/qb/core/TestKit.h:700-734 (RunResult) -->
+<!-- src: qb/src/qb/core/TestKit.h:1389-1500 (TestKit); qb/src/qb/core/TestKit.h:901-1196 (TestProbe); qb/src/qb/core/TestKit.h:1243-1298 (expect); qb/src/qb/core/TestKit.h:1317-1364 (expect_none); qb/src/qb/core/TestKit.h:700-734 (RunResult) -->
 
 ## A first test
 
@@ -149,7 +149,7 @@ public:
 - **An error on another core does not end the run.** A core other than the driver's that stops on an error — an exception out of a handler there — sets `engine_error` and ends nothing: the scenario runs on, to its end or to the watchdog.
 - **Capture by value.** The scenario is stored in the driver for the run, as any `spawn` body: capture ids and values, never references to the test's locals.
 
-<!-- src: qb/src/qb/core/TestKit.h:1435-1491 (run); qb/tests/core/system/patterns/testkit.cpp:1535-1575; qb/tests/core/system/patterns/testkit.cpp:2731-2755; qb/tests/core/system/patterns/testkit.cpp:2757-2767; qb/tests/core/system/patterns/testkit.cpp:2769-2795; qb/tests/core/system/patterns/testkit.cpp:2797-2819 -->
+<!-- src: qb/src/qb/core/TestKit.h:1443-1499 (run); qb/tests/core/system/patterns/testkit.cpp:1535-1575; qb/tests/core/system/patterns/testkit.cpp:2731-2755; qb/tests/core/system/patterns/testkit.cpp:2757-2767; qb/tests/core/system/patterns/testkit.cpp:2769-2795; qb/tests/core/system/patterns/testkit.cpp:2797-2819 -->
 
 ## Pitfalls
 
