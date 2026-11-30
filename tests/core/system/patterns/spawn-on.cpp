@@ -750,9 +750,9 @@ until_it_is_destroyed(qb::ScopedCoroContext ctx, qb::ActorId spawner) {
 template <typename E>
 qb::io::async::task<bool>
 once_it_exists(qb::ScopedCoroContext ctx, qb::ActorId probe, qb::ActorId target) {
-    const bool exists = (co_await qb::test::expect<Hello>(ctx, probe, 10s)).has_value();
+    const auto hello = co_await qb::test::expect<Hello>(ctx, probe, 10s); // a local: g++ 14 cannot type `(co_await ...)` in a template
     ctx.push_to<E>(target);
-    co_return exists;
+    co_return hello.has_value();
 }
 
 /// Hears the new actor say it exists, then lets `d` pass: the branch that a `spawn_on` with nothing to return loses to.
