@@ -74,6 +74,7 @@ qb_add_test(MODULE qb-io TIER system NAME io-handler-broadcast-reentrancy SOURCE
 qb_add_test(MODULE qb-io TIER system NAME socket-options    SOURCES udp/socket-options.cpp    DEPENDS ${PROJECT_NAME} REQUIRES network)
 qb_add_test(MODULE qb-io TIER system NAME transport-datagram SOURCES udp/transport-datagram.cpp DEPENDS ${PROJECT_NAME} REQUIRES network)
 qb_add_test(MODULE qb-io TIER system NAME udp-datagram      SOURCES udp/udp-datagram.cpp      DEPENDS ${PROJECT_NAME} REQUIRES network)
+qb_add_test(MODULE qb-io TIER system NAME datagram-own-errors SOURCES udp/datagram-own-errors.cpp DEPENDS ${PROJECT_NAME} REQUIRES network)
 
 # --- tls (loopback TLS text / peer verification / starttls upgrade) ---
 qb_add_test(MODULE qb-io TIER system NAME tls-text-roundtrip    SOURCES tls/tls-text-roundtrip.cpp    DEPENDS ${PROJECT_NAME} REQUIRES ssl network)
