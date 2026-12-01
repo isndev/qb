@@ -60,6 +60,7 @@
 #include <map>
 #include <memory>
 #include <span>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <vector>
@@ -1264,6 +1265,319 @@ TEST(QuicHandshakeLoopback, AnEndpointNeverAsksForBroadcast) {
     qb::io::async::listener::current.clear();
 }
 
+/**
+ * @test A client whose first datagram the system refuses is closed once, and arms no timer after it
+ * @brief Huly QB-1283, review 6, m2 (pre-existing): connect() failed its transport -- the broadcast address, which its
+ *        socket may not send to (EACCES) -- and the packet drain around the failure re-armed the backend's timer: at the
+ *        first PTO, about a second for a client that never heard its peer, ngtcp2's probe was written on the closed
+ *        socket, the write failed (EBADF; WSAENOTSOCK on Windows), the transport failed again and on(connection_closed)
+ *        was told again -- at every PTO until the handshake's timeout. Past the first PTO, it was told once. Then the
+ *        program closes it (review 7, m1): the backend's CONNECTION_CLOSE went to the closed socket, failed the transport
+ *        again and told the close a second time, and the backend's own close event a third -- it is told once.
+ */
+TEST(QuicHandshakeLoopback, AClientWhoseFirstDatagramIsRefusedIsClosedOnceAndArmsNoTimer) {
+    ASSERT_TRUE(require_ssl_files()) << "QUIC build ships its TLS certs; their absence is a packaging regression";
+
+    qb::io::async::init();
+
+    {
+        CallbackQuicClient       client;
+        qb::io::quic::tls_config tls;
+        tls.server_name = "localhost";
+        tls.verify_peer = false;
+        ASSERT_TRUE(client.connect(qb::io::uri{"quic://255.255.255.255:4433"}, tls, {"h3"})) << "no socket was opened and bound";
+        ASSERT_EQ(client.closed, 1) << "the transport did not fail in connect(): no witness of what follows";
+        const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(2500); // past the first PTO
+        while (std::chrono::steady_clock::now() < until && client.closed == 1) {
+            if (!qb::io::async::run(EVRUN_ONCE | EVRUN_NOWAIT))
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        EXPECT_EQ(client.closed, 1) << "the close of a failed transport was told again: its timer was armed after it";
+        client.close();
+        for (int pass = 0; pass < 50; ++pass)
+            static_cast<void>(qb::io::async::run(EVRUN_ONCE | EVRUN_NOWAIT));
+        EXPECT_EQ(client.closed, 1) << "closing a failed transport told its close again";
+    }
+
+    qb::io::async::listener::current.clear();
+}
+
+/**
+ * @test A native backend the caller attached refuses a second start, and the next connect() binds again
+ * @brief Huly QB-1283, review 11 (pre-existing): close() lets the endpoint refresh a native backend it made itself; one
+ *        the caller attached (set_backend()) it reuses, and the native backend's start_client() built a new ngtcp2
+ *        connection over the first -- which leaked -- keeping the first one's queues, offsets and events. It refuses a
+ *        second start, and connect() closes the socket it bound before the refusal goes on: a fresh backend connects.
+ */
+TEST(QuicHandshakeLoopback, ANativeBackendTheCallerAttachedRefusesASecondStart) {
+    ASSERT_TRUE(require_ssl_files()) << "QUIC build ships its TLS certs; their absence is a packaging regression";
+
+    qb::io::async::init();
+
+    {
+        CallbackQuicClient       client;
+        qb::io::quic::tls_config tls;
+        tls.server_name = "localhost";
+        tls.verify_peer = false;
+        client.set_backend(qb::io::quic::make_native_backend());
+        ASSERT_TRUE(client.connect(qb::io::uri{"quic://127.0.0.1:4433"}, tls, {"h3"})) << "the first start failed: no witness";
+        client.close();
+        EXPECT_THROW(static_cast<void>(client.connect(qb::io::uri{"quic://127.0.0.1:4433"}, tls, {"h3"})), std::logic_error)
+            << "a second start of the same native backend was taken: a connection built over the first";
+        client.set_backend(qb::io::quic::make_native_backend());
+        EXPECT_TRUE(client.connect(qb::io::uri{"quic://127.0.0.1:4433"}, tls, {"h3"})) << "the refused start left its socket bound";
+        client.close();
+        for (int pass = 0; pass < 20; ++pass)
+            static_cast<void>(qb::io::async::run(EVRUN_ONCE | EVRUN_NOWAIT));
+    }
+
+    qb::io::async::listener::current.clear();
+}
+
+/**
+ * @test A server's close tells each connection's close, and a re-listen admits the next client's streams afresh
+ * @brief Huly QB-1283, review 12 (M1): round 12 stopped the close()'s batch at the listener's own close, which the native
+ *        backend reports first: no connection's close was told, and their sessions stayed registered. The re-listen's
+ *        backend numbers its connections from 1 again: the next client's first stream went to the closed server's
+ *        session of that connection -- its creation hook never ran.
+ */
+TEST(QuicHandshakeLoopback, AServersCloseTellsEachConnectionsCloseAndARelistenAdmitsTheNextClientsStreamsAfresh) {
+    ASSERT_TRUE(require_ssl_files()) << "QUIC build ships its TLS certs; their absence is a packaging regression";
+
+    qb::io::async::init();
+
+    {
+        CallbackQuicServer server;
+        CallbackQuicClient first;
+        establish_loopback(server, first);
+        auto opened = first.open_bidirectional_stream();
+        first.send_stream_data(opened.id(), "ping", false);
+        ASSERT_TRUE(pump_until([&] { return server.stream_sessions == 1; }, std::chrono::seconds(5))) << "no session for the first stream";
+
+        server.close();
+        EXPECT_EQ(server.closed, 2) << "the close of the connection the server's close ended was not told";
+        EXPECT_EQ(server.session_count(), 0u) << "the closed server kept its connection's sessions";
+
+        ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, ssl_resource_path("cert.pem"), ssl_resource_path("key.pem"), {"h3"}));
+        qb::io::quic::tls_config tls;
+        tls.server_name = "localhost";
+        tls.verify_peer = false;
+        CallbackQuicClient second;
+        ASSERT_TRUE(second.connect(qb::io::uri{"quic://127.0.0.1:" + std::to_string(server.local_endpoint().port())}, tls, {"h3"}));
+        ASSERT_TRUE(pump_until([&] { return second.connected == 1; }, std::chrono::seconds(5))) << "the re-listened server refused";
+        auto again = second.open_bidirectional_stream();
+        second.send_stream_data(again.id(), "pong", false);
+        ASSERT_TRUE(pump_until([&] { return server.received.find("pong") != std::string::npos; }, std::chrono::seconds(5)));
+        EXPECT_EQ(server.stream_sessions, 2) << "the next client's stream went to the session of a closed connection";
+
+        first.close();
+        second.close();
+        server.close();
+        for (int pass = 0; pass < 20; ++pass)
+            static_cast<void>(qb::io::async::run(EVRUN_ONCE | EVRUN_NOWAIT));
+    }
+
+    qb::io::async::listener::current.clear();
+}
+#ifdef QB_IO_QUIC_TEST_HOOKS // the CSPRNG hook: test builds only (QB_INSTALL off; Huly QB-1283, review 24, M1)
+/**
+ * @test An endpoint's own native backend whose start threw is replaced at the next connect()
+ * @brief Huly QB-1283, review 12 (m3): a start that threw after the one-start flag left the endpoint's own backend
+ *        started; the endpoint refreshes it only after a close, and a failed connect() leaves it idle -- every later
+ *        connect() threw std::logic_error, whose message tells to let the endpoint make its own.
+ */
+TEST(QuicHandshakeLoopback, AnEndpointsOwnNativeBackendWhoseStartThrewIsReplacedAtTheNextConnect) {
+    ASSERT_TRUE(require_ssl_files()) << "QUIC build ships its TLS certs; their absence is a packaging regression";
+
+    qb::io::async::init();
+
+    {
+        CallbackQuicClient       client; // its backend the endpoint's own
+        qb::io::quic::tls_config tls;
+        tls.server_name = "localhost";
+        tls.verify_peer = false;
+        qb::io::quic::test::fail_next_random_fills(1); // the client connection's first CSPRNG fill: past the flag
+        EXPECT_THROW(static_cast<void>(client.connect(qb::io::uri{"quic://127.0.0.1:4433"}, tls, {"h3"})), std::runtime_error);
+        EXPECT_TRUE(client.connect(qb::io::uri{"quic://127.0.0.1:4433"}, tls, {"h3"}))
+            << "the endpoint's own backend, started by the start that threw, refused the next one";
+        client.close();
+        for (int pass = 0; pass < 20; ++pass)
+            static_cast<void>(qb::io::async::run(EVRUN_ONCE | EVRUN_NOWAIT));
+    }
+
+    qb::io::async::listener::current.clear();
+}
+#endif // QB_IO_QUIC_TEST_HOOKS
+/**
+ * @test A native backend whose server start its validation refused connects as a client
+ * @brief Huly QB-1283, review 12 (d1): the refused start_server() had set the server's state before its validation; a
+ *        client start on that backend -- the docs let a refused start be followed by another -- routed its reads to the
+ *        server's accept path: its handshake never completed.
+ */
+TEST(QuicHandshakeLoopback, ANativeBackendWhoseServerStartItsValidationRefusedConnectsAsAClient) {
+    ASSERT_TRUE(require_ssl_files()) << "QUIC build ships its TLS certs; their absence is a packaging regression";
+
+    qb::io::async::init();
+
+    {
+        CallbackQuicServer server;
+        ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, ssl_resource_path("cert.pem"), ssl_resource_path("key.pem"), {"h3"}));
+        auto                     backend = qb::io::quic::make_native_backend();
+        qb::io::quic::tls_config missing_files;
+        EXPECT_THROW(backend->start_server(qb::io::endpoint{"127.0.0.1", 0}, {"h3"}, missing_files), std::invalid_argument);
+        CallbackQuicClient       client{std::move(backend)};
+        qb::io::quic::tls_config tls;
+        tls.server_name = "localhost";
+        tls.verify_peer = false;
+        ASSERT_TRUE(client.connect(qb::io::uri{"quic://127.0.0.1:" + std::to_string(server.local_endpoint().port())}, tls, {"h3"}));
+        EXPECT_TRUE(pump_until([&] { return client.connected == 1; }, std::chrono::seconds(5)))
+            << "the refused server start's state took the client's reads";
+        client.close();
+        server.close();
+        for (int pass = 0; pass < 20; ++pass)
+            static_cast<void>(qb::io::async::run(EVRUN_ONCE | EVRUN_NOWAIT));
+    }
+
+    qb::io::async::listener::current.clear();
+}
+
+/**
+ * @test A listen() whose backend's start threw leaves its port free for the next one
+ * @brief Huly QB-1283, review 11 (pre-existing), review 12 (m6): listen() closes the socket it bound when the backend's
+ *        start throws -- connect()'s half had a witness, listen()'s none.
+ */
+TEST(QuicHandshakeLoopback, AListenWhoseStartThrewLeavesItsPortFreeForTheNext) {
+    ASSERT_TRUE(require_ssl_files()) << "QUIC build ships its TLS certs; their absence is a packaging regression";
+
+    qb::io::async::init();
+
+    {
+        CallbackQuicServer server;
+        EXPECT_THROW(static_cast<void>(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, ssl_resource_path("missing-cert.pem"),
+                                                     ssl_resource_path("missing-key.pem"), {"h3"})),
+                     std::runtime_error);
+        const auto port = server.local_endpoint().port();
+        ASSERT_GT(port, 0) << "the refused listen() bound nothing: the case proves nothing";
+        EXPECT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:" + std::to_string(port)}, ssl_resource_path("cert.pem"),
+                                  ssl_resource_path("key.pem"), {"h3"}))
+            << "the refused start left its port bound";
+        server.close();
+        for (int pass = 0; pass < 20; ++pass)
+            static_cast<void>(qb::io::async::run(EVRUN_ONCE | EVRUN_NOWAIT));
+    }
+
+    qb::io::async::listener::current.clear();
+}
+
+namespace quic_handshake_rotation_test {
+
+/// A server that closes at its first stream data -- a rotation of its certificate, say -- and listens again: from that
+/// handler, or from the handler of its listener's close. It records the ids of the connections it is told connected and
+/// closed, and whether each close came after its listen() again.
+class RotatingQuicServer : public qb::io::async::quic::server<RotatingQuicServer, qb::io::test::DummyQuicStreamSession> {
+public:
+    std::vector<std::uint64_t> connected_ids;
+    std::vector<std::uint64_t> closed_ids;
+    std::vector<bool>          closed_after_relisten;
+    bool                       from_listener_close = false; ///< listen again from the listener's close, not from the data
+    bool                       rotate              = true;
+    bool                       relistened          = false;
+
+    void
+    on(qb::io::async::quic::event::connected const &ev) {
+        connected_ids.push_back(ev.connection_id);
+    }
+    void
+    on(qb::io::async::quic::event::connection_closed const &ev) {
+        closed_ids.push_back(ev.connection_id);
+        closed_after_relisten.push_back(relistened);
+        if (from_listener_close && ev.connection_id == 0 && !relistened)
+            relistened = listen_again();
+    }
+    void
+    on(qb::io::async::quic::event::stream_data const &) {
+        if (!std::exchange(rotate, false))
+            return;
+        close(); // under the dispatch: its closes wait for the dispatch's drain
+        if (!from_listener_close)
+            relistened = listen_again();
+    }
+
+private:
+    bool
+    listen_again() {
+        return listen(qb::io::uri{"quic://127.0.0.1:0"}, ssl_resource_path("cert.pem"), ssl_resource_path("key.pem"), {"h3"});
+    }
+};
+
+} // namespace quic_handshake_rotation_test
+
+/**
+ * @test A server that listens again from a handler is told the close of its connection after it
+ * @brief Huly QB-1283, review 13 (m2): a close() under a dispatch leaves its closes to the dispatch's drain; the listen()
+ *        after it replaced the native backend and destroyed them -- no close told, and what was built on that
+ *        connection (qbm-http's HTTP/3 connections, whose ids the next backend gives again) stayed. The connection's
+ *        close is told after the handler; the listener's own close is superseded by the start.
+ */
+TEST(QuicHandshakeLoopback, AServerThatListensAgainFromAHandlerIsToldTheCloseOfItsConnectionAfterIt) {
+    ASSERT_TRUE(require_ssl_files()) << "QUIC build ships its TLS certs; their absence is a packaging regression";
+
+    qb::io::async::init();
+
+    {
+        quic_handshake_rotation_test::RotatingQuicServer server;
+        CallbackQuicClient                               client;
+        establish_loopback(server, client);
+        ASSERT_EQ(server.connected_ids.size(), 1u);
+        auto opened = client.open_bidirectional_stream();
+        client.send_stream_data(opened.id(), "ping", false);
+        ASSERT_TRUE(pump_until([&] { return !server.rotate; }, std::chrono::seconds(5))) << "the server was given no data";
+        EXPECT_TRUE(server.relistened) << "the server did not listen again";
+        EXPECT_EQ(server.closed_ids, server.connected_ids) << "the close of its connection went with the backend the listen() replaced";
+        EXPECT_EQ(server.closed_after_relisten, std::vector<bool>(server.closed_ids.size(), true))
+            << "a close was told under the handler that listened again";
+        client.close();
+        server.close();
+        for (int pass = 0; pass < 20; ++pass)
+            static_cast<void>(qb::io::async::run(EVRUN_ONCE | EVRUN_NOWAIT));
+    }
+
+    qb::io::async::listener::current.clear();
+}
+
+/**
+ * @test A server that listens again from its listener's close is told the close of its connection after it
+ * @brief Huly QB-1283, review 13 (m2): a close() under a dispatch, its batch told by the drain after: the listener's
+ *        close first, then the connection's. A listen() from the listener's close's handler replaced the backend under
+ *        that batch, and the drain stopped there -- the connection's close never told. The start takes it from the rest
+ *        of the batch, and the next drain tells it.
+ */
+TEST(QuicHandshakeLoopback, AServerThatListensAgainFromItsListenersCloseIsToldTheCloseOfItsConnectionAfterIt) {
+    ASSERT_TRUE(require_ssl_files()) << "QUIC build ships its TLS certs; their absence is a packaging regression";
+
+    qb::io::async::init();
+
+    {
+        quic_handshake_rotation_test::RotatingQuicServer server;
+        server.from_listener_close = true;
+        CallbackQuicClient client;
+        establish_loopback(server, client);
+        ASSERT_EQ(server.connected_ids.size(), 1u);
+        auto opened = client.open_bidirectional_stream();
+        client.send_stream_data(opened.id(), "ping", false);
+        ASSERT_TRUE(pump_until([&] { return server.relistened && server.closed_ids.size() >= 2; }, std::chrono::seconds(5)))
+            << "the server did not listen again, or its connection's close was never told";
+        EXPECT_EQ(server.closed_ids, (std::vector<std::uint64_t>{0, server.connected_ids.front()}));
+        EXPECT_EQ(server.closed_after_relisten, (std::vector<bool>{false, true}));
+        client.close();
+        server.close();
+        for (int pass = 0; pass < 20; ++pass)
+            static_cast<void>(qb::io::async::run(EVRUN_ONCE | EVRUN_NOWAIT));
+    }
+
+    qb::io::async::listener::current.clear();
+}
+
 // =============================================================================
 // ADDED COVERAGE — peer-side native callbacks driven by the two-backend pump
 //
@@ -1564,11 +1878,84 @@ TEST_P(QuicPacedExchangeTest, RemoteStreamQuotaRenewsAfterResetAndStop) {
 }
 
 /**
+ * @test The peer's reset of a stream is told as one half first, and the stream's close as whole
+ * @brief Huly QB-1283, review 8: ngtcp2's close of a stream after any reset or stop carries an application error code,
+ *        which the backend reports as `reset` -- the reason alone cannot tell the peer's reset of its own half from the
+ *        stream's whole close, and a session held past the first was never told of the second. The backend says it:
+ *        the peer's RESET_STREAM closes one half (`one_half`), ngtcp2's close the whole stream -- the peer's STOP_SENDING
+ *        reports nothing until then --; a stop of our own read closes one half, and so does the peer's reset answering
+ *        it.
+ */
+TEST_P(QuicPacedExchangeTest, APeersResetClosesOneHalfThenTheStreamClosesWhole) {
+    ASSERT_TRUE(require_ssl_files());
+    auto                     server = qb::io::quic::make_native_backend();
+    auto                     client = qb::io::quic::make_native_backend();
+    qb::io::quic::tls_config server_tls;
+    server_tls.certificate_file = ssl_resource_path("cert.pem");
+    server_tls.private_key_file = ssl_resource_path("key.pem");
+    server->start_server(qb::io::endpoint{"127.0.0.1", 4433}, {"h3"}, server_tls);
+    qb::io::quic::tls_config client_tls;
+    client_tls.server_name = "localhost";
+    client_tls.verify_peer = false;
+    client->start_client(qb::io::endpoint{"127.0.0.1", 54321}, qb::io::endpoint{"127.0.0.1", 4433}, {"h3"}, client_tls);
+    bool       client_connected     = false;
+    const auto server_connection_id = direct_handshake(*client, *server, client_connected, GetParam());
+    ASSERT_TRUE(client_connected);
+    ASSERT_NE(server_connection_id, 0u);
+
+    constexpr std::array<std::byte, 1> payload{std::byte{0x61}};
+    const auto                         stream = client->open_stream(0, qb::io::quic::stream_direction::bidirectional);
+    client->send_stream_data(0, stream, payload, false);
+    ASSERT_TRUE(wait_for_quota_event(*client, *server, qb::io::quic::backend_event::kind::stream_started, stream));
+    client->reset_stream(0, stream, 0x7); // RESET_STREAM and STOP_SENDING: the peer ends both halves
+    std::vector<bool> closes;             // `one_half` of each close of the stream the server reports, in order
+    const auto        exchange = [&] {
+        deliver_ready_quic_packets(*client, *server);
+        for (auto const &event : server->drain_events())
+            if (event.type == qb::io::quic::backend_event::kind::stream_closed && event.stream_id == stream)
+                closes.push_back(event.one_half);
+        deliver_ready_quic_packets(*server, *client);
+        (void) client->drain_events();
+    };
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    while (std::chrono::steady_clock::now() < deadline && (closes.empty() || closes.back()))
+        exchange();
+    const auto settle = std::chrono::steady_clock::now() + std::chrono::milliseconds(100);
+    while (std::chrono::steady_clock::now() < settle) // a close told after the whole one is told here too
+        exchange();
+    ASSERT_FALSE(closes.empty()) << "the server was never told the stream closed";
+    EXPECT_EQ(closes, (std::vector<bool>{true, false}))
+        << "the peer's RESET_STREAM closes one half, ngtcp2's close the stream whole, once, last (its STOP_SENDING reports none)";
+
+    const auto second = client->open_stream(0, qb::io::quic::stream_direction::bidirectional);
+    client->send_stream_data(0, second, payload, false);
+    ASSERT_TRUE(wait_for_quota_event(*client, *server, qb::io::quic::backend_event::kind::stream_started, second));
+    server->stop_stream(server_connection_id, second, 0x9);
+    std::vector<bool> stops; // `one_half` of each close of the stopped stream the server reports
+    const auto        read_stops = [&] {
+        for (auto const &event : server->drain_events())
+            if (event.type == qb::io::quic::backend_event::kind::stream_closed && event.stream_id == second)
+                stops.push_back(event.one_half);
+    };
+    read_stops(); // the stop's own report, at once
+    ASSERT_FALSE(stops.empty()) << "the stop of our read reported no close";
+    const auto answer = std::chrono::steady_clock::now() + std::chrono::milliseconds(100);
+    while (std::chrono::steady_clock::now() < answer) { // ngtcp2's own report of the stop, the peer's reset answering it
+        deliver_ready_quic_packets(*server, *client);
+        (void) client->drain_events();
+        deliver_ready_quic_packets(*client, *server);
+        read_stops();
+    }
+    EXPECT_EQ(std::count(stops.begin(), stops.end(), false), 0)
+        << "a close of one half of the stopped stream was told as its whole close, of " << stops.size();
+}
+
+/**
  * @test The peer ACKs server stream data, driving acked_stream_data_offset_cb / stream_data_acked
  * @brief After a direct handshake the server sends a bidirectional stream payload; pumping in both
  *        directions delivers the bytes to the client (recv_stream_data_cb -> stream_data event) and
  *        carries the client's ACK back so the server fires acked_stream_data_offset_cb, emitting a
- *        stream_data_acked event whose byte count matches the sent payload. Covers quic.cpp:1591-1617.
+ *        stream_data_acked event whose byte count matches the sent payload. Covers quic.cpp:1957-1983.
  */
 TEST_P(QuicPacedExchangeTest, ServerStreamDataIsAckedByPeer) {
     ASSERT_TRUE(require_ssl_files()) << "QUIC build ships its TLS certs; their absence is a packaging regression";
@@ -1629,7 +2016,7 @@ TEST_P(QuicPacedExchangeTest, ServerStreamDataIsAckedByPeer) {
  * @brief With DATAGRAM enabled on both ends, the server sends a datagram after the handshake; pumping
  *        delivers it to the client (recv_datagram_cb increments datagrams_received) and carries the
  *        ACK back so the server's ack_datagram_cb runs release_inflight_datagram(acked=true),
- *        incrementing datagrams_acked. Covers quic.cpp:1560-1573 (acked branch) + 1551-1556.
+ *        incrementing datagrams_acked. Covers quic.cpp:1926-1939 (the acked branch), reached from ack_datagram_cb().
  */
 TEST_P(QuicPacedExchangeTest, ServerDatagramIsAckedByPeer) {
     ASSERT_TRUE(require_ssl_files()) << "QUIC build ships its TLS certs; their absence is a packaging regression";
@@ -2086,8 +2473,8 @@ TEST(QuicHandshakeNativeBackend, MalformedInitialDatagramIsRejectedByServer) {
 /**
  * @test The server observes its own STOP_SENDING when it stops reading a stream (stream_stop_sending_cb).
  * @brief The client opens a bidi stream and writes; the server stops reading it via stop_stream()
- *        (ngtcp2_conn_shutdown_stream_read). Covers quic.cpp:618-628 (the synchronous stop_sending
- *        event queued by stop_stream) AND quic.cpp:1689-1696 (stream_stop_sending_cb, fired by
+ *        (ngtcp2_conn_shutdown_stream_read). Covers quic.cpp:753-764 (the synchronous stop_sending
+ *        event queued by stop_stream) AND quic.cpp:2055-2062 (stream_stop_sending_cb, fired by
  *        ngtcp2 when the local endpoint drains its transport after shutting down the read side).
  *
  * QUIC/ngtcp2 SEMANTICS — important correction over the prior version of this test, which expected
@@ -2147,8 +2534,8 @@ TEST_P(QuicPacedExchangeTest, ServerObservesStopSendingWhenItStopsReading) {
     constexpr std::uint64_t app_error = 0x9;
     server->stop_stream(server_connection_id, server_stream_id, app_error);
 
-    // stop_stream() synchronously queues a stop_sending stream_closed event (quic.cpp:627) and arms
-    // ngtcp2 to send STOP_SENDING; the next transport drain fires stream_stop_sending_cb (quic.cpp:1690)
+    // stop_stream() synchronously queues a stop_sending stream_closed event (quic.cpp:762-763) and arms
+    // ngtcp2 to send STOP_SENDING; the next transport drain fires stream_stop_sending_cb (quic.cpp:2056)
     // for the SAME stream/reason. Pump a bounded number of times and collect every stop_sending event
     // the server observes.
     int                               server_stop_sending_count = 0;
@@ -2916,5 +3303,121 @@ TEST(QuicHandshakeCloseCode, ASharedAlpnNegotiatesAndTheConnectedEventsCarryIt) 
     EXPECT_EQ(server_alpn, "h3");
     EXPECT_EQ(qb::io::quic::test::received_close(*client), (std::pair<int, std::uint64_t>{t::kTransportClose, 0}))
         << "a close was received on a negotiated connection";
+}
+#endif // QB_HAS_QUIC && QB_IO_QUIC_TEST_HOOKS
+
+namespace quic_handshake_idle_test {
+
+/// An endpoint that counts the closes it is told.
+class CountingEndpoint final : public qb::io::async::quic::endpoint {
+public:
+    using endpoint::endpoint;
+    int closes = 0;
+
+protected:
+    void
+    dispatch(qb::io::async::quic::event::connection_closed const &) override {
+        ++closes;
+    }
+};
+
+} // namespace quic_handshake_idle_test
+
+/**
+ * @test A DATAGRAM sent before any start acts on nothing
+ * @brief Huly QB-1283, review 18 (4): the endpoint made its native backend for the send, unconfigured -- DATAGRAMs off
+ *        whatever its settings said --, and the backend refused it as its connection's close: an endpoint never started
+ *        was told its connection closed and went closed. Before a start an operation that addresses a connection acts on
+ *        nothing, and makes no backend.
+ */
+TEST(QuicHandshakeLoopback, ADatagramSentBeforeAnyStartActsOnNothing) {
+    qb::io::quic::settings settings;
+    settings.enable_datagrams = true;
+    quic_handshake_idle_test::CountingEndpoint endpoint{settings};
+    endpoint.send_datagram(std::string_view{"x"});
+    EXPECT_EQ(endpoint.closes, 0) << "an endpoint never started was told its connection closed";
+    EXPECT_EQ(endpoint.current_state(), qb::io::async::quic::endpoint::state::idle);
+    EXPECT_EQ(endpoint.backend(), nullptr) << "a backend was made for an operation that acts on nothing";
+}
+
+/**
+ * @test A connection whose close is queued has no deadline
+ * @brief Huly QB-1283, review 20 (pre-existing): ngtcp2's expiry stays in the past once a connection timed out -- its
+ *        handshake or its idle timeout --, and the native backend reported it: an endpoint whose client the backend closed
+ *        re-armed its timer at it after every drain and spun its loop. Once its close is queued, on_timeout() has nothing
+ *        left to do: no deadline.
+ */
+TEST(QuicHandshakeNativeBackend, AConnectionWhoseCloseIsQueuedHasNoDeadline) {
+    qb::io::quic::settings settings;
+    settings.handshake_timeout = std::chrono::milliseconds(50);
+    auto backend               = qb::io::quic::make_native_backend();
+    backend->configure(settings);
+    qb::io::quic::tls_config tls;
+    tls.server_name = "localhost";
+    tls.verify_peer = false;
+    backend->start_client(qb::io::endpoint{"127.0.0.1", 54329}, qb::io::endpoint{"127.0.0.1", 9}, {"h3"}, tls);
+    bool       closed   = false;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    while (!closed && std::chrono::steady_clock::now() < deadline) {
+        const auto now = std::chrono::steady_clock::now();
+        if (backend->next_timeout() <= now)
+            backend->on_timeout(now);
+        static_cast<void>(backend->drain_packets()); // its Initial and its probes, to no one
+        for (auto const &event : backend->drain_events())
+            closed |= event.type == qb::io::quic::backend_event::kind::connection_closed;
+    }
+    ASSERT_TRUE(closed) << "the handshake did not time out";
+    EXPECT_EQ(backend->next_timeout(), std::chrono::steady_clock::time_point::max())
+        << "a connection whose close is queued kept a deadline: ngtcp2's, in the past for good";
+}
+
+#if defined(QB_HAS_QUIC) && defined(QB_IO_QUIC_TEST_HOOKS) // the connection-write hook: test builds only (review 23, m6)
+/**
+ * @test A close a start's own first flush queued is due at once, and nothing more once drained
+ * @brief Huly QB-1283, review 21 (F2): round 20's fix of a closed client's spin reported no deadline once a close was
+ *        queued -- and a close the start's own first flush queued, which no drain follows, was then told by nothing: no
+ *        timer, no datagram. It is due at once until drained.
+ */
+TEST(QuicHandshakeNativeBackend, ACloseAStartsFirstFlushQueuedIsDueAtOnceUntilDrained) {
+    qb::io::quic::tls_config tls;
+    tls.server_name = "localhost";
+    tls.verify_peer = false;
+    auto backend    = qb::io::quic::make_native_backend();
+    qb::io::quic::test::fail_next_connection_writes(1); // its first write: the Initial
+    backend->start_client(qb::io::endpoint{"127.0.0.1", 54333}, qb::io::endpoint{"127.0.0.1", 9}, {"h3"}, tls);
+    qb::io::quic::test::fail_next_connection_writes(0);
+    EXPECT_LE(backend->next_timeout(), std::chrono::steady_clock::now()) << "a close the start queued waited for no deadline";
+    const auto events = backend->drain_events();
+    EXPECT_EQ(std::count_if(events.begin(), events.end(),
+                            [](auto const &event) { return event.type == qb::io::quic::backend_event::kind::connection_closed; }),
+              1);
+    EXPECT_EQ(backend->next_timeout(), std::chrono::steady_clock::time_point::max()) << "once drained, a closed connection kept a deadline";
+}
+
+/**
+ * @test A connect whose first flush queued a close is told it by the loop
+ * @brief Huly QB-1283, review 21 (F2): the endpoint's start drains the packets of its first flush and not its events; a
+ *        close that flush queued is told by the loop, the backend due at once.
+ */
+TEST(QuicHandshakeLoopback, AConnectWhoseFirstFlushQueuedACloseIsToldItByTheLoop) {
+    qb::io::async::init();
+    {
+        qb::io::quic::settings                     settings;
+        quic_handshake_idle_test::CountingEndpoint endpoint{settings};
+        qb::io::quic::tls_config                   tls;
+        tls.server_name = "localhost";
+        tls.verify_peer = false;
+        qb::io::quic::test::fail_next_connection_writes(1);
+        const bool connected = endpoint.connect(qb::io::uri{"quic://127.0.0.1:9"}, tls, {"h3"});
+        qb::io::quic::test::fail_next_connection_writes(0);
+        ASSERT_TRUE(connected) << "no socket was bound";
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+        while (endpoint.closes == 0 && std::chrono::steady_clock::now() < deadline)
+            if (!qb::io::async::run(EVRUN_ONCE | EVRUN_NOWAIT))
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        EXPECT_EQ(endpoint.closes, 1) << "a close the connect's own first flush queued was told by nothing";
+        endpoint.close();
+    }
+    qb::io::async::listener::current.clear();
 }
 #endif // QB_HAS_QUIC && QB_IO_QUIC_TEST_HOOKS
