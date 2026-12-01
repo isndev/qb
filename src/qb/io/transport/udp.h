@@ -305,9 +305,11 @@ private:
     /// What a read reports of ONE datagram, never of the socket: on Windows, one longer than the buffer (WSAEMSGSIZE:
     /// truncated and gone) and the ICMP reports of an earlier send -- a port unreachable (WSAECONNRESET) and a time to
     /// live expired (WSAENETRESET), which `udp::socket` turns off but a socket made elsewhere may still deliver. POSIX
-    /// reports an earlier send's ICMP only on a CONNECTED socket -- one converted from an `io::socket`, or asked for with
-    /// IP_RECVERR: a port unreachable (ECONNREFUSED), a host or network unreachable or down, a path's MTU (EMSGSIZE); the
-    /// report is consumed by the read that answers it (Huly QB-1284).
+    /// reports an earlier send's ICMP only on a CONNECTED socket -- one converted from an `io::socket`: a port unreachable
+    /// (ECONNREFUSED), a host or network unreachable or down, a path's MTU (EMSGSIZE); the read that answers it consumes
+    /// it (Huly QB-1284). Not IP_RECVERR's: its reports stay on the error queue, which only its owner drains (MSG_ERRQUEUE),
+    /// and readiness would come back for ever. A connected AF_UNIX socket whose peer closed reads ECONNRESET: its one peer
+    /// is gone, and the object ends.
     [[nodiscard]] static constexpr bool
     a_datagrams_own_read_error(int error) noexcept {
 #ifdef _WIN32
@@ -327,7 +329,8 @@ private:
     a_datagrams_own_send_error(int error) noexcept {
 #ifdef _WIN32
         // WSAEINVAL is not one: sendto() reports it for its flags. WSAEFAULT is: a destination shorter than this socket's
-        // family (an IPv4 one on an IPv6 socket), the buffer being the queue's.
+        // family (an IPv4 one on an IPv6 socket), the buffer being the queue's. WSAENOTCONN: no destination, on an
+        // unconnected socket.
         switch (error) {
             case WSAEMSGSIZE:
             case WSAEHOSTUNREACH:
@@ -340,6 +343,7 @@ private:
             case WSAEFAULT:
             case WSAECONNRESET:
             case WSAENETRESET:
+            case WSAENOTCONN:
                 return true;
             default:
                 return false;
@@ -349,8 +353,9 @@ private:
         // socket does not take, a port 0). EPERM is a firewall's refusal (netfilter). An AF_UNIX destination that is gone
         // answers ENOENT (its path removed) or ECONNREFUSED (no socket bound there any more; on IP, an ICMP report),
         // ENOTDIR, ELOOP, ENAMETOOLONG and EPROTOTYPE one that never was a datagram socket's -- the peer that sent the last
-        // datagram exited, say -- and ENOTCONN an unnamed peer's empty address (an AF_UNIX sender that bound nothing).
-        // EPIPE is not one: this socket's own shutdown answers it as an AF_UNIX peer's does, told apart by nothing.
+        // datagram exited, say -- and ENOTCONN or EDESTADDRREQ no destination at all (an AF_UNIX sender that bound nothing,
+        // a reply target never set). EISCONN: a destination named to a connected socket that refuses one (macOS). EPIPE
+        // is not one: this socket's own shutdown answers it as an AF_UNIX peer's does, told apart by nothing.
         switch (error) {
             case EMSGSIZE:
             case EHOSTUNREACH:
@@ -370,6 +375,7 @@ private:
             case ENAMETOOLONG:
             case EPROTOTYPE:
             case ENOTCONN:
+            case EISCONN:
                 return true;
             default:
                 return false;
@@ -414,7 +420,8 @@ public:
      * @brief How many datagrams the reads of this transport took off the socket and dropped -- longer than what a read
      *        keeps, or reported by the system for themselves (`ErrDatagramDropped`) -- since it was made.
      * @details A drop is silent by design: UDP is lossy, and an object that serves every peer goes on. The count is what
-     *          tells it -- a rising one is a peer or a path to look at (Huly QB-1284).
+     *          tells it -- a rising one is a peer or a path to look at (Huly QB-1284). Read it on the thread that drives
+     *          the transport, as any of its state.
      */
     [[nodiscard]] std::size_t
     dropped_reads() const noexcept {
@@ -426,7 +433,7 @@ public:
      *        they go through -- and `write()` retired without sending, since this transport was made.
      * @details An `event::eos` says the queue is empty: each datagram sent, or dropped and counted here. A count that
      *          rises with every send is a socket-wide refusal (a firewall, a network down) the object does not end for
-     *          (Huly QB-1284).
+     *          (Huly QB-1284). Read it on the thread that drives the transport.
      */
     [[nodiscard]] std::size_t
     dropped_writes() const noexcept {
@@ -494,9 +501,10 @@ public:
      * @note A datagram is kept whole or not at all, and the input buffer never grows past `max_read_buffer_size()`. A
      *       datagram the read cannot keep is taken off the socket and dropped, the read answering `ErrDatagramDropped`:
      *       one longer than the largest UDP payload -- only an AF_UNIX datagram or an IPv6 jumbogram can be -- or than
-     *       the room left under the cap (`EMSGSIZE` as the system error), and on Windows what the system reports of one
-     *       datagram (`WSAEMSGSIZE`, and the ICMP reports `WSAECONNRESET` / `WSAENETRESET` of an earlier send). Neither the
-     *       source nor the reply target moves for it. With the buffer already past a cap set under it, the read is
+     *       the room left under the cap (`EMSGSIZE` as the system error), and what the system reports of one datagram: on
+     *       Windows `WSAEMSGSIZE` and the ICMP reports `WSAECONNRESET` / `WSAENETRESET` of an earlier send, on POSIX a
+     *       connected socket's reports of an earlier send (`ECONNREFUSED`, unreachable, down, a path's `EMSGSIZE`). Neither
+     *       the source nor the reply target moves for it. With the buffer already past a cap set under it, the read is
      *       refused before the socket is touched: `ErrBufferLimitExceeded`.
      */
     [[nodiscard]] int

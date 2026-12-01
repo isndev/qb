@@ -1178,6 +1178,8 @@ public:
      *parameter.
      *         Otherwise, a value of SOCKET_ERROR is returned.
      */
+    /// An empty `to` (`len() == 0`) names no address: the datagram goes to a connected socket's peer, and an unconnected
+    /// socket refuses it (EDESTADDRREQ or ENOTCONN, WSAENOTCONN) (Huly QB-1284).
     QB__DECL int sendto(const void *buf, int len, const endpoint &to, int flags = MSG_NOSIGNAL) const;
 
     /**

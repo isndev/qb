@@ -295,7 +295,7 @@ TEST(UDPTransportBranches, ReadOnEmptyNonBlockingSocketYieldsNegativeAndKeepsBuf
     EXPECT_EQ(receiver.in().size(), 0u) << "failed read must not leak the speculative reservation";
 }
 
-// read() zero-length datagram on the CONSTRAINED slow path: with a small read // cap (below MaxReceivedDatagramSize + 1) read() uses the
+// read() zero-length datagram on the CONSTRAINED slow path: with a small read cap (below MaxReceivedDatagramSize + 1) read() uses the
 // stack-buffer slow path; a real zero-length datagram returns 0 there and still re-targets the reply destination to the sender (so a subsequent
 // reply would go back to it).
 TEST(UDPTransportBranches, ZeroLengthDatagramOnSmallBufferUpdatesReplyTarget) {

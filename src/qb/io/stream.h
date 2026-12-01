@@ -44,7 +44,8 @@ static constexpr int ErrBufferLimitExceeded = -2;
  * @details `transport::udp::read()` returns it for a datagram it took off the socket and dropped: longer than the largest
  *          UDP payload (`udp::socket::MaxReceivedDatagramSize`) or than the room under `max_read_buffer_size()` (the
  *          system error is then `EMSGSIZE`), or refused by the system for itself -- on Windows, `WSAEMSGSIZE` and the ICMP
- *          reports `WSAECONNRESET` / `WSAENETRESET` of an earlier send. `transport::udp::write()` returns it for the
+ *          reports `WSAECONNRESET` / `WSAENETRESET` of an earlier send; on POSIX, a connected socket's reports of an earlier
+ *          send (`ECONNREFUSED` and its kin). `transport::udp::write()` returns it for the
  *          datagram at the head of its queue that the system refused for itself -- its size, its destination, the
  *          network it goes through --, which it has retired. Read or write again: the async components do, at the next
  *          readiness, and never end the object for it.
