@@ -377,9 +377,10 @@ Every socket and transport exposes a `constexpr static bool is_secure()`. See
   likewise `transport::udp`, `transport::stcp` (TLS), `transport::file`, and the acceptors `transport::accept`
   and `transport::saccept`.
 - **Protocol interface** (`qb/io/async/protocol.h`): `qb::io::async::AProtocol<_IO_>` is the CRTP base for
-  message framing. Override `std::size_t getMessageSize() noexcept`, `void onMessage(std::size_t) noexcept`,
-  and `void reset() noexcept`, and define `using message = ...;`. `not_ok()` signals an unrecoverable stream
-  so the component closes the connection.
+  message framing. Override `std::size_t getMessageSize() noexcept`, `void onMessage(std::size_t)` -- not
+  `noexcept`: what it throws ends a connection with `disconnect_reason::handler_error`, a datagram component drops
+  that datagram (Huly QB-1283) -- and `void reset() noexcept`, and define `using message = ...;`. `not_ok()` signals
+  an unrecoverable stream so the component closes the connection.
 - **Built-in protocols** (`qb/io/protocol/`): in `qb::protocol::text` — `command` (newline-terminated),
   `string` (NUL-terminated), `command_view`/`string_view`, and `binary8`/`binary16`/`binary32`
   (size-prefixed); in `qb::protocol` — `json` and `json_packed`, `varint_prefixed`/`varint_binary` (a base-128

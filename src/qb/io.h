@@ -25,6 +25,7 @@
 #ifndef QB_TYPES_H
 #define QB_TYPES_H
 
+#include <exception>
 #include <iostream>
 #include <mutex>
 #include <sstream>
@@ -104,6 +105,7 @@ void init(std::string const &file_path, uint32_t roll_MB = 128);
 class cout {
     static std::mutex io_lock;
     std::stringstream ss;
+    int const         _unwinding = std::uncaught_exceptions(); ///< the exceptions in flight when the line began
 
 public:
     /**
@@ -119,10 +121,11 @@ public:
     /**
      * @brief Destructor that flushes output
      *
-     * When the cout object is destroyed, its buffered content is
-     * output to std::cout in a thread-safe manner. Best-effort: it never throws -- a line
-     * that cannot be written (a failing stream with exceptions enabled, a lock or an
-     * allocation failure) is lost, the process is not (Huly QB-388).
+     * When the cout object is destroyed, its buffered content is output to std::cout in a
+     * thread-safe manner, in one write -- a line cut short (an exception thrown since it was built still in flight,
+     * or a failed stream) ended where it was cut with ` [cut]` and a newline, a cut that left no line unended marked by
+     * the line `[cut]` (Huly QB-1283). Best-effort: it never throws -- a line that cannot be written (a failing stream
+     * with exceptions enabled, a lock or an allocation failure) is lost, the process is not (Huly QB-388).
      */
     ~cout();
 
@@ -166,14 +169,16 @@ public:
 class cerr {
     static std::mutex io_lock;
     std::stringstream ss;
+    int const         _unwinding = std::uncaught_exceptions(); ///< the exceptions in flight when the line began
 
 public:
     cerr()             = default;
     cerr(cerr const &) = delete;
     /**
-     * @brief Writes the buffered line to std::cerr under the shared lock. Best-effort: it never
-     *        throws -- a line that cannot be written is lost, the process is not (Huly QB-388); the
-     *        crash reporters write through it at the moment something already went wrong.
+     * @brief Writes the buffered line to std::cerr under the shared lock -- every cut marked, as `cout`
+     *        marks it (Huly QB-1283). Best-effort:
+     *        it never throws -- a line that cannot be written is lost, the process is not (Huly
+     *        QB-388); the crash reporters write through it at the moment something already went wrong.
      */
     ~cerr();
     template <typename T>
@@ -194,45 +199,45 @@ public:
 
 #ifndef QB_WITH_LOGGING
 #ifdef QB_STDOUT_LOGGING
-/**
- * @brief Debug-level log macro (qb's own spelling; `QB_LOG_DEBUG` aliases it)
- * @param X Message to log
- */
-#define QB_LOG_DEBUG(X)                   \
-    do {                                  \
-        qb::io::cout() << X << std::endl; \
+/// @brief Debug-level log macro, through `qb::io::cout()`: never throws -- a line that cannot be written is lost (Huly QB-1283)
+#define QB_LOG_DEBUG(X)                       \
+    do {                                      \
+        try {                                 \
+            qb::io::cout() << X << std::endl; \
+        } catch (...) {                       \
+        }                                     \
     } while (false)
-/**
- * @brief Verbose-level log macro
- * @param X Message to log
- */
-#define QB_LOG_VERB(X)                    \
-    do {                                  \
-        qb::io::cout() << X << std::endl; \
+/// @brief Verbose-level log macro, through `qb::io::cout()`: never throws -- a line that cannot be written is lost (Huly QB-1283)
+#define QB_LOG_VERB(X)                        \
+    do {                                      \
+        try {                                 \
+            qb::io::cout() << X << std::endl; \
+        } catch (...) {                       \
+        }                                     \
     } while (false)
-/**
- * @brief Info-level log macro
- * @param X Message to log
- */
-#define QB_LOG_INFO(X)                    \
-    do {                                  \
-        qb::io::cout() << X << std::endl; \
+/// @brief Info-level log macro, through `qb::io::cout()`: never throws -- a line that cannot be written is lost (Huly QB-1283)
+#define QB_LOG_INFO(X)                        \
+    do {                                      \
+        try {                                 \
+            qb::io::cout() << X << std::endl; \
+        } catch (...) {                       \
+        }                                     \
     } while (false)
-/**
- * @brief Warning-level log macro
- * @param X Message to log
- */
-#define QB_LOG_WARN(X)                    \
-    do {                                  \
-        qb::io::cout() << X << std::endl; \
+/// @brief Warning-level log macro, through `qb::io::cout()`: never throws -- a line that cannot be written is lost (Huly QB-1283)
+#define QB_LOG_WARN(X)                        \
+    do {                                      \
+        try {                                 \
+            qb::io::cout() << X << std::endl; \
+        } catch (...) {                       \
+        }                                     \
     } while (false)
-/**
- * @brief Critical-level log macro
- * @param X Message to log
- */
-#define QB_LOG_CRIT(X)                    \
-    do {                                  \
-        qb::io::cout() << X << std::endl; \
+/// @brief Critical-level log macro, through `qb::io::cout()`: never throws -- a line that cannot be written is lost (Huly QB-1283)
+#define QB_LOG_CRIT(X)                        \
+    do {                                      \
+        try {                                 \
+            qb::io::cout() << X << std::endl; \
+        } catch (...) {                       \
+        }                                     \
     } while (false)
 #else
 /**
