@@ -40,6 +40,7 @@
 #include <iostream>
 #include <limits>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -412,10 +413,13 @@ public:
         system_error = event.error_code.value();
     }
 
-    std::size_t pending_writes = 0; ///< `pending_write` events: a write pass that left output queued.
+    std::size_t pending_writes         = 0;     ///< `pending_write` events: a write pass that left output queued.
+    bool        throw_in_pending_write = false; ///< Whether `pending_write` throws (Huly QB-1283).
     void
     on(qb::io::async::event::pending_write &&) {
         ++pending_writes;
+        if (throw_in_pending_write)
+            throw std::runtime_error("client: on(pending_write) threw");
     }
 
     std::size_t eos = 0; ///< `eos` events: what was queued, or an empty arm, written.
@@ -469,7 +473,10 @@ class PushOutput : public qb::io::async::output<PushOutput> {
     qb::allocator::pipe<char> _out;
 
 public:
-    std::size_t disconnected = 0;
+    std::size_t disconnected           = 0;
+    int         reason                 = -99;
+    std::size_t pending_writes         = 0;     ///< `pending_write` events: a write pass that left output queued.
+    bool        throw_in_pending_write = false; ///< Whether `pending_write` throws (Huly QB-1283).
 
     qb::io::tcp::ssl::socket &
     transport() noexcept {
@@ -497,8 +504,15 @@ public:
         return ret;
     }
     void
-    on(qb::io::async::event::disconnected &&) noexcept {
+    on(qb::io::async::event::disconnected &&event) noexcept {
         ++disconnected;
+        reason = event.reason;
+    }
+    void
+    on(qb::io::async::event::pending_write &&) {
+        ++pending_writes;
+        if (throw_in_pending_write)
+            throw std::runtime_error("output: on(pending_write) threw");
     }
     [[nodiscard]] int
     watching() const noexcept {
@@ -575,15 +589,17 @@ public:
 
 // One server session per case: what it saw.
 struct State {
-    std::size_t pings          = 0;
-    std::size_t disconnected   = 0;
-    int         system_error   = -99;
-    SSL        *ssl            = nullptr;
-    int         refuse_first   = 0;     ///< The session's first writes refused "try again": its handshake flight.
-    int         fail_first     = 0;     ///< ...or the first one failed once with this system error.
-    bool        greet          = false; ///< The session queues a greeting before its handshake completed.
-    bool        suspend        = false; ///< The session's reading is suspended as soon as the server holds it.
-    std::size_t pending_writes = 0;     ///< `pending_write` events: a write pass that left output queued.
+    std::size_t pings                  = 0;
+    std::size_t disconnected           = 0;
+    int         system_error           = -99;
+    SSL        *ssl                    = nullptr;
+    int         refuse_first           = 0;     ///< The session's first writes refused "try again": its handshake flight.
+    int         fail_first             = 0;     ///< ...or the first one failed once with this system error.
+    bool        greet                  = false; ///< The session queues a greeting before its handshake completed.
+    bool        suspend                = false; ///< The session's reading is suspended as soon as the server holds it.
+    std::size_t pending_writes         = 0;     ///< `pending_write` events: a write pass that left output queued.
+    bool        throw_in_pending_write = false; ///< Whether the session's `pending_write` throws (Huly QB-1283).
+    int         reason                 = -99;   ///< The reason the session ended with.
 };
 State *g_state = nullptr;
 
@@ -607,10 +623,13 @@ public:
     on(qb::io::async::event::disconnected &&event) {
         ++g_state->disconnected;
         g_state->system_error = event.error_code.value();
+        g_state->reason       = event.reason;
     }
     void
     on(qb::io::async::event::pending_write &&) {
         ++g_state->pending_writes;
+        if (g_state->throw_in_pending_write)
+            throw std::runtime_error("session: on(pending_write) threw");
     }
 
     /// What the session's watcher watches now.
@@ -1219,6 +1238,68 @@ TEST_F(TlsReadWantsWrite, AnOutputObjectCompletesAHandshakeWhoseFlightItsSocketC
     EXPECT_TRUE(peer.pump_until([&] { return peer.received == "hello\n"; })) << "the output never arrived";
     EXPECT_EQ(output.disconnected, 0u);
     tls_listener.close();
+}
+
+// ---- Huly QB-1283: a pending_write handler that throws on the TLS-only write paths ends its object ----------------
+//
+// The three places a TLS write that waits tells the object `on(pending_write)` -- output<>'s write that waits for the
+// peer (`wait_read_for_write()`), io<>'s output queued while a renegotiation drives the read (`tls_read_drives()`),
+// io<>'s write that took nothing while the first handshake waits for the peer (`tls_took_nothing()`) -- called it under
+// `noexcept`: a throw terminated the process. Each now ends the object with `handler_error`, as every other frame does.
+
+TEST_F(TlsReadWantsWrite, AnOutputObjectWhosePendingWriteThrowsWhileItsWriteWaitsForThePeerEnds) {
+    RawContext                 context{RawContext::role::client};
+    RawPeer                    peer{context, RawContext::role::client};
+    qb::io::tcp::ssl::listener tls_listener;
+    tls_listener.init(qb::io::ssl::create_server_context(TLS_server_method(), qb::io::test::ssl_resource_path("cert.pem"),
+                                                         qb::io::test::ssl_resource_path("key.pem")));
+    ASSERT_EQ(tls_listener.listen_v4(0, "127.0.0.1"), 0);
+    ASSERT_EQ(peer.tcp.connect_v4("127.0.0.1", tls_listener.local_endpoint().port()), qb::io::SocketStatus::Done);
+    PushOutput output;
+    output.throw_in_pending_write = true;
+    ASSERT_EQ(tls_listener.accept(output.transport()), 0);
+    ASSERT_NO_FATAL_FAILURE(peer.attach());
+    ASSERT_EQ(peer.handshake_step(), 0); // the ClientHello leaves
+    output.publish("hello\n");
+    output.start(); // its write drives the server's handshake and waits for the client's Finished
+    EXPECT_TRUE(pump_while_not([&] { return output.disconnected == 1u; })) << "the output whose pending_write threw stayed open";
+    EXPECT_EQ(output.pending_writes, 1u);
+    EXPECT_EQ(output.reason, static_cast<int>(qb::io::async::event::disconnect_reason::handler_error));
+    tls_listener.close();
+}
+
+TEST_F(TlsReadWantsWrite, AClientWhosePendingWriteThrowsWhileARenegotiationDrivesTheReadEnds) {
+    RawContext context{RawContext::role::server, TLS1_2_VERSION};
+    RawPeer    peer{context, RawContext::role::server};
+    PingClient client;
+    ASSERT_NO_FATAL_FAILURE(connect_to(peer, client.transport()));
+    client.start();
+    pump(20ms);
+    ASSERT_EQ(SSL_renegotiate(peer.ssl), 1);
+    ERR_clear_error();
+    ASSERT_EQ(SSL_do_handshake(peer.ssl), 1);
+    ASSERT_TRUE(pump_while_not([&] { return SSL_in_init(client.transport().ssl_handle()) == 1; }))
+        << "the client never answered the HelloRequest";
+    pump(20ms);
+    client.throw_in_pending_write = true;
+    client << "data\n"; // queued while the renegotiation is under way: the read drives it
+    EXPECT_TRUE(pump_while_not([&] { return client.disconnected == 1u; })) << "the client whose pending_write threw stayed open";
+    EXPECT_EQ(client.pending_writes, 1u);
+    EXPECT_EQ(client.reason, static_cast<int>(qb::io::async::event::disconnect_reason::handler_error));
+}
+
+TEST_F(TlsReadWantsWrite, ASessionWhosePendingWriteThrowsWhileItsGreetingWaitsForTheHandshakeEnds) {
+    state.greet                  = true;
+    state.throw_in_pending_write = true;
+    RawContext context{RawContext::role::client};
+    RawPeer    peer{context, RawContext::role::client};
+    ASSERT_NO_FATAL_FAILURE(start_server(0));
+    ASSERT_EQ(peer.tcp.connect_v4("127.0.0.1", server_port), qb::io::SocketStatus::Done);
+    ASSERT_NO_FATAL_FAILURE(peer.attach());
+    ASSERT_EQ(peer.handshake_step(), 0); // the ClientHello leaves; the session's greeting waits for the client's Finished
+    EXPECT_TRUE(pump_while_not([&] { return state.disconnected == 1u; })) << "the session whose pending_write threw stayed open";
+    EXPECT_EQ(state.pending_writes, 1u);
+    EXPECT_EQ(state.reason, static_cast<int>(qb::io::async::event::disconnect_reason::handler_error));
 }
 
 // The stall, on a real socket: the ClientHello waits for room the peer makes only by reading; once it has read, the

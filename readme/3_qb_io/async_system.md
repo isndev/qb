@@ -17,10 +17,10 @@ The one set of threads qb-io starts itself is the offload pool (3.3), and it is 
 Three consequences follow immediately, and all three are load-bearing:
 
 - **An I/O object may not be shared across threads.** Not "should not" — the watcher it registered lives in another thread's loop, and stopping or restarting it from here corrupts libev's per-fd bookkeeping. On Windows the epoll backend is wepoll (IOCP), which additionally requires the whole loop lifecycle to stay on one thread (`src/qb/io/async/listener.h:100-102`).
-- **`listener::current` is one per thread, not one per thread per binary image.** Its definition is `inline` **in the header** and `QB_ABI_ANCHOR`-annotated, because an out-of-line `thread_local` emits a `non-external` TLS descriptor: a host executable and a `dlopen`ed plugin that each statically link `libqb-io.a` would then hold *two* event loops for one thread, and everything the second registers goes into a loop nobody runs — silently (`src/qb/io/async/listener.h:2101`). The definition site carries the measurement. Do not move it into a `.cpp`.
+- **`listener::current` is one per thread, not one per thread per binary image.** Its definition is `inline` **in the header** and `QB_ABI_ANCHOR`-annotated, because an out-of-line `thread_local` emits a `non-external` TLS descriptor: a host executable and a `dlopen`ed plugin that each statically link `libqb-io.a` would then hold *two* event loops for one thread, and everything the second registers goes into a loop nobody runs — silently (`src/qb/io/async/listener.h:2126`). The definition site carries the measurement. Do not move it into a `.cpp`.
 - **The libev backend is auto-selected, and overridable for measurement only.** The loop is built with `_resolve_backend_flags()` (`src/qb/io/async/listener.h:930`) -- in the constructor of a listener of one's own, at the first use that needs a loop for the thread's -- which reads `QB_EV_BACKEND` and accepts `select`, `poll`, `epoll`, `kqueue`, `port`, `linuxaio`, `iouring`/`io_uring` and `auto`. The selection is safe by construction: an unknown name, a backend not compiled in, and a backend that fails to initialise at runtime (io_uring under a restrictive seccomp profile, for instance) all degrade to `EVFLAG_AUTO` with a one-line stderr notice, never a throw — the last case is caught by creating and destroying a throwaway probe loop first (`src/qb/io/async/listener.h:974-977`). Ask the running loop what it chose with `backend()` and `backend_name(unsigned)` (`src/qb/io/async/listener.h:1104`, `:1116`).
 
-`qb::io::async::init()` exists for symmetry and is a **no-op** — its whole body is a comment (`src/qb/io/async/listener.h:2142`). It deliberately does *not* clear anything: fixtures that share a thread's listener would have their already-registered watchers invalidated, leaving dangling `_async_event` references in live objects. When you genuinely want a clean loop — a test `TearDown`, a restart — call `listener::current.clear()` (`src/qb/io/async/listener.h:1155`).
+`qb::io::async::init()` exists for symmetry and is a **no-op** — its whole body is a comment (`src/qb/io/async/listener.h:2167`). It deliberately does *not* clear anything: fixtures that share a thread's listener would have their already-registered watchers invalidated, leaving dangling `_async_event` references in live objects. When you genuinely want a clean loop — a test `TearDown`, a restart — call `listener::current.clear()` (`src/qb/io/async/listener.h:1155`).
 
 ## The turn
 
@@ -36,21 +36,21 @@ flowchart TD
     F --> G["_coro_scheduler->run_ready(65536)<br/>resume ready coroutines, capped per turn<br/>returns 0 when the pass is nested in a drain"]
     G --> H["return to the caller"]
 ```
-<!-- src: qb/src/qb/io/async/listener.h:1460-1538 -->
+<!-- src: qb/src/qb/io/async/listener.h:1485-1563 -->
 
 Read it as a rule set:
 
-1. **Watchers run first, and they run inside libev.** libev polls the backend, builds a pending list, and invokes it. Each pending watcher's callback is `listener::on(EV_EVENT&, int)` (`src/qb/io/async/listener.h:1321`), which stamps `_revents` onto the wrapper and calls `IRegisteredKernelEvent::invoke()` — which is what finally calls *your* `on(event::io const&)`, `on(event::timer&)` or `on(event::file const&)`.
-2. **Deferred callbacks run at the tail of the turn, one generation per call.** A non-blocking turn drains them in one place, `_drain_deferred()` after the loop returns (`src/qb/io/async/listener.h:1504`), after every watcher the call invoked — those libev runs on *entry* to `ev_run` (a watcher fed between two passes, as `disconnect()` feeds one) and those of its iteration alike. A blocking run (`run(0)`, `EVRUN_ONCE`) may not return to that drain while a watcher is active, so it is also serviced from inside the loop: `_defer_wake` is a never-started `ev::timer` parked at `EV_MINPRI` (`src/qb/io/async/listener.h:605`, `:1000`), which `defer()` *feeds* under a blocking run (`src/qb/io/async/listener.h:1600-1601`) and to which the run hands what was queued before it, on entry (`src/qb/io/async/listener.h:640-641`). One caller does not feed it — a callback that hook is draining, whose own `defer()` the hook's re-arm serves ([below](#a-defer-that-defers)). Because libev drains pendings highest-priority-first and every qb watcher stays at the default priority, that hook runs after every other watcher pending in the same iteration, and a non-blocking turn that finds it fired stands it down (`src/qb/io/async/listener.h:609-610`). Until 3.3 the hook was fed under every run: a non-blocking call whose loop invoked a fed watcher on entry drained there, and the hook's re-arm fired in the same call's iteration — two generations of deferred callbacks in one `run(EVRUN_NOWAIT)` (Huly QB-448).
+1. **Watchers run first, and they run inside libev.** libev polls the backend, builds a pending list, and invokes it. Each pending watcher's callback is `listener::on(EV_EVENT&, int)` (`src/qb/io/async/listener.h:1336`), which stamps `_revents` onto the wrapper and calls `IRegisteredKernelEvent::invoke()` — which is what finally calls *your* `on(event::io const&)`, `on(event::timer&)` or `on(event::file const&)`.
+2. **Deferred callbacks run at the tail of the turn, one generation per call.** A non-blocking turn drains them in one place, `_drain_deferred()` after the loop returns (`src/qb/io/async/listener.h:1529`), after every watcher the call invoked — those libev runs on *entry* to `ev_run` (a watcher fed between two passes, as `disconnect()` feeds one) and those of its iteration alike. A blocking run (`run(0)`, `EVRUN_ONCE`) may not return to that drain while a watcher is active, so it is also serviced from inside the loop: `_defer_wake` is a never-started `ev::timer` parked at `EV_MINPRI` (`src/qb/io/async/listener.h:605`, `:1000`), which `defer()` *feeds* under a blocking run (`src/qb/io/async/listener.h:1625-1626`) and to which the run hands what was queued before it, on entry (`src/qb/io/async/listener.h:640-641`). One caller does not feed it — a callback that hook is draining, whose own `defer()` the hook's re-arm serves ([below](#a-defer-that-defers)). Because libev drains pendings highest-priority-first and every qb watcher stays at the default priority, that hook runs after every other watcher pending in the same iteration, and a non-blocking turn that finds it fired stands it down (`src/qb/io/async/listener.h:609-610`). Until 3.3 the hook was fed under every run: a non-blocking call whose loop invoked a fed watcher on entry drained there, and the hook's re-arm fired in the same call's iteration — two generations of deferred callbacks in one `run(EVRUN_NOWAIT)` (Huly QB-448).
 3. **Ready coroutines run last, and the drain is bounded** — unless the pass is nested in a drain, which resumes them itself.
 
 > Each `run()` call finishes its turn in a fixed order: libev watchers first, then the **deferred queue** (`defer()` callbacks — drained before coroutines, so a `defer()` that wakes a coroutine is picked up in the same turn), then ready coroutines through the listener's scheduler. The coroutine drain is **bounded** at `listener::kMaxCoroutineResumesPerTurn` (65536) per turn, deliberately: two coroutines that resume each other would otherwise keep the ready queue non-empty forever and `run()` would never return, starving every watcher and wedging the `VirtualCore` driving it. The cap is per turn, not per coroutine — anything scheduled past it simply runs on the next turn, so nothing is dropped or reordered.
-<!-- src: qb/src/qb/io/async/listener.h:1504 (deferred drain), :1506-1525 (why the coroutine drain is bounded), :1542 (kMaxCoroutineResumesPerTurn = 65536) -->
+<!-- src: qb/src/qb/io/async/listener.h:1529 (deferred drain), :1531-1550 (why the coroutine drain is bounded), :1567 (kMaxCoroutineResumesPerTurn = 65536) -->
 
 > A turn **nested inside a coroutine drain** resumes nothing in that last step. Library code that pumps the loop from a coroutine body — `Redis::await()`, `Transaction::await()` — runs `run()` while `CoroutineScheduler::run_ready()` is on the stack, and a `run_ready()` nested in a drain returns `0` at once: the pass runs its watchers and deferred callbacks and leaves the coroutines it made ready to the enclosing drain, which resumes them once the running coroutine yields. Until 3.3 that guard asserted, so a debug build aborted (Huly QB-253). It lives in the scheduler and not in `run()` on purpose: `run()` is inlined into the core's loop (`VirtualCore::__workflow_loop__`), and a condition added there reshaped the whole hot loop — +3 % on the pure actor pass, measured.
-<!-- src: qb/src/qb/io/async/coroutine/scheduler.h:876-902 (the nested drain: why it returns 0, the guard); qb/src/qb/io/async/listener.h:1527-1534 (the call site) -->
+<!-- src: qb/src/qb/io/async/coroutine/scheduler.h:876-902 (the nested drain: why it returns 0, the guard); qb/src/qb/io/async/listener.h:1552-1559 (the call site) -->
 
-The measurement behind that cap is worth keeping in mind, because it is what makes the failure mode concrete rather than theoretical: before the bound, a single `run(EVRUN_NOWAIT)` turn executed **2,000,000 ping-pongs in 162 ms** and only returned because the probe's loops were finite (`src/qb/io/async/listener.h:1517-1518`). An unbuffered `channel<T>` producer/consumer pair with no I/O await in the cycle is enough to produce that shape. `CoroutineScheduler::run_ready()`'s own default stays unbounded, for the teardown drains that genuinely must empty the queue (`src/qb/io/async/coroutine/scheduler.h:875`).
+The measurement behind that cap is worth keeping in mind, because it is what makes the failure mode concrete rather than theoretical: before the bound, a single `run(EVRUN_NOWAIT)` turn executed **2,000,000 ping-pongs in 162 ms** and only returned because the probe's loops were finite (`src/qb/io/async/listener.h:1542-1543`). An unbuffered `channel<T>` producer/consumer pair with no I/O await in the cycle is enough to produce that shape. `CoroutineScheduler::run_ready()`'s own default stays unbounded, for the teardown drains that genuinely must empty the queue (`src/qb/io/async/coroutine/scheduler.h:875`).
 
 ### A defer that defers
 
@@ -68,17 +68,17 @@ So **a deferred callback can run while another is on the stack**, exactly as a w
 
 Until 3.4 a nested `run()` drained nothing. A callback that waited by pumping for something `defer()` was to deliver — a connect refused at once is delivered that way — span for ever: the queue was never empty, so the pump never parked, and never drained, so it was never empty (Huly QB-1246).
 
-Under a blocking run nothing queued waits on the poll. `defer()` feeds the in-loop drain unless the caller is a callback that drain is running — what is deferred there is served by the drain's own re-arm, or by the tail of the pump it was deferred in (`src/qb/io/async/listener.h:1600-1601`) — and a blocking turn opened from a callback being drained hands the queue to that drain on entry (`src/qb/io/async/listener.h:640-641`). While a blocking run is on the stack the in-loop drain serves every pass of the loop, those of a non-blocking pump run from one of its handlers included; there two generations are a poll of the loop apart.
+Under a blocking run nothing queued waits on the poll. `defer()` feeds the in-loop drain unless the caller is a callback that drain is running — what is deferred there is served by the drain's own re-arm, or by the tail of the pump it was deferred in (`src/qb/io/async/listener.h:1625-1626`) — and a blocking turn opened from a callback being drained hands the queue to that drain on entry (`src/qb/io/async/listener.h:640-641`). While a blocking run is on the stack the in-loop drain serves every pass of the loop, those of a non-blocking pump run from one of its handlers included; there two generations are a poll of the loop apart.
 
 One thing a deferred callback cannot do is destroy the listener that is draining it and then return: the drain, and the `run()` under it, are member functions of that object. The process stops on a line that says so (`src/qb/io/async/listener.h:839-840`); until 3.4 the drain went on reading the freed listener. A callback that *ends* the process (`exit()`) never returns there, and is not concerned.
 
 ### A break is kept for the run it is for
 
-`async::break_parent()` — `listener::break_one()` — is for the innermost run that only a break ends: `run()` with no flag, `async::run()`. The loop itself holds a break for the `ev_run` in progress only, and a pump begins one at every pass. A break asked while a handler or a deferred callback of the run pumped, or before one pumped in the same iteration, was lost at the pump's next pass until 3.4, and the run never ended; and since a nested turn drains the deferred queue, a callback queued behind one that pumps now runs inside that pump, where it used to run after it. So the run **keeps** the request (`src/qb/io/async/listener.h:1638-1647`, `:688-703`) and ends, before it polls again, once whatever pumped has returned to it:
+`async::break_parent()` — `listener::break_one()` — is for the innermost run that only a break ends: `run()` with no flag, `async::run()`. The loop itself holds a break for the `ev_run` in progress only, and a pump begins one at every pass. A break asked while a handler or a deferred callback of the run pumped, or before one pumped in the same iteration, was lost at the pump's next pass until 3.4, and the run never ended; and since a nested turn drains the deferred queue, a callback queued behind one that pumps now runs inside that pump, where it used to run after it. So the run **keeps** the request (`src/qb/io/async/listener.h:1663-1672`, `:688-703`) and ends, before it polls again, once whatever pumped has returned to it:
 
 - a deferred callback of the run, whatever it pumped with;
 - a watcher's handler that pumped with the library's pumps — `async::run(flag)`, `run_once()`, `run_until()`, `run_for()`, `run_sync()`, `listener::run_once_for()`, a module's `await()` — or with `EVRUN_ONCE` turns;
-- a pump written by hand over `listener::current.run(EVRUN_NOWAIT)` in a handler, when it ends with `listener::current.relay_break()` (`src/qb/io/async/listener.h:1661-1664`). Without that call the run does not end when the handler returns: the request stays kept, and is said again the next time the run itself drains a deferred callback or one of the pumps above returns to it.
+- a pump written by hand over `listener::current.run(EVRUN_NOWAIT)` in a handler, when it ends with `listener::current.relay_break()` (`src/qb/io/async/listener.h:1686-1689`). Without that call the run does not end when the handler returns: the request stays kept, and is said again the next time the run itself drains a deferred callback or one of the pumps above returns to it.
 
 The request is said to the loop again only from the run that keeps it, and only when the loop holds no break at that moment (`src/qb/io/async/listener.h:708-711`). Under a pass of another pump a break would end that pass and nothing else — before it polls, when it is said as the pass begins — so nothing is said there, and the pump relays once it has returned to the run. And `loop().break_loop(ev::ALL)`, the loop's own call, is never narrowed: while the loop holds it, neither `break_one()` nor a kept break writes over it. It is not kept either.
 
@@ -88,7 +88,7 @@ Two precisions. A run of that kind opened under another is ended by its own brea
 
 | Context | What drives the loop |
 |---|---|
-| Under `qb-core` | `qb::Main` starts one `VirtualCore` thread per core, and each calls `listener::current.run(EVRUN_NOWAIT)` once per pass, and only when there is work: the gate is `listener::has_work()` — a referenced active watcher, a pending event, an outstanding `defer()`, a ready coroutine or a completed spawned frame still to free — so a pure-actor core with no live qb-io object skips the pass entirely, and still pumps when a bare `defer()` is outstanding (`src/qb/core/VirtualCore.cpp:1039-1043`; `src/qb/io/async/listener.h:1758-1761`). |
+| Under `qb-core` | `qb::Main` starts one `VirtualCore` thread per core, and each calls `listener::current.run(EVRUN_NOWAIT)` once per pass, and only when there is work: the gate is `listener::has_work()` — a referenced active watcher, a pending event, an outstanding `defer()`, a ready coroutine or a completed spawned frame still to free — so a pure-actor core with no live qb-io object skips the pass entirely, and still pumps when a bare `defer()` is outstanding (`src/qb/core/VirtualCore.cpp:1039-1043`; `src/qb/io/async/listener.h:1783-1786`). |
 | Standalone | You call `run()`, `run_once()` or `run_until()` yourself. |
 
 Every timed API on this page takes a `qb::duration` (a `std::chrono::nanoseconds` span) or any `std::chrono::duration`, which converts implicitly. There is no `double`-seconds overload anywhere on the public surface.
@@ -97,11 +97,11 @@ The free functions all operate on `listener::current`:
 
 | Function | Behaviour | Declared |
 |---|---|---|
-| `async::run(int flag = 0)` | One turn with a libev flag. `0` blocks until the loop is broken or no active watcher remains. Returns the number of events invoked. | `listener.h:2190` |
-| `async::run_once()` | `run(EVRUN_ONCE)` — wait for and process one block of events. | `listener.h:2236` |
-| `async::run_until(bool const &status)` | `run(EVRUN_NOWAIT)` while `status` holds; a pass that invoked nothing parks the loop in its backend until a watcher fires — io readiness, a timer — or 1 ms, whichever comes first, so a reply is read at poll latency and an idle loop neither spins nor sleeps blind. Flip `status` on the loop thread (a handler, a callback, a coroutine): it is read unsynchronised. | `listener.h:2251` |
-| `async::break_parent()` | Ask the innermost `run()` that only a break ends to return. The request is kept across a pump ([below](#a-break-is-kept-for-the-run-it-is-for)). | `listener.h:2284` |
-| `async::defer(func)` | Queue `func` for the tail of this turn. | `listener.h:2218` |
+| `async::run(int flag = 0)` | One turn with a libev flag. `0` blocks until the loop is broken or no active watcher remains. Returns the number of events invoked. | `listener.h:2215` |
+| `async::run_once()` | `run(EVRUN_ONCE)` — wait for and process one block of events. | `listener.h:2261` |
+| `async::run_until(bool const &status)` | `run(EVRUN_NOWAIT)` while `status` holds; a pass that invoked nothing parks the loop in its backend until a watcher fires — io readiness, a timer — or 1 ms, whichever comes first, so a reply is read at poll latency and an idle loop neither spins nor sleeps blind. Flip `status` on the loop thread (a handler, a callback, a coroutine): it is read unsynchronised. | `listener.h:2276` |
+| `async::break_parent()` | Ask the innermost `run()` that only a break ends to return. The request is kept across a pump ([below](#a-break-is-kept-for-the-run-it-is-for)). | `listener.h:2309` |
+| `async::defer(func)` | Queue `func` for the tail of this turn. | `listener.h:2243` |
 | `async::run_for(qb::duration)` | Pump the loop and the scheduler for a `steady_clock`-measured window, then return. | `coroutine/utils.h:228` |
 | `async::run_sync(Awaitable&&)` | Spawn an awaitable and pump until it completes, returning its result. | `coroutine/utils.h:302` |
 
@@ -117,7 +117,7 @@ So while `run_sync` is running, **the loop keeps turning**: sockets are serviced
 
 ### The guard, and what it actually checks
 
-Both open with `ensure_not_inside_ready_drain(...)` (`src/qb/io/async/coroutine/utils.h:305`, `:229`). That guard asks exactly one question — is this scheduler currently inside `CoroutineScheduler::run_ready()`? — and the flag it reads, `in_run_ready_`, is set by an RAII guard scoped to `run_ready()` and to nothing else (`src/qb/io/async/listener.h:2162-2177`; `src/qb/io/async/coroutine/scheduler.h:903-912`, `:988-991`). When it fires it asserts in debug and throws `std::logic_error`.
+Both open with `ensure_not_inside_ready_drain(...)` (`src/qb/io/async/coroutine/utils.h:305`, `:229`). That guard asks exactly one question — is this scheduler currently inside `CoroutineScheduler::run_ready()`? — and the flag it reads, `in_run_ready_`, is set by an RAII guard scoped to `run_ready()` and to nothing else (`src/qb/io/async/listener.h:2187-2202`; `src/qb/io/async/coroutine/scheduler.h:903-912`, `:988-991`). When it fires it asserts in debug and throws `std::logic_error`.
 
 That covers exactly one case, and covers it well:
 
@@ -152,19 +152,19 @@ That is a scope test, not a prohibition. A page, a test or an example that shows
 
 ## Registering a watcher
 
-`listener::current.registerEvent<_Event, _Actor, _Args...>(actor, args...)` binds a libev watcher, a handler object and the loop together (`src/qb/io/async/listener.h:1371`):
+`listener::current.registerEvent<_Event, _Actor, _Args...>(actor, args...)` binds a libev watcher, a handler object and the loop together (`src/qb/io/async/listener.h:1396`):
 
 - `_Event` — the qb-io event type (`event::io`, `event::timer`, `event::file`, `event::signal<Sig>`), each wrapping one libev watcher.
 - `_Actor` — the handler instance, which must define `on(_Event&)`.
 - `_Args...` — forwarded to the libev watcher's `set()` (an fd and `EV_READ`/`EV_WRITE` for `event::io`).
 
-You rarely call it. The CRTP bases — `async::input`, `async::output`, `async::io`, `async::with_timeout`, `async::file_watcher`, `async::directory_watcher` — register in their constructors and unregister in their destructors, through the common base `async::base<_Derived, _EV_EVENT>` (`src/qb/io/async/io.h:156`, ctor `:165`, dtor `:174`).
+You rarely call it. The CRTP bases — `async::input`, `async::output`, `async::io`, `async::with_timeout`, `async::file_watcher`, `async::directory_watcher` — register in their constructors and unregister in their destructors, through the common base `async::base<_Derived, _EV_EVENT>` (`src/qb/io/async/io.h:198`, ctor `:207`, dtor `:216`).
 
 Four properties of that machinery are worth knowing because they show up in crash reports rather than in signatures:
 
 - **Registration is O(1) and allocation-free in steady state.** Handlers are linked into an intrusive doubly-linked list owned by the listener — the links live on `IRegisteredKernelEvent` itself, so there is no hash table and no per-registration node (`src/qb/io/async/listener.h:880`, `:881`). Each `RegisteredKernelEvent<E, A>` instantiation draws from its own thread-local LIFO freelist whose blocks are re-linked in place, so churn performs no `malloc`/`free` (`src/qb/io/async/listener.h:254-270`). The freelist is drained at thread exit, and a `delete` that runs *after* that teardown bypasses the dead list and goes straight to the global allocator — which is what stops a joined worker thread from leaking the watcher `~listener` frees on its way out (`src/qb/io/async/listener.h:273-286`).
 - **Dispatch checks liveness when the handler exposes it.** `invoke()` calls `_actor.on(_event)` only if `_actor.is_alive()` is true, when the handler type has that member at all (`src/qb/io/async/listener.h:183-190`). That is how a killed actor stops receiving watcher callbacks without every watcher having to be unregistered first.
-- **Exceptions are contained at the dispatch boundary, once.** `listener::on` wraps `invoke()` in `try { … } catch (...)` and logs a warning (`src/qb/io/async/listener.h:1343-1347`). This is not defensive style: libev is compiled as C, so letting an exception unwind through `ev_invoke_pending`/`ev_run` skips libev's own epilogue and is a hard failure on toolchains that emit no unwind info for C. It also strands the re-entrancy chain `clear()` reads on a destroyed stack frame.
+- **Exceptions are contained at the dispatch boundary, once.** `listener::on` wraps `invoke()` in `try { … } catch (...)` and logs a warning with the exception's `what()` (`src/qb/io/async/listener.h:1356-1372`). It holds the leaf handlers -- the timer of an object that is not an io, a signal's, a directory observer's -- and the first exception a QUIC endpoint held under its `on(io)` or `on(timer)`. An io object's own handlers are contained earlier, where the io calls them (Huly QB-1283): a connection whose `on(message)` (through its protocol), `on(pending_read)`, `on(eof)`, `on(pending_write)`, `on(eos)` or own `with_timeout` timer throws ends as if the handler had called `disconnect(disconnect_reason::handler_error)` there; a datagram object drops that datagram and goes on, a file watcher skips that message and reads on, an acceptor goes on listening -- its own timer too --, a QUIC endpoint holds what an event handler throws -- the close of a failed transport included, a write flush's too --, delivers its whole batch, reaps and finishes its own work, then lets the first exception go on from its outermost call (`endpoint::call_scope`; here, the loop), and an `on(StreamSession&)` that throws refuses that admission. Those frames have steps after the handler that an exception unwinding to here would skip, and some are `noexcept`, where it terminated the process. This is not defensive style: libev is compiled as C, so letting an exception unwind through `ev_invoke_pending`/`ev_run` skips libev's own epilogue and is a hard failure on toolchains that emit no unwind info for C. It also strands the re-entrancy chain `clear()` reads on a destroyed stack frame.
 - **`clear()` detaches, it does not delete.** Each `async::base` holds a *reference* to its embedded event, so deleting the wrapper while the owning object is alive would leave a dangling `_async_event`; the owner's destructor performs the final unregister and delete (`src/qb/io/async/listener.h:1182-1248`). The one exception is a loop-owned self-deleting handler — an `async::callback` `Timeout` whose one-shot never fired — which `clear()` destroys through the owner hook it registered, unless that handler's `invoke()` is currently on the call stack, in which case the in-flight `delete this` reclaims it (`src/qb/io/async/listener.h:1214-1233`).
 
 ## Choosing a continuation primitive
@@ -180,13 +180,13 @@ Four primitives answer "run this later", and they differ in ways the names do no
 | Ownership | listener-owned queue entry | none | self-deleting `Timeout<std::decay_t<F>>`, its own copy of `f` | caller-owned `unique_ptr<ScopedTimeout<std::decay_t<F>>>`, its own copy of `f` |
 | Heap traffic in steady state | one `std::function` per call | none | zero (freelist) | one allocation per call |
 
-<!-- src: qb/src/qb/io/async/listener.h:2218 (defer), qb/src/qb/io/async/io.h:456 (callback inline), :472 (callback delayed), :575 (scoped_callback), :589 (scoped_callback timed) -->
+<!-- src: qb/src/qb/io/async/listener.h:2243 (defer), qb/src/qb/io/async/io.h:528 (callback inline), :544 (callback delayed), :647 (scoped_callback), :661 (scoped_callback timed) -->
 
 A fifth shape does not belong in that table because it is not a one-shot: [`with_timeout<Derived>`](#inactivity-timeouts-with_timeoutderived) is a member timer that lives with the object and measures from the last activity rather than from arming.
 
 ### `callback(f)` does not defer
 
-This is the sharpest edge on the page, and the header says so itself. `callback(_Func&&)` is `func();` — the whole body (`src/qb/io/async/io.h:456-458`). `callback(f, d)` with `d <= 0` likewise calls `func()` and returns (`src/qb/io/async/io.h:478-481`). Only a positive duration allocates a `Timeout<std::decay_t<_Func>>` that fires once and deletes itself — holding its own copy of the callable, copied from a named one and moved from a temporary (`src/qb/io/async/io.h:488`); before 3.3 a named callable was held by reference and fired through it after the caller's object was gone (Huly QB-972).
+This is the sharpest edge on the page, and the header says so itself. `callback(_Func&&)` is `func();` — the whole body (`src/qb/io/async/io.h:528-530`). `callback(f, d)` with `d <= 0` likewise calls `func()` and returns (`src/qb/io/async/io.h:550-553`). Only a positive duration allocates a `Timeout<std::decay_t<_Func>>` that fires once and deletes itself — holding its own copy of the callable, copied from a named one and moved from a temporary (`src/qb/io/async/io.h:560`); before 3.3 a named callable was held by reference and fired through it after the caller's object was gone (Huly QB-972).
 
 So a handler that calls `callback([this]{ delete this; })` to "schedule cleanup" frees itself *while its own handler is still on the stack*. And `callback(f, 1ms)` does not fix it — it only hides the race behind a timer.
 
@@ -201,20 +201,20 @@ the handler destroys or replaces that object before the tail of the turn. For a 
 managed by `std::shared_ptr` and `std::enable_shared_from_this`, capture its owner:
 
 ```cpp
-// src: derived from qb/src/qb/io/async/listener.h:1588 (listener::defer)
+// src: derived from qb/src/qb/io/async/listener.h:1613 (listener::defer)
 void on(qb::io::async::event::disconnected const &) {
     auto self = shared_from_this();
     qb::io::async::defer([self] { self->reconnect(); });
 }
 ```
 
-Captured state is released when the callback fires **or** when the loop is torn down (`listener::current.clear()`), whichever comes first — so a `shared_ptr` capture keeps its target alive exactly that long, leak-free (`src/qb/io/async/listener.h:1556-1559`). `clear()` releases those closures by *swapping* the queue out rather than clearing it in place, because releasing a capture runs arbitrary destructors and one of them may `defer()` again; after the swap the member is empty, so a re-entrant defer lands in a fresh queue (`src/qb/io/async/listener.h:859-866`). That queue is dropped too: `clear()` runs no deferred callback, and drops the ones deferred while it tears down — by a released closure, by a loop-owned timer it destroys and the state its callable captured, by what its flush passes resume. It holds the queue for the whole call, so no drain runs and `defer()` does not feed the in-loop hook, and drops the queue again on its way out (`src/qb/io/async/listener.h:1167-1178`, `:1249`). Until 3.3 its flush passes ran the work deferred after its first purge (Huly QB-276).
+Captured state is released when the callback fires **or** when the loop is torn down (`listener::current.clear()`), whichever comes first — so a `shared_ptr` capture keeps its target alive exactly that long, leak-free (`src/qb/io/async/listener.h:1581-1584`). `clear()` releases those closures by *swapping* the queue out rather than clearing it in place, because releasing a capture runs arbitrary destructors and one of them may `defer()` again; after the swap the member is empty, so a re-entrant defer lands in a fresh queue (`src/qb/io/async/listener.h:859-866`). That queue is dropped too: `clear()` runs no deferred callback, and drops the ones deferred while it tears down — by a released closure, by a loop-owned timer it destroys and the state its callable captured, by what its flush passes resume. It holds the queue for the whole call, so no drain runs and `defer()` does not feed the in-loop hook, and drops the queue again on its way out (`src/qb/io/async/listener.h:1167-1178`, `:1249`). Until 3.3 its flush passes ran the work deferred after its first purge (Huly QB-276).
 
 Same-thread only. A `defer()` issued from *inside a coroutine* — which runs after the drain — fires on the next turn.
 
 ### `scoped_callback` when you need the handle back
 
-`scoped_callback` (`src/qb/io/async/io.h:575`) is the RAII counterpart to `callback`. It returns a `std::unique_ptr<ScopedTimeout<std::decay_t<_Func>>>` the caller owns; destroying or resetting the pointer stops the watcher and releases its registration, with no self-delete involved. Like `callback`, it takes a named callable or a temporary and keeps its own copy (a named one did not compile before 3.3, Huly QB-295).
+`scoped_callback` (`src/qb/io/async/io.h:647`) is the RAII counterpart to `callback`. It returns a `std::unique_ptr<ScopedTimeout<std::decay_t<_Func>>>` the caller owns; destroying or resetting the pointer stops the watcher and releases its registration, with no self-delete involved. Like `callback`, it takes a named callable or a temporary and keeps its own copy (a named one did not compile before 3.3, Huly QB-295).
 
 ```cpp
 #include <qb/io/async.h>
@@ -232,9 +232,9 @@ auto handle = qb::io::async::scoped_callback([] {
 handle.reset();
 ```
 
-A timeout of zero or less fires the callable inline at construction (matching `callback`'s immediate semantics) and marks the timer as fired. `ScopedTimeout` also exposes `fired()` (`src/qb/io/async/io.h:533`) and `cancel()`, which sets the timeout to `qb::duration::zero()` (`src/qb/io/async/io.h:539`).
+A timeout of zero or less fires the callable inline at construction (matching `callback`'s immediate semantics) and marks the timer as fired. `ScopedTimeout` also exposes `fired()` (`src/qb/io/async/io.h:605`) and `cancel()`, which sets the timeout to `qb::duration::zero()` (`src/qb/io/async/io.h:611`).
 
-> **Both timer wrappers swallow exceptions.** `Timeout::on` and `ScopedTimeout::on` invoke the callable inside `try { _func(); } catch (...) {}` (`src/qb/io/async/io.h:426-429`, `:552-555`). An exception escaping your callback is discarded, not propagated — for the same libev-unwinding reason as the dispatch boundary above. Handle errors inside the callable.
+> **Both timer wrappers swallow exceptions.** `Timeout::on` and `ScopedTimeout::on` invoke the callable inside `try { _func(); } catch (...) {}` (`src/qb/io/async/io.h:498-501`, `:624-627`). An exception escaping your callback is discarded, not propagated — for the same libev-unwinding reason as the dispatch boundary above. Handle errors inside the callable.
 
 A worked periodic-timer program, driving the loop directly:
 
@@ -274,7 +274,7 @@ int main() {
 
 ## Inactivity timeouts: `with_timeout<Derived>`
 
-`with_timeout<Derived>` (`src/qb/io/async/io.h:194`) is a CRTP base that gives a class a resettable deadline. It is the mechanism behind session idle-timeouts, and it is the one timer here that measures *from the last activity* rather than from arming.
+`with_timeout<Derived>` (`src/qb/io/async/io.h:236`) is a CRTP base that gives a class a resettable deadline. It is the mechanism behind session idle-timeouts, and it is the one timer here that measures *from the last activity* rather than from arming.
 
 ```cpp
 // src: derived from qb/tests/io/system/async/timer-timeout.cpp (CountingTimer)
@@ -299,15 +299,15 @@ public:
 };
 ```
 
-- **Constructor.** `with_timeout(qb::duration timeout = std::chrono::seconds(3))` starts the timer when `timeout > 0`; a non-positive value leaves it disabled (`src/qb/io/async/io.h:204-209`).
-- **`updateTimeout()`** reads the loop's clock -- `ev_clock_now()`, the one its timers run on -- and records it as the last activity (`src/qb/io/async/io.h:218`). It does **not** re-arm the watcher — which is the point: you can call it on every byte received without touching the timer heap.
-- **The watcher fires, then re-arms itself if it was premature.** The internal handler computes `_last_activity - ev_clock_now() + _timeout`; if that is still positive, activity was more recent than the deadline, so it re-arms for exactly the remaining interval and your `on()` is *not* called (`src/qb/io/async/io.h:262-271`). One timer, no re-arming per byte, exact deadline semantics -- on the loop's clock, so a step of the time of day between the activity and the fire neither shortens the timeout nor lengthens it (Huly QB-1194). With no activity recorded the fire is the timeout itself, whatever armed it, and no clock is read (`src/qb/io/async/io.h:263`).
-- **`setTimeout(qb::duration)`** changes the period and restarts; `qb::duration::zero()` disables (`src/qb/io/async/io.h:230`). **`getTimeout()`** returns the configured period, zero when disabled (`src/qb/io/async/io.h:246`).
-- **Your handler receives an lvalue.** The base forwards with `Derived.on(event)` (`src/qb/io/async/io.h:266`), so implement `on(event::timer const&)` or `on(event::timer&)`. An `on(event::timer&&)` rvalue handler will not bind.
+- **Constructor.** `with_timeout(qb::duration timeout = std::chrono::seconds(3))` starts the timer when `timeout > 0`; a non-positive value leaves it disabled (`src/qb/io/async/io.h:246-251`).
+- **`updateTimeout()`** reads the loop's clock -- `ev_clock_now()`, the one its timers run on -- and records it as the last activity (`src/qb/io/async/io.h:260`). It does **not** re-arm the watcher — which is the point: you can call it on every byte received without touching the timer heap.
+- **The watcher fires, then re-arms itself if it was premature.** The internal handler computes `_last_activity - ev_clock_now() + _timeout`; if that is still positive, activity was more recent than the deadline, so it re-arms for exactly the remaining interval and your `on()` is *not* called (`src/qb/io/async/io.h:314-343`). One timer, no re-arming per byte, exact deadline semantics -- on the loop's clock, so a step of the time of day between the activity and the fire neither shortens the timeout nor lengthens it (Huly QB-1194). With no activity recorded the fire is the timeout itself, whatever armed it, and no clock is read (`src/qb/io/async/io.h:315`).
+- **`setTimeout(qb::duration)`** changes the period and restarts; `qb::duration::zero()` disables (`src/qb/io/async/io.h:272`). **`getTimeout()`** returns the configured period, zero when disabled (`src/qb/io/async/io.h:288`).
+- **Your handler receives an lvalue.** The base forwards with `Derived.on(event)` (`src/qb/io/async/io.h:322-338`), so implement `on(event::timer const&)` or `on(event::timer&)`. An `on(event::timer&&)` rvalue handler will not bind.
 
 ## Watching the filesystem
 
-`file_watcher<Derived>` (`src/qb/io/async/io.h:610`) and `directory_watcher<Derived>` (`src/qb/io/async/io.h:835`) wrap an `event::file` — a libev `ev::stat` watcher — to watch a path for attribute changes such as size or modification time.
+`file_watcher<Derived>` (`src/qb/io/async/io.h:682`) and `directory_watcher<Derived>` (`src/qb/io/async/io.h:934`) wrap an `event::file` — a libev `ev::stat` watcher — to watch a path for attribute changes such as size or modification time.
 
 ```cpp
 #include <qb/io/async.h>
@@ -336,14 +336,14 @@ public:
 };
 ```
 
-- **`start(std::filesystem::path const&, qb::duration interval = 100ms)`** begins watching (`src/qb/io/async/io.h:692`, `:860`). `interval` is the polling cadence **where the path is polled** — macOS, Windows, and a Linux path on a filesystem libev does not know to be local; there, shorter is more responsive and costs more CPU, and libev raises anything under ~0.107 s to that floor. On a local Linux filesystem inotify wakes the watcher at once and `interval` is unused. Either way the event is two `stat`s, never an inotify record ([the details](./gaps.md#file-io-is-watched-metadata-plus-a-blocking-read)).
-- **The watcher owns the path string.** `ev_stat` stores the path *pointer* without copying it, so `start()` copies the path into a member `std::string` that lives as long as the watcher (`src/qb/io/async/io.h:691-695`, member at `:784`). You may safely pass a temporary.
-- **`disconnect()`** stops the watcher (`src/qb/io/async/io.h:706`).
+- **`start(std::filesystem::path const&, qb::duration interval = 100ms)`** begins watching (`src/qb/io/async/io.h:764`, `:959`). `interval` is the polling cadence **where the path is polled** — macOS, Windows, and a Linux path on a filesystem libev does not know to be local; there, shorter is more responsive and costs more CPU, and libev raises anything under ~0.107 s to that floor. On a local Linux filesystem inotify wakes the watcher at once and `interval` is unused. Either way the event is two `stat`s, never an inotify record ([the details](./gaps.md#file-io-is-watched-metadata-plus-a-blocking-read)).
+- **The watcher owns the path string.** `ev_stat` stores the path *pointer* without copying it, so `start()` copies the path into a member `std::string` that lives as long as the watcher (`src/qb/io/async/io.h:763-767`, member at `:875`). You may safely pass a temporary.
+- **`disconnect()`** stops the watcher (`src/qb/io/async/io.h:778`).
 - **The payload** carries `attr` (the current `ev_statdata`) and `prev` (the previous snapshot), both members of the libev watcher (`src/qb/ev/ev.h:432-433`). `attr.st_nlink == 0` means the path is gone.
 
-The difference between the two: `file_watcher` also **reads and frames file content** (`do_read == true`, `src/qb/io/async/io.h:618`). When the watched file grows, its internal handler calls `read_all()` (`src/qb/io/async/io.h:732`), which loops `read()` → the active `IProtocol`'s `getMessageSize()`/`onMessage()` → `flush()` until the file is drained, enforcing `max_message_size()` on the way. `directory_watcher` (`do_read == false`) only forwards the notification. `async::file<Derived>` (`src/qb/io/async/file.h`) composes `file_watcher` with `transport::file`.
+The difference between the two: `file_watcher` also **reads and frames file content** (`do_read == true`, `src/qb/io/async/io.h:690`). When the watched file grows, its internal handler calls `read_all()` (`src/qb/io/async/io.h:811`), which loops `read()` → the active `IProtocol`'s `getMessageSize()`/`onMessage()` → `flush()` until the file is drained, enforcing `max_message_size()` on the way. `directory_watcher` (`do_read == false`) only forwards the notification. `async::file<Derived>` (`src/qb/io/async/file.h`) composes `file_watcher` with `transport::file`.
 
-The read inside `read_all()` is a **blocking** `sys::file::read`, and a size *decrease* on the watched path makes the handler `lseek` back to the start (`src/qb/io/async/io.h:808`). Both are capability limits rather than bugs, and both matter on a `VirtualCore` — see [What has no coroutine form](./gaps.md#file-io-is-watched-metadata-plus-a-blocking-read).
+The read inside `read_all()` is a **blocking** `sys::file::read`, and a size *decrease* on the watched path makes the handler `lseek` back to the start (`src/qb/io/async/io.h:907`). Both are capability limits rather than bugs, and both matter on a `VirtualCore` — see [What has no coroutine form](./gaps.md#file-io-is-watched-metadata-plus-a-blocking-read).
 
 ## The event vocabulary
 
@@ -364,7 +364,7 @@ The read inside `read_all()` is a **blocking** `sys::file::read`, and a size *de
 | `extracted` | Connection extracted from an I/O handler | — | — |
 | `dispose` | Component is about to be destroyed | — | — |
 
-<!-- src: qb/src/qb/io/async/event/disconnected.h:87, eof.h:57, eof.h:68, eos.h:69, file.h:70, handshake.h:49, io.h:52, pending_read.h:60, pending_write.h:66, signal.h:82, timer.h:64, timer.h:108, extracted.h:49, dispose.h:86 -->
+<!-- src: qb/src/qb/io/async/event/disconnected.h:93, eof.h:57, eof.h:68, eos.h:69, file.h:70, handshake.h:49, io.h:52, pending_read.h:60, pending_write.h:66, signal.h:82, timer.h:64, timer.h:108, extracted.h:49, dispose.h:86 -->
 
 ### Disconnect reason codes
 
@@ -373,11 +373,12 @@ The read inside `read_all()` is a **blocking** `sys::file::read`, and a size *de
 | Code | Named constant | Set by |
 |---|---|---|
 | `0` | `peer_closed` | normal shutdown — peer closed, or the local side closed cleanly |
-| `1` | `user_initiated` | `disconnect()` from application code — including `disconnect(0)`, which is remapped (`src/qb/io/async/io.h:1479`) |
+| `1` | `user_initiated` | `disconnect()` from application code — including `disconnect(0)`, which is remapped (`src/qb/io/async/io.h:1580`) |
 | `> 1` | *(application-defined)* | your code (`qbm-http` uses this range) |
 | `-1` | `protocol_error` | the protocol marked itself `not_ok()` |
 | `-2` | `message_too_large` | `getMessageSize()` reported more than `max_message_size()`, or more than the bytes actually buffered |
 | `-3` | `buffer_overflow` | a read or write buffer would exceed its configured cap |
+| `-4` | `handler_error` | an exception escaped one of the connection's handlers that qb-io dispatched (`on(message)` through its protocol, `on(pending_read)`, `on(eof)`, `on(pending_write)`, `on(eos)`, its own `with_timeout` timer, its server's `on(Session&)` hook) -- logged at WARN with its `what()`, the connection ended as by a `disconnect()` with this reason; it terminated the process before Huly QB-1283. A datagram object is not ended: it drops that datagram |
 
 ```cpp
 void on(qb::io::async::event::disconnected &&ev) {
@@ -386,6 +387,7 @@ void on(qb::io::async::event::disconnected &&ev) {
         case R::peer_closed:       /* normal */    break;
         case R::protocol_error:    /* bad frame */ break;
         case R::message_too_large: /* DoS guard */ break;
+        case R::handler_error:     /* a handler threw: logged with its what() */ break;
         default:
             if (ev.error_code)
                 std::cerr << "system error: " << ev.error_code.message() << '\n';
@@ -393,7 +395,7 @@ void on(qb::io::async::event::disconnected &&ev) {
 }
 ```
 
-`error_code` is populated only when a real system error was captured — `disconnected::with_error(reason, errno)` builds it from `std::system_category()` (`src/qb/io/async/event/disconnected.h:116`). A protocol-initiated graceful close reports **no** system error, deliberately, so a stale `errno` from an earlier non-fatal write is not surfaced as a failure (`src/qb/io/async/io.h:4123-4131`).
+`error_code` is populated only when a real system error was captured — `disconnected::with_error(reason, errno)` builds it from `std::system_category()` (`src/qb/io/async/event/disconnected.h:124`). A protocol-initiated graceful close reports **no** system error, deliberately, so a stale `errno` from an earlier non-fatal write is not surfaced as a failure (`src/qb/io/async/io.h:4301-4309`).
 
 ### Handler signatures, and the one that fails silently
 
@@ -409,22 +411,22 @@ The same silence has a second cause: **access**. The concept reads a requires-ex
 
 | Accessor | Reports | Declared |
 |---|---|---|
-| `nb_invoked_event()` | events invoked during the most recent `run()` — reset at the start of each call | `listener.h:1672` |
-| `total_events_processed()` | cumulative events since the listener was created; never reset | `listener.h:1714` |
-| `size()` | watchers currently registered | `listener.h:1725` |
-| `has_deferred()` | whether any `defer()` callback is still queued | `listener.h:1739` |
+| `nb_invoked_event()` | events invoked during the most recent `run()` — reset at the start of each call | `listener.h:1697` |
+| `total_events_processed()` | cumulative events since the listener was created; never reset | `listener.h:1739` |
+| `size()` | watchers currently registered | `listener.h:1750` |
+| `has_deferred()` | whether any `defer()` callback is still queued | `listener.h:1764` |
 | `backend()` | the libev backend actually in use, as an `EVBACKEND_*` value | `listener.h:1104` |
 | `backend_name(b)` | that value as a human-readable string | `listener.h:1116` |
-| `has_coro_scheduler()` | whether the coroutine scheduler has been created yet | `listener.h:1897` |
-| `dispatch_timing()` | the timed watcher dispatches — count, total, last, max, recent worst — once `set_dispatch_timing(true)` was called; zero otherwise | `listener.h:2010` |
+| `has_coro_scheduler()` | whether the coroutine scheduler has been created yet | `listener.h:1922` |
+| `dispatch_timing()` | the timed watcher dispatches — count, total, last, max, recent worst — once `set_dispatch_timing(true)` was called; zero otherwise | `listener.h:2035` |
 
-Both counters include deferred callbacks and coroutine resumes, not just libev watchers: `run()` adds this turn's count to each once, at its end (`src/qb/io/async/listener.h:1504`, `:1534-1537`).
+Both counters include deferred callbacks and coroutine resumes, not just libev watchers: `run()` adds this turn's count to each once, at its end (`src/qb/io/async/listener.h:1529`, `:1559-1562`).
 
 **How long the dispatch takes** is the one figure a listener measures only when asked (Huly QB-165). `set_dispatch_timing(true)` hands libev, in place of its own `ev_invoke_pending`, a function that reads the monotonic clock around it, so each libev iteration's watcher callbacks — sockets, timers, signals, the cross-thread wake — become one timed span; `dispatch_timing()` returns them as a `qb::TimingStats`: count, total, last, max, and `recent_max`, the longest of the last one to two seconds — where a callback that blocks the loop shows. Off, libev calls its own dispatch through the same function pointer, so the option costs nothing; turning it off keeps what was recorded. The deferred callbacks and coroutine resumes `run()` drains after the dispatch are not part of the span. Under qb-core the core's whole pass is the better gauge: `CoreInitializer::setPassTiming()` ([engine](../4_qb_core/engine.md#counting-what-a-core-has-done)).
 
 ## Pitfalls
 
-- **`init()` does not reset anything.** It is a no-op by design (`src/qb/io/async/listener.h:2142`). For a clean loop — tests, restarts — call `listener::current.clear()`.
+- **`init()` does not reset anything.** It is a no-op by design (`src/qb/io/async/listener.h:2167`). For a clean loop — tests, restarts — call `listener::current.clear()`.
 - **`callback(func)` runs `func` inline.** So does `callback(func, d)` with `d <= 0`. If a handler must continue *after it unwinds* — above all if it must destroy or replace the object it is running on — that is `defer()`, not `callback()`, and not `callback(func, 1ms)`.
 - **Timer callbacks swallow exceptions.** `Timeout` and `ScopedTimeout` wrap the callable in `catch (...)`; so does the deferred drain, and so does the watcher dispatch boundary. Errors that escape your callable are logged at most, never propagated.
 - **`run_sync` / `run_for` block the thread that calls them.** Legitimate in a `main()`, a test or a CLI; a defect inside an actor handler, where the thread is the `VirtualCore` and the framework's guard does not fire. See [the rule above](#the-rule).

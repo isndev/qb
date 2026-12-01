@@ -16,7 +16,7 @@
  * quic-handshake.cpp` proves the happy-path loopback handshake end-to-end. What neither covers — and
  * what this file targets — are the `endpoint`'s own *event-loop body* branches that only execute when
  * a REAL libngtcp2 backend produces real packets/timeouts AND the framework's libev watchers actually
- * fire (`endpoint.h:176-189,207-272,697-742`):
+ * fire (`endpoint.h:593-619,689-814,1688-1740`):
  *
  *   - the `on(event::io)` EV_READ receive loop bounded by `settings.udp_rx_batch_size` — the
  *     budget-limited datagram drain (the live handshake leaves the budget unlimited, so the
@@ -110,7 +110,7 @@ establish_loopback(Server &server, Client &client, std::vector<std::string> cons
 /**
  * @test A tiny udp_rx_batch_size still delivers a multi-packet payload across several poll cycles
  * @brief `on(event::io)` reads at most `settings.udp_rx_batch_size` datagrams per EV_READ wakeup
- *        (endpoint.h:701-727). With the budget pinned to 1 on the server, a client payload that the
+ *        (endpoint.h:1692-1733). With the budget pinned to 1 on the server, a client payload that the
  *        backend fragments across multiple QUIC packets cannot all be consumed in a single readable
  *        wakeup — the loop hits the `budget-- > 0` ceiling and yields, and the framework re-arms
  *        EV_READ so the remainder is drained on subsequent wakeups. Driving a payload to the server
@@ -155,10 +155,10 @@ TEST(QuicEndpointLoop, RxBatchBudgetDeliversMultiPacketPayloadAcrossPolls) {
 /**
  * @test A tiny udp_tx_batch_size still flushes a large response across several poll cycles
  * @brief `flush_udp_packets` sends at most `settings.udp_tx_batch_size` datagrams per call before
- *        leaving the remainder queued for the next EV_WRITE/poll (endpoint.h:207-234). With the budget
+ *        leaving the remainder queued for the next EV_WRITE/poll (endpoint.h:689-736). With the budget
  *        pinned to 1 on the server, a large server-initiated payload cannot drain in a single flush:
  *        `drain_backend_packets` must observe the still-non-empty pending queue, arm EV_WRITE
- *        (endpoint.h:265-271), and the subsequent writable wakeups must flush the rest. The client
+ *        (endpoint.h:808-811), and the subsequent writable wakeups must flush the rest. The client
  *        receiving the whole payload proves the throttled multi-poll flush over the REAL socket (the
  *        unit test only throttles the mock backend; here the bytes travel a live loopback datagram
  *        path and the EV_WRITE re-arm is genuinely taken).
@@ -217,7 +217,7 @@ TEST(QuicEndpointLoop, TxBatchBudgetFlushesLargePayloadAcrossPolls) {
 /**
  * @test The endpoint's timer watcher tears down an idle connection without any inbound packet
  * @brief `arm_timer` programs the libev timer from `backend::next_timeout()` and `on(event::timer&)`
- *        feeds `backend::on_timeout(now)` (endpoint.h:176-189,735-742). With a very short idle_timeout
+ *        feeds `backend::on_timeout(now)` (endpoint.h:593-619,1481-1496). With a very short idle_timeout
  *        on the client and the server then stopped (no more packets ever arrive), the ONLY thing that
  *        can close the client is its own timer firing: the connection must transition to `closed`
  *        purely through the timer path. This is the one teardown the packet-driven tests never reach
@@ -307,7 +307,7 @@ TEST(QuicEndpointLoop, ReconnectAfterCloseRearmsIoWatcherOnNewSocket) {
 
 /**
  * @test Destroying a still-connected live endpoint closes it and drops its watchers cleanly
- * @brief The endpoint destructor runs `close()` then `unregister_watchers()` (endpoint.h:393-396). The
+ * @brief The endpoint destructor runs `close()` then `unregister_watchers()` (endpoint.h:1065-1071). The
  *        unit-tier ListenerClearDoesNotDangleEndpointWatchers proves this for a MOCK-backed endpoint
  *        torn down by an explicit listener clear; here a NATIVE-backed client is brought to `connected`
  *        over the live loopback and then destroyed while still open, so the destructor's close() runs
@@ -541,6 +541,120 @@ TEST(QuicEndpointLoop, CreditBlockedStreamLeavesTheWriterIdle) {
     EXPECT_TRUE(pump_until([&] { return server.received.size() == payload.size(); }, std::chrono::seconds(5)))
         << "credit must resume the stream";
     EXPECT_EQ(server.received, payload);
+
+    client.close();
+    server.close();
+    qb::io::async::listener::current.clear();
+}
+
+namespace quic_endpoint_loop_credit_test {
+
+/// A stream session whose protocol ends it at its first 4-byte frame: it answers "ack!" and closes after delivering
+/// it (close_after_deliver()). Installed on stream 0 only; the sessions of the other streams have no protocol and hold
+/// what they are fed, unread -- never given back.
+class EndingSession : public qb::io::use<EndingSession>::quic::session {
+public:
+    using Base = qb::io::use<EndingSession>::quic::session;
+    using Base::Base;
+
+    struct frame {};
+
+    void
+    on(frame &&) {
+        publish("ack!", std::size_t{4});
+        close_after_deliver();
+    }
+};
+
+class EndingProtocol : public qb::io::async::AProtocol<EndingSession> {
+public:
+    explicit EndingProtocol(EndingSession &session) noexcept
+        : AProtocol(session) {}
+
+    std::size_t
+    getMessageSize() noexcept final {
+        return _io.pendingRead() >= 4 ? 4 : 0;
+    }
+    void
+    onMessage(std::size_t) final {
+        _io.on(EndingSession::frame{});
+    }
+    void
+    reset() noexcept final {}
+};
+
+class GivingBackServer : public qb::io::async::quic::server<GivingBackServer, EndingSession> {
+public:
+    std::uint64_t connection_id = 0;
+    std::uint64_t held          = 0; ///< what the sessions of the other streams were fed: held, never read
+
+    void
+    on(qb::io::async::quic::event::connected const &ev) {
+        connection_id = ev.connection_id;
+    }
+    void
+    on(EndingSession &session) {
+        if (session.id() == 0)
+            session.switch_protocol<EndingProtocol>(session);
+    }
+    void
+    on(qb::io::async::quic::event::stream_data const &ev) {
+        if (ev.id != 0)
+            held += ev.payload.size();
+    }
+};
+
+} // namespace quic_endpoint_loop_credit_test
+
+/**
+ * @test What a stream brings after its session ended is given back over ngtcp2: the connection's window is not lost
+ * @brief Huly QB-1283 (review 4, M1; review 5 asked for it over the native backend): the server's session on stream 0
+ *        ends by its own protocol at its first frame -- "ack!", then its stream finished -- while the client goes on
+ *        sending more than the stream's and the connection's initial windows on it. The server drops what follows,
+ *        stops the stream (the client hears it closed) and forgets it once that stop has closed it. ngtcp2 credits
+ *        only what it never delivered: every byte it delivered for stream 0 is the server's to give back. The proof
+ *        is a second stream whose session holds everything, unread: it carries nearly the connection's whole initial
+ *        window, which it can only when what stream 0 delivered was given back -- without, the connection stalls.
+ */
+TEST(QuicEndpointLoop, WhatAStreamBringsAfterItsSessionEndedIsGivenBackToTheConnection) {
+    ASSERT_TRUE(require_ssl_files()) << "QUIC build ships its TLS certs; their absence is a packaging regression";
+    qb::io::async::init();
+
+    // ngtcp2 sends MAX_DATA only once what was given back passes a quarter of the connection's window (its
+    // conn_should_send_max_data()), and the client sends stream 0 a few packets before the stop reaches it -- 3.5 KB
+    // measured, a 16 KiB window's quarter never passed: the window is 2 KiB, whose quarter one packet of stream 0 passes.
+    constexpr std::uint64_t stream_window     = 32 * 1024;
+    constexpr std::uint64_t connection_window = 2 * 1024;
+    qb::io::quic::settings  server_settings;
+    server_settings.max_stream_data_bidi_remote = stream_window;
+    server_settings.connection_recv_window      = connection_window;
+
+    quic_endpoint_loop_credit_test::GivingBackServer server;
+    CallbackQuicClient                               client;
+    server.set_settings(server_settings);
+    establish_loopback(server, client);
+    ASSERT_TRUE(pump_until([&] { return server.connection_id != 0; }, std::chrono::seconds(5)));
+
+    // Its first frame ends the session; the rest is more than both windows.
+    const std::string ended = "bye!" + std::string(96 * 1024, 'e');
+    auto              first = client.open_bidirectional_stream();
+    ASSERT_EQ(first.id(), 0u);
+    client.send_stream_data(first.id(), std::string_view{ended});
+    EXPECT_TRUE(pump_until([&] { return client.stream_closed >= 1; }, std::chrono::seconds(5)))
+        << "the server never stopped the stream whose session ended";
+    EXPECT_TRUE(pump_until([&] { return !server.is_ended_stream(server.connection_id, first.id()); }, std::chrono::seconds(5)))
+        << "the server still remembers the stream as ended once it closed";
+    EXPECT_EQ(server.stream_session(server.connection_id, first.id()), nullptr);
+
+    // A held stream: nothing of it is read, so nothing of it is given back. It fits in the connection's initial window
+    // only once what stream 0 delivered was given back.
+    const std::string held(connection_window - 256, 'h');
+    auto              second = client.open_bidirectional_stream();
+    client.send_stream_data(second.id(), std::string_view{held});
+    EXPECT_TRUE(pump_until([&] { return server.held == held.size(); }, std::chrono::seconds(5)))
+        << "the connection stalled at " << server.held << " of " << held.size()
+        << " bytes: what stream 0 delivered after its session ended was never given back";
+    EXPECT_EQ(server.held, held.size());
 
     client.close();
     server.close();

@@ -179,15 +179,16 @@ public:
     }
 
     template <typename Session>
-    void
+    auto
     drain(Session &session, std::size_t &sent) {
-        drain_stream_output(session, [&sent](std::uint64_t, std::uint64_t, std::span<const std::byte> data, bool) { sent += data.size(); });
+        return drain_stream_output(session,
+                                   [&sent](std::uint64_t, std::uint64_t, std::span<const std::byte> data, bool) { sent += data.size(); });
     }
 
     template <typename Session, typename Send>
-    void
+    auto
     drain_with(Session &session, Send &&send) {
-        drain_stream_output(session, std::forward<Send>(send));
+        return drain_stream_output(session, std::forward<Send>(send));
     }
 };
 

@@ -254,6 +254,7 @@ Disconnection reasons are typed by `qb::io::async::event::disconnect_reason` (`q
 | `protocol_error` | `-1` | The protocol marked itself `not_ok()`. |
 | `message_too_large` | `-2` | DoS guard: an incoming message exceeded `max_message_size()`. |
 | `buffer_overflow` | `-3` | DoS guard: a read or write buffer exceeded its configured maximum. |
+| `handler_error` | `-4` | An exception escaped one of the connection's handlers that qb-io dispatched -- `on(message)` through its protocol, `on(pending_read)`, `on(eof)`, `on(pending_write)`, `on(eos)`, its own `with_timeout` timer, its server's `on(Session&)` hook; logged with its `what()`, the connection ended as by a `disconnect()` with this reason (Huly QB-1283). A datagram object is not ended: it drops that datagram. |
 
 Positive codes are available for application-specific use; the standard meaning of `0`/`1` shown above holds only at the qb-io transport layer, and a module may reassign them within its own context. (For example, `qbm-http`'s `DisconnectedReason` enum uses `0`–`5`: `ByUser = 0`, `ByTimeout = 1`, `ResponseTransmitted = 2`, `ServerError = 3`, `ByProtocolError = 4`, `Undefined = 5`.)
 

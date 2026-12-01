@@ -33,6 +33,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -48,6 +49,13 @@ namespace {
 // In-memory probe session: in()/out() are plain pipes; lifecycle callbacks are
 // counted so process_input()'s dispatch can be observed deterministically.
 // ---------------------------------------------------------------------------
+/// Which of the probe's handlers throws, after counting (Huly QB-1283).
+enum class throws_in { nothing, message, pending_read, eof };
+
+struct probe_threw : std::runtime_error {
+    using std::runtime_error::runtime_error;
+};
+
 class BufferedProbe : public qb::io::async::buffered_io<BufferedProbe> {
     qb::allocator::pipe<char> _in;
     qb::allocator::pipe<char> _out;
@@ -116,14 +124,20 @@ public:
         reset_buffered_io_state();
     }
 
+    throws_in throw_in = throws_in::nothing; ///< Huly QB-1283: the handler it names throws, after counting
+
     void
-    on(qb::io::async::event::pending_read &&event) noexcept {
+    on(qb::io::async::event::pending_read &&event) {
         ++pending_read_events;
         last_pending_read = event.bytes;
+        if (throw_in == throws_in::pending_read)
+            throw probe_threw("buffered: on(pending_read) threw");
     }
     void
-    on(qb::io::async::event::eof &&) noexcept {
+    on(qb::io::async::event::eof &&) {
         ++eof_events;
+        if (throw_in == throws_in::eof)
+            throw probe_threw("buffered: on(eof) threw");
     }
     void
     on(qb::io::async::event::disconnected &&event) noexcept {
@@ -158,6 +172,32 @@ public:
             _io.publish(std::string_view{"reply"});
             _io.close_after_deliver();
         }
+    }
+    void
+    reset() noexcept final {}
+};
+
+// Fixed 4-byte frames; the frame "boom" makes the handler throw when the probe asks it to, and each frame may be
+// answered first (Huly QB-1283).
+class ThrowingFrameProtocol : public qb::io::async::AProtocol<BufferedProbe> {
+    bool _reply;
+
+public:
+    explicit ThrowingFrameProtocol(BufferedProbe &io, bool reply = false) noexcept
+        : AProtocol(io)
+        , _reply(reply) {}
+
+    std::size_t
+    getMessageSize() noexcept final {
+        return _io.pendingRead() >= 4u ? 4u : 0u;
+    }
+    void
+    onMessage(std::size_t size) final {
+        _io.messages.emplace_back(_io.in().begin(), size);
+        if (_reply)
+            _io.publish(std::string_view{"pong"});
+        if (_io.throw_in == throws_in::message && _io.messages.back() == "boom")
+            throw probe_threw("buffered: on(message) threw");
     }
     void
     reset() noexcept final {}
@@ -1583,4 +1623,74 @@ TEST(BufferedIoSession, AHandlerThatResetsItsStateThenProcessesAgainIsNotDispatc
 
 TEST(BufferedIoSession, AHandlerThatResetsItsStateThenProcessesAgainUnderAPassIsNotDispatchedUnderItsOwnDispatch) {
     EXPECT_TRUE(a_reset_component_is_not_dispatched_under_its_own_dispatch(&buffered_reset_then_process_again_under_a_pass));
+}
+
+// =============================================================================
+// Huly QB-1283 -- a handler that throws ends the object with `handler_error`; it terminated the process
+// =============================================================================
+//
+// `process_input()` is `noexcept` and called the protocol's `onMessage()` -- itself `noexcept` -- and the probe's
+// `on(pending_read)` / `on(eof)` under it. Now it contains what they throw: logged, the object disconnected with
+// `handler_error`, the message that threw flushed, and the result says whether output is left to drain -- what the
+// QUIC io_handler reads to dispose of the stream -- as for a `disconnect()` the handler made.
+
+namespace {
+constexpr int kHandlerError = static_cast<int>(qb::io::async::event::disconnect_reason::handler_error);
+} // namespace
+
+TEST(BufferedIoSession, AMessageHandlerThatThrowsEndsTheObjectWithHandlerError) {
+    {
+        BufferedProbe session;
+        ASSERT_NE(session.switch_protocol<ThrowingFrameProtocol>(session), nullptr);
+        session.throw_in = throws_in::message;
+        session.append("okayboomnext");
+
+        EXPECT_FALSE(session.process_input()) << "nothing left to drain: the caller disposes of it";
+        EXPECT_EQ(session.messages, (std::vector<std::string>{"okay", "boom"})) << "a message after the one that threw was dispatched";
+        EXPECT_EQ(session.messages_processed(), 1u) << "the message that threw was counted as processed";
+        EXPECT_EQ(session.disconnection_reason(), kHandlerError);
+        EXPECT_EQ(session.pendingRead(), 4u) << "the message that threw was not flushed, or the one after it was";
+        EXPECT_FALSE(session.process_input()) << "an ended object processes nothing";
+    }
+    {
+        BufferedProbe session;
+        ASSERT_NE(session.switch_protocol<ThrowingFrameProtocol>(session, true), nullptr); // replies "pong"
+        session.throw_in = throws_in::message;
+        session.append("pingboom");
+
+        EXPECT_TRUE(session.process_input()) << "what was published before the throw is left to drain";
+        EXPECT_EQ(session.pendingWrite(), 8u);
+        EXPECT_EQ(session.disconnection_reason(), kHandlerError);
+    }
+}
+
+TEST(BufferedIoSession, APendingReadOrEofHandlerThatThrowsEndsTheObjectWithHandlerError) {
+    {
+        BufferedProbe session; // no protocol: the raw passthrough's on(pending_read)
+        session.throw_in = throws_in::pending_read;
+        session.append("raw");
+        EXPECT_FALSE(session.process_input());
+        EXPECT_EQ(session.pending_read_events, 1u);
+        EXPECT_EQ(session.disconnection_reason(), kHandlerError);
+    }
+    for (const auto which : {throws_in::pending_read, throws_in::eof}) {
+        SCOPED_TRACE(which == throws_in::pending_read ? "on(pending_read)" : "on(eof)");
+        BufferedProbe session;
+        ASSERT_NE(session.switch_protocol<ThrowingFrameProtocol>(session), nullptr);
+        session.throw_in = which;
+        session.append(which == throws_in::pending_read ? "abcdZ" : "abcd");
+
+        EXPECT_FALSE(session.process_input());
+        EXPECT_EQ(session.messages, (std::vector<std::string>{"abcd"}));
+        EXPECT_EQ(which == throws_in::pending_read ? session.pending_read_events : session.eof_events, 1u);
+        EXPECT_EQ(session.disconnection_reason(), kHandlerError);
+    }
+    {
+        BufferedProbe session; // a disconnect() the eof handler does not make: answered as before
+        ASSERT_NE(session.switch_protocol<ThrowingFrameProtocol>(session), nullptr);
+        session.append("abcd");
+        EXPECT_TRUE(session.process_input());
+        EXPECT_EQ(session.eof_events, 1u);
+        EXPECT_EQ(session.disconnection_reason(), 0);
+    }
 }
