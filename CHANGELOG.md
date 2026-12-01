@@ -953,6 +953,43 @@ policy.
 
 ### Fixed
 
+- **What concerns one datagram no longer ends a UDP object, and a datagram is read whole or dropped, never truncated
+  (Huly QB-1284).** A UDP object -- `udp::server`, `udp::client`, any component on `transport::udp` -- serves every peer
+  through one socket, and several conditions that concern ONE datagram ended it (`event::disconnected`) or handed over a
+  datagram that was not whole. A read took 65507 octets, IPv4's largest payload, where an IPv6 datagram carries up to
+  65527: one past 65507 was truncated in silence on Linux and macOS, and refused on Windows (`WSAEMSGSIZE`), which ended
+  the object -- any IPv6 sender ended a qb UDP server with one datagram. A datagram longer than the room under
+  `max_read_buffer_size()` was dropped by the transport, and then the object ended with `buffer_overflow`: the cap set
+  to protect it was the way to end it. A send its destination refuses -- unreachable, of another family, an AF_UNIX peer
+  gone (`ENOENT`), a firewall's `EPERM` -- ended the object for every other peer. On Windows `udp::socket::init()`
+  turned off one of the two ICMP reports a UDP socket delivers in place of a datagram (`SIO_UDP_CONNRESET`, a port
+  unreachable) but not the other (`SIO_UDP_NETRESET`, a time to live expired, on by default), and a `udp::socket` made
+  from an `io::socket` turned off neither: the report of an earlier send ended the object. Now a read takes up to
+  `udp::socket::MaxReceivedDatagramSize` (new, 65527, the largest UDP payload) and one octet past it, to tell a longer
+  datagram -- an AF_UNIX one, an IPv6 jumbogram -- apart; such a datagram, one longer than the room under the cap, and
+  what the system reports of one datagram -- on Windows `WSAEMSGSIZE`, `WSAECONNRESET`, `WSAENETRESET`; on POSIX a
+  connected socket's reports of an earlier send, `ECONNREFUSED` and its kin -- are taken off the socket and dropped, the
+  read answering `qb::io::ErrDatagramDropped` (new, `-3`); the async components serve that dispatch -- its answers
+  written in the same pass -- and read on at the next readiness. A send the system refuses for its datagram -- its size,
+  its destination (a port 0 on Linux, a broadcast the socket may not send, an AF_UNIX peer unnamed or gone among them),
+  the network, an ICMP report -- retires that datagram, `write()` answering `ErrDatagramDropped`, and the queue goes on;
+  a failure of the socket itself still ends the object. `transport::udp::dropped_reads()` and `dropped_writes()` (new)
+  count what was dropped each way. An empty destination names no address (`socket::sendto()`): a connected socket sends
+  to its peer, where the empty address was refused. A connected socket answers what it read on every system:
+  `udp::socket::write()` sends a datagram named to its peer unnamed when the system refuses a destination named to a
+  connected socket (`EISCONN`, macOS and the BSDs), where the first answer ended the object. `udp::socket::init()` and the conversions from `io::socket` turn
+  both Windows reports off. `getSource()` is the last DELIVERED datagram's sender: neither a dropped datagram nor a read
+  that would block moves it -- `socket::recvfrom()` set the endpoint's length from a length the kernel never wrote,
+  `sizeof(endpoint)`, and `udp::identity`'s hash and equality read past the address. For a caller of
+  `transport::udp::read()` or `write()`: a datagram longer than the room under the cap reads `ErrDatagramDropped`, no
+  longer `ErrBufferLimitExceeded`, which a read still answers when the buffer already holds more than the cap;
+  `MaxDatagramSize` keeps 65507, the largest datagram `transport::udp` sends. The async components' branches are
+  compiled for datagram transports only: a stream's read and write paths are unchanged. 17 cases pin it
+  (`qb-io-test-system-datagram-own-errors`: fourteen run on Linux, fourteen on Windows, twelve on macOS -- the AF_UNIX
+  ones are Linux's, the ICMP ones Windows'), and `transport-datagram`'s oversized read reads the new answer -- each red
+  on the tree before it, or held by a mutant of the change, on Linux and on Windows; the connected socket's answer on
+  macOS, the one system that refused it.
+
 - **A handler that throws no longer terminates the process: the connection it belongs to ends, with
   `disconnect_reason::handler_error`, and an object that serves many peers drops what the throw concerned and goes on
   (Huly QB-1283).** `IProtocol::onMessage()`, `AProtocol::onMessage()` and the shipped protocols' overrides were
