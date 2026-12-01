@@ -217,6 +217,9 @@ public:
      * @param to The destination `qb::io::endpoint`.
      * @return Number of bytes actually sent. For UDP, this is usually `len` on success.
      *         Returns a negative value on error.
+     * @details A socket connected to a peer -- one made from a connected `io::socket` -- sends a datagram named to that
+     *          peer, an answer to what it read, on every system: macOS and the BSDs refuse a destination named to a
+     *          connected socket (`EISCONN`), so it goes there unnamed. An empty `to` names no address (Huly QB-1284).
      * @see qb::io::socket::sendto(const void*, int, const endpoint&, int)
      */
     int write(const void *data, std::size_t len, qb::io::endpoint const &to) const noexcept;

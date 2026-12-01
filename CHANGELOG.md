@@ -975,17 +975,20 @@ policy.
   the network, an ICMP report -- retires that datagram, `write()` answering `ErrDatagramDropped`, and the queue goes on;
   a failure of the socket itself still ends the object. `transport::udp::dropped_reads()` and `dropped_writes()` (new)
   count what was dropped each way. An empty destination names no address (`socket::sendto()`): a connected socket sends
-  to its peer, where the empty address was refused. `udp::socket::init()` and the conversions from `io::socket` turn
+  to its peer, where the empty address was refused. A connected socket answers what it read on every system:
+  `udp::socket::write()` sends a datagram named to its peer unnamed when the system refuses a destination named to a
+  connected socket (`EISCONN`, macOS and the BSDs), where the first answer ended the object. `udp::socket::init()` and the conversions from `io::socket` turn
   both Windows reports off. `getSource()` is the last DELIVERED datagram's sender: neither a dropped datagram nor a read
   that would block moves it -- `socket::recvfrom()` set the endpoint's length from a length the kernel never wrote,
   `sizeof(endpoint)`, and `udp::identity`'s hash and equality read past the address. For a caller of
   `transport::udp::read()` or `write()`: a datagram longer than the room under the cap reads `ErrDatagramDropped`, no
   longer `ErrBufferLimitExceeded`, which a read still answers when the buffer already holds more than the cap;
   `MaxDatagramSize` keeps 65507, the largest datagram `transport::udp` sends. The async components' branches are
-  compiled for datagram transports only: a stream's read and write paths are unchanged. 15 cases pin it
-  (`qb-io-test-system-datagram-own-errors`: twelve run on Linux, twelve on Windows, ten on macOS -- the AF_UNIX ones are
-  Linux's, the ICMP ones Windows'), and `transport-datagram`'s oversized read reads the new answer -- each red on the
-  tree before it, or held by a mutant of the change, on Linux and on Windows.
+  compiled for datagram transports only: a stream's read and write paths are unchanged. 17 cases pin it
+  (`qb-io-test-system-datagram-own-errors`: fourteen run on Linux, fourteen on Windows, twelve on macOS -- the AF_UNIX
+  ones are Linux's, the ICMP ones Windows'), and `transport-datagram`'s oversized read reads the new answer -- each red
+  on the tree before it, or held by a mutant of the change, on Linux and on Windows; the connected socket's answer on
+  macOS, the one system that refused it.
 
 - **A handler that throws no longer terminates the process: the connection it belongs to ends, with
   `disconnect_reason::handler_error`, and an object that serves many peers drops what the throw concerned and goes on

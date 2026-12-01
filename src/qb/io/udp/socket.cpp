@@ -24,6 +24,7 @@
  */
 
 #include <qb/io/udp/socket.h>
+#include <cerrno>
 #include <charconv>
 #include <limits>
 #include <cstring>
@@ -45,6 +46,26 @@ clamp_io_len(std::size_t len) noexcept {
     constexpr auto kMax = static_cast<std::size_t>(std::numeric_limits<int>::max());
     return static_cast<int>(len > kMax ? kMax : len);
 }
+
+#if !defined(_WIN32)
+// Whether `to` names `peer`: the same family, address and port -- and IPv6 scope --, or the same address byte for byte
+// in another family (an AF_UNIX path). Never the whole sockaddr compared: getpeername() and recvfrom() fill the same
+// fields, but neither promises the rest of one (sin6_flowinfo, the padding).
+[[nodiscard]] bool
+names_peer(const qb::io::endpoint &peer, const qb::io::endpoint &to) noexcept {
+    if (!peer.len() || peer.af() != to.af())
+        return false;
+    switch (to.af()) {
+        case AF_INET:
+            return peer.in4_.sin_port == to.in4_.sin_port && peer.in4_.sin_addr.s_addr == to.in4_.sin_addr.s_addr;
+        case AF_INET6:
+            return peer.in6_.sin6_port == to.in6_.sin6_port && peer.in6_.sin6_scope_id == to.in6_.sin6_scope_id
+                   && std::memcmp(&peer.in6_.sin6_addr, &to.in6_.sin6_addr, sizeof(in6_addr)) == 0;
+        default:
+            return peer.len() == to.len() && std::memcmp(&peer.sa_, &to.sa_, static_cast<std::size_t>(to.len())) == 0;
+    }
+}
+#endif
 
 // Resolves an interface specification (numeric index or name like "eth0") to
 // an interface index in a noexcept-safe way. The previous implementation used
@@ -186,7 +207,18 @@ socket::try_read(void *dest, std::size_t len, qb::io::endpoint &peer) const noex
 
 int
 socket::write(const void *data, std::size_t len, qb::io::endpoint const &to) const noexcept {
-    return sendto(data, clamp_io_len(len), to);
+    const int ret = sendto(data, clamp_io_len(len), to);
+#if !defined(_WIN32)
+    // A CONNECTED socket of macOS or a BSD refuses any destination named, its own peer's too (EISCONN), where Linux and
+    // Windows send to the one named. A datagram to that peer -- an answer to what this socket read, whose source is its
+    // peer -- goes to it unnamed; one named to another destination stays refused (Huly QB-1284).
+    if (ret < 0 && errno == EISCONN && to.len()) {
+        if (names_peer(peer_endpoint(), to))
+            return sendto(data, clamp_io_len(len), qb::io::endpoint{});
+        errno = EISCONN; // getpeername() may have moved it: the refusal reported is the send's
+    }
+#endif
+    return ret;
 }
 
 int

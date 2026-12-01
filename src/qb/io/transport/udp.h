@@ -354,8 +354,9 @@ private:
         // answers ENOENT (its path removed) or ECONNREFUSED (no socket bound there any more; on IP, an ICMP report),
         // ENOTDIR, ELOOP, ENAMETOOLONG and EPROTOTYPE one that never was a datagram socket's -- the peer that sent the last
         // datagram exited, say -- and ENOTCONN or EDESTADDRREQ no destination at all (an AF_UNIX sender that bound nothing,
-        // a reply target never set). EISCONN: a destination named to a connected socket that refuses one (macOS). EPIPE
-        // is not one: this socket's own shutdown answers it as an AF_UNIX peer's does, told apart by nothing.
+        // a reply target never set). EISCONN: a destination other than its peer named to a connected socket of macOS or a
+        // BSD (`udp::socket::write()` sends one named to that peer unnamed). EPIPE is not one: this socket's own shutdown
+        // answers it as an AF_UNIX peer's does, told apart by nothing.
         switch (error) {
             case EMSGSIZE:
             case EHOSTUNREACH:

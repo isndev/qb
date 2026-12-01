@@ -393,10 +393,11 @@ TEST(UdpDatagramOwnErrors, AConnectedSocketsReportOfAnEarlierSendIsDropped) {
     EXPECT_EQ(first, qb::io::ErrDatagramDropped) << "a connected socket's report of an earlier send is not the socket's";
     EXPECT_EQ(receiver.dropped_reads(), 1u);
 }
+#endif
 
 // A connected socket -- one converted from a generic socket -- sends a datagram whose destination was never set to its
-// peer: an empty destination names no address. Red before: it was passed as an address of length 0, refused (EINVAL on
-// Linux and macOS). Windows ignores the destination of a connected socket: there it held before.
+// peer: an empty destination names no address. Red before on Linux and macOS: it was passed as an address of length 0,
+// refused (EINVAL).
 TEST(UdpDatagramOwnErrors, AConnectedSocketSendsToItsPeerWhenNoDestinationIsSet) {
     qb::io::transport::udp peer;
     ASSERT_NO_FATAL_FAILURE(open_receiver(peer));
@@ -409,7 +410,29 @@ TEST(UdpDatagramOwnErrors, AConnectedSocketSendsToItsPeerWhenNoDestinationIsSet)
     EXPECT_EQ(sender.write(), 1) << "an empty destination did not name the connected peer";
     EXPECT_EQ(read_within(peer, 1000ms), 1);
 }
-#endif
+
+// A connected socket answers what it read: the reply target is the datagram's source, its peer, named. Red before on
+// macOS and the BSDs, whose connected socket refuses any destination named (EISCONN): the first answer ended the object.
+// Linux and Windows send to the one named.
+TEST(UdpDatagramOwnErrors, AConnectedSocketAnswersTheSourceOfWhatItRead) {
+    qb::io::transport::udp peer;
+    ASSERT_NO_FATAL_FAILURE(open_receiver(peer));
+    qb::io::socket generic;
+    ASSERT_TRUE(generic.open(AF_INET, SOCK_DGRAM, 0));
+    ASSERT_EQ(generic.connect(loopback_of(peer)), 0);
+    qb::io::transport::udp connected;
+    connected.transport() = qb::io::udp::socket(std::move(generic));
+    const auto local      = connected.transport().local_endpoint();
+    ASSERT_NE(local.port(), 0);
+
+    ASSERT_EQ(peer.transport().write("ask", 3, qb::io::endpoint().as_in("127.0.0.1", local.port())), 3);
+    ASSERT_EQ(read_within(connected), 3);
+    ASSERT_NE(connected.publish("answer", 6), nullptr); // to the reply target: the source, named
+    EXPECT_EQ(connected.write(), 6) << "the answer to the connected peer was refused, error " << qb::io::socket::get_last_errno();
+    EXPECT_EQ(connected.dropped_writes(), 0u);
+    EXPECT_EQ(read_within(peer, 1000ms), 6);
+    EXPECT_EQ(std::string_view(peer.in().begin(), peer.pendingRead()), "answer");
+}
 
 #if defined(__linux__) && defined(QB_ENABLE_UDS) && QB__HAS_UDS
 // Past the largest UDP payload -- only an AF_UNIX datagram can be (macOS caps one at 2048 octets by default) -- a
