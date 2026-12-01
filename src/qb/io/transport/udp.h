@@ -244,10 +244,12 @@ public:
     friend ProxyOut;
 
 private:
-    ProxyOut         _out{*this};      /**< Output proxy for stream-like sending. */
-    udp::identity    _remote_source;   /**< Source `udp::identity` of the last datagram delivered. */
-    udp::identity    _remote_dest;     /**< Destination `udp::identity` for outgoing datagrams when using the `_out` proxy. */
-    qb::io::endpoint _datagram_source; /**< What a read's `recvfrom` names: the source once its datagram is delivered. */
+    ProxyOut         _out{*this};         /**< Output proxy for stream-like sending. */
+    udp::identity    _remote_source;      /**< Source `udp::identity` of the last datagram delivered. */
+    udp::identity    _remote_dest;        /**< Destination `udp::identity` for outgoing datagrams when using the `_out` proxy. */
+    qb::io::endpoint _datagram_source;    /**< What a read's `recvfrom` names: the source once its datagram is delivered. */
+    std::size_t      _dropped_reads  = 0; /**< Datagrams a read took off the socket and dropped (`dropped_reads()`). */
+    std::size_t      _dropped_writes = 0; /**< Datagrams a write retired, refused for themselves (`dropped_writes()`). */
 
     /**
      * @struct pushed_message
@@ -303,13 +305,16 @@ private:
     /// What a read reports of ONE datagram, never of the socket: on Windows, one longer than the buffer (WSAEMSGSIZE:
     /// truncated and gone) and the ICMP reports of an earlier send -- a port unreachable (WSAECONNRESET) and a time to
     /// live expired (WSAENETRESET), which `udp::socket` turns off but a socket made elsewhere may still deliver. POSIX
-    /// reports none of them on an unconnected socket (Huly QB-1284).
+    /// reports an earlier send's ICMP only on a CONNECTED socket -- one converted from an `io::socket`, or asked for with
+    /// IP_RECVERR: a port unreachable (ECONNREFUSED), a host or network unreachable or down, a path's MTU (EMSGSIZE); the
+    /// report is consumed by the read that answers it (Huly QB-1284).
     [[nodiscard]] static constexpr bool
-    a_datagrams_own_read_error([[maybe_unused]] int error) noexcept {
+    a_datagrams_own_read_error(int error) noexcept {
 #ifdef _WIN32
         return error == WSAEMSGSIZE || error == WSAECONNRESET || error == WSAENETRESET;
 #else
-        return false;
+        return error == ECONNREFUSED || error == EHOSTUNREACH || error == ENETUNREACH || error == EHOSTDOWN || error == ENETDOWN
+               || error == EMSGSIZE;
 #endif
     }
 
@@ -341,9 +346,11 @@ private:
         }
 #else
         // EINVAL is one: with this transport's flags, sendto() reports it for the destination (a length or a family this
-        // socket does not take). EPERM is a firewall's refusal (netfilter). An AF_UNIX destination that is gone answers
-        // ENOENT (its path removed) or ECONNREFUSED (no socket bound there any more; on IP, an ICMP report), ENOTDIR and
-        // EPROTOTYPE one that never was a datagram socket's -- the peer that sent the last datagram exited, say.
+        // socket does not take, a port 0). EPERM is a firewall's refusal (netfilter). An AF_UNIX destination that is gone
+        // answers ENOENT (its path removed) or ECONNREFUSED (no socket bound there any more; on IP, an ICMP report),
+        // ENOTDIR, ELOOP, ENAMETOOLONG and EPROTOTYPE one that never was a datagram socket's -- the peer that sent the last
+        // datagram exited, say -- and ENOTCONN an unnamed peer's empty address (an AF_UNIX sender that bound nothing).
+        // EPIPE is not one: this socket's own shutdown answers it as an AF_UNIX peer's does, told apart by nothing.
         switch (error) {
             case EMSGSIZE:
             case EHOSTUNREACH:
@@ -359,7 +366,10 @@ private:
             case ECONNREFUSED:
             case ENOENT:
             case ENOTDIR:
+            case ELOOP:
+            case ENAMETOOLONG:
             case EPROTOTYPE:
+            case ENOTCONN:
                 return true;
             default:
                 return false;
@@ -381,11 +391,12 @@ private:
     /// with it. Neither the source nor the reply target moves.
     QB_NOINLINE QB_COLD int
     not_delivered(int ret) noexcept {
-        if (ret >= 0) {
+        if (ret >= 0)
             qb::io::socket::set_last_errno(EMSGSIZE);
-            return ErrDatagramDropped;
-        }
-        return a_datagrams_own_read_error(qb::io::socket::get_last_errno()) ? ErrDatagramDropped : ret;
+        else if (!a_datagrams_own_read_error(qb::io::socket::get_last_errno()))
+            return ret;
+        ++_dropped_reads;
+        return ErrDatagramDropped;
     }
 
     /// Retires the datagram at the head of the queue, sent or dropped. Only the cursor moves: this never relocates the
@@ -399,6 +410,29 @@ private:
     }
 
 public:
+    /**
+     * @brief How many datagrams the reads of this transport took off the socket and dropped -- longer than what a read
+     *        keeps, or reported by the system for themselves (`ErrDatagramDropped`) -- since it was made.
+     * @details A drop is silent by design: UDP is lossy, and an object that serves every peer goes on. The count is what
+     *          tells it -- a rising one is a peer or a path to look at (Huly QB-1284).
+     */
+    [[nodiscard]] std::size_t
+    dropped_reads() const noexcept {
+        return _dropped_reads;
+    }
+
+    /**
+     * @brief How many queued datagrams the system refused for themselves -- their size, their destination, the network
+     *        they go through -- and `write()` retired without sending, since this transport was made.
+     * @details An `event::eos` says the queue is empty: each datagram sent, or dropped and counted here. A count that
+     *          rises with every send is a socket-wide refusal (a firewall, a network down) the object does not end for
+     *          (Huly QB-1284).
+     */
+    [[nodiscard]] std::size_t
+    dropped_writes() const noexcept {
+        return _dropped_writes;
+    }
+
     /**
      * @brief Get the source `udp::identity` (endpoint) of the last successfully received datagram.
      * @return Constant reference to the source `udp::identity`.
@@ -559,6 +593,7 @@ public:
 
         if (a_datagrams_own_send_error(qb::io::socket::get_last_errno())) [[unlikely]] {
             retire_head(msg.storage_size); // that datagram's refusal, not the socket's: dropped, the queue goes on
+            ++_dropped_writes;
             return ErrDatagramDropped;
         }
         return ret;

@@ -967,20 +967,24 @@ policy.
   from an `io::socket` turned off neither: the report of an earlier send ended the object. Now a read takes up to
   `udp::socket::MaxReceivedDatagramSize` (new, 65527, the largest UDP payload) and one octet past it, to tell a longer
   datagram -- an AF_UNIX one, an IPv6 jumbogram -- apart; such a datagram, one longer than the room under the cap, and
-  on Windows what the system reports of one datagram (`WSAEMSGSIZE`, `WSAECONNRESET`, `WSAENETRESET`) are taken off the
-  socket and dropped, the read answering `qb::io::ErrDatagramDropped` (new, `-3`), and the async components read on at
-  the next readiness. A send the system refuses for its datagram -- its size, its destination, the network, an ICMP
-  report -- retires that datagram, `write()` answering `ErrDatagramDropped`, and the queue goes on; a failure of the
-  socket itself still ends the object. `udp::socket::init()` and the conversions from `io::socket` turn both Windows
-  reports off. `getSource()` is the last DELIVERED datagram's sender: neither a dropped datagram nor a read that would
-  block moves it -- `socket::recvfrom()` set the endpoint's length from a length the kernel never wrote,
-  `sizeof(endpoint)`, and `udp::identity`'s hash and equality read past the address. For a caller of
-  `transport::udp::read()` or `write()`: a datagram longer than the room under the cap reads `ErrDatagramDropped`, no
-  longer `ErrBufferLimitExceeded`, which a read still answers when the buffer already holds more than the cap;
-  `MaxDatagramSize` keeps 65507, the largest datagram `transport::udp` sends. The async components' branches are
-  compiled for datagram transports only: a stream's read and write paths are unchanged. 12 cases pin it, ten on each
-  platform (`qb-io-test-system-datagram-own-errors`), and `transport-datagram`'s oversized read reads the new answer --
-  each red on the tree before it, on Linux and on Windows.
+  what the system reports of one datagram -- on Windows `WSAEMSGSIZE`, `WSAECONNRESET`, `WSAENETRESET`; on POSIX a
+  connected socket's reports of an earlier send, `ECONNREFUSED` and its kin -- are taken off the socket and dropped, the
+  read answering `qb::io::ErrDatagramDropped` (new, `-3`); the async components serve that dispatch -- its answers
+  written in the same pass -- and read on at the next readiness. A send the system refuses for its datagram -- its size,
+  its destination (a port 0, a broadcast the socket may not send, an AF_UNIX peer unnamed or gone among them), the
+  network, an ICMP report -- retires that datagram, `write()` answering `ErrDatagramDropped`, and the queue goes on; a
+  failure of the socket itself still ends the object. `transport::udp::dropped_reads()` and `dropped_writes()` (new)
+  count what was dropped each way. `udp::socket::init()` and the conversions from `io::socket` turn both Windows reports
+  off. `getSource()` is the last DELIVERED datagram's sender: neither a dropped datagram nor a read that would block
+  moves it -- `socket::recvfrom()` set the endpoint's length from a length the kernel never wrote, `sizeof(endpoint)`,
+  and `udp::identity`'s hash and equality read past the address. For a caller of `transport::udp::read()` or `write()`:
+  a datagram longer than the room under the cap reads `ErrDatagramDropped`, no longer `ErrBufferLimitExceeded`, which a
+  read still answers when the buffer already holds more than the cap; `MaxDatagramSize` keeps 65507, the largest
+  datagram `transport::udp` sends. The async components' branches are compiled for datagram transports only: a stream's
+  read and write paths are unchanged. 15 cases pin it (`qb-io-test-system-datagram-own-errors`: twelve run on Linux,
+  twelve on Windows, ten on macOS -- the AF_UNIX ones are Linux's, the ICMP ones Windows'), and `transport-datagram`'s
+  oversized read reads the new answer -- each red on the tree before it, or held by a mutant of the change, on Linux and
+  on Windows.
 
 - **A handler that throws no longer terminates the process: the connection it belongs to ends, with
   `disconnect_reason::handler_error`, and an object that serves many peers drops what the throw concerned and goes on

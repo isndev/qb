@@ -10,13 +10,15 @@
  *   - a datagram longer than the largest UDP payload (an AF_UNIX one): truncated and delivered as if whole;
  *   - a datagram longer than the room under `max_read_buffer_size()`: dropped by the transport, then the object ended
  *     with `buffer_overflow`;
- *   - a send its destination refuses (another family, an AF_UNIX peer gone, an unreachable host): the object ended;
- *   - on Windows, the ICMP reports of an earlier send (WSAECONNRESET, WSAENETRESET) on a socket that reports them: the
- *     object ended; a `udp::socket` made from a generic socket reported them;
+ *   - a send its destination refuses (another family, a port 0, a broadcast the socket may not send, an AF_UNIX peer
+ *     gone or unnamed, a datagram past the socket's buffer): the object ended;
+ *   - the report of an earlier send -- on Windows the ICMP reports (WSAECONNRESET, WSAENETRESET) of a socket that
+ *     reports them, on POSIX a connected socket's (ECONNREFUSED): the object ended; a `udp::socket` made from a generic
+ *     socket reported them on Windows;
  *   - a read that would block rewrote the source's length (`recvfrom` set it from a length the kernel never wrote), and a
  *     datagram dropped rewrote the source.
  *
- * Each case is red on the tree before the fix, at its own assertion.
+ * Each case is red on the tree before the fix, at its own assertion, or held by a mutant of the fix.
  *
  * @author qb - C++ Actor Framework
  * @copyright Copyright (c) 2011-2026 qb - isndev (cpp.actor)
@@ -38,6 +40,8 @@
 #include <climits>
 #include <cstddef>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -45,6 +49,8 @@
 #include <vector>
 
 #ifndef _WIN32
+#include <sys/socket.h>
+#include <sys/un.h>
 #include <unistd.h>
 #endif
 
@@ -122,6 +128,18 @@ open_sender(qb::io::udp::socket &sender, int af) {
     ASSERT_TRUE(sender.init(af));
     ASSERT_EQ(sender.bind(af == AF_INET6 ? qb::io::endpoint().as_in("::1", 0) : qb::io::endpoint().as_in("127.0.0.1", 0)), 0);
     ASSERT_EQ(sender.set_buffer_size(1u << 20), 0);
+}
+
+/// A transport bound on the IPv4 loopback, to receive what an object sends.
+inline void
+open_receiver(qb::io::transport::udp &receiver) {
+    ASSERT_TRUE(receiver.transport().init());
+    ASSERT_EQ(receiver.transport().bind_v4(0, "127.0.0.1"), 0);
+}
+
+inline qb::io::endpoint
+loopback_of(qb::io::transport::udp &t) {
+    return qb::io::endpoint().as_in("127.0.0.1", t.transport().local_endpoint().port());
 }
 
 /// A port of the loopback no socket is bound to (bound, read back, closed).
@@ -236,15 +254,22 @@ report_port_unreachable(socket_type handle) {
 #endif
 
 #if defined(__linux__) && defined(QB_ENABLE_UDS) && QB__HAS_UDS
-struct unix_socket_file {
-    explicit unix_socket_file(std::string_view suffix)
-        : path("/tmp/qb-datagram-own-errors-" + std::to_string(::getpid()) + "-" + std::string(suffix) + ".sock") {
-        ::unlink(path.c_str());
+/// A path for an AF_UNIX socket of this case, removed before and after.
+struct unix_path {
+    explicit unix_path(std::string_view suffix)
+        : path("/tmp/qb-doe-" + std::to_string(::getpid()) + "-" + std::string(suffix)) {
+        std::error_code ec;
+        std::filesystem::remove(path, ec);
     }
-    unix_socket_file(const unix_socket_file &)            = delete;
-    unix_socket_file &operator=(const unix_socket_file &) = delete;
-    ~unix_socket_file() {
-        ::unlink(path.c_str());
+    unix_path(const unix_path &)            = delete;
+    unix_path &operator=(const unix_path &) = delete;
+    ~unix_path() {
+        std::error_code ec;
+        std::filesystem::remove(path, ec);
+    }
+    [[nodiscard]] qb::io::endpoint
+    endpoint() const {
+        return qb::io::endpoint().as_un(path.c_str());
     }
     std::string path;
 };
@@ -271,9 +296,9 @@ TEST(UdpDatagramOwnErrors, AnIpv6DatagramOfTheLargestUdpPayloadIsReadWhole) {
     ASSERT_NO_FATAL_FAILURE(open_sender(sender, AF_INET6));
 
     const auto payload = pattern(qb::io::udp::socket::MaxReceivedDatagramSize);
-    ASSERT_EQ(sender.write(payload.data(), payload.size(), qb::io::endpoint().as_in("::1", receiver.transport().local_endpoint().port())),
-              static_cast<int>(payload.size()))
-        << "the host refused to send a 65527-octet IPv6 datagram";
+    if (sender.write(payload.data(), payload.size(), qb::io::endpoint().as_in("::1", receiver.transport().local_endpoint().port()))
+        != static_cast<int>(payload.size()))
+        GTEST_SKIP() << "this host sends no 65527-octet IPv6 datagram (error " << qb::io::socket::get_last_errno() << ")";
 
     ASSERT_EQ(read_within(receiver), static_cast<int>(payload.size())) << "the datagram was not read whole";
     ASSERT_EQ(receiver.pendingRead(), payload.size());
@@ -282,35 +307,40 @@ TEST(UdpDatagramOwnErrors, AnIpv6DatagramOfTheLargestUdpPayloadIsReadWhole) {
 }
 
 // A datagram longer than the room left under the cap is taken off the socket and dropped: the read says so with
-// ErrDatagramDropped, the source and the reply target stay the last delivered datagram's, and the next datagram that fits
-// is read. Red before: ErrBufferLimitExceeded, which the async components turn into the object's end, and the source
-// moved to the dropped datagram's sender.
+// ErrDatagramDropped and counts it, the source and the reply target stay the last delivered datagram's, and a datagram
+// that fills the room exactly is read. Red before: ErrBufferLimitExceeded, which the async components turn into the
+// object's end, and the source moved to the dropped datagram's sender.
 TEST(UdpDatagramOwnErrors, ADatagramLongerThanTheRoomUnderTheCapIsDroppedAndMovesNothing) {
     qb::io::transport::udp receiver;
-    ASSERT_TRUE(receiver.transport().init());
-    ASSERT_EQ(receiver.transport().bind_v4(0, "127.0.0.1"), 0);
+    ASSERT_NO_FATAL_FAILURE(open_receiver(receiver));
     receiver.set_max_read_buffer_size(16);
-    const qb::io::endpoint to = qb::io::endpoint().as_in("127.0.0.1", receiver.transport().local_endpoint().port());
+    const qb::io::endpoint to = loopback_of(receiver);
 
-    qb::io::udp::socket first, second;
-    ASSERT_NO_FATAL_FAILURE(open_sender(first, AF_INET));
+    qb::io::transport::udp first;
+    ASSERT_NO_FATAL_FAILURE(open_receiver(first));
+    qb::io::udp::socket second;
     ASSERT_NO_FATAL_FAILURE(open_sender(second, AF_INET));
 
-    ASSERT_EQ(first.write("hello", 5, to), 5);
+    ASSERT_EQ(first.transport().write("hello", 5, to), 5);
     ASSERT_EQ(read_within(receiver), 5);
     const qb::io::transport::udp::identity first_sender = receiver.getSource();
-    ASSERT_EQ(first_sender.port(), first.local_endpoint().port());
+    ASSERT_EQ(first_sender.port(), first.transport().local_endpoint().port());
 
     const auto too_long = pattern(32);
     ASSERT_EQ(second.write(too_long.data(), too_long.size(), to), 32);
     EXPECT_EQ(read_within(receiver), qb::io::ErrDatagramDropped) << "a datagram past the room under the cap must be dropped";
     EXPECT_EQ(qb::io::socket::get_last_errno(), EMSGSIZE);
+    EXPECT_EQ(receiver.dropped_reads(), 1u);
     EXPECT_EQ(receiver.pendingRead(), 5u) << "a dropped datagram adds nothing";
     EXPECT_TRUE(receiver.getSource() == first_sender) << "a dropped datagram's sender became the source";
+    ASSERT_NE(receiver.publish("r", 1), nullptr);
+    ASSERT_EQ(receiver.write(), 1);
+    EXPECT_EQ(read_within(first, 1000ms), 1) << "a dropped datagram's sender became the reply target";
 
-    ASSERT_EQ(first.write("abc", 3, to), 3);
-    EXPECT_EQ(read_within(receiver), 3) << "the next datagram that fits is read";
-    EXPECT_EQ(std::string_view(receiver.in().begin(), receiver.pendingRead()), "helloabc");
+    const auto exact = pattern(11); // the room left: 16 less the 5 kept
+    ASSERT_EQ(first.transport().write(exact.data(), exact.size(), to), 11);
+    EXPECT_EQ(read_within(receiver), 11) << "a datagram that fills the room exactly is read";
+    EXPECT_EQ(receiver.pendingRead(), 16u);
 }
 
 // A read that would block leaves the source as the last datagram made it: recvfrom set the endpoint's length from
@@ -330,11 +360,10 @@ TEST(UdpDatagramOwnErrors, AReadThatWouldBlockLeavesTheSenderAsItWas) {
     EXPECT_TRUE(qb::io::transport::udp::identity(peer) == qb::io::transport::udp::identity(known));
 
     qb::io::transport::udp receiver;
-    ASSERT_TRUE(receiver.transport().init());
-    ASSERT_EQ(receiver.transport().bind_v4(0, "127.0.0.1"), 0);
+    ASSERT_NO_FATAL_FAILURE(open_receiver(receiver));
     qb::io::udp::socket sender;
     ASSERT_NO_FATAL_FAILURE(open_sender(sender, AF_INET));
-    ASSERT_EQ(sender.write("x", 1, qb::io::endpoint().as_in("127.0.0.1", receiver.transport().local_endpoint().port())), 1);
+    ASSERT_EQ(sender.write("x", 1, loopback_of(receiver)), 1);
     ASSERT_EQ(read_within(receiver), 1);
     const qb::io::transport::udp::identity source = receiver.getSource();
 
@@ -345,30 +374,57 @@ TEST(UdpDatagramOwnErrors, AReadThatWouldBlockLeavesTheSenderAsItWas) {
     EXPECT_TRUE(receiver.getSource() == source) << "the source no longer equals its own sender";
 }
 
+#ifndef _WIN32
+// A connected socket -- one converted from a generic socket -- reports an earlier send's ICMP port unreachable at its next
+// read (ECONNREFUSED): that report is the earlier datagram's, not the socket's. Red before: the read failed with
+// ECONNREFUSED, which the async components took for the socket's end.
+TEST(UdpDatagramOwnErrors, AConnectedSocketsReportOfAnEarlierSendIsDropped) {
+    const auto closed = closed_port_v4();
+    ASSERT_NE(closed, 0);
+    qb::io::socket generic;
+    ASSERT_TRUE(generic.open(AF_INET, SOCK_DGRAM, 0));
+    ASSERT_EQ(generic.connect(qb::io::endpoint().as_in("127.0.0.1", closed)), 0);
+    qb::io::transport::udp receiver;
+    receiver.transport() = qb::io::udp::socket(std::move(generic));
+    ASSERT_EQ(::send(receiver.transport().native_handle(), "lost", 4, 0), 4);
+    const int first = read_within(receiver);
+    ASSERT_NE(first, kNeverReady) << "no port unreachable came back for a closed loopback port";
+    EXPECT_EQ(first, qb::io::ErrDatagramDropped) << "a connected socket's report of an earlier send is not the socket's";
+    EXPECT_EQ(receiver.dropped_reads(), 1u);
+}
+#endif
+
 #if defined(__linux__) && defined(QB_ENABLE_UDS) && QB__HAS_UDS
 // Past the largest UDP payload -- only an AF_UNIX datagram can be (macOS caps one at 2048 octets by default) -- a
-// datagram is dropped, never delivered truncated; one of the largest UDP payload is read whole. Red before: both were
-// delivered as 65507 octets, as if whole.
+// datagram is dropped, never delivered truncated, and the source stays the last delivered one's; one of the largest UDP
+// payload is read whole. Red before: both were delivered as 65507 octets, as if whole.
 TEST(UdpDatagramOwnErrors, ADatagramPastTheLargestUdpPayloadIsDroppedNotTruncated) {
-    unix_socket_file       path{"past-the-largest"};
+    unix_path              at{"past-the-largest"}, a_path{"past-a"}, b_path{"past-b"};
     qb::io::transport::udp receiver;
-    ASSERT_EQ(receiver.transport().bind_un(path.path), 0);
+    ASSERT_EQ(receiver.transport().bind_un(at.path), 0);
     ASSERT_EQ(receiver.transport().set_buffer_size(1u << 20), 0);
-    qb::io::udp::socket sender;
-    ASSERT_TRUE(sender.init(AF_UNIX));
-    ASSERT_EQ(sender.set_buffer_size(1u << 20), 0);
-    const auto to = qb::io::endpoint().as_un(path.path.c_str());
+    qb::io::udp::socket a, b;
+    ASSERT_EQ(a.bind_un(a_path.path), 0);
+    ASSERT_EQ(b.bind_un(b_path.path), 0);
+    ASSERT_EQ(b.set_buffer_size(1u << 20), 0);
+
+    ASSERT_EQ(a.write("first", 5, at.endpoint()), 5);
+    ASSERT_EQ(read_within(receiver), 5);
+    const qb::io::transport::udp::identity a_identity = receiver.getSource();
+    receiver.flush(receiver.pendingRead());
 
     const auto longest = pattern(qb::io::udp::socket::MaxReceivedDatagramSize + 1u);
-    ASSERT_EQ(sender.write(longest.data(), longest.size(), to), static_cast<int>(longest.size()));
+    ASSERT_EQ(b.write(longest.data(), longest.size(), at.endpoint()), static_cast<int>(longest.size()));
     EXPECT_EQ(read_within(receiver), qb::io::ErrDatagramDropped) << "a datagram past the largest UDP payload must be dropped";
     EXPECT_EQ(qb::io::socket::get_last_errno(), EMSGSIZE);
     EXPECT_EQ(receiver.pendingRead(), 0u) << "nothing of it is delivered";
+    EXPECT_TRUE(receiver.getSource() == a_identity) << "the dropped datagram's sender became the source";
 
     const auto largest = pattern(qb::io::udp::socket::MaxReceivedDatagramSize);
-    ASSERT_EQ(sender.write(largest.data(), largest.size(), to), static_cast<int>(largest.size()));
+    ASSERT_EQ(b.write(largest.data(), largest.size(), at.endpoint()), static_cast<int>(largest.size()));
     ASSERT_EQ(read_within(receiver), static_cast<int>(largest.size())) << "the largest UDP payload is read whole";
     EXPECT_EQ(std::string_view(receiver.in().begin(), receiver.pendingRead()), largest);
+    EXPECT_FALSE(receiver.getSource() == a_identity) << "a delivered datagram's sender is the source";
 }
 #endif
 
@@ -378,8 +434,7 @@ TEST(UdpDatagramOwnErrors, ADatagramPastTheLargestUdpPayloadIsDroppedNotTruncate
 // WSAECONNRESET, which the async components took for the socket's end.
 TEST(UdpDatagramOwnErrors, AnIcmpReportOfAnEarlierSendIsDroppedNotTheSocketsEnd) {
     qb::io::transport::udp receiver;
-    ASSERT_TRUE(receiver.transport().init());
-    ASSERT_EQ(receiver.transport().bind_v4(0, "127.0.0.1"), 0);
+    ASSERT_NO_FATAL_FAILURE(open_receiver(receiver));
     ASSERT_NO_FATAL_FAILURE(report_port_unreachable(receiver.transport().native_handle()));
     const auto closed = closed_port_v4();
     ASSERT_NE(closed, 0);
@@ -388,18 +443,30 @@ TEST(UdpDatagramOwnErrors, AnIcmpReportOfAnEarlierSendIsDroppedNotTheSocketsEnd)
     const int first = read_within(receiver);
     ASSERT_NE(first, kNeverReady) << "Windows sent no port unreachable for a closed loopback port";
     EXPECT_EQ(first, qb::io::ErrDatagramDropped) << "the port unreachable is the earlier datagram's, not the socket's";
+    EXPECT_EQ(receiver.dropped_reads(), 1u);
 
     qb::io::udp::socket sender;
     ASSERT_NO_FATAL_FAILURE(open_sender(sender, AF_INET));
-    ASSERT_EQ(sender.write("next", 4, qb::io::endpoint().as_in("127.0.0.1", receiver.transport().local_endpoint().port())), 4);
+    ASSERT_EQ(sender.write("next", 4, loopback_of(receiver)), 4);
     EXPECT_EQ(read_within(receiver), 4) << "the read goes on";
 }
 
-// A `udp::socket` made from a generic socket gets what init() gives one: no ICMP report -- its read of a closed port's
-// answer would-blocks. Red before: the conversion left SIO_UDP_CONNRESET on, and the read failed with WSAECONNRESET.
+// A `udp::socket` made from a generic socket gets what init() gives one: no ICMP report. A socket that reports them gets
+// its port unreachable within the window first -- else the case proves nothing on this host and is skipped. Red before:
+// the conversion left SIO_UDP_CONNRESET on, and the read failed with WSAECONNRESET.
 TEST(UdpDatagramOwnErrors, AUdpSocketMadeFromAGenericSocketReportsNoPortUnreachable) {
     const auto closed = closed_port_v4();
     ASSERT_NE(closed, 0);
+    const auto to = qb::io::endpoint().as_in("127.0.0.1", closed);
+    {
+        qb::io::udp::socket reporting;
+        ASSERT_TRUE(reporting.init());
+        ASSERT_EQ(reporting.bind_v4(0, "127.0.0.1"), 0);
+        ASSERT_NO_FATAL_FAILURE(report_port_unreachable(reporting.native_handle()));
+        ASSERT_EQ(reporting.write("lost", 4, to), 4);
+        if (qb::io::socket::handle_read_ready(reporting.native_handle(), 500ms) <= 0)
+            GTEST_SKIP() << "no port unreachable came back within 500 ms on this host: the window proves nothing";
+    }
     for (const bool assigned : {false, true}) {
         SCOPED_TRACE(assigned ? "converting assignment" : "converting constructor");
         qb::io::socket generic;
@@ -410,13 +477,13 @@ TEST(UdpDatagramOwnErrors, AUdpSocketMadeFromAGenericSocketReportsNoPortUnreacha
         else
             socket = qb::io::udp::socket(std::move(generic));
         ASSERT_EQ(socket.bind_v4(0, "127.0.0.1"), 0);
-        ASSERT_EQ(socket.write("lost", 4, qb::io::endpoint().as_in("127.0.0.1", closed)), 4);
-        std::this_thread::sleep_for(100ms); // the port unreachable, had it been reported, is queued by now
-        ASSERT_EQ(socket.set_nonblocking(true), 0);
-        char             buffer[16];
-        qb::io::endpoint peer;
-        EXPECT_LT(socket.read(buffer, sizeof(buffer), peer), 0);
-        EXPECT_EQ(qb::io::socket::get_last_errno(), WSAEWOULDBLOCK) << "the socket reported the closed port";
+        ASSERT_EQ(socket.write("lost", 4, to), 4);
+        if (qb::io::socket::handle_read_ready(socket.native_handle(), 500ms) > 0) {
+            char             buffer[16];
+            qb::io::endpoint peer;
+            EXPECT_LT(socket.read(buffer, sizeof(buffer), peer), 0);
+            EXPECT_NE(qb::io::socket::get_last_errno(), WSAECONNRESET) << "the converted socket reported the closed port";
+        }
     }
 }
 #endif
@@ -443,6 +510,38 @@ TEST(UdpDatagramOwnErrors, AServerGoesOnAfterADatagramLongerThanItsCap) {
         EXPECT_TRUE(pump_until([&] { return !server.received.empty() || server.disconnected_events > 0; }));
         EXPECT_EQ(server.disconnected_events, 0u) << "the server ended on one datagram, reason " << server.disconnect_reason;
         EXPECT_EQ(server.received, std::vector<std::string>{"ok"});
+        EXPECT_EQ(server.dropped_reads(), 1u);
+    }
+    qb::io::async::listener::current.clear();
+}
+
+// A run of datagrams the server drops does not hold its answers back: a dispatch whose read dropped one is served, and
+// its write half runs. Red before: the server ended at the first; on the fix's first round, a dispatch that dropped its
+// datagram returned before writing, and the answer waited for the run to end.
+TEST(UdpDatagramOwnErrors, AServerAnswersWhileItDropsARunOfDatagrams) {
+    qb::io::async::init();
+    {
+        Server server;
+        ASSERT_EQ(server.transport().bind_v4(0, "127.0.0.1"), 0);
+        server.set_max_read_buffer_size(64);
+        server.start();
+        const qb::io::endpoint to = qb::io::endpoint().as_in("127.0.0.1", server.transport().local_endpoint().port());
+
+        qb::io::udp::socket flood;
+        ASSERT_NO_FATAL_FAILURE(open_sender(flood, AF_INET));
+        const auto too_long = pattern(200);
+        for (int i = 0; i < 50; ++i)
+            ASSERT_EQ(flood.write(too_long.data(), too_long.size(), to), 200);
+        qb::io::transport::udp peer;
+        ASSERT_NO_FATAL_FAILURE(open_receiver(peer));
+        ASSERT_NE(server.publish_to(loopback_of(peer), "late", 4), nullptr);
+        server.ready_to_write();
+
+        for (int pass = 0; pass < 3; ++pass)
+            qb::io::async::run(EVRUN_ONCE | EVRUN_NOWAIT);
+        EXPECT_EQ(read_within(peer, 300ms), 4) << "the answer waited behind the datagrams the server dropped";
+        EXPECT_GE(server.dropped_reads(), 1u) << "the server read none of the run: the case proves nothing";
+        EXPECT_EQ(server.disconnected_events, 0u) << "the server ended, reason " << server.disconnect_reason;
     }
     qb::io::async::listener::current.clear();
 }
@@ -464,7 +563,8 @@ TEST(UdpDatagramOwnErrors, AServerHandsOverAnIpv6DatagramOfTheLargestUdpPayloadW
         qb::io::udp::socket peer;
         ASSERT_NO_FATAL_FAILURE(open_sender(peer, AF_INET6));
         const auto largest = pattern(qb::io::udp::socket::MaxReceivedDatagramSize);
-        ASSERT_EQ(peer.write(largest.data(), largest.size(), to), static_cast<int>(largest.size()));
+        if (peer.write(largest.data(), largest.size(), to) != static_cast<int>(largest.size()))
+            GTEST_SKIP() << "this host sends no 65527-octet IPv6 datagram (error " << qb::io::socket::get_last_errno() << ")";
         ASSERT_EQ(peer.write("ok", 2, to), 2);
 
         EXPECT_TRUE(pump_until([&] { return server.received.size() >= 2u || server.disconnected_events > 0; }));
@@ -477,27 +577,31 @@ TEST(UdpDatagramOwnErrors, AServerHandsOverAnIpv6DatagramOfTheLargestUdpPayloadW
     qb::io::async::listener::current.clear();
 }
 
-// A send the destination refuses -- another family than the socket's (EAFNOSUPPORT on Linux, EINVAL on macOS,
-// WSAEAFNOSUPPORT or WSAEFAULT on Windows) -- drops that datagram, and the next one leaves. Red before: the server ended
-// at the first, and the second never left.
-TEST(UdpDatagramOwnErrors, AServerGoesOnAfterASendItsDestinationRefuses) {
+// Sends their destinations refuse drop each datagram, counted, and the next one leaves: another family than the socket's
+// (EAFNOSUPPORT on Linux, EINVAL on macOS, WSAEAFNOSUPPORT or WSAEFAULT on Windows), a port 0 (EINVAL on Linux,
+// EADDRNOTAVAIL elsewhere -- a port a spoofed sender's datagram makes the reply target), a broadcast the socket may not
+// send (EACCES). Red before: the server ended at the first, and the last never left.
+TEST(UdpDatagramOwnErrors, AServerGoesOnAfterSendsTheirDestinationsRefuse) {
     qb::io::async::init();
     {
         Server server;
         ASSERT_EQ(server.transport().bind_v4(0, "127.0.0.1"), 0);
+        ASSERT_EQ(server.transport().set_broadcast(false), 0);
         server.start();
 
         qb::io::transport::udp client;
-        ASSERT_TRUE(client.transport().init());
-        ASSERT_EQ(client.transport().bind_v4(0, "127.0.0.1"), 0);
+        ASSERT_NO_FATAL_FAILURE(open_receiver(client));
 
-        ASSERT_NE(server.publish_to(qb::io::endpoint().as_in("::1", 9), "refused", 7), nullptr);
-        ASSERT_NE(server.publish_to(qb::io::endpoint().as_in("127.0.0.1", client.transport().local_endpoint().port()), "left", 4), nullptr);
+        ASSERT_NE(server.publish_to(qb::io::endpoint().as_in("::1", 9), "family", 6), nullptr);
+        ASSERT_NE(server.publish_to(qb::io::endpoint().as_in("127.0.0.1", 0), "port 0", 6), nullptr);
+        ASSERT_NE(server.publish_to(qb::io::endpoint().as_in("255.255.255.255", 9), "broadcast", 9), nullptr);
+        ASSERT_NE(server.publish_to(loopback_of(client), "left", 4), nullptr);
         server.ready_to_write();
 
         EXPECT_TRUE(pump_until([&] { return server.pendingWrite() == 0u || server.disconnected_events > 0; }));
-        EXPECT_EQ(server.disconnected_events, 0u) << "the server ended on one refused send, reason " << server.disconnect_reason;
-        EXPECT_EQ(read_within(client, 1000ms), 4) << "the datagram after the refused one never left";
+        EXPECT_EQ(server.disconnected_events, 0u) << "the server ended on a refused send, reason " << server.disconnect_reason;
+        EXPECT_EQ(server.dropped_writes(), 3u);
+        EXPECT_EQ(read_within(client, 1000ms), 4) << "the datagram after the refused ones never left";
         EXPECT_EQ(std::string_view(client.in().begin(), client.pendingRead()), "left");
     }
     qb::io::async::listener::current.clear();
@@ -533,49 +637,129 @@ TEST(UdpDatagramOwnErrors, AnOutputOnlyDatagramObjectGoesOnAfterASendItsDestinat
     qb::io::async::init();
     {
         qb::io::transport::udp client;
-        ASSERT_TRUE(client.transport().init());
-        ASSERT_EQ(client.transport().bind_v4(0, "127.0.0.1"), 0);
+        ASSERT_NO_FATAL_FAILURE(open_receiver(client));
 
         OutputOnly writer;
         ASSERT_TRUE(writer.transport().init());
         ASSERT_NE(writer.publish_to(qb::io::endpoint().as_in("::1", 9), "refused", 7), nullptr);
-        ASSERT_NE(writer.publish_to(qb::io::endpoint().as_in("127.0.0.1", client.transport().local_endpoint().port()), "left", 4), nullptr);
+        ASSERT_NE(writer.publish_to(loopback_of(client), "left", 4), nullptr);
         writer.start();
 
         EXPECT_TRUE(pump_until([&] { return writer.pendingWrite() == 0u || writer.disconnected_events > 0; }));
         EXPECT_EQ(writer.disconnected_events, 0u) << "the writer ended on one refused send";
+        EXPECT_EQ(writer.dropped_writes(), 1u);
         EXPECT_EQ(read_within(client, 1000ms), 4) << "the datagram after the refused one never left";
     }
     qb::io::async::listener::current.clear();
 }
 
+#ifdef _WIN32
+// The ICMP report of a server's own answer to a closed port, on a socket that reports it, is dropped as the earlier
+// datagram's, and the server reads on. Red before: its read failed with WSAECONNRESET, and the server ended.
+TEST(UdpDatagramOwnErrors, AServerGoesOnAfterAnIcmpReportOfItsOwnAnswer) {
+    qb::io::async::init();
+    {
+        Server server;
+        ASSERT_EQ(server.transport().bind_v4(0, "127.0.0.1"), 0);
+        ASSERT_NO_FATAL_FAILURE(report_port_unreachable(server.transport().native_handle()));
+        server.start();
+        const auto closed = closed_port_v4();
+        ASSERT_NE(closed, 0);
+        ASSERT_NE(server.publish_to(qb::io::endpoint().as_in("127.0.0.1", closed), "lost", 4), nullptr);
+        server.ready_to_write();
+        EXPECT_TRUE(pump_until([&] { return server.dropped_reads() > 0u || server.disconnected_events > 0; }, 2000ms))
+            << "Windows reported no port unreachable: the case proves nothing";
+
+        qb::io::udp::socket peer;
+        ASSERT_NO_FATAL_FAILURE(open_sender(peer, AF_INET));
+        ASSERT_EQ(peer.write("ok", 2, qb::io::endpoint().as_in("127.0.0.1", server.transport().local_endpoint().port())), 2);
+        EXPECT_TRUE(pump_until([&] { return !server.received.empty() || server.disconnected_events > 0; }));
+        EXPECT_EQ(server.disconnected_events, 0u) << "the server ended on the report of its own answer";
+        EXPECT_EQ(server.received, std::vector<std::string>{"ok"});
+    }
+    qb::io::async::listener::current.clear();
+}
+#endif
+
 #if defined(__linux__) && defined(QB_ENABLE_UDS) && QB__HAS_UDS
-// An AF_UNIX server answers a client that has gone -- its path removed: ENOENT -- and goes on serving the next. Red
-// before: the answer's refusal ended the server.
-TEST(UdpDatagramOwnErrors, AnAfUnixServerGoesOnAfterAnsweringAClientThatHasGone) {
-    unix_socket_file server_path{"server"}, gone_path{"gone"};
+// An AF_UNIX server's answers its peers refuse -- an unnamed sender's address (EINVAL), the empty one of a reply target
+// never set (ENOTCONN), a path gone (ENOENT), a path through a file (ENOTDIR), a symlink loop (ELOOP), a socket closed
+// (ECONNREFUSED), a stream listener's (EPROTOTYPE), a datagram past the socket's buffer (EMSGSIZE) -- each drop one
+// datagram, counted, and the server answers the next. Red before: the first refusal ended the server.
+TEST(UdpDatagramOwnErrors, AnAfUnixServerGoesOnAfterAnswersItsPeersRefuse) {
+    unix_path server_path{"srv"}, gone{"gone"}, file{"file"}, loop_a{"loop-a"}, loop_b{"loop-b"}, closed{"closed"}, stream{"stream"},
+        named{"named"};
+    {
+        std::ofstream{file.path} << "x";
+    }
+    std::filesystem::create_symlink(loop_b.path, loop_a.path);
+    std::filesystem::create_symlink(loop_a.path, loop_b.path);
+    {
+        qb::io::udp::socket s;
+        ASSERT_EQ(s.bind_un(closed.path), 0); // its path stays, no socket behind it
+    }
+    const int listener = ::socket(AF_UNIX, SOCK_STREAM, 0);
+    ASSERT_GE(listener, 0);
+    sockaddr_un address{};
+    address.sun_family = AF_UNIX;
+    std::strncpy(address.sun_path, stream.path.c_str(), sizeof(address.sun_path) - 1);
+    ASSERT_EQ(::bind(listener, reinterpret_cast<sockaddr *>(&address), sizeof(address)), 0);
+    ASSERT_EQ(::listen(listener, 1), 0);
+
     qb::io::async::init();
     {
         Server server;
         ASSERT_EQ(server.transport().bind_un(server_path.path), 0);
         server.start();
-        const auto to = qb::io::endpoint().as_un(server_path.path.c_str());
-        {
-            qb::io::udp::socket gone;
-            ASSERT_EQ(gone.bind_un(gone_path.path), 0);
-            ASSERT_EQ(gone.write("reply", 5, to), 5); // the server answers "pong" to it -- once it is gone
-        }
-        ::unlink(gone_path.path.c_str());
-        ASSERT_TRUE(pump_until([&] { return !server.received.empty() || server.disconnected_events > 0; }));
-        pump_for(50ms); // the answer is written, and refused
+        std::size_t refused = 0;
+        const auto  check   = [&](char const *what) {
+            ++refused;
+            pump_for(30ms); // the answer is written, and refused
+            EXPECT_EQ(server.disconnected_events, 0u) << what << ": the server ended, reason " << server.disconnect_reason;
+            EXPECT_EQ(server.dropped_writes(), refused) << what;
+        };
 
-        qb::io::udp::socket next;
-        ASSERT_TRUE(next.init(AF_UNIX));
-        ASSERT_EQ(next.write("ok", 2, to), 2);
-        EXPECT_TRUE(pump_until([&] { return server.received.size() >= 2u || server.disconnected_events > 0; }));
-        EXPECT_EQ(server.disconnected_events, 0u) << "the server ended on an answer to a client that has gone";
-        EXPECT_EQ(server.received, (std::vector<std::string>{"reply", "ok"}));
+        {
+            qb::io::udp::socket unnamed;
+            ASSERT_TRUE(unnamed.init(AF_UNIX));
+            ASSERT_EQ(unnamed.write("reply", 5, server_path.endpoint()), 5);
+            ASSERT_TRUE(pump_until([&] { return !server.received.empty() || server.disconnected_events > 0; }));
+            check("an unnamed sender");
+        }
+        const auto refuse = [&](qb::io::endpoint const &to, std::size_t size, char const *what) {
+            ASSERT_NE(server.publish_to(to, std::string(size, 'r').data(), size), nullptr) << what;
+            server.ready_to_write();
+            check(what);
+        };
+        refuse(qb::io::endpoint{}, 1, "a reply target never set");
+        refuse(gone.endpoint(), 1, "a path gone");
+        refuse(qb::io::endpoint().as_un((file.path + "/x").c_str()), 1, "a path through a file");
+        refuse(loop_a.endpoint(), 1, "a symlink loop");
+        refuse(closed.endpoint(), 1, "a socket closed");
+        refuse(stream.endpoint(), 1, "a stream listener");
+
+        qb::io::udp::socket peer;
+        ASSERT_EQ(peer.bind_un(named.path), 0);
+        ASSERT_EQ(server.transport().set_buffer_size(4096), 0); // an AF_UNIX datagram fits the sender's buffer, or EMSGSIZE
+        refuse(named.endpoint(), 16384, "a datagram past the socket's buffer");
+        ASSERT_EQ(server.transport().set_buffer_size(1u << 20), 0);
+
+        // The next peer that asks is answered.
+        ASSERT_EQ(peer.write("reply", 5, server_path.endpoint()), 5);
+        char             buffer[16] = {};
+        qb::io::endpoint from;
+        int              got = 0;
+        EXPECT_TRUE(pump_until([&] {
+            if (qb::io::socket::handle_read_ready(peer.native_handle(), 1ms) > 0)
+                got = peer.read(buffer, sizeof(buffer), from);
+            return got != 0 || server.disconnected_events > 0;
+        }));
+        EXPECT_EQ(got, 4) << "the server did not answer the next peer";
+        EXPECT_EQ(std::string_view(buffer, 4), "pong");
+        EXPECT_EQ(server.dropped_writes(), 8u);
+        EXPECT_EQ(server.disconnected_events, 0u);
     }
+    ::close(listener);
     qb::io::async::listener::current.clear();
 }
 #endif

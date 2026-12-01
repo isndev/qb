@@ -72,21 +72,28 @@ resolve_iface_index(const std::string &iface) noexcept {
 #endif
 }
 
+#if defined(_WIN32) && !defined(SIO_UDP_NETRESET)
+#define SIO_UDP_NETRESET _WSAIOW(IOC_VENDOR, 15) // mswsock.h's value, for a header set that lacks it (an older MinGW-w64)
+#endif
+
 // Turns off the two ICMP reports Windows delivers on a UDP socket in place of a datagram, both on by default: a "port
 // unreachable" answering a datagram this socket sent (SIO_UDP_CONNRESET: the next recvfrom() fails with WSAECONNRESET)
 // and a "time to live expired" (SIO_UDP_NETRESET: WSAENETRESET). A connectionless socket has no connection to reset --
 // POSIX reports neither on an unconnected socket -- and each one failed the read of a healthy UDP or QUIC object: a
 // closing peer's port, or anyone on the path, ended it (Huly QB-1284: only the first was turned off, and only by init()).
-// A handle that is not a UDP socket refuses both, harmlessly. Nothing to do elsewhere.
+// A handle that is not a UDP socket refuses both, harmlessly -- the thread's last error kept as it was, so that a refusal
+// never reads as the failure of the call that made the socket. Nothing to do elsewhere.
 void
 stop_icmp_reports([[maybe_unused]] socket_type handle) noexcept {
 #if defined(_WIN32)
     if (handle == qb::io::invalid_socket)
         return;
-    BOOL  off   = FALSE;
-    DWORD bytes = 0;
+    const int last  = ::WSAGetLastError();
+    BOOL      off   = FALSE;
+    DWORD     bytes = 0;
     ::WSAIoctl(handle, SIO_UDP_CONNRESET, &off, sizeof(off), nullptr, 0, &bytes, nullptr, nullptr);
     ::WSAIoctl(handle, SIO_UDP_NETRESET, &off, sizeof(off), nullptr, 0, &bytes, nullptr, nullptr);
+    ::WSASetLastError(last);
 #endif
 }
 } // namespace

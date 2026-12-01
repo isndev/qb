@@ -4247,10 +4247,14 @@ private:
             }
             if constexpr (detail::resets_input_per_read<_Derived>) {
                 // One datagram taken off the socket and dropped -- longer than what a read keeps, or refused by the system
-                // for itself (Huly QB-1284): never the end of an object that serves every peer. The next datagram comes
-                // at the next readiness, as after a read that would block.
-                if (unlikely(ret == static_cast<std::size_t>(qb::io::ErrDatagramDropped)))
-                    return;
+                // for itself (Huly QB-1284): never the end of an object that serves every peer. A served dispatch, as a
+                // suspended read's: its write half runs -- returned from here, a run of datagrams it drops kept every answer
+                // queued, the socket readable again at each pass and the read first (review 1, M2). The next datagram
+                // comes at the next readiness.
+                if (unlikely(ret == static_cast<std::size_t>(qb::io::ErrDatagramDropped))) {
+                    ok = true;
+                    goto read_served;
+                }
             }
 
             // Check for buffer size limit exceeded (DoS protection)

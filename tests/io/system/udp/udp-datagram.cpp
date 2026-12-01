@@ -283,7 +283,7 @@ TEST(UDPTransportBranches, ReadRefusesWhenBufferAlreadyOverCap) {
 
 // read() negative-recvfrom branch (fast path): a non-blocking receiver with no
 // pending datagram has recvfrom return < 0 (would-block), which must roll the
-// speculative MaxDatagramSize reservation back so the input buffer stays empty.
+// speculative reservation (one octet past MaxReceivedDatagramSize) back so the input buffer stays empty.
 TEST(UDPTransportBranches, ReadOnEmptyNonBlockingSocketYieldsNegativeAndKeepsBufferEmpty) {
     qb::io::transport::udp receiver;
     ASSERT_EQ(receiver.transport().bind_v4(0, "127.0.0.1"), 0);
@@ -295,15 +295,14 @@ TEST(UDPTransportBranches, ReadOnEmptyNonBlockingSocketYieldsNegativeAndKeepsBuf
     EXPECT_EQ(receiver.in().size(), 0u) << "failed read must not leak the speculative reservation";
 }
 
-// read() zero-length datagram on the CONSTRAINED slow path: with a small read
-// cap (< MaxDatagramSize) read() uses the stack-buffer slow path; a real
-// zero-length datagram returns 0 there and still re-targets the reply
-// destination to the sender (so a subsequent reply would go back to it).
+// read() zero-length datagram on the CONSTRAINED slow path: with a small read // cap (below MaxReceivedDatagramSize + 1) read() uses the
+// stack-buffer slow path; a real zero-length datagram returns 0 there and still re-targets the reply destination to the sender (so a subsequent
+// reply would go back to it).
 TEST(UDPTransportBranches, ZeroLengthDatagramOnSmallBufferUpdatesReplyTarget) {
     qb::io::transport::udp receiver;
     ASSERT_EQ(receiver.transport().bind_v4(0, "127.0.0.1"), 0);
     receiver.transport().set_nonblocking(true);
-    // Force the slow path: remaining capacity < MaxDatagramSize.
+    // Force the slow path: remaining capacity below the read size (MaxReceivedDatagramSize + 1).
     receiver.set_max_read_buffer_size(128);
     const auto port = receiver.transport().local_endpoint().port();
     ASSERT_NE(port, 0);
