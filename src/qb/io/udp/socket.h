@@ -219,7 +219,8 @@ public:
      *         Returns a negative value on error.
      * @details A socket connected to a peer -- one made from a connected `io::socket` -- sends a datagram named to that
      *          peer, an answer to what it read, on every system: macOS and the BSDs refuse a destination named to a
-     *          connected socket (`EISCONN`), so it goes there unnamed. An empty `to` names no address (Huly QB-1284).
+     *          connected socket (`EISCONN`), so it goes there unnamed -- three system calls there (the refused send, the
+     *          peer read back, the send). An empty `to` names no address (Huly QB-1284).
      * @see qb::io::socket::sendto(const void*, int, const endpoint&, int)
      */
     int write(const void *data, std::size_t len, qb::io::endpoint const &to) const noexcept;

@@ -308,8 +308,8 @@ private:
     /// reports an earlier send's ICMP only on a CONNECTED socket -- one converted from an `io::socket`: a port unreachable
     /// (ECONNREFUSED), a host or network unreachable or down, a path's MTU (EMSGSIZE); the read that answers it consumes
     /// it (Huly QB-1284). Not IP_RECVERR's: its reports stay on the error queue, which only its owner drains (MSG_ERRQUEUE),
-    /// and readiness would come back for ever. A connected AF_UNIX socket whose peer closed reads ECONNRESET: its one peer
-    /// is gone, and the object ends.
+    /// and readiness would come back for ever. A connected AF_UNIX socket whose peer closed: macOS reads ECONNRESET -- its
+    /// one peer gone, the object ends --; Linux reads nothing, and the next sends answer ECONNREFUSED, then ENOTCONN: dropped.
     [[nodiscard]] static constexpr bool
     a_datagrams_own_read_error(int error) noexcept {
 #ifdef _WIN32
@@ -329,8 +329,8 @@ private:
     a_datagrams_own_send_error(int error) noexcept {
 #ifdef _WIN32
         // WSAEINVAL is not one: sendto() reports it for its flags. WSAEFAULT is: a destination shorter than this socket's
-        // family (an IPv4 one on an IPv6 socket), the buffer being the queue's. WSAENOTCONN: no destination, on an
-        // unconnected socket.
+        // family (an IPv4 one on an IPv6 socket), the buffer being the queue's. No destination, on an unconnected socket:
+        // WSAENOTCONN, WSAEDESTADDRREQ or WSAEFAULT (MSDN names all three; which one, unmeasured) -- each listed.
         switch (error) {
             case WSAEMSGSIZE:
             case WSAEHOSTUNREACH:

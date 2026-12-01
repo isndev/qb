@@ -26,6 +26,7 @@
 #include <qb/io/udp/socket.h>
 #include <cerrno>
 #include <charconv>
+#include <cstddef>
 #include <limits>
 #include <cstring>
 #if !defined(_WIN32)
@@ -48,9 +49,9 @@ clamp_io_len(std::size_t len) noexcept {
 }
 
 #if !defined(_WIN32)
-// Whether `to` names `peer`: the same family, address and port -- and IPv6 scope --, or the same address byte for byte
-// in another family (an AF_UNIX path). Never the whole sockaddr compared: getpeername() and recvfrom() fill the same
-// fields, but neither promises the rest of one (sin6_flowinfo, the padding).
+// Whether `to` names `peer`: the same family, address and port -- and IPv6 scope --, the same AF_UNIX path (never no
+// path), or the same address byte for byte in another family. Never the whole sockaddr compared: getpeername() and
+// recvfrom() fill the same fields, but neither promises the rest of one (sin6_flowinfo, the padding).
 [[nodiscard]] bool
 names_peer(const qb::io::endpoint &peer, const qb::io::endpoint &to) noexcept {
     if (!peer.len() || peer.af() != to.af())
@@ -61,6 +62,14 @@ names_peer(const qb::io::endpoint &peer, const qb::io::endpoint &to) noexcept {
         case AF_INET6:
             return peer.in6_.sin6_port == to.in6_.sin6_port && peer.in6_.sin6_scope_id == to.in6_.sin6_scope_id
                    && std::memcmp(&peer.in6_.sin6_addr, &to.in6_.sin6_addr, sizeof(in6_addr)) == 0;
+#if defined(QB_ENABLE_UDS) && QB__HAS_UDS
+        case AF_UNIX:
+            // A path, or no one: XNU gives every unbound AF_UNIX socket the same nameless address (sun_noname), and an
+            // unbound sender and an unbound peer would compare equal -- the answer to one sent to the other.
+            if (to.len() <= offsetof(sockaddr_un, sun_path) || to.un_.sun_path[0] == '\0')
+                return false;
+            return peer.len() == to.len() && std::memcmp(&peer.sa_, &to.sa_, static_cast<std::size_t>(to.len())) == 0;
+#endif
         default:
             return peer.len() == to.len() && std::memcmp(&peer.sa_, &to.sa_, static_cast<std::size_t>(to.len())) == 0;
     }

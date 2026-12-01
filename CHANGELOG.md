@@ -971,24 +971,29 @@ policy.
   connected socket's reports of an earlier send, `ECONNREFUSED` and its kin -- are taken off the socket and dropped, the
   read answering `qb::io::ErrDatagramDropped` (new, `-3`); the async components serve that dispatch -- its answers
   written in the same pass -- and read on at the next readiness. A send the system refuses for its datagram -- its size,
-  its destination (a port 0 on Linux, a broadcast the socket may not send, an AF_UNIX peer unnamed or gone among them),
-  the network, an ICMP report -- retires that datagram, `write()` answering `ErrDatagramDropped`, and the queue goes on;
-  a failure of the socket itself still ends the object. `transport::udp::dropped_reads()` and `dropped_writes()` (new)
-  count what was dropped each way. An empty destination names no address (`socket::sendto()`): a connected socket sends
-  to its peer, where the empty address was refused. A connected socket answers what it read on every system:
-  `udp::socket::write()` sends a datagram named to its peer unnamed when the system refuses a destination named to a
-  connected socket (`EISCONN`, macOS and the BSDs), where the first answer ended the object. `udp::socket::init()` and the conversions from `io::socket` turn
-  both Windows reports off. `getSource()` is the last DELIVERED datagram's sender: neither a dropped datagram nor a read
-  that would block moves it -- `socket::recvfrom()` set the endpoint's length from a length the kernel never wrote,
-  `sizeof(endpoint)`, and `udp::identity`'s hash and equality read past the address. For a caller of
-  `transport::udp::read()` or `write()`: a datagram longer than the room under the cap reads `ErrDatagramDropped`, no
-  longer `ErrBufferLimitExceeded`, which a read still answers when the buffer already holds more than the cap;
-  `MaxDatagramSize` keeps 65507, the largest datagram `transport::udp` sends. The async components' branches are
-  compiled for datagram transports only: a stream's read and write paths are unchanged. 17 cases pin it
-  (`qb-io-test-system-datagram-own-errors`: fourteen run on Linux, fourteen on Windows, twelve on macOS -- the AF_UNIX
-  ones are Linux's, the ICMP ones Windows'), and `transport-datagram`'s oversized read reads the new answer -- each red
-  on the tree before it, or held by a mutant of the change, on Linux and on Windows; the connected socket's answer on
-  macOS, the one system that refused it.
+  its destination (a port 0 on Linux and macOS, a broadcast the socket may not send, an AF_UNIX peer unnamed or gone
+  among them), the network, an ICMP report -- retires that datagram, `write()` answering `ErrDatagramDropped`, and the
+  queue goes on; a failure of the socket itself still ends the object. `transport::udp::dropped_reads()` and
+  `dropped_writes()` (new) count what was dropped each way. An empty destination names no address (`socket::sendto()`):
+  a connected socket sends to its peer, where Linux and macOS refused the empty address (Winsock sent it). A connected
+  socket answers what it read on every system: `udp::socket::write()` sends a datagram named to its peer unnamed when
+  the system refuses a destination named to a connected socket (`EISCONN`, macOS and the BSDs), where the first answer
+  ended the object -- one named to another destination is never sent to the peer. An address a system reports longer
+  than an endpoint holds (XNU: an AF_UNIX path past `sun_path`) is cut to it, never read past. `udp::socket::init()` and
+  the conversions from `io::socket` turn both Windows reports off. `getSource()` is the last DELIVERED datagram's
+  sender: neither a dropped datagram nor a read that would block moves it -- `socket::recvfrom()` set the endpoint's
+  length from a length the kernel never wrote, `sizeof(endpoint)`, and `udp::identity`'s hash and equality read past the
+  address. For a caller of `transport::udp::read()` or `write()`: a datagram longer than the room under the cap reads
+  `ErrDatagramDropped`, no longer `ErrBufferLimitExceeded`, which a read still answers when the buffer already holds
+  more than the cap; `MaxDatagramSize` keeps 65507, the largest datagram `transport::udp` sends. The async components'
+  branches are compiled for datagram transports only: a stream's read and write paths are unchanged. 19 cases pin it
+  (`qb-io-test-system-datagram-own-errors`: fifteen run on Linux, fifteen on Windows, fourteen on macOS -- the AF_UNIX
+  ones are Linux's but a path past `sun_path`, macOS's; the ICMP ones Windows', a connected socket's report of an
+  earlier send POSIX's), and `transport-datagram`'s oversized read reads the new answer -- each red on the tree before
+  it, or held by a mutant of the change, on Linux and on Windows, but for a connected socket's: its empty destination
+  red on Linux and macOS (Winsock sent it), its answer to its peer on macOS alone, the one system that refused it (qb's
+  macOS lane, red before and green after), and a datagram it names elsewhere never sent to its peer, the guard of that
+  answer; and the length of a sender XNU reports past what an endpoint holds, macOS's.
 
 - **A handler that throws no longer terminates the process: the connection it belongs to ends, with
   `disconnect_reason::handler_error`, and an object that serves many peers drops what the throw concerned and goes on

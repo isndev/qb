@@ -707,7 +707,6 @@ Without `QB_HAS_SSL`, `<qb/io/tcp/ssl/context.h>`, `socket.h`, `listener.h`, `<q
     *   `int read(void* dest, std::size_t len, qb::io::endpoint& peer) const noexcept` — captures sender.
     *   `int read_timeout(void* dest, std::size_t len, qb::io::endpoint& peer, const qb::duration& timeout) const noexcept` — `-ETIMEDOUT` on expiry.
     *   `int try_read(void* dest, std::size_t len, qb::io::endpoint& peer) const noexcept` — non-blocking.
-    *   `int write(const void* data, std::size_t len, const qb::io::endpoint& to) const noexcept`
     *   `int set_buffer_size(std::size_t)`, `set_broadcast(bool)`, `join_multicast_group(const std::string& group, const std::string& iface="")`, `leave_multicast_group(...)`, `set_multicast_ttl(int)` (clamped to [0, 255]; 0 keeps datagrams on this host -- since 3.3, it was forced to 1), `set_multicast_loopback(bool)`.
     *   `int address_family() const noexcept`, `bool is_bound() const noexcept`, `int disconnect() const noexcept`.
 
