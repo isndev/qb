@@ -52,6 +52,11 @@
 #include <qb/io/async.h>
 #include <atomic>
 #include <chrono>
+#include <stdexcept>
+#include <string>
+#include <thread>
+
+#include "../../../io/shared/own_log.h"
 
 using namespace qb;
 using namespace std::chrono_literals;
@@ -178,4 +183,49 @@ TEST(SagaCancel, CompensationAbortsOnKillMidRollback) {
     EXPECT_TRUE(g_compB_started.load()) << "rollback must reach the first compensation";
     EXPECT_FALSE(g_compA_entered.load()) << "…and abort there: compA's body must never be entered";
     EXPECT_FALSE(g_compA_ran.load()) << "(so compA certainly did not complete either)";
+}
+
+/**
+ * @test A compensation that throws is logged, and the rollback goes on
+ * @brief Huly QB-1283, review 28 (m5): `SagaScope::compensate()` contained a compensation's exception without a word -- a
+ *        rollback could end incomplete with nothing said. The compensations registered before it still run (LIFO), and its
+ *        `what()` reaches the log.
+ */
+TEST(SagaCompensation, ACompensationThatThrowsIsLoggedAndTheRollbackGoesOn) {
+#ifndef QB_WITH_LOGGING
+    GTEST_SKIP() << "built without logging: no line to read";
+#else
+    qb::io::test::own_log log;
+    std::atomic<int>      ran{0};
+    std::atomic<bool>     done{false};
+    {
+        qb::io::async::init();
+        qb::SagaScope saga;
+        saga.on_compensate([&ran]() -> qb::io::async::task<void> { // registered first: runs last
+            ++ran;
+            co_return;
+        });
+        saga.on_compensate([&ran]() -> qb::io::async::task<void> {
+            ++ran;
+            throw std::runtime_error("qb1283-saga-tag");
+            co_return;
+        });
+        qb::io::async::coro_scheduler().spawn([&saga, &done]() -> qb::io::async::task<void> {
+            co_await saga.compensate();
+            done.store(true);
+        });
+        auto const deadline = std::chrono::steady_clock::now() + 3s;
+        while (!done.load() && std::chrono::steady_clock::now() < deadline) {
+            qb::io::async::run(EVRUN_ONCE | EVRUN_NOWAIT);
+            std::this_thread::sleep_for(1ms);
+        }
+        if (qb::io::async::listener::current.has_coro_scheduler())
+            qb::io::async::listener::current.reset_coro_scheduler();
+        qb::io::async::listener::current.clear();
+    }
+    ASSERT_TRUE(done.load()) << "the rollback never ended";
+    EXPECT_EQ(ran.load(), 2) << "the rollback stopped at the compensation that threw";
+    auto const text = log.drained();
+    EXPECT_NE(text.find("[qb-core] a saga's compensation threw: qb1283-saga-tag -- the rollback goes on"), std::string::npos) << text;
+#endif
 }
