@@ -24,7 +24,9 @@
  */
 
 #include <qb/io/udp/socket.h>
+#include <cerrno>
 #include <charconv>
+#include <cstddef>
 #include <limits>
 #include <cstring>
 #if !defined(_WIN32)
@@ -45,6 +47,34 @@ clamp_io_len(std::size_t len) noexcept {
     constexpr auto kMax = static_cast<std::size_t>(std::numeric_limits<int>::max());
     return static_cast<int>(len > kMax ? kMax : len);
 }
+
+#if !defined(_WIN32)
+// Whether `to` names `peer`: the same family, address and port -- and IPv6 scope --, the same AF_UNIX path (never no
+// path), or the same address byte for byte in another family. Never the whole sockaddr compared: getpeername() and
+// recvfrom() fill the same fields, but neither promises the rest of one (sin6_flowinfo, the padding).
+[[nodiscard]] bool
+names_peer(const qb::io::endpoint &peer, const qb::io::endpoint &to) noexcept {
+    if (!peer.len() || peer.af() != to.af())
+        return false;
+    switch (to.af()) {
+        case AF_INET:
+            return peer.in4_.sin_port == to.in4_.sin_port && peer.in4_.sin_addr.s_addr == to.in4_.sin_addr.s_addr;
+        case AF_INET6:
+            return peer.in6_.sin6_port == to.in6_.sin6_port && peer.in6_.sin6_scope_id == to.in6_.sin6_scope_id
+                   && std::memcmp(&peer.in6_.sin6_addr, &to.in6_.sin6_addr, sizeof(in6_addr)) == 0;
+#if defined(QB_ENABLE_UDS) && QB__HAS_UDS
+        case AF_UNIX:
+            // A path, or no one: XNU gives every unbound AF_UNIX socket the same nameless address (sun_noname), and an
+            // unbound sender and an unbound peer would compare equal -- the answer to one sent to the other.
+            if (to.len() <= offsetof(sockaddr_un, sun_path) || to.un_.sun_path[0] == '\0')
+                return false;
+            return peer.len() == to.len() && std::memcmp(&peer.sa_, &to.sa_, static_cast<std::size_t>(to.len())) == 0;
+#endif
+        default:
+            return peer.len() == to.len() && std::memcmp(&peer.sa_, &to.sa_, static_cast<std::size_t>(to.len())) == 0;
+    }
+}
+#endif
 
 // Resolves an interface specification (numeric index or name like "eth0") to
 // an interface index in a noexcept-safe way. The previous implementation used
@@ -71,14 +101,42 @@ resolve_iface_index(const std::string &iface) noexcept {
     return 0;
 #endif
 }
+
+#if defined(_WIN32) && !defined(SIO_UDP_NETRESET)
+#define SIO_UDP_NETRESET _WSAIOW(IOC_VENDOR, 15) // mswsock.h's value, for a header set that lacks it (an older MinGW-w64)
+#endif
+
+// Turns off the two ICMP reports Windows delivers on a UDP socket in place of a datagram, both on by default: a "port
+// unreachable" answering a datagram this socket sent (SIO_UDP_CONNRESET: the next recvfrom() fails with WSAECONNRESET)
+// and a "time to live expired" (SIO_UDP_NETRESET: WSAENETRESET). A connectionless socket has no connection to reset --
+// POSIX reports neither on an unconnected socket -- and each one failed the read of a healthy UDP or QUIC object: a
+// closing peer's port, or anyone on the path, ended it (Huly QB-1284: only the first was turned off, and only by init()).
+// A handle that is not a UDP socket refuses both, harmlessly -- the thread's last error kept as it was, so that a refusal
+// never reads as the failure of the call that made the socket. Nothing to do elsewhere.
+void
+stop_icmp_reports([[maybe_unused]] socket_type handle) noexcept {
+#if defined(_WIN32)
+    if (handle == qb::io::invalid_socket)
+        return;
+    const int last  = ::WSAGetLastError();
+    BOOL      off   = FALSE;
+    DWORD     bytes = 0;
+    ::WSAIoctl(handle, SIO_UDP_CONNRESET, &off, sizeof(off), nullptr, 0, &bytes, nullptr, nullptr);
+    ::WSAIoctl(handle, SIO_UDP_NETRESET, &off, sizeof(off), nullptr, 0, &bytes, nullptr, nullptr);
+    ::WSASetLastError(last);
+#endif
+}
 } // namespace
 
 socket::socket(io::socket &&sock) noexcept
-    : io::socket(sock.release_handle()) {}
+    : io::socket(sock.release_handle()) {
+    stop_icmp_reports(native_handle());
+}
 
 socket &
 socket::operator=(io::socket &&sock) noexcept {
     static_cast<io::socket &>(*this) = sock.release_handle();
+    stop_icmp_reports(native_handle());
     return *this;
 }
 
@@ -89,19 +147,8 @@ socket::init(int af) noexcept {
     // Enable broadcasting by default
     set_optval(SOL_SOCKET, SO_BROADCAST, 1);
 
-#if defined(_WIN32)
-    // Disable SIO_UDP_CONNRESET. By default on Windows, when a datagram sent from
-    // this socket elicits an ICMP "port unreachable", the NEXT recvfrom() fails
-    // with WSAECONNRESET (10054). A connectionless socket has no connection to
-    // reset, so this is spurious — POSIX never surfaces it — and it tears down
-    // otherwise healthy UDP/QUIC peers on Windows (a closing peer triggers it).
-    // Turning it off makes recvfrom() behave like POSIX.
-    if (ret) {
-        BOOL  behavior = FALSE;
-        DWORD bytes    = 0;
-        ::WSAIoctl(native_handle(), SIO_UDP_CONNRESET, &behavior, sizeof(behavior), nullptr, 0, &bytes, nullptr, nullptr);
-    }
-#endif
+    if (ret)
+        stop_icmp_reports(native_handle());
 
     return ret;
 }
@@ -169,7 +216,18 @@ socket::try_read(void *dest, std::size_t len, qb::io::endpoint &peer) const noex
 
 int
 socket::write(const void *data, std::size_t len, qb::io::endpoint const &to) const noexcept {
-    return sendto(data, clamp_io_len(len), to);
+    const int ret = sendto(data, clamp_io_len(len), to);
+#if !defined(_WIN32)
+    // A CONNECTED socket of macOS or a BSD refuses any destination named, its own peer's too (EISCONN), where Linux and
+    // Windows send to the one named. A datagram to that peer -- an answer to what this socket read, whose source is its
+    // peer -- goes to it unnamed; one named to another destination stays refused (Huly QB-1284).
+    if (ret < 0 && errno == EISCONN && to.len()) {
+        if (names_peer(peer_endpoint(), to))
+            return sendto(data, clamp_io_len(len), qb::io::endpoint{});
+        errno = EISCONN; // getpeername() may have moved it: the refusal reported is the send's
+    }
+#endif
+    return ret;
 }
 
 int

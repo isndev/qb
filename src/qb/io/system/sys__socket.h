@@ -1177,6 +1177,8 @@ public:
      *         which can be less than the number requested to be sent in the len
      *parameter.
      *         Otherwise, a value of SOCKET_ERROR is returned.
+     * @details An empty `to` (`len() == 0`) names no address: the datagram goes to a connected socket's peer, and an
+     *          unconnected socket refuses it (EDESTADDRREQ or ENOTCONN; on Windows WSAENOTCONN, WSAEDESTADDRREQ or WSAEFAULT).
      */
     QB__DECL int sendto(const void *buf, int len, const endpoint &to, int flags = MSG_NOSIGNAL) const;
 
@@ -1189,6 +1191,9 @@ public:
      *         the buffer pointed to by the buf parameter will contain this data
      *received.
      *         If the connection has been gracefully closed, the return value is [0].
+     *         `peer` takes the sender's address and length when the call reports one -- a datagram, or a failure that
+     *         names its sender (Windows' WSAEMSGSIZE) --; a failure that names none, a read that would block among them,
+     *         leaves it as it was (Huly QB-1284).
      */
     QB__DECL int recvfrom(void *buf, int len, endpoint &peer, int flags = MSG_NOSIGNAL) const;
 
