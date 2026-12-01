@@ -276,8 +276,9 @@ The server-side bind sets a platform-correct address-reuse option. On POSIX it s
 
 Two datagram-size constants matter:
 
-- `DefaultDatagramSize` = `512` — a conservative default working size.
-- `MaxDatagramSize` = `65507` — the theoretical IPv4 UDP payload ceiling, and the size the UDP transport reads into per datagram.
+- `DefaultDatagramSize` = `512` — a conservative size for an application that sizes its own datagrams: one this small crosses any path unfragmented. qb itself reads and sends larger ones.
+- `MaxDatagramSize` = `65507` — the largest IPv4 UDP payload, and the largest datagram the UDP transport sends: every family takes it.
+- `MaxReceivedDatagramSize` = `65527` — the largest UDP payload, an IPv6 datagram's, and the largest a read takes. Since 3.4 (Huly QB-1284): a read took 65507, so an IPv6 datagram past them was truncated on Linux and macOS and refused on Windows.
 
 Binding and lifecycle:
 
@@ -335,12 +336,13 @@ Endpoint management — each datagram has an explicit peer:
 | `publish_to(udp::identity const& to, char const* data, std::size_t size)` | `char*` | Enqueue one datagram to a specific destination. Returns `nullptr` on buffer-cap or size violation. |
 | `out()` | `ProxyOut&` | A `operator<<`-style sender that accumulates bytes into the current datagram for the current destination. An append the datagram cannot take (past `MaxDatagramSize` or the write-buffer cap) is refused with `EMSGSIZE` and leaves the queue unchanged -- a refused first append leaves no empty datagram to send (since 3.3, Huly QB-304). |
 
-`udp::identity` is `qb::io::endpoint` plus a hasher and equality operator, so it can key an unordered map. `getSource()` is updated by `read()`; on each successful read the transport also calls `setDestination(getSource())`, so a reply written immediately after a read goes back to the sender by default.
+`udp::identity` is `qb::io::endpoint` plus a hasher and equality operator, so it can key an unordered map. `getSource()` is updated by `read()` for a datagram it delivers -- never by one it drops, nor by a read that would block; on each successful read the transport also calls `setDestination(getSource())`, so a reply written immediately after a read goes back to the sender by default.
 
 Datagram I/O at the transport level:
 
-- `read()` reads a single complete datagram (up to `MaxDatagramSize`) into the input buffer and updates the source identity. A payload larger than the remaining buffer cap is rejected with `EMSGSIZE` rather than truncated.
-- `write()` sends the next complete datagram from the output buffer. UDP sends are all-or-nothing, so each call either consumes the whole queued datagram on success or reports the error — there is no partial-send offset. A queued payload exceeding `MaxDatagramSize` is rejected with `EMSGSIZE`.
+- `read()` reads a single complete datagram (up to `MaxReceivedDatagramSize`) into the input buffer and updates the source identity. A datagram it cannot keep whole is taken off the socket and dropped, never truncated, and the read answers `qb::io::ErrDatagramDropped` (`-3`): one longer than the largest UDP payload (it reads one octet past it to tell; only an AF_UNIX datagram or an IPv6 jumbogram can be), one longer than the room under the read cap (`EMSGSIZE` as the system error), on Windows what the system reports of one datagram -- `WSAEMSGSIZE`, and the ICMP reports `WSAECONNRESET` / `WSAENETRESET` of an earlier send on a socket that still reports them --, and on POSIX the reports a CONNECTED socket (one converted from an `io::socket`) delivers of an earlier send: `ECONNREFUSED`, a host or network unreachable or down, a path's `EMSGSIZE`. A socket with `IP_RECVERR` set keeps its reports on its error queue, which only its owner drains (`MSG_ERRQUEUE`): set it only to read that queue yourself. With the buffer already past a cap set under it, the read answers `ErrBufferLimitExceeded` without touching the socket.
+- `write()` sends the next complete datagram from the output buffer. UDP sends are all-or-nothing, so each call either consumes the whole queued datagram on success or reports the error — there is no partial-send offset. A send the system refuses for its datagram -- its size, its destination (unreachable, down, an address this socket cannot use or of another family, a port 0 on Linux, a broadcast the socket may not send, an AF_UNIX peer gone, unnamed or no datagram socket, none at all, a firewall), an ICMP report -- retires that datagram and answers `ErrDatagramDropped`: the next call sends the next one. `dropped_reads()` and `dropped_writes()` count what was dropped each way: a drop is silent, and a count that rises with every send tells a refusal that is the whole socket's in practice -- a firewall, a network down -- which ends nothing. A failure of the socket itself is reported as such. A destination never set -- an empty `udp::identity` -- names no address: a connected socket sends to its peer, an unconnected one refuses the datagram. A connected socket answers its peer -- the source of what it read, named -- on every system: macOS and the BSDs refuse a destination named to a connected socket (`EISCONN`), so `udp::socket::write()` sends one named to that peer unnamed; one named to another destination stays refused, and is dropped. A queued payload exceeding `MaxDatagramSize` is rejected with `EMSGSIZE`.
+- The async components (`udp::server`, `udp::client`, `async::input` / `async::output` on `transport::udp`) take `ErrDatagramDropped` for what it is: a served dispatch -- what is queued to write is written in the same pass --, the next datagram read, or written, at the next readiness, and the object goes on -- what concerns one datagram never ends an object that serves every peer (since 3.4, Huly QB-1284: a datagram past the cap ended it as an overflow, a refused send or a Windows ICMP report as a system error). `udp::socket::init()`, and its conversions from an open `io::socket`, turn the two Windows ICMP reports off (`SIO_UDP_CONNRESET`, `SIO_UDP_NETRESET`).
 
 These transports back `qb::io::use<...>::udp::client` and `qb::io::use<...>::udp::server`.
 
@@ -427,7 +429,7 @@ int main() {
         return 1;
     sock.bind_v4(9090);               // receive on UDP/9090
 
-    char             buf[qb::io::udp::socket::MaxDatagramSize];
+    char             buf[qb::io::udp::socket::MaxReceivedDatagramSize]; // any UDP datagram whole
     qb::io::endpoint sender;
 
     const int n = sock.read_timeout(buf, sizeof(buf), sender, 2s);
