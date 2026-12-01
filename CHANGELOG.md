@@ -953,6 +953,35 @@ policy.
 
 ### Fixed
 
+- **What concerns one datagram no longer ends a UDP object, and a datagram is read whole or dropped, never truncated
+  (Huly QB-1284).** A UDP object -- `udp::server`, `udp::client`, any component on `transport::udp` -- serves every peer
+  through one socket, and several conditions that concern ONE datagram ended it (`event::disconnected`) or handed over a
+  datagram that was not whole. A read took 65507 octets, IPv4's largest payload, where an IPv6 datagram carries up to
+  65527: one past 65507 was truncated in silence on Linux and macOS, and refused on Windows (`WSAEMSGSIZE`), which ended
+  the object -- any IPv6 sender ended a qb UDP server with one datagram. A datagram longer than the room under
+  `max_read_buffer_size()` was dropped by the transport, and then the object ended with `buffer_overflow`: the cap set
+  to protect it was the way to end it. A send its destination refuses -- unreachable, of another family, an AF_UNIX peer
+  gone (`ENOENT`), a firewall's `EPERM` -- ended the object for every other peer. On Windows `udp::socket::init()`
+  turned off one of the two ICMP reports a UDP socket delivers in place of a datagram (`SIO_UDP_CONNRESET`, a port
+  unreachable) but not the other (`SIO_UDP_NETRESET`, a time to live expired, on by default), and a `udp::socket` made
+  from an `io::socket` turned off neither: the report of an earlier send ended the object. Now a read takes up to
+  `udp::socket::MaxReceivedDatagramSize` (new, 65527, the largest UDP payload) and one octet past it, to tell a longer
+  datagram -- an AF_UNIX one, an IPv6 jumbogram -- apart; such a datagram, one longer than the room under the cap, and
+  on Windows what the system reports of one datagram (`WSAEMSGSIZE`, `WSAECONNRESET`, `WSAENETRESET`) are taken off the
+  socket and dropped, the read answering `qb::io::ErrDatagramDropped` (new, `-3`), and the async components read on at
+  the next readiness. A send the system refuses for its datagram -- its size, its destination, the network, an ICMP
+  report -- retires that datagram, `write()` answering `ErrDatagramDropped`, and the queue goes on; a failure of the
+  socket itself still ends the object. `udp::socket::init()` and the conversions from `io::socket` turn both Windows
+  reports off. `getSource()` is the last DELIVERED datagram's sender: neither a dropped datagram nor a read that would
+  block moves it -- `socket::recvfrom()` set the endpoint's length from a length the kernel never wrote,
+  `sizeof(endpoint)`, and `udp::identity`'s hash and equality read past the address. For a caller of
+  `transport::udp::read()` or `write()`: a datagram longer than the room under the cap reads `ErrDatagramDropped`, no
+  longer `ErrBufferLimitExceeded`, which a read still answers when the buffer already holds more than the cap;
+  `MaxDatagramSize` keeps 65507, the largest datagram `transport::udp` sends. The async components' branches are
+  compiled for datagram transports only: a stream's read and write paths are unchanged. 12 cases pin it, ten on each
+  platform (`qb-io-test-system-datagram-own-errors`), and `transport-datagram`'s oversized read reads the new answer --
+  each red on the tree before it, on Linux and on Windows.
+
 - **A handler that throws no longer terminates the process: the connection it belongs to ends, with
   `disconnect_reason::handler_error`, and an object that serves many peers drops what the throw concerned and goes on
   (Huly QB-1283).** `IProtocol::onMessage()`, `AProtocol::onMessage()` and the shipped protocols' overrides were
