@@ -404,18 +404,18 @@ fails, the registered compensations run in reverse order before the failure prop
 
 | Symbol | Signature | Source |
 |---|---|---|
-| `qb::SagaScope` | `class SagaScope { void on_compensate(Comp&&); std::size_t pending() const; task<void> compensate(); }` | `saga.h:44-88` |
-| `qb::run_saga` | `task<void> run_saga(ScopedCoroContext ctx, Body body)` | `saga.h:115-132` |
+| `qb::SagaScope` | `class SagaScope { void on_compensate(Comp&&); std::size_t pending() const; task<void> compensate(); }` | `saga.h:45-105` |
+| `qb::run_saga` | `task<void> run_saga(ScopedCoroContext ctx, Body body)` | `saga.h:132-149` |
 
 - `run_saga` runs `body(ctx, saga)`. On success it returns with nothing to compensate. On a
   **non-cancellation** failure it captures the exception, runs `saga.compensate()` (the registered
-  compensations in LIFO order), then re-throws the original failure (`saga.h:115-132`).
+  compensations in LIFO order), then re-throws the original failure (`saga.h:132-149`).
 - A **`cancelled_error`** (the actor is being killed) is re-thrown **without** compensation — abort
-  hard (`saga.h:123-124`).
-- `compensate()` is best-effort: an exception thrown by one compensation is swallowed so the rest
+  hard (`saga.h:140-141`).
+- `compensate()` is best-effort: an exception thrown by one compensation is contained -- logged at WARN with its `what()` since 3.4 -- so the rest
   still run; but if a compensation throws `cancelled_error` (kill mid-rollback) the remaining
-  compensations are skipped (`saga.h:65-87`). A compensation is any callable returning
-  `task<void>` — typically another `qb::ask(...)` (`saga.h:38-43`).
+  compensations are skipped (`saga.h:66-90`). A compensation is any callable returning
+  `task<void>` — typically another `qb::ask(...)` (`saga.h:39-44`).
 
 ### Example
 
@@ -433,7 +433,7 @@ co_await qb::run_saga(ctx, [ok, silent](qb::ScopedCoroContext c, qb::SagaScope &
     (void) co_await qb::ask(c, silent, SagaQ{5}, 30ms);           // step 3 TIMES OUT → rollback
 });
 ```
-<!-- src: qb/tests/core/system/patterns/saga-cancel.cpp:113-126 -->
+<!-- src: qb/tests/core/system/patterns/saga-cancel.cpp:118-131 -->
 
 ---
 
@@ -968,7 +968,7 @@ qb::io::async::task<bool> onInit() override {
 | Ask many, need a majority / first `k` | scatter-gather | `qb::ask_quorum` (`scatter.h:258`) |
 | Is an actor alive? | discovery | `qb::ping` (`discovery.h:178`) |
 | Find all live actors of a type | discovery | `qb::require<T>` (`discovery.h:209`) |
-| Multi-step workflow with rollback | saga | `qb::run_saga` + `qb::SagaScope` (`saga.h:117,44`) |
+| Multi-step workflow with rollback | saga | `qb::run_saga` + `qb::SagaScope` (`saga.h:134,45`) |
 | Survive transient timeouts | resilience | `qb::ask_retry` (`resilience.h:467`) |
 | Fail fast when a dependency is down | resilience | `qb::ask_guarded` + `qb::CircuitBreaker` (`resilience.h:559,124`) |
 | Throttle call rate | resilience | `qb::rate_limiter` (`resilience.h:279`) |
