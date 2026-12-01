@@ -77,12 +77,34 @@ qb::io::log::setLevel(io::log::Level lvl) {
 // qb::io::cerr exist precisely for the moment something already went wrong (a coroutine's escaped exception).
 // Writing a line is best-effort: a line that cannot be written is lost, the process is not
 // (Huly QB-388). `ss.str()` stays a copy: `ss.view()` would avoid it, but it is not in every libc++ qb supports.
+namespace {
+// What a line writer writes after all it holds when it dies (Huly QB-1283): nothing, or the mark of a cut. Cut short:
+// an exception thrown since the writer was built is still in flight where it dies (its statement, or its scope, left by
+// a throw), or its stream failed (an inserter could not insert, and every insertion after it -- the newline too -- did
+// nothing). Every cut is marked, as nanolog marks a line it cuts: an unended line is ended there with ` [cut]` and a
+// newline -- left unended, the next line written would continue it --, and a cut that left no line unended -- before
+// anything was written, or right after a newline -- is the line `[cut]` of its own. Nothing is lost without a trace;
+// the crash reporters write through cerr when something already went wrong (reviews 33 d7, 34 m2). The mark is written
+// after the text, never appended to it: the copy of the text stays the one allocation, on the path where a stream fails
+// because its own growth could not be had (review 34, m1). The count of exceptions in flight is the thread's: a
+// statement a coroutine left mid-way -- its frame destroyed while suspended --, or a writer that lives across a
+// suspension and dies under another unwinding than the one it was built under, is not told apart (review 34, d4).
+char const *
+cut_mark(std::stringstream const &ss, std::string const &text, int const unwinding) noexcept {
+    if (std::uncaught_exceptions() <= unwinding && !ss.fail())
+        return "";
+    return text.empty() || text.back() == '\n' ? "[cut]\n" : " [cut]\n";
+}
+} // namespace
+
 std::mutex qb::io::cout::io_lock;
 
 qb::io::cout::~cout() {
     try {
+        auto const                  text = ss.str();
+        auto const                  mark = cut_mark(ss, text, _unwinding);
         std::lock_guard<std::mutex> lock(io_lock);
-        std::cout << ss.str() << std::flush;
+        std::cout << text << mark << std::flush;
     } catch (...) {
         // best-effort: the line is lost, never the process
     }
@@ -92,8 +114,10 @@ std::mutex qb::io::cerr::io_lock;
 
 qb::io::cerr::~cerr() {
     try {
+        auto const                  text = ss.str();
+        auto const                  mark = cut_mark(ss, text, _unwinding);
         std::lock_guard<std::mutex> lock(io_lock);
-        std::cerr << ss.str() << std::flush;
+        std::cerr << text << mark << std::flush;
     } catch (...) {
         // best-effort: the line is lost, never the process
     }

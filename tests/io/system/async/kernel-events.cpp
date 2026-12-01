@@ -39,6 +39,7 @@
  * @ingroup Tests
  */
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <csignal>
@@ -52,13 +53,17 @@
 #include <qb/io/async/listener.h>
 #include <qb/io/system/file.h>
 #include <qb/utility/build_macros.h>
+#include <stdexcept>
 #include <string>
 #include <thread>
+#include <vector>
 
 #if defined(_WIN32)
 #include <process.h> // _getpid
 #else
-#include <unistd.h> // ::getpid
+#include <netinet/in.h> // AF_INET
+#include <sys/socket.h> // ::socket
+#include <unistd.h>     // ::getpid, ::close
 #endif
 
 #include "../../shared/coroutine_test_support.h"
@@ -318,6 +323,99 @@ TEST(KernelEvents, BasicIO) {
 
 #endif
 
+#ifndef _WIN32
+
+// ===========================================================================
+// A pass after a watched descriptor was closed (Huly QB-1283).
+//
+// A watcher stopped before its descriptor is closed leaves the loop a change for its next pass -- the removal of the
+// descriptor's filter --, and that change finds the descriptor gone: no descriptor at all (EBADF), or, its number taken
+// by a socket watched for something else, no filter (ENOENT). On kqueue (macOS, the BSDs) a kevent() call whose changes
+// met an error returns that error alone, neither scanning for what is ready nor waiting: the pass reported nothing, not
+// even the socket writable beside it, and a blocking pass returned at once. Found as a quic-adapter case red on macOS
+// alone: a NOWAIT pass that should have retried a credit drain on EV_WRITE invoked nothing. epoll, poll and select are
+// the controls. An unbound datagram socket is never readable here and always writable: a pass reports it exactly once.
+// ===========================================================================
+
+namespace kernel_events_test {
+
+struct Ready {
+    int times = 0;
+
+    void
+    on(ev::io &, int) {
+        ++times;
+    }
+};
+
+[[nodiscard]] int
+datagram_socket() {
+    return ::socket(AF_INET, SOCK_DGRAM, 0);
+}
+
+} // namespace kernel_events_test
+
+/**
+ * @test The pass after a watched descriptor was closed still reports the socket writable beside it
+ * @brief The closed descriptor's filter removal fails (EBADF); on kqueue that pass reported nothing (Huly QB-1283).
+ */
+TEST(KernelEvents, APassAfterAWatchedDescriptorWasClosedReportsWhatIsReady) {
+    qb::io::async::listener   handler;
+    kernel_events_test::Ready readable;
+    kernel_events_test::Ready writable;
+    int const                 closed = kernel_events_test::datagram_socket();
+    int const                 ready  = kernel_events_test::datagram_socket();
+    ASSERT_GE(closed, 0);
+    ASSERT_GE(ready, 0);
+    ev::io on_closed(handler.loop());
+    ev::io on_ready(handler.loop());
+    on_closed.set<kernel_events_test::Ready, &kernel_events_test::Ready::on>(&readable);
+    on_ready.set<kernel_events_test::Ready, &kernel_events_test::Ready::on>(&writable);
+    on_closed.start(closed, ev::READ);
+    on_ready.start(ready, ev::WRITE);
+    handler.run(EVRUN_NOWAIT); // the backend learns both
+    ASSERT_EQ(writable.times, 1) << "backend 0x" << std::hex << ev_backend(handler.loop());
+    on_closed.stop(); // the filter's removal is left for the next pass ...
+    ::close(closed);  // ... which finds the descriptor gone
+    handler.run(EVRUN_NOWAIT);
+    EXPECT_EQ(writable.times, 2) << "the pass after a closed descriptor reported nothing (backend 0x" << std::hex << ev_backend(handler.loop())
+                                 << ")";
+    EXPECT_EQ(readable.times, 0);
+    on_ready.stop();
+    ::close(ready);
+}
+
+/**
+ * @test A closed descriptor's number taken again by a socket watched for writing is reported writable by the next pass
+ * @brief The old filter's removal meets the new socket, which has none (ENOENT); on kqueue that pass reported nothing.
+ */
+TEST(KernelEvents, ADescriptorNumberTakenAgainIsReportedByTheNextPass) {
+    qb::io::async::listener   handler;
+    kernel_events_test::Ready readable;
+    kernel_events_test::Ready writable;
+    int const                 first = kernel_events_test::datagram_socket();
+    ASSERT_GE(first, 0);
+    ev::io reading(handler.loop());
+    reading.set<kernel_events_test::Ready, &kernel_events_test::Ready::on>(&readable);
+    reading.start(first, ev::READ);
+    handler.run(EVRUN_NOWAIT); // the backend learns it for reading
+    reading.stop();
+    ::close(first);
+    int const second = kernel_events_test::datagram_socket(); // POSIX: the lowest free number -- the first one's
+    ASSERT_EQ(second, first) << "socket() did not give the closed descriptor's number again: nothing to witness";
+    ev::io writing(handler.loop());
+    writing.set<kernel_events_test::Ready, &kernel_events_test::Ready::on>(&writable);
+    writing.start(second, ev::WRITE);
+    handler.run(EVRUN_NOWAIT);
+    EXPECT_EQ(writable.times, 1) << "the number taken again was not reported writable (backend 0x" << std::hex << ev_backend(handler.loop())
+                                 << ")";
+    EXPECT_EQ(readable.times, 0);
+    writing.stop();
+    ::close(second);
+}
+
+#endif
+
 // ===========================================================================
 // Raw libev watchers (absorbed from the dissolved test-async-io.cpp).
 //
@@ -524,3 +622,159 @@ TEST(KernelEvents, ReadAllEndsWhenTheInputBufferHoldsItsCap) {
     }
     qb::io::async::listener::current.clear();
 }
+
+// ===========================================================================
+// file_watcher::read_all() when a handler throws (Huly QB-1283)
+// ===========================================================================
+//
+// read_all() handed each message to the protocol's onMessage(), noexcept, and a handler that threw terminated the
+// process. A watcher reads ONE file that others write -- a log it tails -- so it goes on now, as a datagram object
+// does: the message that threw is skipped (logged, consumed, the protocol reset to the next message's start) and the
+// read goes on; an on(eof) that throws is logged and the read goes on. Its raw on(event::file) that throws no longer
+// skips the read of the change that came with it.
+
+namespace kernel_events_test {
+
+/// A line framer whose reset() is counted: the reader's state after a handler that threw.
+template <typename Reader>
+class CountedLines : public qb::io::async::AProtocol<Reader> {
+public:
+    struct message {
+        std::string text;
+    };
+
+    std::size_t resets = 0u;
+
+    explicit CountedLines(Reader &io) noexcept
+        : qb::io::async::AProtocol<Reader>(io) {}
+
+    std::size_t
+    getMessageSize() noexcept final {
+        auto      &in = this->_io.in();
+        const auto at = std::find(in.cbegin(), in.cend(), '\n');
+        return at == in.cend() ? 0u : static_cast<std::size_t>(at - in.cbegin()) + 1u;
+    }
+    void
+    onMessage(std::size_t size) final {
+        this->_io.on(message{std::string(this->_io.in().cbegin(), size - 1u)});
+    }
+    void
+    reset() noexcept final {
+        ++resets;
+    }
+};
+
+/// A file reader that hands each line to its handler; "boom" makes it throw, and so does on(eof) -- or the raw
+/// on(event::file) -- when asked.
+class LineReader
+    : public qb::io::async::file_watcher<LineReader>
+    , public qb::io::transport::file {
+public:
+    using Protocol = CountedLines<LineReader>;
+
+    std::vector<std::string> lines;
+    std::size_t              eofs          = 0u;
+    std::size_t              file_events   = 0u;
+    bool                     throw_in_eof  = false;
+    bool                     throw_in_file = false;
+
+    void
+    on(Protocol::message &&message) {
+        lines.push_back(message.text);
+        if (message.text == "boom")
+            throw std::runtime_error("reader: on(message) threw");
+    }
+
+    void
+    on(qb::io::async::event::eof &&) {
+        ++eofs;
+        if (throw_in_eof)
+            throw std::runtime_error("reader: on(eof) threw");
+    }
+
+    void
+    on(qb::io::async::event::file const &) {
+        ++file_events;
+        if (throw_in_file)
+            throw std::runtime_error("reader: on(event::file) threw");
+    }
+};
+
+} // namespace kernel_events_test
+
+TEST(KernelEvents, ReadAllSkipsTheMessageWhoseHandlerThrewAndGoesOn) {
+    qb::io::async::init();
+    {
+        const ScopedTempDir tmp;
+        const std::string   path = tmp("lines.file");
+        {
+            std::ofstream seed(path, std::ios::binary);
+            seed << "okay\nboom\nnext\n";
+        }
+
+        kernel_events_test::LineReader reader;
+        auto *const                    protocol = reader.switch_protocol<kernel_events_test::LineReader::Protocol>(reader);
+        ASSERT_NE(protocol, nullptr);
+        ASSERT_GE(reader.transport().open(path), 0) << "cannot open " << path;
+
+        EXPECT_EQ(reader.read_all(), 0) << "a handler that threw ended the read";
+        EXPECT_EQ(reader.lines, (std::vector<std::string>{"okay", "boom", "next"})) << "the line after the one that threw was not handed over";
+        EXPECT_EQ(protocol->resets, 1u) << "the protocol the handler left part-way was not reset";
+        EXPECT_EQ(reader.pendingRead(), 0u) << "the line that threw was not consumed";
+        EXPECT_EQ(reader.eofs, 2u) << "one eof per read: the read of the lines, then the read that found nothing";
+        reader.close();
+    }
+    {
+        const ScopedTempDir tmp;
+        const std::string   path = tmp("line.file");
+        {
+            std::ofstream seed(path, std::ios::binary);
+            seed << "okay\n";
+        }
+
+        kernel_events_test::LineReader reader;
+        reader.throw_in_eof = true;
+        ASSERT_NE(reader.switch_protocol<kernel_events_test::LineReader::Protocol>(reader), nullptr);
+        ASSERT_GE(reader.transport().open(path), 0) << "cannot open " << path;
+
+        EXPECT_EQ(reader.read_all(), 0) << "an eof handler that threw ended the read";
+        EXPECT_EQ(reader.lines, (std::vector<std::string>{"okay"}));
+        EXPECT_EQ(reader.eofs, 2u) << "the eof that threw ended the read: the read that finds nothing never came";
+        reader.close();
+    }
+    qb::io::async::listener::current.clear();
+}
+
+#ifndef _WIN32
+TEST(KernelEvents, AWatcherWhoseRawFileHandlerThrowsStillReadsTheChange) {
+    // The raw on(event::file) is forwarded before the read of the change: unwound to the listener, a throw there skipped
+    // that read, and what was appended stayed unread until another change (Huly QB-1283).
+    qb::io::async::init();
+    {
+        const ScopedTempDir tmp;
+        const std::string   path = tmp("tail.file");
+        {
+            std::ofstream seed(path, std::ios::binary);
+        }
+
+        kernel_events_test::LineReader reader;
+        reader.throw_in_file = true;
+        ASSERT_NE(reader.switch_protocol<kernel_events_test::LineReader::Protocol>(reader), nullptr);
+        ASSERT_GE(reader.transport().open(path), 0) << "cannot open " << path;
+        reader.start(path);
+        qb::io::async::run_for(std::chrono::milliseconds(20));
+
+        {
+            std::ofstream tail(path, std::ios::binary | std::ios::app);
+            tail << "line\n";
+        }
+        EXPECT_TRUE(qb::io::test::pump_until([&] { return !reader.lines.empty(); }, std::chrono::seconds(5)))
+            << "the change whose raw handler threw was not read (" << reader.file_events << " file events)";
+        EXPECT_EQ(reader.lines, (std::vector<std::string>{"line"}));
+        EXPECT_GE(reader.file_events, 1u);
+        reader.disconnect();
+        reader.close();
+    }
+    qb::io::async::listener::current.clear();
+}
+#endif
