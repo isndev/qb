@@ -4931,6 +4931,7 @@ ev_run(EV_P_ int flags) {
     EV_INVOKE_PENDING; /* in case we recurse, ensure ordering stays nice and clean */
 
     do {
+        int reify_told; /* this pass's reify killed a descriptor: its EV_ERROR is pending, the pass does not wait */
 #if EV_VERIFY >= 2
         ev_verify(EV_A);
 #endif
@@ -4969,8 +4970,21 @@ ev_run(EV_P_ int flags) {
             loop_fork(EV_A);
 #endif
 
-        /* update fd-related kernel structures */
-        fd_reify(EV_A);
+        /* update fd-related kernel structures -- qev (Huly QB-1283): a descriptor the backend refused while the
+         * changes were made is killed there, its watchers stopped and told EV_ERROR: epoll_ctl's ENOSPC
+         * (fs.epoll.max_user_watches reached) or ENOMEM on a descriptor that is open, in every build, or EBADF,
+         * ELOOP and EINVAL in a build without assertions. That pass has something to invoke, and its wait below is
+         * cut to nothing; it waited its whole timeout -- the next timer, or MAX_BLOCKTIME -- before telling it. An
+         * EV_ERROR callback that starts its watcher again on a descriptor still refused is told again at the next
+         * pass, as poll, select, kqueue and io_uring tell a closed number. Counted only on a pass that could wait,
+         * as what the reify itself added: events a pass leaves pending for later are not this one's to cut the
+         * wait for. Linux aio submits its changes in its poll, which cuts its own wait the same way. */
+        {
+            unsigned int const pending_before = flags & EVRUN_NOWAIT ? 0U : ev_pending_count(EV_A);
+
+            fd_reify(EV_A);
+            reify_told = !(flags & EVRUN_NOWAIT) && ev_pending_count(EV_A) != pending_before;
+        }
 
         /* calculate blocking time */
         {
@@ -5005,7 +5019,7 @@ ev_run(EV_P_ int flags) {
                 ECB_MEMORY_FENCE; /* make sure pipe_write_wanted is visible before we check for potential skips */
             }
 
-            if (ecb_expect_true(!(flags & EVRUN_NOWAIT || idleall || !activecnt || EV_WAKE_LOAD(&pipe_write_skipped)))) {
+            if (ecb_expect_true(!(flags & EVRUN_NOWAIT || idleall || !activecnt || EV_WAKE_LOAD(&pipe_write_skipped) || reify_told))) {
                 waittime = EV_TS_CONST(MAX_BLOCKTIME);
 
 #if EV_USE_MONOTONIC
