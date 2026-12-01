@@ -135,7 +135,7 @@ std::size_t getMessageSize() noexcept override {
 
 `IProtocol::kNoMessage` (`0`) means that no complete frame is available yet. A partial header and a valid header whose body is still fragmented both leave the input bytes untouched. The parser admits a length only when it fits both the 64 KiB application ceiling and the I/O object's `max_message_size()`; subtraction after the `max_message_size < HEADER_SIZE` check avoids unsigned underflow. Invalid headers and oversized frames call `not_ok()`, making the framing error terminal. Once the full frame is present, `onMessage()` rereads the header, constructs the payload directly from the admitted buffer range, and dispatches the `Message`; `reset()` is a no-op because there is no cached parse state.
 
-The ceiling prevents an allocation from the advertised length during `getMessageSize()`. `onMessage() noexcept` still constructs a `std::string` and dispatches to the handler; memory exhaustion or a throwing handler can terminate the process.
+The ceiling prevents an allocation from the advertised length during `getMessageSize()`. `onMessage()` still constructs a `std::string` and dispatches to the handler; memory exhaustion or a throwing handler throws out of it, and the read loop contains that: logged with its `what()`, the session ended with `disconnect_reason::handler_error` (Huly QB-1283) -- the protocol declares no `noexcept`, which would have terminated the process.
 
 ### Serialization: a `pipe<char>::put<chat::Message>` specialization
 
@@ -264,7 +264,7 @@ void ServerActor::on(NewSessionEvent& evt) {
 }
 ```
 
-`registerSession()` checks the session cap first, then constructs the `ChatSession`, inserts it into the map keyed by the session's `qb::uuid`, moves the socket into it, calls the session's `start()`, and returns a `ChatSession*`. It returns `nullptr` when a configured session cap is hit (default: unlimited — `QB_DEFAULT_MAX_SESSIONS` is `0`) or on an ID collision, closing the incoming socket in either case; the caller must null-check. <!-- src: qb/src/qb/io/async/io_handler.h:164,282-312 -->
+`registerSession()` checks the session cap first, then constructs the `ChatSession`, inserts it into the map keyed by the session's `qb::uuid`, moves the socket into it, calls the session's `start()`, and returns a `ChatSession*`. It returns `nullptr` when a configured session cap is hit (default: unlimited — `QB_DEFAULT_MAX_SESSIONS` is `0`) or on an ID collision, closing the incoming socket in either case; the caller must null-check. <!-- src: qb/src/qb/io/async/io_handler.h:164,289-335 -->
 
 > **Always null-check.** The return type is `ChatSession*`, not a reference, so the null-checked pointer form above is the pattern to follow — the checked-in example does exactly this, returning early when `registerSession()` hands back `nullptr`. See `qb/src/qb/io/async/io_handler.h`.
 
@@ -548,7 +548,7 @@ The connect deadline (`CONNECT_TIMEOUT`) and the reconnect delay (`RECONNECT_DEL
 > `qb::io::async::callback([this]{ … connect(); }, RECONNECT_DELAY)`. The timed
 > `qb::io::async::callback` overload heap-allocates a `Timeout` owned by the **listener**, not by any
 > actor: it fires when the loop says so, whatever happened to the actor meanwhile.
-> <!-- src: qb/src/qb/io/async/io.h:488 -->
+> <!-- src: qb/src/qb/io/async/io.h:560 -->
 > The precondition is present in this program: `_should_reconnect` is cleared only by
 > `ClientActor::disconnect()`, which nothing here ever calls — when `InputActor` sends
 > `qb::KillEvent`, the framework's default kill handling tears the actor down with the flag still
@@ -564,7 +564,7 @@ The connect deadline (`CONNECT_TIMEOUT`) and the reconnect delay (`RECONNECT_DEL
 > into the `ReconnectTickEvent` handler. That is the shape — roughly six extra lines per actor, not
 > per site. Where you want a handle rather than a coroutine, hold the `std::unique_ptr` returned by
 > `qb::io::async::scoped_callback` as an actor member — destroying it cancels the pending callback.
-> <!-- src: qb/src/qb/io/async/io.h:587-595 -->
+> <!-- src: qb/src/qb/io/async/io.h:659-667 -->
 > The AddressSanitizer evidence that made this a rule was measured on a pre-3.0 example that carried the shape at eight sites — three runs of three aborted with `heap-use-after-free`, reported inside exactly such a lambda. That program was retired with the rest of the pre-3.0 examples; see [async operations inside actors](../async_in_actors.md) for the mechanism.
 
 ## Lifecycle, end to end

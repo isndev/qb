@@ -82,7 +82,7 @@ Two practical rules follow. First, sending an event never throws, so you cannot 
 | `push`/`send` to a dead or unknown `ActorId`, or to an actor with no handler for the type | A dead letter on the receiving core | Event dropped and disposed; sender keeps running | The receiving core: `getCoreStats().dead_letters`, a WARN line (the first 16, then one per power of two), its `DeadLetterHandler` — never the sender; design an explicit ack/timeout if the sender must know |
 | A watched actor ends, whatever ended it | One `qb::DownEvent{watched, reason}` to each watcher, after its destructor | Nothing else changes; the watcher decides | Each actor that called `watch()` on it — see [Supervision](#supervision) |
 | Peer closes, socket error, protocol violation | `on(event::disconnected&&)` | Connection disposed; event delivered to the I/O component | The actor's `disconnected` handler |
-| Callback exception (`async::callback`, `scoped_callback`) | Swallowed | Caught by an internal `catch (...)`. `async::callback`'s `Timeout` (`src/qb/io/async/io.h:293`) then deletes itself; `scoped_callback`'s `ScopedTimeout` (`src/qb/io/async/io.h:509`) does **not** — it is owned by its handle and only marks itself fired | Nobody — see [the callback footgun](#the-asynccallback-lifetime-footgun) |
+| Callback exception (`async::callback`, `scoped_callback`) | Swallowed | Caught by an internal `catch (...)`. `async::callback`'s `Timeout` (`src/qb/io/async/io.h:365`) then deletes itself; `scoped_callback`'s `ScopedTimeout` (`src/qb/io/async/io.h:581`) does **not** — it is owned by its handle and only marks itself fired | Nobody — see [the callback footgun](#the-asynccallback-lifetime-footgun) |
 
 ### Dead letters: what reached no actor
 
@@ -337,6 +337,7 @@ The `reason` field is an `int`, kept ABI-compatible with raw error codes. The fr
 | Protocol error | `protocol_error` | `-1` | The protocol marked itself `not_ok()`. |
 | Message too large | `message_too_large` | `-2` | DoS guard: an incoming message exceeded `max_message_size()`. |
 | Buffer overflow | `buffer_overflow` | `-3` | DoS guard: a read/write buffer exceeded its configured maximum. |
+| Handler error | `handler_error` | `-4` | An exception escaped one of the connection's handlers that qb-io dispatched; logged with its `what()`, the connection ended as by a `disconnect()` with this reason (Huly QB-1283). A datagram object is not ended: it drops that datagram. |
 
 Negative values are reserved for the framework. Positive values above `1` are available for application-specific codes (for example, `qbm-http` defines its own positive `DisconnectedReason` set).
 
@@ -388,7 +389,7 @@ A throw from inside a callback does **not** reach the `VirtualCore` fail-stop bo
 Another option is to **own the timer with `scoped_callback`** so it is cancelled deterministically when the actor dies. `scoped_callback` returns `std::unique_ptr<ScopedTimeout<…>>`; store it as an actor member. When the actor is destroyed, the member's destructor stops the watcher and releases its registration, so the callback cannot run after the actor is gone:
 
 ```cpp
-// src: qb/src/qb/io/async/io.h:509 (class ScopedTimeout), :575, :587-594 (scoped_callback overloads)
+// src: qb/src/qb/io/async/io.h:581 (class ScopedTimeout), :647, :659-666 (scoped_callback overloads)
 #include <qb/actor.h>
 #include <qb/io/async.h>
 #include <chrono>
@@ -423,7 +424,7 @@ The correct primitive for "continue **after the current event handler returns**,
 Use it when a handler must do something that is unsafe inline — above all, destroy or replace the very object it is running on:
 
 ```cpp
-// src: qb/src/qb/io/async/listener.h:2218 (qb::io::async::defer), :1555 (listener::defer)
+// src: qb/src/qb/io/async/listener.h:2243 (qb::io::async::defer), :1613 (listener::defer)
 // This connection is owned by std::shared_ptr and derives from
 // std::enable_shared_from_this<Connection>.
 void on(event::disconnected const &) {

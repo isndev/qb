@@ -5,17 +5,23 @@
 
 #include <qb/io/quic/backend.h>
 
+#include <qb/io.h> /* QB_LOG_WARN */
+
 #include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstring>
 #include <deque>
+#include <exception>
 #include <iterator>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <qb/system/container/unordered_map.h>
 #include <qb/utility/branch_hints.h>
 #include <stdexcept>
+#include <type_traits>
+#include <utility>
 
 #ifdef QB_HAS_QUIC
 #include <ngtcp2/ngtcp2.h>
@@ -53,17 +59,27 @@ make_wire_alpn(std::vector<std::string> const &protocols) {
 
 #ifdef QB_IO_QUIC_TEST_HOOKS
 // Test hooks: the next `failing_random_fills` fills fail as a failing RAND_bytes does; the ALPN NOACK, Huly QB-1275.
-std::size_t failing_random_fills   = 0;
-bool        answer_alpn_with_noack = false;
+std::size_t failing_random_fills      = 0;
+std::size_t failing_connection_writes = 0; ///< the next writes of a connection fail as ngtcp2's NGTCP2_ERR_NOMEM
+bool        answer_alpn_with_noack    = false;
 
 bool
 injected_random_failure() noexcept {
     return failing_random_fills > 0 && (--failing_random_fills, true);
 }
+
+bool
+injected_write_failure() noexcept {
+    return failing_connection_writes > 0 && (--failing_connection_writes, true);
+}
 #else
 constexpr bool answer_alpn_with_noack = false;
 constexpr bool
 injected_random_failure() noexcept {
+    return false;
+}
+constexpr bool
+injected_write_failure() noexcept {
     return false;
 }
 #endif
@@ -95,6 +111,19 @@ cid_key(const uint8_t *data, size_t size) {
 std::string
 cid_key(ngtcp2_cid const &cid) {
     return cid_key(cid.data, cid.datalen);
+}
+
+// What the transport's drain threw once a send had queued its data (Huly QB-1283, review 11; a DATAGRAM's, review 13):
+// logged, never the send's refusal -- the data is taken, the attempt stays due, and a failure that persists comes back
+// from the next drain.
+QB_NOINLINE QB_COLD void
+log_send_drain_failure([[maybe_unused]] char const *what) noexcept {
+    try {
+        QB_LOG_WARN("[qb-io] a QUIC " << what << " send's drain failed once its data was taken: the send stands"
+                                      << " -- the next drain goes on with it, and a failure that persists comes back from there");
+    } catch (...) {
+        // the line could not be written either: nothing more is said -- this is noexcept
+    }
 }
 
 // Wrap an ngtcp2 C callback so a C++ exception can never unwind through ngtcp2's C frames (UB /
@@ -208,6 +237,22 @@ to_time_point(ngtcp2_tstamp ts, std::chrono::steady_clock::time_point base) {
     return base + std::chrono::nanoseconds(ts);
 }
 
+/// Room for `more` elements past the end of `items`, grown as a push grows it (twice the capacity at least): pushes into
+/// it then allocate nothing -- what comes in moves in whole or not at all (Huly QB-1283, review 20, 4).
+template <typename T>
+void
+make_room(std::vector<T> &items, std::size_t more) {
+    if (items.capacity() - items.size() < more)
+        items.reserve(std::max(items.size() + more, 2 * items.capacity()));
+}
+
+// What the native backend moves between its lists -- a server's packets and events, a close's event -- moves without
+// throwing: a vector's insert then fails at its allocation only, before anything moved. A packet's copy of its two
+// endpoints let MSVC's insert move the new packets in first and then fail copying the old ones -- a connection got its
+// packets back hollow -- and made every growth of a packet list copy each payload (Huly QB-1283, review 20, 6).
+static_assert(std::is_nothrow_move_constructible_v<packet> && std::is_nothrow_move_assignable_v<packet>);
+static_assert(std::is_nothrow_move_constructible_v<backend_event>);
+
 class native_backend final : public backend {
     struct queued_stream {
         std::uint64_t          stream_id = 0;
@@ -273,8 +318,21 @@ class native_backend final : public backend {
     bool                                  _server_parent         = false;
     bool                                  _accepting_connections = true;
     bool                                  _started               = false;
+    bool                                  _ever_started          = false; ///< a start got past its validation
     bool                                  _closing               = false;
     bool                                  _close_event_queued    = false;
+    struct lost_close {
+        disconnect_reason    why     = disconnect_reason::none;
+        std::uint64_t        code    = 0;
+        std::array<char, 96> text    = {};
+        std::size_t          length  = 0;
+        bool                 pending = false;
+
+        [[nodiscard]] std::string_view
+        view() const noexcept {
+            return {text.data(), length};
+        }
+    } _lost_close;                   ///< a close whose event could not be made (`keep_lost_close()`, review 22, D1)
     bool _transport_pending = false; // a read- or credit-triggered writer attempt is due; this does not promise positive output
     // Chunks of the streams ngtcp2 refused for lack of their own flow-control credit, in stream order,
     // out of the writer's way until extend_max_stream_data_cb reports the peer raised that credit.
@@ -318,33 +376,46 @@ public:
 
     void
     start_server(qb::io::endpoint const &local, std::vector<std::string> const &alpn_protocols, tls_config const &tls) override {
+        refuse_a_second_start();
+        // Validated, and every copy made, before any member changes: a start its validation -- or an allocation -- refused
+        // leaves the backend as it was -- a server's state left behind routed a later client start's reads to the accept
+        // path (Huly QB-1283, review 12, d1) --, and nothing throws past its flag (review 13, m4).
+        auto wire_alpn = make_wire_alpn(alpn_protocols);
+        validate_server_tls_config(tls);
+        auto alpn              = alpn_protocols;
+        auto server_tls        = tls;
+        _ever_started          = true; // valid: from here the backend serves this start
         _server                = true;
         _server_parent         = true;
         _accepting_connections = true;
         _local                 = local;
-        _alpn                  = alpn_protocols;
-        _wire_alpn             = make_wire_alpn(_alpn);
-        _server_tls            = tls;
-        validate_server_tls_config(tls);
-        _closing            = false;
-        _close_event_queued = false;
-        _transport_pending  = false;
-        _started            = true;
+        _alpn                  = std::move(alpn);
+        _wire_alpn             = std::move(wire_alpn);
+        _server_tls            = std::move(server_tls);
+        _closing               = false;
+        _close_event_queued    = false;
+        _lost_close.pending    = false;
+        _transport_pending     = false;
+        _started               = true;
     }
 
     void
     start_client(qb::io::endpoint const &local, qb::io::endpoint const &remote, std::vector<std::string> const &alpn_protocols,
                  tls_config const &tls) override {
-        _server    = false;
-        _local     = local;
-        _remote    = remote;
-        _alpn      = alpn_protocols;
-        _wire_alpn = make_wire_alpn(_alpn);
+        refuse_a_second_start();
+        auto wire_alpn = make_wire_alpn(alpn_protocols); // validated before any member changes (review 12, d1)
+        _ever_started  = true;                           // its native resources open from here
+        _server        = false;
+        _local         = local;
+        _remote        = remote;
+        _alpn          = alpn_protocols;
+        _wire_alpn     = std::move(wire_alpn);
         make_ssl_context(tls, false);
         make_client_connection();
         ngtcp2_conn_set_tls_native_handle(_conn, _crypto_ctx);
         _closing                  = false;
         _close_event_queued       = false;
+        _lost_close.pending       = false;
         _transport_pending        = false;
         _started                  = true;
         _stats.active_connections = 1;
@@ -381,7 +452,7 @@ public:
         } else if (rv == NGTCP2_ERR_CLOSING || rv == NGTCP2_ERR_DRAINING) {
             queue_close_event(received_close_reason(_conn), 0, "QUIC connection close received"); // a TLS refusal: handshake_failed
         } else {
-            write_connection_close(rv, "QUIC packet read failed: " + std::to_string(rv));
+            write_connection_close(rv, "QUIC packet read failed"); // a literal: a text built first could fail before the close (review 22, R4)
         }
         update_stats();
         _transport_pending = _conn && _started && !_closing;
@@ -416,6 +487,14 @@ public:
         }
         if (!_conn)
             return std::chrono::steady_clock::time_point::max();
+        if (_lost_close.pending) [[unlikely]]
+            return _base; // a close kept without its event: due at once, told by the next drain (review 22, D1)
+        // Once its close is queued: due at once while that close waits to be drained -- a close a start's own first flush
+        // queued is followed by no drain of its events, and nothing else would tell it (Huly QB-1283, review 21, F2) --, then
+        // none: on_timeout() has nothing left to do -- ngtcp2's expiry stays in the past after an idle close, and an
+        // endpoint re-arming at it spun its loop until the program closed or connected again (review 20).
+        if (_close_event_queued)
+            return _events.empty() ? std::chrono::steady_clock::time_point::max() : _base;
         return to_time_point(conn_get_expiry(_conn), _base);
     }
 
@@ -441,7 +520,16 @@ public:
         if (_server_parent) {
             for (auto &entry : _server_connections) {
                 auto packets = entry.second->drain_packets();
-                _packets.insert(_packets.end(), std::make_move_iterator(packets.begin()), std::make_move_iterator(packets.end()));
+                try {
+                    _packets.insert(_packets.end(), std::make_move_iterator(packets.begin()), std::make_move_iterator(packets.end()));
+                } catch (...) {
+                    // Not taken -- the insert's allocation, before any packet moved: a packet's move cannot throw (asserted
+                    // above; review 20, 6) --: given back whole for the next drain, never lost -- a connection's
+                    // CONNECTION_CLOSE among them --; the child's list was just moved out, and the move back allocates
+                    // nothing (Huly QB-1283, review 19, 6).
+                    entry.second->_packets = std::move(packets);
+                    throw;
+                }
                 // Index the child's CURRENT SCID set NOW -- the child's drain_transport() above is
                 // the very call inside which ngtcp2 mints fresh Source Connection IDs and writes the
                 // NEW_CONNECTION_ID frames announcing them. Reconciliation used to run only after an
@@ -468,6 +556,8 @@ public:
 
     std::vector<backend_event>
     drain_events() override {
+        if (_lost_close.pending) [[unlikely]] // queued before the events go: its failure goes on, the endpoint backs off (review 22, D1)
+            queue_close_event(_lost_close.why, _lost_close.code, _lost_close.view());
         if (_server_parent) {
             // Retire each closed connection's CID entries through the keys the child already
             // records, not by sweeping the whole index looking for its id. The index holds every
@@ -500,17 +590,31 @@ public:
             }
             _server_closed_connections.clear();
 
-            std::vector<std::uint64_t> closed_connections;
             for (auto &entry : _server_connections) {
                 auto events = entry.second->drain_events();
+                if (events.empty())
+                    continue;
+                const auto closes = static_cast<std::size_t>(std::count_if(events.begin(), events.end(), [](backend_event const &event) {
+                    return event.type == backend_event::kind::connection_closed;
+                }));
+                // Room for all of them first, then the moves, which cannot fail: an allocation that fails gives the child
+                // its events back whole, for the next drain. Pushed one by one, a push that failed lost the rest of the
+                // child's events -- received bytes, its close --, and a close that failed to be recorded left the child
+                // among the connections, never erased (Huly QB-1283, review 20, 4).
+                try {
+                    make_room(_events, events.size());
+                    make_room(_server_closed_connections, closes);
+                } catch (...) {
+                    entry.second->_events = std::move(events);
+                    throw;
+                }
                 for (auto &event : events) {
                     event.connection_id = entry.first;
                     if (event.type == backend_event::kind::connection_closed)
-                        closed_connections.push_back(entry.first);
+                        _server_closed_connections.push_back(entry.first);
                     _events.push_back(std::move(event));
                 }
             }
-            _server_closed_connections.insert(_server_closed_connections.end(), closed_connections.begin(), closed_connections.end());
         }
         auto out = std::move(_events);
         _events.clear();
@@ -552,33 +656,52 @@ public:
             return;
         if (_config.max_pending_stream_frames > 0 && _queued_stream_frames >= _config.max_pending_stream_frames) {
             // A local failure: a transport INTERNAL_ERROR on the wire, never a disconnect_reason cast (Huly QB-1275).
-            write_close(&ngtcp2_ccerr_set_transport_error, NGTCP2_INTERNAL_ERROR, "QUIC stream TX frame queue limit exceeded");
-            queue_close_event(disconnect_reason::buffer_overflow, 0, "QUIC stream TX frame queue limit exceeded");
+            close_with(disconnect_reason::buffer_overflow, 0, "QUIC stream TX frame queue limit exceeded", [this] {
+                write_close(&ngtcp2_ccerr_set_transport_error, NGTCP2_INTERNAL_ERROR, "QUIC stream TX frame queue limit exceeded");
+            });
             return;
         }
         if (_config.max_pending_stream_bytes > 0
             && data.size() > _config.max_pending_stream_bytes - std::min(_queued_stream_bytes, _config.max_pending_stream_bytes)) {
-            write_close(&ngtcp2_ccerr_set_transport_error, NGTCP2_INTERNAL_ERROR, "QUIC stream TX byte queue limit exceeded");
-            queue_close_event(disconnect_reason::buffer_overflow, 0, "QUIC stream TX byte queue limit exceeded");
+            close_with(disconnect_reason::buffer_overflow, 0, "QUIC stream TX byte queue limit exceeded", [this] {
+                write_close(&ngtcp2_ccerr_set_transport_error, NGTCP2_INTERNAL_ERROR, "QUIC stream TX byte queue limit exceeded");
+            });
             return;
         }
         auto         &next_offset = _next_stream_offsets[stream_id];
         queued_stream item;
         item.stream_id = stream_id;
         item.data.assign(data.begin(), data.end());
-        item.offset = next_offset;
-        item.fin    = fin;
-        next_offset += item.data.size();
-        _queued_stream_bytes += item.data.size();
-        ++_queued_stream_frames;
+        item.offset     = next_offset;
+        item.fin        = fin;
+        const auto size = item.data.size();
+        // Counted once queued: a queue that cannot take the chunk (an allocation) throws with nothing taken -- the send's
+        // refusal -- and counted before, its bytes and its offset were never given back (Huly QB-1283, review 10).
         if (!_credit_blocked_streams.empty()) [[unlikely]] {
             if (auto parked = _credit_blocked_streams.find(stream_id); parked != _credit_blocked_streams.end()) {
                 parked->second.push_back(std::move(item)); // behind its stream's refused chunks
+                taken_stream_chunk(next_offset, size);
                 return;
             }
         }
         _pending_streams.push_back(std::move(item));
-        drain_transport();
+        taken_stream_chunk(next_offset, size);
+        try {
+            drain_transport();
+        } catch (...) {
+            // The data is taken: what its drain throws is not the send's refusal. The attempt stays due -- the next
+            // drain_packets() writes it, and a failure that persists comes back from that drain (review 10: held for the
+            // next drain_packets(), it cost that drain every packet and event, and a server's loop over its connections).
+            _transport_pending = _started && !_closing;
+            log_send_drain_failure("stream");
+        }
+    }
+
+    void
+    taken_stream_chunk(std::uint64_t &next_offset, std::size_t size) noexcept {
+        next_offset += size;
+        _queued_stream_bytes += size;
+        ++_queued_stream_frames;
     }
 
     void
@@ -624,7 +747,8 @@ public:
         }
         if (_conn)
             (void) ngtcp2_conn_shutdown_stream_read(_conn, 0, static_cast<int64_t>(stream_id), application_error_code);
-        queue_stream_close_event(stream_id, stream_close_reason::stop_sending, application_error_code, "stream stopped");
+        queue_stream_close_event(stream_id, stream_close_reason::stop_sending, application_error_code, "stream stopped",
+                                 true); // our read stopped: our sending half goes on
     }
 
     void
@@ -655,31 +779,59 @@ public:
         }
 
         queued_datagram item;
-        item.id = _next_datagram_id++;
+        item.id = _next_datagram_id;
         item.data.assign(data.begin(), data.end());
-        _queued_datagram_bytes += item.data.size();
-        ++_queued_datagram_frames;
+        const auto size = item.data.size();
+        // Counted once queued, as a stream's chunk: a queue that cannot take it (an allocation) throws with nothing taken
+        // -- the send's refusal --, and counted before, its bytes and its frame were never given back (Huly QB-1283,
+        // review 13, m4: found by the DATAGRAM half of the allocation sweep).
         _pending_datagrams.push_back(std::move(item));
-        drain_transport();
+        ++_next_datagram_id;
+        _queued_datagram_bytes += size;
+        ++_queued_datagram_frames;
+        try {
+            drain_transport();
+        } catch (...) {
+            // The DATAGRAM is taken: what its drain throws is not the send's refusal -- thrown on, the program read a
+            // DATAGRAM that went out as refused. The attempt stays due, as a stream send's (review 10).
+            _transport_pending = _started && !_closing;
+            log_send_drain_failure("DATAGRAM");
+        }
     }
 
     void
     close(std::uint64_t application_error_code, std::string_view reason) override {
+        // What fails on the way -- an allocation building a CONNECTION_CLOSE --: every connection is closed all the same, and
+        // the close queued, then the first failure goes on. Unwound from there, a server left its connections after it open
+        // and its listener's close unqueued -- the facades never cleared their registry --, and a client's close was never
+        // told (Huly QB-1283, review 19, 6). Its own event is made first, before anything closes: queued after, it cannot
+        // fail (review 20, 2); one that cannot be made stops nothing -- every connection closed, its event made again once
+        // closed (review 21, F1: made first and thrown, it left every connection open).
+        std::exception_ptr failed;
+        auto               told = try_prepare_close_event(disconnect_reason::application_close, application_error_code, reason, failed);
         if (_server_parent) {
-            for (auto &entry : _server_connections)
-                entry.second->close(application_error_code, reason);
-            queue_close_event(disconnect_reason::application_close, application_error_code, reason);
-            _stats.active_connections = 0;
-            _stats.active_streams     = 0;
-            _started                  = false;
-            return;
+            for (auto &entry : _server_connections) {
+                try {
+                    entry.second->close(application_error_code, reason);
+                } catch (...) {
+                    if (!failed)
+                        failed = std::current_exception();
+                }
+            }
+        } else if (_conn) {
+            try {
+                write_application_close(application_error_code, reason);
+            } catch (...) {
+                if (!failed)
+                    failed = std::current_exception();
+            }
         }
-        if (_conn)
-            write_application_close(application_error_code, reason);
-        queue_close_event(disconnect_reason::application_close, application_error_code, reason);
+        queue_close_after(std::move(told), disconnect_reason::application_close, application_error_code, reason, failed);
         _stats.active_connections = 0;
         _stats.active_streams     = 0;
         _started                  = false;
+        if (failed)
+            std::rethrow_exception(failed);
     }
 
     void
@@ -1022,8 +1174,21 @@ private:
         make_ssl_context(tls, true);
         _closing            = false;
         _close_event_queued = false;
+        _lost_close.pending = false;
         _transport_pending  = false;
         _started            = true;
+    }
+
+    /// One start per native backend (Huly QB-1283, review 11): a second one built a new ngtcp2 connection over the first,
+    /// which leaked, and kept its queues, its offsets and its events -- the old connection's data went out, and its
+    /// events were told, on the new one. The endpoint refreshes a backend it made itself; one the caller attached is the
+    /// caller's to replace. A start its own validation refused (an ALPN list, the server's TLS files) opened nothing,
+    /// and does not count.
+    void
+    refuse_a_second_start() const {
+        if (_ever_started)
+            throw std::logic_error("a native QUIC backend starts once: give the endpoint a fresh one (set_backend()) for its next "
+                                   "listen() or connect(), or let it make its own");
     }
 
     static void
@@ -1287,6 +1452,17 @@ private:
         _transport_pending = false;
         if (!_conn || !_started)
             return;
+        // What throws below -- an allocation, before or between the packets -- leaves the attempt due again, as the sends'
+        // catch does: consumed, a failure before the first packet left wants_write() false, and nothing but a datagram or
+        // ngtcp2's expiry -- the idle one on an idle connection -- tried again (Huly QB-1283, review 19, 2).
+        struct due_again_on_failure {
+            native_backend &self;
+            int             unwinding = std::uncaught_exceptions();
+            ~due_again_on_failure() noexcept {
+                if (std::uncaught_exceptions() > unwinding)
+                    self._transport_pending = self._started && !self._closing;
+            }
+        } const due{*this};
         // Set once the connection's own credit is spent: stream data waits for MAX_DATA, which only a
         // read can bring, while DATAGRAMs (never flow controlled) and control frames still go out.
         bool connection_credit_spent = false;
@@ -1314,12 +1490,44 @@ private:
                 vec.len  = datagram->data.size();
             }
 
+            // What ngtcp2 takes in the write is its own from then on -- it keeps no copy of stream data: our chunk must
+            // live until acked, kept among those in flight -- so what records it is made before the write and the
+            // packet built after: built first, an allocation that failed there left the bytes ngtcp2 had taken still
+            // queued, and the next drain wrote them again -- the stream's data twice (Huly QB-1283, review 12, d6). A
+            // chunk this write may end gets its place in flight now (one larger than a packet cannot end here), a
+            // DATAGRAM its ledger entry; each released when the write does not take it.
+            struct in_flight_place {
+                std::deque<queued_stream> *streams = nullptr;
+                ~in_flight_place() noexcept {
+                    if (streams)
+                        streams->pop_back();
+                }
+            } place;
+            struct ledger_entry {
+                qb::unordered_map<std::uint64_t, std::uint64_t> *ledger = nullptr;
+                std::uint64_t                                    id     = 0;
+                ~ledger_entry() noexcept {
+                    if (ledger)
+                        ledger->erase(id);
+                }
+            } entry;
+            if (stream_id >= 0 && vec.len <= buf.size()) {
+                // No stream's id (QUIC's are below 2^62): nothing that matches chunks in flight by stream finds it (review 13, d4).
+                _inflight_streams.emplace_back().stream_id = std::numeric_limits<std::uint64_t>::max();
+                place.streams                              = &_inflight_streams;
+            } else if (datagram) {
+                _inflight_datagrams.emplace(datagram->id, datagram->data.size());
+                entry.ledger = &_inflight_datagrams; // set in place: a temporary assigned from would erase it at once
+                entry.id     = datagram->id;
+            }
+
             int        datagram_accepted = 0;
             const auto now               = timestamp(std::chrono::steady_clock::now());
-            const auto written = datagram ? ngtcp2_conn_writev_datagram(_conn, &ps.path, &pi, buf.data(), buf.size(), &datagram_accepted,
-                                                                        NGTCP2_WRITE_DATAGRAM_FLAG_NONE, datagram->id, &vec, 1, now)
-                                          : ngtcp2_conn_writev_stream(_conn, &ps.path, &pi, buf.data(), buf.size(), &datalen, flags, stream_id,
-                                                                      vec.len > 0 ? &vec : nullptr, vec.len > 0 ? 1 : 0, now);
+            const auto written = injected_write_failure() ? static_cast<ngtcp2_ssize>(NGTCP2_ERR_NOMEM)
+                                 : datagram ? ngtcp2_conn_writev_datagram(_conn, &ps.path, &pi, buf.data(), buf.size(), &datagram_accepted,
+                                                                          NGTCP2_WRITE_DATAGRAM_FLAG_NONE, datagram->id, &vec, 1, now)
+                                            : ngtcp2_conn_writev_stream(_conn, &ps.path, &pi, buf.data(), buf.size(), &datalen, flags,
+                                                                        stream_id, vec.len > 0 ? &vec : nullptr, vec.len > 0 ? 1 : 0, now);
 
             if (written == 0) {
                 // Congestion, pacing or nothing left: nothing else fits either. A stream refused by the
@@ -1358,20 +1566,14 @@ private:
                     }
                     continue;
                 }
-                queue_close_event(disconnect_reason::transport_error, static_cast<std::uint64_t>(-written),
-                                  "QUIC packet write failed: " + std::to_string(written));
+                queue_close_event(disconnect_reason::transport_error, static_cast<std::uint64_t>(-written), "QUIC packet write failed");
                 break;
             }
 
-            packet pkt;
-            fill_packet_path(pkt, ps);
-            pkt.payload.assign(reinterpret_cast<std::byte *>(buf.data()), reinterpret_cast<std::byte *>(buf.data() + written));
-            _packets.push_back(std::move(pkt));
-            ++_stats.packets_sent;
-            _stats.bytes_sent += static_cast<std::uint64_t>(written);
-
+            // What the write took, recorded first -- nothing here allocates --, then the packet: an allocation that fails
+            // building it loses the packet, whose frames ngtcp2's loss recovery sends again.
             if (datagram && datagram_accepted) {
-                _inflight_datagrams.emplace(datagram->id, datagram->data.size());
+                entry.ledger = nullptr; // in flight: its entry stays
                 ++_stats.datagrams_sent;
                 _pending_datagrams.pop_front();
             } else if (datalen >= 0 && !_pending_streams.empty()) {
@@ -1379,12 +1581,20 @@ private:
                 const auto remaining = item.data.size() - item.sent_offset;
                 const auto consumed  = std::min<std::size_t>(remaining, static_cast<std::size_t>(datalen));
                 item.sent_offset += consumed;
-                if (item.sent_offset == item.data.size()) {
-                    _inflight_streams.push_back(std::move(item));
+                if (item.sent_offset == item.data.size()) { // only a chunk that fits a packet ends: its place was made
+                    _inflight_streams.back() = std::move(item);
+                    place.streams            = nullptr;
                     _pending_streams.pop_front();
                 }
             }
             ngtcp2_conn_update_pkt_tx_time(_conn, now);
+
+            packet pkt;
+            fill_packet_path(pkt, ps);
+            pkt.payload.assign(reinterpret_cast<std::byte *>(buf.data()), reinterpret_cast<std::byte *>(buf.data() + written));
+            _packets.push_back(std::move(pkt));
+            ++_stats.packets_sent;
+            _stats.bytes_sent += static_cast<std::uint64_t>(written);
         }
         update_stats();
     }
@@ -1410,12 +1620,14 @@ private:
     void
     write_connection_close(int liberr, std::string_view reason) {
         if (!_conn || _closing)
-            return;
-        if (const std::uint8_t alert = conn_get_tls_alert(_conn); liberr == NGTCP2_ERR_CRYPTO || liberr == NGTCP2_ERR_CALLBACK_FAILURE)
-            write_close(&ngtcp2_ccerr_set_transport_error, alert ? NGTCP2_CRYPTO_ERROR | alert : NGTCP2_INTERNAL_ERROR, reason);
-        else // above, the TLS stack's or qb's own failure (RFC 9001 §4.8); here a violation of the peer, an idle close: ngtcp2 infers it
-            write_close(&ngtcp2_ccerr_set_liberr, liberr, reason);
-        queue_close_event(conn_get_tls_alert(_conn) ? handshake_failed : transport_error, static_cast<std::uint64_t>(-liberr), reason);
+            return; // closing already: a close whose event could not be made is kept, and told by the next drain (review 22, D1)
+        const std::uint8_t alert = conn_get_tls_alert(_conn);
+        close_with(alert ? handshake_failed : transport_error, static_cast<std::uint64_t>(-liberr), reason, [&] {
+            if (liberr == NGTCP2_ERR_CRYPTO || liberr == NGTCP2_ERR_CALLBACK_FAILURE)
+                write_close(&ngtcp2_ccerr_set_transport_error, alert ? NGTCP2_CRYPTO_ERROR | alert : NGTCP2_INTERNAL_ERROR, reason);
+            else // above, the TLS stack's or qb's own failure (RFC 9001 §4.8); here a violation of the peer, an idle close: ngtcp2 infers it
+                write_close(&ngtcp2_ccerr_set_liberr, liberr, reason);
+        });
     }
 
     void
@@ -1426,6 +1638,7 @@ private:
         ngtcp2_pkt_info pi{};
         const auto      written = ngtcp2_conn_write_connection_close(_conn, &ps.path, &pi, buf.data(), buf.size(), &ccerr,
                                                                      timestamp(std::chrono::steady_clock::now()));
+        _closing                = true; // ngtcp2 is closing from here, whether its packet is kept or not (Huly QB-1283, review 19, 6)
         if (written > 0) {
             packet pkt;
             fill_packet_path(pkt, ps);
@@ -1434,7 +1647,6 @@ private:
             ++_stats.packets_sent;
             _stats.bytes_sent += static_cast<std::uint64_t>(written);
         }
-        _closing = true;
     }
 
     ngtcp2_tstamp
@@ -1457,23 +1669,116 @@ private:
     void
     queue_close_event(disconnect_reason why, std::uint64_t code, std::string_view reason) {
         _transport_pending = false;
-        if (_close_event_queued)
+        if (_lost_close.pending) [[unlikely]] {
+            // The close that closed the connection first, with its own reason -- never what a read in CLOSING or the idle
+            // expiry made of it (Huly QB-1283, review 22, D1).
+            queue_prepared_close(prepare_close_event(_lost_close.why, _lost_close.code, _lost_close.view()));
+            _lost_close.pending = false;
             return;
+        }
+        queue_prepared_close(prepare_close_event(why, code, reason));
+    }
+
+    /// A close whose event could not be made, not even again once closed: kept without allocating -- its text truncated to
+    /// 96 bytes -- queued first by the next `queue_close_event()` or `drain_events()`, and due at once meanwhile
+    /// (`next_timeout()`): told with its own reason, at the next pass, never as the peer's close a later read in CLOSING
+    /// made of it nor by the idle expiry (Huly QB-1283, review 22, D1).
+    void
+    keep_lost_close(disconnect_reason why, std::uint64_t code, std::string_view reason) noexcept {
+        if (_close_event_queued || _lost_close.pending)
+            return;
+        _lost_close.why    = why;
+        _lost_close.code   = code;
+        _lost_close.length = std::min(reason.size(), _lost_close.text.size());
+        std::copy_n(reason.data(), _lost_close.length, _lost_close.text.data());
+        _lost_close.pending = true;
+    }
+
+    /// A close's event, made before what it closes is written -- its text, and room for it among the events --: queued
+    /// after the write by `queue_prepared_close()`, which then cannot fail. None when a close is queued already.
+    [[nodiscard]] std::optional<backend_event>
+    prepare_close_event(disconnect_reason why, std::uint64_t code, std::string_view reason) {
+        if (_close_event_queued)
+            return std::nullopt;
+        std::optional<backend_event> event{std::in_place};
+        event->type              = backend_event::kind::connection_closed;
+        event->connection_id     = _connection_id;
+        event->error_code        = code;
+        event->text              = std::string(reason);
+        event->connection_reason = why;
+        make_room(_events, 1);
+        return event;
+    }
+
+    /// Queues the close `prepare_close_event()` made, unless one is queued already. Marked once queued: marked first, a
+    /// push that failed left the close marked and never queued -- told by no later close (Huly QB-1283, review 19, 6).
+    void
+    queue_prepared_close(std::optional<backend_event> &&event) {
+        _transport_pending = false;
+        if (!event || _close_event_queued)
+            return;
+        _events.push_back(std::move(*event)); // its room made: nothing allocates here
         _close_event_queued       = true;
         _stats.active_connections = 0;
         _stats.active_streams     = 0;
         _started                  = false;
-        backend_event event;
-        event.type              = backend_event::kind::connection_closed;
-        event.connection_id     = _connection_id;
-        event.error_code        = code;
-        event.text              = std::string(reason);
-        event.connection_reason = why;
-        _events.push_back(std::move(event));
+    }
+
+    /// A close of the connection on our side -- the CONNECTION_CLOSE `write` makes --, told whatever the write meets: its
+    /// event made first, queued after the write, also when the write threw past ngtcp2's close. Queued after a write that
+    /// threw at its packet, it was never queued -- `_closing` set, every later close returned there -- and the close was
+    /// told only by the peer's next datagram, as a close it received, or by the idle timeout (Huly QB-1283, review 20, 2).
+    /// An event that cannot be made stops nothing: the close is written all the same and its event made again after it
+    /// (review 21, F1: made first and thrown, nothing was written, the connection left open). The first failure goes on.
+    template <typename Write>
+    void
+    close_with(disconnect_reason why, std::uint64_t code, std::string_view reason, Write &&write) {
+        std::exception_ptr failed;
+        auto               told = try_prepare_close_event(why, code, reason, failed);
+        try {
+            write();
+        } catch (...) {
+            if (!failed)
+                failed = std::current_exception();
+        }
+        queue_close_after(std::move(told), why, code, reason, failed);
+        if (failed)
+            std::rethrow_exception(failed);
+    }
+
+    /// `prepare_close_event()`, its failure kept as the first in `failed` rather than thrown: a close goes on without it.
+    [[nodiscard]] std::optional<backend_event>
+    try_prepare_close_event(disconnect_reason why, std::uint64_t code, std::string_view reason, std::exception_ptr &failed) noexcept {
+        try {
+            return prepare_close_event(why, code, reason);
+        } catch (...) {
+            if (!failed)
+                failed = std::current_exception();
+            return std::nullopt;
+        }
+    }
+
+    /// A close's event queued once its CONNECTION_CLOSE is written: the one made before it -- its room made, it cannot fail
+    /// --, else made now (none could be made before; none is made when one is queued already); a failure kept as the first in
+    /// `failed`.
+    void
+    queue_close_after(std::optional<backend_event> &&told, disconnect_reason why, std::uint64_t code, std::string_view reason,
+                      std::exception_ptr &failed) noexcept {
+        try {
+            if (told)
+                queue_prepared_close(std::move(told));
+            else
+                queue_close_event(why, code, reason);
+        } catch (...) {
+            if (!failed)
+                failed = std::current_exception();
+            keep_lost_close(why, code, reason);
+        }
     }
 
     void
-    queue_stream_close_event(std::uint64_t stream_id, stream_close_reason why, std::uint64_t code, std::string_view reason) {
+    queue_stream_close_event(std::uint64_t stream_id, stream_close_reason why, std::uint64_t code, std::string_view reason,
+                             bool one_half = false) {
         backend_event event;
         event.type          = backend_event::kind::stream_closed;
         event.connection_id = _connection_id;
@@ -1481,18 +1786,36 @@ private:
         event.error_code    = code;
         event.text          = std::string(reason);
         event.stream_reason = why;
+        event.one_half      = one_half;
         _events.push_back(std::move(event));
     }
 
     // Move every pending chunk of `id`, in order, out of the writer's queue; the other streams keep
-    // theirs. Runs once per refusal, never per writer pass: out of the writer's line.
+    // theirs. Runs once per refusal, never per writer pass: out of the writer's line. Every allocation first -- the
+    // stream's parked list, and room in it --, then the moves, which allocate nothing: pushed one by one, a push that failed
+    // left moved-from chunks in the writer's queue -- written empty, or with a length below zero --, and the first push
+    // failing left an empty parked list that later sends joined, ahead of the stream's chunks still queued (Huly QB-1283,
+    // review 20, 5).
     QB_NOINLINE QB_COLD void
     park_credit_blocked_stream(std::uint64_t id) {
-        auto &parked = _credit_blocked_streams[id];
-        auto  kept   = _pending_streams.begin();
+        const auto chunks = static_cast<std::size_t>(std::count_if(_pending_streams.begin(), _pending_streams.end(),
+                                                                   [id](queued_stream const &chunk) { return chunk.stream_id == id; }));
+        auto [at, made]   = _credit_blocked_streams.try_emplace(id);
+        auto      &parked = at->second;
+        const auto before = parked.size();
+        try {
+            parked.resize(before + chunks);
+        } catch (...) {
+            parked.resize(before);
+            if (made)
+                _credit_blocked_streams.erase(id);
+            throw;
+        }
+        auto slot = parked.begin() + static_cast<std::ptrdiff_t>(before);
+        auto kept = _pending_streams.begin();
         for (auto it = _pending_streams.begin(); it != _pending_streams.end(); ++it) {
             if (it->stream_id == id) {
-                parked.push_back(std::move(*it));
+                *slot++ = std::move(*it);
                 continue;
             }
             if (kept != it)
@@ -1502,13 +1825,22 @@ private:
         _pending_streams.erase(kept, _pending_streams.end());
     }
 
-    // The peer raised the stream's credit: its chunks rejoin the writer's queue, behind the others.
+    // The peer raised the stream's credit: its chunks rejoin the writer's queue, behind the others -- room for them made
+    // first, then the moves, which allocate nothing: moved one by one, a push that failed left moved-from chunks in the
+    // parked list (Huly QB-1283, review 21, F6; a failure here fails ngtcp2's callback, which closes the connection).
     void
     unpark_credit_blocked_stream(std::uint64_t id) {
         auto parked = _credit_blocked_streams.find(id);
         if (parked == _credit_blocked_streams.end())
             return;
-        std::move(parked->second.begin(), parked->second.end(), std::back_inserter(_pending_streams));
+        const auto before = _pending_streams.size();
+        try {
+            _pending_streams.resize(before + parked->second.size());
+        } catch (...) {
+            _pending_streams.resize(before);
+            throw;
+        }
+        std::move(parked->second.begin(), parked->second.end(), _pending_streams.begin() + static_cast<std::ptrdiff_t>(before));
         _credit_blocked_streams.erase(parked);
     }
 
@@ -1682,7 +2014,7 @@ private:
         const auto id   = static_cast<std::uint64_t>(stream_id);
         // A peer reset ends our read half only. ngtcp2 can still borrow TX data
         // from the other half for retransmission until ACK or stream_close.
-        self->queue_stream_close_event(id, stream_close_reason::reset, app_error_code, "stream reset by peer");
+        self->queue_stream_close_event(id, stream_close_reason::reset, app_error_code, "stream reset by peer", true);
         return 0;
     }
 
@@ -1691,7 +2023,7 @@ private:
         auto      *self = static_cast<native_backend *>(user_data);
         const auto id   = static_cast<std::uint64_t>(stream_id);
         // A local read stop does not stop the write half or release its TX data.
-        self->queue_stream_close_event(id, stream_close_reason::stop_sending, app_error_code, "stream stop sending");
+        self->queue_stream_close_event(id, stream_close_reason::stop_sending, app_error_code, "stream stop sending", true);
         return 0;
     }
 
@@ -1851,6 +2183,11 @@ received_close(backend &peer) {
 void
 answer_alpn_with_noack_for_server(bool on) {
     answer_alpn_with_noack = on;
+}
+
+void
+fail_next_connection_writes(std::size_t count) {
+    failing_connection_writes = count;
 }
 } // namespace test
 #endif
