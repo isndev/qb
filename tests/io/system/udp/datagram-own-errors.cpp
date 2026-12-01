@@ -511,6 +511,7 @@ TEST(UdpDatagramOwnErrors, AServerGoesOnAfterADatagramLongerThanItsCap) {
         EXPECT_EQ(server.disconnected_events, 0u) << "the server ended on one datagram, reason " << server.disconnect_reason;
         EXPECT_EQ(server.received, std::vector<std::string>{"ok"});
         EXPECT_EQ(server.dropped_reads(), 1u);
+        EXPECT_EQ(server.bytes_read(), 2u) << "a dropped datagram was counted as read -- (size_t)-3 octets";
     }
     qb::io::async::listener::current.clear();
 }
@@ -631,6 +632,7 @@ TEST(UdpDatagramOwnErrors, AnInputOnlyDatagramObjectGoesOnAfterADatagramLongerTh
         EXPECT_TRUE(pump_until([&] { return !reader.received.empty() || reader.disconnected_events > 0; }));
         EXPECT_EQ(reader.disconnected_events, 0u) << "the reader ended on one datagram";
         EXPECT_EQ(reader.received, std::vector<std::string>{"ok"});
+        EXPECT_EQ(reader.bytes_read(), 2u) << "a dropped datagram was counted as read -- (size_t)-3 octets";
     }
     qb::io::async::listener::current.clear();
 }
