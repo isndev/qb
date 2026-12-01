@@ -1189,6 +1189,9 @@ public:
      *         the buffer pointed to by the buf parameter will contain this data
      *received.
      *         If the connection has been gracefully closed, the return value is [0].
+     *         `peer` takes the sender's address and length when the call reports one -- a datagram, or a failure that
+     *         names its sender (Windows' WSAEMSGSIZE) --; a failure that names none, a read that would block among them,
+     *         leaves it as it was (Huly QB-1284).
      */
     QB__DECL int recvfrom(void *buf, int len, endpoint &peer, int flags = MSG_NOSIGNAL) const;
 

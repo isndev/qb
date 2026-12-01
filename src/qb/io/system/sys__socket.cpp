@@ -977,7 +977,11 @@ int
 socket::recvfrom(void *buf, int len, endpoint &from, int flags) const {
     socklen_t addrlen{sizeof(from)};
     int       n = static_cast<int>(::recvfrom(this->fd, (char *) buf, len, flags, &from.sa_, &addrlen));
-    from.len(addrlen);
+    // The sender's length when the call reported one -- a datagram, or a failure that names its sender (WSAEMSGSIZE on
+    // Windows). A failure that names none -- a read that would block among them -- leaves `addrlen` at sizeof(from), which
+    // no address has: set all the same, it made the endpoint's hash and equality read past its address (Huly QB-1284).
+    if (n >= 0 || addrlen != static_cast<socklen_t>(sizeof(from)))
+        from.len(addrlen);
     return n;
 }
 

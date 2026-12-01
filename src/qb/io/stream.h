@@ -39,6 +39,19 @@ namespace qb::io {
 static constexpr int ErrBufferLimitExceeded = -2;
 
 /**
+ * @brief A datagram transport's read or write took ONE datagram and delivered or sent nothing -- never a failure of the
+ *        socket, which goes on (Huly QB-1284).
+ * @details `transport::udp::read()` returns it for a datagram it took off the socket and dropped: longer than the largest
+ *          UDP payload (`udp::socket::MaxReceivedDatagramSize`) or than the room under `max_read_buffer_size()` (the
+ *          system error is then `EMSGSIZE`), or refused by the system for itself -- on Windows, `WSAEMSGSIZE` and the ICMP
+ *          reports `WSAECONNRESET` / `WSAENETRESET` of an earlier send. `transport::udp::write()` returns it for the
+ *          datagram at the head of its queue that the system refused for itself -- its size, its destination, the
+ *          network it goes through --, which it has retired. Read or write again: the async components do, at the next
+ *          readiness, and never end the object for it.
+ */
+static constexpr int ErrDatagramDropped = -3;
+
+/**
  * @class istream
  * @brief Input stream template class
  *

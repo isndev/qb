@@ -71,14 +71,35 @@ resolve_iface_index(const std::string &iface) noexcept {
     return 0;
 #endif
 }
+
+// Turns off the two ICMP reports Windows delivers on a UDP socket in place of a datagram, both on by default: a "port
+// unreachable" answering a datagram this socket sent (SIO_UDP_CONNRESET: the next recvfrom() fails with WSAECONNRESET)
+// and a "time to live expired" (SIO_UDP_NETRESET: WSAENETRESET). A connectionless socket has no connection to reset --
+// POSIX reports neither on an unconnected socket -- and each one failed the read of a healthy UDP or QUIC object: a
+// closing peer's port, or anyone on the path, ended it (Huly QB-1284: only the first was turned off, and only by init()).
+// A handle that is not a UDP socket refuses both, harmlessly. Nothing to do elsewhere.
+void
+stop_icmp_reports([[maybe_unused]] socket_type handle) noexcept {
+#if defined(_WIN32)
+    if (handle == qb::io::invalid_socket)
+        return;
+    BOOL  off   = FALSE;
+    DWORD bytes = 0;
+    ::WSAIoctl(handle, SIO_UDP_CONNRESET, &off, sizeof(off), nullptr, 0, &bytes, nullptr, nullptr);
+    ::WSAIoctl(handle, SIO_UDP_NETRESET, &off, sizeof(off), nullptr, 0, &bytes, nullptr, nullptr);
+#endif
+}
 } // namespace
 
 socket::socket(io::socket &&sock) noexcept
-    : io::socket(sock.release_handle()) {}
+    : io::socket(sock.release_handle()) {
+    stop_icmp_reports(native_handle());
+}
 
 socket &
 socket::operator=(io::socket &&sock) noexcept {
     static_cast<io::socket &>(*this) = sock.release_handle();
+    stop_icmp_reports(native_handle());
     return *this;
 }
 
@@ -89,19 +110,8 @@ socket::init(int af) noexcept {
     // Enable broadcasting by default
     set_optval(SOL_SOCKET, SO_BROADCAST, 1);
 
-#if defined(_WIN32)
-    // Disable SIO_UDP_CONNRESET. By default on Windows, when a datagram sent from
-    // this socket elicits an ICMP "port unreachable", the NEXT recvfrom() fails
-    // with WSAECONNRESET (10054). A connectionless socket has no connection to
-    // reset, so this is spurious — POSIX never surfaces it — and it tears down
-    // otherwise healthy UDP/QUIC peers on Windows (a closing peer triggers it).
-    // Turning it off makes recvfrom() behave like POSIX.
-    if (ret) {
-        BOOL  behavior = FALSE;
-        DWORD bytes    = 0;
-        ::WSAIoctl(native_handle(), SIO_UDP_CONNRESET, &behavior, sizeof(behavior), nullptr, 0, &bytes, nullptr, nullptr);
-    }
-#endif
+    if (ret)
+        stop_icmp_reports(native_handle());
 
     return ret;
 }
