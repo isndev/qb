@@ -1,0 +1,193 @@
+/**
+ * @file qb/tests/io/system/async/closed-descriptor-pass.cpp
+ * @brief A pass of the event loop after a watched descriptor was closed reports what is ready, and waits (Huly QB-1283).
+ *
+ * A watcher stopped before its descriptor is closed leaves the loop a change for its next pass -- the removal of the
+ * descriptor's filter --, and that change finds the descriptor gone: no filter on macOS (ENOENT -- XNU drops a
+ * descriptor's filters at close and looks for no descriptor to delete one), no descriptor on FreeBSD and OpenBSD
+ * (EBADF), and no filter wherever the number was taken by a new descriptor. On kqueue a kevent() call whose changes met
+ * an error returns that error alone, neither scanning for what is ready nor waiting: the pass reported nothing, not even
+ * the socket writable beside it, and a blocking pass returned at once, its timer unfired. Found as a quic-adapter case
+ * red on macOS alone (2 of 4 runs of qb's cmake lane): a NOWAIT pass that should have retried a credit drain on
+ * EV_WRITE invoked nothing. kqueue is the default backend on macOS and NetBSD; epoll, poll, select and io_uring are the
+ * controls (this binary runs under every backend of the matrix, QB_IO_EV_TEST_BACKENDS). An unbound datagram socket is
+ * never readable here and always writable: a pass reports it exactly once.
+ *
+ * @author qb - C++ Actor Framework
+ * @copyright Copyright (c) 2011-2026 qb - isndev (cpp.actor)
+ * Licensed under the Apache License, Version 2.0 (http://www.apache.org/licenses/LICENSE-2.0)
+ * @ingroup Tests
+ */
+
+#include <chrono>
+#include <string>
+
+#include <netinet/in.h> // AF_INET
+#include <sys/socket.h> // ::socket
+#include <unistd.h>     // ::close
+
+#include <gtest/gtest.h>
+#include <qb/io/async.h>
+#include <qb/io/async/listener.h>
+
+namespace closed_descriptor_pass_test {
+
+struct Told {
+    int times  = 0;
+    int events = 0;
+
+    void
+    on_io(ev::io &, int const revents) {
+        ++times;
+        events |= revents;
+    }
+
+    void
+    on_timer(ev::timer &, int) {
+        ++times;
+    }
+};
+
+[[nodiscard]] int
+datagram_socket() {
+    return ::socket(AF_INET, SOCK_DGRAM, 0);
+}
+
+[[nodiscard]] std::string
+backend_of(qb::io::async::listener const &handler) {
+    return "ev_backend() " + std::to_string(ev_backend(handler.loop())) + ": select 1, poll 2, epoll 4, kqueue 8, io_uring 128";
+}
+
+} // namespace closed_descriptor_pass_test
+
+using closed_descriptor_pass_test::Told;
+
+/**
+ * @test The pass after a watched descriptor was closed still reports the socket writable beside it
+ * @brief The closed descriptor's filter removal fails (ENOENT on macOS, EBADF on FreeBSD and OpenBSD); on kqueue that pass
+ *        reported nothing.
+ */
+TEST(ClosedDescriptorPass, APassAfterAWatchedDescriptorWasClosedReportsWhatIsReady) {
+    qb::io::async::listener handler;
+    Told                    readable;
+    Told                    writable;
+    int const               closed = closed_descriptor_pass_test::datagram_socket();
+    int const               ready  = closed_descriptor_pass_test::datagram_socket();
+    ASSERT_GE(closed, 0);
+    ASSERT_GE(ready, 0);
+    ev::io on_closed(handler.loop());
+    ev::io on_ready(handler.loop());
+    on_closed.set<Told, &Told::on_io>(&readable);
+    on_ready.set<Told, &Told::on_io>(&writable);
+    on_closed.start(closed, ev::READ);
+    on_ready.start(ready, ev::WRITE);
+    handler.run(EVRUN_NOWAIT); // the backend learns both
+    ASSERT_EQ(writable.times, 1) << closed_descriptor_pass_test::backend_of(handler);
+    on_closed.stop(); // the filter's removal is left for the next pass ...
+    ::close(closed);  // ... which finds the descriptor gone
+    handler.run(EVRUN_NOWAIT);
+    EXPECT_EQ(writable.times, 2) << "the pass after a closed descriptor reported nothing (" << closed_descriptor_pass_test::backend_of(handler)
+                                 << ")";
+    EXPECT_EQ(readable.times, 0);
+    on_ready.stop();
+    ::close(ready);
+}
+
+/**
+ * @test A closed descriptor's number taken again by a socket watched for writing is reported writable by the next pass
+ * @brief The old filter's removal meets the new socket, which has none (ENOENT, every kernel); on kqueue that pass
+ *        reported nothing.
+ */
+TEST(ClosedDescriptorPass, ADescriptorNumberTakenAgainIsReportedByTheNextPass) {
+    qb::io::async::listener handler;
+    Told                    readable;
+    Told                    writable;
+    int const               first = closed_descriptor_pass_test::datagram_socket();
+    ASSERT_GE(first, 0);
+    ev::io reading(handler.loop());
+    reading.set<Told, &Told::on_io>(&readable);
+    reading.start(first, ev::READ);
+    handler.run(EVRUN_NOWAIT); // the backend learns it for reading
+    reading.stop();
+    ::close(first);
+    int const second = closed_descriptor_pass_test::datagram_socket();
+    ASSERT_EQ(second, first) << "POSIX gives socket() the lowest free number, the one just closed: something else took it";
+    ev::io writing(handler.loop());
+    writing.set<Told, &Told::on_io>(&writable);
+    writing.start(second, ev::WRITE);
+    handler.run(EVRUN_NOWAIT);
+    EXPECT_EQ(writable.times, 1) << "the number taken again was not reported writable (" << closed_descriptor_pass_test::backend_of(handler)
+                                 << ")";
+    EXPECT_EQ(readable.times, 0);
+    writing.stop();
+    ::close(second);
+}
+
+/**
+ * @test A blocking pass after a watched descriptor was closed waits for its timer
+ * @brief Review 35 (m3): nothing ready, a 100 ms timer, one `EVRUN_ONCE` pass. On kqueue the failed removal made the
+ *        kevent() return at once, nothing waited for: the pass ended at once, its timer unfired. What is asserted is
+ *        the wait, not the timer's firing: a wait may end a hair before a deadline, which leaves the timer to the next
+ *        pass (seen on a hosted Windows VM by qev's own suite).
+ */
+TEST(ClosedDescriptorPass, ABlockingPassAfterAWatchedDescriptorWasClosedWaitsForItsTimer) {
+    qb::io::async::listener handler;
+    Told                    readable;
+    Told                    fired;
+    int const               closed = closed_descriptor_pass_test::datagram_socket();
+    ASSERT_GE(closed, 0);
+    ev::io on_closed(handler.loop());
+    on_closed.set<Told, &Told::on_io>(&readable);
+    on_closed.start(closed, ev::READ);
+    handler.run(EVRUN_NOWAIT); // the backend learns it
+    on_closed.stop();
+    ::close(closed);
+    ev::timer timer(handler.loop());
+    timer.set<Told, &Told::on_timer>(&fired);
+    timer.start(0.1, 0.);
+    auto const began = std::chrono::steady_clock::now();
+    handler.loop().run(EVRUN_ONCE); // one blocking pass: it waits for the timer, the one thing it has to wait for
+    auto const took = std::chrono::steady_clock::now() - began;
+    EXPECT_GE(took, std::chrono::milliseconds(50))
+        << "the blocking pass returned at once (" << closed_descriptor_pass_test::backend_of(handler) << ")";
+    for (int pass = 0; pass < 100 && fired.times == 0; ++pass) // the wait may end a hair early: the timer is next
+        handler.loop().run(EVRUN_ONCE);
+    EXPECT_EQ(fired.times, 1);
+    EXPECT_EQ(readable.times, 0);
+    timer.stop();
+}
+
+#ifdef NDEBUG
+/**
+ * @test On kqueue, a pass whose changes killed a descriptor does not then wait
+ * @brief Review 35 (m1): a watcher started on a descriptor number that is not open -- the loop's contract broken, which
+ *        a build with assertions stops at -- is refused by its EV_ADD (EBADF), killed (its watcher stopped and told
+ *        EV_ERROR), and the kevent() made again after that error would have waited the pass's whole timeout -- the
+ *        0.5 s timer -- before the kill was told. kqueue alone: epoll kills the descriptor before the wait and waits
+ *        all the same, as libev always did.
+ */
+TEST(ClosedDescriptorPass, OnKqueueAKilledDescriptorIsToldWithoutWaiting) {
+    qb::io::async::listener handler;
+    if (ev_backend(handler.loop()) != EVBACKEND_KQUEUE)
+        GTEST_SKIP() << "kqueue only (" << closed_descriptor_pass_test::backend_of(handler) << ")";
+    Told      told;
+    Told      fired;
+    int const gone = closed_descriptor_pass_test::datagram_socket();
+    ASSERT_GE(gone, 0);
+    ::close(gone);
+    ev::timer timer(handler.loop());
+    timer.set<Told, &Told::on_timer>(&fired);
+    timer.start(0.5, 0.);
+    ev::io watcher(handler.loop());
+    watcher.set<Told, &Told::on_io>(&told);
+    watcher.start(gone, ev::READ);
+    auto const began = std::chrono::steady_clock::now();
+    handler.loop().run(EVRUN_ONCE);
+    auto const took = std::chrono::steady_clock::now() - began;
+    EXPECT_EQ(told.times, 1);
+    EXPECT_TRUE(told.events & EV_ERROR);
+    EXPECT_LT(took, std::chrono::milliseconds(250)) << "the kill was told after the pass's whole timeout";
+    EXPECT_EQ(fired.times, 0);
+    timer.stop();
+}
+#endif
