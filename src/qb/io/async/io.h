@@ -38,6 +38,7 @@
 #include <qb/utility/abi.h> /* QB_ABI_ANCHOR */
 #include <qb/utility/type_traits.h>
 #include "../config.h"
+#include "../stream.h"
 #include "../system/sys__socket.h"
 #include "event/all.h"
 #include "listener.h"
@@ -1826,6 +1827,13 @@ private:
                 }
                 goto error;
             }
+            if constexpr (detail::resets_input_per_read<_Derived>) {
+                // One datagram taken off the socket and dropped -- longer than what a read keeps, or refused by the system
+                // for itself (Huly QB-1284): never the end of an object that serves every peer. The next datagram comes
+                // at the next readiness, as after a read that would block.
+                if (unlikely(ret == static_cast<std::size_t>(qb::io::ErrDatagramDropped)))
+                    return;
+            }
 
             // Check for buffer size limit exceeded (DoS protection)
             if (unlikely(ret == static_cast<std::size_t>(-2))) {
@@ -2518,6 +2526,12 @@ private:
         if (likely(event._revents & EV_WRITE)) {
             {
                 auto ret = Derived.write();
+                if constexpr (detail::resets_input_per_read<_Derived>) {
+                    // A datagram the system refused for itself, retired by the transport (Huly QB-1284): written as
+                    // nothing, and the queue goes on.
+                    if (unlikely(ret == qb::io::ErrDatagramDropped))
+                        ret = 0;
+                }
                 // A TLS write that took nothing is looked at here too, in the same test (Huly QB-1270).
                 if (unlikely(ret < (detail::tls_io<_Derived> ? 1 : 0))) {
                     if constexpr (detail::tls_io<_Derived>) {
@@ -4062,6 +4076,13 @@ private:
     bool
     handle_write() noexcept {
         auto raw_ret = Derived.write();
+        if constexpr (detail::resets_input_per_read<_Derived>) {
+            // A datagram the system refused for itself -- its size, its destination, the network --, retired by the
+            // transport (Huly QB-1284): written as nothing, and the queue goes on. It ended the object, deaf to every
+            // other peer for one that could not be reached.
+            if (unlikely(raw_ret == qb::io::ErrDatagramDropped))
+                raw_ret = 0;
+        }
         if constexpr (detail::tls_io<_Derived>) {
             if (unlikely(_tls_held) && raw_ret > 0)
                 tls_held_flushed();
@@ -4223,6 +4244,17 @@ private:
                     return;
                 }
                 goto error;
+            }
+            if constexpr (detail::resets_input_per_read<_Derived>) {
+                // One datagram taken off the socket and dropped -- longer than what a read keeps, or refused by the system
+                // for itself (Huly QB-1284): never the end of an object that serves every peer. A served dispatch, as a
+                // suspended read's: its write half runs -- returned from here, a run of datagrams it drops kept every answer
+                // queued, the socket readable again at each pass and the read first (review 1, M2). The next datagram
+                // comes at the next readiness.
+                if (unlikely(ret == static_cast<std::size_t>(qb::io::ErrDatagramDropped))) {
+                    ok = true;
+                    goto read_served;
+                }
             }
 
             // Check for buffer size limit exceeded (DoS protection)

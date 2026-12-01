@@ -143,6 +143,22 @@ struct traverse_ifaddrs_free {
 };
 #endif
 
+// The longest address an endpoint holds. A system may report a longer one than it wrote: XNU reports an AF_UNIX
+// sender's whole length -- a path past sun_path, its length up to SOCK_MAXADDRLEN -- and copies what fits. Kept as
+// reported, the endpoint's hash, its equality and the next send read past its address (Huly QB-1284).
+#if defined(QB_ENABLE_UDS) && QB__HAS_UDS
+constexpr std::size_t kUnixAddressSize = sizeof(sockaddr_un);
+#else
+constexpr std::size_t kUnixAddressSize = 0;
+#endif
+constexpr socklen_t kLongestHeldAddress =
+    static_cast<socklen_t>(std::max({sizeof(sockaddr), sizeof(sockaddr_in), sizeof(sockaddr_in6), kUnixAddressSize}));
+
+[[nodiscard]] constexpr socklen_t
+held_address_length(socklen_t reported) noexcept {
+    return reported; // RED: the length kept as reported (QB-1284 review 3, m1)
+}
+
 } // namespace
 
 int
@@ -970,14 +986,21 @@ socket::recv(socket_type s, void *buf, int len, int flags) {
 
 int
 socket::sendto(const void *buf, int len, const endpoint &to, int flags) const {
-    return static_cast<int>(::sendto(this->fd, (const char *) buf, len, flags, &to.sa_, to.len()));
+    // An empty `to` names no address -- a connected socket's peer, if any. Passed as the address it is not, it was refused
+    // (EINVAL on Linux and macOS) on a connected socket too (Huly QB-1284).
+    const auto *const address = to.len() ? &to.sa_ : nullptr;
+    return static_cast<int>(::sendto(this->fd, (const char *) buf, len, flags, address, to.len()));
 }
 
 int
 socket::recvfrom(void *buf, int len, endpoint &from, int flags) const {
     socklen_t addrlen{sizeof(from)};
     int       n = static_cast<int>(::recvfrom(this->fd, (char *) buf, len, flags, &from.sa_, &addrlen));
-    from.len(addrlen);
+    // The sender's length when the call reported one -- a datagram, or a failure that names its sender (WSAEMSGSIZE on
+    // Windows). A failure that names none -- a read that would block among them -- leaves `addrlen` at sizeof(from), which
+    // no address has: set all the same, it made the endpoint's hash and equality read past its address (Huly QB-1284).
+    if (n >= 0 || addrlen != static_cast<socklen_t>(sizeof(from)))
+        from.len(held_address_length(addrlen));
     return n;
 }
 
@@ -1078,7 +1101,7 @@ socket::local_endpoint(socket_type fd) {
     socklen_t socklen = sizeof(ep);
     if (::getsockname(fd, &ep.sa_, &socklen) != 0)
         return {};
-    ep.len(socklen);
+    ep.len(held_address_length(socklen));
     return ep;
 }
 
@@ -1092,7 +1115,7 @@ socket::peer_endpoint(socket_type fd) {
     socklen_t socklen = sizeof(ep);
     if (::getpeername(fd, &ep.sa_, &socklen) != 0)
         return {};
-    ep.len(socklen);
+    ep.len(held_address_length(socklen));
     return ep;
 }
 
