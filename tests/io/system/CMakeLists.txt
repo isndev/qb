@@ -94,8 +94,14 @@ qb_add_test(MODULE qb-io TIER system NAME quic-handshake   SOURCES quic/quic-han
 qb_add_test(MODULE qb-io TIER system NAME quic-endpoint-loop SOURCES quic/quic-endpoint-loop.cpp DEPENDS ${PROJECT_NAME} REQUIRES quic ssl network)
 # Huly QB-1246: close() no longer arms its timer, so an endpoint with static storage -- closed after its thread's loop -- ends cleanly at exit.
 qb_add_test(MODULE qb-io TIER system NAME quic-endpoint-static-exit SOURCES quic/quic-endpoint-static-exit.cpp DEPENDS ${PROJECT_NAME} REQUIRES quic ssl network LABELS coroutine)
+# Huly QB-1283 (review 12, d6): a native send whose allocations fail says what it did -- operator new replaced, in memory.
+qb_add_test(MODULE qb-io TIER system NAME quic-native-alloc-failure SOURCES quic/quic-native-alloc-failure.cpp DEPENDS ${PROJECT_NAME} REQUIRES quic ssl)
 if (TARGET qb-io-test-system-quic-handshake AND NOT QB_INSTALL)
     target_compile_definitions(qb-io-test-system-quic-handshake PRIVATE QB_IO_QUIC_TEST_HOOKS=1)
+endif ()
+# Huly QB-1283, review 22 (R4): the allocation sweep of a read the native backend fails needs the ALPN NOACK hook.
+if (TARGET qb-io-test-system-quic-native-alloc-failure AND NOT QB_INSTALL)
+    target_compile_definitions(qb-io-test-system-quic-native-alloc-failure PRIVATE QB_IO_QUIC_TEST_HOOKS=1)
 endif ()
 
 # -----------------------------------------------------------------------------
@@ -166,7 +172,8 @@ if (QB_HAS_SSL)
                 qb-io-test-system-text-session-loopback
                 qb-io-test-system-quic-handshake
                 qb-io-test-system-quic-endpoint-loop
-                qb-io-test-system-quic-endpoint-static-exit)
+                qb-io-test-system-quic-endpoint-static-exit
+                qb-io-test-system-quic-native-alloc-failure)
             if (TARGET ${_ssl_dep})
                 add_dependencies(${_ssl_dep} generate_ssl_certs)
             endif ()
@@ -221,6 +228,7 @@ endif ()
 
 # A teardown completes when a handler throws, or when an acceptor has none (Huly QB-256).
 qb_add_test(MODULE qb-io TIER system NAME teardown-throwing-handlers SOURCES tcp/teardown-throwing-handlers.cpp DEPENDS ${PROJECT_NAME} REQUIRES network)
+qb_add_test(MODULE qb-io TIER system NAME handler-throws SOURCES tcp/handler-throws.cpp DEPENDS ${PROJECT_NAME} REQUIRES network) # Huly QB-1283
 
 # A connect falls back through a list of addresses (Huly QB-164): the async connector, callback and coroutine
 # forms, past a refused address and within an attempt's share of the deadline past a silent one; a socket handed
