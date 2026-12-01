@@ -578,8 +578,8 @@ TEST(UdpDatagramOwnErrors, AServerHandsOverAnIpv6DatagramOfTheLargestUdpPayloadW
 }
 
 // Sends their destinations refuse drop each datagram, counted, and the next one leaves: another family than the socket's
-// (EAFNOSUPPORT on Linux, EINVAL on macOS, WSAEAFNOSUPPORT or WSAEFAULT on Windows), a port 0 (EINVAL on Linux,
-// EADDRNOTAVAIL elsewhere -- a port a spoofed sender's datagram makes the reply target), a broadcast the socket may not
+// (EAFNOSUPPORT on Linux, EINVAL on macOS, WSAEAFNOSUPPORT or WSAEFAULT on Windows), a port 0 (EINVAL on
+// Linux -- a port a spoofed sender's datagram makes the reply target; Winsock sends it), a broadcast the socket may not
 // send (EACCES). Red before: the server ended at the first, and the last never left.
 TEST(UdpDatagramOwnErrors, AServerGoesOnAfterSendsTheirDestinationsRefuse) {
     qb::io::async::init();
@@ -600,7 +600,11 @@ TEST(UdpDatagramOwnErrors, AServerGoesOnAfterSendsTheirDestinationsRefuse) {
 
         EXPECT_TRUE(pump_until([&] { return server.pendingWrite() == 0u || server.disconnected_events > 0; }));
         EXPECT_EQ(server.disconnected_events, 0u) << "the server ended on a refused send, reason " << server.disconnect_reason;
+#ifdef __linux__
         EXPECT_EQ(server.dropped_writes(), 3u);
+#else
+        EXPECT_GE(server.dropped_writes(), 2u); // Winsock sends a datagram to a port 0 (measured): the other two are refused
+#endif
         EXPECT_EQ(read_within(client, 1000ms), 4) << "the datagram after the refused ones never left";
         EXPECT_EQ(std::string_view(client.in().begin(), client.pendingRead()), "left");
     }

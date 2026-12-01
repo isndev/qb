@@ -971,9 +971,9 @@ policy.
   connected socket's reports of an earlier send, `ECONNREFUSED` and its kin -- are taken off the socket and dropped, the
   read answering `qb::io::ErrDatagramDropped` (new, `-3`); the async components serve that dispatch -- its answers
   written in the same pass -- and read on at the next readiness. A send the system refuses for its datagram -- its size,
-  its destination (a port 0, a broadcast the socket may not send, an AF_UNIX peer unnamed or gone among them), the
-  network, an ICMP report -- retires that datagram, `write()` answering `ErrDatagramDropped`, and the queue goes on; a
-  failure of the socket itself still ends the object. `transport::udp::dropped_reads()` and `dropped_writes()` (new)
+  its destination (a port 0 on Linux, a broadcast the socket may not send, an AF_UNIX peer unnamed or gone among them),
+  the network, an ICMP report -- retires that datagram, `write()` answering `ErrDatagramDropped`, and the queue goes on;
+  a failure of the socket itself still ends the object. `transport::udp::dropped_reads()` and `dropped_writes()` (new)
   count what was dropped each way. `udp::socket::init()` and the conversions from `io::socket` turn both Windows reports
   off. `getSource()` is the last DELIVERED datagram's sender: neither a dropped datagram nor a read that would block
   moves it -- `socket::recvfrom()` set the endpoint's length from a length the kernel never wrote, `sizeof(endpoint)`,
