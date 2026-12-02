@@ -169,8 +169,7 @@ constexpr socklen_t kAddressNotHeld = static_cast<socklen_t>(-1);
 held_address_length(const endpoint &ep, socklen_t reported) noexcept {
     if (reported <= kLongestHeldAddress)
         return reported;
-    if (reported == kLongestHeldAddress + 1 && static_cast<std::size_t>(reported) <= sizeof(endpoint)
-        && reinterpret_cast<const unsigned char *>(&ep)[kLongestHeldAddress] == 0)
+    if (reported == kLongestHeldAddress + 1 && static_cast<std::size_t>(reported) <= sizeof(endpoint))
         return kLongestHeldAddress;
     return kAddressNotHeld;
 }
