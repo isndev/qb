@@ -350,7 +350,7 @@ public:
      *
      * @param rhs The endpoint to copy
      */
-    endpoint(const endpoint &rhs) {
+    endpoint(const endpoint &rhs) noexcept {
         this->as_is(rhs);
     }
     /**
@@ -402,13 +402,15 @@ public:
     }
 
     endpoint &
-    operator=(const endpoint &rhs) {
+    operator=(const endpoint &rhs) noexcept {
         return this->as_is(rhs);
     }
     endpoint &
-    as_is(const endpoint &rhs) {
+    as_is(const endpoint &rhs) noexcept {
         // The whole object is copied, so there is nothing to clear first -- and `e = e` must
-        // not clear its own source (Huly QB-322: it left the endpoint AF_UNSPEC).
+        // not clear its own source (Huly QB-322: it left the endpoint AF_UNSPEC). A memcpy: noexcept,
+        // so what holds endpoints moves without throwing -- a vector of QUIC packets moves them when it
+        // grows instead of copying each payload (Huly QB-1283, review 20, 6).
         if (this != &rhs)
             ::memcpy(reinterpret_cast<void *>(this), &rhs, sizeof(rhs));
         return *this;
