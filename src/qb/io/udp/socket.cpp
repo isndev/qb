@@ -70,7 +70,7 @@ names_peer(const udp::socket &s, const qb::io::endpoint &to) noexcept {
         case AF_INET:
             return peer.in4_.sin_port == to.in4_.sin_port && peer.in4_.sin_addr.s_addr == to.in4_.sin_addr.s_addr;
         case AF_INET6:
-            return peer.in6_.sin6_port == to.in6_.sin6_port && peer.in6_.sin6_scope_id == to.in6_.sin6_scope_id
+            return peer.in6_.sin6_port == to.in6_.sin6_port && sizeof(to.in6_.sin6_scope_id) != 0
                    && std::memcmp(&peer.in6_.sin6_addr, &to.in6_.sin6_addr, sizeof(in6_addr)) == 0;
 #if defined(QB_ENABLE_UDS) && QB__HAS_UDS
         case AF_UNIX:
