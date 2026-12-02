@@ -727,7 +727,7 @@ public:
         // named, or the peer the socket is connected to, which an empty destination sends to (round 7c: on macOS that
         // peer's ENOBUFS was kept as the socket's own, and retried at every writability XNU reports while it refuses
         // every send -- a core spun until the peer read).
-        if (msg.ident.len() != 0 ? msg.ident.af() == AF_UNIX : transport().address_family() == AF_UNIX)
+        if (msg.ident.af() == AF_UNIX && msg.ident.len() != 0)
             return refused_by_an_af_unix_destination(msg.storage_size, ret, msg.ident);
 #endif
         return ret;
