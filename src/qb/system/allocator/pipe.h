@@ -359,6 +359,11 @@ public:
      *
      * @param size Number of elements to allocate
      * @return Pointer to the beginning of the allocated space
+     * @details The room-after-the-last-element case is all that is inline; compacting and growing are
+     *          `allocate_back_slow()`, out of line and cold. Whole, the function's size decided whether a
+     *          caller inlined it: g++ 13 stopped inlining one of the two appends of `*this << a << b` once
+     *          the protocol's `onMessage()` lost its `noexcept` -- one call more per echoed message (Huly
+     *          QB-1283). The fast path alone inlines at every caller.
      */
     inline auto *
     allocate_back(std::size_t const size) {
@@ -367,6 +372,14 @@ public:
             _end += size;
             return _data + save_index;
         }
+        return allocate_back_slow(size);
+    }
+
+private:
+    /// `allocate_back()` with no room after the last element: the live elements compacted to the front
+    /// (`reorder()`), or moved to a larger allocation.
+    QB_NOINLINE QB_COLD T *
+    allocate_back_slow(std::size_t const size) {
         const auto nb_item = _end - _begin;
         const auto half    = _capacity / 2;
         if (_begin > half && size < half) {
@@ -399,6 +412,7 @@ public:
         return _data + nb_item;
     }
 
+public:
     /**
      * @brief `allocate_back(size)` for a copy whose SOURCE may lie inside this pipe (Huly QB-277).
      *
