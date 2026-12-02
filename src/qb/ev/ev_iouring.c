@@ -286,13 +286,17 @@ iouring_modify(EV_P_ int fd, int oev, int nev) {
 }
 
 /* Drain all currently-visible CQEs into the libev pending queue, advancing the
- * CQ head. Bounded by IOURING_CQ_DRAIN_BUDGET to keep one iteration fair. */
-static void
+ * CQ head. Bounded by IOURING_CQ_DRAIN_BUDGET to keep one iteration fair.
+ * Returns how many of them changed the loop -- an event fed, a descriptor killed or
+ * re-armed --: a POLL_REMOVE's own completion, and a poll of an older generation
+ * (the one a POLL_REMOVE cancelled), change nothing (Huly QB-1283). */
+static unsigned
 iouring_cq_drain(EV_P) {
     ECB_MEMORY_FENCE_ACQUIRE;
     unsigned head    = *iouring_cq_head;
     unsigned mask    = *iouring_cq_ring_mask;
     unsigned drained = 0;
+    unsigned told    = 0;
 
     for (;;) {
         unsigned tail;
@@ -326,6 +330,7 @@ iouring_cq_drain(EV_P) {
         if (ecb_expect_false(res <= 0)) {
             /* The generation matched, so this poll ended without being asked to: a POLL_REMOVE of
              * ours bumps the generation before the poll it cancels completes. */
+            ++told;
             if (res == -EBADF)
                 fd_kill(EV_A_ fd);
             else if (res == 0 || res == -ECANCELED || res == -EINTR || res == -ENOENT) {
@@ -353,6 +358,7 @@ iouring_cq_drain(EV_P) {
 
         if (ev) {
             /* POLL_ADD is one-shot; mirror linuxaio_fd_rearm so fd_reify re-submits. */
+            ++told;
             fd_event(EV_A_ fd, ev);
             anfds[fd].events = 0;
             fd_change(EV_A_ fd, EV_ANFD_REIFY);
@@ -364,6 +370,7 @@ iouring_cq_drain(EV_P) {
 
     ECB_MEMORY_FENCE_RELEASE;
     *iouring_cq_head = head;
+    return told;
 }
 
 static void
@@ -393,11 +400,18 @@ iouring_poll(EV_P_ ev_tstamp timeout) {
     /* Must sleep until a CQ event (POLL_ADD one-shots, timerfd, other fds). */
     int blocking = (timeout < 0.) || (timeout > 0.);
 
-    int ret = 0;
+    int       ret = 0;
+    unsigned  told;
+    ev_tstamp now = mn_now; /* the clock the deadline below is read against: mn_now, then the clock itself */
 
     while (iouring_to_submit > 0)
         (void) iouring_enter_submit(EV_A_ iouring_to_submit, "(libev) io_uring_enter (submit)");
 
+    /* qev (Huly QB-1283): a blocking wait that only completions changing nothing woke -- a POLL_REMOVE's own, and
+     * the poll of an older generation it cancelled, both posted as soon as the remove is submitted -- waits again for
+     * the time it has left. Every watcher stopped or changed before a pass submits such a remove: that pass's wait
+     * ended at once, with nothing to tell, its timer unfired -- where epoll, poll, select and kqueue wait. */
+again:
     /* Wait for completion traffic on the ring fd (avoids GETEVENTS with min_complete
      * when nothing is in flight, which can misbehave). Skip sleep if CQ already has work. */
     if (blocking) {
@@ -415,8 +429,8 @@ iouring_poll(EV_P_ ev_tstamp timeout) {
             else {
                 /* Prefer deadline from timerfd arm (absolute) so poll matches sub-ms timer wakeups. */
                 if (iouring_tfd_to < EV_TSTAMP_HUGE) {
-                    if (iouring_tfd_to > mn_now) {
-                        msd = (iouring_tfd_to - mn_now) * 1000. + 0.9999;
+                    if (iouring_tfd_to > now) {
+                        msd = (iouring_tfd_to - now) * 1000. + 0.9999;
                         if (msd >= (double) INT_MAX)
                             pms = INT_MAX;
                         else if (msd <= 0.)
@@ -453,7 +467,7 @@ iouring_poll(EV_P_ ev_tstamp timeout) {
         }
     }
 
-    iouring_cq_drain(EV_A);
+    told = iouring_cq_drain(EV_A);
 
     /* If the CQ ring overflowed (more completions than ring slots — easy to hit
      * with many ready fds), modern kernels (IORING_FEAT_NODROP) park the surplus
@@ -479,7 +493,15 @@ iouring_poll(EV_P_ ev_tstamp timeout) {
             break;
         }
 
-        iouring_cq_drain(EV_A);
+        told += iouring_cq_drain(EV_A);
+    }
+
+    if (blocking && told == 0) {
+        /* woken by what changes nothing -- the CQ held it before the sleep, or it ended the sleep: the time left
+           decides (a sleep the deadline ended leaves none, and the timerfd's own completion is one that tells) */
+        now = get_clock();
+        if (timeout < 0. || (iouring_tfd_to < EV_TSTAMP_HUGE && iouring_tfd_to > now))
+            goto again;
     }
 }
 

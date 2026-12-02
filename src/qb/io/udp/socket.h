@@ -46,20 +46,27 @@ namespace qb::io::udp {
 class QB_API socket : private qb::io::socket {
 public:
     /**
-     * @brief Default maximum size of a UDP datagram
-     *
-     * The theoretical maximum size of a UDP datagram is 65507 bytes,
-     * but this implementation uses a more conservative default value of 512 bytes.
-     * This can be adjusted by using set_buffer_size() method.
+     * @brief A conservative datagram size, 512 bytes, for an application that sizes its own datagrams: one this small
+     *        crosses any path unfragmented. qb itself reads up to `MaxReceivedDatagramSize` and sends up to
+     *        `MaxDatagramSize`; `set_buffer_size()` sizes the socket's buffers, not a datagram.
      */
     constexpr static const std::size_t DefaultDatagramSize = 512;
 
     /**
-     * @brief Maximum possible size of a UDP datagram
-     *
-     * The theoretical maximum size of a UDP datagram is 65507 bytes (IPv4).
+     * @brief The largest datagram `transport::udp` sends: 65507 bytes, the largest an IPv4 datagram carries
+     *        (65535 less its 20-byte IP header and its 8-byte UDP header), so that every family takes it.
      */
     constexpr static const std::size_t MaxDatagramSize = 65507;
+
+    /**
+     * @brief The largest datagram a read takes: 65527 bytes, the largest UDP payload -- an IPv6 datagram's, whose
+     *        payload length excludes its IP header (65535 less the 8-byte UDP header).
+     * @details `transport::udp::read()` reads one octet past it, so that a longer datagram -- one only an AF_UNIX socket
+     *          or an IPv6 jumbogram carries, truncated to the buffer by POSIX and refused by Windows -- is told apart and
+     *          dropped, never delivered truncated (Huly QB-1284: reads took 65507 bytes, so an IPv6 datagram past them
+     *          was truncated on Linux and macOS and ended the UDP object on Windows).
+     */
+    constexpr static const std::size_t MaxReceivedDatagramSize = 65527;
 
     // Methods inherited from the base socket (made public via using-declarations)
     using qb::io::socket::close;
@@ -99,6 +106,7 @@ public:
      * @brief Constructor from a generic `qb::io::socket` (move semantics).
      * @param sock A generic `qb::io::socket` instance, typically already opened with `SOCK_DGRAM`.
      *             The state of `sock` is moved into this `udp::socket`.
+     * @details An open socket gets what `init()` gives one: on Windows, the ICMP reports turned off (Huly QB-1284).
      */
     socket(io::socket &&sock) noexcept;
 
@@ -106,6 +114,7 @@ public:
      * @brief Move assignment operator from a generic `qb::io::socket`.
      * @param sock A generic `qb::io::socket` to move from.
      * @return Reference to this `udp::socket`.
+     * @details An open socket gets what `init()` gives one: on Windows, the ICMP reports turned off (Huly QB-1284).
      */
     socket &operator=(io::socket &&sock) noexcept;
 
@@ -113,7 +122,10 @@ public:
      * @brief Initialize (open) the UDP socket.
      * @param af Address family (e.g., `AF_INET`, `AF_INET6`, `AF_UNIX`). Defaults to `AF_INET`.
      * @return `true` on success, `false` on failure to open the socket.
-     * @details This method calls the base `qb::io::socket::open()` with `SOCK_DGRAM` type.
+     * @details This method calls the base `qb::io::socket::open()` with `SOCK_DGRAM` type, and asks for broadcast. On
+     *          Windows it turns off the two ICMP reports a UDP socket delivers in place of a datagram, both on by
+     *          default: a port unreachable (`SIO_UDP_CONNRESET`, the next read fails with `WSAECONNRESET`) and a time to
+     *          live expired (`SIO_UDP_NETRESET`, `WSAENETRESET`). POSIX reports neither on an unconnected socket.
      */
     bool init(int af = AF_INET) noexcept;
 
@@ -165,9 +177,11 @@ public:
      * @param dest Pointer to the buffer where the received datagram will be stored.
      * @param len Maximum number of bytes to read (size of the `dest` buffer).
      * @param peer Output parameter: A `qb::io::endpoint` reference that will be populated
-     *             with the source address of the received datagram.
+     *             with the source address of the received datagram; a failure that names no sender leaves it as it was.
      * @return Number of bytes actually read. Returns a negative value on error
      *         (e.g., `WSAEWOULDBLOCK` or `EAGAIN` if non-blocking and no data available).
+     * @note A datagram longer than `len` is truncated to it on POSIX, the rest lost, and refused on Windows
+     *       (`WSAEMSGSIZE`, the datagram gone): a buffer of `MaxReceivedDatagramSize` takes any UDP datagram whole.
      * @see qb::io::socket::recvfrom(void*, int, endpoint&, int)
      */
     int read(void *dest, std::size_t len, qb::io::endpoint &peer) const noexcept;
@@ -203,9 +217,32 @@ public:
      * @param to The destination `qb::io::endpoint`.
      * @return Number of bytes actually sent. For UDP, this is usually `len` on success.
      *         Returns a negative value on error.
+     * @details A socket connected to a peer -- one made from a connected `io::socket` -- sends a datagram named to that
+     *          peer, an answer to what it read, on every system: macOS and the BSDs refuse a destination named to a
+     *          connected socket (`EISCONN`), so it goes there unnamed -- three system calls there (the refused send, the
+     *          peer read back, the send). An AF_UNIX destination that names no path -- what those systems report for
+     *          an unbound sender, a socket pair's other end among them -- names the peer only when neither the peer
+     *          nor this socket is bound to a path (this socket's own name is read too, a fourth call): a bound socket
+     *          may hear an unbound third one, whose answer never goes to the peer. A datagram named to another
+     *          destination stays refused. An empty `to` names no address (Huly QB-1284).
      * @see qb::io::socket::sendto(const void*, int, const endpoint&, int)
      */
     int write(const void *data, std::size_t len, qb::io::endpoint const &to) const noexcept;
+
+#ifndef _WIN32
+    /**
+     * @brief Whether a send to `to` this socket was just refused with a would-block concerns `to` alone -- an AF_UNIX
+     *        destination whose queue is full --, never this socket's own buffer nor the peer it is connected to.
+     * @details Linux refuses a send for the socket's own buffer only once what it has sent that no receiver has read
+     *          yet -- it stays charged to the sender -- fills that buffer (`SIOCOUTQ` against `SO_SNDBUF`), and for a
+     *          full destination below it; it reports the socket writable only under a quarter of it, so writability
+     *          tells neither apart. The peer this socket is connected to -- named, or the empty `to` that sends to it
+     *          -- is waited for: the kernel wakes the sender as that peer reads. Elsewhere true: macOS and the BSDs
+     *          answer a full destination `ENOBUFS`, a would-block being the socket's own buffer. Two or three system
+     *          calls, on the path of a refused send alone (Huly QB-1284, review 5, round 7c).
+     */
+    [[nodiscard]] bool would_block_for_its_destination(qb::io::endpoint const &to) const noexcept;
+#endif
 
     /**
      * @brief Set the socket's send and receive buffer sizes (SO_SNDBUF, SO_RCVBUF).
@@ -261,10 +298,11 @@ public:
     int set_multicast_loopback(bool enable) noexcept;
 
     /**
-     * @brief Get the address family of this UDP socket (e.g., AF_INET, AF_INET6).
-     * @return The integer value representing the address family.
-     * @details Retrieves this from the underlying `qb::io::socket`'s endpoint information if bound,
-     *          or the family it was initialized with.
+     * @brief Get the address family of this UDP socket (e.g., AF_INET, AF_INET6, AF_UNIX).
+     * @return The family, `AF_UNSPEC` where the system tells none, -1 for a socket not open.
+     * @details Read from the system (`getsockname()`) whole, even where the address it reports passes what an endpoint
+     *          holds -- an AF_UNIX path past `sun_path` --, and the last error left as it was: the family of the peer a
+     *          datagram with no destination goes to is asked on the path of a refused send (Huly QB-1284, round 7c).
      */
     int address_family() const noexcept;
 

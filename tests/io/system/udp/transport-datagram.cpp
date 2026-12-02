@@ -16,7 +16,7 @@
  * per-datagram `write()` accounting, `publish_to`/`setDestination`, zero-length datagrams updating
  * the reply destination, ordered multi-datagram drain, read-into-partial-buffer append, overflow
  * rollback (`EMSGSIZE`), destination-reset re-allocation, identity equality/hash, oversized-publish
- * rejection, and the inbound `ErrBufferLimitExceeded` path. It also covers the minimal
+ * rejection, and the inbound oversized datagram (dropped: `ErrDatagramDropped`). It also covers the minimal
  * `qb::io::async::udp::{server,client}` wrappers constructing and tearing down cleanly.
  *
  * It additionally absorbs test-io.cpp's `UDPTransport.SmallReadLimitAcceptsSmallDatagram` (which was
@@ -382,7 +382,9 @@ TEST(UDPTransport, SmallReadLimitAcceptsSmallDatagram) {
     EXPECT_EQ(std::string_view(receiver.in().begin(), receiver.pendingRead()), "hello");
 }
 
-TEST(UDPTransport, ReadReportsBufferLimitForOversizedDatagram) {
+// A datagram longer than the room under the cap is taken off the socket and dropped -- `ErrDatagramDropped`, never
+// `ErrBufferLimitExceeded`, which the async components took for the object's end (Huly QB-1284).
+TEST(UDPTransport, ReadDropsADatagramLongerThanTheRoomUnderTheCap) {
     qb::io::transport::udp sender;
     qb::io::transport::udp receiver;
 
@@ -396,6 +398,6 @@ TEST(UDPTransport, ReadReportsBufferLimitForOversizedDatagram) {
     ASSERT_NE(sender.publish_to(dest, payload, sizeof(payload) - 1), nullptr);
     ASSERT_EQ(sender.write(), static_cast<int>(sizeof(payload) - 1));
 
-    EXPECT_EQ(read_datagram(receiver), qb::io::ErrBufferLimitExceeded);
+    EXPECT_EQ(read_datagram(receiver), qb::io::ErrDatagramDropped);
     EXPECT_EQ(receiver.pendingRead(), 0u);
 }
