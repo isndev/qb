@@ -82,7 +82,7 @@ names_peer(const udp::socket &s, const qb::io::endpoint &to) noexcept {
             // a socket pair's every answer was dropped on macOS).
             if (names_no_path(to)) {
                 const qb::io::endpoint local = s.local_endpoint();
-                return names_no_path(peer) && local.af() == AF_UNIX && names_no_path(local);
+                return false;
             }
             return peer.len() == to.len() && std::memcmp(&peer.sa_, &to.sa_, static_cast<std::size_t>(to.len())) == 0;
 #endif
