@@ -292,7 +292,7 @@ if (QB_EV_WATCHERS_FULL)
     set(QB_EV_EMBED_ENABLE 1)
     # The child watcher is the one family that is not a choice. It is built on waitpid(),
     # SIGCHLD, WNOHANG and WUNTRACED -- POSIX, none of which Windows has -- so asking for it
-    # there is not a reduced feature set, it is a compile error (ev.c:3782, :4547). Upstream
+    # there is not a reduced feature set, it is a compile error (ev.c:3790, :4555). Upstream
     # libev gates it the same way. "Full" therefore means every family the PLATFORM has.
     if (WIN32)
         set(QB_EV_CHILD_ENABLE 0)
@@ -856,7 +856,10 @@ if (QB_EV_BUILD_TESTS AND TARGET qev AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tes
         endif ()
     endif ()
     add_test(NAME loops COMMAND qev-test-loops)
-    set_tests_properties(loops PROPERTIES TIMEOUT 60)
+    # loops and linux-internals draw on the kernel's linux aio quota (fs.aio-max-nr, one count for the whole host): the
+    # loop suite holds what is left of it on purpose, and the internals' loops would then be refused their io_setup --
+    # one at a time under `ctest -j` (qb Huly QB-1283).
+    set_tests_properties(loops PROPERTIES TIMEOUT 60 RESOURCE_LOCK qev-linux-aio-quota)
 endif ()
 
 # The wepoll backend -- the fork's headline feature -- gets its own suite, REGISTERED ONLY ON
@@ -898,8 +901,14 @@ if (QB_EV_BUILD_TESTS AND TARGET qev AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND 
     target_compile_definitions(qev-test-linux-internals PRIVATE
             QB_EV_CONFIG_H=${QB_EV_CONFIG_INCLUDE} QB_EV_BUILDING_LIBRARY=1)
     target_link_libraries(qev-test-linux-internals PRIVATE ${PLATFORM_LIBS})
+    # The test compiles ev.c in, the timerfd and linux aio forced on: held to -Wall -Wextra in every build, so each CI
+    # build's warning count sees both of its branches -- unused parameters aside, the callbacks' own in what it forces
+    # on (qb Huly QB-1283).
+    if (CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+        target_compile_options(qev-test-linux-internals PRIVATE -Wall -Wextra -Wno-unused-parameter)
+    endif ()
     add_test(NAME linux-internals COMMAND qev-test-linux-internals)
-    set_tests_properties(linux-internals PROPERTIES TIMEOUT 60)
+    set_tests_properties(linux-internals PROPERTIES TIMEOUT 60 RESOURCE_LOCK qev-linux-aio-quota) # see loops
 endif ()
 
 # The C++ wrapper (ev++.h) and the libevent compatibility layer (event.c) have suites of their own,
