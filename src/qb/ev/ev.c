@@ -2287,27 +2287,19 @@ ecb_binary16_to_float(uint16_t x) {
 
 #define ev_syscall(nr, narg, arg1, arg2, arg3, arg4, arg5, arg6)                                                                              \
     ({                                                                                                                                        \
+        /* qev (Huly QB-1283): every register loaded from its argument -- the wrappers pass 0 for one a call does not                         \
+         * take --, none named as an input unset: libev loaded only narg of them (ev_syscall4 said 3: r10, the fourth,                        \
+         * never loaded) and never named r9, the sixth, as an input. errno is set on a failure alone. */                                      \
         long                   res;                                                                                                           \
-        register unsigned long r6 __asm__("r9");                                                                                              \
-        register unsigned long r5 __asm__("r8");                                                                                              \
-        register unsigned long r4 __asm__("r10");                                                                                             \
-        register unsigned long r3 __asm__("rdx");                                                                                             \
-        register unsigned long r2 __asm__("rsi");                                                                                             \
-        register unsigned long r1 __asm__("rdi");                                                                                             \
-        if (narg >= 6)                                                                                                                        \
-            r6 = (unsigned long) (arg6);                                                                                                      \
-        if (narg >= 5)                                                                                                                        \
-            r5 = (unsigned long) (arg5);                                                                                                      \
-        if (narg >= 4)                                                                                                                        \
-            r4 = (unsigned long) (arg4);                                                                                                      \
-        if (narg >= 3)                                                                                                                        \
-            r3 = (unsigned long) (arg3);                                                                                                      \
-        if (narg >= 2)                                                                                                                        \
-            r2 = (unsigned long) (arg2);                                                                                                      \
-        if (narg >= 1)                                                                                                                        \
-            r1 = (unsigned long) (arg1);                                                                                                      \
-        __asm__ __volatile__("syscall\n\t" : "=a"(res) : "0"(nr), "r"(r1), "r"(r2), "r"(r3), "r"(r4), "r"(r5) : "cc", "r11", "cx", "memory"); \
-        errno = -res;                                                                                                                         \
+        register unsigned long r6 __asm__("r9")  = (unsigned long) (arg6);                                                                    \
+        register unsigned long r5 __asm__("r8")  = (unsigned long) (arg5);                                                                    \
+        register unsigned long r4 __asm__("r10") = (unsigned long) (arg4);                                                                    \
+        register unsigned long r3 __asm__("rdx") = (unsigned long) (arg3);                                                                    \
+        register unsigned long r2 __asm__("rsi") = (unsigned long) (arg2);                                                                    \
+        register unsigned long r1 __asm__("rdi") = (unsigned long) (arg1);                                                                    \
+        __asm__ __volatile__("syscall\n\t" : "=a"(res) : "0"(nr), "r"(r1), "r"(r2), "r"(r3), "r"(r4), "r"(r5), "r"(r6) : "cc", "r11", "cx", "memory"); \
+        if (res < 0)                                                                                                                          \
+            errno = (int) -res;                                                                                                               \
         res;                                                                                                                                  \
     })
 
@@ -2318,7 +2310,7 @@ ecb_binary16_to_float(uint16_t x) {
 #define ev_syscall1(nr, arg1) ev_syscall(nr, 1, arg1, 0, 0, 0, 0, 0)
 #define ev_syscall2(nr, arg1, arg2) ev_syscall(nr, 2, arg1, arg2, 0, 0, 0, 0)
 #define ev_syscall3(nr, arg1, arg2, arg3) ev_syscall(nr, 3, arg1, arg2, arg3, 0, 0, 0)
-#define ev_syscall4(nr, arg1, arg2, arg3, arg4) ev_syscall(nr, 3, arg1, arg2, arg3, arg4, 0, 0)
+#define ev_syscall4(nr, arg1, arg2, arg3, arg4) ev_syscall(nr, 4, arg1, arg2, arg3, arg4, 0, 0)
 #define ev_syscall5(nr, arg1, arg2, arg3, arg4, arg5) ev_syscall(nr, 5, arg1, arg2, arg3, arg4, arg5, 0)
 #define ev_syscall6(nr, arg1, arg2, arg3, arg4, arg5, arg6) ev_syscall(nr, 6, arg1, arg2, arg3, arg4, arg5, arg6)
 #else
@@ -3274,7 +3266,13 @@ fd_change(EV_P_ int fd, int flags) {
     }
 }
 
-/* the given fd is invalid/unusable, so make sure it doesn't hurt us anymore */
+/* the given fd is invalid/unusable, so make sure it doesn't hurt us anymore -- qev (Huly QB-1283): and make the next
+ * reify ask the backend again, whatever watchers the descriptor then has. A watcher its EV_ERROR callback starts again
+ * without ev_io_set -- the same events -- left the reify nothing that changed, and the backend that had refused it
+ * was never asked again: active and silent for good on Linux epoll, kqueue, event ports, io_uring and linux aio (poll
+ * and select kept it in their sets; Windows' epoll dropped it with its last watcher). Still refused, it is killed and
+ * told again -- a callback that starts it again at every EV_ERROR is called at every pass, as poll and select always
+ * did --; no longer refused (epoll's watch limit freed), it is watched; with no watcher, the stop's removal. */
 inline_speed ecb_cold void
 fd_kill(EV_P_ int fd) {
     ev_io *w;
@@ -3283,6 +3281,8 @@ fd_kill(EV_P_ int fd) {
         ev_io_stop(EV_A_ w);
         ev_feed_event(EV_A_(W) w, EV_ERROR | EV_READ | EV_WRITE);
     }
+
+    fd_change(EV_A_ fd, EV__IOFDSET | EV_ANFD_REIFY);
 }
 
 /* check whether the given fd is actually valid, for error recovery */
@@ -4931,6 +4931,7 @@ ev_run(EV_P_ int flags) {
     EV_INVOKE_PENDING; /* in case we recurse, ensure ordering stays nice and clean */
 
     do {
+        int reify_told; /* this pass's reify killed a descriptor: its EV_ERROR is pending, the pass does not wait */
 #if EV_VERIFY >= 2
         ev_verify(EV_A);
 #endif
@@ -4969,8 +4970,21 @@ ev_run(EV_P_ int flags) {
             loop_fork(EV_A);
 #endif
 
-        /* update fd-related kernel structures */
-        fd_reify(EV_A);
+        /* update fd-related kernel structures -- qev (Huly QB-1283): a descriptor the backend refused while the
+         * changes were made is killed there, its watchers stopped and told EV_ERROR: epoll_ctl's ENOSPC
+         * (fs.epoll.max_user_watches reached) or ENOMEM on a descriptor that is open, in every build, or EBADF,
+         * ELOOP and EINVAL in a build without assertions. That pass has something to invoke, and its wait below is
+         * cut to nothing; it waited its whole timeout -- the next timer, or MAX_BLOCKTIME -- before telling it. An
+         * EV_ERROR callback that starts its watcher again on a descriptor still refused is told again at the next
+         * pass: fd_kill has the backend asked for it again. Counted only on a pass that could wait,
+         * as what the reify itself added: events a pass leaves pending for later are not this one's to cut the
+         * wait for. Linux aio submits its changes in its poll, which cuts its own wait the same way. */
+        {
+            unsigned int const pending_before = flags & EVRUN_NOWAIT ? 0U : ev_pending_count(EV_A);
+
+            fd_reify(EV_A);
+            reify_told = !(flags & EVRUN_NOWAIT) && ev_pending_count(EV_A) != pending_before;
+        }
 
         /* calculate blocking time */
         {
@@ -5005,7 +5019,7 @@ ev_run(EV_P_ int flags) {
                 ECB_MEMORY_FENCE; /* make sure pipe_write_wanted is visible before we check for potential skips */
             }
 
-            if (ecb_expect_true(!(flags & EVRUN_NOWAIT || idleall || !activecnt || EV_WAKE_LOAD(&pipe_write_skipped)))) {
+            if (ecb_expect_true(!(flags & EVRUN_NOWAIT || idleall || !activecnt || EV_WAKE_LOAD(&pipe_write_skipped) || reify_told))) {
                 waittime = EV_TS_CONST(MAX_BLOCKTIME);
 
 #if EV_USE_MONOTONIC
