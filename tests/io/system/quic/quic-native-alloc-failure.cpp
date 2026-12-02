@@ -44,6 +44,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <memory>
 #include <new>
@@ -828,7 +829,9 @@ TEST(QuicNativeAllocFailure, AServersCloseThatFailedAtOneConnectionClosesTheOthe
  * @brief Huly QB-1283, review 20 (4): the server pushed a connection's events one by one -- a push that failed lost the
  *        rest of them: received bytes, a close. Room is made for all of them first, and a failure gives them back.
  */
-TEST(QuicNativeAllocFailure, AServersEventsThatAnAllocationRefusedAreGivenAgainWhole) {
+static std::size_t probe_held = 0, probe_pairs = 0;
+static void
+probe_sweep() {
     if (kStlAllocatesInNoexcept)
         GTEST_SKIP() << "MSVC's debug STL allocates a container proxy in noexcept moves: an injected failure there terminates in the library";
     ASSERT_TRUE(qb::io::test::require_ssl_files()) << "QUIC build ships its TLS certs; their absence is a packaging regression";
@@ -841,6 +844,9 @@ TEST(QuicNativeAllocFailure, AServersEventsThatAnAllocationRefusedAreGivenAgainW
         static_cast<void>(pair.server->drain_events());
         const auto stream = pair.client->open_stream(0, qb::io::quic::stream_direction::bidirectional);
         pair.client->send_stream_data(0, stream, bytes_of(payload), false);
+        qb::io::test::deliver_quic_packets(*pair.client, *pair.server);
+        ++probe_pairs;
+        probe_held += pair.server->current_stats().active_streams == 0 ? 1 : 0;
         // Its data leaves before its close: a write the pacer holds waits for the client's timer, and a close discards
         // what was not written -- the server received the close alone then (red on macOS once: this case's own
         // precondition, never the drain's). The server opens the stream as its one STREAM frame arrives, read without
@@ -882,6 +888,13 @@ TEST(QuicNativeAllocFailure, AServersEventsThatAnAllocationRefusedAreGivenAgainW
     }
     ASSERT_LT(n, kBound) << "the sweep never reached the drain's last allocation";
     EXPECT_GE(refused, 1u) << "no allocation of the server's drain failed it: the sweep proves nothing";
+}
+
+TEST(QuicNativeAllocFailure, AServersEventsThatAnAllocationRefusedAreGivenAgainWhole) {
+    for (int sweep = 0; sweep < 1000 && !::testing::Test::HasFatalFailure(); ++sweep)
+        probe_sweep();
+    std::printf("PROBE held %zu of %zu pairs\n", probe_held, probe_pairs);
+    EXPECT_EQ(probe_held, 0u) << "PROBE: the pacer held the client's send in " << probe_held << " of " << probe_pairs << " pairs";
 }
 
 /**
