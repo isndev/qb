@@ -258,8 +258,10 @@ socket::would_block_for_its_destination(qb::io::endpoint const &to) const noexce
     socklen_t size = sizeof(whole);
     if (::ioctl(native_handle(), SIOCOUTQ, &charged) == 0 && ::getsockopt(native_handle(), SOL_SOCKET, SO_SNDBUF, &whole, &size) == 0
         && charged >= whole)
-        return false;              // its own buffer, filled by what no receiver has read yet: waited for
-    return !names_peer(*this, to); // its connected peer: waited for, the kernel wakes this socket as that peer reads
+        return false; // its own buffer, filled by what no receiver has read yet: waited for
+    // its connected peer -- named, or the empty destination that sends to it --: waited for, the kernel wakes this
+    // socket as that peer reads
+    return to.len() != 0 && !names_peer(*this, to);
 #else
     static_cast<void>(to);
     return true;
@@ -428,7 +430,15 @@ socket::address_family() const noexcept {
         return -1;
     }
 
-    return local_endpoint().af();
+    // Read whole from the system, never through local_endpoint(): that one empties an address an endpoint cannot hold
+    // (an AF_UNIX path past sun_path) and sets the error -- and the family is asked on the path of a refused send too,
+    // whose error its caller reads next (Huly QB-1284, round 7c).
+    const int        error = qb::io::socket::get_last_errno();
+    sockaddr_storage name{};
+    socklen_t        size   = sizeof(name);
+    const int        family = ::getsockname(native_handle(), reinterpret_cast<sockaddr *>(&name), &size) == 0 ? name.ss_family : AF_UNSPEC;
+    qb::io::socket::set_last_errno(error);
+    return family;
 }
 
 bool

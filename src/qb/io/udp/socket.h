@@ -236,10 +236,10 @@ public:
      * @details Linux refuses a send for the socket's own buffer only once what it has sent that no receiver has read
      *          yet -- it stays charged to the sender -- fills that buffer (`SIOCOUTQ` against `SO_SNDBUF`), and for a
      *          full destination below it; it reports the socket writable only under a quarter of it, so writability
-     *          tells neither apart. The peer this socket is connected to is waited for: the kernel wakes the sender as
-     *          that peer reads. Elsewhere true: macOS and the BSDs answer a full destination `ENOBUFS`, a would-block
-     *          being the socket's own buffer. Two or three system calls, on the path of a refused send alone (Huly
-     *          QB-1284, review 5).
+     *          tells neither apart. The peer this socket is connected to -- named, or the empty `to` that sends to it
+     *          -- is waited for: the kernel wakes the sender as that peer reads. Elsewhere true: macOS and the BSDs
+     *          answer a full destination `ENOBUFS`, a would-block being the socket's own buffer. Two or three system
+     *          calls, on the path of a refused send alone (Huly QB-1284, review 5, round 7c).
      */
     [[nodiscard]] bool would_block_for_its_destination(qb::io::endpoint const &to) const noexcept;
 #endif
@@ -298,10 +298,11 @@ public:
     int set_multicast_loopback(bool enable) noexcept;
 
     /**
-     * @brief Get the address family of this UDP socket (e.g., AF_INET, AF_INET6).
-     * @return The integer value representing the address family.
-     * @details Retrieves this from the underlying `qb::io::socket`'s endpoint information if bound,
-     *          or the family it was initialized with.
+     * @brief Get the address family of this UDP socket (e.g., AF_INET, AF_INET6, AF_UNIX).
+     * @return The family, `AF_UNSPEC` where the system tells none, -1 for a socket not open.
+     * @details Read from the system (`getsockname()`) whole, even where the address it reports passes what an endpoint
+     *          holds -- an AF_UNIX path past `sun_path` --, and the last error left as it was: the family of the peer a
+     *          datagram with no destination goes to is asked on the path of a refused send (Huly QB-1284, round 7c).
      */
     int address_family() const noexcept;
 

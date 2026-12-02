@@ -995,7 +995,8 @@ policy.
   the object as before. A send the system refuses for its datagram -- its size, its destination (a port 0 on Linux, and
   on macOS from a socket bound to every address, a broadcast the socket may not send, an AF_UNIX peer unnamed or gone
   among them), the network, an ICMP report -- retires that datagram, `write()` answering `ErrDatagramDropped`, and the
-  queue goes on; so does, on POSIX, a datagram named to an AF_UNIX destination whose queue is full (see Changed) -- on
+  queue goes on; so does, on POSIX, a datagram to an AF_UNIX destination whose queue is full, named or the peer a
+  connected socket sends to with none (see Changed) -- on
   Linux the would-block that destination answers told from the socket's own buffer full by what is charged to the socket
   (`udp::socket::would_block_for_its_destination()`, new: `SIOCOUTQ` against `SO_SNDBUF`), the peer a socket is
   connected to waited for; `ENOBUFS` on macOS and the BSDs --, and a head named to an AF_UNIX destination writes on in
@@ -1025,8 +1026,8 @@ policy.
   datagram `transport::udp` sends. The async components' branches are compiled for datagram transports only: a stream's
   read and write paths are unchanged. 34 cases pin it (`qb-io-test-system-datagram-own-errors`: twenty-seven run on
   Linux, eighteen on Windows, twenty-one on macOS -- the AF_UNIX ones are Linux's but a socket pair's, every POSIX
-  system's, and a bound pair's third socket, a path past `sun_path`, a full peer's `ENOBUFS` and a measure of what XNU
-  tells a sender whose connected peer is full, macOS's; the ICMP ones Windows', a connected socket's report of an
+  system's, and a bound pair's third socket, a path past `sun_path`, a full peer's `ENOBUFS` and a full connected peer's
+  drop, macOS's; the ICMP ones Windows', a connected socket's report of an
   earlier send POSIX's), and `transport-datagram`'s oversized read reads the new answer -- each red on the tree before
   it, or held by a mutant of the change, on Linux and on Windows, but for what one system alone shows. A connected
   socket's empty destination is red on Linux and on macOS (a red branch of qb's macOS lane), and Winsock sent it. Its

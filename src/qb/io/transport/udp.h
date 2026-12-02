@@ -465,19 +465,20 @@ private:
     }
 
 #ifndef _WIN32
-    /// A send refused for the datagram at the head of the queue, NAMED to an AF_UNIX destination: when the refusal is
-    /// that destination's full queue -- a peer that does not read --, it concerns that destination alone (Huly QB-1284,
-    /// reviews 4 and 5). The retry came back at once, for ever, and every datagram queued behind waited. Linux answers a
-    /// full destination with a would-block, and its own buffer the same: `udp::socket::would_block_for_its_destination()`
-    /// tells them apart by what is charged to this socket, never by its writability -- reported only under a quarter of
-    /// its buffer charged while its sends succeed up to the whole (review 5, M1) --, and waits for the peer this socket
-    /// is connected to, whose reads the kernel wakes it for (M2); `ENOBUFS` is an allocation there, kept. XNU and the
-    /// BSDs answer a full destination `ENOBUFS`. A destination's refusal: the datagram is retired, dropped and counted;
-    /// anything else: `ret`, the datagram kept and waited for. The send's error is left as it was either way. (An own
-    /// buffer that empties between the send and the test drops one datagram a retry would have sent: a datagram
-    /// transport's loss.) A full queue is a full queue: a peer that reads slower than it is written to loses what its
-    /// queue cannot take -- Linux holds net.unix.max_dgram_qlen + 1 datagrams at a socket not connected to the sender,
-    /// macOS 4096 octets --, as a UDP peer does, where the retry waited for it at a full core.
+    /// A send refused for the datagram at the head of the queue, to an AF_UNIX destination -- named, or the peer the
+    /// socket is connected to (round 7c) --: when the refusal is that destination's full queue -- a peer that does not
+    /// read --, it concerns that destination alone (Huly QB-1284, reviews 4 and 5). The retry came back at once, for
+    /// ever, and every datagram queued behind waited. Linux answers a full destination with a would-block, and its own
+    /// buffer the same: `udp::socket::would_block_for_its_destination()` tells them apart by what is charged to this
+    /// socket, never by its writability -- reported only under a quarter of its buffer charged while its sends succeed
+    /// up to the whole (review 5, M1) --, and waits for the peer this socket is connected to, whose reads the kernel
+    /// wakes it for (M2); `ENOBUFS` is an allocation there, kept. XNU and the BSDs answer a full destination `ENOBUFS`.
+    /// A destination's refusal: the datagram is retired, dropped and counted; anything else: `ret`, the datagram kept
+    /// and waited for. The send's error is left as it was either way. (An own buffer that empties between the send and
+    /// the test drops one datagram a retry would have sent: a datagram transport's loss.) A full queue is a full queue:
+    /// a peer that reads slower than it is written to loses what its queue cannot take -- Linux holds
+    /// net.unix.max_dgram_qlen + 1 datagrams at a socket not connected to the sender, macOS 4096 octets --, as a UDP
+    /// peer does, where the retry waited for it at a full core.
     QB_NOINLINE QB_COLD int
     refused_by_an_af_unix_destination(std::size_t storage_size, int ret, qb::io::endpoint const &to) noexcept {
         const int error = qb::io::socket::get_last_errno();
@@ -722,8 +723,11 @@ public:
             return ErrDatagramDropped;
         }
 #ifndef _WIN32
-        // A would-block or an ENOBUFS answered for an AF_UNIX destination that does not read is that datagram's too.
-        if (msg.ident.af() == AF_UNIX && msg.ident.len() != 0)
+        // A would-block or an ENOBUFS answered for an AF_UNIX destination that does not read is that datagram's too --
+        // named, or the peer the socket is connected to, which an empty destination sends to (round 7c: on macOS that
+        // peer's ENOBUFS was kept as the socket's own, and retried at every writability XNU reports while it refuses
+        // every send -- a core spun until the peer read).
+        if (msg.ident.len() != 0 ? msg.ident.af() == AF_UNIX : transport().address_family() == AF_UNIX)
             return refused_by_an_af_unix_destination(msg.storage_size, ret, msg.ident);
 #endif
         return ret;
