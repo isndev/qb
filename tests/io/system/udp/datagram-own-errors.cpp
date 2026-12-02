@@ -46,7 +46,6 @@
 #include <chrono>
 #include <climits>
 #include <cstddef>
-#include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -334,11 +333,6 @@ a_server_goes_on_after_sends_their_destinations_refuse(bool every_address) {
             ASSERT_NE(server.publish_to(to, what.data(), what.size()), nullptr) << what;
             const int ret = server.write();
             error[i]      = qb::io::socket::get_last_errno();
-#if defined(__APPLE__)
-            // Not measured yet on macOS: what each destination is answered, read in the lane's log (below).
-            std::printf("MEASURE a server bound to %s, %.*s: write() answered %d, error %d\n", host, static_cast<int>(what.size()), what.data(),
-                        ret, ret < 0 ? error[i] : 0);
-#endif
             ASSERT_TRUE(ret == qb::io::ErrDatagramDropped || ret == static_cast<int>(what.size()))
                 << what << ": neither dropped nor sent -- write() answered " << ret << ", error " << error[i];
             dropped[i] = ret == qb::io::ErrDatagramDropped;
@@ -367,12 +361,23 @@ a_server_goes_on_after_sends_their_destinations_refuse(bool every_address) {
         EXPECT_TRUE(dropped[broadcast]) << "a broadcast the socket may not send was sent";
         EXPECT_TRUE(dropped[nowhere]) << "a datagram with no destination was sent";
 #elif defined(__APPLE__)
-        // Measured for the loopback binding (qb's macOS lane, 2026-12-01): three of the four are refused -- WHICH one
-        // leaves, and what refuses the others, is not: printed above, to be read in the lane's log. By XNU's source a
-        // socket bound to an address sends to a port 0 and a wildcard one is refused (EADDRNOTAVAIL), and the broadcast
-        // is refused EADDRNOTAVAIL where the interface cannot broadcast, before SO_BROADCAST is looked at: unmeasured.
-        if (!every_address)
-            EXPECT_EQ(refused, 3u);
+        // Measured for both bindings (qb's macOS lane, 2026-12-02), read against XNU's source. udp_output() takes the
+        // source of a socket bound to an address as it is: a port 0 is sent, and another family's sockaddr_in6 is read
+        // as an IPv4 destination -- its sin6_flowinfo, 0.0.0.0 --, which ip_output() refuses as network zero
+        // (EHOSTUNREACH). A socket bound to every address has in_pcbladdr() choose its source first, which refuses
+        // another family's length (EINVAL) and a port 0 (EADDRNOTAVAIL). The broadcast depends on the route: EACCES where
+        // it reaches an interface that broadcasts (the lane's loopback binding), EHOSTUNREACH where none does or a
+        // policy refuses it (its wildcard binding), EADDRNOTAVAIL on an interface that cannot broadcast. No destination
+        // is sosend()'s EDESTADDRREQ either way.
+        EXPECT_TRUE(dropped[family]) << "another family was sent";
+        EXPECT_EQ(error[family], every_address ? EINVAL : EHOSTUNREACH);
+        EXPECT_EQ(dropped[port_zero], every_address) << "a port 0, error " << error[port_zero];
+        EXPECT_TRUE(!every_address || error[port_zero] == EADDRNOTAVAIL) << "error " << error[port_zero];
+        EXPECT_TRUE(dropped[broadcast]) << "a broadcast the socket may not send was sent";
+        EXPECT_TRUE(error[broadcast] == EACCES || error[broadcast] == EHOSTUNREACH || error[broadcast] == EADDRNOTAVAIL)
+            << "error " << error[broadcast];
+        EXPECT_TRUE(dropped[nowhere]) << "a datagram with no destination was sent";
+        EXPECT_EQ(error[nowhere], EDESTADDRREQ);
 #endif
 
         for (const auto &[to, what] : destinations)
@@ -382,9 +387,7 @@ a_server_goes_on_after_sends_their_destinations_refuse(bool every_address) {
 
         EXPECT_TRUE(pump_until([&] { return server.pendingWrite() == 0u || server.disconnected_events > 0; }));
         EXPECT_EQ(server.disconnected_events, 0u) << "the server ended on a refused send, reason " << server.disconnect_reason;
-#if defined(__linux__) || defined(_WIN32)
         EXPECT_EQ(server.dropped_writes(), 2u * refused) << "the loop did not drop what the writes made alone dropped";
-#endif
         EXPECT_EQ(read_within(client, 1000ms), 4) << "the datagram after the refused ones never left";
         EXPECT_EQ(std::string_view(client.in().begin(), client.pendingRead()), "left");
     }
@@ -512,9 +515,9 @@ TEST(UdpDatagramOwnErrors, AConnectedSocketsReportOfAnEarlierSendIsDropped) {
 #endif
 
 // A connected socket -- one converted from a generic socket -- sends a datagram whose destination was never set to its
-// peer: an empty destination names no address. Red before on Linux (measured): it was passed as an address of length 0,
-// refused (EINVAL). On macOS by XNU's source only (getsockaddr: an address length under 2 is EINVAL) -- not measured, a
-// red branch will measure it (review 4, d3). Winsock sent it to the peer before too (measured, win-udp-1284-8).
+// peer: an empty destination names no address. Red before on Linux and on macOS, measured (macOS: a red branch of qb's
+// lane, U29): it was passed as an address of length 0, refused (EINVAL; XNU's getsockaddr refuses a length under 2).
+// Winsock sent it to the peer before too (measured, win-udp-1284-8).
 TEST(UdpDatagramOwnErrors, AConnectedSocketSendsToItsPeerWhenNoDestinationIsSet) {
     qb::io::transport::udp peer;
     ASSERT_NO_FATAL_FAILURE(open_receiver(peer));
@@ -578,16 +581,16 @@ TEST(UdpDatagramOwnErrors, AConnectedIpv6SocketAnswersTheSourceOfWhatItRead) {
     EXPECT_EQ(std::string_view(peer.in().begin(), peer.pendingRead()), "answer");
 
 #if defined(__APPLE__) || defined(__FreeBSD__) || defined(__NetBSD__) || defined(__OpenBSD__) || defined(__DragonFly__)
-    // Unmeasured before this case: that the refusal of a named destination (EISCONN) comes before any look at its
-    // scope. What write() answered is printed, to be read in the lane's log; whatever the refusal, nothing reaches the
-    // peer.
+    // The refusal of a named destination comes before any look at its scope: udp6_output() answers EISCONN once its
+    // port is not 0 (measured on macOS, qb's lane, 2026-12-02): dropped, and nothing reaches the peer.
     qb::io::endpoint elsewhere = connected.getSource();
     elsewhere.in6_.sin6_scope_id += 1;
     ASSERT_NE(connected.publish_to(elsewhere, "scoped", 6), nullptr);
     const int ret   = connected.write();
     const int error = qb::io::socket::get_last_errno();
-    std::printf("MEASURE a connected IPv6 socket, its peer named with another scope: write() %d, error %d\n", ret, error);
-    EXPECT_LT(ret, 0) << "a datagram named to the peer's address with another scope was sent";
+    EXPECT_EQ(ret, qb::io::ErrDatagramDropped) << "a datagram named to the peer's address with another scope: error " << error;
+    EXPECT_EQ(error, EISCONN);
+    EXPECT_EQ(connected.dropped_writes(), 1u);
     EXPECT_EQ(read_within(peer, 200ms), kNeverReady) << "a datagram named with another scope reached the connected peer";
 #endif
 }
@@ -1001,18 +1004,17 @@ TEST(UdpDatagramOwnErrors, AServerHandsOverAnIpv6DatagramOfTheLargestUdpPayloadW
 }
 
 // Sends their destinations refuse drop each datagram, counted, and the next one leaves: another family than the socket's
-// (EAFNOSUPPORT on Linux; WSAEAFNOSUPPORT or WSAEFAULT on Windows), a port 0 (EINVAL on Linux -- a port a spoofed
-// sender's datagram makes the reply target; Winsock sends it), a broadcast the socket may not send (EACCES on Linux), a
-// destination never set (EDESTADDRREQ on Linux). What macOS answers each of the four is not measured: of a server bound
-// to the loopback it refuses three (measured, 2026-12-01), and the case prints which. Red before: the server ended at
-// the first, and the last never left.
+// (EAFNOSUPPORT on Linux, EHOSTUNREACH on macOS; WSAEAFNOSUPPORT or WSAEFAULT on Windows), a port 0 (EINVAL on Linux --
+// a port a spoofed sender's datagram makes the reply target; macOS and Winsock send it), a broadcast the socket may not
+// send (EACCES on Linux, and on macOS through an interface that broadcasts), a destination never set (EDESTADDRREQ on
+// Linux and macOS). Red before: the server ended at the first, and the last never left.
 TEST(UdpDatagramOwnErrors, AServerGoesOnAfterSendsTheirDestinationsRefuse) {
     a_server_goes_on_after_sends_their_destinations_refuse(false);
 }
 
 // The same for a server bound to every address -- what `bind_v4(port)` binds by default, and where a system may answer
-// otherwise: by XNU's source a socket bound to an address sends to a port 0 where a wildcard one is refused
-// (EADDRNOTAVAIL) -- unmeasured, printed (review 4, d2). Linux and Windows are asserted as for the loopback binding.
+// otherwise: macOS chooses such a socket's source before it sends, and refuses another family (EINVAL) and a port 0
+// (EADDRNOTAVAIL) there (measured, as the loopback binding's). Linux and Windows are asserted as for the loopback binding.
 TEST(UdpDatagramOwnErrors, AServerBoundToEveryAddressGoesOnAfterSendsTheirDestinationsRefuse) {
     a_server_goes_on_after_sends_their_destinations_refuse(true);
 }

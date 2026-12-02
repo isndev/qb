@@ -976,48 +976,49 @@ policy.
   `qb::io::ErrDatagramDropped` (new, `-3`); the async components serve that dispatch -- its answers written in the same
   pass -- and read on at the next readiness. `EACCES` is also what a security module answers every read with, which no
   read consumes: one peek that does not wait tells the two apart, and a read refused again is the socket's, which ends
-  the object as before. A send the system refuses for its datagram -- its size, its destination (a port 0 on Linux, a
-  broadcast the socket may not send, an AF_UNIX peer unnamed or gone among them), the network, an ICMP report -- retires
-  that datagram, `write()` answering `ErrDatagramDropped`, and the queue goes on; so does, on POSIX, a datagram named to
-  an AF_UNIX destination whose queue is full -- `ENOBUFS`, or a would-block while the socket is writable, a would-block
-  while it is not being its own buffer's, waited for as before; a failure of the socket itself still ends the object. An
-  AF_UNIX peer that reads slower than it is written to now loses what its queue cannot take, as a UDP peer does, where
-  the retry waited for it. `transport::udp::dropped_reads()` and `dropped_writes()` (new) count what was dropped each
-  way. An empty destination names no address (`socket::sendto()`): a connected socket sends to its peer, where Linux
-  refused the empty address (`EINVAL`, measured; macOS by XNU's source, not measured; Winsock sent it). A connected
-  socket answers what it read on every system: `udp::socket::write()` sends a datagram named to its peer unnamed when
-  the system refuses a destination named to a connected socket (`EISCONN`, macOS and the BSDs), where the first answer
-  ended the object -- one named to another destination is never sent to the peer. An AF_UNIX destination that names no
-  path, what those systems report for every unbound socket, names the peer only of a socket that is bound to no path
-  itself: one end of a socket pair answers the other, and a bound end never answers its pair for an unbound third
-  socket. An address a system reports longer than an endpoint holds is never read past. Linux reports one octet past a
-  `sockaddr_un` for an AF_UNIX socket bound with the whole of `sun_path`, the NUL it appends: cut by that octet, the
-  path is whole. XNU reports an AF_UNIX path past `sun_path` whole and copies what fits: no endpoint holds that sender,
-  and it is never delivered under a prefix of its address -- `socket::recvfrom()` empties the endpoint and answers
-  `ENAMETOOLONG`, `transport::udp::read()` drops the datagram and counts it, and `socket::local_endpoint()` and
-  `peer_endpoint()` answer an empty endpoint for such an address. `udp::socket::init()` and the conversions from
-  `io::socket` turn both Windows reports off. `getSource()` is the last DELIVERED datagram's sender: neither a dropped
-  datagram nor a read that would block moves it -- `socket::recvfrom()` set the endpoint's length from a length the
-  kernel never wrote, `sizeof(endpoint)`, and `udp::identity`'s hash and equality read past the address. For a caller of
-  `transport::udp::read()` or `write()`: a datagram longer than the room under the cap reads `ErrDatagramDropped`, no
-  longer `ErrBufferLimitExceeded`, which a read still answers when the buffer already holds more than the cap;
-  `MaxDatagramSize` keeps 65507, the largest datagram `transport::udp` sends. The async components' branches are
-  compiled for datagram transports only: a stream's read and write paths are unchanged. 25 cases pin it
+  the object as before. A send the system refuses for its datagram -- its size, its destination (a port 0 on Linux, and
+  on macOS from a socket bound to every address, a broadcast the socket may not send, an AF_UNIX peer unnamed or gone
+  among them), the network, an ICMP report -- retires that datagram, `write()` answering `ErrDatagramDropped`, and the
+  queue goes on; so does, on POSIX, a datagram named to an AF_UNIX destination whose queue is full -- `ENOBUFS`, or a
+  would-block while the socket is writable, a would-block while it is not being its own buffer's, waited for as before;
+  a failure of the socket itself still ends the object. An AF_UNIX peer that reads slower than it is written to now
+  loses what its queue cannot take, as a UDP peer does, where the retry waited for it. `transport::udp::dropped_reads()`
+  and `dropped_writes()` (new) count what was dropped each way. An empty destination names no address
+  (`socket::sendto()`): a connected socket sends to its peer, where Linux and macOS refused the empty address (`EINVAL`,
+  both measured; Winsock sent it). A connected socket answers what it read on every system: `udp::socket::write()` sends
+  a datagram named to its peer unnamed when the system refuses a destination named to a connected socket (`EISCONN`,
+  macOS and the BSDs), where the first answer ended the object -- one named to another destination is never sent to the
+  peer. An AF_UNIX destination that names no path, what those systems report for every unbound socket, names the peer
+  only of a socket that is bound to no path itself: one end of a socket pair answers the other, and a bound end never
+  answers its pair for an unbound third socket. An address a system reports longer than an endpoint holds is never read
+  past. Linux reports one octet past a `sockaddr_un` for an AF_UNIX socket bound with the whole of `sun_path`, the NUL
+  it appends: cut by that octet, the path is whole. XNU reports an AF_UNIX path past `sun_path` whole and copies what
+  fits: no endpoint holds that sender, and it is never delivered under a prefix of its address -- `socket::recvfrom()`
+  empties the endpoint and answers `ENAMETOOLONG`, `transport::udp::read()` drops the datagram and counts it, and
+  `socket::local_endpoint()` and `peer_endpoint()` answer an empty endpoint for such an address. `udp::socket::init()`
+  and the conversions from `io::socket` turn both Windows reports off. `getSource()` is the last DELIVERED datagram's
+  sender: neither a dropped datagram nor a read that would block moves it -- `socket::recvfrom()` set the endpoint's
+  length from a length the kernel never wrote, `sizeof(endpoint)`, and `udp::identity`'s hash and equality read past the
+  address. For a caller of `transport::udp::read()` or `write()`: a datagram longer than the room under the cap reads
+  `ErrDatagramDropped`, no longer `ErrBufferLimitExceeded`, which a read still answers when the buffer already holds
+  more than the cap; `MaxDatagramSize` keeps 65507, the largest datagram `transport::udp` sends. The async components'
+  branches are compiled for datagram transports only: a stream's read and write paths are unchanged. 25 cases pin it
   (`qb-io-test-system-datagram-own-errors`: twenty run on Linux, seventeen on Windows, eighteen on macOS -- the AF_UNIX
   ones are Linux's but a socket pair's, every POSIX system's, and a bound pair's third socket and a path past
   `sun_path`, macOS's; the ICMP ones Windows', a connected socket's report of an earlier send POSIX's), and
   `transport-datagram`'s oversized read reads the new answer -- each red on the tree before it, or held by a mutant of
   the change, on Linux and on Windows, but for what one system alone shows. A connected socket's empty destination is
-  red on Linux; on macOS by XNU's source only (`getsockaddr`: an address length under 2 is `EINVAL`), not measured, and
-  Winsock sent it. Its answer to its peer, and a socket pair's, are macOS's alone, the one system that refused them
-  (qb's macOS lane), with their guards: a datagram named elsewhere, the peer's port at another address, an unbound third
-  socket's answer, never sent to the peer. A sender no endpoint holds is macOS's. The reports Linux delivers a connected
-  socket beyond a port unreachable, and a security module's refusal, are witnessed by no case: a loopback produces
-  neither. Of the four destinations the refused-sends cases write -- another family, a port 0, a broadcast, none --, a
-  server bound to the loopback is refused all four on Linux, all but the port 0 on Windows, which Winsock sends, and
-  three on macOS (each measured). The same is asserted of a server bound to every address on Linux and on Windows; on
-  macOS which one leaves, what refuses the others, and what a server bound to every address is answered are not
-  measured, and the two cases print each outcome there.
+  red on Linux and on macOS (a red branch of qb's macOS lane), and Winsock sent it. Its answer to its peer, and a socket
+  pair's, are macOS's alone, the one system that refused them (qb's macOS lane), with their guards: a datagram named
+  elsewhere, the peer's port at another address, an unbound third socket's answer, never sent to the peer. A sender no
+  endpoint holds is macOS's. The reports Linux delivers a connected socket beyond a port unreachable, and a security
+  module's refusal, are witnessed by no case: a loopback produces neither. Of the four destinations the refused-sends
+  cases write -- another family, a port 0, a broadcast, none --, a server bound to the loopback is refused all four on
+  Linux, and all but the port 0 on Windows and on macOS, which send it; a server bound to every address is answered the
+  same on Linux and on Windows, and refused all four on macOS, which chooses such a socket's source before it sends and
+  refuses another family's address (`EINVAL`) and a port 0 (`EADDRNOTAVAIL`) there -- each measured, and each error
+  asserted where it does not depend on the host's routes (a broadcast's does: `EACCES`, `EHOSTUNREACH` or
+  `EADDRNOTAVAIL` on macOS).
 
 - **A handler that throws no longer terminates the process: the connection it belongs to ends, with
   `disconnect_reason::handler_error`, and an object that serves many peers drops what the throw concerned and goes on
