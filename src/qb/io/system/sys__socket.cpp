@@ -172,7 +172,7 @@ held_address_length(const endpoint &ep, socklen_t reported) noexcept {
     if (reported == kLongestHeldAddress + 1 && static_cast<std::size_t>(reported) <= sizeof(endpoint)
         && reinterpret_cast<const unsigned char *>(&ep)[kLongestHeldAddress] == 0)
         return kLongestHeldAddress;
-    return kAddressNotHeld;
+    return kLongestHeldAddress;
 }
 
 } // namespace
