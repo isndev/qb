@@ -106,7 +106,8 @@ public:
      *
      * @note **Message Size Limits:** The I/O component enforces a maximum message size (`QB_MAX_MESSAGE_SIZE`)
      *       to prevent DoS attacks. If a protocol returns a size exceeding this limit, the I/O component
-     *       will automatically mark the protocol as `not_ok()` and trigger disconnection with `reason = 3`.
+     *       will automatically mark the protocol as `not_ok()` and trigger disconnection with
+     *       `disconnect_reason::message_too_large` (`-2`).
      */
     virtual std::size_t getMessageSize() noexcept = 0;
 
@@ -128,12 +129,19 @@ public:
      * @note **Message Dispatch:** The protocol should typically dispatch the parsed message
      *       to a handler in its associated I/O component (e.g., by calling `_io.on(MyProtocol::message{...})`).
      *
+     * @note **A handler that throws** (Huly QB-1283): not `noexcept`, so what the handler -- or the protocol --
+     *       throws reaches the io's read loop, which contains it: logged at WARN with its `what()`, the message
+     *       flushed, a connection ended as if the handler had called `disconnect(disconnect_reason::handler_error)`
+     *       (`-4`); a datagram io drops the rest of that datagram and goes on, a file watcher skips that message and
+     *       reads on -- both `reset()` the protocol. It was `noexcept`, and a throw terminated the process. An
+     *       override that declares `noexcept` still compiles, and still terminates on a throw: declare none.
+     *
      * @note **Thread Safety:** This method is called from the event loop within a single VirtualCore
      *       (single-threaded context), so no synchronization is needed. However, the protocol
      *       should ensure that message processing is atomic and does not leave the protocol
      *       in an inconsistent state if an error occurs.
      */
-    virtual void onMessage(std::size_t size) noexcept = 0;
+    virtual void onMessage(std::size_t size) = 0;
 
     /**
      * @brief Resets the internal state of the protocol.
@@ -355,10 +363,11 @@ protected:
      * @brief Processes a complete message from the input buffer of the associated I/O component.
      * @param size The size of the complete message to process.
      * @details Concrete protocols must implement this to parse the message and typically call `this->_io.on(typename
-     * ConcreteProtocol::message{...})`.
+     * ConcreteProtocol::message{...})`. Not `noexcept`: what it throws ends a connection with
+     * `disconnect_reason::handler_error`; a datagram io or a file watcher goes on (Huly QB-1283, IProtocol::onMessage()).
      * @see IProtocol::onMessage()
      */
-    virtual void onMessage(std::size_t size) noexcept = 0;
+    virtual void onMessage(std::size_t size) = 0;
 
     /**
      * @brief Resets the internal parsing state of the protocol.
