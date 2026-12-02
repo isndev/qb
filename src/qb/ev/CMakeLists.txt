@@ -292,7 +292,7 @@ if (QB_EV_WATCHERS_FULL)
     set(QB_EV_EMBED_ENABLE 1)
     # The child watcher is the one family that is not a choice. It is built on waitpid(),
     # SIGCHLD, WNOHANG and WUNTRACED -- POSIX, none of which Windows has -- so asking for it
-    # there is not a reduced feature set, it is a compile error (ev.c:3782, :4547). Upstream
+    # there is not a reduced feature set, it is a compile error (ev.c:3786, :4551). Upstream
     # libev gates it the same way. "Full" therefore means every family the PLATFORM has.
     if (WIN32)
         set(QB_EV_CHILD_ENABLE 0)
@@ -856,7 +856,10 @@ if (QB_EV_BUILD_TESTS AND TARGET qev AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tes
         endif ()
     endif ()
     add_test(NAME loops COMMAND qev-test-loops)
-    set_tests_properties(loops PROPERTIES TIMEOUT 60)
+    # loops and linux-internals draw on the kernel's linux aio quota (fs.aio-max-nr, one count for the whole host): the
+    # loop suite holds what is left of it on purpose, and the internals' loops would then be refused their io_setup --
+    # one at a time under `ctest -j` (qb Huly QB-1283).
+    set_tests_properties(loops PROPERTIES TIMEOUT 60 RESOURCE_LOCK qev-linux-aio-quota)
 endif ()
 
 # The wepoll backend -- the fork's headline feature -- gets its own suite, REGISTERED ONLY ON
@@ -892,14 +895,28 @@ endif ()
 # demand -- so they are driven white-box the same way, ev.c compiled in.
 if (QB_EV_BUILD_TESTS AND TARGET qev AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND HAVE_SYS_TIMERFD_H
         AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test-linux-internals.c")
-    add_executable(qev-test-linux-internals tests/test-linux-internals.c)
-    target_include_directories(qev-test-linux-internals PRIVATE
-            ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_BINARY_DIR}/include)
-    target_compile_definitions(qev-test-linux-internals PRIVATE
-            QB_EV_CONFIG_H=${QB_EV_CONFIG_INCLUDE} QB_EV_BUILDING_LIBRARY=1)
-    target_link_libraries(qev-test-linux-internals PRIVATE ${PLATFORM_LIBS})
-    add_test(NAME linux-internals COMMAND qev-test-linux-internals)
-    set_tests_properties(linux-internals PROPERTIES TIMEOUT 60)
+    # Built twice: linux-internals, ev.c as this configuration builds it; linux-internals-size, ev.c built for size --
+    # EV_FEATURES 0x7c, what ev.h makes it under -Os where no configuration pins it (this one pins 0x7f) -- where ev.c
+    # makes linux aio's system calls through its own x86-64 asm block, which no other build compiles (qb Huly QB-1283).
+    foreach (_qev_internals IN ITEMS linux-internals linux-internals-size)
+        add_executable(qev-test-${_qev_internals} tests/test-linux-internals.c)
+        target_include_directories(qev-test-${_qev_internals} PRIVATE
+                ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_BINARY_DIR}/include)
+        target_compile_definitions(qev-test-${_qev_internals} PRIVATE
+                QB_EV_CONFIG_H=${QB_EV_CONFIG_INCLUDE} QB_EV_BUILDING_LIBRARY=1)
+        if (_qev_internals STREQUAL "linux-internals-size")
+            target_compile_definitions(qev-test-${_qev_internals} PRIVATE QEV_TEST_SIZE_PROFILE=1)
+        endif ()
+        target_link_libraries(qev-test-${_qev_internals} PRIVATE ${PLATFORM_LIBS})
+        # The test compiles ev.c in, the timerfd and linux aio forced on: held to -Wall -Wextra wherever the library is
+        # held to its strict set (QB_EV_STRICT_WARNINGS, GCC / Clang), so each CI build's warning count sees both of its
+        # branches -- unused parameters aside, the callbacks' own in what it forces on (qb Huly QB-1283).
+        if (QB_EV_STRICT_WARNINGS AND CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+            target_compile_options(qev-test-${_qev_internals} PRIVATE -Wall -Wextra -Wno-unused-parameter)
+        endif ()
+        add_test(NAME ${_qev_internals} COMMAND qev-test-${_qev_internals})
+        set_tests_properties(${_qev_internals} PROPERTIES TIMEOUT 60 RESOURCE_LOCK qev-linux-aio-quota) # see loops
+    endforeach ()
 endif ()
 
 # The C++ wrapper (ev++.h) and the libevent compatibility layer (event.c) have suites of their own,
