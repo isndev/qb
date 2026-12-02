@@ -486,7 +486,7 @@ private:
         const bool its_destination = (error == EAGAIN || error == EWOULDBLOCK) && transport().would_block_for_its_destination(to);
 #else
         static_cast<void>(to);
-        const bool its_destination = error == ENOBUFS;
+        const bool its_destination = false;
 #endif
         qb::io::socket::set_last_errno(error);
         if (!its_destination)
