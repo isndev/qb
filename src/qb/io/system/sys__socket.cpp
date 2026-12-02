@@ -143,9 +143,11 @@ struct traverse_ifaddrs_free {
 };
 #endif
 
-// The longest address an endpoint holds. A system may report a longer one than it wrote: XNU reports an AF_UNIX
-// sender's whole length -- a path past sun_path, its length up to SOCK_MAXADDRLEN -- and copies what fits. Kept as
-// reported, the endpoint's hash, its equality and the next send read past its address (Huly QB-1284).
+// The longest address an endpoint holds. A system may report a longer one than it wrote into the endpoint: Linux, one
+// octet past a sockaddr_un for an AF_UNIX socket bound with the whole of sun_path -- the NUL it appends past the
+// structure (unix(7), BUGS) --; XNU, the whole length of an AF_UNIX address whose path passes sun_path, up to
+// SOCK_MAXADDRLEN, of which it copies what fits. Kept as reported, the endpoint's hash, its equality and the next send
+// read past its address (Huly QB-1284).
 #if defined(QB_ENABLE_UDS) && QB__HAS_UDS
 constexpr std::size_t kUnixAddressSize = sizeof(sockaddr_un);
 #else
@@ -154,9 +156,23 @@ constexpr std::size_t kUnixAddressSize = 0;
 constexpr socklen_t kLongestHeldAddress =
     static_cast<socklen_t>(std::max({sizeof(sockaddr), sizeof(sockaddr_in), sizeof(sockaddr_in6), kUnixAddressSize}));
 
-[[nodiscard]] constexpr socklen_t
-held_address_length(socklen_t reported) noexcept {
-    return reported < kLongestHeldAddress ? reported : kLongestHeldAddress;
+// What held_address_length() answers for an address no endpoint holds.
+constexpr socklen_t kAddressNotHeld = static_cast<socklen_t>(-1);
+
+// The length at which `ep` holds the address a system call wrote into it and reported `reported` octets long, or
+// kAddressNotHeld. An address reported longer than an endpoint holds is held only when what is cut is the NUL the
+// system appended: one octet, inside the endpoint object, and zero -- Linux's whole sun_path, all of it in what is
+// kept. Any other is not held (Huly QB-1284, review 4 d1): cut, XNU's long path would name whatever is bound at its
+// prefix -- two such senders one identity, an answer sent to a stranger --, and nothing NUL-terminates it inside the
+// object, which endpoint::as_is(const sockaddr *) reads as a string.
+[[nodiscard]] socklen_t
+held_address_length(const endpoint &ep, socklen_t reported) noexcept {
+    if (reported <= kLongestHeldAddress)
+        return reported;
+    if (reported == kLongestHeldAddress + 1 && static_cast<std::size_t>(reported) <= sizeof(endpoint)
+        && reinterpret_cast<const unsigned char *>(&ep)[kLongestHeldAddress] == 0)
+        return kLongestHeldAddress;
+    return kAddressNotHeld;
 }
 
 } // namespace
@@ -987,7 +1003,8 @@ socket::recv(socket_type s, void *buf, int len, int flags) {
 int
 socket::sendto(const void *buf, int len, const endpoint &to, int flags) const {
     // An empty `to` names no address -- a connected socket's peer, if any. Passed as the address it is not, it was refused
-    // (EINVAL on Linux and macOS) on a connected socket too (Huly QB-1284).
+    // on a connected socket too (Huly QB-1284): EINVAL on Linux, measured; on macOS by XNU's source (getsockaddr: an
+    // address length under 2 is EINVAL), not measured (review 4, d3).
     const auto *const address = to.len() ? &to.sa_ : nullptr;
     return static_cast<int>(::sendto(this->fd, (const char *) buf, len, flags, address, to.len()));
 }
@@ -999,8 +1016,32 @@ socket::recvfrom(void *buf, int len, endpoint &from, int flags) const {
     // The sender's length when the call reported one -- a datagram, or a failure that names its sender (WSAEMSGSIZE on
     // Windows). A failure that names none -- a read that would block among them -- leaves `addrlen` at sizeof(from), which
     // no address has: set all the same, it made the endpoint's hash and equality read past its address (Huly QB-1284).
-    if (n >= 0 || addrlen != static_cast<socklen_t>(sizeof(from)))
-        from.len(held_address_length(addrlen));
+#if defined(_WIN32)
+    // Winsock leaves it there for a read that succeeds too, on a connection-oriented socket, whose `from` it ignores:
+    // no sender is reported, and none is looked for -- the rule below would take that length for an address no endpoint
+    // holds, and fail a read that took its octets.
+    if (addrlen == static_cast<socklen_t>(sizeof(from)))
+        return n;
+#else
+    // A datagram always reports its sender's length, were it sizeof(from): XNU's 108 octets are an AF_UNIX path past
+    // sun_path, which the rule below does not hold.
+    if (n < 0 && addrlen == static_cast<socklen_t>(sizeof(from)))
+        return n;
+#endif
+    const socklen_t held = held_address_length(from, addrlen);
+    if (held == kAddressNotHeld) [[unlikely]] {
+        // A sender no endpoint holds (review 4, d1). This call took its datagram off the socket -- unless it only
+        // peeked --, and a datagram is never delivered under an address that is not its sender's: the endpoint is
+        // emptied and the call answers a failure, ENAMETOOLONG -- that datagram's, not the socket's (`transport::udp`
+        // drops it and reads on). A failure that named such a sender keeps its own error.
+        from.zeroset();
+        if (n >= 0) {
+            socket::set_last_errno(ENAMETOOLONG);
+            n = -1;
+        }
+        return n;
+    }
+    from.len(held);
     return n;
 }
 
@@ -1101,7 +1142,12 @@ socket::local_endpoint(socket_type fd) {
     socklen_t socklen = sizeof(ep);
     if (::getsockname(fd, &ep.sa_, &socklen) != 0)
         return {};
-    ep.len(held_address_length(socklen));
+    const socklen_t held = held_address_length(ep, socklen);
+    if (held == kAddressNotHeld) [[unlikely]] {
+        socket::set_last_errno(ENAMETOOLONG); // an address no endpoint holds: none is answered, as for a failure
+        return {};
+    }
+    ep.len(held);
     return ep;
 }
 
@@ -1115,7 +1161,12 @@ socket::peer_endpoint(socket_type fd) {
     socklen_t socklen = sizeof(ep);
     if (::getpeername(fd, &ep.sa_, &socklen) != 0)
         return {};
-    ep.len(held_address_length(socklen));
+    const socklen_t held = held_address_length(ep, socklen);
+    if (held == kAddressNotHeld) [[unlikely]] {
+        socket::set_last_errno(ENAMETOOLONG); // an address no endpoint holds: none is answered, as for a failure
+        return {};
+    }
+    ep.len(held);
     return ep;
 }
 

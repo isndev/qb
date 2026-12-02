@@ -220,7 +220,11 @@ public:
      * @details A socket connected to a peer -- one made from a connected `io::socket` -- sends a datagram named to that
      *          peer, an answer to what it read, on every system: macOS and the BSDs refuse a destination named to a
      *          connected socket (`EISCONN`), so it goes there unnamed -- three system calls there (the refused send, the
-     *          peer read back, the send). An empty `to` names no address (Huly QB-1284).
+     *          peer read back, the send). An AF_UNIX destination that names no path -- what those systems report for
+     *          an unbound sender, a socket pair's other end among them -- names the peer only when neither the peer
+     *          nor this socket is bound to a path (this socket's own name is read too, a fourth call): a bound socket
+     *          may hear an unbound third one, whose answer never goes to the peer. A datagram named to another
+     *          destination stays refused. An empty `to` names no address (Huly QB-1284).
      * @see qb::io::socket::sendto(const void*, int, const endpoint&, int)
      */
     int write(const void *data, std::size_t len, qb::io::endpoint const &to) const noexcept;

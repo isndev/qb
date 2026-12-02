@@ -49,11 +49,21 @@ clamp_io_len(std::size_t len) noexcept {
 }
 
 #if !defined(_WIN32)
-// Whether `to` names `peer`: the same family, address and port -- and IPv6 scope --, the same AF_UNIX path (never no
-// path), or the same address byte for byte in another family. Never the whole sockaddr compared: getpeername() and
-// recvfrom() fill the same fields, but neither promises the rest of one (sin6_flowinfo, the padding).
+#if defined(QB_ENABLE_UDS) && QB__HAS_UDS
+// Whether an AF_UNIX address names no path: what XNU and the BSDs report for every unbound socket (sun_noname, a family
+// and no path) -- the systems names_peer() runs on have no abstract names.
 [[nodiscard]] bool
-names_peer(const qb::io::endpoint &peer, const qb::io::endpoint &to) noexcept {
+names_no_path(const qb::io::endpoint &address) noexcept {
+    return address.len() <= offsetof(sockaddr_un, sun_path) || address.un_.sun_path[0] == '\0';
+}
+#endif
+
+// Whether `to` names the peer `s` is connected to: the same family, address and port -- and IPv6 scope --, the same
+// AF_UNIX path, or the same address byte for byte in another family. Never the whole sockaddr compared: getpeername()
+// and recvfrom() fill the same fields, but neither promises the rest of one (sin6_flowinfo, the padding).
+[[nodiscard]] bool
+names_peer(const udp::socket &s, const qb::io::endpoint &to) noexcept {
+    const qb::io::endpoint peer = s.peer_endpoint();
     if (!peer.len() || peer.af() != to.af())
         return false;
     switch (to.af()) {
@@ -64,10 +74,16 @@ names_peer(const qb::io::endpoint &peer, const qb::io::endpoint &to) noexcept {
                    && std::memcmp(&peer.in6_.sin6_addr, &to.in6_.sin6_addr, sizeof(in6_addr)) == 0;
 #if defined(QB_ENABLE_UDS) && QB__HAS_UDS
         case AF_UNIX:
-            // A path, or no one: XNU gives every unbound AF_UNIX socket the same nameless address (sun_noname), and an
-            // unbound sender and an unbound peer would compare equal -- the answer to one sent to the other.
-            if (to.len() <= offsetof(sockaddr_un, sun_path) || to.un_.sun_path[0] == '\0')
-                return false;
+            // XNU gives every unbound AF_UNIX socket the same nameless address (sun_noname): a destination that names
+            // no path names the peer only when the peer names none AND this socket names none either. An unbound socket
+            // has no address to be sent to at: only its pair -- a socketpair's other end -- can have sent what it read,
+            // and the answer is its pair's. A bound one may hear an unbound third socket, as nameless as its peer: that
+            // answer must not go to the peer (Huly QB-1284, review 4 m2: round 5 refused every nameless destination, so
+            // a socket pair's every answer was dropped on macOS).
+            if (names_no_path(to)) {
+                const qb::io::endpoint local = s.local_endpoint();
+                return names_no_path(peer) && local.af() == AF_UNIX && names_no_path(local);
+            }
             return peer.len() == to.len() && std::memcmp(&peer.sa_, &to.sa_, static_cast<std::size_t>(to.len())) == 0;
 #endif
         default:
@@ -222,9 +238,9 @@ socket::write(const void *data, std::size_t len, qb::io::endpoint const &to) con
     // Windows send to the one named. A datagram to that peer -- an answer to what this socket read, whose source is its
     // peer -- goes to it unnamed; one named to another destination stays refused (Huly QB-1284).
     if (ret < 0 && errno == EISCONN && to.len()) {
-        if (names_peer(peer_endpoint(), to))
+        if (names_peer(*this, to))
             return sendto(data, clamp_io_len(len), qb::io::endpoint{});
-        errno = EISCONN; // getpeername() may have moved it: the refusal reported is the send's
+        errno = EISCONN; // getpeername() or getsockname() may have moved it: the refusal reported is the send's
     }
 #endif
     return ret;
