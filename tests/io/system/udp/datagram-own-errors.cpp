@@ -71,6 +71,7 @@
 #endif
 #if defined(__APPLE__)
 #include <sys/event.h>
+#undef EV_ERROR // the kernel's flag, unused here: qb's ev.h names its own (ev_kqueue.c undefines it the same way)
 #endif
 
 #include <gtest/gtest.h>
@@ -890,7 +891,8 @@ TEST(UdpDatagramOwnErrors, ASenderAnEndpointCannotHoldIsDroppedNotDelivered) {
     unix_path           plain_at{"held-plain"};
     qb::io::udp::socket plain;
     ASSERT_EQ(plain.bind_un(plain_at.path), 0);
-    ASSERT_EQ(::sendto(sender, "y", 1, 0, &plain_at.endpoint().sa_, plain_at.endpoint().len()), 1);
+    const qb::io::endpoint plain_to = plain_at.endpoint();
+    ASSERT_EQ(::sendto(sender, "y", 1, 0, &plain_to.sa_, plain_to.len()), 1);
     ASSERT_GT(qb::io::socket::handle_read_ready(plain.native_handle(), 1000ms), 0);
     char             octet = 0;
     qb::io::endpoint peer  = to; // a peer the read must not leave
