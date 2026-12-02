@@ -288,7 +288,9 @@ qb_add_test(MODULE qb-io TIER system NAME tls-close-notify SOURCES tls/tls-close
 # A TLS read that must write first -- a ClientHello answering a HelloRequest, a server's answer to a client's
 # renegotiation, a post-handshake Certificate -- goes on when the socket can take that write: the io objects watch
 # writability for it and read again, where they waited for readability and the connection stalled (Huly QB-1270).
-qb_add_test(MODULE qb-io TIER system NAME tls-read-wants-write SOURCES tls/tls-read-wants-write.cpp DEPENDS ${PROJECT_NAME} REQUIRES ssl network)
+qb_add_test(MODULE qb-io TIER system NAME tls-read-wants-write SOURCES tls/tls-read-wants-write.cpp DEPENDS ${PROJECT_NAME} REQUIRES ssl network TIMEOUT 600)
+# PROBE ONLY (never merged): ten runs of the binary, the census naming what a case left open
+set_tests_properties(qb-io-test-system-tls-read-wants-write PROPERTIES ENVIRONMENT_MODIFICATION "GTEST_REPEAT=set:10")
 # Where the close after the peer meets the end of a thread's loop (Huly QB-1270 with QB-1246): a connection a coroutine
 # frame ends while its thread's listener is destroyed is closed by that teardown, one an object with static storage
 # ends after it is closed in the call (a child process), one handed over on a thread with no loop builds it, and
