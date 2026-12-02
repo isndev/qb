@@ -367,7 +367,7 @@ public:
      * @param size Frame size, header included
      */
     void
-    onMessage(std::size_t size) noexcept final {
+    onMessage(std::size_t size) final {
         const char *frame  = this->_io.in().cbegin();
         const auto  header = this->header_size();
         this->_io.on(message{this->shiftSize(size), frame + header, frame, header});
