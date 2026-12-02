@@ -116,10 +116,12 @@ select_modify(EV_P_ int fd, int oev, int nev) {
 
 static void
 select_poll(EV_P_ ev_tstamp timeout) {
-    struct timeval tv;
-    int            res;
-    int            fd_setsize;
-    int            eintr;
+    struct timeval  tv;
+    int             res;
+    int             fd_setsize;
+    int             eintr;
+    /* an interrupted wait waits for the time left to this deadline (Huly QB-1283) */
+    ev_tstamp const deadline = timeout > 0. ? get_clock() + timeout : 0.;
 
 #if EV_SELECT_USE_FD_SET
     fd_setsize = sizeof(fd_set);
@@ -201,6 +203,14 @@ select_poll(EV_P_ ev_tstamp timeout) {
             if (ecb_expect_false(eintr >= 255))
                 return;
 
+            /* qev (Huly QB-1283): waited again for the time LEFT, never the whole timeout -- each interruption re-armed
+             * it, and a handled signal of a shorter period kept the wait from ever completing (the pass ~255 periods
+             * late). None left: one more select() that does not wait, and the pass ends. */
+            if (deadline > 0.) {
+                timeout = deadline - get_clock();
+                if (timeout < 0.)
+                    timeout = 0.;
+            }
             continue;
         } else
             ev_syserr("(libev) select");

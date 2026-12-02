@@ -510,6 +510,20 @@ policy.
   were inlined already, reads 430 065 -> 423 741 instructions and -0.6 to -0.8 % (no loss); the bench binaries' `.text`
   moves by +792 and -348 bytes, `libqb-io` not at all. MSVC's code is unchanged by the macro. clang 19 and LLVM clang 22
   accept the attribute on the class-template members without a diagnostic under `-Wall -Wextra -Wpedantic -Werror`.
+- **`qb::allocator::base_pipe::allocate_back()` keeps only its fast path inline (Huly QB-1283).** The room-after-the-end
+  case -- `_end += n` -- is all that is inline; compacting (`reorder()`) and growing are `allocate_back_slow()`, out of
+  line and cold. Why: whole, the function's size decided whether a caller inlined it, and the caller's budget moved
+  under it -- once the protocols' `onMessage()` lost its `noexcept` (the entry on handlers that throw, below), g++ 13.3
+  stopped inlining one of the two appends of a session's `*this << text << end`: 1 024 001 -> 2 048 002 calls of the
+  out-of-line copy per 2 000 iterations of `BM_Tcp_LoopbackEcho/batch:512`, +12 290 instructions per iteration
+  (+2.56 %). Counted (callgrind, the difference method, nothing timed; the CI's g++ 13.3 with its hardening flags, and
+  g++ 14), the lot that ships against its base -- `BM_Framing_ReadFrameDrain` 1024/256 and 64/16, the echo, the JSON
+  session at 512: -0.69 / -2.83 / -4.49 / -1.03 % on g++ 13.3, -0.17 / -0.59 / -1.80 / -0.95 % on g++ 14; the split
+  alone on the base reads -0.69 / -2.81 / -4.92 % (g++ 13.3) and -0.17 / -0.59 / -1.69 % (g++ 14). What the handlers'
+  entry costs on its own, on a split pipe: nothing on the framing cells, -0.12 % on the echo with g++ 14 and +0.45 %
+  with g++ 13.3 -- five instructions per message in `basic_text<..., std::string>::onMessage()`, whose frame owns the
+  message's string across a call that may now throw (the same 245 -> 252 instructions, its registers allocated
+  around the cleanup).
 - **`qb::allocator::pipe` grows a null pipe to its initial size, not twice it (Huly QB-1248).** From the null state
   -- a moved-from pipe, and every copy, whose constructor starts from null -- `allocate_back()`'s slow path doubled
   `_factor` before it computed the first capacity, so the first write took 8192 elements where a default-constructed
@@ -938,6 +952,546 @@ policy.
   free it after the loop, or stop it first. Nothing in qb, the modules or the examples frees one started (audited).
 
 ### Fixed
+
+- **A handler that throws no longer terminates the process: the connection it belongs to ends, with
+  `disconnect_reason::handler_error`, and an object that serves many peers drops what the throw concerned and goes on
+  (Huly QB-1283).** `IProtocol::onMessage()`, `AProtocol::onMessage()` and the shipped protocols' overrides were
+  `noexcept` and each called its io's `on(message)` under it, inside a read loop that was `noexcept` too
+  (`process_messages()` of `async::input` and `async::io`, `buffered_io::process_input()`); the write pass and three TLS
+  steps called `on(pending_write)` and `on(eos)` under `noexcept` frames, and `with_timeout::on()` called
+  `on(event::timer&)` under its own: a handler that threw -- on a malformed request a peer sent, say -- called
+  `std::terminate()`, every connection of the process with it. The listener's own containment, which its comment said
+  covered "a protocol handler", was never reached; and outside those frames a notification handler that threw unwound
+  to the listener, skipping what the io's frame does after it (the input a TLS transport holds fed again: the session
+  could wait for a readiness that never came), and a QUIC endpoint's event handlers, its creation hook and a stream
+  session's `on(eos)` unwound through the backend's event batch, losing every event after it. Now the frame that calls
+  a handler contains what it throws, logs it at WARN with its `what()`, and:
+  - **a connection ends** -- a stream session, a standalone stream client, a QUIC stream session -- when `on(message)`
+    (through any protocol whose `onMessage()` is not itself `noexcept`), `on(pending_read)`, `on(eof)`,
+    `on(pending_write)`, `on(eos)` or its own `with_timeout`'s `on(event::timer&)` throws: exactly as if the handler had
+    called `disconnect()` with the new reason `disconnect_reason::handler_error` (`-4`) where it threw -- unless it had
+    ended the connection itself before it threw: that end and its reason stand, as for every object. No further message
+    is dispatched and nothing more is published; the frame finishes its steps -- its write pass sends what the socket
+    takes of the output queued and the rest is dropped, and a notification it owes (`on(pending_read)` for the input
+    left) may still be called --; the next dispatch disposes of it and `on(event::disconnected&&)` reads the reason.
+    Ended, not served on: the handler stopped part-way, what it left of the connection is unknown, and a peer that can
+    make it throw would make it throw on every message -- asyncio, Twisted and Go's `net/http` close a connection whose
+    data handler raised or panicked. A session whose inactivity handler threw kept no inactivity bound at all: the timer
+    is not re-armed by a fire. A QUIC stream session that has ended -- a handler that threw, a `disconnect()`, its write
+    bound -- is disposed of at its next hand-over (the `stream_data` dispatch it ended in, a flush, a finish): what it
+    still had queued is dropped and its stream reset with code 1, never finished, and it is not told `on(event::eos)`;
+    with output queued it stayed registered, its stream open, never told it had ended. Its read bound ends it at once,
+    disposed of before its stream is reset (it was reset and told nothing). One disposed of
+    (`buffered_io::is_disposed()`, new) is never handed over again, and `publish()` refuses it as it refuses any ended
+    io. A session its own protocol ends -- `close_after_deliver()`, a framing error (`protocol_error`) -- delivers what
+    it published, is told `on(event::eos)` and has its stream finished (FIN) when the stream has a half of ours to
+    finish (a unidirectional stream the peer opened has none), never reset, with or without output left:
+    `close_after_deliver()` never finished a QUIC stream, and with `disconnect()` an abort it is the one way to end one
+    gracefully. An `on(event::eos)` that throws there ends it with `handler_error` and its stream is reset, as a throw
+    in `on(eos)` aborts a TCP connection; a session that finishes itself from its own `on(event::eos)` is not told it
+    again (it recursed without end). The stream of a session that ended is remembered with how it ended
+    (`is_ended_stream()`), as is one whose data an admission refused (the cap, a creation hook: reset once) or whose
+    open `open_*_stream_session()` refused: what the backend still delivers for it is dropped -- never fed to a new
+    session, never reset twice, the endpoint's `on(stream_data)` not told -- where a server-associated session,
+    forgotten at its end, was replaced mid-stream by the next event of the batch; and the data a session ended on is not
+    handed to that hook either, whether it had published first or not. Every byte dropped is GIVEN BACK to the peer's
+    credit, as are the input a session still held when it ended or when the transport closed its stream, and the data an
+    admission refused: received and never given back, each one shrank the connection's window for good (ngtcp2 gives
+    back only what it never delivered). A stream whose session's protocol finished it, on which the peer still sends, is
+    stopped at that first dropped data (`STOP_SENDING`, code 0), once: the peer blocked on a window that never moved,
+    its FIN never came, the stream never closed, and a few such streams stalled the connection. The memory goes when our
+    side no longer reads the stream -- its reset, its stop -- or it fully closes; a half close the peer's half outlives
+    (`STOP_SENDING` of a finished stream) stops our read first. A finished stream whose peer never sends again nor
+    finishes its half is remembered -- with its session when that one has no server (one with a server hands itself back
+    at its end), which the session cap counts -- until it closes or its connection ends, as a stream the peer keeps open
+    is: the idle timeout and `max_streams_bidi` bound such a peer. Which half of a stream is ours is the endpoint's role
+    (`endpoint::server_role()`, new, protected), not the facade's: a `connector` may listen. `open_*_stream_session()`
+    resets the stream it opened when no session is registered for it (the cap, a hook that removed it or threw), which
+    stayed open, its id lost; `flush_stream_session()` says whether the session goes on -- false too for one a close its
+    own send delivered forgot, where it said "goes on" and the caller's reference dangled -- and
+    `finish_stream_session()` whether a FIN was sent, one whoever sends it (a finish the session's `on(event::eos)` made
+    of itself sent one, and the finish around it a second), none on a stream that closed under it (they said whether a
+    session was found); each keeps the session alive across its hand-over (a close its send delivered freed it under the
+    call). A session of qb's own stream-session base (`quic::stream_session`, `quic::client`) now carries what only the
+    registry knew of its stream: that it is gone -- it closed whole, its connection's sessions were cleared, or, taken
+    out of the registry, the registry admitted another session for it -- and that its FIN went out. A close of one half
+    -- the peer's reset of its own, a stop of our read -- leaves our sending half to whoever still holds the session,
+    which may answer, finish or reset it (review 7: told gone there too, it could do neither, and the stream never
+    closed). The backend says which close is of one half (`backend_event::one_half`, `event::stream_closed::one_half`,
+    new): its reason cannot -- ngtcp2's close of a stream after any reset or stop reports `reset` too (review 8) --, and
+    a backend that does not say it has every close read as whole, as before; a stream with one half of ours closes
+    whole. The registry keeps, weakly, every session it lets go while that half is ours -- one the application takes out
+    (`unregisterSession()`), one past such a close, whoever else holds it (review 9: qb's own frames counted as its
+    holders, and one taken out from elsewhere died untold); `taken_out_count()`, new, counts them -- and tells it when
+    the stream closes whole; data for such a stream admits no second session: dropped, given back, and the peer's half
+    stopped at its first such data, as a finished stream's. A session held past its registry's entry is treated by its
+    stream: one whose stream is gone is neither reset nor finished, sends nothing more and takes nothing more
+    (`publish()` and `operator<<` refuse it, as they refuse a session closed by `close()`), and leaves no mark -- it was
+    reset, its close told twice, its output sent into the closed stream; one whose stream goes on is remembered as ended
+    when it ends, its unread input given back -- it was not, nor given back, and what the batch still held for its
+    stream admitted a new session mid-stream --, and a flush or a finish reads it as going on, whoever unregistered it,
+    a handler under its own send included. One that leaves its stream unended -- dropped by its holder, or disposed of
+    outside its end (a direct `dispose()`, which forgot it: review 9) -- is settled after the endpoint's next drain of
+    its events -- a read, the timer, a call that sends, credits, resets or stops --, its destruction counted (its own
+    stream's next event may never come: review 9; nor another stream's, and settled inside a flush or a finish, before
+    the session was kept alive, it could free that session under the call: review 10). qb's facades settle in
+    `endpoint::drained()` (protected, new), which the endpoint calls after each drain's reap, outside its guard --
+    `final` there: a derived class cannot replace the settlement (review 11), its own work after a drain, sends
+    included, goes in the facades' `settled()` (protected, new), called after it (review 12: `after_dispatch_events()`
+    may not send, and runs before it) --; a facade of one's own calls `io_handler::settle_taken_out_streams()`
+    (protected, new) after its own. The settlement is one call of the endpoint -- what a handler under its resets throws
+    goes on from it (review 11) --, allocates nothing, and a reset or a credit that fails there is logged, the others
+    settled. An operation that began on a connection acts on nothing of it once its transport ended under it -- a
+    creation hook's send, a handler's, a disposed session's `on(disconnected)` failed the UDP write, and a connect()
+    from the close's handler made connection 0 another one --: no mark, reset, stop, FIN, send or credit, and the facade
+    tells the application nothing of the old connection's event (`endpoint::transport_epoch()`, new; review 11: its
+    credits; review 12: the admission's mark and reset -- the new connection's stream of that id reset, and dropped --,
+    a refused open, a registration's credit, the hand-over, a refused send's settlement; review 13: the data whose
+    hand-over ended it, a stream close whose handling ended it). A session that ends under its read whose stream is no
+    longer its own -- closed whole, its connection's sessions cleared, another session registered for it -- is disposed
+    of there whatever it queued, its stream not reset (review 12: one with output queued was never told its end, and the
+    endpoint was told the data it ended on). What a stream owed -- what came, what its session held, what the read
+    consumed -- is given back after the stream's reset or stop, never before, and all the same when the reset or the
+    stop throws (review 12). A session the registry refuses -- its creation hook threw -- is told its stream is not its
+    own before its disposal, which hands a server-associated one back to its server: read as disposed of outside its
+    end, it was settled too, and the refused stream reset a second time, or at its first data after a refusal at
+    stream_started (review 10). The stream is remembered as ended and reset -- finished, never reset, when its FIN left
+    (review 9: a RESET_STREAM followed the FIN) --, and what its input held when it was last seen is given back, after
+    the stream's reset or stop as what the data carried (review 11) -- it was lost to the connection's window, and the
+    data admitted a second session mid-stream (review 8). Another session's registration gives back what the one taken
+    out owed once the new one is registered (its entry, kept for its end, was overwritten when the new one was taken out
+    in turn; given back before it, outside a dispatch the credit's events found no session to forget: review 9). One FIN
+    per stream, whoever sends it: it is counted before it is sent -- a handler under that send that finished the same
+    session sent a second --, a second finish sends none and says false, and nothing the session writes after it leaves:
+    `publish()` and `operator<<` refuse it, and what reaches its output past them is dropped at its hand-over -- it was
+    sent after the FIN (the native backend dropped it: ngtcp2 answers STREAM_SHUT_WR). A send the backend refuses -- it
+    throws: a chunk, a FIN -- ends the session (`buffer_overflow`), disposed of and its stream reset there (review 9: no
+    later hand-over was scheduled): going on, the stream had a hole where the chunk was, or a FIN the backend may have
+    taken was sent again (reviews 7 and 8). A send throws when the backend refused the data; what fails after the
+    backend took them -- the packets' drain, an allocation, a handler under that drain -- is held by the endpoint and
+    goes on from its outermost call: from the send itself when it is that call, and a layer that must tell the two apart
+    opens a `call_scope` around its sends, as qbm-http's HTTP/3 connection does (review 9: a FIN that had left was
+    followed by a reset; review 14: "throws only when refused" said too much). The native backend counts a chunk once it
+    is queued -- an allocation that fails queuing it takes nothing, where its bytes and offset were counted for ever --,
+    and what its own drain throws after the data was taken is logged and leaves the attempt due: the next drain writes
+    it, and a failure that persists comes back from that drain (review 10: held and rethrown at the top of the next
+    drain, it cost that drain every packet and event, and a server's loop over its connections). A DATAGRAM goes the
+    same way: the native backend counts it once queued and logs what its drain throws once it took it, and the
+    endpoint's `send_datagram()` holds what fails after the take (review 13, found by the DATAGRAM half of the
+    allocation sweep: a DATAGRAM whose send threw had gone out). What ngtcp2 took in a write is recorded before its
+    packet is built -- an allocation that fails building it loses that packet, which ngtcp2's loss recovery sends again
+    (review 12, found by the allocation sweep of a native send: built first, the bytes ngtcp2 had taken were still
+    queued and written again, the stream's data twice). A session whose handler registers another session for its stream
+    is not reset with it when it ends, and one that ended is disposed of there, whatever it queued (review 10: with
+    output queued it was handed over nowhere, never told its end). A stream remembered as finished by the read that
+    found its session left it unended is stopped at that data, as at the data after it (review 10: the peer's half was
+    stopped one data late). A session type of one's own, which carries none of that, goes by the registry, as before;
+    its one FIN is the finishes on the stack's to keep, a finish under the FIN's send of another included.
+    `admit_stream_data()` and `forget_stream()` are each one call of the endpoint -- a facade of one's own may call them
+    outside a dispatch: a handler's exception then left between a send and the release of its bytes --, and the reads a
+    facade nests (a handler of one session that feeds another) are each given back once: the outer one's input was given
+    back at its stream's close and again by its read. A read's frame leaves the stack on every way out -- a `process()`
+    of a type of one's own that throws included: it was left there, dead, and read by the next close.
+    `io_handler::drain_stream_output()` (protected, for a facade of one's own) returns what it left of the session
+    (`stream_end`, `[[nodiscard]]`; it returned nothing), and a facade of one's own calls `admit_stream_data()`, as the
+    shipped ones do: `feed_stream_data()` alone cannot tell a stream to reset from one already reset or finished. One
+    that ends outside a dispatch -- its own timer, a `disconnect()` made elsewhere -- still waits for that hand-over, as
+    before: a QUIC stream session has no watcher of its own. A stream the transport closes forgets its session without
+    `on(event::disconnected)`, which is for an end the session or qb-io made: the endpoint's `on(stream_closed)` reports
+    that one.
+  - **an object that serves many peers, or reads one stream others write, goes on**: a datagram object (`udp::server`,
+    one socket for every peer) drops the rest of THAT datagram with its protocol's state, where ended it would have been
+    deaf to every peer after one datagram; a `file_watcher` skips the message (consumed, its protocol reset to the next
+    one's start) and reads on, and its raw `on(event::file&)` no longer skips the read of the change it came with; an
+    acceptor's message is ONE connection: the accept protocol contains its handler's exception and goes on listening,
+    and a timer of its own that throws -- an acceptor's, a datagram object's -- leaves it listening, its timer armed
+    again with its timeout when the handler had neither re-armed it nor ended the object (a periodic sweep stopped for
+    good after one throw). Which objects serve every peer is declared by their transport: `transport::udp`'s
+    `has_reset_on_pending_read`, and `accepts_connections` (new) on `transport::accept` and `transport::saccept`. A QUIC
+    endpoint goes on: every dispatch it makes -- an event to its handlers, the close a failed transport delivers, the
+    credit drain, the reap (`after_dispatch_events()`), the backend's own `drain_events()` -- HOLDS what it throws, so
+    that every event of the batch is drained -- and delivered, but what a failed transport's close leaves after it
+    (review 9) -- and the reap runs, and the first exception goes on once the endpoint's OUTERMOST call has done its own
+    work (`endpoint::call_scope`, new and public: a layer with work of its own after its calls of the endpoint opens one
+    too, as qbm-http's HTTP/3 connection does around the write offset it reports to nghttp3); a later one is logged with
+    what threw it. A call of the program -- a send, a reset, a credit, a `poll()`, an open, a registration, a flush or a
+    finish of a stream session -- hears it, as qbm-http's HTTP/3 client reads it under a submission it makes (cut
+    short); a call made under a handler never does; under the loop the listener contains it. Thrown on at once, it left
+    from the middle of the endpoint's own work: a `close()` half done (`is_open()` true, the socket bound, no `listen()`
+    or `connect()` possible after it), the events queued behind a failed transport's close never delivered, a hand-over
+    between a send and the release of the bytes it sent, which went out twice. `close()` always ends before anything
+    goes on, and the destructor logs what its close held. An actor that calls an endpoint hears there what an unrelated
+    handler threw, and qb-core's fail-stop stops its core unless the call catches it. An `on(StreamSession&)` that
+    throws ends that new session -- with the reason the hook ended it with, if it had -- and refuses that admission, as
+    a hook that removes the session does (on the data path its stream is reset with code 1).
+  - a server's `on(Session&)` hook that throws ends that session -- registered and started -- with `handler_error`, or
+    with the reason the hook ended it with before it threw, both read and set on its io base
+    (`disconnection_reason()`, `disconnect(int)`), never on what the session declares, and `registerSession()`
+    returns `nullptr`, as when the cap refuses: the caller goes on -- an acceptor, or an actor that hands sockets over,
+    which a rethrow reached and whose whole core qb-core's fail-stop then stopped.
+  - **any other handler the listener calls is a leaf** -- a timer of an object of one's own that is not an io, a
+    signal, a directory watcher's change: the listener contains it, now logging its `what()`, and the loop goes on; so
+    does the loop for a `defer()`ed callable and for a `callback()` or `scoped_callback()` on its timer, whose
+    exceptions were contained without a word (review 27: a deferred start that failed left its object closed in
+    silence) -- run inline, a `callback()` lets its exception reach its caller, as a direct call does, and a
+    `scoped_callback()` contains and logs it, its caller going on. Also said now, each where it is contained: a
+    `make_pipeline` transform or send that threw -- a `channel_closed` the transform throws itself included -- (the
+    pipeline ends), a saga's compensation that threw (the rollback goes on), a QUIC stream's settlement that failed
+    after its refused send and the credit given back after an end that failed (the first failure goes on), a QUIC
+    backend's deadline a drain could not read (its timer armed to read it again, where it was left as it was: an idle
+    connection served no PTO and no idle timeout until traffic came). Each is one WARN line, with `QB_WITH_LOGGING`
+    (the default; on stdout with `QB_STDOUT_LOGGING` instead; with neither, nothing is written), and a log line never
+    throws (below). A pipeline that ends otherwise
+    than by `in` closing -- that failure, or its consumer closing `out`, which the worker meets at its next send, the
+    value it then holds dropped -- now closes `in` too: its producers are refused there (`send()` throws
+    `channel_closed`, `try_send()` and `send_for()` return false) where they parked for ever once `in` filled (review
+    28), so a producer that feeds a pipeline whose consumer may stop catches `channel_closed`. `noexcept` is dropped
+    from `onMessage()` (an override that keeps it still compiles, and still terminates) and from `with_timeout::on()`.
+  - the JSON protocols (`json`, `json_packed`) keep their own `try` to the parse alone: a handler's exception there was
+    taken for a malformed message -- `not_ok()`, a protocol error, nothing logged.
+  - a connection an acceptor's handler did NOT take -- it threw first, or it returned without moving the socket -- is
+    closed: the read loop's `flush()` after it only forgot the accepted descriptor, which leaked, open and its peer
+    never told, for the life of the process.
+  - 314 cases pin it: 313 new, 297 in qb and 16 in qbm-http, and one that was there already. The 55 that pin the first
+    change -- 54 new and the one already there -- fail on the base: 29 end the process (`std::terminate()`), 26 fail an
+    assertion. 194 came with later rounds of the change, after its reviews, and fail on the round before them (26 on the
+    fourth round's code, 10 on the fifth's, 14 on the sixth's, 10 on the seventh's, 14 on the ninth's, 14 on the
+    tenth's, 7 on the eleventh's, 18 on the twelfth's, 15 on the thirteenth's, 8 on the fourteenth's, 5 on the
+    fifteenth's, 7 on the sixteenth's, 3 on the seventeenth's, 4 on the eighteenth's, 5 on the nineteenth's, 11 on the
+    twentieth's, 5 on the twenty-first's, 6 on the twenty-second's and 12 on the twenty-third's -- two of them a use
+    after free, each under AddressSanitizer, the tenth's in a Release build too: an end-of-stream told to a destroyed
+    session; one the native backend's stream data given twice, one its DATAGRAM gone out from a send that threw); the 48
+    that pin what an earlier round already did each fail under a mutant of the lot's code -- three of them with a
+    session type of one's own, whose registry rule no other case runs --, and so does one control, which holds the
+    change's own guard from reaching too far: a response whose FIN went is not reset when its peer resets its half
+    afterwards. So do the 16 of the ninth round, which use what it added (`taken_out_count()`, a close's `one_half`), so
+    that no build of the round before holds them: each fails under the mutant that undoes what it pins. Of 148 mutants,
+    each planted alone and the binaries rebuilt, 141 are caught, 5 do not compile, and 2 survive that no test can tell
+    from the code: the `call_scope` of `listen()` taken out -- a server's flush never fails its transport -- and that of
+    `connect()` -- it drains no event, and the failed transport's own scope lets the exception go on the same way. The
+    qbm modules' protocols keep their `noexcept` `onMessage()`: their server-side handlers are contained by the modules
+    themselves.
+
+- **A log statement never throws, and never waits for memory (Huly QB-1283, review 29).** The vendored logger (nanolog,
+  `qb/src/qb/vendor/nanolog/`) builds a record in place and queues it without a throw: only the evaluation of a field's
+  own expression -- the caller's code -- can still throw out of the statement. A field the record cannot hold (memory
+  exhausted) or format (its `operator<<` threw, or left its stream failed -- the stream's own verdict: an exception its
+  inserter caught, or a value it could not insert, a streambuf with nothing to insert included) cuts the line there, and
+  the line ends with ` [cut: memory exhausted]` or ` [cut: a field could not be formatted]`: it threw `std::bad_alloc`,
+  or the field's exception, out of the statement -- from a `noexcept` frame, the end of the process --, or recorded a
+  failed field cut short and went on. A line the queue cannot take is dropped and counted, and the next line that can
+  allocate the queue's next 8 MiB buffer writes the count as one of that buffer's first lines, at CRIT -- a count line
+  that cannot be queued in its turn puts its count back --: that allocation's `std::bad_alloc` left the queue full for
+  good, and every later log statement, on any thread, spun for ever -- a core thread inside its log line, and
+  `Main::join()` never returned. The buffer's records are allocated through `operator new`, whose failure throws (its
+  `std::malloc` was never checked: the first record was written through the null pointer), and the queue's list of
+  buffers allocates nothing (a `std::queue` node could fail after the buffer had not). The reset of the index a writer
+  claims its slot with is released, and the claim acquires it: relaxed, it let a writer that claimed a slot after the
+  rotation read the buffer the rotation had replaced -- by the C++ memory model, on a weakly-ordered processor; no run
+  has shown it. A roll of the log file whose next stream cannot be allocated writes on into the current file and is
+  tried again at the next line: it closed the current file first, and the `std::bad_alloc` ended the program from the
+  writer thread. The `QB_STDOUT_LOGGING` fallback puts each statement in a `try`: nothing thrown inside it leaves it --
+  a field's own exception included, where with nanolog that one is the caller's -- and marks every cut a throw makes
+  there as the line writers do (`qb::io::cout()`, below). So a log line whose fields cannot throw -- literals, numbers,
+  `what()`, qb's own objects -- is safe in a `noexcept` frame. Eight cases pin it, the allocation failures made through
+  nanolog's test-only hook: four in `qb-io-test-unit-guaranteed-logger-buffer` (a rotation that cannot allocate, alone
+  and under four producers; a count line that cannot be queued; a roll that cannot), three in
+  `qb-io-test-unit-nanolog-record` (a text and a scalar the record cannot hold, a field whose `operator<<` throws or
+  fails its stream), and the fallback's in `qb-io-test-unit-stdout-log-fallback`.
+
+- **A pass of the event loop on kqueue reports what is ready, and waits, after a watched descriptor was closed (Huly
+  QB-1283).** A watcher stopped before its descriptor is closed leaves the loop the removal of the descriptor's filter
+  for its next pass, and that change finds the descriptor gone: no filter on macOS (ENOENT -- XNU drops a descriptor's
+  filters at close and looks for no descriptor to remove one), no descriptor on FreeBSD and OpenBSD (EBADF), and no
+  filter anywhere once a new descriptor took the number (ENOENT). A `kevent()` call whose changes met an error returns
+  that error alone -- XNU, FreeBSD and OpenBSD neither scan for what is ready nor wait then --, so the pass reported
+  nothing, not even what was ready on every other descriptor: a non-blocking pass returned empty, a blocking one at
+  once, its timer unfired. The kqueue backend makes the call again, with the changes those errors resubmit and the same
+  timeout, while it returns errors alone (three times at most); a round that killed a descriptor -- a change the kernel
+  refused: a number that is not open, a kind of descriptor kqueue does not watch -- scans the rounds after it without
+  waiting, its `EV_ERROR` told in the pass. kqueue is qev's default backend on macOS and NetBSD (FreeBSD and OpenBSD
+  when it is chosen); epoll, poll and select were not affected. Found as a `qb-io-test-unit-quic-adapter` case red on
+  macOS in two of four runs of qb's cmake lane: a non-blocking pass that should have retried a credit drain on
+  `EV_WRITE` invoked nothing. `qb-io-test-system-closed-descriptor-pass` pins it under kqueue, on macOS (a descriptor
+  closed beside a writable one; a closed descriptor's number taken again; a blocking pass waiting for its timer), and
+  holds the retry itself (in a build without assertions, a killed descriptor told without waiting: a retry that waited
+  after a kill went red there) -- on Linux the matrix runs it under epoll and io_uring, which never had this defect --;
+  qev's `test-loops` runs the same legs on every backend the build has, kqueue's required wherever kqueue is built in.
+
+- **A blocking pass of the event loop on io_uring waits for its deadline after a watcher was stopped (Huly QB-1283).**
+  Stopping a watcher submits an `IORING_OP_POLL_REMOVE`, whose own completion -- and the one of the poll it cancels --
+  is posted as soon as it is submitted: the next blocking pass found completions waiting, did not sleep, found nothing
+  in them to tell, and ended at once, its timer unfired -- a park that did not park, after every watcher a pass stopped
+  -- or changed: a new event mask, a watcher started again. epoll, poll, select and kqueue wait there. A wait that only
+  completions changing nothing ended -- a remove's own, a poll of an older generation -- now waits again for the time it
+  has left. Found by `qb-io-test-system-closed-descriptor-pass` (its blocking-pass case, red on io_uring alone, 20 of
+  20); its ready-descriptor case holds the other half -- a completion that tells something ends the pass at once --, and
+  qev's `test-loops` holds both.
+
+- **A blocking pass that killed a descriptor tells it without waiting (Huly QB-1283).** A descriptor the backend refuses
+  while the loop makes a pass's changes is killed there, its watchers stopped and told `EV_ERROR`: with epoll,
+  `epoll_ctl`'s ENOSPC (`fs.epoll.max_user_watches` reached) or ENOMEM on a descriptor that is open, in every build, and
+  EBADF, ELOOP or EINVAL in a build without assertions. The pass then slept its whole timeout -- the next timer, or the
+  loop's longest wait -- before telling it. The loop cuts the wait of a pass whose changes killed a descriptor (linux
+  aio, which makes its changes inside its poll, cuts its own: below); an `EV_ERROR` callback that starts its watcher
+  again on a descriptor still refused has it told again at the next pass (below). qev's `test-linux-internals` holds it
+  in every build, and `qb-io-test-system-closed-descriptor-pass` in a build without assertions, under epoll -- the case
+  runs under whichever backend the run selects (CI: epoll and io_uring on Linux, kqueue on macOS; poll and select by
+  hand).
+
+- **A watcher its `EV_ERROR` callback starts again is asked for again (Huly QB-1283).** A descriptor the backend refuses
+  is killed: its watchers are stopped and told `EV_ERROR`. One the callback starts again with `ev_io_start` alone -- the
+  same descriptor, the same events, no `ev_io_set` -- left the next reify nothing that changed, and the backend that had
+  refused it was never asked again: the watcher active and silent for good on Linux epoll, kqueue, event ports, io_uring
+  and linux aio (poll and select kept the descriptor in their sets; Windows' epoll removed it with its last watcher).
+  The loop now asks the backend again after every kill: a descriptor still refused is killed and told again at the next
+  pass, one no longer refused -- epoll's watch limit freed -- is watched. A callback that starts its watcher again at
+  every `EV_ERROR` on a descriptor that stays refused is therefore called at every pass, as under poll and select -- the
+  watcher's stop is the answer to `EV_ERROR`; qb's own watchers never start again that way. In a build without
+  assertions, `qb-io-test-system-closed-descriptor-pass` fails without the fix under epoll, io_uring and kqueue (poll
+  and select are its controls), and qev's `test-loops` under each of them and linux aio (event ports by reading: no lane
+  runs them); qev's `test-linux-internals` holds it in every build, on epoll (refused again, and watched once the
+  refusal ends) and on linux aio's EINVAL fallback (refused again).
+
+- **A blocking pass of the event loop on linux aio waits for its deadline after a watcher was stopped, and tells a
+  descriptor its submission killed without waiting (Huly QB-1283).** The backend `QB_EV_USE_LINUXAIO` compiles in (off
+  by default) has both defects of its siblings: stopping or changing a watcher cancels its poll, and the cancelled
+  poll's event, of an older generation, ended the next blocking wait at once with nothing to tell; and the pass's
+  changes are submitted inside its poll, after the wait was sized, so a descriptor refused there -- `io_submit`'s EBADF
+  in a build without assertions, or epoll's ENOSPC or ENOMEM in its EINVAL fallback, in every build -- was killed and
+  then waited for. The cancelled poll's event is posted by a kernel worker after `io_cancel` returns, so a pass finds it
+  in the ring as it begins or is woken by it, as the scheduler has it: either way it tells nothing, and the pass sleeps,
+  or sleeps again, for the time it has left; an interrupted wait still ends it; a kill at submission cuts the wait. One
+  pass still ends at once with nothing told, as in libev: the one that regrows linux aio's ring (EAGAIN) -- or, when no
+  new ring can be had, switches to epoll alone. qev's `test-linux-internals` makes each order -- each in a process of
+  its own, and every check whose loop may be an io_uring one on a thread of its own: io_uring's ring teardown queues
+  task work on the threads that used the ring, which interrupts the wait in progress when it arrives if the kernel does
+  not restart it (EINTR), and an interrupted wait ends the pass, as on every backend that returns on EINTR, which
+  `test-loops` now holds on each backend (select and kqueue retry it for the time left) -- and sees it in the ring (a
+  cancelled poll's event there as the pass begins; a poll of an older generation completing while it sleeps) and holds
+  the EINVAL fallback on a pseudo-terminal, served and refused (epoll answering ENOSPC: the cut), on every Linux build
+  that keeps linux aio (its header, `io_getevents` and epoll) and whose kernel offers it (4.19 or later, `io_setup`
+  granted a loop's fifteen events, asked of the kernel itself) -- there an order it cannot witness in five tries fails,
+  and so does a linux aio loop that does not come up, asked twice; only a host with no pseudo-terminal or no
+  `/proc/self`, or whose aio quota was taken meanwhile, skips what needs them --; `test-loops` holds the blocking pass
+  in whichever order the scheduler gives, the ready descriptor and -- in a build without assertions -- the killed one,
+  on a build with linux aio, which qev's own CI makes (its blocking leg was red there).
+
+- **An interrupted wait of the event loop's select and kqueue backends waits for the time left (Huly QB-1283).** Both
+  retry a wait a signal interrupts, bounded, and each retry re-armed the whole timeout: a handled signal of a shorter
+  period than the timeout -- a profiler's SIGPROF, an interval timer's SIGALRM -- kept the wait from completing, and the
+  pass returned about 255 periods late (7.7 s for a 0.4 s timer under a 30 ms signal); kqueue is macOS's default
+  backend. A blocking pass now reads the clock once as it begins, and a retry waits for the time left to that deadline.
+  qev's `test-loops` holds it: a signal every 30 ms while the pass waits, the pass ending at its timer, never later.
+
+- **The event loop's raw system-call wrappers hand the kernel every argument, and read no register unset (Huly
+  QB-1283).** On x86-64 with GCC or Clang, a loop built for size (`EV_FEATURES` without its code bit: `-Os` where no
+  configuration pins it -- qb's pins it, so no qb build compiled this) makes linux aio's system calls through an `asm`
+  block that loaded only as many registers as a call said it took and named the others unset: its four-argument wrapper
+  loaded three, and the sixth argument was never handed to the kernel. It also evaluated each argument between the
+  register loads, where a call -- a sanitizer's -- clobbers the caller-saved registers they sit in. The block is now a
+  function of its own, never inlined: every argument evaluated before it is entered, every register loaded from its
+  parameter, `errno` set for the kernel's errors alone. No such call existed and no CMake build compiled the block, so
+  nothing ran it. qev's `test-linux-internals` is now built a second time for size (`linux-internals-size`) where linux
+  aio's calls and the two wrapper checks go through that block, each wrapper called twice through the kernel.
+
+- **`qb::io::cout()` and `qb::io::cerr()` mark every cut (Huly QB-1283, reviews 31-35).** A writer an exception left --
+  its statement, or its scope, unwound by a throw since it was built: a field's `operator<<`, say -- or whose stream
+  failed (an inserter could not insert, and every insertion after it, the newline too, did nothing) wrote the start of a
+  line unended, which the next line written continued. It writes what it holds, then marks the cut: its unended last
+  line ended with ` [cut]` and a newline, or, when the cut left no line unended -- nothing written yet, or a newline
+  last --, the line `[cut]` of its own. The text and its mark are one string, read out of the stream's buffer into a
+  string sized for both -- the one allocation, as the copy of the text was, and room for the mark only when the writer
+  was cut short --, and written by one insertion: one write of the standard stream's buffer, which no other writer of
+  that stream outside qb's lock (`printf`, a direct `std::cerr`) can land in the middle of -- what writes to the
+  descriptor itself, a sanitizer's report, can still. Nothing is lost without a trace, as the crash reporters that write
+  through `cerr` need; a writer built in a destructor an unwinding runs writes as before, and one a second throw cuts
+  there is marked. A statement a coroutine left mid-way -- its frame destroyed while suspended --, or a writer that
+  lives across a suspension and dies under another unwinding, is not told apart. Four cases pin it in
+  `qb-io-test-unit-stdout-log-fallback` (statements a field's throw cut, mid-line, at once and after a newline; a field
+  that fails its stream; writers cut short, `cout` and `cerr`, in a scope and in a destructor an unwinding runs), and a
+  fourth counts the writes a cut line and its mark reach the standard stream with: one.
+
+- **A QUIC endpoint whose transport failed arms no timer and writes nothing after it, and tells its close once (Huly
+  QB-1283, reviews 6 and 7).** A transport the packet drain's flush failed -- a datagram the system refused at once: a
+  broadcast address (EACCES), no route, a size the socket refuses -- was closed (`fail_transport()`: both watchers
+  stopped, the socket closed, `on(connection_closed)` told), and the drain then went on: it set the io watcher of the
+  closed descriptor again and re-armed the timer with the backend's next timeout. At the next PTO -- about a second for
+  a client that never heard its peer -- the probe was written on the closed socket, the write failed (EBADF; WSAENOTSOCK
+  on Windows), the transport failed again and `on(connection_closed)` was told again, at every PTO until the handshake's
+  timeout; a `close()` made from the close's own handler, as qbm-http's HTTP/3 client makes one, was re-armed the same
+  way. And every other packet drain wrote on the closed socket too (review 7): a `close()` after the failure -- the
+  program's, or one from the close's handler -- closed the backend, whose CONNECTION_CLOSE the flush wrote on the closed
+  socket: the transport failed again, its close was told a second time, and the backend's own close event a third; a
+  later drain with a datagram pending did the same; so did a `close_connection()` or any close the backend queued after
+  the failure, and `stats()` still counted the connection (review 8). The drain stops at a closed socket now, the flush
+  drops what is pending there, the timer's handler reads one, as the io handler does, `close()` after a failed transport
+  closes nothing of the backend again (a later `listen()` or `connect()` starts it anew), nothing the backend reports
+  after it is dispatched -- its close again, and the rest of a batch's data, which admitted a session on the dead
+  connection (review 9) -- nor, once a `connect()` from the close's own handler cleared the failure, the rest of the
+  batch the drain held (review 10: it went into the new connection's registry, stream ids starting again; review 11: the
+  same after a client's close the backend reported; review 12: the same after the backend was replaced --
+  `set_backend()`, or a `close()` then `connect()` from a handler under the dispatch -- which now also clears qb's
+  facades' stream sessions, `endpoint::backend_replaced()`, protected, new), no stream is opened on it
+  (`open_*_stream_session()` throws), and `stats()` counts no connection nor stream. A `connect()` from the handler of a
+  close the backend reported binds again with no `close()` first: the socket that close left bound is released (review
+  12: it failed at the bind). A server's own close tells the close of every connection it ended -- the native backend
+  reports them after the listener's, and qb's facades clear their whole registry at the listener's --; what else that
+  batch carries is dropped, and the endpoint stays closed (review 12); a connection's close after its listener's is told
+  only for a connection told connected (review 13). A `close()` under a dispatch leaves its closes to the dispatch's
+  drain, and a `listen()` or `connect()` from the same handler -- or from the listener's close's -- comes before them: a
+  start after a close begins another generation (review 13). It takes out what the backend, and the batch the drain
+  tells, still hold of the one before: each connection a server was told connected and not told closed keeps its close
+  -- its backend's, or one made then, with the listener's close's reason and code (review 14) -- told once the start's
+  outcome is known, before anything of the new generation and never under the handler, the reap or the work after a
+  drain that started again (review 14: told inside the start, a handler's exception left it unstarted; told under the
+  drain's own hooks, the reap ran again inside them); the endpoint's own close -- a client's connection, a server's
+  listener -- is superseded by the first backend start that returns, and told when none did -- the start returned false
+  or threw before its backend started (review 14: dropped all the same, the application never heard of its connection's
+  end; review 15: a start that failed, then one that started, told it on the new connection); each start's closes come
+  after those an older one left untold (review 16: a start from one of their handlers put its own before them); the rest
+  is dropped; the epoch moves and `backend_replaced()` clears what was built on the old connections, for a backend
+  started again too (review 13: a backend replaced took those closes with it, and what was built on those connections --
+  qbm-http's HTTP/3 connections, whose ids the next backend gives again -- stayed; one started again told them after the
+  start, as the new connection's -- its own close closed it). A `connect()` or `listen()` from a handler the endpoint's
+  own `close()` tells says false (review 13: the close ended what was started under it) -- a handler that must start
+  again defers the start (`qb::io::async::defer()`), a call of its own -- it checks its `false`, must not outlive the
+  endpoint, and may not run (the API page says how); only that close refuses one --
+  a start's own telling takes it, as a drain's does (review 16: a start's failure queued behind kept closes was told
+  with starts refused, and the reconnect from its handler said false). An operation that addresses a connection -- a
+  send, a DATAGRAM, a credit, a reset, a stop, `close_connection()`, `close()`'s own close of the backend -- acts only
+  on a backend a start returned on, and opening a stream before one throws (reviews 16 and 17: after a start that did
+  not start, a fresh native backend told the close of a connection it never had; review 18: before any start it refused
+  every DATAGRAM as its connection's close, and the endpoint, never started, was told closed). A client's own `close()`
+  from a handler ends what its batch still carries, as a server's does (review 13: the closed connection's data was told
+  after it). What the backend's own read or timeout throws -- an allocation building its packet -- is held, and the
+  drains after it still run, the timer re-armed (review 13: nothing was written until a datagram came); a packet drain
+  that throws arms the timer all the same -- what it queued before the failure leaves at the next writable event, and so
+  do what the backend still wants to write and a credit it owes at the first failure of a streak, a failure that follows
+  a failure being left to the timer -- armed no later than a backoff, 1 ms doubled at each failure of the streak to 1024
+  ms at most, while anything waits --, whose drain carries the credit, and a new backend's first failure a first -- and
+  is held: the call's event drain still runs, and a `close()` takes the packets of the backend it closed once more,
+  unflushed -- its last write drops what the socket refuses, a datagram refused for its own size alone -- and holds what
+  the backend's own close throws, as `close_connection()` does -- but for the first flush of a `listen()` or
+  `connect()`, whose failure goes on at once (review 16: a start whose first flush threw never sent its Initial and no
+  handshake timeout came -- it has started: its connection goes on, `close()` ends it --; a timeout's flush that threw
+  left its connection waiting for a datagram; a client's failed read was lost; review 17: a `close()` whose packet drain
+  threw left its closes in the backend for good, and what was queued before the failure waited for a read or a timeout;
+  review 18: what a failed drain or a backend close that threw left in the backend was lost at the close, and what the
+  backend still wanted to write waited for its timer; review 19: a close's retry that flushed told a client's close
+  twice, a credit spun the loop under a lasting failure, the streak outlived its backend; review 20: a told client's
+  later flush told its close again, a failure that lasted waited for the backend's expiry -- natively the idle one, the
+  connection closed with its data unsent --, a close's retry drained a backend its handler put in place,
+  `close_connection()` let its backend's failure skip the drains). A client whose close was told drops what the system
+  refuses of what its close left, as the close's last write does, never failing a transport whose close was told -- a
+  failed read releases it, nothing told again --, and its timer serves no deadline of that backend -- one put in place
+  since is served, while the socket that close left keeps its rules until it closes or a `set_backend()` hands it over,
+  what the close left written, to the new backend --; a timer pass that held a failure and left its backend's deadline
+  in the past is tried again no sooner than a backoff and no later, at the instant that pass set, whoever arms the
+  timer; a call that addresses a connection, at the top level too, drains what the backend queued before it failed, then
+  lets the failure go on; events a failed drain gave back are drained again no later than a backoff -- or the failing
+  pass's, when later -- and under `close()` once more before it returns (before this lot, ngtcp2's expiry stayed in the
+  past after an idle close, and a client whose connection the backend closed spun its loop until the program closed or
+  connected again; review 21: a told client's failed read told its close again, a backend put in place after it had its
+  deadlines unserved, and a lasting failure of a timer pass ran at every loop pass; review 22: a set_backend() after the
+  told close unprotected that close's socket, a call whose backend threw after queueing a close skipped its drains,
+  events given back waited for the connection's idle deadline, and a failing pass ran at every read; review 23: re-armed
+  from now at every arm, a failing pass was put off by every read and never ran under traffic -- ngtcp2's expiry with it
+  --, a credit at the top level let a handler's exception go on in place of its refusal, a `close()` whose event drain
+  failed once told nothing before the end, and the told socket's rules silenced a backend put in place after it). The
+  native backend leaves a failed drain's attempt due (`wants_write()`), makes a close's event before it writes its
+  CONNECTION_CLOSE -- every close is told whatever its write meets, and one whose event cannot be made closes all the
+  same, its event made again after it --, closes every connection of a server past one whose close failed, gives back
+  the packets and the events of a connection it could not take whole, parks a stream's chunks for credit whole or not at
+  all, reports a queued close as due at once until it is drained, then no deadline, closes on a read's fatal error
+  whatever its close's allocations meet, keeps a close whose event could not be made without allocating -- one queued
+  straight from a read in CLOSING or DRAINING, an idle expiry or a fatal write too --, its text cut to 96 bytes at a
+  UTF-8 sequence's start, due at once, a listener's too, and told with its own reason by the next drain or by whoever
+  closes after it -- a `close()` under a failure that lasts through it is told by the next `close()` --, writes a
+  CONNECTION_CLOSE on a DATAGRAM its configuration refuses (a transport INTERNAL_ERROR, as a stream's queue limit) and
+  on a fatal packet write (INTERNAL_ERROR for an allocation, a qb callback's failure or a TLS failure that raised no
+  alert, CRYPTO_ERROR with the alert where one was raised, else the code ngtcp2 infers; none before a client's first
+  packet or with the packet numbers spent, the close told all the same), credits nothing for a stream it opened one-way,
+  and serves every connection of a listener's timeout past one that threw (review 19: a failure before a drain's first
+  packet left the data waiting for the idle close; a close that failed was told by no later close, a server's left its
+  connections open and its listener's close unqueued; review 20: a queue limit's close that failed at its packet was
+  never told, every later close returning at the closing mark; a server's events pushed one by one lost the rest of a
+  connection's past a failure, received bytes and its close; a stream's chunks parked one by one left moved-from chunks
+  in the writer's queue, or an empty parked list later sends joined ahead of the older chunks; review 21: a close whose
+  event could not be made closed nothing on the wire, and a close a start's own first flush queued was told by nothing;
+  review 22: a read built its reason before its close -- that allocation failing, nothing closed --, and a close whose
+  event could not be made even again was told only by the peer's next datagram, as a close it received, or by the idle
+  expiry; review 23: a close made after a kept one took its place, a close queued straight from a read or a timeout kept
+  nothing -- the peer's close told by the idle expiry, its reason lost --, a listener's kept close was never due, the
+  kept text could end inside a UTF-8 sequence, a fatal write and the DATAGRAM refusals closed nothing on the wire, a
+  one-way stream's credit closed the connection, and a listener's timeout stopped at the first connection that threw).
+  `qb::io::endpoint`'s copy is `noexcept` (a `memcpy`): a QUIC `packet` moves without throwing, and a list of them grows
+  without copying each payload. On a live endpoint `set_backend()` announces nothing: whoever calls it clears what was
+  built on the old connections. After a `close()` it takes out what the old backend holds as a start does -- each
+  connection's close kept, the endpoint's own gone with the replacement (review 14: under a dispatch they went with the
+  old backend) --: an endpoint of one's own built on the old connections -- qbm-http's HTTP/3 server and client -- is
+  closed first. A client's failed read fails its transport, as a failed write does -- once what was read before it is
+  drained --, and a reconnect from its close's handler is taken (review 14: it went through `close()`, which refused
+  that reconnect and told an application close of code `(uint64_t)-1`); the read takes the largest UDP payload, an IPv6
+  datagram's 65527 bytes, and on Windows what a read reports of one datagram -- WSAEMSGSIZE, the ICMP reports
+  WSAECONNRESET and WSAENETRESET -- drops that datagram, never a client's transport (review 16: past IPv4's 65507 bytes
+  a datagram was truncated on Linux and macOS, and failed a Windows client's transport); a close writes once more what
+  its first write left unsent -- its CONNECTION_CLOSE behind the write budget or an EAGAIN --, and so does a start after
+  a close the backend reported; a peer that refuses its own costs the others nothing (review 14: dropped, the peer timed
+  out; review 15: the first refusal dropped the rest); a transport that fails while closes of the generation before wait
+  queues its close behind them, as the endpoint's own (review 14: told before them; review 15: told nested, it reached a
+  start their handlers made); and a drain run from the reap or the work after a drain stops where closes wait -- at its
+  beginning, or once a start under it kept them -- and leaves them to that drain, which passes again after them (review
+  15; review 16: one begun with nothing waiting told them under the hook). A session type of one's own that the
+  application holds past its connection's end is the application's to drop: nothing tells it its stream is gone, and a
+  flush of it acts on the stream of that id of whichever connection the id names then; a facade of one's own clears its
+  registry at the listener's close and in `backend_replaced()`, and tells its own handlers nothing of an event once
+  `transport_epoch()` moved under it (review 13). Witnessed with the fake backend (a timeout due at once, a probe
+  written at each: told twice before;
+  `QuicAdapterEndpoint.AFailedTransportsCloseIsToldOnceWhateverClosesOrDrainsAfterIt`, its `close()` the native
+  backend's) and natively (`QuicHandshakeLoopback.AClientWhoseFirstDatagramIsRefusedIsClosedOnceAndArmsNoTimer`: a
+  client of 255.255.255.255, told its close once past its first PTO, and once after its `close()`).
+
+- **A native QUIC backend refuses a second start (Huly QB-1283, review 11, pre-existing).** The endpoint refreshes
+  after `close()` a native backend it made itself; one the caller attached (the constructor, `set_backend()`) it reuses,
+  and the native backend's `start_client()` built a new ngtcp2 connection over the first -- which leaked -- keeping the
+  first one's queues, offsets and events: the old connection's data could go out, and its events be told, on the new
+  one. A second `start_client()` or `start_server()` of a native backend throws `std::logic_error` -- attach a fresh one
+  first --; a start its own validation refused (an ALPN list, the server's TLS files) opened nothing and does not
+  count: the backend can be started again, as it was (review 12: a refused server start left server state, and a
+  client start on that backend read as a server). `connect()` and `listen()` close the socket they bound when the
+  backend's start throws, so the next attempt binds again, and replace an endpoint's own backend then (review 12: one
+  whose start threw past its validation refused every later start). Witnessed natively
+  (`QuicHandshakeLoopback.ANativeBackendTheCallerAttachedRefusesASecondStart`,
+  `AnEndpointsOwnNativeBackendWhoseStartThrewIsReplacedAtTheNextConnect`,
+  `ANativeBackendWhoseServerStartItsValidationRefusedConnectsAsAClient` and
+  `AListenWhoseStartThrewLeavesItsPortFreeForTheNext`; `QuicHandshakeNativeBackend`'s
+  `RejectsInvalidAlpnBeforeOpeningNativeResources` and `ValidatesServerTlsConfiguration` start one backend again after
+  each refusal).
+
+- **A flush or a finish of a QUIC stream session made under one of its own sends sends its output once (Huly QB-1283,
+  review 7).** The hand-over sent the session's output and freed it only once the send returned. A hand-over of the
+  same session that a handler under that send made -- a flush or a finish of it from the ack or the close the send's
+  drain delivers -- sent the same bytes again, then freed and reset the output; the outer hand-over then freed them
+  past the output's end, and `reorder()` moved a negative length: twice on the wire, then a heap overflow. The chunk
+  leaves the output before its send now, and its buffer goes back to the output after it when nothing was written
+  meanwhile -- no allocation per chunk; the output is emptied after the move, which an output type of one's own may make
+  a copy (its bytes were sent again at every pass, never ending: review 8) -- and a session such a hand-over ended is
+  no longer told `on(event::eos)` after its `on(event::disconnected)` (review 8). Witnessed by
+  `QuicAdapterServer.AHandOverOfASessionUnderItsOwnSendSendsItsOutputOnce` (the process aborted before),
+  `QuicAdapterServer.AnOutputOfOnesOwnWhoseMoveCopiesIsSentOnce` and
+  `QuicAdapterServer.ASessionEndedUnderItsOwnSendIsNotToldEosAfterItsEnd`.
+
+- **A QUIC server-associated stream session that ends forgets itself, not the session its ids name by then (Huly
+  QB-1283, review 7).** Its `dispose()` handed it back to its server by its ids (`disconnected(connection, stream)`),
+  which erased whatever the registry held under them: on a connector that reconnected -- its connection id is 0, its
+  stream ids start again -- the new connection's live session, freed, and the pointer `open_*_stream_session()` had
+  returned left dangling. It hands itself back (`io_handler::disconnected(StreamSession &)`, new), and the registry
+  forgets it only when it holds it, through the id form, which a facade may still override; a facade that declares
+  the id form hides the new one, and `dispose()` calls the id form as before. A session type with a stream id alone is
+  the id forms' connection 0 (the new form read its connection id, and such a type no longer compiled: review 8).
+  Witnessed by `QuicAdapterServer.AServedSessionThatEndsForgetsItselfNotTheSessionNowUnderItsIds` and
+  `QuicAdapterServer.ASessionWithNoConnectionIdIsForgottenByItsOwnFormOfDisconnected`.
 
 - **A `qb::test` expectation ends with the scope it is asked in, and an asker that is killed is told so (Huly
   QB-57).** `expect` and `expect_none` asked the probe in a scope of the asker's own -- its actor's, and its watch
@@ -1535,18 +2089,19 @@ policy.
   heap-use-after-free in `time_update`, under `event::timer::start` and `endpoint::arm_timer`. An endpoint the program
   had closed itself was hit too: its destructor closes it again. `close()` now holds its timer aside
   while the backend closes, so its drains arm nothing, and the timer is the endpoint's again when the close returns.
-  A handler told there that its connection ended may close and connect again before it returns: that `connect()`
-  finds no timer and registers one, which the close releases as it resumes -- the endpoint keeps the one registration
-  it had, and the close ends what the handler started, as it did before. Stopping a watcher after the loop was
-  already safe, since the loop detaches what is left on it; starting one is not, and qb-io has no door for it (the
-  note on `event::base`).
+  A handler told there that its connection ended may close; its `connect()` is refused until the close returned (Huly
+  QB-1283: it registered a timer the close released as it resumed, and the close ended what it started) -- deferred
+  (`qb::io::async::defer()`, a call of its own with the caveats the API page names), it starts once the close returned
+  -- and the endpoint keeps the one registration it had. Stopping a watcher after the loop was already safe, since the
+  loop detaches what is left on it; starting one is not, and qb-io has no door for it (the note on `event::base`).
   - **Witness.** `qb-io-test-system-quic-endpoint-static-exit` runs an endpoint with static storage to the end of a
     child process, in four states and from two places, an `atexit` handler registered before the endpoint as its
     judge. With `close()` as it was, 4 of its 9 cases fail in a g++ 14 Release build and 5 under AddressSanitizer;
     the two cases that run in the test's own process pin what the timer held aside must not break: an endpoint that
     closed connects again on its own timer, three times over the same two registrations, and a handler that closes
-    and connects again from inside the close leaves the endpoint the two registrations it had, and none behind it
-    once it is destroyed.
+    and connects again from inside the close -- refused since Huly QB-1283, after this count was taken -- leaves the
+    endpoint the two registrations it had, which connect again once the close returned, and none behind it once it is
+    destroyed.
   - **For the modules' tests.** `tests/io/shared/static_exit_support.h` is what the witnesses of an object with static
     storage share, qbm-http's, qbm-redis's and qbm-pgsql's included: a loopback relay the test steps by hand, the
     record of a case and the judge that reads it, the places a program ends from, and the matcher of a child whose
@@ -2310,10 +2865,10 @@ policy.
   failure of the TLS stack, or of a qb callback, closes with the alert raised, else with INTERNAL_ERROR -- never the
   PROTOCOL_VIOLATION ngtcp2 infers. Each side of a refusal reports `handshake_failed`: a received close that carries a
   TLS alert reads so, any other received close as `application_close`, as before. The datagram path's and the writer's
-  failures still close locally only. Witnessed in `qb-io-test-system-quic-handshake`, each red on the code before it, by
-  the CONNECTION_CLOSE the peer received and the reason each side reported: a stream queue overrun by
-  `max_pending_stream_frames = 1` and by `max_pending_stream_bytes = 8`, a server sharing no ALPN, a server that
-  selected none; and a positive control, a shared ALPN negotiated and carried by both connected events, no close
+  failures close on the wire too (Huly QB-1283, above). Witnessed in `qb-io-test-system-quic-handshake`, each red on
+  the code before it, by the CONNECTION_CLOSE the peer received and the reason each side reported: a stream queue
+  overrun by `max_pending_stream_frames = 1` and by `max_pending_stream_bytes = 8`, a server sharing no ALPN, a server
+  that selected none; and a positive control, a shared ALPN negotiated and carried by both connected events, no close
   received.
 - **qb-core measures an async `onInit()`'s activation deadline and a `Supervisor`'s restart window on the monotonic
   clock (Huly QB-1199).** The activation deadline read the wall clock (`qb::wall_now()`) and the window `Actor::time()`,

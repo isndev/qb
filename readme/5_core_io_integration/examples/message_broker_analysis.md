@@ -125,7 +125,7 @@ public:
         return buffer.size() < total_size ? qb::io::async::IProtocol::kNoMessage : total_size;
     }
 
-    void onMessage(std::size_t size) noexcept override {
+    void onMessage(std::size_t size) override {
         auto &buffer = this->_io.in();
         MessageHeader header{};
         std::memcpy(&header, buffer.cbegin(), HEADER_SIZE);
@@ -141,7 +141,7 @@ public:
 
 The stateless inspection accepts a frame only after its complete body is buffered and its declared payload fits both the 64 KiB application ceiling and `IO_::max_message_size()`. Invalid or oversized headers call `not_ok()` and terminate the protocol; `reset()` therefore has no partial state to clear. Only after admission does `onMessage()` construct a `broker::Message` directly from the buffered payload and hand it to the owning component with `this->_io.on(std::move(msg))`. The `IO_` type — `BrokerSession` on the server, `ClientActor` on the client — supplies a matching `on(broker::Message)` overload.
 
-The ceiling removes early allocation from `getMessageSize()`. `onMessage() noexcept` still allocates the payload string and calls the handler; memory exhaustion or a throwing handler can terminate the process.
+The ceiling removes early allocation from `getMessageSize()`. `onMessage()` still allocates the payload string and calls the handler; memory exhaustion or a throwing handler throws out of it, and the read loop contains that: logged with its `what()`, the session ended with `disconnect_reason::handler_error` (Huly QB-1283) -- the protocol declares no `noexcept`, which would have terminated the process.
 
 > **Pitfall — `getMessageSize()` is an inspection.** The framework may call it repeatedly while a frame is fragmented. `BrokerProtocol` does not consume bytes or cache partial parse state; the only mutation is the terminal `not_ok()` on invalid input. Construct the payload in `onMessage()` after the complete frame has passed both size limits.
 
@@ -555,7 +555,7 @@ The connection deadline and the reconnect delay are both five seconds. Both reco
 > `qb::io::async::callback([this]{ … connect(); }, RECONNECT_DELAY)`. That runs the lambda on the
 > actor's core with no extra thread — but the timer belongs to the **event loop**, not to the actor:
 > the timed overload heap-allocates a `Timeout` that the listener owns and that fires whatever
-> happened to the actor meanwhile. <!-- src: qb/src/qb/io/async/io.h:488 -->
+> happened to the actor meanwhile. <!-- src: qb/src/qb/io/async/io.h:562 -->
 > This program supplies the precondition: `_should_reconnect` is cleared only by
 > `ClientActor::disconnect()`, which nothing here calls, so when `InputActor` pushes
 > `qb::KillEvent` the actor would be destroyed with a five-second timer still holding `this`. An
