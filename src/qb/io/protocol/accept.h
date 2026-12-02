@@ -25,6 +25,7 @@
 #ifndef QB_IO_ASYNC_PROTOCOL_ACCEPT_H
 #define QB_IO_ASYNC_PROTOCOL_ACCEPT_H
 #include "../async/protocol.h"
+#include "../async/teardown.h" /* detail::log_handler_exception (Huly QB-1283) */
 
 namespace qb::io::protocol {
 
@@ -88,10 +89,24 @@ public:
      *
      * @param size Ignored parameter (required by `AProtocol` interface, but its value is not used here
      *             as `getMessageSize()` for this protocol effectively returns a boolean status).
+     * @details The message of an acceptor is ONE connection, so what its handler throws -- a server's session that
+     *          could not be made, say -- is contained HERE (Huly QB-1283), not by the read loop,
+     *          which would end the acceptor: one bad connection would leave the server deaf. Logged, and the acceptor
+     *          goes on listening.
+     *
+     *          A connection the handler did not take -- it threw first, or it returned without moving the socket -- is
+     *          closed here: the read loop's `flush()` after this only forgets the accepted socket's descriptor
+     *          (`release_handle()`), which then leaked, open, for the life of the process.
      */
     void
     onMessage(std::size_t /*size*/) noexcept final { // size is unused
-        this->_io.on(std::move(this->_io.getAccepted()));
+        try {
+            this->_io.on(std::move(this->_io.getAccepted()));
+        } catch (...) {
+            async::detail::log_handler_exception("an acceptor's on(socket)", "the acceptor goes on");
+        }
+        if (auto &accepted = this->_io.getAccepted(); accepted.is_open()) [[unlikely]]
+            accepted.close();
     }
 
     /**

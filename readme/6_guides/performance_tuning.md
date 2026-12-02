@@ -155,7 +155,7 @@ For testing, benchmarking, or debugging a backend-specific issue, force a backen
 QB_EV_BACKEND=epoll   ./my_app      # select | poll | epoll | kqueue | iouring | linuxaio | auto
 ```
 
-Selection is safe: an unknown name, a backend not compiled in, or one that fails to initialise at runtime (e.g. `io_uring` blocked by a container's seccomp policy) all degrade to `auto` with a one-line log notice — never a crash. `io_uring` and `linuxaio` are compiled on Linux but **not** auto-selected (they are not faster than `epoll` for readiness-driven loops); force them explicitly to evaluate them.
+Selection is safe: an unknown name, a backend not compiled in, or one that fails to initialise at runtime (e.g. `io_uring` blocked by a container's seccomp policy) all degrade to `auto` with a one-line log notice — never a crash. `io_uring` is compiled on Linux, `linuxaio` only with `-DQB_EV_USE_LINUXAIO=ON` (off by default); neither is auto-selected (they are not faster than `epoll` for readiness-driven loops); force them explicitly to evaluate them.
 
 To find the best backend on a given machine, run the cross-backend stress benchmark — it sweeps every compiled backend in one run and prints a side-by-side comparison (build with `-DQB_BUILD_BENCHMARKS=ON`):
 
@@ -253,7 +253,7 @@ Both flags apply to the Release configuration. A Debug build is not a meaningful
 ## Pitfalls
 
 - **Blocking inside a handler stalls the whole core.** A long computation, a synchronous I/O call, or a wait on a mutex or condition variable inside `on(Event&)` or `on(qb::LoopEvent const&)` freezes every actor on that `VirtualCore`.
-  The `callback` overloads run inline or later on the current loop; neither offloads blocking work. <!-- src: qb/src/qb/io/async/io.h:436-472 -->
+  The `callback` overloads run inline or later on the current loop; neither offloads blocking work. <!-- src: qb/src/qb/io/async/io.h:510-546 -->
   Use a non-blocking API, `co_await ctx.offload(fn, copied_values...)` from an actor coroutine, or a dedicated worker actor on another core that sends a result event back. <!-- src: qb/src/qb/core/Actor.h:2378-2408 -->
 - **Configuring after `start()`.** Affinity, latency, and placement are pre-start only. `Main::core(id)` throws once the engine is running.
 - **Touching a core you do not populate.** `Main::core(n)` registers core `n`; if no actor lands there, that worker fails to start, logging `... Started with 0 Actor` and reporting `VirtualCore::Error::NoActor`. Configure latency and affinity inside the same loop that places actors.
