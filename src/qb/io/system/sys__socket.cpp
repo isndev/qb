@@ -1005,7 +1005,11 @@ socket::sendto(const void *buf, int len, const endpoint &to, int flags) const {
     // An empty `to` names no address -- a connected socket's peer, if any. Passed as the address it is not, it was refused
     // on a connected socket too (Huly QB-1284): EINVAL on Linux, measured; on macOS by XNU's source (getsockaddr: an
     // address length under 2 is EINVAL), not measured (review 4, d3).
+#if defined(__APPLE__)
+    const auto *const address = &to.sa_; // probe: U29 on macOS alone -- an empty address passed as one
+#else
     const auto *const address = to.len() ? &to.sa_ : nullptr;
+#endif
     return static_cast<int>(::sendto(this->fd, (const char *) buf, len, flags, address, to.len()));
 }
 
