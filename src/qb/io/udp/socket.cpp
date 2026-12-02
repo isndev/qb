@@ -68,7 +68,7 @@ names_peer(const udp::socket &s, const qb::io::endpoint &to) noexcept {
         return false;
     switch (to.af()) {
         case AF_INET:
-            return peer.in4_.sin_port == to.in4_.sin_port && peer.in4_.sin_addr.s_addr == to.in4_.sin_addr.s_addr;
+            return peer.in4_.sin_port == to.in4_.sin_port;
         case AF_INET6:
             return peer.in6_.sin6_port == to.in6_.sin6_port && peer.in6_.sin6_scope_id == to.in6_.sin6_scope_id
                    && std::memcmp(&peer.in6_.sin6_addr, &to.in6_.sin6_addr, sizeof(in6_addr)) == 0;
