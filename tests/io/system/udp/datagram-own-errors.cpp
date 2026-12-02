@@ -1026,7 +1026,7 @@ TEST(UdpDatagramOwnErrors, MeasureMacOsWritabilityForAFullConnectedAfUnixPeer) {
                     pair ? "a socket pair's end" : "a socket connected one way", sent, refusal, fired, refused, refused_errno, taken,
                     static_cast<ssize_t>(read_one), told, static_cast<ssize_t>(after), after < 0 ? errno : 0);
     }
-    SUCCEED();
+    ADD_FAILURE() << "PROBE ONLY: fails so that ctest prints the MEASURE lines";
 }
 #endif
 

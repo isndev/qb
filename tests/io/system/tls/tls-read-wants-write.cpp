@@ -1247,6 +1247,9 @@ TEST_F(TlsReadWantsWrite, AnOutputObjectCompletesAHandshakeWhoseFlightItsSocketC
 // io<>'s write that took nothing while the first handshake waits for the peer (`tls_took_nothing()`) -- called it under
 // `noexcept`: a throw terminated the process. Each now ends the object with `handler_error`, as every other frame does.
 
+// PROBE ONLY (never merged): the binary repeated, shuffled -- the macOS census red named if it comes back
+static const bool qb_probe_repeat = (GTEST_FLAG_SET(repeat, 10), true);
+
 TEST_F(TlsReadWantsWrite, AnOutputObjectWhosePendingWriteThrowsWhileItsWriteWaitsForThePeerEnds) {
     RawContext                 context{RawContext::role::client};
     RawPeer                    peer{context, RawContext::role::client};
