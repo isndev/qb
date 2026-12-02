@@ -38,7 +38,7 @@ qb adds owners for the resources it introduces. The key invariant for every one 
 | TLS listener | `qb::io::tcp::ssl::listener` | `src/qb/io/tcp/ssl/listener.h` | Move-only; **takes ownership of the `SSL_CTX`** you pass to `init()` — it is transferred into the listener's value-semantic, reference-counted `qb::io::ssl::Context` member, which frees it when the last copy (and the last `SSL` minted from it) is gone. Not a `std::unique_ptr`. |
 
 <!-- src: src/qb/io/system/file.h:78-79 (copy deleted), :85 (move ctor), :91 (move assign), :99 (~file) -->
-<!-- src: src/qb/io/system/sys__socket.h:882,890,904,910 (copy deleted / move kept), :925 (~socket) -->
+<!-- src: src/qb/io/system/sys__socket.h:884,892,906,912 (copy deleted / move kept), :927 (~socket) -->
 <!-- src: src/qb/io/tcp/socket.h:99 (copy deleted), :104 (move ctor), :110 (move assign) -->
 <!-- src: src/qb/io/tcp/ssl/socket.h:362 (_ssl_handle unique_ptr); src/qb/io/tcp/ssl/listener.h:45 (listener _ctx is a value-semantic qb::io::ssl::Context, NOT a unique_ptr) -->
 
@@ -172,7 +172,7 @@ If the parent needs its referenced children gone when it stops, it must send eac
 The transport-based server pattern below is the common case, and the suite itself uses the value-semantic form: the context is passed straight into the transport's listener, which shares it with every accepted connection.
 
 ```cpp
-// src: qb/tests/io/system/session/text-session-loopback.cpp:285
+// src: qb/tests/io/system/session/text-session-loopback.cpp:287
 #include <qb/io/tcp/ssl/socket.h>
 #include <qb/io/tcp/ssl/listener.h>
 
@@ -201,7 +201,7 @@ Two further facts shape correct TLS lifetime management:
 
 ### `qb::io::use<>` ties transport lifetime to the actor
 
-When an actor inherits from a `qb::io::use<>` base (for example `qb::io::use<MyClient>::tcp::client<>`), the networking transport — which owns the socket — is a subobject of that base. Its lifetime is therefore the actor's lifetime: when the actor is destroyed, the base subobject is destroyed, the transport's socket destructor runs, and the descriptor is closed. You do not manage the socket directly. `disconnect()` aborts pending I/O and schedules disposal; it does not flush an application-level goodbye. For a drain, request `close_after_deliver()`, keep the actor and loop alive until delivery completes, then terminate. A peer acknowledgement, when the protocol requires one, is a separate handshake. (`src/qb/io/async.h:77`, `src/qb/io/async/io.h:1477-1478,3543-3585,3922-3949`)
+When an actor inherits from a `qb::io::use<>` base (for example `qb::io::use<MyClient>::tcp::client<>`), the networking transport — which owns the socket — is a subobject of that base. Its lifetime is therefore the actor's lifetime: when the actor is destroyed, the base subobject is destroyed, the transport's socket destructor runs, and the descriptor is closed. You do not manage the socket directly. `disconnect()` aborts pending I/O and schedules disposal; it does not flush an application-level goodbye. For a drain, request `close_after_deliver()`, keep the actor and loop alive until delivery completes, then terminate. A peer acknowledgement, when the protocol requires one, is a separate handshake. (`src/qb/io/async.h:77`, `src/qb/io/async/io.h:1582-1583,3688-3730,4094-4125`)
 
 See [Networking with qb-io](../3_qb_io/README.md) for the transport hierarchy.
 
