@@ -31,6 +31,10 @@
 #include <cstring>
 #if !defined(_WIN32)
 #include <net/if.h>
+#include <sys/ioctl.h>
+#endif
+#if defined(__linux__)
+#include <linux/sockios.h> // SIOCOUTQ
 #endif
 
 namespace qb::io::udp {
@@ -245,6 +249,23 @@ socket::write(const void *data, std::size_t len, qb::io::endpoint const &to) con
 #endif
     return ret;
 }
+
+#if !defined(_WIN32)
+bool
+socket::would_block_for_its_destination(qb::io::endpoint const &to) const noexcept {
+#if defined(__linux__)
+    int       charged = 0, whole = 0;
+    socklen_t size = sizeof(whole);
+    if (::ioctl(native_handle(), SIOCOUTQ, &charged) == 0 && ::getsockopt(native_handle(), SOL_SOCKET, SO_SNDBUF, &whole, &size) == 0
+        && charged >= whole)
+        return false;              // its own buffer, filled by what no receiver has read yet: waited for
+    return !names_peer(*this, to); // its connected peer: waited for, the kernel wakes this socket as that peer reads
+#else
+    static_cast<void>(to);
+    return true;
+#endif
+}
+#endif
 
 int
 socket::set_buffer_size(std::size_t size) noexcept {

@@ -48,9 +48,10 @@ static constexpr int ErrBufferLimitExceeded = -2;
  *          send (`ECONNREFUSED` and its kin) --, or sent from an address no endpoint holds (`ENAMETOOLONG`: an AF_UNIX
  *          path past `sun_path`, which XNU binds). `transport::udp::write()` returns it for the
  *          datagram at the head of its queue that the system refused for itself -- its size, its destination, the
- *          network it goes through; on POSIX, an AF_UNIX destination that does not read, its queue full --, which it
- *          has retired. Read or write again: the async components do, at the next readiness, and never end the object
- *          for it.
+ *          network it goes through; on POSIX, an AF_UNIX destination whose queue is full, at its first refusal (on
+ *          Linux never the socket's own buffer nor the peer it is connected to, both waited for) --, which it has
+ *          retired. Read or write again: the async components do, at the next readiness, and never end the object for
+ *          it.
  */
 static constexpr int ErrDatagramDropped = -3;
 

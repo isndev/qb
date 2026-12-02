@@ -1041,6 +1041,12 @@ socket::recvfrom(void *buf, int len, endpoint &from, int flags) const {
         }
         return n;
     }
+    if (held == 0) [[unlikely]] {
+        // No address reported -- an AF_UNIX sender bound to nothing, on Linux --: the kernel wrote none, and the endpoint
+        // is emptied, never left holding the previous sender's family and path under a length of 0 (review 5, d3).
+        from.zeroset();
+        return n;
+    }
     from.len(held);
     return n;
 }

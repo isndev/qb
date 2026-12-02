@@ -229,6 +229,21 @@ public:
      */
     int write(const void *data, std::size_t len, qb::io::endpoint const &to) const noexcept;
 
+#ifndef _WIN32
+    /**
+     * @brief Whether a send to `to` this socket was just refused with a would-block concerns `to` alone -- an AF_UNIX
+     *        destination whose queue is full --, never this socket's own buffer nor the peer it is connected to.
+     * @details Linux refuses a send for the socket's own buffer only once what it has sent that no receiver has read
+     *          yet -- it stays charged to the sender -- fills that buffer (`SIOCOUTQ` against `SO_SNDBUF`), and for a
+     *          full destination below it; it reports the socket writable only under a quarter of it, so writability
+     *          tells neither apart. The peer this socket is connected to is waited for: the kernel wakes the sender as
+     *          that peer reads. Elsewhere true: macOS and the BSDs answer a full destination `ENOBUFS`, a would-block
+     *          being the socket's own buffer. Two or three system calls, on the path of a refused send alone (Huly
+     *          QB-1284, review 5).
+     */
+    [[nodiscard]] bool would_block_for_its_destination(qb::io::endpoint const &to) const noexcept;
+#endif
+
     /**
      * @brief Set the socket's send and receive buffer sizes (SO_SNDBUF, SO_RCVBUF).
      * @param size The desired buffer size in bytes for both send and receive buffers.

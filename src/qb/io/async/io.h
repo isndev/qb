@@ -95,6 +95,28 @@ drop_datagram_on_handler_exception(Component &component, IProtocol &protocol) no
 }
 
 /**
+ * @brief A datagram object whose queue's head is named to an AF_UNIX destination writes on in the same pass (Huly
+ *        QB-1284, review 5 M1): Linux reports an AF_UNIX datagram socket writable only under a quarter of its send
+ *        buffer charged -- what its peers have not read yet stays charged to it --, while its sends succeed up to the
+ *        whole, and a writability that a peer that does not read withholds never comes.
+ * @details `written` is the pass's first write's answer, counted here into `bytes` with every one after it but the
+ *          last, whose answer is returned for the caller's own handling: a datagram written, nothing left, a
+ *          would-block kept, an error. 64 datagrams a pass at most, so that the object's reads and its other watchers
+ *          are served between them.
+ */
+template <typename Transport>
+QB_NOINLINE QB_COLD int
+write_on(Transport &transport, int written, std::size_t &bytes) noexcept {
+    for (int left = 64; left > 0 && written >= 0 && transport.head_writes_on(); --left) {
+        bytes += static_cast<std::size_t>(written);
+        written = transport.write();
+        if (written == qb::io::ErrDatagramDropped)
+            written = 0;
+    }
+    return written;
+}
+
+/**
  * @brief An object whose `with_timeout` timer is one of an io object's handlers: its io base has a `disconnect(int)`
  *        (`input<>`, `output<>`, `io<>`, `buffered_io<>`). What its `on(event::timer&)` throws is contained there and
  *        does to it what its data path's handlers' does (Huly QB-1283): a connection whose inactivity handler stopped
@@ -2531,6 +2553,10 @@ private:
                     // nothing, and the queue goes on.
                     if (unlikely(ret == qb::io::ErrDatagramDropped))
                         ret = 0;
+                    if constexpr (requires { Derived.head_writes_on(); }) {
+                        if (unlikely(ret >= 0 && Derived.head_writes_on())) // an AF_UNIX destination's head: written on
+                            ret = detail::write_on(Derived, ret, _bytes_written);
+                    }
                 }
                 // A TLS write that took nothing is looked at here too, in the same test (Huly QB-1270).
                 if (unlikely(ret < (detail::tls_io<_Derived> ? 1 : 0))) {
@@ -4082,6 +4108,10 @@ private:
             // other peer for one that could not be reached.
             if (unlikely(raw_ret == qb::io::ErrDatagramDropped))
                 raw_ret = 0;
+            if constexpr (requires { Derived.head_writes_on(); }) {
+                if (unlikely(raw_ret >= 0 && Derived.head_writes_on())) // an AF_UNIX destination's head: written on
+                    raw_ret = detail::write_on(Derived, raw_ret, _bytes_written);
+            }
         }
         if constexpr (detail::tls_io<_Derived>) {
             if (unlikely(_tls_held) && raw_ret > 0)

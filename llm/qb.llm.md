@@ -451,7 +451,9 @@ Inherit a CRTP helper to get a transport, in/out buffers, and protocol wiring. D
   carries whole frames: what the protocol leaves of one is reported as `event::pending_read`, then dropped (since 3.3).
   What concerns ONE datagram never ends the object: a datagram a read cannot keep whole (past 65527 octets, or past the
   room under the read cap), a send its destination refuses, an answer to an AF_UNIX peer that does not read (its queue
-  full: dropped, never retried for ever ahead of every other answer), the report of an earlier send (a Windows ICMP
+  full: dropped at its first refusal -- a burst past the queue to a peer that has not read loses the rest, the peer a
+  Linux socket is connected to and its own buffer full waited for --, never retried for ever ahead of every other
+  answer), the report of an earlier send (a Windows ICMP
   report, a connected POSIX socket's), a sender whose address no endpoint holds -- that datagram is dropped and counted
   (`dropped_reads()` / `dropped_writes()`), and the object reads and sends on (since 3.4, Huly QB-1284).
 - QUIC/HTTP3: `qb::io::use<T>::quic::{client,server,io_handler}` (needs `QB_HAS_QUIC`).

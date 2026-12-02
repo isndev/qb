@@ -369,8 +369,8 @@ private:
         // ENOPROTOOPT, EPROTO and ENONET: the hard ICMP reports of an earlier datagram that Linux delivers to a
         // connected socket, met by its next send as its next read would meet them (review 4, m4). EPIPE is not one:
         // this socket's own shutdown answers it as an AF_UNIX peer's does, told apart by nothing. A would-block and
-        // ENOBUFS are not either -- the socket's own buffer, retried -- but for an AF_UNIX destination that does not
-        // read: `refused_by_an_af_unix_destination()`.
+        // ENOBUFS are not either -- the socket's own buffer, or an allocation, retried -- but for an AF_UNIX destination
+        // whose queue is full: `refused_by_an_af_unix_destination()`.
         switch (error) {
             case EMSGSIZE:
             case EHOSTUNREACH:
@@ -417,8 +417,10 @@ private:
     /// refusal), which the read that answered it consumed; or a security module's refusal of every read, which no read
     /// consumes -- dropped as a report, the socket stayed readable and the loop came back for ever. One peek that does
     /// not wait tells: refused again, the error is the socket's, and the object ends as it did before; anything else --
-    /// a datagram, a read that would block -- and the report is gone (review 4, m4). A second report met by the peek is
-    /// told apart by nothing: the object ends. The system error is left at EACCES either way.
+    /// a datagram, a read that would block -- and the report is gone (review 4, m4). A second EACCES report met by the
+    /// peek is told apart by nothing: the object ends. Another report of the read list the peek met -- Linux hands a
+    /// pending one to any read, a peek's too, before its queue -- was consumed by it: dropped, and counted (review 5,
+    /// d1). The system error is left at EACCES either way.
 #ifdef _WIN32
     [[nodiscard]] static constexpr bool
     refused_for_every_read() noexcept {
@@ -429,11 +431,13 @@ private:
     refused_for_every_read() noexcept {
         if (qb::io::socket::get_last_errno() != EACCES)
             return false;
-        char       octet;
-        const bool again = qb::io::socket::recv(transport().native_handle(), &octet, 1, MSG_PEEK | MSG_DONTWAIT) < 0
-                           && qb::io::socket::get_last_errno() == EACCES;
+        char      octet;
+        const int peeked = qb::io::socket::recv(transport().native_handle(), &octet, 1, MSG_PEEK | MSG_DONTWAIT);
+        const int error  = peeked < 0 ? qb::io::socket::get_last_errno() : 0;
+        if (peeked < 0 && error != EACCES && a_datagrams_own_read_error(error))
+            ++_dropped_reads; // a second report, the peek's
         qb::io::socket::set_last_errno(EACCES);
-        return again;
+        return peeked < 0 && error == EACCES;
     }
 #endif
 
@@ -463,26 +467,29 @@ private:
 #ifndef _WIN32
     /// A send refused for the datagram at the head of the queue, NAMED to an AF_UNIX destination: when the refusal is
     /// that destination's full queue -- a peer that does not read --, it concerns that destination alone (Huly QB-1284,
-    /// review 4). Linux answers a would-block, and the sender stays writable -- its own buffer has room --, so the loop
-    /// retried at once, for ever, and every datagram queued behind waited; XNU and the BSDs answer ENOBUFS, retried the
-    /// same. ENOBUFS, or a would-block while this socket IS writable: the datagram is retired, dropped and counted, the
-    /// system error left as the send's. A would-block while it is not writable is this socket's own buffer: `ret` is
-    /// returned, the datagram kept and waited for. (A buffer that empties between the send and that test drops one
-    /// datagram a retry would have sent: a datagram transport's loss.) Never asked for a connected socket's unnamed
-    /// datagram: Linux's writability follows the peer there. A full queue is a full queue: a peer that reads slower
-    /// than it is written to loses what its queue cannot take, where the retry waited for it -- as a UDP peer does.
+    /// reviews 4 and 5). The retry came back at once, for ever, and every datagram queued behind waited. Linux answers a
+    /// full destination with a would-block, and its own buffer the same: `udp::socket::would_block_for_its_destination()`
+    /// tells them apart by what is charged to this socket, never by its writability -- reported only under a quarter of
+    /// its buffer charged while its sends succeed up to the whole (review 5, M1) --, and waits for the peer this socket
+    /// is connected to, whose reads the kernel wakes it for (M2); `ENOBUFS` is an allocation there, kept. XNU and the
+    /// BSDs answer a full destination `ENOBUFS`. A destination's refusal: the datagram is retired, dropped and counted;
+    /// anything else: `ret`, the datagram kept and waited for. The send's error is left as it was either way. (An own
+    /// buffer that empties between the send and the test drops one datagram a retry would have sent: a datagram
+    /// transport's loss.) A full queue is a full queue: a peer that reads slower than it is written to loses what its
+    /// queue cannot take -- Linux holds net.unix.max_dgram_qlen + 1 datagrams at a socket not connected to the sender,
+    /// macOS 4096 octets --, as a UDP peer does, where the retry waited for it at a full core.
     QB_NOINLINE QB_COLD int
-    refused_by_an_af_unix_destination(std::size_t storage_size, int ret) noexcept {
+    refused_by_an_af_unix_destination(std::size_t storage_size, int ret, qb::io::endpoint const &to) noexcept {
         const int error = qb::io::socket::get_last_errno();
-        if (error != ENOBUFS) {
-            if (error != EAGAIN && error != EWOULDBLOCK)
-                return ret;
-            pollfd     own{transport().native_handle(), POLLOUT, 0};
-            const bool writable = ::poll(&own, 1, 0) > 0 && (own.revents & POLLOUT) != 0;
-            qb::io::socket::set_last_errno(error);
-            if (!writable)
-                return ret;
-        }
+#if defined(__linux__)
+        const bool its_destination = (error == EAGAIN || error == EWOULDBLOCK) && transport().would_block_for_its_destination(to);
+#else
+        static_cast<void>(to);
+        const bool its_destination = error == ENOBUFS;
+#endif
+        qb::io::socket::set_last_errno(error);
+        if (!its_destination)
+            return ret;
         retire_head(storage_size);
         ++_dropped_writes;
         return ErrDatagramDropped;
@@ -512,6 +519,26 @@ public:
     [[nodiscard]] std::size_t
     dropped_writes() const noexcept {
         return _dropped_writes;
+    }
+
+    /**
+     * @brief Whether the datagram at the head of the queue is named to an AF_UNIX destination: the async layer writes
+     *        on in the same pass then (Huly QB-1284, review 5 M1).
+     * @details Linux reports an AF_UNIX datagram socket writable only under a quarter of its send buffer charged --
+     *          what its peers have not read yet stays charged to it --, while its sends succeed up to the whole: a
+     *          writability that a peer that does not read withholds would never come, and the datagrams queued for the
+     *          others waited for it. False on Windows and for every other family: one datagram a pass, as before.
+     */
+    [[nodiscard]] bool
+    head_writes_on() const noexcept {
+#ifndef _WIN32
+        if (!_out_buffer.size())
+            return false;
+        auto const &msg = *reinterpret_cast<pushed_message const *>(_out_buffer.begin());
+        return msg.ident.af() == AF_UNIX && msg.ident.len() != 0;
+#else
+        return false;
+#endif
     }
 
     /**
@@ -629,12 +656,17 @@ public:
      *          queue goes on (Huly QB-1284: one unreachable peer ended the object that serves every peer).
      *
      *          So is, on POSIX, a datagram NAMED to an AF_UNIX destination whose queue is full -- a peer that does not
-     *          read. Linux answers a would-block while this socket stays writable, XNU and the BSDs `ENOBUFS`: retried,
-     *          the send came back at once, for ever, and every datagram queued behind it waited. It is retired, dropped
-     *          and counted the same, the system error left as the send's. A would-block while the socket is not
-     *          writable is its own buffer's: that datagram is kept, and waited for, as any transient error's. A peer
-     *          that reads, but slower than it is written to, loses what its queue cannot take, as a UDP peer does: the
-     *          transport no longer waits for it.
+     *          read: the send came back at once, for ever, and every datagram queued behind it waited. Linux answers
+     *          it with a would-block, as it answers this socket's own buffer full -- told apart by what is charged to
+     *          the socket (`udp::socket::would_block_for_its_destination()`) --, XNU and the BSDs with `ENOBUFS`. It is
+     *          retired, dropped and counted the same, the system error left as the send's. This socket's own buffer
+     *          full, and on Linux the peer it is connected to, are waited for, as any transient error: that datagram is
+     *          kept. A peer that reads, but slower than it is written to, loses what its queue cannot take, as a UDP peer
+     *          does -- Linux holds `net.unix.max_dgram_qlen` + 1 datagrams at a socket not connected to the sender, 11
+     *          by default, macOS 4096 octets: the transport no longer waits for it. What its peers have not read stays
+     *          charged to this socket: once that fills its send buffer, every send waits, without spinning, until they
+     *          read; and from a quarter of it Linux reports the socket unwritable, so a head named to an AF_UNIX
+     *          destination writes on in the same pass (`head_writes_on()`), 64 datagrams at most.
      *
      *          A datagram whose size would exceed `io::udp::socket::MaxDatagramSize`
      *          is rejected (the append is rolled back and `EMSGSIZE` is reported by
@@ -692,7 +724,7 @@ public:
 #ifndef _WIN32
         // A would-block or an ENOBUFS answered for an AF_UNIX destination that does not read is that datagram's too.
         if (msg.ident.af() == AF_UNIX && msg.ident.len() != 0)
-            return refused_by_an_af_unix_destination(msg.storage_size, ret);
+            return refused_by_an_af_unix_destination(msg.storage_size, ret, msg.ident);
 #endif
         return ret;
     }
