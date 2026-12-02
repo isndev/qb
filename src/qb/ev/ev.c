@@ -3289,8 +3289,6 @@ fd_kill(EV_P_ int fd) {
         ev_io_stop(EV_A_ w);
         ev_feed_event(EV_A_(W) w, EV_ERROR | EV_READ | EV_WRITE);
     }
-
-    fd_change(EV_A_ fd, EV__IOFDSET | EV_ANFD_REIFY);
 }
 
 /* check whether the given fd is actually valid, for error recovery */
