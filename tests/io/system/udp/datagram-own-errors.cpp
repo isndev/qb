@@ -996,7 +996,9 @@ TEST(UdpDatagramOwnErrors, AnAfUnixObjectConnectedToAFullPeerDropsOnMacOsNeverSp
             qb::io::transport::udp &datagrams = writer; // its queue: publish() without a destination, the connected peer
             writer.transport()                = qb::io::udp::socket(std::move(generic));
             ASSERT_EQ(writer.transport().set_nonblocking(true), 0);
-            const std::string chunk(512, 'm');
+            // filled with datagrams of the size of the one asserted: XNU counts what a datagram takes of the peer's buffer,
+            // and a 4-octet one still fits where 512 octets were refused (the first run of this case, macOS)
+            const std::string chunk(4, 'm');
             int               sent = 0;
             while (sent < 10000
                    && ::send(writer.transport().native_handle(), chunk.data(), chunk.size(), 0) == static_cast<ssize_t>(chunk.size()))
@@ -1019,6 +1021,7 @@ TEST(UdpDatagramOwnErrors, AnAfUnixObjectConnectedToAFullPeerDropsOnMacOsNeverSp
             char buffer[1024];
             ASSERT_EQ(::recv(peer, buffer, sizeof(buffer), 0), static_cast<ssize_t>(chunk.size())); // the peer reads one
             ASSERT_NE(datagrams.publish("next", 4), nullptr);
+            writer.ready_to_write(); // the transport's publish queues it; the object is told to write, as its own publish would
             EXPECT_TRUE(pump_until([&] { return writer.pendingWrite() == 0u || writer.disconnected_events > 0; }, 2000ms))
                 << "the object did not go on once its peer read";
             std::vector<std::string> got;
