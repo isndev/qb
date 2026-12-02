@@ -29,6 +29,7 @@
 #include <cerrno>
 #include <cstring>
 #include <limits>
+#include <qb/utility/branch_hints.h>
 #include <qb/utility/functional.h>
 #include "../stream.h"
 #include "../udp/socket.h"
@@ -243,9 +244,12 @@ public:
     friend ProxyOut;
 
 private:
-    ProxyOut      _out{*this};    /**< Output proxy for stream-like sending. */
-    udp::identity _remote_source; /**< Source `udp::identity` of the last received datagram. */
-    udp::identity _remote_dest;   /**< Destination `udp::identity` for outgoing datagrams when using the `_out` proxy. */
+    ProxyOut         _out{*this};         /**< Output proxy for stream-like sending. */
+    udp::identity    _remote_source;      /**< Source `udp::identity` of the last datagram delivered. */
+    udp::identity    _remote_dest;        /**< Destination `udp::identity` for outgoing datagrams when using the `_out` proxy. */
+    qb::io::endpoint _datagram_source;    /**< What a read's `recvfrom` names: the source once its datagram is delivered. */
+    std::size_t      _dropped_reads  = 0; /**< Datagrams a read took off the socket and dropped (`dropped_reads()`). */
+    std::size_t      _dropped_writes = 0; /**< Datagrams a write retired, refused for themselves (`dropped_writes()`). */
 
     /**
      * @struct pushed_message
@@ -294,11 +298,227 @@ private:
 
     std::size_t _last_pushed_offset = kNoPendingMessage;
 
+    /// What a read takes: one octet past the largest UDP payload, so that a longer datagram -- an AF_UNIX one, or an IPv6
+    /// jumbogram, which recvfrom truncates to the buffer on POSIX -- reads that octet too and is told apart (Huly QB-1284).
+    static constexpr std::size_t kReadSize = io::udp::socket::MaxReceivedDatagramSize + 1u;
+
+    /// What a read reports of ONE datagram, never of the socket: on Windows, one longer than the buffer (WSAEMSGSIZE:
+    /// truncated and gone) and the ICMP reports of an earlier send -- a port unreachable (WSAECONNRESET) and a time to
+    /// live expired (WSAENETRESET), which `udp::socket` turns off but a socket made elsewhere may still deliver. POSIX
+    /// reports an earlier send's ICMP only on a CONNECTED socket -- one converted from an `io::socket`: a port
+    /// unreachable (ECONNREFUSED), a host or network unreachable or down, a path's MTU (EMSGSIZE), and the other hard
+    /// reports Linux delivers there -- a protocol unreachable (ENOPROTOOPT), a host isolated (ENONET), a parameter
+    /// problem (EPROTO); over IPv6, a destination administratively prohibited, a policy's or a reject route's refusal
+    /// (EACCES) --; the read that answers it consumes it (Huly QB-1284; review 4 m4: these four ended the object).
+    /// EACCES is also what a security module answers EVERY read with, which no read consumes:
+    /// `refused_for_every_read()` tells the two apart. ENAMETOOLONG is `socket::recvfrom()`'s own answer: a datagram
+    /// whose sender no endpoint holds, taken off the socket (review 4, d1). Not IP_RECVERR's: its reports stay on the
+    /// error queue, which only its owner drains (MSG_ERRQUEUE), and readiness would come back for ever. A connected
+    /// AF_UNIX socket whose peer closed: macOS reads ECONNRESET -- its one peer gone, the object ends --; Linux reads
+    /// nothing, and the next sends answer ECONNREFUSED, then ENOTCONN: dropped.
+    [[nodiscard]] static constexpr bool
+    a_datagrams_own_read_error(int error) noexcept {
+#ifdef _WIN32
+        return error == WSAEMSGSIZE || error == WSAECONNRESET || error == WSAENETRESET;
+#else
+#ifdef ENONET
+        if (error == ENONET) // Linux's alone
+            return true;
+#endif
+        return error == ECONNREFUSED || error == EHOSTUNREACH || error == ENETUNREACH || error == EHOSTDOWN || error == ENETDOWN
+               || error == EMSGSIZE || error == ENOPROTOOPT || error == EPROTO || error == EACCES || error == ENAMETOOLONG;
+#endif
+    }
+
+    /// What a send refuses for ONE datagram, never for the socket: its size; its destination -- unreachable, down, an
+    /// address this socket cannot use or of another family, refused by a policy (broadcast, a firewall); the network it
+    /// goes through; an ICMP report of an earlier datagram. That datagram is dropped as a network drops one, and the queue
+    /// goes on (Huly QB-1284: one unreachable peer ended the object that serves every peer). A failure of the socket
+    /// itself -- closed (EBADF, WSAENOTSOCK), shut down (EPIPE, WSAESHUTDOWN), out of memory -- is none of them.
+    [[nodiscard]] static constexpr bool
+    a_datagrams_own_send_error(int error) noexcept {
+#ifdef _WIN32
+        // WSAEINVAL is not one: sendto() reports it for its flags. WSAEFAULT is: a destination shorter than this socket's
+        // family (an IPv4 one on an IPv6 socket), the buffer being the queue's. No destination, on an unconnected socket:
+        // WSAENOTCONN, WSAEDESTADDRREQ or WSAEFAULT (MSDN names all three; which one, unmeasured) -- each listed.
+        switch (error) {
+            case WSAEMSGSIZE:
+            case WSAEHOSTUNREACH:
+            case WSAENETUNREACH:
+            case WSAEHOSTDOWN:
+            case WSAEADDRNOTAVAIL:
+            case WSAEAFNOSUPPORT:
+            case WSAEDESTADDRREQ:
+            case WSAEACCES:
+            case WSAEFAULT:
+            case WSAECONNRESET:
+            case WSAENETRESET:
+            case WSAENOTCONN:
+                return true;
+            default:
+                return false;
+        }
+#else
+        // EINVAL is one: with this transport's flags, sendto() reports it for the destination (a length or a family
+        // this socket does not take, a port 0). EPERM is a firewall's refusal (netfilter). An AF_UNIX destination that
+        // is gone answers ENOENT (its path removed) or ECONNREFUSED (no socket bound there any more; on IP, an ICMP
+        // report), ENOTDIR, ELOOP, ENAMETOOLONG and EPROTOTYPE one that never was a datagram socket's -- the peer that
+        // sent the last datagram exited, say -- and ENOTCONN or EDESTADDRREQ no destination at all (an AF_UNIX sender
+        // that bound nothing, a reply target never set). EISCONN: a destination other than its peer named to a
+        // connected socket of macOS or a BSD (`udp::socket::write()` sends one named to that peer unnamed).
+        // ENOPROTOOPT, EPROTO and ENONET: the hard ICMP reports of an earlier datagram that Linux delivers to a
+        // connected socket, met by its next send as its next read would meet them (review 4, m4). EPIPE is not one:
+        // this socket's own shutdown answers it as an AF_UNIX peer's does, told apart by nothing. A would-block and
+        // ENOBUFS are not either -- the socket's own buffer, retried -- but for an AF_UNIX destination that does not
+        // read: `refused_by_an_af_unix_destination()`.
+        switch (error) {
+            case EMSGSIZE:
+            case EHOSTUNREACH:
+            case ENETUNREACH:
+            case EHOSTDOWN:
+            case ENETDOWN:
+            case EADDRNOTAVAIL:
+            case EAFNOSUPPORT:
+            case EINVAL:
+            case EDESTADDRREQ:
+            case EACCES:
+            case EPERM:
+            case ECONNREFUSED:
+            case ENOENT:
+            case ENOTDIR:
+            case ELOOP:
+            case ENAMETOOLONG:
+            case EPROTOTYPE:
+            case ENOTCONN:
+            case EISCONN:
+            case ENOPROTOOPT:
+            case EPROTO:
+#ifdef ENONET
+            case ENONET: // Linux's alone
+#endif
+                return true;
+            default:
+                return false;
+        }
+#endif
+    }
+
+    /// A datagram read whole, of `size` octets (already in the input buffer): its sender becomes the source and the reply
+    /// target.
+    int
+    delivered(int size) noexcept {
+        static_cast<qb::io::endpoint &>(_remote_source) = _datagram_source;
+        setDestination(_remote_source);
+        return size;
+    }
+
+    /// EACCES on a read is one of two things that only a second read tells apart: a connected socket's report of an
+    /// earlier send (Linux, over IPv6: a destination administratively prohibited, a policy's or a reject route's
+    /// refusal), which the read that answered it consumed; or a security module's refusal of every read, which no read
+    /// consumes -- dropped as a report, the socket stayed readable and the loop came back for ever. One peek that does
+    /// not wait tells: refused again, the error is the socket's, and the object ends as it did before; anything else --
+    /// a datagram, a read that would block -- and the report is gone (review 4, m4). A second report met by the peek is
+    /// told apart by nothing: the object ends. The system error is left at EACCES either way.
+#ifdef _WIN32
+    [[nodiscard]] static constexpr bool
+    refused_for_every_read() noexcept {
+        return false;
+    }
+#else
+    QB_NOINLINE QB_COLD bool
+    refused_for_every_read() noexcept {
+        if (qb::io::socket::get_last_errno() != EACCES)
+            return false;
+        char       octet;
+        const bool again = qb::io::socket::recv(transport().native_handle(), &octet, 1, MSG_PEEK | MSG_DONTWAIT) < 0
+                           && qb::io::socket::get_last_errno() == EACCES;
+        qb::io::socket::set_last_errno(EACCES);
+        return again;
+    }
+#endif
+
+    /// A read that delivers nothing: a datagram longer than what the read keeps -- the largest UDP payload, or the room
+    /// under the cap --, taken off the socket and dropped; or what the system reported, a datagram's own error dropped
+    /// with it. Neither the source nor the reply target moves.
+    QB_NOINLINE QB_COLD int
+    not_delivered(int ret) noexcept {
+        if (ret >= 0)
+            qb::io::socket::set_last_errno(EMSGSIZE);
+        else if (!a_datagrams_own_read_error(qb::io::socket::get_last_errno()) || refused_for_every_read())
+            return ret;
+        ++_dropped_reads;
+        return ErrDatagramDropped;
+    }
+
+    /// Retires the datagram at the head of the queue, sent or dropped. Only the cursor moves: this never relocates the
+    /// datagrams queued behind it -- see write().
+    void
+    retire_head(std::size_t storage_size) noexcept {
+        _out_buffer.free_front(storage_size);
+        if (!_out_buffer.size())
+            _out_buffer.reset();
+        _last_pushed_offset = kNoPendingMessage;
+    }
+
+#ifndef _WIN32
+    /// A send refused for the datagram at the head of the queue, NAMED to an AF_UNIX destination: when the refusal is
+    /// that destination's full queue -- a peer that does not read --, it concerns that destination alone (Huly QB-1284,
+    /// review 4). Linux answers a would-block, and the sender stays writable -- its own buffer has room --, so the loop
+    /// retried at once, for ever, and every datagram queued behind waited; XNU and the BSDs answer ENOBUFS, retried the
+    /// same. ENOBUFS, or a would-block while this socket IS writable: the datagram is retired, dropped and counted, the
+    /// system error left as the send's. A would-block while it is not writable is this socket's own buffer: `ret` is
+    /// returned, the datagram kept and waited for. (A buffer that empties between the send and that test drops one
+    /// datagram a retry would have sent: a datagram transport's loss.) Never asked for a connected socket's unnamed
+    /// datagram: Linux's writability follows the peer there. A full queue is a full queue: a peer that reads slower
+    /// than it is written to loses what its queue cannot take, where the retry waited for it -- as a UDP peer does.
+    QB_NOINLINE QB_COLD int
+    refused_by_an_af_unix_destination(std::size_t storage_size, int ret) noexcept {
+        const int error = qb::io::socket::get_last_errno();
+        if (error != ENOBUFS) {
+            if (error != EAGAIN && error != EWOULDBLOCK)
+                return ret;
+            pollfd     own{transport().native_handle(), POLLOUT, 0};
+            const bool writable = ::poll(&own, 1, 0) > 0 && (own.revents & POLLOUT) != 0;
+            qb::io::socket::set_last_errno(error);
+            if (!writable)
+                return ret;
+        }
+        retire_head(storage_size);
+        ++_dropped_writes;
+        return ErrDatagramDropped;
+    }
+#endif
+
 public:
+    /**
+     * @brief How many datagrams the reads of this transport took off the socket and dropped -- longer than what a read
+     *        keeps, or reported by the system for themselves (`ErrDatagramDropped`) -- since it was made.
+     * @details A drop is silent by design: UDP is lossy, and an object that serves every peer goes on. The count is what
+     *          tells it -- a rising one is a peer or a path to look at (Huly QB-1284). Read it on the thread that drives
+     *          the transport, as any of its state.
+     */
+    [[nodiscard]] std::size_t
+    dropped_reads() const noexcept {
+        return _dropped_reads;
+    }
+
+    /**
+     * @brief How many queued datagrams the system refused for themselves -- their size, their destination, the network
+     *        they go through -- and `write()` retired without sending, since this transport was made.
+     * @details An `event::eos` says the queue is empty: each datagram sent, or dropped and counted here. A count that
+     *          rises with every send is a socket-wide refusal (a firewall, a network down) the object does not end for
+     *          (Huly QB-1284). Read it on the thread that drives the transport.
+     */
+    [[nodiscard]] std::size_t
+    dropped_writes() const noexcept {
+        return _dropped_writes;
+    }
+
     /**
      * @brief Get the source `udp::identity` (endpoint) of the last successfully received datagram.
      * @return Constant reference to the source `udp::identity`.
-     * @note This is updated by the `read()` method upon successful reception of a datagram.
+     * @note This is updated by the `read()` method upon successful reception of a datagram -- never by a read that
+     *       delivers none: a datagram dropped, a read that would block (Huly QB-1284).
      */
     const udp::identity &
     getSource() const noexcept {
@@ -343,16 +563,26 @@ public:
     /**
      * @brief Read a single datagram from the UDP socket.
      * @return Number of bytes read on success (size of the datagram); 0 for a datagram of no octets, whose sender
-     *         still becomes the reply target. A negative value on error (what `recvfrom` answered) -- a read that
-     *         would block included, told apart by the system error, as for any socket.
+     *         still becomes the reply target. `ErrDatagramDropped` for a datagram taken off the socket and dropped
+     *         (below): the socket goes on, read again. Another negative value on error (what `recvfrom` answered) -- a
+     *         read that would block included, told apart by the system error, as for any socket.
      * @details Reads a datagram into the internal input buffer (`_in_buffer`).
      *          Upon successful read, `_remote_source` is updated with the sender's endpoint,
      *          and `setDestination(_remote_source)` is called to set this as the default reply-to target.
-     *          The maximum datagram size read is `io::udp::socket::MaxDatagramSize`.
-     * @note The input buffer never grows past `max_read_buffer_size()`. A datagram is kept whole or not at all: one
-     *       longer than the room left under the cap is taken off the socket and dropped, and the read answers
-     *       `ErrBufferLimitExceeded` with `EMSGSIZE` as the system error; with the buffer already past a cap set
-     *       under it, the read is refused before the socket is touched.
+     *          A read takes any UDP datagram whole: up to `io::udp::socket::MaxReceivedDatagramSize` octets, an IPv6
+     *          datagram's largest payload (Huly QB-1284: it took 65507, IPv4's, so an IPv6 datagram past them was
+     *          truncated on Linux and macOS and refused on Windows, where that refusal ended the UDP object).
+     * @note A datagram is kept whole or not at all, and the input buffer never grows past `max_read_buffer_size()`. A
+     *       datagram the read cannot keep is taken off the socket and dropped, the read answering `ErrDatagramDropped`:
+     *       one longer than the largest UDP payload -- only an AF_UNIX datagram or an IPv6 jumbogram can be -- or than
+     *       the room left under the cap (`EMSGSIZE` as the system error), and what the system reports of one datagram: on
+     *       Windows `WSAEMSGSIZE` and the ICMP reports `WSAECONNRESET` / `WSAENETRESET` of an earlier send, on POSIX a
+     *       connected socket's reports of an earlier send (`ECONNREFUSED`, unreachable, down, a path's `EMSGSIZE`, a
+     *       protocol unreachable, a parameter problem, an administrative refusal -- `EACCES`, unless a second read is
+     *       refused the same: a security module's refusal of every read is the socket's) and a datagram whose sender's
+     *       address no endpoint holds (`ENAMETOOLONG`: an AF_UNIX path past `sun_path`, which XNU binds). Neither
+     *       the source nor the reply target moves for it. With the buffer already past a cap set under it, the read is
+     *       refused before the socket is touched: `ErrBufferLimitExceeded`.
      */
     [[nodiscard]] int
     read() noexcept {
@@ -360,49 +590,51 @@ public:
             return ErrBufferLimitExceeded;
 
         const auto remaining = this->_max_read_buffer_size - _in_buffer.size();
-        if (remaining >= io::udp::socket::MaxDatagramSize) {
-            const auto ret =
-                transport().read(_in_buffer.allocate_back(io::udp::socket::MaxDatagramSize), io::udp::socket::MaxDatagramSize, _remote_source);
-            if (qb::likely(ret > 0)) {
-                _in_buffer.free_back(io::udp::socket::MaxDatagramSize - ret);
-                setDestination(_remote_source);
-            } else if (ret == 0) {
-                // Valid zero-length datagram: no payload to keep, but still
-                // update the reply target to this sender — otherwise a reply
-                // would be sent to the previously-seen peer.
-                _in_buffer.free_back(io::udp::socket::MaxDatagramSize);
-                setDestination(_remote_source);
-            } else {
-                _in_buffer.free_back(io::udp::socket::MaxDatagramSize);
+        if (remaining >= kReadSize) {
+            const auto ret = transport().read(_in_buffer.allocate_back(kReadSize), kReadSize, _datagram_source);
+            if (qb::likely(static_cast<std::size_t>(ret) < kReadSize)) { // a datagram read whole; an error casts past it
+                _in_buffer.free_back(kReadSize - static_cast<std::size_t>(ret));
+                return delivered(ret);
             }
-            return ret;
+            _in_buffer.free_back(kReadSize);
+            return not_delivered(ret);
         }
 
-        std::array<char, io::udp::socket::MaxDatagramSize> datagram;
-        const auto                                         ret = transport().read(datagram.data(), datagram.size(), _remote_source);
-        if (qb::likely(ret > 0 && static_cast<std::size_t>(ret) <= remaining)) {
-            std::memcpy(_in_buffer.allocate_back(static_cast<std::size_t>(ret)), datagram.data(), static_cast<std::size_t>(ret));
-            setDestination(_remote_source);
-        } else if (ret > 0) {
-            qb::io::socket::set_last_errno(EMSGSIZE);
-            return ErrBufferLimitExceeded;
-        } else if (ret == 0) {
-            // Valid zero-length datagram: update the reply target (see above).
-            setDestination(_remote_source);
+        std::array<char, kReadSize> datagram;
+        const auto                  ret = transport().read(datagram.data(), datagram.size(), _datagram_source);
+        if (qb::likely(static_cast<std::size_t>(ret) <= remaining)) { // under the room left: whole -- an error casts past it
+            if (ret > 0)
+                std::memcpy(_in_buffer.allocate_back(static_cast<std::size_t>(ret)), datagram.data(), static_cast<std::size_t>(ret));
+            return delivered(ret);
         }
-        return ret;
+        return not_delivered(ret);
     }
 
     /**
      * @brief Write the next complete datagram from the output buffer to its destination.
      * @return Number of bytes successfully written on success.
      *         Returns 0 if the output buffer is empty.
-     *         Returns a negative value on error (e.g., from `socket::sendto`).
+     *         Returns `ErrDatagramDropped` when the system refused that datagram for itself (below): it is retired, and
+     *         the next one is written by the next call.
+     *         Returns another negative value on error (e.g., from `socket::sendto`), the datagram kept.
      * @details UDP is a datagram protocol: `sendto(2)` either transmits the whole
      *          datagram or fails. There is no such thing as a partial send, so this
      *          method always either consumes the whole `pushed_message` on success or
-     *          propagates the error code to the caller (to be turned into an
-     *          `event::disconnected` with a system error by the async layer).
+     *          propagates the error code to the caller: a transient one (`not_send_error()`) is retried by the async
+     *          layer, any other ends the object (`event::disconnected` with that system error).
+     *
+     *          A refusal of ONE datagram is not the socket's: its size, its destination -- unreachable, down, an address
+     *          this socket cannot use or of another family, refused by a policy --, the network it goes through, an ICMP
+     *          report of an earlier datagram. That datagram is retired and dropped, as a network drops one, and the
+     *          queue goes on (Huly QB-1284: one unreachable peer ended the object that serves every peer).
+     *
+     *          So is, on POSIX, a datagram NAMED to an AF_UNIX destination whose queue is full -- a peer that does not
+     *          read. Linux answers a would-block while this socket stays writable, XNU and the BSDs `ENOBUFS`: retried,
+     *          the send came back at once, for ever, and every datagram queued behind it waited. It is retired, dropped
+     *          and counted the same, the system error left as the send's. A would-block while the socket is not
+     *          writable is its own buffer's: that datagram is kept, and waited for, as any transient error's. A peer
+     *          that reads, but slower than it is written to, loses what its queue cannot take, as a UDP peer does: the
+     *          transport no longer waits for it.
      *
      *          A datagram whose size would exceed `io::udp::socket::MaxDatagramSize`
      *          is rejected (the append is rolled back and `EMSGSIZE` is reported by
@@ -446,15 +678,22 @@ public:
             // and grows otherwise, so the queue settles at ~4x the bytes in flight). The
             // static_assert on message_storage_size guarantees the advanced cursor stays
             // aligned for the next header's reinterpret_cast.
-            _out_buffer.free_front(msg.storage_size);
-            if (!_out_buffer.size())
-                _out_buffer.reset();
-            _last_pushed_offset = kNoPendingMessage;
+            retire_head(msg.storage_size);
             // Report the number of bytes the kernel actually accepted so the async
             // layer can keep accurate write-throughput statistics.
             return ret;
         }
 
+        if (a_datagrams_own_send_error(qb::io::socket::get_last_errno())) [[unlikely]] {
+            retire_head(msg.storage_size); // that datagram's refusal, not the socket's: dropped, the queue goes on
+            ++_dropped_writes;
+            return ErrDatagramDropped;
+        }
+#ifndef _WIN32
+        // A would-block or an ENOBUFS answered for an AF_UNIX destination that does not read is that datagram's too.
+        if (msg.ident.af() == AF_UNIX && msg.ident.len() != 0)
+            return refused_by_an_af_unix_destination(msg.storage_size, ret);
+#endif
         return ret;
     }
 

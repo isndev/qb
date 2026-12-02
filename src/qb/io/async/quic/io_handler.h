@@ -6,16 +6,25 @@
 #ifndef QB_IO_ASYNC_QUIC_IO_HANDLER_H_
 #define QB_IO_ASYNC_QUIC_IO_HANDLER_H_
 
+#include <atomic>
+#include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <span>
 #include <string_view>
 #include <type_traits>
+#include <utility>
+#include <vector>
+#include <qb/io.h> /* QB_LOG_WARN */
 #include <qb/io/async/event/all.h>
+#include <qb/io/async/protocol.h> /* no_protocol(): a raw session is never ended by its protocol (Huly QB-1283) */
+#include <qb/io/async/teardown.h> /* detail::end_on_handler_exception, detail::log_handler_exception (Huly QB-1283) */
 #include <qb/system/container/unordered_map.h>
+#include <qb/utility/branch_hints.h> /* QB_NOINLINE, QB_COLD */
 #include <qb/utility/type_traits.h>
 #include "events.h"
+#include "stream.h" /* detail::session_base: what only the registry knows of a session's stream (review 6) */
 
 namespace qb::io::async::quic {
 
@@ -47,6 +56,10 @@ struct stream_key_hash {
  * the QUIC endpoint. Delegate CPU-heavy or domain work to other actors via
  * normal QB events containing connection/stream IDs and payloads, then send
  * responses back to the owner actor to write on the stream.
+ *
+ * The handling the `server` and `connector` facades share -- the stream_data and stream_closed dispatches, the
+ * hand-over, flush and finish, the refusal of a session the application opens -- lives here once, as protected
+ * members that take the facade's endpoint and its role (Huly QB-1283, review 4).
  */
 template <typename Derived, typename StreamSession>
 class io_handler {
@@ -54,9 +67,73 @@ public:
     using IOSession     = StreamSession;
     using session_map_t = qb::unordered_map<stream_key, std::shared_ptr<StreamSession>, stream_key_hash>;
 
+    /// How the stream of a session that ended ended (Huly QB-1283, review 4): what its later data does, and which close
+    /// of the stream forgets it (`is_ended_stream()`).
+    enum class ended_stream : std::uint8_t {
+        reset,    ///< Reset by this side: both halves shut. What still comes is dropped, and given back, until it closes.
+        finished, ///< Ended by its own protocol: our half finished (FIN), or it has none. The peer's half may still send:
+                  ///< its first data dropped -- given back -- stops it (STOP_SENDING, code 0).
+        stopped,  ///< Finished, then stopped: what still comes is dropped, and given back, until it closes.
+    };
+
 private:
+    using ended_map_t = qb::unordered_map<stream_key, ended_stream, stream_key_hash>;
+
     session_map_t _sessions;
     std::size_t   _max_stream_sessions = 0;
+    // The streams whose session ended (Huly QB-1283, reviews 3 and 4), and how: refused until our side no longer reads
+    // them or they close (forget_stream(), clearSessions()). An event the backend had already queued for such a stream
+    // reached the session it had ended -- reset again, or handed to the endpoint's own on(stream_data) -- or, its session
+    // forgotten, a new session admitted mid-stream.
+    ended_map_t _ended_streams;
+    // The sessions being told on(event::eos), innermost first: a hand-over their on(eos) runs -- a finish of
+    // themselves -- does not tell them again (it recursed without end).
+    struct eos_frame {
+        StreamSession const *session;
+        eos_frame const     *prev;
+    };
+    eos_frame const *_in_eos = nullptr;
+    // The sessions reads are feeding (`feed_session()`), innermost first: what a session's input holds is its read's to
+    // give back, also when a hand-over its handler runs disposes of it in the middle of the read (review 5). `forgotten`:
+    // its stream closed in the middle of that read, and forget_stream() left what its input holds to the read, which
+    // gives back the whole of what it was handed -- the frames it consumes after the close are counted once. A stack, not
+    // one session: a handler of one session that feeds another (a facade of one's own) left the outer read's input to be
+    // given back at its close and again by that read (review 6, d5).
+    struct feed_frame {
+        StreamSession const *session;
+        bool                 forgotten;
+        feed_frame          *prev;
+    };
+    feed_frame *_feeding = nullptr;
+    // The sessions the application took out of the registry (`unregisterSession()`) while their stream went on, held
+    // weakly -- they are the application's -- and each told, as the registry's own are, when nothing of its stream is
+    // ours any more: it closed whole, its connection's sessions were cleared, or the registry admitted another session
+    // for it. One taken out was told nothing: it took output for a stream that had closed and reset it again, and its
+    // end marked the stream of the session admitted after it (review 7, m3). Only a session of qb's own base is kept:
+    // a type of one's own carries no stream state to tell.
+    struct taken_out {
+        std::weak_ptr<StreamSession> session;
+        bool                         input_owed;           ///< its input not given back yet: at its end, or its stream's close
+        std::size_t                  unread       = 0;     ///< what its input held when last seen: given back if it dies unended
+        bool                         fin_went     = false; ///< its FIN left: a stream it leaves is finished, never reset (review 9)
+        bool                         read_stopped = false; ///< its stream's read stopped, at the first data that came for it
+        bool                         disposed     = false; ///< disposed of outside its end (a direct `dispose()`): to settle
+    };
+    using taken_out_map_t = qb::unordered_map<stream_key, taken_out, stream_key_hash>;
+    taken_out_map_t _taken_out;
+    // How many taken-out sessions left their streams unended since the last settlement: counted by a session's
+    // destruction (`session_base::_taken_out_notice`) and by a disposal outside its end; read by settle_taken_out() after
+    // each drain of the facade's endpoint (`endpoint::drained()`). Created at the first take-out (review 9, m-2; review
+    // 10: atomic -- a session is still destroyed on its loop's thread only, as every session).
+    std::shared_ptr<std::atomic<std::size_t>> _taken_out_deaths;
+    // The finishes on the stack (`finish_session()`), innermost first, each told when its session's FIN went out: a
+    // finish of itself its on(eos) made sent one, and the finish around it a second (review 5, d4).
+    struct finish_frame {
+        StreamSession const *session;
+        bool                 fin_sent;
+        finish_frame        *prev;
+    };
+    finish_frame *_finishing = nullptr;
 
 public:
     io_handler()                              = default;
@@ -77,6 +154,13 @@ public:
     [[nodiscard]] std::size_t
     session_count() const noexcept {
         return _sessions.size();
+    }
+    /// How many sessions the registry let go while their stream's sending half was ours, and still keeps to tell
+    /// (`unregisterSession()`, a close of one half; Huly QB-1283, review 7). A diagnostic: it returns to 0 as their
+    /// streams close whole.
+    [[nodiscard]] std::size_t
+    taken_out_count() const noexcept {
+        return _taken_out.size();
     }
     [[nodiscard]] std::size_t
     max_sessions() const noexcept {
@@ -179,8 +263,26 @@ public:
 
     [[nodiscard]] StreamSession *
     registerSession(std::uint64_t connection_id, std::uint64_t stream_id) {
-        // The map keeps its own reference, so the pointer outlives this temporary owner.
-        return admit_session(connection_id, stream_id).get();
+        // The map keeps its own reference, so the pointer outlives this temporary owner. On a facade -- an endpoint --
+        // it is one call of the endpoint (Huly QB-1283, review 5, d2): a creation hook that sends never hears what
+        // another handler under that send threw, which refused the session for it; that goes on once the registration
+        // is done.
+        // What a session taken out of this stream owed is given back once the new one is registered: a credit drains
+        // the endpoint's events outside a dispatch, and a close it delivers before the new session exists left that
+        // session registered for a closed stream (review 9, m-1).
+        std::uint64_t owed = 0;
+        if constexpr (requires { typename Derived::call_scope; }) {
+            typename Derived::call_scope call{static_cast<Derived &>(*this)};
+            const auto                   epoch    = epoch_of(static_cast<Derived &>(*this));
+            const auto                   admitted = admit_session(connection_id, stream_id, owed);
+            if (epoch_of(static_cast<Derived &>(*this)) == epoch) // its hook ended no transport: still this connection's (review 12, m2)
+                give_back_through_facade(connection_id, stream_id, owed);
+            call.finish();
+            // A close that credit delivered may have forgotten it: what the registry still holds is returned, never a
+            // session only this frame kept alive.
+            return admitted && held(*admitted) == admitted ? admitted.get() : nullptr;
+        } else
+            return admit_session(connection_id, stream_id, owed).get();
     }
 
     [[nodiscard]] StreamSession *
@@ -198,9 +300,23 @@ public:
         unregisterSession(0, stream_id);
     }
 
+    /// Takes the session out of the registry. One of qb's own base whose stream goes on is still told when nothing of
+    /// its stream is ours any more (`_taken_out`, review 7, m3): it closed whole, its connection's sessions were cleared,
+    /// or the registry admitted another session for it; and the stream it leaves unended -- dropped by its holder, or
+    /// at once when nobody else holds it -- is settled after the endpoint's next drain (reviews 9 and 10).
     void
     unregisterSession(std::uint64_t connection_id, std::uint64_t stream_id) {
-        _sessions.erase({connection_id, stream_id});
+        const auto at = _sessions.find({connection_id, stream_id});
+        if (at == _sessions.end())
+            return;
+        if constexpr (tracks_stream()) {
+            // Whoever holds it: a count of its owners counted qb's own frames (a read, a hand-over), and one taken out by
+            // its own handler was kept while the same call from elsewhere let the next data admit a second session
+            // mid-stream (review 9, m-3).
+            if (!stream_gone(*at->second) && !disposed(*at->second))
+                remember_taken_out(at->first, at->second, true, unread_of(*at->second));
+        }
+        _sessions.erase(at);
     }
 
     void
@@ -213,22 +329,89 @@ public:
         unregisterSession(connection_id, stream_id);
     }
 
+    /// What a server-associated session's `dispose()` calls: the registry forgets that session -- it alone, through the
+    /// facade's id form (an override of it still runs). What the registry holds under its key may be another session by
+    /// then: a reconnected connector's stream ids start again, and the id forms erased the new connection's live
+    /// session, its pointer left dangling (review 7, m4). A facade that declares the id form hides this one: `dispose()`
+    /// then calls the id form, as before.
+    void
+    disconnected(StreamSession &session) {
+        std::uint64_t connection_id = 0; // a type with no QUIC ids is the id forms' connection 0 (review 8, d5)
+        if constexpr (requires { session.connection_id(); })
+            connection_id = session.connection_id();
+        const stream_key key{connection_id, session.id()};
+        if constexpr (tracks_stream()) {
+            // Disposed of outside its end -- its end marks its stream first --, its stream still ours: settled as a
+            // session that left it unended, after the endpoint's next drain (reviews 9 and 10).
+            if (!stream_gone(session) && !is_ended_stream(key.connection_id, key.stream_id)) [[unlikely]]
+                disposed_unended(key, session);
+            else
+                forget_taken_out(key, &session);
+        } else
+            forget_taken_out(key, &session);
+        if (const auto at = _sessions.find(key); at != _sessions.end() && at->second.get() == &session)
+            static_cast<Derived &>(*this).disconnected(key.connection_id, key.stream_id);
+    }
+
     void
     clearSessions() noexcept {
+        for (auto &[key, session] : _sessions)
+            set_stream_gone(*session); // one the application still holds: nothing of its stream is ours any more
+        for (auto &[key, taken] : _taken_out) {
+            if (const auto session = taken.session.lock()) {
+                set_stream_gone(*session);
+                untrack_notice(*session);
+            }
+        }
         _sessions.clear();
+        _ended_streams.clear();
+        _taken_out.clear();
     }
 
     void
     clearSessions(std::uint64_t connection_id) noexcept {
         for (auto it = _sessions.begin(); it != _sessions.end();) {
-            if (it->first.connection_id == connection_id)
+            if (it->first.connection_id == connection_id) {
+                set_stream_gone(*it->second);
                 it = _sessions.erase(it);
+            } else
+                ++it;
+        }
+        for (auto it = _ended_streams.begin(); it != _ended_streams.end();) {
+            if (it->first.connection_id == connection_id)
+                it = _ended_streams.erase(it);
             else
+                ++it;
+        }
+        for (auto it = _taken_out.begin(); it != _taken_out.end();) {
+            if (it->first.connection_id == connection_id) {
+                if (const auto session = it->second.session.lock()) {
+                    set_stream_gone(*session);
+                    untrack_notice(*session);
+                }
+                it = _taken_out.erase(it);
+            } else
                 ++it;
         }
     }
 
+    /// Whether the stream's session ended and the stream is still remembered as ended: its data is dropped
+    /// (`_ended_streams`).
+    [[nodiscard]] bool
+    is_ended_stream(std::uint64_t connection_id, std::uint64_t stream_id) const noexcept {
+        return !_ended_streams.empty() && _ended_streams.find({connection_id, stream_id}) != _ended_streams.end();
+    }
+
 protected:
+    /// The streams that sessions taken out of the registry left unended -- destroyed by their holder, disposed of
+    /// outside their end -- settled (`settle_taken_out()`). qb's facades call it after each drain of their endpoint
+    /// (`endpoint::drained()`); a facade of one's own calls it after its own (Huly QB-1283, review 10).
+    template <typename Endpoint>
+    void
+    settle_taken_out_streams(Endpoint &ep, bool server_role) {
+        settle_taken_out(ep, server_role);
+    }
+
     [[nodiscard]] StreamSession *
     ensure_stream_session(std::uint64_t stream_id) {
         return registerSession(0, stream_id);
@@ -244,75 +427,1412 @@ protected:
         return feed_stream_data(ev, [](std::uint64_t, std::uint64_t, std::uint64_t) {});
     }
 
+    /**
+     * @brief Feeds the stream's session, admitted first; what the session consumed is given back through `credit`.
+     * @return Whether the session took the data and goes on to its hand-over. False folds five outcomes: the stream
+     *         had ended, or is a session's the application took out of the registry -- its data dropped, and given back
+     *         through `credit` (review 5, d1; review 7, m3) --, the admission was refused or the session ended here --
+     *         the stream is to be reset --, or it was disposed of: by a hand-over its handler ran, resetting or finishing
+     *         its stream there, or ended after its handler registered another session for its stream (review 10).
+     * @details One bool cannot tell "reset it" from "already reset, or finished": the shipped facades, and a custom one,
+     *          call `admit_stream_data()`, which acts on each outcome -- the reset, the stop of a finished stream, the
+     *          credit of what no session took -- and hands the session's output over.
+     */
     template <typename Credit>
     bool
     feed_stream_data(event::stream_data const &ev, Credit &&credit) {
-        // One admission, and the owner it returns keeps the session alive across the protocol's handlers.
-        auto keep_alive = admit_session(ev.connection_id, ev.id);
-        if (!keep_alive)
-            return false;
-        auto *session = keep_alive.get();
-        if constexpr (requires(StreamSession &s, std::string_view data) {
-                          s.append(data);
-                          s.process();
-                      }) {
-            const auto before = session->pendingRead();
-            if (!session->append(ev.payload))
-                return false;
-            const auto available = before + ev.payload.size();
-            const auto ok        = session->process();
-            const auto after     = session->pendingRead();
-            if (available >= after) {
-                const auto consumed = available - after;
-                if (consumed > 0)
-                    credit(ev.connection_id, ev.id, consumed);
-            }
-            if (!ok && session->pendingWrite() == 0)
-                session->dispose();
-            return ok || session->pendingWrite() > 0;
-        }
-        return true;
+        std::uint64_t later = 0;
+        const fed     how   = feed_session(ev, nullptr, credit, later, [] { return true; });
+        if (later > 0)
+            credit(ev.connection_id, ev.id, later); // no endpoint, no reset: given back at once
+        return how == fed::taken;
     }
 
+    /// What a hand-over left of a stream session (`drain_stream_output()`, Huly QB-1283).
+    enum class stream_end : std::uint8_t {
+        open,      ///< It goes on.
+        ended,     ///< It had ended, or ended here: it was disposed of here, and the caller resets its stream.
+        gone,      ///< It had been disposed of already: nothing was done -- no output, no `on(event::eos)`, no reset.
+        delivered, ///< Its own protocol ended it (close_after_deliver(), a framing error: protocol_error): its output
+                   ///< delivered, told `on(event::eos)`, disposed of here, and the caller finishes its stream (FIN) --
+                   ///< when the stream has a half of ours: a peer-initiated unidirectional one has none.
+    };
+
     template <typename Send>
-    void
+    [[nodiscard]] stream_end
     drain_stream_output(StreamSession &session, Send &&send) {
+        return drain_stream_output(session, std::forward<Send>(send), [](std::uint64_t, std::uint64_t, std::uint64_t) {});
+    }
+
+    /**
+     * @brief Hands the session's output to `send`, then tells it `on(event::eos)`.
+     * @details A session that has ended -- a `disconnect()`, a size guard, a handler that threw (`handler_error`, Huly
+     *          QB-1283), its `on(event::eos)` here included -- is disposed of (`on(event::disconnected)` reads the
+     *          reason) and its stream is to be reset: what it still had queued is dropped, as an abort drops it -- a
+     *          reset discards it anyway -- and it is not told `on(event::eos)`, which `io<>` never tells an abort either.
+     *          A session its own protocol ended is delivered: its output handed over, told `on(event::eos)`, disposed
+     *          of, its stream to be finished; an `on(event::eos)` that throws there ends it with `handler_error` and its
+     *          stream is reset -- the protocol_error qb-io set is not the handler's own reason (review 4, m5). A session
+     *          already in its `on(event::eos)` -- a finish of itself from there -- is not told again (it recursed). A
+     *          session disposed of already is left alone: told nothing twice, its stream not reset twice. What the
+     *          input of a session that ends here still held is given back (`credit`): it was received. Nothing is sent
+     *          of a session whose stream is gone or whose FIN went out: what its output holds is dropped, for every
+     *          facade (reviews 6 and 7). Each chunk leaves the output before its send: a hand-over of the same session
+     *          that a handler under the send makes finds it already out, and sends it once (review 7, M1).
+     *
+     *          Called outside the facades -- a custom one, outside a dispatch --, it runs under a `call_scope` of the
+     *          endpoint that `send` writes to, as `flush_session()` does (review 5, d3): with none, the send is the
+     *          endpoint's outermost call, and what a handler under it throws leaves the send, read as the backend's
+     *          refusal -- the session ends (`buffer_overflow`) for another handler's throw (reviews 8 and 9).
+     */
+    template <typename Send, typename Credit>
+    [[nodiscard]] stream_end
+    drain_stream_output(StreamSession &session, Send &&send, Credit &&credit) {
+        constexpr bool ends = requires(StreamSession &s) {
+            { s.is_connected() } -> std::same_as<bool>;
+            { s.is_disposed() } -> std::same_as<bool>;
+            s.dispose();
+        };
+        if constexpr (ends) {
+            if (!session.is_connected()) [[unlikely]] {
+                if (session.is_disposed())
+                    return stream_end::gone;
+                if (!ended_by_its_protocol(session)) {
+                    end_session(session, ended_stream::reset, credit);
+                    return stream_end::ended;
+                }
+                // Its protocol ended it: what it published is delivered below, then its stream finished.
+            }
+        }
         if constexpr (requires(StreamSession &s) {
                           s.pendingWrite();
                           s.out();
                           s.id();
                       }) {
             while (session.pendingWrite() > 0) {
-                auto      &out  = session.out();
-                const auto size = out.size();
-                send(session.connection_id(), session.id(), std::span<const std::byte>(reinterpret_cast<const std::byte *>(out.begin()), size),
-                     false);
-                if constexpr (requires(StreamSession &s) { s.account_written(size); })
-                    session.account_written(size);
-                out.free_front(size);
-                if (out.empty())
-                    out.reset();
-                else
-                    out.reorder();
+                // The chunk leaves the output before its send (review 7, M1): a hand-over of this session that a handler
+                // under the send makes -- a flush or a finish of it from the close or the ack its drain delivers -- finds
+                // the output without it; it went out twice, and this loop's free_front() then passed the end of an output
+                // the inner hand-over had reset (a heap overflow at reorder()). The send copies the bytes, and the buffer
+                // goes back when nothing was written meanwhile (no allocation per chunk). The output is emptied even by a
+                // move that copies (an output type of one's own): the loop goes on with what is written after alone.
+                auto &out   = session.out();
+                auto  chunk = std::move(out);
+                out.reset();
+                const auto size = chunk.size();
+                // Nothing of a stream that is gone leaves, nor what was written after its FIN -- `operator<<` and the io
+                // base's variadic `publish()` of a type of one's own write past a refusal -- dropped here, for every
+                // facade, and not counted as written (reviews 6 and 7).
+                if (!stream_gone(session) && !fin_already_sent(session)) [[likely]] {
+                    try {
+                        send(session.connection_id(), session.id(),
+                             std::span<const std::byte>(reinterpret_cast<const std::byte *>(chunk.begin()), size), false);
+                    } catch (...) {
+                        // The backend refused the chunk -- its own failure: a handler's is held by the call around the
+                        // send. Going on, the stream had a hole where the chunk was, what follows read in its place: the
+                        // session ends (buffer_overflow), settled where it was refused -- disposed of, its stream reset
+                        // (refused_send_ends(); review 8, m3; review 9).
+                        end_on_refused_send(session);
+                        throw;
+                    }
+                    if constexpr (requires(StreamSession &s) { s.account_written(size); })
+                        session.account_written(size);
+                }
+                if (out.empty()) [[likely]] {
+                    chunk.reset();
+                    out = std::move(chunk);
+                }
             }
             if constexpr (qb::has_on<StreamSession, qb::io::async::event::eos>) {
-                auto evt = qb::io::async::event::eos{};
-                session.on(std::move(evt));
+                // Not to a session a hand-over under one of its sends disposed of: on(eos) after on(disconnected)
+                // (review 8, d3). Not again to one in its on(eos) (it recursed).
+                if (!in_its_eos(session) && !disposed(session)) [[likely]]
+                    tell_eos(session);
+            }
+        }
+        if constexpr (ends) {
+            // Disposed of by a nested hand-over its on(event::eos) ran (a finish_stream_session() on itself): that one
+            // ended its stream already, and it is not ended twice (review 3, d1).
+            if (session.is_disposed()) [[unlikely]]
+                return stream_end::gone;
+            if (ended_by_its_protocol(session)) [[unlikely]] {
+                // close_after_deliver() -- or a framing error -- disabled its protocol: its output delivered, it ends
+                // (protocol_error, as buffered_io ends it with nothing left to deliver) and its stream is finished, as
+                // io<>'s write pass closes a connection once its output is flushed (review 3, d11). No in-handler
+                // "deliver, then end" was left on a QUIC stream: disconnect() aborts.
+                if constexpr (requires { session_io(session).disconnect(int{}); })
+                    session_io(session).disconnect(static_cast<int>(qb::io::async::event::disconnect_reason::protocol_error));
+                end_session(session, ended_stream::finished, credit);
+                return stream_end::delivered;
+            }
+            if (!session.is_connected()) [[unlikely]] { // ended by its on(event::eos): an abort, reset
+                end_session(session, ended_stream::reset, credit);
+                return stream_end::ended;
+            }
+        }
+        return stream_end::open;
+    }
+
+    // ---- What the `server` and `connector` facades share (Huly QB-1283, review 4): one copy, given the facade's endpoint
+    // ---- and its role -- which half of a stream is ours. Every call of the endpoint below opens no scope of its own
+    // ---- when one of these is called under a dispatch or a call: what a handler throws goes on from the outermost.
+
+    /// The halves of a stream this side has: both for a bidirectional stream, the sending one for a unidirectional
+    /// stream it opened, the reading one for a unidirectional stream its peer opened.
+    struct stream_halves {
+        bool send = true;
+        bool read = true;
+    };
+
+    [[nodiscard]] static constexpr stream_halves
+    halves_of(std::uint64_t stream_id, bool server_role) noexcept {
+        if ((stream_id & 0x2u) == 0)
+            return {true, true};
+        const bool local = ((stream_id & 0x1u) != 0) == server_role; // a server opens the odd ids
+        return {local, !local};
+    }
+
+    /**
+     * @brief The session of a stream the application opened (`open_*_stream_session()`), registered -- or refused: the
+     *        cap, its creation hook removed it or threw.
+     * @details A refused stream is not left open, its id known to nobody (review 3, d4): it is reset with code `1`, and
+     *          remembered as ended -- as the data path's refusal is (review 4, d6) -- before the reset, whose own close
+     *          forgets it. One call of the endpoint: what a handler under it throws -- under a send the creation hook
+     *          makes, under the refusal's reset -- goes on once the registration is done, never from inside the hook,
+     *          where it would refuse a session for what another handler threw.
+     */
+    template <typename Endpoint>
+    [[nodiscard]] StreamSession *
+    open_stream_session(Endpoint &ep, std::uint64_t connection_id, std::uint64_t stream_id) {
+        typename Endpoint::call_scope call{ep};
+        const auto                    epoch   = epoch_of(ep);
+        auto *const                   session = registerSession(connection_id, stream_id);
+        // Not when its creation hook ended the transport it began on: connection 0 may be another one now, whose stream of
+        // the same id this mark and reset would end (review 12, m1).
+        if (!session && epoch_of(ep) == epoch) [[unlikely]] {
+            mark_ended({connection_id, stream_id}, ended_stream::reset);
+            ep.reset_stream(connection_id, stream_id, 1);
+        }
+        call.finish();
+        return session;
+    }
+
+    /// `flush_stream_session(StreamSession &)`: the output handed over. @return Whether the session goes on: false when it
+    /// had ended -- its stream reset --, its protocol ended it -- delivered, its stream finished --, it had been disposed
+    /// of already, or its stream is gone -- a close its send delivered forgot it (review 5, m4), or it was forgotten before
+    /// (review 6, d2). A session the application took out of the registry goes on while its stream does, whoever
+    /// unregistered it -- also a handler under its own send (review 6, d2). The session is held across its hand-over.
+    template <typename Endpoint>
+    [[nodiscard]] bool
+    flush_session(Endpoint &ep, StreamSession &session, bool server_role) {
+        typename Endpoint::call_scope call{ep}; // the sends under it release their bytes before anything goes on
+        const auto                    keep_alive = held(session);
+        const bool                    goes_on = hand_over(ep, session, server_role) == stream_end::open && stream_goes_on(session, keep_alive);
+        call.finish();
+        return goes_on;
+    }
+
+    /// `finish_stream_session(StreamSession &)`: the output handed over, then the stream finished (FIN). @return Whether
+    /// a FIN was sent for it in this call -- by this finish, by the hand-over of a session its protocol ended, or by a
+    /// finish its `on(event::eos)` made of itself: false for a session that had ended (its stream reset) or been disposed
+    /// of, one whose stream is gone (review 5, m4; review 6, d1: no FIN on a stream that closed), one finished already
+    /// (review 6, d3), and a stream with no half of ours. One FIN, whoever sends it: it is counted before it is sent, so
+    /// that a finish of the same session a handler under that send makes sends none (review 6, d3).
+    template <typename Endpoint>
+    [[nodiscard]] bool
+    finish_session(Endpoint &ep, StreamSession &session, bool server_role) {
+        typename Endpoint::call_scope call{ep};
+        const auto                    epoch         = epoch_of(ep); // no FIN on a connection a handler under it opened (review 12, m1)
+        const auto                    keep_alive    = held(session);
+        const auto                    connection_id = session.connection_id();
+        const auto                    stream_id     = session.id();
+        const bool                    ours          = halves_of(stream_id, server_role).send;
+        finish_frame                  frame{&session, false, _finishing};
+        const finishing_scope         finishing{*this, frame}; // _finishing put back on every way out (review 6)
+        if (hand_over(ep, session, server_role) == stream_end::open && ours && !frame.fin_sent && !fin_already_sent(session)
+            && stream_goes_on(session, keep_alive) && epoch_of(ep) == epoch) {
+            try {
+                send_fin(ep, session, connection_id, stream_id); // counted before it is sent: a finish under that send sends none
+            } catch (...) {
+                const auto give = [&ep, server_role, epoch](std::uint64_t cid, std::uint64_t sid, std::uint64_t bytes) {
+                    if (epoch_of(ep) == epoch)
+                        give_back(ep, cid, sid, bytes, server_role);
+                };
+                refused_send_ends(ep, session, connection_id, stream_id, give, epoch); // its refusal settled here (review 9, m-6)
+                throw;
+            }
+        }
+        call.finish();
+        return frame.fin_sent;
+    }
+
+    /**
+     * @brief The stream_data dispatch: the data fed to its stream's session, then the session's output handed over.
+     * @return Whether the endpoint's own `on(event::stream_data)` is told: not for data its session refused, ended on, or
+     *         that came for a stream whose session had ended -- the same stream, one rule (review 3).
+     * @details A stream whose session ended is remembered (`ended_stream`): what still comes for it is dropped -- never
+     *          fed to a new session, never reset again -- and given back to the peer's credit: it was received, and
+     *          never given back it shrank the connection's window (review 4, M1). A `finished` stream is stopped
+     *          (STOP_SENDING, code 0) at its first such data that does not end the peer's half, so that the stream can
+     *          close and its slot come back. Data no session took -- an admission refused (the cap, a creation hook),
+     *          the read bound -- is given back too, and its stream reset with code 1. One call of the endpoint (review 6,
+     *          d4): a facade of one's own may call it outside a dispatch, and a handler's exception then goes on once the
+     *          hand-over has released the bytes it sent, and given back what it owed.
+     */
+    template <typename Endpoint>
+    [[nodiscard]] bool
+    admit_stream_data(Endpoint &ep, event::stream_data const &ev, bool server_role) {
+        typename Endpoint::call_scope call{ep};
+        const bool                    told = admit_in_call(ep, ev, server_role);
+        call.finish();
+        return told;
+    }
+
+    /**
+     * @brief The stream_closed dispatch: the stream's session, if one is still registered, is forgotten -- and its end,
+     *        once our side no longer reads the stream.
+     * @details A close that shuts our reading (`reset`: ours, or the peer's of its own half; `stop_sending`: ours), or the
+     *          stream's full close (`finished`), forgets an ended stream: by then the backend has delivered what it had
+     *          queued for it (FIFO), and delivers nothing more. A half close of a `finished` stream reported as
+     *          `stop_sending` -- natively our own stop's report: ngtcp2 reports the peer's STOP_SENDING by no event
+     *          before the whole close (review 9) -- stops our read first; it is remembered until that stop's close.
+     *          Never at the session's disposal: a server-associated session hands
+     *          itself back to its server there (`disconnected()`, `unregisterSession()`), while its stream may still
+     *          bring what the backend had queued for it. A session still going on is forgotten with what its input
+     *          holds given back -- it was received, and no one will read it: ngtcp2 credits only what it never
+     *          delivered (review 5, m3) -- and told, for whoever still holds it, that its stream is gone when the stream
+     *          closed whole: nothing of it is reset or finished after (review 6). A close of one half leaves our sending
+     *          half to that holder, and the session is kept to be told of the whole close (review 7, m2). One that ended
+     *          gave its input back at its end (`end_session()`), not twice; one a read is feeding leaves it to that
+     *          read, which gives back the whole of what it was handed (`feed_session()`). One call of the endpoint, as
+     *          `admit_stream_data()` (review 6, d4).
+     */
+    template <typename Endpoint>
+    void
+    forget_stream(Endpoint &ep, event::stream_closed const &ev, bool server_role) {
+        typename Endpoint::call_scope call{ep};
+        forget_in_call(ep, ev, server_role);
+        call.finish();
+    }
+
+private:
+    template <typename Endpoint>
+    [[nodiscard]] bool
+    admit_in_call(Endpoint &ep, event::stream_data const &ev, bool server_role) {
+        // Its acts are this connection's: none after an end of its transport under this call -- a connect() from the close's
+        // handler made connection 0 another one -- (review 11, d2; review 12, m1).
+        const auto epoch = epoch_of(ep);
+        const auto give  = [&ep, server_role, epoch](std::uint64_t connection_id, std::uint64_t stream_id, std::uint64_t bytes) {
+            if (epoch_of(ep) == epoch)
+                give_back(ep, connection_id, stream_id, bytes, server_role);
+        };
+        if (!_ended_streams.empty()) [[unlikely]] {
+            if (const auto it = _ended_streams.find({ev.connection_id, ev.id}); it != _ended_streams.end()) {
+                drop_ended_stream_data(ep, it, ev, server_role);
+                return false;
+            }
+        }
+        if constexpr (tracks_stream()) {
+            if (!_taken_out.empty() && !_sessions.contains({ev.connection_id, ev.id})) [[unlikely]] {
+                if (auto *const taken = taken_out_holding({ev.connection_id, ev.id})) {
+                    // Its session was taken out of the registry, its stream still that session's: no second session
+                    // admitted mid-stream (review 7, m3). What comes is dropped and given back, and the peer's half is
+                    // stopped at its first such data that does not end it, as a finished stream's: it kept sending into
+                    // a session nobody fed (review 8, m4).
+                    // Decided and recorded before any call: a credit or a stop made outside a dispatch drains the
+                    // endpoint's events, whose close may erase the entry `taken` points into (review 9, MA-2).
+                    const bool stop = !ev.fin && !std::exchange(taken->read_stopped, true);
+                    end_then_give(
+                        [&] {
+                            if (stop)
+                                ep.stop_stream(ev.connection_id, ev.id, 0);
+                        },
+                        [&] { give(ev.connection_id, ev.id, ev.payload.size()); });
+                    return false;
+                }
+            }
+        }
+        const auto stop = [&ep, epoch](std::uint64_t connection_id, std::uint64_t stream_id) {
+            if (epoch_of(ep) == epoch)
+                ep.stop_stream(connection_id, stream_id, 0);
+        };
+        const auto same = [&ep, epoch] {
+            return epoch_of(ep) == epoch;
+        };
+        std::uint64_t later = 0; // what a session the read ended held: given back after the reset (review 11, d3)
+        const fed     how   = feed_session(ev, stop, give, later, same);
+        // Its creation hook or its session's handlers ended the transport the read began on: nothing of this stream is the
+        // connection's that is the endpoint's now -- no reset, no credit, no hand-over, and the endpoint is not told the
+        // old connection's data (review 12, m1).
+        if (!same()) [[unlikely]]
+            return false;
+        const auto reset = [&] {
+            ep.reset_stream(ev.connection_id, ev.id, 1);
+        };
+        switch (how) {
+            case fed::taken:
+                break;
+            case fed::dropped: // a taken-out session's stream it left unended: remembered as ended, stopped when finished
+                return false;
+            case fed::refused: // after the reset: only the connection's window moves
+                end_then_give(reset, [&] { give(ev.connection_id, ev.id, later + ev.payload.size()); });
+                return false;
+            case fed::ended:
+                end_then_give(reset, [&] { give(ev.connection_id, ev.id, later); });
+                return false;
+            case fed::gone:
+                return false; // a hand-over reset or finished it, or the stream is no longer its own
+        }
+        auto session = session_handle(ev.connection_id, ev.id);
+        // A hand-over that ended the transport -- its send's drain failed, the close's handler connected again --: the old
+        // connection's data is not told (review 13, m1).
+        if (later == 0) [[likely]]
+            return !session || (hand_over(ep, *session, server_role) == stream_end::open && same());
+        // It ended under the read: what the read consumed is given back after its hand-over's reset or FIN -- and given
+        // back when that hand-over throws (review 12, d2).
+        auto end = stream_end::open;
+        end_then_give(
+            [&] {
+                if (session)
+                    end = hand_over(ep, *session, server_role);
+            },
+            [&] { give(ev.connection_id, ev.id, later); });
+        return end == stream_end::open && same();
+    }
+
+    template <typename Endpoint>
+    void
+    forget_in_call(Endpoint &ep, event::stream_closed const &ev, bool server_role) {
+        const stream_key key{ev.connection_id, ev.id};
+        const bool       marked_before = is_ended_stream(ev.connection_id, ev.id); // a mark this close makes is not stopped
+        const auto       epoch         = epoch_of(ep); // its credit, made outside a dispatch, may deliver a close (review 12, m1)
+        // Nothing of the stream is ours any more once it closed whole. A close of one half -- the peer's reset of its
+        // own, a stop of our read: the backend says so (`one_half`), its reason cannot (review 8: a whole close after any
+        // reset or stop reports `reset` too) -- leaves our sending half to whoever still holds its session, which may
+        // answer, finish or reset it: told gone at every close, a session held past the peer's reset could neither finish
+        // nor reset our half, and the stream never closed (review 7, m2). A stream with one half of ours closes whole.
+        const auto halves = halves_of(ev.id, server_role);
+        const bool whole  = !ev.one_half || !halves.send || !halves.read;
+        if (const auto at = _sessions.find(key); at != _sessions.end()) {
+            std::size_t unread = 0;
+            if constexpr (requires(StreamSession &s) { s.pendingRead(); }) {
+                if (auto *const read = feeding(*at->second))
+                    read->forgotten = true; // its read gives back the whole of what it was handed (feed_session())
+                else if (!disposed(*at->second))
+                    unread = at->second->pendingRead();
+            }
+            if (whole)
+                set_stream_gone(*at->second); // whoever still holds it: nothing of its stream is ours any more
+            else if constexpr (tracks_stream()) {
+                // Past a close of one half our sending half is still its session's, told when the stream closes whole,
+                // and settled if it leaves it unended -- at once when nobody else holds it: erased below, it dies here
+                // (review 9, m-2). Its input is given back here, not again at its end.
+                if (!disposed(*at->second))
+                    remember_taken_out(key, at->second, false);
+            }
+            _sessions.erase(at);
+            give_back(ep, ev.connection_id, ev.id, unread, server_role);
+        } else if (!_taken_out.empty()) [[unlikely]] {
+            if (whole)
+                taken_out_stream_closed(ep, key, server_role);
+            else
+                taken_out_half_closed(ep, key, server_role); // a live one keeps our sending half (review 8, m2)
+        }
+        if (!_ended_streams.empty()) [[unlikely]] {
+            if (const auto it = _ended_streams.find({ev.connection_id, ev.id}); it != _ended_streams.end()) {
+                if (it->second == ended_stream::finished && ev.reason == qb::io::quic::stream_close_reason::stop_sending && marked_before
+                    && epoch_of(ep) == epoch) {
+                    it->second = ended_stream::stopped; // before the call: it may deliver the stop's own close
+                    ep.stop_stream(ev.connection_id, ev.id, 0);
+                } else
+                    _ended_streams.erase(it);
             }
         }
     }
 
 private:
-    /// The session the registry holds for the key: the admitted one, else a new one, else nullptr when
-    /// the cap refuses a NEW key or the creation hook removed the new session.
+    /// What feeding a stream's data did (`feed_session()`).
+    enum class fed : std::uint8_t {
+        taken,   ///< Its session took it: the hand-over of the stream's session follows -- of the one its handler registered
+                 ///< for the stream, when it did (review 10). What the read consumed of a session that ended is in
+                 ///< `later`: given back after that hand-over's reset or FIN (review 12, d2).
+        dropped, ///< The stream is remembered as ended, or is a taken-out session's: dropped, and what it carried given
+                 ///< back here (review 5, d1; review 7, m3); one the read remembered as finished stopped first (review 10).
+        refused, ///< No session took it -- the admission was refused, the read bound ended the session, its taken-out
+                 ///< session died unended (review 8, d2) --: what it carried is to be given back, and the stream reset.
+        ended,   ///< Its session took it and ended, disposed of here: its stream is to be reset.
+        gone,    ///< Its session took it and was disposed of: by a hand-over its handler ran -- that hand-over reset or
+                 ///< finished its stream, and what the read was handed is given back -- or here, ended when its stream was
+                 ///< no longer its own (closed whole, its connection's sessions cleared, another session registered for
+                 ///< it): nothing is reset. Also when a creation hook ended the transport the read began on: nothing is
+                 ///< marked, the stream being another connection's (review 12, m1).
+    };
+
+    /// `stop` stops the peer's half of a stream the read remembers as finished (`nullptr`: no endpoint to stop it). What a
+    /// session the read ends still held is added to `later`: the facade gives it back after its reset of the stream
+    /// (fed::refused, fed::ended); a finished stream's is given back here, after its stop (review 11, d3). `same` says
+    /// whether the transport the read began on is still the endpoint's: a creation hook that ended it -- a connect() from
+    /// the close's handler -- left nothing to mark here, the stream being another connection's (review 12, m1).
+    template <typename Stop, typename Credit, typename Same>
+    [[nodiscard]] fed
+    feed_session(event::stream_data const &ev, Stop const &stop, Credit &credit, std::uint64_t &later, Same const &same) {
+        const auto gather = [&later](std::uint64_t, std::uint64_t, std::uint64_t bytes) noexcept {
+            later += bytes;
+        };
+        if (is_ended_stream(ev.connection_id, ev.id)) [[unlikely]] {
+            // Its session ended: dropped, never fed to a new one -- and given back, as admit_stream_data() gives it back
+            // (review 5, d1: feed_stream_data() dropped it uncredited). The facades drop it before this.
+            if (!ev.payload.empty())
+                credit(ev.connection_id, ev.id, ev.payload.size());
+            return fed::dropped;
+        }
+        if constexpr (tracks_stream()) {
+            if (!_taken_out.empty() && !_sessions.contains({ev.connection_id, ev.id})) [[unlikely]] {
+                if (const auto at = _taken_out.find({ev.connection_id, ev.id}); at != _taken_out.end()) {
+                    if (left_unended(at->second)) {
+                        // Its session left it unended -- dropped by its holder, disposed of outside its end (review 8,
+                        // d2; review 9): remembered as ended, what its input held given back. A stream whose FIN left
+                        // is finished: what came dropped and given back; another the facade resets, then gives back
+                        // what came. A second session admitted here read the middle of the stream.
+                        const auto how = abandon_taken_out(at, [](stream_key const &) noexcept {}, gather);
+                        if (how == ended_stream::reset)
+                            return fed::refused;
+                        return dropped_at_finished(ev, stop, credit, later);
+                    }
+                    if (taken_out_holding(at->first)) {
+                        // Its stream is still that session's: nothing admits a second session mid-stream (review 7,
+                        // m3). What comes is dropped, and given back.
+                        if (!ev.payload.empty())
+                            credit(ev.connection_id, ev.id, ev.payload.size());
+                        return fed::dropped;
+                    }
+                }
+            }
+        }
+        // One admission, and the owner it returns keeps the session alive across the protocol's handlers. What a
+        // session taken out of this stream owed is given back once the new one is admitted (review 9, m-1).
+        std::uint64_t owed       = 0;
+        auto          keep_alive = admit_session(ev.connection_id, ev.id, owed);
+        if (owed > 0) [[unlikely]]
+            credit(ev.connection_id, ev.id, owed);
+        if (!keep_alive) {
+            // Refused here -- the cap, a creation hook that removed it or threw --: the facade resets the stream, so it is
+            // remembered as ended, and what the batch still holds for it is dropped, not refused (reset) again. Not at
+            // stream_started, where nothing resets it: its first data admits it again, as after a hook that removed it.
+            if (!same()) [[unlikely]]
+                return fed::gone; // its hook ended the transport the read began on (review 12, m1)
+            mark_ended({ev.connection_id, ev.id}, ended_stream::reset);
+            return fed::refused;
+        }
+        auto *session = keep_alive.get();
+        if (disposed(*session)) [[unlikely]] {
+            // Disposed of outside its end -- its end marks its stream first, and this one is not marked: a `dispose()`
+            // the registry was not told of (a session with no server hands nothing back) --: its stream was left
+            // unended, settled here (review 9) -- forgotten, remembered as ended, what its input held given back; the
+            // facade resets it, unless its FIN left (finished: what came is dropped and given back).
+            std::size_t unread = 0;
+            if constexpr (requires(StreamSession &s) { s.pendingRead(); })
+                unread = session->pendingRead();
+            const bool finished = fin_left(*session);
+            if (const auto at = _sessions.find({ev.connection_id, ev.id}); at != _sessions.end() && at->second == keep_alive)
+                _sessions.erase(at);
+            if (!same()) [[unlikely]]
+                return fed::gone; // its hook ended the transport the read began on (review 12, m1)
+            mark_ended({ev.connection_id, ev.id}, finished ? ended_stream::finished : ended_stream::reset);
+            later += unread;
+            if (!finished)
+                return fed::refused;
+            return dropped_at_finished(ev, stop, credit, later);
+        }
+        if constexpr (requires(StreamSession &s, std::string_view data) {
+                          s.append(data);
+                          s.process();
+                      }) {
+            const auto before = session->pendingRead();
+            if (!session->append(ev.payload)) {
+                // Its read-buffer guard ended it (buffer_overflow): disposed of -- told on(event::disconnected) -- before
+                // the facade resets its stream (review 3: its stream was reset, and the session told nothing).
+                end_session(*session, ended_stream::reset, gather);
+                return fed::refused;
+            }
+            const auto available = before + ev.payload.size();
+            feed_frame read{session, false, _feeding};
+            bool       ok;
+            {
+                const feeding_scope reading{*this, read}; // popped on every way out of the read (review 7, m5)
+                ok = session->process();
+            }
+            const bool    forgotten = read.forgotten;
+            std::uint64_t consumed  = 0; // given back once the read's end is known: after the reset that ends it (review 12, d2)
+            if (disposed(*session)) [[unlikely]] {
+                // A hand-over its handler ran -- a flush or a finish of itself, ended -- disposed of it in the middle of
+                // the read, and reset or finished its stream there. The frames are released one by one, after each
+                // handler: what the read consumed before that one, what it consumed after, what the input still holds --
+                // none of it will be given back by anyone else (end_session() leaves a session being fed to its read).
+                // Given back at once, as a whole; nothing more to do (review 5: the frames before were lost, and a read
+                // that ended with nothing to write reset the stream again).
+                if (available > 0)
+                    credit(ev.connection_id, ev.id, available);
+                return fed::gone;
+            }
+            if (forgotten) [[unlikely]] {
+                // Its stream closed in the middle of the read -- a handler's send delivered the close (a facade of
+                // one's own that feeds outside a drain) -- and forget_stream() left what its input holds to this read:
+                // nothing of it will be read, and given back at the close it would have been counted twice -- once
+                // there, once as the frames the read went on to consume. Given back whole, here, once (review 5, m3).
+                if (available > 0)
+                    credit(ev.connection_id, ev.id, available);
+            } else if (const auto after = session->pendingRead(); available >= after) {
+                consumed = available - after;
+                if constexpr (tracks_stream()) {
+                    if (!_taken_out.empty()) [[unlikely]]
+                        taken_out_read({ev.connection_id, ev.id}, *session, after); // its own handlers took it out
+                }
+            }
+            const bool goes_on = stream_goes_on(*session, keep_alive);
+            if (!goes_on && (!ok || reason_of(*session) != 0)) [[unlikely]] {
+                // It ended, and its stream is no longer its own -- it closed whole under the read, a handler cleared its
+                // connection's sessions or registered another session for it, or (a type of one's own) the registry let go
+                // of it --: disposed of here, whatever it queued, its stream not reset -- no hand-over is its own any
+                // more (review 9; review 10; review 11, m-1: round 11 reset it again, its close told twice; review 12, m4:
+                // one with output queued was left, never told its end).
+                if (consumed > 0)
+                    credit(ev.connection_id, ev.id, consumed);
+                end_session(*session, ended_stream::reset, credit);
+                return fed::gone;
+            }
+            if (!ok && goes_on && session->pendingWrite() == 0 && !ended_by_its_protocol(*session)) {
+                later += consumed; // the facade resets the stream, then gives back what came with what it held
+                end_session(*session, ended_stream::reset, gather);
+                return fed::ended;
+            }
+            if (goes_on && (!ok || reason_of(*session) != 0))
+                later += consumed; // it ended: its hand-over resets or finishes the stream, then what came is given back
+            else if (consumed > 0)
+                credit(ev.connection_id, ev.id, consumed);
+            // ok, or it ended with output queued -- its hand-over resets it --, or its protocol ended it -- its hand-over
+            // delivers and finishes its stream (review 3, d11) --; one whose stream another session took goes on with its
+            // holder, and the hand-over that follows is the new session's (review 10).
+        }
+        return fed::taken;
+    }
+
+    /// The hand-over of a facade: the session's output given to the endpoint (`drain_stream_output()`, which drops what a
+    /// session whose stream is gone, or whose FIN went out, still has), then its stream reset with the refusal code 1
+    /// when it had ended, or finished (FIN) when its protocol ended it and the stream has a half of ours -- neither for
+    /// a stream that is gone: it closed before the hand-over or under its sends, or its connection's sessions were
+    /// cleared (review 6, d1 and d2). Its ids are read first: a server-associated session's `dispose()` hands it back
+    /// to its server. Every caller holds the session across it (review 7: a lookup of its own was a second one of the
+    /// registry per data event).
+    template <typename Endpoint>
+    stream_end
+    hand_over(Endpoint &ep, StreamSession &session, bool server_role) {
+        const auto connection_id = session.connection_id();
+        const auto stream_id     = session.id();
+        // Its acts are the connection's it began on: none once a handler under its sends ended the transport -- a session of
+        // one's own carries no "stream gone" to stop them (review 12, m1 and m2).
+        const auto epoch = epoch_of(ep);
+        const auto give  = [&ep, server_role, epoch](std::uint64_t cid, std::uint64_t sid, std::uint64_t bytes) {
+            if (epoch_of(ep) == epoch)
+                give_back(ep, cid, sid, bytes, server_role);
+        };
+        try {
+            const auto end = drain_stream_output(
+                session,
+                [&ep, epoch](std::uint64_t cid, std::uint64_t sid, std::span<const std::byte> data, bool fin) {
+                    if (epoch_of(ep) == epoch)
+                        ep.send_stream_data(cid, sid, data, fin);
+                },
+                give);
+            if (stream_gone(session) || epoch_of(ep) != epoch) [[unlikely]]
+                return end; // nothing of its stream is ours: no reset of a closed stream (its close told twice), no FIN
+            if (end == stream_end::ended)
+                ep.reset_stream(connection_id, stream_id, 1);
+            else if (end == stream_end::delivered && halves_of(stream_id, server_role).send && !fin_already_sent(session))
+                send_fin(ep, session, connection_id, stream_id); // its output delivered: FIN (review 6, d3)
+            return end;
+        } catch (...) {
+            refused_send_ends(ep, session, connection_id, stream_id, give, epoch);
+            throw;
+        }
+    }
+
+    /// What a send the backend refused leaves, settled where it was refused: no later hand-over of the session is
+    /// scheduled, and the peer waited for the rest (review 9, m-6). A session the refusal ended (end_on_refused_send())
+    /// is disposed of; one its protocol ended and disposed of already, whose FIN did not leave, is remembered as reset,
+    /// not finished; and the stream is reset. The reset is contained: what threw first goes on. `epoch`: the endpoint's
+    /// when the operation that sent began -- its dispose tells `on(disconnected)`, whose handler may end the transport
+    /// and connect again: nothing is then marked, reset or given back on the new connection (review 12, m2).
+    template <typename Endpoint, typename Credit>
+    void
+    refused_send_ends(Endpoint &ep, StreamSession &session, std::uint64_t connection_id, std::uint64_t stream_id, Credit &credit,
+                      std::uint64_t epoch) noexcept {
+        if (stream_gone(session) || epoch_of(ep) != epoch)
+            return;
+        try {
+            std::uint64_t owed = 0;
+            if (!disposed(session)) {
+                if (reason_of(session) == 0)
+                    return; // not ended: nothing was refused here
+                end_session(session, ended_stream::reset,
+                            [&owed](std::uint64_t, std::uint64_t, std::uint64_t bytes) noexcept { owed += bytes; });
+            } else if (fin_left_unsent(session))
+                mark_ended({connection_id, stream_id}, ended_stream::reset);
+            else
+                return;
+            if (epoch_of(ep) != epoch) [[unlikely]]
+                return; // its dispose's handler ended the transport: the stream was the old connection's
+            end_then_give([&] { ep.reset_stream(connection_id, stream_id, 1); }, // first: then only the connection's window moves
+                          [&] {
+                              if (owed > 0 && epoch_of(ep) == epoch)
+                                  credit(connection_id, stream_id, owed);
+                          });
+        } catch (...) {
+            // the first exception goes on; this later one is said, as the endpoint logs a later one (review 28, m5)
+            qb::io::async::detail::log_handler_exception("a QUIC stream's settlement after its refused send", "the first failure goes on");
+        }
+    }
+
+    /// A session of qb's own base whose FIN left (its send returned); a type of one's own carries no such state.
+    [[nodiscard]] static bool
+    fin_left(StreamSession &session) noexcept {
+        if constexpr (tracks_stream())
+            return tracked(session)._fin_went;
+        else
+            return false;
+    }
+
+    /// A session of qb's own base whose FIN was counted and did not leave: its send was refused.
+    [[nodiscard]] static bool
+    fin_left_unsent(StreamSession &session) noexcept {
+        if constexpr (tracks_stream())
+            return tracked(session)._fin_sent && !tracked(session)._fin_went;
+        else
+            return false;
+    }
+
+    /// The FIN of the session's stream, counted before it is sent -- a finish of the same session that a handler under
+    /// the send makes sends none (review 6, d3) --, and recorded as having left once its send returned. A send throws
+    /// only when the backend refused the FIN (the endpoint holds what fails after the backend took it): it stays counted
+    /// and the session ends, settled where it was refused -- disposed of, its stream reset (reviews 7 to 10).
+    template <typename Endpoint>
+    void
+    send_fin(Endpoint &ep, StreamSession &session, std::uint64_t connection_id, std::uint64_t stream_id) {
+        fin_sent_for(session);
+        try {
+            ep.send_stream_data(connection_id, stream_id, std::span<const std::byte>{}, true);
+        } catch (...) {
+            end_on_refused_send(session);
+            throw;
+        }
+        fin_went_for(session); // its send returned: the FIN left (the endpoint holds what fails after the backend took it)
+    }
+
+    /// A send the backend refused (it threw): the session ends (`buffer_overflow`) unless something ended it first; where
+    /// it was refused it is disposed of and its stream reset (`refused_send_ends()`, reviews 8 and 9).
+    static void
+    end_on_refused_send(StreamSession &session) noexcept {
+        if constexpr (requires { session_io(session).disconnect(int{}); }) {
+            if (reason_of(session) == 0)
+                session_io(session).disconnect(static_cast<int>(qb::io::async::event::disconnect_reason::buffer_overflow));
+        }
+    }
+
+    /// The session's stream's FIN goes out: counted on the session -- nothing it writes after leaves (a session of qb's
+    /// own base, `detail::session_base`) -- and told to the finishes of it on the stack (`finish_session()`).
+    void
+    fin_sent_for(StreamSession &session) noexcept {
+        if constexpr (tracks_stream())
+            tracked(session)._fin_sent = true;
+        for (auto *frame = _finishing; frame; frame = frame->prev) {
+            if (frame->session == &session)
+                frame->fin_sent = true;
+        }
+    }
+
+    /// The reads on the stack (`_feeding`): this one pushed for the session's `process()`, popped on every way out of it
+    /// -- a `process()` of a type of one's own that throws included (review 7, m5: its frame was left on the stack,
+    /// dead, and read by the next close).
+    struct feeding_scope {
+        io_handler &owner;
+        feed_frame &frame;
+
+        feeding_scope(io_handler &o, feed_frame &f) noexcept
+            : owner(o)
+            , frame(f) {
+            owner._feeding = &frame;
+        }
+        feeding_scope(feeding_scope const &)            = delete;
+        feeding_scope &operator=(feeding_scope const &) = delete;
+        ~feeding_scope() noexcept {
+            owner._feeding = frame.prev;
+        }
+    };
+
+    /// The finishes on the stack (`_finishing`): this one pushed for its call, popped on every way out of it.
+    struct finishing_scope {
+        io_handler   &owner;
+        finish_frame &frame;
+
+        finishing_scope(io_handler &o, finish_frame &f) noexcept
+            : owner(o)
+            , frame(f) {
+            owner._finishing = &frame;
+        }
+        finishing_scope(finishing_scope const &)            = delete;
+        finishing_scope &operator=(finishing_scope const &) = delete;
+        ~finishing_scope() noexcept {
+            owner._finishing = frame.prev;
+        }
+    };
+
+    /// Whether the session is of qb's own stream-session base (`detail::session_base`), which carries what only the
+    /// registry knows of its stream (review 6). A session type of one's own goes by the registry alone, as before.
+    [[nodiscard]] static constexpr bool
+    tracks_stream() noexcept {
+        return std::is_base_of_v<detail::session_base<StreamSession>, StreamSession>;
+    }
+    [[nodiscard]] static detail::session_base<StreamSession> &
+    tracked(StreamSession &session) noexcept {
+        return static_cast<detail::session_base<StreamSession> &>(session);
+    }
+    /// Whether nothing of the session's stream is ours any more: it closed whole, its connection's sessions were cleared,
+    /// or -- taken out of the registry -- the registry admitted another session for it.
+    [[nodiscard]] static bool
+    stream_gone(StreamSession &session) noexcept {
+        if constexpr (tracks_stream())
+            return tracked(session)._stream_gone;
+        else
+            return false;
+    }
+    static void
+    set_stream_gone(StreamSession &session) noexcept {
+        if constexpr (tracks_stream())
+            tracked(session)._stream_gone = true;
+    }
+    /// Whether the session's stream's FIN went out already (a finish, its protocol's hand-over). A session of qb's own
+    /// base carries it; for a type of one's own, the finishes of it on the stack do: one under the FIN's send of another
+    /// sent a second FIN (review 7).
+    [[nodiscard]] bool
+    fin_already_sent(StreamSession &session) const noexcept {
+        if constexpr (tracks_stream())
+            return tracked(session)._fin_sent;
+        else {
+            for (auto const *frame = _finishing; frame; frame = frame->prev) {
+                if (frame->session == &session && frame->fin_sent)
+                    return true;
+            }
+            return false;
+        }
+    }
+
+    /// A session the registry lets go while its stream's sending half is still ours (`_taken_out`): kept to be told when
+    /// nothing of its stream is ours any more, and settled when it leaves that stream unended. `input_owed`: what its
+    /// input holds was not given back -- taken out by the application --, and is at its end or at its stream's close.
+    /// Its destruction is counted (`session_base::_taken_out_notice`). One that cannot be kept (an allocation failed) is
+    /// told nothing, as before, and that is logged.
+    void
+    remember_taken_out(stream_key const &key, std::shared_ptr<StreamSession> const &session, bool input_owed, std::size_t unread = 0) noexcept {
+        try {
+            if (!_taken_out_deaths)
+                _taken_out_deaths = std::make_shared<std::atomic<std::size_t>>(0);
+            _taken_out.insert_or_assign(key, taken_out{session, input_owed, unread, tracked(*session)._fin_went});
+            tracked(*session)._taken_out_notice = _taken_out_deaths;
+        } catch (...) {
+            log_untracked_take_out();
+        }
+    }
+
+    /// What a session's input holds unread, recorded on its taken-out entry: none while its read is on the stack -- that
+    /// read records it when it returns (`taken_out_read()`).
+    [[nodiscard]] std::size_t
+    unread_of(StreamSession &session) noexcept {
+        if constexpr (requires(StreamSession &s) { s.pendingRead(); }) {
+            if (!feeding(session))
+                return session.pendingRead();
+        }
+        return 0;
+    }
+
+    /// The read of a session its own handlers took out of the registry returned: what its input still holds is recorded
+    /// on its entry (review 8, d2).
+    void
+    taken_out_read(stream_key const &key, StreamSession const &session, std::size_t unread) noexcept {
+        if (const auto at = _taken_out.find(key); at != _taken_out.end() && at->second.session.lock().get() == &session)
+            at->second.unread = unread;
+    }
+
+    /// The session's FIN left -- its send returned --: recorded on the session, and on its taken-out entry when it has
+    /// one. A stream it leaves unended after that is finished, never reset (review 9, MA-1).
+    void
+    fin_went_for(StreamSession &session) noexcept {
+        if constexpr (tracks_stream()) {
+            tracked(session)._fin_went = true;
+            if (!_taken_out.empty()) [[unlikely]] {
+                const auto at = _taken_out.find({session.connection_id(), session.id()});
+                if (at != _taken_out.end() && at->second.session.lock().get() == &session)
+                    at->second.fin_went = true;
+            }
+        }
+    }
+
+    /// A session whose entry leaves the list while it lives: its destruction is no longer counted.
+    static void
+    untrack_notice(StreamSession &session) noexcept {
+        if constexpr (tracks_stream())
+            tracked(session)._taken_out_notice.reset();
+    }
+
+    /// Whether a taken-out session left its stream unended: it was destroyed, or disposed of outside its end -- told by
+    /// its `dispose()` (`disposed_unended()`), or found disposed: a session with no server hands nothing back.
+    [[nodiscard]] bool
+    left_unended(taken_out const &entry) noexcept {
+        if (entry.disposed)
+            return true;
+        const auto held = entry.session.lock();
+        return !held || disposed(*held);
+    }
+
+    /// A session of qb's own base disposed of outside its end -- a direct `dispose()` --, its stream still ours: its
+    /// entry, kept or made (one the registry held owed its input), is settled after the endpoint's next drain. What its input
+    /// holds is recorded now; a read on the stack gives its own back (review 9).
+    void
+    disposed_unended(stream_key const &key, StreamSession &session) noexcept {
+        const std::size_t unread = unread_of(session);
+        if (const auto at = _taken_out.find(key); at != _taken_out.end() && at->second.session.lock().get() == &session) {
+            at->second.unread   = unread;
+            at->second.disposed = true;
+        } else if (const auto reg = _sessions.find(key); reg != _sessions.end() && reg->second.get() == &session) {
+            remember_taken_out(key, reg->second, true, unread);
+            const auto made = _taken_out.find(key);
+            if (made == _taken_out.end())
+                return; // not kept (logged): told nothing, as before
+            made->second.disposed = true;
+        } else
+            return;
+        if (_taken_out_deaths)
+            ++*_taken_out_deaths;
+    }
+
+    /// A taken-out session that left its stream unended -- dropped by its holder, or disposed of outside its end --
+    /// while the stream goes on: remembered as ended, what its input held when last seen given back. Its stream is
+    /// `finished` when its FIN left -- the peer's next data stops it, as a finished session's --, else `reset`, and
+    /// `reset(key)` resets it, as the end of a session that leaves its stream unfinished does; what is given back comes
+    /// after the reset (review 8, d2; review 9, MA-1). Returns how.
+    template <typename Reset, typename Credit>
+    ended_stream
+    abandon_taken_out(typename taken_out_map_t::iterator at, Reset &&reset, Credit &credit) {
+        const stream_key   key    = at->first;
+        const std::size_t  unread = at->second.input_owed ? at->second.unread : 0;
+        const ended_stream how    = at->second.fin_went ? ended_stream::finished : ended_stream::reset;
+        if (const auto held = at->second.session.lock())
+            untrack_notice(*held);
+        _taken_out.erase(at);
+        mark_ended(key, how);
+        end_then_give(
+            [&] {
+                if (how == ended_stream::reset)
+                    reset(key);
+            },
+            [&] {
+                if (unread > 0)
+                    credit(key.connection_id, key.stream_id, unread);
+            });
+        return how;
+    }
+
+    /// The taken-out sessions that left their streams unended since the last call -- counted at their destruction or at
+    /// a disposal outside their end -- settled (`abandon_taken_out()`), not only at their own stream's next event, which
+    /// may never come (review 9, m-2). Run after each drain of the facade's endpoint's events (`endpoint::drained()`): a
+    /// read, the timer, a call that sends, credits, resets or stops -- never under a call that holds a session it has not
+    /// kept alive (review 10, MA-1 and m-2). One call of the endpoint: what a handler under its resets throws goes on
+    /// from it (review 11, d1). Allocates nothing; one whose reset or credit fails is logged, and the others are settled.
+    template <typename Endpoint>
+    void
+    settle_taken_out(Endpoint &ep, bool server_role) {
+        if (!_taken_out_deaths || _taken_out_deaths->load(std::memory_order_relaxed) == 0) [[likely]]
+            return;
+        _taken_out_deaths->exchange(0); // a death counted from here on is settled by this call or the next
+        // One call of the endpoint: what a handler under its resets throws goes on from its end -- never caught below,
+        // and logged as what it is not (review 11, d1). Its credits are the connection's it began on (d2).
+        typename Endpoint::call_scope call{ep};
+        const auto                    epoch = epoch_of(ep);
+        const auto                    give  = [&ep, server_role, epoch](std::uint64_t cid, std::uint64_t sid, std::uint64_t bytes) {
+            if (epoch_of(ep) == epoch)
+                give_back(ep, cid, sid, bytes, server_role);
+        };
+        const auto reset = [&ep, epoch](stream_key const &k) {
+            if (epoch_of(ep) == epoch)
+                ep.reset_stream(k.connection_id, k.stream_id, 1);
+        };
+        // The next entry to settle is found again after each: a reset made outside a dispatch drains the endpoint's
+        // events, which may change the list. abandon_taken_out() erases its entry before it calls out: each turn ends one.
+        for (;;) {
+            if (epoch_of(ep) != epoch) [[unlikely]]
+                break; // a reset's drain ended the transport: what is left named the old connection, cleared with it (review 12, m1)
+            auto at = _taken_out.begin();
+            while (at != _taken_out.end() && !left_unended(at->second))
+                ++at;
+            if (at == _taken_out.end())
+                break;
+            try {
+                abandon_taken_out(at, reset, give);
+            } catch (...) {
+                log_unsettled_take_out(); // its reset or its credit failed -- the backend refused, an allocation --: the others are settled
+            }
+        }
+        call.finish();
+    }
+
+    QB_NOINLINE QB_COLD static void
+    log_unsettled_take_out() noexcept {
+        QB_LOG_WARN("[qb-io] the stream a QUIC stream session taken out of the registry left unended could not be reset or "
+                    "given back (the backend refused, or an allocation failed): it is remembered as ended, and its connection's "
+                    "close releases it");
+    }
+
+    /// What `registerSession()` gives back through: the facade's endpoint, when it is one -- recognised as
+    /// `registerSession()` recognises it, by its call scope. Owed input came on a stream we read: no reading half to ask
+    /// for (`give_back()`). A handler with no endpoint has no window to give back to.
+    void
+    give_back_through_facade(std::uint64_t connection_id, std::uint64_t stream_id, std::uint64_t bytes) {
+        if constexpr (requires { typename Derived::call_scope; }) {
+            if (bytes > 0)
+                static_cast<Derived &>(*this).extend_stream_credit(connection_id, stream_id, bytes);
+        }
+    }
+
+    QB_NOINLINE QB_COLD static void
+    log_untracked_take_out() noexcept {
+        QB_LOG_WARN("[qb-io] a QUIC stream session let out of the registry could not be kept to be told its stream's close (an "
+                    "allocation failed): it is told nothing of it");
+    }
+
+    /// The entry of a session that leaves (`disconnected(StreamSession &)`, a refusal), when it is that session's. One
+    /// whose session died, or was disposed of outside its end, is left to the settlement (review 8, d2; review 9).
+    void
+    forget_taken_out(stream_key const &key, StreamSession const *session) noexcept {
+        if (_taken_out.empty()) [[likely]]
+            return;
+        const auto at = _taken_out.find(key);
+        if (at == _taken_out.end() || !session || at->second.disposed)
+            return;
+        if (const auto held = at->second.session.lock(); held.get() == session) {
+            untrack_notice(*held);
+            _taken_out.erase(at);
+        }
+    }
+
+    /// The end of a session taken out (`end_session()`): its entry forgotten. Whether its input was owed: given back at
+    /// its end. Another session's entry, or one to settle, is left.
+    [[nodiscard]] bool
+    take_out_ends(stream_key const &key, StreamSession &session) noexcept {
+        if (_taken_out.empty()) [[likely]]
+            return false;
+        const auto at = _taken_out.find(key);
+        if (at == _taken_out.end() || at->second.disposed)
+            return false;
+        const auto held = at->second.session.lock();
+        if (held.get() != &session)
+            return false; // another session's, or one that died: the settlement's
+        const bool owed = at->second.input_owed;
+        untrack_notice(session);
+        _taken_out.erase(at);
+        return owed;
+    }
+
+    /// The entry of the taken-out session whose stream this still is; none when it left it unended -- its entry is the
+    /// settlement's (feed_session(), a close, settle_taken_out(): review 8, d2) --, is gone or was disposed of.
+    [[nodiscard]] taken_out *
+    taken_out_holding(stream_key const &key) noexcept {
+        const auto at = _taken_out.find(key);
+        if (at == _taken_out.end() || at->second.disposed)
+            return nullptr;
+        const auto held = at->second.session.lock();
+        return held && !stream_gone(*held) && !disposed(*held) ? &at->second : nullptr;
+    }
+
+    /// The registry admits another session for the stream of one taken out: that one is told its stream is gone -- two
+    /// sessions wrote one stream, and its end reset the new one's --, and what it owed is given back through `credit`
+    /// (review 8, d2: its entry, kept for its end, was overwritten when the new one was taken out in turn).
+    template <typename Credit>
+    void
+    taken_out_replaced(stream_key const &key, Credit &credit) {
+        if (const auto at = _taken_out.find(key); at != _taken_out.end())
+            taken_out_settled(at, credit);
+    }
+
+    /// The stream of a taken-out session closed whole: it is told so, what it owed given back, its entry forgotten.
+    template <typename Endpoint>
+    void
+    taken_out_stream_closed(Endpoint &ep, stream_key const &key, bool server_role) {
+        const auto at = _taken_out.find(key);
+        if (at == _taken_out.end())
+            return;
+        const auto give = [&ep, server_role](std::uint64_t connection_id, std::uint64_t stream_id, std::uint64_t bytes) {
+            give_back(ep, connection_id, stream_id, bytes, server_role);
+        };
+        taken_out_settled(at, give);
+    }
+
+    /// One half of a taken-out session's stream closed. A live session keeps our sending half (review 8, m2); one that
+    /// left it unended is settled (`abandon_taken_out()`: reset unless its FIN left; review 8, d2; review 9, MA-1).
+    template <typename Endpoint>
+    void
+    taken_out_half_closed(Endpoint &ep, stream_key const &key, bool server_role) {
+        const auto at = _taken_out.find(key);
+        if (at == _taken_out.end() || !left_unended(at->second))
+            return;
+        const auto epoch = epoch_of(ep);
+        const auto give  = [&ep, server_role, epoch](std::uint64_t connection_id, std::uint64_t stream_id, std::uint64_t bytes) {
+            if (epoch_of(ep) == epoch) // its reset failed no transport (review 11, d2)
+                give_back(ep, connection_id, stream_id, bytes, server_role);
+        };
+        abandon_taken_out(at, [&ep](stream_key const &k) { ep.reset_stream(k.connection_id, k.stream_id, 1); }, give);
+    }
+
+    /// Nothing of a taken-out session's stream is its own any more -- the stream closed whole, or the registry admitted
+    /// another session for it: it is told so, what it owed given back -- what its input holds, or what it held when last
+    /// seen when it left the stream unended (review 8, d2; review 9) --, its entry forgotten. Its end gives back nothing
+    /// more.
+    template <typename Credit>
+    void
+    taken_out_settled(typename taken_out_map_t::iterator at, Credit &credit) {
+        const stream_key key    = at->first;
+        const auto       held   = at->second.session.lock();
+        const bool       owed   = at->second.input_owed;
+        const bool       left   = left_unended(at->second);
+        std::size_t      unread = left && owed ? at->second.unread : 0;
+        _taken_out.erase(at);
+        if (held) {
+            untrack_notice(*held);
+            set_stream_gone(*held);
+            if constexpr (requires(StreamSession &s) { s.pendingRead(); }) {
+                if (owed && !left && !disposed(*held)) {
+                    if (auto *const read = feeding(*held))
+                        read->forgotten = true; // its read gives back the whole of what it was handed (feed_session())
+                    else
+                        unread = held->pendingRead();
+                }
+            }
+        }
+        if (unread > 0)
+            credit(key.connection_id, key.stream_id, unread);
+    }
+    /// Whether the session's stream goes on after its hand-over: not once it is gone. A session type of one's own, which
+    /// carries no such state, goes by the registry: not when the registry held it before the hand-over and no longer
+    /// does (review 5, m4) -- which also reads as gone a session a handler under its send unregistered.
+    [[nodiscard]] bool
+    stream_goes_on(StreamSession &session, std::shared_ptr<StreamSession> const &held_before) noexcept {
+        if constexpr (tracks_stream())
+            return !stream_gone(session);
+        else
+            return !held_before || held(session) != nullptr;
+    }
+
+    /// A stream ended -- reset or stopped --, then what it owed given back: after the end, so that only the connection's
+    /// window moves (review 10, d4; review 11, d3), and given back all the same when the end throws -- the bytes were
+    /// received, and a window never given them back shrank for good (review 12, d2). The end's exception goes on; one the
+    /// credit throws after it is logged, and dropped for it (review 29, m1).
+    template <typename End, typename Give>
+    static void
+    end_then_give(End &&end, Give &&give) {
+        try {
+            end();
+        } catch (...) {
+            try {
+                give();
+            } catch (...) {
+                qb::io::async::detail::log_handler_exception("a QUIC stream's credit after its end failed", "the end's failure goes on");
+            }
+            throw;
+        }
+        give();
+    }
+
+    /// Bytes of the stream that no session will read, given back to the peer's credit (`extend_stream_credit()`, which
+    /// moves the connection's window whatever the stream's state). Only a stream we read brings any: one with no reading
+    /// half of ours is never credited (ngtcp2 refuses it, and the native backend would close the connection).
+    template <typename Endpoint>
+    static void
+    give_back(Endpoint &ep, std::uint64_t connection_id, std::uint64_t stream_id, std::uint64_t bytes, bool server_role) {
+        if (bytes > 0 && halves_of(stream_id, server_role).read)
+            ep.extend_stream_credit(connection_id, stream_id, bytes);
+    }
+
+    /// Data on a stream the read just remembered as finished -- a session that left it unended after its FIN --: dropped,
+    /// the peer's half stopped at it when it does not end that half, then what it carried and what the session held
+    /// (`later`) given back, as drop_ended_stream_data() does with the data after it (review 10, d1; review 11, d3). No stop
+    /// without an endpoint.
+    template <typename Stop, typename Credit>
+    [[nodiscard]] fed
+    dropped_at_finished(event::stream_data const &ev, Stop const &stop, Credit &credit, std::uint64_t &later) {
+        if constexpr (!std::is_null_pointer_v<Stop>) {
+            if (!ev.fin) {
+                const auto it = _ended_streams.find({ev.connection_id, ev.id});
+                if (it != _ended_streams.end() && it->second == ended_stream::finished) {
+                    it->second       = ended_stream::stopped; // before the call: it may deliver the stop's own close
+                    const auto bytes = std::exchange(later, 0) + ev.payload.size();
+                    end_then_give([&] { stop(ev.connection_id, ev.id); },
+                                  [&] {
+                                      if (bytes > 0)
+                                          credit(ev.connection_id, ev.id, bytes);
+                                  });
+                    return fed::dropped;
+                }
+            }
+        }
+        if (const auto bytes = std::exchange(later, 0) + ev.payload.size(); bytes > 0)
+            credit(ev.connection_id, ev.id, bytes);
+        return fed::dropped;
+    }
+
+    /// Data for a stream whose session ended (`admit_stream_data()`): dropped, given back, and a `finished` stream
+    /// stopped at its first data that does not end the peer's half.
+    template <typename Endpoint>
+    void
+    drop_ended_stream_data(Endpoint &ep, typename ended_map_t::iterator it, event::stream_data const &ev, bool server_role) {
+        const auto epoch = epoch_of(ep);
+        const bool stop  = it->second == ended_stream::finished && !ev.fin;
+        if (stop)
+            it->second = ended_stream::stopped; // before the call: it may deliver the stop's own close
+        end_then_give(
+            [&] {
+                if (stop)
+                    ep.stop_stream(ev.connection_id, ev.id, 0);
+            },
+            [&] {
+                if (epoch_of(ep) == epoch) // the stop failed no transport: this connection is still the one (review 11, d2)
+                    give_back(ep, ev.connection_id, ev.id, ev.payload.size(), server_role);
+            });
+    }
+
+    /// The endpoint's transport epoch (`endpoint::transport_epoch()`), 0 for an endpoint of one's own without one: an
+    /// operation gives back nothing once it moved under it -- after a failure of the transport, connection 0 may be the
+    /// next connection, which a connect() from the close's handler opened (review 11, d2).
+    template <typename Endpoint>
+    [[nodiscard]] static std::uint64_t
+    epoch_of(Endpoint const &ep) noexcept {
+        if constexpr (requires { ep.transport_epoch(); })
+            return ep.transport_epoch();
+        else
+            return 0;
+    }
+
+    /// The read feeding this session (`feed_session()`), innermost first; none when no read is feeding it.
+    [[nodiscard]] feed_frame *
+    feeding(StreamSession const &session) noexcept {
+        for (auto *read = _feeding; read; read = read->prev) {
+            if (read->session == &session)
+                return read;
+        }
+        return nullptr;
+    }
+
+    /// The session the registry holds for this session's key, when it is this session: the owner a flush or a finish
+    /// keeps across the hand-over (a close its send delivered may forget the session). None for one it does not hold.
     [[nodiscard]] std::shared_ptr<StreamSession>
-    admit_session(std::uint64_t connection_id, std::uint64_t stream_id) {
+    held(StreamSession &session) noexcept {
+        if constexpr (requires(StreamSession &s) {
+                          s.connection_id();
+                          s.id();
+                      }) {
+            if (const auto it = _sessions.find({session.connection_id(), session.id()}); it != _sessions.end() && it->second.get() == &session)
+                return it->second;
+        }
+        return nullptr;
+    }
+
+    /// The session's io base, whose `disconnect(int)` a contained throw calls -- never one the session declares.
+    static auto &
+    session_io(StreamSession &session) noexcept {
+        if constexpr (requires { typename StreamSession::base_io_t; })
+            return static_cast<typename StreamSession::base_io_t &>(session);
+        else
+            return session;
+    }
+
+    /// The reason the session's io base ended it with -- never what a `disconnection_reason()` the session declares says
+    /// (review 4, d8). 0 for a session type that has none.
+    [[nodiscard]] static int
+    reason_of(StreamSession &session) noexcept {
+        if constexpr (requires { session_io(session).disconnection_reason(); })
+            return session_io(session).disconnection_reason();
+        else
+            return 0;
+    }
+
+    [[nodiscard]] static bool
+    disposed(StreamSession &session) noexcept {
+        if constexpr (requires(StreamSession &s) {
+                          { s.is_disposed() } -> std::same_as<bool>;
+                      })
+            return session.is_disposed();
+        else
+            return false;
+    }
+
+    /// A session that ended: its stream is remembered as ended (`how`) -- when its stream is still ours --, then it is
+    /// disposed of -- told `on(event::disconnected)` --, and what its input still held is given back (`credit`) when the
+    /// registry still holds it: it was received, and no one will read it -- unless a read is feeding it, which then
+    /// gives back the whole of what it was handed and held. A session the registry no longer holds gives back nothing
+    /// here: its stream's close gave its input back (`forget_stream()`), a cleared connection has no window left, and
+    /// one the application took out of the registry took its input with it. The ids and the input's size are read first:
+    /// a server-associated session's `dispose()` hands it back to its server, which may free it. A session disposed of
+    /// already is left alone (told once, given back once). A session type without the QUIC ids is disposed of alone.
+    template <typename Credit>
+    void
+    end_session(StreamSession &session, ended_stream how, Credit &&credit) {
+        if (disposed(session)) [[unlikely]]
+            return;
+        if constexpr (requires(StreamSession &s) {
+                          s.connection_id();
+                          s.id();
+                      }) {
+            const stream_key key{session.connection_id(), session.id()};
+            std::size_t      unread = 0;
+            if constexpr (requires(StreamSession &s) { s.pendingRead(); })
+                unread = session.pendingRead();
+            // Only a stream still ours is remembered (review 5, d6): one the application holds past its stream's close --
+            // forgotten there, its input given back (forget_stream()) -- or past its connection's sessions being
+            // cleared left a mark no close would ever erase. One the application took out of the registry while its
+            // stream goes on IS remembered: its hand-over resets that stream, and what the batch still holds for it
+            // admitted a new session mid-stream (review 6, d2). A session of qb's own base knows which (`stream_gone()`);
+            // one of a type of one's own goes by the registry. What its input holds is given back when the registry
+            // holds it, or it was taken out with its input (`_taken_out`, review 7: taken out, it gave none back). Read
+            // before the dispose, which hands a server-associated session back to its server.
+            const bool registered = held(session) != nullptr;
+            const bool owed       = take_out_ends(key, session) || registered;
+            const bool fed        = feeding(session) != nullptr; // a read feeding it gives its input back whole
+            if (tracks_stream() ? !stream_gone(session) : registered)
+                mark_ended(key, how);
+            if constexpr (requires(StreamSession &s) { s.dispose(); })
+                session.dispose();
+            if (owed && unread > 0 && !fed)
+                credit(key.connection_id, key.stream_id, unread);
+        } else if constexpr (requires(StreamSession &s) { s.dispose(); })
+            session.dispose();
+    }
+
+    /// Whether the session's own real protocol ended it -- close_after_deliver(), a framing error: not ok(), and no other
+    /// reason than protocol_error set. The NoProtocol sentinel of a raw session is never ok(): it does not count.
+    static bool
+    ended_by_its_protocol(StreamSession &session) noexcept {
+        if constexpr (requires(StreamSession &s) { session_io(s).protocol(); }) {
+            const int reason = reason_of(session);
+            return (reason == 0 || reason == static_cast<int>(qb::io::async::event::disconnect_reason::protocol_error))
+                   && session_io(session).protocol() != qb::io::async::no_protocol() && !session_io(session).protocol()->ok();
+        } else
+            return false;
+    }
+
+    [[nodiscard]] bool
+    in_its_eos(StreamSession const &session) const noexcept {
+        for (auto const *frame = _in_eos; frame; frame = frame->prev) {
+            if (frame->session == &session)
+                return true;
+        }
+        return false;
+    }
+
+    /// Tells the session `on(event::eos)`, what it throws contained (Huly QB-1283): unwound, it skipped the end of the
+    /// hand-over and what the backend's batch still held. The session ends, as from its other handlers, with
+    /// `handler_error` -- the reason qb-io set before it called the handler (protocol_error: its protocol ended it) is not
+    /// the handler's own (review 4, m5) -- and its hand-over resets its stream: a throw in on(eos) aborts, as in io<>.
+    /// The session is marked as in its on(eos) until the handler returns, on every way out (`_in_eos`), as the listener
+    /// marks a dispatch (its `DispatchNode`).
+    void
+    tell_eos(StreamSession &session) {
+        const eos_frame frame{&session, _in_eos};
+        _in_eos = &frame;
+        if constexpr (requires { session_io(session).disconnect(int{}); }) {
+            const int before = reason_of(session);
+            try {
+                auto evt = qb::io::async::event::eos{};
+                session.on(std::move(evt));
+            } catch (...) {
+                qb::io::async::detail::end_on_handler_exception(session_io(session), "a QUIC stream session's on(event::eos)", before);
+            }
+        } else {
+            try {
+                auto evt = qb::io::async::event::eos{};
+                session.on(std::move(evt));
+            } catch (...) {
+                _in_eos = frame.prev;
+                throw;
+            }
+        }
+        _in_eos = frame.prev;
+    }
+
+    /// No room to remember a stream as ended (an allocation): logged (review 4, d3). The registry is node-based and gives
+    /// no reserve guarantee, so the insertion can fail at any size.
+    QB_NOINLINE QB_COLD static void
+    log_unremembered_end() noexcept {
+        QB_LOG_WARN("[qb-io] a QUIC stream whose session ended could not be remembered as ended (an allocation failed): "
+                    "what the backend still delivers for it finds what the registry holds -- the session that ended, "
+                    "refused and reset again; or, a server-associated session forgotten at its disposal, a new session "
+                    "admitted mid-stream");
+    }
+
+    void
+    mark_ended(stream_key const &key, ended_stream how) noexcept {
+        try {
+            _ended_streams.insert_or_assign(key, how);
+        } catch (...) {
+            log_unremembered_end();
+        }
+    }
+
+    /// The creation hook threw (Huly QB-1283): what the registry holds under the key -- the new session, or one the hook
+    /// installed in its place before it threw -- ends (`handler_error`, told `on(event::disconnected)`) and the registry
+    /// forgets it: the stream is refused, as one the hook removed itself. A key the hook emptied stays empty. Called from
+    /// the `catch (...)` that contains the exception.
+    QB_NOINLINE QB_COLD void
+    refuse_on_hook_exception(stream_key const &key) noexcept {
+        qb::io::async::detail::log_handler_exception("a QUIC endpoint's on(StreamSession&)",
+                                                     "the stream session ends (handler_error), its stream is refused");
+        auto it = _sessions.find(key);
+        if (it == _sessions.end())
+            return;
+        const std::shared_ptr<StreamSession> held = it->second; // alive through its dispose, which may erase the key
+        // A session the hook ended itself before it threw keeps that end and its reason (review 3, d7) -- read on its io
+        // base, as it is ended there (review 4, d8).
+        if constexpr (requires { session_io(*held).disconnect(int{}); }) {
+            if (reason_of(*held) == 0)
+                session_io(*held).disconnect(static_cast<int>(qb::io::async::event::disconnect_reason::handler_error));
+        }
+        // Refused: its stream is not its own -- told so before its disposal, which a server-associated session hands back
+        // to its server: read as a session disposed of outside its end, it was kept to be settled, and the stream reset a
+        // second time, or at its first data after a refusal at stream_started (review 10, m-1).
+        set_stream_gone(*held);
+        if constexpr (requires { held->dispose(); })
+            held->dispose();
+        if (it = _sessions.find(key); it != _sessions.end() && it->second == held)
+            _sessions.erase(it);
+    }
+
+    /// The session the registry holds for the key: the admitted one, else a new one, else nullptr when
+    /// the cap refuses a NEW key, or the creation hook removed the new session or threw (Huly QB-1283).
+    /// `owed`: what a session taken out of this stream owed, collected for the caller to give back once the admission is
+    /// done -- a credit made here drained the endpoint's events before the new session existed (review 9, m-1).
+    [[nodiscard]] std::shared_ptr<StreamSession>
+    admit_session(std::uint64_t connection_id, std::uint64_t stream_id, std::uint64_t &owed) {
         const stream_key key{connection_id, stream_id};
         // The lookup comes first: the cap limits admission, never a stream it already admitted.
         if (auto it = _sessions.find(key); it != _sessions.end())
             return it->second;
+        if (is_ended_stream(connection_id, stream_id)) [[unlikely]]
+            return nullptr; // its session ended -- a server-associated one is forgotten at once --: no new one mid-stream
         if (_max_stream_sessions > 0 && _sessions.size() >= _max_stream_sessions)
             return nullptr;
+        if constexpr (tracks_stream()) {
+            const auto collect_owed = [&owed](std::uint64_t, std::uint64_t, std::uint64_t bytes) noexcept {
+                owed += bytes;
+            };
+            if (!_taken_out.empty()) [[unlikely]]
+                taken_out_replaced(key, collect_owed); // the stream is the new session's: the one taken out is told so (review 7, m3)
+        }
 
         std::shared_ptr<StreamSession> session;
         if constexpr (std::is_constructible_v<StreamSession, Derived &, std::uint64_t>)
@@ -334,10 +1854,22 @@ private:
             return it->second;
 
         if constexpr (qb::has_on<Derived, StreamSession &>) {
-            static_cast<Derived &>(*this).on(*session);
+            // What the hook throws is contained here (Huly QB-1283): unwound, it left the session registered and half
+            // set up, and the backend's batch it was dispatched from lost every event after it. The session ends and
+            // the stream is refused: no session.
+            try {
+                static_cast<Derived &>(*this).on(*session);
+            } catch (...) {
+                forget_taken_out(key, session.get()); // a hook that took it out: refused, no session taken out to keep
+                refuse_on_hook_exception(key);
+                return nullptr;
+            }
             // The hook may unregister this session, clear the registry or install another session
-            // under the key: report what the registry holds now, not the local owner.
+            // under the key: report what the registry holds now, not the local owner. One the hook took out is refused,
+            // no session taken out to keep: this frame's owner was what made it look held (review 8, m2).
             auto held = _sessions.find(key);
+            if (held == _sessions.end() || held->second != session)
+                forget_taken_out(key, session.get());
             return held == _sessions.end() ? nullptr : held->second;
         }
         return session;
