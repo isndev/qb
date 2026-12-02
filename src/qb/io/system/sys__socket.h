@@ -350,7 +350,7 @@ public:
      *
      * @param rhs The endpoint to copy
      */
-    endpoint(const endpoint &rhs) {
+    endpoint(const endpoint &rhs) noexcept {
         this->as_is(rhs);
     }
     /**
@@ -402,13 +402,15 @@ public:
     }
 
     endpoint &
-    operator=(const endpoint &rhs) {
+    operator=(const endpoint &rhs) noexcept {
         return this->as_is(rhs);
     }
     endpoint &
-    as_is(const endpoint &rhs) {
+    as_is(const endpoint &rhs) noexcept {
         // The whole object is copied, so there is nothing to clear first -- and `e = e` must
-        // not clear its own source (Huly QB-322: it left the endpoint AF_UNSPEC).
+        // not clear its own source (Huly QB-322: it left the endpoint AF_UNSPEC). A memcpy: noexcept,
+        // so what holds endpoints moves without throwing -- a vector of QUIC packets moves them when it
+        // grows instead of copying each payload (Huly QB-1283, review 20, 6).
         if (this != &rhs)
             ::memcpy(reinterpret_cast<void *>(this), &rhs, sizeof(rhs));
         return *this;
@@ -1175,6 +1177,8 @@ public:
      *         which can be less than the number requested to be sent in the len
      *parameter.
      *         Otherwise, a value of SOCKET_ERROR is returned.
+     * @details An empty `to` (`len() == 0`) names no address: the datagram goes to a connected socket's peer, and an
+     *          unconnected socket refuses it (EDESTADDRREQ or ENOTCONN; on Windows WSAENOTCONN, WSAEDESTADDRREQ or WSAEFAULT).
      */
     QB__DECL int sendto(const void *buf, int len, const endpoint &to, int flags = MSG_NOSIGNAL) const;
 
@@ -1187,6 +1191,15 @@ public:
      *         the buffer pointed to by the buf parameter will contain this data
      *received.
      *         If the connection has been gracefully closed, the return value is [0].
+     *         `peer` takes the sender's address and length when the call reports one -- a datagram, or a failure that
+     *         names its sender (Windows' WSAEMSGSIZE) --; a failure that names none, a read that would block among them,
+     *         leaves it as it was (Huly QB-1284), and so does Winsock's read of a connection-oriented socket, whose
+     *         sender it never reports.
+     *         A length the system reports past what an endpoint holds is cut to it only when the octet cut is the NUL
+     *         the system appended -- Linux, for an AF_UNIX sender bound with the whole of sun_path: the path is whole.
+     *         Any other sender no endpoint holds -- XNU reports an AF_UNIX path past sun_path -- is never delivered
+     *         under an address that is not its own: its datagram is taken off the socket (unless the call only peeked),
+     *         `peer` is emptied, and the call answers -1 with the system error ENAMETOOLONG (Huly QB-1284).
      */
     QB__DECL int recvfrom(void *buf, int len, endpoint &peer, int flags = MSG_NOSIGNAL) const;
 
@@ -1200,7 +1213,11 @@ public:
      * @brief Get local address info
      * @params : None
      *
-     * @returns:
+     * @returns: this socket's local address as getsockname() reports it, or an empty endpoint when the call fails.
+     *           A length reported one NUL past what an endpoint holds (Linux, an AF_UNIX path of the whole sun_path) is
+     *           cut to it, the path whole; any other address no endpoint holds (XNU: an AF_UNIX path past sun_path)
+     *           answers an empty endpoint too, with the system error ENAMETOOLONG -- never an address cut to a prefix
+     *           of the real one (Huly QB-1284).
      */
     QB__DECL endpoint        local_endpoint() const;
     QB__DECL static endpoint local_endpoint(socket_type);
@@ -1209,7 +1226,10 @@ public:
      * @brief Get peer address info
      * @params : None
      *
-     * @returns:
+     * @returns: the address of the peer this socket is connected to as getpeername() reports it, or an empty endpoint
+     *           when the call fails. A length reported past what an endpoint holds is treated as by local_endpoint():
+     *           cut when the octet cut is the system's NUL, an empty endpoint with ENAMETOOLONG otherwise (Huly
+     *           QB-1284).
      *  @remark: if this a listening socket fd, will return "0.0.0.0:0"
      */
     QB__DECL endpoint        peer_endpoint() const;

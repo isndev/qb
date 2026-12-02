@@ -11,7 +11,7 @@
  * @file unit/core/nanolog-record.cpp
  * @brief nanolog's record (`nanolog::NanoLogLine`, which `qb::io::log::stream` names) and its NonGuaranteedLogger ring.
  *
- * A record is encoded on the logging thread and decoded on nanolog's writer thread, later. Three contracts follow, each
+ * A record is encoded on the logging thread and decoded on nanolog's writer thread, later. Four contracts follow, each
  * of which the encoding broke:
  *
  *  - A record owns its text (Huly QB-366). Every `const char (&)[N]` was stored as a POINTER -- the form meant for
@@ -23,17 +23,22 @@
  *  - A NonGuaranteedLogger ring is never empty (Huly QB-368). Its capacity, `MB * 4096` items, was computed in 32 bits
  *    and wrapped to 0 at 1 048 576 MB; the writer thread then computed `index % 0`. A capacity its 32-bit indices
  *    cannot count is refused before its slots are allocated or its writer thread started.
+ *  - A record never throws (Huly QB-1283, review 29, m4). A field it cannot hold -- its growth on the heap fails -- or
+ *    format -- its operator<< threw, or left its stream failed -- cuts the line there and says why; the growth
+ *    is made to fail through nanolog's allocation hook, as guaranteed-logger-buffer does.
  *
  * The record is driven directly (stringify() is what the writer thread calls), the logger through a private copy of
  * nanolog.cpp like guaranteed-logger-buffer's: no global logger, no qb-io archive.
  */
 
+#include <atomic>
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <limits>
 #include <memory>
+#include <new>
 #include <random>
 #include <sstream>
 #include <stdexcept>
@@ -43,6 +48,20 @@
 
 #include <gtest/gtest.h>
 
+namespace nanolog_record_test {
+// The phases nanolog.cpp announces to a test that defines NANOLOG_TEST_HOOK (see guaranteed-logger-buffer); only
+// `allocating` acts here: armed, the next growth of a record (kind 2) throws std::bad_alloc, as the allocation would.
+enum Phase { before_publish, after_publish, destroyed, writer_draining, writer_wrote, stopping, allocating, rotated };
+std::atomic<bool> fail_next_growth{false};
+
+inline void
+hook(int phase, unsigned int index) {
+    if (phase == allocating && index == 2 && fail_next_growth.exchange(false))
+        throw std::bad_alloc();
+}
+} // namespace nanolog_record_test
+
+#define NANOLOG_TEST_HOOK(phase, index) ::nanolog_record_test::hook(::nanolog_record_test::phase, index)
 #include <qb/vendor/nanolog/nanolog.cpp>
 
 namespace nanolog_record_test {
@@ -170,6 +189,121 @@ TEST(NanoLogRecord, ATextFieldKeepsItsInnerNulAndTheFieldsAfterIt) {
     auto              spilled   = nanolog_record_test::record();
     spilled << long_text << '|' << long_text;
     EXPECT_EQ(nanolog_record_test::payload_of(spilled), long_text + "|" + long_text);
+}
+
+// =============================================================================
+// A RECORD NEVER THROWS (Huly QB-1283, review 29, m4)
+// =============================================================================
+
+namespace nanolog_record_test {
+// A field whose operator<< fails its stream, as a standard inserter does with what it catches (review 30, d2).
+struct FailsItsStream {};
+
+// A streambuf whose every read throws: the streambuf inserter catches it, and fails its stream (review 32, m3).
+struct Unreadable : std::streambuf {
+    int_type
+    underflow() override {
+        throw std::runtime_error("this streambuf cannot be read");
+    }
+};
+
+std::ostream &
+operator<<(std::ostream &os, FailsItsStream const &) {
+    os << "half";
+    os.setstate(std::ios::badbit);
+    return os;
+}
+
+// A field whose operator<< throws -- what it throws chosen per case -- counting its calls.
+struct Throws {
+    bool        out_of_memory = false;
+    mutable int calls         = 0;
+};
+
+std::ostream &
+operator<<([[maybe_unused]] std::ostream &os, Throws const &field) {
+    ++field.calls;
+    if (field.out_of_memory)
+        throw std::bad_alloc();
+    throw std::runtime_error("this field cannot be formatted");
+}
+} // namespace nanolog_record_test
+
+/**
+ * @test A field the record cannot hold cuts the line there, and the line says why; a record moved keeps its cut.
+ * @brief A record grows past its own buffer on the heap; that allocation threw std::bad_alloc out of the log statement
+ *        -- from a noexcept frame, the end of the process (review 29, m4). Now the field is not recorded, nor any after
+ *        it -- the literal and the integer would fit the buffer, and a line with a hole would read as whole --, and the
+ *        line ends with the cause. The record had also set its new capacity before the allocation that threw.
+ */
+TEST(NanoLogRecord, AFieldTheRecordCannotHoldCutsTheLineAndSaysWhy) {
+    auto line = nanolog_record_test::record();
+    nanolog_record_test::fail_next_growth.store(true);
+    line << "kept " << std::string(600, 'x') << " after " << 42;
+    EXPECT_FALSE(nanolog_record_test::fail_next_growth.load()) << "the record never grew: nothing was made to fail";
+    auto moved = std::move(line);
+    EXPECT_EQ(nanolog_record_test::payload_of(moved), "kept  [cut: memory exhausted]");
+
+    // Cut on the heap: a record that grew once, then cannot grow again.
+    auto spilled = nanolog_record_test::record();
+    spilled << std::string(300, 'a');
+    nanolog_record_test::fail_next_growth.store(true);
+    spilled << std::string(600, 'b') << 'c';
+    EXPECT_EQ(nanolog_record_test::payload_of(spilled), std::string(300, 'a') + " [cut: memory exhausted]");
+}
+
+/**
+ * @test A field whose operator<< throws cuts the line there, and the line says why -- a std::bad_alloc as memory
+ *       exhausted --; no later field is formatted.
+ * @brief The field's exception went out of the log statement (review 29, m4: a noexcept frame ended the process).
+ */
+TEST(NanoLogRecord, AFieldWhoseFormattingThrowsCutsTheLineAndSaysWhy) {
+    nanolog_record_test::Throws const field;
+    auto                              line = nanolog_record_test::record();
+    line << "kept " << field << " after " << 42 << field;
+    EXPECT_EQ(nanolog_record_test::payload_of(line), "kept  [cut: a field could not be formatted]");
+    EXPECT_EQ(field.calls, 1) << "a field after the cut was formatted";
+
+    nanolog_record_test::Throws const exhausted{true};
+    auto                              short_of_memory = nanolog_record_test::record();
+    short_of_memory << "kept " << exhausted << 'x';
+    EXPECT_EQ(nanolog_record_test::payload_of(short_of_memory), "kept  [cut: memory exhausted]");
+
+    // An inserter that fails its stream -- a standard one does, on an exception it catches -- cuts the line as a
+    // throw does: the text it wrote before failing is not recorded (review 30, d2: recorded, and the line went on).
+    auto failed = nanolog_record_test::record();
+    failed << "kept " << nanolog_record_test::FailsItsStream{} << " after";
+    EXPECT_EQ(nanolog_record_test::payload_of(failed), "kept  [cut: a field could not be formatted]");
+
+    // A failbit is the stream's verdict too: a streambuf whose read throws is caught by the inserter, which sets failbit
+    // -- not badbit -- for it, as for one with nothing to insert (the standard's rule). Both cut (review 32, m3: on
+    // badbit alone the first was recorded, empty, and the line went on).
+    nanolog_record_test::Unreadable unreadable;
+    auto                            read_failed = nanolog_record_test::record();
+    read_failed << "kept " << &unreadable << " after";
+    EXPECT_EQ(nanolog_record_test::payload_of(read_failed), "kept  [cut: a field could not be formatted]");
+    std::stringbuf empty;
+    auto           nothing_inserted = nanolog_record_test::record();
+    nothing_inserted << "kept " << &empty << " after";
+    EXPECT_EQ(nanolog_record_test::payload_of(nothing_inserted), "kept  [cut: a field could not be formatted]");
+}
+
+/**
+ * @test A scalar field the record cannot hold cuts the line there too
+ * @brief Review 30 (d7): the scalar's own path out of line, `encode_scalar()`, cuts the record when its growth fails --
+ *        no case made it fail. Single characters fill the record until one needs it to grow, which is made to fail.
+ */
+TEST(NanoLogRecord, AScalarTheRecordCannotHoldCutsTheLineToo) {
+    auto        line = nanolog_record_test::record();
+    std::size_t sent = 0;
+    nanolog_record_test::fail_next_growth.store(true);
+    while (sent < 1000 && nanolog_record_test::fail_next_growth.load()) {
+        line << 'x';
+        ++sent;
+    }
+    ASSERT_FALSE(nanolog_record_test::fail_next_growth.load()) << "the record never grew";
+    line << 'y' << 7 << "tail";
+    EXPECT_EQ(nanolog_record_test::payload_of(line), std::string(sent - 1, 'x') + " [cut: memory exhausted]");
 }
 
 // =============================================================================

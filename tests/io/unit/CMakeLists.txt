@@ -46,6 +46,7 @@ qb_add_test(MODULE qb-io TIER unit NAME json-depth-guard         SOURCES protoco
 qb_add_test(MODULE qb-io TIER unit NAME json-session-parse       SOURCES protocol/json-session-parse.cpp       DEPENDS ${PROJECT_NAME})
 qb_add_test(MODULE qb-io TIER unit NAME quic-protocol-statemachine SOURCES protocol/quic-protocol-statemachine.cpp DEPENDS ${PROJECT_NAME})
 qb_add_test(MODULE qb-io TIER unit NAME varint-netstring-framing  SOURCES protocol/varint-netstring-framing.cpp  DEPENDS ${PROJECT_NAME}) # Huly QB-80
+qb_add_test(MODULE qb-io TIER unit NAME protocol-handler-throws   SOURCES protocol/protocol-handler-throws.cpp   DEPENDS ${PROJECT_NAME}) # Huly QB-1283
 
 # --- stream (templates over scripted transport / file-backed / limits) ---
 qb_add_test(MODULE qb-io TIER unit NAME stream-templates SOURCES stream/stream-templates.cpp DEPENDS ${PROJECT_NAME})
@@ -284,6 +285,9 @@ qb_add_test(MODULE qb-io TIER unit NAME uuid-codec SOURCES core/uuid-codec.cpp D
 qb_add_test(MODULE qb-io TIER unit NAME nanolog-record
             SOURCES core/nanolog-record.cpp ${QB_SOURCE_DIR}/io/abi.cpp
             INCLUDES ${QB_INCLUDE_DIR})
+# stdout-log-fallback (Huly QB-1283): the QB_STDOUT_LOGGING fallback's statements never throw, and the line writers mark
+# every cut -- the unit sees qb/io.h as a QB_STDOUT_LOGGING consumer does (the fallback's one build).
+qb_add_test(MODULE qb-io TIER unit NAME stdout-log-fallback SOURCES core/stdout-log-fallback.cpp DEPENDS ${PROJECT_NAME})
 # logger-startup-diagnostic (Huly QB-327): the default logger's static initialiser warns when ./qb.1.log could not be
 # OPENED -- not when the path is missing. Any qb-io executable is a probe; it is started fresh in prepared working
 # directories (writable, qb.1.log obstructed by a directory, read-only on an unprivileged POSIX host).
