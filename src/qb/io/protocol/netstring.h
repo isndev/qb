@@ -216,7 +216,7 @@ public:
      * @param size Frame size, header and comma included
      */
     void
-    onMessage(std::size_t size) noexcept final {
+    onMessage(std::size_t size) final {
         const char *data = this->_io.in().cbegin() + _frame_header;
         const auto  n    = shiftSize(size);
         this->_io.on(message{n, data, {data, n}});

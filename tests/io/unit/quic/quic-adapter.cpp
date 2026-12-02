@@ -63,19 +63,34 @@
  * @ingroup Tests
  */
 
+#include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
+#include <functional>
 #include <memory>
 #include <span>
 #include <stdexcept>
 #include <string>
+#include <string_view>
+#include <thread>
+#include <utility>
 #include <vector>
+#ifndef _WIN32
+#include <arpa/inet.h>
+#include <fcntl.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <unistd.h>
+#endif
 
 #include <gtest/gtest.h>
 #include <qb/io/async.h>
 #include <qb/io/async/quic.h>
 
+#include "../../shared/own_log.h" // what a settlement says (Huly QB-1283, review 29, m1)
 #include "../../shared/quic_test_doubles.h"
 
 using qb::io::test::CallbackQuicClient;
@@ -773,11 +788,19 @@ TEST(QuicAdapterEndpoint, EndpointMutationOverloadsDelegateToBackend) {
     EXPECT_EQ(raw->extended_stream_id, 2u);
     EXPECT_EQ(raw->extended_bytes, 4u);
 
-    raw->throw_on_next_packet_drain = true;
+    raw->packet_drain_throws = 2; // the call's packet drain, and the retry its event drain makes (Huly QB-1283, review 17, 2)
     EXPECT_THROW(endpoint.extend_stream_credit(1, 2, 5), std::runtime_error);
-    EXPECT_EQ(raw->drain_packets_calls, packet_drains + 2);
-    qb::io::async::run(EVRUN_NOWAIT);
-    EXPECT_EQ(raw->drain_packets_calls, packet_drains + 3) << "an incomplete immediate credit drain also needs a writable retry";
+    EXPECT_EQ(raw->drain_packets_calls, packet_drains + 3) << "the call's event drain did not retry the credit its packet drain left";
+    // The timer carries it, once: never a writable event -- a lasting failure spun there (review 19, 4) --, never the next
+    // call alone -- none may come (review 20, 3 and 9).
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    while (raw->drain_packets_calls == packet_drains + 3 && std::chrono::steady_clock::now() < deadline)
+        qb::io::async::run(EVRUN_ONCE | EVRUN_NOWAIT);
+    EXPECT_EQ(raw->drain_packets_calls, packet_drains + 4) << "the timer did not carry the credit two failures in a row left";
+    const auto quiet = std::chrono::steady_clock::now() + std::chrono::milliseconds(30);
+    while (std::chrono::steady_clock::now() < quiet)
+        qb::io::async::run(EVRUN_ONCE | EVRUN_NOWAIT);
+    EXPECT_EQ(raw->drain_packets_calls, packet_drains + 4) << "a credit the timer carried was tried again";
     EXPECT_EQ(raw->extend_stream_credit_calls, 2);
     EXPECT_EQ(raw->extended_bytes, 9u) << "retry must not duplicate either grant";
 }
@@ -1076,7 +1099,7 @@ TEST(QuicAdapterServer, StreamSessionConvenienceOverloadsUseExplicitConnection) 
     EXPECT_EQ(raw->last_open_connection_id, 77u);
     EXPECT_EQ(raw->open_uni_calls, 1);
     EXPECT_EQ(session->connection_id(), 77u);
-    EXPECT_EQ(session->id(), 2u);
+    EXPECT_EQ(session->id(), 3u) << "a server's unidirectional stream is a server-initiated id";
     EXPECT_EQ(server.stream_session(session->id()), session);
     EXPECT_EQ(server.stream_session(77, session->id()), session);
 
@@ -1518,12 +1541,3212 @@ TEST(QuicAdapterServer, CreationHookRemovalRefusesStreamDataInsteadOfFeedingAMis
     server.other_connection_id = 9;
     server.other_stream_id     = 4;
     data(5, 8, 'c');
-    EXPECT_EQ(raw->reset_stream_calls, 2) << "removing an unrelated session must not refuse the new stream";
+    // The unrelated session dies unregistered -- nobody else held it --, its own stream left unended: reset after the
+    // drain (Huly QB-1283, review 10, m-2). The new stream is not refused.
+    EXPECT_EQ(raw->reset_stream_calls, 3) << "removing an unrelated session refused the new stream, or left its own unended";
+    EXPECT_EQ(raw->reset_connection_id, 9u) << "removing an unrelated session must not refuse the new stream";
+    EXPECT_EQ(raw->reset_stream_id, 4u) << "removing an unrelated session must not refuse the new stream";
     EXPECT_EQ(server.received, "c");
     auto *fed = server.stream_session(5, 8);
     ASSERT_NE(fed, nullptr);
     EXPECT_EQ(fed->pendingRead(), 1u);
     EXPECT_EQ(server.stream_session(9, 4), nullptr);
+}
+
+// =============================================================================
+// A STREAM SESSION'S HANDLER THAT THROWS (Huly QB-1283)
+// =============================================================================
+
+namespace quic_adapter_test {
+
+std::vector<int> quic_ended;                     ///< the reason each throwing-harness session ended with, in order
+std::vector<int> quic_ended_serials;             ///< which session (its serial) was told, in order
+std::vector<int> quic_destroyed_serials;         ///< the throwing-harness sessions destroyed, by serial
+int              quic_eos                   = 0; ///< `on(event::eos)` told to the throwing-harness sessions
+int              quic_eos_after_destruction = 0; ///< ... to one destroyed before (a use after free)
+int              quic_serials               = 0; ///< the last serial handed out
+int              quic_frames                = 0; ///< frames the throwing-harness sessions' handler was handed
+class ThrowingQuicStreamSession;
+/// Run from a throwing-harness session's on(event::eos), when set: a test's own step there.
+std::function<void(ThrowingQuicStreamSession &)> quic_eos_hook;
+/// Run from a throwing-harness session's on(event::disconnected), once its end is recorded, when set.
+std::function<void(ThrowingQuicStreamSession &)> quic_disconnected_hook;
+/// Run first from a throwing-harness session's frame handler, when set: true when it took the frame.
+std::function<bool(ThrowingQuicStreamSession &, std::string const &)> quic_frame_hook;
+
+void
+reset_quic_witnesses() {
+    quic_ended.clear();
+    quic_ended_serials.clear();
+    quic_destroyed_serials.clear();
+    quic_eos                   = 0;
+    quic_eos_after_destruction = 0;
+    quic_frames                = 0;
+    quic_eos_hook              = nullptr;
+    quic_frame_hook            = nullptr;
+    quic_disconnected_hook     = nullptr;
+}
+
+/// A stream session whose 4-byte frames go to its own handler: it answers "ack!", and a frame "boom" makes it throw
+/// after answering. Its on(eos) throws when asked. It declares a `disconnect()` of its own, which hides the io's
+/// `disconnect(int)`: what the registry ends it with must be the base's.
+class ThrowingQuicStreamSession : public qb::io::use<ThrowingQuicStreamSession>::quic::session {
+public:
+    using Base = qb::io::use<ThrowingQuicStreamSession>::quic::session;
+
+    explicit ThrowingQuicStreamSession(std::uint64_t stream_id)
+        : Base(stream_id)
+        , serial(++quic_serials) {}
+    ~ThrowingQuicStreamSession() noexcept {
+        quic_destroyed_serials.push_back(serial);
+    }
+
+    struct frame {
+        std::string text;
+    };
+
+    int  serial;
+    bool throw_in_eos = false;
+
+    void
+    disconnect() noexcept {
+        Base::disconnect(static_cast<int>(qb::io::async::event::disconnect_reason::user_initiated));
+    }
+
+    void
+    on(frame &&f) {
+        ++quic_frames;
+        if (quic_frame_hook && quic_frame_hook(*this, f.text))
+            return;
+        if (f.text == "end!") { // to end once nothing is left to deliver
+            close_after_deliver();
+            return;
+        }
+        publish("ack!", std::size_t{4});
+        if (f.text == "bye!") // to end once its answer is delivered
+            close_after_deliver();
+        if (f.text == "boom")
+            throw std::runtime_error("quic stream session: on(frame) threw");
+    }
+    void
+    on(qb::io::async::event::eos &&) {
+        ++quic_eos;
+        if (std::find(quic_destroyed_serials.begin(), quic_destroyed_serials.end(), serial) != quic_destroyed_serials.end())
+            ++quic_eos_after_destruction;
+        if (quic_eos_hook)
+            quic_eos_hook(*this);
+        if (throw_in_eos)
+            throw std::runtime_error("quic stream session: on(eos) threw");
+    }
+    void
+    on(qb::io::async::event::disconnected &&event) {
+        quic_ended.push_back(event.reason);
+        quic_ended_serials.push_back(serial);
+        if (quic_disconnected_hook)
+            quic_disconnected_hook(*this);
+    }
+};
+
+class ThrowingQuicProtocol : public qb::io::async::AProtocol<ThrowingQuicStreamSession> {
+public:
+    explicit ThrowingQuicProtocol(ThrowingQuicStreamSession &session) noexcept
+        : AProtocol(session) {}
+
+    std::size_t
+    getMessageSize() noexcept final {
+        return _io.pendingRead() >= 4 ? 4 : 0;
+    }
+    void
+    onMessage(std::size_t size) final {
+        _io.on(ThrowingQuicStreamSession::frame{std::string(_io.in().begin(), size)});
+    }
+    void
+    reset() noexcept final {}
+};
+
+/// The role-generic part of the two harnesses below: the creation hook installs the protocol, and throws for one
+/// stream when asked (once when `throw_once`); the stream_data hook records what reached it and, asked, finishes the
+/// stream it came on.
+template <typename Endpoint>
+struct ThrowingHooks {
+    static constexpr std::uint64_t kNone = ~std::uint64_t{0};
+
+    std::uint64_t hook_throws_for       = kNone;
+    bool          throw_once            = false;
+    std::uint64_t eos_throws_for        = kNone;
+    bool          finish_on_data        = false;
+    bool          throw_on_ack          = false; ///< the next stream_data_acked's handler throws
+    bool          open_on_data          = false; ///< the stream_data hook opens a bidirectional session on connection 42, once
+    bool          send_in_hook          = false; ///< the creation hook sends on its session's stream (the server's)
+    bool          unregister_after_send = false; ///< having sent, the creation hook unregisters its session (the server's)
+    bool          throw_after_send      = false; ///< having sent, the creation hook throws (the server's)
+    bool          ended_after_open      = false; ///< whether that stream was remembered as ended right after its open
+    std::size_t   read_cap              = 0;     ///< the sessions' read-buffer bound, when set
+    int           hooks                 = 0;
+    int           acks                  = 0;
+    std::string   received;
+    std::vector<std::shared_ptr<ThrowingQuicStreamSession>>                    kept;     ///< sessions the test holds past their registry
+    std::function<void(qb::io::async::quic::event::stream_data_acked const &)> ack_step; ///< a test's own step, first in acked()
+
+    void
+    created(ThrowingQuicStreamSession &session) {
+        ++hooks;
+        if (read_cap)
+            session.set_max_read_buffer_size(read_cap);
+        session.switch_protocol<ThrowingQuicProtocol>(session);
+        session.throw_in_eos = session.id() == eos_throws_for;
+        if (session.id() == hook_throws_for) {
+            if (throw_once)
+                hook_throws_for = kNone;
+            throw std::runtime_error("quic endpoint: on(StreamSession&) threw");
+        }
+    }
+    void
+    data(Endpoint &endpoint, qb::io::async::quic::event::stream_data const &ev) {
+        received.append(ev.payload.data(), ev.payload.size());
+        if (finish_on_data)
+            static_cast<void>(endpoint.finish_stream_session(ev.connection_id, ev.id));
+        if (std::exchange(open_on_data, false)) {
+            static_cast<void>(endpoint.open_bidirectional_stream_session(42)); // the fake opens bidirectional stream 0
+            ended_after_open = endpoint.is_ended_stream(42, 0);
+        }
+    }
+    void
+    acked(qb::io::async::quic::event::stream_data_acked const &ev) {
+        ++acks;
+        if (ack_step)
+            ack_step(ev);
+        if (std::exchange(throw_on_ack, false))
+            throw std::runtime_error("quic endpoint: on(stream_data_acked) threw");
+    }
+};
+
+class ThrowingQuicServer
+    : public qb::io::async::quic::server<ThrowingQuicServer, ThrowingQuicStreamSession>
+    , public ThrowingHooks<ThrowingQuicServer> {
+public:
+    using server::server;
+
+    /// feed_stream_data() called directly, as a facade of one's own calls it: the facades drop an ended stream before.
+    bool
+    feed(qb::io::async::quic::event::stream_data const &ev) {
+        return feed_stream_data(ev);
+    }
+    /// admit_stream_data() called directly, outside any dispatch, as a facade of one's own may call it.
+    bool
+    admit(qb::io::async::quic::event::stream_data const &ev) {
+        return admit_stream_data(*this, ev, server_role());
+    }
+    /// The same, its credit counted.
+    bool
+    feed_crediting(qb::io::async::quic::event::stream_data const &ev, std::uint64_t &credited) {
+        return feed_stream_data(ev, [&credited](std::uint64_t, std::uint64_t, std::uint64_t bytes) { credited += bytes; });
+    }
+
+    void
+    on(ThrowingQuicStreamSession &session) {
+        created(session);
+        if (!send_in_hook)
+            return;
+        send_stream_data(session.connection_id(), session.id(), std::string_view{"hi!!"});
+        if (unregister_after_send)
+            unregisterSession(session.connection_id(), session.id());
+        if (throw_after_send)
+            throw std::runtime_error("quic endpoint: on(StreamSession&) threw after its send");
+    }
+    void
+    on(qb::io::async::quic::event::stream_data const &ev) {
+        data(*this, ev);
+    }
+    void
+    on(qb::io::async::quic::event::stream_data_acked const &ev) {
+        acked(ev);
+    }
+};
+
+class ThrowingQuicConnector
+    : public qb::io::async::quic::connector<ThrowingQuicConnector, ThrowingQuicStreamSession>
+    , public ThrowingHooks<ThrowingQuicConnector> {
+public:
+    using connector::connector;
+
+    void
+    on(ThrowingQuicStreamSession &session) {
+        created(session);
+    }
+    void
+    on(qb::io::async::quic::event::stream_data const &ev) {
+        data(*this, ev);
+    }
+    void
+    on(qb::io::async::quic::event::stream_data_acked const &ev) {
+        acked(ev);
+    }
+};
+
+class ServedQuicServer;
+
+/// A server-associated stream session (`quic::client<Derived, Server>`): its dispose() hands it back to its server,
+/// which forgets it -- the last owner may be the registry.
+class ServedQuicSession : public qb::io::use<ServedQuicSession>::quic::client<ServedQuicServer> {
+public:
+    using Base = qb::io::use<ServedQuicSession>::quic::client<ServedQuicServer>;
+
+    ServedQuicSession(ServedQuicServer &server, std::uint64_t stream_id)
+        : Base(server, stream_id)
+        , serial(++quic_serials) {}
+
+    int serial;
+
+    void
+    on(qb::io::async::event::disconnected &&event) {
+        quic_ended.push_back(event.reason);
+        quic_ended_serials.push_back(serial);
+    }
+};
+
+class ServedQuicServer : public qb::io::async::quic::server<ServedQuicServer, ServedQuicSession> {
+public:
+    using server::server;
+
+    bool        replace_then_throw = false;
+    bool        remove_then_throw  = false;
+    bool        end_then_throw     = false;
+    std::size_t read_cap           = 0; ///< the sessions' read-buffer bound, when set
+    int         hooks              = 0;
+
+    void
+    on(ServedQuicSession &session) {
+        ++hooks;
+        if (read_cap)
+            session.set_max_read_buffer_size(read_cap);
+        if (end_then_throw) {
+            end_then_throw = false;
+            static_cast<ServedQuicSession::base_io_t &>(session).disconnect(9); // ends it with a code of its own
+            throw std::runtime_error("quic server: on(StreamSession&) threw after ending its session");
+        }
+        if (remove_then_throw) {
+            remove_then_throw = false;
+            unregisterSession(session.connection_id(), session.id()); // the hook removes it, then throws
+            throw std::runtime_error("quic server: on(StreamSession&) threw after removing its session");
+        }
+        if (!replace_then_throw)
+            return;
+        replace_then_throw = false;
+        unregisterSession(session.connection_id(), session.id());
+        static_cast<void>(register_stream_session(session.connection_id(), session.id())); // its hook keeps it
+        throw std::runtime_error("quic server: on(StreamSession&) threw after installing a replacement");
+    }
+};
+
+class OwnReasonQuicServer;
+
+/// A stream session that declares a `disconnection_reason()` of its own, which says something else than its io's: what
+/// the registry reads and ends it by must be its io base's (review 4, d8).
+class OwnReasonQuicSession : public qb::io::use<OwnReasonQuicSession>::quic::session {
+public:
+    using Base = qb::io::use<OwnReasonQuicSession>::quic::session;
+    using Base::Base;
+
+    [[nodiscard]] int
+    disconnection_reason() const noexcept {
+        return 42;
+    }
+    void
+    on(qb::io::async::event::disconnected &&event) {
+        quic_ended.push_back(event.reason);
+    }
+};
+
+/// Its creation hook throws.
+class OwnReasonQuicServer : public qb::io::async::quic::server<OwnReasonQuicServer, OwnReasonQuicSession> {
+public:
+    using server::server;
+
+    void
+    on(OwnReasonQuicSession &) {
+        throw std::runtime_error("quic server: on(StreamSession&) threw");
+    }
+};
+
+void
+queue_stream_data(FakeQuicBackend &backend, std::uint64_t connection_id, std::uint64_t stream_id, std::string_view bytes, bool fin = false) {
+    qb::io::quic::backend_event event;
+    event.type          = qb::io::quic::backend_event::kind::stream_data;
+    event.connection_id = connection_id;
+    event.stream_id     = stream_id;
+    event.error_code    = fin ? 1 : 0; // the endpoint reads a non-zero code as the end of the peer's half
+    for (const char c : bytes)
+        event.payload.push_back(static_cast<std::byte>(c));
+    backend.queued_events.push_back(std::move(event));
+}
+
+void
+queue_stream_closed(FakeQuicBackend &backend, std::uint64_t connection_id, std::uint64_t stream_id, qb::io::quic::stream_close_reason why,
+                    bool one_half = false) {
+    backend.queued_events.push_back(
+        {qb::io::quic::backend_event::kind::stream_closed,
+         connection_id,
+         stream_id,
+         0,
+         {},
+         {},
+         qb::io::quic::disconnect_reason::none,
+         why,
+         one_half});
+}
+
+} // namespace quic_adapter_test
+
+/**
+ * @test A stream session whose handler throws ends, disposed of, its stream reset (Huly QB-1283)
+ * @brief The session's frame handler answers, then throws. It ran under buffered_io's noexcept process_input(), and
+ *        the process terminated. Now the session ends with handler_error: it is disposed of (on(disconnected) reads -4)
+ *        and its stream reset with code 1 -- what it had queued dropped, as an abort drops it, and no on(eos) told it;
+ *        with the output queued it stayed registered, its stream open, never told it had ended. The next stream of the
+ *        same batch is served. The endpoint's own on(stream_data) is not told the data the session ended on (review 3:
+ *        it was when the session had published first, and not otherwise).
+ */
+TEST(QuicAdapterServer, AStreamSessionWhoseHandlerThrowsEndsAndItsStreamIsReset) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                      *raw = nullptr;
+    quic_adapter_test::ThrowingQuicServer server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+
+    quic_adapter_test::queue_stream_data(*raw, 5, 0, "okayboom");
+    quic_adapter_test::queue_stream_data(*raw, 5, 4, "ping");
+    server.poll();
+
+    EXPECT_EQ(quic_adapter_test::quic_ended, (std::vector<int>{-4})) << "the session whose handler threw did not end with handler_error";
+    EXPECT_EQ(raw->reset_stream_calls, 1) << "the ended session's stream was not reset";
+    EXPECT_EQ(raw->reset_connection_id, 5u);
+    EXPECT_EQ(raw->reset_stream_id, 0u);
+    EXPECT_EQ(raw->reset_stream_code, 1u);
+    // Disposed of; the backend reports its stream closed on its own connection, in the same poll: the registry forgets
+    // the session there, and the stream's end with it.
+    EXPECT_EQ(server.stream_session(5, 0), nullptr) << "the ended session outlived its stream's close";
+    EXPECT_FALSE(server.is_ended_stream(5, 0)) << "the end of a stream that closed was kept";
+    EXPECT_EQ(raw->send_stream_data_calls, 1) << "only the next stream's answer is handed over: the ended session's is dropped";
+    EXPECT_EQ(quic_adapter_test::quic_eos, 1) << "on(eos) was told to the ended session";
+    auto *next = server.stream_session(5, 4);
+    ASSERT_NE(next, nullptr) << "the next stream of the batch was not served";
+    EXPECT_EQ(next->pendingWrite(), 0u);
+    EXPECT_EQ(server.received, "ping") << "the endpoint was told the data the session ended on";
+}
+
+/**
+ * @test A session disposed of is never handed over again (Huly QB-1283)
+ * @brief The ended session stays registered (`quic::session`, no server owns it) until the backend reports its stream
+ *        closed. Finishing it, or more data for its stream -- an event the backend had queued before the reset --, must
+ *        not tell it on(eos) after on(disconnected), nor reset its stream a second time, nor send a FIN, nor reach the
+ *        endpoint's on(stream_data) (review 3, m2: the data reset the stream again).
+ */
+TEST(QuicAdapterServer, ADisposedStreamSessionIsNotHandedOverAgain) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                      *raw = nullptr;
+    quic_adapter_test::ThrowingQuicServer server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    server.finish_on_data = true;
+    ASSERT_NE(server.register_stream_session(5, 0), nullptr);
+    const auto held = server.session_handle(5, 0); // the application holds it past its registry
+
+    // "more": an event the backend had queued for the stream before its reset -- the same batch.
+    quic_adapter_test::queue_stream_data(*raw, 5, 0, "boom");
+    quic_adapter_test::queue_stream_data(*raw, 5, 0, "more");
+    server.poll();
+
+    EXPECT_EQ(quic_adapter_test::quic_ended, (std::vector<int>{-4}));
+    EXPECT_EQ(raw->reset_stream_calls, 1) << "the disposed session's stream was reset again";
+    EXPECT_EQ(raw->send_stream_data_calls, 0) << "a FIN or output went out for a disposed session";
+    EXPECT_FALSE(raw->sent_stream_fin);
+    EXPECT_EQ(quic_adapter_test::quic_eos, 0) << "on(eos) was told after on(disconnected)";
+    EXPECT_EQ(server.received, "") << "more data for the ended stream reached the endpoint";
+    EXPECT_EQ(server.hooks, 1) << "more data for the ended stream admitted a new session";
+    EXPECT_EQ(server.stream_session(5, 0), nullptr) << "the registry kept the session past its stream's close";
+
+    EXPECT_FALSE(server.finish_stream_session(*held)) << "finishing a disposed session said it finished its stream (d10)";
+    EXPECT_FALSE(server.flush_stream_session(*held)) << "flushing a disposed session said it goes on (d10)";
+    EXPECT_EQ(raw->reset_stream_calls, 1) << "a disposed session's stream was reset again";
+    EXPECT_FALSE(raw->sent_stream_fin) << "a FIN went out for a disposed session";
+    EXPECT_EQ(quic_adapter_test::quic_ended.size(), 1u) << "a disposed session was told again";
+
+    // The stream closed: its key is forgotten, and a new stream of that number is served.
+    quic_adapter_test::queue_stream_data(*raw, 5, 0, "okay");
+    server.poll();
+    EXPECT_EQ(server.hooks, 2) << "a stream closed and opened again under its number was refused";
+}
+
+/**
+ * @test close_after_deliver() on a QUIC stream session delivers its output, then finishes its stream (FIN)
+ * @brief Review 3, d11: the hand-over never honoured close_after_deliver() -- the session stayed registered, its stream
+ *        open -- and with round 3 a disconnect() aborts: no "deliver, then end" was left on a QUIC stream. A session
+ *        its own protocol ends (protocol_error) is ended as io<>'s write pass ends a connection once its output is
+ *        flushed: what it published is delivered, it is told on(eos), its stream finished -- never reset -- with or
+ *        without output left to deliver.
+ */
+TEST(QuicAdapterServer, CloseAfterDeliverDeliversThenFinishesTheStream) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                      *raw = nullptr;
+    quic_adapter_test::ThrowingQuicServer server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+
+    quic_adapter_test::queue_stream_data(*raw, 5, 0, "bye!"); // answers, then asks to end
+    server.poll();
+    EXPECT_EQ(raw->reset_stream_calls, 0) << "a session that asked to end once delivered was reset";
+    EXPECT_EQ(raw->send_stream_data_calls, 2) << "its answer, then the FIN";
+    EXPECT_TRUE(raw->sent_stream_fin) << "the stream was not finished";
+    EXPECT_EQ(quic_adapter_test::quic_ended, (std::vector<int>{-1}));
+    EXPECT_EQ(quic_adapter_test::quic_eos, 1);
+
+    quic_adapter_test::queue_stream_data(*raw, 5, 4, "end!"); // nothing left to deliver
+    server.poll();
+    EXPECT_EQ(raw->reset_stream_calls, 0) << "a session that asked to end with nothing to deliver was reset";
+    EXPECT_EQ(raw->send_stream_data_calls, 3) << "the FIN alone";
+    EXPECT_TRUE(raw->sent_stream_fin);
+    EXPECT_EQ(raw->sent_stream_id, 4u);
+    EXPECT_EQ(quic_adapter_test::quic_ended, (std::vector<int>{-1, -1}));
+}
+
+/**
+ * @test A stream the application opens, whose session is refused, is reset -- not left open with its id lost
+ * @brief Review 3, d4: open_*_stream_session() opened the backend stream, then registered its session; refused -- its
+ *        creation hook threw, or the cap is reached --, it returned nullptr and left the stream open, its id known to
+ *        nobody, one of the peer's stream credits held for good.
+ */
+TEST(QuicAdapterServer, AStreamTheApplicationOpensWhoseSessionIsRefusedIsReset) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                      *raw = nullptr;
+    quic_adapter_test::ThrowingQuicServer server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+
+    server.hook_throws_for = 0; // the fake backend opens bidirectional stream 0
+    EXPECT_EQ(server.open_bidirectional_stream_session(42), nullptr);
+    EXPECT_EQ(raw->reset_stream_calls, 1) << "the stream its refused session was opened for was left open";
+    EXPECT_EQ(raw->reset_stream_id, 0u);
+
+    server.hook_throws_for = quic_adapter_test::ThrowingHooks<quic_adapter_test::ThrowingQuicServer>::kNone;
+    ASSERT_NE(server.open_bidirectional_stream_session(43), nullptr); // one session held
+    server.set_max_sessions(1);                                       // the cap reached: the next session is refused
+    EXPECT_EQ(server.open_unidirectional_stream_session(43), nullptr);
+    EXPECT_EQ(raw->reset_stream_calls, 2) << "the stream the cap refused a session for was left open";
+    EXPECT_EQ(raw->reset_stream_id, 3u);
+}
+
+/**
+ * @test A stream session its read-buffer guard ends is disposed of, and its stream refused once (Huly QB-1283)
+ * @brief Review 3, m1: append() past the session's read bound set buffer_overflow and the facade reset the stream --
+ *        the session was never disposed of, never told on(disconnected), and more data reset the stream again. Now the
+ *        guard ends it as every end does: told (-3), its stream reset once, and what follows for it dropped.
+ */
+TEST(QuicAdapterServer, AStreamSessionItsReadGuardEndsIsDisposedOfAndItsStreamRefusedOnce) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                      *raw = nullptr;
+    quic_adapter_test::ThrowingQuicServer server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    server.read_cap = 4;
+
+    quic_adapter_test::queue_stream_data(*raw, 5, 0, "12345678"); // past the bound in one append
+    quic_adapter_test::queue_stream_data(*raw, 5, 0, "more");     // already queued when the stream is reset
+    server.poll();
+
+    EXPECT_EQ(quic_adapter_test::quic_ended, (std::vector<int>{-3})) << "the session its read guard ended was not told";
+    EXPECT_EQ(raw->reset_stream_calls, 1) << "the stream was not reset once";
+    EXPECT_EQ(raw->stop_stream_calls, 0) << "a stream its read bound ended was remembered as finished, not reset";
+    EXPECT_EQ(server.hooks, 1) << "a new session was admitted for the ended stream";
+    EXPECT_EQ(server.received, "") << "the endpoint was told data its session refused";
+    EXPECT_EQ(server.stream_session(5, 0), nullptr) << "the registry kept the session past its stream's close";
+
+    // feed_stream_data() refuses an ended stream itself, for a facade of one's own that calls it directly: without that
+    // check the registered, disposed session takes the bytes into its input (within its bound) and holds them until the
+    // stream closes -- its process() refuses a disposed session, so no frame would show it. Fed directly, nothing resets
+    // the stream: it stays ended, its session registered.
+    EXPECT_FALSE(server.feed({5, 8, std::string_view{"12345678", 8}, false}));
+    auto *ended = server.stream_session(5, 8);
+    ASSERT_NE(ended, nullptr) << "a session ended outside the facade's dispatch is forgotten at its stream's close only";
+    ASSERT_EQ(ended->pendingRead(), 0u);
+    EXPECT_FALSE(server.feed({5, 8, std::string_view{"abcd", 4}, false})) << "an ended stream was fed";
+    EXPECT_EQ(ended->pendingRead(), 0u) << "an ended session took the bytes of its stream into its input";
+    EXPECT_EQ(quic_adapter_test::quic_frames, 0) << "an ended session's handler was handed a frame";
+    EXPECT_EQ(server.hooks, 2);
+}
+
+/**
+ * @test A server-associated session that ended is not replaced mid-stream by the next event of the batch
+ * @brief Review 3, m3: a `quic::client<Derived, Server>` session is forgotten at its dispose(), and the endpoint reads
+ *        several datagrams before it delivers: the next stream_data of the same batch admitted a NEW session --
+ *        the creation hook run again, mid-stream bytes parsed as fresh frames. The ended stream stays refused.
+ */
+TEST(QuicAdapterServer, AServerAssociatedSessionThatEndedIsNotReplacedMidStream) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                    *raw = nullptr;
+    quic_adapter_test::ServedQuicServer server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    server.read_cap = 4;
+
+    // In one batch, before the close of its reset: the data its read bound refuses, more data, and a stream_started the
+    // backend reports for it -- the one other way to admit a session.
+    quic_adapter_test::queue_stream_data(*raw, 5, 0, "12345678");
+    quic_adapter_test::queue_stream_data(*raw, 5, 0, "abcd");
+    raw->queued_events.push_back({qb::io::quic::backend_event::kind::stream_started, 5, 0, 0, {}, {}});
+    server.poll();
+
+    EXPECT_EQ(quic_adapter_test::quic_ended, (std::vector<int>{-3}));
+    EXPECT_EQ(server.hooks, 1) << "an event of the batch admitted a new session mid-stream";
+    EXPECT_EQ(server.stream_session(5, 0), nullptr) << "a session was registered for the ended stream";
+    EXPECT_EQ(raw->reset_stream_calls, 1);
+}
+
+/**
+ * @test A creation hook that ends its session with a code of its own, then throws, keeps that reason (review 3, d7)
+ */
+TEST(QuicAdapterServer, AHookThatEndsItsSessionThenThrowsKeepsItsReason) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                    *raw = nullptr;
+    quic_adapter_test::ServedQuicServer server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    server.end_then_throw = true;
+
+    quic_adapter_test::queue_stream_data(*raw, 5, 0, "okay");
+    server.poll();
+    EXPECT_EQ(quic_adapter_test::quic_ended, (std::vector<int>{9})) << "the end the hook made before it threw was overwritten";
+    EXPECT_EQ(raw->reset_stream_calls, 1);
+}
+
+/**
+ * @test A stream session that has ended publishes nothing more (review 3, d6)
+ * @brief session_base::publish(char const*, size) checked only that the stream was open: a session that had ended still
+ *        queued output, which its hand-over then dropped. It refuses, as buffered_io::publish() refuses an ended io.
+ */
+TEST(QuicAdapterServer, AnEndedStreamSessionPublishesNothingMore) {
+    FakeQuicBackend   *raw = nullptr;
+    CallbackQuicServer server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    auto *session = server.open_bidirectional_stream_session(42);
+    ASSERT_NE(session, nullptr);
+    session->disconnect();
+    EXPECT_EQ(session->publish("x", std::size_t{1}), nullptr) << "an ended session published";
+    EXPECT_EQ(session->pendingWrite(), 0u);
+}
+
+/**
+ * @test A session that ends and finishes itself from its on(eos) has its stream reset once
+ * @brief Review 3, d1: the hand-over's bottom check disposed of the session again and reported it ended, after the
+ *        nested hand-over its finish_stream_session() ran had disposed of it and reset its stream: two resets.
+ */
+TEST(QuicAdapterServer, ASessionThatEndsAndFinishesItselfFromItsEosIsResetOnce) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                      *raw = nullptr;
+    quic_adapter_test::ThrowingQuicServer server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    quic_adapter_test::quic_eos_hook = [&server](quic_adapter_test::ThrowingQuicStreamSession &session) {
+        quic_adapter_test::quic_eos_hook = nullptr; // once
+        session.disconnect();
+        server.finish_stream_session(session);
+    };
+
+    quic_adapter_test::queue_stream_data(*raw, 5, 0, "okay");
+    server.poll();
+
+    EXPECT_EQ(quic_adapter_test::quic_eos, 1);
+    EXPECT_EQ(quic_adapter_test::quic_ended, (std::vector<int>{1}));
+    EXPECT_EQ(raw->reset_stream_calls, 1) << "the stream was reset twice";
+    EXPECT_FALSE(raw->sent_stream_fin) << "a FIN went out for an ended session";
+}
+
+/**
+ * @test Finishing a session that has ended resets its stream instead of sending a FIN (Huly QB-1283)
+ * @brief An application that disconnect()s a session it holds, then finishes it: the session is disposed of, what it
+ *        had queued dropped, its stream reset -- a FIN would tell the peer a truncated stream is whole.
+ */
+TEST(QuicAdapterServer, FinishingAnEndedStreamSessionResetsItsStream) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                      *raw = nullptr;
+    quic_adapter_test::ThrowingQuicServer server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+
+    auto *session = server.register_stream_session(5, 0);
+    ASSERT_NE(session, nullptr);
+    session->publish("tail", std::size_t{4});
+    session->disconnect();
+    server.finish_stream_session(*session);
+
+    EXPECT_EQ(quic_adapter_test::quic_ended, (std::vector<int>{1}));
+    EXPECT_EQ(raw->send_stream_data_calls, 0) << "the ended session's output, or a FIN, was sent";
+    EXPECT_FALSE(raw->sent_stream_fin);
+    EXPECT_EQ(raw->reset_stream_calls, 1);
+    EXPECT_EQ(raw->reset_stream_id, 0u);
+}
+
+/**
+ * @test A server-associated session that has ended is released by its hand-over, and nothing reads it after
+ *        (Huly QB-1283)
+ * @brief `quic::client<Derived, Server>`: its dispose() hands it back to its server, which forgets it -- the registry
+ *        may hold its last reference. The hand-over read the session's ids after the dispose (a use after free under
+ *        AddressSanitizer); it reads them first now. The stream of the freed session is the one reset.
+ */
+TEST(QuicAdapterServer, AServedStreamSessionThatEndedIsReleasedByItsHandOver) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                    *raw = nullptr;
+    quic_adapter_test::ServedQuicServer server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+
+    auto *session = server.register_stream_session(5, 8);
+    ASSERT_NE(session, nullptr);
+    session->publish("x", std::size_t{1});
+    session->disconnect();
+    server.finish_stream_session(*session); // the registry held the last reference: `session` dangles from here
+
+    EXPECT_EQ(quic_adapter_test::quic_ended, (std::vector<int>{1}));
+    EXPECT_EQ(server.stream_session(5, 8), nullptr) << "the server kept the session it was handed back";
+    EXPECT_EQ(raw->reset_stream_calls, 1);
+    EXPECT_EQ(raw->reset_stream_id, 8u) << "another stream than the freed session's was reset";
+    EXPECT_FALSE(raw->sent_stream_fin);
+}
+
+/**
+ * @test A creation hook that throws refuses its stream, and the batch goes on (Huly QB-1283)
+ * @brief The server's on(StreamSession&) unwound through the backend's event batch: the session it was handed stayed
+ *        registered and half set up, and every event after it in the batch was lost. Now the new session ends
+ *        (handler_error), the registry forgets it and its stream is refused -- reset with code 1, as one the hook
+ *        removed itself -- and the next stream of the same batch is admitted and fed.
+ */
+TEST(QuicAdapterServer, ACreationHookThatThrowsRefusesItsStreamAndTheBatchGoesOn) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                      *raw = nullptr;
+    quic_adapter_test::ThrowingQuicServer server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    server.hook_throws_for = 0;
+
+    quic_adapter_test::queue_stream_data(*raw, 5, 0, "okay");
+    quic_adapter_test::queue_stream_data(*raw, 5, 4, "ping");
+    server.poll();
+
+    EXPECT_EQ(server.hooks, 2);
+    EXPECT_EQ(quic_adapter_test::quic_ended, (std::vector<int>{-4})) << "the session the hook threw for did not end with handler_error";
+    EXPECT_EQ(server.stream_session(5, 0), nullptr) << "the session the hook threw for stayed registered";
+    EXPECT_EQ(raw->reset_stream_calls, 1);
+    EXPECT_EQ(raw->reset_stream_id, 0u);
+    EXPECT_EQ(raw->reset_stream_code, 1u);
+    ASSERT_NE(server.stream_session(5, 4), nullptr) << "the event after the throw in the batch was lost";
+    EXPECT_EQ(server.received, "ping") << "a refused stream delivers nothing; the next one is delivered";
+}
+
+/**
+ * @test A creation hook that throws at stream_started refuses that admission as a hook that removes the session does
+ *        (Huly QB-1283)
+ * @brief The remote stream is admitted at its stream_started: the hook throws, the new session ends (handler_error)
+ *        and the registry forgets it. Its first data admits it again and runs the hook again -- as after a hook that
+ *        removed it -- here one that no longer throws: the stream is served.
+ */
+TEST(QuicAdapterServer, ACreationHookThatThrowsAtStreamStartedRefusesThatAdmission) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                      *raw = nullptr;
+    quic_adapter_test::ThrowingQuicServer server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    server.hook_throws_for = 0;
+    server.throw_once      = true;
+
+    raw->queued_events.push_back({qb::io::quic::backend_event::kind::stream_started, 5, 0, 0, {}, {}});
+    server.poll();
+    EXPECT_EQ(server.hooks, 1);
+    EXPECT_EQ(quic_adapter_test::quic_ended, (std::vector<int>{-4}));
+    EXPECT_EQ(server.stream_session(5, 0), nullptr) << "the session the hook threw for stayed registered";
+
+    quic_adapter_test::queue_stream_data(*raw, 5, 0, "okay");
+    server.poll();
+    EXPECT_EQ(server.hooks, 2);
+    ASSERT_NE(server.stream_session(5, 0), nullptr);
+    EXPECT_EQ(server.received, "okay");
+    EXPECT_EQ(raw->reset_stream_calls, 0);
+}
+
+/**
+ * @test A creation hook that installs a replacement and then throws refuses the stream: the replacement ends
+ *        (Huly QB-1283)
+ * @brief A server-associated session: the hook replaced the session it was handed, then threw. What the registry holds
+ *        under the key -- the replacement -- is the one ended and forgotten; the session it replaced, which the hook
+ *        removed itself, is not told. (Disposing of the replaced one handed the KEY back to the server, which erased the
+ *        replacement unannounced.)
+ */
+TEST(QuicAdapterServer, ACreationHookThatReplacesThenThrowsEndsTheReplacement) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                    *raw = nullptr;
+    quic_adapter_test::ServedQuicServer server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    server.replace_then_throw = true;
+
+    const int before = quic_adapter_test::quic_serials;
+    EXPECT_EQ(server.register_stream_session(5, 0), nullptr) << "a refused admission reported a session";
+    EXPECT_EQ(quic_adapter_test::quic_ended, (std::vector<int>{-4}));
+    EXPECT_EQ(quic_adapter_test::quic_ended_serials, (std::vector<int>{before + 2})) << "the replacement was not the one ended";
+    EXPECT_EQ(server.stream_session(5, 0), nullptr) << "the registry kept a session under the refused key";
+}
+
+/**
+ * @test A stream session whose on(eos) throws ends, and the batch goes on (Huly QB-1283)
+ * @brief The drain told the session on(eos) with no guard: the throw unwound through the backend's batch. Now the
+ *        session ends (handler_error), is disposed of and its stream reset, and the next stream is served. The data it
+ *        ended on is not handed to the endpoint's on(stream_data) (review 3).
+ */
+TEST(QuicAdapterServer, AStreamSessionWhoseEosHandlerThrowsEndsAndTheBatchGoesOn) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                      *raw = nullptr;
+    quic_adapter_test::ThrowingQuicServer server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    server.eos_throws_for = 0;
+
+    quic_adapter_test::queue_stream_data(*raw, 5, 0, "okay");
+    quic_adapter_test::queue_stream_data(*raw, 5, 4, "ping");
+    server.poll();
+
+    EXPECT_EQ(quic_adapter_test::quic_ended, (std::vector<int>{-4})) << "the session whose on(eos) threw did not end with handler_error";
+    EXPECT_EQ(raw->reset_stream_calls, 1);
+    EXPECT_EQ(raw->reset_stream_id, 0u);
+    EXPECT_EQ(server.stream_session(5, 0), nullptr) << "the ended session outlived its stream's close";
+    ASSERT_NE(server.stream_session(5, 4), nullptr) << "the event after the throw in the batch was lost";
+    EXPECT_EQ(server.received, "ping") << "the endpoint was told the data the session ended on";
+}
+
+/**
+ * @test The connector's stream sessions are contained the same way (Huly QB-1283)
+ * @brief A connector dispatches stream data through the same registry and its own hand-over: a session whose handler
+ *        throws ends (handler_error), its stream reset with code 1, the next stream served.
+ */
+TEST(QuicAdapterConnector, AStreamSessionWhoseHandlerThrowsEndsAndItsStreamIsReset) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                         *raw = nullptr;
+    quic_adapter_test::ThrowingQuicConnector client{make_fake(raw)};
+    ASSERT_TRUE(client.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+
+    quic_adapter_test::queue_stream_data(*raw, 0, 1, "boom");
+    quic_adapter_test::queue_stream_data(*raw, 0, 5, "ping");
+    client.poll();
+
+    EXPECT_EQ(quic_adapter_test::quic_ended, (std::vector<int>{-4}));
+    EXPECT_EQ(raw->reset_stream_calls, 1);
+    EXPECT_EQ(raw->reset_stream_id, 1u);
+    EXPECT_EQ(raw->reset_stream_code, 1u);
+    // The backend reports the reset stream closed on its connection: the ended session is forgotten there.
+    EXPECT_EQ(client.stream_session(0, 1), nullptr) << "the ended session was not forgotten at its stream's close";
+    EXPECT_EQ(raw->send_stream_data_calls, 1) << "only the next stream's answer is handed over";
+    EXPECT_NE(client.stream_session(0, 5), nullptr);
+    EXPECT_EQ(client.received, "ping") << "the endpoint was told the data the session ended on";
+}
+
+/**
+ * @test The connector's hand-over resets an ended session's stream once, and never finishes it (Huly QB-1283)
+ * @brief Review 3, d5: the connector keeps its own copy of hand_over(); an ended session finished from the
+ *        application must be reset, not given a FIN, and finishing it again -- once its stream has closed -- does
+ *        nothing.
+ */
+TEST(QuicAdapterConnector, FinishingAnEndedStreamSessionResetsItsStreamOnce) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                         *raw = nullptr;
+    quic_adapter_test::ThrowingQuicConnector client{make_fake(raw)};
+    ASSERT_TRUE(client.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+
+    auto *session = client.register_stream_session(0, 1);
+    ASSERT_NE(session, nullptr);
+    session->publish("tail", std::size_t{4});
+    session->disconnect();
+    EXPECT_FALSE(client.finish_stream_session(*session)) << "finishing an ended session said it finished its stream";
+    EXPECT_EQ(quic_adapter_test::quic_ended, (std::vector<int>{1}));
+    EXPECT_EQ(raw->send_stream_data_calls, 0) << "the ended session's output, or a FIN, was sent";
+    EXPECT_FALSE(raw->sent_stream_fin);
+    EXPECT_EQ(raw->reset_stream_calls, 1);
+    EXPECT_FALSE(client.finish_stream_session(0, 1)) << "a session forgotten at its stream's close was finished";
+    EXPECT_EQ(raw->reset_stream_calls, 1) << "its stream was reset again";
+}
+
+/**
+ * @test A creation hook that removes its session, then throws, leaves the stream refused (Huly QB-1283)
+ * @brief Review 3, d5: the hook emptied the key before it threw. Nothing is told -- the hook took the session away
+ *        itself --, the stream is reset once, and what follows for it is dropped: no new session.
+ */
+TEST(QuicAdapterServer, AHookThatRemovesItsSessionThenThrowsLeavesTheStreamRefused) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                    *raw = nullptr;
+    quic_adapter_test::ServedQuicServer server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    server.remove_then_throw = true;
+
+    quic_adapter_test::queue_stream_data(*raw, 5, 0, "okay");
+    quic_adapter_test::queue_stream_data(*raw, 5, 0, "more");
+    server.poll();
+
+    EXPECT_EQ(server.stream_session(5, 0), nullptr) << "a session was registered for the refused stream";
+    EXPECT_EQ(server.hooks, 1) << "the next event of the batch admitted a new session";
+    EXPECT_EQ(raw->reset_stream_calls, 1) << "the refused stream was not reset once";
+    EXPECT_TRUE(quic_adapter_test::quic_ended.empty()) << "a session the hook removed itself was told it ended";
+}
+
+// =============================================================================
+// HOW A STREAM WHOSE SESSION ENDED ENDS (Huly QB-1283, review 4)
+// =============================================================================
+
+/**
+ * @test A stream its session's protocol finished is stopped at the peer's next data, and what it drops is given back
+ * @brief Review 4, M1: close_after_deliver() finishes our half (FIN) and the stream is remembered as ended; the peer's
+ *        half may still send. What it sent was dropped and never credited -- MAX_STREAM_DATA / MAX_DATA never moved --
+ *        and nothing stopped it: the peer blocked on flow control, its FIN never came, the stream never closed, and a
+ *        few such streams stalled the connection. Now its first dropped data stops the stream (STOP_SENDING, code 0),
+ *        once, and every dropped byte is given back; the stop's own close forgets the stream.
+ */
+TEST(QuicAdapterServer, AFinishedStreamIsStoppedAtThePeersNextDataAndWhatItDropsIsGivenBack) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                      *raw = nullptr;
+    quic_adapter_test::ThrowingQuicServer server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+
+    quic_adapter_test::queue_stream_data(*raw, 5, 0, "bye!"); // answers, then asks to end: FIN
+    server.poll();
+    ASSERT_TRUE(raw->sent_stream_fin);
+    ASSERT_TRUE(server.is_ended_stream(5, 0));
+    ASSERT_EQ(raw->extended_bytes, 4u);
+
+    quic_adapter_test::queue_stream_data(*raw, 5, 0, "more!"); // the peer still sends: one batch
+    quic_adapter_test::queue_stream_data(*raw, 5, 0, "again");
+    server.poll();
+    EXPECT_EQ(raw->stop_stream_calls, 1) << "the finished stream the peer still sends on was not stopped once";
+    EXPECT_EQ(raw->stop_connection_id, 5u);
+    EXPECT_EQ(raw->stop_stream_id, 0u);
+    EXPECT_EQ(raw->stop_stream_code, 0u);
+    EXPECT_EQ(raw->reset_stream_calls, 0) << "a finished stream was reset";
+    EXPECT_EQ(raw->extended_bytes, 14u) << "the bytes dropped for the finished stream were not given back";
+    EXPECT_EQ(server.hooks, 1) << "a new session was admitted for the finished stream";
+    EXPECT_EQ(server.received, "") << "the endpoint was told data for the finished stream";
+    EXPECT_FALSE(server.is_ended_stream(5, 0)) << "the stop's own close did not forget the stream";
+}
+
+/**
+ * @test A finished stream whose peer finished its half too is not stopped
+ * @brief The data that ends the peer's half (its FIN) brings nothing after it: it is given back, and no STOP_SENDING
+ *        is sent for a stream about to close by itself.
+ */
+TEST(QuicAdapterServer, AFinishedStreamWhosePeerFinishesItsHalfIsNotStopped) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                      *raw = nullptr;
+    quic_adapter_test::ThrowingQuicServer server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+
+    quic_adapter_test::queue_stream_data(*raw, 5, 0, "bye!");
+    server.poll();
+    quic_adapter_test::queue_stream_data(*raw, 5, 0, "tail", true);
+    server.poll();
+    EXPECT_EQ(raw->stop_stream_calls, 0) << "a stream whose peer finished its half was stopped";
+    EXPECT_EQ(raw->extended_bytes, 8u);
+    EXPECT_TRUE(server.is_ended_stream(5, 0)) << "the finished stream was forgotten before it closed";
+    quic_adapter_test::queue_stream_closed(*raw, 5, 0, qb::io::quic::stream_close_reason::finished);
+    server.poll();
+    EXPECT_FALSE(server.is_ended_stream(5, 0)) << "the stream's full close did not forget it";
+}
+
+/**
+ * @test What is dropped for a stream reset by its session's end is given back
+ * @brief Review 4, M1 (the older half): data the backend had queued for a stream before its reset -- the same batch --
+ *        was dropped and never credited at the connection level: each such stream shrank the connection's window.
+ */
+TEST(QuicAdapterServer, WhatIsDroppedForAResetStreamIsGivenBack) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                      *raw = nullptr;
+    quic_adapter_test::ThrowingQuicServer server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+
+    quic_adapter_test::queue_stream_data(*raw, 5, 0, "boom");
+    quic_adapter_test::queue_stream_data(*raw, 5, 0, "late!");
+    server.poll();
+    EXPECT_EQ(raw->reset_stream_calls, 1);
+    EXPECT_EQ(raw->stop_stream_calls, 0) << "a reset stream was stopped";
+    EXPECT_EQ(raw->extended_bytes, 9u) << "the bytes dropped for the reset stream were not given back";
+}
+
+/**
+ * @test Data no session took is given back: an admission refused, the read bound
+ * @brief Review 4, M1: the cap's refusal and a read bound that ends the session reset the stream and dropped what the
+ *        data carried, never credited.
+ */
+TEST(QuicAdapterServer, DataNoSessionTookIsGivenBack) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                      *raw = nullptr;
+    quic_adapter_test::ThrowingQuicServer server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+
+    server.set_max_sessions(1);
+    ASSERT_NE(server.register_stream_session(5, 0), nullptr);
+    quic_adapter_test::queue_stream_data(*raw, 5, 4, "refused"); // the cap: no session
+    quic_adapter_test::queue_stream_data(*raw, 5, 4, "again");   // before the close of its reset: dropped
+    server.poll();
+    EXPECT_EQ(raw->reset_stream_calls, 1);
+    EXPECT_EQ(raw->stop_stream_calls, 0) << "a stream the cap refused was remembered as finished, not reset";
+    EXPECT_EQ(raw->extended_bytes, 12u) << "the data the cap refused was not given back";
+
+    server.set_max_sessions(0);
+    server.read_cap = 4;
+    quic_adapter_test::queue_stream_data(*raw, 5, 8, "12345678"); // the read bound ends the new session
+    server.poll();
+    EXPECT_EQ(raw->reset_stream_calls, 2);
+    EXPECT_EQ(raw->extended_bytes, 20u) << "the data the read bound refused was not given back";
+}
+
+/**
+ * @test A session that ends gives back what its input still held
+ * @brief Review 4, M1: half a frame waits in a session's input; the application ends the session and flushes it. The
+ *        received bytes no one will read are given back.
+ */
+TEST(QuicAdapterServer, ASessionThatEndsGivesBackWhatItsInputHeld) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                      *raw = nullptr;
+    quic_adapter_test::ThrowingQuicServer server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+
+    quic_adapter_test::queue_stream_data(*raw, 5, 0, "okayzz"); // one frame read, two bytes waiting
+    server.poll();
+    ASSERT_EQ(raw->extended_bytes, 4u);
+    auto *session = server.stream_session(5, 0);
+    ASSERT_NE(session, nullptr);
+    ASSERT_EQ(session->pendingRead(), 2u);
+    session->disconnect();
+    EXPECT_FALSE(server.flush_stream_session(*session));
+    EXPECT_EQ(raw->reset_stream_calls, 1);
+    EXPECT_EQ(raw->extended_bytes, 6u) << "the input of the session that ended was not given back";
+}
+
+/**
+ * @test A session its own handler ends and flushes in the middle of a read gives back every byte, its stream reset once
+ * @brief Review 5: the frames a read hands over are released one by one, each after its handler. A handler that ends its
+ *        session and flushes it -- a hand-over from inside the read -- disposed of it there, giving back what its input
+ *        held then; the read, finding it disposed of, gave back nothing more, and the frames read before that one were
+ *        never given back: the connection's window shrank by them. The read then reset the stream that hand-over had
+ *        reset already. Now the read gives back the whole of what it was handed and held, and resets nothing.
+ */
+TEST(QuicAdapterServer, ASessionItsHandlerEndsAndFlushesInTheMiddleOfAReadGivesBackEveryByteAndIsResetOnce) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                      *raw = nullptr;
+    quic_adapter_test::ThrowingQuicServer server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+
+    bool flushed                       = true;
+    quic_adapter_test::quic_frame_hook = [&server, &flushed](quic_adapter_test::ThrowingQuicStreamSession &session, std::string const &text) {
+        if (text != "kill")
+            return false;
+        session.disconnect();
+        flushed = server.flush_stream_session(session);
+        return true;
+    };
+    quic_adapter_test::queue_stream_data(*raw, 5, 0, "ok!!killzz"); // a frame, the frame that ends it, two bytes waiting
+    server.poll();
+    EXPECT_EQ(quic_adapter_test::quic_frames, 2);
+    EXPECT_FALSE(flushed) << "the flush of a session that had ended said it goes on";
+    EXPECT_EQ(quic_adapter_test::quic_ended, (std::vector<int>{static_cast<int>(qb::io::async::event::disconnect_reason::user_initiated)}));
+    EXPECT_EQ(raw->reset_stream_calls, 1) << "the stream its handler's flush had reset was reset again by the read";
+    EXPECT_EQ(raw->extended_bytes, 10u) << "the frames the read released before the one that ended the session were never given back";
+    EXPECT_EQ(server.received, "") << "the endpoint was told the data its session ended on";
+
+    // The first frame ends it, nothing published before: the read, which ended with nothing to write, reset it again.
+    quic_adapter_test::queue_stream_data(*raw, 5, 4, "killzz");
+    server.poll();
+    EXPECT_EQ(quic_adapter_test::quic_frames, 3);
+    EXPECT_EQ(raw->reset_stream_calls, 2) << "the stream its handler's flush had reset was reset again by the read";
+    EXPECT_EQ(raw->reset_stream_id, 4u);
+    EXPECT_EQ(raw->extended_bytes, 16u) << "what the read was handed was not given back once";
+    EXPECT_EQ(server.received, "");
+}
+
+/**
+ * @test A peer-initiated unidirectional stream has no half of ours: its session's end sends no FIN
+ * @brief Review 4, M1: stream 2 of a server is the client's unidirectional stream -- only the peer sends on it. A
+ *        session its protocol ended was "delivered" with a FIN on a stream we cannot write; finishing one did the same.
+ *        Neither sends one now, and finish_stream_session() says no FIN went out. The peer still sends: its next data
+ *        stops the stream.
+ */
+TEST(QuicAdapterServer, APeerInitiatedUnidirectionalStreamGetsNoFin) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                      *raw = nullptr;
+    quic_adapter_test::ThrowingQuicServer server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+
+    quic_adapter_test::queue_stream_data(*raw, 5, 2, "end!"); // its protocol ends it, nothing to deliver
+    server.poll();
+    EXPECT_EQ(quic_adapter_test::quic_ended, (std::vector<int>{-1}));
+    EXPECT_EQ(raw->send_stream_data_calls, 0) << "a FIN went out on a stream with no half of ours";
+    EXPECT_FALSE(raw->sent_stream_fin);
+    EXPECT_TRUE(server.is_ended_stream(5, 2));
+    quic_adapter_test::queue_stream_data(*raw, 5, 2, "more");
+    server.poll();
+    EXPECT_EQ(raw->stop_stream_calls, 1) << "the peer's half of a finished unidirectional stream was not stopped";
+    EXPECT_EQ(raw->extended_bytes, 8u) << "what the peer's half brought was not given back: we read it";
+
+    ASSERT_NE(server.register_stream_session(5, 6), nullptr); // another stream of the peer, open
+    EXPECT_FALSE(server.finish_stream_session(5, 6)) << "finishing a stream with no half of ours said it sent a FIN";
+    EXPECT_EQ(raw->send_stream_data_calls, 0);
+}
+
+/**
+ * @test A STOP_SENDING close of a finished stream stops our read before the stream is forgotten
+ * @brief Review 4, d4: forget_stream() ran on every stream_closed, half closes included: a stop_sending close of a
+ *        stream our side had finished -- the peer's half may still send -- forgot it, and the peer's next data admitted
+ *        a new session mid-stream. Our read is stopped first now, and the stream forgotten at that stop's own close.
+ */
+TEST(QuicAdapterServer, AStopSendingCloseOfAFinishedStreamStopsOurReadBeforeTheStreamIsForgotten) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                      *raw = nullptr;
+    quic_adapter_test::ThrowingQuicServer server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+
+    quic_adapter_test::queue_stream_data(*raw, 5, 0, "bye!");
+    server.poll();
+    ASSERT_TRUE(server.is_ended_stream(5, 0));
+
+    quic_adapter_test::queue_stream_closed(*raw, 5, 0, qb::io::quic::stream_close_reason::stop_sending);
+    quic_adapter_test::queue_stream_data(*raw, 5, 0, "more"); // behind it: before our stop's own close
+    server.poll();
+    EXPECT_EQ(raw->stop_stream_calls, 1) << "our read of the finished stream was not stopped";
+    EXPECT_EQ(server.hooks, 1) << "the peer's data after the half close admitted a new session mid-stream";
+    EXPECT_EQ(server.received, "");
+    EXPECT_EQ(raw->extended_bytes, 8u);
+    EXPECT_FALSE(server.is_ended_stream(5, 0)) << "the stop's own close did not forget the stream";
+
+    // A reset close of a finished stream -- the peer's half ended -- forgets it at once.
+    quic_adapter_test::queue_stream_data(*raw, 5, 4, "bye!");
+    server.poll();
+    ASSERT_TRUE(server.is_ended_stream(5, 4));
+    quic_adapter_test::queue_stream_closed(*raw, 5, 4, qb::io::quic::stream_close_reason::reset);
+    server.poll();
+    EXPECT_FALSE(server.is_ended_stream(5, 4));
+    EXPECT_EQ(raw->stop_stream_calls, 1) << "a stream whose peer reset its half was stopped";
+}
+
+/**
+ * @test finish_stream_session() says a FIN went out when the hand-over of a session its protocol ended sent it
+ * @brief Review 4, m4: the hand-over delivered the session's output and finished its stream, and finish returned false
+ *        -- "not finished" -- after a FIN had gone out; it sends no second one.
+ */
+TEST(QuicAdapterServer, FinishingASessionItsProtocolEndedSaysItsFinWentOut) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                      *raw = nullptr;
+    quic_adapter_test::ThrowingQuicServer server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+
+    auto *session = server.register_stream_session(5, 0);
+    ASSERT_NE(session, nullptr);
+    session->publish("tail", std::size_t{4});
+    session->close_after_deliver();
+    EXPECT_TRUE(server.finish_stream_session(*session)) << "the FIN the hand-over sent was reported as not sent";
+    EXPECT_EQ(raw->send_stream_data_calls, 2) << "its output and one FIN";
+    EXPECT_TRUE(raw->sent_stream_fin);
+    EXPECT_EQ(raw->reset_stream_calls, 0);
+}
+
+/**
+ * @test A session its protocol ended whose on(eos) throws ends with handler_error, and its stream is reset
+ * @brief Review 4, m5: the protocol_error qb-io set was read as "the handler's own reason": the throw kept -1 and the
+ *        stream got a FIN -- a clean end -- while the same throw with output queued got handler_error and a reset. A
+ *        throw in on(eos) aborts, as in io<>, whichever way its protocol ended.
+ */
+TEST(QuicAdapterServer, ASessionItsProtocolEndedWhoseEosThrowsEndsWithHandlerErrorAndIsReset) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                      *raw = nullptr;
+    quic_adapter_test::ThrowingQuicServer server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    server.eos_throws_for = 0;
+
+    quic_adapter_test::queue_stream_data(*raw, 5, 0, "end!"); // nothing left to deliver: qb-io sets protocol_error
+    server.poll();
+    EXPECT_EQ(quic_adapter_test::quic_ended, (std::vector<int>{-4})) << "the throw in on(eos) kept the reason qb-io had set";
+    EXPECT_EQ(raw->reset_stream_calls, 1) << "the stream whose on(eos) threw was not reset";
+    EXPECT_FALSE(raw->sent_stream_fin) << "a FIN went out for a session whose on(eos) threw";
+
+    server.eos_throws_for = 4;
+    quic_adapter_test::queue_stream_data(*raw, 5, 4, "bye!"); // output to deliver: the same end
+    server.poll();
+    EXPECT_EQ(quic_adapter_test::quic_ended, (std::vector<int>{-4, -4}));
+    EXPECT_EQ(raw->reset_stream_calls, 2);
+    EXPECT_FALSE(raw->sent_stream_fin);
+}
+
+/**
+ * @test A stream the application opens whose session is refused is remembered as ended
+ * @brief Review 4, d6: open_*_stream_session() reset a stream whose session was refused, and -- unlike the data path's
+ *        refusal -- did not remember it: what the batch still held for it admitted a new session mid-stream. Opened
+ *        from a handler here, the refusal's reset closes the stream behind the rest of the batch.
+ */
+TEST(QuicAdapterServer, AStreamTheApplicationOpensWhoseSessionIsRefusedIsRememberedAsEnded) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                      *raw = nullptr;
+    quic_adapter_test::ThrowingQuicServer server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    server.hook_throws_for = 0; // the fake opens bidirectional stream 0
+    server.throw_once      = true;
+    server.open_on_data    = true;
+
+    quic_adapter_test::queue_stream_data(*raw, 5, 4, "open"); // its hook opens (42, 0), whose session the hook refuses
+    quic_adapter_test::queue_stream_data(*raw, 42, 0, "late");
+    server.poll();
+    EXPECT_TRUE(server.ended_after_open) << "the refused stream was not remembered as ended";
+    EXPECT_EQ(raw->reset_stream_calls, 1);
+    EXPECT_EQ(raw->stop_stream_calls, 0) << "the refused stream was remembered as finished, not reset";
+    EXPECT_EQ(server.hooks, 2) << "the batch's data for the refused stream admitted a new session";
+    EXPECT_EQ(server.received, "open") << "the endpoint was told data for the refused stream";
+    EXPECT_EQ(raw->extended_bytes, 8u) << "the data dropped for the refused stream was not given back";
+    EXPECT_FALSE(server.is_ended_stream(42, 0)) << "the reset's own close did not forget the refused stream";
+}
+
+/**
+ * @test A session opened while a handler under its creation hook throws is registered, and the open hears the exception
+ * @brief Huly QB-1283, review 4: the creation hook sends on the new stream, and the send's drain delivers an event
+ *        whose handler throws. The send let it go on inside the hook, which the registry contains as the hook's own
+ *        failure: the new session was refused, its stream reset, for what another handler threw. open_*_stream_session()
+ *        is one call of the endpoint now: the registration completes, and the exception goes on from the open.
+ */
+TEST(QuicAdapterServer, ASessionOpenedWhileAHandlerUnderItsHookThrowsIsRegisteredAndTheOpenHearsIt) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                      *raw = nullptr;
+    quic_adapter_test::ThrowingQuicServer server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    server.send_in_hook          = true;
+    raw->ack_on_send_stream_data = true; // the hook's send delivers its ack...
+    server.throw_on_ack          = true; // ...whose handler throws
+
+    EXPECT_THROW(static_cast<void>(server.open_bidirectional_stream_session(42)), std::runtime_error) << "the open did not hear it";
+    EXPECT_NE(server.stream_session(42, 0), nullptr) << "the session was refused for what another handler threw";
+    EXPECT_EQ(raw->reset_stream_calls, 0) << "the stream of a session that was opened was reset";
+    EXPECT_TRUE(quic_adapter_test::quic_ended.empty()) << "the session opened was ended";
+    EXPECT_EQ(server.acks, 1);
+}
+
+/**
+ * @test A stream whose session the hook refuses, after a handler under its send threw, is reset before the open hears it
+ * @brief Huly QB-1283, the round-6 mutants (E106): since registerSession() is one call of the endpoint (review 5, d2),
+ *        nothing else saw open_*_stream_session()'s own scope. It is the outermost one, and that is what keeps a
+ *        refused stream from being left open (review 3, d4): the creation hook sends, a handler under that send
+ *        throws, and the hook then refuses its session -- it unregisters it, or it throws. Without the open's scope the
+ *        registration's would be the outermost, and the held exception would go on from it, before the reset.
+ */
+TEST(QuicAdapterServer, AStreamWhoseSessionTheHookRefusesAfterAHandlerUnderItsSendThrewIsResetBeforeTheOpenHearsIt) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                      *raw = nullptr;
+    quic_adapter_test::ThrowingQuicServer server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    server.send_in_hook          = true;
+    raw->ack_on_send_stream_data = true; // the hook's send delivers its ack...
+    const auto heard             = [&server](std::uint64_t connection_id) -> std::string {
+        server.throw_on_ack = true; // ...whose handler throws
+        try {
+            static_cast<void>(server.open_bidirectional_stream_session(connection_id)); // the fake opens stream 0
+        } catch (std::runtime_error const &e) {
+            return e.what();
+        }
+        return "nothing";
+    };
+
+    server.unregister_after_send = true; // the hook removes its session
+    EXPECT_EQ(heard(42), "quic endpoint: on(stream_data_acked) threw") << "the open did not hear the handler's throw";
+    EXPECT_EQ(raw->reset_stream_calls, 1) << "the stream whose session the hook removed was left open";
+    EXPECT_EQ(raw->reset_connection_id, 42u);
+    EXPECT_EQ(raw->reset_stream_code, 1u);
+    EXPECT_EQ(server.stream_session(42, 0), nullptr);
+    EXPECT_TRUE(quic_adapter_test::quic_ended.empty()) << "a session the hook removed was told an end";
+
+    server.unregister_after_send = false;
+    server.throw_after_send      = true; // the hook throws: the registry refuses its session
+    EXPECT_EQ(heard(43), "quic endpoint: on(stream_data_acked) threw") << "the open did not hear the handler's throw";
+    EXPECT_EQ(raw->reset_stream_calls, 2) << "the stream whose hook threw was left open";
+    EXPECT_EQ(raw->reset_connection_id, 43u);
+    EXPECT_EQ(raw->reset_stream_code, 1u);
+    EXPECT_EQ(server.stream_session(43, 0), nullptr);
+    EXPECT_EQ(quic_adapter_test::quic_ended, (std::vector<int>{static_cast<int>(qb::io::async::event::disconnect_reason::handler_error)}))
+        << "the session whose hook threw did not end with handler_error";
+    EXPECT_EQ(server.acks, 2);
+    EXPECT_EQ(server.hooks, 2);
+}
+
+/**
+ * @test A flush whose send delivers the close of the session's own stream keeps the session alive through it
+ * @brief Pre-existing (review 4, P2): flush_stream_session(StreamSession &) held no owner, and a close its send
+ *        delivered forgot the session -- the registry's reference its last: the hand-over went on in a freed session
+ *        (on(eos) told to it, its output pipe freed). The flush holds it now.
+ */
+TEST(QuicAdapterServer, AFlushWhoseSendDeliversItsStreamsCloseKeepsTheSessionAlive) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                      *raw = nullptr;
+    quic_adapter_test::ThrowingQuicServer server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+
+    auto *session = server.register_stream_session(5, 0); // the registry holds the one reference
+    ASSERT_NE(session, nullptr);
+    session->publish("tail", std::size_t{4});
+    raw->close_stream_on_send = true; // the send's drain delivers the stream's close: the registry forgets it
+    EXPECT_FALSE(server.flush_stream_session(*session)) << "a session its own send saw forgotten was said to go on (review 5, m4)";
+    EXPECT_EQ(quic_adapter_test::quic_eos_after_destruction, 0) << "the hand-over went on in a session its send freed";
+    EXPECT_EQ(quic_adapter_test::quic_eos, 1);
+    EXPECT_EQ(quic_adapter_test::quic_destroyed_serials.size(), 1u) << "the session forgotten at its stream's close lived on";
+    EXPECT_EQ(server.stream_session(5, 0), nullptr);
+}
+
+/**
+ * @test A finish whose send delivers the close of the session's own stream sends no FIN and keeps the session alive
+ * @brief Review 5, m4, the finish's form: the hand-over's send delivered the stream's close and the registry forgot the
+ *        session; the finish then sent a FIN on a stream that had closed, said it finished it, and its keep-alive was
+ *        the session's last owner (review 4, P2).
+ */
+TEST(QuicAdapterServer, AFinishWhoseSendDeliversItsStreamsCloseSendsNoFinAndKeepsTheSessionAlive) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                      *raw = nullptr;
+    quic_adapter_test::ThrowingQuicServer server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+
+    auto *session = server.register_stream_session(5, 0); // the registry holds the one reference
+    ASSERT_NE(session, nullptr);
+    session->publish("tail", std::size_t{4});
+    raw->close_stream_on_send = true;
+    EXPECT_FALSE(server.finish_stream_session(*session)) << "a finish said it sent a FIN on a stream that had closed";
+    EXPECT_EQ(raw->fin_calls, 0) << "a FIN went out on a stream that had closed";
+    EXPECT_EQ(quic_adapter_test::quic_eos_after_destruction, 0) << "the hand-over went on in a session its send freed";
+    EXPECT_EQ(quic_adapter_test::quic_eos, 1);
+    EXPECT_EQ(quic_adapter_test::quic_destroyed_serials.size(), 1u);
+}
+
+/**
+ * @test A session the application took out of the registry is still flushed and finished as it asks
+ * @brief Review 5, m4 is a close the hand-over's own send delivered: the registry held the session before, and no longer
+ *        does. A session the application took out of the registry itself, its stream still open, was never held: its
+ *        flush goes on and its finish sends the FIN, as before.
+ */
+TEST(QuicAdapterServer, ASessionTheApplicationTookOutOfTheRegistryIsStillFlushedAndFinished) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                      *raw = nullptr;
+    quic_adapter_test::ThrowingQuicServer server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    ASSERT_NE(server.register_stream_session(5, 0), nullptr);
+    const auto taken = server.session_handle(5, 0);
+    server.unregisterSession(5, 0); // the application keeps it
+    ASSERT_EQ(server.stream_session(5, 0), nullptr);
+
+    taken->publish("tail", std::size_t{4});
+    EXPECT_TRUE(server.flush_stream_session(*taken)) << "a session that goes on was said to have ended";
+    EXPECT_EQ(raw->sent_stream_bytes, 4u);
+    EXPECT_TRUE(server.finish_stream_session(*taken)) << "the finish said no FIN went out";
+    EXPECT_EQ(raw->fin_calls, 1) << "no FIN went out";
+}
+
+/**
+ * @test A stream that closes under a session still going on gives back what the session's input held
+ * @brief Review 5, m3: forget_stream() erased a live session with no credit: what its input held -- half a frame -- was
+ *        received, and no one would read it; ngtcp2 credits only what it never delivered. Its connection's window
+ *        shrank by it.
+ */
+TEST(QuicAdapterServer, AStreamThatClosesUnderASessionStillGoingOnGivesBackWhatItsInputHeld) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                      *raw = nullptr;
+    quic_adapter_test::ThrowingQuicServer server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+
+    quic_adapter_test::queue_stream_data(*raw, 5, 0, "okayzz"); // one frame read, two bytes waiting
+    server.poll();
+    ASSERT_EQ(raw->extended_bytes, 4u);
+    quic_adapter_test::queue_stream_closed(*raw, 5, 0, qb::io::quic::stream_close_reason::reset); // the peer's reset
+    server.poll();
+    EXPECT_EQ(server.stream_session(5, 0), nullptr);
+    EXPECT_EQ(raw->extended_bytes, 6u) << "what the forgotten session's input held was not given back";
+
+    // One that ended gave back what its input held at its end: its stream's close gives back nothing more.
+    quic_adapter_test::queue_stream_data(*raw, 5, 4, "bye!zz"); // answered, then ended by its protocol: 2 bytes held
+    server.poll();
+    ASSERT_EQ(raw->extended_bytes, 12u); // 4 consumed, and the 2 its input held given back at its end
+    quic_adapter_test::queue_stream_closed(*raw, 5, 4, qb::io::quic::stream_close_reason::reset);
+    server.poll();
+    EXPECT_EQ(raw->extended_bytes, 12u) << "the close gave back again what the ended session's input held";
+}
+
+/**
+ * @test A stream that closes in the middle of its session's read is given back whole, once
+ * @brief Review 5, m3, the read's form: a facade of one's own feeds outside a drain, and a frame's handler sends -- the
+ *        send delivers the stream's close, which forgets the session in the middle of its read. Given back at the
+ *        close, its input would be counted twice (the frames the read goes on to consume are credited by the read);
+ *        left to the read, which credited only what it consumed, the rest was lost. The read gives back the whole of
+ *        what it was handed: "okay" and the "abc" no one will read.
+ */
+TEST(QuicAdapterServer, AStreamThatClosesInTheMiddleOfItsSessionsReadIsGivenBackWholeOnce) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                      *raw = nullptr;
+    quic_adapter_test::ThrowingQuicServer server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    quic_adapter_test::quic_frame_hook = [&server, raw, armed = true](quic_adapter_test::ThrowingQuicStreamSession &session,
+                                                                      std::string const &) mutable {
+        if (!std::exchange(armed, false))
+            return false;
+        raw->close_stream_on_send = true; // the send's drain delivers the stream's close: forgotten mid-read
+        server.send_stream_data(session.connection_id(), session.id(), std::string_view{"x"});
+        raw->close_stream_on_send = false;
+        return true;
+    };
+
+    std::uint64_t credited = 0;
+    static_cast<void>(server.feed_crediting({5, 0, std::string_view{"okayabc", 7}, false}, credited));
+    EXPECT_EQ(server.stream_session(5, 0), nullptr) << "the close did not forget the session";
+    EXPECT_EQ(raw->extended_bytes, 0u) << "the close gave back the input of a session being read: counted twice";
+    EXPECT_EQ(credited, 7u) << "the read did not give back the whole of what it was handed";
+}
+
+/**
+ * @test A session the application holds past its stream's close leaves no mark when it ends, and gives back nothing twice
+ * @brief Review 5, d6: the session was forgotten at its stream's close; ended there after, it remembered its stream as
+ *        ended, and no close would ever come to erase the mark -- the stream had closed. Ended here by its protocol
+ *        (close_after_deliver(), then a flush): its end finishes the stream, and a FIN reports no close -- an end by
+ *        disconnect() resets it, and the fake reports a reset's close whatever the stream's state, which would erase
+ *        the mark and hide it. Its input was given back at the close (m3), not again. The stream closes whole
+ *        (`finished`): a close of one half leaves our sending half to the session (review 7, m2).
+ */
+TEST(QuicAdapterServer, ASessionHeldPastItsStreamsCloseLeavesNoMarkWhenItEnds) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                      *raw = nullptr;
+    quic_adapter_test::ThrowingQuicServer server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+
+    quic_adapter_test::queue_stream_data(*raw, 5, 0, "okayzz");
+    server.poll();
+    const auto held = server.session_handle(5, 0); // the application holds it
+    ASSERT_NE(held, nullptr);
+    quic_adapter_test::queue_stream_closed(*raw, 5, 0, qb::io::quic::stream_close_reason::reset); // whole, as ngtcp2 reports it
+    server.poll();
+    ASSERT_EQ(server.stream_session(5, 0), nullptr);
+
+    held->close_after_deliver();
+    EXPECT_FALSE(server.flush_stream_session(*held));
+    EXPECT_EQ(quic_adapter_test::quic_ended, (std::vector<int>{-1}));
+    EXPECT_EQ(raw->reset_stream_calls, 0);
+    EXPECT_FALSE(server.is_ended_stream(5, 0)) << "a session past its stream's close left a mark no close will erase";
+    EXPECT_EQ(raw->extended_bytes, 6u) << "its input was given back twice, or never";
+}
+
+/**
+ * @test A session its protocol ended whose stream closes under its delivering send gets no FIN, and the finish says so
+ * @brief Huly QB-1283, review 6, d1: review 5's m4 was fixed on the path of a session that goes on only. A session its
+ *        protocol ended delivers what it published, and the stream's close that send's drain delivered forgot it; the
+ *        hand-over then sent a FIN on that closed stream, and the finish said it had sent one.
+ */
+TEST(QuicAdapterServer, AStreamThatClosesUnderTheDeliveryOfAnEndedSessionGetsNoFin) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                      *raw = nullptr;
+    quic_adapter_test::ThrowingQuicServer server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+
+    auto *session = server.register_stream_session(5, 0);
+    ASSERT_NE(session, nullptr);
+    session->publish("tail", std::size_t{4});
+    session->close_after_deliver();
+    raw->close_stream_on_send = true; // the delivering send's drain delivers the stream's close: forgotten there
+    EXPECT_FALSE(server.finish_stream_session(*session)) << "the finish said it sent a FIN on a stream that had closed";
+    EXPECT_EQ(raw->fin_calls, 0) << "a FIN went out on a stream that had closed";
+    EXPECT_EQ(raw->sent_stream_bytes, 4u) << "what the session published before its stream closed was not delivered";
+    EXPECT_FALSE(server.is_ended_stream(5, 0)) << "a stream that had closed was remembered as ended";
+}
+
+/**
+ * @test A session the application took out of the registry and ended remembers its stream: the batch's data for it is
+ *       dropped
+ * @brief Huly QB-1283, review 6, d2: review 5's d6 remembered only a session the registry held -- the one an application
+ *        holds past its stream's close leaves no mark no close would erase. A session the application took out of the
+ *        registry while its stream goes on was then ended with no mark: its hand-over reset the stream, and the data the
+ *        same batch still held for it admitted a new session mid-stream (review 3's defect). A session knows now
+ *        whether its stream is gone; this one's is not, and it is remembered.
+ */
+TEST(QuicAdapterServer, ASessionTheApplicationTookOutAndEndedRemembersItsStream) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                      *raw = nullptr;
+    quic_adapter_test::ThrowingQuicServer server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    ASSERT_NE(server.register_stream_session(5, 0), nullptr);
+    const auto taken = server.session_handle(5, 0);
+    server.unregisterSession(5, 0); // the application keeps it; its stream goes on
+    quic_adapter_test::quic_frame_hook = [&server, &taken, armed = true](quic_adapter_test::ThrowingQuicStreamSession &,
+                                                                         std::string const &) mutable {
+        if (!std::exchange(armed, false))
+            return false;
+        taken->disconnect(); // a handler ends the session the application holds, and flushes it: its stream is reset
+        EXPECT_FALSE(server.flush_stream_session(*taken));
+        return true;
+    };
+
+    quic_adapter_test::queue_stream_data(*raw, 5, 4, "go!!");
+    quic_adapter_test::queue_stream_data(*raw, 5, 0, "late"); // the same batch, ahead of the reset's close
+    server.poll();
+    EXPECT_EQ(raw->reset_stream_calls, 1);
+    EXPECT_EQ(server.hooks, 2) << "the batch's data for the reset stream admitted a new session mid-stream";
+    EXPECT_EQ(server.stream_session(5, 0), nullptr);
+    EXPECT_EQ(server.received, "go!!") << "the endpoint was told data for the reset stream";
+}
+
+/**
+ * @test A session forgotten at its stream's close is neither reset nor flushed into that stream when it ends or sends
+ * @brief Huly QB-1283, review 6, d2: a session the application held past its stream's close, ended later by disconnect()
+ *        and flushed, reset the closed stream -- the native backend reports a close for every reset, and the endpoint's
+ *        on(stream_closed) was told twice for one stream; flushed while it went on, its output was sent into the closed
+ *        stream and the flush said it went on. The stream closes whole (`finished`): a close of one half leaves our
+ *        sending half to the session (review 7, m2, `ASessionHeldPastAPeersResetOfItsHalfStillAnswersAndFinishes`).
+ */
+TEST(QuicAdapterServer, ASessionForgottenAtItsStreamsCloseIsNeitherResetNorSentOnAfter) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                      *raw = nullptr;
+    quic_adapter_test::ThrowingQuicServer server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+
+    quic_adapter_test::queue_stream_data(*raw, 5, 0, "okay");
+    server.poll();
+    const auto held = server.session_handle(5, 0); // the application holds it
+    ASSERT_NE(held, nullptr);
+    const auto answered = raw->sent_stream_bytes;                                                 // its "ack!"
+    ASSERT_NE(held->publish("tail", std::size_t{4}), nullptr);                                    // queued while its stream goes on
+    quic_adapter_test::queue_stream_closed(*raw, 5, 0, qb::io::quic::stream_close_reason::reset); // whole, as ngtcp2 reports it
+    server.poll();
+    ASSERT_EQ(server.stream_session(5, 0), nullptr);
+
+    EXPECT_EQ(held->publish("more", std::size_t{4}), nullptr) << "a session whose stream is gone took output";
+    const auto queued = held->pendingWrite();
+    *held << "more";
+    EXPECT_EQ(held->pendingWrite(), queued) << "operator<< took output for a stream that is gone (review 8, d4)";
+    EXPECT_FALSE(server.flush_stream_session(*held)) << "a session whose stream is gone was said to go on";
+    EXPECT_EQ(raw->sent_stream_bytes, answered) << "output was sent into a stream that had closed";
+    held->disconnect();
+    EXPECT_FALSE(server.flush_stream_session(*held));
+    EXPECT_EQ(raw->reset_stream_calls, 0) << "a stream that had closed was reset";
+    EXPECT_FALSE(server.is_ended_stream(5, 0)) << "a stream that had closed was remembered as ended";
+}
+
+/**
+ * @test A session a handler under its own hand-over unregisters goes on, and its finish sends the FIN
+ * @brief Huly QB-1283, review 6, d2: a flush or a finish read "gone" from the registry: held before, not after. A handler
+ *        under the hand-over's own send that took the session out of the registry -- its stream open -- made the flush
+ *        say it had ended and the finish skip the FIN.
+ */
+TEST(QuicAdapterServer, ASessionAHandlerUnderItsHandOverUnregistersGoesOn) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                      *raw = nullptr;
+    quic_adapter_test::ThrowingQuicServer server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    auto *const session = server.register_stream_session(5, 0);
+    ASSERT_NE(session, nullptr);
+    const auto keep              = server.session_handle(5, 0); // the application's own reference
+    raw->ack_on_send_stream_data = true;                        // each send's drain delivers its ack...
+    server.ack_step              = [&server](qb::io::async::quic::event::stream_data_acked const &ev) {
+        server.unregisterSession(ev.connection_id, ev.id); // ...whose handler takes the session out of the registry
+    };
+
+    session->publish("tail", std::size_t{4});
+    EXPECT_TRUE(server.flush_stream_session(*session)) << "a session whose stream goes on was said to have ended";
+    EXPECT_TRUE(server.finish_stream_session(*session)) << "the finish of a session whose stream goes on sent no FIN";
+    EXPECT_EQ(raw->fin_calls, 1);
+}
+
+/**
+ * @test One FIN per stream: a finish under the finish's own FIN send, and a second finish, send none
+ * @brief Huly QB-1283, review 6, d3: review 5's d4 covered a finish of itself from on(event::eos) only. The FIN was
+ *        counted after its send: a handler under that send that finished the same session sent a second FIN; and two
+ *        finishes in a row each sent one, each saying so. The FIN is counted before it is sent, on the session, and
+ *        nothing it publishes after leaves.
+ */
+TEST(QuicAdapterServer, OneFinPerStreamWhoeverFinishesIt) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                      *raw = nullptr;
+    quic_adapter_test::ThrowingQuicServer server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    auto *const session = server.register_stream_session(5, 0);
+    ASSERT_NE(session, nullptr);
+    bool inner_sent              = true;
+    raw->ack_on_send_stream_data = true; // the FIN's send delivers its ack...
+    server.ack_step              = [&server, &inner_sent, armed = true](qb::io::async::quic::event::stream_data_acked const &ev) mutable {
+        if (std::exchange(armed, false))
+            inner_sent = server.finish_stream_session(ev.connection_id, ev.id); // ...whose handler finishes the session
+    };
+
+    EXPECT_TRUE(server.finish_stream_session(*session));
+    EXPECT_FALSE(inner_sent) << "the finish under the FIN's send said it sent one";
+    EXPECT_EQ(raw->fin_calls, 1) << "a FIN went out twice";
+    EXPECT_FALSE(server.finish_stream_session(*session)) << "a second finish said it sent a FIN";
+    EXPECT_EQ(raw->fin_calls, 1) << "a second finish sent a second FIN";
+    EXPECT_EQ(session->publish("more", std::size_t{4}), nullptr) << "a session took output after its stream's FIN";
+}
+
+/**
+ * @test What a session writes after its stream's FIN never leaves, whichever way it writes it
+ * @brief Huly QB-1283, review 6, d3 (found again by the round's own audit): `publish(char const *, std::size_t)` refused
+ *        after the FIN, but `operator<<` and the variadic `publish()` of the session's io base write into its output
+ *        without that check, and the next hand-over sent those bytes after the FIN -- to a backend that may take them
+ *        (the native one drops them: ngtcp2 answers STREAM_SHUT_WR). The hand-over sends nothing of a session whose FIN
+ *        went out.
+ */
+TEST(QuicAdapterServer, WhatASessionWritesAfterItsFinNeverLeaves) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                      *raw = nullptr;
+    quic_adapter_test::ThrowingQuicServer server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    auto *const session = server.register_stream_session(5, 0);
+    ASSERT_NE(session, nullptr);
+    ASSERT_TRUE(server.finish_stream_session(*session));
+    ASSERT_EQ(raw->fin_calls, 1);
+    const int sends = raw->send_stream_data_calls;
+
+    EXPECT_EQ(session->publish("late", std::size_t{4}), nullptr) << "publish() took bytes after the FIN";
+    *session << "later";
+    EXPECT_EQ(session->pendingWrite(), 0u) << "operator<< took bytes after the FIN (review 7)";
+    session->out() << "direct"; // past every refusal: the hand-over's to drop
+    EXPECT_TRUE(server.flush_stream_session(*session)) << "its stream goes on: the peer's half may still send";
+    EXPECT_EQ(raw->send_stream_data_calls, sends) << "bytes written after the FIN were sent after it";
+    EXPECT_FALSE(server.finish_stream_session(*session)) << "a second finish said a FIN went out";
+    EXPECT_EQ(raw->fin_calls, 1);
+}
+
+/**
+ * @test A session closed by the application takes nothing more, whichever way it writes
+ * @brief Huly QB-1283, review 8, d4: `publish(char const *, std::size_t)` refused a closed session (`close()`), the
+ *        variadic `publish()` and `operator<<` took its bytes.
+ */
+TEST(QuicAdapterServer, ASessionClosedByTheApplicationTakesNothingMore) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                      *raw = nullptr;
+    quic_adapter_test::ThrowingQuicServer server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    auto *const session = server.register_stream_session(5, 0);
+    ASSERT_NE(session, nullptr);
+    session->close();
+
+    EXPECT_EQ(session->publish("late", std::size_t{4}), nullptr);
+    *session << "later";
+    EXPECT_EQ(session->pendingWrite(), 0u) << "operator<< took bytes for a closed session";
+}
+
+/**
+ * @test A session its protocol ends after its stream's FIN went out is not finished again
+ * @brief Huly QB-1283, review 6, d3: one FIN per stream, also when the session's protocol ends it after a finish
+ *        (close_after_deliver(), a framing error): its hand-over delivers, ends it -- its stream finished -- and sent a
+ *        second FIN.
+ */
+TEST(QuicAdapterServer, ASessionItsProtocolEndsAfterItsFinIsNotFinishedAgain) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                      *raw = nullptr;
+    quic_adapter_test::ThrowingQuicServer server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    auto *const session = server.register_stream_session(5, 0);
+    ASSERT_NE(session, nullptr);
+    ASSERT_TRUE(server.finish_stream_session(*session));
+    ASSERT_EQ(raw->fin_calls, 1);
+
+    session->close_after_deliver();
+    EXPECT_FALSE(server.flush_stream_session(*session)) << "a session its protocol ended was said to go on";
+    EXPECT_EQ(quic_adapter_test::quic_ended, (std::vector<int>{-1})) << "it did not end by its protocol";
+    EXPECT_EQ(raw->fin_calls, 1) << "a stream whose FIN went out was finished again at its session's end";
+}
+
+/**
+ * @test A flush or a finish of a session that a handler under that session's own send makes sends its output once
+ * @brief Huly QB-1283, review 7, M1 (pre-existing): the drain sent the output's chunk and freed it only once the send
+ *        returned. A hand-over of the same session under that send -- from the ack or the close its drain delivers --
+ *        drained the same chunk again, then freed and reset the output; the outer loop then freed the chunk past the
+ *        output's end, and reorder() moved a negative length: twice on the wire, then a heap overflow. The chunk now
+ *        leaves the output before its send.
+ */
+TEST(QuicAdapterServer, AHandOverOfASessionUnderItsOwnSendSendsItsOutputOnce) {
+    for (const bool finish_inside : {false, true}) {
+        SCOPED_TRACE(finish_inside ? "a finish of it under its send" : "a flush of it under its send");
+        quic_adapter_test::reset_quic_witnesses();
+        FakeQuicBackend                      *raw = nullptr;
+        quic_adapter_test::ThrowingQuicServer server{make_fake(raw)};
+        ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+        auto *const session = server.register_stream_session(5, 0);
+        ASSERT_NE(session, nullptr);
+        raw->ack_on_send_stream_data = true; // the send's drain delivers its ack...
+        server.ack_step              = [&server, finish_inside, armed = true](qb::io::async::quic::event::stream_data_acked const &ev) mutable {
+            if (!std::exchange(armed, false))
+                return;
+            if (finish_inside) // ...whose handler hands the same session over again
+                static_cast<void>(server.finish_stream_session(ev.connection_id, ev.id));
+            else
+                static_cast<void>(server.flush_stream_session(ev.connection_id, ev.id));
+        };
+
+        ASSERT_NE(session->publish("tail", std::size_t{4}), nullptr);
+        EXPECT_TRUE(server.flush_stream_session(*session));
+        EXPECT_EQ(raw->sent_stream_bytes, 4u) << "its output went out twice";
+        EXPECT_EQ(session->pendingWrite(), 0u);
+        EXPECT_EQ(raw->fin_calls, finish_inside ? 1 : 0);
+        if (!finish_inside) {
+            ASSERT_NE(session->publish("more", std::size_t{4}), nullptr);
+            EXPECT_TRUE(server.flush_stream_session(*session)) << "the session's output was left broken";
+            EXPECT_EQ(raw->sent_stream_bytes, 8u);
+        }
+    }
+}
+
+/**
+ * @test A session that a hand-over under its own send ends is told on(eos) never after on(disconnected)
+ * @brief Huly QB-1283, review 8, d3 (pre-existing): the outer hand-over told the session on(eos) once its send returned
+ *        -- after the hand-over its handler made under that send had ended and disposed of it: on(eos) after
+ *        on(disconnected). The outer one reads it disposed of first.
+ */
+TEST(QuicAdapterServer, ASessionEndedUnderItsOwnSendIsNotToldEosAfterItsEnd) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                      *raw = nullptr;
+    quic_adapter_test::ThrowingQuicServer server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    auto *const session = server.register_stream_session(5, 0);
+    ASSERT_NE(session, nullptr);
+    int after_end                    = 0;
+    quic_adapter_test::quic_eos_hook = [&after_end](quic_adapter_test::ThrowingQuicStreamSession &) {
+        if (!quic_adapter_test::quic_ended.empty())
+            ++after_end;
+    };
+    raw->ack_on_send_stream_data = true; // the send's drain delivers its ack...
+    server.ack_step              = [&server, armed = true](qb::io::async::quic::event::stream_data_acked const &ev) mutable {
+        if (!std::exchange(armed, false))
+            return;
+        if (auto *const self = server.stream_session(ev.connection_id, ev.id)) { // ...whose handler ends the session
+            self->disconnect();
+            static_cast<void>(server.flush_stream_session(ev.connection_id, ev.id));
+        }
+    };
+
+    ASSERT_NE(session->publish("tail", std::size_t{4}), nullptr);
+    EXPECT_FALSE(server.flush_stream_session(*session));
+    EXPECT_EQ(quic_adapter_test::quic_ended, (std::vector<int>{1}));
+    EXPECT_EQ(after_end, 0) << "on(eos) was told after on(disconnected)";
+    quic_adapter_test::quic_eos_hook = nullptr;
+}
+
+/**
+ * @test A FIN whose send throws ends the session, and its half is reset: never finished twice, never left open
+ * @brief Huly QB-1283, reviews 7 and 8: whether the backend took a FIN whose send threw is not known. Counted back
+ *        (round 8), a later finish sent a second FIN when it had; left counted alone (round 7), the session refused its
+ *        output and its half was never closed. The FIN stays counted and the session ends (buffer_overflow), disposed of
+ *        and its stream reset there: no later hand-over of it was scheduled (review 9, m-6).
+ */
+TEST(QuicAdapterServer, AFinWhoseSendThrowsEndsTheSessionAndItsHalfIsReset) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                      *raw = nullptr;
+    quic_adapter_test::ThrowingQuicServer server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    ASSERT_NE(server.register_stream_session(5, 0), nullptr);
+    const auto session     = server.session_handle(5, 0); // held: the refusal disposes of it
+    raw->throw_on_fin_send = true;                        // once
+
+    EXPECT_THROW(static_cast<void>(server.finish_stream_session(*session)), std::runtime_error);
+    EXPECT_EQ(raw->reset_stream_calls, 1) << "its half was left open until a hand-over nothing schedules";
+    EXPECT_EQ(session->publish("more", std::size_t{4}), nullptr) << "the session went on, its stream's state unknown";
+    EXPECT_FALSE(server.finish_stream_session(*session)) << "a second finish said a FIN went out";
+    EXPECT_EQ(raw->fin_calls, 0);
+    EXPECT_EQ(raw->reset_stream_calls, 1) << "its half was reset twice";
+    EXPECT_EQ(quic_adapter_test::quic_ended, (std::vector<int>{static_cast<int>(qb::io::async::event::disconnect_reason::buffer_overflow)}));
+}
+
+/**
+ * @test A chunk whose send throws ends the session: its stream is reset, never continued with a hole
+ * @brief Huly QB-1283, reviews 7 and 8: the chunk leaves the output before its send (M1). A send that throws -- the
+ *        backend's own failure; a handler's is held by the call around it -- released it, and the session went on:
+ *        what it wrote next went out where the refused chunk should have been, a hole the peer read as the stream
+ *        (round 8); kept in the output, it was handed over again (round 7). The session ends (buffer_overflow), disposed
+ *        of and its stream reset there: no later hand-over of it was scheduled (review 9, m-6).
+ */
+TEST(QuicAdapterServer, AChunkWhoseSendThrowsEndsTheSession) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                      *raw = nullptr;
+    quic_adapter_test::ThrowingQuicServer server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    ASSERT_NE(server.register_stream_session(5, 0), nullptr);
+    const auto session = server.session_handle(5, 0); // held: the refusal disposes of it
+    ASSERT_NE(session->publish("tail", std::size_t{4}), nullptr);
+    raw->throw_on_data_send = true; // once
+
+    EXPECT_THROW(static_cast<void>(server.flush_stream_session(*session)), std::runtime_error);
+    EXPECT_EQ(raw->reset_stream_calls, 1) << "its stream was left open until a hand-over nothing schedules";
+    EXPECT_EQ(session->publish("more", std::size_t{4}), nullptr) << "the session went on past a hole in its stream";
+    EXPECT_FALSE(server.flush_stream_session(*session));
+    EXPECT_EQ(raw->sent_stream_bytes, 0u) << "bytes went out after the refused chunk";
+    EXPECT_EQ(raw->reset_stream_calls, 1) << "its stream was reset twice";
+    EXPECT_EQ(quic_adapter_test::quic_ended, (std::vector<int>{static_cast<int>(qb::io::async::event::disconnect_reason::buffer_overflow)}));
+}
+
+/**
+ * @test A session held past the peer's reset of its own half still answers and finishes our half
+ * @brief Huly QB-1283, review 7, m2: every stream close told the session its stream was gone -- also the peer's reset
+ *        of its own half, which leaves our sending half open. A session held past it took no output, sent no FIN, and
+ *        was not even reset: our half was never closed, and the stream never closed. It is gone once the stream closes
+ *        whole: told so then, as a session taken out of the registry is.
+ */
+TEST(QuicAdapterServer, ASessionHeldPastAPeersResetOfItsHalfStillAnswersAndFinishes) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                      *raw = nullptr;
+    quic_adapter_test::ThrowingQuicServer server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    quic_adapter_test::queue_stream_data(*raw, 5, 0, "okay");
+    server.poll();
+    const auto held = server.session_handle(5, 0); // the application holds it
+    ASSERT_NE(held, nullptr);
+    const auto answered = raw->sent_stream_bytes;                                                       // its "ack!"
+    quic_adapter_test::queue_stream_closed(*raw, 5, 0, qb::io::quic::stream_close_reason::reset, true); // the peer's half
+    server.poll();
+    ASSERT_EQ(server.stream_session(5, 0), nullptr);
+
+    EXPECT_NE(held->publish("bye!", std::size_t{4}), nullptr) << "a session whose sending half is still ours took no output";
+    EXPECT_TRUE(server.finish_stream_session(*held)) << "our sending half could not be finished: the stream would never close";
+    EXPECT_EQ(raw->fin_calls, 1);
+    EXPECT_EQ(raw->sent_stream_bytes, answered + 4);
+
+    quic_adapter_test::queue_stream_closed(*raw, 5, 0, qb::io::quic::stream_close_reason::reset); // now whole: `reset` too
+    server.poll();
+    held->disconnect();
+    EXPECT_FALSE(server.flush_stream_session(*held));
+    EXPECT_EQ(raw->reset_stream_calls, 0) << "a session whose stream closed whole was never told: it reset the closed stream";
+}
+
+/**
+ * @test A session taken out of the registry is told when its stream closes whole
+ * @brief Huly QB-1283, review 7, m3: the registry told only the sessions it held. One the application took out of it
+ *        (`unregisterSession()`) while its stream went on never learnt that the stream closed: it took output for the
+ *        closed stream, a flush said it went on, and ended, it reset the closed stream -- its close told again -- and
+ *        left a mark no close would erase.
+ */
+TEST(QuicAdapterServer, ASessionTakenOutOfTheRegistryIsToldWhenItsStreamClosesWhole) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                      *raw = nullptr;
+    quic_adapter_test::ThrowingQuicServer server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    quic_adapter_test::queue_stream_data(*raw, 5, 0, "okay");
+    server.poll();
+    const auto held = server.session_handle(5, 0);
+    ASSERT_NE(held, nullptr);
+    server.unregisterSession(5, 0);                                                               // taken out, its stream going on
+    quic_adapter_test::queue_stream_closed(*raw, 5, 0, qb::io::quic::stream_close_reason::reset); // whole, as ngtcp2 reports it
+    server.poll();
+
+    EXPECT_EQ(held->publish("more", std::size_t{4}), nullptr) << "a session taken out took output for a stream that had closed";
+    EXPECT_FALSE(server.flush_stream_session(*held)) << "a session taken out whose stream had closed was said to go on";
+    held->disconnect();
+    EXPECT_FALSE(server.flush_stream_session(*held));
+    EXPECT_EQ(raw->reset_stream_calls, 0) << "a stream that had closed was reset";
+    EXPECT_FALSE(server.is_ended_stream(5, 0)) << "a stream that had closed was remembered as ended";
+}
+
+/**
+ * @test Data for the stream of a session taken out of the registry admits no second session
+ * @brief Huly QB-1283, review 7, m3: the registry no longer held the key, so the next data admitted a new session in the
+ *        middle of the stream -- two sessions on one stream, and the end of the first reset the second's. What comes is
+ *        dropped and given back while the session taken out lives and its stream goes on; that session still answers.
+ */
+TEST(QuicAdapterServer, DataForTheStreamOfASessionTakenOutAdmitsNoSecondSession) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                      *raw = nullptr;
+    quic_adapter_test::ThrowingQuicServer server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    quic_adapter_test::queue_stream_data(*raw, 5, 0, "okay");
+    server.poll();
+    const auto held = server.session_handle(5, 0);
+    ASSERT_NE(held, nullptr);
+    ASSERT_EQ(server.hooks, 1);
+    server.unregisterSession(5, 0);
+    const auto credited = raw->extended_bytes;
+
+    quic_adapter_test::queue_stream_data(*raw, 5, 0, "more");
+    server.poll();
+    EXPECT_EQ(server.hooks, 1) << "a second session was admitted in the middle of the stream";
+    EXPECT_EQ(server.stream_session(5, 0), nullptr);
+    EXPECT_EQ(raw->extended_bytes, credited + 4) << "what came for it was not given back";
+    EXPECT_EQ(raw->stop_stream_calls, 1) << "the peer kept sending into a session nobody fed (review 8, m4)";
+    quic_adapter_test::queue_stream_data(*raw, 5, 0, "more");
+    server.poll();
+    EXPECT_EQ(raw->stop_stream_calls, 1) << "the stream's read was stopped twice";
+    EXPECT_NE(held->publish("tail", std::size_t{4}), nullptr);
+    EXPECT_TRUE(server.finish_stream_session(*held)) << "the session taken out lost its stream";
+}
+
+/**
+ * @test A session taken out of the registry whose stream the program registers again is told its stream is gone
+ * @brief Huly QB-1283, review 7, m3: `register_stream_session()` on the stream of a session taken out installs another
+ *        session for it -- the program's own choice. The one taken out still took output for that stream, and its end
+ *        reset the stream of the new one. It is told its stream is gone.
+ */
+TEST(QuicAdapterServer, ASessionTakenOutWhoseStreamIsRegisteredAgainIsToldItsStreamIsGone) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                      *raw = nullptr;
+    quic_adapter_test::ThrowingQuicServer server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    ASSERT_NE(server.register_stream_session(5, 0), nullptr);
+    const auto held = server.session_handle(5, 0);
+    server.unregisterSession(5, 0); // taken out, its stream going on
+    auto *const second = server.register_stream_session(5, 0);
+    ASSERT_NE(second, nullptr);
+    ASSERT_NE(second, held.get());
+
+    EXPECT_EQ(held->publish("tail", std::size_t{4}), nullptr) << "two sessions took output for one stream";
+    held->disconnect();
+    EXPECT_FALSE(server.flush_stream_session(*held));
+    EXPECT_EQ(raw->reset_stream_calls, 0) << "the end of the session taken out reset the stream of the new one";
+    EXPECT_EQ(server.stream_session(5, 0), second);
+    EXPECT_FALSE(server.is_ended_stream(5, 0));
+}
+
+/**
+ * @test A session taken out of the registry that ends gives back what its input still held
+ * @brief Huly QB-1283, review 7: a session taken out that ends is remembered as ended (review 6, d2), but gave nothing of
+ *        its input back -- received, never read, and lost to the connection's window.
+ */
+TEST(QuicAdapterServer, ASessionTakenOutThatEndsGivesBackWhatItsInputHeld) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                      *raw = nullptr;
+    quic_adapter_test::ThrowingQuicServer server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    quic_adapter_test::queue_stream_data(*raw, 5, 0, "okayab"); // a frame read, two bytes waiting for the next
+    server.poll();
+    const auto held = server.session_handle(5, 0);
+    ASSERT_NE(held, nullptr);
+    ASSERT_EQ(raw->extended_bytes, 4u); // the frame it read
+    server.unregisterSession(5, 0);
+
+    held->disconnect();
+    EXPECT_FALSE(server.flush_stream_session(*held));
+    EXPECT_EQ(raw->reset_stream_calls, 1) << "its stream goes on: its end resets it, as a registered session's";
+    EXPECT_EQ(raw->extended_bytes, 6u) << "what its input still held was never given back";
+}
+
+namespace quic_adapter_test {
+
+/// A session of the server taken out of the registry, its input holding two bytes the next frame waits for: its frame
+/// read ("okay", 4 bytes given back), "ab" left. Returned held by the test, which drops it to make it die unended.
+std::shared_ptr<ThrowingQuicStreamSession>
+take_out_with_two_unread(ThrowingQuicServer &server, FakeQuicBackend &raw) {
+    queue_stream_data(raw, 5, 0, "okayab");
+    server.poll();
+    auto held = server.session_handle(5, 0);
+    if (held && raw.extended_bytes == 4u)
+        server.unregisterSession(5, 0);
+    return held;
+}
+
+} // namespace quic_adapter_test
+
+/**
+ * @test Data for the stream of a taken-out session its holder dropped unended resets the stream, admitting no session
+ * @brief Huly QB-1283, review 8 (d2): the holder of a session taken out of the registry dropped it without ending it. Its
+ *        entry was erased at the next data for its stream, which then admitted a second session in the middle of the
+ *        stream, and what the first one's input held was lost to the connection's window. The stream is abandoned: it is
+ *        remembered as ended and reset, and what the session held, and what came, is given back.
+ */
+TEST(QuicAdapterServer, DataForTheStreamOfATakenOutSessionItsHolderDroppedResetsTheStream) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                      *raw = nullptr;
+    quic_adapter_test::ThrowingQuicServer server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    auto held = quic_adapter_test::take_out_with_two_unread(server, *raw);
+    ASSERT_NE(held, nullptr);
+    ASSERT_EQ(server.taken_out_count(), 1u);
+    held.reset(); // dropped by its holder, unended
+
+    quic_adapter_test::queue_stream_data(*raw, 5, 0, "more");
+    server.poll();
+    EXPECT_EQ(server.hooks, 1) << "a second session was admitted in the middle of the abandoned stream";
+    EXPECT_EQ(server.stream_session(5, 0), nullptr);
+    EXPECT_EQ(raw->reset_stream_calls, 1) << "the abandoned stream was not reset";
+    EXPECT_EQ(raw->extended_bytes, 4u + 2u + 4u) << "what the session held, or what came, was not given back";
+    EXPECT_EQ(server.taken_out_count(), 0u);
+}
+
+/**
+ * @test The whole close of the stream of a taken-out session its holder dropped gives back what the session held
+ * @brief Huly QB-1283, review 8 (d2): the close found the entry dead and dropped it, and what the session's input held
+ *        when it was taken out was lost to the connection's window. Nothing is reset: the stream is closed.
+ */
+TEST(QuicAdapterServer, TheCloseOfTheStreamOfATakenOutSessionItsHolderDroppedGivesBackWhatItHeld) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                      *raw = nullptr;
+    quic_adapter_test::ThrowingQuicServer server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    auto held = quic_adapter_test::take_out_with_two_unread(server, *raw);
+    ASSERT_NE(held, nullptr);
+    held.reset();
+
+    quic_adapter_test::queue_stream_closed(*raw, 5, 0, qb::io::quic::stream_close_reason::reset);
+    server.poll();
+    EXPECT_EQ(raw->extended_bytes, 6u) << "what the session held was lost to the connection's window";
+    EXPECT_EQ(raw->reset_stream_calls, 0) << "a closed stream was reset";
+    EXPECT_EQ(server.taken_out_count(), 0u);
+}
+
+/**
+ * @test A close of one half of the stream of a taken-out session its holder dropped resets our half
+ * @brief Huly QB-1283, review 8 (d2): a close of one half leaves our sending half to the session's holder (review 7) --
+ *        and this one dropped it unended: nothing would ever end that half, and the peer waited for it. The dead entry
+ *        was dropped there, silently. The stream is reset, remembered as ended, and what the session held given back.
+ */
+TEST(QuicAdapterServer, AHalfCloseOfTheStreamOfATakenOutSessionItsHolderDroppedResetsIt) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                      *raw = nullptr;
+    quic_adapter_test::ThrowingQuicServer server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    auto held = quic_adapter_test::take_out_with_two_unread(server, *raw);
+    ASSERT_NE(held, nullptr);
+    held.reset();
+
+    quic_adapter_test::queue_stream_closed(*raw, 5, 0, qb::io::quic::stream_close_reason::reset, true); // the peer's half
+    server.poll();
+    EXPECT_EQ(raw->reset_stream_calls, 1) << "our half of the abandoned stream was left open: the peer waits for it";
+    EXPECT_EQ(raw->extended_bytes, 6u) << "what the session held was lost to the connection's window";
+    EXPECT_EQ(server.taken_out_count(), 0u);
+}
+
+/**
+ * @test A taken-out session whose stream the program registers again gives back what it held, once, there
+ * @brief Huly QB-1283, review 8 (d2): the session taken out was told its stream is gone and its entry kept while it owed
+ *        input; the new session taken out in turn overwrote that entry, and the first one's end gave nothing back. What
+ *        it held is given back at the registration now -- also when its holder had dropped it --, and its end gives
+ *        back nothing more.
+ */
+TEST(QuicAdapterServer, ATakenOutSessionWhoseStreamIsRegisteredAgainGivesBackWhatItHeldOnce) {
+    for (const bool dropped : {false, true}) {
+        SCOPED_TRACE(dropped ? "its holder dropped it unended" : "its holder keeps it");
+        quic_adapter_test::reset_quic_witnesses();
+        FakeQuicBackend                      *raw = nullptr;
+        quic_adapter_test::ThrowingQuicServer server{make_fake(raw)};
+        ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+        auto held = quic_adapter_test::take_out_with_two_unread(server, *raw);
+        ASSERT_NE(held, nullptr);
+        if (dropped)
+            held.reset();
+
+        ASSERT_NE(server.register_stream_session(5, 0), nullptr);
+        EXPECT_EQ(raw->extended_bytes, 6u) << "what the first session held was not given back at the registration";
+        const auto second = server.session_handle(5, 0);
+        server.unregisterSession(5, 0); // the second taken out in turn: its entry where the first one's was
+        EXPECT_EQ(server.taken_out_count(), 1u);
+        if (!dropped) {
+            held->disconnect();
+            EXPECT_FALSE(server.flush_stream_session(*held));
+        }
+        EXPECT_EQ(raw->extended_bytes, 6u) << "what the first session held was given back twice";
+        EXPECT_EQ(raw->reset_stream_calls, 0) << "the first session's end reset the second one's stream";
+        EXPECT_EQ(server.taken_out_count(), 1u) << "the second session's entry was lost";
+    }
+}
+
+/**
+ * @test A session its own read took out, then dropped unended, gives back at its stream's close what its input held
+ * @brief Huly QB-1283, review 8 (d2): a session taken out while its read is on the stack has its unread input known only
+ *        when that read returns; recorded then, it is what is given back when the session dies unended. Recorded at the
+ *        take-out, it was nothing.
+ */
+TEST(QuicAdapterServer, ASessionItsOwnReadTookOutThenDroppedGivesBackWhatItHeldAtItsStreamsClose) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                      *raw = nullptr;
+    quic_adapter_test::ThrowingQuicServer server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    std::shared_ptr<quic_adapter_test::ThrowingQuicStreamSession> taken;
+    quic_adapter_test::quic_frame_hook = [&server, &taken, armed = true](quic_adapter_test::ThrowingQuicStreamSession &,
+                                                                         std::string const &) mutable {
+        if (!std::exchange(armed, false))
+            return false;
+        taken = server.session_handle(5, 0); // its read's own handler takes it out, the application keeping it
+        server.unregisterSession(5, 0);
+        return true;
+    };
+    quic_adapter_test::queue_stream_data(*raw, 5, 0, "okayab"); // the frame it is taken out under; two bytes left unread
+    server.poll();
+    quic_adapter_test::quic_frame_hook = nullptr;
+    ASSERT_NE(taken, nullptr);
+    ASSERT_EQ(server.taken_out_count(), 1u);
+    ASSERT_EQ(raw->extended_bytes, 4u);
+    taken.reset(); // dropped, unended
+
+    quic_adapter_test::queue_stream_closed(*raw, 5, 0, qb::io::quic::stream_close_reason::reset);
+    server.poll();
+    EXPECT_EQ(raw->extended_bytes, 6u) << "what its input held when its read returned was lost to the connection's window";
+    EXPECT_EQ(server.taken_out_count(), 0u);
+}
+
+/**
+ * @test A facade's own feed of the stream of a taken-out session admits no second session
+ * @brief Huly QB-1283, review 7, m3, by `feed_stream_data()`, which a facade of one's own calls directly: the facades of
+ *        qb drop such data before the feed, and a facade of one's own relies on the feed's own drop. What comes is
+ *        dropped and given back.
+ */
+TEST(QuicAdapterServer, AFacadesOwnFeedOfTheStreamOfATakenOutSessionAdmitsNoSecondSession) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                      *raw = nullptr;
+    quic_adapter_test::ThrowingQuicServer server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    quic_adapter_test::queue_stream_data(*raw, 5, 0, "okay");
+    server.poll();
+    const auto held = server.session_handle(5, 0);
+    ASSERT_NE(held, nullptr);
+    server.unregisterSession(5, 0);
+
+    std::uint64_t credited = 0;
+    EXPECT_FALSE(server.feed_crediting({5, 0, std::string_view{"more", 4}, false}, credited))
+        << "data for a taken-out session's stream was taken";
+    EXPECT_EQ(server.hooks, 1) << "a facade's own feed admitted a second session in the middle of the stream";
+    EXPECT_EQ(server.stream_session(5, 0), nullptr);
+    EXPECT_EQ(credited, 4u) << "what came was not given back through the feed's credit";
+}
+
+/**
+ * @test A session finished then dropped past a stop of its read is not reset behind its FIN
+ * @brief Huly QB-1283, review 9 (MA-1): a stop of our read closes one half -- natively reported twice, by the stop and by
+ *        ngtcp2 --; the program finishes the session it holds (its FIN leaves) and drops it. The next report found it
+ *        dropped and "abandoned", and reset the stream: RESET_STREAM behind the FIN, the unacknowledged response lost.
+ *        A stream whose FIN left is finished, never reset.
+ */
+TEST(QuicAdapterServer, ASessionFinishedThenDroppedPastAStopOfItsReadIsNotResetBehindItsFin) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                      *raw = nullptr;
+    quic_adapter_test::ThrowingQuicServer server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    quic_adapter_test::queue_stream_data(*raw, 5, 0, "okay");
+    server.poll();
+    auto held = server.session_handle(5, 0);
+    ASSERT_NE(held, nullptr);
+    server.stop_stream(5, 0, 0); // our read stopped: one half closed, the registry lets the held session go
+    server.poll();
+    ASSERT_EQ(server.stream_session(5, 0), nullptr);
+
+    ASSERT_NE(held->publish("bye!", std::size_t{4}), nullptr);
+    EXPECT_TRUE(server.finish_stream_session(*held));
+    held.reset(); // dropped, finished
+    quic_adapter_test::queue_stream_closed(*raw, 5, 0, qb::io::quic::stream_close_reason::stop_sending, true);
+    server.poll();
+    EXPECT_EQ(raw->reset_stream_calls, 0) << "a stream whose FIN left was reset behind it";
+    EXPECT_EQ(raw->stop_stream_calls, 1) << "the stream was stopped again at our own stop's report (review 10, detail 2)";
+    EXPECT_EQ(raw->fin_calls, 1);
+    EXPECT_EQ(server.taken_out_count(), 0u);
+}
+
+/**
+ * @test Data for the stream of a taken-out session finished then dropped stops the peer's half, never resets ours
+ * @brief Huly QB-1283, review 9 (MA-1): the data found the session dropped and reset the stream behind its FIN. The
+ *        stream is finished: what comes is dropped, given back, and the peer's half stopped, as a finished session's.
+ */
+TEST(QuicAdapterServer, DataForTheStreamOfATakenOutSessionFinishedThenDroppedStopsItAndResetsNothing) {
+    for (const bool finished_first : {false, true}) {
+        SCOPED_TRACE(finished_first ? "finished, then taken out" : "taken out, then finished");
+        quic_adapter_test::reset_quic_witnesses();
+        FakeQuicBackend                      *raw = nullptr;
+        quic_adapter_test::ThrowingQuicServer server{make_fake(raw)};
+        ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+        quic_adapter_test::queue_stream_data(*raw, 5, 0, "okay");
+        server.poll();
+        auto held = server.session_handle(5, 0);
+        ASSERT_NE(held, nullptr);
+        if (!finished_first)
+            server.unregisterSession(5, 0);
+        ASSERT_NE(held->publish("bye!", std::size_t{4}), nullptr);
+        EXPECT_TRUE(server.finish_stream_session(*held));
+        if (finished_first)
+            server.unregisterSession(5, 0); // its entry is made after its FIN left
+        const auto credited = raw->extended_bytes;
+        held.reset();
+
+        quic_adapter_test::queue_stream_data(*raw, 5, 0, "more");
+        server.poll();
+        EXPECT_EQ(raw->reset_stream_calls, 0) << "a stream whose FIN left was reset";
+        EXPECT_EQ(raw->stop_stream_calls, 1) << "the peer's half of the finished stream was not stopped";
+        EXPECT_EQ(server.hooks, 1) << "a second session was admitted in the middle of the stream";
+        EXPECT_EQ(raw->extended_bytes, credited + 4) << "what came was not given back";
+    }
+}
+
+/**
+ * @test A session only the registry holds at a close of one half leaves our half reset there
+ * @brief Huly QB-1283, review 9 (m-2): past a close of one half our sending half is its session's -- kept only when
+ *        someone else held it. Held by the registry alone, it died at the erase, and our half stayed open: nothing would
+ *        answer, finish or reset it. Every such session is kept, and one that dies there is settled at once.
+ */
+TEST(QuicAdapterServer, ASessionOnlyTheRegistryHoldsAtACloseOfOneHalfLeavesOurHalfReset) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                      *raw = nullptr;
+    quic_adapter_test::ThrowingQuicServer server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    quic_adapter_test::queue_stream_data(*raw, 5, 0, "okay");
+    server.poll();
+    ASSERT_NE(server.stream_session(5, 0), nullptr);
+    quic_adapter_test::queue_stream_closed(*raw, 5, 0, qb::io::quic::stream_close_reason::reset, true); // the peer's half
+    server.poll();
+    EXPECT_EQ(raw->reset_stream_calls, 1) << "our half of the stream was left open";
+    EXPECT_EQ(server.taken_out_count(), 0u);
+}
+
+/**
+ * @test Data admitted outside a dispatch for a taken-out stream whose close is queued stops it before anything else
+ * @brief Huly QB-1283, review 9 (MA-2): the drop of such data gave its bytes back, then read and wrote the taken-out
+ *        entry. Outside a dispatch -- a facade of one's own calling admit_stream_data() -- the credit drains the
+ *        endpoint's events, whose whole close of the stream erased that entry: a use after free (AddressSanitizer reads
+ *        it). The stop is decided and recorded before any call.
+ */
+TEST(QuicAdapterServer, DataAdmittedOutsideADispatchForATakenOutStreamWhoseCloseIsQueuedStopsItFirst) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                      *raw = nullptr;
+    quic_adapter_test::ThrowingQuicServer server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    quic_adapter_test::queue_stream_data(*raw, 5, 0, "okay");
+    server.poll();
+    const auto held = server.session_handle(5, 0);
+    ASSERT_NE(held, nullptr);
+    server.unregisterSession(5, 0);
+    quic_adapter_test::queue_stream_closed(*raw, 5, 0, qb::io::quic::stream_close_reason::reset); // queued, undispatched
+
+    EXPECT_FALSE(server.admit({5, 0, std::string_view{"more", 4}, false}));
+    EXPECT_EQ(raw->stop_stream_calls, 1) << "the peer's half was not stopped";
+    EXPECT_EQ(server.taken_out_count(), 0u) << "the whole close did not settle the taken-out session";
+}
+
+/**
+ * @test A registration for a stream whose close is queued is forgotten at that close
+ * @brief Huly QB-1283, review 9 (m-1): the registration of a stream whose taken-out session owed input gave that input
+ *        back before the new session existed; outside a dispatch the credit drained the endpoint's events, and the
+ *        queued close of the stream forgot nothing -- the new session stayed registered for a closed stream. What is
+ *        owed is given back once the new session is registered: the close forgets it.
+ */
+TEST(QuicAdapterServer, ARegistrationForAStreamWhoseCloseIsQueuedIsForgottenAtThatClose) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                      *raw = nullptr;
+    quic_adapter_test::ThrowingQuicServer server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    const auto held = quic_adapter_test::take_out_with_two_unread(server, *raw);
+    ASSERT_NE(held, nullptr);
+    quic_adapter_test::queue_stream_closed(*raw, 5, 0, qb::io::quic::stream_close_reason::reset); // queued, undispatched
+
+    EXPECT_EQ(server.register_stream_session(5, 0), nullptr) << "a session was registered for the stream that closed";
+    server.poll();
+    EXPECT_EQ(server.stream_session(5, 0), nullptr) << "a session stayed registered for a closed stream";
+    EXPECT_EQ(server.session_count(), 0u);
+    EXPECT_EQ(raw->extended_bytes, 6u) << "what the taken-out session held was not given back";
+}
+
+/**
+ * @test A taken-out session dropped while its stream sees no more event is settled at the endpoint's next event
+ * @brief Huly QB-1283, review 9 (m-2): a dropped session's entry was settled only at its own stream's next event, which
+ *        may never come (the peer waiting for our half): our half stayed open, what it held was lost to the
+ *        connection's window, and the entry stayed. Its destruction is counted, and the next event of any stream
+ *        settles it.
+ */
+TEST(QuicAdapterServer, ATakenOutSessionDroppedWhoseStreamSeesNoMoreEventIsSettledAtTheNextEventOfAnother) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                      *raw = nullptr;
+    quic_adapter_test::ThrowingQuicServer server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    auto held = quic_adapter_test::take_out_with_two_unread(server, *raw);
+    ASSERT_NE(held, nullptr);
+    held.reset();
+    ASSERT_EQ(server.taken_out_count(), 1u);
+
+    quic_adapter_test::queue_stream_data(*raw, 5, 4, "okay"); // another stream's event
+    server.poll();
+    EXPECT_EQ(raw->reset_stream_calls, 1) << "the stream the dropped session left was never reset";
+    EXPECT_EQ(raw->reset_stream_id, 0u);
+    EXPECT_EQ(raw->extended_bytes, 4u + 2u + 4u) << "what the dropped session held was not given back";
+    EXPECT_EQ(server.taken_out_count(), 0u);
+}
+
+/**
+ * @test A session taken out that nobody else holds leaves its stream reset, never to a second session
+ * @brief Huly QB-1283, review 9 (m-3): a take-out was remembered only when the session had other owners -- and qb's own
+ *        frames counted as owners: taken out by its own handler it was kept, taken out from elsewhere it died untold,
+ *        and the next data admitted a second session in the middle of its stream. Every take-out is remembered: this
+ *        one dies at once, and its stream is settled at the next call.
+ */
+TEST(QuicAdapterServer, ASessionTakenOutThatNobodyElseHoldsLeavesItsStreamResetNotToASecondSession) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                      *raw = nullptr;
+    quic_adapter_test::ThrowingQuicServer server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    quic_adapter_test::queue_stream_data(*raw, 5, 0, "okay");
+    server.poll();
+    ASSERT_EQ(server.hooks, 1);
+    server.unregisterSession(5, 0); // nobody else holds it: it dies here
+
+    quic_adapter_test::queue_stream_data(*raw, 5, 0, "more");
+    server.poll();
+    EXPECT_EQ(server.hooks, 1) << "the next data admitted a second session in the middle of the stream";
+    EXPECT_EQ(raw->reset_stream_calls, 1) << "the stream it left was never reset";
+    EXPECT_EQ(server.taken_out_count(), 0u);
+}
+
+/**
+ * @test A session disposed of directly leaves its stream reset and its input given back, never to a second session
+ * @brief Huly QB-1283, review 9: a `dispose()` made outside the session's end -- which marks its stream first -- erased
+ *        its entry (taken out) or forgot it (registered): what its input held was lost, its stream never reset, and the
+ *        next data admitted a second session mid-stream. It is settled as a session that left its stream unended.
+ */
+TEST(QuicAdapterServer, ASessionDisposedOfDirectlyLeavesItsStreamResetNotToASecondSession) {
+    for (const bool taken_out : {true, false}) {
+        SCOPED_TRACE(taken_out ? "taken out of the registry" : "registered");
+        quic_adapter_test::reset_quic_witnesses();
+        FakeQuicBackend                      *raw = nullptr;
+        quic_adapter_test::ThrowingQuicServer server{make_fake(raw)};
+        ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+        quic_adapter_test::queue_stream_data(*raw, 5, 0, "okayab");
+        server.poll();
+        const auto held = server.session_handle(5, 0);
+        ASSERT_NE(held, nullptr);
+        ASSERT_EQ(raw->extended_bytes, 4u);
+        if (taken_out)
+            server.unregisterSession(5, 0);
+        held->dispose();
+
+        quic_adapter_test::queue_stream_data(*raw, 5, 0, "more");
+        server.poll();
+        EXPECT_EQ(server.hooks, 1) << "the next data admitted a second session in the middle of the stream";
+        EXPECT_EQ(raw->reset_stream_calls, 1) << "the stream it left was never reset";
+        EXPECT_EQ(raw->extended_bytes, 4u + 2u + 4u) << "what it held, or what came, was not given back";
+        EXPECT_EQ(server.taken_out_count(), 0u);
+    }
+}
+
+/**
+ * @test A failure after the backend took a chunk does not end its session
+ * @brief Huly QB-1283, review 9 (m-6): the send's own packet drain ran after the backend took the chunk; what it threw
+ *        left the send, which the hand-over reads as the backend's refusal -- the session ended, its stream reset, though
+ *        the bytes were sent. The endpoint holds it: it goes on from the outermost call, the session goes on.
+ */
+TEST(QuicAdapterServer, AFailureAfterTheBackendTookAChunkDoesNotEndItsSession) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                      *raw = nullptr;
+    quic_adapter_test::ThrowingQuicServer server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    ASSERT_NE(server.register_stream_session(5, 0), nullptr);
+    const auto session = server.session_handle(5, 0);
+    ASSERT_NE(session->publish("data", std::size_t{4}), nullptr);
+    raw->throw_on_next_packet_drain = true; // the send's own drain, once the backend took the chunk
+
+    EXPECT_THROW(static_cast<void>(server.flush_stream_session(*session)), std::runtime_error) << "what failed was lost";
+    EXPECT_EQ(raw->sent_stream_bytes, 4u);
+    EXPECT_EQ(raw->reset_stream_calls, 0) << "a chunk the backend took was read as refused: its stream reset";
+    ASSERT_NE(session->publish("more", std::size_t{4}), nullptr) << "the session was ended";
+    EXPECT_TRUE(server.flush_stream_session(*session));
+    EXPECT_EQ(raw->sent_stream_bytes, 8u);
+}
+
+/**
+ * @test A session its protocol ended whose FIN the backend refuses leaves its stream reset
+ * @brief Huly QB-1283, review 9 (m-6): the hand-over of a session its protocol ended disposes of it and remembers its
+ *        stream as finished, then sends the FIN. Refused, the FIN never left, nothing would end the stream, and its mark
+ *        stopped the peer's half as a finished stream's. It is remembered as reset, and reset.
+ */
+TEST(QuicAdapterServer, ASessionItsProtocolEndedWhoseFinIsRefusedLeavesItsStreamReset) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                      *raw = nullptr;
+    quic_adapter_test::ThrowingQuicServer server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    raw->throw_on_fin_send   = true;                          // once
+    raw->reset_reports_close = false;                         // the mark read below: a close of the stream would erase it
+    quic_adapter_test::queue_stream_data(*raw, 5, 0, "end!"); // its protocol ends it: delivered, then the FIN
+    EXPECT_THROW(server.poll(), std::runtime_error);
+    EXPECT_EQ(raw->fin_calls, 0);
+    EXPECT_EQ(raw->reset_stream_calls, 1) << "the stream whose FIN did not leave was left open";
+    EXPECT_TRUE(server.is_ended_stream(5, 0));
+    quic_adapter_test::queue_stream_data(*raw, 5, 0, "more");
+    server.poll();
+    EXPECT_EQ(raw->stop_stream_calls, 0) << "the reset stream was read as finished";
+}
+
+/**
+ * @test A session whose handler registers another session for its stream, then ends, does not reset that stream
+ * @brief Huly QB-1283, review 9: the read of a session that ended reset its stream -- by then another session's, which
+ *        the session's handler registered for it. A stream no longer the session's own is not reset.
+ */
+TEST(QuicAdapterServer, ASessionWhoseHandlerRegistersAnotherForItsStreamThenEndsDoesNotResetIt) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                      *raw = nullptr;
+    quic_adapter_test::ThrowingQuicServer server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    quic_adapter_test::ThrowingQuicStreamSession *second = nullptr;
+    quic_adapter_test::quic_frame_hook                   = [&server, &second, armed = true](quic_adapter_test::ThrowingQuicStreamSession &self,
+                                                                                            std::string const &) mutable {
+        if (!std::exchange(armed, false))
+            return false;
+        server.unregisterSession(5, 0);
+        second = server.register_stream_session(5, 0); // its stream is the new session's now
+        self.disconnect();                             // and it ends
+        return true;
+    };
+    quic_adapter_test::queue_stream_data(*raw, 5, 0, "okay");
+    server.poll();
+    quic_adapter_test::quic_frame_hook = nullptr;
+    ASSERT_NE(second, nullptr);
+    EXPECT_EQ(raw->reset_stream_calls, 0) << "the stream of the session registered for it was reset";
+    EXPECT_EQ(server.stream_session(5, 0), second);
+}
+
+/**
+ * @test A session its creation hook takes out of the registry leaves no session to tell
+ * @brief Huly QB-1283, review 8, m2: a creation hook that unregisters its own session refuses it -- its stream reset.
+ *        The admission's own owner made it look held by someone, and it was kept to be told of its stream's close: one
+ *        entry per refused stream, never dropped, each holding the dead session's memory.
+ */
+TEST(QuicAdapterServer, ASessionItsCreationHookTakesOutLeavesNoSessionToTell) {
+    FakeQuicBackend                          *raw = nullptr;
+    quic_adapter_test::RemovingHookQuicServer server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    server.on_create = quic_adapter_test::RemovingHookQuicServer::action::unregister_self;
+    for (std::uint64_t stream = 0; stream < 12; stream += 4)
+        quic_adapter_test::queue_stream_data(*raw, 5, stream, "okay");
+    server.poll();
+    ASSERT_EQ(server.created, 3);
+    EXPECT_EQ(raw->reset_stream_calls, 3);
+    EXPECT_EQ(server.taken_out_count(), 0u) << "a refused session was kept as one taken out";
+}
+
+/**
+ * @test A server-associated session that ends forgets itself, not the session the registry now holds under its ids
+ * @brief Huly QB-1283, review 7, m4 (pre-existing): its dispose() handed it back by its ids (`disconnected(connection,
+ *        stream)`), which erased whatever the registry held under them -- on a reconnected connector, whose stream ids
+ *        start again, the new connection's live session, freed and its pointer left dangling. It hands itself back.
+ */
+TEST(QuicAdapterServer, AServedSessionThatEndsForgetsItselfNotTheSessionNowUnderItsIds) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                    *raw = nullptr;
+    quic_adapter_test::ServedQuicServer server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    ASSERT_NE(server.register_stream_session(5, 0), nullptr);
+    const auto first = server.session_handle(5, 0);            // the application holds it
+    server.clearSessions(5);                                   // its connection's sessions cleared
+    auto *const second = server.register_stream_session(5, 0); // the same ids, another session
+    ASSERT_NE(second, nullptr);
+    ASSERT_NE(second, first.get());
+
+    first->disconnect(9);
+    EXPECT_FALSE(server.flush_stream_session(*first));
+    EXPECT_EQ(server.stream_session(5, 0), second) << "the hand-back of the session that ended erased the one now under its ids";
+}
+
+/**
+ * @test A session ended under a read nested in its own read is given back once
+ * @brief Huly QB-1283, review 7: a session's end gives its input back unless a read is feeding it -- that read gives back
+ *        the whole of what it was handed. The read feeding it may be an outer one, under which a facade of one's own
+ *        feeds another session whose handler ends the first: read as fed by the innermost read alone, its input was
+ *        given back at its end and again by its read.
+ */
+TEST(QuicAdapterServer, ASessionEndedUnderANestedReadIsGivenBackOnce) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                      *raw = nullptr;
+    quic_adapter_test::ThrowingQuicServer server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    std::uint64_t outer = 0, inner = 0;
+    quic_adapter_test::quic_frame_hook = [&server, &inner, outer_armed = true, inner_armed = true](
+                                             quic_adapter_test::ThrowingQuicStreamSession &session, std::string const &) mutable {
+        if (session.id() == 0 && std::exchange(outer_armed, false)) {
+            static_cast<void>(server.feed_crediting({5, 4, std::string_view{"bbbb", 4}, false}, inner)); // a read in the read
+            return true;
+        }
+        if (session.id() == 4 && std::exchange(inner_armed, false)) {
+            auto *const first = server.stream_session(5, 0);
+            first->disconnect();                                  // the session the outer read feeds ends...
+            static_cast<void>(server.flush_stream_session(5, 0)); // ...under the inner read
+            return true;
+        }
+        return false;
+    };
+
+    static_cast<void>(server.feed_crediting({5, 0, std::string_view{"okayabc", 7}, false}, outer));
+    EXPECT_EQ(raw->extended_bytes, 0u) << "the end gave back the input of a session an outer read was feeding: counted twice";
+    EXPECT_EQ(outer, 7u) << "the outer read did not give back the whole of what it was handed";
+    EXPECT_EQ(inner, 4u);
+}
+
+/**
+ * @test A stream that closes while a read of another session is nested in its own read is given back once
+ * @brief Huly QB-1283, review 6, d5: the session a read feeds was one pointer, the innermost. A facade of one's own feeds
+ *        a session whose handler feeds another, whose handler sends on the first's stream -- the send delivers that
+ *        stream's close: the outer session, not the innermost, was taken for one no read was feeding; its input was
+ *        given back at the close, and again by its read. The reads are a stack now.
+ */
+TEST(QuicAdapterServer, AStreamThatClosesUnderANestedReadIsGivenBackOnce) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                      *raw = nullptr;
+    quic_adapter_test::ThrowingQuicServer server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    std::uint64_t outer = 0, inner = 0;
+    quic_adapter_test::quic_frame_hook = [&server, raw, &inner, outer_armed = true, inner_armed = true](
+                                             quic_adapter_test::ThrowingQuicStreamSession &session, std::string const &) mutable {
+        if (session.id() == 0 && std::exchange(outer_armed, false)) {
+            static_cast<void>(server.feed_crediting({5, 4, std::string_view{"bbbb", 4}, false}, inner)); // a read in the read
+            return true;
+        }
+        if (session.id() == 4 && std::exchange(inner_armed, false)) {
+            raw->close_stream_on_send = true; // the send's drain delivers the OUTER stream's close
+            server.send_stream_data(5, 0, std::string_view{"x"});
+            raw->close_stream_on_send = false;
+            return true;
+        }
+        return false;
+    };
+
+    static_cast<void>(server.feed_crediting({5, 0, std::string_view{"okayabc", 7}, false}, outer));
+    EXPECT_EQ(server.stream_session(5, 0), nullptr) << "the close did not forget the outer session";
+    EXPECT_EQ(raw->extended_bytes, 0u) << "the close gave back the input of a session an outer read was feeding: counted twice";
+    EXPECT_EQ(outer, 7u) << "the outer read did not give back the whole of what it was handed";
+    EXPECT_EQ(inner, 4u);
+}
+
+/**
+ * @test A session the application holds past its connection's close is neither reset nor remembered when it ends
+ * @brief Huly QB-1283, review 6: a connection's close clears its sessions (`clearSessions()`); one the application still
+ *        holds learns that its stream is gone with it. Ended and flushed after, it resets no stream of a connection that
+ *        is gone, and leaves no mark -- nothing would ever erase it (review 5, d6, the cleared connection's form).
+ */
+TEST(QuicAdapterServer, ASessionHeldPastItsConnectionsCloseIsNeitherResetNorRemembered) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                      *raw = nullptr;
+    quic_adapter_test::ThrowingQuicServer server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+
+    quic_adapter_test::queue_stream_data(*raw, 5, 0, "okay");
+    server.poll();
+    const auto held = server.session_handle(5, 0); // the application holds it
+    ASSERT_NE(held, nullptr);
+    raw->queued_events.push_back({qb::io::quic::backend_event::kind::connection_closed, 5, 0, 0, "gone", {}});
+    server.poll();
+    ASSERT_EQ(server.stream_session(5, 0), nullptr) << "the connection's close did not clear its sessions";
+
+    held->disconnect();
+    EXPECT_FALSE(server.flush_stream_session(*held));
+    EXPECT_EQ(raw->reset_stream_calls, 0) << "a stream of a connection that is gone was reset";
+    EXPECT_FALSE(server.is_ended_stream(5, 0)) << "a stream of a connection that is gone was remembered: nothing will erase it";
+
+    // Every connection's sessions cleared at once (clearSessions()): the same.
+    quic_adapter_test::queue_stream_data(*raw, 6, 0, "okay");
+    server.poll();
+    const auto other = server.session_handle(6, 0);
+    ASSERT_NE(other, nullptr);
+    server.clearSessions();
+    other->disconnect();
+    EXPECT_FALSE(server.flush_stream_session(*other));
+    EXPECT_EQ(raw->reset_stream_calls, 0) << "a stream of a cleared registry was reset";
+    EXPECT_FALSE(server.is_ended_stream(6, 0)) << "a stream of a cleared registry was remembered";
+}
+
+/**
+ * @test A facade of one's own that admits data outside a dispatch hears a handler's throw once the hand-over is done
+ * @brief Huly QB-1283, review 6, d4: admit_stream_data() opened no scope. Called outside a dispatch, each send of the
+ *        hand-over was the endpoint's outermost call, and what a handler under it threw left between the send and the
+ *        release of its bytes: the next hand-over sent them again. It is one call of the endpoint now.
+ */
+TEST(QuicAdapterServer, AFacadeOfOnesOwnAdmittingDataHearsAThrowOnceItsHandOverIsDone) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                      *raw = nullptr;
+    quic_adapter_test::ThrowingQuicServer server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    raw->ack_on_send_stream_data = true; // the answer's send delivers its ack...
+    server.throw_on_ack          = true; // ...whose handler throws
+
+    EXPECT_THROW(static_cast<void>(server.admit({5, 0, std::string_view{"ping", 4}, false})), std::runtime_error)
+        << "the admission did not hear the handler's throw";
+    EXPECT_EQ(raw->sent_stream_bytes, 4u) << "the answer did not go out";
+    ASSERT_NE(server.stream_session(5, 0), nullptr);
+    EXPECT_TRUE(server.flush_stream_session(5, 0));
+    EXPECT_EQ(raw->sent_stream_bytes, 4u) << "the bytes sent under the throw were sent again";
+}
+
+/**
+ * @test A finish whose FIN the transport refuses leaves no finish of its on the stack
+ * @brief Huly QB-1283, review 6: the finishes on the stack are told when their session's FIN goes out. A finish whose
+ *        send threw left its frame -- on its own stack, gone -- for the next finish to walk; the frame is popped on
+ *        every way out now. Read under AddressSanitizer (detect_stack_use_after_return) for the walk itself.
+ */
+TEST(QuicAdapterServer, AFinishWhoseFinTheTransportRefusesLeavesNoFinishOnTheStack) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                      *raw = nullptr;
+    quic_adapter_test::ThrowingQuicServer server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    auto *const first  = server.register_stream_session(5, 0);
+    auto *const second = server.register_stream_session(5, 4);
+    ASSERT_NE(first, nullptr);
+    ASSERT_NE(second, nullptr);
+
+    raw->throw_on_fin_send = true;
+    EXPECT_THROW(static_cast<void>(server.finish_stream_session(*first)), std::runtime_error);
+    EXPECT_TRUE(server.finish_stream_session(*second)) << "the next finish lost its FIN";
+    EXPECT_EQ(raw->fin_calls, 1);
+}
+
+// =============================================================================
+// A STREAM SESSION OF A TYPE OF ONE'S OWN (Huly QB-1283, review 6)
+// =============================================================================
+
+namespace quic_adapter_test {
+
+class OwnQuicStreamSession;
+/// Run from an own-type session's on(event::eos), when set.
+std::function<void(OwnQuicStreamSession &)> own_eos_hook;
+
+/// A stream session of a type of one's own: none of qb's stream-session base, so none of the stream state round 7 keeps
+/// on a session -- that its stream is gone, that its FIN went out. The io handler goes by its registry for it, as before
+/// (`tracks_stream()` is false), and one FIN per stream is the finishes on the stack's to keep. What the handler asks of
+/// the type: its ids, whether it ended or was disposed of, its output, and `on(event::eos)`.
+class OwnQuicStreamSession {
+public:
+    explicit OwnQuicStreamSession(std::uint64_t stream_id) noexcept
+        : _stream_id(stream_id) {}
+
+    [[nodiscard]] std::uint64_t
+    id() const noexcept {
+        return _stream_id;
+    }
+    [[nodiscard]] std::uint64_t
+    connection_id() const noexcept {
+        return _connection_id;
+    }
+    void
+    assign_quic_ids(std::uint64_t connection_id, std::uint64_t stream_id) noexcept {
+        _connection_id = connection_id;
+        _stream_id     = stream_id;
+    }
+    [[nodiscard]] bool
+    is_connected() const noexcept {
+        return !_ended;
+    }
+    [[nodiscard]] bool
+    is_disposed() const noexcept {
+        return _disposed;
+    }
+    void
+    dispose() noexcept {
+        _ended    = true;
+        _disposed = true;
+    }
+    /// Ended: its next hand-over disposes of it and resets its stream.
+    void
+    end() noexcept {
+        _ended = true;
+    }
+    [[nodiscard]] std::size_t
+    pendingWrite() const noexcept {
+        return _out.size();
+    }
+    [[nodiscard]] qb::allocator::pipe<char> &
+    out() noexcept {
+        return _out;
+    }
+    void
+    publish(std::string_view data) {
+        std::memcpy(_out.allocate_back(data.size()), data.data(), data.size());
+    }
+    void
+    on(qb::io::async::event::eos &&) {
+        ++quic_eos;
+        if (own_eos_hook)
+            own_eos_hook(*this);
+    }
+    /// Its input, which the io handler feeds: `process()` takes all of it, or throws when asked -- a type of one's own
+    /// owes no `noexcept` there.
+    bool
+    append(std::string_view data) {
+        std::memcpy(_in.allocate_back(data.size()), data.data(), data.size());
+        return true;
+    }
+    bool
+    process() {
+        if (throw_in_process)
+            throw std::runtime_error("an own-type session's process() threw");
+        _in.reset();
+        return true;
+    }
+    [[nodiscard]] std::size_t
+    pendingRead() const noexcept {
+        return _in.size();
+    }
+
+    bool throw_in_process = false;
+
+private:
+    std::uint64_t             _connection_id = 0;
+    std::uint64_t             _stream_id     = 0;
+    bool                      _ended         = false;
+    bool                      _disposed      = false;
+    qb::allocator::pipe<char> _in;
+    qb::allocator::pipe<char> _out;
+};
+
+class OwnSessionQuicServer : public qb::io::async::quic::server<OwnSessionQuicServer, OwnQuicStreamSession> {
+public:
+    using server::server;
+
+    std::function<void(qb::io::async::quic::event::stream_data_acked const &)> ack_step; ///< a test's own step at an ack
+
+    void
+    on(qb::io::async::quic::event::stream_data_acked const &ev) {
+        if (ack_step)
+            ack_step(ev);
+    }
+};
+
+} // namespace quic_adapter_test
+
+/**
+ * @test A finish of a session of one's own type that finishes itself from its on(eos) sends one FIN
+ * @brief Huly QB-1283, review 6: a session of qb's own base carries that its FIN went out; one of a type of one's own
+ *        carries nothing, and one FIN per stream is the finishes on the stack's to keep -- the finish that sent it tells
+ *        the one around it. Without, the outer finish sent a second FIN (review 5, d4). Every other case here is of qb's
+ *        own base: this one, and the two after it, are the registry's rule that such a type still goes by.
+ */
+TEST(QuicAdapterServer, AFinishOfAnOwnTypesSessionThatFinishesItselfFromItsEosSendsOneFin) {
+    quic_adapter_test::reset_quic_witnesses();
+    quic_adapter_test::own_eos_hook             = nullptr;
+    FakeQuicBackend                        *raw = nullptr;
+    quic_adapter_test::OwnSessionQuicServer server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    auto *const session = server.register_stream_session(5, 0);
+    ASSERT_NE(session, nullptr);
+    bool inner                      = false;
+    quic_adapter_test::own_eos_hook = [&server, &inner, armed = true](quic_adapter_test::OwnQuicStreamSession &self) mutable {
+        if (std::exchange(armed, false)) // once
+            inner = server.finish_stream_session(self);
+    };
+
+    EXPECT_TRUE(server.finish_stream_session(*session)) << "the finish said no FIN went out";
+    EXPECT_TRUE(inner);
+    EXPECT_EQ(raw->fin_calls, 1) << "the stream was finished twice";
+    quic_adapter_test::own_eos_hook = nullptr;
+}
+
+/**
+ * @test A flush of a session of one's own type that a handler under its send unregisters says it ended
+ * @brief Huly QB-1283, review 6: a type of one's own goes by the registry (review 5, m4): held before the hand-over and
+ *        not after, it is read as gone -- the close a send delivers forgets it so. A session of qb's own base is read by
+ *        its stream instead (`ASessionAHandlerUnderItsHandOverUnregistersGoesOn`).
+ */
+TEST(QuicAdapterServer, AFlushOfAnOwnTypesSessionAHandlerUnderItsSendUnregistersSaysItEnded) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                        *raw = nullptr;
+    quic_adapter_test::OwnSessionQuicServer server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    auto *const session = server.register_stream_session(5, 0);
+    ASSERT_NE(session, nullptr);
+    const auto keep              = server.session_handle(5, 0); // the application's own reference
+    raw->ack_on_send_stream_data = true;                        // the send's drain delivers its ack...
+    server.ack_step              = [&server](qb::io::async::quic::event::stream_data_acked const &ev) {
+        server.unregisterSession(ev.connection_id, ev.id); // ...whose handler takes the session out of the registry
+    };
+
+    session->publish("tail");
+    EXPECT_FALSE(server.flush_stream_session(*session)) << "a session of one's own type the registry let go of under its "
+                                                           "send was said to go on";
+    EXPECT_EQ(server.stream_session(5, 0), nullptr);
+}
+
+/**
+ * @test A session of one's own type held past its stream's close leaves no mark when it ends
+ * @brief Huly QB-1283, review 6: a type of one's own goes by the registry (review 5, d6): ended once the registry no
+ *        longer holds it -- its stream's close forgot it --, its stream is not remembered as ended; no close would ever
+ *        come to erase the mark. Ended, it is reset -- a type of one's own has no protocol to end it with a FIN --, and
+ *        the fake reports no close for that reset (`reset_reports_close`): its close would erase the mark and hide it
+ *        (qb's native backend reports one for every reset, which erases such a mark at once). A session of qb's own base
+ *        is read by its stream (`ASessionHeldPastItsStreamsCloseLeavesNoMarkWhenItEnds`).
+ */
+TEST(QuicAdapterServer, AnOwnTypesSessionHeldPastItsStreamsCloseLeavesNoMarkWhenItEnds) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                        *raw = nullptr;
+    quic_adapter_test::OwnSessionQuicServer server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    ASSERT_NE(server.register_stream_session(5, 0), nullptr);
+    const auto held = server.session_handle(5, 0); // the application holds it
+    ASSERT_NE(held, nullptr);
+    quic_adapter_test::queue_stream_closed(*raw, 5, 0, qb::io::quic::stream_close_reason::reset);
+    server.poll();
+    ASSERT_EQ(server.stream_session(5, 0), nullptr);
+
+    raw->reset_reports_close = false;
+    held->end();
+    EXPECT_FALSE(server.flush_stream_session(*held));
+    EXPECT_TRUE(held->is_disposed());
+    EXPECT_FALSE(server.is_ended_stream(5, 0)) << "a session past its stream's close left a mark no close will erase";
+}
+
+/**
+ * @test A finish of a session of one's own type under its own FIN's send sends no second FIN
+ * @brief Huly QB-1283, review 7: one FIN per stream for a type of one's own is the finishes on the stack's to keep. A
+ *        finish under the FIN's send -- from the ack its drain delivers -- pushed a frame of its own, which the FIN
+ *        counted before it never reached: it sent a second FIN. It reads the finishes of the session on the stack.
+ */
+TEST(QuicAdapterServer, AFinishOfAnOwnTypesSessionUnderItsOwnFinsSendSendsNoSecondFin) {
+    quic_adapter_test::reset_quic_witnesses();
+    quic_adapter_test::own_eos_hook             = nullptr;
+    FakeQuicBackend                        *raw = nullptr;
+    quic_adapter_test::OwnSessionQuicServer server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    auto *const session = server.register_stream_session(5, 0);
+    ASSERT_NE(session, nullptr);
+    bool inner                   = true;
+    raw->ack_on_send_stream_data = true; // the FIN's drain delivers its ack...
+    server.ack_step              = [&server, &inner, armed = true](qb::io::async::quic::event::stream_data_acked const &ev) mutable {
+        if (std::exchange(armed, false)) // ...whose handler finishes the same session
+            inner = server.finish_stream_session(ev.connection_id, ev.id);
+    };
+
+    EXPECT_TRUE(server.finish_stream_session(*session));
+    EXPECT_FALSE(inner) << "the finish under the FIN's send said a FIN went out";
+    EXPECT_EQ(raw->fin_calls, 1) << "the stream was finished twice";
+}
+
+/**
+ * @test A read of a session of one's own type whose process() throws leaves no read on the stack
+ * @brief Huly QB-1283, review 7, m5: `process()` is noexcept for qb's own base, not for a type of one's own. The read's
+ *        frame was pushed and popped around it by hand: thrown through, the frame was left on the stack, dead, and the
+ *        next close read it -- a use of a dead stack frame (ASan: stack-use-after-return), and the closed stream's input
+ *        left to a read that was no more, never given back. The frame is popped on every way out of the read.
+ */
+TEST(QuicAdapterServer, AReadOfAnOwnTypesSessionThatThrowsLeavesNoReadOnTheStack) {
+    quic_adapter_test::reset_quic_witnesses();
+    quic_adapter_test::own_eos_hook             = nullptr;
+    FakeQuicBackend                        *raw = nullptr;
+    quic_adapter_test::OwnSessionQuicServer server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    auto *const session = server.register_stream_session(5, 0);
+    ASSERT_NE(session, nullptr);
+    session->throw_in_process = true;
+
+    quic_adapter_test::queue_stream_data(*raw, 5, 0, "boom");
+    EXPECT_THROW(server.poll(), std::runtime_error) << "the read's exception did not go on";
+    ASSERT_EQ(session->pendingRead(), 4u); // nothing of it was read
+    const auto credited = raw->extended_bytes;
+    quic_adapter_test::queue_stream_closed(*raw, 5, 0, qb::io::quic::stream_close_reason::finished);
+    server.poll();
+    EXPECT_EQ(server.stream_session(5, 0), nullptr);
+    EXPECT_EQ(raw->extended_bytes, credited + 4) << "the closed stream's input was left to a read that was no more";
+}
+
+namespace quic_adapter_test {
+
+/// A session with a stream id and no connection id: the io handler keys it under connection 0, as its id forms do.
+class IdOnlyQuicSession {
+public:
+    explicit IdOnlyQuicSession(std::uint64_t stream_id) noexcept
+        : _stream_id(stream_id) {}
+
+    [[nodiscard]] std::uint64_t
+    id() const noexcept {
+        return _stream_id;
+    }
+
+private:
+    std::uint64_t _stream_id;
+};
+
+/// An io handler of one's own with no endpoint: what a session's `dispose()` tells by `disconnected(session)`.
+class IdOnlyQuicHandler : public qb::io::async::quic::io_handler<IdOnlyQuicHandler, IdOnlyQuicSession> {};
+
+/// An output of one's own whose move copies: the drain moves each chunk out of the output before its send, and goes on
+/// while the output holds something.
+class CopyingQuicOutput {
+public:
+    CopyingQuicOutput()                          = default;
+    CopyingQuicOutput(CopyingQuicOutput const &) = default;
+    CopyingQuicOutput(CopyingQuicOutput &&other) // a move that copies: the shape under test
+        : _bytes(other._bytes) {}
+    CopyingQuicOutput &operator=(CopyingQuicOutput const &) = default;
+    CopyingQuicOutput &
+    operator=(CopyingQuicOutput &&other) {
+        _bytes = other._bytes;
+        return *this;
+    }
+    ~CopyingQuicOutput() = default;
+
+    [[nodiscard]] char const *
+    begin() const noexcept {
+        return _bytes.data();
+    }
+    [[nodiscard]] std::size_t
+    size() const noexcept {
+        return _bytes.size();
+    }
+    [[nodiscard]] bool
+    empty() const noexcept {
+        return _bytes.empty();
+    }
+    void
+    reset() noexcept {
+        _bytes.clear();
+    }
+    void
+    append(std::string_view data) {
+        _bytes.append(data);
+    }
+    // The rest of an output's interface, as a pipe has it: what a drain that frees the sent bytes in place calls.
+    void
+    free_front(std::size_t size) {
+        _bytes.erase(0, size);
+    }
+    void
+    reorder() noexcept {}
+
+private:
+    std::string _bytes;
+};
+
+/// A stream session of one's own type whose output is a `CopyingQuicOutput`. What it has left to send is asked once per
+/// pass of the drain; past 16 asks it says nothing is left, so that a drain that never empties the output ends, and the
+/// bytes it sent say what it did.
+class CopyingOutputQuicSession {
+public:
+    explicit CopyingOutputQuicSession(std::uint64_t stream_id) noexcept
+        : _stream_id(stream_id) {}
+
+    [[nodiscard]] std::uint64_t
+    id() const noexcept {
+        return _stream_id;
+    }
+    [[nodiscard]] std::uint64_t
+    connection_id() const noexcept {
+        return _connection_id;
+    }
+    void
+    assign_quic_ids(std::uint64_t connection_id, std::uint64_t stream_id) noexcept {
+        _connection_id = connection_id;
+        _stream_id     = stream_id;
+    }
+    [[nodiscard]] bool
+    is_connected() const noexcept {
+        return !_ended;
+    }
+    [[nodiscard]] bool
+    is_disposed() const noexcept {
+        return _disposed;
+    }
+    void
+    dispose() noexcept {
+        _ended    = true;
+        _disposed = true;
+    }
+    [[nodiscard]] std::size_t
+    pendingWrite() noexcept {
+        return ++_asked > 16 ? 0 : _out.size();
+    }
+    [[nodiscard]] CopyingQuicOutput &
+    out() noexcept {
+        return _out;
+    }
+    bool
+    append(std::string_view data) {
+        _in.append(data);
+        return true;
+    }
+    bool
+    process() {
+        _in.clear();
+        return true;
+    }
+    [[nodiscard]] std::size_t
+    pendingRead() const noexcept {
+        return _in.size();
+    }
+
+private:
+    std::uint64_t     _connection_id = 0;
+    std::uint64_t     _stream_id     = 0;
+    bool              _ended         = false;
+    bool              _disposed      = false;
+    std::size_t       _asked         = 0;
+    std::string       _in;
+    CopyingQuicOutput _out;
+};
+
+class CopyingOutputQuicServer : public qb::io::async::quic::server<CopyingOutputQuicServer, CopyingOutputQuicSession> {
+public:
+    using server::server;
+};
+
+} // namespace quic_adapter_test
+
+/**
+ * @test A session with no connection id is forgotten by its own form of disconnected(), it alone
+ * @brief Huly QB-1283, review 8 (d5): `disconnected(StreamSession &)` -- what a server-associated session's `dispose()`
+ *        prefers (review 7, m4) -- read the session's connection id, and a type with a stream id alone no longer
+ *        compiled. Such a type is the id forms' connection 0: its own form forgets it, and never another session under
+ *        its id.
+ */
+TEST(QuicAdapterServer, ASessionWithNoConnectionIdIsForgottenByItsOwnFormOfDisconnected) {
+    quic_adapter_test::IdOnlyQuicHandler handler;
+    auto *const                          first = handler.registerSession(4);
+    ASSERT_NE(first, nullptr);
+    ASSERT_NE(handler.registerSession(8), nullptr);
+    ASSERT_EQ(handler.session_count(), 2u);
+
+    quic_adapter_test::IdOnlyQuicSession stranger{8}; // the same id, another session: never the registry's to forget
+    handler.disconnected(stranger);
+    EXPECT_EQ(handler.session_count(), 2u) << "a session the registry does not hold erased the one under its id";
+    handler.disconnected(*first);
+    EXPECT_EQ(handler.session_count(), 1u);
+    EXPECT_EQ(handler.session(0, 4), nullptr) << "the session was not forgotten";
+    EXPECT_NE(handler.session(0, 8), nullptr);
+}
+
+/**
+ * @test An output of one's own whose move copies is sent once
+ * @brief Huly QB-1283, review 8 (d6): the drain moves each chunk out of the session's output before its send (review 7,
+ *        M1) and goes on while the output holds something. An output whose move copies kept its bytes, and the drain sent
+ *        them again at every pass, never ending. The output is emptied after the move now.
+ */
+TEST(QuicAdapterServer, AnOutputOfOnesOwnWhoseMoveCopiesIsSentOnce) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                           *raw = nullptr;
+    quic_adapter_test::CopyingOutputQuicServer server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    auto *const session = server.register_stream_session(5, 0);
+    ASSERT_NE(session, nullptr);
+
+    session->out().append("abc");
+    EXPECT_TRUE(server.flush_stream_session(*session));
+    EXPECT_EQ(raw->sent_stream_bytes, 3u) << "the bytes a copying move left in the output were sent again";
+    EXPECT_TRUE(session->out().empty());
+}
+
+/**
+ * @test Data fed to a stream remembered as ended is given back through the credit of feed_stream_data()
+ * @brief Review 5, d1: a facade of one's own that calls feed_stream_data() directly had the payload of an ended stream
+ *        dropped uncredited; admit_stream_data() gives it back.
+ */
+TEST(QuicAdapterServer, FeedingAStreamRememberedAsEndedGivesItsDataBack) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                      *raw = nullptr;
+    quic_adapter_test::ThrowingQuicServer server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    server.read_cap = 4;
+
+    EXPECT_FALSE(server.feed({5, 8, std::string_view{"12345678", 8}, false})); // the read bound ends it: remembered
+    ASSERT_TRUE(server.is_ended_stream(5, 8));
+    std::uint64_t credited = 0;
+    EXPECT_FALSE(server.feed_crediting({5, 8, std::string_view{"abcd", 4}, false}, credited));
+    EXPECT_EQ(credited, 4u) << "the data of a stream remembered as ended was dropped uncredited";
+}
+
+/**
+ * @test A session registered while a handler under its creation hook throws is registered, and the registration hears it
+ * @brief Review 5, d2: register_stream_session() called by the application outside any dispatch opened no call of the
+ *        endpoint: the hook's send was the outermost call, let the other handler's exception go on inside the hook, and
+ *        the registry refused the new session for it. It is one call now, as open_*_stream_session() is.
+ */
+TEST(QuicAdapterServer, ASessionRegisteredWhileAHandlerUnderItsHookThrowsIsRegisteredAndTheRegistrationHearsIt) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                      *raw = nullptr;
+    quic_adapter_test::ThrowingQuicServer server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    server.send_in_hook          = true;
+    raw->ack_on_send_stream_data = true; // the hook's send delivers its ack...
+    server.throw_on_ack          = true; // ...whose handler throws
+
+    EXPECT_THROW(static_cast<void>(server.register_stream_session(42, 0)), std::runtime_error) << "the registration did not hear it";
+    EXPECT_NE(server.stream_session(42, 0), nullptr) << "the session was refused for what another handler threw";
+    EXPECT_TRUE(quic_adapter_test::quic_ended.empty()) << "the session registered was ended";
+    EXPECT_EQ(server.acks, 1);
+}
+
+/**
+ * @test A finish whose session finishes itself from its on(eos) sends one FIN
+ * @brief Review 5, d4: the finish told the session on(eos), its on(eos) finished it -- a FIN --, and the finish around it
+ *        sent a second. One FIN now, and both say it went out.
+ */
+TEST(QuicAdapterServer, AFinishWhoseSessionFinishesItselfFromItsEosSendsOneFin) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                      *raw = nullptr;
+    quic_adapter_test::ThrowingQuicServer server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    auto *session = server.register_stream_session(5, 0);
+    ASSERT_NE(session, nullptr);
+    bool inner                       = false;
+    quic_adapter_test::quic_eos_hook = [&server, &inner, armed = true](quic_adapter_test::ThrowingQuicStreamSession &self) mutable {
+        if (std::exchange(armed, false)) // once
+            inner = server.finish_stream_session(self);
+    };
+
+    EXPECT_TRUE(server.finish_stream_session(*session)) << "the finish said no FIN went out";
+    EXPECT_TRUE(inner);
+    EXPECT_EQ(raw->fin_calls, 1) << "the stream was finished twice";
+}
+
+/**
+ * @test A session that finishes itself from its on(eos) is told on(eos) once
+ * @brief Pre-existing (review 4, P3): on(eos) was told at every hand-over, so a finish of itself from there ran a
+ *        hand-over that told it on(eos) again -- recursion without end. The hook here stops at the third level; it is
+ *        told once now, and its stream finished once.
+ */
+TEST(QuicAdapterServer, ASessionThatFinishesItselfFromItsEosIsToldEosOnce) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                      *raw = nullptr;
+    quic_adapter_test::ThrowingQuicServer server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    int depth                        = 0;
+    quic_adapter_test::quic_eos_hook = [&server, &depth](quic_adapter_test::ThrowingQuicStreamSession &session) {
+        if (++depth >= 3) // a bound for the recursion, so that a regression fails instead of overflowing the stack
+            return;
+        static_cast<void>(server.finish_stream_session(session));
+    };
+
+    quic_adapter_test::queue_stream_data(*raw, 5, 0, "okay");
+    server.poll();
+    EXPECT_EQ(quic_adapter_test::quic_eos, 1) << "a session finishing itself from its on(eos) was told on(eos) again";
+    EXPECT_EQ(raw->send_stream_data_calls, 2) << "its answer, then one FIN";
+    EXPECT_TRUE(raw->sent_stream_fin);
+    EXPECT_TRUE(quic_adapter_test::quic_ended.empty()) << "a session that only finished its stream was ended";
+}
+
+/**
+ * @test A creation hook that throws ends a session that declares its own disconnection_reason() through its io base
+ * @brief Review 4, d8: the registry read the reason on the session -- whose own `disconnection_reason()` said 42 --,
+ *        took it for an end the hook had made, and disposed of the session without ending it: on(disconnected) read 0.
+ */
+TEST(QuicAdapterServer, AHookThatThrowsEndsASessionWithItsOwnReasonAccessorThroughItsIoBase) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                       *raw = nullptr;
+    quic_adapter_test::OwnReasonQuicServer server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+
+    EXPECT_EQ(server.register_stream_session(5, 0), nullptr);
+    EXPECT_EQ(quic_adapter_test::quic_ended, (std::vector<int>{-4})) << "the reason was read on the session, not its io base";
+}
+
+/**
+ * @test Both clearSessions() forget the ended streams they name, and so does a connection's close
+ * @brief Review 4, m6: the erasures of the ended streams in clearSessions() and clearSessions(connection_id) had no
+ *        witness.
+ */
+TEST(QuicAdapterServer, ClearingSessionsForgetsTheEndedStreams) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                      *raw = nullptr;
+    quic_adapter_test::ThrowingQuicServer server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    const auto finish = [&](std::uint64_t connection_id, std::uint64_t stream_id) {
+        quic_adapter_test::queue_stream_data(*raw, connection_id, stream_id, "bye!"); // finished: no close reported
+        server.poll();
+        ASSERT_TRUE(server.is_ended_stream(connection_id, stream_id));
+    };
+
+    finish(5, 0);
+    finish(6, 0);
+    server.clearSessions(5);
+    EXPECT_FALSE(server.is_ended_stream(5, 0)) << "clearSessions(connection) kept the connection's ended stream";
+    EXPECT_TRUE(server.is_ended_stream(6, 0)) << "clearSessions(connection) forgot another connection's ended stream";
+    server.clearSessions();
+    EXPECT_FALSE(server.is_ended_stream(6, 0)) << "clearSessions() kept an ended stream";
+
+    finish(7, 0);
+    raw->stats.active_connections = 1;
+    raw->queued_events.push_back({qb::io::quic::backend_event::kind::connection_closed, 7, 0, 0, "bye", {}});
+    server.poll();
+    EXPECT_FALSE(server.is_ended_stream(7, 0)) << "a connection's close kept its ended stream";
+}
+
+/**
+ * @test The connector's hand-over finishes the stream of a session its protocol ended, and drops then stops what follows
+ * @brief Review 4, m6: the connector's copy of the hand-over and of the data dispatch had no witness of their own.
+ *        They are the server's now (one copy in io_handler), and the connector is held to the same: FIN, never a
+ *        reset; later data dropped, given back, and the stream stopped once.
+ */
+TEST(QuicAdapterConnector, CloseAfterDeliverFinishesTheStreamThenDropsAndStopsWhatFollows) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                         *raw = nullptr;
+    quic_adapter_test::ThrowingQuicConnector client{make_fake(raw)};
+    ASSERT_TRUE(client.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+
+    quic_adapter_test::queue_stream_data(*raw, 0, 1, "bye!"); // the server's bidirectional stream 1
+    client.poll();
+    EXPECT_EQ(raw->reset_stream_calls, 0) << "a session that asked to end once delivered was reset";
+    EXPECT_EQ(raw->send_stream_data_calls, 2) << "its answer, then the FIN";
+    EXPECT_TRUE(raw->sent_stream_fin);
+    EXPECT_EQ(quic_adapter_test::quic_ended, (std::vector<int>{-1}));
+
+    quic_adapter_test::queue_stream_data(*raw, 0, 1, "more");
+    client.poll();
+    EXPECT_EQ(client.received, "") << "the endpoint was told data for the finished stream";
+    EXPECT_EQ(client.hooks, 1) << "a new session was admitted for the finished stream";
+    EXPECT_EQ(raw->stop_stream_calls, 1);
+    EXPECT_EQ(raw->extended_bytes, 8u);
+}
+
+/**
+ * @test The connector refuses -- resets and remembers -- a stream it opens whose session is refused, and its flush says
+ *       whether a session goes on
+ * @brief Review 4, m6: the connector's open refusal (review 3, d4) and flush's return (d10) had no witness of their own.
+ */
+TEST(QuicAdapterConnector, ARefusedOpenIsResetAndAFlushSaysWhetherItsSessionGoesOn) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                         *raw = nullptr;
+    quic_adapter_test::ThrowingQuicConnector client{make_fake(raw)};
+    ASSERT_TRUE(client.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+
+    client.hook_throws_for = 0;
+    client.throw_once      = true;
+    EXPECT_EQ(client.open_bidirectional_stream_session(), nullptr);
+    EXPECT_EQ(raw->reset_stream_calls, 1) << "the stream its refused session was opened for was left open";
+    EXPECT_EQ(raw->reset_stream_id, 0u);
+
+    auto *session = client.open_bidirectional_stream_session();
+    ASSERT_NE(session, nullptr);
+    session->publish("ping", std::size_t{4});
+    EXPECT_TRUE(client.flush_stream_session(*session)) << "a session that goes on was reported ended";
+    session->disconnect();
+    EXPECT_FALSE(client.flush_stream_session(0, 0)) << "an ended session was reported going on";
+    EXPECT_EQ(raw->reset_stream_calls, 2);
+}
+
+/**
+ * @test A connector that listens reads a peer's unidirectional stream as the server it is
+ * @brief Review 5, d5: the facades took their role from a constant -- a connector was a client --, while a connector may
+ *        listen(): stream 2, the CLIENT's unidirectional stream for an endpoint that listens, was read as one of its
+ *        own -- a FIN sent on a stream it cannot write, its data never given back. The role is the endpoint's now.
+ */
+TEST(QuicAdapterConnector, AListeningConnectorReadsAPeersUnidirectionalStreamAsTheServerItIs) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                         *raw = nullptr;
+    quic_adapter_test::ThrowingQuicConnector client{make_fake(raw)};
+    ASSERT_TRUE(client.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+
+    quic_adapter_test::queue_stream_data(*raw, 5, 2, "end!"); // its protocol ends it, nothing to deliver
+    client.poll();
+    EXPECT_EQ(quic_adapter_test::quic_ended, (std::vector<int>{-1}));
+    EXPECT_EQ(raw->send_stream_data_calls, 0) << "a FIN went out on the peer's unidirectional stream";
+    quic_adapter_test::queue_stream_data(*raw, 5, 2, "more");
+    client.poll();
+    EXPECT_EQ(raw->stop_stream_calls, 1);
+    EXPECT_EQ(raw->extended_bytes, 8u) << "what the peer's stream brought was not given back";
+}
+
+/**
+ * @test A connector that listens finishes the unidirectional stream it opened as the server it is
+ * @brief Huly QB-1283, review 6 (the round-6 mutants): the role a connector finishes a session with is its endpoint's,
+ *        read where it finishes. Read as a client's there alone -- the round-6 mutant changed every read of the role at
+ *        once --, a listening connector took stream 3, its own unidirectional stream as a server, for its peer's: no
+ *        half of its own, no FIN.
+ */
+TEST(QuicAdapterConnector, AListeningConnectorFinishesTheUnidirectionalStreamItOpened) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                         *raw = nullptr;
+    quic_adapter_test::ThrowingQuicConnector client{make_fake(raw)};
+    ASSERT_TRUE(client.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+
+    auto *const session = client.open_unidirectional_stream_session(5);
+    ASSERT_NE(session, nullptr);
+    ASSERT_EQ(session->id(), 3u) << "the fake opens 3 for a server: a server's own unidirectional stream";
+    session->publish("data", std::size_t{4});
+    EXPECT_TRUE(client.finish_stream_session(*session)) << "the stream it opened was finished with no FIN";
+    EXPECT_EQ(raw->fin_calls, 1);
+    EXPECT_EQ(raw->sent_stream_bytes, 4u);
+}
+
+/**
+ * @test A held session of a stream with no read half of ours is told its stream is gone at its close, whatever it says
+ * @brief Huly QB-1283, review 8: a close of one half leaves our sending half to the session's holder -- when the stream
+ *        has both halves of ours. One of a unidirectional stream we opened has nothing of ours to read: whatever its
+ *        close says, nothing of the stream is ours after it. Read as the peer's half, it was never told.
+ */
+TEST(QuicAdapterConnector, AHeldSessionOfAStreamWithNoReadHalfOfOursIsToldAtItsClose) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                         *raw = nullptr;
+    quic_adapter_test::ThrowingQuicConnector client{make_fake(raw)};
+    ASSERT_TRUE(client.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    ASSERT_NE(client.open_unidirectional_stream_session(5), nullptr);
+    const auto held = client.session_handle(5, 3); // the application holds it
+    ASSERT_NE(held, nullptr);
+    quic_adapter_test::queue_stream_closed(*raw, 5, 3, qb::io::quic::stream_close_reason::reset, true);
+    client.poll();
+    ASSERT_EQ(client.stream_session(5, 3), nullptr);
+
+    EXPECT_EQ(held->publish("late", std::size_t{4}), nullptr) << "a session whose only half closed took output";
+    EXPECT_FALSE(client.flush_stream_session(*held)) << "a session whose only half closed was said to go on";
+    EXPECT_EQ(raw->sent_stream_bytes, 0u);
 }
 
 // =============================================================================
@@ -1711,7 +4934,7 @@ TEST(QuicAdapterEndpoint, OversizedUdpPacketTripsTransportFailureAndClosesEndpoi
 
 /**
  * @test connect(uri, alpn) — the two-argument no-TLS overload — backfills server_name from the URI host
- * @brief The convenience `connect(remote_uri, alpn_protocols)` overload (endpoint.h:480-485) constructs a
+ * @brief The convenience `connect(remote_uri, alpn_protocols)` overload (endpoint.h:1217-1222) constructs a
  *        default tls_config, assigns server_name from the URI host, and forwards to the three-argument
  *        connect with the caller's ALPN. Every existing adapter test reaches connect() through either the
  *        single-arg `connect(uri)` default-argument form or the explicit `connect(uri, tls, alpn)` form;
@@ -1785,7 +5008,7 @@ TEST(QuicAdapterEndpoint, QuicAvailabilityProbesAreComplementary) {
 }
 
 /**
- * @test A throwing dispatch must not permanently wedge the endpoint's event delivery
+ * @test A throwing dispatch must not permanently wedge the endpoint's event delivery, nor lose its batch
  * @brief Regression: drain_backend_events() cleared its `_draining_events` re-entrancy flag with a
  *        bare assignment at the bottom of the function. Every `dispatch()` is a VIRTUAL call into
  *        user code and the events carry heap payloads, so an escaping exception (a user throw, or a
@@ -1793,7 +5016,11 @@ TEST(QuicAdapterEndpoint, QuicAvailabilityProbesAreComplementary) {
  *        flag at `true` FOREVER. From then on every drain returned at the guard: the endpoint kept
  *        reading the socket but silently delivered NO further event (no data, no stream close, no
  *        connection close) — a total, invisible wedge of the connection, or of every connection a
- *        server multiplexes. The flag is now owned by an RAII guard.
+ *        server multiplexes. The flag is now owned by an RAII guard. And what a handler throws is held
+ *        until the drain is whole since Huly QB-1283: unwound at once, it dropped every event after it
+ *        in the batch and skipped the batch's credit flush; now the next event of the same batch is
+ *        delivered and the credit leaves in the same poll, and THEN the exception reaches the caller of
+ *        poll() -- a call of the program hears what a handler under it threw (review 3, M1).
  */
 TEST(QuicAdapterEndpoint, ThrowingDispatchDoesNotWedgeLaterEventDelivery) {
     FakeQuicBackend         *raw = nullptr;
@@ -1809,18 +5036,17 @@ TEST(QuicAdapterEndpoint, ThrowingDispatchDoesNotWedgeLaterEventDelivery) {
     data.connection_id = 3;
     data.stream_id     = 0;
     data.payload       = {std::byte{'x'}};
-    raw->queued_events.push_back(std::move(data));
+    raw->queued_events.push_back(data);
+    data.payload = {std::byte{'w'}};
+    raw->queued_events.push_back(std::move(data)); // the same batch, after the event whose handler throws
 
-    // The throw propagates out of poll() (the real loop contains it at the dispatch locus);
-    // what matters is the state it leaves the endpoint in.
+    // The throw is held (Huly QB-1283): the batch goes on, the credit the throwing handler granted leaves with the batch's
+    // own drain, and then the exception reaches the caller of poll().
     const auto packet_drains = raw->drain_packets_calls;
     EXPECT_THROW(endpoint.poll(), std::runtime_error);
-    EXPECT_EQ(endpoint.data_dispatches, 1);
+    EXPECT_EQ(endpoint.data_dispatches, 2) << "the event after the one whose handler threw was lost with the batch";
     EXPECT_EQ(raw->extend_stream_credit_calls, 1);
-    EXPECT_EQ(raw->drain_packets_calls, packet_drains + 1) << "the throwing handler leaves its credit for a writable retry";
-    qb::io::async::run(EVRUN_NOWAIT);
-    EXPECT_EQ(raw->drain_packets_calls, packet_drains + 2)
-        << "the exception guard must arm a retry without another inbound packet or explicit poll";
+    EXPECT_EQ(raw->drain_packets_calls, packet_drains + 2) << "poll's drain, and the credit's in the same poll";
 
     // The endpoint must still be live: a subsequent event is delivered normally.
     qb::io::quic::backend_event more;
@@ -1830,12 +5056,683 @@ TEST(QuicAdapterEndpoint, ThrowingDispatchDoesNotWedgeLaterEventDelivery) {
     more.payload       = {std::byte{'y'}};
     raw->queued_events.push_back(std::move(more));
     EXPECT_NO_THROW(endpoint.poll());
-    EXPECT_EQ(endpoint.data_dispatches, 2) << "event delivery was permanently wedged by the earlier throw";
+    EXPECT_EQ(endpoint.data_dispatches, 3) << "event delivery was permanently wedged by the earlier throw";
 
     raw->queued_events.push_back({qb::io::quic::backend_event::kind::connection_closed, 3, 0, 9, "bye", {}});
     endpoint.poll();
     EXPECT_EQ(endpoint.close_dispatches, 1) << "connection_closed was never delivered after the throw";
     EXPECT_EQ(endpoint.current_state(), State::closed);
+}
+
+namespace quic_adapter_held_test {
+
+/// An endpoint whose reap -- after_dispatch_events(), the HTTP/3 connection reap of qbm-http -- throws once.
+struct ThrowingReapEndpoint : qb::io::async::quic::endpoint {
+    using qb::io::async::quic::endpoint::endpoint;
+
+    int  data_dispatches     = 0;
+    int  reaps               = 0;
+    bool throw_next          = true;
+    bool throw_in_first_data = false; ///< the first stream_data's handler throws too, before the reap does
+
+    void
+    dispatch(qb::io::async::quic::event::stream_data const &) override {
+        ++data_dispatches;
+        if (throw_in_first_data) {
+            throw_in_first_data = false;
+            throw std::runtime_error("handler boom");
+        }
+    }
+
+    void
+    after_dispatch_events() override {
+        ++reaps;
+        if (throw_next) {
+            throw_next = false;
+            throw std::runtime_error("reap boom");
+        }
+    }
+};
+
+} // namespace quic_adapter_held_test
+
+/**
+ * @test A call of the program that runs the drain hears what a handler under it threw, once the drain is whole
+ * @brief Huly QB-1283, review 3 (M1): the drain contained what a handler threw, per event, and the program's call never
+ *        heard it -- qbm-http's HTTP/3 client reads such an exception, under a submission it makes, as that submission
+ *        "cut short" (Huly QB-1246). A send the program makes delivers the batch it brings: the stream_data whose
+ *        handler throws, then the close the send queued; then the exception reaches the send.
+ */
+TEST(QuicAdapterEndpoint, AProgramsCallHearsWhatAHandlerUnderItThrewOnceTheDrainIsWhole) {
+    FakeQuicBackend         *raw = nullptr;
+    ThrowingDispatchEndpoint endpoint{make_fake(raw)};
+    ASSERT_TRUE(endpoint.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+    raw->queued_events.push_back({qb::io::quic::backend_event::kind::connected, 0, 0, 0, "h3", {}});
+    endpoint.poll();
+    ASSERT_EQ(endpoint.current_state(), State::connected);
+
+    raw->queued_events.push_back({qb::io::quic::backend_event::kind::stream_data, 0, 0, 0, {}, {std::byte{'x'}}});
+    raw->close_on_send_stream_data = true; // the send queues a close behind it: the same batch
+    EXPECT_THROW(endpoint.send_stream_data(0, "ping"), std::runtime_error) << "the program's call never heard the handler's throw";
+    EXPECT_EQ(endpoint.data_dispatches, 1);
+    EXPECT_EQ(endpoint.close_dispatches, 1) << "the close behind the handler that threw was lost with the batch";
+    EXPECT_EQ(endpoint.current_state(), State::closed);
+}
+
+/**
+ * @test A reap that throws runs after the whole batch, and the drain goes on to work
+ * @brief Huly QB-1283, review 3 (m4): after_dispatch_events() ran outside the drain's per-event containment. A handler
+ *        throws, then the reap does: every event of the batch is delivered and the reap runs -- an exception unwinding
+ *        at once lost the event behind the handler and skipped the reap --, and the FIRST exception, the handler's,
+ *        reaches the caller of poll() (the reap's is logged); the next drain delivers and reaps as before.
+ */
+TEST(QuicAdapterEndpoint, AReapThatThrowsComesAfterTheWholeBatchAndTheNextDrainWorks) {
+    FakeQuicBackend                             *raw = nullptr;
+    quic_adapter_held_test::ThrowingReapEndpoint endpoint{make_fake(raw)};
+    ASSERT_TRUE(endpoint.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+    endpoint.throw_in_first_data = true;
+    raw->queued_events.push_back({qb::io::quic::backend_event::kind::stream_data, 0, 0, 0, {}, {std::byte{'a'}}});
+    raw->queued_events.push_back({qb::io::quic::backend_event::kind::stream_data, 0, 4, 0, {}, {std::byte{'b'}}});
+    std::string heard;
+    try {
+        endpoint.poll();
+    } catch (std::runtime_error const &e) {
+        heard = e.what();
+    }
+    EXPECT_EQ(heard, "handler boom") << "the exception that went on was not the first one of the drain";
+    EXPECT_EQ(endpoint.data_dispatches, 2) << "the event behind the handler that threw was lost";
+    EXPECT_EQ(endpoint.reaps, 1) << "the reap was skipped";
+    raw->queued_events.push_back({qb::io::quic::backend_event::kind::stream_data, 0, 8, 0, {}, {std::byte{'c'}}});
+    EXPECT_NO_THROW(endpoint.poll());
+    EXPECT_EQ(endpoint.data_dispatches, 3) << "the drain stopped delivering after the reap threw";
+    EXPECT_EQ(endpoint.reaps, 2);
+}
+
+namespace quic_adapter_held_test {
+
+/// An endpoint whose handlers throw when asked: the stream_data handler throws `data_throws[n]` at its n-th call (when
+/// not empty), the connection_closed handler once when `throw_on_close`; `on_data` is a test's own step in the data
+/// handler. Counts what it is told, and its reaps.
+struct HeldEndpoint : qb::io::async::quic::endpoint {
+    using qb::io::async::quic::endpoint::endpoint;
+
+    FakeQuicBackend                                                                     *probe = nullptr;
+    std::vector<std::string>                                                             data_throws;
+    std::function<void(HeldEndpoint &, qb::io::async::quic::event::stream_data const &)> on_data;
+    std::function<void(HeldEndpoint &)>                                                  on_close; ///< first, in the close's handler
+    bool                                                                                 throw_on_close  = false;
+    bool                                                                                 send_threw      = false;
+    std::size_t                                                                          data_dispatches = 0;
+    int                                                                                  closes          = 0;
+    int                                                                                  stream_closes   = 0;
+    int                                                                                  reaps           = 0;
+
+    void
+    dispatch(qb::io::async::quic::event::stream_data const &ev) override {
+        const auto n = data_dispatches++;
+        if (on_data)
+            on_data(*this, ev);
+        if (n < data_throws.size() && !data_throws[n].empty())
+            throw std::runtime_error(data_throws[n]);
+    }
+    void
+    dispatch(qb::io::async::quic::event::connection_closed const &) override {
+        ++closes;
+        if (on_close)
+            on_close(*this);
+        if (std::exchange(throw_on_close, false))
+            throw std::runtime_error("close boom");
+    }
+    void
+    dispatch(qb::io::async::quic::event::stream_closed const &) override {
+        ++stream_closes;
+    }
+    void
+    after_dispatch_events() override {
+        ++reaps;
+    }
+
+    /// A derived class's own drain and its own transport failure: calls of the endpoint too.
+    void
+    drain_events_now() {
+        drain_backend_events();
+    }
+    void
+    fail_transport_now() {
+        fail_transport(9, "failed by the derived class");
+    }
+};
+
+/// A packet the UDP socket refuses at once (EMSGSIZE): its flush fails the transport.
+qb::io::quic::packet
+oversized_packet(FakeQuicBackend const &backend) {
+    qb::io::quic::packet packet;
+    packet.remote = backend.last_remote;
+    packet.local  = backend.last_local;
+    packet.payload.assign(qb::io::udp::socket::MaxDatagramSize + 8192, std::byte{'z'});
+    return packet;
+}
+
+qb::io::quic::backend_event
+data_event(std::uint64_t connection_id, std::uint64_t stream_id, char byte) {
+    return {qb::io::quic::backend_event::kind::stream_data, connection_id, stream_id, 0, {}, {static_cast<std::byte>(byte)}};
+}
+
+std::string
+what_poll_throws(qb::io::async::quic::endpoint &endpoint) {
+    try {
+        endpoint.poll();
+    } catch (std::exception const &e) {
+        return e.what();
+    }
+    return {};
+}
+
+template <typename Call>
+std::string
+what_throws(Call &&call) {
+    try {
+        std::forward<Call>(call)();
+    } catch (std::exception const &e) {
+        return e.what();
+    }
+    return {};
+}
+
+} // namespace quic_adapter_held_test
+
+/**
+ * @test A transport the leading packet drain fails is closed, and what that close's handler throws waits for the
+ *       call's event drain and reap
+ * @brief Review 4, m1: the close fail_transport() dispatches was held only at the credit drain. From the packet drain
+ *        that leads every call -- here poll()'s --, the handler's exception unwound before the call's event drain and
+ *        reap: the events queued meanwhile were never drained (the socket closed, the watchers stopped, nothing drained
+ *        them later). Now the call drains them -- delivering none: the close was its connection's last word (review 9,
+ *        m-4) -- and reaps, then the exception goes on.
+ */
+TEST(QuicAdapterEndpoint, WhatAFailedTransportsCloseThrowsWaitsForTheEventsAndTheReap) {
+    FakeQuicBackend                     *raw = nullptr;
+    quic_adapter_held_test::HeldEndpoint endpoint{make_fake(raw)};
+    ASSERT_TRUE(endpoint.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+    endpoint.throw_on_close = true;
+    raw->queued_packets.push_back(quic_adapter_held_test::oversized_packet(*raw));
+    raw->queued_events.push_back(quic_adapter_held_test::data_event(0, 0, 'a'));
+
+    EXPECT_EQ(quic_adapter_held_test::what_poll_throws(endpoint), "close boom");
+    EXPECT_EQ(endpoint.closes, 1);
+    EXPECT_TRUE(raw->queued_events.empty()) << "the events queued with the failed transport were left undrained";
+    EXPECT_EQ(endpoint.data_dispatches, 0u) << "an event of the dead connection was delivered after its close";
+    EXPECT_EQ(endpoint.reaps, 1) << "the reap was skipped";
+    EXPECT_FALSE(endpoint.is_open());
+}
+
+/**
+ * @test A call a handler makes never hears what another handler under it threw: the program's outermost call does
+ * @brief Huly QB-1283, review 4: a handler's send whose packet flush failed the transport heard what the close's
+ *        handler threw -- an exception from a handler it knows nothing of, in the middle of its own work --, and the
+ *        program's poll() did not. Held now: the send returns, and poll() hears it once its drains are done.
+ */
+TEST(QuicAdapterEndpoint, ACallUnderAHandlerNeverHearsWhatAnotherHandlerThrew) {
+    FakeQuicBackend                     *raw = nullptr;
+    quic_adapter_held_test::HeldEndpoint endpoint{make_fake(raw)};
+    endpoint.probe = raw;
+    ASSERT_TRUE(endpoint.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+    endpoint.throw_on_close = true;
+    endpoint.on_data        = [](quic_adapter_held_test::HeldEndpoint &ep, qb::io::async::quic::event::stream_data const &ev) {
+        ep.probe->queued_packets.push_back(quic_adapter_held_test::oversized_packet(*ep.probe)); // the send's flush fails
+        try {
+            ep.send_stream_data(ev.connection_id, ev.id, std::string_view{"x"});
+        } catch (...) {
+            ep.send_threw = true;
+        }
+    };
+    raw->queued_events.push_back(quic_adapter_held_test::data_event(0, 0, 'a'));
+
+    EXPECT_EQ(quic_adapter_held_test::what_poll_throws(endpoint), "close boom") << "the program's call did not hear it";
+    EXPECT_FALSE(endpoint.send_threw) << "a call under a handler heard what another handler threw";
+    EXPECT_EQ(endpoint.closes, 1);
+}
+
+/**
+ * @test close() always ends: its tail runs, then what a handler under its drain threw goes on
+ * @brief Review 4, m2: the exception left close() from its drain, before its tail -- watchers stopped, socket closed,
+ *        state closed --: a server endpoint stayed open, its socket bound, and could not listen again.
+ */
+TEST(QuicAdapterEndpoint, CloseAlwaysEndsThenWhatAHandlerThrewGoesOn) {
+    FakeQuicBackend                     *raw = nullptr;
+    quic_adapter_held_test::HeldEndpoint endpoint{make_fake(raw)};
+    ASSERT_TRUE(endpoint.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    endpoint.throw_on_close       = true;
+    raw->stats.active_connections = 1;
+    raw->queued_events.push_back({qb::io::quic::backend_event::kind::connection_closed, 7, 0, 0, "bye", {}}); // what the close ends
+
+    EXPECT_THROW(endpoint.close(), std::runtime_error);
+    EXPECT_EQ(endpoint.closes, 1);
+    EXPECT_FALSE(endpoint.is_open()) << "the close stopped where the handler threw: the endpoint stayed open";
+    EXPECT_EQ(endpoint.current_state(), State::closed);
+    EXPECT_TRUE(endpoint.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", "")) << "a half-closed endpoint could not listen again";
+}
+
+/**
+ * @test The backend's own event drain that throws is held: the reap runs, and the first exception goes on
+ * @brief Review 4, d1: drain_events() throwing on a later pass of the drain unwound at once: the handler's exception
+ *        held before it was lost without a word, and the reap was skipped.
+ */
+TEST(QuicAdapterEndpoint, AnEventDrainThatThrowsIsHeldAndTheReapStillRuns) {
+    FakeQuicBackend                     *raw = nullptr;
+    quic_adapter_held_test::HeldEndpoint endpoint{make_fake(raw)};
+    endpoint.probe = raw;
+    ASSERT_TRUE(endpoint.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+    endpoint.data_throws = {"handler boom"};
+    endpoint.on_data     = [armed = true](quic_adapter_held_test::HeldEndpoint &ep, qb::io::async::quic::event::stream_data const &ev) mutable {
+        if (!std::exchange(armed, false))
+            return;
+        ep.extend_stream_credit(ev.connection_id, ev.id, 1); // another pass of the drain...
+        ep.probe->throw_on_next_event_drain = true;          // ...whose drain_events() throws
+    };
+    raw->queued_events.push_back(quic_adapter_held_test::data_event(0, 0, 'a'));
+
+    EXPECT_EQ(quic_adapter_held_test::what_poll_throws(endpoint), "handler boom") << "the first exception of the drain was lost";
+    EXPECT_EQ(endpoint.reaps, 1) << "the reap was skipped";
+    raw->queued_events.push_back(quic_adapter_held_test::data_event(0, 4, 'b'));
+    EXPECT_EQ(quic_adapter_held_test::what_poll_throws(endpoint), "");
+    EXPECT_EQ(endpoint.data_dispatches, 2u) << "the drain stopped delivering";
+}
+
+/**
+ * @test What the batch's handlers queued is delivered in the drain whose credit drain failed
+ * @brief Review 4, d2: a failed credit drain `break`-ed out of the drain, and what the handlers had queued -- here a
+ *        stream's close, from a reset a handler made -- waited for a drain that may never come.
+ */
+TEST(QuicAdapterEndpoint, WhatTheHandlersQueuedIsDeliveredAfterAFailedCreditDrain) {
+    FakeQuicBackend                     *raw = nullptr;
+    quic_adapter_held_test::HeldEndpoint endpoint{make_fake(raw)};
+    endpoint.probe = raw;
+    ASSERT_TRUE(endpoint.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+    endpoint.on_data = [](quic_adapter_held_test::HeldEndpoint &ep, qb::io::async::quic::event::stream_data const &ev) {
+        ep.reset_stream(ev.connection_id, 4, 9);             // queues stream 4's close
+        ep.extend_stream_credit(ev.connection_id, ev.id, 1); // the batch's credit drain...
+        ep.probe->throw_on_next_packet_drain = true;         // ...fails
+    };
+    raw->queued_events.push_back(quic_adapter_held_test::data_event(0, 0, 'a'));
+
+    EXPECT_EQ(quic_adapter_held_test::what_poll_throws(endpoint), "packet drain boom");
+    EXPECT_EQ(endpoint.stream_closes, 1) << "the close a handler queued was left behind the failed credit drain";
+    EXPECT_EQ(endpoint.reaps, 1);
+}
+
+/**
+ * @test Of two handlers that throw in one batch, the first's exception goes on
+ * @brief Review 4, m6: "the first exception wins" had no witness -- a hold that keeps the last passed every case.
+ */
+TEST(QuicAdapterEndpoint, OfTwoHandlersThatThrowTheFirstsExceptionGoesOn) {
+    FakeQuicBackend                     *raw = nullptr;
+    quic_adapter_held_test::HeldEndpoint endpoint{make_fake(raw)};
+    ASSERT_TRUE(endpoint.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+    endpoint.data_throws = {"first", "second"};
+    raw->queued_events.push_back(quic_adapter_held_test::data_event(0, 0, 'a'));
+    raw->queued_events.push_back(quic_adapter_held_test::data_event(0, 4, 'b'));
+
+    EXPECT_EQ(quic_adapter_held_test::what_poll_throws(endpoint), "first");
+    EXPECT_EQ(endpoint.data_dispatches, 2u);
+}
+
+/**
+ * @test A credit drain that throws after a handler threw lets the reap run, and the handler's exception goes on
+ * @brief Review 4, m6: the credit drain's catch had no witness -- rethrown at once, it skipped the reap and replaced the
+ *        handler's exception with its own.
+ */
+TEST(QuicAdapterEndpoint, ACreditDrainThatThrowsAfterAHandlerLetsTheReapRunAndTheHandlerWin) {
+    FakeQuicBackend                     *raw = nullptr;
+    quic_adapter_held_test::HeldEndpoint endpoint{make_fake(raw)};
+    endpoint.probe = raw;
+    ASSERT_TRUE(endpoint.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+    endpoint.data_throws = {"handler boom"};
+    endpoint.on_data     = [](quic_adapter_held_test::HeldEndpoint &ep, qb::io::async::quic::event::stream_data const &ev) {
+        ep.extend_stream_credit(ev.connection_id, ev.id, 1);
+        ep.probe->throw_on_next_packet_drain = true;
+    };
+    raw->queued_events.push_back(quic_adapter_held_test::data_event(0, 0, 'a'));
+
+    EXPECT_EQ(quic_adapter_held_test::what_poll_throws(endpoint), "handler boom");
+    EXPECT_EQ(endpoint.reaps, 1) << "the reap was skipped";
+}
+
+/**
+ * @test Every call of the endpoint lets go on what a failed transport's close threw once its events and reap are done
+ * @brief Review 5, m7: the scope of each public call had no witness of its own -- the one of review 4 (m1) drove poll()
+ *        only. Each call here starts with a packet drain whose flush fails the transport, whose close's handler throws:
+ *        the event queued behind it is drained -- not delivered: the close was its connection's last word (review 9,
+ *        m-4) --, the reap runs, then the exception leaves THAT call. listen() is not
+ *        among them: a server's flush drops a datagram it cannot send and never fails its transport. connect() drains no
+ *        event: its scope has a witness of its own (AConnectWhoseFirstFlushFailsLetsTheClosesExceptionGoOnOnceItsDrainIsDone).
+ */
+TEST(QuicAdapterEndpoint, EveryCallLetsGoOnWhatAFailedTransportsCloseThrewOnceItsEventsAndReapAreDone) {
+    using quic_adapter_held_test::HeldEndpoint;
+    struct a_call {
+        char const                         *name;
+        std::function<void(HeldEndpoint &)> run;
+    };
+    const std::vector<a_call> calls{
+        {"poll", [](HeldEndpoint &ep) { ep.poll(); }},
+        {"send_stream_data", [](HeldEndpoint &ep) { ep.send_stream_data(0, 0, std::string_view{"x"}); }},
+        {"extend_stream_credit", [](HeldEndpoint &ep) { ep.extend_stream_credit(0, 0, 1); }},
+        {"reset_stream", [](HeldEndpoint &ep) { ep.reset_stream(0, 4, 1); }},
+        {"stop_stream", [](HeldEndpoint &ep) { ep.stop_stream(0, 4, 1); }},
+        {"send_datagram", [](HeldEndpoint &ep) { ep.send_datagram(std::string_view{"d"}); }},
+        {"close_connection", [](HeldEndpoint &ep) { ep.close_connection(0, 0, "bye"); }},
+        {"close", [](HeldEndpoint &ep) { ep.close(); }},
+        {"on(timer)",
+         [](HeldEndpoint &ep) {
+             qb::io::async::event::timer fired{qb::io::async::listener::current.loop()};
+             ep.on(fired);
+         }},
+        {"on(io)", [](HeldEndpoint &ep) {
+             qb::io::async::event::io ready{qb::io::async::listener::current.loop()};
+             ep.on(ready);
+         }},
+    };
+    for (auto const &call : calls) {
+        SCOPED_TRACE(call.name);
+        FakeQuicBackend *raw = nullptr;
+        HeldEndpoint     endpoint{make_fake(raw)};
+        ASSERT_TRUE(endpoint.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+        endpoint.throw_on_close = true;
+        raw->queued_packets.push_back(quic_adapter_held_test::oversized_packet(*raw)); // the call's first drain fails it
+        raw->queued_events.push_back(quic_adapter_held_test::data_event(0, 0, 'a'));
+        EXPECT_EQ(quic_adapter_held_test::what_throws([&] { call.run(endpoint); }), "close boom") << "the call did not hear it";
+        EXPECT_EQ(endpoint.closes, 1);
+        EXPECT_TRUE(raw->queued_events.empty()) << "the event queued behind the failed transport was left undrained";
+        EXPECT_EQ(endpoint.data_dispatches, 0u) << "an event of the dead connection was delivered after its close";
+        EXPECT_EQ(endpoint.reaps, 1) << "the reap was skipped";
+    }
+}
+
+/**
+ * @test connect() whose first flush fails its transport lets the close's exception go on once its drain is done
+ * @brief Huly QB-1283, review 6 (E142): connect() opens a call_scope of its own around its first packet drain. The
+ *        transport that drain's flush fails is closed inside connect(), and what the close's handler throws is held,
+ *        then goes on from connect() once the drain has done its own work -- the statistics read after the failure.
+ *        Without that scope fail_transport()'s own scope is the outermost: the exception left from inside the flush,
+ *        and the drain's work after it was skipped.
+ */
+TEST(QuicAdapterEndpoint, AConnectWhoseFirstFlushFailsLetsTheClosesExceptionGoOnOnceItsDrainIsDone) {
+    FakeQuicBackend                     *raw = nullptr;
+    quic_adapter_held_test::HeldEndpoint endpoint{make_fake(raw)};
+    endpoint.probe          = raw;
+    endpoint.throw_on_close = true;
+    endpoint.on_close       = [](quic_adapter_held_test::HeldEndpoint &ep) {
+        ep.probe->stats.bytes_sent = 7;
+    };
+    // The client's first datagram, already queued, which the socket refuses at once (EMSGSIZE). Its peer is named here:
+    // the backend knows none before start_client().
+    auto first   = quic_adapter_held_test::oversized_packet(*raw);
+    first.remote = qb::io::endpoint("127.0.0.1", 4433);
+    raw->queued_packets.push_back(std::move(first));
+
+    EXPECT_EQ(quic_adapter_held_test::what_throws([&] { static_cast<void>(endpoint.connect(qb::io::uri{"quic://127.0.0.1:4433"})); }),
+              "close boom")
+        << "connect() did not hear what the close's handler threw";
+    EXPECT_EQ(endpoint.closes, 1);
+    EXPECT_EQ(endpoint.stats().bytes_sent, 7u) << "the drain's work after the failure was skipped: the exception left from inside it";
+}
+
+/**
+ * @test A transport the flush failed arms no timer, and its close is told once
+ * @brief Huly QB-1283, review 6, m2 (pre-existing): fail_transport() stops both watchers and closes the socket, and the
+ *        packet drain it came from went on: it re-armed the timer with the backend's next timeout -- a PTO --, whose probe
+ *        the endpoint wrote on the closed socket: the transport failed again and on(connection_closed) was told again,
+ *        at every PTO until the handshake's or the idle timeout. A close() made from the close's own handler (qbm-http's
+ *        HTTP/3 client does) was re-armed the same way by the drain around it. Here the backend's next timeout is due at
+ *        once, and each timeout writes a probe.
+ */
+TEST(QuicAdapterEndpoint, ATransportTheFlushFailedArmsNoTimerAndIsClosedOnce) {
+    for (const bool close_in_its_handler : {false, true}) {
+        SCOPED_TRACE(close_in_its_handler ? "close() from the close's handler" : "the close's handler does nothing");
+        FakeQuicBackend                     *raw = nullptr;
+        quic_adapter_held_test::HeldEndpoint endpoint{make_fake(raw)};
+        ASSERT_TRUE(endpoint.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+        if (close_in_its_handler)
+            endpoint.on_close = [](quic_adapter_held_test::HeldEndpoint &ep) {
+                ep.close();
+            };
+        raw->next_timeout_at  = std::chrono::steady_clock::now(); // a timer armed from now on is due at once
+        raw->probe_on_timeout = true;
+        raw->queued_packets.push_back(quic_adapter_held_test::oversized_packet(*raw));
+        endpoint.poll(); // its leading flush fails the transport
+        const int told = endpoint.closes;
+        ASSERT_GE(told, 1) << "the failed transport's close was not told";
+        const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(30);
+        while (std::chrono::steady_clock::now() < until)
+            qb::io::async::run(EVRUN_ONCE | EVRUN_NOWAIT);
+        EXPECT_EQ(raw->timeout_calls, 0) << "the timer of a failed transport fired";
+        EXPECT_EQ(endpoint.closes, told) << "the close of a failed transport was told again";
+        EXPECT_FALSE(endpoint.is_open());
+    }
+}
+
+/**
+ * @test A failed transport's close is told once, whatever closes the endpoint or drains after it
+ * @brief Huly QB-1283, review 7, m1: review 6's m2 kept the timer of a failed transport unarmed, and every other packet
+ *        drain still wrote on its closed socket. A close() after the failure -- the program's, or one from the close's
+ *        own handler, as qbm-http's HTTP/3 client makes -- closed the backend, whose CONNECTION_CLOSE the flush wrote on
+ *        the closed socket: the transport failed again and its close was told again, then the backend's own close event
+ *        a third time; a later drain with a datagram pending did the same. The fake's close() does what the native
+ *        backend's does (`close_like_native`).
+ */
+TEST(QuicAdapterEndpoint, AFailedTransportsCloseIsToldOnceWhateverClosesOrDrainsAfterIt) {
+    for (const bool close_in_its_handler : {false, true}) {
+        SCOPED_TRACE(close_in_its_handler ? "close() from the close's handler" : "close() by the program after it");
+        FakeQuicBackend                     *raw = nullptr;
+        quic_adapter_held_test::HeldEndpoint endpoint{make_fake(raw)};
+        ASSERT_TRUE(endpoint.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+        raw->close_like_native    = true;
+        raw->stats.active_streams = 2; // what the backend still counts: its connection is gone all the same
+        if (close_in_its_handler)
+            endpoint.on_close = [armed = true](quic_adapter_held_test::HeldEndpoint &ep) mutable {
+                if (std::exchange(armed, false)) // once: a close that failed the transport again recursed through here
+                    ep.close();
+            };
+        raw->queued_packets.push_back(quic_adapter_held_test::oversized_packet(*raw));
+        endpoint.poll(); // its leading flush fails the transport
+        ASSERT_GE(endpoint.closes, 1) << "the failed transport's close was not told";
+
+        qb::io::quic::packet later; // a datagram a later drain finds pending
+        later.remote = raw->last_remote;
+        later.local  = raw->last_local;
+        later.payload.assign(16, std::byte{'p'});
+        raw->queued_packets.push_back(std::move(later));
+        endpoint.poll();
+        EXPECT_EQ(endpoint.stats().active_connections, 0u) << "the statistics of a failed transport still count it";
+        EXPECT_EQ(endpoint.stats().active_streams, 0u) << "the statistics of a failed transport still count its streams";
+        EXPECT_THROW(static_cast<void>(endpoint.open_bidirectional_stream()), std::runtime_error)
+            << "a stream was opened on a failed transport (review 9, m-4)";
+        endpoint.close_connection(0, 0, "after the failure"); // the backend queues its connection's close (review 8)
+        endpoint.poll();
+        endpoint.close();
+        EXPECT_EQ(endpoint.closes, 1) << "the close of a failed transport was told again";
+        EXPECT_EQ(raw->close_calls, 0) << "the backend of a failed transport was closed again";
+        EXPECT_FALSE(endpoint.is_open());
+    }
+}
+
+/**
+ * @test What the backend reported before a transport failed admits no session after it, and no stream is opened on it
+ * @brief Huly QB-1283, review 9 (m-4): only a close was dropped after a failed transport. The rest of the batch was
+ *        dispatched: data of another stream admitted a session on the dead connection, which nothing cleared again (its
+ *        close dropped, connect() keeping the registry), and open_*_stream_session() opened one. Nothing the backend
+ *        reports after the failure is dispatched, and no stream is opened.
+ */
+TEST(QuicAdapterConnector, WhatABatchHeldForAFailedTransportAdmitsNoSessionAndNoStreamOpensOnIt) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                         *raw = nullptr;
+    quic_adapter_test::ThrowingQuicConnector client{make_fake(raw)};
+    ASSERT_TRUE(client.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+    quic_adapter_test::quic_frame_hook = [raw, armed = true](quic_adapter_test::ThrowingQuicStreamSession &, std::string const &) mutable {
+        if (std::exchange(armed, false)) // its answer's flush fails the transport
+            raw->queued_packets.push_back(quic_adapter_held_test::oversized_packet(*raw));
+        return false;
+    };
+    quic_adapter_test::queue_stream_data(*raw, 0, 1, "okay");
+    quic_adapter_test::queue_stream_data(*raw, 0, 5, "okay"); // the same batch: reported before the failure
+    client.poll();
+    quic_adapter_test::quic_frame_hook = nullptr;
+    EXPECT_EQ(client.stream_session(0, 5), nullptr) << "a session was admitted on the dead connection";
+    EXPECT_THROW(static_cast<void>(client.open_bidirectional_stream_session()), std::runtime_error)
+        << "a stream was opened on the failed transport";
+}
+
+/**
+ * @test A derived class's own drain, and its own transport failure, let go on what they held
+ * @brief Review 5, m7: drain_backend_events() and fail_transport() are protected, and each opens a scope of its own --
+ *        equivalent in-tree, where every caller opens one first. A derived class that calls them makes their scope the
+ *        outermost: what a handler under them threw goes on from that call, never held for a later one.
+ */
+TEST(QuicAdapterEndpoint, ADerivedClassesOwnDrainAndTransportFailureLetGoOnWhatTheyHeld) {
+    FakeQuicBackend                     *raw = nullptr;
+    quic_adapter_held_test::HeldEndpoint endpoint{make_fake(raw)};
+    ASSERT_TRUE(endpoint.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+
+    endpoint.data_throws = {"handler boom"};
+    raw->queued_events.push_back(quic_adapter_held_test::data_event(0, 0, 'a'));
+    EXPECT_EQ(quic_adapter_held_test::what_throws([&] { endpoint.drain_events_now(); }), "handler boom");
+    EXPECT_EQ(endpoint.reaps, 1);
+
+    endpoint.throw_on_close = true;
+    EXPECT_EQ(quic_adapter_held_test::what_throws([&] { endpoint.fail_transport_now(); }), "close boom");
+    EXPECT_EQ(endpoint.closes, 1);
+    EXPECT_EQ(quic_adapter_held_test::what_poll_throws(endpoint), "") << "a later call heard what the derived call held";
+}
+
+/**
+ * @test An endpoint's call_scope lets what it held go on from the outermost call only, and a scope left unfinished
+ *       does not leave it for a later call
+ * @brief Huly QB-1283, review 4: the public form of the rule -- a layer with work of its own after its calls of the
+ *        endpoint opens a scope around them (qbm-http's HTTP/3 connection does).
+ */
+TEST(QuicAdapterEndpoint, ACallScopeLetsWhatItHeldGoOnFromTheOutermostCallOnly) {
+    FakeQuicBackend                     *raw = nullptr;
+    quic_adapter_held_test::HeldEndpoint endpoint{make_fake(raw)};
+    ASSERT_TRUE(endpoint.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+    endpoint.data_throws = {"held", "dropped"};
+
+    raw->queued_events.push_back(quic_adapter_held_test::data_event(0, 0, 'a'));
+    {
+        qb::io::async::quic::endpoint::call_scope outer{endpoint};
+        EXPECT_TRUE(outer.outermost());
+        EXPECT_NO_THROW(endpoint.poll()) << "a call under another call let the exception go on";
+        EXPECT_THROW(outer.finish(), std::runtime_error) << "the outermost call did not let it go on";
+        EXPECT_NO_THROW(outer.finish()) << "a finished scope let it go on again";
+    }
+
+    raw->queued_events.push_back(quic_adapter_held_test::data_event(0, 0, 'b'));
+    try {
+        qb::io::async::quic::endpoint::call_scope outer{endpoint};
+        endpoint.poll();
+        throw std::logic_error("the call's own work"); // its scope never finished: what it held is logged
+    } catch (std::logic_error const &) {
+    }
+    EXPECT_EQ(quic_adapter_held_test::what_poll_throws(endpoint), "") << "a later call heard what an earlier call held";
+}
+
+/**
+ * @test An endpoint closed while an exception unwinds logs what a handler under the close threw
+ * @brief Huly QB-1283, review 4 (m2): a destructor that closes its endpoint during an unwinding -- an object on the
+ *        stack of a function that threw -- heard what a handler under the close threw, and a second exception leaving
+ *        a destructor ended the process. It is logged there; the unwinding exception goes on.
+ */
+TEST(QuicAdapterEndpoint, AnEndpointClosedDuringAnUnwindingLogsWhatAHandlerThrew) {
+    FakeQuicBackend                     *raw = nullptr;
+    quic_adapter_held_test::HeldEndpoint endpoint{make_fake(raw)};
+    ASSERT_TRUE(endpoint.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    endpoint.throw_on_close       = true;
+    raw->stats.active_connections = 1;
+    raw->queued_events.push_back({qb::io::quic::backend_event::kind::connection_closed, 7, 0, 0, "bye", {}});
+    struct closes_at_its_end {
+        quic_adapter_held_test::HeldEndpoint &ep;
+        ~closes_at_its_end() {
+            ep.close();
+        }
+    };
+    const auto unwind = [&endpoint] {
+        const closes_at_its_end closer{endpoint};
+        throw std::logic_error("unwinding");
+    };
+
+    EXPECT_THROW(unwind(), std::logic_error);
+    EXPECT_EQ(endpoint.closes, 1);
+    EXPECT_FALSE(endpoint.is_open());
+}
+
+/**
+ * @test An endpoint whose backend's close throws still ends, and at its destruction the throw is logged
+ * @brief Review 4, m2: close() ends on every way out -- the backend's own failure included: its watchers stopped, its
+ *        socket closed, the endpoint closed --, and nothing leaves a destructor: `~endpoint()` closes, and a backend
+ *        that throws there ended the process.
+ */
+TEST(QuicAdapterEndpoint, AnEndpointWhoseBackendCloseThrowsStillEndsAndItsDestructionLogsIt) {
+    {
+        FakeQuicBackend              *raw = nullptr;
+        qb::io::async::quic::endpoint endpoint{make_fake(raw)};
+        ASSERT_TRUE(endpoint.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+        raw->throw_on_close = true;
+        EXPECT_THROW(endpoint.close(), std::runtime_error);
+        EXPECT_FALSE(endpoint.is_open()) << "the close stopped where its backend threw";
+        EXPECT_EQ(endpoint.current_state(), State::closed);
+        EXPECT_TRUE(endpoint.connect(qb::io::uri{"quic://127.0.0.1:4433"})) << "a half-closed endpoint could not connect again";
+        raw->throw_on_close = true;
+    }
+    SUCCEED();
+}
+
+/**
+ * @test A flush whose send delivers an event whose handler throws releases the bytes the backend took first
+ * @brief Review 4, m3: the exception left the send -- under the hand-over, after the backend had taken the bytes and
+ *        before the session released them --: the next hand-over sent the same chunk again, and the flush skipped the
+ *        session's on(eos). The flush is one call now: its sends hold, the bytes are released, and the exception goes
+ *        on from the flush.
+ */
+TEST(QuicAdapterServer, AFlushWhoseSendDeliversAThrowingHandlerReleasesItsBytesFirst) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                      *raw = nullptr;
+    quic_adapter_test::ThrowingQuicServer server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    auto *session = server.register_stream_session(5, 0);
+    ASSERT_NE(session, nullptr);
+    session->publish("tail", std::size_t{4});
+    raw->ack_on_send_stream_data = true; // the send's drain delivers its ack...
+    server.throw_on_ack          = true; // ...whose handler throws
+
+    EXPECT_THROW(static_cast<void>(server.flush_stream_session(*session)), std::runtime_error);
+    EXPECT_EQ(raw->sent_stream_bytes, 4u);
+    EXPECT_EQ(session->pendingWrite(), 0u) << "the bytes the backend took were kept for another send";
+    EXPECT_EQ(quic_adapter_test::quic_eos, 1) << "the flush skipped the session's on(eos)";
+    raw->ack_on_send_stream_data = false;
+    EXPECT_TRUE(server.flush_stream_session(*session));
+    EXPECT_EQ(raw->sent_stream_bytes, 4u) << "the same bytes were sent twice";
+}
+
+/**
+ * @test A finish whose send delivers an event whose handler throws releases the bytes the backend took first
+ * @brief Review 5, m7: the finish's own scope had no witness (review 4, m3 drove the flush). Without it the send is the
+ *        endpoint's outermost call and lets the handler's exception go on between the send and the release of its bytes.
+ */
+TEST(QuicAdapterServer, AFinishWhoseSendDeliversAThrowingHandlerReleasesItsBytesFirst) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                      *raw = nullptr;
+    quic_adapter_test::ThrowingQuicServer server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    auto *session = server.register_stream_session(5, 0);
+    ASSERT_NE(session, nullptr);
+    session->publish("tail", std::size_t{4});
+    raw->ack_on_send_stream_data = true; // the send's drain delivers its ack...
+    server.throw_on_ack          = true; // ...whose handler throws
+
+    EXPECT_THROW(static_cast<void>(server.finish_stream_session(*session)), std::runtime_error);
+    EXPECT_EQ(raw->sent_stream_bytes, 4u);
+    EXPECT_EQ(session->pendingWrite(), 0u) << "the bytes the backend took were kept for another send";
+    EXPECT_EQ(quic_adapter_test::quic_eos, 1) << "the finish skipped the session's on(eos)";
+    EXPECT_EQ(raw->fin_calls, 1) << "the finish stopped before its FIN";
 }
 
 /**
@@ -1880,4 +5777,3548 @@ TEST(QuicAdapterEndpoint, ColdCapabilitiesRemainUnavailableForLegacyBackends) {
     EXPECT_FALSE(endpoint.smoothed_rtt(7).has_value()) << "an aggregate is not a per-connection estimate";
     EXPECT_FALSE(endpoint.set_accepting_connections(false));
     EXPECT_FALSE(endpoint.set_accepting_connections(true));
+}
+
+// =============================================================================
+// QB-1283, REVIEW 10: ONE SETTLEMENT POINT, AFTER EACH DRAIN
+// =============================================================================
+
+namespace quic_adapter_test {
+
+/// A connector whose connection_closed handler connects again, once -- close()'s doc allows it, and qbm-http's HTTP/3
+/// client does it (review 10, m-3).
+class ReconnectingQuicConnector
+    : public qb::io::async::quic::connector<ReconnectingQuicConnector, ThrowingQuicStreamSession>
+    , public ThrowingHooks<ReconnectingQuicConnector> {
+public:
+    using connector::connector;
+
+    bool                  reconnect     = true;
+    bool                  reconnected   = false;
+    int                   started       = 0; ///< stream starts told
+    int                   stream_closes = 0; ///< stream closes told
+    std::function<void()> before_hook;       ///< run once, before the creation hook (which may throw)
+
+    void
+    on(qb::io::async::quic::event::stream_closed const &) {
+        ++stream_closes;
+    }
+
+    void
+    on(qb::io::async::quic::event::stream_started const &) {
+        ++started;
+    }
+
+    void
+    on(ThrowingQuicStreamSession &session) {
+        if (before_hook)
+            std::exchange(before_hook, nullptr)();
+        created(session);
+    }
+    void
+    on(qb::io::async::quic::event::stream_data const &ev) {
+        data(*this, ev);
+    }
+    void
+    on(qb::io::async::quic::event::connection_closed const &) {
+        if (std::exchange(reconnect, false)) // as the book shows it: no close() first (review 12, d5)
+            reconnected = connect(qb::io::uri{"quic://127.0.0.1:4433"});
+    }
+};
+
+} // namespace quic_adapter_test
+
+/**
+ * @test A flush or a finish of a session only the registry holds keeps it alive before anything can free it
+ * @brief Huly QB-1283, review 10 (MA-1): round 10 settled what taken-out sessions left at the start of a flush and a
+ *        finish, before the session was kept alive: the settlement's reset drained the endpoint's events, whose close
+ *        of this session's stream erased its only owner, and the hand-over ran on freed memory (on(eos) told to a
+ *        destroyed session). Nothing settles inside them any more: the settlement runs after each drain, and a drain a
+ *        hand-over's send makes runs with the session kept.
+ */
+TEST(QuicAdapterServer, AFlushOrAFinishOfASessionOnlyTheRegistryHoldsKeepsItAliveWhateverASettlementFrees) {
+    for (const bool finish : {false, true}) {
+        for (const bool output : {false, true}) {
+            SCOPED_TRACE(std::string(finish ? "finish" : "flush") + (output ? ", with output" : ", no output"));
+            quic_adapter_test::reset_quic_witnesses();
+            FakeQuicBackend                      *raw = nullptr;
+            quic_adapter_test::ThrowingQuicServer server{make_fake(raw)};
+            ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+            quic_adapter_test::queue_stream_data(*raw, 5, 0, "okay");
+            quic_adapter_test::queue_stream_data(*raw, 5, 4, "okay");
+            server.poll();
+            server.unregisterSession(5, 4); // nobody else holds it: it dies, its stream left unended (counted)
+            quic_adapter_test::queue_stream_closed(*raw, 5, 0, qb::io::quic::stream_close_reason::reset); // not dispatched yet
+            auto *const session = server.stream_session(5, 0);                                            // the registry is its only owner
+            ASSERT_NE(session, nullptr);
+            if (output) {
+                ASSERT_NE(session->publish("more", std::size_t{4}), nullptr); // its send drains: the close, then the settlement
+            }
+            const bool said = finish ? server.finish_stream_session(*session) : server.flush_stream_session(*session);
+            server.poll();
+            EXPECT_EQ(quic_adapter_test::quic_eos_after_destruction, 0) << "the hand-over ran on a session freed under it";
+            EXPECT_EQ(said, !output) << "what the call said of a stream that closed under its send";
+            EXPECT_EQ(raw->reset_stream_calls, 1) << "the stream the dead session left was not settled once";
+            EXPECT_EQ(raw->reset_stream_id, 4u);
+            EXPECT_EQ(server.stream_session(5, 0), nullptr);
+            EXPECT_EQ(server.taken_out_count(), 0u);
+        }
+    }
+}
+
+/**
+ * @test A taken-out session dropped is settled after the endpoint's next drain, whatever event it brings
+ * @brief Huly QB-1283, review 10 (m-2): round 10 settled only at another stream's event or hand-over: on a connection
+ *        whose other streams were quiet -- a read of ACKs or PINGs, the timer -- the stream stayed open and what the
+ *        session held stayed lost to the connection's window until the connection closed. Every drain settles.
+ */
+TEST(QuicAdapterServer, ATakenOutSessionDroppedIsSettledAfterTheNextDrainWithoutAnyEvent) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                      *raw = nullptr;
+    quic_adapter_test::ThrowingQuicServer server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    auto held = quic_adapter_test::take_out_with_two_unread(server, *raw);
+    ASSERT_NE(held, nullptr);
+    held.reset();
+    ASSERT_EQ(server.taken_out_count(), 1u);
+
+    server.poll(); // a drain that brings no event
+    EXPECT_EQ(raw->reset_stream_calls, 1) << "the stream the dropped session left waited for another stream's event";
+    EXPECT_EQ(raw->reset_stream_id, 0u);
+    EXPECT_EQ(raw->extended_bytes, 4u + 2u) << "what the dropped session held was not given back";
+    EXPECT_EQ(server.taken_out_count(), 0u);
+}
+
+/**
+ * @test A connector's taken-out session dropped is settled after its next drain too
+ * @brief Huly QB-1283, review 10 (m-2): the connector settles in its own `drained()`, as the server does.
+ */
+TEST(QuicAdapterConnector, ATakenOutSessionDroppedIsSettledAfterTheNextDrainWithoutAnyEvent) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                         *raw = nullptr;
+    quic_adapter_test::ThrowingQuicConnector client{make_fake(raw)};
+    ASSERT_TRUE(client.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+    quic_adapter_test::queue_stream_data(*raw, 0, 1, "okayab"); // the peer's stream: its frame read, two bytes left
+    client.poll();
+    auto held = client.session_handle(0, 1);
+    ASSERT_NE(held, nullptr);
+    ASSERT_EQ(raw->extended_bytes, 4u);
+    client.unregisterSession(0, 1);
+    held.reset();
+    ASSERT_EQ(client.taken_out_count(), 1u);
+
+    client.poll(); // a drain that brings no event
+    EXPECT_EQ(raw->reset_stream_calls, 1) << "the stream the dropped session left waited for another stream's event";
+    EXPECT_EQ(raw->reset_stream_id, 1u);
+    EXPECT_EQ(raw->extended_bytes, 4u + 2u) << "what the dropped session held was not given back";
+    EXPECT_EQ(client.taken_out_count(), 0u);
+}
+
+/**
+ * @test A server-associated session disposed of directly is settled after the drain: its stream reset once
+ * @brief Huly QB-1283, reviews 9 and 10: its dispose() hands it back to its server, which reads a disposal outside its
+ *        end and keeps it to be settled -- left unended: its stream remembered as ended and reset, what its input held
+ *        given back, and the stream's later data dropped, never admitting a second session.
+ */
+TEST(QuicAdapterServer, AServedSessionDisposedOfDirectlyIsSettledAfterTheDrainAndItsStreamResetOnce) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                    *raw = nullptr;
+    quic_adapter_test::ServedQuicServer server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    raw->reset_reports_close = false;                           // the reset's close would forget the mark; natively nothing arrives after it
+    quic_adapter_test::queue_stream_data(*raw, 5, 0, "okayab"); // a raw session: its input keeps all six bytes
+    server.poll();
+    const auto held = server.session_handle(5, 0);
+    ASSERT_NE(held, nullptr);
+    ASSERT_EQ(raw->extended_bytes, 0u);
+    held->dispose(); // outside its end: handed back to its server
+
+    server.poll();
+    EXPECT_EQ(raw->reset_stream_calls, 1) << "the stream the disposed session left was never reset";
+    EXPECT_EQ(raw->reset_stream_id, 0u);
+    EXPECT_EQ(raw->extended_bytes, 6u) << "what its input held was not given back";
+    EXPECT_EQ(server.taken_out_count(), 0u);
+
+    quic_adapter_test::queue_stream_data(*raw, 5, 0, "more");
+    server.poll();
+    EXPECT_EQ(server.hooks, 1) << "the next data admitted a second session in the middle of the stream";
+    EXPECT_EQ(raw->reset_stream_calls, 1) << "the stream was reset twice";
+    EXPECT_EQ(raw->extended_bytes, 6u + 4u) << "what came was not given back";
+}
+
+/**
+ * @test A server-associated session whose creation hook throws is refused once and leaves nothing to settle
+ * @brief Huly QB-1283, review 10 (m-1): the refusal disposed of the session, which handed itself back to its server as a
+ *        session disposed of outside its end, its stream neither gone nor marked: it was kept to be settled, and the
+ *        settlement reset the refused stream a second time. A refused session is told its stream is not its own first.
+ */
+TEST(QuicAdapterServer, AServedSessionWhoseCreationHookThrowsIsRefusedOnceAndLeavesNothingToSettle) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                    *raw = nullptr;
+    quic_adapter_test::ServedQuicServer server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    raw->reset_reports_close = false; // the refusal's close would forget the entry: what remains is read below
+    server.end_then_throw    = true;  // once
+    quic_adapter_test::queue_stream_data(*raw, 5, 0, "okay");
+    quic_adapter_test::queue_stream_data(*raw, 5, 4, "ping");
+    server.poll();
+    EXPECT_EQ(server.hooks, 2);
+    EXPECT_EQ(raw->reset_stream_calls, 1) << "the refused stream was reset again, as one its session left unended";
+    EXPECT_EQ(raw->reset_stream_id, 0u);
+    EXPECT_EQ(server.taken_out_count(), 0u) << "the refused session was kept to be settled";
+    EXPECT_NE(server.stream_session(5, 4), nullptr) << "the event after the throw in the batch was lost";
+}
+
+/**
+ * @test A server-associated session whose creation hook throws at stream_started is admitted again at its first data
+ * @brief Huly QB-1283, review 10 (m-1): nothing resets a stream refused at its stream_started, and its first data admits
+ *        it again (the contract). The refused session handed back to its server was kept to be settled: its stream
+ *        reset after the drain, and its first data dropped.
+ */
+TEST(QuicAdapterServer, AServedSessionWhoseCreationHookThrowsAtStreamStartedIsAdmittedAgainAtItsFirstData) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                    *raw = nullptr;
+    quic_adapter_test::ServedQuicServer server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    server.end_then_throw = true; // once
+
+    raw->queued_events.push_back({qb::io::quic::backend_event::kind::stream_started, 5, 0, 0, {}, {}});
+    server.poll();
+    EXPECT_EQ(server.hooks, 1);
+    EXPECT_EQ(server.stream_session(5, 0), nullptr) << "the session the hook threw for stayed registered";
+    EXPECT_EQ(raw->reset_stream_calls, 0) << "a stream refused at its stream_started was reset";
+
+    quic_adapter_test::queue_stream_data(*raw, 5, 0, "okay");
+    server.poll();
+    EXPECT_EQ(server.hooks, 2) << "its first data did not admit it again";
+    EXPECT_NE(server.stream_session(5, 0), nullptr);
+    EXPECT_EQ(raw->reset_stream_calls, 0);
+}
+
+/**
+ * @test A session with no server disposed of after its FIN left is stopped at the peer's next data, then given back
+ * @brief Huly QB-1283, review 10 (detail 1): the read found the disposal, remembered the stream as finished and dropped
+ *        what came -- without the stop a finished stream gets at its data (drop_ended_stream_data()): the peer's half
+ *        was stopped at its second data only. Stopped at the first, before what it carried is given back.
+ */
+TEST(QuicAdapterServer, ASessionDisposedOfAfterItsFinIsStoppedAtThePeersNextData) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                      *raw = nullptr;
+    quic_adapter_test::ThrowingQuicServer server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    quic_adapter_test::queue_stream_data(*raw, 5, 0, "okay");
+    server.poll();
+    ASSERT_TRUE(server.finish_stream_session(5, 0)); // its FIN left
+    const auto held = server.session_handle(5, 0);
+    ASSERT_NE(held, nullptr);
+    held->dispose(); // no server: the registry is not told
+
+    quic_adapter_test::queue_stream_data(*raw, 5, 0, "more");
+    server.poll();
+    EXPECT_EQ(raw->stop_stream_calls, 1) << "the finished stream was not stopped at the peer's data";
+    EXPECT_EQ(raw->stop_stream_id, 0u);
+    EXPECT_EQ(raw->reset_stream_calls, 0) << "a stream whose FIN left was reset";
+    EXPECT_EQ(raw->extended_bytes, 4u + 4u) << "what came was not given back";
+    EXPECT_EQ(server.hooks, 1);
+}
+
+/**
+ * @test A session whose handler registers another for its stream, then ends with output queued, is disposed of
+ * @brief Huly QB-1283, review 10 (pre-existing): only one that ended with nothing to write was disposed of; with output
+ *        queued, the read handed over the session the registry now held -- the new one -- and the one that ended was
+ *        never disposed of nor told its end. Its stream is the new session's: nothing of the old one leaves, and
+ *        nothing is reset.
+ */
+TEST(QuicAdapterServer, ASessionWhoseHandlerRegistersAnotherForItsStreamThenEndsWithOutputQueuedIsDisposedOf) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                      *raw = nullptr;
+    quic_adapter_test::ThrowingQuicServer server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    quic_adapter_test::ThrowingQuicStreamSession *second       = nullptr;
+    int                                           first_serial = 0;
+    quic_adapter_test::quic_frame_hook = [&server, &second, &first_serial, armed = true](quic_adapter_test::ThrowingQuicStreamSession &self,
+                                                                                         std::string const &) mutable {
+        if (!std::exchange(armed, false))
+            return false;
+        first_serial = self.serial;
+        static_cast<void>(self.publish("left", std::size_t{4})); // queued while its stream is its own
+        server.unregisterSession(5, 0);
+        second = server.register_stream_session(5, 0); // its stream is the new session's now
+        self.disconnect();                             // and it ends
+        return true;
+    };
+    quic_adapter_test::queue_stream_data(*raw, 5, 0, "okay");
+    server.poll();
+    quic_adapter_test::quic_frame_hook = nullptr;
+    ASSERT_NE(second, nullptr);
+    EXPECT_EQ(server.stream_session(5, 0), second);
+    EXPECT_EQ(quic_adapter_test::quic_ended_serials, (std::vector<int>{first_serial})) << "the session that ended was never told";
+    EXPECT_EQ(raw->reset_stream_calls, 0) << "the stream of the session registered for it was reset";
+    EXPECT_EQ(raw->sent_stream_bytes, 0u) << "the output of a session whose stream is another's left";
+}
+
+/**
+ * @test What a batch holds for a transport that failed is not dispatched into the connection its close handler opened
+ * @brief Huly QB-1283, review 10 (m-3): a connect() from the failed transport's close handler -- which close() allows --
+ *        cleared the failure while the drain still held the rest of the old batch: its data was dispatched into the new
+ *        connection's registry (connection 0 again, stream ids starting again). A failure moves the transport's
+ *        epoch, and the drain stops dispatching the batch it holds.
+ */
+TEST(QuicAdapterConnector, WhatABatchHeldForAFailedTransportIsNotDispatchedIntoTheConnectionItsCloseOpened) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                             *raw = nullptr;
+    quic_adapter_test::ReconnectingQuicConnector client{make_fake(raw)};
+    ASSERT_TRUE(client.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+    quic_adapter_test::quic_frame_hook = [raw, armed = true](quic_adapter_test::ThrowingQuicStreamSession &, std::string const &) mutable {
+        if (std::exchange(armed, false)) // its answer's flush fails the transport
+            raw->queued_packets.push_back(quic_adapter_held_test::oversized_packet(*raw));
+        return false;
+    };
+    quic_adapter_test::queue_stream_data(*raw, 0, 1, "okay");
+    quic_adapter_test::queue_stream_data(*raw, 0, 5, "okay"); // the same batch: reported before the failure
+    client.poll();
+    quic_adapter_test::quic_frame_hook = nullptr;
+    ASSERT_TRUE(client.reconnected) << "the close handler did not connect again: the case proves nothing";
+    EXPECT_EQ(client.stream_session(0, 5), nullptr) << "the failed transport's batch was dispatched into the new connection";
+}
+
+// =============================================================================
+// QB-1283, REVIEW 11
+// =============================================================================
+
+namespace quic_adapter_test {
+
+/// A server that settles what sessions taken out of its registry left unended when the test says so, outside any call
+/// -- as a facade of one's own does after its own drains --, and whose on(stream_closed) throws once when armed.
+class SettlingQuicServer
+    : public qb::io::async::quic::server<SettlingQuicServer, ThrowingQuicStreamSession>
+    , public ThrowingHooks<SettlingQuicServer> {
+public:
+    using server::server;
+
+    bool throw_on_close = false;
+
+    void
+    settle() {
+        settle_taken_out_streams(*this, server_role());
+    }
+    void
+    on(ThrowingQuicStreamSession &session) {
+        created(session);
+    }
+    void
+    on(qb::io::async::quic::event::stream_closed const &) {
+        if (std::exchange(throw_on_close, false))
+            throw std::runtime_error("quic server: on(stream_closed) threw under a settlement's reset");
+    }
+};
+
+} // namespace quic_adapter_test
+
+/**
+ * @test A session whose handler clears its connection's sessions, then ends, does not have its stream reset
+ * @brief Huly QB-1283, review 11 (m-1, a regression of round 11): only a session whose stream another one took was spared
+ *        the reset; one whose stream is gone otherwise -- its connection's sessions cleared under its read -- was reset
+ *        again, its close told twice. Nothing of a stream that is no longer the session's own is reset.
+ */
+TEST(QuicAdapterServer, ASessionWhoseHandlerClearsTheSessionsThenEndsDoesNotResetItsStream) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                      *raw = nullptr;
+    quic_adapter_test::ThrowingQuicServer server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    quic_adapter_test::quic_frame_hook = [&server, armed = true](quic_adapter_test::ThrowingQuicStreamSession &self,
+                                                                 std::string const &) mutable {
+        if (!std::exchange(armed, false))
+            return false;
+        server.clearSessions(); // nothing of its stream is its own any more
+        self.disconnect();      // and it ends
+        return true;
+    };
+    quic_adapter_test::queue_stream_data(*raw, 5, 0, "okay");
+    server.poll();
+    quic_adapter_test::quic_frame_hook = nullptr;
+    EXPECT_EQ(raw->reset_stream_calls, 0) << "the stream of a session whose connection's sessions were cleared was reset";
+    EXPECT_EQ(quic_adapter_test::quic_ended.size(), 1u) << "the session that ended was not told";
+}
+
+/**
+ * @test A session whose stream closes whole under its read, then ends, does not have its stream reset
+ * @brief Huly QB-1283, review 11 (m-1): a facade of one's own feeds outside a dispatch; the session's handler flushes it,
+ *        and that send delivers its stream's whole close, then ends it. Round 11 reset the closed stream -- its close
+ *        told twice (a second synthetic close).
+ */
+TEST(QuicAdapterServer, ASessionWhoseStreamClosesWholeUnderItsReadThenEndsIsNotReset) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                      *raw = nullptr;
+    quic_adapter_test::ThrowingQuicServer server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    quic_adapter_test::quic_frame_hook = [&server, raw, armed = true](quic_adapter_test::ThrowingQuicStreamSession &self,
+                                                                      std::string const &) mutable {
+        if (!std::exchange(armed, false))
+            return false;
+        static_cast<void>(self.publish("ack!", std::size_t{4}));
+        raw->close_stream_on_send = true; // the send delivers the stream's whole close
+        static_cast<void>(server.flush_stream_session(self));
+        raw->close_stream_on_send = false;
+        self.disconnect();
+        return true;
+    };
+    const qb::io::async::quic::event::stream_data ev{5, 0, "okay", false};
+    static_cast<void>(server.admit(ev)); // as a facade of one's own: outside any dispatch
+    quic_adapter_test::quic_frame_hook = nullptr;
+    EXPECT_EQ(raw->sent_stream_bytes, 4u) << "the case proves nothing: the flush did not send";
+    EXPECT_EQ(raw->reset_stream_calls, 0) << "a stream that closed whole under its session's read was reset";
+}
+
+/**
+ * @test What a handler throws under a settlement made outside any call goes on from it
+ * @brief Huly QB-1283, review 11 (d1): the settlement opened no call of the endpoint: its reset was the outermost call,
+ *        which let the close's handler's exception go on into the settlement, whose catch took it for the reset's own
+ *        failure -- logged as an allocation that failed, the exception lost. The settlement is one call: it goes on.
+ */
+TEST(QuicAdapterServer, WhatAHandlerThrowsUnderASettlementMadeOutsideAnyCallGoesOnFromIt) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                      *raw = nullptr;
+    quic_adapter_test::SettlingQuicServer server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    quic_adapter_test::queue_stream_data(*raw, 5, 0, "okay");
+    server.poll();
+    server.unregisterSession(5, 0); // nobody else holds it: it dies, its stream left unended
+    server.throw_on_close = true;   // the reset's close: its handler throws
+    EXPECT_THROW(server.settle(), std::runtime_error) << "what the close's handler threw under the settlement was swallowed";
+    EXPECT_EQ(raw->reset_stream_calls, 1);
+    EXPECT_EQ(server.taken_out_count(), 0u);
+}
+
+/**
+ * @test What a batch holds after a client's close is not dispatched into the connection its close handler opened
+ * @brief Huly QB-1283, review 11 (d2): only a failure of the transport stopped the batch; a close the backend reported --
+ *        an idle timeout, the peer's CONNECTION_CLOSE -- whose handler connected again let the rest of the old batch into
+ *        the new connection's registry (connection 0 again, stream ids starting again).
+ */
+TEST(QuicAdapterConnector, WhatABatchHoldsAfterItsCloseIsNotDispatchedIntoTheConnectionItsCloseOpened) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                             *raw = nullptr;
+    quic_adapter_test::ReconnectingQuicConnector client{make_fake(raw)};
+    ASSERT_TRUE(client.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+    quic_adapter_test::queue_stream_data(*raw, 0, 1, "okay");
+    raw->queued_events.push_back({qb::io::quic::backend_event::kind::connection_closed, 0, 0, 0, "bye", {}});
+    quic_adapter_test::queue_stream_data(*raw, 0, 5, "okay"); // the same batch: reported before the close was told
+    client.poll();
+    ASSERT_TRUE(client.reconnected) << "the close handler did not connect again: the case proves nothing";
+    EXPECT_EQ(client.stream_session(0, 5), nullptr) << "the closed connection's batch was dispatched into the new one";
+}
+
+/**
+ * @test What a refused stream carried is not given back to the connection a reconnect opened under its reset
+ * @brief Huly QB-1283, review 11 (d2): the refusal's reset failed the transport -- its own packet drain -- and the close's
+ *        handler connected again; the credit that follows the reset then went to connection 0, the new one: its window
+ *        grew by the old stream's bytes. A credit is taken against the transport the operation began on.
+ */
+TEST(QuicAdapterConnector, WhatARefusedStreamCarriedIsNotGivenBackToTheConnectionAReconnectOpened) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                             *raw = nullptr;
+    quic_adapter_test::ReconnectingQuicConnector client{make_fake(raw)};
+    ASSERT_TRUE(client.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+    client.hook_throws_for = 1; // the stream is refused: reset, then what it carried given back
+    client.throw_once      = true;
+    client.before_hook     = [raw] {
+        raw->queued_packets.push_back(quic_adapter_held_test::oversized_packet(*raw));
+    };
+    quic_adapter_test::queue_stream_data(*raw, 0, 1, "okay");
+    client.poll();
+    ASSERT_TRUE(client.reconnected) << "the reset's drain did not fail the transport: the case proves nothing";
+    EXPECT_EQ(raw->reset_stream_calls, 1);
+    EXPECT_EQ(raw->extended_bytes, 0u) << "the old stream's bytes were given back to the new connection";
+}
+
+/**
+ * @test What a session the read ends still held is given back after the stream's reset or stop, never before
+ * @brief Huly QB-1283, review 11 (d3): a taken-out session dropped unended, and a session with no server disposed of after
+ *        its FIN, are found at their stream's next data: what their input held was given back before the facade reset
+ *        or stopped the stream, a credit for a stream about to end. It is given back after, with what the data carried.
+ */
+TEST(QuicAdapterServer, WhatASessionTheReadEndsHeldIsGivenBackAfterItsStreamsResetOrStop) {
+    for (const bool finished : {false, true}) {
+        SCOPED_TRACE(finished ? "disposed of after its FIN: stopped" : "taken out and dropped: reset");
+        quic_adapter_test::reset_quic_witnesses();
+        FakeQuicBackend                      *raw = nullptr;
+        quic_adapter_test::ThrowingQuicServer server{make_fake(raw)};
+        ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+        raw->reset_reports_close = false;                           // the order read below: nothing after it
+        quic_adapter_test::queue_stream_data(*raw, 5, 0, "okayab"); // its frame read, two bytes left in its input
+        server.poll();
+        auto held = server.session_handle(5, 0);
+        ASSERT_NE(held, nullptr);
+        if (finished) {
+            ASSERT_TRUE(server.finish_stream_session(5, 0)); // its FIN left
+            held->dispose();                                 // no server: the registry is not told
+        } else {
+            server.unregisterSession(5, 0);
+        }
+        held.reset();
+        const auto before = raw->call_log.size();
+        const auto given  = raw->extended_bytes;
+        quic_adapter_test::queue_stream_data(*raw, 5, 0, "more");
+        server.poll();
+        EXPECT_EQ(raw->call_log.substr(before), finished ? "sc" : "rc") << "what the session held was given back before its stream ended";
+        EXPECT_EQ(raw->extended_bytes - given, 2u + 4u) << "what it held, and what came, was not given back once";
+    }
+}
+
+/**
+ * @test A settlement whose reset fails settles the others, and the call around it goes on
+ * @brief Huly QB-1283, review 10 (detail 11): round 10 settled at the start of the next stream event, and a reset that
+ *        threw there went on from the middle of that event's own work -- the event lost, the other streams left
+ *        unsettled. Each stream's settlement is contained (logged), the others settled, the event served.
+ */
+TEST(QuicAdapterServer, ASettlementWhoseResetFailsSettlesTheOthersAndTheEventIsServed) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                      *raw = nullptr;
+    quic_adapter_test::ThrowingQuicServer server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    quic_adapter_test::queue_stream_data(*raw, 5, 0, "okay");
+    quic_adapter_test::queue_stream_data(*raw, 5, 4, "okay");
+    server.poll();
+    server.unregisterSession(5, 0); // nobody else holds them: both die, two streams left unended
+    server.unregisterSession(5, 4);
+    raw->throw_on_next_reset = true;
+    quic_adapter_test::queue_stream_data(*raw, 5, 8, "next"); // an event of another stream
+    EXPECT_NO_THROW(server.poll()) << "a reset that failed in the settlement went on from it";
+    EXPECT_EQ(raw->reset_stream_calls, 2) << "the settlement stopped at the reset that failed";
+    EXPECT_EQ(server.taken_out_count(), 0u);
+    EXPECT_NE(server.stream_session(5, 8), nullptr) << "the event the settlement ran beside was lost";
+}
+
+/**
+ * @test A refused send whose stream's credit then fails still has its stream reset
+ * @brief Huly QB-1283, review 10 (detail 4): a refused send's settlement gave back what the session held before it reset
+ *        the stream; a credit that threw there left the stream remembered as reset and never reset. The reset comes
+ *        first.
+ */
+TEST(QuicAdapterServer, ARefusedSendWhoseCreditFailsStillHasItsStreamReset) {
+    quic_adapter_test::reset_quic_witnesses();
+#ifdef QB_WITH_LOGGING
+    qb::io::test::own_log log; // the credit's failure is said, as the settlement's (review 29, m1)
+#endif
+    FakeQuicBackend                      *raw = nullptr;
+    quic_adapter_test::ThrowingQuicServer server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    quic_adapter_test::queue_stream_data(*raw, 5, 0, "okayab"); // two bytes left in its input: owed at its end
+    server.poll();
+    auto *const session = server.stream_session(5, 0);
+    ASSERT_NE(session, nullptr);
+    ASSERT_NE(session->publish("more", std::size_t{4}), nullptr);
+    raw->throw_on_data_send   = true; // the backend refuses the chunk
+    raw->throw_on_next_credit = true; // and the credit after it
+    EXPECT_THROW(static_cast<void>(server.flush_stream_session(*session)), std::runtime_error);
+    EXPECT_EQ(raw->reset_stream_calls, 1) << "the refused send's stream was left open behind a credit that failed";
+#ifdef QB_WITH_LOGGING
+    auto const text = log.drained();
+    EXPECT_NE(text.find("[qb-io] a QUIC stream's settlement after its refused send threw: the fake backend refused the credit -- "
+                        "contained, the first failure goes on"),
+              std::string::npos)
+        << text;
+#endif
+}
+
+/**
+ * @test A refused send whose stream's reset and credit both fail says both
+ * @brief Huly QB-1283, review 29 (m1): the credit given back after an end that threw was dropped without a word -- one
+ *        frame below the settlement review 28 made say a later failure. The credit's is logged where it is dropped,
+ *        the reset's by the settlement; the refused send's failure goes on.
+ */
+TEST(QuicAdapterServer, ARefusedSendWhoseResetAndCreditBothFailSaysBoth) {
+    quic_adapter_test::reset_quic_witnesses();
+#ifdef QB_WITH_LOGGING
+    qb::io::test::own_log log;
+#endif
+    FakeQuicBackend                      *raw = nullptr;
+    quic_adapter_test::ThrowingQuicServer server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    quic_adapter_test::queue_stream_data(*raw, 5, 0, "okayab"); // two bytes left in its input: owed at its end
+    server.poll();
+    auto *const session = server.stream_session(5, 0);
+    ASSERT_NE(session, nullptr);
+    ASSERT_NE(session->publish("more", std::size_t{4}), nullptr);
+    auto const credits        = raw->extend_stream_credit_calls;
+    raw->throw_on_data_send   = true; // the backend refuses the chunk
+    raw->throw_on_next_reset  = true; // then the reset
+    raw->throw_on_next_credit = true; // and the credit given back after it
+    EXPECT_THROW(static_cast<void>(server.flush_stream_session(*session)), std::runtime_error);
+    EXPECT_EQ(raw->reset_stream_calls, 1);
+    EXPECT_EQ(raw->extend_stream_credit_calls, credits + 1) << "the credit was not given back after the reset that failed";
+#ifdef QB_WITH_LOGGING
+    auto const text = log.drained();
+    EXPECT_NE(text.find("[qb-io] a QUIC stream's credit after its end failed threw: the fake backend refused the credit -- "
+                        "contained, the end's failure goes on"),
+              std::string::npos)
+        << text;
+    EXPECT_NE(text.find("[qb-io] a QUIC stream's settlement after its refused send threw: the fake backend refused the reset -- "
+                        "contained, the first failure goes on"),
+              std::string::npos)
+        << text;
+#endif
+}
+
+// =============================================================================
+// QB-1283, REVIEW 12
+// =============================================================================
+
+namespace quic_adapter_test {
+
+/// A server that records each connection close it is told.
+class ClosingQuicServer
+    : public qb::io::async::quic::server<ClosingQuicServer, ThrowingQuicStreamSession>
+    , public ThrowingHooks<ClosingQuicServer> {
+public:
+    using server::server;
+
+    std::vector<std::uint64_t> closes;
+    int                        started = 0; ///< stream starts told
+    std::function<void()>      hook_step;   ///< run once from the creation hook, after created()
+
+    void
+    on(ThrowingQuicStreamSession &session) {
+        created(session);
+        if (hook_step)
+            std::exchange(hook_step, nullptr)();
+    }
+    void
+    on(qb::io::async::quic::event::stream_started const &) {
+        ++started;
+    }
+    void
+    on(qb::io::async::quic::event::stream_data const &ev) {
+        data(*this, ev);
+    }
+    void
+    on(qb::io::async::quic::event::connection_closed const &ev) {
+        closes.push_back(ev.connection_id);
+    }
+};
+
+/// A server whose work after each drain -- `settled()`, declared without `override`: a build without the hook compiles
+/// it and never calls it -- records what the settlement left, and sends.
+class SettledQuicServer
+    : public qb::io::async::quic::server<SettledQuicServer, ThrowingQuicStreamSession>
+    , public ThrowingHooks<SettledQuicServer> {
+public:
+    using server::server;
+
+    int         settled_calls        = 0;
+    std::size_t taken_out_at_settled = ~std::size_t{0};
+    bool        send_once            = true;
+
+    void
+    settled() {
+        ++settled_calls;
+        taken_out_at_settled = taken_out_count();
+        if (std::exchange(send_once, false)) // a send drains again, and settled() follows that drain too: once
+            send_datagram(std::string_view{"late"});
+    }
+    void
+    on(ThrowingQuicStreamSession &session) {
+        created(session);
+    }
+};
+
+/// The creation hook's step that ends the transport: its datagram's packet drain writes an oversized packet, the UDP
+/// write fails (fail_transport()), and the reconnecting connector's close handler connects again.
+inline std::function<void()>
+end_the_transport_from(ReconnectingQuicConnector &client, FakeQuicBackend &raw) {
+    return [&client, &raw] {
+        raw.queued_packets.push_back(quic_adapter_held_test::oversized_packet(raw));
+        client.send_datagram(std::string_view{"x"});
+    };
+}
+
+} // namespace quic_adapter_test
+
+/**
+ * @test A listener's close tells the close of every connection its batch carries, and its registry is cleared
+ * @brief Huly QB-1283, review 12 (M1): round 12 moved the epoch at a server's own close (`{0}`), and the drain stopped
+ *        there -- the native close() reports the listener's close first, then each connection's: none was told, and the
+ *        sessions of every connection stayed registered (their ids, which a re-listen's backend uses again). What follows
+ *        the listener's close in its batch is dropped, and a connection's close does not reopen the endpoint.
+ */
+TEST(QuicAdapterServer, AListenersCloseTellsTheCloseOfEveryConnectionItsBatchCarriesAndClearsTheRegistry) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                     *raw = nullptr;
+    quic_adapter_test::ClosingQuicServer server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    raw->queued_events.push_back({qb::io::quic::backend_event::kind::connected, 5, 0, 0, "", {}}); // told connected (review 13, d3)
+    quic_adapter_test::queue_stream_data(*raw, 5, 0, "okay");
+    server.poll();
+    ASSERT_NE(server.stream_session(5, 0), nullptr);
+    // As the native close() reports it: the listener's close first, then each connection's -- data in between.
+    raw->queued_events.push_back({qb::io::quic::backend_event::kind::connection_closed, 0, 0, 0, "listener closed", {}});
+    quic_adapter_test::queue_stream_data(*raw, 5, 4, "late");
+    raw->queued_events.push_back({qb::io::quic::backend_event::kind::connection_closed, 5, 0, 0, "connection closed", {}});
+    const auto sends_before = raw->send_stream_data_calls;
+    server.poll();
+    EXPECT_EQ(server.closes, (std::vector<std::uint64_t>{0, 5})) << "the close of a connection the listener's close ended was dropped";
+    EXPECT_EQ(server.hooks, 1) << "the data after the listener's close admitted a session (review 13, m3)";
+    EXPECT_EQ(server.received.find("late"), std::string::npos) << "the data after the listener's close was told";
+    EXPECT_EQ(raw->send_stream_data_calls, sends_before) << "a session answered the data after the listener's close";
+    EXPECT_EQ(server.session_count(), 0u) << "the closed listener's connections kept their sessions";
+    EXPECT_EQ(server.stream_session(5, 4), nullptr) << "data that followed the listener's close was dispatched";
+    EXPECT_EQ(server.current_state(), qb::io::async::quic::endpoint::state::closed) << "a connection's close reopened the listener";
+}
+
+/**
+ * @test A creation hook that ends the transport marks and resets nothing on the connection its close opened
+ * @brief Huly QB-1283, review 12 (m1, A): the hook's send failed the UDP write; the close's handler connected again; the
+ *        admission, no longer finding its session ("the hook removed it"), remembered the stream as ended and the
+ *        facade reset it -- both on connection 0, the new connection: its stream of that id was reset, and dropped.
+ */
+TEST(QuicAdapterConnector, ACreationHookThatEndsTheTransportMarksAndResetsNothingOnTheConnectionItsCloseOpened) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                             *raw = nullptr;
+    quic_adapter_test::ReconnectingQuicConnector client{make_fake(raw)};
+    ASSERT_TRUE(client.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+    raw->reset_reports_close = false; // a mark then outlives the reset, as with a backend that reports no close for it
+    client.before_hook       = quic_adapter_test::end_the_transport_from(client, *raw);
+    quic_adapter_test::queue_stream_data(*raw, 0, 1, "okay");
+    client.poll();
+    ASSERT_TRUE(client.reconnected) << "the hook's send did not end the transport: the case proves nothing";
+    EXPECT_EQ(raw->reset_stream_calls, 0) << "the old connection's stream was reset on the new one";
+    EXPECT_FALSE(client.is_ended_stream(0, 1)) << "the new connection's stream was remembered as ended";
+    quic_adapter_test::queue_stream_data(*raw, 0, 1, "more"); // the new connection's stream of the same id
+    client.poll();
+    EXPECT_NE(client.stream_session(0, 1), nullptr) << "the new connection's stream was dropped";
+}
+
+/**
+ * @test A stream session opened whose creation hook ends the transport is not refused on the connection its close opened
+ * @brief Huly QB-1283, review 12 (m1): open_stream_session() refused it -- marked and reset -- on connection 0, the new
+ *        connection, whose first stream of that id the application opens next.
+ */
+TEST(QuicAdapterConnector, AStreamSessionOpenedWhoseHookEndsTheTransportIsNotRefusedOnTheConnectionItsCloseOpened) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                             *raw = nullptr;
+    quic_adapter_test::ReconnectingQuicConnector client{make_fake(raw)};
+    ASSERT_TRUE(client.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+    raw->reset_reports_close = false;
+    client.before_hook       = quic_adapter_test::end_the_transport_from(client, *raw);
+    EXPECT_EQ(client.open_bidirectional_stream_session(), nullptr); // the fake opens bidirectional stream 0
+    ASSERT_TRUE(client.reconnected) << "the hook's send did not end the transport: the case proves nothing";
+    EXPECT_EQ(raw->reset_stream_calls, 0) << "the old connection's stream was reset on the new one";
+    EXPECT_FALSE(client.is_ended_stream(0, 0)) << "the new connection's stream 0 was remembered as ended";
+}
+
+/**
+ * @test What a taken-out session owed is not given back to the connection a registration's hook opened
+ * @brief Huly QB-1283, review 12 (m2): registerSession() gave back what the session taken out of the stream owed once
+ *        the new one was registered -- after its creation hook, which ended the transport and connected again.
+ */
+TEST(QuicAdapterConnector, WhatATakenOutSessionOwedIsNotGivenBackToTheConnectionARegistrationsHookOpened) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                             *raw = nullptr;
+    quic_adapter_test::ReconnectingQuicConnector client{make_fake(raw)};
+    ASSERT_TRUE(client.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+    quic_adapter_test::queue_stream_data(*raw, 0, 1, "okayab"); // two bytes left in its input: owed
+    client.poll();
+    const auto held = client.session_handle(0, 1);
+    ASSERT_NE(held, nullptr);
+    client.unregisterSession(0, 1); // taken out, its input owed
+    const auto before  = raw->extended_bytes;
+    client.before_hook = quic_adapter_test::end_the_transport_from(client, *raw);
+    static_cast<void>(client.register_stream_session(0, 1));
+    ASSERT_TRUE(client.reconnected) << "the hook's send did not end the transport: the case proves nothing";
+    EXPECT_EQ(raw->extended_bytes, before) << "what the old connection's session owed was given back to the new one";
+}
+
+/**
+ * @test What a session's end gives back is not given to the connection its on(disconnected) opened
+ * @brief Huly QB-1283, review 12 (m2): the hand-over of a session that ended with output queued disposed of it -- told
+ *        on(disconnected), whose step ended the transport and connected again -- and then gave back its input, with
+ *        what the read consumed, to connection 0: the new connection.
+ */
+TEST(QuicAdapterConnector, WhatASessionsEndGivesBackIsNotGivenToTheConnectionItsDisconnectedHandlerOpened) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                             *raw = nullptr;
+    quic_adapter_test::ReconnectingQuicConnector client{make_fake(raw)};
+    ASSERT_TRUE(client.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+    auto ending                        = quic_adapter_test::end_the_transport_from(client, *raw);
+    quic_adapter_test::quic_frame_hook = [](quic_adapter_test::ThrowingQuicStreamSession &session, std::string const &) {
+        session.publish("xxxx", std::size_t{4}); // output queued
+        session.disconnect();                    // then it ends
+        return true;
+    };
+    quic_adapter_test::quic_disconnected_hook = [&ending](quic_adapter_test::ThrowingQuicStreamSession &) {
+        if (ending)
+            std::exchange(ending, nullptr)();
+    };
+    const auto before = raw->extended_bytes;
+    quic_adapter_test::queue_stream_data(*raw, 0, 1, "okayab"); // "okay" read, two bytes left in its input
+    client.poll();
+    ASSERT_TRUE(client.reconnected) << "its on(disconnected) did not end the transport: the case proves nothing";
+    EXPECT_EQ(quic_adapter_test::quic_ended.size(), 1u);
+    EXPECT_EQ(raw->extended_bytes, before) << "the old connection's bytes were given back to the new one";
+}
+
+/**
+ * @test A refused send's settlement resets nothing on the connection its session's on(disconnected) opened
+ * @brief Huly QB-1283, review 12 (m2): refused_send_ends() read the epoch after its end_session(), whose dispose told
+ *        on(disconnected): a reconnect there, and the reset and the credit went to the new connection.
+ */
+TEST(QuicAdapterConnector, ARefusedSendsSettlementResetsNothingOnTheConnectionItsSessionsDisconnectedHandlerOpened) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                             *raw = nullptr;
+    quic_adapter_test::ReconnectingQuicConnector client{make_fake(raw)};
+    ASSERT_TRUE(client.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+    auto ending                        = quic_adapter_test::end_the_transport_from(client, *raw);
+    quic_adapter_test::quic_frame_hook = [](quic_adapter_test::ThrowingQuicStreamSession &session, std::string const &) {
+        session.publish("xxxx", std::size_t{4}); // it goes on: its hand-over sends -- an ended session's output is dropped
+        return true;
+    };
+    quic_adapter_test::quic_disconnected_hook = [&ending](quic_adapter_test::ThrowingQuicStreamSession &) {
+        if (ending)
+            std::exchange(ending, nullptr)();
+    };
+    raw->throw_on_data_send = true; // the hand-over's send is refused: it ends the session, its settlement disposes of it
+    const auto before       = raw->extended_bytes;
+    quic_adapter_test::queue_stream_data(*raw, 0, 1, "okayab"); // "okay" read on the old connection, "ab" held
+    EXPECT_THROW(client.poll(), std::runtime_error);
+    ASSERT_TRUE(client.reconnected) << "its on(disconnected) did not end the transport: the case proves nothing";
+    EXPECT_EQ(raw->reset_stream_calls, 0) << "the old connection's stream was reset on the new one";
+    EXPECT_EQ(raw->extended_bytes - before, 4u) << "what the old connection's session held was given back to the new one";
+}
+
+/**
+ * @test A session that ends under its read with output queued, its connection's sessions cleared, is told its end
+ * @brief Huly QB-1283, review 12 (m4): the branch for a session whose stream is no longer its own required no output
+ *        queued; one with output fell to the hand-over, which the registry no longer offered: never disposed of, never
+ *        told its end -- and the endpoint was told the data its session ended on.
+ */
+TEST(QuicAdapterConnector, ASessionThatEndsUnderItsReadWithOutputQueuedItsSessionsClearedIsToldItsEnd) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                             *raw = nullptr;
+    quic_adapter_test::ReconnectingQuicConnector client{make_fake(raw)};
+    ASSERT_TRUE(client.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+    quic_adapter_test::quic_frame_hook = [&client](quic_adapter_test::ThrowingQuicStreamSession &session, std::string const &) {
+        session.publish("x", std::size_t{1});
+        client.clearSessions();
+        session.disconnect();
+        return true;
+    };
+    quic_adapter_test::queue_stream_data(*raw, 0, 1, "okay");
+    client.poll();
+    EXPECT_EQ(quic_adapter_test::quic_ended.size(), 1u) << "the session was never told its end";
+    EXPECT_TRUE(client.received.empty()) << "the endpoint was told the data its session ended on";
+    EXPECT_EQ(raw->reset_stream_calls, 0) << "a stream no longer its own was reset";
+}
+
+/**
+ * @test A facade's work after a drain runs after its settlement, and may send
+ * @brief Huly QB-1283, review 12 (m5): drained() is the facades' own (`final`), and after_dispatch_events() may not send
+ *        and runs before the settlement: a derived class had no hook after it. `settled()`.
+ */
+TEST(QuicAdapterServer, AFacadesWorkAfterADrainRunsAfterItsSettlementAndMaySend) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                     *raw = nullptr;
+    quic_adapter_test::SettledQuicServer server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    quic_adapter_test::queue_stream_data(*raw, 5, 0, "okay");
+    server.poll();
+    server.unregisterSession(5, 0); // nobody holds it: it dies unended, settled after the next drain
+    server.settled_calls = 0;
+    server.poll();
+    EXPECT_GE(server.settled_calls, 1) << "settled() was not called after the drain";
+    EXPECT_EQ(server.taken_out_at_settled, 0u) << "settled() ran before the settlement";
+    EXPECT_GE(raw->send_datagram_calls, 1);
+}
+
+/**
+ * @test What a read consumed of a session that ends there is given back after its stream's reset, never before
+ * @brief Huly QB-1283, review 12 (d2): round 12 gave back after the reset what the session held, but what the read
+ *        consumed went before it -- and a reset that threw then lost what the session held.
+ */
+TEST(QuicAdapterServer, WhatAReadConsumedOfASessionThatEndsThereIsGivenBackAfterItsStreamsReset) {
+    for (const bool reset_throws : {false, true}) {
+        SCOPED_TRACE(reset_throws ? "the reset throws" : "the reset goes through");
+        quic_adapter_test::reset_quic_witnesses();
+        FakeQuicBackend                      *raw = nullptr;
+        quic_adapter_test::ThrowingQuicServer server{make_fake(raw)};
+        ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+        quic_adapter_test::quic_frame_hook = [](quic_adapter_test::ThrowingQuicStreamSession &session, std::string const &) {
+            session.disconnect(); // it ends, nothing queued: the facade resets its stream
+            return true;
+        };
+        raw->throw_on_next_reset = reset_throws;
+        const auto before        = raw->call_log.size();
+        quic_adapter_test::queue_stream_data(*raw, 5, 0, "okayab"); // "okay" consumed, "ab" held
+        if (reset_throws)
+            EXPECT_THROW(server.poll(), std::runtime_error);
+        else
+            server.poll();
+        EXPECT_EQ(raw->call_log.substr(before), "rc") << "something was given back before the stream's reset";
+        EXPECT_EQ(raw->extended_bytes, 6u) << "what the read consumed and what the session held was not given back once";
+    }
+}
+
+/**
+ * @test What a read consumed of a session whose hand-over resets its stream is given back after that reset
+ * @brief Huly QB-1283, review 12 (d2): a session that ended with output queued has its stream reset by its hand-over;
+ *        what the read consumed was given back before.
+ */
+TEST(QuicAdapterServer, WhatAReadConsumedOfASessionWhoseHandOverResetsItsStreamIsGivenBackAfterThatReset) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                      *raw = nullptr;
+    quic_adapter_test::ThrowingQuicServer server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    quic_adapter_test::quic_frame_hook = [](quic_adapter_test::ThrowingQuicStreamSession &session, std::string const &) {
+        session.publish("xxxx", std::size_t{4});
+        session.disconnect();
+        return true;
+    };
+    const auto before = raw->call_log.size();
+    quic_adapter_test::queue_stream_data(*raw, 5, 0, "okay");
+    server.poll();
+    EXPECT_EQ(raw->reset_stream_calls, 1);
+    EXPECT_EQ(raw->call_log.substr(before), "rc") << "what the read consumed was given back before the hand-over's reset";
+}
+
+/**
+ * @test A backend replaced under a dispatch ends the batch it held, and the registry is cleared
+ * @brief Huly QB-1283, review 12 (m1, the second door): a close() then connect() on a fresh backend from a handler under a
+ *        dispatch -- the old backend destroyed with its queued close, never told -- left the epoch where it was: the rest
+ *        of the old batch went into the registry, and the old connection's sessions named the new one.
+ */
+TEST(QuicAdapterConnector, ABackendReplacedUnderADispatchEndsTheBatchItHeldAndTheRegistryIsCleared) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                             *raw = nullptr;
+    quic_adapter_test::ReconnectingQuicConnector client{make_fake(raw)};
+    client.reconnect = false;
+    ASSERT_TRUE(client.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+    FakeQuicBackend *fresh             = nullptr;
+    auto             next              = make_fake(fresh);
+    bool             once              = true;
+    quic_adapter_test::quic_frame_hook = [&](quic_adapter_test::ThrowingQuicStreamSession &, std::string const &) {
+        if (std::exchange(once, false)) {
+            client.close();
+            client.set_backend(std::move(next));
+            EXPECT_TRUE(client.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+        }
+        return true;
+    };
+    quic_adapter_test::queue_stream_data(*raw, 0, 1, "okay");
+    quic_adapter_test::queue_stream_data(*raw, 0, 5, "okay"); // the old connection's, after the replacement
+    client.poll();
+    ASSERT_EQ(fresh->start_client_calls, 1) << "the fresh backend was not started: the case proves nothing";
+    EXPECT_EQ(client.stream_session(0, 5), nullptr) << "the old backend's batch was dispatched into the new connection's registry";
+    EXPECT_EQ(client.stream_session(0, 1), nullptr) << "the old connection's session names the new connection";
+}
+
+/**
+ * @test A client connects again from the close handler of a connection its backend closed, without closing first
+ * @brief Huly QB-1283, review 12 (d5): a close the backend reported left the socket bound; the reconnect the book shows --
+ *        connect() from the close's handler -- failed at the bind, after the fresh backend was in.
+ */
+TEST(QuicAdapterConnector, AClientConnectsAgainFromTheCloseHandlerOfAConnectionItsBackendClosed) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                             *raw = nullptr;
+    quic_adapter_test::ReconnectingQuicConnector client{make_fake(raw)};
+    ASSERT_TRUE(client.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+    raw->queued_events.push_back({qb::io::quic::backend_event::kind::connection_closed, 0, 0, 0, "peer closed", {}});
+    client.poll();
+    EXPECT_TRUE(client.reconnected) << "the reconnect from the close's handler failed at its bind";
+    EXPECT_EQ(raw->start_client_calls, 2);
+    EXPECT_EQ(client.current_state(), qb::io::async::quic::endpoint::state::connecting);
+}
+
+/**
+ * @test Data for a session taken out of the registry stops the peer's half before it is given back
+ * @brief Huly QB-1283, review 8 (m4) and review 10 (MA-2): the stop, then the credit -- held in this order by the fake's
+ *        call log (E235 swapped them, and nothing saw it).
+ */
+TEST(QuicAdapterServer, DataForASessionTakenOutStopsThePeersHalfBeforeItIsGivenBack) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                      *raw = nullptr;
+    quic_adapter_test::ThrowingQuicServer server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    quic_adapter_test::queue_stream_data(*raw, 5, 0, "okay");
+    server.poll();
+    const auto held = server.session_handle(5, 0);
+    ASSERT_NE(held, nullptr);
+    server.unregisterSession(5, 0); // taken out: its holder keeps it
+    const auto before = raw->call_log.size();
+    quic_adapter_test::queue_stream_data(*raw, 5, 0, "more");
+    server.poll();
+    EXPECT_EQ(raw->call_log.substr(before), "sc") << "what came was given back before the peer's half was stopped";
+}
+
+/**
+ * @test A stream start whose creation hook ends the transport is not told to the endpoint
+ * @brief Huly QB-1283, review 12 (m1): the facade told `on(event::stream_started)` of the old connection's stream once
+ *        the hook had ended the transport and the close's handler had connected again -- connection 0 the new one.
+ */
+TEST(QuicAdapterConnector, AStreamStartWhoseCreationHookEndsTheTransportIsNotToldToTheEndpoint) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                             *raw = nullptr;
+    quic_adapter_test::ReconnectingQuicConnector client{make_fake(raw)};
+    ASSERT_TRUE(client.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+    client.before_hook = quic_adapter_test::end_the_transport_from(client, *raw);
+    raw->queued_events.push_back({qb::io::quic::backend_event::kind::stream_started, 0, 1, 0, "", {}}); // the server's stream
+    client.poll();
+    ASSERT_TRUE(client.reconnected) << "the hook's send did not end the transport: the case proves nothing";
+    EXPECT_EQ(client.started, 0) << "the old connection's stream start was told on the new one";
+}
+
+/**
+ * @test Data whose session's handler ended the transport is not told to the endpoint
+ * @brief Huly QB-1283, review 12 (m1): the handler's send failed the UDP write and the close's handler connected again;
+ *        the session went on, its stream cleared with its connection, and the endpoint was told the old connection's
+ *        data on the new one.
+ */
+TEST(QuicAdapterConnector, DataWhoseSessionsHandlerEndedTheTransportIsNotToldToTheEndpoint) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                             *raw = nullptr;
+    quic_adapter_test::ReconnectingQuicConnector client{make_fake(raw)};
+    ASSERT_TRUE(client.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+    auto ending                        = quic_adapter_test::end_the_transport_from(client, *raw);
+    quic_adapter_test::quic_frame_hook = [&ending](quic_adapter_test::ThrowingQuicStreamSession &, std::string const &) {
+        if (ending)
+            std::exchange(ending, nullptr)(); // the handler's send ends the transport; the session goes on
+        return true;
+    };
+    quic_adapter_test::queue_stream_data(*raw, 0, 1, "okay");
+    client.poll();
+    ASSERT_TRUE(client.reconnected) << "the handler's send did not end the transport: the case proves nothing";
+    EXPECT_TRUE(client.received.empty()) << "the old connection's data was told on the new one";
+    EXPECT_EQ(raw->reset_stream_calls, 0);
+}
+
+// =============================================================================
+// QB-1283, REVIEW 13
+// =============================================================================
+
+namespace quic_adapter_test {
+
+/// A connector whose work after each drain -- `settled()`, declared without `override` -- is counted.
+class SettledQuicConnector
+    : public qb::io::async::quic::connector<SettledQuicConnector, ThrowingQuicStreamSession>
+    , public ThrowingHooks<SettledQuicConnector> {
+public:
+    using connector::connector;
+
+    int settled_calls = 0;
+
+    void
+    settled() {
+        ++settled_calls;
+    }
+    void
+    on(ThrowingQuicStreamSession &session) {
+        created(session);
+    }
+};
+
+} // namespace quic_adapter_test
+
+/**
+ * @test Data whose hand-over ended the transport is not told to the endpoint
+ * @brief Huly QB-1283, review 13 (m1): the hand-over's send drained a packet the system refused, the transport failed and
+ *        the close's handler connected again; the hand-over said the session goes on, and the facade told the endpoint
+ *        the old connection's data on the new one.
+ */
+TEST(QuicAdapterConnector, DataWhoseHandOverEndedTheTransportIsNotToldToTheEndpoint) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                             *raw = nullptr;
+    quic_adapter_test::ReconnectingQuicConnector client{make_fake(raw)};
+    ASSERT_TRUE(client.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+    quic_adapter_test::quic_frame_hook = [raw](quic_adapter_test::ThrowingQuicStreamSession &session, std::string const &) {
+        raw->queued_packets.push_back(quic_adapter_held_test::oversized_packet(*raw)); // the hand-over's send drains it
+        session.publish("xxxx", std::size_t{4});
+        return true;
+    };
+    quic_adapter_test::queue_stream_data(*raw, 0, 1, "okay");
+    client.poll();
+    ASSERT_TRUE(client.reconnected) << "the hand-over's send did not end the transport: the case proves nothing";
+    EXPECT_TRUE(client.received.empty()) << "the old connection's data was told after its hand-over ended the transport";
+}
+
+/**
+ * @test A stream close whose handling ended the transport is not told to the endpoint
+ * @brief Huly QB-1283, review 13 (m1): the close of one half stopped a stream remembered as finished; the stop drained a
+ *        packet the system refused, the transport failed and the close's handler connected again -- and the facade told
+ *        the endpoint the old connection's stream close on the new one.
+ */
+TEST(QuicAdapterConnector, AStreamCloseWhoseHandlingEndedTheTransportIsNotToldToTheEndpoint) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                             *raw = nullptr;
+    quic_adapter_test::ReconnectingQuicConnector client{make_fake(raw)};
+    ASSERT_TRUE(client.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+    quic_adapter_test::queue_stream_data(*raw, 0, 1, "end!"); // its protocol ends it: its stream finished, remembered so
+    client.poll();
+    ASSERT_TRUE(client.is_ended_stream(0, 1)) << "the stream was not remembered as finished: the case proves nothing";
+    raw->stop_step = [raw] {
+        raw->queued_packets.push_back(quic_adapter_held_test::oversized_packet(*raw)); // the stop's drain fails the transport
+    };
+    raw->queued_events.push_back(
+        {qb::io::quic::backend_event::kind::stream_closed,
+         0,
+         1,
+         0,
+         "the peer stopped our half",
+         {},
+         qb::io::quic::disconnect_reason::none,
+         qb::io::quic::stream_close_reason::stop_sending,
+         true});
+    client.poll();
+    ASSERT_TRUE(client.reconnected) << "the stop did not end the transport: the case proves nothing";
+    EXPECT_EQ(client.stream_closes, 0) << "the old connection's stream close was told after its handling ended the transport";
+}
+
+/**
+ * @test A listener's close alone clears the sessions of every connection
+ * @brief Huly QB-1283, review 13 (m3): a backend that reports the listener's close and none of its connections' (a
+ *        failed transport) left their sessions registered unless the facade clears the whole registry at it (E283).
+ */
+TEST(QuicAdapterServer, AListenersCloseAloneClearsTheSessionsOfEveryConnection) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                     *raw = nullptr;
+    quic_adapter_test::ClosingQuicServer server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    quic_adapter_test::queue_stream_data(*raw, 5, 0, "okay");
+    server.poll();
+    ASSERT_EQ(server.session_count(), 1u);
+    raw->queued_events.push_back({qb::io::quic::backend_event::kind::connection_closed, 0, 0, 0, "listener closed", {}});
+    server.poll();
+    EXPECT_EQ(server.closes, (std::vector<std::uint64_t>{0}));
+    EXPECT_EQ(server.session_count(), 0u) << "the closed listener's connection kept its session";
+}
+
+/**
+ * @test A server's backend replaced clears the server's sessions
+ * @brief Huly QB-1283, review 13 (m4): the server facade's backend_replaced() had no witness (E305).
+ */
+TEST(QuicAdapterServer, AServersBackendReplacedClearsItsSessions) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                     *raw = nullptr;
+    quic_adapter_test::ClosingQuicServer server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    quic_adapter_test::queue_stream_data(*raw, 5, 0, "okay");
+    server.poll();
+    ASSERT_EQ(server.session_count(), 1u);
+    FakeQuicBackend *fresh = nullptr;
+    server.set_backend(make_fake(fresh));
+    EXPECT_EQ(server.session_count(), 0u) << "the old backend's connection kept its session";
+}
+
+/**
+ * @test A server whose backend reported its listener's close listens again
+ * @brief Huly QB-1283, review 13 (m4): listen()'s release of what the close left -- its socket still bound -- had no
+ *        witness (E306); connect()'s has (AClientConnectsAgainFromTheCloseHandlerOfAConnectionItsBackendClosed).
+ */
+TEST(QuicAdapterServer, AServerWhoseBackendReportedItsListenersCloseListensAgain) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                     *raw = nullptr;
+    quic_adapter_test::ClosingQuicServer server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    raw->queued_events.push_back({qb::io::quic::backend_event::kind::connection_closed, 0, 0, 0, "listener closed", {}});
+    server.poll();
+    ASSERT_EQ(server.current_state(), qb::io::async::quic::endpoint::state::closed);
+    EXPECT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", "")) << "the socket the close left bound refused the bind";
+    EXPECT_EQ(raw->start_server_calls, 2);
+}
+
+/**
+ * @test A connector's work after a drain runs
+ * @brief Huly QB-1283, review 13 (m4): the connector's settled() call had no witness (E307).
+ */
+TEST(QuicAdapterConnector, AConnectorsWorkAfterADrainRuns) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                        *raw = nullptr;
+    quic_adapter_test::SettledQuicConnector client{make_fake(raw)};
+    ASSERT_TRUE(client.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+    client.settled_calls = 0;
+    client.poll();
+    EXPECT_GE(client.settled_calls, 1) << "settled() was not called after the drain";
+}
+
+/**
+ * @test A server's stream start whose creation hook replaced the backend is not told to the endpoint
+ * @brief Huly QB-1283, review 13 (m4): a server's epoch moves when its backend is replaced -- the server facade's
+ *        stream_started guard has a witness (E302).
+ */
+TEST(QuicAdapterServer, AStreamStartWhoseCreationHookReplacedTheBackendIsNotToldToTheEndpoint) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                     *raw = nullptr;
+    quic_adapter_test::ClosingQuicServer server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    FakeQuicBackend *fresh = nullptr;
+    auto             next  = make_fake(fresh);
+    server.hook_step       = [&server, &next] {
+        server.set_backend(std::move(next));
+    };
+    raw->queued_events.push_back({qb::io::quic::backend_event::kind::stream_started, 5, 0, 0, "", {}}); // the client's stream
+    server.poll();
+    ASSERT_NE(fresh, nullptr);
+    ASSERT_EQ(server.hooks, 1) << "the creation hook did not run: the case proves nothing";
+    EXPECT_EQ(server.started, 0) << "the old backend's stream start was told after the hook replaced the backend";
+}
+
+/**
+ * @test A finish of a session of one's own taken out sends no FIN on a backend its on(eos) put in place
+ * @brief Huly QB-1283, review 13 (m4): a type of one's own carries no "stream gone", and one taken out of the registry
+ *        reads as going on: the finish's epoch is all that keeps its FIN from the new backend (E308).
+ */
+TEST(QuicAdapterServer, AFinishOfAnOwnTypesSessionTakenOutSendsNoFinOnABackendItsEosPutInPlace) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                        *raw = nullptr;
+    quic_adapter_test::OwnSessionQuicServer server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    ASSERT_NE(server.register_stream_session(5, 0), nullptr);
+    const auto held = server.session_handle(5, 0);
+    ASSERT_NE(held, nullptr);
+    server.unregisterSession(5, 0); // taken out: the application holds it
+    held->publish("data");
+    FakeQuicBackend *fresh          = nullptr;
+    auto             next           = make_fake(fresh);
+    quic_adapter_test::own_eos_hook = [&server, &next](quic_adapter_test::OwnQuicStreamSession &) {
+        if (next)
+            server.set_backend(std::move(next));
+    };
+    static_cast<void>(server.finish_stream_session(*held));
+    quic_adapter_test::own_eos_hook = nullptr;
+    ASSERT_NE(fresh, nullptr);
+    ASSERT_FALSE(next) << "its on(eos) did not replace the backend: the case proves nothing";
+    EXPECT_EQ(fresh->fin_calls, 0) << "the old stream's FIN went to the new backend";
+    EXPECT_EQ(fresh->send_stream_data_calls, 0);
+}
+
+/**
+ * @test A hand-over of a session of one's own sends nothing on a backend a handler under its send put in place
+ * @brief Huly QB-1283, review 13 (m4): a chunk the session writes under its first send's ack is handed over after it; a
+ *        type of one's own carries no "stream gone": the hand-over's epoch is all that keeps it from the new backend (E309).
+ */
+TEST(QuicAdapterServer, AHandOverOfAnOwnTypesSessionSendsNothingOnABackendAHandlerUnderItsSendPutInPlace) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                        *raw = nullptr;
+    quic_adapter_test::OwnSessionQuicServer server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    ASSERT_NE(server.register_stream_session(5, 0), nullptr);
+    const auto held = server.session_handle(5, 0);
+    ASSERT_NE(held, nullptr);
+    server.unregisterSession(5, 0);
+    held->publish("one!");
+    raw->ack_on_send_stream_data = true; // the send queues its ack: the flush's drain delivers it, under the send
+    FakeQuicBackend *fresh       = nullptr;
+    auto             next        = make_fake(fresh);
+    server.ack_step              = [&](qb::io::async::quic::event::stream_data_acked const &) {
+        if (!next)
+            return;
+        held->publish("two!"); // a second chunk, handed over after this one
+        server.set_backend(std::move(next));
+    };
+    static_cast<void>(server.flush_stream_session(*held));
+    ASSERT_NE(fresh, nullptr);
+    ASSERT_FALSE(next) << "the ack's handler did not run: the case proves nothing";
+    EXPECT_EQ(fresh->send_stream_data_calls, 0) << "the old stream's second chunk went to the new backend";
+}
+
+/**
+ * @test A connection's close after its listener's is told only for a connection told connected
+ * @brief Huly QB-1283, review 13 (d3): the listener's close dropped a connected that followed it in its batch, and the
+ *        close after it was told -- the close of a connection the application never heard of.
+ */
+TEST(QuicAdapterServer, AConnectionsCloseAfterItsListenersIsToldOnlyForAConnectionToldConnected) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                     *raw = nullptr;
+    quic_adapter_test::ClosingQuicServer server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    raw->queued_events.push_back({qb::io::quic::backend_event::kind::connected, 5, 0, 0, "", {}});
+    server.poll();
+    raw->queued_events.push_back({qb::io::quic::backend_event::kind::connection_closed, 0, 0, 0, "listener closed", {}});
+    raw->queued_events.push_back({qb::io::quic::backend_event::kind::connected, 7, 0, 0, "", {}}); // dropped after the close
+    raw->queued_events.push_back({qb::io::quic::backend_event::kind::connection_closed, 7, 0, 0, "never told connected", {}});
+    raw->queued_events.push_back({qb::io::quic::backend_event::kind::connection_closed, 5, 0, 0, "connection closed", {}});
+    server.poll();
+    EXPECT_EQ(server.closes, (std::vector<std::uint64_t>{0, 5})) << "a close was told for a connection never told connected";
+}
+
+/**
+ * @test A connect() from a close handler while the endpoint's own close() runs is refused
+ * @brief Huly QB-1283, review 13 (m2, detail 2): the close ended what it started -- end_close() closed the socket the
+ *        connect() had bound, no close ever told for it. It returns false; the program connects once close() returned.
+ */
+TEST(QuicAdapterConnector, AConnectFromACloseHandlerWhileTheEndpointsCloseRunsIsRefused) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                             *raw = nullptr;
+    quic_adapter_test::ReconnectingQuicConnector client{make_fake(raw)};
+    ASSERT_TRUE(client.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+    raw->close_like_native = true; // close() queues the connection's close: its drain tells it, and the handler connects
+    client.close();
+    ASSERT_FALSE(client.reconnect) << "the close's handler was not told: the case proves nothing";
+    EXPECT_FALSE(client.reconnected) << "a connect() under the endpoint's own close() was taken";
+    EXPECT_EQ(client.current_state(), qb::io::async::quic::endpoint::state::closed);
+    EXPECT_TRUE(client.connect(qb::io::uri{"quic://127.0.0.1:4433"})) << "the endpoint refused a connect() once close() returned";
+}
+
+// =============================================================================
+// QB-1283, REVIEW 13 (m2): A START AFTER A CLOSE BEGINS ANOTHER GENERATION
+// =============================================================================
+
+namespace quic_adapter_generation_test {
+
+using quic_adapter_test::ThrowingQuicStreamSession;
+
+/// A server that logs every connection event it is told, in order, and runs a test's step once from its data handler
+/// and once from the first close's handler armed.
+class RestartingQuicServer
+    : public qb::io::async::quic::server<RestartingQuicServer, ThrowingQuicStreamSession>
+    , public quic_adapter_test::ThrowingHooks<RestartingQuicServer> {
+public:
+    using server::server;
+
+    std::vector<std::string>                     log;               ///< "connected 5", "closed 5 <its text>", "started again"
+    std::vector<qb::io::quic::disconnect_reason> reasons;           ///< each close's reason, in order
+    std::vector<std::uint64_t>                   codes;             ///< each close's error code, in order
+    std::function<void(RestartingQuicServer &)>  data_step;         ///< run once from the data handler
+    std::function<void(RestartingQuicServer &)>  close_step;        ///< run once from the next close's handler
+    std::function<void(RestartingQuicServer &)>  settled_step;      ///< run once from the work after a drain (settled())
+    int                                          settled_depth = 0; ///< settled() calls on the stack (a drain inside one calls it again)
+
+    /// What a handler rotating its certificate does: listen again. The log says whether it did.
+    bool
+    listen_again() {
+        const bool started = listen(qb::io::uri{"quic://127.0.0.1:0"}, "", "");
+        log.push_back(started ? "started again" : "start refused");
+        return started;
+    }
+
+    void
+    on(ThrowingQuicStreamSession &session) {
+        created(session);
+    }
+    void
+    on(qb::io::async::quic::event::connected const &ev) {
+        log.push_back("connected " + std::to_string(ev.connection_id));
+    }
+    void
+    on(qb::io::async::quic::event::stream_data const &ev) {
+        data(*this, ev);
+        if (data_step)
+            std::exchange(data_step, nullptr)(*this);
+    }
+    void
+    on(qb::io::async::quic::event::connection_closed const &ev) {
+        log.push_back("closed " + std::to_string(ev.connection_id) + " " + ev.reason_phrase + (settled_depth > 0 ? " (under settled)" : ""));
+        reasons.push_back(ev.reason);
+        codes.push_back(ev.error_code);
+        if (close_step)
+            std::exchange(close_step, nullptr)(*this);
+    }
+    /// The server facade's work after each drain (`settled()`, declared without `override`, as SettledQuicServer's).
+    void
+    settled() {
+        ++settled_depth;
+        if (settled_step)
+            std::exchange(settled_step, nullptr)(*this);
+        --settled_depth;
+    }
+};
+
+/// A connector that logs what it is told, in order, and runs a test's step once from its data handler.
+class RestartingQuicConnector
+    : public qb::io::async::quic::connector<RestartingQuicConnector, ThrowingQuicStreamSession>
+    , public quic_adapter_test::ThrowingHooks<RestartingQuicConnector> {
+public:
+    using connector::connector;
+
+    std::vector<std::string>                       log;
+    std::function<void(RestartingQuicConnector &)> data_step;  ///< run once from the data handler
+    std::function<void(RestartingQuicConnector &)> close_step; ///< run once from the next close's handler
+
+    void
+    on(ThrowingQuicStreamSession &session) {
+        created(session);
+    }
+    void
+    on(qb::io::async::quic::event::connected const &ev) {
+        log.push_back("connected " + std::to_string(ev.connection_id));
+    }
+    void
+    on(qb::io::async::quic::event::stream_data const &ev) {
+        data(*this, ev);
+        log.push_back("data " + std::to_string(ev.id));
+        if (data_step)
+            std::exchange(data_step, nullptr)(*this);
+    }
+    void
+    on(qb::io::async::quic::event::stream_closed const &ev) {
+        log.push_back("stream closed " + std::to_string(ev.id));
+    }
+    void
+    on(qb::io::async::quic::event::connection_closed const &ev) {
+        log.push_back("closed " + std::to_string(ev.connection_id) + " " + ev.reason_phrase);
+        if (close_step)
+            std::exchange(close_step, nullptr)(*this);
+    }
+};
+
+inline void
+queue_close(FakeQuicBackend &backend, std::uint64_t connection_id, char const *text) {
+    backend.queued_events.push_back({qb::io::quic::backend_event::kind::connection_closed, connection_id, 0, 0, text, {}});
+}
+
+inline void
+queue_connected(FakeQuicBackend &backend, std::uint64_t connection_id) {
+    backend.queued_events.push_back({qb::io::quic::backend_event::kind::connected, connection_id, 0, 0, "h3", {}});
+}
+
+} // namespace quic_adapter_generation_test
+
+/**
+ * @test A server that listens again from a handler is told the close of each of its connections after that handler
+ * @brief Huly QB-1283, review 13 (m2): a close() under a dispatch leaves its closes to the dispatch's drain, and a
+ *        listen() from the same handler came before them. A backend replaced took them with it (no close told, and what
+ *        was built on those connections stayed); one started again told them after the listen(), as the new listener's --
+ *        its own close among them, which closed it, and the next connection dropped. Told inside the listen() instead
+ *        (round 14's first answer), they ran under the dispatch of one of those connections -- the drain's rule broken.
+ *        Each connection told connected is told closed after the handler, with the text its backend gave, before
+ *        anything of the new generation; the listener's own close is superseded by the start, and a connection never
+ *        told connected has none told.
+ */
+TEST(QuicAdapterServer, AServerThatListensAgainFromAHandlerIsToldTheCloseOfEachConnectionAfterIt) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                                   *raw = nullptr;
+    quic_adapter_generation_test::RestartingQuicServer server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    quic_adapter_generation_test::queue_connected(*raw, 5);
+    quic_adapter_generation_test::queue_connected(*raw, 6);
+    quic_adapter_test::queue_stream_data(*raw, 5, 0, "okay");
+    server.data_step = [raw](quic_adapter_generation_test::RestartingQuicServer &s) {
+        s.close(); // under the dispatch: its closes wait for the drain -- queued below as the native close() reports them
+        quic_adapter_generation_test::queue_close(*raw, 0, "listener closed");
+        quic_adapter_generation_test::queue_close(*raw, 5, "five ended");
+        quic_adapter_generation_test::queue_close(*raw, 7, "never told connected");
+        quic_adapter_generation_test::queue_close(*raw, 6, "six ended");
+        static_cast<void>(s.listen_again());
+        quic_adapter_generation_test::queue_connected(*raw, 5); // the new generation's first connection takes an old id
+    };
+    server.poll();
+    EXPECT_EQ(
+        server.log,
+        (std::vector<std::string>{"connected 5", "connected 6", "started again", "closed 5 five ended", "closed 6 six ended", "connected 5"}));
+    EXPECT_EQ(server.session_count(), 0u) << "the old connection's session went into the new generation's registry";
+    EXPECT_EQ(server.current_state(), qb::io::async::quic::endpoint::state::connected) << "an old close closed the new listener";
+}
+
+/**
+ * @test A listen() from a close handler while the endpoint's own close() runs is refused
+ * @brief Huly QB-1283, review 26 (d2): connect()'s half of the refusal (review 13, m2) had its witnesses, listen()'s none. A
+ *        server whose handler, told its listener closed under its own close(), listens again -- a certificate rotation
+ *        written in the close's handler -- is refused, nothing bound; it listens once close() returned.
+ */
+TEST(QuicAdapterServer, AListenFromACloseHandlerWhileTheEndpointsCloseRunsIsRefused) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                                   *raw = nullptr;
+    quic_adapter_generation_test::RestartingQuicServer server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    raw->close_like_native = true; // close() queues the listener's close: its drain tells it, and the handler listens
+    server.close_step      = [](quic_adapter_generation_test::RestartingQuicServer &s) {
+        static_cast<void>(s.listen_again());
+    };
+    const auto epoch = server.transport_epoch();
+    server.close();
+    ASSERT_FALSE(server.close_step) << "the close's handler was not told: the case proves nothing";
+    ASSERT_FALSE(server.log.empty());
+    EXPECT_EQ(server.log.back(), "start refused") << "a listen() under the endpoint's own close() was taken";
+    EXPECT_EQ(server.current_state(), qb::io::async::quic::endpoint::state::closed);
+    // Refused before it touches anything (review 27, d5): no generation begun, no backend started again.
+    EXPECT_EQ(server.transport_epoch(), epoch) << "the refused listen() began another generation under the close";
+    EXPECT_EQ(raw->start_server_calls, 1) << "the refused listen() started the backend";
+    EXPECT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", "")) << "the endpoint refused a listen() once close() returned";
+}
+
+/**
+ * @test A server that listens again from its listener's close is told the close of each connection that close ended
+ * @brief Huly QB-1283, review 13 (m2): the listen() from the handler of the listener's close began another generation
+ *        under the batch that carried each connection's close after the listener's, and the drain stopped there -- the
+ *        native backend's, replaced, dropped them. The start takes them from the rest of the batch: told after it, with
+ *        their own text.
+ */
+TEST(QuicAdapterServer, AServerThatListensAgainFromItsListenersCloseIsToldTheCloseOfEachConnection) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                                   *raw = nullptr;
+    quic_adapter_generation_test::RestartingQuicServer server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    quic_adapter_generation_test::queue_connected(*raw, 5);
+    quic_adapter_generation_test::queue_connected(*raw, 6);
+    server.poll();
+    quic_adapter_generation_test::queue_close(*raw, 0, "listener closed");
+    quic_adapter_generation_test::queue_close(*raw, 5, "five ended");
+    quic_adapter_generation_test::queue_close(*raw, 6, "six ended");
+    server.close_step = [](quic_adapter_generation_test::RestartingQuicServer &s) {
+        static_cast<void>(s.listen_again());
+    };
+    server.poll();
+    EXPECT_EQ(server.log,
+              (std::vector<std::string>{
+                  "connected 5", "connected 6", "closed 0 listener closed", "started again", "closed 5 five ended", "closed 6 six ended"
+              }));
+    EXPECT_EQ(server.current_state(), qb::io::async::quic::endpoint::state::listening);
+}
+
+/**
+ * @test A server whose backend reported no close of a connection is told one when it listens again
+ * @brief Huly QB-1283, review 13 (m2): every connection told connected is told closed. A backend whose listener's close
+ *        came without its connections' left them untold, and the next generation gave their ids again. The start makes
+ *        one -- the listener's close's reason and code, no text (review 14, d2) -- and, no drain on the stack, tells it
+ *        once it started (review 14, m-A): a start from its handler says false -- the endpoint listens.
+ */
+TEST(QuicAdapterServer, AServerWhoseBackendReportedNoCloseOfAConnectionIsToldOneWhenItListensAgain) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                                   *raw = nullptr;
+    quic_adapter_generation_test::RestartingQuicServer server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    quic_adapter_generation_test::queue_connected(*raw, 5);
+    server.poll();
+    raw->queued_events.push_back(
+        {qb::io::quic::backend_event::kind::connection_closed,
+         0,
+         0,
+         7,
+         "listener closed",
+         {},
+         qb::io::quic::disconnect_reason::application_close});
+    server.poll();
+    ASSERT_EQ(server.current_state(), qb::io::async::quic::endpoint::state::closed);
+    server.close_step = [raw](quic_adapter_generation_test::RestartingQuicServer &s) {
+        s.log.push_back("backend starts " + std::to_string(raw->start_server_calls));
+        static_cast<void>(s.listen_again());
+    };
+    EXPECT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    EXPECT_EQ(server.log,
+              (std::vector<std::string>{"connected 5", "closed 0 listener closed", "closed 5 ", "backend starts 2", "start refused"}));
+    ASSERT_EQ(server.reasons.size(), 2u);
+    EXPECT_EQ(server.reasons[1], qb::io::quic::disconnect_reason::application_close) << "the made close's reason is not the listener's";
+    EXPECT_EQ(server.codes[1], 7u) << "the made close's code is not the listener's (review 14, d2)";
+    EXPECT_EQ(raw->start_server_calls, 2);
+    EXPECT_EQ(server.current_state(), qb::io::async::quic::endpoint::state::listening);
+}
+
+/**
+ * @test A client that connects again from a handler after its own close is told nothing of the connection it closed
+ * @brief Huly QB-1283, review 13 (m2): its close() under a dispatch left the connection's close to the drain, and the
+ *        connect() from the same handler came before it. A backend started again told it after the connect(), as the
+ *        new connection's -- which closed it -- and the new connection's events were dropped; told inside the connect()
+ *        (round 14's first answer), qbm-http's HTTP/3 client read its own connection's close as its redial's failure.
+ *        The start supersedes the endpoint's own close, drops what else was held of the old connection, and clears the
+ *        sessions it left.
+ */
+TEST(QuicAdapterConnector, AClientThatConnectsAgainAfterItsOwnCloseIsToldNothingOfTheConnectionItClosed) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                                      *raw = nullptr;
+    quic_adapter_generation_test::RestartingQuicConnector client{make_fake(raw)};
+    ASSERT_TRUE(client.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+    quic_adapter_test::queue_stream_data(*raw, 0, 1, "okay");
+    client.data_step = [raw](quic_adapter_generation_test::RestartingQuicConnector &c) {
+        c.close(); // under the dispatch: its close waits for the drain -- queued below as the native close() reports it
+        quic_adapter_generation_test::queue_close(*raw, 0, "own close");
+        raw->queued_events.push_back(
+            {qb::io::quic::backend_event::kind::stream_closed,
+             0,
+             1,
+             0,
+             "its stream",
+             {},
+             qb::io::quic::disconnect_reason::none,
+             qb::io::quic::stream_close_reason::reset});
+        c.log.push_back(c.connect(qb::io::uri{"quic://127.0.0.1:4433"}) ? "connected again" : "connect refused");
+        quic_adapter_generation_test::queue_connected(*raw, 0);
+    };
+    client.poll();
+    EXPECT_EQ(client.log, (std::vector<std::string>{"data 1", "connected again", "connected 0"}));
+    EXPECT_EQ(client.session_count(), 0u) << "the closed connection's session went into the new connection's registry";
+    EXPECT_EQ(client.current_state(), qb::io::async::quic::endpoint::state::connected);
+}
+
+/**
+ * @test A client's close from a handler ends what its batch still carries
+ * @brief Huly QB-1283, review 13 (m2): a server's own close ended its batch (review 12, M1), a client's did not -- the
+ *        rest of the batch, the closed connection's data, was told after close() returned, and admitted a session into
+ *        the registry of an endpoint that had closed.
+ */
+TEST(QuicAdapterConnector, AClientsCloseFromAHandlerEndsWhatItsBatchStillCarries) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                                      *raw = nullptr;
+    quic_adapter_generation_test::RestartingQuicConnector client{make_fake(raw)};
+    ASSERT_TRUE(client.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+    raw->close_like_native = true; // close() queues the connection's close: the drain tells it
+    quic_adapter_test::queue_stream_data(*raw, 0, 1, "aaaa");
+    quic_adapter_test::queue_stream_data(*raw, 0, 5, "bbbb");
+    client.data_step = [](quic_adapter_generation_test::RestartingQuicConnector &c) {
+        c.close();
+    };
+    client.poll();
+    EXPECT_EQ(client.log, (std::vector<std::string>{"data 1", "closed 0 "}));
+    EXPECT_EQ(client.hooks, 1) << "the data after the endpoint's own close admitted a session";
+    EXPECT_EQ(client.received, "aaaa");
+    EXPECT_EQ(client.session_count(), 0u);
+}
+
+/**
+ * @test A failure after the backend took a DATAGRAM is not the send's refusal
+ * @brief Huly QB-1283, review 13 (m4): the send's own packet drain ran after the backend took the DATAGRAM; what it threw
+ *        left the send, which a layer reads as the backend's refusal -- a DATAGRAM that left read as refused. Held, as a
+ *        stream chunk's (review 9, m-6): it goes on from the layer's own scope.
+ */
+TEST(QuicAdapterEndpoint, AFailureAfterTheBackendTookADatagramIsNotTheSendsRefusal) {
+    FakeQuicBackend                     *raw = nullptr;
+    quic_adapter_held_test::HeldEndpoint endpoint{make_fake(raw)};
+    ASSERT_TRUE(endpoint.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+    raw->throw_on_next_packet_drain = true; // the send's own drain, once the backend took the DATAGRAM
+    {
+        qb::io::async::quic::endpoint::call_scope layer{endpoint}; // a layer with work of its own after the send
+        EXPECT_NO_THROW(endpoint.send_datagram(std::string_view{"taken"})) << "a DATAGRAM the backend took read as refused";
+        EXPECT_THROW(layer.finish(), std::runtime_error) << "what failed after the backend took it was lost";
+    }
+    EXPECT_EQ(raw->send_datagram_calls, 1);
+}
+
+/**
+ * @test A backend's own timeout failure leaves the drains after it to run
+ * @brief Huly QB-1283, review 13 (d5): what the backend's on_timeout() threw -- an allocation building its probe -- left
+ *        on(timer) at once: what the backend held was not drained, and the timer was not armed again -- nothing was
+ *        written until a datagram came. Held: the drains run, then it goes on from the call.
+ */
+TEST(QuicAdapterEndpoint, ABackendsTimeoutFailureLeavesTheDrainsAfterItToRun) {
+    FakeQuicBackend                     *raw = nullptr;
+    quic_adapter_held_test::HeldEndpoint endpoint{make_fake(raw)};
+    ASSERT_TRUE(endpoint.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+    raw->throw_on_timeout = true;
+    raw->queued_events.push_back(quic_adapter_held_test::data_event(0, 0, 'a'));
+    qb::io::async::event::timer fired{qb::io::async::listener::current.loop()};
+    EXPECT_EQ(quic_adapter_held_test::what_throws([&] { endpoint.on(fired); }), "timeout boom") << "the call did not hear it";
+    EXPECT_EQ(raw->timeout_calls, 1);
+    EXPECT_EQ(endpoint.data_dispatches, 1u) << "what the backend held was not drained after its timeout's failure";
+}
+
+/**
+ * @test A backend's own datagram failure leaves the drains after the read to run
+ * @brief Huly QB-1283, review 13 (d5): what the backend's on_udp_datagram() threw -- an allocation building the packet it
+ *        answers with -- left on(io) at once: what the backend held was not drained, the timer not armed again. Held:
+ *        the read stops there, the drains run, then it goes on from the call.
+ */
+TEST(QuicAdapterEndpoint, ABackendsDatagramFailureLeavesTheDrainsAfterTheReadToRun) {
+    FakeQuicBackend                     *raw = nullptr;
+    quic_adapter_held_test::HeldEndpoint endpoint{make_fake(raw)};
+    ASSERT_TRUE(endpoint.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+    qb::io::udp::socket peer;
+    ASSERT_TRUE(peer.init(AF_INET));
+    qb::io::endpoint to;
+    to.as_in("127.0.0.1", endpoint.local_endpoint().port());
+    const char datagram[] = "a datagram";
+    ASSERT_GT(peer.write(datagram, sizeof datagram, to), 0);
+    raw->datagram_step = [raw] { // what the backend held when its own answer failed: queued, then the failure
+        raw->queued_events.push_back(quic_adapter_held_test::data_event(0, 0, 'a'));
+        throw std::runtime_error("datagram boom");
+    };
+    qb::io::async::event::io ready{qb::io::async::listener::current.loop()};
+    ready._revents = EV_READ;
+    std::string thrown; // read until the datagram is there: a read before it finds nothing and drains nothing (review 14, d8)
+    const auto  deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    while (raw->udp_datagrams == 0 && std::chrono::steady_clock::now() < deadline) {
+        thrown = quic_adapter_held_test::what_throws([&] { endpoint.on(ready); });
+        if (raw->udp_datagrams == 0)
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    ASSERT_EQ(raw->udp_datagrams, 1) << "the endpoint read no datagram: the case proves nothing";
+    EXPECT_EQ(thrown, "datagram boom") << "the call did not hear it";
+    EXPECT_EQ(endpoint.data_dispatches, 1u) << "what the backend held was not drained after its datagram's failure";
+}
+
+/**
+ * @test A drain whose backend a handler took away still reaps
+ * @brief Huly QB-1283, review 13 (d7): the reap ran only while a backend was there -- a handler that took it away under
+ *        the drain (`set_backend(nullptr)`; a start that threw drops an endpoint's own) left what the batch closed
+ *        unreaped: qbm-http's HTTP/3 server reaps its connections there.
+ */
+TEST(QuicAdapterEndpoint, ADrainWhoseBackendAHandlerTookAwayStillReaps) {
+    FakeQuicBackend                     *raw = nullptr;
+    quic_adapter_held_test::HeldEndpoint endpoint{make_fake(raw)};
+    ASSERT_TRUE(endpoint.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+    raw->queued_events.push_back(quic_adapter_held_test::data_event(0, 0, 'a'));
+    endpoint.on_data = [](quic_adapter_held_test::HeldEndpoint &ep, qb::io::async::quic::event::stream_data const &) {
+        ep.set_backend(nullptr); // the fake goes with it
+    };
+    const auto reaps = endpoint.reaps;
+    endpoint.poll();
+    EXPECT_EQ(endpoint.data_dispatches, 1u);
+    EXPECT_EQ(endpoint.reaps, reaps + 1) << "the drain whose backend a handler took away reaped nothing";
+}
+
+// =============================================================================
+// QB-1283, REVIEW 14: THE START'S OUTCOME, THE REPLACEMENT AFTER A CLOSE, THE DRAIN'S HOOKS
+// =============================================================================
+
+/**
+ * @test A start whose told close's handler throws starts, and the exception goes on after it
+ * @brief Huly QB-1283, review 14 (m-A): listen() opened no scope before its restart, so the scope of the top-level tell
+ *        was the outermost one and its finish() threw in the middle of the start -- the socket not bound, the backend not
+ *        started, the endpoint left closed (under a dispatch the same exception was held and the start went on). The
+ *        start's own scope comes first: it starts, then the exception goes on.
+ */
+TEST(QuicAdapterServer, AStartWhoseToldClosesHandlerThrowsStartsAndTheExceptionGoesOnAfterIt) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                                   *raw = nullptr;
+    quic_adapter_generation_test::RestartingQuicServer server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    quic_adapter_generation_test::queue_connected(*raw, 5);
+    server.poll();
+    quic_adapter_generation_test::queue_close(*raw, 0, "listener closed");
+    server.poll();
+    ASSERT_EQ(server.current_state(), qb::io::async::quic::endpoint::state::closed);
+    server.close_step = [](quic_adapter_generation_test::RestartingQuicServer &) {
+        throw std::runtime_error("close handler boom");
+    };
+    EXPECT_EQ(quic_adapter_held_test::what_throws([&] { static_cast<void>(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", "")); }),
+              "close handler boom")
+        << "what the handler threw was lost";
+    EXPECT_EQ(raw->start_server_calls, 2) << "the start was cut short by what a handler it told threw";
+    EXPECT_EQ(server.current_state(), qb::io::async::quic::endpoint::state::listening);
+    EXPECT_EQ(server.log.back(), "closed 5 ");
+}
+
+/**
+ * @test A client whose start after its own close does not start is told its own close
+ * @brief Huly QB-1283, review 14 (m-C): a start supersedes the endpoint's own close -- told after it, it would read as the
+ *        start's own failure. One that returned false or threw started nothing: the close was dropped all the same, and
+ *        the application never heard its connection's end. It is told, after the start, by the drain under it.
+ */
+TEST(QuicAdapterConnector, AClientWhoseStartAfterItsOwnCloseDoesNotStartIsToldItsOwnClose) {
+    for (const bool throws : {false, true}) {
+        SCOPED_TRACE(throws ? "the backend's start throws" : "the address resolves to nothing: connect() says false");
+        quic_adapter_test::reset_quic_witnesses();
+        FakeQuicBackend                                      *raw = nullptr;
+        quic_adapter_generation_test::RestartingQuicConnector client{make_fake(raw)};
+        ASSERT_TRUE(client.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+        quic_adapter_test::queue_stream_data(*raw, 0, 1, "okay");
+        client.data_step = [raw, throws](quic_adapter_generation_test::RestartingQuicConnector &c) {
+            c.close(); // under the dispatch: its close waits for the drain -- queued below as the native close() reports it
+            quic_adapter_generation_test::queue_close(*raw, 0, "own close");
+            raw->throw_on_start = throws;
+            try {
+                c.log.push_back(c.connect(qb::io::uri{throws ? "quic://127.0.0.1:4433" : "quic://:4433"}) ? "connected again"
+                                                                                                          : "connect said false");
+            } catch (std::runtime_error const &) {
+                c.log.push_back("connect threw");
+            }
+        };
+        client.poll();
+        EXPECT_EQ(client.log, (std::vector<std::string>{"data 1", throws ? "connect threw" : "connect said false", "closed 0 own close"}));
+        EXPECT_EQ(client.current_state(), qb::io::async::quic::endpoint::state::closed);
+    }
+}
+
+/**
+ * @test A server whose start after its close throws is told its listener's close
+ * @brief Huly QB-1283, review 14 (m-C): the server's side of the same -- its listener's close, superseded by a start that
+ *        threw, was never told: the application heard nothing of its server going down.
+ */
+TEST(QuicAdapterServer, AServerWhoseStartAfterItsCloseThrowsIsToldItsListenersClose) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                                   *raw = nullptr;
+    quic_adapter_generation_test::RestartingQuicServer server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    quic_adapter_generation_test::queue_connected(*raw, 5);
+    quic_adapter_test::queue_stream_data(*raw, 5, 0, "okay");
+    server.data_step = [raw](quic_adapter_generation_test::RestartingQuicServer &s) {
+        s.close();
+        quic_adapter_generation_test::queue_close(*raw, 0, "listener closed");
+        quic_adapter_generation_test::queue_close(*raw, 5, "five ended");
+        raw->throw_on_start = true;
+        try {
+            static_cast<void>(s.listen_again());
+        } catch (std::runtime_error const &) {
+            s.log.push_back("listen threw");
+        }
+    };
+    server.poll();
+    EXPECT_EQ(server.log, (std::vector<std::string>{"connected 5", "listen threw", "closed 0 listener closed", "closed 5 five ended"}));
+    EXPECT_EQ(server.current_state(), qb::io::async::quic::endpoint::state::closed);
+}
+
+/**
+ * @test A server that replaces its backend after its close is told the close of each connection
+ * @brief Huly QB-1283, review 14 (m-E): the documented remedy -- close() the endpoint, then set_backend() -- did not hold
+ *        under a dispatch: close() left its closes in the backend, and set_backend() from the same handler destroyed them;
+ *        qbm-http's HTTP/3 server kept the old connections under ids the next backend gives again. A replacement after a
+ *        close takes them out as a start does: each connection's close is told, the listener's own goes with it.
+ */
+TEST(QuicAdapterServer, AServerThatReplacesItsBackendAfterItsCloseIsToldTheCloseOfEachConnection) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                                   *raw = nullptr;
+    quic_adapter_generation_test::RestartingQuicServer server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    quic_adapter_generation_test::queue_connected(*raw, 5);
+    quic_adapter_generation_test::queue_connected(*raw, 6);
+    quic_adapter_test::queue_stream_data(*raw, 5, 0, "okay");
+    FakeQuicBackend *next = nullptr;
+    server.data_step      = [raw, &next](quic_adapter_generation_test::RestartingQuicServer &s) {
+        s.close();
+        quic_adapter_generation_test::queue_close(*raw, 0, "listener closed");
+        quic_adapter_generation_test::queue_close(*raw, 5, "five ended");
+        quic_adapter_generation_test::queue_close(*raw, 6, "six ended");
+        s.set_backend(make_fake(next)); // the old backend, and what it held, goes
+        static_cast<void>(s.listen_again());
+    };
+    server.poll();
+    ASSERT_NE(next, nullptr);
+    EXPECT_EQ(server.log,
+              (std::vector<std::string>{"connected 5", "connected 6", "started again", "closed 5 five ended", "closed 6 six ended"}));
+    EXPECT_EQ(next->start_server_calls, 1);
+    EXPECT_EQ(server.session_count(), 0u);
+}
+
+/**
+ * @test A server that listens again from its work after a drain is told the closes after that work
+ * @brief Huly QB-1283, review 14 (d1): "the top level" was read as "no batch being told" -- false during the drain's reap and
+ *        its work after it (settled()): a start from there told the closes it kept inline, under the handler that
+ *        started again, and ran the reap and settled() again inside it. The drain passes again after that work.
+ */
+TEST(QuicAdapterServer, AServerThatListensAgainFromItsWorkAfterADrainIsToldTheClosesAfterThatWork) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                                   *raw = nullptr;
+    quic_adapter_generation_test::RestartingQuicServer server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    quic_adapter_generation_test::queue_connected(*raw, 5);
+    quic_adapter_generation_test::queue_connected(*raw, 6);
+    server.poll();
+    server.settled_step = [raw](quic_adapter_generation_test::RestartingQuicServer &s) {
+        s.close();
+        quic_adapter_generation_test::queue_close(*raw, 0, "listener closed");
+        quic_adapter_generation_test::queue_close(*raw, 5, "five ended");
+        quic_adapter_generation_test::queue_close(*raw, 6, "six ended");
+        static_cast<void>(s.listen_again());
+    };
+    server.poll();
+    EXPECT_EQ(server.log,
+              (std::vector<std::string>{"connected 5", "connected 6", "started again", "closed 5 five ended", "closed 6 six ended"}))
+        << "a close was told under the work after the drain that started again";
+    EXPECT_EQ(server.current_state(), qb::io::async::quic::endpoint::state::listening);
+}
+
+/**
+ * @test A close the backend reported twice is told once, and the closes a start takes out are told as they came
+ * @brief Huly QB-1283, review 14 (d5): the take-out's two rules had no witness -- a connection's close found both in the
+ *        rest of the drain's batch and in what the backend still holds is told once (the first; the take-out reserves
+ *        one slot per connection), and the batch's rest, older, is told before what the backend still holds.
+ */
+TEST(QuicAdapterServer, ACloseTakenOutTwiceIsToldOnceAndTheClosesTakenOutAreToldAsTheyCame) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                                   *raw = nullptr;
+    quic_adapter_generation_test::RestartingQuicServer server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    quic_adapter_generation_test::queue_connected(*raw, 5);
+    quic_adapter_generation_test::queue_connected(*raw, 6);
+    server.poll();
+    quic_adapter_generation_test::queue_close(*raw, 0, "listener closed");
+    quic_adapter_generation_test::queue_close(*raw, 6, "six from the batch");
+    server.close_step = [raw](quic_adapter_generation_test::RestartingQuicServer &s) {
+        quic_adapter_generation_test::queue_close(*raw, 5, "five held"); // what the backend still holds: after the batch's rest
+        quic_adapter_generation_test::queue_close(*raw, 6, "six held");  // reported a second time
+        static_cast<void>(s.listen_again());
+    };
+    server.poll();
+    EXPECT_EQ(server.log,
+              (std::vector<std::string>{
+                  "connected 5", "connected 6", "closed 0 listener closed", "started again", "closed 6 six from the batch", "closed 5 five held"
+              }));
+}
+
+/**
+ * @test A close sends the CONNECTION_CLOSE it left behind the write budget
+ * @brief Huly QB-1283, review 14 (d4, as running round 15 found it): close() wrote what its first write could take and
+ *        closed the socket with the rest -- its CONNECTION_CLOSE behind the budget (or an EAGAIN) dropped: the peer learnt
+ *        of the end only by its idle timeout, and a server's close, which writes one to every connection, dropped all
+ *        that its first write did not take. The end of the close writes it once more.
+ */
+TEST(QuicAdapterConnector, ACloseSendsTheConnectionCloseItLeftBehindTheWriteBudget) {
+    quic_adapter_test::reset_quic_witnesses();
+    qb::io::udp::socket peer;
+    ASSERT_TRUE(peer.init(AF_INET));
+    ASSERT_EQ(peer.bind_v4(0, "127.0.0.1"), 0);
+    ASSERT_EQ(peer.set_nonblocking(true), 0);
+    const auto                                            uri = "quic://127.0.0.1:" + std::to_string(peer.local_endpoint().port());
+    FakeQuicBackend                                      *raw = nullptr;
+    quic_adapter_generation_test::RestartingQuicConnector client{make_fake(raw)};
+    auto                                                  settings = client.settings();
+    settings.udp_tx_batch_size                                     = 1; // one datagram a write: the close's waits behind the first
+    client.set_settings(settings);
+    ASSERT_TRUE(client.connect(qb::io::uri{uri}));
+    qb::io::quic::packet first;
+    first.remote = raw->last_remote;
+    first.local  = raw->last_local;
+    first.payload.assign(16, std::byte{'d'});
+    raw->queued_packets.push_back(std::move(first));
+    raw->close_like_native = true; // close() queues its CONNECTION_CLOSE ('c') after it
+    client.close();
+    std::vector<char> received;
+    const auto        deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    while (received.size() < 2 && std::chrono::steady_clock::now() < deadline) {
+        std::array<char, 64> buffer{};
+        qb::io::endpoint     from;
+        if (peer.read(buffer.data(), buffer.size(), from) > 0)
+            received.push_back(buffer[0]);
+        else
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    EXPECT_EQ(received, (std::vector<char>{'d', 'c'})) << "the CONNECTION_CLOSE the close left unsent was dropped";
+}
+
+/**
+ * @test A reconnect from the handler of a close the backend reported sends what that close left unsent
+ * @brief Huly QB-1283, review 14 (d4): a close the backend reported leaves its socket to the next start, with what the
+ *        write budget held back -- the start's release cleared it unsent. It writes it once more first.
+ */
+TEST(QuicAdapterConnector, AReconnectFromAReportedClosesHandlerSendsWhatThatCloseLeftUnsent) {
+    quic_adapter_test::reset_quic_witnesses();
+    qb::io::udp::socket peer;
+    ASSERT_TRUE(peer.init(AF_INET));
+    ASSERT_EQ(peer.bind_v4(0, "127.0.0.1"), 0);
+    ASSERT_EQ(peer.set_nonblocking(true), 0);
+    FakeQuicBackend                             *raw = nullptr;
+    quic_adapter_test::ReconnectingQuicConnector client{make_fake(raw)}; // its close's handler connects again
+    auto                                         settings = client.settings();
+    settings.udp_tx_batch_size                            = 1;
+    client.set_settings(settings);
+    ASSERT_TRUE(client.connect(qb::io::uri{"quic://127.0.0.1:" + std::to_string(peer.local_endpoint().port())}));
+    const auto closing_port = client.local_endpoint().port(); // the socket the close leaves bound
+    for (const char byte : {'d', 'c'}) {                      // a packet, then the CONNECTION_CLOSE the budget holds back
+        qb::io::quic::packet packet;
+        packet.remote = raw->last_remote;
+        packet.local  = raw->last_local;
+        packet.payload.assign(16, static_cast<std::byte>(byte));
+        raw->queued_packets.push_back(std::move(packet));
+    }
+    raw->queued_events.push_back(
+        {qb::io::quic::backend_event::kind::connection_closed,
+         0,
+         0,
+         0,
+         "closed by the peer",
+         {},
+         qb::io::quic::disconnect_reason::application_close});
+    client.poll();
+    ASSERT_TRUE(client.reconnected) << "the close's handler did not connect again: the case proves nothing";
+    std::vector<char>          received;
+    std::vector<std::uint16_t> from_ports;
+    const auto                 deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    while (received.size() < 2 && std::chrono::steady_clock::now() < deadline) {
+        std::array<char, 64> buffer{};
+        qb::io::endpoint     from;
+        if (peer.read(buffer.data(), buffer.size(), from) > 0) {
+            received.push_back(buffer[0]);
+            from_ports.push_back(from.port());
+        } else
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    // From the close's own socket, before the release closes it: kept queued, the next connection's first flush sent it
+    // from its own socket -- the peer's connection never heard of that address (Huly QB-1283, review 21: E337 missed).
+    EXPECT_EQ(from_ports, (std::vector<std::uint16_t>{closing_port, closing_port}))
+        << "what the close left unsent went out from the next connection's socket";
+    EXPECT_EQ(received, (std::vector<char>{'d', 'c'})) << "what the reported close left unsent was cleared by the reconnect";
+}
+
+/**
+ * @test A connector that listened, then connects, is told the old connections' closes before its new connection's failure
+ * @brief Huly QB-1283, review 14 (d9): fail_transport() told its close at once, and the closes the start kept of the
+ *        generation before waited for the drain: the new connection's close came first.
+ */
+TEST(QuicAdapterConnector, AConnectorThatListenedIsToldTheOldClosesBeforeItsNewConnectionsFailure) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                                      *raw = nullptr;
+    quic_adapter_generation_test::RestartingQuicConnector client{make_fake(raw)};
+    ASSERT_TRUE(client.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    quic_adapter_generation_test::queue_connected(*raw, 5);
+    quic_adapter_test::queue_stream_data(*raw, 5, 0, "okay");
+    client.data_step = [raw](quic_adapter_generation_test::RestartingQuicConnector &c) {
+        c.close();
+        quic_adapter_generation_test::queue_close(*raw, 5, "five ended");
+        raw->fail_next_start_flush = true; // the connect's first flush: a datagram the system refuses
+        static_cast<void>(c.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+        c.log.push_back("connect returned");
+    };
+    client.poll();
+    ASSERT_EQ(client.log.size(), 5u);
+    EXPECT_EQ(client.log[2], "connect returned") << "a close was told under the handler that connected (review 15, 2)";
+    EXPECT_EQ(client.log[3], "closed 5 five ended") << "the new connection's close was told before the old ones";
+    EXPECT_EQ(client.log[4].rfind("closed 0 ", 0), 0u) << client.log[4];
+}
+
+// =============================================================================
+// QB-1283, REVIEW 15: A START THAT STARTS AFTER ONE THAT DID NOT, A FAILED TRANSPORT BEHIND KEPT CLOSES, THE CATCH PATH,
+// THE FINAL WRITE, A DRAIN UNDER A DRAIN'S HOOK
+// =============================================================================
+
+/**
+ * @test A client whose failed start is followed by one that starts is told nothing of its old connection
+ * @brief Huly QB-1283, review 15 (1): a start that did not start queued the endpoint's own close to tell, and a start that
+ *        then started from the same handler -- a fallback address -- left it queued: the old connection's close was told
+ *        on the new one, which the facade then cleared. A backend start that returns supersedes it.
+ */
+TEST(QuicAdapterConnector, AClientWhoseFailedStartIsFollowedByOneThatStartsIsToldNothingOfItsOldConnection) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                                      *raw = nullptr;
+    quic_adapter_generation_test::RestartingQuicConnector client{make_fake(raw)};
+    ASSERT_TRUE(client.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+    quic_adapter_test::queue_stream_data(*raw, 0, 1, "okay");
+    client.data_step = [raw](quic_adapter_generation_test::RestartingQuicConnector &c) {
+        c.close();
+        quic_adapter_generation_test::queue_close(*raw, 0, "own close");
+        c.log.push_back(c.connect(qb::io::uri{"quic://:4433"}) ? "primary connected" : "primary said false");
+        c.log.push_back(c.connect(qb::io::uri{"quic://127.0.0.1:4433"}) ? "fallback connected" : "fallback said false");
+    };
+    client.poll();
+    EXPECT_EQ(client.log, (std::vector<std::string>{"data 1", "primary said false", "fallback connected"}))
+        << "the old connection's close was told on the connection the fallback started";
+    EXPECT_EQ(client.current_state(), qb::io::async::quic::endpoint::state::connecting);
+}
+
+/**
+ * @test A server whose failed start is followed by one that starts is told its connections' closes, not its listener's
+ * @brief Huly QB-1283, review 15 (1): the server's side -- `if (!listen(a)) listen(b)`: the listener's close of the old
+ *        generation, queued by the first, was told after the second had started.
+ */
+TEST(QuicAdapterServer, AServerWhoseFailedStartIsFollowedByOneThatStartsIsToldItsConnectionsClosesOnly) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                                   *raw = nullptr;
+    quic_adapter_generation_test::RestartingQuicServer server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    quic_adapter_generation_test::queue_connected(*raw, 5);
+    quic_adapter_test::queue_stream_data(*raw, 5, 0, "okay");
+    server.data_step = [raw](quic_adapter_generation_test::RestartingQuicServer &s) {
+        s.close();
+        quic_adapter_generation_test::queue_close(*raw, 0, "listener closed");
+        quic_adapter_generation_test::queue_close(*raw, 5, "five ended");
+        raw->throw_on_start = true;
+        try {
+            static_cast<void>(s.listen_again());
+        } catch (std::runtime_error const &) {
+            s.log.push_back("listen threw");
+        }
+        static_cast<void>(s.listen_again());
+    };
+    server.poll();
+    EXPECT_EQ(server.log, (std::vector<std::string>{"connected 5", "listen threw", "started again", "closed 5 five ended"}));
+    EXPECT_EQ(server.current_state(), qb::io::async::quic::endpoint::state::listening);
+}
+
+/**
+ * @test A start from the handler of a kept close is not told the close of the attempt before it
+ * @brief Huly QB-1283, review 15 (2): a connector that listened, then connected, and whose first flush failed: the kept
+ *        closes were told inside fail_transport(), nested, then the attempt's own close -- after a start a kept close's
+ *        handler had made, on the connection that start opened. The failure's close now follows the kept ones, as the
+ *        endpoint's own: the start from their handler supersedes it.
+ */
+TEST(QuicAdapterConnector, AStartFromAKeptClosesHandlerIsNotToldTheCloseOfTheAttemptBeforeIt) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                                      *raw = nullptr;
+    quic_adapter_generation_test::RestartingQuicConnector client{make_fake(raw)};
+    ASSERT_TRUE(client.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    quic_adapter_generation_test::queue_connected(*raw, 5);
+    quic_adapter_test::queue_stream_data(*raw, 5, 0, "okay");
+    client.data_step = [raw](quic_adapter_generation_test::RestartingQuicConnector &c) {
+        c.close();
+        quic_adapter_generation_test::queue_close(*raw, 5, "five ended");
+        raw->fail_next_start_flush = true; // the connect's first flush: a datagram the system refuses
+        static_cast<void>(c.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+    };
+    client.close_step = [](quic_adapter_generation_test::RestartingQuicConnector &c) {
+        c.log.push_back(c.connect(qb::io::uri{"quic://127.0.0.1:4433"}) ? "connected again" : "connect said false");
+    };
+    client.poll();
+    EXPECT_EQ(client.log, (std::vector<std::string>{"connected 5", "data 0", "closed 5 five ended", "connected again"}))
+        << "the failed attempt's close was told after the start that followed it";
+    EXPECT_EQ(client.current_state(), qb::io::async::quic::endpoint::state::connecting);
+}
+
+/**
+ * @test A start whose backend throws, and a told close's handler too, lets the start's own exception go on
+ * @brief Huly QB-1283, review 15 (3): without the start's own scope first, the scope of the tell after a start that threw
+ *        was the outermost one; inside the catch handler `std::uncaught_exceptions()` is 0, and its finish() threw the
+ *        handler's exception in place of the start's -- one exception goes on: the call's own.
+ */
+TEST(QuicAdapterServer, AStartWhoseBackendThrowsAndAToldClosesHandlerTooLetsTheStartsOwnExceptionGoOn) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                                   *raw = nullptr;
+    quic_adapter_generation_test::RestartingQuicServer server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    quic_adapter_generation_test::queue_connected(*raw, 5);
+    server.poll();
+    quic_adapter_generation_test::queue_close(*raw, 0, "listener closed");
+    server.poll();
+    ASSERT_EQ(server.current_state(), qb::io::async::quic::endpoint::state::closed);
+    server.close_step = [](quic_adapter_generation_test::RestartingQuicServer &) {
+        throw std::runtime_error("close handler boom");
+    };
+    raw->throw_on_start = true;
+    EXPECT_EQ(quic_adapter_held_test::what_throws([&] { static_cast<void>(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", "")); }),
+              "start boom")
+        << "a handler's exception went on in place of the start's";
+    EXPECT_EQ(server.log.back(), "closed 5 ") << "the made close was not told";
+}
+
+/**
+ * @test A connect whose backend throws, and a told close's handler too, lets the connect's own exception go on
+ * @brief Huly QB-1283, review 15 (3): the same of connect() -- a connector that listened, then connects (E142).
+ */
+TEST(QuicAdapterConnector, AConnectWhoseBackendThrowsAndAToldClosesHandlerTooLetsTheConnectsOwnExceptionGoOn) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                                      *raw = nullptr;
+    quic_adapter_generation_test::RestartingQuicConnector client{make_fake(raw)};
+    ASSERT_TRUE(client.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    quic_adapter_generation_test::queue_connected(*raw, 5);
+    client.poll();
+    quic_adapter_generation_test::queue_close(*raw, 0, "listener closed");
+    client.poll();
+    ASSERT_EQ(client.current_state(), qb::io::async::quic::endpoint::state::closed);
+    client.close_step = [](quic_adapter_generation_test::RestartingQuicConnector &) {
+        throw std::runtime_error("close handler boom");
+    };
+    raw->throw_on_start = true;
+    EXPECT_EQ(quic_adapter_held_test::what_throws([&] { static_cast<void>(client.connect(qb::io::uri{"quic://127.0.0.1:4433"})); }),
+              "start boom")
+        << "a handler's exception went on in place of the connect's";
+}
+
+/**
+ * @test A server's close writes the CONNECTION_CLOSE of every peer past one that refused its own
+ * @brief Huly QB-1283, review 15 (4): the close's last write stopped at the first error of any kind -- one peer's refusal
+ *        (EHOSTUNREACH, a firewall's EPERM, EMSGSIZE) dropped the CONNECTION_CLOSE of every peer after it, where the
+ *        server's own flush drops that one datagram and goes on.
+ */
+TEST(QuicAdapterServer, AServersCloseWritesTheConnectionCloseOfEveryPeerPastOneThatRefusedItsOwn) {
+    quic_adapter_test::reset_quic_witnesses();
+    std::array<qb::io::udp::socket, 2> peers;
+    for (auto &peer : peers) {
+        ASSERT_TRUE(peer.init(AF_INET));
+        ASSERT_EQ(peer.bind_v4(0, "127.0.0.1"), 0);
+        ASSERT_EQ(peer.set_nonblocking(true), 0);
+    }
+    FakeQuicBackend                                   *raw = nullptr;
+    quic_adapter_generation_test::RestartingQuicServer server{make_fake(raw)};
+    auto                                               settings = server.settings();
+    settings.udp_tx_batch_size                                  = 1; // the close's own flush writes one: the rest is the last write's
+    server.set_settings(settings);
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    const auto to = [](qb::io::udp::socket const &peer) {
+        qb::io::endpoint at;
+        at.as_in("127.0.0.1", peer.local_endpoint().port());
+        return at;
+    };
+    const auto packet = [&](qb::io::udp::socket const &peer, std::size_t size, char byte) {
+        qb::io::quic::packet pkt;
+        pkt.remote = to(peer);
+        pkt.payload.assign(size, static_cast<std::byte>(byte));
+        return pkt;
+    };
+    raw->queued_packets.push_back(packet(peers[0], 16, 'a'));
+    raw->queued_packets.push_back(packet(peers[0], qb::io::udp::socket::MaxDatagramSize + 8192, 'z')); // refused
+    raw->queued_packets.push_back(packet(peers[1], 16, 'b'));
+    server.close();
+    std::array<int, 2> received{};
+    const auto         deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    while ((received[0] == 0 || received[1] == 0) && std::chrono::steady_clock::now() < deadline) {
+        bool any = false;
+        for (std::size_t i = 0; i < peers.size(); ++i) {
+            std::array<char, 64> buffer{};
+            qb::io::endpoint     from;
+            if (peers[i].read(buffer.data(), buffer.size(), from) > 0) {
+                ++received[i];
+                any = true;
+            }
+        }
+        if (!any)
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    EXPECT_EQ(received[0], 1);
+    EXPECT_EQ(received[1], 1) << "the second peer's datagram was dropped behind the first peer's refused one";
+}
+
+/**
+ * @test A drain from a drain's work after it does not tell the kept closes under that work
+ * @brief Huly QB-1283, review 15 (d5): the drain's re-entry guard read only "a batch is being told": a call that drains,
+ *        made from the reap or settled() after a start there, ran a whole drain inside it, and told the kept closes under
+ *        the hook. While closes wait, such a drain is the outer drain's, which passes again after its hooks.
+ */
+TEST(QuicAdapterServer, ADrainFromADrainsWorkAfterItDoesNotTellTheKeptClosesUnderThatWork) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                                   *raw = nullptr;
+    quic_adapter_generation_test::RestartingQuicServer server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    quic_adapter_generation_test::queue_connected(*raw, 5);
+    server.poll();
+    server.settled_step = [raw](quic_adapter_generation_test::RestartingQuicServer &s) {
+        s.close();
+        quic_adapter_generation_test::queue_close(*raw, 0, "listener closed");
+        quic_adapter_generation_test::queue_close(*raw, 5, "five ended");
+        static_cast<void>(s.listen_again());
+        s.poll(); // a call that drains, from the work after a drain
+    };
+    server.poll();
+    EXPECT_EQ(server.log, (std::vector<std::string>{"connected 5", "started again", "closed 5 five ended"}))
+        << "a close was told under the work after the drain";
+}
+
+// =============================================================================
+// QB-1283, REVIEW 16: A DATAGRAM PAST IPV4'S LARGEST, THE ORDER ACROSS GENERATIONS, A DRAIN BEGUN UNDER A DRAIN'S HOOK,
+// A RECONNECT FROM A TOLD FAILURE, A PACKET DRAIN THAT THROWS, A CLOSE AFTER A START THAT DID NOT START, A FAILED READ
+// =============================================================================
+
+namespace quic_adapter_read_test {
+
+/// Whether this host carries IPv6 on its loopback.
+inline bool
+ipv6_loopback() {
+    qb::io::udp::socket probe;
+    return probe.init(AF_INET6) && probe.bind(qb::io::uri{"udp://[::1]:0"}) == 0;
+}
+
+/// The endpoint as the loop sees it: its readable event, for a facade whose own `on()` overloads hide the endpoint's.
+inline void
+readable(qb::io::async::quic::endpoint &endpoint) {
+    qb::io::async::event::io ready{qb::io::async::listener::current.loop()};
+    ready._revents = EV_READ;
+    endpoint.on(ready);
+}
+
+#ifndef _WIN32
+/// The descriptor of the UDP socket bound to `port` -- the endpoint's own, which a test reaches no other way.
+inline int
+descriptor_bound_to(std::uint16_t port) {
+    for (int fd = 3; fd < 4096; ++fd) {
+        int       type = 0;
+        socklen_t size = sizeof type;
+        if (::getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &size) != 0 || type != SOCK_DGRAM)
+            continue;
+        sockaddr_storage local{};
+        socklen_t        length = sizeof local;
+        if (::getsockname(fd, reinterpret_cast<sockaddr *>(&local), &length) != 0)
+            continue;
+        const auto bound = local.ss_family == AF_INET    ? ntohs(reinterpret_cast<sockaddr_in const &>(local).sin_port)
+                           : local.ss_family == AF_INET6 ? ntohs(reinterpret_cast<sockaddr_in6 const &>(local).sin6_port)
+                                                         : 0;
+        if (bound == port)
+            return fd;
+    }
+    return -1;
+}
+
+/// Its reads made to fail: /dev/null in the socket's place -- recvfrom() then answers ENOTSOCK, a hard error.
+inline bool
+fail_reads_of(int fd) {
+    const int null = ::open("/dev/null", O_RDONLY);
+    if (null < 0)
+        return false;
+    const bool replaced = ::dup2(null, fd) == fd;
+    ::close(null);
+    return replaced;
+}
+#endif
+
+} // namespace quic_adapter_read_test
+
+/**
+ * @test A datagram larger than IPv4 carries reaches the backend whole
+ * @brief Huly QB-1283, review 16 (2): the endpoint read into IPv4's largest UDP payload, 65507 bytes. An IPv6 datagram
+ *        carries up to 65527 -- a QUIC packet that large is legal --: Linux and macOS truncated it, and Windows refused it
+ *        (WSAEMSGSIZE), on which a client failed its transport -- anyone could end its connection with one datagram. The
+ *        read takes the largest UDP payload.
+ */
+TEST(QuicAdapterConnector, ADatagramLargerThanIPv4CarriesReachesTheBackendWhole) {
+    if (!quic_adapter_read_test::ipv6_loopback())
+        GTEST_SKIP() << "IPv6 loopback (::1) is not available on this host";
+    quic_adapter_test::reset_quic_witnesses();
+    const std::vector<char> large(65520, 'q');
+    qb::io::udp::socket     peer;
+    ASSERT_TRUE(peer.init(AF_INET6));
+    ASSERT_EQ(peer.set_buffer_size(std::size_t{1} << 17), 0); // macOS sends nothing past its send buffer (9216 bytes by default)
+    { // The host first (review 18, 5): a plain socket of default buffers, as the endpoint's, gets the datagram whole --
+      // else this host cannot carry it and the case proves nothing here; past this, the endpoint must read it.
+        qb::io::udp::socket probe;
+        ASSERT_TRUE(probe.init(AF_INET6));
+        ASSERT_EQ(probe.bind(qb::io::uri{"udp://[::1]:0"}), 0);
+        ASSERT_EQ(probe.set_nonblocking(true), 0);
+        qb::io::endpoint at;
+        at.as_in("::1", probe.local_endpoint().port());
+        if (peer.write(large.data(), large.size(), at) != static_cast<int>(large.size()))
+            GTEST_SKIP() << "this host sends no 65520-byte UDP datagram over its IPv6 loopback (error " << qb::io::socket::get_last_errno()
+                         << ")";
+        std::vector<char> got(65536);
+        qb::io::endpoint  from;
+        int               read     = -1;
+        const auto        deadline = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+        while ((read = probe.read(got.data(), got.size(), from)) <= 0 && std::chrono::steady_clock::now() < deadline)
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        if (read != static_cast<int>(large.size()))
+            GTEST_SKIP() << "this host delivers no 65520-byte UDP datagram whole to a socket of default buffers (read " << read << ")";
+    }
+    FakeQuicBackend                                      *raw = nullptr;
+    quic_adapter_generation_test::RestartingQuicConnector client{make_fake(raw)};
+    ASSERT_TRUE(client.connect(qb::io::uri{"quic://[::1]:4433"}));
+    qb::io::endpoint to;
+    to.as_in("::1", client.local_endpoint().port());
+    ASSERT_EQ(peer.write(large.data(), large.size(), to), static_cast<int>(large.size()));
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    while (raw->udp_datagrams == 0 && client.log.empty() && std::chrono::steady_clock::now() < deadline) {
+        quic_adapter_read_test::readable(client);
+        if (raw->udp_datagrams == 0)
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    EXPECT_EQ(client.log, std::vector<std::string>{}) << "the client failed its transport on one datagram";
+    ASSERT_EQ(raw->udp_datagrams, 1) << "the endpoint read no datagram, which a plain socket of this host got whole";
+    EXPECT_EQ(raw->last_udp_datagram_bytes, large.size()) << "the datagram was truncated";
+    EXPECT_TRUE(client.is_open());
+}
+
+/**
+ * @test The endpoint's own close a start keeps is told after the closes an older generation left untold
+ * @brief Huly QB-1283, review 16 (3): a server's start from a handler kept the closes of its old connections, and the
+ *        handler of the first one closed the endpoint again and listened, a start that threw: its take-out put the
+ *        listener's close of the generation between them before the old connections' -- at the place the telling had
+ *        reached, not after what waited. Each take-out's closes follow what an older one left untold.
+ */
+TEST(QuicAdapterServer, TheEndpointsOwnCloseAStartKeepsIsToldAfterTheClosesAnOlderGenerationLeftUntold) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                                   *raw = nullptr;
+    quic_adapter_generation_test::RestartingQuicServer server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    quic_adapter_generation_test::queue_connected(*raw, 5);
+    quic_adapter_generation_test::queue_connected(*raw, 6);
+    quic_adapter_test::queue_stream_data(*raw, 5, 0, "okay");
+    server.data_step = [raw](quic_adapter_generation_test::RestartingQuicServer &s) {
+        s.close();
+        quic_adapter_generation_test::queue_close(*raw, 0, "listener closed");
+        quic_adapter_generation_test::queue_close(*raw, 5, "five ended");
+        quic_adapter_generation_test::queue_close(*raw, 6, "six ended");
+        static_cast<void>(s.listen_again());
+    };
+    server.close_step = [raw](quic_adapter_generation_test::RestartingQuicServer &s) { // the first old close's handler
+        s.close();
+        quic_adapter_generation_test::queue_close(*raw, 0, "B");
+        raw->throw_on_start = true;
+        try {
+            static_cast<void>(s.listen_again());
+        } catch (std::runtime_error const &) {
+            s.log.push_back("listen threw");
+        }
+    };
+    server.poll();
+    EXPECT_EQ(server.log,
+              (std::vector<std::string>{
+                  "connected 5", "connected 6", "started again", "closed 5 five ended", "listen threw", "closed 6 six ended", "closed 0 B"
+              }))
+        << "a younger generation's close was told before an older one's";
+    EXPECT_EQ(server.current_state(), qb::io::async::quic::endpoint::state::closed);
+}
+
+/**
+ * @test A drain begun under a drain's work after it does not tell the kept closes under that work
+ * @brief Huly QB-1283, review 16 (4): round 15 (d5) checked a drain at its beginning only. A drain run from settled()
+ *        with nothing waiting, whose handler then closed and listened again, told the closes that start kept in its
+ *        own next pass -- under the work after the outer drain. It stops where closes wait and leaves them to that drain.
+ */
+TEST(QuicAdapterServer, ADrainBegunUnderADrainsWorkAfterItDoesNotTellTheKeptClosesUnderThatWork) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                                   *raw = nullptr;
+    quic_adapter_generation_test::RestartingQuicServer server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    quic_adapter_generation_test::queue_connected(*raw, 5);
+    server.poll();
+    server.settled_step = [raw](quic_adapter_generation_test::RestartingQuicServer &s) {
+        quic_adapter_test::queue_stream_data(*raw, 5, 0, "okay");
+        s.data_step = [raw](quic_adapter_generation_test::RestartingQuicServer &d) {
+            d.close();
+            quic_adapter_generation_test::queue_close(*raw, 0, "listener closed");
+            quic_adapter_generation_test::queue_close(*raw, 5, "five ended");
+            static_cast<void>(d.listen_again());
+        };
+        s.poll(); // a call that drains, from the work after a drain, nothing waiting when it begins
+    };
+    server.poll();
+    EXPECT_EQ(server.log, (std::vector<std::string>{"connected 5", "started again", "closed 5 five ended"}))
+        << "a close was told under the work after the drain";
+    EXPECT_EQ(server.current_state(), qb::io::async::quic::endpoint::state::listening);
+}
+
+/**
+ * @test A reconnect from the close of a start's failed transport is taken while closes of the generation before wait
+ * @brief Huly QB-1283, review 16 (5): a connector that listened, then connected at the top level, whose first flush failed:
+ *        its failure's close, queued behind the kept closes, was told by the start with starts refused -- the book's
+ *        reconnect from that close's handler said false, where the same failure with nothing waiting reconnects. A start's
+ *        own telling refuses nothing: only the endpoint's own close() does.
+ */
+TEST(QuicAdapterConnector, AReconnectFromTheCloseOfAStartsFailedTransportIsTakenWhileClosesWait) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                                      *raw = nullptr;
+    quic_adapter_generation_test::RestartingQuicConnector client{make_fake(raw)};
+    ASSERT_TRUE(client.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    quic_adapter_generation_test::queue_connected(*raw, 5);
+    client.poll();
+    quic_adapter_generation_test::queue_close(*raw, 0, "listener closed");
+    client.poll();
+    ASSERT_EQ(client.current_state(), qb::io::async::quic::endpoint::state::closed);
+    client.close_step = [](quic_adapter_generation_test::RestartingQuicConnector &c) { // the kept close's: the next is the failure's
+        c.close_step = [](quic_adapter_generation_test::RestartingQuicConnector &f) {
+            f.log.push_back(f.connect(qb::io::uri{"quic://127.0.0.1:4433"}) ? "connected again" : "connect said false");
+        };
+    };
+    raw->fail_next_start_flush = true; // the connect's first flush: a datagram the system refuses
+    EXPECT_TRUE(client.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+    EXPECT_EQ(
+        client.log,
+        (std::vector<std::string>{"connected 5", "closed 0 listener closed", "closed 5 ", "closed 0 QUIC UDP write failed", "connected again"}))
+        << "the reconnect from the failure's close was refused";
+    EXPECT_EQ(client.current_state(), qb::io::async::quic::endpoint::state::connecting);
+}
+
+/**
+ * @test A packet drain that throws arms the timer all the same
+ * @brief Huly QB-1283, review 16 (6): what a packet drain throws -- an allocation building a packet -- left it before it
+ *        armed the timer. A start whose first flush threw had started -- connecting, its socket bound -- and never sent
+ *        its Initial: no handshake timeout came, and a connect() again said false; a connection whose timeout's flush
+ *        threw waited for a datagram -- no idle timeout. Its guard arms the timer on every way out.
+ */
+TEST(QuicAdapterConnector, APacketDrainThatThrowsArmsTheTimerAllTheSame) {
+    for (const bool at_the_start : {true, false}) {
+        SCOPED_TRACE(at_the_start ? "the start's first flush throws" : "a timeout's flush throws");
+        quic_adapter_test::reset_quic_witnesses();
+        FakeQuicBackend                                      *raw = nullptr;
+        quic_adapter_generation_test::RestartingQuicConnector client{make_fake(raw)};
+        if (at_the_start) {
+            raw->next_timeout_at            = std::chrono::steady_clock::now(); // a timer armed from now on is due at once
+            raw->throw_on_next_packet_drain = true;
+            EXPECT_EQ(quic_adapter_held_test::what_throws([&] { static_cast<void>(client.connect(qb::io::uri{"quic://127.0.0.1:4433"})); }),
+                      "packet drain boom");
+            EXPECT_EQ(client.current_state(), qb::io::async::quic::endpoint::state::connecting) << "the start had started";
+        } else {
+            ASSERT_TRUE(client.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+            raw->next_timeout_at = std::chrono::steady_clock::now();
+            client.poll();                          // its drain arms the timer: due at once
+            raw->throw_on_next_packet_drain = true; // the flush of the timeout that comes
+        }
+        const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(30);
+        while (std::chrono::steady_clock::now() < until)
+            qb::io::async::run(EVRUN_ONCE | EVRUN_NOWAIT);
+        EXPECT_GE(raw->timeout_calls, at_the_start ? 1 : 2) << "no timer was armed after the packet drain threw";
+    }
+}
+
+/**
+ * @test A start whose first flush throws is told nothing of the connection before it
+ * @brief Huly QB-1283, review 15 (detail 6), review 16: the endpoint's own close of the connection before, kept by a start
+ *        from a handler, was told when the start threw after its backend had started -- on an endpoint connecting. The
+ *        backend's start returning supersedes it, whatever comes after.
+ */
+TEST(QuicAdapterConnector, AStartWhoseFirstFlushThrowsIsToldNothingOfTheConnectionBeforeIt) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                                      *raw = nullptr;
+    quic_adapter_generation_test::RestartingQuicConnector client{make_fake(raw)};
+    ASSERT_TRUE(client.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+    quic_adapter_test::queue_stream_data(*raw, 0, 1, "okay");
+    client.data_step = [raw](quic_adapter_generation_test::RestartingQuicConnector &c) {
+        c.close();
+        quic_adapter_generation_test::queue_close(*raw, 0, "own close");
+        raw->throw_on_next_packet_drain = true; // the connect's first flush
+        try {
+            static_cast<void>(c.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+            c.log.push_back("connect returned");
+        } catch (std::runtime_error const &) {
+            c.log.push_back("connect threw");
+        }
+    };
+    client.poll();
+    EXPECT_EQ(client.log, (std::vector<std::string>{"data 1", "connect threw"}))
+        << "the connection before's close was told on the connection the start had started";
+    EXPECT_EQ(client.current_state(), qb::io::async::quic::endpoint::state::connecting);
+}
+
+/**
+ * @test A close after a start that did not start reports no close of a connection that never was
+ * @brief Huly QB-1283, review 16 (7): close() closed the backend whatever it was -- after a start that did not start, a
+ *        fresh native backend, which queues its close event for a connection it never had: the program heard its
+ *        connection end twice. close() closes only a backend a start returned on.
+ */
+TEST(QuicAdapterConnector, ACloseAfterAStartThatDidNotStartReportsNoCloseOfAConnectionThatNeverWas) {
+    for (const bool under_a_dispatch : {false, true}) {
+        SCOPED_TRACE(under_a_dispatch ? "close(); connect() from a handler" : "close(); connect() at the top level");
+        quic_adapter_test::reset_quic_witnesses();
+        FakeQuicBackend                                      *raw = nullptr;
+        quic_adapter_generation_test::RestartingQuicConnector client{make_fake(raw)};
+        raw->close_like_native = true; // its close() queues a CONNECTION_CLOSE and its close event, every time
+        ASSERT_TRUE(client.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+        const auto close_then_start = [](quic_adapter_generation_test::RestartingQuicConnector &c) {
+            c.close(0, "first");
+            c.log.push_back(c.connect(qb::io::uri{"quic://:4433"}) ? "connected" : "said false"); // the address resolves to nothing
+        };
+        if (under_a_dispatch) {
+            quic_adapter_test::queue_stream_data(*raw, 0, 1, "okay");
+            client.data_step = close_then_start;
+            client.poll();
+        } else {
+            close_then_start(client);
+        }
+        client.close(0, "later"); // the program's own, later
+        EXPECT_EQ(std::count(client.log.begin(), client.log.end(), std::string{"closed 0 first"}), 1);
+        EXPECT_EQ(std::count(client.log.begin(), client.log.end(), std::string{"closed 0 later"}), 0)
+            << "a close of a backend no start returned on was told";
+        EXPECT_EQ(raw->close_calls, 1) << "a backend no start returned on was closed";
+    }
+}
+
+#ifndef _WIN32
+/**
+ * @test A client's failed read fails its transport once what came before it is told, also when its packet drain throws
+ * @brief Huly QB-1283, review 15 (d8), review 16 (8): a client's hard read error failed its transport at once -- the events
+ *        the backend held of what was read before it were dropped behind the close; deferred past the drains (round 16),
+ *        it was lost when the packet drain threw: the transport never failed. The packet drain's failure is held, and the
+ *        read error fails the transport after the event drain. Its socket descriptor is made to fail its read (ENOTSOCK).
+ */
+TEST(QuicAdapterConnector, AClientsFailedReadFailsItsTransportOnceWhatCameBeforeItIsToldAlsoWhenItsPacketDrainThrows) {
+    for (const bool drain_throws : {false, true}) {
+        SCOPED_TRACE(drain_throws ? "its packet drain throws" : "its drains run");
+        quic_adapter_test::reset_quic_witnesses();
+        FakeQuicBackend                                      *raw = nullptr;
+        quic_adapter_generation_test::RestartingQuicConnector client{make_fake(raw)};
+        ASSERT_TRUE(client.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+        const int fd = quic_adapter_read_test::descriptor_bound_to(client.local_endpoint().port());
+        ASSERT_GE(fd, 0) << "the endpoint's socket was not found";
+        quic_adapter_test::queue_stream_data(*raw, 0, 1, "okay"); // what the backend holds of a read before the failed one
+        raw->throw_on_next_packet_drain = drain_throws;
+        ASSERT_TRUE(quic_adapter_read_test::fail_reads_of(fd));
+        EXPECT_EQ(quic_adapter_held_test::what_throws([&] { quic_adapter_read_test::readable(client); }),
+                  drain_throws ? "packet drain boom" : "");
+        EXPECT_EQ(client.log, (std::vector<std::string>{"data 1", "closed 0 QUIC UDP read failed"}));
+        EXPECT_FALSE(client.is_open());
+    }
+}
+#endif
+
+// =============================================================================
+// QB-1283, REVIEW 17: A CALL WHOSE PACKET DRAIN THROWS, A CONNECTION CLOSED ON A BACKEND NO START RETURNED ON
+// =============================================================================
+
+/**
+ * @test A call whose packet drain throws still tells the events it produced
+ * @brief Huly QB-1283, review 17 (2): a call that ends with the two drains unwound from the packet drain past the event
+ *        drain. A close() -- whose watchers stop after it -- left its closes in the backend for good: the next start
+ *        superseded the client's own, the destructor told the rest inside its own end; a timeout's drain left what the
+ *        backend held for a later call. The packet drain's failure is held: the events are told, then it goes on.
+ */
+TEST(QuicAdapterConnector, ACallWhosePacketDrainThrowsStillTellsTheEventsItProduced) {
+    for (const bool closing : {true, false}) {
+        SCOPED_TRACE(closing ? "close()" : "on(timer)");
+        quic_adapter_test::reset_quic_witnesses();
+        FakeQuicBackend                                      *raw = nullptr;
+        quic_adapter_generation_test::RestartingQuicConnector client{make_fake(raw)};
+        raw->close_like_native = true; // its close() queues a CONNECTION_CLOSE and its close event
+        ASSERT_TRUE(client.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+        raw->throw_on_next_packet_drain = true;
+        std::string thrown;
+        if (closing) {
+            thrown = quic_adapter_held_test::what_throws([&] { client.close(0, "bye"); });
+        } else {
+            quic_adapter_test::queue_stream_data(*raw, 0, 1, "okay");
+            qb::io::async::event::timer fired{qb::io::async::listener::current.loop()};
+            thrown = quic_adapter_held_test::what_throws([&] { static_cast<qb::io::async::quic::endpoint &>(client).on(fired); });
+        }
+        EXPECT_EQ(thrown, "packet drain boom") << "the packet drain's failure did not go on";
+        EXPECT_EQ(client.log, (std::vector<std::string>{closing ? "closed 0 bye" : "data 1"})) << "what the call produced was not told";
+    }
+}
+
+/**
+ * @test A connection closed on a backend no start returned on closes nothing
+ * @brief Huly QB-1283, review 17 (4): close() closed the backend only once a start returned on it (review 16, 7), but
+ *        close_connection() asked any backend -- the native one maps a client's to its close(), which reported the close
+ *        of a connection that never was: on an endpoint never started, or after a start that did not start.
+ */
+TEST(QuicAdapterConnector, AConnectionClosedOnABackendNoStartReturnedOnClosesNothing) {
+    for (const bool after_a_start_that_did_not_start : {false, true}) {
+        SCOPED_TRACE(after_a_start_that_did_not_start ? "after a start that did not start" : "never started");
+        quic_adapter_test::reset_quic_witnesses();
+        FakeQuicBackend                                      *raw = nullptr;
+        quic_adapter_generation_test::RestartingQuicConnector client{make_fake(raw)};
+        if (after_a_start_that_did_not_start) {
+            ASSERT_TRUE(client.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+            client.close();
+            ASSERT_FALSE(client.connect(qb::io::uri{"quic://:4433"})); // the address resolves to nothing
+        }
+        client.close_connection(0, 7, "x");
+        EXPECT_EQ(raw->close_connection_calls, 0) << "a backend no start returned on was asked to close a connection";
+        EXPECT_EQ(client.log, std::vector<std::string>{});
+    }
+}
+
+// =============================================================================
+// QB-1283, REVIEW 18: WHAT A CLOSE LEFT IN THE BACKEND, WHAT THE BACKEND STILL WANTS TO WRITE, AN OPERATION BEFORE ANY START
+// =============================================================================
+
+/**
+ * @test A close writes what a failed packet drain or a throwing backend close left in the backend
+ * @brief Huly QB-1283, review 18 (2): a close() whose packet drain threw told its closes but left the backend's
+ *        CONNECTION_CLOSE inside it -- the socket closed under it, the peer learnt of the end at its idle timeout; a
+ *        backend close() that threw part-way -- a server's loop over its connections -- unwound past the drains of what
+ *        it had queued. Its failure is held, and a failed packet drain is drained once more before the socket closes.
+ */
+TEST(QuicAdapterConnector, ACloseWritesWhatAFailedPacketDrainOrAThrowingBackendCloseLeftInTheBackend) {
+    for (const bool backend_close_throws : {false, true}) {
+        SCOPED_TRACE(backend_close_throws ? "the backend's close() throws once it queued its close" : "the close's packet drain throws");
+        quic_adapter_test::reset_quic_witnesses();
+        FakeQuicBackend                                      *raw = nullptr;
+        quic_adapter_generation_test::RestartingQuicConnector client{make_fake(raw)};
+        raw->close_like_native = true; // its close() queues a CONNECTION_CLOSE and its close event
+        ASSERT_TRUE(client.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+        if (backend_close_throws)
+            raw->throw_after_close = true;
+        else
+            raw->throw_on_next_packet_drain = true;
+        EXPECT_EQ(quic_adapter_held_test::what_throws([&] { client.close(0, "bye"); }),
+                  backend_close_throws ? "backend close boom" : "packet drain boom");
+        EXPECT_EQ(client.log, (std::vector<std::string>{"closed 0 bye"})) << "the close it queued was not told";
+        EXPECT_TRUE(raw->queued_packets.empty()) << "its CONNECTION_CLOSE stayed in the backend";
+        EXPECT_FALSE(client.is_open());
+    }
+}
+
+/**
+ * @test What the backend still wants to write after a failed drain leaves at the next writable event, once a streak
+ * @brief Huly QB-1283, review 18 (3): the guard asked for a writable event for the endpoint's own queue only -- what the
+ *        backend still held, the likelier place of a failure in the native drain, waited for a read or its timer (a
+ *        first flight waited a PTO). Asking at every failure would spin under one that lasts: the first failure of a
+ *        streak asks, a failure that follows it takes the writable event back and leaves the retry to the timer -- at the
+ *        streak's backoff (review 20, 3): a few retries in the window, never one at every writable event.
+ */
+TEST(QuicAdapterConnector, WhatTheBackendStillWantsToWriteAfterAFailedDrainLeavesAtTheNextWritableEventOnceAStreak) {
+    for (const bool lasting : {false, true}) {
+        SCOPED_TRACE(lasting ? "the failure lasts" : "the failure passes");
+        quic_adapter_test::reset_quic_witnesses();
+        qb::io::udp::socket peer;
+        ASSERT_TRUE(peer.init(AF_INET));
+        ASSERT_EQ(peer.bind_v4(0, "127.0.0.1"), 0);
+        ASSERT_EQ(peer.set_nonblocking(true), 0);
+        qb::io::endpoint to;
+        to.as_in("127.0.0.1", peer.local_endpoint().port());
+        FakeQuicBackend                                      *raw = nullptr;
+        quic_adapter_generation_test::RestartingQuicConnector client{make_fake(raw)};
+        ASSERT_TRUE(client.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+        for (const char c : {'a', 'b'}) {
+            qb::io::quic::packet pkt;
+            pkt.remote = to;
+            pkt.payload.assign(16, static_cast<std::byte>(c));
+            raw->queued_packets.push_back(std::move(pkt)); // the backend wants to write (wants_write())
+        }
+        raw->packet_drain_throws = lasting ? 1000 : 1;
+        const int before         = raw->drain_packets_calls;
+        EXPECT_EQ(quic_adapter_held_test::what_throws([&] { static_cast<qb::io::async::quic::endpoint &>(client).poll(); }),
+                  "packet drain boom");
+        int        received = 0;
+        const auto until    = std::chrono::steady_clock::now() + std::chrono::milliseconds(50);
+        while (std::chrono::steady_clock::now() < until) {
+            qb::io::async::run(EVRUN_ONCE | EVRUN_NOWAIT); // no call of the endpoint: its loop alone
+            std::array<char, 64> buffer{};
+            qb::io::endpoint     from;
+            while (peer.read(buffer.data(), buffer.size(), from) > 0)
+                ++received;
+        }
+        if (lasting) {
+            EXPECT_EQ(received, 0);
+            // the call's drain, the writable event's, then the timer's at 1, 2, 4, 8, 16 ms...: a spin is thousands
+            EXPECT_LE(raw->drain_packets_calls - before, 10) << "a failure that lasts was retried at every writable event";
+        } else {
+            EXPECT_EQ(received, 2) << "what the backend wanted to write waited for a later call";
+        }
+    }
+}
+
+/**
+ * @test An operation on an endpoint no start returned on acts on nothing
+ * @brief Huly QB-1283, review 18 (4): a send, a DATAGRAM, a credit, a reset, a stop or a connection's close before any
+ *        start -- or after a start that did not start -- reached a backend that had no connection: the native one,
+ *        made for it unconfigured, refused every DATAGRAM as the connection's close, queued a stream's close for a reset
+ *        or a stop, and a client's connection close told the close of a connection that never was. Each acts on
+ *        nothing, as on an endpoint with no backend; opening a stream there throws.
+ */
+TEST(QuicAdapterConnector, AnOperationOnAnEndpointNoStartReturnedOnActsOnNothing) {
+    for (const bool after_a_start_that_did_not_start : {false, true}) {
+        SCOPED_TRACE(after_a_start_that_did_not_start ? "after a start that did not start" : "never started");
+        quic_adapter_test::reset_quic_witnesses();
+        FakeQuicBackend                                      *raw = nullptr;
+        quic_adapter_generation_test::RestartingQuicConnector client{make_fake(raw)};
+        raw->close_like_native = true; // a client's connection close queues that connection's close, as natively
+        if (after_a_start_that_did_not_start) {
+            ASSERT_TRUE(client.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+            client.close();
+            ASSERT_FALSE(client.connect(qb::io::uri{"quic://:4433"})); // the address resolves to nothing
+            client.log.clear();
+        }
+        auto      &ep    = static_cast<qb::io::async::quic::endpoint &>(client);
+        const auto state = ep.current_state();
+        const auto calls = std::array<int, 6>{raw->send_stream_data_calls, raw->send_datagram_calls, raw->extend_stream_credit_calls,
+                                              raw->reset_stream_calls,     raw->stop_stream_calls,   raw->close_connection_calls};
+        ep.send_stream_data(0, 4, std::string_view{"data"}, false);
+        ep.send_datagram(std::string_view{"datagram"});
+        ep.extend_stream_credit(0, 4, 64);
+        ep.reset_stream(0, 4, 1);
+        ep.stop_stream(0, 4, 1);
+        ep.close_connection(0, 7, "x");
+        EXPECT_THROW(static_cast<void>(ep.open_bidirectional_stream()), std::runtime_error);
+        EXPECT_EQ((std::array<int, 6>{
+                      raw->send_stream_data_calls, raw->send_datagram_calls, raw->extend_stream_credit_calls, raw->reset_stream_calls,
+                      raw->stop_stream_calls, raw->close_connection_calls
+                  }),
+                  calls)
+            << "a backend no start returned on was asked to act on a connection";
+        EXPECT_EQ(raw->open_bidi_calls, 0);
+        EXPECT_EQ(client.log, std::vector<std::string>{}) << "a close of a connection that never was was told";
+        EXPECT_EQ(ep.current_state(), state);
+    }
+}
+
+// =============================================================================
+// QB-1283, REVIEW 19: A CLOSE TOLD ONCE THROUGH ITS RETRY, A FAILURE STREAK -- ITS END, A NEW GENERATION, A CREDIT
+// =============================================================================
+
+/**
+ * @test A close whose packet drain failed tells its close once, whatever its retry meets
+ * @brief Huly QB-1283, review 19 (1): close()'s retry of a failed packet drain flushed what the backend still held -- after
+ *        the event drain had told the close --, and a write the system refused failed the transport: the client's close was
+ *        told a second time. The retry takes the packets unflushed; the close's last write drops what the socket refuses.
+ */
+TEST(QuicAdapterConnector, ACloseWhosePacketDrainFailedTellsItsCloseOnceWhateverItsRetryMeets) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                                      *raw = nullptr;
+    quic_adapter_generation_test::RestartingQuicConnector client{make_fake(raw)};
+    raw->close_like_native = true; // its close() queues a CONNECTION_CLOSE and its close event
+    ASSERT_TRUE(client.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+    raw->queued_packets.push_back(quic_adapter_held_test::oversized_packet(*raw)); // a datagram the system refuses
+    raw->throw_on_next_packet_drain = true;
+    EXPECT_EQ(quic_adapter_held_test::what_throws([&] { client.close(0, "bye"); }), "packet drain boom");
+    EXPECT_EQ(client.log, (std::vector<std::string>{"closed 0 bye"})) << "the close was told again";
+    EXPECT_TRUE(raw->queued_packets.empty()) << "what the backend still held was left in it";
+    EXPECT_FALSE(client.is_open());
+}
+
+namespace quic_adapter_streak_test {
+
+/// A peer socket that counts the datagrams it gets, and the packets a fake backend holds for it.
+struct Peer {
+    qb::io::udp::socket socket;
+    qb::io::endpoint    at;
+
+    bool
+    open() {
+        if (!socket.init(AF_INET) || socket.bind_v4(0, "127.0.0.1") != 0 || socket.set_nonblocking(true) != 0)
+            return false;
+        at.as_in("127.0.0.1", socket.local_endpoint().port());
+        return true;
+    }
+    /// The address a connector reaches this peer at: what its fake backend's packets are written to.
+    [[nodiscard]] qb::io::uri
+    uri() const {
+        return qb::io::uri{"quic://127.0.0.1:" + std::to_string(at.port())};
+    }
+    void
+    queue(FakeQuicBackend &backend, int count) const {
+        for (int i = 0; i < count; ++i) {
+            qb::io::quic::packet pkt;
+            pkt.remote = at;
+            pkt.payload.assign(16, static_cast<std::byte>('a' + i));
+            backend.queued_packets.push_back(std::move(pkt));
+        }
+    }
+    /// What arrives while the loop alone runs, for `window`.
+    int
+    received_under_the_loop(std::chrono::milliseconds window) {
+        int        received = 0;
+        const auto until    = std::chrono::steady_clock::now() + window;
+        while (std::chrono::steady_clock::now() < until) {
+            qb::io::async::run(EVRUN_ONCE | EVRUN_NOWAIT);
+            std::array<char, 64> buffer{};
+            qb::io::endpoint     from;
+            while (socket.read(buffer.data(), buffer.size(), from) > 0)
+                ++received;
+        }
+        return received;
+    }
+};
+
+} // namespace quic_adapter_streak_test
+
+/**
+ * @test A failure after a recovered one is a first again
+ * @brief Huly QB-1283, review 19 (5): a drain that completes ends the failure streak -- nothing witnessed it: a second
+ *        failure, after the first recovered at the writable event, read as one that follows a failure and left what the
+ *        backend wanted to write to the timer.
+ */
+TEST(QuicAdapterConnector, AFailureAfterARecoveredOneIsAFirstAgain) {
+    quic_adapter_test::reset_quic_witnesses();
+    quic_adapter_streak_test::Peer peer;
+    ASSERT_TRUE(peer.open());
+    FakeQuicBackend                                      *raw = nullptr;
+    quic_adapter_generation_test::RestartingQuicConnector client{make_fake(raw)};
+    auto                                                 &ep = static_cast<qb::io::async::quic::endpoint &>(client);
+    ASSERT_TRUE(client.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+    for (const int round : {1, 2}) {
+        SCOPED_TRACE(round == 1 ? "the first failure" : "a failure after the first recovered");
+        peer.queue(*raw, 2);
+        raw->throw_on_next_packet_drain = true;
+        EXPECT_EQ(quic_adapter_held_test::what_throws([&] { ep.poll(); }), "packet drain boom");
+        EXPECT_EQ(peer.received_under_the_loop(std::chrono::milliseconds(50)), 2) << "it waited for a later call";
+    }
+}
+
+/**
+ * @test A new generation's first failure is a first
+ * @brief Huly QB-1283, review 19 (3): a close whose drain failed left the failure streak on, and the next start's first
+ *        flush that failed read as a failure following a failure: what the backend wanted to write -- its Initial -- was
+ *        left to the timer. A replaced backend or a new generation ends the streak.
+ */
+TEST(QuicAdapterConnector, ANewGenerationsFirstFailureIsAFirst) {
+    quic_adapter_test::reset_quic_witnesses();
+    quic_adapter_streak_test::Peer peer;
+    ASSERT_TRUE(peer.open());
+    FakeQuicBackend                                      *raw = nullptr;
+    quic_adapter_generation_test::RestartingQuicConnector client{make_fake(raw)};
+    ASSERT_TRUE(client.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+    // A long streak first: carried over, the new generation's first failure would wait its backoff -- a second -- for its
+    // timer (review 21: a streak of two left it 2 ms behind, inside the window, and the mutant went unseen).
+    auto &ep                 = static_cast<qb::io::async::quic::endpoint &>(client);
+    raw->packet_drain_throws = 12 + 3; // twelve calls, then the close's drain, its retry, the next start's first flush
+    for (int call = 0; call < 12; ++call)
+        EXPECT_EQ(quic_adapter_held_test::what_throws([&] { ep.poll(); }), "packet drain boom");
+    EXPECT_EQ(quic_adapter_held_test::what_throws([&] { client.close(); }), "packet drain boom");
+    peer.queue(*raw, 2);
+    EXPECT_EQ(quic_adapter_held_test::what_throws([&] { static_cast<void>(client.connect(qb::io::uri{"quic://127.0.0.1:4433"})); }),
+              "packet drain boom");
+    EXPECT_EQ(peer.received_under_the_loop(std::chrono::milliseconds(50)), 2) << "the new generation's first failure read as a repeat";
+}
+
+/**
+ * @test A credit under a lasting failure is retried by the timer, never at every writable event
+ * @brief Huly QB-1283, review 19 (4): a credit the packet drain owed re-armed the writable event at every failure -- a
+ *        failure that lasts spun the loop, two exceptions and two log lines a pass. The credit follows the streak: the
+ *        first failure asks for the writable event, a failure that follows it takes it back.
+ */
+TEST(QuicAdapterConnector, ACreditUnderALastingFailureIsRetriedByTheTimerNeverAtEveryWritableEvent) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                                      *raw = nullptr;
+    quic_adapter_generation_test::RestartingQuicConnector client{make_fake(raw)};
+    auto                                                 &ep = static_cast<qb::io::async::quic::endpoint &>(client);
+    ASSERT_TRUE(client.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+    raw->packet_drain_throws = 1000;
+    const int before         = raw->drain_packets_calls;
+    EXPECT_EQ(quic_adapter_held_test::what_throws([&] { ep.extend_stream_credit(0, 4, 64); }), "packet drain boom");
+    const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(100);
+    while (std::chrono::steady_clock::now() < until)
+        qb::io::async::run(EVRUN_ONCE | EVRUN_NOWAIT);
+    // The call's two drains, then the timer's -- two a firing, at 1, 4, 16, 64 ms...: a spin is thousands.
+    const int under_the_failure = raw->drain_packets_calls - before;
+    EXPECT_LE(under_the_failure, 16) << "a lasting failure was retried at every writable event";
+    EXPECT_GE(under_the_failure, 4) << "the timer never tried a lasting failure again: the backend has no deadline (review 20, 3)";
+    raw->packet_drain_throws = 0; // the failure passes
+    const int  failing       = raw->drain_packets_calls;
+    const auto carried       = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    while (raw->drain_packets_calls == failing && std::chrono::steady_clock::now() < carried)
+        qb::io::async::run(EVRUN_ONCE | EVRUN_NOWAIT);
+    EXPECT_EQ(raw->drain_packets_calls, failing + 1) << "once the failure passed, nothing carried the credit";
+    const auto quiet = std::chrono::steady_clock::now() + std::chrono::milliseconds(50);
+    while (std::chrono::steady_clock::now() < quiet)
+        qb::io::async::run(EVRUN_ONCE | EVRUN_NOWAIT);
+    EXPECT_EQ(raw->drain_packets_calls, failing + 1) << "the credit was carried, and tried again";
+}
+
+// =============================================================================
+// Huly QB-1283, review 20: a told client's leftovers, a lasting failure's retry, the close's backend, a connection's
+// close that threw, a closed client's timer
+// =============================================================================
+
+namespace quic_adapter_leftovers_test {
+
+/// Runs the loop alone for `window`.
+inline void
+run_for(std::chrono::milliseconds window) {
+    const auto until = std::chrono::steady_clock::now() + window;
+    while (std::chrono::steady_clock::now() < until)
+        qb::io::async::run(EVRUN_ONCE | EVRUN_NOWAIT);
+}
+
+/// A packet for the backend's peer, of `bytes`.
+inline qb::io::quic::packet
+packet_of(FakeQuicBackend const &backend, std::size_t bytes) {
+    qb::io::quic::packet pkt;
+    pkt.remote = backend.last_remote;
+    pkt.local  = backend.last_local;
+    pkt.payload.assign(bytes, std::byte{'k'});
+    return pkt;
+}
+
+} // namespace quic_adapter_leftovers_test
+
+/**
+ * @test A client's close told under close() is not told again by the credit drain that follows it
+ * @brief Huly QB-1283, review 20 (1): round 20 closed close()'s retry only. Under close(), the event drain told the
+ *        backend's close, then its credit drain flushed what the backend held: a datagram the system refused failed the
+ *        transport -- a second close. A told client's refusal is dropped as the close's last write drops it: a datagram
+ *        refused for its size alone, and its CONNECTION_CLOSE still leaves.
+ */
+TEST(QuicAdapterConnector, ACloseToldUnderCloseIsNotToldAgainByTheCreditDrainThatFollowsIt) {
+    quic_adapter_test::reset_quic_witnesses();
+    quic_adapter_streak_test::Peer peer;
+    ASSERT_TRUE(peer.open());
+    FakeQuicBackend                                      *raw = nullptr;
+    quic_adapter_generation_test::RestartingQuicConnector client{make_fake(raw)};
+    auto                                                 &ep = static_cast<qb::io::async::quic::endpoint &>(client);
+    ASSERT_TRUE(client.connect(peer.uri()));
+    raw->close_like_native   = true; // its close() queues a CONNECTION_CLOSE and its close event
+    raw->packet_drain_throws = 2;    // a credit left owed: the call's drain and its event drain's retry
+    EXPECT_EQ(quic_adapter_held_test::what_throws([&] { ep.extend_stream_credit(0, 4, 64); }), "packet drain boom");
+    raw->queued_packets.push_back(quic_adapter_held_test::oversized_packet(*raw)); // a datagram the system refuses
+    raw->packet_drain_throws = 1;                                                  // the close's own drain
+    EXPECT_EQ(quic_adapter_held_test::what_throws([&] { client.close(0, "bye"); }), "packet drain boom");
+    EXPECT_EQ(client.log, (std::vector<std::string>{"closed 0 bye"})) << "the close was told again";
+    EXPECT_EQ(peer.received_under_the_loop(std::chrono::milliseconds(20)), 1) << "its CONNECTION_CLOSE did not leave";
+}
+
+/**
+ * @test A close the backend reported is told once, whatever its leftovers meet later
+ * @brief Huly QB-1283, review 20 (1): after a client's close the backend reported, the writable event the failure guard
+ *        asked for flushed what the backend still held: a datagram the system refused failed the transport and told the
+ *        close a second time (the same with what an EAGAIN or the write budget left, before this lot).
+ */
+TEST(QuicAdapterConnector, ACloseTheBackendReportedIsToldOnceWhateverItsLeftoversMeetLater) {
+    quic_adapter_test::reset_quic_witnesses();
+    quic_adapter_streak_test::Peer peer;
+    ASSERT_TRUE(peer.open());
+    FakeQuicBackend                                      *raw = nullptr;
+    quic_adapter_generation_test::RestartingQuicConnector client{make_fake(raw)};
+    auto                                                 &ep = static_cast<qb::io::async::quic::endpoint &>(client);
+    ASSERT_TRUE(client.connect(peer.uri()));
+    quic_adapter_generation_test::queue_close(*raw, 0, "gone");
+    raw->queued_packets.push_back(quic_adapter_held_test::oversized_packet(*raw));
+    raw->queued_packets.push_back(quic_adapter_leftovers_test::packet_of(*raw, 32));
+    raw->throw_on_next_packet_drain = true;
+    EXPECT_EQ(quic_adapter_held_test::what_throws([&] { ep.poll(); }), "packet drain boom");
+    EXPECT_EQ(client.log, (std::vector<std::string>{"closed 0 gone"}));
+    EXPECT_EQ(peer.received_under_the_loop(std::chrono::milliseconds(50)), 1) << "what the refused datagram left was not written";
+    EXPECT_EQ(client.log, (std::vector<std::string>{"closed 0 gone"})) << "a refused leftover told the close again";
+}
+
+/**
+ * @test A failure that lasts is tried again by the timer, whatever the backend's deadline
+ * @brief Huly QB-1283, review 20 (3): after a second failure in a row the retry waited for the backend's expiry --
+ *        natively the idle one when nothing is in flight, which closed the connection with its data unsent; an injected
+ *        backend with no deadline was never tried again. The timer tries again no later than the streak's backoff.
+ */
+TEST(QuicAdapterConnector, AFailureThatLastsIsTriedAgainByTheTimerWhateverTheBackendsDeadline) {
+    quic_adapter_test::reset_quic_witnesses();
+    quic_adapter_streak_test::Peer peer;
+    ASSERT_TRUE(peer.open());
+    FakeQuicBackend                                      *raw = nullptr;
+    quic_adapter_generation_test::RestartingQuicConnector client{make_fake(raw)};
+    auto                                                 &ep = static_cast<qb::io::async::quic::endpoint &>(client);
+    ASSERT_TRUE(client.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+    peer.queue(*raw, 2);
+    raw->packet_drain_throws = 2; // the call's drain, then its writable event's
+    EXPECT_EQ(quic_adapter_held_test::what_throws([&] { ep.poll(); }), "packet drain boom");
+    EXPECT_EQ(peer.received_under_the_loop(std::chrono::milliseconds(200)), 2) << "nothing tried the drain again";
+}
+
+/**
+ * @test The last write of a close drops a datagram refused for its size alone
+ * @brief Huly QB-1283, review 20 (10): a client's last write stopped at the first datagram the system refused and dropped
+ *        the rest -- its one peer refused it --, also for a datagram refused for its own size, which says nothing of the
+ *        peer: the CONNECTION_CLOSE behind it never left.
+ */
+TEST(QuicAdapterConnector, TheLastWriteOfACloseDropsADatagramRefusedForItsSizeAlone) {
+    quic_adapter_test::reset_quic_witnesses();
+    quic_adapter_streak_test::Peer peer;
+    ASSERT_TRUE(peer.open());
+    FakeQuicBackend                                      *raw = nullptr;
+    quic_adapter_generation_test::RestartingQuicConnector client{make_fake(raw)};
+    raw->close_like_native = true;
+    ASSERT_TRUE(client.connect(peer.uri()));
+    raw->queued_packets.push_back(quic_adapter_held_test::oversized_packet(*raw));
+    raw->throw_on_next_packet_drain = true; // the close's drain fails: its retry takes the packets, its last write writes them
+    EXPECT_EQ(quic_adapter_held_test::what_throws([&] { client.close(0, "bye"); }), "packet drain boom");
+    EXPECT_EQ(client.log, (std::vector<std::string>{"closed 0 bye"}));
+    EXPECT_EQ(peer.received_under_the_loop(std::chrono::milliseconds(20)), 1) << "the CONNECTION_CLOSE behind it never left";
+}
+
+/**
+ * @test A close's retry drains only the backend it closed
+ * @brief Huly QB-1283, review 20 (7): close()'s retry of a failed packet drain took the packets of whatever backend was in
+ *        place -- one its close's handler put there (set_backend()), never started --, and wrote them on the socket the
+ *        close was closing.
+ */
+TEST(QuicAdapterConnector, ACloseRetriesOnlyTheBackendItClosed) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                                      *raw = nullptr;
+    quic_adapter_generation_test::RestartingQuicConnector client{make_fake(raw)};
+    raw->close_like_native = true;
+    ASSERT_TRUE(client.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+    FakeQuicBackend *replacement = nullptr;
+    auto             next        = make_fake(replacement);
+    replacement->queued_packets.push_back(quic_adapter_leftovers_test::packet_of(*replacement, 32));
+    client.close_step = [&](quic_adapter_generation_test::RestartingQuicConnector &self) {
+        self.set_backend(std::move(next));
+    };
+    raw->throw_on_next_packet_drain = true; // gone with its backend once the handler replaced it
+    EXPECT_EQ(quic_adapter_held_test::what_throws([&] { client.close(0, "bye"); }), "packet drain boom");
+    EXPECT_EQ(client.log, (std::vector<std::string>{"closed 0 bye"}));
+    EXPECT_EQ(replacement->drain_packets_calls, 0) << "the close's retry drained the backend its handler put in place";
+    EXPECT_EQ(replacement->queued_packets.size(), 1u);
+}
+
+/**
+ * @test A connection's close whose backend threw is told before the call goes on with it
+ * @brief Huly QB-1283, review 20 (8): close_connection() let the backend's failure skip its drains -- the native one
+ *        queues the close past an allocation that failed, then lets it go on --: the close waited for the next drain.
+ */
+TEST(QuicAdapterConnector, AConnectionsCloseWhoseBackendThrewIsToldBeforeTheCallGoesOn) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                                      *raw = nullptr;
+    quic_adapter_generation_test::RestartingQuicConnector client{make_fake(raw)};
+    raw->close_like_native = true;
+    ASSERT_TRUE(client.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+    raw->throw_after_close_connection = true;
+    std::vector<std::string> told_when_it_threw;
+    EXPECT_EQ(quic_adapter_held_test::what_throws([&] {
+                  try {
+                      client.close_connection(0, 7, "done");
+                  } catch (...) {
+                      told_when_it_threw = client.log;
+                      throw;
+                  }
+              }),
+              "backend close_connection boom");
+    EXPECT_EQ(told_when_it_threw, (std::vector<std::string>{"closed 0 done"})) << "the close it queued waited for the next drain";
+}
+
+/**
+ * @test A client whose close was told serves no deadline of its backend
+ * @brief Huly QB-1283, review 20 (pre-existing): ngtcp2's expiry stays in the past after an idle close, and the endpoint
+ *        re-armed its timer at it after every drain: a client whose connection the backend closed spun its loop until the
+ *        program closed or connected again. The told client's timer serves no deadline of its backend.
+ */
+TEST(QuicAdapterConnector, AClientWhoseCloseWasToldServesNoDeadlineOfItsBackend) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                                      *raw = nullptr;
+    quic_adapter_generation_test::RestartingQuicConnector client{make_fake(raw)};
+    auto                                                 &ep = static_cast<qb::io::async::quic::endpoint &>(client);
+    ASSERT_TRUE(client.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+    raw->next_timeout_at = std::chrono::steady_clock::now() - std::chrono::seconds(1); // past, for good
+    quic_adapter_generation_test::queue_close(*raw, 0, "idle");
+    ep.poll();
+    EXPECT_EQ(client.log, (std::vector<std::string>{"closed 0 idle"}));
+    const int before = raw->timeout_calls;
+    quic_adapter_leftovers_test::run_for(std::chrono::milliseconds(50));
+    EXPECT_LE(raw->timeout_calls - before, 1) << "the timer of a client whose close was told spun at its backend's past deadline";
+}
+
+// =============================================================================
+// Huly QB-1283, review 21: a told client's failed read, a timer pass that fails, a backend put in place after a told close
+// =============================================================================
+
+#ifndef _WIN32
+/**
+ * @test A told client's failed read tells its close no more
+ * @brief Huly QB-1283, review 21 (F3): a client whose close was told failed its transport on a read error -- and told its
+ *        close a second time. Its transport is released, and nothing is told again.
+ */
+TEST(QuicAdapterConnector, AToldClientsFailedReadTellsItsCloseNoMore) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                                      *raw = nullptr;
+    quic_adapter_generation_test::RestartingQuicConnector client{make_fake(raw)};
+    auto                                                 &ep = static_cast<qb::io::async::quic::endpoint &>(client);
+    ASSERT_TRUE(client.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+    quic_adapter_generation_test::queue_close(*raw, 0, "gone");
+    ep.poll();
+    ASSERT_EQ(client.log, (std::vector<std::string>{"closed 0 gone"}));
+    const int fd = quic_adapter_read_test::descriptor_bound_to(client.local_endpoint().port());
+    ASSERT_GE(fd, 0) << "the endpoint's socket was not found";
+    ASSERT_TRUE(quic_adapter_read_test::fail_reads_of(fd));
+    EXPECT_EQ(quic_adapter_held_test::what_throws([&] { quic_adapter_read_test::readable(client); }), "");
+    EXPECT_EQ(client.log, (std::vector<std::string>{"closed 0 gone"})) << "a told client's failed read told its close again";
+}
+#endif
+
+/**
+ * @test A timer pass that fails is tried again no sooner than a backoff
+ * @brief Huly QB-1283, review 21 (F7): a timer pass whose failure lasts -- an allocation building a close's event -- left
+ *        the backend's deadline in the past, and the timer was re-armed at it: a loop pass, a held exception and a log
+ *        line each. A pass that failed is tried again no sooner than a backoff (1 ms, doubled), and one that passes ends it.
+ */
+TEST(QuicAdapterConnector, ATimerPassThatFailsIsTriedAgainNoSoonerThanABackoff) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                                      *raw = nullptr;
+    quic_adapter_generation_test::RestartingQuicConnector client{make_fake(raw)};
+    auto                                                 &ep = static_cast<qb::io::async::quic::endpoint &>(client);
+    ASSERT_TRUE(client.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+    raw->timeout_throws  = 1000;
+    raw->next_timeout_at = std::chrono::steady_clock::now() - std::chrono::seconds(1); // due, and left due by every failure
+    ep.poll();                                                                         // arms the timer at that deadline
+    const int before = raw->timeout_calls;
+    quic_adapter_leftovers_test::run_for(std::chrono::milliseconds(100));
+    // at 0, then 1, 2, 4, 8, 16, 32 ms after each: a spin is thousands
+    const int failing = raw->timeout_calls - before;
+    EXPECT_LE(failing, 12) << "a timer pass that failed was tried again at every loop pass";
+    EXPECT_GE(failing, 3) << "a timer pass that failed was not tried again";
+    raw->timeout_throws  = 0; // the failure passes
+    raw->next_timeout_at = std::chrono::steady_clock::time_point::max();
+    const int  passing   = raw->timeout_calls;
+    const auto deadline  = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    while (raw->timeout_calls == passing && std::chrono::steady_clock::now() < deadline)
+        qb::io::async::run(EVRUN_ONCE | EVRUN_NOWAIT);
+    EXPECT_EQ(raw->timeout_calls, passing + 1) << "once the failure passed, no pass came";
+    quic_adapter_leftovers_test::run_for(std::chrono::milliseconds(50));
+    EXPECT_EQ(raw->timeout_calls, passing + 1) << "a pass that passed was tried again";
+    // A failure after a pass that passed is a first again: tried at 1, 2, 4 ms -- the streak gone on, at 64 ms and more.
+    raw->timeout_throws  = 1000;
+    raw->next_timeout_at = std::chrono::steady_clock::now() - std::chrono::seconds(1);
+    ep.poll();
+    const int again = raw->timeout_calls;
+    quic_adapter_leftovers_test::run_for(std::chrono::milliseconds(30));
+    EXPECT_GE(raw->timeout_calls - again, 3) << "a failure after a pass that passed waited the streak's backoff";
+}
+
+/**
+ * @test A failing timer pass whose deadline cannot be read is tried again all the same
+ * @brief Huly QB-1283, review 23 (d1): a timer pass that failed, its backend's deadline unreadable -- an allocation it
+ *        needs, say --, armed nothing: arm_timer() threw, and only a drain tried the pass again. The timer is started at
+ *        the streak's backoff all the same (review 24, d2: that leg had no case).
+ */
+TEST(QuicAdapterConnector, AFailingTimerPassWhoseDeadlineCannotBeReadIsTriedAgain) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                                      *raw = nullptr;
+    quic_adapter_generation_test::RestartingQuicConnector client{make_fake(raw)};
+    auto                                                 &ep = static_cast<qb::io::async::quic::endpoint &>(client);
+    ASSERT_TRUE(client.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+    raw->timeout_throws  = 100000;
+    raw->next_timeout_at = std::chrono::steady_clock::now() - std::chrono::seconds(1);
+    ep.poll();                       // arms the timer at that deadline
+    raw->next_timeout_throws = true; // from here no deadline can be read: every arm throws
+    const int before         = raw->timeout_calls;
+    quic_adapter_leftovers_test::run_for(std::chrono::milliseconds(100));
+    raw->next_timeout_throws = false;
+    raw->timeout_throws      = 0;
+    const int failing        = raw->timeout_calls - before;
+    EXPECT_GE(failing, 3) << "a failing pass whose deadline could not be read was not tried again";
+    EXPECT_LE(failing, 12) << "a failing pass whose deadline could not be read was tried again at every loop pass";
+}
+
+namespace quic_adapter_test {
+/// How many times `line` occurs in `text`.
+inline std::size_t
+occurrences(std::string const &text, std::string const &line) {
+    std::size_t n = 0;
+    for (auto at = text.find(line); at != std::string::npos; at = text.find(line, at + line.size()))
+        ++n;
+    return n;
+}
+} // namespace quic_adapter_test
+
+/**
+ * @test A drain that cannot read the backend's deadline arms the timer to read it again, and says so
+ * @brief Huly QB-1283, review 29 (d5): the packet drain's credit guard and a failed event drain each re-arm the timer, and
+ *        met next_timeout() throwing there, they contained it without a word and left the timer where it was -- here an
+ *        hour away: the deadline the backend has again went unserved, as an idle connection's PTO and idle timeout waited
+ *        for traffic. Each arms the timer to try again (at once: no pass failed before), and says so; the timer's pass
+ *        serves the deadline. The packet drain's own arm reads the deadline first: its failure goes on from the call.
+ *        First the credit guard alone, then with an event drain that fails: one line each.
+ */
+TEST(QuicAdapterConnector, ADrainThatCannotReadTheDeadlineArmsTheTimerToReadItAgain) {
+    quic_adapter_test::reset_quic_witnesses();
+#ifdef QB_WITH_LOGGING
+    qb::io::test::own_log log;
+    std::string const     unread =
+        "[qb-io] a QUIC backend's next_timeout() threw: next_timeout boom -- contained, its timer armed to read it again";
+#endif
+    FakeQuicBackend                                      *raw = nullptr;
+    quic_adapter_generation_test::RestartingQuicConnector client{make_fake(raw)};
+    auto                                                 &ep = static_cast<qb::io::async::quic::endpoint &>(client);
+    ASSERT_TRUE(client.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+    for (bool const event_drain_fails : {false, true}) {
+        SCOPED_TRACE(event_drain_fails ? "the credit guard and a failed event drain" : "the credit guard");
+        raw->next_timeout_at = std::chrono::steady_clock::now() + std::chrono::hours(1);
+        ep.poll(); // the timer, an hour away
+        raw->throw_on_next_event_drain = event_drain_fails;
+        raw->next_timeout_throws       = true;
+        EXPECT_EQ(quic_adapter_held_test::what_throws([&] { ep.poll(); }), "next_timeout boom");
+        raw->next_timeout_throws = false;
+        raw->next_timeout_at     = std::chrono::steady_clock::now(); // due: the deadline the backend has again
+        const int before         = raw->timeout_calls;
+        quic_adapter_leftovers_test::run_for(std::chrono::milliseconds(50));
+        EXPECT_GT(raw->timeout_calls, before) << "the timer stayed where it was: the deadline read again was not served";
+#ifdef QB_WITH_LOGGING
+        auto const text = log.drained();
+        EXPECT_EQ(quic_adapter_test::occurrences(text, unread), event_drain_fails ? 3u : 1u) << text;
+#endif
+    }
+}
+
+/**
+ * @test A drain that cannot read the deadline leaves a failing streak's instant where it is
+ * @brief Huly QB-1283, review 30 (m3): round 30's re-arm after an unreadable deadline armed the timer a backoff from now,
+ *        and every read's drain did so again -- under traffic more frequent than that backoff, the streak's pass never
+ *        ran: no PTO, no idle timeout. It is armed by arm_timer()'s rules, as for a deadline due now: at the instant the
+ *        failing streak set, which only the streak moves (review 23, M1). A streak of failing passes (on_timeout()
+ *        throws) is built first, its backoff past the reads' 20 ms; then, the deadline unreadable, a drain every 20 ms
+ *        for 2.5 s: the pass still runs -- and no more than the streak's instants allow (review 31, m1: a rearm at once,
+ *        floor ignored, ran a failing pass at every read, review 21's F7).
+ */
+TEST(QuicAdapterConnector, ADrainThatCannotReadTheDeadlineLeavesAFailingStreaksInstant) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                                      *raw = nullptr;
+    quic_adapter_generation_test::RestartingQuicConnector client{make_fake(raw)};
+    auto                                                 &ep = static_cast<qb::io::async::quic::endpoint &>(client);
+    ASSERT_TRUE(client.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+    raw->timeout_throws  = 100000; // every pass fails
+    raw->next_timeout_at = std::chrono::steady_clock::now() - std::chrono::seconds(1);
+    ep.poll();                                                             // arms the timer at that deadline: the streak begins
+    quic_adapter_leftovers_test::run_for(std::chrono::milliseconds(1500)); // 1, 2, 4 ... 512 ms: a long backoff now
+    ASSERT_GE(raw->timeout_calls, 8) << "no streak was built: its backoff is not past the reads' 20 ms";
+    raw->next_timeout_throws = true; // from here no deadline can be read
+    const int  before        = raw->timeout_calls;
+    const auto until         = std::chrono::steady_clock::now() + std::chrono::milliseconds(2500);
+    while (std::chrono::steady_clock::now() < until) {
+        static_cast<void>(quic_adapter_held_test::what_throws([&] { ep.poll(); })); // a read's drain
+        quic_adapter_leftovers_test::run_for(std::chrono::milliseconds(20));
+    }
+    raw->next_timeout_throws = false;
+    raw->timeout_throws      = 0;
+    EXPECT_GE(raw->timeout_calls, before + 1) << "reads pushed the failing streak's pass back for good";
+    EXPECT_LE(raw->timeout_calls, before + 4) << "reads brought the failing streak's pass forward: one at every read";
+}
+
+/**
+ * @test A client whose close was told serves the deadlines of a backend put in place since
+ * @brief Huly QB-1283, review 21 (F8): the told client's rule -- no deadline of its backend served -- keyed on the
+ *        endpoint's state: after set_backend() on a told client, the replacement's deadlines went unserved, though
+ *        timeouts serve whatever backend is in place. It keys on the backend whose close was told.
+ */
+TEST(QuicAdapterConnector, AClientWhoseCloseWasToldServesTheDeadlinesOfABackendPutInPlaceSince) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                                      *raw = nullptr;
+    quic_adapter_generation_test::RestartingQuicConnector client{make_fake(raw)};
+    auto                                                 &ep = static_cast<qb::io::async::quic::endpoint &>(client);
+    ASSERT_TRUE(client.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+    quic_adapter_generation_test::queue_close(*raw, 0, "gone");
+    ep.poll();
+    ASSERT_EQ(client.log, (std::vector<std::string>{"closed 0 gone"}));
+    FakeQuicBackend *replacement = nullptr;
+    client.set_backend(make_fake(replacement));
+    replacement->next_timeout_at = std::chrono::steady_clock::now() + std::chrono::milliseconds(5);
+    ep.poll(); // its drains arm the timer at the replacement's deadline
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    while (replacement->timeout_calls == 0 && std::chrono::steady_clock::now() < deadline)
+        qb::io::async::run(EVRUN_ONCE | EVRUN_NOWAIT);
+    EXPECT_GE(replacement->timeout_calls, 1) << "the deadline of a backend put in place after a told close was not served";
+}
+
+// =============================================================================
+// Huly QB-1283, review 22: the socket a told close left, a call whose backend threw, events given back, a failing timer
+// pass under reads, a new backend's failing pass
+// =============================================================================
+
+/**
+ * @test The socket a told close left stays protected after set_backend()
+ * @brief Huly QB-1283, review 22 (R1): one flag served the timer and the socket alike; set_backend() on a told client
+ *        cleared it, and the flush of what the close had left -- a refused datagram -- failed the transport and told the
+ *        close a second time. The socket's own rule lasts until that socket closes.
+ */
+TEST(QuicAdapterConnector, TheSocketAToldCloseLeftStaysProtectedAfterSetBackend) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                                      *raw = nullptr;
+    quic_adapter_generation_test::RestartingQuicConnector client{make_fake(raw)};
+    auto                                                 &ep       = static_cast<qb::io::async::quic::endpoint &>(client);
+    auto                                                  settings = ep.settings();
+    settings.udp_tx_batch_size                                     = 1; // the refused datagram stays behind the budget
+    ep.set_settings(settings);
+    ASSERT_TRUE(client.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+    raw->queued_packets.push_back(quic_adapter_leftovers_test::packet_of(*raw, 16));
+    raw->queued_packets.push_back(quic_adapter_held_test::oversized_packet(*raw));
+    quic_adapter_generation_test::queue_close(*raw, 0, "gone");
+    ep.poll();
+    ASSERT_EQ(client.log, (std::vector<std::string>{"closed 0 gone"}));
+    FakeQuicBackend *replacement = nullptr;
+    client.set_backend(make_fake(replacement)); // a fresh backend, its connect deferred
+    EXPECT_EQ(quic_adapter_held_test::what_throws([&] { ep.poll(); }), "");
+    quic_adapter_leftovers_test::run_for(std::chrono::milliseconds(20));
+    EXPECT_EQ(client.log, (std::vector<std::string>{"closed 0 gone"})) << "the socket the told close left told it again";
+}
+
+#ifndef _WIN32
+/**
+ * @test After set_backend() on a told client the socket serves the new backend: its failed read is told
+ * @brief Huly QB-1283, review 22 (R1): set_backend() on a told client cleared the one told flag, and the flush of what the
+ *        close had left told that close a second time -- what the close left is written once at set_backend() now, a
+ *        refusal dropped (TheSocketAToldCloseLeftStaysProtectedAfterSetBackend). Review 23 (d2): the socket's told rules
+ *        kept past set_backend() silenced the new backend -- a failed read released the socket without a word, and the new
+ *        backend's own close was dropped after it. The socket is the new backend's transport: its failure is told, once.
+ *        Told whether or not a start reached that backend (review 24, d1, decided): the socket is the endpoint's own
+ *        transport, its failure connection 0's; the endpoint cannot tell a backend the caller started from one no start
+ *        reached -- reads, timeouts and drains serve whatever backend is in place (F8) --, and close_connection()'s rule
+ *        -- only a backend its own start returned on -- is about closing a backend, never about telling its transport's end.
+ */
+TEST(QuicAdapterConnector, AfterSetBackendOnAToldClientTheSocketsFailedReadIsTold) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                                      *raw = nullptr;
+    quic_adapter_generation_test::RestartingQuicConnector client{make_fake(raw)};
+    auto                                                 &ep = static_cast<qb::io::async::quic::endpoint &>(client);
+    ASSERT_TRUE(client.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+    quic_adapter_generation_test::queue_close(*raw, 0, "gone");
+    ep.poll();
+    ASSERT_EQ(client.log, (std::vector<std::string>{"closed 0 gone"}));
+    FakeQuicBackend *replacement = nullptr;
+    client.set_backend(make_fake(replacement));
+    const int fd = quic_adapter_read_test::descriptor_bound_to(client.local_endpoint().port());
+    ASSERT_GE(fd, 0) << "the endpoint's socket was not found";
+    ASSERT_TRUE(quic_adapter_read_test::fail_reads_of(fd));
+    EXPECT_EQ(quic_adapter_held_test::what_throws([&] { quic_adapter_read_test::readable(client); }), "");
+    ASSERT_EQ(client.log.size(), 2u) << "the new backend's failed read was released without a word";
+    EXPECT_EQ(client.log.back().rfind("closed 0 ", 0), 0u) << client.log.back();
+}
+
+/**
+ * @test A client reconnected after a told close tells its new socket's failed read
+ * @brief Huly QB-1283, review 23 (d6): the told socket's rules end when that socket closes -- the clear in
+ *        release_closed_transport() had no witness: without it a reconnected client's failed read was released
+ *        silently, its transport gone and nothing told.
+ */
+TEST(QuicAdapterConnector, AClientReconnectedAfterAToldCloseTellsItsNewSocketsFailedRead) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                                      *raw = nullptr;
+    quic_adapter_generation_test::RestartingQuicConnector client{make_fake(raw)};
+    auto                                                 &ep = static_cast<qb::io::async::quic::endpoint &>(client);
+    ASSERT_TRUE(client.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+    quic_adapter_generation_test::queue_close(*raw, 0, "gone");
+    ep.poll();
+    ASSERT_EQ(client.log, (std::vector<std::string>{"closed 0 gone"}));
+    ASSERT_TRUE(client.connect(qb::io::uri{"quic://127.0.0.1:4433"})) << "the reconnect did not bind";
+    const int fd = quic_adapter_read_test::descriptor_bound_to(client.local_endpoint().port());
+    ASSERT_GE(fd, 0) << "the endpoint's socket was not found";
+    ASSERT_TRUE(quic_adapter_read_test::fail_reads_of(fd));
+    EXPECT_EQ(quic_adapter_held_test::what_throws([&] { quic_adapter_read_test::readable(client); }), "");
+    ASSERT_EQ(client.log.size(), 2u) << "a reconnected client's failed read was released silently";
+    EXPECT_EQ(client.log.back().rfind("closed 0 ", 0), 0u) << client.log.back();
+}
+#endif
+
+/**
+ * @test A call whose backend failed after queueing a close tells that close before the failure goes on
+ * @brief Huly QB-1283, review 22 (R2): a send at a queue limit whose close threw past its queueing -- the native one now
+ *        closes all the same, then lets the failure go on -- skipped the call's drains: the close waited for the next
+ *        datagram, call or the idle expiry. What the backend queued is drained, and the refusal goes on.
+ */
+TEST(QuicAdapterConnector, ACallWhoseBackendFailedAfterQueueingACloseTellsItBeforeTheFailureGoesOn) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                                      *raw = nullptr;
+    quic_adapter_generation_test::RestartingQuicConnector client{make_fake(raw)};
+    auto                                                 &ep = static_cast<qb::io::async::quic::endpoint &>(client);
+    ASSERT_TRUE(client.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+    raw->close_then_throw_on_call = true;
+    std::vector<std::string> told_when_it_threw;
+    EXPECT_EQ(quic_adapter_held_test::what_throws([&] {
+                  try {
+                      ep.send_stream_data(0, 4, std::string_view{"x"}, false);
+                  } catch (...) {
+                      told_when_it_threw = client.log;
+                      throw;
+                  }
+              }),
+              "close boom");
+    EXPECT_EQ(told_when_it_threw, (std::vector<std::string>{"closed 0 queue limit"})) << "the close it queued waited";
+}
+
+/**
+ * @test Events a failed drain gave back are drained again no later than a backoff
+ * @brief Huly QB-1283, review 22 (R3): a drain of the backend's events that failed -- a server's events given back --
+ *        scheduled nothing: they waited for the connection's own deadline, the idle one. The timer drains them again.
+ */
+TEST(QuicAdapterConnector, EventsAFailedDrainGaveBackAreDrainedAgainNoLaterThanABackoff) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                                      *raw = nullptr;
+    quic_adapter_generation_test::RestartingQuicConnector client{make_fake(raw)};
+    auto                                                 &ep = static_cast<qb::io::async::quic::endpoint &>(client);
+    ASSERT_TRUE(client.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+    quic_adapter_test::queue_stream_data(*raw, 0, 1, "okay");
+    raw->throw_on_next_event_drain = true; // no deadline of its own: next_timeout_at stays max
+    EXPECT_NE(quic_adapter_held_test::what_throws([&] { ep.poll(); }), "");
+    quic_adapter_leftovers_test::run_for(std::chrono::milliseconds(100));
+    EXPECT_EQ(client.log, (std::vector<std::string>{"data 1"})) << "the events a failed drain gave back waited for good";
+    const int settled = raw->timeout_calls; // drained: the retry's cap is over, the backend has no deadline
+    quic_adapter_leftovers_test::run_for(std::chrono::milliseconds(30));
+    EXPECT_EQ(raw->timeout_calls, settled) << "a drain that completed left the retry's timer firing";
+}
+
+/**
+ * @test A timer pass that fails is not tried again at every read
+ * @brief Huly QB-1283, review 22 (D3): round 22's backoff held for timer passes only -- a read's drain re-armed the timer
+ *        at the deadline the failure left in the past: under traffic, one failing pass, one held exception and one log
+ *        line per read event. The streak's floor holds whoever arms the timer.
+ */
+TEST(QuicAdapterConnector, ATimerPassThatFailsIsNotTriedAgainAtEveryRead) {
+    quic_adapter_test::reset_quic_witnesses();
+    qb::io::udp::socket sender;
+    ASSERT_TRUE(sender.init(AF_INET));
+    FakeQuicBackend                                      *raw = nullptr;
+    quic_adapter_generation_test::RestartingQuicConnector client{make_fake(raw)};
+    auto                                                 &ep = static_cast<qb::io::async::quic::endpoint &>(client);
+    ASSERT_TRUE(client.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+    qb::io::endpoint to;
+    to.as_in("127.0.0.1", client.local_endpoint().port());
+    raw->timeout_throws  = 100000;
+    raw->next_timeout_at = std::chrono::steady_clock::now() - std::chrono::seconds(1);
+    ep.poll();
+    const int  before = raw->timeout_calls;
+    const char byte   = 'r';
+    const auto until  = std::chrono::steady_clock::now() + std::chrono::milliseconds(100);
+    while (std::chrono::steady_clock::now() < until) { // a read event at every loop pass
+        static_cast<void>(sender.write(&byte, 1, to));
+        qb::io::async::run(EVRUN_ONCE | EVRUN_NOWAIT);
+    }
+    EXPECT_GE(raw->udp_datagrams, 20) << "the reads did not come: the case proves nothing";
+    EXPECT_LE(raw->timeout_calls - before, 12) << "a failing timer pass was tried again at every read";
+}
+
+/**
+ * @test A failing timer pass is tried again at its backoff, however dense the reads
+ * @brief Huly QB-1283, review 23 (M1): round 23's floor was `now + backoff`, recomputed at every arm -- and every read's
+ *        drain arms: under reads denser than the backoff the pass was put off at each one and never ran again (ngtcp2's
+ *        expiry, its idle close and its retransmissions with it). The instant is fixed by the pass that failed.
+ */
+TEST(QuicAdapterConnector, AFailingTimerPassIsTriedAgainAtItsBackoffHoweverDenseTheReads) {
+    quic_adapter_test::reset_quic_witnesses();
+    qb::io::udp::socket sender;
+    ASSERT_TRUE(sender.init(AF_INET));
+    FakeQuicBackend                                      *raw = nullptr;
+    quic_adapter_generation_test::RestartingQuicConnector client{make_fake(raw)};
+    auto                                                 &ep = static_cast<qb::io::async::quic::endpoint &>(client);
+    ASSERT_TRUE(client.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+    qb::io::endpoint to;
+    to.as_in("127.0.0.1", client.local_endpoint().port());
+    raw->timeout_throws  = 100000;
+    raw->next_timeout_at = std::chrono::steady_clock::now() - std::chrono::seconds(1);
+    ep.poll();
+    const int  before = raw->timeout_calls;
+    const char byte   = 'r';
+    const auto until  = std::chrono::steady_clock::now() + std::chrono::milliseconds(150);
+    while (std::chrono::steady_clock::now() < until) { // a read event at every loop pass: far denser than any backoff
+        static_cast<void>(sender.write(&byte, 1, to));
+        qb::io::async::run(EVRUN_ONCE | EVRUN_NOWAIT);
+    }
+    EXPECT_GE(raw->udp_datagrams, 20) << "the reads did not come: the case proves nothing";
+    // The first pass at once, then 1, 3, 7, 15, 31, 63 and 127 ms: eight in 150 ms; five leave room for a slow host.
+    EXPECT_GE(raw->timeout_calls - before, 5) << "the reads put the failing pass off: it was not tried again";
+}
+
+/**
+ * @test A new backend's failing timer pass is a first
+ * @brief Huly QB-1283, review 22 (D5): `replaced_backend()` ends the failing passes' streak -- nothing witnessed it: a new
+ *        backend's first failing pass would wait the old streak's backoff.
+ */
+TEST(QuicAdapterConnector, ANewBackendsFailingTimerPassIsAFirst) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                                      *raw = nullptr;
+    quic_adapter_generation_test::RestartingQuicConnector client{make_fake(raw)};
+    auto                                                 &ep = static_cast<qb::io::async::quic::endpoint &>(client);
+    ASSERT_TRUE(client.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+    raw->timeout_throws  = 100000;
+    raw->next_timeout_at = std::chrono::steady_clock::now() - std::chrono::seconds(1);
+    ep.poll();
+    quic_adapter_leftovers_test::run_for(std::chrono::milliseconds(150)); // a streak of seven or eight: 128 ms and more
+    FakeQuicBackend *replacement = nullptr;
+    client.set_backend(make_fake(replacement));
+    replacement->timeout_throws  = 100000;
+    replacement->next_timeout_at = std::chrono::steady_clock::now() - std::chrono::seconds(1);
+    ep.poll();
+    quic_adapter_leftovers_test::run_for(std::chrono::milliseconds(30));
+    EXPECT_GE(replacement->timeout_calls, 3) << "the new backend's first failing pass waited the old streak's backoff";
+}
+
+/**
+ * @test A credit whose backend failed after queueing a close lets the backend's refusal go on, at the top level
+ * @brief Huly QB-1283, review 23 (m1): extend_stream_credit() ran its backend before opening its call's scope -- at the top
+ *        level the drain of act_on_backend()'s catch opened the outermost one, and its end let what the close's handler
+ *        threw go on from inside the catch: the caller got the handler's exception, the backend's refusal was lost. The
+ *        refusal goes on; the handler's exception is logged.
+ */
+TEST(QuicAdapterConnector, ACreditWhoseBackendFailedAfterQueueingACloseLetsTheRefusalGoOn) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                                      *raw = nullptr;
+    quic_adapter_generation_test::RestartingQuicConnector client{make_fake(raw)};
+    auto                                                 &ep = static_cast<qb::io::async::quic::endpoint &>(client);
+    ASSERT_TRUE(client.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+    raw->close_then_throw_on_call = true;
+    client.close_step             = [](quic_adapter_generation_test::RestartingQuicConnector &) {
+        throw std::runtime_error("handler boom");
+    };
+    EXPECT_EQ(quic_adapter_held_test::what_throws([&] { ep.extend_stream_credit(0, 4, 1); }), "close boom")
+        << "the close's handler's exception went on in place of the backend's refusal";
+    EXPECT_EQ(client.log, (std::vector<std::string>{"closed 0 queue limit"}));
+}
+
+/**
+ * @test Every call that addresses a connection tells the close its failed backend queued before the failure goes on
+ * @brief Huly QB-1283, review 23 (d6): act_on_backend() was witnessed through a send only -- the credit, the DATAGRAM, the
+ *        reset and the stop could each skip their drains unseen, and the close waited for the next datagram, call or the
+ *        idle expiry.
+ */
+TEST(QuicAdapterConnector, EveryCallThatAddressesAConnectionTellsTheCloseItsFailedBackendQueued) {
+    struct call {
+        char const                                          *name;
+        std::function<void(qb::io::async::quic::endpoint &)> run;
+    };
+    std::vector<call> const calls{
+        {"send", [](qb::io::async::quic::endpoint &ep) { ep.send_stream_data(0, 4, std::string_view{"x"}, false); }},
+        {"credit", [](qb::io::async::quic::endpoint &ep) { ep.extend_stream_credit(0, 4, 1); }},
+        {"DATAGRAM", [](qb::io::async::quic::endpoint &ep) { ep.send_datagram(0, std::string_view{"d"}); }},
+        {"reset", [](qb::io::async::quic::endpoint &ep) { ep.reset_stream(0, 4, 0); }},
+        {"stop", [](qb::io::async::quic::endpoint &ep) { ep.stop_stream(0, 4, 0); }},
+    };
+    for (auto const &c : calls) {
+        SCOPED_TRACE(c.name);
+        quic_adapter_test::reset_quic_witnesses();
+        FakeQuicBackend                                      *raw = nullptr;
+        quic_adapter_generation_test::RestartingQuicConnector client{make_fake(raw)};
+        auto                                                 &ep = static_cast<qb::io::async::quic::endpoint &>(client);
+        ASSERT_TRUE(client.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+        raw->close_then_throw_on_call = true;
+        std::vector<std::string> told_when_it_threw;
+        EXPECT_EQ(quic_adapter_held_test::what_throws([&] {
+                      try {
+                          c.run(ep);
+                      } catch (...) {
+                          told_when_it_threw = client.log;
+                          throw;
+                      }
+                  }),
+                  "close boom");
+        EXPECT_EQ(told_when_it_threw, (std::vector<std::string>{"closed 0 queue limit"})) << "the close it queued waited";
+    }
+}
+
+/**
+ * @test A close whose event drain failed once tells its close before it returns
+ * @brief Huly QB-1283, review 23 (m4): close() sets the timer aside, so its event drain that failed -- one allocation in a
+ *        server's drain_events() -- was tried again by nothing before the end: every close the backend held waited for the
+ *        program's next close(), poll() or start. Drained once more, the close is told; the failure still goes on.
+ */
+TEST(QuicAdapterConnector, ACloseWhoseEventDrainFailedOnceTellsItsCloseBeforeItReturns) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                                      *raw = nullptr;
+    quic_adapter_generation_test::RestartingQuicConnector client{make_fake(raw)};
+    auto                                                 &ep = static_cast<qb::io::async::quic::endpoint &>(client);
+    ASSERT_TRUE(client.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+    raw->close_like_native         = true;
+    raw->throw_on_next_event_drain = true;
+    EXPECT_EQ(quic_adapter_held_test::what_throws([&] { ep.close(0, "bye"); }), "event drain boom") << "the drain's failure went nowhere";
+    EXPECT_EQ(client.log, (std::vector<std::string>{"closed 0 bye"})) << "a close whose event drain failed once was not told";
 }
