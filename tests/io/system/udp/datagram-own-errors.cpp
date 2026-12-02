@@ -43,6 +43,7 @@
  * @ingroup Tests
  */
 
+#include <algorithm>
 #include <cerrno>
 #include <chrono>
 #include <climits>
@@ -68,10 +69,6 @@
 #endif
 #if defined(__linux__)
 #include <linux/sockios.h> // SIOCOUTQ
-#endif
-#if defined(__APPLE__)
-#include <sys/event.h>
-#undef EV_ERROR // the kernel's flag, unused here: qb's ev.h names its own (ev_kqueue.c undefines it the same way)
 #endif
 
 #include <gtest/gtest.h>
@@ -966,67 +963,75 @@ TEST(UdpDatagramOwnErrors, AnAfUnixServerDropsTheAnswersAFullPeerRefusesOnMacOs)
     qb::io::async::listener::current.clear();
 }
 
-// MEASURE (review 5, M2(b); the design study's R3): what XNU tells a sender whose AF_UNIX destination is full -- a
-// socket pair's end, connected both ways, and a socket connected one way -- when it waits for its writability: how often
-// the write filter fires in 200 ms while its sends are refused, and whether it is told writable, and its send taken, once
-// the peer read one datagram. Printed for qb's macOS lane, asserted nothing: it decides whether macOS waits for a
-// connected peer or drops (round 7b).
-TEST(UdpDatagramOwnErrors, MeasureMacOsWritabilityForAFullConnectedAfUnixPeer) {
+// A datagram object connected to an AF_UNIX peer whose queue is full, on macOS: dropped, counted, and the object goes
+// on -- never a wait. XNU refuses every send to that peer ENOBUFS while its write filter reports the socket writable:
+// measured on qb's macOS lane (2026-12-02, run 46975270465), a socket pair's end and a socket connected one way alike,
+// full after 7 datagrams of 512 octets, the filter fired ~40000 times in 200 ms and every send then was refused; once
+// the peer read one, the next send was taken. A wait for writability would spin a core: the wait for a connected peer
+// is Linux's alone (review 5, M2(b); round 7b, the measure turned into this assertion). Held by mutant U43.
+TEST(UdpDatagramOwnErrors, AnAfUnixObjectConnectedToAFullPeerDropsOnMacOsNeverSpins) {
     for (const bool pair : {true, false}) {
+        SCOPED_TRACE(pair ? "a socket pair's end" : "a socket connected one way");
         descriptors fds;
-        unix_path   peer_path{pair ? "measure-pair" : "measure-peer"};
-        int         a = -1, b = -1;
+        unix_path   peer_path{pair ? "full-pair" : "full-peer"};
+        int         ends[2] = {-1, -1};
         if (pair) {
-            int ends[2] = {-1, -1};
             ASSERT_EQ(::socketpair(AF_UNIX, SOCK_DGRAM, 0, ends), 0) << "errno " << errno;
-            a = fds.add(ends[0]);
-            b = fds.add(ends[1]);
         } else {
-            b = fds.add(::socket(AF_UNIX, SOCK_DGRAM, 0));
-            a = fds.add(::socket(AF_UNIX, SOCK_DGRAM, 0));
-            ASSERT_GE(b, 0);
-            ASSERT_GE(a, 0);
+            ends[0] = ::socket(AF_UNIX, SOCK_DGRAM, 0);
+            ends[1] = ::socket(AF_UNIX, SOCK_DGRAM, 0);
+        }
+        qb::io::socket generic(ends[0]); // the object's end, owned from here on
+        const int      peer = fds.add(ends[1]);
+        ASSERT_TRUE(generic.is_open());
+        ASSERT_GE(peer, 0);
+        if (!pair) {
             const qb::io::endpoint at = peer_path.endpoint();
-            ASSERT_EQ(::bind(b, &at.sa_, at.len()), 0) << "errno " << errno;
-            ASSERT_EQ(::connect(a, &at.sa_, at.len()), 0) << "errno " << errno;
+            ASSERT_EQ(::bind(peer, &at.sa_, at.len()), 0) << "errno " << errno;
+            ASSERT_EQ(generic.connect(at), 0) << "errno " << errno;
         }
-        ASSERT_EQ(::fcntl(a, F_SETFL, ::fcntl(a, F_GETFL) | O_NONBLOCK), 0);
-        const std::string chunk(512, 'm');
-        int               sent = 0;
-        while (sent < 10000 && ::send(a, chunk.data(), chunk.size(), 0) == static_cast<ssize_t>(chunk.size()))
-            ++sent;
-        const int     refusal = errno;
-        const int     kq      = fds.add(::kqueue());
-        struct kevent change;
-        EV_SET(&change, a, EVFILT_WRITE, EV_ADD | EV_ENABLE, 0, 0, nullptr);
-        ASSERT_EQ(::kevent(kq, &change, 1, nullptr, 0, nullptr), 0) << "errno " << errno;
-        int        fired = 0, refused = 0, refused_errno = 0, taken = 0;
-        const auto until = steady::now() + 200ms;
-        while (steady::now() < until && fired < 100000) {
-            struct kevent         got;
-            const struct timespec wait{0, 10'000'000};
-            if (::kevent(kq, nullptr, 0, &got, 1, &wait) == 1) {
-                ++fired;
-                if (::send(a, chunk.data(), chunk.size(), 0) < 0) {
-                    ++refused;
-                    refused_errno = errno;
-                } else
-                    ++taken;
+        qb::io::async::init();
+        {
+            OutputOnly              writer;
+            qb::io::transport::udp &datagrams = writer; // its queue: publish() without a destination, the connected peer
+            writer.transport()                = qb::io::udp::socket(std::move(generic));
+            ASSERT_EQ(writer.transport().set_nonblocking(true), 0);
+            const std::string chunk(512, 'm');
+            int               sent = 0;
+            while (sent < 10000
+                   && ::send(writer.transport().native_handle(), chunk.data(), chunk.size(), 0) == static_cast<ssize_t>(chunk.size()))
+                ++sent;
+            ASSERT_EQ(errno, ENOBUFS) << "XNU refused the full peer otherwise, after " << sent << " datagrams: the case's premise moved";
+
+            ASSERT_NE(datagrams.publish("held", 4), nullptr); // to its peer: no destination, the connected one
+            writer.start();
+            const std::size_t writes = writer.writes;
+            const auto        until  = steady::now() + 200ms;
+            while (steady::now() < until) {
+                qb::io::async::run(EVRUN_NOWAIT);
+                std::this_thread::sleep_for(1ms);
             }
+            EXPECT_EQ(writer.dropped_writes(), 1u) << "the datagram to a full connected peer was not dropped";
+            EXPECT_LE(writer.writes - writes, 2u) << "the writer spun on a peer XNU reports writable while it refuses every send";
+            EXPECT_EQ(writer.pendingWrite(), 0u);
+            EXPECT_EQ(writer.disconnected_events, 0u);
+
+            char buffer[1024];
+            ASSERT_EQ(::recv(peer, buffer, sizeof(buffer), 0), static_cast<ssize_t>(chunk.size())); // the peer reads one
+            ASSERT_NE(datagrams.publish("next", 4), nullptr);
+            EXPECT_TRUE(pump_until([&] { return writer.pendingWrite() == 0u || writer.disconnected_events > 0; }, 2000ms))
+                << "the object did not go on once its peer read";
+            std::vector<std::string> got;
+            for (ssize_t n; (n = ::recv(peer, buffer, sizeof(buffer), MSG_DONTWAIT)) >= 0;)
+                got.emplace_back(buffer, static_cast<std::size_t>(n));
+            ASSERT_FALSE(got.empty());
+            EXPECT_EQ(got.back(), "next") << "the datagram sent once the peer read never arrived";
+            EXPECT_EQ(std::count(got.begin(), got.end(), std::string("held")), 0) << "the dropped datagram arrived";
+            EXPECT_EQ(writer.dropped_writes(), 1u);
+            EXPECT_EQ(writer.disconnected_events, 0u);
         }
-        char                  buffer[1024];
-        const auto            read_one = ::recv(b, buffer, sizeof(buffer), 0);
-        struct kevent         got;
-        const struct timespec wait{0, 100'000'000};
-        const int             told  = ::kevent(kq, nullptr, 0, &got, 1, &wait);
-        const auto            after = told == 1 ? ::send(a, chunk.data(), chunk.size(), 0) : -2;
-        std::printf("MEASURE %s, full after %d datagrams of 512 octets (errno %d): in 200 ms the write filter fired %d times,"
-                    " the send then refused %d times (errno %d) and taken %d times; the peer read %zd octets; told writable"
-                    " within 100 ms: %d; the send then: %zd (errno %d)\n",
-                    pair ? "a socket pair's end" : "a socket connected one way", sent, refusal, fired, refused, refused_errno, taken,
-                    static_cast<ssize_t>(read_one), told, static_cast<ssize_t>(after), after < 0 ? errno : 0);
+        qb::io::async::listener::current.clear();
     }
-    SUCCEED();
 }
 #endif
 

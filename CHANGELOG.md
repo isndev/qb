@@ -382,9 +382,11 @@ policy.
   the default, 513 where systemd raised it --, macOS 4096 octets (`net.local.dgram.recvspace`): a burst past that to a
   peer that has not read loses the rest, as a UDP peer does. On Linux a socket connected to its peer waits for it -- the
   kernel wakes the sender as that peer reads --, so a one-to-one sender made from a connected `io::socket` loses
-  nothing; and the sender's own send buffer full is waited for, without spinning, whoever the datagram is for. What its
-  peers have not read stays charged to the sender: a peer connected to the object, which has no queue limit, can hold
-  that buffer whole, as can any peer where `net.unix.max_dgram_qlen` is raised -- every send then waits until they read.
+  nothing; on macOS it drops there too, since XNU reports such a socket writable while it refuses every send (measured:
+  a wait would spin a core). And the sender's own send buffer full is waited for, without spinning, whoever the datagram
+  is for. What its peers have not read stays charged to the sender: a peer connected to the object, which has no queue
+  limit, can hold that buffer whole, as can any peer where `net.unix.max_dgram_qlen` is raised -- every send then waits
+  until they read.
 
 - **`io_handler::extractSession()` refuses at compile time a session with a member `inactivity_timer_t` it cannot use
   (Huly QB-1248).** The name is the one `extractSession()` reads for the inactivity timer it stops (Fixed: "A session
