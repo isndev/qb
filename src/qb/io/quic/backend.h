@@ -49,6 +49,10 @@ struct backend_event {
     std::vector<std::byte> payload;
     disconnect_reason      connection_reason = disconnect_reason::none;
     stream_close_reason    stream_reason     = stream_close_reason::none;
+    /// A `stream_closed` of one half only -- the peer's reset of its sending half, a stop of our reading -- that leaves
+    /// our sending half open; false for a close of the whole stream. Its reason alone cannot tell: a whole close after
+    /// any reset or stop reports `reset` too (Huly QB-1283, review 8).
+    bool one_half = false;
 };
 
 class backend {

@@ -433,7 +433,7 @@ public:
      * @param size Message size with the delimiter
      */
     void
-    onMessage(std::size_t size) noexcept final {
+    onMessage(std::size_t size) final {
         const auto parsed = this->shiftSize(size);
         const auto data   = this->_io.in().cbegin();
         // DoS guard: nlohmann's recursive parser can blow the stack on deeply
@@ -442,16 +442,21 @@ public:
             this->not_ok();
             return;
         }
+        // The parse alone under the try: what the HANDLER throws is not a malformed message -- it reaches the read
+        // loop, which logs it and ends the io with `handler_error` (Huly QB-1283); it was caught here and reported as
+        // a protocol error, unlogged.
+        nlohmann::json json;
         try {
-            auto json = nlohmann::json::parse(std::string_view(data, parsed), nullptr, false);
-            if (json.is_discarded()) {
-                this->not_ok();
-                return;
-            }
-            this->_io.on(message{parsed, data, std::move(json)});
+            json = nlohmann::json::parse(std::string_view(data, parsed), nullptr, false);
         } catch (...) {
             this->not_ok();
+            return;
         }
+        if (json.is_discarded()) {
+            this->not_ok();
+            return;
+        }
+        this->_io.on(message{parsed, data, std::move(json)});
     }
 };
 
@@ -563,21 +568,25 @@ public:
      * @param size Message size with the delimiter
      */
     void
-    onMessage(std::size_t size) noexcept final {
+    onMessage(std::size_t size) final {
         const auto parsed = this->shiftSize(size);
         const auto data   = this->_io.in().cbegin();
         // The framing already bounded the nesting (kJsonMaxNestingDepth), so from_msgpack()'s recursive
         // binary reader cannot blow the stack (a try/catch cannot recover a stack overflow).
+        // The decode alone under the try: what the HANDLER throws reaches the read loop -- `handler_error`, logged
+        // (Huly QB-1283) -- not reported as a malformed message.
+        nlohmann::json json;
         try {
-            auto json = nlohmann::json::from_msgpack(std::string_view(data, parsed), true, false);
-            if (json.is_discarded()) {
-                this->not_ok();
-                return;
-            }
-            this->_io.on(message{parsed, data, std::move(json)});
+            json = nlohmann::json::from_msgpack(std::string_view(data, parsed), true, false);
         } catch (...) {
             this->not_ok();
+            return;
         }
+        if (json.is_discarded()) {
+            this->not_ok();
+            return;
+        }
+        this->_io.on(message{parsed, data, std::move(json)});
     }
 
     /**
