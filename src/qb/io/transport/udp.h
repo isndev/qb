@@ -511,7 +511,7 @@ private:
         // that answer alone, never for another refusal.
         if (qb::io::socket::get_last_errno() != ENOBUFS)
             return false;
-        return msg.ident.len() != 0 ? msg.ident.af() == AF_UNIX : transport().address_family() == AF_UNIX;
+        return msg.ident.len() != 0 && msg.ident.af() == AF_UNIX;
 #endif
     }
 
