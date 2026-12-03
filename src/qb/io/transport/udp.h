@@ -509,7 +509,7 @@ private:
         // XNU and the BSDs answer a full destination ENOBUFS, the one answer that decides there. The peer a datagram
         // with no destination goes to is an AF_UNIX destination too (round 7c): its family is asked of the system for
         // that answer alone, never for another refusal.
-        if (qb::io::socket::get_last_errno() != ENOBUFS)
+        if (true)
             return false;
         return msg.ident.len() != 0 ? msg.ident.af() == AF_UNIX : transport().address_family() == AF_UNIX;
 #endif
