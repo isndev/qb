@@ -302,6 +302,19 @@ endif()
 if(NOT WIN32)
   add_executable(qb-probe52-fstat probe52-fstat.cpp)
 endif()
+# PROBE ONLY (never merged): QB-1283 round 53, review 52 m1 -- every file the binary opens off its main thread, by an
+# interposer loaded with DYLD_INSERT_LIBRARIES (macOS), printed as a census NOTE line that the CI step prints
+if(APPLE AND TARGET qb-io-test-system-tls-read-wants-write)
+  add_library(qb-probe53-open-log SHARED probe53-open-log.cpp)
+  target_link_options(qb-probe53-open-log PRIVATE "LINKER:-undefined,dynamic_lookup")
+  foreach(probe_run RANGE 1 20)
+    add_test(NAME qb-probe53-zone-${probe_run}
+             COMMAND $<TARGET_FILE:qb-io-test-system-tls-read-wants-write> --gtest_shuffle)
+    set_tests_properties(qb-probe53-zone-${probe_run} PROPERTIES TIMEOUT 300
+                         ENVIRONMENT "DYLD_INSERT_LIBRARIES=$<TARGET_FILE:qb-probe53-open-log>"
+                         WORKING_DIRECTORY $<TARGET_FILE_DIR:qb-io-test-system-tls-read-wants-write>)
+  endforeach()
+endif()
 # Where the close after the peer meets the end of a thread's loop (Huly QB-1270 with QB-1246): a connection a coroutine
 # frame ends while its thread's listener is destroyed is closed by that teardown, one an object with static storage
 # ends after it is closed in the call (a child process), one handed over on a thread with no loop builds it, and
