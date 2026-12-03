@@ -38,6 +38,7 @@
 
 namespace qb::io::async::detail {
 struct write_pass_access; // async/io.h: how the async layer reaches the request a datagram transport keeps for it
+struct output_access;     // async/io.h: how its publish() names the output of a component for operands it refused
 } // namespace qb::io::async::detail
 
 namespace qb::io::transport {
@@ -342,6 +343,17 @@ private:
     static constexpr std::size_t kNoPendingMessage = (std::numeric_limits<std::size_t>::max)();
 
     std::size_t _last_pushed_offset = kNoPendingMessage;
+
+    /// The output proxy as it stands: what `out()` returns, less the datagram `out()` begins when none is pending -- an
+    /// append through the proxy begins one itself. For the async layer's `publish()`, which returns it for operands it
+    /// REFUSED -- an object that has ended or is ending, a queue at its cap -- (`async::detail::output_access`): the
+    /// record `out()` began there stayed queued with no payload, and left as an empty datagram -- in the dispatch
+    /// that ended the object, or when it was started again (Huly QB-1284, round 9b).
+    [[nodiscard]] ProxyOut &
+    out_as_it_stands() noexcept {
+        return _out;
+    }
+    friend struct qb::io::async::detail::output_access;
 
     /// What a read takes: one octet past the largest UDP payload, so that a longer datagram -- an AF_UNIX one, or an IPv6
     /// jumbogram, which recvfrom truncates to the buffer on POSIX -- reads that octet too and is told apart (Huly QB-1284).
@@ -924,6 +936,36 @@ public:
         if (size)
             std::memcpy(payload, data, size);
         return payload;
+    }
+
+    /**
+     * @brief Close the transport: both buffers emptied and the socket closed, as `stream::close()` does -- and what
+     *        described the queue of datagrams forgotten with it (Huly QB-1284, round 9b).
+     * @details `stream::close()` empties the queue and knows nothing of the datagram that was being built in it
+     *          (`out() << x`, not yet written). Its place in the queue outlived the queue: on the transport opened
+     *          again, the next `out() << x` with no `setDestination()` nor datagram read in between -- an object whose
+     *          destination is set once -- took what lay at that place in the emptied buffer for its record. Measured
+     *          on the tree before this (round 9b): a record with padding -- "abc" -- had it released from the EMPTY
+     *          queue, whose end moved before its beginning (`pendingWrite()` read 2^64 - 5), and the append threw
+     *          `std::bad_alloc`; `write()` then sent "abc", the datagram the close had dropped. With no padding --
+     *          eight octets -- nothing threw: the octet appended went to the front of the buffer, over the header of
+     *          a dropped datagram, the queue held eight octets and no record, and the sizes went to the place
+     *          remembered; `write()` sent that datagram's eight octets and the one after them -- past the buffer's
+     *          allocation when the datagram ended there: a heap over-read, sent to the peer -- and the queue no longer
+     *          read empty: an async object made a write at every loop pass, each one dropped. The datagrams queued
+     *          are dropped with the queue, as before; nothing is counted for them (`dropped_writes()` counts what
+     *          the system refused).
+     * @note It hides `stream::close()`, which is not virtual: close a datagram transport through its own type. The
+     *       socket's own `transport().close()` closes the descriptor alone and keeps the queue, whose datagrams leave
+     *       once the socket is opened again -- the record under construction with them.
+     */
+    void
+    close() noexcept {
+        _last_pushed_offset = kNoPendingMessage; // the datagram under construction went with the queue
+#ifndef _WIN32
+        _head_tries = 0; // and so did the head: the next one's later tries begin at the first wait
+#endif
+        base_t::close();
     }
 };
 
