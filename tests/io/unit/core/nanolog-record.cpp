@@ -11,8 +11,8 @@
  * @file unit/core/nanolog-record.cpp
  * @brief nanolog's record (`nanolog::NanoLogLine`, which `qb::io::log::stream` names) and its NonGuaranteedLogger ring.
  *
- * A record is encoded on the logging thread and decoded on nanolog's writer thread, later. Three contracts follow, each
- * of which the encoding broke:
+ * A record is encoded on the logging thread and decoded on nanolog's writer thread, later. Four contracts follow, each
+ * of which the encoding broke, and a fifth the writer thread's own formatting did:
  *
  *  - A record owns its text (Huly QB-366). Every `const char (&)[N]` was stored as a POINTER -- the form meant for
  *    string literals -- so a char buffer, a const local array or an array member was read by the writer thread after
@@ -23,27 +23,110 @@
  *  - A NonGuaranteedLogger ring is never empty (Huly QB-368). Its capacity, `MB * 4096` items, was computed in 32 bits
  *    and wrapped to 0 at 1 048 576 MB; the writer thread then computed `index % 0`. A capacity its 32-bit indices
  *    cannot count is refused before its slots are allocated or its writer thread started.
+ *  - A record never throws (Huly QB-1283, review 29, m4). A field it cannot hold -- its growth on the heap fails -- or
+ *    format -- its operator<< threw, or left its stream failed -- cuts the line there and says why; the growth
+ *    is made to fail through nanolog's allocation hook, as guaranteed-logger-buffer does.
+ *  - A line's timestamp is printed by nanolog itself (Huly QB-1283, review 50, M1). It went through `strftime()`, the C
+ *    library's door to the time zone: macOS's calls `tzset()` on every call, and the first opens, reads and closes the
+ *    zone file -- on the writer thread, at the process's first log line, for a timestamp that is UTC. That descriptor,
+ *    open for an instant on another thread, was read as a leak by a test that counts the process's descriptors (three
+ *    reds of the macOS CI), and every line paid the call. The fields of qb's own UTC breakdown are printed instead: the
+ *    same bytes wherever every C library's `strftime()` writes the same -- the years 1970 to 9999 --, and nanolog.cpp
+ *    goes through no door of the C library to the time zone at all: here it is compiled with each of them a name
+ *    nothing declares. The count is signed (review 51, d6): a clock before 1970 prints its date -- read as unsigned
+ *    it printed a year near 586 524, the one the Microsoft `strftime()` had ended the process on.
  *
  * The record is driven directly (stringify() is what the writer thread calls), the logger through a private copy of
  * nanolog.cpp like guaranteed-logger-buffer's: no global logger, no qb-io archive.
  */
 
+#include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
+#include <ctime>
 #include <filesystem>
 #include <fstream>
 #include <limits>
 #include <memory>
+#include <mutex>
+#include <new>
 #include <random>
 #include <sstream>
 #include <stdexcept>
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <thread>
+#include <tuple>
+#ifndef _WIN32
+#include <pthread.h>
+#endif
 
 #include <gtest/gtest.h>
 
+// Every header nanolog.cpp includes is included here, before it: below, `strftime` and its kin are made names nothing
+// declares for nanolog.cpp's own text, and a header may declare or call them -- qb/system/time.h's format_utc() does.
+#include <qb/system/time.h>
+#include <qb/utility/build_macros.h>
+#include <qb/vendor/nanolog/nanolog.h>
+
+namespace nanolog_record_test {
+// The phases nanolog.cpp announces to a test that defines NANOLOG_TEST_HOOK (see guaranteed-logger-buffer); only
+// `allocating` acts here: armed, the next growth of a record (kind 2) throws std::bad_alloc, as the allocation would.
+enum Phase { before_publish, after_publish, destroyed, writer_draining, writer_wrote, stopping, allocating, rotated };
+std::atomic<bool> fail_next_growth{false};
+
+inline void
+hook(int phase, unsigned int index) {
+    if (phase == allocating && index == 2 && fail_next_growth.exchange(false))
+        throw std::bad_alloc();
+}
+} // namespace nanolog_record_test
+
+#define NANOLOG_TEST_HOOK(phase, index) ::nanolog_record_test::hook(::nanolog_record_test::phase, index)
+// nanolog.cpp reaches the time zone through no call (Huly QB-1283, review 50, M1; review 51, d6): a call, in the file
+// included below, of any function through which the C library loads or reads it -- the formatters, the local-time
+// conversions, and the UTC ones too, which glibc runs through its time-zone setup the first time -- does not compile.
+// Function-like macros: a call is refused, a variable of the name is not (nanolog.cpp has a `gmtime` of its own). A
+// header nanolog.cpp comes to include that declares or calls one of them belongs in the list above.
+#define strftime(...) nanolog_cpp_reaches_no_time_zone_strftime(__VA_ARGS__)
+#define strftime_l(...) nanolog_cpp_reaches_no_time_zone_strftime_l(__VA_ARGS__)
+#define wcsftime(...) nanolog_cpp_reaches_no_time_zone_wcsftime(__VA_ARGS__)
+#define put_time(...) nanolog_cpp_reaches_no_time_zone_put_time(__VA_ARGS__)
+#define localtime(...) nanolog_cpp_reaches_no_time_zone_localtime(__VA_ARGS__)
+#define localtime_r(...) nanolog_cpp_reaches_no_time_zone_localtime_r(__VA_ARGS__)
+#define localtime_s(...) nanolog_cpp_reaches_no_time_zone_localtime_s(__VA_ARGS__)
+#define gmtime(...) nanolog_cpp_reaches_no_time_zone_gmtime(__VA_ARGS__)
+#define gmtime_r(...) nanolog_cpp_reaches_no_time_zone_gmtime_r(__VA_ARGS__)
+#define gmtime_s(...) nanolog_cpp_reaches_no_time_zone_gmtime_s(__VA_ARGS__)
+#define mktime(...) nanolog_cpp_reaches_no_time_zone_mktime(__VA_ARGS__)
+#define timegm(...) nanolog_cpp_reaches_no_time_zone_timegm(__VA_ARGS__)
+#define tzset(...) nanolog_cpp_reaches_no_time_zone_tzset(__VA_ARGS__)
+#define ctime(...) nanolog_cpp_reaches_no_time_zone_ctime(__VA_ARGS__)
+#define ctime_r(...) nanolog_cpp_reaches_no_time_zone_ctime_r(__VA_ARGS__)
+#define asctime(...) nanolog_cpp_reaches_no_time_zone_asctime(__VA_ARGS__)
+#define asctime_r(...) nanolog_cpp_reaches_no_time_zone_asctime_r(__VA_ARGS__)
 #include <qb/vendor/nanolog/nanolog.cpp>
+#undef strftime
+#undef strftime_l
+#undef wcsftime
+#undef put_time
+#undef localtime
+#undef localtime_r
+#undef localtime_s
+#undef gmtime
+#undef gmtime_r
+#undef gmtime_s
+#undef mktime
+#undef timegm
+#undef tzset
+#undef ctime
+#undef ctime_r
+#undef asctime
+#undef asctime_r
 
 namespace nanolog_record_test {
 
@@ -173,6 +256,121 @@ TEST(NanoLogRecord, ATextFieldKeepsItsInnerNulAndTheFieldsAfterIt) {
 }
 
 // =============================================================================
+// A RECORD NEVER THROWS (Huly QB-1283, review 29, m4)
+// =============================================================================
+
+namespace nanolog_record_test {
+// A field whose operator<< fails its stream, as a standard inserter does with what it catches (review 30, d2).
+struct FailsItsStream {};
+
+// A streambuf whose every read throws: the streambuf inserter catches it, and fails its stream (review 32, m3).
+struct Unreadable : std::streambuf {
+    int_type
+    underflow() override {
+        throw std::runtime_error("this streambuf cannot be read");
+    }
+};
+
+std::ostream &
+operator<<(std::ostream &os, FailsItsStream const &) {
+    os << "half";
+    os.setstate(std::ios::badbit);
+    return os;
+}
+
+// A field whose operator<< throws -- what it throws chosen per case -- counting its calls.
+struct Throws {
+    bool        out_of_memory = false;
+    mutable int calls         = 0;
+};
+
+std::ostream &
+operator<<([[maybe_unused]] std::ostream &os, Throws const &field) {
+    ++field.calls;
+    if (field.out_of_memory)
+        throw std::bad_alloc();
+    throw std::runtime_error("this field cannot be formatted");
+}
+} // namespace nanolog_record_test
+
+/**
+ * @test A field the record cannot hold cuts the line there, and the line says why; a record moved keeps its cut.
+ * @brief A record grows past its own buffer on the heap; that allocation threw std::bad_alloc out of the log statement
+ *        -- from a noexcept frame, the end of the process (review 29, m4). Now the field is not recorded, nor any after
+ *        it -- the literal and the integer would fit the buffer, and a line with a hole would read as whole --, and the
+ *        line ends with the cause. The record had also set its new capacity before the allocation that threw.
+ */
+TEST(NanoLogRecord, AFieldTheRecordCannotHoldCutsTheLineAndSaysWhy) {
+    auto line = nanolog_record_test::record();
+    nanolog_record_test::fail_next_growth.store(true);
+    line << "kept " << std::string(600, 'x') << " after " << 42;
+    EXPECT_FALSE(nanolog_record_test::fail_next_growth.load()) << "the record never grew: nothing was made to fail";
+    auto moved = std::move(line);
+    EXPECT_EQ(nanolog_record_test::payload_of(moved), "kept  [cut: memory exhausted]");
+
+    // Cut on the heap: a record that grew once, then cannot grow again.
+    auto spilled = nanolog_record_test::record();
+    spilled << std::string(300, 'a');
+    nanolog_record_test::fail_next_growth.store(true);
+    spilled << std::string(600, 'b') << 'c';
+    EXPECT_EQ(nanolog_record_test::payload_of(spilled), std::string(300, 'a') + " [cut: memory exhausted]");
+}
+
+/**
+ * @test A field whose operator<< throws cuts the line there, and the line says why -- a std::bad_alloc as memory
+ *       exhausted --; no later field is formatted.
+ * @brief The field's exception went out of the log statement (review 29, m4: a noexcept frame ended the process).
+ */
+TEST(NanoLogRecord, AFieldWhoseFormattingThrowsCutsTheLineAndSaysWhy) {
+    nanolog_record_test::Throws const field;
+    auto                              line = nanolog_record_test::record();
+    line << "kept " << field << " after " << 42 << field;
+    EXPECT_EQ(nanolog_record_test::payload_of(line), "kept  [cut: a field could not be formatted]");
+    EXPECT_EQ(field.calls, 1) << "a field after the cut was formatted";
+
+    nanolog_record_test::Throws const exhausted{true};
+    auto                              short_of_memory = nanolog_record_test::record();
+    short_of_memory << "kept " << exhausted << 'x';
+    EXPECT_EQ(nanolog_record_test::payload_of(short_of_memory), "kept  [cut: memory exhausted]");
+
+    // An inserter that fails its stream -- a standard one does, on an exception it catches -- cuts the line as a
+    // throw does: the text it wrote before failing is not recorded (review 30, d2: recorded, and the line went on).
+    auto failed = nanolog_record_test::record();
+    failed << "kept " << nanolog_record_test::FailsItsStream{} << " after";
+    EXPECT_EQ(nanolog_record_test::payload_of(failed), "kept  [cut: a field could not be formatted]");
+
+    // A failbit is the stream's verdict too: a streambuf whose read throws is caught by the inserter, which sets failbit
+    // -- not badbit -- for it, as for one with nothing to insert (the standard's rule). Both cut (review 32, m3: on
+    // badbit alone the first was recorded, empty, and the line went on).
+    nanolog_record_test::Unreadable unreadable;
+    auto                            read_failed = nanolog_record_test::record();
+    read_failed << "kept " << &unreadable << " after";
+    EXPECT_EQ(nanolog_record_test::payload_of(read_failed), "kept  [cut: a field could not be formatted]");
+    std::stringbuf empty;
+    auto           nothing_inserted = nanolog_record_test::record();
+    nothing_inserted << "kept " << &empty << " after";
+    EXPECT_EQ(nanolog_record_test::payload_of(nothing_inserted), "kept  [cut: a field could not be formatted]");
+}
+
+/**
+ * @test A scalar field the record cannot hold cuts the line there too
+ * @brief Review 30 (d7): the scalar's own path out of line, `encode_scalar()`, cuts the record when its growth fails --
+ *        no case made it fail. Single characters fill the record until one needs it to grow, which is made to fail.
+ */
+TEST(NanoLogRecord, AScalarTheRecordCannotHoldCutsTheLineToo) {
+    auto        line = nanolog_record_test::record();
+    std::size_t sent = 0;
+    nanolog_record_test::fail_next_growth.store(true);
+    while (sent < 1000 && nanolog_record_test::fail_next_growth.load()) {
+        line << 'x';
+        ++sent;
+    }
+    ASSERT_FALSE(nanolog_record_test::fail_next_growth.load()) << "the record never grew";
+    line << 'y' << 7 << "tail";
+    EXPECT_EQ(nanolog_record_test::payload_of(line), std::string(sent - 1, 'x') + " [cut: memory exhausted]");
+}
+
+// =============================================================================
 // A NONGUARANTEEDLOGGER RING IS NEVER EMPTY (Huly QB-368)
 // =============================================================================
 
@@ -217,4 +415,126 @@ TEST(NonGuaranteedLoggerRing, AnOrdinaryRingWritesItsRecords) {
     std::stringstream content;
     content << in.rdbuf();
     EXPECT_NE(content.str().find("[fn:1] through the ring 3"), std::string::npos) << content.str();
+}
+
+// =============================================================================
+// A LINE'S TIMESTAMP IS PRINTED BY NANOLOG ITSELF (Huly QB-1283, review 50, M1)
+// =============================================================================
+
+namespace nanolog_record_test {
+
+// What nanolog writes for `count`, a SIGNED count of microseconds since 1970 -- under 0 before it --, as the record
+// carries it: in an unsigned field, its two's complement. `[2016-10-13 00:01:23.528514]`.
+std::string
+stamp_of(std::int64_t count) {
+    std::ostringstream out;
+    format_timestamp(out, static_cast<std::uint64_t>(count));
+    return out.str();
+}
+
+// What nanolog wrote before, for a count from 1970 on: strftime()'s "%Y-%m-%d %T." of qb's UTC breakdown, then the
+// microseconds.
+std::string
+strftime_stamp_of(std::int64_t count) {
+    std::tm breakdown{};
+    if (!qb::safe_gmtime(static_cast<std::time_t>(count / 1000000), breakdown))
+        return "<no breakdown>";
+    char date[64];
+    if (std::strftime(date, sizeof date, "%Y-%m-%d %T.", &breakdown) == 0)
+        return "<strftime wrote nothing>";
+    char microseconds[24];
+    std::snprintf(microseconds, sizeof microseconds, "%06lld", static_cast<long long>(count % 1000000));
+    return std::string("[") + date + microseconds + ']';
+}
+
+// 9999-12-31 23:59:59.999999, the last instant of a four-digit year -- and the last the sweep compares with strftime():
+// the years 1970 to 9999 are where the C libraries this ran on write the same text (glibc, Apple's and the Microsoft
+// one: round 51's runs). Past 9999 the Microsoft one refuses the year as an invalid parameter, which ends the process,
+// and another may write it its own way (a sign before a year of more than four digits is said of musl's: not
+// verified, and nothing here depends on it); before 1970 none was compared. Outside those years the text is pinned as
+// written, in the cases below.
+constexpr std::int64_t kEndOf9999 = 253402300799999999ll;
+
+} // namespace nanolog_record_test
+
+/**
+ * @test The timestamp nanolog prints is, byte for byte, the one strftime() gave -- for every instant of the years 1970
+ *       to 9999, where every C library's strftime() writes the same.
+ * @brief Swept: every second of the first day and of a 29th of February, each with other microseconds; every day from
+ *        1970 to 2105 (2000, a leap year by the 400 rule, and 2100, none by the 100 rule, among them); a hundred
+ *        thousand instants evenly spread to the end of 9999, and fifty thousand drawn at random there.
+ */
+TEST(NanoLogTimestamp, ItsBytesAreTheOnesStrftimeGave) {
+    using nanolog_record_test::kEndOf9999;
+    using nanolog_record_test::stamp_of;
+    using nanolog_record_test::strftime_stamp_of;
+    constexpr std::int64_t kSecond = 1000000, kDay = 86400 * kSecond;
+
+    std::size_t compared = 0, different = 0;
+    const auto  compare = [&](std::int64_t count) {
+        ++compared;
+        const std::string ours = stamp_of(count), theirs = strftime_stamp_of(count);
+        if (ours != theirs && ++different <= 5)
+            ADD_FAILURE() << "timestamp " << count << ": nanolog writes " << ours << ", strftime() gave " << theirs;
+    };
+    for (const std::int64_t day : {std::int64_t{0}, std::int64_t{951782400} * kSecond}) // 1970-01-01, 2000-02-29
+        for (std::int64_t second = 0; second < 86400; ++second)
+            compare(day + second * kSecond + (second * 7919) % kSecond);
+    for (std::int64_t day = 0; day < 136 * 366; ++day)  // to 2105 and past it
+        compare(day * kDay + 45296 * kSecond + 789012); // 12:34:56.789012
+    for (std::int64_t i = 0; i <= 100000; ++i)
+        compare(kEndOf9999 / 100000 * i + (kEndOf9999 % 100000) * i / 100000);
+    std::mt19937_64 random(20261203);
+    for (int i = 0; i < 50000; ++i)
+        compare(std::uniform_int_distribution<std::int64_t>(0, kEndOf9999)(random));
+    for (const std::int64_t edge : {std::int64_t{0}, kSecond - 1, kSecond, kEndOf9999 - 1, kEndOf9999})
+        compare(edge);
+    EXPECT_EQ(different, 0u) << different << " of " << compared << " instants differ (the first five are above)";
+    EXPECT_GT(compared, std::size_t{370000}) << "the sweep compared less than it says";
+}
+
+/**
+ * @test Five instants of the years 1970 to 9999 against the text itself -- no strftime(), no other formatter: the
+ *       epoch, the instant of nanolog's own comment, the last microsecond of a 29th of February, the first one of a 1st
+ *       of March the 100 rule makes follow a 28th of February, and the end of 9999.
+ */
+TEST(NanoLogTimestamp, FiveInstantsReadAsWritten) {
+    using nanolog_record_test::stamp_of;
+    EXPECT_EQ(stamp_of(0), "[1970-01-01 00:00:00.000000]");
+    EXPECT_EQ(stamp_of(1476316883528514ll), "[2016-10-13 00:01:23.528514]");
+    EXPECT_EQ(stamp_of(951868799999999ll), "[2000-02-29 23:59:59.999999]");
+    EXPECT_EQ(stamp_of(4107542400000001ll), "[2100-03-01 00:00:00.000001]");
+    EXPECT_EQ(stamp_of(253402300799999999ll), "[9999-12-31 23:59:59.999999]");
+}
+
+/**
+ * @test A clock before 1970 prints its date: the microsecond and the second before the epoch, the first instant of
+ *       1969, and the first instant a signed count of microseconds names.
+ * @brief The count is signed, and the record carries its two's complement in an unsigned field. Read as unsigned, a
+ *        clock one microsecond before 1970 printed the last instant an unsigned count names, in the year 586 524 --
+ *        and, formatted by strftime() before that, ended the process where the C library takes no such year (the
+ *        Microsoft one). The second is the one that CONTAINS the instant, a floor, and the microseconds are what is
+ *        left of it: half a second before the epoch is 23:59:59.500000, not a second "-0" and a half.
+ */
+TEST(NanoLogTimestamp, AClockBefore1970PrintsItsDate) {
+    using nanolog_record_test::stamp_of;
+    EXPECT_EQ(stamp_of(-1), "[1969-12-31 23:59:59.999999]");
+    EXPECT_EQ(stamp_of(-500000), "[1969-12-31 23:59:59.500000]");
+    EXPECT_EQ(stamp_of(-1000000), "[1969-12-31 23:59:59.000000]");
+    EXPECT_EQ(stamp_of(-1000001), "[1969-12-31 23:59:58.999999]");
+    EXPECT_EQ(stamp_of(std::int64_t{-31536000} * 1000000), "[1969-01-01 00:00:00.000000]");
+    EXPECT_EQ(stamp_of(std::numeric_limits<std::int64_t>::min()), "[-290308-12-21 19:59:05.224192]");
+}
+
+/**
+ * @test Past 9999 the year is written with as many digits as it has, nothing before it: the first instants of the years
+ *       10000 and 100000, and the last instant a signed count of microseconds names.
+ * @brief Pinned as written, on every platform: strftime() is no oracle there (see `kEndOf9999`).
+ */
+TEST(NanoLogTimestamp, AYearPast9999IsWrittenWithAllItsDigits) {
+    using nanolog_record_test::stamp_of;
+    EXPECT_EQ(stamp_of(253402300800000000ll), "[10000-01-01 00:00:00.000000]");
+    EXPECT_EQ(stamp_of(std::int64_t{3093527980800} * 1000000 - 1), "[99999-12-31 23:59:59.999999]");
+    EXPECT_EQ(stamp_of(std::int64_t{3093527980800} * 1000000), "[100000-01-01 00:00:00.000000]");
+    EXPECT_EQ(stamp_of(std::numeric_limits<std::int64_t>::max()), "[294247-01-10 04:00:54.775807]");
 }

@@ -38,6 +38,7 @@
 #include <qb/utility/abi.h> /* QB_ABI_ANCHOR */
 #include <qb/utility/type_traits.h>
 #include "../config.h"
+#include "../stream.h"
 #include "../system/sys__socket.h"
 #include "event/all.h"
 #include "listener.h"
@@ -62,6 +63,48 @@ namespace detail {
  */
 template <typename T>
 concept resets_input_per_read = requires { requires T::has_reset_on_pending_read; };
+
+/**
+ * @brief An io object that serves every peer through ONE socket: a datagram object (`udp::server`), or an acceptor,
+ *        whose message is one connection -- its transport declares `accepts_connections` (`transport::accept`,
+ *        `transport::saccept`). One handler that throws must not take the service from every other peer: such an object
+ *        is never ended by it (Huly QB-1283). A declared trait, as for a datagram transport: a session that happened to
+ *        have a member of an acceptor's name was taken for one (review 3, d12).
+ */
+template <typename T>
+concept serves_every_peer = resets_input_per_read<T> || requires { requires T::accepts_connections; };
+
+/**
+ * @brief What a handler's exception does to an io object of type `T` (Huly QB-1283): an object that serves every peer
+ *        goes on; any other ends, as its connection. Read in a member function's body, where `T` is complete.
+ */
+template <typename T>
+inline constexpr after_throw after_throw_of = serves_every_peer<T> ? after_throw::goes_on : after_throw::ends;
+
+/**
+ * @brief A datagram object's message handler threw (Huly QB-1283): the object goes on -- it serves every peer -- and
+ *        the rest of THIS datagram, its sender's, is dropped with the protocol's partial state, as `handle_post_read()`
+ *        drops an incomplete frame (Huly QB-303). Called from the `catch (...)` that contains the exception.
+ */
+template <typename Component>
+QB_NOINLINE QB_COLD void
+drop_datagram_on_handler_exception(Component &component, IProtocol &protocol) noexcept {
+    log_handler_exception("on(message)", "the rest of the datagram is dropped, the datagram object goes on");
+    component.in().reset();
+    protocol.reset();
+}
+
+/**
+ * @brief An object whose `with_timeout` timer is one of an io object's handlers: its io base has a `disconnect(int)`
+ *        (`input<>`, `output<>`, `io<>`, `buffered_io<>`). What its `on(event::timer&)` throws is contained there and
+ *        does to it what its data path's handlers' does (Huly QB-1283): a connection whose inactivity handler stopped
+ *        part-way kept no inactivity bound at all.
+ */
+template <typename T>
+concept timeout_of_io_object = requires(T &object) {
+    typename T::base_io_t;
+    static_cast<typename T::base_io_t &>(object).disconnect(int{});
+};
 
 /**
  * @brief A component whose transport is a socket: `transport().native_handle()` yields the native socket handle, the
@@ -257,19 +300,312 @@ private:
      *          hand -- and no clock is read (every `async::callback`). Otherwise, if `_timeout` has passed since `_last_activity`
      *          on the loop's clock, it calls the `on(event::timer&)` method of the `_Derived` class; if not, it reschedules the
      *          timer for the time left, on that clock: a step of the time of day moves neither (Huly QB-1194).
+     *          What the derived handler throws terminated the process under this function's `noexcept` (Huly QB-1283).
+     *          An io object's timer -- a session's inactivity timeout -- is one of its handlers: the exception is
+     *          contained here and does what its data path's does (`detail::timeout_of_io_object`: a connection ends
+     *          with `handler_error`; an object that serves every peer -- a datagram object, an acceptor -- goes on, its
+     *          timer armed again with its timeout when the handler had not re-armed it (one throw stopped a periodic
+     *          sweep for good) -- unless the handler had ended it, which stands), since the handler that stopped
+     *          part-way left it with no inactivity bound at all.
+     *          Any other object's -- nothing of this class runs after the handler -- reaches the listener, which
+     *          contains it, logs it with its `what()`, and goes on; its timer is not re-armed by the fire, as after a
+     *          handler that returns without re-arming it.
      */
     void
-    on(event::timer &event) noexcept {
+    on(event::timer &event) {
         const ev_tstamp after = _last_activity == 0. ? 0. : _last_activity - ev_clock_now() + _timeout;
 
-        if (after <= 0.)
-            Derived.on(event);
-        else {
+        if (after <= 0.) {
+            if constexpr (detail::timeout_of_io_object<_Derived> && detail::after_throw_of<_Derived> == detail::after_throw::goes_on) {
+                // An object that serves every peer goes on, and its timer with it (Huly QB-1283, review 3): the handler
+                // that threw before re-arming it -- a periodic sweep, an eviction -- left it disarmed for good.
+                try {
+                    Derived.on(event);
+                } catch (...) {
+                    // Only an object its handler did not end goes on (review 4, d7): one it disconnect()ed is disposed of
+                    // at its next dispatch, and a timer armed again would fire on it after its end. The object is read
+                    // after its handler: an io object must not be destroyed inside its own handler (review 5, d8).
+                    if (static_cast<typename _Derived::base_io_t &>(Derived).is_connected()) {
+                        detail::log_handler_exception("on(event::timer)", "the object goes on, its timer armed again: it serves every peer");
+                        if (_timeout > 0. && !this->_async_event.is_active())
+                            this->_async_event.start(_timeout);
+                    } else
+                        detail::log_handler_exception("on(event::timer)", "the object ends: it had ended before its handler threw");
+                }
+            } else if constexpr (detail::timeout_of_io_object<_Derived>) {
+                detail::run_session_handler(static_cast<typename _Derived::base_io_t &>(Derived), "on(event::timer)",
+                                            [this, &event] { Derived.on(event); });
+            } else
+                Derived.on(event);
+        } else {
             this->_async_event.set(after);
             this->_async_event.start();
         }
     }
 };
+
+namespace detail {
+/**
+ * @brief How the async layer reaches what a datagram transport keeps for it (`transport::udp`): the request
+ *        (`write_pass_request`), how many later tries the head of its queue has had, and whether a write of a head
+ *        kept for a would-block may be taken now -- the transport's own members, which it befriends this for.
+ */
+struct write_pass_access {
+    template <typename T>
+    [[nodiscard]] static auto
+    of(T &component) noexcept -> decltype((component._write_pass)) {
+        return component._write_pass;
+    }
+    template <typename T>
+    [[nodiscard]] static auto
+    head_tries(T &component) noexcept -> decltype((component._head_tries)) {
+        return component._head_tries;
+    }
+    template <typename T>
+    [[nodiscard]] static auto
+    kept_head_may_leave(T const &component) noexcept -> decltype(component.kept_head_may_leave()) {
+        return component.kept_head_may_leave();
+    }
+};
+
+/**
+ * @brief How `publish()` names a component's output for operands it REFUSED -- a component that has ended or is
+ *        ending, a queue at its cap: what its `out()` returns, and nothing begun in it (Huly QB-1284, round 9b).
+ * @details A stream's `out()` is its buffer: naming it changes nothing. A datagram transport's `out()` BEGINS a
+ *          datagram when none is pending -- a record with no payload yet, sent as an EMPTY datagram if nothing is
+ *          appended to it. Named for operands that were refused, that record stayed queued: it left in the dispatch
+ *          that ended the object -- a handler that disconnects, then publishes --, or when the object was started
+ *          again. `transport::udp` hands its proxy as it stands instead (`out_as_it_stands()`, its own member, which
+ *          it befriends this for); any other component is asked its `out()`, as before, and compiles nothing more.
+ */
+struct output_access {
+    /// The transport's own member, named in this declaration as `write_pass_access` names the request: absent, or
+    /// out of reach, the overload is no candidate.
+    template <typename T>
+    [[nodiscard]] static auto
+    handed(T &component) noexcept -> decltype(component.out_as_it_stands()) {
+        return component.out_as_it_stands();
+    }
+
+    template <typename T>
+    [[nodiscard]] static decltype(auto)
+    as_it_stands(T &component) {
+        if constexpr (requires {
+                          { handed(component) } -> std::same_as<decltype(component.out())>;
+                      })
+            return handed(component);
+        else
+            return component.out();
+    }
+
+    /// One operand of a publish appended to `queue` through the output's own `append()`, which answers what its
+    /// `operator<<` keeps to itself -- whether the operand was `taken`, and whether what refused it was the
+    /// write-buffer cap (`capped`): `transport::udp`'s proxy, whose private member this names in its declaration, as
+    /// `handed()` does. An output that has none is no candidate (`answers_what_it_took`).
+    template <typename Queue, typename T>
+    [[nodiscard]] static auto
+    appended(Queue &queue, T &&operand) -> decltype(queue.append(std::forward<T>(operand))) {
+        return queue.append(std::forward<T>(operand));
+    }
+};
+
+/**
+ * @brief A component whose output answers what became of an operand appended to it: a datagram transport's
+ *        (`transport::udp`). Its `publish()` then appends its operands one by one and reads each answer (Huly QB-1284,
+ *        round 10); any other component compiles the code it always did. Spelled over the type, as
+ *        `asks_write_passes` is.
+ */
+template <typename T>
+concept answers_what_it_took = requires(T &component, char octet) {
+    { output_access::appended(component.out(), octet).taken } -> std::convertible_to<bool>;
+    { output_access::appended(component.out(), octet).capped } -> std::convertible_to<bool>;
+};
+
+/**
+ * @brief A datagram component whose object asks its loop for write passes (Huly QB-1284, review 6 M2): its head may
+ *        write on (`head_writes_on()`) and its transport keeps the request -- `transport::udp`, but on Windows, where
+ *        no head writes on. Spelled over the type (MSVC 19.51 and requirements written on `*this`). Any other
+ *        component compiles nothing of the request: no member, no test.
+ */
+template <typename T>
+concept asks_write_passes = requires(T &component) {
+    { component.head_writes_on() } -> std::same_as<bool>;
+    write_pass_access::of(component);
+};
+
+/**
+ * @brief The write passes a datagram object asks of its loop when the head of its queue writes on and no writability
+ *        may ever be reported for it (Huly QB-1284, review 6 M2, review 7 M1): past a quarter of its send buffer
+ *        charged, Linux neither reports an AF_UNIX datagram socket writable nor wakes it, while its sends succeed. A
+ *        datagram queued outside a read dispatch -- from a timer, an actor's event, another object's handler --, or
+ *        left by a pass that reached its budget, waited for the object's next read: for ever, for an object that only
+ *        writes. So did a head kept for a would-block, once the peers that had filled the buffer had read part of it.
+ * @details A timer, the object's own: kept by its transport, made at the first request, released with the transport
+ *          -- no callback outlives the object --, and stopped when the object stops or ends (`withdraw()`).
+ *
+ *          `ask()` arms it with no delay. It fires at the loop's NEXT iteration, never in the pending pass that asked
+ *          (an event fed there is invoked in the same pass, and a pass that asked again at each budget would never
+ *          leave the loop to its other watchers). An iteration as any other: its due timers and its pending events
+ *          are served, and its backend polled when that iteration polls -- under a core's cadence (`EVRUN_NOPOLL`
+ *          between two polls) not every one does, and the request is served all the same. The fire feeds the
+ *          object's io watcher a writability: the pass is the object's ordinary dispatch, with its accounting, its
+ *          handlers and its end. One request per object and iteration, however often it is asked. The fire asks the
+ *          queue again: an object that is stopped, or whose head no longer writes on -- written meanwhile --, is fed
+ *          nothing.
+ *
+ *          `ask_later()` arms it with a delay, for a head a pass KEPT for a would-block: 1 ms, doubled each time that
+ *          head is kept again, 50 ms at most, and from 1 ms again once a datagram has left the queue (the transport
+ *          counts the tries of its head). A pass asked with no delay comes first: `ask()` re-arms a timer that was
+ *          waiting. The fire of a later try asks the transport whether the head may leave now (Linux: the socket's
+ *          own buffer has room). It may: the same writability is fed, and the pass that keeps the head again asks
+ *          again. It may not: nothing is written, and the next try is armed. Twenty later tries a second at most for
+ *          as long as a head stays kept: nothing spins, and a peer that reads is served within 50 ms. What the object
+ *          publishes meanwhile is not held to that rate, by design: each `ask()` is a pass at the next iteration,
+ *          which writes the kept head without asking first whether it may leave, and the later tries go on from the
+ *          wait they had reached.
+ */
+template <typename Component, typename Request>
+class write_pass final
+    : public Request
+    , public with_timeout<write_pass<Component, Request>> {
+    Component &_component;
+    event::io &_watcher;
+    bool       _later = false; ///< The timer is armed for a later try of a kept head, with its delay.
+
+    /// The first wait of a head kept for a would-block and the longest, in seconds; doubled from one to the other.
+    static constexpr ev_tstamp first_wait = 0.001, longest_wait = 0.050;
+    /// The doublings that count: 1 ms doubled six times passes the longest wait.
+    static constexpr unsigned doublings = 6;
+
+    /// Arms the next try of the head: its wait doubled for each try it has had.
+    void
+    arm_later() noexcept {
+        auto           &tries = write_pass_access::head_tries(_component);
+        const ev_tstamp wait  = first_wait * static_cast<ev_tstamp>(1u << tries);
+        if (tries < doublings)
+            ++tries;
+        _later = true;
+        this->_async_event.start(wait < longest_wait ? wait : longest_wait);
+    }
+
+public:
+    write_pass(Component &component, event::io &watcher)
+        : with_timeout<write_pass>(qb::duration::zero()) // not armed: ask() and ask_later() arm it
+        , _component(component)
+        , _watcher(watcher) {}
+
+    void
+    ask() noexcept override {
+        if (this->_async_event.is_active()) {
+            if (!_later)
+                return;
+            this->_async_event.stop(); // a later try was waiting: what is asked now comes first, and tries that head
+        }
+        _later = false;
+        this->_async_event.start(0.);
+    }
+
+    void
+    ask_later() noexcept override {
+        if (this->_async_event.is_active()) {
+            // A pass is asked for the next iteration already, and tries the head first; or this head's own later
+            // try is under way, whose time stands -- a try another dispatch made brings it neither closer nor
+            // further.
+            if (!_later || write_pass_access::head_tries(_component) != 0)
+                return;
+            this->_async_event.stop(); // the try of a head that has left since: this head's waits begin
+        }
+        arm_later();
+    }
+
+    void
+    withdraw() noexcept override {
+        this->_async_event.stop();
+        _later                                    = false;
+        write_pass_access::head_tries(_component) = 0; // what the object asks once started again begins anew
+    }
+
+    void
+    on(event::timer const &) noexcept {
+        const bool later = _later;
+        _later           = false;
+        if (!_watcher.is_active() || !_component.head_writes_on())
+            return;
+        if (later && !write_pass_access::kept_head_may_leave(_component))
+            arm_later(); // still refused whatever its destination: no write, and the next try
+        else
+            _watcher.feed_event(EV_WRITE);
+    }
+};
+
+/// A write pass of `component` asked of the loop its io `watcher` runs on (`write_pass`): at its next iteration, or
+/// `later` -- for a head a pass kept for a would-block. Nothing for a watcher that is not started -- an object that
+/// is stopped, has ended or never opened its transport asks nothing of its loop, and `start()` asks for what is
+/// queued (review 7, d4: the request was made and armed, for a fire that fed nothing) --, nothing once the thread's
+/// loop is gone, and nothing when the request cannot be made: the head then waits for a writability, or for the
+/// object's next read, as it did before.
+template <typename Component>
+QB_NOINLINE QB_COLD void
+ask_write_pass(Component &component, event::io &watcher, bool const later = false) noexcept {
+    if (thread_loop_gone() || !watcher.is_active()) [[unlikely]]
+        return;
+    auto &request = write_pass_access::of(component);
+    if (!request) {
+        using request_t = typename std::remove_reference_t<decltype(request)>::element_type;
+        try {
+            request = std::make_unique<write_pass<Component, request_t>>(component, watcher);
+        } catch (...) {
+            return;
+        }
+    }
+    if (later)
+        request->ask_later();
+    else
+        request->ask();
+}
+
+/// What `ask_write_pass()` asked is dropped: the object stops or ends, and leaves nothing on its loop.
+template <typename Component>
+QB_NOINLINE QB_COLD void
+withdraw_write_pass(Component &component) noexcept {
+    if (auto &request = write_pass_access::of(component))
+        request->withdraw();
+}
+
+/// The most datagrams one write pass of a datagram object writes: its first, then what `write_on()` writes after it.
+inline constexpr int datagrams_a_pass = 64;
+
+/**
+ * @brief A datagram object whose queue's head is named to an AF_UNIX destination writes on in the same pass (Huly
+ *        QB-1284, review 5 M1): Linux reports an AF_UNIX datagram socket writable only under a quarter of its send
+ *        buffer charged -- what its peers have not read yet stays charged to it --, while its sends succeed up to the
+ *        whole, and a writability that a peer that does not read withholds never comes.
+ * @details `written` is the pass's first write's answer, counted here into `bytes` with every one after it but the
+ *          last, whose answer is returned for the caller's own handling: a datagram written, nothing left, a
+ *          would-block kept, an error. `datagrams_a_pass` at most, so that the object's reads and the loop's other
+ *          watchers are served between two passes; a pass that ends on that budget with a head that still writes on
+ *          asks the loop for the next one (review 6, M2: what a pass left waited for the object's next read), and
+ *          one that ends on a head kept for a would-block leaves it to its caller, which asks for a later try. As
+ *          `noexcept` as the component's `write()`: one of an application's that throws is its caller's to contain,
+ *          from the pass's second datagram as from its first (review 6, d6).
+ */
+template <typename Component>
+QB_NOINLINE QB_COLD int
+write_on(Component &component, event::io &watcher, int written, std::size_t &bytes) noexcept(noexcept(component.write())) {
+    for (int left = datagrams_a_pass - 1; left > 0 && written >= 0 && component.head_writes_on(); --left) {
+        bytes += static_cast<std::size_t>(written);
+        written = component.write();
+        if (written == qb::io::ErrDatagramDropped)
+            written = 0;
+    }
+    if constexpr (asks_write_passes<Component>) {
+        if (written >= 0 && component.head_writes_on())
+            ask_write_pass(component, watcher);
+    } else
+        static_cast<void>(watcher);
+    return written;
+}
+} // namespace detail
 
 /**
  * @class Timeout
@@ -408,6 +744,7 @@ public:
             try {
                 _func();
             } catch (...) {
+                detail::log_handler_exception("a callback", "its caller goes on"); // run inline: said, never thrown (QB-1283)
             }
             _delete_only = true;
             this->_async_event.start(0.);
@@ -426,6 +763,7 @@ public:
             try {
                 _func();
             } catch (...) {
+                detail::log_handler_exception("a callback", "the loop goes on");
             }
         }
         delete this;
@@ -524,6 +862,7 @@ public:
             try {
                 _func();
             } catch (...) {
+                detail::log_handler_exception("a callback", "its caller goes on"); // run inline, in the caller's frame
             }
         }
     }
@@ -552,6 +891,7 @@ public:
         try {
             _func();
         } catch (...) {
+            detail::log_handler_exception("a callback", "the loop goes on");
         }
     }
 };
@@ -708,13 +1048,20 @@ public:
 
     /**
      * @brief Reads all available data from the file and processes it using the current protocol.
-     * @return `0` on success (all data read and processed, or file unchanged and no data to read).
+     * @return `0` on success (all data read and processed, or file unchanged and no data to read) -- a message whose
+     *         handler threw included: it is skipped (below).
      *         `-1` if the protocol becomes invalid, or if `_Derived::read()` fails or is refused: the buffer holds its cap, nothing framed.
      * @details This method is typically called from the `on(event::file&)` handler when a change
      *          is detected (e.g. file size increased). It repeatedly calls `_Derived::read()` to fill the input buffer,
      *          then processes messages via `_protocol->getMessageSize()` and `_protocol->onMessage()`.
      *          It also invokes `_Derived::eof()` and potentially `_Derived::on(event::pending_read&&)`
      *          or `_Derived::on(event::eof&&)` based on the read outcome and buffer state.
+     *
+     * @note **A handler that throws** (Huly QB-1283). A watcher reads ONE file that other programs write -- a log it
+     *       tails -- so it goes on, as a datagram object does: the message whose `on(message)` threw is skipped (logged
+     *       with its `what()`, consumed, the protocol reset to the next message's start) and the read goes on; an
+     *       `on(event::pending_read&&)` or `on(event::eof&&)` that throws is logged and the read goes on. Under the
+     *       process-wide `noexcept` of the protocols' `onMessage()`, the throw terminated the process.
      *
      * @note **Error Handling:** If this method returns `-1`, the `on(event::file&)` handler will stop
      *       the watcher and close the file. The error is not propagated via an event, but the watcher
@@ -750,7 +1097,15 @@ public:
                     this->_protocol->not_ok();
                     return -1;
                 }
-                this->_protocol->onMessage(msg_size);
+                // What the handler throws -- through its protocol -- skips that message and the read goes on (Huly
+                // QB-1283): the message is consumed below like any other, and the protocol, which the handler left
+                // part-way through it, starts again at the next one.
+                try {
+                    this->_protocol->onMessage(msg_size);
+                } catch (...) {
+                    detail::log_handler_exception("a file watcher's on(message)", "the message is skipped, the read goes on");
+                    this->_protocol->reset();
+                }
                 if (unlikely(!this->_protocol->ok()))
                     return -1;
                 Derived.flush(msg_size);
@@ -761,17 +1116,21 @@ public:
                 return -1;
             Derived.eof();
             if constexpr (qb::has_on<_Derived, event::pending_read> || qb::has_on<_Derived, event::eof>) {
-                const auto pendingRead = Derived.pendingRead();
-                if (pendingRead) {
-                    if constexpr (qb::has_on<_Derived, event::pending_read>) {
-                        auto evt__pending_read = event::pending_read{pendingRead};
-                        Derived.on(std::move(evt__pending_read));
+                try {
+                    const auto pendingRead = Derived.pendingRead();
+                    if (pendingRead) {
+                        if constexpr (qb::has_on<_Derived, event::pending_read>) {
+                            auto evt__pending_read = event::pending_read{pendingRead};
+                            Derived.on(std::move(evt__pending_read));
+                        }
+                    } else {
+                        if constexpr (qb::has_on<_Derived, event::eof>) {
+                            auto evt__eof = event::eof{};
+                            Derived.on(std::move(evt__eof));
+                        }
                     }
-                } else {
-                    if constexpr (qb::has_on<_Derived, event::eof>) {
-                        auto evt__eof = event::eof{};
-                        Derived.on(std::move(evt__eof));
-                    }
+                } catch (...) {
+                    detail::log_handler_exception("a file watcher's on(pending_read) or on(eof)", "the read goes on");
                 }
             }
         } while (ret);
@@ -794,6 +1153,10 @@ private:
      *  - Checks if the protocol is valid (`_protocol->ok()`).
      *  - If `_Derived::do_read` is true and the file size has increased (`diff_read > 0`), it calls `read_all()`.
      *  - If any critical error occurs (e.g., `lseek` fails after size decrease, `read_all()` returns < 0), it stops the watcher and closes.
+     *
+     * The raw `on(event::file&)` that throws is contained here, not at the listener (Huly QB-1283): unwound there, it
+     * skipped this event's read, and what was appended stayed unread until another change. Logged with its `what()`,
+     * and the read goes on.
      */
     void
     on(event::file const &event) { // handler-access: the listener's watcher callback, not a gated dispatch
@@ -801,7 +1164,11 @@ private:
 
         // forward event to Derived if desired
         if constexpr (qb::has_on<_Derived, event::file>) {
-            Derived.on(event);
+            try {
+                Derived.on(event);
+            } catch (...) {
+                detail::log_handler_exception("a file watcher's on(event::file)", "the read goes on");
+            }
         }
 
         auto diff_read = event.attr.st_size - event.prev.st_size;
@@ -1327,6 +1694,7 @@ public:
      *       - `-1`: Protocol error (automatic, from qb-io)
      *       - `-2`: Message too large (DoS protection, automatic)
      *       - `-3`: Buffer size limit exceeded (DoS protection, automatic)
+     *       - `-4`: One of its handlers threw (`handler_error`, automatic, Huly QB-1283)
      *
      * @note **Example Usage:**
      * @code
@@ -1433,6 +1801,7 @@ public:
      *               - `-1`: Protocol error (automatic, from qb-io)
      *               - `-2`: Message too large (DoS protection, automatic)
      *               - `-3`: Buffer size limit exceeded (DoS protection, automatic)
+     *               - `-4`: One of its handlers threw (`handler_error`, automatic, Huly QB-1283)
      *               This value will be passed in the `event::disconnected` if that event is handled by the derived class.
      * @details Sets an internal flag (`_reason`) with the provided reason and feeds an `EV_UNDEF` event to the listener.
      *          This typically causes the `on(event::io&)` handler to enter its error path during the next event loop cycle,
@@ -1535,9 +1904,25 @@ private:
             // is equivalent to reading it after and removes every post-onMessage deref.
             auto      *protocol         = this->_protocol;
             const bool old_should_flush = protocol->should_flush();
-            protocol->onMessage(ret);
-            // Update statistics: message successfully processed
-            ++_messages_processed;
+            // What the handler throws through its protocol is contained here (Huly QB-1283): logged, and a
+            // connection ends -- the reason set (`handler_error`), read just below as a `disconnect()` the handler
+            // made: the message flushed, the pass ended. A datagram object goes on: the rest of this datagram is
+            // dropped, and the pass ends with it. No instruction on the path that does not throw (table-driven
+            // unwinding).
+            try {
+                protocol->onMessage(ret);
+                ++_messages_processed; // Update statistics: message successfully processed
+            } catch (...) {
+                if constexpr (detail::resets_input_per_read<_Derived>) {
+                    // Unless the handler disconnect()ed it before it threw: that end stands, read just below.
+                    if (!_reason) {
+                        detail::drop_datagram_on_handler_exception(Derived, *this->_protocol);
+                        break;
+                    }
+                    detail::log_handler_exception("on(message)", "the datagram object ends: its handler disconnected it first");
+                } else
+                    detail::end_on_handler_exception(*this, "on(message)");
+            }
             // One branch for the two things that end the pass here: a reason, and a suspension of reading. The
             // attribute, not `unlikely()`: clang and MSVC lay a block out by it alone, and this one is not small.
             if ((_reason | _read_paused) != 0) [[unlikely]] {
@@ -1592,16 +1977,23 @@ private:
     void
     handle_post_read() {
         if constexpr (qb::has_on<_Derived, event::pending_read> || qb::has_on<_Derived, event::eof>) {
+            // What the handler throws is contained here (Huly QB-1283) -- a connection ends (`handler_error`), a
+            // datagram object goes on: unwound to the listener, it skipped what the caller does after this -- the
+            // input a TLS transport holds fed again -- and the session could wait for a readiness that never comes.
             const auto pendingRead = Derived.pendingRead();
             if (pendingRead) {
                 if constexpr (qb::has_on<_Derived, event::pending_read>) {
-                    auto evt__pending_read = event::pending_read{pendingRead};
-                    Derived.on(std::move(evt__pending_read));
+                    detail::run_session_handler<detail::after_throw_of<_Derived>>(*this, "on(event::pending_read)", [this, pendingRead] {
+                        auto evt__pending_read = event::pending_read{pendingRead};
+                        Derived.on(std::move(evt__pending_read));
+                    });
                 }
             } else {
                 if constexpr (qb::has_on<_Derived, event::eof>) {
-                    auto evt__eof = event::eof{};
-                    Derived.on(std::move(evt__eof));
+                    detail::run_session_handler<detail::after_throw_of<_Derived>>(*this, "on(event::eof)", [this] {
+                        auto evt__eof = event::eof{};
+                        Derived.on(std::move(evt__eof));
+                    });
                 }
             }
         }
@@ -1701,6 +2093,13 @@ private:
                     return;
                 }
                 goto error;
+            }
+            if constexpr (detail::resets_input_per_read<_Derived>) {
+                // One datagram taken off the socket and dropped -- longer than what a read keeps, or refused by the system
+                // for itself (Huly QB-1284): never the end of an object that serves every peer. The next datagram comes
+                // at the next readiness, as after a read that would block.
+                if (unlikely(ret == static_cast<std::size_t>(qb::io::ErrDatagramDropped)))
+                    return;
             }
 
             // Check for buffer size limit exceeded (DoS protection)
@@ -2069,19 +2468,25 @@ public:
         _system_error = 0;
         Derived.transport().set_nonblocking(true);
         this->_async_event.start(Derived.transport().native_handle(), EV_WRITE);
+        if constexpr (detail::asks_write_passes<_Derived>) {
+            if (Derived.head_writes_on()) // queued before this start: no writability may come for it
+                detail::ask_write_pass(Derived, this->_async_event);
+        }
     }
 
     /**
      * @brief Ensures the I/O watcher is listening for write events (`EV_WRITE`).
      * @details If the internal `event::io` watcher (from the `base` class) is not currently set to listen for `EV_WRITE`,
-     *          this method reconfigures and restarts it to include `EV_WRITE` in its watched events.
+     *          this method reconfigures and restarts it to include `EV_WRITE` in its watched events. A datagram object
+     *          whose queue's head writes on (`transport::udp::head_writes_on()`) also asks its loop for one write pass
+     *          at its next iteration: Linux may never report its socket writable (Huly QB-1284, review 6 M2).
      */
     void
     ready_to_write() noexcept {
-        if (!(this->_async_event.events & EV_WRITE)) {
-            if (unlikely(Derived.transport().native_handle() == qb::io::invalid_socket))
-                return; // don't arm ev::io on an invalid fd (release OOB into anfds[-1])
-            this->_async_event.start(Derived.transport().native_handle(), this->_async_event.events | EV_WRITE);
+        watch_writability();
+        if constexpr (detail::asks_write_passes<_Derived>) {
+            if (Derived.head_writes_on())
+                detail::ask_write_pass(Derived, this->_async_event);
         }
     }
 
@@ -2171,6 +2576,7 @@ public:
      *       - `-1`: Protocol error (automatic, from qb-io)
      *       - `-2`: Message too large (DoS protection, automatic)
      *       - `-3`: Buffer size limit exceeded (DoS protection, automatic)
+     *       - `-4`: One of its handlers threw (`handler_error`, automatic, Huly QB-1283)
      *
      * @note **Example Usage:**
      * @code
@@ -2226,9 +2632,12 @@ public:
      *
      * @note **Difference from `disconnect()`:** `disconnect()` initiates a full cleanup cycle
      *       and triggers `event::disconnected`, while `stop()` only pauses operations and can be resumed.
+     *       The write pass a datagram object asked of its loop is dropped with the watcher: `start()` asks again.
      */
     void
     stop() noexcept {
+        if constexpr (detail::asks_write_passes<_Derived>)
+            detail::withdraw_write_pass(Derived); // nothing of a stopped object stays on its loop (review 7, d4)
         this->_async_event.stop();
     }
 
@@ -2258,40 +2667,89 @@ public:
      *         which admits nothing (no write-buffer cap, no disconnection check) -- chain with
      *         `operator<<`, or pass every operand to this one call.
      * @details Calls `ready_to_write()` to ensure the event loop is monitoring for write readiness,
-     *          then streams all `args` into the output buffer provided by `_Derived::out()`.
+     *          then streams all `args` into the output buffer provided by `_Derived::out()`. That `out()` is named
+     *          ONCE a publish at most, and for none that is refused: on a datagram transport it begins a datagram when
+     *          none is pending, so a second one, named after an operand the transport refused whole, queued an EMPTY
+     *          datagram, and so did the one named for a component that has ended or whose queue is at its cap (Huly
+     *          QB-1284, round 9b; `detail::output_access`). A datagram transport's operands go to its proxy as it
+     *          stands, whose first append begins the datagram: `out()` is named there for a publish with no operand
+     *          alone.
+     *
+     *          The write-buffer cap ends the component (`buffer_overflow`) on every transport, wherever the cap is
+     *          met: a queue already at it, a stream's operands that pass it, and a datagram transport's operand that
+     *          its queue has no room for -- refused by the transport, nothing queued for it; until 3.4 the component
+     *          stayed connected there, and every publish after it was refused the same, in silence (Huly QB-1284,
+     *          round 10). An operand past `MaxDatagramSize` is that one datagram's: refused (`EMSGSIZE`), and the
+     *          component goes on. A datagram component whose operands were all refused asks nothing of its loop -- no
+     *          writability, no pass, no `event::eos` for a publish that queued nothing.
      */
     template <typename... _Args>
     inline auto &
     publish(_Args &&...args) {
         if (unlikely(_is_disposed || _reason))
-            return Derived.out();
+            return detail::output_access::as_it_stands(Derived); // refused: nothing is begun for it
         const auto max_write = Derived.max_write_buffer_size();
         if (unlikely(max_write != static_cast<std::size_t>(-1) && Derived.pendingWrite() >= max_write)) {
             _system_error = 0;
             disconnect(event::disconnect_reason::buffer_overflow);
-            return Derived.out();
+            return detail::output_access::as_it_stands(Derived); // refused too
         }
 
-        ready_to_write();
-        if constexpr (sizeof...(_Args)) {
-            const auto before = Derived.pendingWrite();
-            (Derived.out() << ... << std::forward<_Args>(args));
-            const auto after = Derived.pendingWrite();
-            if (unlikely(max_write != static_cast<std::size_t>(-1) && after > max_write)) {
-                // Best-effort rollback of the just-appended tail to keep the
-                // write buffer bounded even when callers stream without
-                // checking publish(char*, size) return codes.
-                const auto added    = after - before;
-                const auto overflow = after - max_write;
-                if constexpr (requires { Derived.out().free_back(std::size_t{}); }) {
-                    if (overflow <= added)
-                        Derived.out().free_back(overflow);
-                }
+        if constexpr (detail::answers_what_it_took<_Derived> && sizeof...(_Args) != 0) {
+            // A datagram transport's operands: each through the transport's own append, which answers what became of
+            // it (Huly QB-1284, round 10), to its proxy AS IT STANDS -- the first append begins the datagram, and a
+            // record whose FIRST append is refused is removed (Huly QB-304). No `out()` is named for operands, before
+            // them or after: named after a refused one it began a record with no payload (round 9b). The fold stops
+            // at the first operand the queue has no room for: a publish that ends its component appends nothing more,
+            // as the next one will not.
+            auto      &queue  = detail::output_access::as_it_stands(Derived);
+            bool       queued = false;
+            const auto goes   = [&queue, &queued](auto &&operand) {
+                const auto answer = detail::output_access::appended(queue, std::forward<decltype(operand)>(operand));
+                queued |= answer.taken;
+                return !answer.capped;
+            };
+            const bool capped = !(goes(std::forward<_Args>(args)) && ...);
+            // Only for what was queued: operands that were all refused left the queue as it was, and the write pass
+            // asked for them ran over nothing -- an `event::eos` for a publish that queued nothing.
+            if (likely(queued))
+                ready_to_write();
+            if (unlikely(capped)) { // last: a watcher STARTED again after it drops the event that ends the component
                 _system_error = 0;
                 disconnect(event::disconnect_reason::buffer_overflow);
             }
+            return queue;
+        } else if constexpr (detail::answers_what_it_took<_Derived>) {
+            // A datagram transport, no operand: `out()` begins the record -- before the head is looked at (review 7,
+            // d1) --, for what the caller appends to the queue returned: `publish() << x`.
+            auto &queue = Derived.out();
+            ready_to_write();
+            return queue;
+        } else {
+            watch_writability();
+            // The one `out()` of this publish: the operands are appended to what it returns, and that is what is
+            // returned.
+            auto &queue = Derived.out();
+            if constexpr (sizeof...(_Args)) {
+                const auto before = Derived.pendingWrite();
+                (queue << ... << std::forward<_Args>(args));
+                const auto after = Derived.pendingWrite();
+                if (unlikely(max_write != static_cast<std::size_t>(-1) && after > max_write)) {
+                    // Best-effort rollback of the just-appended tail to keep the
+                    // write buffer bounded even when callers stream without
+                    // checking publish(char*, size) return codes.
+                    const auto added    = after - before;
+                    const auto overflow = after - max_write;
+                    if constexpr (requires { queue.free_back(std::size_t{}); }) {
+                        if (overflow <= added)
+                            queue.free_back(overflow);
+                    }
+                    _system_error = 0;
+                    disconnect(event::disconnect_reason::buffer_overflow);
+                }
+            }
+            return queue;
         }
-        return Derived.out();
     }
 
     /**
@@ -2314,8 +2772,11 @@ public:
      *                Defaults to `1` for user-initiated disconnection. Common values:
      *                - `0`: Normal shutdown (peer closed connection)
      *                - `1`: User-initiated disconnect
-     *                - `2`: Protocol error
-     *                - `3`: Message too large (DoS protection)
+     *                - `> 0`: Reserved for application-specific use (e.g., `qbm-http` uses 0-5)
+     *                - `-1`: Protocol error (automatic, from qb-io)
+     *                - `-2`: Message too large (DoS protection, automatic)
+     *                - `-3`: Buffer size limit exceeded (DoS protection, automatic)
+     *                - `-4`: One of its handlers threw (`handler_error`, automatic, Huly QB-1283)
      * @details Sets an internal flag (`_reason`) and feeds an `EV_UNDEF` event to the listener.
      *          This typically causes the `on(event::io&)` handler to enter its error path,
      *          leading to the invocation of `dispose()` for cleanup.
@@ -2390,6 +2851,16 @@ private:
         if (likely(event._revents & EV_WRITE)) {
             {
                 auto ret = Derived.write();
+                if constexpr (detail::resets_input_per_read<_Derived>) {
+                    // A datagram the system refused for itself, retired by the transport (Huly QB-1284): written as
+                    // nothing, and the queue goes on.
+                    if (unlikely(ret == qb::io::ErrDatagramDropped))
+                        ret = 0;
+                    if constexpr (requires { Derived.head_writes_on(); }) {
+                        if (unlikely(ret >= 0 && Derived.head_writes_on())) // an AF_UNIX destination's head: written on
+                            ret = detail::write_on(Derived, this->_async_event, ret, _bytes_written);
+                    }
+                }
                 // A TLS write that took nothing is looked at here too, in the same test (Huly QB-1270).
                 if (unlikely(ret < (detail::tls_io<_Derived> ? 1 : 0))) {
                     if constexpr (detail::tls_io<_Derived>) {
@@ -2400,7 +2871,15 @@ private:
                     }
                     if (ret < 0) {
                         if (qb::io::socket::not_send_error(qb::io::socket::get_last_errno())) {
-                            ready_to_write();
+                            // Writability alone, never `ready_to_write()`: a datagram kept for a would-block asks its
+                            // loop for no pass at its next iteration -- it would come back at every one (Huly QB-1284,
+                            // review 6) --, and for a later try when its head writes on: no writability may come for
+                            // it, and the peers that filled the buffer may have read by then (review 7, M1).
+                            watch_writability();
+                            if constexpr (detail::asks_write_passes<_Derived>) {
+                                if (Derived.head_writes_on())
+                                    detail::ask_write_pass(Derived, this->_async_event, true);
+                            }
                             return;
                         }
                         goto error;
@@ -2413,12 +2892,18 @@ private:
             if (!Derived.pendingWrite()) {
                 this->_async_event.set(EV_NONE);
                 if constexpr (qb::has_on<_Derived, event::eos>) {
-                    auto evt__eos = event::eos{};
-                    Derived.on(std::move(evt__eos));
+                    // A throw ends a connection (`handler_error`), as from every other frame; a datagram object goes
+                    // on (Huly QB-1283).
+                    detail::run_session_handler<detail::after_throw_of<_Derived>>(*this, "on(event::eos)", [this] {
+                        auto evt__eos = event::eos{};
+                        Derived.on(std::move(evt__eos));
+                    });
                 }
             } else if constexpr (qb::has_on<_Derived, event::pending_write>) {
-                auto evt__pending_write = event::pending_write{Derived.pendingWrite()};
-                Derived.on(std::move(evt__pending_write));
+                detail::run_session_handler<detail::after_throw_of<_Derived>>(*this, "on(event::pending_write)", [this] {
+                    auto evt__pending_write = event::pending_write{Derived.pendingWrite()};
+                    Derived.on(std::move(evt__pending_write));
+                });
             }
             return;
         }
@@ -2441,6 +2926,17 @@ private:
     }
 
 private:
+    /// Writability watched, the watcher started for it if it was not: what `ready_to_write()` does, less the write pass
+    /// a datagram object may ask of its loop there.
+    void
+    watch_writability() noexcept {
+        if (!(this->_async_event.events & EV_WRITE)) {
+            if (unlikely(Derived.transport().native_handle() == qb::io::invalid_socket))
+                return; // don't arm ev::io on an invalid fd (release OOB into anfds[-1])
+            this->_async_event.start(Derived.transport().native_handle(), this->_async_event.events | EV_WRITE);
+        }
+    }
+
     /**
      * @brief Output queued that a TLS write took none of while OpenSSL waits for the PEER (`write_wants_read()`: a
      *        handshake message to read first, Huly QB-1270): readability is watched instead of writability -- the
@@ -2450,8 +2946,10 @@ private:
     wait_read_for_write() noexcept {
         this->_async_event.set(EV_READ);
         if constexpr (qb::has_on<_Derived, event::pending_write>) {
-            auto evt__pending_write = event::pending_write{Derived.pendingWrite()};
-            Derived.on(std::move(evt__pending_write));
+            detail::run_session_handler(*this, "on(event::pending_write)", [this] { // a throw ends it (Huly QB-1283)
+                auto evt__pending_write = event::pending_write{Derived.pendingWrite()};
+                Derived.on(std::move(evt__pending_write));
+            });
         }
     }
 
@@ -2499,6 +2997,9 @@ protected:
                 }
             });
         }
+
+        if constexpr (detail::asks_write_passes<_Derived>)
+            detail::withdraw_write_pass(Derived); // with the watcher, stopped below: nothing of the object stays on its loop
 
         if constexpr (_Derived::has_server) {
             this->_async_event.stop(); // first: a session somebody still holds must not be dispatched again (Huly QB-1270)
@@ -2716,8 +3217,10 @@ class io : public base<io<_Derived>, event::io> {
         if (!read_made)
             this->_async_event.feed_event(EV_READ);
         if constexpr (qb::has_on<_Derived, event::pending_write>) {
-            auto evt__pending_write = event::pending_write{Derived.pendingWrite()};
-            Derived.on(std::move(evt__pending_write));
+            detail::run_session_handler(*this, "on(event::pending_write)", [this] { // a throw ends it (Huly QB-1283)
+                auto evt__pending_write = event::pending_write{Derived.pendingWrite()};
+                Derived.on(std::move(evt__pending_write));
+            });
         }
     }
 
@@ -2922,8 +3425,10 @@ class io : public base<io<_Derived>, event::io> {
         }
         this->_async_event.set(EV_READ);
         if constexpr (qb::has_on<_Derived, event::pending_write>) {
-            auto evt__pending_write = event::pending_write{Derived.pendingWrite()};
-            Derived.on(std::move(evt__pending_write));
+            detail::run_session_handler(*this, "on(event::pending_write)", [this] { // a throw ends it (Huly QB-1283)
+                auto evt__pending_write = event::pending_write{Derived.pendingWrite()};
+                Derived.on(std::move(evt__pending_write));
+            });
         }
         return true;
     }
@@ -3128,6 +3633,10 @@ public:
             _read_paused = detail::read_flowing;
             slice_retained_from_loop(); // a resume made while stopped, or whose dispatch a stop() dropped: asked again
         }
+        if constexpr (detail::asks_write_passes<_Derived>) {
+            if (!in_message_dispatch() && Derived.head_writes_on()) // queued before this start: no writability may come
+                detail::ask_write_pass(Derived, this->_async_event);
+        }
     }
 
     /**
@@ -3246,11 +3755,35 @@ public:
 
     /**
      * @brief Ensures the I/O watcher is listening for write events (`EV_WRITE`).
-     * @details Modifies the event watcher flags to include `EV_WRITE` if not already set.
+     * @details Modifies the event watcher flags to include `EV_WRITE` if not already set. A datagram object whose
+     *          queue's head writes on (`transport::udp::head_writes_on()`) also asks its loop for one write pass at its
+     *          next iteration: Linux may never report its socket writable (Huly QB-1284, review 6 M2). Not from the
+     *          handler of a message: the write half of the dispatch that called it follows.
      * @note Despite the name suggesting a query, this method modifies state by enabling write event monitoring.
      */
     void
     ready_to_write() noexcept {
+        watch_writability();
+        if constexpr (detail::asks_write_passes<_Derived>) {
+            if (!in_message_dispatch() && Derived.head_writes_on())
+                detail::ask_write_pass(Derived, this->_async_event);
+        }
+    }
+
+private:
+    /// Whether the dispatch of a message is on the stack: its write half follows, and writes what is queued from it.
+    /// Not while the retired protocols END: the flag is raised around that too, by a pass that may be no dispatch
+    /// at all (`protocol_pass()`), and nothing follows a destructor (review 7, d2: what one published was asked no
+    /// pass). The test `resume_read_interest()` makes.
+    [[nodiscard]] bool
+    in_message_dispatch() const noexcept {
+        return _on_message && !_protocol_list.ending();
+    }
+
+    /// Writability watched: what `ready_to_write()` does, less the write pass a datagram object may ask of its loop
+    /// there.
+    void
+    watch_writability() noexcept {
         if (!(this->_async_event.events & EV_WRITE)) {
             this->_async_event.set(this->_async_event.events | EV_WRITE);
         } else if constexpr (detail::tls_io<_Derived>) {
@@ -3264,6 +3797,7 @@ public:
         }
     }
 
+public:
     /**
      * @brief Checks if the I/O component is currently listening for write events.
      * @return true if `EV_WRITE` is set in the event watcher, false otherwise.
@@ -3425,6 +3959,7 @@ public:
      *       - `-1`: Protocol error (automatic, from qb-io)
      *       - `-2`: Message too large (DoS protection, automatic)
      *       - `-3`: Buffer size limit exceeded (DoS protection, automatic)
+     *       - `-4`: One of its handlers threw (`handler_error`, automatic, Huly QB-1283)
      *
      * @note **Example Usage:**
      * @code
@@ -3480,9 +4015,12 @@ public:
      *
      * @note **Difference from `disconnect()`:** `disconnect()` initiates a full cleanup cycle
      *       and triggers `event::disconnected`, while `stop()` only pauses operations and can be resumed.
+     *       The write pass a datagram object asked of its loop is dropped with the watcher: `start()` asks again.
      */
     void
     stop() noexcept {
+        if constexpr (detail::asks_write_passes<_Derived>)
+            detail::withdraw_write_pass(Derived); // nothing of a stopped object stays on its loop (review 7, d4)
         this->_async_event.stop();
     }
 
@@ -3634,36 +4172,80 @@ public:
      * @return Reference to `_Derived::out()` buffer: the RAW buffer, which admits nothing (no
      *         write-buffer cap, no disconnection check) -- chain with `operator<<`, or pass every
      *         operand to this one call.
+     * @details `_Derived::out()` is named ONCE a publish at most, and for none that is refused: on a datagram transport
+     *          it begins a datagram when none is pending, so a second one, named after an operand the transport refused
+     *          whole, queued an EMPTY datagram, and so did the one named for a component that has ended, is ending --
+     *          a handler that disconnects, then publishes: that datagram left in the same dispatch -- or whose queue
+     *          is at its cap (Huly QB-1284, round 9b; `detail::output_access`). A datagram transport's operands go to
+     *          its proxy as it stands, whose first append begins the datagram: `out()` is named there for a publish
+     *          with no operand alone.
+     *
+     *          The write-buffer cap ends the component (`buffer_overflow`) on every transport, wherever the cap is
+     *          met: a queue already at it, a stream's operands that pass it, and a datagram transport's operand that
+     *          its queue has no room for -- refused by the transport, nothing queued for it; until 3.4 the component
+     *          stayed connected there, and every publish after it was refused the same, in silence (Huly QB-1284,
+     *          round 10). An operand past `MaxDatagramSize` is that one datagram's: refused (`EMSGSIZE`), and the
+     *          component goes on. A datagram component whose operands were all refused asks nothing of its loop -- no
+     *          writability, no pass, no `event::eos` for a publish that queued nothing.
      */
     template <typename... _Args>
     inline auto &
     publish(_Args &&...args) {
         if (unlikely(_is_disposed || _reason))
-            return Derived.out();
+            return detail::output_access::as_it_stands(Derived); // refused: nothing is begun for it
         const auto max_write = Derived.max_write_buffer_size();
         if (unlikely(max_write != static_cast<std::size_t>(-1) && Derived.pendingWrite() >= max_write)) {
             _system_error = 0;
             disconnect(event::disconnect_reason::buffer_overflow);
-            return Derived.out();
+            return detail::output_access::as_it_stands(Derived); // refused too
         }
 
-        ready_to_write();
-        if constexpr (sizeof...(_Args)) {
-            const auto before = Derived.pendingWrite();
-            (Derived.out() << ... << std::forward<_Args>(args));
-            const auto after = Derived.pendingWrite();
-            if (unlikely(max_write != static_cast<std::size_t>(-1) && after > max_write)) {
-                const auto added    = after - before;
-                const auto overflow = after - max_write;
-                if constexpr (requires { Derived.out().free_back(std::size_t{}); }) {
-                    if (overflow <= added)
-                        Derived.out().free_back(overflow);
-                }
+        if constexpr (detail::answers_what_it_took<_Derived> && sizeof...(_Args) != 0) {
+            // A datagram transport's operands, as in `output<>::publish()`: each through the transport's own append,
+            // which answers what became of it, to its proxy as it stands (Huly QB-1284, round 10).
+            auto      &queue  = detail::output_access::as_it_stands(Derived);
+            bool       queued = false;
+            const auto goes   = [&queue, &queued](auto &&operand) {
+                const auto answer = detail::output_access::appended(queue, std::forward<decltype(operand)>(operand));
+                queued |= answer.taken;
+                return !answer.capped;
+            };
+            const bool capped = !(goes(std::forward<_Args>(args)) && ...); // stops at the first the queue cannot take
+            // Only for what was queued: nothing is asked of the loop for operands that were all refused.
+            if (likely(queued))
+                ready_to_write();
+            if (unlikely(capped)) { // last, as in `output<>::publish()`, whose watcher is started again by the line above
                 _system_error = 0;
                 disconnect(event::disconnect_reason::buffer_overflow);
             }
+            return queue;
+        } else if constexpr (detail::answers_what_it_took<_Derived>) {
+            // A datagram transport, no operand: `out()` begins the record before the head is looked at (review 7, d1).
+            auto &queue = Derived.out();
+            ready_to_write();
+            return queue;
+        } else {
+            watch_writability();
+            // The one `out()` of this publish, as `output<>::publish()` names it: the operands are appended to what
+            // it returns, and that is what is returned.
+            auto &queue = Derived.out();
+            if constexpr (sizeof...(_Args)) {
+                const auto before = Derived.pendingWrite();
+                (queue << ... << std::forward<_Args>(args));
+                const auto after = Derived.pendingWrite();
+                if (unlikely(max_write != static_cast<std::size_t>(-1) && after > max_write)) {
+                    const auto added    = after - before;
+                    const auto overflow = after - max_write;
+                    if constexpr (requires { queue.free_back(std::size_t{}); }) {
+                        if (overflow <= added)
+                            queue.free_back(overflow);
+                    }
+                    _system_error = 0;
+                    disconnect(event::disconnect_reason::buffer_overflow);
+                }
+            }
+            return queue;
         }
-        return Derived.out();
     }
 
     /**
@@ -3686,8 +4268,11 @@ public:
      *                Defaults to `1` for user-initiated disconnection. Common values:
      *                - `0`: Normal shutdown (peer closed connection)
      *                - `1`: User-initiated disconnect
-     *                - `2`: Protocol error
-     *                - `3`: Message too large (DoS protection)
+     *                - `> 0`: Reserved for application-specific use (e.g., `qbm-http` uses 0-5)
+     *                - `-1`: Protocol error (automatic, from qb-io)
+     *                - `-2`: Message too large (DoS protection, automatic)
+     *                - `-3`: Buffer size limit exceeded (DoS protection, automatic)
+     *                - `-4`: One of its handlers threw (`handler_error`, automatic, Huly QB-1283)
      * @details Sets an internal flag (`_reason`) and feeds an `EV_UNDEF` event to the listener.
      *          This typically causes the `on(event::io&)` handler to enter its error path,
      *          leading to the invocation of `dispose()` for cleanup.
@@ -3794,8 +4379,25 @@ private:
             // capturing it now is equivalent and removes every post-onMessage deref.
             auto      *protocol         = this->_protocol;
             const bool old_should_flush = protocol->should_flush();
-            protocol->onMessage(ret);
-            ++_messages_processed;
+            // What the handler throws through its protocol is contained here (Huly QB-1283): logged, and a
+            // connection ends -- the reason set (`handler_error`), read just below as a `disconnect()` the handler
+            // made: the message flushed, the pass ended. A datagram object (`udp::server`: one socket for every peer)
+            // goes on: the rest of this datagram is dropped, and the pass ends with it. No instruction on the path
+            // that does not throw (table-driven unwinding).
+            try {
+                protocol->onMessage(ret);
+                ++_messages_processed;
+            } catch (...) {
+                if constexpr (detail::resets_input_per_read<_Derived>) {
+                    // Unless the handler disconnect()ed it before it threw: that end stands, read just below.
+                    if (!_reason) {
+                        detail::drop_datagram_on_handler_exception(Derived, *this->_protocol);
+                        break;
+                    }
+                    detail::log_handler_exception("on(message)", "the datagram object ends: its handler disconnected it first");
+                } else
+                    detail::end_on_handler_exception(*this, "on(message)");
+            }
             // One branch for the two things that end the pass here: a reason, and a suspension of reading. The
             // attribute, not `unlikely()`: clang and MSVC lay a block out by it alone, and this one is not small.
             if ((_reason | _read_paused) != 0) [[unlikely]] {
@@ -3863,16 +4465,23 @@ private:
     void
     handle_post_read() {
         if constexpr (qb::has_on<_Derived, event::pending_read> || qb::has_on<_Derived, event::eof>) {
+            // What the handler throws is contained here (Huly QB-1283) -- a connection ends (`handler_error`), a
+            // datagram object goes on: unwound to the listener, it skipped what the caller does after this -- the
+            // input a TLS transport holds fed again -- and the session could wait for a readiness that never comes.
             const auto pendingRead = Derived.pendingRead();
             if (pendingRead) {
                 if constexpr (qb::has_on<_Derived, event::pending_read>) {
-                    auto evt__pending_read = event::pending_read{pendingRead};
-                    Derived.on(std::move(evt__pending_read));
+                    detail::run_session_handler<detail::after_throw_of<_Derived>>(*this, "on(event::pending_read)", [this, pendingRead] {
+                        auto evt__pending_read = event::pending_read{pendingRead};
+                        Derived.on(std::move(evt__pending_read));
+                    });
                 }
             } else {
                 if constexpr (qb::has_on<_Derived, event::eof>) {
-                    auto evt__eof = event::eof{};
-                    Derived.on(std::move(evt__eof));
+                    detail::run_session_handler<detail::after_throw_of<_Derived>>(*this, "on(event::eof)", [this] {
+                        auto evt__eof = event::eof{};
+                        Derived.on(std::move(evt__eof));
+                    });
                 }
             }
         }
@@ -3894,6 +4503,17 @@ private:
     bool
     handle_write() noexcept {
         auto raw_ret = Derived.write();
+        if constexpr (detail::resets_input_per_read<_Derived>) {
+            // A datagram the system refused for itself -- its size, its destination, the network --, retired by the
+            // transport (Huly QB-1284): written as nothing, and the queue goes on. It ended the object, deaf to every
+            // other peer for one that could not be reached.
+            if (unlikely(raw_ret == qb::io::ErrDatagramDropped))
+                raw_ret = 0;
+            if constexpr (requires { Derived.head_writes_on(); }) {
+                if (unlikely(raw_ret >= 0 && Derived.head_writes_on())) // an AF_UNIX destination's head: written on
+                    raw_ret = detail::write_on(Derived, this->_async_event, raw_ret, _bytes_written);
+            }
+        }
         if constexpr (detail::tls_io<_Derived>) {
             if (unlikely(_tls_held) && raw_ret > 0)
                 tls_held_flushed();
@@ -3909,7 +4529,15 @@ private:
                 if (qb::io::socket::not_send_error(qb::io::socket::get_last_errno())) {
                     if constexpr (detail::tls_io<_Derived>)
                         _tls_held = true; // OpenSSL holds the record the error met, as for a full socket
-                    ready_to_write();
+                    // Writability alone, never `ready_to_write()`: a datagram kept for a would-block asks its loop for
+                    // no pass at its next iteration -- it would come back at every one (Huly QB-1284, review 6) --,
+                    // and for a later try when its head writes on: no writability may come for it, and the peers
+                    // that filled the buffer may have read by then (review 7, M1).
+                    watch_writability();
+                    if constexpr (detail::asks_write_passes<_Derived>) {
+                        if (Derived.head_writes_on())
+                            detail::ask_write_pass(Derived, this->_async_event, true);
+                    }
                     return true;
                 }
                 return false;
@@ -3938,8 +4566,12 @@ private:
                 // not delivered anything, so it must stay silent.
                 if (!_reason) {
                     if constexpr (qb::has_on<_Derived, event::eos>) {
-                        auto evt__eos = event::eos{};
-                        Derived.on(std::move(evt__eos));
+                        // A throw ends a connection (`handler_error`, Huly QB-1283): begin_linger() below answers false
+                        // to the reason, as to a disconnect() the hook made.
+                        detail::run_session_handler<detail::after_throw_of<_Derived>>(*this, "on(event::eos)", [this] {
+                            auto evt__eos = event::eos{};
+                            Derived.on(std::move(evt__eos));
+                        });
                     }
                 }
                 // Delivered -- and, for a server session, not closed yet: a peer still sending would turn the close
@@ -3950,8 +4582,11 @@ private:
             }
             this->_async_event.set(read_interest()); // readability alone again -- none under a suspension
             if constexpr (qb::has_on<_Derived, event::eos>) {
-                auto evt__eos = event::eos{};
-                Derived.on(std::move(evt__eos));
+                // A throw ends a connection, a datagram object goes on (Huly QB-1283).
+                detail::run_session_handler<detail::after_throw_of<_Derived>>(*this, "on(event::eos)", [this] {
+                    auto evt__eos = event::eos{};
+                    Derived.on(std::move(evt__eos));
+                });
             }
         } else {
             // Output left queued: readability and writability both. A TLS write that waited for the peer dropped
@@ -3962,8 +4597,11 @@ private:
                     rearm_queued_output();
             }
             if constexpr (qb::has_on<_Derived, event::pending_write>) {
-                auto evt__pending_write = event::pending_write{Derived.pendingWrite()};
-                Derived.on(std::move(evt__pending_write));
+                // A throw ends a connection, a datagram object goes on (Huly QB-1283).
+                detail::run_session_handler<detail::after_throw_of<_Derived>>(*this, "on(event::pending_write)", [this] {
+                    auto evt__pending_write = event::pending_write{Derived.pendingWrite()};
+                    Derived.on(std::move(evt__pending_write));
+                });
             }
         }
         return true;
@@ -4045,6 +4683,17 @@ private:
                     return;
                 }
                 goto error;
+            }
+            if constexpr (detail::resets_input_per_read<_Derived>) {
+                // One datagram taken off the socket and dropped -- longer than what a read keeps, or refused by the system
+                // for itself (Huly QB-1284): never the end of an object that serves every peer. A served dispatch, as a
+                // suspended read's: its write half runs -- returned from here, a run of datagrams it drops kept every answer
+                // queued, the socket readable again at each pass and the read first (review 1, M2). The next datagram
+                // comes at the next readiness.
+                if (unlikely(ret == static_cast<std::size_t>(qb::io::ErrDatagramDropped))) {
+                    ok = true;
+                    goto read_served;
+                }
             }
 
             // Check for buffer size limit exceeded (DoS protection)
@@ -4223,6 +4872,8 @@ protected:
         // returned: it still reads what the reading was (`reading_paused()`), and a suspension it asks for is the dead
         // connection's too. The next connection of a reused object reads.
         _read_paused = detail::read_flowing;
+        if constexpr (detail::asks_write_passes<_Derived>)
+            detail::withdraw_write_pass(Derived); // with the watcher, stopped below: nothing of the object stays on its loop
 
         if constexpr (_Derived::has_server) {
             // The watcher of a disposed session is stopped here, whoever ended the connection: the server releases

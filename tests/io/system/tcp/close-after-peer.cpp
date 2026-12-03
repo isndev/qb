@@ -734,7 +734,5 @@ TEST_F(CloseAfterPeer, AHundredClosesLeaveNoDescriptorBehind) {
         pair.peer.close();
         ASSERT_TRUE(pump_while_not([] { return closing() == 0u; })) << "close " << i;
     }
-    if (descriptors_at_start >= 0) {
-        EXPECT_EQ(open_descriptors(), descriptors_at_start) << "a descriptor leaked over a hundred closes";
-    }
+    expect_no_descriptor_left(census, "a descriptor leaked over a hundred closes");
 }
