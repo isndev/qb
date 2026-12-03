@@ -15,7 +15,7 @@
  * `qb::io::transport::udp` over real loopback datagram sockets: out-buffer accumulation and
  * per-datagram `write()` accounting, `publish_to`/`setDestination`, zero-length datagrams updating
  * the reply destination, ordered multi-datagram drain, read-into-partial-buffer append, overflow
- * rollback (`EMSGSIZE`), destination-reset re-allocation, identity equality/hash, oversized-publish
+ * cut (`EMSGSIZE`: the whole datagram), destination-reset re-allocation, identity equality/hash, oversized-publish
  * rejection, and the inbound oversized datagram (dropped: `ErrDatagramDropped`). It also covers the minimal
  * `qb::io::async::udp::{server,client}` wrappers constructing and tearing down cleanly.
  *
@@ -231,7 +231,11 @@ TEST(UDPTransport, ReadAppendsIntoPartiallyFilledInputBuffer) {
     EXPECT_EQ(std::string_view(receiver.in().begin(), receiver.pendingRead()), "headtail");
 }
 
-TEST(UDPTransport, ProxyOutOverflowRollsBackLastAppend) {
+// An append past the write-buffer cap refuses its WHOLE datagram (Huly QB-1284, round 11): "small", appended to it
+// before, goes with it -- the queue is left as it was before the datagram began, not before the operand (QB-304's
+// contract, which this replaces: the datagram went out without the operand refused) -- and the datagram stays refused
+// until a seal: a later append is refused too, and after a write() the next one begins a datagram of its own.
+TEST(UDPTransport, ProxyOutOverflowCutsItsWholeDatagram) {
     qb::io::transport::udp           transport;
     qb::io::transport::udp::identity dest{qb::io::endpoint("127.0.0.1", 9)};
 
@@ -243,8 +247,14 @@ TEST(UDPTransport, ProxyOutOverflowRollsBackLastAppend) {
     transport.set_max_write_buffer_size(before + 4);
     out << std::string("too-large");
 
-    EXPECT_EQ(transport.pendingWrite(), before);
+    EXPECT_EQ(transport.pendingWrite(), 0u) << "the datagram the refused operand belonged to stayed queued";
     EXPECT_EQ(qb::io::socket::get_last_errno(), EMSGSIZE);
+    out << std::string("ok");
+    EXPECT_EQ(transport.pendingWrite(), 0u) << "an append to the datagram that was cut began one of its own";
+    EXPECT_EQ(qb::io::socket::get_last_errno(), EMSGSIZE);
+    EXPECT_EQ(transport.write(), 0); // a seal
+    out << std::string("ok");
+    EXPECT_EQ(transport.pendingWrite(), before) << "what follows the write() that sealed the cut was refused";
 }
 
 // A refused FIRST append leaves no record behind (Huly QB-304): before, the header out() had made stayed queued
@@ -269,8 +279,12 @@ TEST(UDPTransport, ProxyOutRefusedFirstAppendLeavesNoRecordAndSendsNothing) {
     EXPECT_EQ(qb::io::socket::get_last_errno(), EMSGSIZE);
     EXPECT_EQ(sender.pendingWrite(), 0u) << "a refused append must not leave the queue above its cap";
 
-    // Under a cap that admits it, the next append starts a fresh datagram that arrives whole.
+    // Under a cap that admits it, the next append starts a fresh datagram that arrives whole -- once a seal has come:
+    // until then it is a later append to the datagram the cap cut, refused (Huly QB-1284, round 11).
     sender.set_max_write_buffer_size(static_cast<std::size_t>(-1));
+    sender.out() << std::string("ok");
+    EXPECT_EQ(sender.pendingWrite(), 0u) << "an append to the datagram that was cut began one of its own";
+    EXPECT_EQ(sender.write(), 0) << "nothing to send"; // a seal
     sender.out() << std::string("ok");
     ASSERT_EQ(sender.write(), 2);
     ASSERT_EQ(read_datagram(receiver), 2) << "the datagram after the refusals never arrived";

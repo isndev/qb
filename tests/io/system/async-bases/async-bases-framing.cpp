@@ -1508,6 +1508,27 @@ TEST_F(AsyncIoBaseTest, OutputStartSendsWhatWasPublishedBeforeIt) {
     EXPECT_EQ(reply_of(pair.peer, 5), "early");
 }
 
+// A STOPPED output writes nothing of what is published to it until its start() -- "nothing of a stopped object stays on
+// its loop" -- on every transport (Huly QB-1284, review 9 d4): once an eos had left its watcher watching nothing, a
+// publish STARTED that watcher again for writability, and the stopped output wrote (red on round 10; mutant U131). What
+// is published to an output never started still leaves when the system reports writability (the case above).
+TEST_F(AsyncIoBaseTest, AStoppedOutputWritesNothingOfWhatIsPublishedToItUntilItStarts) {
+    auto            pair = make_stream_pair();
+    PipeOutputProbe output{pair.probe};
+    output.base().start();
+    run_nowait_iterations();
+    ASSERT_EQ(output.eos_events, 1u) << "the start's write pass handed no eos: the watcher still watches writability";
+    output.base().stop();
+    output.base().publish(std::string_view{"held"});
+    run_nowait_iterations();
+    EXPECT_EQ(output.pendingWrite(), 4u) << "a stopped output wrote what was published to it";
+    EXPECT_EQ(output.eos_events, 1u) << "a stopped output handed an eos";
+    output.base().start();
+    run_nowait_iterations();
+    EXPECT_EQ(output.pendingWrite(), 0u) << "what was published to the stopped output never left at its start()";
+    EXPECT_EQ(reply_of(pair.peer, 4), "held");
+}
+
 // libev leaves the descriptor and the event mask of a new watcher indeterminate until its first set() -- ev_init()
 // sets neither -- and the three bases READ that mask as what they watch: is_reading(), is_writing(),
 // ready_to_read(), ready_to_write(), before their first start() too. event::io sets both at construction (Huly

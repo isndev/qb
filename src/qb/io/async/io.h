@@ -81,10 +81,20 @@ concept serves_every_peer = resets_input_per_read<T> || requires { requires T::a
 template <typename T>
 inline constexpr after_throw after_throw_of = serves_every_peer<T> ? after_throw::goes_on : after_throw::ends;
 
+/// Cuts the datagram a datagram component's transport was building (Huly QB-1284, round 11), as a refused append
+/// cuts one; nothing for any other component. Declared here for `drop_datagram_on_handler_exception()`, defined with
+/// `output_access` below, which reaches the transport's own member.
+template <typename Component>
+void cut_datagram_under_construction(Component &component) noexcept;
+
 /**
  * @brief A datagram object's message handler threw (Huly QB-1283): the object goes on -- it serves every peer -- and
  *        the rest of THIS datagram, its sender's, is dropped with the protocol's partial state, as `handle_post_read()`
- *        drops an incomplete frame (Huly QB-303). Called from the `catch (...)` that contains the exception.
+ *        drops an incomplete frame (Huly QB-303). Called from the `catch (...)` that contains the exception. And the
+ *        answer the handler was building is cut, as a refused append cuts its datagram (Huly QB-1284, round 11): the
+ *        read that delivered the datagram sealed what came before it, so what is under construction is this
+ *        dispatch's own, never sent in part -- what the handler completed (`publish_to()`, another destination)
+ *        stays.
  */
 template <typename Component>
 QB_NOINLINE QB_COLD void
@@ -92,6 +102,7 @@ drop_datagram_on_handler_exception(Component &component, IProtocol &protocol) no
     log_handler_exception("on(message)", "the rest of the datagram is dropped, the datagram object goes on");
     component.in().reset();
     protocol.reset();
+    cut_datagram_under_construction(component);
 }
 
 /**
@@ -407,6 +418,37 @@ struct output_access {
     appended(Queue &queue, T &&operand) -> decltype(queue.append(std::forward<T>(operand))) {
         return queue.append(std::forward<T>(operand));
     }
+
+    /// The seals the async layer makes of a datagram transport's datagram under construction (Huly QB-1284, round
+    /// 11): at the object's end and start (`seal()`), and at its first publish of an iteration of its loop
+    /// (`seal_unless_published_in()`); the cut of the one its handler was building when it threw (`cut()`); and
+    /// whether the record `out()` would begin passes the write-buffer cap, and whether one is under construction --
+    /// for `publish()` with no operand. The transport's own members, named in each declaration as above.
+    template <typename T>
+    static auto
+    seal(T &component) noexcept -> decltype(component.seal_datagram()) {
+        component.seal_datagram();
+    }
+    template <typename T>
+    static auto
+    seal_unless_published_in(T &component, unsigned int const iteration) noexcept -> decltype(component.seal_unless_published_in(iteration)) {
+        component.seal_unless_published_in(iteration);
+    }
+    template <typename T>
+    static auto
+    cut(T &component) noexcept -> decltype(component.cut_datagram()) {
+        component.cut_datagram();
+    }
+    template <typename T>
+    [[nodiscard]] static auto
+    begins_past_the_cap(T const &component) noexcept -> decltype(component.begins_past_the_cap()) {
+        return component.begins_past_the_cap();
+    }
+    template <typename T>
+    [[nodiscard]] static auto
+    begun(T const &component) noexcept -> decltype(component.datagram_begun()) {
+        return component.datagram_begun();
+    }
 };
 
 /**
@@ -420,6 +462,15 @@ concept answers_what_it_took = requires(T &component, char octet) {
     { output_access::appended(component.out(), octet).taken } -> std::convertible_to<bool>;
     { output_access::appended(component.out(), octet).capped } -> std::convertible_to<bool>;
 };
+
+template <typename Component>
+void
+cut_datagram_under_construction(Component &component) noexcept {
+    if constexpr (answers_what_it_took<Component>)
+        output_access::cut(component);
+    else
+        static_cast<void>(component);
+}
 
 /**
  * @brief A datagram component whose object asks its loop for write passes (Huly QB-1284, review 6 M2): its head may
@@ -2395,6 +2446,7 @@ template <typename _Derived>
 class output : public base<output<_Derived>, event::io> {
     using base_t               = base<output<_Derived>, event::io>;
     bool        _is_disposed   = false; /**< Internal flag to ensure `dispose()` is called only once. */
+    bool        _stopped       = false; /**< `stop()` called and no `start()` since: a publish starts nothing. */
     int         _reason        = 0;     /**< Stores the reason for disconnection if initiated by `disconnect()`. */
     int         _system_error  = 0;     /**< Stores the system error code (errno) if an I/O error occurred. */
     std::size_t _bytes_written = 0;     /**< Total number of bytes written to the transport. */
@@ -2460,8 +2512,11 @@ public:
         if (unlikely(Derived.transport().native_handle() == qb::io::invalid_socket))
             return;
         _is_disposed  = false;
+        _stopped      = false;
         _reason       = 0;
         _system_error = 0;
+        if constexpr (detail::answers_what_it_took<_Derived>)
+            detail::output_access::seal(Derived); // what was built before this start leaves alone (Huly QB-1284, round 11)
         Derived.transport().set_nonblocking(true);
         this->_async_event.start(Derived.transport().native_handle(), EV_WRITE);
         if constexpr (detail::asks_write_passes<_Derived>) {
@@ -2629,11 +2684,15 @@ public:
      * @note **Difference from `disconnect()`:** `disconnect()` initiates a full cleanup cycle
      *       and triggers `event::disconnected`, while `stop()` only pauses operations and can be resumed.
      *       The write pass a datagram object asked of its loop is dropped with the watcher: `start()` asks again.
+     *       What is published to a stopped component is queued, and leaves at its `start()`: a publish, and
+     *       `ready_to_write()`, start nothing -- they STARTED the watcher again for writability, and a stopped
+     *       component wrote (Huly QB-1284, review 9 d4: "nothing of a stopped object stays on its loop").
      */
     void
     stop() noexcept {
         if constexpr (detail::asks_write_passes<_Derived>)
             detail::withdraw_write_pass(Derived); // nothing of a stopped object stays on its loop (review 7, d4)
+        _stopped = true;
         this->_async_event.stop();
     }
 
@@ -2672,12 +2731,25 @@ public:
      *          alone.
      *
      *          The write-buffer cap ends the component (`buffer_overflow`) on every transport, wherever the cap is
-     *          met: a queue already at it, a stream's operands that pass it, and a datagram transport's operand that
-     *          its queue has no room for -- refused by the transport, nothing queued for it; until 3.4 the component
-     *          stayed connected there, and every publish after it was refused the same, in silence (Huly QB-1284,
-     *          round 10). An operand past `MaxDatagramSize` is that one datagram's: refused (`EMSGSIZE`), and the
-     *          component goes on. A datagram component whose operands were all refused asks nothing of its loop -- no
-     *          writability, no pass, no `event::eos` for a publish that queued nothing.
+     *          met: a queue already at it, a stream's operands that pass it, a datagram transport's operand that its
+     *          queue has no room for, and the record a publish with no operand would begin past it -- refused, nothing
+     *          queued for it; until 3.4 the component stayed connected there, and every publish after it was refused
+     *          the same, in silence (Huly QB-1284, rounds 10 and 11).
+     *
+     *          On a datagram transport a DATAGRAM is what the component publishes for one destination in one iteration
+     *          of its loop -- `*this << a << b` is one datagram --, unless something seals it sooner (a read that
+     *          delivers, a write, `publish_to()`, another destination, its end or its `start()`: `transport::udp`).
+     *          It leaves whole or not at all: an operand refused -- past `MaxDatagramSize`, past the cap -- or that
+     *          throws cuts the WHOLE datagram, what this publish and the earlier ones of the iteration appended to it,
+     *          and the operands after it are refused (`EMSGSIZE`) until the next seal -- the next iteration at the
+     *          latest (round 11: a refused operand was left out of a datagram that went on without it, and the
+     *          suffix after it went alone). Past `MaxDatagramSize`, and for an operand after a cut, the component goes
+     *          on; past the cap it ends; a throw propagates from here, the datagram cut. A publish that leaves the
+     *          queue no larger than it found it asks nothing of its loop -- no writability, no pass, no `event::eos`.
+     *          What it costs a datagram publish over 3.3: the read of the loop's iteration, and the queue's size
+     *          before and after the operands (measured: the CHANGELOG). A stream transport's operands are appended in
+     *          order: one that throws leaves those before it in the buffer -- qb's own `qb::json` is put whole or not
+     *          at all.
      */
     template <typename... _Args>
     inline auto &
@@ -2691,35 +2763,53 @@ public:
             return detail::output_access::as_it_stands(Derived); // refused too
         }
 
+        if constexpr (detail::answers_what_it_took<_Derived>) {
+            // A datagram is what one iteration of the loop appends for one destination (Huly QB-1284, round 11): what
+            // an earlier iteration left -- a datagram under construction, or its cut -- is sealed before anything
+            // is appended.
+            detail::output_access::seal_unless_published_in(Derived, this->_async_event.loop.iteration());
+        }
         if constexpr (detail::answers_what_it_took<_Derived> && sizeof...(_Args) != 0) {
             // A datagram transport's operands: each through the transport's own append, which answers what became of
-            // it (Huly QB-1284, round 10), to its proxy AS IT STANDS -- the first append begins the datagram, and a
-            // record whose FIRST append is refused is removed (Huly QB-304). No `out()` is named for operands, before
-            // them or after: named after a refused one it began a record with no payload (round 9b). The fold stops
-            // at the first operand the queue has no room for: a publish that ends its component appends nothing more,
-            // as the next one will not.
+            // it (Huly QB-1284, round 10), to its proxy AS IT STANDS -- the first append begins the datagram. No
+            // `out()` is named for operands, before them or after: named after a refused one it began a record with
+            // no payload (round 9b). An operand refused, for either reason, cuts its WHOLE datagram -- what this
+            // publish and an earlier one of the same iteration appended to it -- and refuses every later operand of
+            // it until a seal (round 11): the fold stops at the first one refused, as the transport would refuse
+            // the rest. One that throws cuts it the same, and the exception propagates from here.
             auto      &queue  = detail::output_access::as_it_stands(Derived);
-            bool       queued = false;
-            const auto goes   = [&queue, &queued](auto &&operand) {
+            const auto before = Derived.pendingWrite();
+            bool       capped = false;
+            const auto goes   = [&queue, &capped](auto &&operand) {
                 const auto answer = detail::output_access::appended(queue, std::forward<decltype(operand)>(operand));
-                queued |= answer.taken;
-                return !answer.capped;
+                capped            = answer.capped;
+                return answer.taken;
             };
-            const bool capped = !(goes(std::forward<_Args>(args)) && ...);
-            // Only for what was queued: operands that were all refused left the queue as it was, and the write pass
-            // asked for them ran over nothing -- an `event::eos` for a publish that queued nothing.
-            if (likely(queued))
+            static_cast<void>((goes(std::forward<_Args>(args)) && ...));
+            // Only for a queue that holds more than before: a datagram cut holds nothing of this publish -- nor, cut
+            // whole, of an earlier one --, and a write pass asked for it ran over nothing, an `event::eos` for a
+            // publish that queued nothing.
+            if (likely(Derived.pendingWrite() > before))
                 ready_to_write();
-            if (unlikely(capped)) { // last: a watcher STARTED again after it drops the event that ends the component
+            if (unlikely(capped)) { // never with the call above: a refusal leaves the queue no larger than before
                 _system_error = 0;
                 disconnect(event::disconnect_reason::buffer_overflow);
             }
             return queue;
         } else if constexpr (detail::answers_what_it_took<_Derived>) {
             // A datagram transport, no operand: `out()` begins the record -- before the head is looked at (review 7,
-            // d1) --, for what the caller appends to the queue returned: `publish() << x`.
+            // d1) --, for what the caller appends to the queue returned: `publish() << x`. One that the record would
+            // pass the write-buffer cap is the cap's refusal: the component ends, as for a queue at its cap, and no
+            // record is begun (review 9, d2). A datagram cut in this iteration has none begun either: nothing is
+            // asked for it.
+            if (unlikely(detail::output_access::begins_past_the_cap(Derived))) {
+                _system_error = 0;
+                disconnect(event::disconnect_reason::buffer_overflow);
+                return detail::output_access::as_it_stands(Derived);
+            }
             auto &queue = Derived.out();
-            ready_to_write();
+            if (likely(detail::output_access::begun(Derived)))
+                ready_to_write();
             return queue;
         } else {
             watch_writability();
@@ -2923,12 +3013,14 @@ private:
 
 private:
     /// Writability watched, the watcher started for it if it was not: what `ready_to_write()` does, less the write pass
-    /// a datagram object may ask of its loop there.
+    /// a datagram object may ask of its loop there. Not for a component that is stopped: its `start()` watches
+    /// writability for what was queued meanwhile (Huly QB-1284, review 9 d4) -- one that was never started is, as
+    /// before (what it published before its `start()` leaves when the system reports writability).
     void
     watch_writability() noexcept {
         if (!(this->_async_event.events & EV_WRITE)) {
-            if (unlikely(Derived.transport().native_handle() == qb::io::invalid_socket))
-                return; // don't arm ev::io on an invalid fd (release OOB into anfds[-1])
+            if (unlikely(_stopped || Derived.transport().native_handle() == qb::io::invalid_socket))
+                return; // stopped: start() arms it; an invalid fd: never arm ev::io there (release OOB into anfds[-1])
             this->_async_event.start(Derived.transport().native_handle(), this->_async_event.events | EV_WRITE);
         }
     }
@@ -2978,6 +3070,8 @@ protected:
         if (_is_disposed)
             return;
         _is_disposed = true;
+        if constexpr (detail::answers_what_it_took<_Derived>)
+            detail::output_access::seal(Derived); // what was built before the end is never glued to what follows it
         // Who ended the connection (no reason of this object's means a write error did, Huly QB-1060) and whether all
         // that was queued is written (what a TLS close_notify asserts): read before a hook can empty the queue.
         [[maybe_unused]] const bool ended_by_peer = !_reason, complete = Derived.pendingWrite() == 0;
@@ -3617,6 +3711,8 @@ public:
         _system_error = 0;
         if constexpr (detail::tls_io<_Derived>)
             _tls_arm = false; // an empty arm a stop() dropped, as it drops the watcher's writability
+        if constexpr (detail::answers_what_it_took<_Derived>)
+            detail::output_access::seal(Derived); // what was built before this start leaves alone (Huly QB-1284, round 11)
         Derived.transport().set_nonblocking(true);
         // What was published before start() leaves now (Huly QB-202): publish() asked for EV_WRITE on
         // a stopped watcher, and arming EV_READ alone overwrote it -- a command a reconnecting client
@@ -4177,12 +4273,20 @@ public:
      *          with no operand alone.
      *
      *          The write-buffer cap ends the component (`buffer_overflow`) on every transport, wherever the cap is
-     *          met: a queue already at it, a stream's operands that pass it, and a datagram transport's operand that
-     *          its queue has no room for -- refused by the transport, nothing queued for it; until 3.4 the component
-     *          stayed connected there, and every publish after it was refused the same, in silence (Huly QB-1284,
-     *          round 10). An operand past `MaxDatagramSize` is that one datagram's: refused (`EMSGSIZE`), and the
-     *          component goes on. A datagram component whose operands were all refused asks nothing of its loop -- no
-     *          writability, no pass, no `event::eos` for a publish that queued nothing.
+     *          met: a queue already at it, a stream's operands that pass it, a datagram transport's operand that its
+     *          queue has no room for, and the record a publish with no operand would begin past it -- refused, nothing
+     *          queued for it; until 3.4 the component stayed connected there, and every publish after it was refused
+     *          the same, in silence (Huly QB-1284, rounds 10 and 11).
+     *
+     *          On a datagram transport a DATAGRAM is what the component publishes for one destination in one iteration
+     *          of its loop, unless something seals it sooner -- the read that delivers the datagram a handler answers
+     *          is one: an answer never goes into a datagram begun before it, even to the same peer (`transport::udp`).
+     *          It leaves whole or not at all, as `output<>::publish()` says: an operand refused or that throws cuts the
+     *          whole datagram, and the operands after it are refused until the next seal -- the next read, the next
+     *          iteration at the latest. A handler that throws has the answer it was building cut the same (round 11).
+     *          A publish that leaves the queue no larger than it found it asks nothing of its loop. A stream
+     *          transport's operands are appended in order: one that throws leaves those before it in the buffer --
+     *          qb's own `qb::json` is put whole or not at all.
      */
     template <typename... _Args>
     inline auto &
@@ -4196,29 +4300,44 @@ public:
             return detail::output_access::as_it_stands(Derived); // refused too
         }
 
+        if constexpr (detail::answers_what_it_took<_Derived>) {
+            // One iteration of the loop, one datagram a destination, as in `output<>::publish()` (Huly QB-1284, round
+            // 11): what an earlier iteration left is sealed before anything is appended.
+            detail::output_access::seal_unless_published_in(Derived, this->_async_event.loop.iteration());
+        }
         if constexpr (detail::answers_what_it_took<_Derived> && sizeof...(_Args) != 0) {
             // A datagram transport's operands, as in `output<>::publish()`: each through the transport's own append,
-            // which answers what became of it, to its proxy as it stands (Huly QB-1284, round 10).
+            // which answers what became of it, to its proxy as it stands (Huly QB-1284, round 10); the first one
+            // refused cuts its whole datagram and ends the fold (round 11).
             auto      &queue  = detail::output_access::as_it_stands(Derived);
-            bool       queued = false;
-            const auto goes   = [&queue, &queued](auto &&operand) {
+            const auto before = Derived.pendingWrite();
+            bool       capped = false;
+            const auto goes   = [&queue, &capped](auto &&operand) {
                 const auto answer = detail::output_access::appended(queue, std::forward<decltype(operand)>(operand));
-                queued |= answer.taken;
-                return !answer.capped;
+                capped            = answer.capped;
+                return answer.taken;
             };
-            const bool capped = !(goes(std::forward<_Args>(args)) && ...); // stops at the first the queue cannot take
-            // Only for what was queued: nothing is asked of the loop for operands that were all refused.
-            if (likely(queued))
+            static_cast<void>((goes(std::forward<_Args>(args)) && ...));
+            // Only for a queue that holds more than before: nothing is asked of the loop for a datagram cut.
+            if (likely(Derived.pendingWrite() > before))
                 ready_to_write();
-            if (unlikely(capped)) { // last, as in `output<>::publish()`, whose watcher is started again by the line above
+            if (unlikely(capped)) { // never with the call above: a refusal leaves the queue no larger than before
                 _system_error = 0;
                 disconnect(event::disconnect_reason::buffer_overflow);
             }
             return queue;
         } else if constexpr (detail::answers_what_it_took<_Derived>) {
-            // A datagram transport, no operand: `out()` begins the record before the head is looked at (review 7, d1).
+            // A datagram transport, no operand: `out()` begins the record before the head is looked at (review 7, d1);
+            // none past the write-buffer cap -- the component ends -- nor for a datagram cut in this iteration, for
+            // which nothing is asked (review 9, d2; round 11).
+            if (unlikely(detail::output_access::begins_past_the_cap(Derived))) {
+                _system_error = 0;
+                disconnect(event::disconnect_reason::buffer_overflow);
+                return detail::output_access::as_it_stands(Derived);
+            }
             auto &queue = Derived.out();
-            ready_to_write();
+            if (likely(detail::output_access::begun(Derived)))
+                ready_to_write();
             return queue;
         } else {
             watch_writability();
@@ -4845,6 +4964,8 @@ protected:
         if (_is_disposed)
             return;
         _is_disposed = true;
+        if constexpr (detail::answers_what_it_took<_Derived>)
+            detail::output_access::seal(Derived); // what was built before the end is never glued to what follows it
         // Who ended the connection, read before the hooks run: no reason of this object's and a protocol
         // still ok mean the peer's EOF or a socket error did -- close_after_deliver() ends with a protocol
         // that is not ok (Huly QB-1060).
