@@ -74,8 +74,7 @@ current_fork_generation() noexcept {
     return fork_generation.load(std::memory_order_relaxed);
 }
 
-/* Returns microseconds since epoch -- qb fork (Huly QB-1283, review 51 d6): a SIGNED count, under 0 for a clock before
- * 1970, carried in the record's unsigned field as its two's complement; format_timestamp() reads it back as signed. */
+/* Returns microseconds since epoch */
 uint64_t
 timestamp_now() noexcept {
     return static_cast<uint64_t>(qb::unix_micros(qb::wall_now()));
@@ -88,34 +87,15 @@ format_timestamp(std::ostream &os, uint64_t timestamp) {
     // auto duration = std::chrono::microseconds(timestamp);
     // std::chrono::high_resolution_clock::time_point time_point(duration);
     // std::time_t time_t = std::chrono::high_resolution_clock::to_time_t(time_point);
-    // qb fork (Huly QB-1283, review 51 d6): the count is the two's complement of a signed one (timestamp_now()), and
-    // the second that CONTAINS the instant is a floor, the microseconds what is left of it, never under 0. Divided as
-    // unsigned, a clock one microsecond before 1970 printed [586524-01-19 08:01:49.551615] -- and through strftime(),
-    // before, the Microsoft C library ended the process on that year (it takes none past 9999).
-    const auto   count       = static_cast<std::int64_t>(timestamp);
-    std::int64_t seconds     = count / 1000000;
-    std::int64_t microsecond = count % 1000000;
-    if (microsecond < 0) {
-        microsecond += 1000000;
-        --seconds;
-    }
-    std::time_t const time_t = static_cast<std::time_t>(seconds); // qb fork (Huly QB-1207), with the next lines
+    std::time_t const time_t = static_cast<std::time_t>(timestamp / 1000000); // qb fork (Huly QB-1207), with the next lines
     // qb fork (Huly QB-1207): two writer threads can format at once -- a replaced logger's last drain and the new
     // logger's writer -- so the breakdown is qb's re-entrant one: std::gmtime returns one static object on glibc.
     std::tm gmtime{};
     (void) qb::safe_gmtime(time_t, gmtime);
-    // qb fork (Huly QB-1283, review 50 M1): the breakdown's fields are printed here -- the bytes strftime()'s
-    // "%Y-%m-%d %T." gives them for the years 1970 to 9999, where every C library writes the same, and outside them
-    // the text qb-io-test-unit-nanolog-record pins as written. strftime() is the C library's door to the time zone:
-    // macOS's calls tzset() on EVERY call, and the first one opens, reads and closes the zone file -- on this writer
-    // thread, for a line that prints UTC and needs none of it. The text is 23 characters at most (the year -290308,
-    // the first a signed count of microseconds names); the buffer holds what six ints can print at their widest,
-    // which is all a compiler can be told (-Wformat-truncation), and the microseconds' what a long long can.
-    char buffer[80];
-    snprintf(buffer, sizeof buffer, "%04d-%02d-%02d %02d:%02d:%02d.", gmtime.tm_year + 1900, gmtime.tm_mon + 1, gmtime.tm_mday,
-             gmtime.tm_hour, gmtime.tm_min, gmtime.tm_sec);
-    char microseconds[24];
-    snprintf(microseconds, sizeof microseconds, "%06lld", static_cast<long long>(microsecond));
+    char buffer[32];
+    strftime(buffer, 32, "%Y-%m-%d %T.", &gmtime); // qb fork (Huly QB-1207): the local breakdown
+    char microseconds[7];
+    snprintf(microseconds, 7, "%06llu", static_cast<unsigned long long>(timestamp % 1000000));
     os << '[' << buffer << microseconds << ']';
 }
 
