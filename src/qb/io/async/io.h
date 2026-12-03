@@ -2746,10 +2746,13 @@ public:
      *          suffix after it went alone). Past `MaxDatagramSize`, and for an operand after a cut, the component goes
      *          on; past the cap it ends; a throw propagates from here, the datagram cut. A publish that leaves the
      *          queue no larger than it found it asks nothing of its loop -- no writability, no pass, no `event::eos`.
-     *          What it costs a datagram publish over 3.3: the read of the loop's iteration, and the queue's size
-     *          before and after the operands (measured: the CHANGELOG). A stream transport's operands are appended in
-     *          order: one that throws leaves those before it in the buffer -- qb's own `qb::json` is put whole or not
-     *          at all.
+     *          What the rule costs a datagram publish: the read of the loop's iteration (`ev_iteration()`, one call
+     *          out of line) and the queue's size before and after the operands -- measured (callgrind, g++ 14 -O3,
+     *          against the tree before it): an `object << x` that begins a datagram six instructions more (of 242)
+     *          through `output<>`, eight (of 239) through `io<>`, ten to twelve in the first publish of a new
+     *          iteration; one that goes on with a datagram two to four fewer, `publish(a, b)` one or two fewer (the
+     *          transport's append is shorter by as much). A stream transport's operands are appended in order: one
+     *          that throws leaves those before it in the buffer -- qb's own `qb::json` is put whole or not at all.
      */
     template <typename... _Args>
     inline auto &
@@ -3015,7 +3018,9 @@ private:
     /// Writability watched, the watcher started for it if it was not: what `ready_to_write()` does, less the write pass
     /// a datagram object may ask of its loop there. Not for a component that is stopped: its `start()` watches
     /// writability for what was queued meanwhile (Huly QB-1284, review 9 d4) -- one that was never started is, as
-    /// before (what it published before its `start()` leaves when the system reports writability).
+    /// before (what it published before its `start()` leaves when the system reports writability). The test is on
+    /// the branch that starts the watcher alone: a stream object's publish that takes it executes seven
+    /// instructions more (of 234: callgrind, g++ 14 -O3); one that finds writability watched never reaches it.
     void
     watch_writability() noexcept {
         if (!(this->_async_event.events & EV_WRITE)) {
