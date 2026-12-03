@@ -709,10 +709,13 @@ open_again(Object &object) {
 template <typename Object>
 void
 an_operand_its_publish_refuses_leaves_nothing(Object &object, qb::io::transport::udp &peer) {
-    pump_for(50ms); // the pass a write-only object's start() asked for has run: what is counted below is the publish's
+    // Nothing of the object's own is under way: the pass a write-only object's start() asked for has run and watches
+    // writability no more -- what is counted below is the publish's (waited for by its effect, not for a time).
+    ASSERT_TRUE(pump_until([&] { return !object.is_writing(); }, 2000ms)) << "the object watches writability with nothing queued";
     const std::size_t writes = object.writes, eos = object.eos_events;
     object << std::string(qb::io::udp::socket::MaxDatagramSize + 1u, 'x');
     EXPECT_EQ(object.pendingWrite(), 0u) << "past MaxDatagramSize: the operand was refused, and a record stayed queued for it";
+    EXPECT_FALSE(object.is_writing()) << "a publish that queued nothing watched writability";
     pump_for(100ms);
     EXPECT_EQ(object.writes, writes) << "a write pass ran for a publish that queued nothing";
     EXPECT_EQ(object.eos_events, eos) << "an eos was handed for a publish that queued nothing";
