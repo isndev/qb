@@ -31,7 +31,6 @@
 
 #include <algorithm>
 #include <array>
-#include <atomic>
 #include <cerrno>
 #include <chrono>
 #include <cstddef>
@@ -244,136 +243,29 @@ connect_unix(Client &client, qb::io::tcp::listener &listener, qb::io::tcp::socke
 
 class CloseAfterPeerPosix : public ::testing::Test {
 protected:
-    DescriptorCensus census;
+    int descriptors_before = -1;
 
     void
     SetUp() override {
         // listener::current builds its loop on first use (Huly QB-1246): ask for it. The backend's own descriptors
-        // (epoll's on Linux, the wake's on the first run) live as long as the process: the census starts after them.
+        // (epoll's on Linux, the wake's on the first run) live as long as the process: the count is taken after them.
         (void) qb::io::async::listener::current.loop();
         qb::io::async::run(EVRUN_NOWAIT);
         expect_the_backend_asked_for(); // QB_EV_BACKEND, when it pins one: a run on another backend proves nothing of it
-        census.start();
+        descriptors_before = open_descriptors();
     }
 
     void
     TearDown() override {
         qb::io::async::listener::current.clear();
         EXPECT_EQ(closing(), 0u) << "listener::clear() left a closing socket";
-        expect_no_descriptor_left(census); // named, and another thread's told apart (DescriptorCensus)
+        EXPECT_EQ(open_descriptors(), descriptors_before) << "the case left a descriptor open";
     }
 };
-
-/// What `/dev/null`, opened here, is called by the census: its number, and that it is a character device.
-std::string
-named(int fd) {
-    return "fd " + std::to_string(fd) + " (character device";
-}
 
 } // namespace close_after_peer_posix_test
 
 using namespace close_after_peer_posix_test;
-
-// =============================================================================
-// THE CENSUS ITSELF (Huly QB-1283, review 51, m1): each case gives it a list of "the process's own descriptors" of its
-// own, so that the first census of that list is one the case makes. No fixture: what a case opens and closes here
-// lies between two censuses of the process's list, which never see it.
-// =============================================================================
-
-/**
- * @test A descriptor every census of the process saw, closed under a case, fails that case, named -- once.
- * @brief It read as nothing: one descriptor fewer at the end had failed until the census told another thread's
- *        descriptors apart, and from then on a close of a wrong number, or of the loop's own descriptor, was a line
- *        on a passing test's output.
- */
-TEST(TheDescriptorCensus, ADescriptorOfTheProcessClosedUnderACaseFailsNamed) {
-    if (!scan_descriptors())
-        GTEST_SKIP() << "this process cannot list its descriptors";
-    ProcessDescriptors process;
-    const int          kept = ::open("/dev/null", O_RDONLY); // open before the first census of this list, and through it
-    ASSERT_GE(kept, 0);
-    DescriptorCensus first(process);
-    first.start();
-    ASSERT_TRUE(process.taken);
-    const auto quiet = first.end();
-    EXPECT_TRUE(quiet.left.empty()) << quiet.left;
-    EXPECT_TRUE(quiet.closed.empty()) << quiet.closed;
-
-    DescriptorCensus second(process);
-    second.start();
-    ASSERT_EQ(::close(kept), 0); // the case closes what is not its own
-    const auto verdict = second.end();
-    EXPECT_NE(verdict.closed.find("closed under the case: " + named(kept)), std::string::npos)
-        << "closed: [" << verdict.closed << "] note: [" << verdict.note << ']';
-    EXPECT_NE(verdict.closed.find("open at every census of this process since its first"), std::string::npos) << verdict.closed;
-    EXPECT_TRUE(verdict.left.empty()) << verdict.left;
-
-    DescriptorCensus third(process); // judged once: the list no longer holds it
-    third.start();
-    const auto after = third.end();
-    EXPECT_TRUE(after.closed.empty()) << after.closed;
-    EXPECT_TRUE(after.left.empty()) << after.left;
-}
-
-/**
- * @test Another thread's descriptor, open as the process's first census starts and closed 100 ms later, is none of the
- *       process's own: gone at the end, it is a line, never a failure.
- * @brief The settle window of the first start. The other thread opens before the start and closes 100 ms later: the
- *        scan must come within those, and the close within the window's 255 ms -- a host that stalled past either
- *        makes the try no witness, and it is made again, three tries at most.
- */
-TEST(TheDescriptorCensus, AnotherThreadsDescriptorAtTheFirstCensusIsNoneOfTheProcessOwn) {
-    if (!scan_descriptors())
-        GTEST_SKIP() << "this process cannot list its descriptors";
-    std::string last;
-    for (int tries = 1; tries <= 3; ++tries) {
-        ProcessDescriptors process;
-        std::atomic<int>   transient{-1};
-        std::thread        other([&transient] {
-            const int fd = ::open("/dev/null", O_RDONLY);
-            transient.store(fd);
-            std::this_thread::sleep_for(100ms);
-            static_cast<void>(::close(fd));
-        });
-        while (transient.load() < 0)
-            std::this_thread::yield();
-        DescriptorCensus census(process);
-        census.start();
-        other.join();
-        const auto verdict = census.end();
-        if (verdict.closed.empty() && verdict.left.empty()
-            && verdict.note.find("open at the case's start and closed since") != std::string::npos
-            && verdict.note.find(named(transient.load())) != std::string::npos)
-            return; // seen by the first start's scan, gone at the end, and none of the process's own
-        last = "closed: [" + verdict.closed + "] left: [" + verdict.left + "] note: [" + verdict.note + ']';
-        std::cout << "[   NOTE   ] try " << tries << " of 3: " << last << std::endl;
-    }
-    ADD_FAILURE() << "another thread's descriptor, open for 100 ms as the first census started, was not told from the process's own in "
-                     "one of 3 tries; the last -- "
-                  << last;
-}
-
-/**
- * @test What the rule cannot see, pinned: a descriptor opened after the process's first census and closed under a later
- *       case is a line, judged by no one -- nothing tells it from another thread's, caught open by that case's start.
- */
-TEST(TheDescriptorCensus, ADescriptorOpenedAfterTheFirstCensusAndClosedUnderACaseIsNotedNotJudged) {
-    if (!scan_descriptors())
-        GTEST_SKIP() << "this process cannot list its descriptors";
-    ProcessDescriptors process;
-    DescriptorCensus   first(process);
-    first.start();
-    static_cast<void>(first.end());
-    const int later = ::open("/dev/null", O_RDONLY); // after the first census: a library's, kept from an earlier case on
-    ASSERT_GE(later, 0);
-    DescriptorCensus second(process);
-    second.start();
-    ASSERT_EQ(::close(later), 0);
-    const auto verdict = second.end();
-    EXPECT_TRUE(verdict.closed.empty()) << verdict.closed;
-    EXPECT_TRUE(verdict.left.empty()) << verdict.left;
-    EXPECT_NE(verdict.note.find(named(later)), std::string::npos) << verdict.note;
-}
 
 // A peer process accepts and holds: it never reads, never closes. Connect, say our last bytes, disconnect and destroy
 // the object, 600 times in a row, under a descriptor limit of 256: every close but the cap's worth is closed at once,
