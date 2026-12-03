@@ -40,8 +40,20 @@
 #include <qb/io/tcp/listener.h>
 #include <qb/io/tcp/socket.h>
 
+#include <algorithm>
+#include <climits>
+#include <cstdio>
+#include <vector>
+
 #if !defined(_WIN32)
+#include <arpa/inet.h>
 #include <dirent.h>
+#include <fcntl.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/un.h>
+#include <unistd.h>
 #endif
 
 namespace qb::io::test::close_after_peer {
@@ -85,6 +97,97 @@ open_descriptors() {
     ::closedir(dir);
     return entries - 3; // ".", ".." and the directory's own descriptor
 #endif
+}
+
+/// The numbers of the descriptors this process has open, ascending (empty where it cannot tell: Windows).
+inline std::vector<int>
+open_descriptor_numbers() {
+    std::vector<int> numbers;
+#if !defined(_WIN32)
+    DIR *dir = ::opendir("/dev/fd");
+    if (!dir)
+        return numbers;
+    const int own = ::dirfd(dir);
+    while (const dirent *entry = ::readdir(dir)) {
+        char      *end = nullptr;
+        const long fd  = std::strtol(entry->d_name, &end, 10);
+        if (end != entry->d_name && *end == '\0' && fd != own)
+            numbers.push_back(static_cast<int>(fd));
+    }
+    ::closedir(dir);
+    std::sort(numbers.begin(), numbers.end());
+#endif
+    return numbers;
+}
+
+/// What descriptor `fd` is, for a census that has to name one: a socket by its family and its two ends, anything else
+/// by its type and, where the system tells it, its path.
+inline std::string
+describe_descriptor(int fd) {
+    std::string out = "fd " + std::to_string(fd);
+#if !defined(_WIN32)
+    struct stat st{};
+    if (::fstat(fd, &st) != 0)
+        return out + " (closed meanwhile)";
+    const auto name_of = [](sockaddr_storage const &a, socklen_t len) -> std::string {
+        char text[INET6_ADDRSTRLEN] = {};
+        if (len == 0)
+            return "unnamed";
+        if (a.ss_family == AF_INET) {
+            auto const &in = reinterpret_cast<sockaddr_in const &>(a);
+            ::inet_ntop(AF_INET, &in.sin_addr, text, sizeof text);
+            return std::string(text) + ':' + std::to_string(ntohs(in.sin_port));
+        }
+        if (a.ss_family == AF_INET6) {
+            auto const &in6 = reinterpret_cast<sockaddr_in6 const &>(a);
+            ::inet_ntop(AF_INET6, &in6.sin6_addr, text, sizeof text);
+            return '[' + std::string(text) + "]:" + std::to_string(ntohs(in6.sin6_port));
+        }
+        if (a.ss_family == AF_UNIX)
+            return "unix:" + std::string(reinterpret_cast<sockaddr_un const &>(a).sun_path);
+        return "family " + std::to_string(a.ss_family);
+    };
+    if (S_ISSOCK(st.st_mode)) {
+        sockaddr_storage local{}, peer{};
+        socklen_t        local_len = sizeof local, peer_len = sizeof peer;
+        int              type     = 0;
+        socklen_t        type_len = sizeof type;
+        ::getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &type_len);
+        if (::getsockname(fd, reinterpret_cast<sockaddr *>(&local), &local_len) != 0)
+            local_len = 0;
+        if (::getpeername(fd, reinterpret_cast<sockaddr *>(&peer), &peer_len) != 0)
+            peer_len = 0;
+        return out + " (socket, "
+               + (type == SOCK_STREAM  ? "stream"
+                  : type == SOCK_DGRAM ? "datagram"
+                                       : "type " + std::to_string(type))
+               + ", " + name_of(local, local_len) + " -> " + (peer_len ? name_of(peer, peer_len) : std::string("no peer")) + ')';
+    }
+    const char *kind = S_ISREG(st.st_mode)    ? "file"
+                       : S_ISDIR(st.st_mode)  ? "directory"
+                       : S_ISCHR(st.st_mode)  ? "character device"
+                       : S_ISFIFO(st.st_mode) ? "pipe"
+                                              : "mode";
+    out += " (" + std::string(kind);
+    if (std::string_view(kind) == "mode") {
+        char mode[16];
+        std::snprintf(mode, sizeof mode, " %o", static_cast<unsigned>(st.st_mode));
+        out += mode; // a kqueue, an eventfd, a timerfd, an epoll set: what fstat() reports of it
+    }
+#if defined(__APPLE__)
+    char path[PATH_MAX] = {};
+    if (::fcntl(fd, F_GETPATH, path) == 0)
+        out += std::string(", ") + path;
+#else
+    char proc_entry[64], target[4096] = {};
+    std::snprintf(proc_entry, sizeof proc_entry, "/proc/self/fd/%d", fd);
+    const auto n = ::readlink(proc_entry, target, sizeof target - 1);
+    if (n > 0)
+        out += ", " + std::string(target, static_cast<std::size_t>(n));
+#endif
+    out += ')';
+#endif
+    return out;
 }
 
 /// Runs the loop without blocking for `how_long`, a millisecond between passes.
@@ -297,14 +400,16 @@ pump_while_not(Pred &&pred, std::chrono::milliseconds budget = std::chrono::mill
  */
 class CleanLoop : public ::testing::Test {
 protected:
-    int descriptors_at_start = -1;
+    int              descriptors_at_start = -1;
+    std::vector<int> descriptor_numbers_at_start; // to name, when the census fails, what changed
 
     void
     SetUp() override {
         (void) qb::io::async::listener::current.loop(); // built on first use (Huly QB-1246): asked for before the count
         qb::io::async::run(EVRUN_NOWAIT);               // the loop's own descriptors exist from here on
         expect_the_backend_asked_for();
-        descriptors_at_start = open_descriptors();
+        descriptors_at_start        = open_descriptors();
+        descriptor_numbers_at_start = open_descriptor_numbers();
     }
 
     void
@@ -312,7 +417,21 @@ protected:
         qb::io::async::listener::current.clear();
         EXPECT_EQ(closing(), 0u) << "a cleared loop still holds a closing socket";
         if (descriptors_at_start >= 0 && !::testing::Test::HasFailure()) {
-            EXPECT_EQ(open_descriptors(), descriptors_at_start) << "the case left a descriptor open";
+            const int now = open_descriptors();
+            if (now != descriptors_at_start) {
+                // the census names what changed: a descriptor this case opened, or one a library opened once for the
+                // process and keeps -- charged to whichever case first made it (the cases run shuffled)
+                const auto  numbers = open_descriptor_numbers();
+                std::string opened, gone;
+                for (const int fd : numbers)
+                    if (!std::binary_search(descriptor_numbers_at_start.begin(), descriptor_numbers_at_start.end(), fd))
+                        opened += "\n  opened: " + describe_descriptor(fd);
+                for (const int fd : descriptor_numbers_at_start)
+                    if (!std::binary_search(numbers.begin(), numbers.end(), fd))
+                        gone += "\n  gone: fd " + std::to_string(fd);
+                ADD_FAILURE() << "the case left a descriptor open: " << now << " open, " << descriptors_at_start << " at its start" << opened
+                              << gone;
+            }
         }
     }
 };

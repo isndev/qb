@@ -4,6 +4,10 @@
  * qb-io: kevent() EINTR retries without clearing kqueue_changecnt first, so a signal
  * during kevent does not drop pending changelist entries before the kernel applies them.
  *
+ * qb-io: a kevent() call that returned the errors of its changelist alone -- the kernel
+ * neither scans nor waits once a change failed -- is made again, so the pass after a
+ * watcher was stopped and its descriptor closed still reports what is ready, and waits.
+ *
  * SPDX-License-Identifier: MIT
  * Copyright (c) 2011-2026 qb - isndev (cpp.actor).
  *
@@ -59,80 +63,122 @@ kqueue_modify(EV_P_ int fd, int oev, int nev) {
         kqueue_change(EV_A_ fd, EVFILT_WRITE, EV_ADD | EV_ENABLE, NOTE_EOF);
 }
 
+/* A descriptor the kernel refused: killed -- its watchers stopped and told EV_ERROR --, and the rounds after this one
+ * scan without waiting, that EV_ERROR pending (Huly QB-1283). */
+inline_size void
+kqueue_kill(EV_P_ int fd, ev_tstamp *blocktime) {
+    fd_kill(EV_A_ fd);
+    *blocktime = EV_TS_CONST(0.);
+}
+
 static void
 kqueue_poll(EV_P_ ev_tstamp timeout) {
-    int             res, i;
+    int             res, i, errors, round;
+    ev_tstamp       blocktime = timeout;
+    /* an interrupted wait waits for the time left to this deadline (Huly QB-1283): the loop's own time, which the wait
+       was sized against -- no clock read more, but after an io collect interval's sleep (wait_deadline()) --, moved by
+       wait_left() alone, when a wall clock stepped back */
+    ev_tstamp       deadline  = timeout > 0. ? wait_deadline(EV_A_ timeout) : 0.;
     struct timespec ts;
 
-    /* need to resize so there is enough space for errors */
-    if (kqueue_changecnt > kqueue_eventmax) {
-        ev_free(kqueue_events);
-        kqueue_eventmax = array_nextsize(sizeof(struct kevent), kqueue_eventmax, kqueue_changecnt);
-        kqueue_events   = (struct kevent *) ev_malloc((long) ((size_t) sizeof(struct kevent) * (size_t) kqueue_eventmax));
-    }
-
-    EV_RELEASE_CB;
-    {
-        int eintr;
-        for (eintr = 0;; ++eintr) {
-            EV_TS_SET(ts, timeout);
-            res = kevent((int) (uintptr_t) backend_fd, kqueue_changes, kqueue_changecnt, kqueue_events, kqueue_eventmax, &ts);
-            if (ecb_expect_true(res >= 0) || errno != EINTR)
-                break;
-            /* Do not clear kqueue_changecnt until kevent consumes the changelist; retry bounded EINTR storms. */
-            if (ecb_expect_false(eintr >= 255))
-                break;
+    /* A kevent() call whose changelist met an error returns that error alone: the kernel neither scans for
+     * what is ready nor waits once it has an error to report (XNU's kevent_internal scans only when no error
+     * was output; FreeBSD's and OpenBSD's kevent return the errors at once). A change meets one whenever a
+     * descriptor was closed before the loop removed its filters: the EV_DELETE of a watcher stopped before
+     * close() finds no filter on XNU (ENOENT -- the close dropped them, and a removal looks for no
+     * descriptor), no descriptor on FreeBSD and OpenBSD (EBADF), and no filter anywhere once another
+     * descriptor took the number (ENOENT). The pass reported nothing, not even what was ready on every other
+     * descriptor, and did not wait: a non-blocking pass returned empty, a blocking one at once. So the call is
+     * made again, with the changes those errors resubmit and the same timeout, as long as it returns errors
+     * alone -- three times at most, past which the next pass takes it up, as before (two rounds of errors are
+     * reachable: a stale removal resubmitting an EV_ADD that the descriptor then refuses). A round that killed a
+     * descriptor -- a change refused, its watchers stopped and told EV_ERROR -- has something to invoke: the rounds
+     * after it scan without waiting (kqueue_kill, Huly QB-1283). */
+    for (round = 0;; ++round) {
+        /* need to resize so there is enough space for errors */
+        if (kqueue_changecnt > kqueue_eventmax) {
+            ev_free(kqueue_events);
+            kqueue_eventmax = array_nextsize(sizeof(struct kevent), kqueue_eventmax, kqueue_changecnt);
+            kqueue_events   = (struct kevent *) ev_malloc((long) ((size_t) sizeof(struct kevent) * (size_t) kqueue_eventmax));
         }
-    }
-    EV_ACQUIRE_CB;
 
-    if (ecb_expect_false(res < 0)) {
-        if (errno == EINTR)
-            return;
+        EV_RELEASE_CB;
+        {
+            int eintr;
+            for (eintr = 0;; ++eintr) {
+                EV_TS_SET(ts, blocktime);
+                res = kevent((int) (uintptr_t) backend_fd, kqueue_changes, kqueue_changecnt, kqueue_events, kqueue_eventmax, &ts);
+                if (ecb_expect_true(res >= 0) || errno != EINTR)
+                    break;
+                /* Do not clear kqueue_changecnt until kevent consumes the changelist; retry bounded EINTR storms. */
+                if (ecb_expect_false(eintr >= 255))
+                    break;
+                /* qev (Huly QB-1283): for the time LEFT, never the whole timeout -- each interruption re-armed it,
+                 * and a handled signal of a shorter period kept the wait from ever completing (the pass ~255 periods
+                 * late). None left: one more kevent() that does not wait. A kill's cut stays (blocktime 0). */
+                if (deadline > 0. && blocktime > 0.)
+                    blocktime = wait_left(&deadline, timeout);
+            }
+        }
+        EV_ACQUIRE_CB;
 
-        ev_syserr("(libev) kqueue kevent");
-    }
+        if (ecb_expect_false(res < 0)) {
+            if (errno == EINTR)
+                return;
 
-    kqueue_changecnt = 0;
+            ev_syserr("(libev) kqueue kevent");
+        }
 
-    for (i = 0; i < res; ++i) {
-        int fd = (int) kqueue_events[i].ident;
+        kqueue_changecnt = 0;
+        errors           = 0;
+
+        for (i = 0; i < res; ++i) {
+            int fd = (int) kqueue_events[i].ident;
+
+            if (ecb_expect_false(kqueue_events[i].flags & EV_ERROR))
+                ++errors;
 
 #if EV_VERIFY >= 2
-        EV_ASSERT_MSG(fd >= 0 && fd < anfdmax, "libev: kqueue event fd out of range");
+            EV_ASSERT_MSG(fd >= 0 && fd < anfdmax, "libev: kqueue event fd out of range");
 #endif
-        if (ecb_expect_false(fd < 0 || fd >= anfdmax))
-            continue;
+            if (ecb_expect_false(fd < 0 || fd >= anfdmax))
+                continue;
 
-        if (ecb_expect_false(kqueue_events[i].flags & EV_ERROR)) {
-            int err = (int) kqueue_events[i].data;
+            if (ecb_expect_false(kqueue_events[i].flags & EV_ERROR)) {
+                int err = (int) kqueue_events[i].data;
 
-            /* we are only interested in errors for fds that we are interested in :) */
-            if (anfds[fd].events) {
-                if (err == ENOENT) /* resubmit changes on ENOENT */
-                    kqueue_modify(EV_A_ fd, 0, anfds[fd].events);
-                else if (err == EBADF) /* on EBADF, we re-check the fd */
-                {
-                    if (fd_valid(fd))
+                /* we are only interested in errors for fds that we are interested in :) */
+                if (anfds[fd].events) {
+                    if (err == ENOENT) /* resubmit changes on ENOENT */
                         kqueue_modify(EV_A_ fd, 0, anfds[fd].events);
-                    else {
+                    else if (err == EBADF) /* on EBADF, we re-check the fd */
+                    {
+                        if (fd_valid(fd))
+                            kqueue_modify(EV_A_ fd, 0, anfds[fd].events);
+                        else {
+                            EV_ASSERT_MSG(0, "libev: kqueue found invalid fd");
+                            kqueue_kill(EV_A_ fd, &blocktime);
+                        }
+                    } else /* on all other errors, we error out on the fd */
+                    {
                         EV_ASSERT_MSG(0, "libev: kqueue found invalid fd");
-                        fd_kill(EV_A_ fd);
+                        kqueue_kill(EV_A_ fd, &blocktime);
                     }
-                } else /* on all other errors, we error out on the fd */
-                {
-                    EV_ASSERT_MSG(0, "libev: kqueue found invalid fd");
-                    fd_kill(EV_A_ fd);
                 }
-            }
-        } else
-            fd_event(EV_A_ fd, kqueue_events[i].filter == EVFILT_READ ? EV_READ : kqueue_events[i].filter == EVFILT_WRITE ? EV_WRITE : 0);
-    }
+            } else
+                fd_event(EV_A_ fd, kqueue_events[i].filter == EVFILT_READ ? EV_READ : kqueue_events[i].filter == EVFILT_WRITE ? EV_WRITE : 0);
+        }
 
-    if (ecb_expect_false(res == kqueue_eventmax)) {
-        ev_free(kqueue_events);
-        kqueue_eventmax = array_nextsize(sizeof(struct kevent), kqueue_eventmax, kqueue_eventmax + 1);
-        kqueue_events   = (struct kevent *) ev_malloc((long) ((size_t) sizeof(struct kevent) * (size_t) kqueue_eventmax));
+        if (ecb_expect_false(res == kqueue_eventmax)) {
+            ev_free(kqueue_events);
+            kqueue_eventmax = array_nextsize(sizeof(struct kevent), kqueue_eventmax, kqueue_eventmax + 1);
+            kqueue_events   = (struct kevent *) ev_malloc((long) ((size_t) sizeof(struct kevent) * (size_t) kqueue_eventmax));
+        }
+
+        /* errors alone: the kernel did not scan -- once more, unless something else came back or the rounds are
+         * spent */
+        if (ecb_expect_true(errors == 0) || errors != res || round >= 3)
+            break;
     }
 }
 
