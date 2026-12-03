@@ -14,8 +14,10 @@
  */
 
 /*
- * qb-io: bounded EINTR retry around select() (re-copies fdsets and restores tv);
- * same timeout-not-recomputed tradeoff as kqueue EINTR cap.
+ * qb-io: bounded EINTR retry around select() (re-copies fdsets); each retry waits for the time left to the wait's
+ * deadline -- the loop's own time, which the wait was sized against, plus the wait; after an io collect interval's
+ * sleep, the clock read as the wait begins (wait_deadline()) --, never more than the whole wait, a wall clock's step
+ * back absorbed once (wait_left(), qb Huly QB-1283).
  */
 
 #ifndef _WIN32
@@ -116,10 +118,15 @@ select_modify(EV_P_ int fd, int oev, int nev) {
 
 static void
 select_poll(EV_P_ ev_tstamp timeout) {
-    struct timeval tv;
-    int            res;
-    int            fd_setsize;
-    int            eintr;
+    struct timeval  tv;
+    int             res;
+    int             fd_setsize;
+    int             eintr;
+    /* an interrupted wait waits for the time left to this deadline, never more than the whole wait (Huly QB-1283): the
+       loop's own time, which the wait was sized against -- no clock read more, but after an io collect interval's
+       sleep (wait_deadline()) --, moved by wait_left() alone, when a wall clock stepped back */
+    ev_tstamp const whole    = timeout;
+    ev_tstamp       deadline = timeout > 0. ? wait_deadline(EV_A_ timeout) : 0.;
 
 #if EV_SELECT_USE_FD_SET
     fd_setsize = sizeof(fd_set);
@@ -201,6 +208,11 @@ select_poll(EV_P_ ev_tstamp timeout) {
             if (ecb_expect_false(eintr >= 255))
                 return;
 
+            /* qev (Huly QB-1283): waited again for the time LEFT, never the whole timeout -- each interruption re-armed
+             * it, and a handled signal of a shorter period kept the wait from ever completing (the pass ~255 periods
+             * late). None left: one more select() that does not wait, and the pass ends. */
+            if (deadline > 0.)
+                timeout = wait_left(&deadline, whole);
             continue;
         } else
             ev_syserr("(libev) select");

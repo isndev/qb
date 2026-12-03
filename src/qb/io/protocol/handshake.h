@@ -106,7 +106,7 @@ public:
      *             state machine from `onMessage()`).
      */
     void
-    onMessage(std::size_t /*size*/) noexcept final {
+    onMessage(std::size_t /*size*/) final {
         _handshake_done         = true;
         _pending_handshake_size = 0;
         this->_io.on(message{});
