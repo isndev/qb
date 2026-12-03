@@ -452,7 +452,7 @@ socket::address_family() const noexcept {
     const int        error = qb::io::socket::get_last_errno();
     sockaddr_storage name{};
     socklen_t        size   = sizeof(name);
-    const int        family = ::getsockname(native_handle(), reinterpret_cast<sockaddr *>(&name), &size) == 0 ? name.ss_family : AF_UNSPEC;
+    const int        family = (static_cast<void>(name), static_cast<void>(size), local_endpoint().af());
     qb::io::socket::set_last_errno(error);
     return family;
 }
