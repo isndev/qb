@@ -48,6 +48,9 @@
 #include <string_view>
 #include <thread>
 #include <utility>
+#if !defined(_WIN32)
+#include <poll.h>
+#endif
 
 #include <gtest/gtest.h>
 
@@ -316,6 +319,33 @@ fill(::socket_type socket) {
         sent += static_cast<std::size_t>(n);
     }
     return sent;
+}
+
+/// Whether `socket` holds input nobody has read yet, as the system reports it now: what the peer sent has ARRIVED.
+/// A wait on it replaces a sleep "long enough" for the peer's octets to be in the socket -- loopback delivers them in
+/// the sender's call on Linux, and after it on macOS, by a thread of the kernel's own.
+bool
+input_waiting(::socket_type socket) {
+#if defined(_WIN32)
+    WSAPOLLFD p{};
+    p.fd     = socket;
+    p.events = POLLRDNORM;
+    return ::WSAPoll(&p, 1, 0) == 1 && (p.revents & POLLRDNORM) != 0;
+#else
+    pollfd p{};
+    p.fd     = socket;
+    p.events = POLLIN;
+    return ::poll(&p, 1, 0) == 1 && (p.revents & POLLIN) != 0;
+#endif
+}
+
+/// Waits, WITHOUT a loop pass, until `socket` holds input nobody has read (`input_waiting()`), five seconds at most.
+[[nodiscard]] bool
+wait_for_input(::socket_type socket) {
+    const auto deadline = steady::now() + 5s;
+    while (!input_waiting(socket) && steady::now() < deadline)
+        std::this_thread::sleep_for(1ms);
+    return input_waiting(socket);
 }
 
 /// `ssl::socket::mark_cut()`, where the tree has it.
@@ -890,6 +920,7 @@ constexpr bool kAFilledSocketStaysFull =
 #endif
 
 void first_connection(RawPeer &peer, qb::io::tcp::ssl::socket &client, qb::io::ssl::Session &session);
+void settle_started(RawPeer &peer, TlsClient &client);
 
 class TlsCloseNotify : public CleanLoop {
 protected:
@@ -971,6 +1002,20 @@ protected:
             ASSERT_LT(steady::now(), deadline) << "the handshake did not complete";
             std::this_thread::sleep_for(1ms);
         }
+    }
+
+    /// Runs the loop until the server's one session has completed ITS handshake: it has read the client's Finished and,
+    /// over TLS 1.3, written its session tickets -- from here on it writes nothing by itself, and its socket takes
+    /// application data. `connect_to_server()` returns when the CLIENT's handshake is complete, its Finished written:
+    /// the session reads it in a dispatch that comes later, and a pump of 20 ms was a guess at when.
+    void
+    settle_session() {
+        ASSERT_TRUE(pump_while_not([&] {
+            if (!server || server->sessions().empty())
+                return false;
+            SSL *const ssl = server->sessions().begin()->second->transport().ssl_handle();
+            return ssl != nullptr && SSL_is_init_finished(ssl) != 0;
+        })) << "the session never completed its handshake";
     }
 
     /// `accepted`, a qb TLS socket on the server's side of a connection `peer`, a raw OpenSSL client, opened: both
@@ -1061,7 +1106,9 @@ protected:
         return end;
     }
 
-    /// The whole of a standalone client's own close, as its raw peer read it: `how` ends the connection.
+    /// The whole of a standalone client's own close, as its raw peer read it: `how` ends the connection -- with
+    /// nothing of the peer's left unread on the client's side (`settle_started()`), which is what makes an "at once"
+    /// among them end on a FIN.
     template <typename How>
     TlsEnd
     client_ends(How &&how, int max_version = 0) {
@@ -1072,6 +1119,7 @@ protected:
         [&] {
             ASSERT_NO_FATAL_FAILURE(connect_to(peer, client.transport()));
             client.start();
+            ASSERT_NO_FATAL_FAILURE(settle_started(peer, client));
             client.publish(LAST);
             ASSERT_TRUE(pump_while_not([&] { return client.queued() == 0u; })) << "the client's last bytes were never written";
             how(client);
@@ -1100,7 +1148,8 @@ protected:
  * @details A TLS 1.3 server sends its session tickets after the handshake, and a socket driven by hand has not read
  *          them. A direct `disconnect()` is a TCP shutdown in both directions: with input unread it is a reset on
  *          Windows, which destroys what the peer has not read yet -- the alert with the rest. The io objects read
- *          them in their first dispatch, and their own close goes through the loop.
+ *          them in the first dispatch that finds them readable, and their own close goes through the loop: a case
+ *          whose object closes "at once" settles it too (`settle_started()`).
  */
 void
 settle(RawPeer &peer, qb::io::tcp::ssl::socket &client) {
@@ -1111,6 +1160,26 @@ settle(RawPeer &peer, qb::io::tcp::ssl::socket &client) {
     while ((got = client.read(&octet, 1)) == 0 && steady::now() < deadline)
         std::this_thread::sleep_for(1ms);
     ASSERT_EQ(got, 1) << "the client never read the server's octet";
+}
+
+/**
+ * @brief `settle()` for an io object that is started: one line from the server, read by the client as a message.
+ * @details What a TLS 1.3 server sends after the handshake -- its session tickets -- lies before that line in the
+ *          stream, so once the line is a message nothing the server sent is unread in the client's socket. An io
+ *          object reads the tickets in the first dispatch that finds them READABLE, which is its first dispatch only
+ *          where they have reached its socket by then. A case that then closed "at once" -- a linger of zero: a plain
+ *          close of the descriptor; the object's destruction: a shutdown, then the close -- closed a socket with the
+ *          peer's octets unread, or about to arrive: a reset where the case asserts the FIN (the macOS CI: "no FIN
+ *          followed the close_notify: SSL_ERROR_ZERO_RETURN (6); 17 octets before, 0 after, socket error 54"; Huly
+ *          QB-1283, round 53). `set_linger()` documents that reset; what was wrong was the premise that nothing was
+ *          unread.
+ */
+void
+settle_started(RawPeer &peer, TlsClient &client) {
+    const std::size_t before = client.messages;
+    ASSERT_TRUE(peer.write("settled\n")) << "the server could not send its line";
+    ASSERT_TRUE(pump_while_not([&] { return client.messages == before + 1; }))
+        << "the case proves nothing: the client never read its server's line -- what the handshake left for it is unread";
 }
 
 /// The first connection of a resumption case: settled, and the session saved while the connection is up.
@@ -1194,8 +1263,10 @@ TEST_F(TlsCloseNotify, AnAtOnceCloseWithInputUnreadIsAlertedOrReset) {
     client.start();
     pump(20ms);
     ASSERT_TRUE(peer.write("unread\n"));
-    std::this_thread::sleep_for(20ms); // it is in the client's socket, and no loop pass reads it:
-    client.disconnect();               // the dispatch this feeds disposes at once
+    // It is in the client's socket -- waited for, not slept for: a close before it arrived is another sequence, a FIN
+    // and then the reset --, and no loop pass reads it:
+    ASSERT_TRUE(wait_for_input(client.transport().native_handle())) << "the case proves nothing: the peer's bytes never arrived";
+    client.disconnect(); // the dispatch this feeds disposes at once
     ASSERT_TRUE(pump_while_not([&] { return client.disconnected_events == 1u; }));
     EXPECT_EQ(client.messages, 0u) << "the case proves nothing: the client read the peer's bytes";
     const TlsEnd end = peer.read_to_end();
@@ -1204,6 +1275,38 @@ TEST_F(TlsCloseNotify, AnAtOnceCloseWithInputUnreadIsAlertedOrReset) {
 #if defined(__linux__)
     EXPECT_TRUE(end.clean()) << "Linux keeps what the peer had received: the alert, written before the reset: " << end.text();
     EXPECT_FALSE(end.fin) << "the case proves nothing: the close with input unread was not a reset: " << end.text();
+#else
+    EXPECT_TRUE(end.clean() || end.error == SSL_ERROR_SYSCALL) << end.text();
+#endif
+}
+
+// What a TLS 1.3 server sends after the handshake -- its session tickets -- is the peer's bytes like any other, and
+// nobody asked for them: a client that closes "at once" before a read took them resets its peer all the same. The
+// object's reading is suspended here, so that no dispatch reads them wherever they arrive; a reading object reads them
+// in the first dispatch that finds them readable, which a close "at once" may come before (the red of the macOS CI
+// that `settle_started()` answers: the same end as this one, where a FIN was asserted).
+TEST_F(TlsCloseNotify, AnAtOnceCloseWithTheSessionTicketsUnreadIsAlertedOrReset) {
+    RawContext context{RawContext::role::server};
+    RawPeer    peer{context, RawContext::role::server};
+    TlsClient  client;
+    ASSERT_NO_FATAL_FAILURE(connect_to(peer, client.transport()));
+    ASSERT_EQ(SSL_version(client.transport().ssl_handle()), TLS1_3_VERSION) << "the case proves nothing: no ticket follows the handshake";
+    ASSERT_TRUE(wait_for_input(client.transport().native_handle())) << "the case proves nothing: the server sent no session ticket";
+    client.set_linger(qb::duration::zero());
+    client.pause_reading(); // before the first start(): it holds from there
+    client.start();
+    client.publish(LAST);
+    ASSERT_TRUE(pump_while_not([&] { return client.queued() == 0u; })) << "the client's last bytes were never written";
+    ASSERT_TRUE(input_waiting(client.transport().native_handle())) << "the case proves nothing: something read the tickets";
+    client.disconnect();
+    ASSERT_TRUE(pump_while_not([&] { return client.disconnected_events == 1u; }));
+    const TlsEnd end = peer.read_to_end();
+    note("client disconnect(), linger zero, the session tickets unread", end);
+    EXPECT_FALSE(end.unexpected_eof()) << "the peer read an end of stream with no alert: " << end.text();
+#if defined(__linux__)
+    EXPECT_EQ(end.received, LAST) << "Linux keeps what the peer had received: this side's last bytes: " << end.text();
+    EXPECT_TRUE(end.clean()) << "Linux keeps what the peer had received: the alert, written before the reset: " << end.text();
+    EXPECT_FALSE(end.fin) << "the case proves nothing: the close with the tickets unread was not a reset: " << end.text();
 #else
     EXPECT_TRUE(end.clean() || end.error == SSL_ERROR_SYSCALL) << end.text();
 #endif
@@ -1234,6 +1337,7 @@ TEST_F(TlsCloseNotify, AClientDestroyedWhileConnectedSendsCloseNotify) {
     auto       client = std::make_unique<TlsClient>();
     ASSERT_NO_FATAL_FAILURE(connect_to(peer, client->transport()));
     client->start();
+    ASSERT_NO_FATAL_FAILURE(settle_started(peer, *client)); // nothing unread: this close is asserted to end on a FIN
     client->publish(LAST);
     ASSERT_TRUE(pump_while_not([&] { return client->queued() == 0u; }));
     client.reset();
@@ -1677,7 +1781,9 @@ TEST_F(TlsCloseNotify, ASessionWhosePeerResetTheConnectionWritesNothingIntoIt) {
     RawContext context{RawContext::role::client};
     RawPeer    peer{context, RawContext::role::client};
     ASSERT_NO_FATAL_FAILURE(connect_to_server(peer));
-    pump(20ms);
+    // The session's own handshake first: over TLS 1.3 it still has its tickets to write once it has read the client's
+    // Finished, and written after the count began they read as "written into a connection its peer reset".
+    ASSERT_NO_FATAL_FAILURE(settle_session());
     ASSERT_EQ(server->sessions().size(), 1u);
     ASSERT_NO_FATAL_FAILURE(count_write_attempts(server->sessions().begin()->second->transport().ssl_handle()));
     const SigpipeCount sigpipes;
@@ -2203,7 +2309,7 @@ TEST_F(TlsCloseNotify, ASessionExtractedWithNothingQueuedLeavesAStreamThatEndsWh
     RawContext context{RawContext::role::client};
     RawPeer    peer{context, RawContext::role::client};
     ASSERT_NO_FATAL_FAILURE(connect_to_server(peer));
-    pump(20ms);
+    ASSERT_NO_FATAL_FAILURE(settle_session()); // its handshake complete: the socket its next owner gets takes a write
     ASSERT_EQ(server->sessions().size(), 1u);
     const auto id = server->sessions().begin()->first;
     ASSERT_EQ(server->sessions().begin()->second->out().size(), 0u);
@@ -2250,7 +2356,7 @@ TEST_F(TlsCloseNotify, ASessionWhoseExtractedHookQueuesOutputLeavesAStreamThatEn
     RawContext context{RawContext::role::client};
     RawPeer    peer{context, RawContext::role::client};
     ASSERT_NO_FATAL_FAILURE(connect_to_server(peer));
-    pump(20ms);
+    ASSERT_NO_FATAL_FAILURE(settle_session()); // its handshake complete: the socket its next owner gets takes a write
     ASSERT_EQ(server->sessions().size(), 1u);
     const auto id      = server->sessions().begin()->first;
     auto       session = server->sessions().begin()->second;
@@ -2771,7 +2877,8 @@ TEST_F(TlsCloseNotify, WhatThePeerStillSendsCanBeReadAfterCloseNotify) {
     ASSERT_NO_FATAL_FAILURE(settle(peer, client));
     EXPECT_TRUE(send_close_notify(client));
     ASSERT_TRUE(peer.write("y"));
-    pump(20ms);
+    // In the client's socket before the second call, waited for: a call that read would find it there, and discard it.
+    ASSERT_TRUE(wait_for_input(client.native_handle())) << "the case proves nothing: the peer's octet never arrived";
     EXPECT_FALSE(send_close_notify(client));
     char       octet    = 0;
     int        got      = 0;
