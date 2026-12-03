@@ -123,7 +123,7 @@ names_peer(const udp::socket &s, const qb::io::endpoint &to) noexcept {
             // with no address at all: an empty destination, the connected peer's, which is not compared here.
             if (is_nameless(to)) {
                 const qb::io::endpoint local = s.local_endpoint();
-                return is_nameless(peer) && local.af() == AF_UNIX && is_nameless(local);
+                return is_nameless(peer);
             }
             return unix_name(peer) == unix_name(to);
 #endif
