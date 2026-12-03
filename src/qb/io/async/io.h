@@ -95,28 +95,6 @@ drop_datagram_on_handler_exception(Component &component, IProtocol &protocol) no
 }
 
 /**
- * @brief A datagram object whose queue's head is named to an AF_UNIX destination writes on in the same pass (Huly
- *        QB-1284, review 5 M1): Linux reports an AF_UNIX datagram socket writable only under a quarter of its send
- *        buffer charged -- what its peers have not read yet stays charged to it --, while its sends succeed up to the
- *        whole, and a writability that a peer that does not read withholds never comes.
- * @details `written` is the pass's first write's answer, counted here into `bytes` with every one after it but the
- *          last, whose answer is returned for the caller's own handling: a datagram written, nothing left, a
- *          would-block kept, an error. 64 datagrams a pass at most, so that the object's reads and its other watchers
- *          are served between them.
- */
-template <typename Transport>
-QB_NOINLINE QB_COLD int
-write_on(Transport &transport, int written, std::size_t &bytes) noexcept {
-    for (int left = 64; left > 0 && written >= 0 && transport.head_writes_on(); --left) {
-        bytes += static_cast<std::size_t>(written);
-        written = transport.write();
-        if (written == qb::io::ErrDatagramDropped)
-            written = 0;
-    }
-    return written;
-}
-
-/**
  * @brief An object whose `with_timeout` timer is one of an io object's handlers: its io base has a `disconnect(int)`
  *        (`input<>`, `output<>`, `io<>`, `buffered_io<>`). What its `on(event::timer&)` throws is contained there and
  *        does to it what its data path's handlers' does (Huly QB-1283): a connection whose inactivity handler stopped
@@ -365,6 +343,139 @@ private:
         }
     }
 };
+
+namespace detail {
+/**
+ * @brief How the async layer reaches the request a datagram transport keeps for it
+ *        (`transport::udp::write_pass_request`): the transport's own member, which it befriends this for.
+ */
+struct write_pass_access {
+    template <typename T>
+    [[nodiscard]] static auto
+    of(T &component) noexcept -> decltype((component._write_pass)) {
+        return component._write_pass;
+    }
+};
+
+/**
+ * @brief A datagram component whose object asks its loop for write passes (Huly QB-1284, review 6 M2): its head may
+ *        write on (`head_writes_on()`) and its transport keeps the request -- `transport::udp`, but on Windows, where
+ *        no head writes on. Spelled over the type (MSVC 19.51 and requirements written on `*this`). Any other
+ *        component compiles nothing of the request: no member, no test.
+ */
+template <typename T>
+concept asks_write_passes = requires(T &component) {
+    { component.head_writes_on() } -> std::same_as<bool>;
+    write_pass_access::of(component);
+};
+
+/**
+ * @brief The write pass a datagram object asks of its loop when the head of its queue writes on and no writability
+ *        may ever be reported for it (Huly QB-1284, review 6 M2): past a quarter of its send buffer charged, Linux
+ *        neither reports an AF_UNIX datagram socket writable nor wakes it, while its sends succeed. A datagram queued
+ *        outside a read dispatch -- from a timer, an actor's event, another object's handler --, or left by a pass
+ *        that reached its budget, waited for the object's next read: for ever, for an object that only writes.
+ * @details A timer of no delay, the object's own: kept by its transport, made at the first request, released with the
+ *          transport -- no callback outlives the object. It fires at the loop's NEXT iteration, after that
+ *          iteration's poll, never in the pending pass that asked (an event fed there is invoked in the same pass,
+ *          and a pass that asked again at each budget would never leave the loop to its other watchers), and feeds
+ *          the object's io watcher a writability: the pass is the object's ordinary dispatch, with its accounting,
+ *          its handlers and its end. One request per object and iteration, however often it is asked. The fire asks
+ *          again: an object that is stopped, or whose head no longer writes on -- written meanwhile --, is fed
+ *          nothing.
+ */
+template <typename Component, typename Request>
+class write_pass final
+    : public Request
+    , public with_timeout<write_pass<Component, Request>> {
+    Component &_component;
+    event::io &_watcher;
+
+public:
+    write_pass(Component &component, event::io &watcher)
+        : with_timeout<write_pass>(qb::duration::zero()) // not armed: ask() arms it
+        , _component(component)
+        , _watcher(watcher) {}
+
+    void
+    ask() noexcept override {
+        if (!this->_async_event.is_active())
+            this->_async_event.start(0.);
+    }
+
+    void
+    withdraw() noexcept override {
+        this->_async_event.stop();
+    }
+
+    void
+    on(event::timer const &) noexcept {
+        if (_watcher.is_active() && _component.head_writes_on())
+            _watcher.feed_event(EV_WRITE);
+    }
+};
+
+/// One write pass of `component` asked of the loop its io `watcher` runs on (`write_pass`). Nothing once the thread's
+/// loop is gone, and nothing when the request cannot be made: the head then waits for a writability, or for the
+/// object's next read, as it did before.
+template <typename Component>
+QB_NOINLINE QB_COLD void
+ask_write_pass(Component &component, event::io &watcher) noexcept {
+    if (thread_loop_gone()) [[unlikely]]
+        return;
+    auto &request = write_pass_access::of(component);
+    if (!request) {
+        using request_t = typename std::remove_reference_t<decltype(request)>::element_type;
+        try {
+            request = std::make_unique<write_pass<Component, request_t>>(component, watcher);
+        } catch (...) {
+            return;
+        }
+    }
+    request->ask();
+}
+
+/// What `ask_write_pass()` asked is dropped: the object ends, and leaves nothing on its loop.
+template <typename Component>
+QB_NOINLINE QB_COLD void
+withdraw_write_pass(Component &component) noexcept {
+    if (auto &request = write_pass_access::of(component))
+        request->withdraw();
+}
+
+/// The most datagrams one write pass of a datagram object writes: its first, then what `write_on()` writes after it.
+inline constexpr int datagrams_a_pass = 64;
+
+/**
+ * @brief A datagram object whose queue's head is named to an AF_UNIX destination writes on in the same pass (Huly
+ *        QB-1284, review 5 M1): Linux reports an AF_UNIX datagram socket writable only under a quarter of its send
+ *        buffer charged -- what its peers have not read yet stays charged to it --, while its sends succeed up to the
+ *        whole, and a writability that a peer that does not read withholds never comes.
+ * @details `written` is the pass's first write's answer, counted here into `bytes` with every one after it but the
+ *          last, whose answer is returned for the caller's own handling: a datagram written, nothing left, a
+ *          would-block kept, an error. `datagrams_a_pass` at most, so that the object's reads and the loop's other
+ *          watchers are served between two passes; a pass that ends on that budget with a head that still writes on
+ *          asks the loop for the next one (review 6, M2: what a pass left waited for the object's next read). As
+ *          `noexcept` as the component's `write()`: one of an application's that throws is its caller's to contain,
+ *          from the pass's second datagram as from its first (review 6, d6).
+ */
+template <typename Component>
+QB_NOINLINE QB_COLD int
+write_on(Component &component, event::io &watcher, int written, std::size_t &bytes) noexcept(noexcept(component.write())) {
+    for (int left = datagrams_a_pass - 1; left > 0 && written >= 0 && component.head_writes_on(); --left) {
+        bytes += static_cast<std::size_t>(written);
+        written = component.write();
+        if (written == qb::io::ErrDatagramDropped)
+            written = 0;
+    }
+    if constexpr (asks_write_passes<Component>) {
+        if (written >= 0 && component.head_writes_on())
+            ask_write_pass(component, watcher);
+    } else
+        static_cast<void>(watcher);
+    return written;
+}
+} // namespace detail
 
 /**
  * @class Timeout
@@ -2223,19 +2334,25 @@ public:
         _system_error = 0;
         Derived.transport().set_nonblocking(true);
         this->_async_event.start(Derived.transport().native_handle(), EV_WRITE);
+        if constexpr (detail::asks_write_passes<_Derived>) {
+            if (Derived.head_writes_on()) // queued before this start: no writability may come for it
+                detail::ask_write_pass(Derived, this->_async_event);
+        }
     }
 
     /**
      * @brief Ensures the I/O watcher is listening for write events (`EV_WRITE`).
      * @details If the internal `event::io` watcher (from the `base` class) is not currently set to listen for `EV_WRITE`,
-     *          this method reconfigures and restarts it to include `EV_WRITE` in its watched events.
+     *          this method reconfigures and restarts it to include `EV_WRITE` in its watched events. A datagram object
+     *          whose queue's head writes on (`transport::udp::head_writes_on()`) also asks its loop for one write pass
+     *          at its next iteration: Linux may never report its socket writable (Huly QB-1284, review 6 M2).
      */
     void
     ready_to_write() noexcept {
-        if (!(this->_async_event.events & EV_WRITE)) {
-            if (unlikely(Derived.transport().native_handle() == qb::io::invalid_socket))
-                return; // don't arm ev::io on an invalid fd (release OOB into anfds[-1])
-            this->_async_event.start(Derived.transport().native_handle(), this->_async_event.events | EV_WRITE);
+        watch_writability();
+        if constexpr (detail::asks_write_passes<_Derived>) {
+            if (Derived.head_writes_on())
+                detail::ask_write_pass(Derived, this->_async_event);
         }
     }
 
@@ -2427,7 +2544,7 @@ public:
             return Derived.out();
         }
 
-        ready_to_write();
+        watch_writability();
         if constexpr (sizeof...(_Args)) {
             const auto before = Derived.pendingWrite();
             (Derived.out() << ... << std::forward<_Args>(args));
@@ -2445,6 +2562,11 @@ public:
                 _system_error = 0;
                 disconnect(event::disconnect_reason::buffer_overflow);
             }
+        }
+        if constexpr (detail::asks_write_passes<_Derived>) {
+            // After the append: what was just published may be the head (`ready_to_write()`, review 6 M2).
+            if (Derived.head_writes_on())
+                detail::ask_write_pass(Derived, this->_async_event);
         }
         return Derived.out();
     }
@@ -2555,7 +2677,7 @@ private:
                         ret = 0;
                     if constexpr (requires { Derived.head_writes_on(); }) {
                         if (unlikely(ret >= 0 && Derived.head_writes_on())) // an AF_UNIX destination's head: written on
-                            ret = detail::write_on(Derived, ret, _bytes_written);
+                            ret = detail::write_on(Derived, this->_async_event, ret, _bytes_written);
                     }
                 }
                 // A TLS write that took nothing is looked at here too, in the same test (Huly QB-1270).
@@ -2568,7 +2690,9 @@ private:
                     }
                     if (ret < 0) {
                         if (qb::io::socket::not_send_error(qb::io::socket::get_last_errno())) {
-                            ready_to_write();
+                            // Writability alone, never `ready_to_write()`: a datagram kept for a would-block asks its
+                            // loop for no pass -- the pass would come back at every iteration (Huly QB-1284, review 6).
+                            watch_writability();
                             return;
                         }
                         goto error;
@@ -2615,6 +2739,17 @@ private:
     }
 
 private:
+    /// Writability watched, the watcher started for it if it was not: what `ready_to_write()` does, less the write pass
+    /// a datagram object may ask of its loop there.
+    void
+    watch_writability() noexcept {
+        if (!(this->_async_event.events & EV_WRITE)) {
+            if (unlikely(Derived.transport().native_handle() == qb::io::invalid_socket))
+                return; // don't arm ev::io on an invalid fd (release OOB into anfds[-1])
+            this->_async_event.start(Derived.transport().native_handle(), this->_async_event.events | EV_WRITE);
+        }
+    }
+
     /**
      * @brief Output queued that a TLS write took none of while OpenSSL waits for the PEER (`write_wants_read()`: a
      *        handshake message to read first, Huly QB-1270): readability is watched instead of writability -- the
@@ -2675,6 +2810,9 @@ protected:
                 }
             });
         }
+
+        if constexpr (detail::asks_write_passes<_Derived>)
+            detail::withdraw_write_pass(Derived); // with the watcher, stopped below: nothing of the object stays on its loop
 
         if constexpr (_Derived::has_server) {
             this->_async_event.stop(); // first: a session somebody still holds must not be dispatched again (Huly QB-1270)
@@ -3308,6 +3446,10 @@ public:
             _read_paused = detail::read_flowing;
             slice_retained_from_loop(); // a resume made while stopped, or whose dispatch a stop() dropped: asked again
         }
+        if constexpr (detail::asks_write_passes<_Derived>) {
+            if (!_on_message && Derived.head_writes_on()) // queued before this start: no writability may come for it
+                detail::ask_write_pass(Derived, this->_async_event);
+        }
     }
 
     /**
@@ -3426,11 +3568,26 @@ public:
 
     /**
      * @brief Ensures the I/O watcher is listening for write events (`EV_WRITE`).
-     * @details Modifies the event watcher flags to include `EV_WRITE` if not already set.
+     * @details Modifies the event watcher flags to include `EV_WRITE` if not already set. A datagram object whose
+     *          queue's head writes on (`transport::udp::head_writes_on()`) also asks its loop for one write pass at its
+     *          next iteration: Linux may never report its socket writable (Huly QB-1284, review 6 M2). Not from the
+     *          handler of a message: the write half of the dispatch that called it follows.
      * @note Despite the name suggesting a query, this method modifies state by enabling write event monitoring.
      */
     void
     ready_to_write() noexcept {
+        watch_writability();
+        if constexpr (detail::asks_write_passes<_Derived>) {
+            if (!_on_message && Derived.head_writes_on())
+                detail::ask_write_pass(Derived, this->_async_event);
+        }
+    }
+
+private:
+    /// Writability watched: what `ready_to_write()` does, less the write pass a datagram object may ask of its loop
+    /// there.
+    void
+    watch_writability() noexcept {
         if (!(this->_async_event.events & EV_WRITE)) {
             this->_async_event.set(this->_async_event.events | EV_WRITE);
         } else if constexpr (detail::tls_io<_Derived>) {
@@ -3444,6 +3601,7 @@ public:
         }
     }
 
+public:
     /**
      * @brief Checks if the I/O component is currently listening for write events.
      * @return true if `EV_WRITE` is set in the event watcher, false otherwise.
@@ -3828,7 +3986,7 @@ public:
             return Derived.out();
         }
 
-        ready_to_write();
+        watch_writability();
         if constexpr (sizeof...(_Args)) {
             const auto before = Derived.pendingWrite();
             (Derived.out() << ... << std::forward<_Args>(args));
@@ -3843,6 +4001,11 @@ public:
                 _system_error = 0;
                 disconnect(event::disconnect_reason::buffer_overflow);
             }
+        }
+        if constexpr (detail::asks_write_passes<_Derived>) {
+            // After the append: what was just published may be the head (`ready_to_write()`, review 6 M2).
+            if (!_on_message && Derived.head_writes_on())
+                detail::ask_write_pass(Derived, this->_async_event);
         }
         return Derived.out();
     }
@@ -4110,7 +4273,7 @@ private:
                 raw_ret = 0;
             if constexpr (requires { Derived.head_writes_on(); }) {
                 if (unlikely(raw_ret >= 0 && Derived.head_writes_on())) // an AF_UNIX destination's head: written on
-                    raw_ret = detail::write_on(Derived, raw_ret, _bytes_written);
+                    raw_ret = detail::write_on(Derived, this->_async_event, raw_ret, _bytes_written);
             }
         }
         if constexpr (detail::tls_io<_Derived>) {
@@ -4128,7 +4291,9 @@ private:
                 if (qb::io::socket::not_send_error(qb::io::socket::get_last_errno())) {
                     if constexpr (detail::tls_io<_Derived>)
                         _tls_held = true; // OpenSSL holds the record the error met, as for a full socket
-                    ready_to_write();
+                    // Writability alone, never `ready_to_write()`: a datagram kept for a would-block asks its loop for
+                    // no pass -- the pass would come back at every iteration (Huly QB-1284, review 6).
+                    watch_writability();
                     return true;
                 }
                 return false;
@@ -4463,6 +4628,8 @@ protected:
         // returned: it still reads what the reading was (`reading_paused()`), and a suspension it asks for is the dead
         // connection's too. The next connection of a reused object reads.
         _read_paused = detail::read_flowing;
+        if constexpr (detail::asks_write_passes<_Derived>)
+            detail::withdraw_write_pass(Derived); // with the watcher, stopped below: nothing of the object stays on its loop
 
         if constexpr (_Derived::has_server) {
             // The watcher of a disposed session is stopped here, whoever ended the connection: the server releases

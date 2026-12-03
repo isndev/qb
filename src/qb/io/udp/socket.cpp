@@ -54,17 +54,27 @@ clamp_io_len(std::size_t len) noexcept {
 
 #if !defined(_WIN32)
 #if defined(QB_ENABLE_UDS) && QB__HAS_UDS
-// Whether an AF_UNIX address names no path: what XNU and the BSDs report for every unbound socket (sun_noname, a family
-// and no path) -- the systems names_peer() runs on have no abstract names.
+// Whether an AF_UNIX address names no socket: what XNU and the BSDs report for every unbound one (sun_noname, a family
+// and no path). On Linux a first octet of '\0' with a length past it is an ABSTRACT name, which names its socket as a
+// path does -- recvfrom() reports one for every autobound sender --: only an address that stops at its family names
+// nothing there (Huly QB-1284, review 6 m1: taken for no name since round 7 ran names_peer() on Linux, the peer a
+// socket bound to a path is connected to was not its peer, and a third socket was).
 [[nodiscard]] bool
-names_no_path(const qb::io::endpoint &address) noexcept {
+is_nameless(const qb::io::endpoint &address) noexcept {
+#if defined(__linux__)
+    return address.len() <= offsetof(sockaddr_un, sun_path);
+#else
     return address.len() <= offsetof(sockaddr_un, sun_path) || address.un_.sun_path[0] == '\0';
+#endif
 }
 #endif
 
 // Whether `to` names the peer `s` is connected to: the same family, address and port -- and IPv6 scope --, the same
-// AF_UNIX path, or the same address byte for byte in another family. Never the whole sockaddr compared: getpeername()
-// and recvfrom() fill the same fields, but neither promises the rest of one (sin6_flowinfo, the padding).
+// AF_UNIX name (a path, or on Linux an abstract name, whose every octet counts), or the same address byte for byte in
+// another family. Never the whole sockaddr compared: getpeername() and recvfrom() fill the same fields, but neither
+// promises the rest of one (sin6_flowinfo, the padding). A NAME, never the socket: what it designates now may be
+// another socket than the one connected -- a peer that restarted and bound its path again --, so what is decided for
+// "the peer" is sent to it unnamed (write(), write_again()).
 [[nodiscard]] bool
 names_peer(const udp::socket &s, const qb::io::endpoint &to) noexcept {
     const qb::io::endpoint peer = s.peer_endpoint();
@@ -79,14 +89,15 @@ names_peer(const udp::socket &s, const qb::io::endpoint &to) noexcept {
 #if defined(QB_ENABLE_UDS) && QB__HAS_UDS
         case AF_UNIX:
             // XNU gives every unbound AF_UNIX socket the same nameless address (sun_noname): a destination that names
-            // no path names the peer only when the peer names none AND this socket names none either. An unbound socket
-            // has no address to be sent to at: only its pair -- a socketpair's other end -- can have sent what it read,
-            // and the answer is its pair's. A bound one may hear an unbound third socket, as nameless as its peer: that
-            // answer must not go to the peer (Huly QB-1284, review 4 m2: round 5 refused every nameless destination, so
-            // a socket pair's every answer was dropped on macOS).
-            if (names_no_path(to)) {
+            // no socket names the peer only when the peer has no name AND this socket has none either. An unbound
+            // socket has no address to be sent to at: only its pair -- a socketpair's other end -- can have sent what
+            // it read, and the answer is its pair's. A bound one may hear an unbound third socket, as nameless as its
+            // peer: that answer must not go to the peer (Huly QB-1284, review 4 m2: round 5 refused every nameless
+            // destination, so a socket pair's every answer was dropped on macOS). Linux reports an unbound sender
+            // with no address at all: an empty destination, the connected peer's, which is not compared here.
+            if (is_nameless(to)) {
                 const qb::io::endpoint local = s.local_endpoint();
-                return names_no_path(peer) && local.af() == AF_UNIX && names_no_path(local);
+                return is_nameless(peer) && local.af() == AF_UNIX && is_nameless(local);
             }
             return peer.len() == to.len() && std::memcmp(&peer.sa_, &to.sa_, static_cast<std::size_t>(to.len())) == 0;
 #endif
@@ -250,22 +261,27 @@ socket::write(const void *data, std::size_t len, qb::io::endpoint const &to) con
     return ret;
 }
 
-#if !defined(_WIN32)
-bool
-socket::would_block_for_its_destination(qb::io::endpoint const &to) const noexcept {
 #if defined(__linux__)
+int
+socket::write_again(const void *data, std::size_t len, qb::io::endpoint const &to, bool &its_destination) const noexcept {
+    its_destination = false;
+    // The kernel's own test (sock_alloc_send_pskb()), made before it looks at any destination: charged to the whole,
+    // the refusal was this socket's own buffer, filled by what no receiver has read yet -- waited for, and the two
+    // calls that succeeded left the system error the refused send's.
     int       charged = 0, whole = 0;
     socklen_t size = sizeof(whole);
     if (::ioctl(native_handle(), SIOCOUTQ, &charged) == 0 && ::getsockopt(native_handle(), SOL_SOCKET, SO_SNDBUF, &whole, &size) == 0
         && charged >= whole)
-        return false; // its own buffer, filled by what no receiver has read yet: waited for
-    // its connected peer -- named, or the empty destination that sends to it --: waited for, the kernel wakes this
-    // socket as that peer reads
-    return to.len() != 0 && !names_peer(*this, to);
-#else
-    static_cast<void>(to);
-    return true;
-#endif
+        return -1;
+    // Under the whole now -- and what is charged to a socket only falls between two of its own sends: its receivers
+    // read, nobody else sends on it --, so the send made here is not refused for this socket's buffer, and what it
+    // answers is its destination's. One reading of the charge said less: a receiver that read one datagram between
+    // the refusal and the reading made the socket's own buffer a destination's queue (review 6, M1). The peer this
+    // socket is connected to is sent to UNNAMED, the socket itself: what its name designates now may be another one.
+    const bool peer = !to.len() || names_peer(*this, to);
+    const int  ret  = sendto(data, clamp_io_len(len), peer ? qb::io::endpoint{} : to);
+    its_destination = ret < 0 && !peer && (errno == EAGAIN || errno == EWOULDBLOCK);
+    return ret;
 }
 #endif
 

@@ -229,19 +229,38 @@ public:
      */
     int write(const void *data, std::size_t len, qb::io::endpoint const &to) const noexcept;
 
-#ifndef _WIN32
+#if defined(__linux__)
     /**
-     * @brief Whether a send to `to` this socket was just refused with a would-block concerns `to` alone -- an AF_UNIX
-     *        destination whose queue is full --, never this socket's own buffer nor the peer it is connected to.
-     * @details Linux refuses a send for the socket's own buffer only once what it has sent that no receiver has read
-     *          yet -- it stays charged to the sender -- fills that buffer (`SIOCOUTQ` against `SO_SNDBUF`), and for a
-     *          full destination below it; it reports the socket writable only under a quarter of it, so writability
-     *          tells neither apart. The peer this socket is connected to -- named, or the empty `to` that sends to it
-     *          -- is waited for: the kernel wakes the sender as that peer reads. Elsewhere true: macOS and the BSDs
-     *          answer a full destination `ENOBUFS`, a would-block being the socket's own buffer. Two or three system
-     *          calls, on the path of a refused send alone (Huly QB-1284, review 5, round 7c).
+     * @brief Sends once more a datagram, to an AF_UNIX destination, that this socket was just refused with a
+     *        would-block (`EAGAIN`): what the system answers that second send tells whose the refusal was (Linux only).
+     * @param data Pointer to the datagram.
+     * @param len Its length in bytes.
+     * @param to The destination the refused send named; an empty one is the peer this socket is connected to.
+     * @param its_destination Set to true when the refusal is the destination's queue alone -- a peer that does not
+     *        read, which is not the peer this socket is connected to: a datagram to drop, never to wait for. False
+     *        otherwise.
+     * @return The bytes sent when the second send was taken: the datagram has left. -1 otherwise, with the system error
+     *         of the send that refused it: a would-block with `its_destination` false is a datagram to keep and wait
+     *         for -- this socket's own buffer, or the peer it is connected to --; any other error is that send's own
+     *         refusal, as `write()` would have answered it.
+     * @details Linux answers three refusals alike. This socket's OWN BUFFER: what it has sent that no receiver has
+     *          read yet stays charged to it, and a send is refused once that fills the buffer -- read first here
+     *          (`SIOCOUTQ` against `SO_SNDBUF`, the kernel's own test), and answered with no second send: waited for.
+     *          Its CONNECTED PEER, whose queue is full: the kernel registers the sender's wake on that very send, and
+     *          wakes it as the peer reads -- so a datagram for that peer is sent again UNNAMED, to the socket this one
+     *          is connected to and never to whatever its name designates now, and waited for when refused again.
+     *          ANOTHER DESTINATION, whose queue is full -- `net.unix.max_dgram_qlen` + 1 datagrams at a socket not
+     *          connected to the sender --: no wake ever comes for it, and the socket stays writable; sent again named,
+     *          and refused again, it is that destination's alone (`its_destination`). The second send is what makes
+     *          the answer exact: what is charged to a socket only falls between two of its own sends, so once it reads
+     *          under the whole, that send cannot be refused for the socket's own buffer -- one reading alone took a
+     *          buffer that a receiver had just read from for a destination's queue (Huly QB-1284, review 6 M1). The
+     *          socket's writability tells none of them apart: Linux reports an AF_UNIX datagram socket writable only
+     *          under a quarter of its buffer charged, while its sends succeed up to the whole. Two system calls when
+     *          the buffer is this socket's own; otherwise four for a destination named -- the two readings, the name
+     *          of the peer, the send -- and three with none: on the path of a refused send alone.
      */
-    [[nodiscard]] bool would_block_for_its_destination(qb::io::endpoint const &to) const noexcept;
+    [[nodiscard]] int write_again(const void *data, std::size_t len, qb::io::endpoint const &to, bool &its_destination) const noexcept;
 #endif
 
     /**
@@ -302,7 +321,8 @@ public:
      * @return The family, `AF_UNSPEC` where the system tells none, -1 for a socket not open.
      * @details Read from the system (`getsockname()`) whole, even where the address it reports passes what an endpoint
      *          holds -- an AF_UNIX path past `sun_path` --, and the last error left as it was: the family of the peer a
-     *          datagram with no destination goes to is asked on the path of a refused send (Huly QB-1284, round 7c).
+     *          datagram with no destination goes to is asked on the path of a refused send -- on macOS and the BSDs,
+     *          when that send answered `ENOBUFS` (Huly QB-1284, round 7c; review 6 d3: on no other refusal).
      */
     int address_family() const noexcept;
 
