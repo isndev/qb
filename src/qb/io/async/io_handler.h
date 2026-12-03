@@ -253,7 +253,10 @@ public:
      * @param args  Additional arguments forwarded to the session constructor.
      * @return Pointer to the newly created session on success, or `nullptr` if the session
      *         limit has been reached (in which case `new_io` is closed and no session is
-     *         allocated).
+     *         allocated), or the `on(_Session&)` hook extracted or replaced it, or threw -- the session
+     *         then ends (`handler_error`, or the reason the hook ended it with before it threw; Huly
+     *         QB-1283). A hook that ended it without throwing (`disconnect()`) gets it back: it is valid
+     *         until its next dispatch disposes of it.
      *
      * @note **Session limit / DoS hardening.** If `_max_sessions > 0` and the registry is
      *       already full, this method closes `new_io` *before* any allocation takes place
@@ -278,6 +281,10 @@ public:
      *       peer lookup and TLS handle access all silently address fd `-1` there — they
      *       fail, and nothing reports it. Do that work in the server's `on(_Session&)` hook
      *       (step 4), which exists for exactly this and runs with the socket installed.
+     * @note **A hook that throws** (Huly QB-1283) is contained here: logged, its session ended --
+     *       `disconnect_reason::handler_error`, disposed of at its next dispatch -- and registration returns `nullptr`,
+     *       as when the cap refuses. The caller goes on: an acceptor listening, an actor that hands sockets over
+     *       serving the next -- a rethrow reached that actor's handler, and qb-core's fail-stop stopped its whole core.
      */
     template <typename... Args>
     _Session *
@@ -302,7 +309,22 @@ public:
         auto &registered     = *session;
         registered.start();
         if constexpr (qb::has_on<_Derived, _Session &>) {
-            static_cast<_Derived &>(*this).on(registered);
+            // A hook that throws leaves a session registered, started and half-configured: it is ended
+            // (`handler_error`, its next dispatch disposes of it) and registration reports no session (Huly QB-1283).
+            try {
+                static_cast<_Derived &>(*this).on(registered);
+            } catch (...) {
+                qb::io::async::detail::log_handler_exception("a server's on(Session&)",
+                                                             "the session ends (handler_error), registration returns nullptr");
+                // The base's own disconnect(int), by name, as take_transport_() calls its stop(): a session may declare
+                // a `disconnect()` of its own that means something else, or has another signature -- and so its
+                // reason, read on the same base (review 4, d8). A hook that ended it before it threw keeps that end
+                // and its reason (review 3, d7).
+                auto &session_io = static_cast<typename _Session::base_io_t &>(registered);
+                if (session_io.disconnection_reason() == 0)
+                    session_io.disconnect(static_cast<int>(qb::io::async::event::disconnect_reason::handler_error));
+                return nullptr;
+            }
             // The hook may have extracted or replaced the session: `session` alone keeps it alive
             // until this returns, so a pointer to it would dangle in the caller (Huly QB-306).
             const auto still = _sessions.find(registered.id());

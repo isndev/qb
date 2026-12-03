@@ -1,0 +1,3242 @@
+/**
+ * @file qb/tests/io/system/udp/datagram-own-errors.cpp
+ * @brief What concerns ONE datagram never ends a UDP object (Huly QB-1284).
+ *
+ * A UDP object serves every peer through one socket, and several conditions that concern a single datagram ended it --
+ * `dispose()`, `on(event::disconnected)` -- or delivered a datagram that was not whole:
+ *
+ *   - an IPv6 datagram past IPv4's 65507 octets (up to 65527): a read took 65507, so Linux and macOS truncated it in
+ *     silence and Windows refused it (WSAEMSGSIZE), which ended the object;
+ *   - a datagram longer than the largest UDP payload (an AF_UNIX one): truncated and delivered as if whole;
+ *   - a datagram longer than the room under `max_read_buffer_size()`: dropped by the transport, then the object ended
+ *     with `buffer_overflow`;
+ *   - a send its destination refuses (another family, a port 0, a broadcast the socket may not send, an AF_UNIX peer
+ *     gone or unnamed, a datagram past the socket's buffer): the object ended;
+ *   - an AF_UNIX peer that does not read: the answer its full queue refuses was retried at once, for ever, and every
+ *     answer queued behind it waited -- on Linux too once the socket read unwritable, a quarter of its buffer charged
+ *     to what its peers had not read, its sends still succeeding: one datagram a writability that never came, and a
+ *     datagram published outside a read, or left by a pass that reached its budget, waited for the object's next read;
+ *   - an answer kept for the socket's own buffer, or for the peer the socket is connected to, waited on Linux for a
+ *     writability that is reported under a quarter of that buffer alone: with more than a quarter held by a peer that
+ *     does not read, the peers that had filled the rest could read all of it and nothing tried the answer again; and
+ *     a path named a connected socket's peer only under the length it had been bound with;
+ *   - an answer the socket's own buffer refused, on Linux, was taken for a full destination's and dropped when a
+ *     receiver read one datagram before the refusal was told apart; an abstract name was taken for no name;
+ *   - the report of an earlier send -- on Windows the ICMP reports (WSAECONNRESET, WSAENETRESET) of a socket that
+ *     reports them, on POSIX a connected socket's (ECONNREFUSED): the object ended; a `udp::socket` made from a generic
+ *     socket reported them on Windows;
+ *   - a read that would block rewrote the source's length (`recvfrom` set it from a length the kernel never wrote), and a
+ *     datagram dropped rewrote the source;
+ *   - a sender the system reports with an address longer than an endpoint holds: its length was kept, past the
+ *     endpoint's storage.
+ *
+ * Each case is red on the tree before the fix, at its own assertion, or held by a mutant of the fix -- on the platforms
+ * its comment names: a connected socket's empty destination is Linux's and macOS's (both measured -- Winsock sent it
+ * before), its answer to its peer macOS's (Linux and Windows send to the one named). One case is neither: a transport
+ * was never copied nor moved, and the case that says so pins what its base alone forbade.
+ *
+ * @author qb - C++ Actor Framework
+ * @copyright Copyright (c) 2011-2026 qb - isndev (cpp.actor)
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *         http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ * @ingroup Tests
+ */
+
+#include <algorithm>
+#include <atomic>
+#include <cerrno>
+#include <chrono>
+#include <climits>
+#include <cstddef>
+#include <cstdio>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <memory>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <thread>
+#include <type_traits>
+#include <utility>
+#include <vector>
+
+#ifndef _WIN32
+#include <fcntl.h>
+#include <poll.h>
+#include <sys/ioctl.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <unistd.h>
+#endif
+#if defined(__linux__)
+#include <linux/sockios.h> // SIOCOUTQ
+#endif
+
+#include <gtest/gtest.h>
+
+#include <qb/io/async.h>
+#include <qb/io/async/udp/server.h>
+#include <qb/io/stream.h>
+#include <qb/io/system/sys__socket.h>
+#include <qb/io/transport/udp.h>
+#include <qb/io/udp/socket.h>
+
+using namespace std::chrono_literals;
+
+namespace datagram_own_errors_test {
+
+using steady = std::chrono::steady_clock;
+
+/// `read_within()` found no datagram.
+constexpr int kNeverReady = INT_MIN;
+
+/// The loop, run until `done()` or the budget.
+template <typename Done>
+[[nodiscard]] bool
+pump_until(Done &&done, std::chrono::milliseconds budget = 5000ms) {
+    const auto deadline = steady::now() + budget;
+    while (!done()) {
+        if (steady::now() >= deadline)
+            return false;
+        qb::io::async::run(EVRUN_NOWAIT);
+        std::this_thread::sleep_for(1ms);
+    }
+    return true;
+}
+
+/// One read of the transport once its socket is readable, within the budget: what read() returned, or kNeverReady.
+inline int
+read_within(qb::io::transport::udp &receiver, std::chrono::milliseconds budget = 2000ms) {
+    const auto deadline = steady::now() + budget;
+    do {
+        if (qb::io::socket::handle_read_ready(receiver.transport().native_handle(), 5ms) > 0)
+            return receiver.read();
+    } while (steady::now() < deadline);
+    return kNeverReady;
+}
+
+/// `size` octets that tell a truncation and a shift apart.
+inline std::string
+pattern(std::size_t size) {
+    std::string out(size, '\0');
+    for (std::size_t i = 0; i < size; ++i)
+        out[i] = static_cast<char>('a' + static_cast<int>((i * 7u + i / 251u) % 26u));
+    return out;
+}
+
+[[nodiscard]] inline bool
+ipv6_loopback_available() {
+    qb::io::udp::socket probe;
+    return probe.bind_v6(0, "::1") == 0;
+}
+
+/// A socket that sends from the loopback of `af`, with buffers a 64 KiB datagram fits in (Windows' default is 64 KiB).
+inline void
+open_sender(qb::io::udp::socket &sender, int af) {
+    ASSERT_TRUE(sender.init(af));
+    ASSERT_EQ(sender.bind(af == AF_INET6 ? qb::io::endpoint().as_in("::1", 0) : qb::io::endpoint().as_in("127.0.0.1", 0)), 0);
+    ASSERT_EQ(sender.set_buffer_size(1u << 20), 0);
+}
+
+/// A transport bound on the IPv4 loopback, to receive what an object sends.
+inline void
+open_receiver(qb::io::transport::udp &receiver) {
+    ASSERT_TRUE(receiver.transport().init());
+    ASSERT_EQ(receiver.transport().bind_v4(0, "127.0.0.1"), 0);
+}
+
+inline qb::io::endpoint
+loopback_of(qb::io::transport::udp &t) {
+    return qb::io::endpoint().as_in("127.0.0.1", t.transport().local_endpoint().port());
+}
+
+/// A port of the loopback no socket is bound to (bound, read back, closed).
+inline unsigned short
+closed_port_v4() {
+    qb::io::udp::socket probe;
+    if (probe.bind_v4(0, "127.0.0.1") != 0)
+        return 0;
+    const auto port = probe.local_endpoint().port();
+    probe.close();
+    return port;
+}
+
+/// A protocol that frames a datagram whole: its message is everything the read put in the input buffer.
+template <typename IO>
+class WholeDatagram : public qb::io::async::AProtocol<IO> {
+public:
+    struct message {
+        std::string payload;
+    };
+
+    explicit WholeDatagram(IO &io) noexcept
+        : qb::io::async::AProtocol<IO>(io) {}
+
+    std::size_t
+    getMessageSize() noexcept final {
+        return this->_io.in().size();
+    }
+    void
+    onMessage(std::size_t size) final {
+        this->_io.on(message{std::string(this->_io.in().begin(), size)});
+    }
+    void
+    reset() noexcept final {}
+};
+
+/// The datagrams a server answers "burst" with: more than one write pass writes.
+constexpr int kBurst = 70;
+
+/// The `i`th datagram of that burst, three octets.
+inline std::string
+burst_word(int i) {
+    return std::string{'b', static_cast<char>('0' + i / 10), static_cast<char>('0' + i % 10)};
+}
+
+/// An async UDP server that records what it is handed and how it ends; it answers its sender "pong" to "reply", 4096
+/// octets to "big", 1024 to "big1k", three datagrams -- "one", "two", "six" -- to "three", and `kBurst` of them to
+/// "burst". It counts the writes the async layer makes (a pass that spins on its queue counts one a pass).
+class Server : public qb::io::async::udp::server<Server> {
+public:
+    using Protocol = WholeDatagram<Server>;
+
+    std::vector<std::string> received;
+    std::size_t              disconnected_events = 0;
+    int                      disconnect_reason   = 0;
+    std::size_t              writes              = 0;
+
+    int
+    write() noexcept {
+        ++writes;
+        return qb::io::transport::udp::write();
+    }
+    /// Ends the object at once, as its io dispatch would: `dispose()`, from outside the loop.
+    void
+    end_now() noexcept {
+        this->disconnect_now();
+    }
+    void
+    on(Protocol::message &&msg) {
+        received.push_back(std::move(msg.payload));
+        std::string const &asked = received.back();
+        if (asked == "reply")
+            static_cast<void>(qb::io::transport::udp::publish("pong", 4));
+        else if (asked == "big" || asked == "big1k") {
+            const std::string answer(asked == "big" ? 4096u : 1024u, 'b');
+            static_cast<void>(qb::io::transport::udp::publish(answer.data(), answer.size()));
+        } else if (asked == "three") {
+            for (char const *word : {"one", "two", "six"})
+                static_cast<void>(qb::io::transport::udp::publish(word, 3));
+        } else if (asked == "burst") {
+            for (int i = 0; i < kBurst; ++i)
+                static_cast<void>(qb::io::transport::udp::publish(burst_word(i).data(), 3));
+        }
+    }
+    void
+    on(qb::io::async::event::disconnected &&event) {
+        ++disconnected_events;
+        disconnect_reason = event.reason;
+    }
+};
+
+/// A read-only datagram object: `async::input` on `transport::udp`.
+class InputOnly
+    : public qb::io::async::input<InputOnly>
+    , public qb::io::transport::udp {
+public:
+    using Protocol = WholeDatagram<InputOnly>;
+
+    std::vector<std::string> received;
+    std::size_t              disconnected_events = 0;
+
+    InputOnly() {
+        this->template switch_protocol<Protocol>(*this);
+    }
+    ~InputOnly() {
+        this->_async_event.stop(); // before transport::udp, a later base, closes the socket
+    }
+
+    void
+    on(Protocol::message &&msg) {
+        received.push_back(std::move(msg.payload));
+    }
+    void
+    on(qb::io::async::event::disconnected &&) {
+        ++disconnected_events;
+    }
+};
+
+/// A write-only datagram object: `async::output` on `transport::udp`. It counts the writes the async layer makes.
+class OutputOnly
+    : public qb::io::async::output<OutputOnly>
+    , public qb::io::transport::udp {
+public:
+    std::size_t disconnected_events = 0;
+    std::size_t writes              = 0;
+
+    int
+    write() noexcept {
+        ++writes;
+        return qb::io::transport::udp::write();
+    }
+    /// Ends the object at once, as its io dispatch would: `dispose()`, from outside the loop.
+    void
+    end_now() {
+        this->dispose();
+    }
+    /// Stops the watcher behind the object's back, as a class derived from the async base may: no `stop()`.
+    void
+    halt_watcher() noexcept {
+        this->_async_event.stop();
+    }
+    /// Feeds the watcher a writability, as the loop does when the system reports one.
+    void
+    feed_writability() noexcept {
+        this->_async_event.feed_event(EV_WRITE);
+    }
+
+    ~OutputOnly() {
+        this->_async_event.stop();
+    }
+
+    void
+    on(qb::io::async::event::disconnected &&) {
+        ++disconnected_events;
+    }
+};
+
+/// A write-only datagram object whose `write()` -- an application's own, which the async layer calls -- throws at its
+/// second call, and only there.
+class ThrowingOutput
+    : public qb::io::async::output<ThrowingOutput>
+    , public qb::io::transport::udp {
+public:
+    std::size_t disconnected_events = 0;
+    std::size_t writes              = 0;
+
+    int
+    write() {
+        if (++writes == 2)
+            throw std::runtime_error("the object's own write() threw");
+        return qb::io::transport::udp::write();
+    }
+
+    ~ThrowingOutput() {
+        this->_async_event.stop();
+    }
+
+    void
+    on(qb::io::async::event::disconnected &&) {
+        ++disconnected_events;
+    }
+};
+
+#ifdef _WIN32
+/// Turns the port-unreachable report back on, as a socket made outside `udp::socket` has it.
+inline void
+report_port_unreachable(socket_type handle) {
+    BOOL  on    = TRUE;
+    DWORD bytes = 0;
+    ASSERT_EQ(::WSAIoctl(handle, SIO_UDP_CONNRESET, &on, sizeof(on), nullptr, 0, &bytes, nullptr, nullptr), 0);
+}
+#endif
+
+#ifndef _WIN32
+/// Raw descriptors of a case, closed with it.
+struct descriptors {
+    descriptors()                               = default;
+    descriptors(const descriptors &)            = delete;
+    descriptors &operator=(const descriptors &) = delete;
+    ~descriptors() {
+        for (const int fd : fds)
+            ::close(fd);
+    }
+    /// Keeps `fd`, to close it, and returns it.
+    int
+    add(int fd) {
+        if (fd >= 0)
+            fds.push_back(fd);
+        return fd;
+    }
+    std::vector<int> fds;
+};
+#endif
+
+#if !defined(_WIN32) && defined(QB_ENABLE_UDS) && QB__HAS_UDS
+/// The timers armed on this thread's loop: the write pass a datagram object asks of it is one.
+inline int
+timers_armed() {
+    return *ev_timer_count_addr(static_cast<struct ev_loop *>(qb::io::async::listener::current.loop()));
+}
+
+/// A path for an AF_UNIX socket of this case, removed before and after -- of exactly `length` octets when one is asked,
+/// its tail a filler.
+struct unix_path {
+    explicit unix_path(std::string_view suffix, std::size_t length = 0)
+        : path("/tmp/qb-doe-" + std::to_string(::getpid()) + "-" + std::string(suffix)) {
+        if (path.size() < length)
+            path.append(length - path.size(), 'f');
+        std::error_code ec;
+        std::filesystem::remove(path, ec);
+    }
+    unix_path(const unix_path &)            = delete;
+    unix_path &operator=(const unix_path &) = delete;
+    ~unix_path() {
+        std::error_code ec;
+        std::filesystem::remove(path, ec);
+    }
+    [[nodiscard]] qb::io::endpoint
+    endpoint() const {
+        return qb::io::endpoint().as_un(path.c_str());
+    }
+    std::string path;
+};
+
+/// The lengths one AF_UNIX path is passed to the system with: its octets and one NUL, as `endpoint::as_un()` counts
+/// them; the whole of a `sockaddr_un`, padded with NULs; `SUN_LEN()`, no NUL counted. One name, three addresses.
+enum class path_length { with_nul, whole_sockaddr, sun_len };
+
+[[nodiscard]] inline char const *
+to_text(path_length how) {
+    return how == path_length::with_nul ? "its octets and a NUL" : how == path_length::whole_sockaddr ? "a whole sockaddr_un" : "SUN_LEN()";
+}
+
+/// The AF_UNIX address of `path`, of the length asked.
+[[nodiscard]] inline qb::io::endpoint
+unix_address(std::string const &path, path_length how) {
+    sockaddr_un name{};
+    name.sun_family = AF_UNIX;
+    std::memcpy(name.sun_path, path.data(), std::min(path.size(), sizeof(name.sun_path) - 1));
+    const std::size_t named = offsetof(sockaddr_un, sun_path) + std::min(path.size(), sizeof(name.sun_path) - 1);
+    return qb::io::endpoint().as_is_raw(&name, how == path_length::whole_sockaddr ? sizeof(sockaddr_un)
+                                               : how == path_length::with_nul     ? named + 1
+                                                                                  : named);
+}
+#endif
+
+#if defined(__linux__) && defined(QB_ENABLE_UDS) && QB__HAS_UDS
+/// What is charged to an AF_UNIX socket -- what it sent that no receiver has read yet (`SIOCOUTQ`) --, -1 untold.
+inline int
+charged_to(int fd) {
+    int charged = -1;
+    return ::ioctl(fd, SIOCOUTQ, &charged) == 0 ? charged : -1;
+}
+/// Its send buffer (`SO_SNDBUF`, as the kernel keeps it: twice what was set), -1 untold.
+inline int
+send_buffer_of(int fd) {
+    int       whole = -1;
+    socklen_t size  = sizeof(whole);
+    return ::getsockopt(fd, SOL_SOCKET, SO_SNDBUF, &whole, &size) == 0 ? whole : -1;
+}
+/// Whether the system reports `fd` writable -- an AF_UNIX datagram socket, on Linux, only under a quarter of its send
+/// buffer charged.
+inline bool
+reported_writable(int fd) {
+    pollfd own{fd, POLLOUT, 0};
+    return ::poll(&own, 1, 0) > 0 && (own.revents & POLLOUT) != 0;
+}
+
+/// How many datagrams the system queues at an AF_UNIX socket not connected to their sender, less one
+/// (net.unix.max_dgram_qlen of this network namespace: 10 by default, 512 where systemd raised it); -1 untold.
+inline long
+unix_dgram_qlen() {
+    long          qlen = -1;
+    std::ifstream sysctl{"/proc/sys/net/unix/max_dgram_qlen"};
+    sysctl >> qlen;
+    return sysctl ? qlen : -1;
+}
+
+/// An ABSTRACT AF_UNIX address of this case: a first octet of '\0', then its name, to the address's length -- a name as
+/// a path is one, which only Linux has.
+inline qb::io::endpoint
+abstract_address(std::string_view suffix) {
+    const std::string text = "qb-doe-" + std::to_string(::getpid()) + "-" + std::string(suffix);
+    sockaddr_un       name{};
+    name.sun_family = AF_UNIX;
+    std::memcpy(name.sun_path + 1, text.data(), text.size());
+    return qb::io::endpoint().as_is_raw(&name, offsetof(sockaddr_un, sun_path) + 1 + text.size());
+}
+
+/// A `udp::socket` that can be asked from a test what the datagram transport asks of its own about a refused send
+/// (`write_again()`: no application's call, open to a derived class).
+struct RefusedSend : qb::io::udp::socket {
+    using qb::io::udp::socket::socket;
+    using qb::io::udp::socket::write_again;
+};
+
+/// Fills the queue of the AF_UNIX socket at `to` from other sockets -- a few datagrams each, "f", so that a refusal is
+/// the destination's queue, never a filler's own buffer -- until one is refused: `full`; not past `most` datagrams (a
+/// host's net.unix.max_dgram_qlen this does not fill).
+inline void
+fill_queue_of(qb::io::endpoint const &to, descriptors &fillers, bool &full, std::size_t most = 4098) {
+    full = false;
+    for (std::size_t queued = 0; !full && queued < most;) {
+        const int filler = fillers.add(::socket(AF_UNIX, SOCK_DGRAM, 0));
+        ASSERT_GE(filler, 0) << "errno " << errno;
+        for (int i = 0; i < 32 && !full; ++i) {
+            if (::sendto(filler, "f", 1, MSG_DONTWAIT, &to.sa_, to.len()) == 1) {
+                ++queued;
+                continue;
+            }
+            ASSERT_TRUE(errno == EAGAIN || errno == EWOULDBLOCK) << "a datagram to the peer was refused otherwise, errno " << errno;
+            full = true;
+        }
+    }
+}
+#endif
+
+/// Sends their destinations refuse, on a server bound to the loopback or to every address. Each destination is
+/// published and written ALONE first, so that its own outcome -- dropped and counted, or sent -- and the system error
+/// of its refusal are read, and asserted where they are measured; then the four again and a datagram that leaves,
+/// through the loop: the server goes on, and the datagram after them leaves (review 4, d2: one count over one binding
+/// said neither which datagram left nor what refused the others).
+inline void
+a_server_goes_on_after_sends_their_destinations_refuse(bool every_address) {
+    const char *const host = every_address ? "0.0.0.0" : "127.0.0.1";
+    qb::io::async::init();
+    {
+        Server server;
+        ASSERT_EQ(server.transport().bind_v4(0, host), 0);
+        ASSERT_EQ(server.transport().set_broadcast(false), 0);
+        server.start();
+
+        qb::io::transport::udp client;
+        ASSERT_NO_FATAL_FAILURE(open_receiver(client));
+
+        struct destination {
+            qb::io::endpoint to;
+            std::string_view what;
+        };
+        const destination destinations[] = {
+            {qb::io::endpoint().as_in("::1", 9), "another family"},
+            {qb::io::endpoint().as_in("127.0.0.1", 0), "a port 0"},
+            {qb::io::endpoint().as_in("255.255.255.255", 9), "a broadcast"},
+            {qb::io::endpoint{}, "nowhere"}, // a destination never set
+        };
+        enum : std::size_t { family, port_zero, broadcast, nowhere, count };
+        bool        dropped[count] = {};
+        int         error[count]   = {};
+        std::size_t refused        = 0;
+        for (std::size_t i = 0; i < count; ++i) {
+            const auto &[to, what] = destinations[i];
+            ASSERT_NE(server.publish_to(to, what.data(), what.size()), nullptr) << what;
+            const int ret = server.write();
+            error[i]      = qb::io::socket::get_last_errno();
+            ASSERT_TRUE(ret == qb::io::ErrDatagramDropped || ret == static_cast<int>(what.size()))
+                << what << ": neither dropped nor sent -- write() answered " << ret << ", error " << error[i];
+            dropped[i] = ret == qb::io::ErrDatagramDropped;
+            refused += dropped[i] ? 1u : 0u;
+            EXPECT_EQ(server.dropped_writes(), refused) << what << ", error " << error[i];
+            EXPECT_EQ(server.pendingWrite(), 0u) << what << ": the datagram stayed queued";
+        }
+#if defined(__linux__)
+        // Measured for the loopback binding (the mutants of each entry: U11, U21, U20, U30). udp_sendmsg() refuses
+        // another family (EAFNOSUPPORT), a port 0 (EINVAL) and no destination (EDESTADDRREQ) before it looks for a
+        // route, whatever the binding; the broadcast is refused once a route is found (EACCES), and a server bound to
+        // every address on a host with no route to it is answered ENETUNREACH first.
+        EXPECT_TRUE(dropped[family]) << "another family was sent";
+        EXPECT_EQ(error[family], EAFNOSUPPORT);
+        EXPECT_TRUE(dropped[port_zero]) << "a port 0 was sent";
+        EXPECT_EQ(error[port_zero], EINVAL);
+        EXPECT_TRUE(dropped[broadcast]) << "a broadcast the socket may not send was sent";
+        EXPECT_TRUE(error[broadcast] == EACCES || (every_address && error[broadcast] == ENETUNREACH)) << "error " << error[broadcast];
+        EXPECT_TRUE(dropped[nowhere]) << "a datagram with no destination was sent";
+        EXPECT_EQ(error[nowhere], EDESTADDRREQ);
+#elif defined(_WIN32)
+        // Measured for the loopback binding (win-udp-1284): Winsock sends a datagram to a port 0, and refuses the other
+        // three -- which error for each is not measured.
+        EXPECT_TRUE(dropped[family]) << "another family was sent";
+        EXPECT_FALSE(dropped[port_zero]) << "Winsock refused a port 0, error " << error[port_zero];
+        EXPECT_TRUE(dropped[broadcast]) << "a broadcast the socket may not send was sent";
+        EXPECT_TRUE(dropped[nowhere]) << "a datagram with no destination was sent";
+#elif defined(__APPLE__)
+        // Measured for both bindings (qb's macOS lane, 2026-12-02), read against XNU's source. udp_output() takes the
+        // source of a socket bound to an address as it is: a port 0 is sent, and another family's sockaddr_in6 is read
+        // as an IPv4 destination -- its sin6_flowinfo, 0.0.0.0 --, which ip_output() refuses as network zero
+        // (EHOSTUNREACH). A socket bound to every address has in_pcbladdr() choose its source first, which refuses
+        // another family's length (EINVAL) and a port 0 (EADDRNOTAVAIL). The broadcast depends on the route: EACCES where
+        // it reaches an interface that broadcasts (the lane's loopback binding), EHOSTUNREACH where none does or a
+        // policy refuses it (its wildcard binding), EADDRNOTAVAIL on an interface that cannot broadcast, and for the
+        // wildcard binding ENETUNREACH where no route nor interface reaches it (in_pcbladdr(): review 5, m1). No
+        // destination is sosend()'s EDESTADDRREQ either way.
+        EXPECT_TRUE(dropped[family]) << "another family was sent";
+        EXPECT_EQ(error[family], every_address ? EINVAL : EHOSTUNREACH);
+        EXPECT_EQ(dropped[port_zero], every_address) << "a port 0, error " << error[port_zero];
+        EXPECT_TRUE(!every_address || error[port_zero] == EADDRNOTAVAIL) << "error " << error[port_zero];
+        EXPECT_TRUE(dropped[broadcast]) << "a broadcast the socket may not send was sent";
+        EXPECT_TRUE(error[broadcast] == EACCES || error[broadcast] == EHOSTUNREACH || error[broadcast] == EADDRNOTAVAIL
+                    || (every_address && error[broadcast] == ENETUNREACH))
+            << "error " << error[broadcast];
+        EXPECT_TRUE(dropped[nowhere]) << "a datagram with no destination was sent";
+        EXPECT_EQ(error[nowhere], EDESTADDRREQ);
+#endif
+
+        for (const auto &[to, what] : destinations)
+            ASSERT_NE(server.publish_to(to, what.data(), what.size()), nullptr) << what;
+        ASSERT_NE(server.publish_to(loopback_of(client), "left", 4), nullptr);
+        server.ready_to_write();
+
+        EXPECT_TRUE(pump_until([&] { return server.pendingWrite() == 0u || server.disconnected_events > 0; }));
+        EXPECT_EQ(server.disconnected_events, 0u) << "the server ended on a refused send, reason " << server.disconnect_reason;
+        EXPECT_EQ(server.dropped_writes(), 2u * refused) << "the loop did not drop what the writes made alone dropped";
+        EXPECT_EQ(read_within(client, 1000ms), 4) << "the datagram after the refused ones never left";
+        EXPECT_EQ(std::string_view(client.in().begin(), client.pendingRead()), "left");
+    }
+    qb::io::async::listener::current.clear();
+}
+
+#if defined(__linux__) && defined(QB_ENABLE_UDS) && QB__HAS_UDS
+/// Bound AF_UNIX sockets that ask a server for 4 KiB answers ("big") and never read them: what they hold stays charged
+/// to the server, until its socket reads unwritable -- Linux reports an AF_UNIX datagram socket writable only under a
+/// quarter of its send buffer charged, while its sends succeed up to the whole. Ten answers a holder at most (a socket
+/// not connected to its sender holds net.unix.max_dgram_qlen + 1 datagrams, 11 by default), sixteen holders.
+struct holders {
+    explicit holders(std::string name)
+        : prefix(std::move(name)) {}
+    void
+    charge(Server &server, qb::io::endpoint const &server_at) {
+        const int fd = server.transport().native_handle();
+        for (int h = 0; h < 16 && reported_writable(fd); ++h) {
+            paths.push_back(std::make_unique<unix_path>(prefix + "-" + std::to_string(h)));
+            sockets.push_back(std::make_unique<qb::io::udp::socket>());
+            ASSERT_EQ(sockets.back()->bind_un(paths.back()->path), 0);
+            for (int i = 0; i < 10 && reported_writable(fd); ++i) {
+                const std::size_t asked = server.received.size();
+                ASSERT_EQ(sockets.back()->write("big", 3, server_at), 3);
+                ASSERT_TRUE(pump_until([&] {
+                    return (server.received.size() > asked && server.pendingWrite() == 0u) || server.disconnected_events > 0;
+                })) << "an answer to a holder neither left nor was dropped";
+            }
+        }
+    }
+    std::string                                       prefix;
+    std::vector<std::unique_ptr<unix_path>>           paths;
+    std::vector<std::unique_ptr<qb::io::udp::socket>> sockets;
+};
+
+/// A protocol of `Server` whose END publishes: destroyed once `armed`, it queues `word` for `to` and tells its server
+/// as `how` says -- what the destructor of a retired protocol asks of its component, the dispatch flag raised.
+class PublishesAsItEnds : public WholeDatagram<Server> {
+public:
+    enum class by { ready_to_write, publish, start };
+
+    using WholeDatagram<Server>::WholeDatagram;
+
+    ~PublishesAsItEnds() override {
+        if (!armed)
+            return;
+        if (how == by::publish) {
+            _io.setDestination(to);
+            _io << std::string_view(word);
+            return;
+        }
+        static_cast<void>(_io.publish_to(to, word.data(), word.size()));
+        if (how == by::ready_to_write)
+            _io.ready_to_write();
+        else
+            _io.start();
+    }
+
+    bool             armed = false;
+    by               how   = by::ready_to_write;
+    qb::io::endpoint to;
+    std::string      word;
+};
+
+/// Reads every datagram `s` holds now, in order.
+inline std::vector<std::string>
+drain(qb::io::udp::socket &s) {
+    std::vector<std::string> got;
+    char                     buffer[8192];
+    qb::io::endpoint         from;
+    while (qb::io::socket::handle_read_ready(s.native_handle(), 1ms) > 0) {
+        const int n = s.read(buffer, sizeof(buffer), from);
+        if (n < 0)
+            break;
+        got.emplace_back(buffer, static_cast<std::size_t>(n));
+    }
+    return got;
+}
+#endif
+
+} // namespace datagram_own_errors_test
+
+using namespace datagram_own_errors_test;
+
+// ---- the read: a datagram is taken whole, or dropped -- never truncated ----------------------------------------------
+
+// The largest UDP payload is an IPv6 datagram's, 65527 octets: read whole. Red before: Linux and macOS read 65507 of
+// them, the rest lost; Windows refused the read (WSAEMSGSIZE).
+TEST(UdpDatagramOwnErrors, AnIpv6DatagramOfTheLargestUdpPayloadIsReadWhole) {
+    if (!ipv6_loopback_available())
+        GTEST_SKIP() << "IPv6 loopback (::1) is not available on this host";
+    static_assert(qb::io::udp::socket::MaxReceivedDatagramSize == 65527, "the largest UDP payload: 65535 less the 8-octet header");
+
+    qb::io::transport::udp receiver;
+    ASSERT_TRUE(receiver.transport().init(AF_INET6));
+    ASSERT_EQ(receiver.transport().bind_v6(0, "::1"), 0);
+    ASSERT_EQ(receiver.transport().set_buffer_size(1u << 20), 0);
+    qb::io::udp::socket sender;
+    ASSERT_NO_FATAL_FAILURE(open_sender(sender, AF_INET6));
+
+    const auto payload = pattern(qb::io::udp::socket::MaxReceivedDatagramSize);
+    if (sender.write(payload.data(), payload.size(), qb::io::endpoint().as_in("::1", receiver.transport().local_endpoint().port()))
+        != static_cast<int>(payload.size()))
+        GTEST_SKIP() << "this host sends no 65527-octet IPv6 datagram (error " << qb::io::socket::get_last_errno() << ")";
+
+    ASSERT_EQ(read_within(receiver), static_cast<int>(payload.size())) << "the datagram was not read whole";
+    ASSERT_EQ(receiver.pendingRead(), payload.size());
+    EXPECT_EQ(std::string_view(receiver.in().begin(), receiver.pendingRead()), payload);
+    EXPECT_EQ(receiver.getSource().port(), sender.local_endpoint().port());
+}
+
+// A datagram longer than the room left under the cap is taken off the socket and dropped: the read says so with
+// ErrDatagramDropped and counts it, the source and the reply target stay the last delivered datagram's, and a datagram
+// that fills the room exactly is read. Red before: ErrBufferLimitExceeded, which the async components turn into the
+// object's end, and the source moved to the dropped datagram's sender.
+TEST(UdpDatagramOwnErrors, ADatagramLongerThanTheRoomUnderTheCapIsDroppedAndMovesNothing) {
+    qb::io::transport::udp receiver;
+    ASSERT_NO_FATAL_FAILURE(open_receiver(receiver));
+    receiver.set_max_read_buffer_size(16);
+    const qb::io::endpoint to = loopback_of(receiver);
+
+    qb::io::transport::udp first;
+    ASSERT_NO_FATAL_FAILURE(open_receiver(first));
+    qb::io::udp::socket second;
+    ASSERT_NO_FATAL_FAILURE(open_sender(second, AF_INET));
+
+    ASSERT_EQ(first.transport().write("hello", 5, to), 5);
+    ASSERT_EQ(read_within(receiver), 5);
+    const qb::io::transport::udp::identity first_sender = receiver.getSource();
+    ASSERT_EQ(first_sender.port(), first.transport().local_endpoint().port());
+
+    const auto too_long = pattern(32);
+    ASSERT_EQ(second.write(too_long.data(), too_long.size(), to), 32);
+    EXPECT_EQ(read_within(receiver), qb::io::ErrDatagramDropped) << "a datagram past the room under the cap must be dropped";
+    EXPECT_EQ(qb::io::socket::get_last_errno(), EMSGSIZE);
+    EXPECT_EQ(receiver.dropped_reads(), 1u);
+    EXPECT_EQ(receiver.pendingRead(), 5u) << "a dropped datagram adds nothing";
+    EXPECT_TRUE(receiver.getSource() == first_sender) << "a dropped datagram's sender became the source";
+    ASSERT_NE(receiver.publish("r", 1), nullptr);
+    ASSERT_EQ(receiver.write(), 1);
+    EXPECT_EQ(read_within(first, 1000ms), 1) << "a dropped datagram's sender became the reply target";
+
+    const auto exact = pattern(11); // the room left: 16 less the 5 kept
+    ASSERT_EQ(first.transport().write(exact.data(), exact.size(), to), 11);
+    EXPECT_EQ(read_within(receiver), 11) << "a datagram that fills the room exactly is read";
+    EXPECT_EQ(receiver.pendingRead(), 16u);
+}
+
+// A read that would block leaves the source as the last datagram made it: recvfrom set the endpoint's length from
+// `addrlen` though the kernel wrote none -- sizeof(endpoint), no address's --, so the source no longer compared equal to
+// its own sender (its hash and its equality read past the address). Red before, on the socket and on the transport.
+TEST(UdpDatagramOwnErrors, AReadThatWouldBlockLeavesTheSenderAsItWas) {
+    qb::io::udp::socket socket;
+    ASSERT_EQ(socket.bind_v4(0, "127.0.0.1"), 0);
+    ASSERT_EQ(socket.set_nonblocking(true), 0);
+
+    const qb::io::endpoint known = qb::io::endpoint().as_in("127.0.0.1", 4242);
+    qb::io::endpoint       peer  = known;
+    char                   buffer[16];
+    ASSERT_LT(socket.read(buffer, sizeof(buffer), peer), 0);
+    ASSERT_TRUE(qb::io::socket::not_recv_error(qb::io::socket::get_last_errno())) << "the empty socket's read must would-block";
+    EXPECT_EQ(peer.len(), known.len()) << "a read that would block rewrote the endpoint's length";
+    EXPECT_TRUE(qb::io::transport::udp::identity(peer) == qb::io::transport::udp::identity(known));
+
+    qb::io::transport::udp receiver;
+    ASSERT_NO_FATAL_FAILURE(open_receiver(receiver));
+    qb::io::udp::socket sender;
+    ASSERT_NO_FATAL_FAILURE(open_sender(sender, AF_INET));
+    ASSERT_EQ(sender.write("x", 1, loopback_of(receiver)), 1);
+    ASSERT_EQ(read_within(receiver), 1);
+    const qb::io::transport::udp::identity source = receiver.getSource();
+
+    ASSERT_EQ(receiver.transport().set_nonblocking(true), 0);
+    ASSERT_LT(receiver.read(), 0);
+    ASSERT_TRUE(qb::io::socket::not_recv_error(qb::io::socket::get_last_errno()));
+    EXPECT_EQ(receiver.getSource().len(), source.len()) << "a read that would block rewrote the source's length";
+    EXPECT_TRUE(receiver.getSource() == source) << "the source no longer equals its own sender";
+}
+
+#ifndef _WIN32
+// A connected socket -- one converted from a generic socket -- reports an earlier send's ICMP port unreachable at its next
+// read (ECONNREFUSED): that report is the earlier datagram's, not the socket's. Red before: the read failed with
+// ECONNREFUSED, which the async components took for the socket's end.
+TEST(UdpDatagramOwnErrors, AConnectedSocketsReportOfAnEarlierSendIsDropped) {
+    const auto closed = closed_port_v4();
+    ASSERT_NE(closed, 0);
+    qb::io::socket generic;
+    ASSERT_TRUE(generic.open(AF_INET, SOCK_DGRAM, 0));
+    ASSERT_EQ(generic.connect(qb::io::endpoint().as_in("127.0.0.1", closed)), 0);
+    qb::io::transport::udp receiver;
+    receiver.transport() = qb::io::udp::socket(std::move(generic));
+    ASSERT_EQ(::send(receiver.transport().native_handle(), "lost", 4, 0), 4);
+    const int first = read_within(receiver);
+    if (first == kNeverReady)
+        GTEST_SKIP() << "no port unreachable came back for a closed loopback port: the case proves nothing here";
+    EXPECT_EQ(first, qb::io::ErrDatagramDropped) << "a connected socket's report of an earlier send is not the socket's";
+    EXPECT_EQ(receiver.dropped_reads(), 1u);
+}
+#endif
+
+// A connected socket -- one converted from a generic socket -- sends a datagram whose destination was never set to its
+// peer: an empty destination names no address. Red before on Linux and on macOS, measured (macOS: a red branch of qb's
+// lane, U29): it was passed as an address of length 0, refused (EINVAL; XNU's getsockaddr refuses a length under 2).
+// Winsock sent it to the peer before too (measured, win-udp-1284-8).
+TEST(UdpDatagramOwnErrors, AConnectedSocketSendsToItsPeerWhenNoDestinationIsSet) {
+    qb::io::transport::udp peer;
+    ASSERT_NO_FATAL_FAILURE(open_receiver(peer));
+    qb::io::socket generic;
+    ASSERT_TRUE(generic.open(AF_INET, SOCK_DGRAM, 0));
+    ASSERT_EQ(generic.connect(loopback_of(peer)), 0);
+    qb::io::transport::udp sender;
+    sender.transport() = qb::io::udp::socket(std::move(generic));
+    ASSERT_NE(sender.publish("x", 1), nullptr); // no destination set: the empty one
+    EXPECT_EQ(sender.write(), 1) << "an empty destination did not name the connected peer";
+    EXPECT_EQ(read_within(peer, 1000ms), 1);
+}
+
+// A connected socket answers what it read: the reply target is the datagram's source, its peer, named. Red before on
+// macOS and the BSDs, whose connected socket refuses any destination named (EISCONN): the first answer ended the object.
+// Linux and Windows send to the one named.
+TEST(UdpDatagramOwnErrors, AConnectedSocketAnswersTheSourceOfWhatItRead) {
+    qb::io::transport::udp peer;
+    ASSERT_NO_FATAL_FAILURE(open_receiver(peer));
+    qb::io::socket generic;
+    ASSERT_TRUE(generic.open(AF_INET, SOCK_DGRAM, 0));
+    ASSERT_EQ(generic.connect(loopback_of(peer)), 0);
+    qb::io::transport::udp connected;
+    connected.transport() = qb::io::udp::socket(std::move(generic));
+    const auto local      = connected.transport().local_endpoint();
+    ASSERT_NE(local.port(), 0);
+
+    ASSERT_EQ(peer.transport().write("ask", 3, qb::io::endpoint().as_in("127.0.0.1", local.port())), 3);
+    ASSERT_EQ(read_within(connected), 3);
+    ASSERT_NE(connected.publish("answer", 6), nullptr); // to the reply target: the source, named
+    EXPECT_EQ(connected.write(), 6) << "the answer to the connected peer was refused, error " << qb::io::socket::get_last_errno();
+    EXPECT_EQ(connected.dropped_writes(), 0u);
+    EXPECT_EQ(read_within(peer, 1000ms), 6);
+    EXPECT_EQ(std::string_view(peer.in().begin(), peer.pendingRead()), "answer");
+}
+
+// The same over IPv6 (::1): on macOS and the BSDs the answer is refused named (EISCONN), and the source recvfrom()
+// named is the peer getpeername() names by family, port, address and scope -- never by the whole sockaddr_in6, whose
+// sin6_flowinfo neither call promises (review 4, m2: nothing ran that branch). Where a named destination is refused,
+// the peer's address and port named with ANOTHER scope are another destination: never sent to the peer (mutant U35).
+TEST(UdpDatagramOwnErrors, AConnectedIpv6SocketAnswersTheSourceOfWhatItRead) {
+    if (!ipv6_loopback_available())
+        GTEST_SKIP() << "IPv6 loopback (::1) is not available on this host";
+    qb::io::transport::udp peer;
+    ASSERT_TRUE(peer.transport().init(AF_INET6));
+    ASSERT_EQ(peer.transport().bind_v6(0, "::1"), 0);
+    qb::io::socket generic;
+    ASSERT_TRUE(generic.open(AF_INET6, SOCK_DGRAM, 0));
+    ASSERT_EQ(generic.connect(qb::io::endpoint().as_in("::1", peer.transport().local_endpoint().port())), 0);
+    qb::io::transport::udp connected;
+    connected.transport() = qb::io::udp::socket(std::move(generic));
+    const auto local      = connected.transport().local_endpoint();
+    ASSERT_NE(local.port(), 0);
+
+    ASSERT_EQ(peer.transport().write("ask", 3, qb::io::endpoint().as_in("::1", local.port())), 3);
+    ASSERT_EQ(read_within(connected), 3);
+    ASSERT_NE(connected.publish("answer", 6), nullptr); // to the reply target: the source, named
+    EXPECT_EQ(connected.write(), 6) << "the answer to the connected peer was refused, error " << qb::io::socket::get_last_errno();
+    EXPECT_EQ(connected.dropped_writes(), 0u);
+    EXPECT_EQ(read_within(peer, 1000ms), 6);
+    EXPECT_EQ(std::string_view(peer.in().begin(), peer.pendingRead()), "answer");
+
+#if defined(__APPLE__) || defined(__FreeBSD__) || defined(__NetBSD__) || defined(__OpenBSD__) || defined(__DragonFly__)
+    // The refusal of a named destination comes before any look at its scope: udp6_output() answers EISCONN once its
+    // port is not 0 (measured on macOS, qb's lane, 2026-12-02): dropped, and nothing reaches the peer.
+    qb::io::endpoint elsewhere = connected.getSource();
+    elsewhere.in6_.sin6_scope_id += 1;
+    ASSERT_NE(connected.publish_to(elsewhere, "scoped", 6), nullptr);
+    const int ret   = connected.write();
+    const int error = qb::io::socket::get_last_errno();
+    EXPECT_EQ(ret, qb::io::ErrDatagramDropped) << "a datagram named to the peer's address with another scope: error " << error;
+    EXPECT_EQ(error, EISCONN);
+    EXPECT_EQ(connected.dropped_writes(), 1u);
+    EXPECT_EQ(read_within(peer, 200ms), kNeverReady) << "a datagram named with another scope reached the connected peer";
+#endif
+}
+
+// A connected socket sends a datagram named to ANOTHER destination: never to its peer. Linux and Windows send it to the
+// one named; macOS and the BSDs refuse it (EISCONN) and drop it -- only a datagram named to the peer goes there unnamed
+// (review 3, m2: nothing held the comparison that tells them apart). Another port of the peer's address first, then the
+// peer's PORT at another address (127.0.0.2): the address is compared, never the port alone (review 4, m2; mutant U34).
+TEST(UdpDatagramOwnErrors, AConnectedSocketNeverSendsToItsPeerWhatWasNamedToAnother) {
+    qb::io::transport::udp peer;
+    ASSERT_NO_FATAL_FAILURE(open_receiver(peer));
+    qb::io::transport::udp other;
+    ASSERT_NO_FATAL_FAILURE(open_receiver(other));
+    qb::io::socket generic;
+    ASSERT_TRUE(generic.open(AF_INET, SOCK_DGRAM, 0));
+    ASSERT_EQ(generic.connect(loopback_of(peer)), 0);
+    qb::io::transport::udp connected;
+    connected.transport() = qb::io::udp::socket(std::move(generic));
+
+    ASSERT_NE(connected.publish_to(loopback_of(other), "elsewhere", 9), nullptr);
+    const int ret = connected.write();
+#if defined(__APPLE__) || defined(__FreeBSD__) || defined(__NetBSD__) || defined(__OpenBSD__) || defined(__DragonFly__)
+    EXPECT_EQ(ret, qb::io::ErrDatagramDropped) << "error " << qb::io::socket::get_last_errno();
+    EXPECT_EQ(connected.dropped_writes(), 1u);
+#else
+    EXPECT_EQ(ret, 9) << "error " << qb::io::socket::get_last_errno();
+    EXPECT_EQ(read_within(other, 1000ms), 9) << "the datagram never reached the destination it named";
+#endif
+    EXPECT_EQ(read_within(peer, 200ms), kNeverReady) << "a datagram named to another destination reached the connected peer";
+
+    const auto at_another_address = qb::io::endpoint().as_in("127.0.0.2", peer.transport().local_endpoint().port());
+    ASSERT_NE(connected.publish_to(at_another_address, "elsewhere", 9), nullptr);
+    const int second = connected.write();
+#if defined(__APPLE__) || defined(__FreeBSD__) || defined(__NetBSD__) || defined(__OpenBSD__) || defined(__DragonFly__)
+    EXPECT_EQ(second, qb::io::ErrDatagramDropped) << "error " << qb::io::socket::get_last_errno();
+    EXPECT_EQ(connected.dropped_writes(), 2u);
+#else
+    // Sent to the one named, where nothing listens, or refused for it: that datagram's alone either way.
+    EXPECT_TRUE(second == 9 || second == qb::io::ErrDatagramDropped)
+        << "write() answered " << second << ", error " << qb::io::socket::get_last_errno();
+#endif
+    EXPECT_EQ(read_within(peer, 200ms), kNeverReady) << "a datagram named to the peer's port at another address reached the peer";
+}
+
+#if !defined(_WIN32) && defined(QB_ENABLE_UDS) && QB__HAS_UDS
+// A server on one end of a socket pair answers the other end. An unbound AF_UNIX socket has no address: Linux reports
+// its datagrams with no sender at all -- the answer's destination is empty, and goes to the connected peer --; XNU and
+// the BSDs report the nameless address they give every unbound socket (sun_noname), refuse it named to a connected
+// socket (EISCONN), and report the same for the peer: it names the peer of a socket bound to no path itself. Red on
+// macOS alone: before the lot that refusal ended the object, and at round 5 the rule refused every nameless destination
+// -- every answer was dropped (review 4, m2; mutant U33).
+TEST(UdpDatagramOwnErrors, AServerOnOneEndOfASocketPairAnswersTheOther) {
+    int pair[2] = {-1, -1};
+    ASSERT_EQ(::socketpair(AF_UNIX, SOCK_DGRAM, 0, pair), 0) << "errno " << errno;
+    descriptors    raw;
+    const int      other = raw.add(pair[1]);
+    qb::io::socket generic(pair[0]);
+    qb::io::async::init();
+    {
+        Server server;
+        server.transport() = qb::io::udp::socket(std::move(generic));
+        server.start();
+        ASSERT_EQ(::send(other, "reply", 5, 0), 5);
+
+        char buffer[16] = {};
+        int  got        = 0;
+        EXPECT_TRUE(pump_until([&] {
+            if (qb::io::socket::handle_read_ready(other, 1ms) > 0)
+                got = static_cast<int>(::recv(other, buffer, sizeof(buffer), 0));
+            return got != 0 || server.dropped_writes() > 0 || server.disconnected_events > 0;
+        })) << "the pair's other end was neither answered nor its answer dropped";
+        EXPECT_EQ(got, 4) << "the server did not answer the other end of its socket pair";
+        EXPECT_EQ(std::string_view(buffer, 4), "pong");
+        EXPECT_EQ(server.dropped_writes(), 0u);
+        EXPECT_EQ(server.disconnected_events, 0u) << "the server ended, reason " << server.disconnect_reason;
+    }
+    qb::io::async::listener::current.clear();
+}
+
+// A datagram object connected to an AF_UNIX peer names it by its path whatever length that path was bound with, and
+// whatever length it is named with: the path is a C string, which is how the system resolves it. A server bound with
+// the whole of a sockaddr_un -- what a program that is not written with qb passes -- is the peer of a socket that
+// names it through `endpoint::as_un()`, and the other way round. macOS and the BSDs refuse a destination named to a
+// connected socket (EISCONN) and report the peer's address as bind() was passed it: compared with their lengths the
+// two addresses were two names, the datagram was not its peer's, and every one named to it was dropped (review 7,
+// m1). Red on macOS alone, on qb's macOS lane: Linux sends to the one named, and meets the same comparison only for
+// a peer that is full -- the padded shapes of the case that waits for it. Mutant U73.
+TEST(UdpDatagramOwnErrors, AConnectedAfUnixObjectNamesItsPeerWhateverLengthItsPathIsPassedWith) {
+    for (const path_length bound : {path_length::with_nul, path_length::whole_sockaddr, path_length::sun_len}) {
+        for (const path_length named : {path_length::with_nul, path_length::whole_sockaddr, path_length::sun_len}) {
+            SCOPED_TRACE(std::string("bound with ") + to_text(bound) + ", named with " + to_text(named));
+            unix_path   peer_path{"len-peer"};
+            descriptors raw;
+            const int   peer = raw.add(::socket(AF_UNIX, SOCK_DGRAM, 0));
+            ASSERT_GE(peer, 0) << "errno " << errno;
+            const qb::io::endpoint bound_at = unix_address(peer_path.path, bound);
+            ASSERT_EQ(::bind(peer, &bound_at.sa_, bound_at.len()), 0) << "errno " << errno;
+            qb::io::socket generic;
+            ASSERT_TRUE(generic.open(AF_UNIX, SOCK_DGRAM, 0));
+            ASSERT_EQ(generic.connect(bound_at), 0) << "errno " << errno;
+            qb::io::transport::udp object;
+            object.transport() = qb::io::udp::socket(std::move(generic));
+
+            const qb::io::endpoint named_at = unix_address(peer_path.path, named);
+            ASSERT_NE(object.publish_to(named_at, "sent", 4), nullptr);
+            const int ret   = object.write();
+            const int error = qb::io::socket::get_last_errno();
+            EXPECT_EQ(ret, 4) << "a datagram named to the object's own peer was not sent, error " << error;
+            EXPECT_EQ(object.dropped_writes(), 0u) << "a datagram named to the object's own peer was dropped";
+            char buffer[8] = {};
+            ASSERT_GT(qb::io::socket::handle_read_ready(peer, 1000ms), 0) << "the peer was sent nothing";
+            EXPECT_EQ(static_cast<int>(::recv(peer, buffer, sizeof(buffer), 0)), 4);
+            EXPECT_EQ(std::string_view(buffer, 4), "sent");
+        }
+    }
+}
+#endif
+
+#if (defined(__APPLE__) || defined(__FreeBSD__) || defined(__NetBSD__) || defined(__OpenBSD__) || defined(__DragonFly__)) \
+    && defined(QB_ENABLE_UDS) && QB__HAS_UDS
+// A socket pair's end BOUND to a path hears a third socket, which an unbound one never does; that third socket,
+// unbound, is as nameless as the pair's other end. The answer to it is refused (EISCONN, a destination named to a
+// connected socket) and must not go to the pair instead: a nameless destination names the peer only for a socket that
+// is bound to no path itself (review 4, m2). Dropped, counted, and the pair's other end reads nothing. macOS and the
+// BSDs only: on Linux a connected AF_UNIX datagram socket hears its peer alone -- the third socket's send is refused
+// (EPERM).
+TEST(UdpDatagramOwnErrors, ABoundEndOfASocketPairNeverAnswersItsPairForAThirdSocket) {
+    unix_path at{"pair-bound"};
+    int       pair[2] = {-1, -1};
+    ASSERT_EQ(::socketpair(AF_UNIX, SOCK_DGRAM, 0, pair), 0) << "errno " << errno;
+    descriptors            raw;
+    const int              other = raw.add(pair[1]);
+    qb::io::socket         generic(pair[0]);
+    const qb::io::endpoint name = at.endpoint();
+    ASSERT_EQ(::bind(generic.native_handle(), &name.sa_, name.len()), 0) << "errno " << errno;
+    const int third = raw.add(::socket(AF_UNIX, SOCK_DGRAM, 0));
+    ASSERT_GE(third, 0);
+    qb::io::async::init();
+    {
+        Server server;
+        server.transport() = qb::io::udp::socket(std::move(generic));
+        server.start();
+        ASSERT_EQ(::sendto(third, "reply", 5, 0, &name.sa_, name.len()), 5) << "errno " << errno;
+
+        ASSERT_TRUE(pump_until([&] { return !server.received.empty() || server.disconnected_events > 0; }))
+            << "the bound end never heard the third socket";
+        EXPECT_TRUE(pump_until([&] { return server.pendingWrite() == 0u || server.disconnected_events > 0; }, 2000ms));
+        EXPECT_EQ(server.disconnected_events, 0u) << "the server ended, reason " << server.disconnect_reason;
+        EXPECT_EQ(server.dropped_writes(), 1u) << "the answer to a third, unbound socket was not dropped";
+        EXPECT_LE(qb::io::socket::handle_read_ready(other, 200ms), 0) << "the answer to a third socket reached the pair's other end";
+    }
+    qb::io::async::listener::current.clear();
+}
+#endif
+
+#if defined(__APPLE__) && defined(QB_ENABLE_UDS) && QB__HAS_UDS
+// A sender no endpoint holds -- XNU binds an AF_UNIX path past sun_path, up to SOCK_MAXADDRLEN, reports its whole
+// length and copies what fits -- is never delivered. Cut to what an endpoint holds (round 5), its address named
+// whatever is bound at that prefix: two such senders were one identity, an answer went to a stranger, and nothing
+// NUL-terminated the path inside the endpoint. Its datagram is taken off the socket and dropped, counted, and neither
+// the source nor what is buffered moves; the next sender, of a path an endpoint holds, is delivered (review 4, d1;
+// mutant U32). Red before the lot: the source kept the length reported, past its storage (review 3, m1).
+TEST(UdpDatagramOwnErrors, ASenderAnEndpointCannotHoldIsDroppedNotDelivered) {
+    unix_path              at{"held-at"}, short_path{"held-short"}, long_path{"held-long", 150}; // past sun_path's 104
+    qb::io::transport::udp receiver;
+    ASSERT_EQ(receiver.transport().bind_un(at.path), 0);
+    qb::io::udp::socket held_sender;
+    ASSERT_EQ(held_sender.bind_un(short_path.path), 0);
+    descriptors raw;
+    const int   sender = raw.add(::socket(AF_UNIX, SOCK_DGRAM, 0));
+    ASSERT_GE(sender, 0);
+    alignas(sockaddr_un) unsigned char name[offsetof(sockaddr_un, sun_path) + 151] = {};
+    const auto                         length = static_cast<socklen_t>(offsetof(sockaddr_un, sun_path) + long_path.path.size() + 1);
+    name[0]                                   = static_cast<unsigned char>(length); // sun_len
+    name[1]                                   = AF_UNIX;
+    std::memcpy(name + offsetof(sockaddr_un, sun_path), long_path.path.data(), long_path.path.size());
+    if (::bind(sender, reinterpret_cast<const sockaddr *>(name), length) != 0) {
+        const int error = errno;
+        GTEST_SKIP() << "this system refused a path past sun_path (errno " << error << "): the case proves nothing here";
+    }
+    const qb::io::endpoint to = at.endpoint();
+
+    ASSERT_EQ(held_sender.write("first", 5, to), 5);
+    ASSERT_EQ(read_within(receiver), 5);
+    const qb::io::transport::udp::identity held = receiver.getSource();
+    receiver.flush(receiver.pendingRead());
+
+    ASSERT_EQ(::sendto(sender, "x", 1, 0, &to.sa_, to.len()), 1);
+    EXPECT_EQ(read_within(receiver), qb::io::ErrDatagramDropped) << "a sender no endpoint holds was delivered";
+    EXPECT_EQ(qb::io::socket::get_last_errno(), ENAMETOOLONG);
+    EXPECT_EQ(receiver.dropped_reads(), 1u);
+    EXPECT_EQ(receiver.pendingRead(), 0u) << "nothing of it is delivered";
+    EXPECT_TRUE(receiver.getSource() == held) << "the dropped datagram's sender became the source";
+    EXPECT_LE(receiver.getSource().len(), sizeof(sockaddr_un)) << "the source's length passed what an endpoint holds";
+
+    ASSERT_EQ(held_sender.write("next", 4, to), 4);
+    EXPECT_EQ(read_within(receiver), 4) << "the read goes on";
+    EXPECT_TRUE(receiver.getSource() == held) << "a delivered datagram's sender is the source";
+
+    // What getsockname() and getpeername() report of such a socket is not held either: an empty endpoint, ENAMETOOLONG
+    // -- and a plain read of its datagram empties its peer (review 5, m2: no case asked them).
+    qb::io::socket::set_last_errno(0);
+    EXPECT_EQ(qb::io::socket::local_endpoint(sender).len(), 0u) << "getsockname()'s address no endpoint holds was kept";
+    EXPECT_EQ(qb::io::socket::get_last_errno(), ENAMETOOLONG);
+    const int connected = raw.add(::socket(AF_UNIX, SOCK_DGRAM, 0));
+    ASSERT_GE(connected, 0);
+    ASSERT_EQ(::connect(connected, reinterpret_cast<const sockaddr *>(name), length), 0) << "errno " << errno;
+    qb::io::socket::set_last_errno(0);
+    EXPECT_EQ(qb::io::socket::peer_endpoint(connected).len(), 0u) << "getpeername()'s address no endpoint holds was kept";
+    EXPECT_EQ(qb::io::socket::get_last_errno(), ENAMETOOLONG);
+    unix_path           plain_at{"held-plain"};
+    qb::io::udp::socket plain;
+    ASSERT_EQ(plain.bind_un(plain_at.path), 0);
+    const qb::io::endpoint plain_to = plain_at.endpoint();
+    ASSERT_EQ(::sendto(sender, "y", 1, 0, &plain_to.sa_, plain_to.len()), 1);
+    ASSERT_GT(qb::io::socket::handle_read_ready(plain.native_handle(), 1000ms), 0);
+    char             octet = 0;
+    qb::io::endpoint peer  = to; // a peer the read must not leave
+    EXPECT_EQ(plain.read(&octet, 1, peer), -1) << "a plain read delivered a sender no endpoint holds";
+    EXPECT_EQ(qb::io::socket::get_last_errno(), ENAMETOOLONG);
+    EXPECT_EQ(peer.len(), 0u) << "a plain read left its peer holding an address";
+
+    // A path of 105 octets, bound with no NUL: XNU reports 107 octets, one past a sockaddr_un, the last of them its path's
+    // -- never a NUL the system appended: not held, dropped, never delivered under its first 104 octets (review 5, m2:
+    // the NUL test had no witness; mutant U38).
+    unix_path long105{"held-105", 105};
+    ASSERT_EQ(long105.path.size(), 105u);
+    const int sender105 = raw.add(::socket(AF_UNIX, SOCK_DGRAM, 0));
+    ASSERT_GE(sender105, 0);
+    alignas(sockaddr_un) unsigned char name105[offsetof(sockaddr_un, sun_path) + 105] = {};
+    const auto                         length105                                      = static_cast<socklen_t>(sizeof(name105));
+    name105[0] = static_cast<unsigned char>(length105); // sun_len, no NUL counted
+    name105[1] = AF_UNIX;
+    std::memcpy(name105 + offsetof(sockaddr_un, sun_path), long105.path.data(), 105);
+    if (::bind(sender105, reinterpret_cast<const sockaddr *>(name105), length105) == 0) {
+        ASSERT_EQ(::sendto(sender105, "z", 1, 0, &to.sa_, to.len()), 1);
+        EXPECT_EQ(read_within(receiver), qb::io::ErrDatagramDropped) << "a 105-octet path was delivered cut to 104";
+        EXPECT_EQ(receiver.dropped_reads(), 2u);
+        EXPECT_TRUE(receiver.getSource() == held) << "the dropped datagram's sender became the source";
+    } else {
+        ADD_FAILURE() << "this system refused a path of 105 octets (errno " << errno << "), where it bound one of 150";
+    }
+}
+#endif
+
+#if defined(__APPLE__) && defined(QB_ENABLE_UDS) && QB__HAS_UDS
+// An AF_UNIX peer that does not read, on macOS: XNU answers a datagram its receive buffer cannot take ENOBUFS (4096
+// octets by default, the datagram freed), and the sender stays writable: retried, the answer came back at once, for
+// ever, and the next peer was never answered. Dropped, counted, and the next peer answered (review 5: the ENOBUFS arm
+// had no witness; red before; mutant U43).
+TEST(UdpDatagramOwnErrors, AnAfUnixServerDropsTheAnswersAFullPeerRefusesOnMacOs) {
+    unix_path           server_path{"enobufs-srv"}, deaf_path{"enobufs-deaf"}, next_path{"enobufs-next"};
+    qb::io::udp::socket deaf, next;
+    ASSERT_EQ(deaf.bind_un(deaf_path.path), 0);
+    ASSERT_EQ(next.bind_un(next_path.path), 0);
+    qb::io::async::init();
+    {
+        Server server;
+        ASSERT_EQ(server.transport().bind_un(server_path.path), 0);
+        server.start();
+        const qb::io::endpoint to = server_path.endpoint();
+        for (std::size_t i = 0; i < 16; ++i) {
+            ASSERT_EQ(deaf.write("big1k", 5, to), 5);
+            ASSERT_TRUE(pump_until([&] {
+                return (server.received.size() > i && server.pendingWrite() == 0u) || server.disconnected_events > 0;
+            })) << "answer "
+                << i << " to the peer that does not read was neither sent nor dropped";
+        }
+        ASSERT_EQ(next.write("reply", 5, to), 5);
+        char             buffer[16] = {};
+        qb::io::endpoint from;
+        int              got = 0;
+        EXPECT_TRUE(pump_until(
+            [&] {
+                if (qb::io::socket::handle_read_ready(next.native_handle(), 1ms) > 0)
+                    got = next.read(buffer, sizeof(buffer), from);
+                return got != 0 || server.disconnected_events > 0;
+            },
+            2000ms))
+            << "the next peer was never answered";
+        EXPECT_EQ(got, 4);
+        EXPECT_GE(server.dropped_writes(), 1u) << "no answer to the peer that does not read was refused: the case proves nothing";
+        EXPECT_LT(server.dropped_writes(), 16u) << "every answer was refused: the peer's buffer took none";
+        EXPECT_EQ(server.disconnected_events, 0u) << "the server ended, reason " << server.disconnect_reason;
+    }
+    qb::io::async::listener::current.clear();
+}
+
+// A datagram object connected to an AF_UNIX peer whose queue is full, on macOS: dropped, counted, and the object goes
+// on -- never a wait. XNU refuses every send to that peer ENOBUFS while its write filter reports the socket writable:
+// measured on qb's macOS lane (2026-12-02, run 46975270465), a socket pair's end and a socket connected one way alike,
+// full after 7 datagrams of 512 octets, the filter fired ~40000 times in 200 ms and every send then was refused; once
+// the peer read one, the next send was taken. A wait for writability would spin a core: the wait for a connected peer
+// is Linux's alone (review 5, M2(b); round 7b, the measure turned into this assertion). Its datagrams go with no
+// destination, to the peer the socket is connected to -- the path that kept ENOBUFS as the socket's own and spun until
+// round 7c (red before; held by U43 and U47). The third shape is a socket BOUND to a path past sun_path before it
+// connects: its own address is one no endpoint holds, so its family is read from the system whole -- asked through
+// local_endpoint(), which answers no address for it, the socket was not an AF_UNIX one, and its peer's ENOBUFS was kept
+// and retried at a full core (review 6, m3: that mutant passed every case; U68).
+TEST(UdpDatagramOwnErrors, AnAfUnixObjectConnectedToAFullPeerDropsOnMacOsNeverSpins) {
+    enum class shape { pair, one_way, one_way_bound_past_sun_path };
+    for (const shape how : {shape::pair, shape::one_way, shape::one_way_bound_past_sun_path}) {
+        SCOPED_TRACE(how == shape::pair      ? "a socket pair's end"
+                     : how == shape::one_way ? "a socket connected one way"
+                                             : "a socket bound past sun_path, connected one way");
+        descriptors fds;
+        unix_path   peer_path{how == shape::pair ? "full-pair" : "full-peer"}, own_path{"full-own", 150}; // past sun_path's 104
+        int         ends[2] = {-1, -1};
+        if (how == shape::pair) {
+            ASSERT_EQ(::socketpair(AF_UNIX, SOCK_DGRAM, 0, ends), 0) << "errno " << errno;
+        } else {
+            ends[0] = ::socket(AF_UNIX, SOCK_DGRAM, 0);
+            ends[1] = ::socket(AF_UNIX, SOCK_DGRAM, 0);
+        }
+        qb::io::socket generic(ends[0]); // the object's end, owned from here on
+        const int      peer = fds.add(ends[1]);
+        ASSERT_TRUE(generic.is_open());
+        ASSERT_GE(peer, 0);
+        if (how != shape::pair) {
+            const qb::io::endpoint at = peer_path.endpoint();
+            ASSERT_EQ(::bind(peer, &at.sa_, at.len()), 0) << "errno " << errno;
+            if (how == shape::one_way_bound_past_sun_path) {
+                alignas(sockaddr_un) unsigned char name[offsetof(sockaddr_un, sun_path) + 151] = {};
+                const auto                         length = static_cast<socklen_t>(offsetof(sockaddr_un, sun_path) + own_path.path.size() + 1);
+                name[0]                                   = static_cast<unsigned char>(length); // sun_len
+                name[1]                                   = AF_UNIX;
+                std::memcpy(name + offsetof(sockaddr_un, sun_path), own_path.path.data(), own_path.path.size());
+                ASSERT_EQ(::bind(generic.native_handle(), reinterpret_cast<const sockaddr *>(name), length), 0)
+                    << "this system refused a path past sun_path, errno " << errno;
+                ASSERT_EQ(qb::io::socket::local_endpoint(generic.native_handle()).len(), 0u)
+                    << "an endpoint holds this socket's own address: the shape proves nothing";
+            }
+            ASSERT_EQ(generic.connect(at), 0) << "errno " << errno;
+        }
+        qb::io::async::init();
+        {
+            OutputOnly              writer;
+            qb::io::transport::udp &datagrams = writer; // its queue: publish() without a destination, the connected peer
+            writer.transport()                = qb::io::udp::socket(std::move(generic));
+            ASSERT_EQ(writer.transport().set_nonblocking(true), 0);
+            // filled with datagrams of the size of the ones asserted, 512 octets: XNU counts what a datagram takes
+            // of the peer's buffer -- a smaller one still fits where 512 octets were refused --, and a peer full of
+            // these reports its sender writable while it refuses it (the measure above); one full of tiny datagrams
+            // reports nothing
+            const std::string chunk(512, 'm'), held(512, 'h'), next(512, 'n');
+            int               sent = 0;
+            while (sent < 10000
+                   && ::send(writer.transport().native_handle(), chunk.data(), chunk.size(), 0) == static_cast<ssize_t>(chunk.size()))
+                ++sent;
+            ASSERT_EQ(errno, ENOBUFS) << "XNU refused the full peer otherwise, after " << sent << " datagrams: the case's premise moved";
+
+            ASSERT_NE(datagrams.publish(held.data(), held.size()), nullptr); // to its peer: no destination, the connected one
+            writer.start();
+            const std::size_t writes = writer.writes;
+            const auto        until  = steady::now() + 200ms;
+            while (steady::now() < until) {
+                qb::io::async::run(EVRUN_NOWAIT);
+                std::this_thread::sleep_for(1ms);
+            }
+            EXPECT_EQ(writer.dropped_writes(), 1u) << "the datagram to a full connected peer was not dropped";
+            EXPECT_LE(writer.writes - writes, 2u) << "the writer spun on a peer XNU reports writable while it refuses every send";
+            EXPECT_EQ(writer.pendingWrite(), 0u);
+            EXPECT_EQ(writer.disconnected_events, 0u);
+
+            char buffer[1024];
+            ASSERT_EQ(::recv(peer, buffer, sizeof(buffer), 0), static_cast<ssize_t>(chunk.size())); // the peer reads one
+            ASSERT_NE(datagrams.publish(next.data(), next.size()), nullptr);
+            writer.ready_to_write(); // the transport's publish queues it; the object is told to write, as its own publish would
+            EXPECT_TRUE(pump_until([&] { return writer.pendingWrite() == 0u || writer.disconnected_events > 0; }, 2000ms))
+                << "the object did not go on once its peer read";
+            std::vector<std::string> got;
+            for (ssize_t n; (n = ::recv(peer, buffer, sizeof(buffer), MSG_DONTWAIT)) >= 0;)
+                got.emplace_back(buffer, static_cast<std::size_t>(n));
+            ASSERT_FALSE(got.empty());
+            EXPECT_EQ(got.back(), next) << "the datagram sent once the peer read never arrived";
+            EXPECT_EQ(std::count(got.begin(), got.end(), held), 0) << "the dropped datagram arrived";
+            EXPECT_EQ(writer.dropped_writes(), 1u);
+            EXPECT_EQ(writer.disconnected_events, 0u);
+        }
+        qb::io::async::listener::current.clear();
+    }
+}
+#endif
+
+#if defined(__linux__) && defined(QB_ENABLE_UDS) && QB__HAS_UDS
+// Linux reports an AF_UNIX address one octet longer than a sockaddr_un for a socket bound with the whole of sun_path --
+// 108 octets, none of them a NUL: the NUL it appends past the structure (unix(7), BUGS). Held at that length, the
+// address is one the system itself refuses (EINVAL: longer than a sockaddr_un) -- the answer to such a sender ended the
+// server before the lot --, and the endpoint's hash and equality read an octet past the address. Cut by that one NUL
+// the path is whole: the sender is answered, and what getsockname() and getpeername() report of its socket is held the
+// same (review 4, m1: the cut had no Linux witness; mutant U31).
+TEST(UdpDatagramOwnErrors, ASenderBoundToTheWholeOfSunPathIsHeldWholeAndAnswered) {
+    unix_path server_path{"whole-srv"}, whole{"whole", sizeof(sockaddr_un::sun_path)};
+    ASSERT_EQ(whole.path.size(), sizeof(sockaddr_un::sun_path));
+    sockaddr_un name{};
+    name.sun_family = AF_UNIX;
+    std::memcpy(name.sun_path, whole.path.data(), sizeof(name.sun_path)); // the whole of sun_path: no NUL
+    descriptors raw;
+    const int   sender = raw.add(::socket(AF_UNIX, SOCK_DGRAM, 0));
+    ASSERT_GE(sender, 0);
+    ASSERT_EQ(::bind(sender, reinterpret_cast<const sockaddr *>(&name), sizeof(name)), 0) << "errno " << errno;
+
+    const qb::io::endpoint local = qb::io::socket::local_endpoint(sender);
+    EXPECT_EQ(local.af(), AF_UNIX) << "getsockname()'s answer was not held";
+    EXPECT_LE(local.len(), sizeof(sockaddr_un)) << "the local address's length passed what an endpoint holds";
+    EXPECT_EQ(std::string_view(local.un_.sun_path, sizeof(local.un_.sun_path)), whole.path);
+
+    const int connected = raw.add(::socket(AF_UNIX, SOCK_DGRAM, 0));
+    ASSERT_GE(connected, 0);
+    ASSERT_EQ(::connect(connected, reinterpret_cast<const sockaddr *>(&name), sizeof(name)), 0) << "errno " << errno;
+    const qb::io::endpoint peer = qb::io::socket::peer_endpoint(connected);
+    EXPECT_EQ(peer.af(), AF_UNIX) << "getpeername()'s answer was not held";
+    EXPECT_LE(peer.len(), sizeof(sockaddr_un)) << "the peer address's length passed what an endpoint holds";
+    EXPECT_EQ(std::string_view(peer.un_.sun_path, sizeof(peer.un_.sun_path)), whole.path);
+
+    qb::io::async::init();
+    {
+        Server server;
+        ASSERT_EQ(server.transport().bind_un(server_path.path), 0);
+        server.start();
+        const qb::io::endpoint to = server_path.endpoint();
+        ASSERT_EQ(::sendto(sender, "reply", 5, 0, &to.sa_, to.len()), 5);
+
+        char buffer[16] = {};
+        int  got        = 0;
+        EXPECT_TRUE(pump_until([&] {
+            if (qb::io::socket::handle_read_ready(sender, 1ms) > 0)
+                got = static_cast<int>(::recv(sender, buffer, sizeof(buffer), 0));
+            return got != 0 || server.dropped_writes() > 0 || server.disconnected_events > 0;
+        })) << "the sender was neither answered nor its answer dropped";
+        EXPECT_EQ(got, 4) << "the answer to a sender bound to the whole of sun_path never came";
+        EXPECT_EQ(std::string_view(buffer, 4), "pong");
+        EXPECT_EQ(server.dropped_writes(), 0u) << "the answer was refused: its destination's length is none the system takes";
+        EXPECT_EQ(server.disconnected_events, 0u) << "the server ended, reason " << server.disconnect_reason;
+        EXPECT_LE(server.getSource().len(), sizeof(sockaddr_un)) << "the source's length passed what an endpoint holds";
+        EXPECT_EQ(std::string_view(server.getSource().un_.sun_path, sizeof(sockaddr_un::sun_path)), whole.path);
+    }
+    qb::io::async::listener::current.clear();
+}
+#endif
+
+#if defined(__linux__) && defined(QB_ENABLE_UDS) && QB__HAS_UDS
+// Past the largest UDP payload -- only an AF_UNIX datagram can be (macOS caps one at 2048 octets by default) -- a
+// datagram is dropped, never delivered truncated, and the source stays the last delivered one's; one of the largest UDP
+// payload is read whole. Red before: both were delivered as 65507 octets, as if whole.
+TEST(UdpDatagramOwnErrors, ADatagramPastTheLargestUdpPayloadIsDroppedNotTruncated) {
+    unix_path              at{"past-the-largest"}, a_path{"past-a"}, b_path{"past-b"};
+    qb::io::transport::udp receiver;
+    ASSERT_EQ(receiver.transport().bind_un(at.path), 0);
+    ASSERT_EQ(receiver.transport().set_buffer_size(1u << 20), 0);
+    qb::io::udp::socket a, b;
+    ASSERT_EQ(a.bind_un(a_path.path), 0);
+    ASSERT_EQ(b.bind_un(b_path.path), 0);
+    ASSERT_EQ(b.set_buffer_size(1u << 20), 0);
+
+    ASSERT_EQ(a.write("first", 5, at.endpoint()), 5);
+    ASSERT_EQ(read_within(receiver), 5);
+    const qb::io::transport::udp::identity a_identity = receiver.getSource();
+    receiver.flush(receiver.pendingRead());
+
+    const auto longest = pattern(qb::io::udp::socket::MaxReceivedDatagramSize + 1u);
+    ASSERT_EQ(b.write(longest.data(), longest.size(), at.endpoint()), static_cast<int>(longest.size()));
+    EXPECT_EQ(read_within(receiver), qb::io::ErrDatagramDropped) << "a datagram past the largest UDP payload must be dropped";
+    EXPECT_EQ(qb::io::socket::get_last_errno(), EMSGSIZE);
+    EXPECT_EQ(receiver.pendingRead(), 0u) << "nothing of it is delivered";
+    EXPECT_TRUE(receiver.getSource() == a_identity) << "the dropped datagram's sender became the source";
+
+    const auto largest = pattern(qb::io::udp::socket::MaxReceivedDatagramSize);
+    ASSERT_EQ(b.write(largest.data(), largest.size(), at.endpoint()), static_cast<int>(largest.size()));
+    ASSERT_EQ(read_within(receiver), static_cast<int>(largest.size())) << "the largest UDP payload is read whole";
+    EXPECT_EQ(std::string_view(receiver.in().begin(), receiver.pendingRead()), largest);
+    EXPECT_FALSE(receiver.getSource() == a_identity) << "a delivered datagram's sender is the source";
+}
+#endif
+
+#ifdef _WIN32
+// What Windows reports of one datagram on a socket that reports it -- here the ICMP port unreachable of an earlier send,
+// WSAECONNRESET -- is that datagram's: the read drops it, and the next datagram is read. Red before: the read failed with
+// WSAECONNRESET, which the async components took for the socket's end.
+TEST(UdpDatagramOwnErrors, AnIcmpReportOfAnEarlierSendIsDroppedNotTheSocketsEnd) {
+    qb::io::transport::udp receiver;
+    ASSERT_NO_FATAL_FAILURE(open_receiver(receiver));
+    ASSERT_NO_FATAL_FAILURE(report_port_unreachable(receiver.transport().native_handle()));
+    const auto closed = closed_port_v4();
+    ASSERT_NE(closed, 0);
+
+    ASSERT_EQ(receiver.transport().write("lost", 4, qb::io::endpoint().as_in("127.0.0.1", closed)), 4);
+    const int first = read_within(receiver);
+    if (first == kNeverReady)
+        GTEST_SKIP() << "Windows sent no port unreachable for a closed loopback port: the case proves nothing here";
+    EXPECT_EQ(first, qb::io::ErrDatagramDropped) << "the port unreachable is the earlier datagram's, not the socket's";
+    EXPECT_EQ(receiver.dropped_reads(), 1u);
+
+    qb::io::udp::socket sender;
+    ASSERT_NO_FATAL_FAILURE(open_sender(sender, AF_INET));
+    ASSERT_EQ(sender.write("next", 4, loopback_of(receiver)), 4);
+    EXPECT_EQ(read_within(receiver), 4) << "the read goes on";
+}
+
+// A `udp::socket` made from a generic socket gets what init() gives one: no ICMP report. A socket that reports them gets
+// its port unreachable within the window first -- else the case proves nothing on this host and is skipped. Red before:
+// the conversion left SIO_UDP_CONNRESET on, and the read failed with WSAECONNRESET.
+TEST(UdpDatagramOwnErrors, AUdpSocketMadeFromAGenericSocketReportsNoPortUnreachable) {
+    const auto closed = closed_port_v4();
+    ASSERT_NE(closed, 0);
+    const auto to = qb::io::endpoint().as_in("127.0.0.1", closed);
+    {
+        qb::io::udp::socket reporting;
+        ASSERT_TRUE(reporting.init());
+        ASSERT_EQ(reporting.bind_v4(0, "127.0.0.1"), 0);
+        ASSERT_NO_FATAL_FAILURE(report_port_unreachable(reporting.native_handle()));
+        ASSERT_EQ(reporting.write("lost", 4, to), 4);
+        if (qb::io::socket::handle_read_ready(reporting.native_handle(), 500ms) <= 0)
+            GTEST_SKIP() << "no port unreachable came back within 500 ms on this host: the window proves nothing";
+    }
+    for (const bool assigned : {false, true}) {
+        SCOPED_TRACE(assigned ? "converting assignment" : "converting constructor");
+        qb::io::socket generic;
+        ASSERT_TRUE(generic.open(AF_INET, SOCK_DGRAM, 0));
+        qb::io::udp::socket socket;
+        if (assigned)
+            socket = std::move(generic);
+        else
+            socket = qb::io::udp::socket(std::move(generic));
+        ASSERT_EQ(socket.bind_v4(0, "127.0.0.1"), 0);
+        ASSERT_EQ(socket.write("lost", 4, to), 4);
+        if (qb::io::socket::handle_read_ready(socket.native_handle(), 500ms) > 0) {
+            char             buffer[16];
+            qb::io::endpoint peer;
+            EXPECT_LT(socket.read(buffer, sizeof(buffer), peer), 0);
+            EXPECT_NE(qb::io::socket::get_last_errno(), WSAECONNRESET) << "the converted socket reported the closed port";
+        }
+    }
+}
+#endif
+
+// ---- the async components: one datagram never ends the object -------------------------------------------------------
+
+// A datagram longer than the cap is dropped and the server goes on: the next one is handed over. Red before: the server
+// ended (buffer_overflow) at the first.
+TEST(UdpDatagramOwnErrors, AServerGoesOnAfterADatagramLongerThanItsCap) {
+    qb::io::async::init();
+    {
+        Server server;
+        ASSERT_EQ(server.transport().bind_v4(0, "127.0.0.1"), 0);
+        server.set_max_read_buffer_size(64);
+        server.start();
+        const qb::io::endpoint to = qb::io::endpoint().as_in("127.0.0.1", server.transport().local_endpoint().port());
+
+        qb::io::udp::socket peer;
+        ASSERT_NO_FATAL_FAILURE(open_sender(peer, AF_INET));
+        const auto too_long = pattern(200);
+        ASSERT_EQ(peer.write(too_long.data(), too_long.size(), to), 200);
+        ASSERT_EQ(peer.write("ok", 2, to), 2);
+
+        EXPECT_TRUE(pump_until([&] { return !server.received.empty() || server.disconnected_events > 0; }));
+        EXPECT_EQ(server.disconnected_events, 0u) << "the server ended on one datagram, reason " << server.disconnect_reason;
+        EXPECT_EQ(server.received, std::vector<std::string>{"ok"});
+        EXPECT_EQ(server.dropped_reads(), 1u);
+        EXPECT_EQ(server.bytes_read(), 2u) << "a dropped datagram was counted as read -- (size_t)-3 octets";
+    }
+    qb::io::async::listener::current.clear();
+}
+
+// A run of datagrams the server drops does not hold its answers back: a dispatch whose read dropped one is served, and
+// its write half runs. Red before: the server ended at the first; on the fix's first round, a dispatch that dropped its
+// datagram returned before writing, and the answer waited for the run to end.
+TEST(UdpDatagramOwnErrors, AServerAnswersWhileItDropsARunOfDatagrams) {
+    qb::io::async::init();
+    {
+        Server server;
+        ASSERT_EQ(server.transport().bind_v4(0, "127.0.0.1"), 0);
+        server.set_max_read_buffer_size(64);
+        server.start();
+        const qb::io::endpoint to = qb::io::endpoint().as_in("127.0.0.1", server.transport().local_endpoint().port());
+
+        qb::io::udp::socket flood;
+        ASSERT_NO_FATAL_FAILURE(open_sender(flood, AF_INET));
+        const auto too_long = pattern(200);
+        for (int i = 0; i < 50; ++i)
+            ASSERT_EQ(flood.write(too_long.data(), too_long.size(), to), 200);
+        qb::io::transport::udp peer;
+        ASSERT_NO_FATAL_FAILURE(open_receiver(peer));
+        // The run is queued at the server before its answer is: the verdict watches the server's own write queue, never
+        // when the loopback delivers the answer (review 3, m4: the peer's readiness raced the run on macOS and Windows).
+        ASSERT_GT(qb::io::socket::handle_read_ready(server.transport().native_handle(), std::chrono::seconds(1)), 0)
+            << "the run never reached the server";
+        ASSERT_NE(server.publish_to(loopback_of(peer), "late", 4), nullptr);
+        server.ready_to_write();
+
+        const auto deadline = steady::now() + 5s;
+        while (server.pendingWrite() != 0u && server.dropped_reads() < 50u && server.disconnected_events == 0 && steady::now() < deadline)
+            qb::io::async::run(EVRUN_ONCE | EVRUN_NOWAIT);
+        EXPECT_EQ(server.pendingWrite(), 0u) << "the answer never left";
+        EXPECT_LT(server.dropped_reads(), 50u) << "the answer waited for the whole run of datagrams the server dropped";
+        EXPECT_EQ(read_within(peer, 1000ms), 4);
+        EXPECT_GE(server.dropped_reads(), 1u) << "the server read none of the run: the case proves nothing";
+        EXPECT_EQ(server.disconnected_events, 0u) << "the server ended, reason " << server.disconnect_reason;
+    }
+    qb::io::async::listener::current.clear();
+}
+
+// An IPv6 datagram of the largest UDP payload is handed over whole. Red before: Linux and macOS handed 65507 octets of
+// it; Windows ended the server (WSAEMSGSIZE).
+TEST(UdpDatagramOwnErrors, AServerHandsOverAnIpv6DatagramOfTheLargestUdpPayloadWhole) {
+    if (!ipv6_loopback_available())
+        GTEST_SKIP() << "IPv6 loopback (::1) is not available on this host";
+    qb::io::async::init();
+    {
+        Server server;
+        ASSERT_TRUE(server.transport().init(AF_INET6));
+        ASSERT_EQ(server.transport().bind_v6(0, "::1"), 0);
+        ASSERT_EQ(server.transport().set_buffer_size(1u << 20), 0);
+        server.start();
+        const qb::io::endpoint to = qb::io::endpoint().as_in("::1", server.transport().local_endpoint().port());
+
+        qb::io::udp::socket peer;
+        ASSERT_NO_FATAL_FAILURE(open_sender(peer, AF_INET6));
+        const auto largest = pattern(qb::io::udp::socket::MaxReceivedDatagramSize);
+        if (peer.write(largest.data(), largest.size(), to) != static_cast<int>(largest.size()))
+            GTEST_SKIP() << "this host sends no 65527-octet IPv6 datagram (error " << qb::io::socket::get_last_errno() << ")";
+        ASSERT_EQ(peer.write("ok", 2, to), 2);
+
+        EXPECT_TRUE(pump_until([&] { return server.received.size() >= 2u || server.disconnected_events > 0; }));
+        EXPECT_EQ(server.disconnected_events, 0u) << "the server ended, reason " << server.disconnect_reason;
+        ASSERT_EQ(server.received.size(), 2u);
+        EXPECT_EQ(server.received[0].size(), largest.size());
+        EXPECT_TRUE(server.received[0] == largest) << "the datagram was not handed over whole";
+        EXPECT_EQ(server.received[1], "ok");
+    }
+    qb::io::async::listener::current.clear();
+}
+
+// Sends their destinations refuse drop each datagram, counted, and the next one leaves: another family than the socket's
+// (EAFNOSUPPORT on Linux, EHOSTUNREACH on macOS; WSAEAFNOSUPPORT or WSAEFAULT on Windows), a port 0 (EINVAL on Linux --
+// a port a spoofed sender's datagram makes the reply target; macOS and Winsock send it), a broadcast the socket may not
+// send (EACCES on Linux, and on macOS through an interface that broadcasts), a destination never set (EDESTADDRREQ on
+// Linux and macOS). Red before: the server ended at the first, and the last never left.
+TEST(UdpDatagramOwnErrors, AServerGoesOnAfterSendsTheirDestinationsRefuse) {
+    a_server_goes_on_after_sends_their_destinations_refuse(false);
+}
+
+// The same for a server bound to every address -- what `bind_v4(port)` binds by default, and where a system may answer
+// otherwise: macOS chooses such a socket's source before it sends, and refuses another family (EINVAL) and a port 0
+// (EADDRNOTAVAIL) there (measured, as the loopback binding's). Linux and Windows are asserted as for the loopback binding.
+TEST(UdpDatagramOwnErrors, AServerBoundToEveryAddressGoesOnAfterSendsTheirDestinationsRefuse) {
+    a_server_goes_on_after_sends_their_destinations_refuse(true);
+}
+
+// A read-only datagram object (`async::input` on `transport::udp`) goes on after a datagram longer than its cap. Red
+// before: it ended at the first.
+TEST(UdpDatagramOwnErrors, AnInputOnlyDatagramObjectGoesOnAfterADatagramLongerThanItsCap) {
+    qb::io::async::init();
+    {
+        InputOnly reader;
+        ASSERT_EQ(reader.transport().bind_v4(0, "127.0.0.1"), 0);
+        reader.set_max_read_buffer_size(64);
+        reader.start();
+        const qb::io::endpoint to = qb::io::endpoint().as_in("127.0.0.1", reader.transport().local_endpoint().port());
+
+        qb::io::udp::socket peer;
+        ASSERT_NO_FATAL_FAILURE(open_sender(peer, AF_INET));
+        const auto too_long = pattern(200);
+        ASSERT_EQ(peer.write(too_long.data(), too_long.size(), to), 200);
+        ASSERT_EQ(peer.write("ok", 2, to), 2);
+
+        EXPECT_TRUE(pump_until([&] { return !reader.received.empty() || reader.disconnected_events > 0; }));
+        EXPECT_EQ(reader.disconnected_events, 0u) << "the reader ended on one datagram";
+        EXPECT_EQ(reader.received, std::vector<std::string>{"ok"});
+        EXPECT_EQ(reader.bytes_read(), 2u) << "a dropped datagram was counted as read -- (size_t)-3 octets";
+    }
+    qb::io::async::listener::current.clear();
+}
+
+// A write-only datagram object (`async::output` on `transport::udp`) goes on after a send its destination refuses. Red
+// before: it ended at the first, and the second never left.
+TEST(UdpDatagramOwnErrors, AnOutputOnlyDatagramObjectGoesOnAfterASendItsDestinationRefuses) {
+    qb::io::async::init();
+    {
+        qb::io::transport::udp client;
+        ASSERT_NO_FATAL_FAILURE(open_receiver(client));
+
+        OutputOnly writer;
+        ASSERT_TRUE(writer.transport().init());
+        ASSERT_NE(writer.publish_to(qb::io::endpoint().as_in("::1", 9), "refused", 7), nullptr);
+        ASSERT_NE(writer.publish_to(loopback_of(client), "left", 4), nullptr);
+        writer.start();
+
+        EXPECT_TRUE(pump_until([&] { return writer.pendingWrite() == 0u || writer.disconnected_events > 0; }));
+        EXPECT_EQ(writer.disconnected_events, 0u) << "the writer ended on one refused send";
+        EXPECT_EQ(writer.dropped_writes(), 1u);
+        EXPECT_EQ(read_within(client, 1000ms), 4) << "the datagram after the refused one never left";
+    }
+    qb::io::async::listener::current.clear();
+}
+
+// An IP datagram object still writes one datagram a pass: only a head named to an AF_UNIX destination writes on (review
+// 5, M1) -- an IP socket's writability comes back at every pass (held by mutant U42: every family written on).
+TEST(UdpDatagramOwnErrors, AnIpDatagramObjectStillWritesOneDatagramAPass) {
+    qb::io::async::init();
+    {
+        qb::io::transport::udp client;
+        ASSERT_NO_FATAL_FAILURE(open_receiver(client));
+        OutputOnly writer;
+        ASSERT_TRUE(writer.transport().init());
+        for (char const *word : {"one", "two", "six"})
+            ASSERT_NE(writer.publish_to(loopback_of(client), word, 3), nullptr);
+        writer.start();
+        for (int pass = 0; pass < 100 && writer.writes == 0u; ++pass)
+            qb::io::async::run(EVRUN_NOWAIT);
+        EXPECT_EQ(writer.writes, 1u) << "a pass wrote more than one datagram of an IP object";
+        EXPECT_TRUE(pump_until([&] { return writer.pendingWrite() == 0u || writer.disconnected_events > 0; }));
+        EXPECT_EQ(writer.writes, 3u);
+        EXPECT_EQ(writer.disconnected_events, 0u);
+    }
+    qb::io::async::listener::current.clear();
+}
+
+#ifdef _WIN32
+// The ICMP report of a server's own answer to a closed port, on a socket that reports it, is dropped as the earlier
+// datagram's, and the server reads on. Red before: its read failed with WSAECONNRESET, and the server ended.
+TEST(UdpDatagramOwnErrors, AServerGoesOnAfterAnIcmpReportOfItsOwnAnswer) {
+    qb::io::async::init();
+    {
+        Server server;
+        ASSERT_EQ(server.transport().bind_v4(0, "127.0.0.1"), 0);
+        ASSERT_NO_FATAL_FAILURE(report_port_unreachable(server.transport().native_handle()));
+        server.start();
+        const auto closed = closed_port_v4();
+        ASSERT_NE(closed, 0);
+        ASSERT_NE(server.publish_to(qb::io::endpoint().as_in("127.0.0.1", closed), "lost", 4), nullptr);
+        server.ready_to_write();
+        if (!pump_until([&] { return server.dropped_reads() > 0u || server.disconnected_events > 0; }, 2000ms))
+            GTEST_SKIP() << "Windows reported no port unreachable: the case proves nothing here";
+
+        qb::io::udp::socket peer;
+        ASSERT_NO_FATAL_FAILURE(open_sender(peer, AF_INET));
+        ASSERT_EQ(peer.write("ok", 2, qb::io::endpoint().as_in("127.0.0.1", server.transport().local_endpoint().port())), 2);
+        EXPECT_TRUE(pump_until([&] { return !server.received.empty() || server.disconnected_events > 0; }));
+        EXPECT_EQ(server.disconnected_events, 0u) << "the server ended on the report of its own answer";
+        EXPECT_EQ(server.received, std::vector<std::string>{"ok"});
+    }
+    qb::io::async::listener::current.clear();
+}
+#endif
+
+#if defined(__linux__) && defined(QB_ENABLE_UDS) && QB__HAS_UDS
+// An AF_UNIX server's answers its peers refuse -- an unnamed sender's (ENOTCONN: Linux reports an unbound sender with
+// no address), the empty one of a reply target never set (ENOTCONN), a path gone (ENOENT), a path through a file
+// (ENOTDIR), a symlink loop (ELOOP), a socket closed (ECONNREFUSED), a stream listener's (EPROTOTYPE), a datagram past
+// the socket's buffer (EMSGSIZE) -- each drop one datagram, counted, and the server answers the next. Red before: the
+// first refusal ended the server.
+TEST(UdpDatagramOwnErrors, AnAfUnixServerGoesOnAfterAnswersItsPeersRefuse) {
+    unix_path server_path{"srv"}, gone{"gone"}, file{"file"}, loop_a{"loop-a"}, loop_b{"loop-b"}, closed{"closed"}, stream{"stream"},
+        named{"named"};
+    {
+        std::ofstream{file.path} << "x";
+    }
+    std::filesystem::create_symlink(loop_b.path, loop_a.path);
+    std::filesystem::create_symlink(loop_a.path, loop_b.path);
+    {
+        qb::io::udp::socket s;
+        ASSERT_EQ(s.bind_un(closed.path), 0); // its path stays, no socket behind it
+    }
+    const int listener = ::socket(AF_UNIX, SOCK_STREAM, 0);
+    ASSERT_GE(listener, 0);
+    sockaddr_un address{};
+    address.sun_family = AF_UNIX;
+    std::strncpy(address.sun_path, stream.path.c_str(), sizeof(address.sun_path) - 1);
+    ASSERT_EQ(::bind(listener, reinterpret_cast<sockaddr *>(&address), sizeof(address)), 0);
+    ASSERT_EQ(::listen(listener, 1), 0);
+
+    qb::io::async::init();
+    {
+        Server server;
+        ASSERT_EQ(server.transport().bind_un(server_path.path), 0);
+        server.start();
+        std::size_t refused = 0;
+        const auto  check   = [&](char const *what) {
+            ++refused;
+            EXPECT_TRUE(pump_until([&] { return server.dropped_writes() >= refused || server.disconnected_events > 0; }, 2000ms))
+                << what << ": the answer was neither refused nor sent";
+            EXPECT_EQ(server.disconnected_events, 0u) << what << ": the server ended, reason " << server.disconnect_reason;
+            EXPECT_EQ(server.dropped_writes(), refused) << what;
+        };
+
+        {
+            qb::io::udp::socket unnamed;
+            ASSERT_TRUE(unnamed.init(AF_UNIX));
+            ASSERT_EQ(unnamed.write("reply", 5, server_path.endpoint()), 5);
+            ASSERT_TRUE(pump_until([&] { return !server.received.empty() || server.disconnected_events > 0; }));
+            check("an unnamed sender");
+        }
+        const auto refuse = [&](qb::io::endpoint const &to, std::size_t size, char const *what) {
+            ASSERT_NE(server.publish_to(to, std::string(size, 'r').data(), size), nullptr) << what;
+            server.ready_to_write();
+            check(what);
+        };
+        refuse(qb::io::endpoint{}, 1, "a reply target never set");
+        refuse(gone.endpoint(), 1, "a path gone");
+        refuse(qb::io::endpoint().as_un((file.path + "/x").c_str()), 1, "a path through a file");
+        refuse(loop_a.endpoint(), 1, "a symlink loop");
+        refuse(closed.endpoint(), 1, "a socket closed");
+        refuse(stream.endpoint(), 1, "a stream listener");
+
+        qb::io::udp::socket peer;
+        ASSERT_EQ(peer.bind_un(named.path), 0);
+        ASSERT_EQ(server.transport().set_buffer_size(4096), 0); // an AF_UNIX datagram fits the sender's buffer, or EMSGSIZE
+        refuse(named.endpoint(), 16384, "a datagram past the socket's buffer");
+        ASSERT_EQ(server.transport().set_buffer_size(1u << 20), 0);
+
+        // The next peer that asks is answered.
+        ASSERT_EQ(peer.write("reply", 5, server_path.endpoint()), 5);
+        char             buffer[16] = {};
+        qb::io::endpoint from;
+        int              got = 0;
+        EXPECT_TRUE(pump_until([&] {
+            if (qb::io::socket::handle_read_ready(peer.native_handle(), 1ms) > 0)
+                got = peer.read(buffer, sizeof(buffer), from);
+            return got != 0 || server.disconnected_events > 0;
+        }));
+        EXPECT_EQ(got, 4) << "the server did not answer the next peer";
+        EXPECT_EQ(std::string_view(buffer, 4), "pong");
+        EXPECT_EQ(server.dropped_writes(), 8u);
+        EXPECT_EQ(server.disconnected_events, 0u);
+    }
+    ::close(listener);
+    qb::io::async::listener::current.clear();
+}
+
+// An AF_UNIX peer that does not read. Linux refuses a datagram to a destination whose queue is full with a would-block,
+// and the sender stays writable -- its own buffer has room --: the answer was retried at once, for ever, and every
+// answer queued behind it waited. That refusal concerns its destination alone: the answer is dropped, counted, and the
+// next peer is answered. The peer's queue is filled here by other sockets, a few datagrams each -- few enough that a
+// refusal is the destination's queue, never the filler's own buffer --, until one is refused: whatever the host's
+// net.unix.max_dgram_qlen, every answer to that peer is then refused, and none sits charged to the server's own buffer.
+// Red before: the answer to the next peer never left (review 4, outside the lot; mutant U36).
+TEST(UdpDatagramOwnErrors, AnAfUnixServerDropsItsAnswersToAPeerThatDoesNotRead) {
+    constexpr std::size_t kMostQueued = 4098; // past it the host's queue is one this case does not fill
+    constexpr std::size_t kAsked      = 16;
+    unix_path             server_path{"deaf-srv"}, deaf_path{"deaf"}, next_path{"deaf-next"};
+    qb::io::udp::socket   deaf, next;
+    ASSERT_EQ(deaf.bind_un(deaf_path.path), 0);
+    ASSERT_EQ(next.bind_un(next_path.path), 0);
+
+    const qb::io::endpoint deaf_at = deaf_path.endpoint();
+    descriptors            fillers;
+    bool                   full = false;
+    ASSERT_NO_FATAL_FAILURE(fill_queue_of(deaf_at, fillers, full, kMostQueued));
+    if (!full)
+        GTEST_SKIP() << "this host queues more than " << kMostQueued << " datagrams at an AF_UNIX socket (net.unix.max_dgram_qlen)";
+
+    qb::io::async::init();
+    {
+        Server server;
+        ASSERT_EQ(server.transport().bind_un(server_path.path), 0);
+        server.start();
+        const qb::io::endpoint to = server_path.endpoint();
+        for (std::size_t i = 0; i < kAsked; ++i) {
+            ASSERT_EQ(deaf.write("reply", 5, to), 5);
+            ASSERT_TRUE(pump_until([&] { return server.received.size() > i || server.disconnected_events > 0; }));
+        }
+        ASSERT_EQ(next.write("reply", 5, to), 5);
+
+        char             buffer[16] = {};
+        qb::io::endpoint from;
+        int              got = 0;
+        EXPECT_TRUE(pump_until(
+            [&] {
+                if (qb::io::socket::handle_read_ready(next.native_handle(), 1ms) > 0)
+                    got = next.read(buffer, sizeof(buffer), from);
+                return got != 0 || server.disconnected_events > 0;
+            },
+            2000ms))
+            << "the answer to the next peer never left: it waited behind the answers to the peer that does not read";
+        EXPECT_EQ(got, 4);
+        EXPECT_EQ(std::string_view(buffer, 4), "pong");
+        EXPECT_EQ(server.dropped_writes(), kAsked) << "an answer to a peer that does not read is dropped, each one";
+        EXPECT_EQ(server.disconnected_events, 0u) << "the server ended, reason " << server.disconnect_reason;
+        EXPECT_LE(server.writes, 3 * kAsked) << "the server's writes spun on the peer that does not read";
+
+        // One more, written alone: dropped, and the send's own error left (review 5, d6 of the study's case 6).
+        ASSERT_NE(server.publish_to(deaf_at, "late", 4), nullptr);
+        EXPECT_EQ(server.write(), qb::io::ErrDatagramDropped);
+        EXPECT_TRUE(qb::io::socket::get_last_errno() == EAGAIN || qb::io::socket::get_last_errno() == EWOULDBLOCK)
+            << "the send's error was not left as the send's: errno " << qb::io::socket::get_last_errno();
+    }
+    qb::io::async::listener::current.clear();
+}
+
+// An AF_UNIX server reported unwritable -- what its peers have not read charged past a quarter of its send buffer, its
+// sends still succeeding -- still drops its answers to a peer whose queue is full, and answers the next peer. Linux
+// answers a full destination with a would-block as it answers the socket's own buffer full: told apart by writability,
+// those answers were kept for a writability that never came, and the next peer was never answered (review 5, M1; red
+// before the lot and at round 6).
+TEST(UdpDatagramOwnErrors, AnAfUnixServerReportedUnwritableStillDropsTheAnswersAFullPeerRefuses) {
+    constexpr std::size_t kAsked = 16;
+    unix_path             server_path{"band-srv"}, deaf_path{"band-deaf"}, next_path{"band-next"};
+    qb::io::udp::socket   deaf, next;
+    ASSERT_EQ(deaf.bind_un(deaf_path.path), 0);
+    ASSERT_EQ(next.bind_un(next_path.path), 0);
+    descriptors fillers;
+    bool        full = false;
+    ASSERT_NO_FATAL_FAILURE(fill_queue_of(deaf_path.endpoint(), fillers, full));
+    if (!full)
+        GTEST_SKIP() << "this host queues more datagrams at an AF_UNIX socket than this case fills (net.unix.max_dgram_qlen)";
+    qb::io::async::init();
+    {
+        Server server;
+        ASSERT_EQ(server.transport().bind_un(server_path.path), 0);
+        ASSERT_EQ(server.transport().set_buffer_size(65536), 0); // a quarter a few 4 KiB answers pass
+        server.start();
+        const qb::io::endpoint to = server_path.endpoint();
+        holders                held{"band-hold"};
+        ASSERT_NO_FATAL_FAILURE(held.charge(server, to));
+        const int fd = server.transport().native_handle();
+        ASSERT_FALSE(reported_writable(fd)) << "the server's socket never read unwritable: the case proves nothing";
+        ASSERT_LT(charged_to(fd), send_buffer_of(fd)) << "its own buffer is full: not the band where the defect was";
+        const std::size_t dropped = server.dropped_writes();
+
+        for (std::size_t i = 0; i < kAsked; ++i) {
+            const std::size_t asked = server.received.size();
+            ASSERT_EQ(deaf.write("reply", 5, to), 5);
+            ASSERT_TRUE(pump_until([&] { return server.received.size() > asked || server.disconnected_events > 0; }));
+        }
+        ASSERT_EQ(next.write("reply", 5, to), 5);
+        std::vector<std::string> got;
+        EXPECT_TRUE(pump_until(
+            [&] {
+                auto now = drain(next);
+                got.insert(got.end(), now.begin(), now.end());
+                return !got.empty() || server.disconnected_events > 0;
+            },
+            2000ms))
+            << "the answer to the next peer never left: it waited behind the answers to the peer that does not read";
+        EXPECT_EQ(got, std::vector<std::string>{"pong"});
+        EXPECT_EQ(server.dropped_writes() - dropped, kAsked) << "an answer the full peer refused was not dropped, each one";
+        EXPECT_EQ(server.disconnected_events, 0u) << "the server ended, reason " << server.disconnect_reason;
+    }
+    qb::io::async::listener::current.clear();
+}
+
+// In the same band, an answer that is not the first of its pass leaves in it: a handler that publishes three to a peer
+// that reads -- one request -- has the three delivered. One datagram a pass, the others waited for a writability that
+// never came (review 5, M1: red before the lot and at round 6; mutant U41).
+TEST(UdpDatagramOwnErrors, AnAfUnixServerReportedUnwritableWritesOnInTheSamePass) {
+    unix_path           server_path{"on-srv"}, next_path{"on-next"};
+    qb::io::udp::socket next;
+    ASSERT_EQ(next.bind_un(next_path.path), 0);
+    qb::io::async::init();
+    {
+        Server server;
+        ASSERT_EQ(server.transport().bind_un(server_path.path), 0);
+        ASSERT_EQ(server.transport().set_buffer_size(65536), 0);
+        server.start();
+        const qb::io::endpoint to = server_path.endpoint();
+        holders                held{"on-hold"};
+        ASSERT_NO_FATAL_FAILURE(held.charge(server, to));
+        const int fd = server.transport().native_handle();
+        ASSERT_FALSE(reported_writable(fd)) << "the server's socket never read unwritable: the case proves nothing";
+        ASSERT_LT(charged_to(fd), send_buffer_of(fd)) << "its own buffer is full: not the band where the defect was";
+
+        ASSERT_EQ(next.write("three", 5, to), 5);
+        std::vector<std::string> got;
+        EXPECT_TRUE(pump_until(
+            [&] {
+                auto now = drain(next);
+                got.insert(got.end(), now.begin(), now.end());
+                return got.size() >= 3u || server.disconnected_events > 0;
+            },
+            2000ms))
+            << "only " << got.size() << " of the three answers left: the others waited for a writability that never came";
+        EXPECT_EQ(got, (std::vector<std::string>{"one", "two", "six"}));
+        EXPECT_EQ(server.dropped_writes(), 0u);
+    }
+    qb::io::async::listener::current.clear();
+}
+
+// The write-only twin: an `async::output` object whose burst charges its socket past a quarter of its buffer -- eight
+// 4 KiB datagrams to a socket that does not read -- then three to one that does: the three are delivered. One datagram
+// a writability event, it stopped where the socket read unwritable (review 5, M1: red before the lot and at round 6;
+// mutant U44).
+TEST(UdpDatagramOwnErrors, AnOutputOnlyAfUnixObjectWritesOnPastAQuarterOfItsBuffer) {
+    if (const long qlen = unix_dgram_qlen(); qlen >= 0 && qlen < 7)
+        GTEST_SKIP() << "this host queues " << qlen + 1 << " datagrams at an AF_UNIX socket, and the case holds eight at one";
+    unix_path           holder_path{"out-holder"}, reader_path{"out-reader"};
+    qb::io::udp::socket holder, reader;
+    ASSERT_EQ(holder.bind_un(holder_path.path), 0);
+    ASSERT_EQ(reader.bind_un(reader_path.path), 0);
+    qb::io::async::init();
+    {
+        OutputOnly writer;
+        ASSERT_TRUE(writer.transport().init(AF_UNIX));
+        ASSERT_EQ(writer.transport().set_buffer_size(65536), 0);
+        const std::string big(4096, 'b');
+        for (int i = 0; i < 8; ++i)
+            ASSERT_NE(writer.publish_to(holder_path.endpoint(), big.data(), big.size()), nullptr);
+        for (char const *word : {"one", "two", "six"})
+            ASSERT_NE(writer.publish_to(reader_path.endpoint(), word, 3), nullptr);
+        writer.start();
+        std::vector<std::string> got;
+        EXPECT_TRUE(pump_until(
+            [&] {
+                auto now = drain(reader);
+                got.insert(got.end(), now.begin(), now.end());
+                return got.size() >= 3u || writer.disconnected_events > 0;
+            },
+            2000ms))
+            << "only " << got.size() << " of the three datagrams left: the burst stopped where the socket read unwritable";
+        EXPECT_EQ(got, (std::vector<std::string>{"one", "two", "six"}));
+        const int fd = writer.transport().native_handle();
+        EXPECT_FALSE(reported_writable(fd)) << "the writer's socket never read unwritable: the case proves nothing";
+        EXPECT_LT(charged_to(fd), send_buffer_of(fd));
+        EXPECT_EQ(writer.dropped_writes(), 0u);
+        EXPECT_EQ(writer.disconnected_events, 0u);
+    }
+    qb::io::async::listener::current.clear();
+}
+
+// A datagram object made from a socket connected to an AF_UNIX peer waits for that peer when its queue is full, and is
+// woken as it reads: Linux wakes a connected sender's writability for its peer's reads. Never dropped (review 5, M2(b):
+// told apart by a writability test, it was dropped whenever the peer read one between the send and the test). The peer
+// named by its path; no destination, which sends to it (round 7c); and a peer bound to an ABSTRACT name, the object
+// bound to a path, the datagram named as recvfrom() reported its sender -- an answer: an abstract name was taken for no
+// name, that peer was not the object's, and the answer was dropped (review 6, m1: red at round 7c). And the peer named
+// by its path under another length than the one it was bound with -- the whole of a sockaddr_un, or SUN_LEN() with no
+// NUL counted: one name for the system, which sends each to that peer; compared as addresses they were not the
+// peer's, its full queue was a third socket's, and the datagram was dropped where it is waited for (review 7, m1: red
+// at round 8, `write()` answers -3). The object waits while its peer is full -- 200 ms of loop passes --, and the
+// datagram leaves once the peer has read. With no destination it makes a write or two in those 200 ms, the pass its
+// start() asked for among them, and is woken by the kernel's relay alone (review 6, m2: the peer read before the first
+// pass, and nothing ran while it was full); named, it is also tried again later, at a bounded rate (review 7, M1: the
+// case after this one) -- nine writes in 200 ms, the pass of start() and the tries 1, 2, 4 ... 50 ms apart.
+// Held by the mutants of the peer's wait (U40), of the abstract name (U51), of a kept datagram's pass (U61) and of the
+// path's length (U73).
+TEST(UdpDatagramOwnErrors, AnAfUnixObjectConnectedToItsPeerWaitsForItAndIsWokenAsItReads) {
+    enum class shape { named, no_destination, abstract_as_reported, named_whole_sockaddr, named_sun_len };
+    for (const shape how :
+         {shape::named, shape::no_destination, shape::abstract_as_reported, shape::named_whole_sockaddr, shape::named_sun_len}) {
+        SCOPED_TRACE(how == shape::named                  ? "the destination named"
+                     : how == shape::no_destination       ? "no destination"
+                     : how == shape::abstract_as_reported ? "an abstract peer, named as recvfrom() reports it"
+                     : how == shape::named_whole_sockaddr ? "the destination named with the whole of a sockaddr_un"
+                                                          : "the destination named with SUN_LEN(), no NUL counted");
+        unix_path              peer_path{how == shape::no_destination ? "conn-peer-empty" : "conn-peer"}, own_path{"conn-own"};
+        const qb::io::endpoint peer_at = how == shape::abstract_as_reported ? abstract_address("conn-peer") : peer_path.endpoint();
+        qb::io::udp::socket    peer;
+        ASSERT_EQ(peer.bind(peer_at), 0) << "errno " << errno;
+        qb::io::socket generic;
+        ASSERT_TRUE(generic.open(AF_UNIX, SOCK_DGRAM, 0));
+        if (how == shape::abstract_as_reported) {
+            // The object bound to a path -- its own name is one --, and asked by its peer before that peer is filled.
+            ASSERT_EQ(generic.bind(own_path.endpoint()), 0) << "errno " << errno;
+            ASSERT_EQ(generic.connect(peer_at), 0) << "errno " << errno;
+            ASSERT_EQ(peer.write("ask", 3, own_path.endpoint()), 3) << "errno " << errno;
+        } else
+            ASSERT_EQ(generic.connect(peer_at), 0) << "errno " << errno;
+        descriptors fillers;
+        bool        full = false;
+        ASSERT_NO_FATAL_FAILURE(fill_queue_of(peer_at, fillers, full));
+        if (!full)
+            GTEST_SKIP() << "this host queues more datagrams at an AF_UNIX socket than this case fills (net.unix.max_dgram_qlen)";
+        qb::io::async::init();
+        {
+            OutputOnly              writer;
+            qb::io::transport::udp &datagrams = writer; // its queue: publish() without a destination, the connected peer
+            writer.transport()                = qb::io::udp::socket(std::move(generic));
+            // non-blocking, as start() makes it: a blocking send to a connected peer whose queue is full waits for it
+            ASSERT_EQ(writer.transport().set_nonblocking(true), 0);
+            if (how == shape::named)
+                ASSERT_NE(writer.publish_to(peer_path.endpoint(), "held", 4), nullptr); // named to its own peer
+            else if (how == shape::named_whole_sockaddr || how == shape::named_sun_len) {
+                const qb::io::endpoint named =
+                    unix_address(peer_path.path, how == shape::named_whole_sockaddr ? path_length::whole_sockaddr : path_length::sun_len);
+                ASSERT_NE(named.len(), peer_at.len()) << "the same length as the peer was bound with: the shape proves nothing";
+                ASSERT_NE(writer.publish_to(named, "held", 4), nullptr); // its own peer, under another length
+            } else if (how == shape::no_destination)
+                ASSERT_NE(datagrams.publish("held", 4), nullptr); // no destination: its own peer
+            else {
+                ASSERT_EQ(read_within(datagrams), 3) << "the object never read what its peer asked";
+                ASSERT_EQ(datagrams.getSource().af(), AF_UNIX);
+                ASSERT_EQ(datagrams.getSource().len(), peer_at.len()) << "recvfrom() did not report the abstract name whole";
+                ASSERT_EQ(datagrams.getSource().un_.sun_path[0], '\0') << "the sender's name is not an abstract one";
+                ASSERT_NE(datagrams.publish("held", 4), nullptr); // the answer: named as recvfrom() reported its sender
+            }
+            const int ret   = writer.write();
+            const int error = qb::io::socket::get_last_errno();
+            EXPECT_EQ(ret, -1) << "the peer's full queue did not refuse it, or the datagram was dropped";
+            EXPECT_TRUE(error == EAGAIN || error == EWOULDBLOCK) << "errno " << error;
+            EXPECT_EQ(writer.dropped_writes(), 0u) << "a datagram to the object's own peer was dropped";
+            ASSERT_GT(writer.pendingWrite(), 0u);
+            writer.start();
+            // While its peer is full the object waits: the loop runs, and makes no write to speak of -- the pass of
+            // its start(), and for a destination named the later tries of the kept datagram, eight in 200 ms.
+            const std::size_t writes = writer.writes;
+            const auto        until  = steady::now() + 200ms;
+            while (steady::now() < until) {
+                qb::io::async::run(EVRUN_NOWAIT);
+                std::this_thread::sleep_for(1ms);
+            }
+            EXPECT_LE(writer.writes - writes, how == shape::no_destination ? 2u : 10u) << "the writer spun on its peer's full queue";
+            EXPECT_GT(writer.pendingWrite(), 0u) << "the datagram left, or was dropped, while the peer was full";
+            EXPECT_EQ(writer.dropped_writes(), 0u);
+            char             octet = 0;
+            qb::io::endpoint from;
+            ASSERT_EQ(peer.read(&octet, 1, from), 1) << "the peer read none of what filled its queue";
+            EXPECT_TRUE(pump_until([&] { return writer.pendingWrite() == 0u || writer.disconnected_events > 0; }, 2000ms))
+                << "the writer was not woken as its peer read";
+            const auto got = drain(peer);
+            ASSERT_FALSE(got.empty());
+            EXPECT_EQ(got.back(), "held") << "the datagram to the object's own peer never arrived";
+            EXPECT_EQ(writer.dropped_writes(), 0u);
+            EXPECT_EQ(writer.disconnected_events, 0u);
+        }
+        qb::io::async::listener::current.clear();
+    }
+}
+
+// A datagram named to a THIRD socket whose queue is full, by an object connected to a peer that is full too: dropped at
+// that refusal, never waited for as the peer's is. Both are abstract names here, and the object is bound to nothing:
+// at round 7c an abstract name was no name, a destination with none named the peer of a socket that has none itself,
+// and the third socket's datagram was kept for a wake its queue never gives, ahead of every datagram behind it (review
+// 6, m1: red at round 7c; mutant U51). The object's own peer, named, is still waited for; and each gets its datagram
+// once it has read.
+TEST(UdpDatagramOwnErrors, AnAfUnixObjectNeverWaitsForAThirdSocketAsItDoesForItsPeer) {
+    const qb::io::endpoint peer_at = abstract_address("third-peer"), third_at = abstract_address("third");
+    qb::io::udp::socket    peer, third;
+    ASSERT_EQ(peer.bind(peer_at), 0) << "errno " << errno;
+    ASSERT_EQ(third.bind(third_at), 0) << "errno " << errno;
+    descriptors fillers;
+    bool        peer_full = false, third_full = false;
+    ASSERT_NO_FATAL_FAILURE(fill_queue_of(peer_at, fillers, peer_full));
+    ASSERT_NO_FATAL_FAILURE(fill_queue_of(third_at, fillers, third_full));
+    if (!peer_full || !third_full)
+        GTEST_SKIP() << "this host queues more datagrams at an AF_UNIX socket than this case fills (net.unix.max_dgram_qlen)";
+    qb::io::socket generic;
+    ASSERT_TRUE(generic.open(AF_UNIX, SOCK_DGRAM, 0));
+    ASSERT_EQ(generic.connect(peer_at), 0) << "errno " << errno;
+    qb::io::transport::udp object;
+    object.transport() = qb::io::udp::socket(std::move(generic));
+    ASSERT_EQ(object.transport().set_nonblocking(true), 0);
+
+    ASSERT_NE(object.publish_to(third_at, "third", 5), nullptr);
+    int ret   = object.write();
+    int error = qb::io::socket::get_last_errno();
+    EXPECT_EQ(ret, qb::io::ErrDatagramDropped) << "a datagram to a third socket whose queue is full was kept, error " << error;
+    EXPECT_TRUE(error == EAGAIN || error == EWOULDBLOCK) << "errno " << error;
+    EXPECT_EQ(object.dropped_writes(), 1u);
+    ASSERT_EQ(object.pendingWrite(), 0u) << "the datagram to the third socket stayed at the head of the queue";
+
+    ASSERT_NE(object.publish_to(peer_at, "held", 4), nullptr); // its own peer, named: waited for
+    ret   = object.write();
+    error = qb::io::socket::get_last_errno();
+    EXPECT_EQ(ret, -1) << "the peer's full queue did not refuse it, or the datagram was dropped";
+    EXPECT_TRUE(error == EAGAIN || error == EWOULDBLOCK) << "errno " << error;
+    EXPECT_EQ(object.dropped_writes(), 1u) << "a datagram to the object's own peer was dropped";
+
+    char             octet = 0;
+    qb::io::endpoint from;
+    ASSERT_EQ(peer.read(&octet, 1, from), 1) << "the peer read none of what filled its queue";
+    EXPECT_EQ(object.write(), 4) << "the datagram kept for the peer did not leave once it had read, error " << qb::io::socket::get_last_errno();
+    ASSERT_EQ(third.read(&octet, 1, from), 1) << "the third socket read none of what filled its queue";
+    ASSERT_NE(object.publish_to(third_at, "third", 5), nullptr);
+    EXPECT_EQ(object.write(), 5) << "a datagram to the third socket did not leave once it had read";
+    const auto got = drain(third);
+    ASSERT_FALSE(got.empty());
+    EXPECT_EQ(got.back(), "third");
+    EXPECT_EQ(object.dropped_writes(), 1u);
+
+    // And with paths: a path is the peer's when it is the peer's whole path, octet for octet -- never when it begins
+    // it, nor when the peer's begins it (review 7, m1: the path is compared as the C string it is; mutant U94). The
+    // two abstract names above are such a pair too, "...-third" and "...-third-peer": a name of either kind that
+    // begins the peer's is stopped there (mutant U74), which is why the paths have a mutant of their own.
+    unix_path           middle_path{"third-near"}, shorter_path{"third-ne"}, longer_path{"third-near-by"};
+    qb::io::udp::socket middle, shorter, longer;
+    ASSERT_EQ(middle.bind_un(middle_path.path), 0) << "errno " << errno;
+    ASSERT_EQ(shorter.bind_un(shorter_path.path), 0) << "errno " << errno;
+    ASSERT_EQ(longer.bind_un(longer_path.path), 0) << "errno " << errno;
+    ASSERT_EQ(middle_path.path.compare(0, shorter_path.path.size(), shorter_path.path), 0);
+    ASSERT_EQ(longer_path.path.compare(0, middle_path.path.size(), middle_path.path), 0);
+    bool middle_full = false, shorter_full = false, longer_full = false;
+    ASSERT_NO_FATAL_FAILURE(fill_queue_of(middle_path.endpoint(), fillers, middle_full));
+    ASSERT_NO_FATAL_FAILURE(fill_queue_of(shorter_path.endpoint(), fillers, shorter_full));
+    ASSERT_NO_FATAL_FAILURE(fill_queue_of(longer_path.endpoint(), fillers, longer_full));
+    ASSERT_TRUE(middle_full && shorter_full && longer_full) << "a queue this host filled above was not filled here";
+    qb::io::socket by_path;
+    ASSERT_TRUE(by_path.open(AF_UNIX, SOCK_DGRAM, 0));
+    ASSERT_EQ(by_path.connect(middle_path.endpoint()), 0) << "errno " << errno;
+    qb::io::transport::udp neighbour;
+    neighbour.transport() = qb::io::udp::socket(std::move(by_path));
+    ASSERT_EQ(neighbour.transport().set_nonblocking(true), 0);
+    std::size_t dropped = 0;
+    for (const unix_path *other : {&shorter_path, &longer_path}) {
+        ASSERT_NE(neighbour.publish_to(other->endpoint(), "third", 5), nullptr);
+        ret   = neighbour.write();
+        error = qb::io::socket::get_last_errno();
+        EXPECT_EQ(ret, qb::io::ErrDatagramDropped) << other->path << " was taken for the peer at " << middle_path.path << ", error " << error;
+        EXPECT_EQ(neighbour.dropped_writes(), ++dropped) << other->path;
+        ASSERT_EQ(neighbour.pendingWrite(), 0u) << "a datagram to a third socket stayed at the head of the queue";
+    }
+    ASSERT_NE(neighbour.publish_to(middle_path.endpoint(), "held", 4), nullptr); // the peer's own path: waited for
+    EXPECT_EQ(neighbour.write(), -1) << "the peer's full queue did not refuse it, or the datagram was dropped";
+    EXPECT_EQ(neighbour.dropped_writes(), 2u) << "a datagram to the object's own peer was dropped";
+}
+
+// A datagram named to a peer that RESTARTED -- the socket the object is connected to closed, another bound at its path,
+// its queue full -- is dropped, never waited for. What the object is connected to is a socket, and its name designates
+// another one now: the datagram decided for "the peer" goes to that socket itself, unnamed, which answers that it is
+// gone (ECONNREFUSED: dropped, and the object is connected to nothing from there). Sent again by its name and kept on
+// that name's refusal, it was waited for on a socket the system reports writable -- a peer that is gone is no reason to
+// wait --: a write at every pass, for ever (review 6, m1: red at round 7c; mutants U50, the second send named, and
+// U72, that send's own refusal kept). From there the socket sends by name alone: dropped while that queue is full,
+// delivered once it has room.
+TEST(UdpDatagramOwnErrors, ADatagramNamedToAPeerThatRestartedIsDroppedNeverWaitedFor) {
+    unix_path              peer_path{"restart-peer"};
+    const qb::io::endpoint peer_at = peer_path.endpoint();
+    auto                   first   = std::make_unique<qb::io::udp::socket>();
+    ASSERT_EQ(first->bind_un(peer_path.path), 0);
+    qb::io::socket generic;
+    ASSERT_TRUE(generic.open(AF_UNIX, SOCK_DGRAM, 0));
+    ASSERT_EQ(generic.connect(peer_at), 0) << "errno " << errno;
+    first.reset(); // the peer restarts: its socket closed, its path bound again by another
+    std::error_code ignored;
+    std::filesystem::remove(peer_path.path, ignored);
+    qb::io::udp::socket second;
+    ASSERT_EQ(second.bind_un(peer_path.path), 0) << "errno " << errno;
+    descriptors fillers;
+    bool        full = false;
+    ASSERT_NO_FATAL_FAILURE(fill_queue_of(peer_at, fillers, full));
+    if (!full)
+        GTEST_SKIP() << "this host queues more datagrams at an AF_UNIX socket than this case fills (net.unix.max_dgram_qlen)";
+    qb::io::async::init();
+    {
+        OutputOnly writer;
+        writer.transport() = qb::io::udp::socket(std::move(generic));
+        ASSERT_EQ(writer.transport().set_nonblocking(true), 0);
+        // The premise: the system still names the closed socket as the peer, by the path the new one is bound to.
+        ASSERT_TRUE(qb::io::transport::udp::identity(writer.transport().peer_endpoint()) == qb::io::transport::udp::identity(peer_at))
+            << "the system no longer names the closed socket as the peer: the case's premise moved";
+
+        ASSERT_NE(writer.publish_to(peer_at, "held", 4), nullptr);
+        const int ret   = writer.write();
+        const int error = qb::io::socket::get_last_errno();
+        EXPECT_EQ(ret, qb::io::ErrDatagramDropped) << "a datagram named to a peer that restarted was kept, error " << error;
+        EXPECT_EQ(error, ECONNREFUSED) << "the socket the object was connected to did not answer that it is gone";
+        EXPECT_EQ(writer.dropped_writes(), 1u);
+        ASSERT_EQ(writer.pendingWrite(), 0u) << "the datagram stayed at the head of the queue";
+
+        // Through the loop, named again, the queue at that name still full: dropped at once, no write to speak of.
+        ASSERT_NE(writer.publish_to(peer_at, "next", 4), nullptr);
+        writer.start();
+        const std::size_t writes = writer.writes;
+        const auto        until  = steady::now() + 200ms;
+        while (steady::now() < until) {
+            qb::io::async::run(EVRUN_NOWAIT);
+            std::this_thread::sleep_for(1ms);
+        }
+        EXPECT_EQ(writer.pendingWrite(), 0u) << "a datagram named to a socket whose queue is full was kept";
+        EXPECT_LE(writer.writes - writes, 2u) << "the writer spun on a queue that is not its peer's";
+        EXPECT_EQ(writer.dropped_writes(), 2u);
+        EXPECT_EQ(writer.disconnected_events, 0u);
+
+        // The new socket reads one: the next datagram named to it is delivered.
+        char             octet = 0;
+        qb::io::endpoint from;
+        ASSERT_EQ(second.read(&octet, 1, from), 1) << "the new socket read none of what filled its queue";
+        ASSERT_NE(writer.publish_to(peer_at, "last", 4), nullptr);
+        writer.ready_to_write();
+        EXPECT_TRUE(pump_until([&] { return writer.pendingWrite() == 0u || writer.disconnected_events > 0; }, 2000ms));
+        const auto got = drain(second);
+        ASSERT_FALSE(got.empty());
+        EXPECT_EQ(got.back(), "last") << "the datagram named to the new socket never arrived";
+        EXPECT_EQ(writer.dropped_writes(), 2u);
+        EXPECT_EQ(writer.disconnected_events, 0u);
+    }
+    qb::io::async::listener::current.clear();
+}
+
+// A peer connected to an AF_UNIX server has no queue limit there: the answers it does not read stay charged to the
+// server until they fill its send buffer, and every send then waits -- whoever it is for, without spinning, never a
+// drop -- until that peer reads; then everything leaves, in order. The server's own buffer, told apart from a full
+// destination by what is charged to it (review 5, M1; the design study's R1: the first case of the kept arm). Held by
+// mutants U39 (the own buffer taken for a destination's) and U60 (a pass asked for a datagram kept: one a pass).
+TEST(UdpDatagramOwnErrors, AnAfUnixServerWhoseBufferAConnectedPeerHoldsWaitsWithoutSpinning) {
+    unix_path server_path{"own-srv"}, hog_path{"own-hog"}, next_path{"own-next"};
+    qb::io::async::init();
+    {
+        Server server;
+        ASSERT_EQ(server.transport().bind_un(server_path.path), 0);
+        ASSERT_EQ(server.transport().set_buffer_size(16384), 0); // a buffer a few 4 KiB answers fill
+        server.start();
+        const qb::io::endpoint to = server_path.endpoint();
+        const int              fd = server.transport().native_handle();
+
+        qb::io::socket generic;
+        ASSERT_TRUE(generic.open(AF_UNIX, SOCK_DGRAM, 0));
+        ASSERT_EQ(generic.bind(hog_path.endpoint()), 0);
+        ASSERT_EQ(generic.connect(to), 0); // connected to the server: no queue limit for what the server sends it
+        qb::io::udp::socket hog(std::move(generic));
+        for (int i = 0; i < 64 && server.pendingWrite() == 0u; ++i) {
+            const std::size_t asked = server.received.size();
+            ASSERT_EQ(hog.write("big", 3, qb::io::endpoint{}), 3);
+            ASSERT_TRUE(pump_until([&] { return server.received.size() > asked || server.disconnected_events > 0; }));
+        }
+        ASSERT_GT(server.pendingWrite(), 0u) << "the hog never filled the server's buffer: the case proves nothing";
+        ASSERT_GE(charged_to(fd), send_buffer_of(fd)) << "an answer was kept below the whole of the buffer";
+        EXPECT_EQ(server.dropped_writes(), 0u) << "an answer the server's own buffer refused was dropped";
+
+        qb::io::udp::socket next;
+        ASSERT_EQ(next.bind_un(next_path.path), 0);
+        const std::size_t asked = server.received.size();
+        ASSERT_EQ(next.write("reply", 5, to), 5);
+        ASSERT_TRUE(pump_until([&] { return server.received.size() > asked || server.disconnected_events > 0; }));
+        const std::size_t writes = server.writes;
+        const auto        until  = steady::now() + 200ms;
+        while (steady::now() < until) {
+            qb::io::async::run(EVRUN_NOWAIT);
+            std::this_thread::sleep_for(1ms);
+        }
+        EXPECT_LE(server.writes - writes, 2u) << "the server's writes spun on its own full buffer";
+        EXPECT_TRUE(drain(next).empty()) << "an answer left while the server's buffer was full";
+
+        const auto held = drain(hog); // the hog reads: everything kept leaves, in order
+        EXPECT_FALSE(held.empty());
+        std::vector<std::string> got;
+        EXPECT_TRUE(pump_until(
+            [&] {
+                auto now = drain(next);
+                got.insert(got.end(), now.begin(), now.end());
+                return !got.empty() || server.disconnected_events > 0;
+            },
+            2000ms))
+            << "the kept answers never left once the hog read";
+        EXPECT_EQ(got, std::vector<std::string>{"pong"});
+        EXPECT_EQ(server.dropped_writes(), 0u);
+        EXPECT_EQ(server.disconnected_events, 0u) << "the server ended, reason " << server.disconnect_reason;
+    }
+    qb::io::async::listener::current.clear();
+}
+
+// An answer the server's own buffer refuses is not dropped when a receiver reads a datagram before that refusal is told
+// apart. What is charged to the server falls as its peers read: one reading of it, taken after the refused send, read a
+// buffer a receiver had just read from as a destination's full queue, and dropped an answer for a peer that reads
+// (review 6, M1: a regression of round 7). Here a thread reads one datagram from the hog 500 µs after the request whose
+// answer the buffer refuses; nothing is dropped, and every answer arrives. The window is a system call wide: the case
+// is deterministic -- red at round 7c -- with a 2 ms pause planted where the refusal is told apart (the proof's plant),
+// and it holds without one; the case after this one needs no plant.
+//
+// What this case witnesses and what it does not (review 7, d8). As the tree builds it, it cannot go red: round 7c,
+// which had the defect, passed it five times of five. It is a witness with the plant alone, which no build carries --
+// the proof plants it, on round 7c (red) and on the fix (green).
+TEST(UdpDatagramOwnErrors, AnAnswerItsOwnBufferRefusedIsNotDroppedWhenAReceiverReadsMeanwhile) {
+    unix_path server_path{"race-srv"}, hog_path{"race-hog"};
+    qb::io::async::init();
+    {
+        Server server;
+        ASSERT_EQ(server.transport().bind_un(server_path.path), 0);
+        ASSERT_EQ(server.transport().set_buffer_size(16384), 0); // a buffer a few 4 KiB answers fill
+        server.start();
+        const qb::io::endpoint to = server_path.endpoint();
+        const int              fd = server.transport().native_handle();
+
+        qb::io::socket generic;
+        ASSERT_TRUE(generic.open(AF_UNIX, SOCK_DGRAM, 0));
+        ASSERT_EQ(generic.bind(hog_path.endpoint()), 0);
+        ASSERT_EQ(generic.connect(to), 0); // connected to the server: no queue limit for what the server sends it
+        qb::io::udp::socket hog(std::move(generic));
+        std::size_t         asked = 0;
+        for (; asked < 64 && charged_to(fd) < send_buffer_of(fd); ++asked) {
+            ASSERT_EQ(hog.write("big", 3, qb::io::endpoint{}), 3);
+            ASSERT_TRUE(pump_until([&] {
+                return (server.received.size() > asked && server.pendingWrite() == 0u) || server.disconnected_events > 0;
+            })) << "an answer the server's buffer had room for did not leave";
+        }
+        ASSERT_GE(charged_to(fd), send_buffer_of(fd)) << "the hog never filled the server's buffer: the case proves nothing";
+        ASSERT_EQ(server.dropped_writes(), 0u);
+
+        std::atomic<bool> go{false};
+        std::atomic<int>  taken{0};
+        std::thread       reader([&go, &taken, hog_fd = hog.native_handle()] {
+            while (!go.load())
+                std::this_thread::yield();
+            std::this_thread::sleep_for(500us);
+            char buffer[8192];
+            if (::recv(hog_fd, buffer, sizeof(buffer), 0) > 0)
+                taken.fetch_add(1);
+        });
+        const bool        sent = hog.write("big", 3, qb::io::endpoint{}) == 3; // its answer is refused: the server's buffer is full
+        go.store(true);
+        const bool heard = pump_until([&] { return server.received.size() > asked || server.disconnected_events > 0; });
+        reader.join();
+        ASSERT_TRUE(sent) << "errno " << errno;
+        ASSERT_TRUE(heard) << "the server never heard the request whose answer its buffer refuses";
+        EXPECT_EQ(taken.load(), 1) << "the thread read no datagram from the hog";
+        EXPECT_EQ(server.dropped_writes(), 0u)
+            << "an answer the server's own buffer refused was dropped: a receiver read one datagram before the refusal was told apart";
+
+        // The hog reads on: what was kept leaves, and every answer it asked for arrives.
+        std::size_t answers = static_cast<std::size_t>(taken.load());
+        EXPECT_TRUE(pump_until(
+            [&] {
+                answers += drain(hog).size();
+                return (server.pendingWrite() == 0u && answers == asked + 1) || server.disconnected_events > 0;
+            },
+            5000ms))
+            << "only " << answers << " of the " << asked + 1 << " answers reached the hog";
+        EXPECT_EQ(server.dropped_writes(), 0u);
+        EXPECT_EQ(server.disconnected_events, 0u) << "the server ended, reason " << server.disconnect_reason;
+    }
+    qb::io::async::listener::current.clear();
+}
+
+// The same with no plant, at a load: a peer connected to the server reads its answers from a thread, one each time the
+// server's buffer is full -- a peer that reads, slower than it is written to --, while it asks for more than 200 000 of
+// them, three a request. Every refusal there is the server's own buffer, which that peer empties as the refusal is told
+// apart: not one answer is dropped, and each arrives -- a peer connected to the server has no queue to overflow (review
+// 6, M1: red at round 7c, whose one reading of the charge dropped an answer whenever the reader got in first;
+// mutant U49). A witness on a host of two processors or more (review 7, d8): the reader's thread must read between a
+// refused send and what tells it apart, and on one processor it runs only once the server's thread is descheduled --
+// there the case may hold on a tree that drops. Its premise, an answer KEPT at least once, is the tree's as it is
+// built: with the 2 ms pause of the case before this one planted, the reader has read by the time a refusal is told
+// apart, each refused answer leaves at that second send, and none is kept unless the reader's thread stalls --
+// measured on round 8 (one run of five) as on round 9 (two of five): those end on that premise alone, nothing dropped.
+TEST(UdpDatagramOwnErrors, AnAfUnixServerLosesNoAnswerToAPeerThatReadsWhileItsBufferFills) {
+    constexpr std::size_t kRequests = 70000, kAnswers = 3 * kRequests;
+    constexpr std::size_t kBacklog = 65536; // octets queued at the server past which the peer asks for nothing more
+    unix_path             server_path{"load-srv"}, hog_path{"load-hog"};
+    qb::io::async::init();
+    {
+        Server server;
+        ASSERT_EQ(server.transport().bind_un(server_path.path), 0);
+        ASSERT_EQ(server.transport().set_buffer_size(4096), 0); // a buffer a few answers fill
+        server.start();
+        const qb::io::endpoint to    = server_path.endpoint();
+        const int              fd    = server.transport().native_handle();
+        const int              whole = send_buffer_of(fd);
+        ASSERT_GT(whole, 0);
+
+        qb::io::socket generic;
+        ASSERT_TRUE(generic.open(AF_UNIX, SOCK_DGRAM, 0));
+        ASSERT_EQ(generic.bind(hog_path.endpoint()), 0);
+        ASSERT_EQ(generic.connect(to), 0); // connected to the server: no queue limit for what the server sends it
+        qb::io::udp::socket hog(std::move(generic));
+
+        std::atomic<bool>        stop{false}, flush{false};
+        std::atomic<std::size_t> taken{0};
+        std::thread              reader([&stop, &flush, &taken, fd, whole, hog_fd = hog.native_handle()] {
+            char buffer[64];
+            while (!stop.load()) {
+                // one datagram each time the server's buffer is full; everything once the asking is over
+                if ((flush.load() || charged_to(fd) >= whole) && ::recv(hog_fd, buffer, sizeof(buffer), MSG_DONTWAIT) > 0)
+                    taken.fetch_add(1);
+                else
+                    std::this_thread::yield();
+            }
+        });
+        // One datagram a pass: a request while the server's queue is short, else a word it answers nothing to -- its
+        // read still runs the write half that sends what was kept.
+        bool        heard     = true;
+        std::size_t requested = 0;
+        for (std::size_t sent = 0; requested < kRequests && heard; ++sent) {
+            const bool ask = server.pendingWrite() < kBacklog;
+            heard          = ask ? hog.write("three", 5, qb::io::endpoint{}) == 5 : hog.write("t", 1, qb::io::endpoint{}) == 1;
+            for (int pass = 0; heard && server.received.size() <= sent && pass < 100000; ++pass)
+                qb::io::async::run(EVRUN_NOWAIT);
+            heard = heard && server.received.size() > sent && server.disconnected_events == 0;
+            requested += ask ? 1u : 0u;
+        }
+        const std::size_t dropped_while_asked = server.dropped_writes();
+        flush.store(true);
+        const auto deadline = steady::now() + 60s;
+        while (heard && steady::now() < deadline && server.disconnected_events == 0
+               && (server.pendingWrite() != 0u || taken.load() + server.dropped_writes() < kAnswers))
+            qb::io::async::run(EVRUN_NOWAIT);
+        stop.store(true);
+        reader.join();
+        ASSERT_TRUE(heard) << "the server stopped hearing its peer after " << requested << " requests, errno " << errno;
+        EXPECT_EQ(dropped_while_asked, 0u) << "an answer the server's own buffer refused was dropped while its peer read";
+        EXPECT_EQ(server.dropped_writes(), 0u);
+        EXPECT_EQ(taken.load(), kAnswers) << "an answer never reached the peer that reads";
+        EXPECT_EQ(server.pendingWrite(), 0u);
+        EXPECT_GT(server.writes, kAnswers) << "no answer was ever kept, each refusal taken by the next send: the case proves nothing";
+        EXPECT_EQ(server.disconnected_events, 0u) << "the server ended, reason " << server.disconnect_reason;
+    }
+    qb::io::async::listener::current.clear();
+}
+
+// In the band where the server's socket reads unwritable, a datagram published OUTSIDE a read dispatch leaves: by
+// `publish_to()` and `ready_to_write()`, by the object's own `publish()` (`<<`), and by a `start()` that finds one
+// queued. Past a quarter of its buffer charged Linux neither reports the socket writable nor wakes it, and those calls
+// only watched for a writability: a datagram queued from a timer, an actor's event or another object's handler waited
+// for the server's next read -- for ever in a protocol that pushes (review 6, M2: red at round 7c, each leg; mutants
+// U52 to U54, and U65: the request never armed).
+TEST(UdpDatagramOwnErrors, AnAfUnixServerReportedUnwritableWritesWhatIsPublishedOutsideARead) {
+    unix_path           server_path{"push-srv"}, next_path{"push-next"};
+    qb::io::udp::socket next;
+    ASSERT_EQ(next.bind_un(next_path.path), 0);
+    qb::io::async::init();
+    {
+        Server server;
+        ASSERT_EQ(server.transport().bind_un(server_path.path), 0);
+        ASSERT_EQ(server.transport().set_buffer_size(65536), 0);
+        server.start();
+        const qb::io::endpoint to = server_path.endpoint(), next_at = next_path.endpoint();
+        holders                held{"push-hold"};
+        ASSERT_NO_FATAL_FAILURE(held.charge(server, to));
+        const int fd = server.transport().native_handle();
+        ASSERT_FALSE(reported_writable(fd)) << "the server's socket never read unwritable: the case proves nothing";
+        ASSERT_LT(charged_to(fd), send_buffer_of(fd)) << "its own buffer is full: not the band where the defect was";
+        ASSERT_EQ(server.pendingWrite(), 0u);
+
+        std::vector<std::string> got;
+        const auto               arrived = [&](std::size_t count) {
+            return pump_until(
+                [&] {
+                    auto now = drain(next);
+                    got.insert(got.end(), now.begin(), now.end());
+                    return got.size() >= count || server.disconnected_events > 0;
+                },
+                2000ms);
+        };
+        ASSERT_NE(server.publish_to(next_at, "one", 3), nullptr);
+        server.ready_to_write();
+        EXPECT_TRUE(arrived(1)) << "a datagram published outside a read, then ready_to_write(), never left";
+        EXPECT_EQ(got, std::vector<std::string>{"one"});
+
+        server.setDestination(next_at);
+        server << std::string_view("two");
+        EXPECT_TRUE(arrived(2)) << "a datagram the object's own publish() queued outside a read never left";
+        EXPECT_EQ(got, (std::vector<std::string>{"one", "two"}));
+
+        server.stop();
+        ASSERT_NE(server.publish_to(next_at, "six", 3), nullptr);
+        server.start();
+        EXPECT_TRUE(arrived(3)) << "a datagram queued before start() never left";
+        EXPECT_EQ(got, (std::vector<std::string>{"one", "two", "six"}));
+
+        // `publish()` with no operand, and the datagram appended to what it returns: its record is made as `publish()`
+        // returns the queue, and the head was looked at before that (review 7, d1: red at round 8; mutant U87).
+        server.setDestination(next_at);
+        static_cast<qb::io::async::io<Server> &>(server).publish() << std::string_view("four");
+        EXPECT_TRUE(arrived(4)) << "a datagram appended to what publish() returned, outside a read, never left";
+        EXPECT_EQ(got, (std::vector<std::string>{"one", "two", "six", "four"}));
+
+        EXPECT_FALSE(reported_writable(fd)) << "the server's socket read writable again: the legs above proved nothing";
+        EXPECT_EQ(server.dropped_writes(), 0u);
+        EXPECT_EQ(server.disconnected_events, 0u) << "the server ended, reason " << server.disconnect_reason;
+    }
+    qb::io::async::listener::current.clear();
+}
+
+// A handler that publishes more than one pass writes, in that band: every datagram arrives. A pass writes 64 datagrams
+// at most; what it left waited for a writability that never came, or for the server's next read -- 65 of 70 arrived
+// (review 6, M2: red at round 7c; mutant U58). The peer is connected to the server, which lifts its queue's limit.
+TEST(UdpDatagramOwnErrors, AnAfUnixServerReportedUnwritableWritesABurstPastOnePass) {
+    if (const long qlen = unix_dgram_qlen(); qlen >= 0 && qlen < 7)
+        GTEST_SKIP() << "this host queues " << qlen + 1 << " datagrams at an AF_UNIX socket, and the case holds eight at one";
+    unix_path server_path{"burst-srv"}, next_path{"burst-next"};
+    qb::io::async::init();
+    {
+        Server server;
+        ASSERT_EQ(server.transport().bind_un(server_path.path), 0);
+        ASSERT_EQ(server.transport().set_buffer_size(131072), 0); // a quarter a few 4 KiB answers pass, room for the burst
+        server.start();
+        const qb::io::endpoint to = server_path.endpoint();
+        holders                held{"burst-hold"};
+        ASSERT_NO_FATAL_FAILURE(held.charge(server, to));
+        const int fd = server.transport().native_handle();
+        ASSERT_FALSE(reported_writable(fd)) << "the server's socket never read unwritable: the case proves nothing";
+        ASSERT_LT(charged_to(fd), send_buffer_of(fd)) << "its own buffer is full: not the band where the defect was";
+
+        qb::io::socket generic;
+        ASSERT_TRUE(generic.open(AF_UNIX, SOCK_DGRAM, 0));
+        ASSERT_EQ(generic.bind(next_path.endpoint()), 0);
+        ASSERT_EQ(generic.connect(to), 0); // connected to the server: no queue limit for what the server sends it
+        qb::io::udp::socket next(std::move(generic));
+        ASSERT_EQ(next.write("burst", 5, qb::io::endpoint{}), 5);
+        std::vector<std::string> got, expected;
+        for (int i = 0; i < kBurst; ++i)
+            expected.push_back(burst_word(i));
+        EXPECT_TRUE(pump_until(
+            [&] {
+                auto now = drain(next);
+                got.insert(got.end(), now.begin(), now.end());
+                return got.size() >= expected.size() || server.disconnected_events > 0;
+            },
+            2000ms))
+            << "only " << got.size() << " of the " << kBurst << " answers left: the rest waited for the server's next read";
+        EXPECT_EQ(got, expected);
+        EXPECT_EQ(server.dropped_writes(), 0u);
+        EXPECT_EQ(server.disconnected_events, 0u) << "the server ended, reason " << server.disconnect_reason;
+    }
+    qb::io::async::listener::current.clear();
+}
+
+// The write-only twin: an `async::output` object whose socket reads unwritable -- eight 4 KiB datagrams written to a
+// socket that does not read -- writes what is published after them: by `publish_to()` and `ready_to_write()`, by its
+// own `publish()` (`<<`), and by a `start()` that finds a datagram queued. It reads nothing, so nothing ever dispatched
+// it again: those datagrams waited for ever (review 6, M2: red at round 7c, each leg; mutants U55 to U57, and U66 for
+// the pass that finds its datagram written already).
+TEST(UdpDatagramOwnErrors, AnOutputOnlyAfUnixObjectPastAQuarterOfItsBufferWritesWhatIsPublishedLater) {
+    if (const long qlen = unix_dgram_qlen(); qlen >= 0 && qlen < 7)
+        GTEST_SKIP() << "this host queues " << qlen + 1 << " datagrams at an AF_UNIX socket, and the case holds eight at one";
+    unix_path           holder_path{"later-holder"}, reader_path{"later-reader"};
+    qb::io::udp::socket holder, reader;
+    ASSERT_EQ(holder.bind_un(holder_path.path), 0);
+    ASSERT_EQ(reader.bind_un(reader_path.path), 0);
+    qb::io::async::init();
+    {
+        OutputOnly writer;
+        ASSERT_TRUE(writer.transport().init(AF_UNIX));
+        ASSERT_EQ(writer.transport().set_buffer_size(65536), 0);
+        const qb::io::endpoint reader_at = reader_path.endpoint();
+        const std::string      big(4096, 'b');
+        for (int i = 0; i < 8; ++i)
+            ASSERT_NE(writer.publish_to(holder_path.endpoint(), big.data(), big.size()), nullptr);
+        writer.start();
+        ASSERT_TRUE(pump_until([&] { return writer.pendingWrite() == 0u || writer.disconnected_events > 0; }, 2000ms))
+            << "the eight datagrams to the socket that does not read never left";
+        const int fd = writer.transport().native_handle();
+        ASSERT_FALSE(reported_writable(fd)) << "the writer's socket never read unwritable: the case proves nothing";
+        ASSERT_LT(charged_to(fd), send_buffer_of(fd)) << "its own buffer is full: not the band where the defect was";
+        ASSERT_EQ(writer.dropped_writes(), 0u);
+
+        std::vector<std::string> got;
+        const auto               arrived = [&](std::size_t count) {
+            return pump_until(
+                [&] {
+                    auto now = drain(reader);
+                    got.insert(got.end(), now.begin(), now.end());
+                    return got.size() >= count || writer.disconnected_events > 0;
+                },
+                2000ms);
+        };
+        for (char const *word : {"one", "two", "six"})
+            ASSERT_NE(writer.publish_to(reader_at, word, 3), nullptr);
+        writer.ready_to_write();
+        EXPECT_TRUE(arrived(3)) << "only " << got.size() << " of the three datagrams published, then ready_to_write(), left";
+        EXPECT_EQ(got, (std::vector<std::string>{"one", "two", "six"}));
+
+        writer.setDestination(reader_at);
+        writer << std::string_view("four");
+        EXPECT_TRUE(arrived(4)) << "a datagram the object's own publish() queued never left";
+
+        writer.stop();
+        ASSERT_NE(writer.publish_to(reader_at, "five", 4), nullptr);
+        writer.start();
+        EXPECT_TRUE(arrived(5)) << "a datagram queued before start() never left";
+        EXPECT_EQ(got, (std::vector<std::string>{"one", "two", "six", "four", "five"}));
+
+        // A pass asked for a datagram that is written before the pass comes writes nothing: it asks the queue again.
+        ASSERT_NE(writer.publish_to(reader_at, "last", 4), nullptr);
+        writer.ready_to_write();
+        const std::size_t writes = writer.writes;
+        ASSERT_EQ(writer.write(), 4) << "errno " << errno; // written here, before the loop runs
+        for (int pass = 0; pass < 3; ++pass)
+            qb::io::async::run(EVRUN_NOWAIT);
+        EXPECT_EQ(writer.writes, writes + 1u) << "the pass asked for a datagram written meanwhile wrote on an empty queue";
+        EXPECT_TRUE(arrived(6));
+
+        // `publish()` with no operand, and the datagram appended to what it returns (review 7, d1; mutant U88).
+        writer.setDestination(reader_at);
+        static_cast<qb::io::async::output<OutputOnly> &>(writer).publish() << std::string_view("more");
+        EXPECT_TRUE(arrived(7)) << "a datagram appended to what publish() returned never left";
+        ASSERT_FALSE(got.empty());
+        EXPECT_EQ(got.back(), "more");
+
+        EXPECT_FALSE(reported_writable(fd)) << "the writer's socket read writable again: the legs above proved nothing";
+        EXPECT_EQ(writer.dropped_writes(), 0u);
+        EXPECT_EQ(writer.disconnected_events, 0u);
+    }
+    qb::io::async::listener::current.clear();
+}
+
+// A burst named to an AF_UNIX destination is written 64 datagrams a pass, never more: between two passes the loop
+// serves its other watchers -- here a UDP server is handed a datagram sent after the burst's first pass, long before
+// its last. A pass with no bound wrote the whole queue from one event, and everything else on the loop waited for it
+// (review 6, m3: the budget had no witness; mutant U59). The burst's reader is connected to the writer, which lifts
+// its queue's limit, and is read between the passes.
+TEST(UdpDatagramOwnErrors, ABurstNamedToAnAfUnixDestinationLeavesTheLoopBetweenItsPasses) {
+    constexpr std::size_t kAPass = 64, kPasses = 8, kDatagrams = kAPass * kPasses;
+    unix_path             writer_path{"budget-writer"}, reader_path{"budget-reader"};
+    qb::io::async::init();
+    {
+        Server witness; // another watcher of the same loop
+        ASSERT_EQ(witness.transport().bind_v4(0, "127.0.0.1"), 0);
+        witness.start();
+        qb::io::udp::socket peer;
+        ASSERT_NO_FATAL_FAILURE(open_sender(peer, AF_INET));
+
+        OutputOnly writer;
+        ASSERT_EQ(writer.transport().bind_un(writer_path.path), 0);
+        ASSERT_EQ(writer.transport().set_buffer_size(1u << 20), 0); // room for a pass, whatever the host's default
+        qb::io::socket generic;
+        ASSERT_TRUE(generic.open(AF_UNIX, SOCK_DGRAM, 0));
+        ASSERT_EQ(generic.bind(reader_path.endpoint()), 0);
+        ASSERT_EQ(generic.connect(writer_path.endpoint()), 0); // connected to the writer: no queue limit for what it is sent
+        qb::io::udp::socket reader(std::move(generic));
+        for (std::size_t i = 0; i < kDatagrams; ++i)
+            ASSERT_NE(writer.publish_to(reader_path.endpoint(), "f", 1), nullptr);
+        writer.start();
+
+        for (int pass = 0; pass < 100 && writer.writes == 0u; ++pass)
+            qb::io::async::run(EVRUN_NOWAIT);
+        EXPECT_EQ(writer.writes, kAPass) << "the burst's first pass did not stop at its budget";
+        ASSERT_GT(writer.pendingWrite(), 0u) << "one pass wrote the whole burst";
+        std::size_t read = drain(reader).size();
+
+        ASSERT_EQ(peer.write("ok", 2, qb::io::endpoint().as_in("127.0.0.1", witness.transport().local_endpoint().port())), 2);
+        for (int pass = 0; pass < 3 && witness.received.empty(); ++pass) {
+            qb::io::async::run(EVRUN_NOWAIT);
+            read += drain(reader).size();
+        }
+        EXPECT_EQ(witness.received, std::vector<std::string>{"ok"}) << "the loop's other watcher was not served between the burst's passes";
+        EXPECT_GT(writer.pendingWrite(), 0u) << "the burst was over before the loop served its other watcher";
+
+        std::size_t most = 0;
+        for (int pass = 0; pass < 1000 && writer.pendingWrite() != 0u && writer.disconnected_events == 0; ++pass) {
+            const std::size_t before = writer.writes;
+            qb::io::async::run(EVRUN_NOWAIT);
+            most = std::max(most, writer.writes - before);
+            read += drain(reader).size();
+        }
+        EXPECT_EQ(writer.pendingWrite(), 0u) << "the burst never left whole";
+        EXPECT_LE(most, kAPass) << "a pass wrote more datagrams than its budget";
+        EXPECT_EQ(writer.writes, kDatagrams) << "a datagram was written twice, or refused";
+        EXPECT_EQ(read + drain(reader).size(), kDatagrams);
+        EXPECT_EQ(writer.dropped_writes(), 0u);
+        EXPECT_EQ(writer.disconnected_events, 0u);
+    }
+    qb::io::async::listener::current.clear();
+}
+
+// An answer the server's own buffer refused is tried again once the peers that filled it have read -- however little
+// they read. A peer that does not read holds more than a quarter of the server's send buffer, where Linux reports the
+// socket unwritable and no longer wakes it; a second peer asks for a burst that fills the rest: about half of it
+// leaves, the next answer is refused and kept. That peer then reads everything it was sent: the buffer has room, and
+// nothing tells the server -- no writability, no wake, no read, no publication. The answers kept waited there for ever
+// (review 7, M1: red at round 8 -- 32 of the 70 arrive). Kept, a head named to an AF_UNIX destination is tried again
+// later, at a bounded rate: the rest arrives. And while the buffer is full the server writes nothing: each later try
+// reads what is charged to the socket first. Mutants U76 (no later try), U79 (a later try that writes into a full
+// buffer) and U80 (one that never finds room).
+TEST(UdpDatagramOwnErrors, AnAfUnixServerTriesAgainWhatItsOwnBufferRefusedOnceItsPeersHaveRead) {
+    unix_path server_path{"again-srv"}, next_path{"again-next"};
+    qb::io::async::init();
+    {
+        Server server;
+        ASSERT_EQ(server.transport().bind_un(server_path.path), 0);
+        ASSERT_EQ(server.transport().set_buffer_size(16384), 0); // a buffer one 4 KiB answer charges past its quarter
+        server.start();
+        const qb::io::endpoint to = server_path.endpoint();
+        holders                held{"again-hold"};
+        ASSERT_NO_FATAL_FAILURE(held.charge(server, to));
+        const int fd = server.transport().native_handle();
+        ASSERT_FALSE(reported_writable(fd)) << "the server's socket never read unwritable: the case proves nothing";
+        ASSERT_LT(charged_to(fd), send_buffer_of(fd)) << "its own buffer is full already: the burst would not begin";
+
+        qb::io::socket generic;
+        ASSERT_TRUE(generic.open(AF_UNIX, SOCK_DGRAM, 0));
+        ASSERT_EQ(generic.bind(next_path.endpoint()), 0);
+        ASSERT_EQ(generic.connect(to), 0); // connected to the server: no queue limit for what the server sends it
+        qb::io::udp::socket next(std::move(generic));
+        ASSERT_EQ(next.write("burst", 5, qb::io::endpoint{}), 5);
+        // Nothing is read of `next` until the server's own buffer refuses an answer.
+        ASSERT_TRUE(pump_until([&] {
+            return (server.pendingWrite() > 0u && charged_to(fd) >= send_buffer_of(fd)) || server.disconnected_events > 0;
+        })) << "the burst never filled the server's buffer: the case proves nothing";
+        ASSERT_EQ(server.dropped_writes(), 0u) << "an answer the server's own buffer refused was dropped";
+
+        // While it is full the server waits: the loop runs, the later tries come, and none of them writes.
+        const std::size_t writes = server.writes;
+        const auto        until  = steady::now() + 200ms;
+        while (steady::now() < until) {
+            qb::io::async::run(EVRUN_NOWAIT);
+            std::this_thread::sleep_for(1ms);
+        }
+        EXPECT_LE(server.writes - writes, 2u) << "the server wrote into its own full buffer while it waited";
+        EXPECT_GT(server.pendingWrite(), 0u);
+
+        // The peer reads what it was sent: room in the buffer, which stays charged past its quarter by the other peer.
+        std::vector<std::string> got = drain(next), expected;
+        for (int i = 0; i < kBurst; ++i)
+            expected.push_back(burst_word(i));
+        ASSERT_LT(got.size(), expected.size()) << "the whole burst left in one pass: the buffer refused nothing";
+        ASSERT_LT(charged_to(fd), send_buffer_of(fd)) << "the buffer is still full once the peer has read";
+        ASSERT_FALSE(reported_writable(fd)) << "the server's socket reads writable: a writability would send the rest";
+        EXPECT_TRUE(pump_until(
+            [&] {
+                auto now = drain(next);
+                got.insert(got.end(), now.begin(), now.end());
+                return got.size() >= expected.size() || server.disconnected_events > 0;
+            },
+            2000ms))
+            << "only " << got.size() << " of the " << kBurst << " answers left: the rest waited for an event that never comes";
+        EXPECT_EQ(got, expected);
+        EXPECT_EQ(server.dropped_writes(), 0u);
+        EXPECT_EQ(server.disconnected_events, 0u) << "the server ended, reason " << server.disconnect_reason;
+    }
+    qb::io::async::listener::current.clear();
+}
+
+// The same wait for the peer a socket is connected to. Linux wakes the sender that peer's full queue refused as the
+// peer reads -- and reports it writable only then if less than a quarter of its buffer is charged: with more than a
+// quarter held by a third socket that does not read, the wake finds the socket unwritable, nothing is reported, and
+// the datagram kept for the peer waited for ever (review 7, M1, the second flavour: red at round 8). Named to its peer
+// it is tried again at a bounded rate while it stays kept -- 1 ms after it was kept, the wait doubled at each try, 50
+// ms at most: 25 writes a second as the waits add up, 12 to 26 taken for it here, where a try at every pass would make
+// hundreds -- and leaves within that wait of the peer's read. The waits are the head's own: a datagram that becomes
+// the head begins at 1 ms, whatever the one before it had reached, and replaces a try still armed for that one. A pass
+// asked with no delay -- a publication -- comes first, and does not wait behind a later try. And an object that ends
+// with a later try armed leaves nothing on its loop.
+// Mutants U77 (no later try), U78 (a wait that never doubles), U80 (a try that never finds room), U81 (a datagram that
+// leaves keeps the head's tries), U82 (a pass asked waits behind a later try), U83 (a later try armed for a head that
+// has left stands).
+TEST(UdpDatagramOwnErrors, AnAfUnixObjectTriesItsFullConnectedPeerAgainAtABoundedRate) {
+    unix_path           peer_path{"retry-peer"}, third_path{"retry-third"};
+    qb::io::udp::socket peer, third;
+    ASSERT_EQ(peer.bind_un(peer_path.path), 0);
+    ASSERT_EQ(third.bind_un(third_path.path), 0);
+    const qb::io::endpoint peer_at = peer_path.endpoint(), third_at = third_path.endpoint();
+    qb::io::socket         generic;
+    ASSERT_TRUE(generic.open(AF_UNIX, SOCK_DGRAM, 0));
+    ASSERT_EQ(generic.connect(peer_at), 0) << "errno " << errno;
+    descriptors fillers;
+    bool        full = false;
+    ASSERT_NO_FATAL_FAILURE(fill_queue_of(peer_at, fillers, full));
+    if (!full)
+        GTEST_SKIP() << "this host queues more datagrams at an AF_UNIX socket than this case fills (net.unix.max_dgram_qlen)";
+    qb::io::async::init();
+    ASSERT_EQ(timers_armed(), 0) << "the loop holds a timer already: the case's last leg proves nothing";
+    {
+        OutputOnly writer;
+        writer.transport() = qb::io::udp::socket(std::move(generic));
+        ASSERT_EQ(writer.transport().set_nonblocking(true), 0);
+        ASSERT_EQ(writer.transport().set_buffer_size(16384), 0); // a buffer one 4 KiB datagram charges past its quarter
+        const int         fd = writer.transport().native_handle();
+        const std::string big(4096, 'b');
+        // The third socket never reads: it holds what it is sent. Told by what is CHARGED to the writer, never by
+        // its writability: the system reports this socket unwritable already, for its peer's full queue -- and that
+        // unwritability a read of the peer lifts, with a wake, while less than a quarter of the buffer is charged.
+        const auto past_a_quarter = [fd] {
+            return 4 * charged_to(fd) > send_buffer_of(fd);
+        };
+        for (int i = 0; i < 3 && !past_a_quarter(); ++i) {
+            ASSERT_NE(writer.publish_to(third_at, big.data(), big.size()), nullptr);
+            ASSERT_EQ(writer.write(), static_cast<int>(big.size())) << "errno " << errno;
+        }
+        ASSERT_TRUE(past_a_quarter()) << "less than a quarter of the writer's buffer is charged: its peer's read wakes it";
+        ASSERT_LT(charged_to(fd), send_buffer_of(fd)) << "its own buffer is full: not the peer's refusal";
+        const auto passes_for = [](std::chrono::milliseconds window) {
+            const auto until = steady::now() + window;
+            while (steady::now() < until) {
+                qb::io::async::run(EVRUN_NOWAIT);
+                std::this_thread::sleep_for(1ms);
+            }
+        };
+        // Passes until the object writes once more: a later try has just been made, and the next one armed.
+        const auto until_a_try = [&writer] {
+            const std::size_t writes = writer.writes;
+            return pump_until([&] { return writer.writes != writes || writer.disconnected_events > 0; }, 1000ms);
+        };
+        char             octet = 0;
+        qb::io::endpoint from;
+
+        // (a) Kept for its peer, the datagram is tried again at a bounded rate.
+        ASSERT_NE(writer.publish_to(peer_at, "held", 4), nullptr); // named to its own peer, whose queue is full
+        writer.start();
+        std::size_t writes = writer.writes;
+        passes_for(1000ms);
+        EXPECT_GE(writer.writes - writes, 12u) << "the datagram kept for the peer was hardly tried again in a second";
+        EXPECT_LE(writer.writes - writes, 26u) << "the writer spun on its peer's full queue";
+        EXPECT_GT(writer.pendingWrite(), 0u) << "the datagram left, or was dropped, while the peer was full";
+        EXPECT_EQ(writer.dropped_writes(), 0u);
+        ASSERT_TRUE(past_a_quarter()) << "less than a quarter of the writer's buffer is charged: its peer's read wakes it";
+
+        // (b) The peer reads one datagram: the kept one leaves, with no writability to tell of the room.
+        ASSERT_EQ(peer.read(&octet, 1, from), 1) << "the peer read none of what filled its queue";
+        EXPECT_TRUE(pump_until([&] { return writer.pendingWrite() == 0u || writer.disconnected_events > 0; }, 2000ms))
+            << "the datagram kept for the peer never left once the peer had read: it waited for a wake that finds the "
+               "socket unwritable";
+        ASSERT_EQ(writer.disconnected_events, 0u) << "the writer ended as its peer read, system error " << writer.system_error();
+        ASSERT_EQ(writer.pendingWrite(), 0u);
+        ASSERT_EQ(writer.dropped_writes(), 0u) << "the datagram kept for the peer was dropped";
+
+        // (c) The next head's waits are its own. "next" is kept until its tries are 50 ms apart; one has just been
+        // made; then the peer reads, "next" is written by hand, and "then" -- queued behind it -- is kept by a pass
+        // the watcher is fed, as a writability the loop reports brings one: nobody's request. It is tried again from
+        // 1 ms, five times in 40 ms -- three writes are asked for here, that pass and two tries --, where the try
+        // armed for "next" comes some 50 ms later, and that pass is the only write.
+        ASSERT_NE(writer.publish_to(peer_at, "next", 4), nullptr);
+        writer.ready_to_write();
+        passes_for(250ms);
+        ASSERT_GT(writer.pendingWrite(), 0u) << "the peer's queue, full again, did not refuse the next datagram";
+        ASSERT_TRUE(until_a_try()) << "the datagram kept for the peer is no longer tried";
+        ASSERT_EQ(peer.read(&octet, 1, from), 1);
+        ASSERT_EQ(writer.write(), 4) << "errno " << errno; // "next" leaves, by hand
+        ASSERT_NE(writer.publish_to(peer_at, "then", 4), nullptr);
+        writer.feed_writability();
+        writes = writer.writes;
+        passes_for(40ms);
+        EXPECT_GE(writer.writes - writes, 3u) << "the datagram that became the head waited as long as the one before it had";
+        EXPECT_GT(writer.pendingWrite(), 0u);
+
+        // (d) A pass asked with no delay comes first. "then" is kept until its tries are 50 ms apart; one has just
+        // been made; the peer reads, and a publication asks for a pass: it comes at the loop's next iteration.
+        passes_for(250ms);
+        ASSERT_TRUE(until_a_try()) << "the datagram kept for the peer is no longer tried";
+        ASSERT_EQ(peer.read(&octet, 1, from), 1);
+        const std::size_t written = writer.bytes_written();
+        ASSERT_NE(writer.publish_to(peer_at, "last", 4), nullptr);
+        writer.ready_to_write();
+        for (int pass = 0; pass < 3; ++pass)
+            qb::io::async::run(EVRUN_NOWAIT);
+        EXPECT_EQ(writer.bytes_written(), written + 4u) << "the pass a publication asked waited behind a later try of the head";
+        EXPECT_GT(writer.pendingWrite(), 0u) << "the peer's queue, full again, did not refuse the last datagram";
+        EXPECT_EQ(writer.dropped_writes(), 0u);
+        EXPECT_EQ(writer.disconnected_events, 0u);
+
+        // (e) The object ends with "last" kept and its later try armed: nothing of it stays on the loop.
+        ASSERT_EQ(timers_armed(), 1) << "no later try is armed for the datagram kept: the leg proves nothing";
+        writer.end_now();
+        EXPECT_EQ(timers_armed(), 0) << "an object that ended left the later try of its kept datagram on its loop";
+    }
+    std::vector<std::string> got = drain(peer);
+    got.erase(std::remove(got.begin(), got.end(), "f"), got.end());
+    EXPECT_EQ(got, (std::vector<std::string>{"held", "next", "then"})) << "what the peer was sent, past what filled its queue";
+    qb::io::async::listener::current.clear();
+}
+
+// The pass a datagram object asks of its loop is served between two polls of a core's cadence. A core polls its
+// sockets at an interval (`CoreInitializer::setIoPollInterval`): a pass in between runs the loop without its backend
+// -- timers and pending events, no poll. Here the interval is an hour and the loop is cold: a datagram sent to the
+// server stays unread, the proof that no pass polls. What is published outside a read leaves all the same, and a burst
+// past one pass too -- 64 datagrams, then the rest, with no poll in between --; and the unread datagram is read once
+// the loop polls again (review 7, m2: every case ran one poll a pass; d3: "its I/O polled in between" was false
+// here). Held by the mutants of the request, by name: U52 (asked by nothing), U58 (no pass after a budget), U65
+// (never armed).
+TEST(UdpDatagramOwnErrors, AnAfUnixObjectsWritePassIsServedBetweenTwoPollsOfACoresCadence) {
+    unix_path server_path{"cadence-srv"}, next_path{"cadence-next"};
+    qb::io::async::init();
+    struct every_pass_polls_again {
+        ~every_pass_polls_again() {
+            qb::io::async::listener::current.set_io_poll_interval(qb::duration::zero());
+        }
+    } const restored;
+    {
+        Server server;
+        ASSERT_EQ(server.transport().bind_un(server_path.path), 0);
+        ASSERT_EQ(server.transport().set_buffer_size(65536), 0); // a quarter a few 4 KiB answers pass, room for the burst
+        server.start();
+        const qb::io::endpoint to = server_path.endpoint(), next_at = next_path.endpoint();
+        holders                held{"cadence-hold"};
+        ASSERT_NO_FATAL_FAILURE(held.charge(server, to));
+        const int fd = server.transport().native_handle();
+        ASSERT_FALSE(reported_writable(fd)) << "the server's socket never read unwritable: the case proves nothing";
+        ASSERT_LT(charged_to(fd), send_buffer_of(fd)) << "its own buffer is full: not the band where the defect was";
+        ASSERT_EQ(server.pendingWrite(), 0u);
+        qb::io::socket generic;
+        ASSERT_TRUE(generic.open(AF_UNIX, SOCK_DGRAM, 0));
+        ASSERT_EQ(generic.bind(next_at), 0);
+        ASSERT_EQ(generic.connect(to), 0); // connected to the server: no queue limit for what the server sends it
+        qb::io::udp::socket next(std::move(generic));
+
+        qb::io::async::listener::current.set_io_poll_interval(1h);
+        if (qb::io::async::listener::current.io_poll_interval_ticks() == 0)
+            GTEST_SKIP() << "this host has no counter to hold a poll interval with: every pass polls";
+        const auto passes = [](int most) {
+            for (int pass = 0; pass < most; ++pass)
+                qb::io::async::run(EVRUN_NOWAIT);
+        };
+        passes(8); // the first may still poll, the loop hot from what came before; it finds nothing, and none does after
+        const std::size_t heard = server.received.size();
+        ASSERT_EQ(next.write("unread", 6, qb::io::endpoint{}), 6);
+        passes(8);
+        ASSERT_EQ(server.received.size(), heard) << "the passes poll: the case proves nothing";
+
+        ASSERT_NE(server.publish_to(next_at, "one", 3), nullptr);
+        server.ready_to_write();
+        passes(8);
+        EXPECT_EQ(server.pendingWrite(), 0u) << "a datagram published outside a read waited for the loop's next poll";
+        EXPECT_EQ(drain(next), std::vector<std::string>{"one"});
+
+        std::vector<std::string> expected;
+        for (int i = 0; i < kBurst; ++i) {
+            expected.push_back(burst_word(i));
+            ASSERT_NE(server.publish_to(next_at, expected.back().data(), 3), nullptr);
+        }
+        const std::size_t writes = server.writes;
+        server.ready_to_write();
+        passes(8);
+        EXPECT_EQ(server.writes - writes, static_cast<std::size_t>(kBurst)) << "what a pass left under its budget waited for a poll";
+        EXPECT_EQ(drain(next), expected);
+        EXPECT_EQ(server.received.size(), heard) << "a pass asked of the loop polled its backend: the legs above proved nothing";
+
+        qb::io::async::listener::current.set_io_poll_interval(qb::duration::zero());
+        EXPECT_TRUE(pump_until([&] { return server.received.size() > heard || server.disconnected_events > 0; }, 2000ms))
+            << "the datagram sent to the server was never there to read";
+        EXPECT_EQ(server.dropped_writes(), 0u);
+        EXPECT_EQ(server.disconnected_events, 0u) << "the server ended, reason " << server.disconnect_reason;
+    }
+    qb::io::async::listener::current.clear();
+}
+
+// And by a loop that BLOCKS: a blocking turn (`run(EVRUN_ONCE)`) and a core's park (`run_once_for()`), which wait in
+// the backend for as long as nothing is due. A pass asked is due at once: the turn does not wait, and the datagram
+// published outside a read is written by it -- with the request never armed it waits for its bound, two seconds here,
+// and writes nothing. The later try of an answer kept for the server's own buffer is a deadline too: it ends the park
+// of a loop that has nothing else to wake it, and the answers leave once the peer has read (review 7, m2: no case ran
+// a blocking turn nor a park; M1). Held by the mutants of the request, by name: U52, U65, and U76 for the last leg.
+TEST(UdpDatagramOwnErrors, AnAfUnixObjectsWritePassEndsTheWaitOfABlockingTurnAndOfAPark) {
+    unix_path server_path{"park-srv"}, next_path{"park-next"};
+    qb::io::async::init();
+    {
+        Server server;
+        ASSERT_EQ(server.transport().bind_un(server_path.path), 0);
+        ASSERT_EQ(server.transport().set_buffer_size(16384), 0); // a buffer one 4 KiB answer charges past its quarter
+        server.start();
+        const qb::io::endpoint to = server_path.endpoint(), next_at = next_path.endpoint();
+        holders                held{"park-hold"};
+        ASSERT_NO_FATAL_FAILURE(held.charge(server, to));
+        const int fd = server.transport().native_handle();
+        ASSERT_FALSE(reported_writable(fd)) << "the server's socket never read unwritable: the case proves nothing";
+        ASSERT_LT(charged_to(fd), send_buffer_of(fd)) << "its own buffer is full: not the band where the defect was";
+        ASSERT_EQ(server.pendingWrite(), 0u);
+        qb::io::socket generic;
+        ASSERT_TRUE(generic.open(AF_UNIX, SOCK_DGRAM, 0));
+        ASSERT_EQ(generic.bind(next_at), 0);
+        ASSERT_EQ(generic.connect(to), 0); // connected to the server: no queue limit for what the server sends it
+        qb::io::udp::socket next(std::move(generic));
+
+        // A blocking turn, bounded by a timer of the case's own.
+        {
+            bool       bound_met = false;
+            const auto bound     = qb::io::async::scoped_callback([&bound_met] { bound_met = true; }, 2s);
+            ASSERT_NE(server.publish_to(next_at, "one", 3), nullptr);
+            server.ready_to_write();
+            while (server.pendingWrite() != 0u && !bound_met && server.disconnected_events == 0)
+                qb::io::async::run(EVRUN_ONCE);
+            EXPECT_FALSE(bound_met) << "the blocking turn waited for its bound: the pass asked of the loop did not end its wait";
+            EXPECT_EQ(drain(next), std::vector<std::string>{"one"});
+        }
+
+        // A park.
+        ASSERT_NE(server.publish_to(next_at, "two", 3), nullptr);
+        server.ready_to_write();
+        auto begun = steady::now();
+        for (int turn = 0; turn < 2 && server.pendingWrite() != 0u; ++turn)
+            static_cast<void>(qb::io::async::listener::current.run_once_for(2s));
+        EXPECT_LT(steady::now() - begun, 1500ms) << "the park lasted its cap: the pass asked of the loop did not end it";
+        EXPECT_EQ(drain(next), std::vector<std::string>{"two"});
+
+        // The later try of a kept answer ends a park too. The burst fills the buffer; its peer reads; nothing else
+        // can wake the loop.
+        ASSERT_EQ(next.write("burst", 5, qb::io::endpoint{}), 5);
+        begun = steady::now();
+        while (!(server.pendingWrite() > 0u && charged_to(fd) >= send_buffer_of(fd)) && steady::now() - begun < 5s
+               && server.disconnected_events == 0)
+            static_cast<void>(qb::io::async::listener::current.run_once_for(100ms));
+        ASSERT_GT(server.pendingWrite(), 0u) << "the burst never filled the server's buffer: the leg proves nothing";
+        std::vector<std::string> got = drain(next), expected;
+        for (int i = 0; i < kBurst; ++i)
+            expected.push_back(burst_word(i));
+        ASSERT_LT(got.size(), expected.size());
+        ASSERT_FALSE(reported_writable(fd)) << "the server's socket reads writable: a writability would send the rest";
+        begun     = steady::now();
+        int turns = 0;
+        for (; turns < 64 && got.size() < expected.size() && steady::now() - begun < 3s && server.disconnected_events == 0; ++turns) {
+            static_cast<void>(qb::io::async::listener::current.run_once_for(1s));
+            auto now = drain(next);
+            got.insert(got.end(), now.begin(), now.end());
+        }
+        EXPECT_EQ(got, expected) << got.size() << " datagrams left a parked loop, " << kBurst << " answers due, in " << turns << " turns";
+        EXPECT_LT(steady::now() - begun, 1500ms) << "a park lasted its cap: the later try of the kept answer did not end it";
+        EXPECT_EQ(server.dropped_writes(), 0u);
+        EXPECT_EQ(server.disconnected_events, 0u) << "the server ended, reason " << server.disconnect_reason;
+    }
+    qb::io::async::listener::current.clear();
+}
+
+// What the destructor of a RETIRED protocol publishes leaves. The protocols `clear_protocols()` retires end once the
+// pass they were cleared under has returned -- the read dispatch, or a `protocol_pass()` opened from a timer, an
+// actor's event, a call the application makes --, the object's dispatch flag raised around their end as it is around a
+// message. Under that flag the object asked its loop for no write pass, on the premise that the write half of a
+// dispatch follows: none follows a destructor, and in the band where the socket reads unwritable what it had queued
+// waited for the server's next read (review 7, d2: red at round 8, each leg). `ready_to_write()`, the object's own
+// `publish()` and `start()` now ask unless the dispatch of a message is on the stack. Mutants U84 to U86.
+TEST(UdpDatagramOwnErrors, AnAfUnixServerReportedUnwritableWritesWhatARetiredProtocolPublishesAsItEnds) {
+    unix_path           server_path{"ending-srv"}, next_path{"ending-next"};
+    qb::io::udp::socket next;
+    ASSERT_EQ(next.bind_un(next_path.path), 0);
+    qb::io::async::init();
+    {
+        Server server;
+        ASSERT_EQ(server.transport().bind_un(server_path.path), 0);
+        ASSERT_EQ(server.transport().set_buffer_size(16384), 0); // a buffer one 4 KiB answer charges past its quarter
+        server.start();
+        const qb::io::endpoint to = server_path.endpoint(), next_at = next_path.endpoint();
+        holders                held{"ending-hold"};
+        ASSERT_NO_FATAL_FAILURE(held.charge(server, to));
+        const int fd = server.transport().native_handle();
+        ASSERT_FALSE(reported_writable(fd)) << "the server's socket never read unwritable: the case proves nothing";
+        ASSERT_LT(charged_to(fd), send_buffer_of(fd)) << "its own buffer is full: not the band where the defect was";
+        ASSERT_EQ(server.pendingWrite(), 0u);
+
+        using by = PublishesAsItEnds::by;
+        std::vector<std::string> got, expected;
+        for (const by how : {by::ready_to_write, by::publish, by::start}) {
+            const std::string word = how == by::ready_to_write ? "one" : how == by::publish ? "two" : "six";
+            SCOPED_TRACE("the ending protocol published \"" + word + "\"");
+            auto *const ending = server.switch_protocol<PublishesAsItEnds>(server);
+            ASSERT_NE(ending, nullptr);
+            ending->how  = how;
+            ending->to   = next_at;
+            ending->word = word;
+            {
+                const auto pass = server.protocol_pass(); // as code that runs the protocol outside a read opens one
+                ending->armed   = true;
+                server.clear_protocols();                                             // retired: a pass is open
+                ASSERT_NE(server.switch_protocol<Server::Protocol>(server), nullptr); // the next one, which is kept
+                ASSERT_EQ(server.pendingWrite(), 0u) << "the retired protocol ended under the pass";
+            } // the pass returns: the retired protocols end, the dispatch flag raised -- and one of them publishes
+            ASSERT_GT(server.pendingWrite(), 0u) << "the retired protocol published nothing as it ended";
+            expected.push_back(word);
+            EXPECT_TRUE(pump_until(
+                [&] {
+                    auto now = drain(next);
+                    got.insert(got.end(), now.begin(), now.end());
+                    return got.size() >= expected.size() || server.disconnected_events > 0;
+                },
+                2000ms))
+                << "what a retired protocol published as it ended never left";
+            EXPECT_EQ(got, expected);
+            // What stayed queued must not leave under the next leg's name: the leg after this one starts clean.
+            if (server.pendingWrite() != 0u) {
+                next.write("t", 1, to); // a word the server answers nothing to: its read runs the write half
+                ASSERT_TRUE(pump_until([&] { return server.pendingWrite() == 0u; }, 2000ms));
+                got = expected;
+                static_cast<void>(drain(next));
+            }
+        }
+        EXPECT_FALSE(reported_writable(fd)) << "the server's socket read writable again: the legs above proved nothing";
+        EXPECT_EQ(server.dropped_writes(), 0u);
+        EXPECT_EQ(server.disconnected_events, 0u) << "the server ended, reason " << server.disconnect_reason;
+    }
+    qb::io::async::listener::current.clear();
+}
+
+// What the socket itself answers of a refused send (`udp::socket::write_again()`), one destination at a time: a
+// datagram a would-block refused that has room now leaves; the peer the socket is connected to, full, is waited for --
+// named, and with no destination, which is that peer --; a third socket, full, is its own refusal alone. The cases
+// above hold each through the transport, but for the destination that is empty, which the transport keeps before it
+// asks (mutants U48, and U49 for the datagram that leaves). Asked through a class derived from the socket: the call is
+// the transport's, no application's (review 7, d5). And that second send never waits: on a BLOCKING socket with a send
+// timeout it waited the timeout a second time, for a queue the first send had just waited for (review 7, d5: red at
+// round 8, a second and more; mutant U89).
+TEST(UdpDatagramOwnErrors, TheSocketTellsWhoseRefusalAWouldBlockWas) {
+    unix_path           peer_path{"again-peer"}, third_path{"again-third"};
+    qb::io::udp::socket peer, third;
+    ASSERT_EQ(peer.bind_un(peer_path.path), 0);
+    ASSERT_EQ(third.bind_un(third_path.path), 0);
+    const qb::io::endpoint peer_at = peer_path.endpoint(), third_at = third_path.endpoint();
+    qb::io::socket         generic;
+    ASSERT_TRUE(generic.open(AF_UNIX, SOCK_DGRAM, 0));
+    ASSERT_EQ(generic.connect(peer_at), 0) << "errno " << errno;
+    RefusedSend socket(std::move(generic));
+    ASSERT_EQ(socket.set_nonblocking(true), 0);
+
+    bool its_destination = true;
+    EXPECT_EQ(socket.write_again("room", 4, third_at, its_destination), 4) << "errno " << errno;
+    EXPECT_FALSE(its_destination);
+    EXPECT_EQ(drain(third), std::vector<std::string>{"room"}) << "a datagram its destination has room for did not leave";
+
+    descriptors fillers;
+    bool        peer_full = false, third_full = false;
+    ASSERT_NO_FATAL_FAILURE(fill_queue_of(peer_at, fillers, peer_full));
+    ASSERT_NO_FATAL_FAILURE(fill_queue_of(third_at, fillers, third_full));
+    if (!peer_full || !third_full)
+        GTEST_SKIP() << "this host queues more datagrams at an AF_UNIX socket than this case fills (net.unix.max_dgram_qlen)";
+    for (const qb::io::endpoint &to : {peer_at, qb::io::endpoint{}}) {
+        SCOPED_TRACE(to.len() != 0 ? "the peer named" : "no destination");
+        its_destination = true;
+        EXPECT_EQ(socket.write_again("held", 4, to, its_destination), -1);
+        EXPECT_TRUE(errno == EAGAIN || errno == EWOULDBLOCK) << "errno " << errno;
+        EXPECT_FALSE(its_destination) << "the peer the socket is connected to was taken for another destination";
+    }
+    its_destination = false;
+    EXPECT_EQ(socket.write_again("lost", 4, third_at, its_destination), -1);
+    EXPECT_TRUE(errno == EAGAIN || errno == EWOULDBLOCK) << "errno " << errno;
+    EXPECT_TRUE(its_destination) << "a third socket's full queue was not told as its own";
+
+    // A blocking socket, with a send timeout of one second: the answer is the same, and comes at once.
+    ASSERT_EQ(socket.set_nonblocking(false), 0);
+    const timeval patience{1, 0};
+    ASSERT_EQ(::setsockopt(socket.native_handle(), SOL_SOCKET, SO_SNDTIMEO, &patience, sizeof(patience)), 0) << "errno " << errno;
+    its_destination  = false;
+    const auto begun = steady::now();
+    const int  ret   = socket.write_again("lost", 4, third_at, its_destination);
+    const int  error = errno;
+    const auto spent = std::chrono::duration_cast<std::chrono::milliseconds>(steady::now() - begun);
+    EXPECT_EQ(ret, -1);
+    EXPECT_TRUE(error == EAGAIN || error == EWOULDBLOCK) << "errno " << error;
+    EXPECT_TRUE(its_destination) << "a third socket's full queue was not told as its own on a blocking socket";
+    EXPECT_LT(spent.count(), 500) << "the second send waited the socket's send timeout";
+}
+
+// A sender reported with no address -- an AF_UNIX socket bound to nothing, on Linux --: the kernel writes none, and the
+// source is empty, never the previous sender's family and path under a length of 0 (review 5, d3; red before).
+TEST(UdpDatagramOwnErrors, AnUnboundAfUnixSenderLeavesAnEmptySourceNeverThePreviousOne) {
+    unix_path              at{"unbound-at"}, bound_path{"unbound-bound"};
+    qb::io::transport::udp receiver;
+    ASSERT_EQ(receiver.transport().bind_un(at.path), 0);
+    qb::io::udp::socket bound;
+    ASSERT_EQ(bound.bind_un(bound_path.path), 0);
+    ASSERT_EQ(bound.write("one", 3, at.endpoint()), 3);
+    ASSERT_EQ(read_within(receiver), 3);
+    ASSERT_EQ(receiver.getSource().af(), AF_UNIX);
+    receiver.flush(receiver.pendingRead());
+
+    qb::io::udp::socket unbound;
+    ASSERT_TRUE(unbound.init(AF_UNIX));
+    ASSERT_EQ(unbound.write("two", 3, at.endpoint()), 3);
+    ASSERT_EQ(read_within(receiver), 3);
+    EXPECT_EQ(receiver.getSource().len(), 0u);
+    EXPECT_NE(receiver.getSource().af(), AF_UNIX) << "the source kept the previous sender's family";
+    EXPECT_EQ(receiver.getSource().un_.sun_path[0], '\0') << "the source kept the previous sender's path";
+}
+#endif
+
+#if !defined(_WIN32) && defined(QB_ENABLE_UDS) && QB__HAS_UDS
+// The write pass an object asked of its loop ends with the object: disposed, destroyed or stopped, it leaves nothing
+// on the loop -- no watcher that would fire for an object that ended (review 6, M2: the request is the object's own,
+// never a callback that outlives it; mutants U62 and U63; review 7, d4: "nothing stays on its loop" held for dispose()
+// alone -- mutants U91 and U92 for stop()). An async server and a write-only object, each with a datagram queued and a
+// pass asked -- a timer of the loop, counted there. And an object that is not started asks nothing of its loop: one
+// that never opened its transport, one that is stopped, one that has ended made the request and armed it, for a fire
+// that fed nothing (review 7, d4: red at round 8, each leg; mutant U90) -- `start()` asks for what is queued. A pass
+// asked comes to a watcher stopped behind the object's back: it writes nothing (mutant U67).
+//
+// What this case witnesses and what it does not (review 7, d8). Its assertions count the loop's timers: on a tree
+// that has no request at all they fail at their premise -- "asked its loop for no write pass" --, which says nothing
+// of the request's end; the mutants named above are what holds each line of it, one at a time.
+TEST(UdpDatagramOwnErrors, ADatagramObjectThatEndsLeavesNoWritePassAskedOfItsLoop) {
+    unix_path           server_path{"ends-srv"}, writer_path{"ends-writer"}, reader_path{"ends-reader"};
+    qb::io::udp::socket reader;
+    ASSERT_EQ(reader.bind_un(reader_path.path), 0);
+    const qb::io::endpoint reader_at = reader_path.endpoint();
+    qb::io::async::init();
+    ASSERT_EQ(timers_armed(), 0) << "the loop holds a timer already: the case proves nothing";
+    {
+        Server server;
+        ASSERT_NE(server.publish_to(reader_at, "u", 1), nullptr);
+        server.ready_to_write(); // its transport never opened: nothing to ask a loop for
+        EXPECT_EQ(timers_armed(), 0) << "a server that never opened its transport asked its loop for a write pass";
+    }
+    {
+        OutputOnly writer;
+        ASSERT_NE(writer.publish_to(reader_at, "v", 1), nullptr);
+        writer.ready_to_write();
+        EXPECT_EQ(timers_armed(), 0) << "a writer that never opened its transport asked its loop for a write pass";
+    }
+    {
+        Server server;
+        ASSERT_EQ(server.transport().bind_un(server_path.path), 0);
+        server.start();
+        server.stop();
+        ASSERT_NE(server.publish_to(reader_at, "x", 1), nullptr);
+        server.ready_to_write(); // stopped: nothing is asked
+        EXPECT_EQ(timers_armed(), 0) << "a stopped server asked its loop for a write pass";
+        server.start(); // asks a pass for what was queued meanwhile: the head is named to an AF_UNIX destination
+        ASSERT_EQ(timers_armed(), 1) << "the server asked its loop for no write pass: the case proves nothing";
+        server.stop();
+        EXPECT_EQ(timers_armed(), 0) << "a server that stopped left a write pass asked of its loop";
+        server.start();
+        ASSERT_EQ(timers_armed(), 1) << "the server asked its loop for no write pass: the case proves nothing";
+        server.end_now();
+        EXPECT_EQ(server.disconnected_events, 1u);
+        EXPECT_EQ(timers_armed(), 0) << "a server that ended left a write pass asked of its loop";
+        ASSERT_NE(server.publish_to(reader_at, "x", 1), nullptr);
+        server.ready_to_write(); // ended: nothing is asked
+        EXPECT_EQ(timers_armed(), 0) << "a server that ended asked its loop for a write pass";
+    }
+    {
+        OutputOnly writer;
+        ASSERT_EQ(writer.transport().bind_un(writer_path.path), 0);
+        ASSERT_NE(writer.publish_to(reader_at, "y", 1), nullptr);
+        writer.start(); // asks a pass: a datagram named to an AF_UNIX destination is queued
+        ASSERT_EQ(timers_armed(), 1) << "the writer asked its loop for no write pass: the case proves nothing";
+        writer.stop();
+        EXPECT_EQ(timers_armed(), 0) << "a writer that stopped left a write pass asked of its loop";
+        writer.start();
+        ASSERT_EQ(timers_armed(), 1) << "the writer asked its loop for no write pass: the case proves nothing";
+        writer.end_now();
+        EXPECT_EQ(writer.disconnected_events, 1u);
+        EXPECT_EQ(timers_armed(), 0) << "a writer that ended left a write pass asked of its loop";
+        ASSERT_NE(writer.publish_to(reader_at, "y", 1), nullptr);
+        writer.ready_to_write(); // ended, its transport closed: nothing is asked
+        EXPECT_EQ(timers_armed(), 0) << "a writer that ended asked its loop for a write pass";
+    }
+    {
+        OutputOnly writer;
+        ASSERT_TRUE(writer.transport().init(AF_UNIX));
+        ASSERT_NE(writer.publish_to(reader_at, "z", 1), nullptr);
+        writer.start();
+        ASSERT_EQ(timers_armed(), 1) << "the writer asked its loop for no write pass: the case proves nothing";
+    } // destroyed with its pass asked
+    EXPECT_EQ(timers_armed(), 0) << "a writer that was destroyed left a write pass asked of its loop";
+    {
+        OutputOnly writer;
+        ASSERT_TRUE(writer.transport().init(AF_UNIX));
+        ASSERT_NE(writer.publish_to(reader_at, "w", 1), nullptr);
+        writer.start();
+        writer.halt_watcher(); // its watcher stopped, not the object: the pass it asked still comes
+        ASSERT_EQ(timers_armed(), 1) << "the writer asked its loop for no write pass: the case proves nothing";
+        for (int pass = 0; pass < 3; ++pass)
+            qb::io::async::run(EVRUN_NOWAIT);
+        EXPECT_EQ(writer.writes, 0u) << "an object whose watcher is stopped wrote: the pass it had asked was made all the same";
+        EXPECT_EQ(timers_armed(), 0);
+    }
+    EXPECT_LE(qb::io::socket::handle_read_ready(reader.native_handle(), 1ms), 0) << "a datagram of an object that ended or stopped was written";
+    qb::io::async::listener::current.clear();
+}
+
+// An object's own `write()` that throws -- an application's override, which the async layer calls -- is contained by
+// its caller from the pass's second datagram as from its first: the object goes on, and its queue leaves. Written on
+// by a function declared `noexcept`, that second call ended the process (review 6, d6: red at round 7c -- the process
+// is terminated; mutant U64).
+TEST(UdpDatagramOwnErrors, AnObjectsOwnWriteThatThrowsMidPassIsContainedAsFromItsFirstDatagram) {
+    unix_path           reader_path{"throw-reader"};
+    qb::io::udp::socket reader;
+    ASSERT_EQ(reader.bind_un(reader_path.path), 0);
+    qb::io::async::init();
+    {
+        ThrowingOutput writer;
+        ASSERT_TRUE(writer.transport().init(AF_UNIX));
+        for (char const *word : {"one", "two", "six"})
+            ASSERT_NE(writer.publish_to(reader_path.endpoint(), word, 3), nullptr);
+        writer.start();
+        std::vector<std::string> got;
+        EXPECT_TRUE(pump_until(
+            [&] {
+                char             buffer[16];
+                qb::io::endpoint from;
+                while (qb::io::socket::handle_read_ready(reader.native_handle(), 1ms) > 0) {
+                    const int n = reader.read(buffer, sizeof(buffer), from);
+                    if (n < 0)
+                        break;
+                    got.emplace_back(buffer, static_cast<std::size_t>(n));
+                }
+                return got.size() >= 3u || writer.disconnected_events > 0;
+            },
+            2000ms))
+            << "only " << got.size() << " of the three datagrams left after the object's write() threw";
+        EXPECT_EQ(got, (std::vector<std::string>{"one", "two", "six"}));
+        EXPECT_EQ(writer.writes, 4u) << "one call threw, three wrote";
+        EXPECT_EQ(writer.disconnected_events, 0u);
+    }
+    qb::io::async::listener::current.clear();
+}
+#endif
+
+// A datagram transport is neither copied nor moved. Its output proxy refers to the transport it was made in, and the
+// write pass an async object asked of its loop refers to that object and to its watcher: a copy, or what a move left,
+// would write through the other one. It never could be: its base's socket is not copied, and that base's own
+// destructor leaves it no move -- review 7 (d9) read a move the compiler does not make, and this case holds on the
+// tree before the round, on every system. The transport now says so itself, and the case pins it, should the base
+// ever be given a move: no mutant of today's tree makes it red.
+TEST(UdpDatagramOwnErrors, ADatagramTransportIsNeitherCopiedNorMoved) {
+    using transport = qb::io::transport::udp;
+    EXPECT_TRUE(std::is_default_constructible_v<transport>);
+    EXPECT_FALSE(std::is_copy_constructible_v<transport>) << "a copy's output proxy writes into the transport it was copied from";
+    EXPECT_FALSE(std::is_move_constructible_v<transport>) << "what a move leaves writes into the transport it was moved from";
+    EXPECT_FALSE(std::is_copy_assignable_v<transport>);
+    EXPECT_FALSE(std::is_move_assignable_v<transport>);
+}

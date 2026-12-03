@@ -2285,31 +2285,27 @@ ecb_binary16_to_float(uint16_t x) {
 #if defined(__GNUC__) && defined(__linux) && defined(ECB_AMD64) && ECB_AMD64 && !EV_FEATURE_CODE
 /* the costly errno access probably kills this for size optimisation */
 
-#define ev_syscall(nr, narg, arg1, arg2, arg3, arg4, arg5, arg6)                                                                              \
-    ({                                                                                                                                        \
-        long                   res;                                                                                                           \
-        register unsigned long r6 __asm__("r9");                                                                                              \
-        register unsigned long r5 __asm__("r8");                                                                                              \
-        register unsigned long r4 __asm__("r10");                                                                                             \
-        register unsigned long r3 __asm__("rdx");                                                                                             \
-        register unsigned long r2 __asm__("rsi");                                                                                             \
-        register unsigned long r1 __asm__("rdi");                                                                                             \
-        if (narg >= 6)                                                                                                                        \
-            r6 = (unsigned long) (arg6);                                                                                                      \
-        if (narg >= 5)                                                                                                                        \
-            r5 = (unsigned long) (arg5);                                                                                                      \
-        if (narg >= 4)                                                                                                                        \
-            r4 = (unsigned long) (arg4);                                                                                                      \
-        if (narg >= 3)                                                                                                                        \
-            r3 = (unsigned long) (arg3);                                                                                                      \
-        if (narg >= 2)                                                                                                                        \
-            r2 = (unsigned long) (arg2);                                                                                                      \
-        if (narg >= 1)                                                                                                                        \
-            r1 = (unsigned long) (arg1);                                                                                                      \
-        __asm__ __volatile__("syscall\n\t" : "=a"(res) : "0"(nr), "r"(r1), "r"(r2), "r"(r3), "r"(r4), "r"(r5) : "cc", "r11", "cx", "memory"); \
-        errno = -res;                                                                                                                         \
-        res;                                                                                                                                  \
-    })
+/* qev (Huly QB-1283): a function of its own, entered with every argument evaluated: no caller's code -- an argument
+ * whose evaluation calls (a sanitizer's instrumentation, a TLS address, a 128-bit division) -- can come between the
+ * register loads and the asm, where a call clobbers the caller-saved r10, r8 and r9 (GCC's manual). They are loaded
+ * from its parameters right before the asm, rdi / rsi / rdx by their own constraints. libev's macro loaded only narg
+ * of them (ev_syscall4 said 3: r10 never loaded), never named r9, and set errno on success too. */
+ecb_noinline ecb_unused static long
+ev_syscall_x86_64(long nr, unsigned long a1, unsigned long a2, unsigned long a3, unsigned long a4, unsigned long a5,
+                  unsigned long a6) {
+    long                   res;
+    register unsigned long r10 __asm__("r10") = a4;
+    register unsigned long r8 __asm__("r8")   = a5;
+    register unsigned long r9 __asm__("r9")   = a6;
+    __asm__ __volatile__("syscall" : "=a"(res) : "0"(nr), "D"(a1), "S"(a2), "d"(a3), "r"(r10), "r"(r8), "r"(r9) : "rcx", "r11", "cc", "memory");
+    if ((unsigned long) res > (unsigned long) -4096L) /* the kernel's errors: -4095 .. -1 */
+        errno = (int) -res;
+    return res;
+}
+
+#define ev_syscall(nr, narg, arg1, arg2, arg3, arg4, arg5, arg6)                                                         \
+    ev_syscall_x86_64((long) (nr), (unsigned long) (arg1), (unsigned long) (arg2), (unsigned long) (arg3),             \
+                      (unsigned long) (arg4), (unsigned long) (arg5), (unsigned long) (arg6))
 
 #endif
 
@@ -2318,7 +2314,7 @@ ecb_binary16_to_float(uint16_t x) {
 #define ev_syscall1(nr, arg1) ev_syscall(nr, 1, arg1, 0, 0, 0, 0, 0)
 #define ev_syscall2(nr, arg1, arg2) ev_syscall(nr, 2, arg1, arg2, 0, 0, 0, 0)
 #define ev_syscall3(nr, arg1, arg2, arg3) ev_syscall(nr, 3, arg1, arg2, arg3, 0, 0, 0)
-#define ev_syscall4(nr, arg1, arg2, arg3, arg4) ev_syscall(nr, 3, arg1, arg2, arg3, arg4, 0, 0)
+#define ev_syscall4(nr, arg1, arg2, arg3, arg4) ev_syscall(nr, 4, arg1, arg2, arg3, arg4, 0, 0)
 #define ev_syscall5(nr, arg1, arg2, arg3, arg4, arg5) ev_syscall(nr, 5, arg1, arg2, arg3, arg4, arg5, 0)
 #define ev_syscall6(nr, arg1, arg2, arg3, arg4, arg5, arg6) ev_syscall(nr, 6, arg1, arg2, arg3, arg4, arg5, arg6)
 #else
@@ -3006,6 +3002,36 @@ get_clock(void) {
     return ev_time();
 }
 
+/* The deadline of the blocking wait a backend begins: the loop's own time, which ev_run sized the wait against, plus
+ * the wait -- or, under an io collect interval (ev_set_io_collect_interval: ev_run sleeps first, mn_now left where it
+ * was, and sizes the wait that follows from the clock), the clock read as the wait begins (qb Huly QB-1283, review 49
+ * m1). select, kqueue, linux aio, and the timerfd io_uring arms for its wait (review 50 m2). */
+inline_size ev_tstamp
+wait_deadline(EV_P_ ev_tstamp timeout) {
+    return (ecb_expect_false(io_blocktime) ? get_clock() : mn_now) + timeout;
+}
+
+/* The time left of the blocking wait a backend began against `*deadline` (wait_deadline()), for the wait made again
+ * after an interruption: none left is 0 -- one call that does not wait --, and never more than the whole wait. Without
+ * a monotonic clock the loop's time is the wall clock, and one stepped back leaves more than the whole wait: the step
+ * is absorbed, once per step -- the deadline moved to the whole wait from now --, so that the pass ends at most one
+ * whole wait past the retry that saw the step, whatever interrupts it afterwards, short of another step (the deadline
+ * left where it was, every retry was the whole wait again until the stepped clock caught up; qb Huly QB-1283, review
+ * 48 m1, review 49 d1, review 50 d3). select, kqueue, linux aio -- and ev_run, for what an io collect interval's sleep
+ * left of the wait it planned (review 50 d2). */
+inline_size ev_tstamp
+wait_left(ev_tstamp *deadline, ev_tstamp whole) {
+    ev_tstamp const now  = get_clock();
+    ev_tstamp const left = *deadline - now;
+
+    if (ecb_expect_false(left > whole)) { /* a wall clock stepped back: this step absorbed */
+        *deadline = now + whole;
+        return whole;
+    }
+
+    return left < 0. ? 0. : left;
+}
+
 #if EV_MULTIPLICITY
 ev_tstamp
 ev_now(EV_P) EV_NOEXCEPT {
@@ -3274,7 +3300,13 @@ fd_change(EV_P_ int fd, int flags) {
     }
 }
 
-/* the given fd is invalid/unusable, so make sure it doesn't hurt us anymore */
+/* the given fd is invalid/unusable, so make sure it doesn't hurt us anymore -- qev (Huly QB-1283): and make the next
+ * reify ask the backend again, whatever watchers the descriptor then has. A watcher its EV_ERROR callback starts again
+ * without ev_io_set -- the same events -- left the reify nothing that changed, and the backend that had refused it
+ * was never asked again: active and silent for good on Linux epoll, kqueue, event ports, io_uring and linux aio (poll
+ * and select kept it in their sets; Windows' epoll dropped it with its last watcher). Still refused, it is killed and
+ * told again -- a callback that starts it again at every EV_ERROR is called at every pass, as poll and select always
+ * did --; no longer refused (epoll's watch limit freed), it is watched; with no watcher, the stop's removal. */
 inline_speed ecb_cold void
 fd_kill(EV_P_ int fd) {
     ev_io *w;
@@ -3283,6 +3315,8 @@ fd_kill(EV_P_ int fd) {
         ev_io_stop(EV_A_ w);
         ev_feed_event(EV_A_(W) w, EV_ERROR | EV_READ | EV_WRITE);
     }
+
+    fd_change(EV_A_ fd, EV__IOFDSET | EV_ANFD_REIFY);
 }
 
 /* check whether the given fd is actually valid, for error recovery */
@@ -4931,6 +4965,7 @@ ev_run(EV_P_ int flags) {
     EV_INVOKE_PENDING; /* in case we recurse, ensure ordering stays nice and clean */
 
     do {
+        int reify_told; /* this pass's reify killed a descriptor: its EV_ERROR is pending, the pass does not wait */
 #if EV_VERIFY >= 2
         ev_verify(EV_A);
 #endif
@@ -4969,8 +5004,21 @@ ev_run(EV_P_ int flags) {
             loop_fork(EV_A);
 #endif
 
-        /* update fd-related kernel structures */
-        fd_reify(EV_A);
+        /* update fd-related kernel structures -- qev (Huly QB-1283): a descriptor the backend refused while the
+         * changes were made is killed there, its watchers stopped and told EV_ERROR: epoll_ctl's ENOSPC
+         * (fs.epoll.max_user_watches reached) or ENOMEM on a descriptor that is open, in every build, or EBADF,
+         * ELOOP and EINVAL in a build without assertions. That pass has something to invoke, and its wait below is
+         * cut to nothing; it waited its whole timeout -- the next timer, or MAX_BLOCKTIME -- before telling it. An
+         * EV_ERROR callback that starts its watcher again on a descriptor still refused is told again at the next
+         * pass: fd_kill has the backend asked for it again. Counted only on a pass that could wait,
+         * as what the reify itself added: events a pass leaves pending for later are not this one's to cut the
+         * wait for. Linux aio submits its changes in its poll, which cuts its own wait the same way. */
+        {
+            unsigned int const pending_before = flags & EVRUN_NOWAIT ? 0U : ev_pending_count(EV_A);
+
+            fd_reify(EV_A);
+            reify_told = !(flags & EVRUN_NOWAIT) && ev_pending_count(EV_A) != pending_before;
+        }
 
         /* calculate blocking time */
         {
@@ -5005,7 +5053,7 @@ ev_run(EV_P_ int flags) {
                 ECB_MEMORY_FENCE; /* make sure pipe_write_wanted is visible before we check for potential skips */
             }
 
-            if (ecb_expect_true(!(flags & EVRUN_NOWAIT || idleall || !activecnt || EV_WAKE_LOAD(&pipe_write_skipped)))) {
+            if (ecb_expect_true(!(flags & EVRUN_NOWAIT || idleall || !activecnt || EV_WAKE_LOAD(&pipe_write_skipped) || reify_told))) {
                 waittime = EV_TS_CONST(MAX_BLOCKTIME);
 
 #if EV_USE_MONOTONIC
@@ -5057,8 +5105,21 @@ ev_run(EV_P_ int flags) {
                         sleeptime = waittime - backend_mintime;
 
                     if (ecb_expect_true(sleeptime > EV_TS_CONST(0.))) {
+                        /* qev (qb Huly QB-1283, review 50 d2): the wait that follows the sleep is what the clock
+                         * leaves of the planned one. The sleep ASKED for was subtracted, whatever it took: one a
+                         * signal cut short ended the pass that much early, its timer unfired, and one that overran
+                         * ended it that much late. None left, no wait; under the backend's minimum, that minimum, as
+                         * above; never more than the planned wait (wait_left(): a wall clock stepped back). */
+                        ev_tstamp const planned = waittime;
+                        ev_tstamp       end     = mn_now + planned;
+
                         ev_sleep(sleeptime);
-                        waittime -= sleeptime;
+                        waittime = wait_left(&end, planned);
+
+                        if (ecb_expect_false(waittime < backend_mintime))
+                            waittime = waittime <= EV_TS_CONST(0.) ? EV_TS_CONST(0.) : backend_mintime;
+
+                        sleeptime = planned - waittime; /* with waittime, the planned block: time_update's below */
                     }
                 }
             }

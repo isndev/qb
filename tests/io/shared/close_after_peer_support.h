@@ -11,7 +11,8 @@
  * @file shared/close_after_peer_support.h
  * @brief What the tests of a connection THIS side ends share (Huly QB-1270): a standalone client that records what
  *        its two teardown hooks saw, a loopback pair, and the observations -- is a descriptor still open, how many
- *        sockets the loop is closing after their peer, what a peer reads and how its stream ends.
+ *        sockets the loop is closing after their peer, what a peer reads and how its stream ends -- and the census
+ *        of the process's descriptors every fixture of these files ends its cases with (`DescriptorCensus`).
  *
  * A qb-io object that ends its own connection gives its descriptor to its thread's loop, which closes it after the
  * peer (`qb::io::async::detail::close_after_peer`). What a test can observe of that is on the wire -- what the peer
@@ -28,6 +29,8 @@
 #include <cstdint>
 #include <cstdlib>
 #include <functional>
+#include <iostream>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -40,8 +43,23 @@
 #include <qb/io/tcp/listener.h>
 #include <qb/io/tcp/socket.h>
 
+#include <algorithm>
+#include <cerrno>
+#include <climits>
+#include <cstdio>
+#include <cstring>
+#include <utility>
+#include <vector>
+
 #if !defined(_WIN32)
+#include <arpa/inet.h>
 #include <dirent.h>
+#include <fcntl.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/un.h>
+#include <unistd.h>
 #endif
 
 namespace qb::io::test::close_after_peer {
@@ -70,21 +88,268 @@ closing() {
     return qb::io::async::detail::closing_sockets();
 }
 
-/// How many descriptors this process has open (-1 where it cannot tell: Windows).
-inline int
-open_descriptors() {
-#if defined(_WIN32)
-    return -1;
-#else
+/// The numbers of the descriptors this process has open, ascending: ONE scan of `/dev/fd`, the scan's own descriptor
+/// left out. No value where the process cannot tell -- Windows, or a `/dev/fd` that does not open.
+inline std::optional<std::vector<int>>
+scan_descriptors() {
+    std::optional<std::vector<int>> numbers;
+#if !defined(_WIN32)
     DIR *dir = ::opendir("/dev/fd");
     if (!dir)
-        return -1;
-    int entries = 0;
-    while (::readdir(dir))
-        ++entries;
+        return numbers;
+    numbers.emplace();
+    const int own = ::dirfd(dir);
+    while (const dirent *entry = ::readdir(dir)) {
+        char      *end = nullptr;
+        const long fd  = std::strtol(entry->d_name, &end, 10);
+        if (end != entry->d_name && *end == '\0' && fd != own)
+            numbers->push_back(static_cast<int>(fd));
+    }
     ::closedir(dir);
-    return entries - 3; // ".", ".." and the directory's own descriptor
+    std::sort(numbers->begin(), numbers->end());
 #endif
+    return numbers;
+}
+
+/// A descriptor as the census saw it: whether it was open then, which FILE it named -- the device, the inode and the
+/// type `fstat()` reports: the system hands a freed number out again at once, and the same number naming another file
+/// is another descriptor -- and what to call it in a failure.
+struct Descriptor {
+    int           fd     = -1;
+    bool          open   = false;
+    std::uint64_t device = 0;
+    std::uint64_t inode  = 0;
+    unsigned      type   = 0;
+    std::string   text;
+
+    [[nodiscard]] bool
+    same_file_as(Descriptor const &other) const noexcept {
+        return open && other.open && device == other.device && inode == other.inode && type == other.type;
+    }
+};
+
+/**
+ * @brief Descriptor `fd` now: which file it names and, with `described`, what to call it -- a socket by its type,
+ *        whether it listens and its two ends, with their ports; anything else by its type and, where the system tells
+ *        it, its path; every one with the mode `fstat()` reports, in octal.
+ * @details The mode is printed always: on macOS `fstat()` reports a kqueue as a FIFO (XNU's `kqueue_stat()` sets
+ *          `S_IFIFO`), which the type alone reads as a pipe; on Linux an epoll set and an eventfd have no file type at
+ *          all. A socket without a peer says why `getpeername()` refused: not connected (never, a listener, or a
+ *          connection that ended), or shut down -- XNU answers EINVAL for a socket shut down both ways, the state of
+ *          one closed after its peer, which read as a listener (review 50, d5).
+ */
+inline Descriptor
+look_at(int fd, bool described = true) {
+    Descriptor seen;
+    seen.fd   = fd;
+    seen.text = "fd " + std::to_string(fd);
+#if !defined(_WIN32)
+    struct stat st{};
+    if (::fstat(fd, &st) != 0) {
+        seen.text += " (closed as it was looked at)";
+        return seen;
+    }
+    seen.open   = true;
+    seen.device = static_cast<std::uint64_t>(st.st_dev);
+    seen.inode  = static_cast<std::uint64_t>(st.st_ino);
+    seen.type   = static_cast<unsigned>(st.st_mode & S_IFMT);
+    if (!described)
+        return seen;
+    char mode[24];
+    std::snprintf(mode, sizeof mode, ", mode %o", static_cast<unsigned>(st.st_mode));
+    const auto name_of = [](sockaddr_storage const &a, socklen_t len) -> std::string {
+        char text[INET6_ADDRSTRLEN] = {};
+        if (len == 0)
+            return "unnamed";
+        if (a.ss_family == AF_INET) {
+            auto const &in = reinterpret_cast<sockaddr_in const &>(a);
+            ::inet_ntop(AF_INET, &in.sin_addr, text, sizeof text);
+            return std::string(text) + ':' + std::to_string(ntohs(in.sin_port));
+        }
+        if (a.ss_family == AF_INET6) {
+            auto const &in6 = reinterpret_cast<sockaddr_in6 const &>(a);
+            ::inet_ntop(AF_INET6, &in6.sin6_addr, text, sizeof text);
+            return '[' + std::string(text) + "]:" + std::to_string(ntohs(in6.sin6_port));
+        }
+        if (a.ss_family == AF_UNIX)
+            return "unix:" + std::string(reinterpret_cast<sockaddr_un const &>(a).sun_path);
+        return "family " + std::to_string(a.ss_family);
+    };
+    const auto refusal = [](int error) -> std::string {
+        if (error == ENOTCONN)
+            return "not connected (ENOTCONN)";
+        if (error == EINVAL)
+            return "shut down (EINVAL)";
+        return "errno " + std::to_string(error);
+    };
+    if (S_ISSOCK(st.st_mode)) {
+        sockaddr_storage local{}, peer{};
+        socklen_t        local_len = sizeof local, peer_len = sizeof peer;
+        int              type = 0, listening = 0;
+        socklen_t        type_len = sizeof type, listening_len = sizeof listening;
+        ::getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &type_len);
+        if (::getsockopt(fd, SOL_SOCKET, SO_ACCEPTCONN, &listening, &listening_len) != 0)
+            listening = 0;
+        const std::string local_name =
+            ::getsockname(fd, reinterpret_cast<sockaddr *>(&local), &local_len) == 0 ? name_of(local, local_len) : "no name: " + refusal(errno);
+        const std::string peer_name =
+            ::getpeername(fd, reinterpret_cast<sockaddr *>(&peer), &peer_len) == 0 ? name_of(peer, peer_len) : "no peer: " + refusal(errno);
+        seen.text += std::string(" (socket") + mode + ", "
+                     + (type == SOCK_STREAM  ? "stream"
+                        : type == SOCK_DGRAM ? "datagram"
+                                             : "type " + std::to_string(type))
+                     + (listening ? ", listening, " : ", ") + local_name + " -> " + peer_name + ')';
+        return seen;
+    }
+    seen.text += std::string(" (")
+                 + (S_ISREG(st.st_mode)    ? "file"
+                    : S_ISDIR(st.st_mode)  ? "directory"
+                    : S_ISCHR(st.st_mode)  ? "character device"
+                    : S_ISBLK(st.st_mode)  ? "block device"
+                    : S_ISFIFO(st.st_mode) ? "pipe"
+                                           : "no file type")
+                 + mode;
+#if defined(__APPLE__)
+    char path[PATH_MAX] = {};
+    if (::fcntl(fd, F_GETPATH, path) == 0)
+        seen.text += std::string(", ") + path;
+#else
+    char proc_entry[64], target[4096] = {};
+    std::snprintf(proc_entry, sizeof proc_entry, "/proc/self/fd/%d", fd);
+    const auto n = ::readlink(proc_entry, target, sizeof target - 1);
+    if (n > 0)
+        seen.text += ", " + std::string(target, static_cast<std::size_t>(n));
+#endif
+    seen.text += ')';
+#else
+    (void) described;
+#endif
+    return seen;
+}
+
+/**
+ * @brief The descriptor census of a case: what the process had open at its start, and at its end what the case left.
+ * @details A descriptor more at the end has three causes, and the census tells them apart as far as a process can:
+ *            - the case's own -- a socket it opened and never closed, or that the loop was to close after its peer:
+ *              the failure this census is for;
+ *            - a library's, opened once for the process and kept: it stays, so it fails too, charged to whichever
+ *              case first made the library open it (the cases run shuffled) -- named, it says whose it is;
+ *            - ANOTHER THREAD's, open for an instant: the log writer formats the process's first line on its own
+ *              thread, and a C library may open, read and close a file there (macOS's `strftime()` loaded the time
+ *              zone: three reds of the CI, each at the first case that logged; review 50, M1). Not the case's, and
+ *              never a failure.
+ *          So each moment is ONE scan -- a count from one scan and the numbers from the next disagreed whenever a
+ *          descriptor closed between the two, and the failure named nothing -- and a descriptor is looked at as it is
+ *          first seen, at the start too: one gone by the end still has its name. A descriptor more at the end is
+ *          looked at again, 1 ms later and twice as long each time, for a quarter of a second: one that closed
+ *          meanwhile was another thread's, said in a line; one that stays is left open, and fails.
+ *          A descriptor open at the start and closed at the end is no descriptor left open: another thread's, caught
+ *          open by the start's scan -- or one closed under the case, which nothing here tells from it. It is said in
+ *          the line, with its name, and judged by no one.
+ *          A number is not a descriptor: the same number naming another file at the end (`Descriptor::same_file_as`)
+ *          is one gone and one opened -- a descriptor another thread closed frees the lowest number, which the case's
+ *          next socket takes.
+ */
+class DescriptorCensus {
+public:
+    struct Verdict {
+        std::string left; ///< What the case left open: a line per descriptor, for a failure.
+        std::string note; ///< What was another thread's, or closed since the start: one line, never a failure.
+    };
+
+    /// The start: one scan, every descriptor looked at.
+    void
+    start() {
+        _at_start.clear();
+        const auto numbers = scan_descriptors();
+        _known             = numbers.has_value();
+        if (!_known)
+            return;
+        for (const int fd : *numbers)
+            if (Descriptor seen = look_at(fd); seen.open) // one closed between the scan and the look: not open here
+                _at_start.push_back(std::move(seen));
+    }
+
+    /// The end: one scan, and what it shows more than the start looked at again before it is called left open.
+    [[nodiscard]] Verdict
+    end() const {
+        Verdict verdict;
+        if (!_known)
+            return verdict;
+        const auto numbers = scan_descriptors();
+        if (!numbers) {
+            verdict.left = " /dev/fd, read at the case's start, no longer opens: " + std::string(std::strerror(errno));
+            return verdict;
+        }
+        std::vector<Descriptor> opened;
+        std::string             gone, transient;
+        for (const int fd : *numbers) {
+            const Descriptor *const before = at_start(fd);
+            if (before && look_at(fd, false).same_file_as(*before))
+                continue; // the descriptor the start saw
+            if (before)
+                gone += "; " + before->text; // its number names another file now, or none
+            Descriptor seen = look_at(fd);
+            if (seen.open)
+                opened.push_back(std::move(seen));
+            else if (!before)
+                transient += "; " + seen.text; // in the scan, closed before the look
+        }
+        for (Descriptor const &before : _at_start)
+            if (!std::binary_search(numbers->begin(), numbers->end(), before.fd))
+                gone += "; " + before.text;
+        int waited_ms = 0;
+        for (int pause_ms = 1; !opened.empty() && pause_ms <= 128; pause_ms *= 2) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(pause_ms));
+            waited_ms += pause_ms;
+            for (auto it = opened.begin(); it != opened.end();) {
+                if (look_at(it->fd, false).same_file_as(*it)) {
+                    ++it;
+                    continue;
+                }
+                transient += "; " + it->text + ", closed within " + std::to_string(waited_ms) + " ms";
+                it = opened.erase(it);
+            }
+        }
+        if (!opened.empty()) {
+            verdict.left = ' ' + std::to_string(numbers->size()) + " open, " + std::to_string(_at_start.size()) + " at its start";
+            for (Descriptor const &seen : opened)
+                verdict.left += "\n  opened: " + seen.text + ", still open " + std::to_string(waited_ms) + " ms later";
+            if (!gone.empty())
+                verdict.left += "\n  gone: " + gone.substr(2);
+        }
+        if (!transient.empty())
+            verdict.note = "open as the case ended and closed since, another thread's and not the case's: " + transient.substr(2);
+        if (opened.empty() && !gone.empty())
+            verdict.note += std::string(verdict.note.empty() ? "" : " -- ")
+                            + "open at the case's start and closed since, another thread's caught open by that scan or one closed under"
+                              " the case: "
+                            + gone.substr(2);
+        return verdict;
+    }
+
+private:
+    [[nodiscard]] const Descriptor *
+    at_start(int fd) const {
+        const auto at =
+            std::lower_bound(_at_start.begin(), _at_start.end(), fd, [](Descriptor const &seen, int number) { return seen.fd < number; });
+        return at != _at_start.end() && at->fd == fd ? &*at : nullptr;
+    }
+
+    bool                    _known = false;
+    std::vector<Descriptor> _at_start; // ascending
+};
+
+/// The census's verdict as an expectation of the running test: a failure that names every descriptor left open, and
+/// for what was another thread's a line on the output -- and in the test's properties -- that fails nothing.
+inline void
+expect_no_descriptor_left(DescriptorCensus const &census, const char *what = "the case left a descriptor open") {
+    const DescriptorCensus::Verdict verdict = census.end();
+    if (!verdict.note.empty()) {
+        std::cout << "[   NOTE   ] the descriptor census: " << verdict.note << std::endl;
+        ::testing::Test::RecordProperty("descriptor_census", verdict.note);
+    }
+    EXPECT_TRUE(verdict.left.empty()) << what << ':' << verdict.left;
 }
 
 /// Runs the loop without blocking for `how_long`, a millisecond between passes.
@@ -291,29 +556,28 @@ pump_while_not(Pred &&pred, std::chrono::milliseconds budget = std::chrono::mill
 /**
  * @brief The fixture of every case: a loop that starts clean and must end with nothing left -- no socket the loop is
  *        still closing once it is cleared, and, where the process can count them, no descriptor.
- * @details The descriptor census is taken AFTER the loop's first use: the first loop of a process opens descriptors
- *          it keeps (the backend's own, the wake's), so a count taken before would read as one leaked by whichever
- *          case ran first -- the order dependence the first witness of the hundred closes had.
+ * @details The descriptor census starts AFTER the loop's first use: the first loop of a process opens descriptors
+ *          it keeps (the backend's own, the wake's), so a census started before would read them as left open by
+ *          whichever case ran first -- the order dependence the first witness of the hundred closes had.
  */
 class CleanLoop : public ::testing::Test {
 protected:
-    int descriptors_at_start = -1;
+    DescriptorCensus census; // what the process had open at the case's start, and what it tells apart at its end
 
     void
     SetUp() override {
         (void) qb::io::async::listener::current.loop(); // built on first use (Huly QB-1246): asked for before the count
         qb::io::async::run(EVRUN_NOWAIT);               // the loop's own descriptors exist from here on
         expect_the_backend_asked_for();
-        descriptors_at_start = open_descriptors();
+        census.start();
     }
 
     void
     TearDown() override {
         qb::io::async::listener::current.clear();
         EXPECT_EQ(closing(), 0u) << "a cleared loop still holds a closing socket";
-        if (descriptors_at_start >= 0 && !::testing::Test::HasFailure()) {
-            EXPECT_EQ(open_descriptors(), descriptors_at_start) << "the case left a descriptor open";
-        }
+        if (!::testing::Test::HasFailure())
+            expect_no_descriptor_left(census);
     }
 };
 
