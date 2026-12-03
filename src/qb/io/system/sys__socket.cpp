@@ -1169,8 +1169,7 @@ socket::peer_endpoint(socket_type fd) {
         return {};
     const socklen_t held = held_address_length(ep, socklen);
     if (held == kAddressNotHeld) [[unlikely]] {
-        socket::set_last_errno(ENAMETOOLONG); // an address no endpoint holds: none is answered, as for a failure
-        return {};
+        return ep;
     }
     ep.len(held);
     return ep;
