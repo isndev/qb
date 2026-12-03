@@ -397,6 +397,28 @@ struct output_access {
         else
             return component.out();
     }
+
+    /// One operand of a publish appended to `queue` through the output's own `append()`, which answers what its
+    /// `operator<<` keeps to itself -- whether the operand was `taken`, and whether what refused it was the
+    /// write-buffer cap (`capped`): `transport::udp`'s proxy, whose private member this names in its declaration, as
+    /// `handed()` does. An output that has none is no candidate (`answers_what_it_took`).
+    template <typename Queue, typename T>
+    [[nodiscard]] static auto
+    appended(Queue &queue, T &&operand) -> decltype(queue.append(std::forward<T>(operand))) {
+        return queue.append(std::forward<T>(operand));
+    }
+};
+
+/**
+ * @brief A component whose output answers what became of an operand appended to it: a datagram transport's
+ *        (`transport::udp`). Its `publish()` then appends its operands one by one and reads each answer (Huly QB-1284,
+ *        round 10); any other component compiles the code it always did. Spelled over the type, as
+ *        `asks_write_passes` is.
+ */
+template <typename T>
+concept answers_what_it_took = requires(T &component, char octet) {
+    { output_access::appended(component.out(), octet).taken } -> std::convertible_to<bool>;
+    { output_access::appended(component.out(), octet).capped } -> std::convertible_to<bool>;
 };
 
 /**
@@ -436,8 +458,11 @@ concept asks_write_passes = requires(T &component) {
  *          counts the tries of its head). A pass asked with no delay comes first: `ask()` re-arms a timer that was
  *          waiting. The fire of a later try asks the transport whether the head may leave now (Linux: the socket's
  *          own buffer has room). It may: the same writability is fed, and the pass that keeps the head again asks
- *          again. It may not: nothing is written, and the next try is armed. Twenty tries a second at most for as
- *          long as a head stays kept: nothing spins, and a peer that reads is served within 50 ms.
+ *          again. It may not: nothing is written, and the next try is armed. Twenty later tries a second at most for
+ *          as long as a head stays kept: nothing spins, and a peer that reads is served within 50 ms. What the object
+ *          publishes meanwhile is not held to that rate, by design: each `ask()` is a pass at the next iteration,
+ *          which writes the kept head without asking first whether it may leave, and the later tries go on from the
+ *          wait they had reached.
  */
 template <typename Component, typename Request>
 class write_pass final
@@ -2639,10 +2664,20 @@ public:
      *         `operator<<`, or pass every operand to this one call.
      * @details Calls `ready_to_write()` to ensure the event loop is monitoring for write readiness,
      *          then streams all `args` into the output buffer provided by `_Derived::out()`. That `out()` is named
-     *          ONCE a publish, and for none that is refused: on a datagram transport it begins a datagram when none
-     *          is pending, so a second one, named after an operand the transport refused whole, queued an EMPTY
+     *          ONCE a publish at most, and for none that is refused: on a datagram transport it begins a datagram when
+     *          none is pending, so a second one, named after an operand the transport refused whole, queued an EMPTY
      *          datagram, and so did the one named for a component that has ended or whose queue is at its cap (Huly
-     *          QB-1284, round 9b; `detail::output_access`).
+     *          QB-1284, round 9b; `detail::output_access`). A datagram transport's operands go to its proxy as it
+     *          stands, whose first append begins the datagram: `out()` is named there for a publish with no operand
+     *          alone.
+     *
+     *          The write-buffer cap ends the component (`buffer_overflow`) on every transport, wherever the cap is
+     *          met: a queue already at it, a stream's operands that pass it, and a datagram transport's operand that
+     *          its queue has no room for -- refused by the transport, nothing queued for it; until 3.4 the component
+     *          stayed connected there, and every publish after it was refused the same, in silence (Huly QB-1284,
+     *          round 10). An operand past `MaxDatagramSize` is that one datagram's: refused (`EMSGSIZE`), and the
+     *          component goes on. A datagram component whose operands were all refused asks nothing of its loop -- no
+     *          writability, no pass, no `event::eos` for a publish that queued nothing.
      */
     template <typename... _Args>
     inline auto &
@@ -2656,38 +2691,61 @@ public:
             return detail::output_access::as_it_stands(Derived); // refused too
         }
 
-        watch_writability();
-        // The one `out()` of this publish: the operands are appended to what it returns, and that is what is returned.
-        // A datagram transport's begins the record here -- before the head is looked at below (review 7, d1) --, and
-        // its proxy removes a record whose FIRST append it refuses (Huly QB-304): naming `out()` again after the
-        // operands began another one, with no payload, and an empty datagram left.
-        auto &queue = Derived.out();
-        if constexpr (sizeof...(_Args)) {
-            const auto before = Derived.pendingWrite();
-            (queue << ... << std::forward<_Args>(args));
-            const auto after = Derived.pendingWrite();
-            if (unlikely(max_write != static_cast<std::size_t>(-1) && after > max_write)) {
-                // Best-effort rollback of the just-appended tail to keep the
-                // write buffer bounded even when callers stream without
-                // checking publish(char*, size) return codes.
-                const auto added    = after - before;
-                const auto overflow = after - max_write;
-                if constexpr (requires { queue.free_back(std::size_t{}); }) {
-                    if (overflow <= added)
-                        queue.free_back(overflow);
-                }
+        if constexpr (detail::answers_what_it_took<_Derived> && sizeof...(_Args) != 0) {
+            // A datagram transport's operands: each through the transport's own append, which answers what became of
+            // it (Huly QB-1284, round 10), to its proxy AS IT STANDS -- the first append begins the datagram, and a
+            // record whose FIRST append is refused is removed (Huly QB-304). No `out()` is named for operands, before
+            // them or after: named after a refused one it began a record with no payload (round 9b). The fold stops
+            // at the first operand the queue has no room for: a publish that ends its component appends nothing more,
+            // as the next one will not.
+            auto      &queue  = detail::output_access::as_it_stands(Derived);
+            bool       queued = false;
+            const auto goes   = [&queue, &queued](auto &&operand) {
+                const auto answer = detail::output_access::appended(queue, std::forward<decltype(operand)>(operand));
+                queued |= answer.taken;
+                return !answer.capped;
+            };
+            const bool capped = !(goes(std::forward<_Args>(args)) && ...);
+            // Only for what was queued: operands that were all refused left the queue as it was, and the write pass
+            // asked for them ran over nothing -- an `event::eos` for a publish that queued nothing.
+            if (likely(queued))
+                ready_to_write();
+            if (unlikely(capped)) { // last: a watcher set again after it would drop the event that ends the component
                 _system_error = 0;
                 disconnect(event::disconnect_reason::buffer_overflow);
             }
+            return queue;
+        } else if constexpr (detail::answers_what_it_took<_Derived>) {
+            // A datagram transport, no operand: `out()` begins the record -- before the head is looked at (review 7,
+            // d1) --, for what the caller appends to the queue returned: `publish() << x`.
+            auto &queue = Derived.out();
+            ready_to_write();
+            return queue;
+        } else {
+            watch_writability();
+            // The one `out()` of this publish: the operands are appended to what it returns, and that is what is
+            // returned.
+            auto &queue = Derived.out();
+            if constexpr (sizeof...(_Args)) {
+                const auto before = Derived.pendingWrite();
+                (queue << ... << std::forward<_Args>(args));
+                const auto after = Derived.pendingWrite();
+                if (unlikely(max_write != static_cast<std::size_t>(-1) && after > max_write)) {
+                    // Best-effort rollback of the just-appended tail to keep the
+                    // write buffer bounded even when callers stream without
+                    // checking publish(char*, size) return codes.
+                    const auto added    = after - before;
+                    const auto overflow = after - max_write;
+                    if constexpr (requires { queue.free_back(std::size_t{}); }) {
+                        if (overflow <= added)
+                            queue.free_back(overflow);
+                    }
+                    _system_error = 0;
+                    disconnect(event::disconnect_reason::buffer_overflow);
+                }
+            }
+            return queue;
         }
-        if constexpr (detail::asks_write_passes<_Derived>) {
-            // Once the record exists: what was just published may be the head (`ready_to_write()`, review 6 M2), and
-            // so may what the caller appends to the queue returned -- `publish() << x`, whose record `out()` made
-            // above, for the destination set (review 7, d1: asked before it, an empty queue showed no head).
-            if (Derived.head_writes_on())
-                detail::ask_write_pass(Derived, this->_async_event);
-        }
-        return queue;
     }
 
     /**
@@ -4110,11 +4168,21 @@ public:
      * @return Reference to `_Derived::out()` buffer: the RAW buffer, which admits nothing (no
      *         write-buffer cap, no disconnection check) -- chain with `operator<<`, or pass every
      *         operand to this one call.
-     * @details `_Derived::out()` is named ONCE a publish, and for none that is refused: on a datagram transport it
-     *          begins a datagram when none is pending, so a second one, named after an operand the transport refused
+     * @details `_Derived::out()` is named ONCE a publish at most, and for none that is refused: on a datagram transport
+     *          it begins a datagram when none is pending, so a second one, named after an operand the transport refused
      *          whole, queued an EMPTY datagram, and so did the one named for a component that has ended, is ending --
      *          a handler that disconnects, then publishes: that datagram left in the same dispatch -- or whose queue
-     *          is at its cap (Huly QB-1284, round 9b; `detail::output_access`).
+     *          is at its cap (Huly QB-1284, round 9b; `detail::output_access`). A datagram transport's operands go to
+     *          its proxy as it stands, whose first append begins the datagram: `out()` is named there for a publish
+     *          with no operand alone.
+     *
+     *          The write-buffer cap ends the component (`buffer_overflow`) on every transport, wherever the cap is
+     *          met: a queue already at it, a stream's operands that pass it, and a datagram transport's operand that
+     *          its queue has no room for -- refused by the transport, nothing queued for it; until 3.4 the component
+     *          stayed connected there, and every publish after it was refused the same, in silence (Huly QB-1284,
+     *          round 10). An operand past `MaxDatagramSize` is that one datagram's: refused (`EMSGSIZE`), and the
+     *          component goes on. A datagram component whose operands were all refused asks nothing of its loop -- no
+     *          writability, no pass, no `event::eos` for a publish that queued nothing.
      */
     template <typename... _Args>
     inline auto &
@@ -4128,33 +4196,52 @@ public:
             return detail::output_access::as_it_stands(Derived); // refused too
         }
 
-        watch_writability();
-        // The one `out()` of this publish, as `output<>::publish()` names it: the operands are appended to what it
-        // returns, and that is what is returned.
-        auto &queue = Derived.out();
-        if constexpr (sizeof...(_Args)) {
-            const auto before = Derived.pendingWrite();
-            (queue << ... << std::forward<_Args>(args));
-            const auto after = Derived.pendingWrite();
-            if (unlikely(max_write != static_cast<std::size_t>(-1) && after > max_write)) {
-                const auto added    = after - before;
-                const auto overflow = after - max_write;
-                if constexpr (requires { queue.free_back(std::size_t{}); }) {
-                    if (overflow <= added)
-                        queue.free_back(overflow);
-                }
+        if constexpr (detail::answers_what_it_took<_Derived> && sizeof...(_Args) != 0) {
+            // A datagram transport's operands, as in `output<>::publish()`: each through the transport's own append,
+            // which answers what became of it, to its proxy as it stands (Huly QB-1284, round 10).
+            auto      &queue  = detail::output_access::as_it_stands(Derived);
+            bool       queued = false;
+            const auto goes   = [&queue, &queued](auto &&operand) {
+                const auto answer = detail::output_access::appended(queue, std::forward<decltype(operand)>(operand));
+                queued |= answer.taken;
+                return !answer.capped;
+            };
+            const bool capped = !(goes(std::forward<_Args>(args)) && ...); // stops at the first the queue cannot take
+            // Only for what was queued: nothing is asked of the loop for operands that were all refused.
+            if (likely(queued))
+                ready_to_write();
+            if (unlikely(capped)) { // last: a watcher set again after it would drop the event that ends the component
                 _system_error = 0;
                 disconnect(event::disconnect_reason::buffer_overflow);
             }
+            return queue;
+        } else if constexpr (detail::answers_what_it_took<_Derived>) {
+            // A datagram transport, no operand: `out()` begins the record before the head is looked at (review 7, d1).
+            auto &queue = Derived.out();
+            ready_to_write();
+            return queue;
+        } else {
+            watch_writability();
+            // The one `out()` of this publish, as `output<>::publish()` names it: the operands are appended to what
+            // it returns, and that is what is returned.
+            auto &queue = Derived.out();
+            if constexpr (sizeof...(_Args)) {
+                const auto before = Derived.pendingWrite();
+                (queue << ... << std::forward<_Args>(args));
+                const auto after = Derived.pendingWrite();
+                if (unlikely(max_write != static_cast<std::size_t>(-1) && after > max_write)) {
+                    const auto added    = after - before;
+                    const auto overflow = after - max_write;
+                    if constexpr (requires { queue.free_back(std::size_t{}); }) {
+                        if (overflow <= added)
+                            queue.free_back(overflow);
+                    }
+                    _system_error = 0;
+                    disconnect(event::disconnect_reason::buffer_overflow);
+                }
+            }
+            return queue;
         }
-        if constexpr (detail::asks_write_passes<_Derived>) {
-            // Once the record exists: what was just published may be the head (`ready_to_write()`, review 6 M2), and
-            // so may what the caller appends to the queue returned -- `publish() << x`, whose record `out()` made
-            // above, for the destination set (review 7, d1: asked before it, an empty queue showed no head).
-            if (!in_message_dispatch() && Derived.head_writes_on())
-                detail::ask_write_pass(Derived, this->_async_event);
-        }
-        return queue;
     }
 
     /**
