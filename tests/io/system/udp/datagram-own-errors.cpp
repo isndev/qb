@@ -3075,7 +3075,7 @@ TEST(UdpDatagramOwnErrors, AnAfUnixObjectTriesItsFullConnectedPeerAgainAtABounde
         // armed for the datagram before it comes some 50 ms later, and that pass is the only write. A LOWER bound in
         // a window of 40 ms: a host that stalls the loop for most of it reads fewer on a correct tree (review 8, d6),
         // so the leg is made up to three times, each with the next datagram, and holds when one of them does. A tree
-        // that keeps the wait of the head before makes ONE write in that window, each time: it cannot hold by luck.
+        // that keeps the wait of the head before makes ONE write in that window: its next try is 50 ms away each time.
         left.emplace_back("held");
         std::string kept          = "next", made;
         std::size_t in_the_window = 0;
