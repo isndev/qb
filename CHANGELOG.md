@@ -1057,13 +1057,14 @@ policy.
   read still answers when the buffer already holds more than the cap; `MaxDatagramSize` keeps 65507, the largest
   datagram `transport::udp` sends. The async components' branches are compiled for datagram transports only: a stream's
   read and write paths are unchanged, and nothing of the pass asked of the loop is compiled for one, nor on Windows.
-  52 cases pin it (`qb-io-test-system-datagram-own-errors`: forty-five run on Linux, nineteen on Windows,
-  twenty-five on macOS -- the AF_UNIX ones are Linux's but a socket pair's, a peer named under another length, a
-  write pass that ends with its object and an object's own `write()` that throws, every POSIX system's, and a bound
-  pair's third socket, a path past `sun_path`, a full peer's `ENOBUFS` and a full connected peer's drop, macOS's; the
-  ICMP ones Windows', a connected socket's report of an earlier send POSIX's; a transport neither copied nor moved,
-  every system's), and `transport-datagram`'s oversized read reads the new answer -- each red on the tree before it,
-  or held by a mutant of the change, on Linux and on Windows, but for what one system alone shows, and for the
+  52 cases pin it -- 61 with the nine of the next entry -- (`qb-io-test-system-datagram-own-errors`: fifty-four of the
+  61 run on Linux, twenty-eight on Windows, thirty-four on macOS -- the AF_UNIX ones are Linux's but a socket pair's, a
+  peer named under another length, a write pass that ends with its object and an object's own `write()` that throws,
+  every POSIX system's, and a bound pair's third socket, a path past `sun_path`, a full peer's `ENOBUFS` and a full
+  connected peer's drop, macOS's; the ICMP ones Windows', a connected socket's report of an earlier send POSIX's; a
+  transport neither copied nor moved, and the next entry's nine, every system's), and `transport-datagram`'s oversized
+  read reads the new answer -- each red on the tree before it, or held by a mutant of the change, on Linux and on
+  Windows, but for what one system alone shows, and for the
   transport's copy and move, which it never had (the case pins what its base alone forbade). A peer named under
   another length is macOS's to show at every send named to it (qb's macOS lane, under a mutant of the comparison);
   Linux meets that comparison for a full peer, red there. A connected
@@ -1080,6 +1081,35 @@ policy.
   depend on the host's routes (a broadcast's does: `EACCES`, or `ENETUNREACH` for a server bound to every address with
   no route to it on both, `EHOSTUNREACH` or `EADDRNOTAVAIL` on macOS), none on Windows, where which error is not
   measured.
+
+- **A UDP object's own `publish()` queues no empty datagram, and a datagram transport that is closed forgets the
+  datagram it was building (Huly QB-1284).** Huly QB-304's guarantee -- a refused first append leaves no empty
+  datagram to send -- did not hold through an async object's `publish(x)` / `object << x`. `transport::udp`'s proxy
+  removed the record of the datagram it refused whole (past `MaxDatagramSize`, or the write-buffer cap), and
+  `async::io<>::publish()` / `async::output<>::publish()` then named `out()` a second time, to return it -- which, on a
+  datagram transport, begins a datagram when none is pending: a record with no payload was queued, and an EMPTY
+  datagram was sent to the destination. The same `out()` was what a publish returned when it REFUSED its operands --
+  an object that has ended or is ending, a queue at its write-buffer cap (`buffer_overflow`) with no datagram under
+  construction: a handler that called `disconnect()` and then published sent its peer an empty datagram in the
+  dispatch that ended the object, and the record of a publish made to an object that had ended, or that the cap
+  refused, left when that object was started again. `publish()` now names `out()` once, after its admission checks,
+  appends its operands to that and returns it, and begins nothing for a publish it refuses (`transport::udp` hands
+  its proxy as it stands). And `transport::udp::close()` (new: it hides `stream::close()`, which is not virtual)
+  forgets the datagram that was being built (`out() << x`, not yet written) with the queue it empties. The place of
+  that datagram outlived the queue: on the transport opened again, the next `out() << x` with no `setDestination()`
+  nor datagram read in between -- an object whose destination is set once -- took what lay there in the emptied
+  buffer for its record. Measured on the tree before: with "abc" being
+  built at the close, that append threw `std::bad_alloc` -- the padding of the remembered record released from an
+  empty queue --, and `write()` then sent "abc", the datagram the close had dropped; with eight octets, which have no
+  padding, nothing threw: the octet went to the front of the buffer, the queue held eight octets and no record,
+  `write()` sent the remembered datagram with the octet that followed it -- past the buffer's allocation when that
+  datagram ended there, a heap over-read sent to the peer (AddressSanitizer's report, and nine octets received in a
+  Release build) --, and an async object made a write at every loop pass, each dropped, its queue no longer reading
+  empty. Reaching it takes an application's `close()` of a transport with a datagram begun and not yet written, the
+  transport opened and appended to again with no `setDestination()` nor datagram read in between; a teardown of the
+  async layer never did it -- `dispose()` leaves the queue as it is. A stream object's `publish()` compiles to the
+  same code as before (two translation units compared, over TLS and over TCP). Nine cases pin it, on every system:
+  each red on the tree before it, on Linux and on Windows, and held by a mutant of the change.
 
 - **A handler that throws no longer terminates the process: the connection it belongs to ends, with
   `disconnect_reason::handler_error`, and an object that serves many peers drops what the throw concerned and goes on
