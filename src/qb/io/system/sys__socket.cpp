@@ -1034,7 +1034,6 @@ socket::recvfrom(void *buf, int len, endpoint &from, int flags) const {
         // peeked --, and a datagram is never delivered under an address that is not its sender's: the endpoint is
         // emptied and the call answers a failure, ENAMETOOLONG -- that datagram's, not the socket's (`transport::udp`
         // drops it and reads on). A failure that named such a sender keeps its own error.
-        from.zeroset();
         if (n >= 0) {
             socket::set_last_errno(ENAMETOOLONG);
             n = -1;
