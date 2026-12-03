@@ -374,7 +374,7 @@ policy.
 
 ### Changed
 
-- **A datagram named to an AF_UNIX destination whose queue is full is dropped at its first refusal, and counted (Huly
+- **A datagram to an AF_UNIX destination whose queue is full is dropped at that refusal, and counted (Huly
   QB-1284).** Before, the send was retried until the destination read -- at a full core, ahead of every other datagram
   the object had to send, a peer that never reads stalling it for good. A full queue is now that destination's alone:
   the datagram is retired (`transport::udp::dropped_writes()`), and the queue goes on. Linux holds
@@ -384,9 +384,14 @@ policy.
   kernel wakes the sender as that peer reads --, so a one-to-one sender made from a connected `io::socket` loses
   nothing; on macOS it drops there too, since XNU reports such a socket writable while it refuses every send (measured:
   a wait would spin a core). And the sender's own send buffer full is waited for, without spinning, whoever the datagram
-  is for. What its peers have not read stays charged to the sender: a peer connected to the object, which has no queue
-  limit, can hold that buffer whole, as can any peer where `net.unix.max_dgram_qlen` is raised -- every send then waits
-  until they read.
+  is for. Linux answers the three with the same would-block: whose refusal it was is told by its answer to one more
+  send, made at once (`udp::socket::write_again()`, new) -- a refusal that no longer holds sends the datagram, so a
+  peer that reads, however slowly, loses nothing to the sender's own buffer; and a name is a name, an abstract one
+  included. What its peers have not read stays charged to the sender: a peer connected to the object, which has no
+  queue limit, can hold that buffer whole, as can any peer where `net.unix.max_dgram_qlen` is raised -- every send then
+  waits until they read, and what is published meanwhile queues up to `max_write_buffer_size()` (200 MB by default),
+  where `publish()` ends the object with `buffer_overflow` and `transport::udp::publish_to()` refuses the datagram
+  (`EMSGSIZE`).
 
 - **`io_handler::extractSession()` refuses at compile time a session with a member `inactivity_timer_t` it cannot use
   (Huly QB-1248).** The name is the one `extractSession()` reads for the inactivity timer it stops (Fixed: "A session
@@ -979,7 +984,8 @@ policy.
   did not end it, and stalled it: the answer its full queue refused -- a would-block on Linux, where the sender stays
   writable, `ENOBUFS` on XNU -- was retried at once, for ever, and every answer queued behind it waited; and on Linux,
   once a quarter of the socket's send buffer was charged to what its peers had not read, its sends still succeeding, the
-  socket read unwritable and the answers behind waited for a writability that never came. On Windows
+  socket read unwritable and the answers behind waited for a writability that never came -- with every datagram
+  published outside a read, from a timer or an actor's event, which nothing was left to send. On Windows
   `udp::socket::init()` turned off one of the two ICMP reports a UDP socket delivers in place of a datagram
   (`SIO_UDP_CONNRESET`, a port unreachable) but not the other (`SIO_UDP_NETRESET`, a time to live expired, on by
   default), and a `udp::socket` made from an `io::socket` turned off neither: the report of an earlier send ended the
@@ -996,12 +1002,16 @@ policy.
   on macOS from a socket bound to every address, a broadcast the socket may not send, an AF_UNIX peer unnamed or gone
   among them), the network, an ICMP report -- retires that datagram, `write()` answering `ErrDatagramDropped`, and the
   queue goes on; so does, on POSIX, a datagram to an AF_UNIX destination whose queue is full, named or the peer a
-  connected socket sends to with none (see Changed) -- on
-  Linux the would-block that destination answers told from the socket's own buffer full by what is charged to the socket
-  (`udp::socket::would_block_for_its_destination()`, new: `SIOCOUTQ` against `SO_SNDBUF`), the peer a socket is
-  connected to waited for; `ENOBUFS` on macOS and the BSDs --, and a head named to an AF_UNIX destination writes on in
-  the same pass, 64 datagrams at most (`transport::udp::head_writes_on()`, new): the socket's own buffer full is waited
-  for, without spinning; a failure of the socket itself still ends the object. `transport::udp::dropped_reads()` and
+  connected socket sends to with none (see Changed) -- on Linux the would-block that destination answers told from the
+  socket's own buffer full and from the peer it is connected to, both waited for, by the system's answer to one more
+  send (`udp::socket::write_again()`, new: what is charged to the socket is read first, `SIOCOUTQ` against
+  `SO_SNDBUF`; the peer is sent to unnamed); `ENOBUFS` on macOS and the BSDs --, and a head named to an AF_UNIX
+  destination is written without waiting for a writability (`transport::udp::head_writes_on()`, new): on in the same
+  pass, 64 datagrams a pass at most, and a pass asked of the loop at its next iteration -- its other watchers served in
+  between -- for what a pass left under that budget and for what `publish()`, `ready_to_write()` or `start()` find
+  queued outside a read. A pass that ends on a datagram kept for a would-block asks for none: the socket's own buffer
+  full is waited for, without spinning, until a writability, the object's next read or its next publication; a failure
+  of the socket itself still ends the object. `transport::udp::dropped_reads()` and
   `dropped_writes()` (new) count what was dropped each way. An empty destination names no address (`socket::sendto()`):
   a connected socket sends to its peer, where Linux and macOS refused the empty address (`EINVAL`, both measured;
   Winsock sent it). A connected socket answers what it read on every system: `udp::socket::write()` sends a datagram
@@ -1024,11 +1034,13 @@ policy.
   datagram longer than the room under the cap reads `ErrDatagramDropped`, no longer `ErrBufferLimitExceeded`, which a
   read still answers when the buffer already holds more than the cap; `MaxDatagramSize` keeps 65507, the largest
   datagram `transport::udp` sends. The async components' branches are compiled for datagram transports only: a stream's
-  read and write paths are unchanged. 34 cases pin it (`qb-io-test-system-datagram-own-errors`: twenty-seven run on
-  Linux, eighteen on Windows, twenty-one on macOS -- the AF_UNIX ones are Linux's but a socket pair's, every POSIX
-  system's, and a bound pair's third socket, a path past `sun_path`, a full peer's `ENOBUFS` and a full connected peer's
-  drop, macOS's; the ICMP ones Windows', a connected socket's report of an
-  earlier send POSIX's), and `transport-datagram`'s oversized read reads the new answer -- each red on the tree before
+  read and write paths are unchanged, and nothing of the pass asked of the loop is compiled for one, nor on Windows.
+  45 cases pin it (`qb-io-test-system-datagram-own-errors`: thirty-eight run on Linux, eighteen on Windows,
+  twenty-three on macOS -- the AF_UNIX ones are Linux's but a socket pair's, a write pass that ends with its object
+  and an object's own `write()` that throws, every POSIX system's, and a bound pair's third socket, a path past
+  `sun_path`, a full peer's `ENOBUFS` and a full connected peer's drop, macOS's; the ICMP ones Windows', a connected
+  socket's report of an earlier send POSIX's), and `transport-datagram`'s oversized read reads the new answer -- each
+  red on the tree before
   it, or held by a mutant of the change, on Linux and on Windows, but for what one system alone shows. A connected
   socket's empty destination is red on Linux and on macOS (a red branch of qb's macOS lane), and Winsock sent it. Its
   answer to its peer, and a socket pair's, are macOS's alone, the one system that refused them (qb's macOS lane), with

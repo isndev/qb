@@ -1780,8 +1780,9 @@ TEST(UdpDatagramOwnErrors, AnOutputOnlyAfUnixObjectWritesOnPastAQuarterOfItsBuff
 // named by its path; no destination, which sends to it (round 7c); and a peer bound to an ABSTRACT name, the object
 // bound to a path, the datagram named as recvfrom() reported its sender -- an answer: an abstract name was taken for no
 // name, that peer was not the object's, and the answer was dropped (review 6, m1: red at round 7c). The object waits
-// while its peer is full -- 200 ms of loop passes, no write --, and the datagram leaves once the peer has read: woken
-// by the kernel's relay alone (review 6, m2: the peer read before the first pass, and nothing ran while it was full).
+// while its peer is full -- 200 ms of loop passes, a write or two, the pass its start() asked for among them --, and
+// the datagram leaves once the peer has read: woken by the kernel's relay alone (review 6, m2: the peer read before
+// the first pass, and nothing ran while it was full).
 // Held by the mutants of the peer's wait (U40), of the abstract name (U51) and of a kept datagram's pass (U61).
 TEST(UdpDatagramOwnErrors, AnAfUnixObjectConnectedToItsPeerWaitsForItAndIsWokenAsItReads) {
     enum class shape { named, no_destination, abstract_as_reported };
@@ -1914,8 +1915,9 @@ TEST(UdpDatagramOwnErrors, AnAfUnixObjectNeverWaitsForAThirdSocketAsItDoesForIts
 // another one now: the datagram decided for "the peer" goes to that socket itself, unnamed, which answers that it is
 // gone (ECONNREFUSED: dropped, and the object is connected to nothing from there). Sent again by its name and kept on
 // that name's refusal, it was waited for on a socket the system reports writable -- a peer that is gone is no reason to
-// wait --: a write at every pass, for ever (review 6, m1: red at round 7c; mutant U50, the second send named). From
-// there the socket sends by name alone: dropped while that queue is full, delivered once it has room.
+// wait --: a write at every pass, for ever (review 6, m1: red at round 7c; mutants U50, the second send named, and
+// U72, that send's own refusal kept). From there the socket sends by name alone: dropped while that queue is full,
+// delivered once it has room.
 TEST(UdpDatagramOwnErrors, ADatagramNamedToAPeerThatRestartedIsDroppedNeverWaitedFor) {
     unix_path              peer_path{"restart-peer"};
     const qb::io::endpoint peer_at = peer_path.endpoint();
@@ -2242,6 +2244,8 @@ TEST(UdpDatagramOwnErrors, AnAfUnixServerReportedUnwritableWritesWhatIsPublished
 // at most; what it left waited for a writability that never came, or for the server's next read -- 65 of 70 arrived
 // (review 6, M2: red at round 7c; mutant U58). The peer is connected to the server, which lifts its queue's limit.
 TEST(UdpDatagramOwnErrors, AnAfUnixServerReportedUnwritableWritesABurstPastOnePass) {
+    if (const long qlen = unix_dgram_qlen(); qlen >= 0 && qlen < 7)
+        GTEST_SKIP() << "this host queues " << qlen + 1 << " datagrams at an AF_UNIX socket, and the case holds eight at one";
     unix_path server_path{"burst-srv"}, next_path{"burst-next"};
     qb::io::async::init();
     {
@@ -2370,6 +2374,7 @@ TEST(UdpDatagramOwnErrors, ABurstNamedToAnAfUnixDestinationLeavesTheLoopBetweenI
 
         OutputOnly writer;
         ASSERT_EQ(writer.transport().bind_un(writer_path.path), 0);
+        ASSERT_EQ(writer.transport().set_buffer_size(1u << 20), 0); // room for a pass, whatever the host's default
         qb::io::socket generic;
         ASSERT_TRUE(generic.open(AF_UNIX, SOCK_DGRAM, 0));
         ASSERT_EQ(generic.bind(reader_path.endpoint()), 0);
