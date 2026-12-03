@@ -2710,7 +2710,7 @@ public:
             // asked for them ran over nothing -- an `event::eos` for a publish that queued nothing.
             if (likely(queued))
                 ready_to_write();
-            if (unlikely(capped)) { // last: a watcher set again after it would drop the event that ends the component
+            if (unlikely(capped)) { // last: a watcher STARTED again after it drops the event that ends the component
                 _system_error = 0;
                 disconnect(event::disconnect_reason::buffer_overflow);
             }
@@ -4210,7 +4210,7 @@ public:
             // Only for what was queued: nothing is asked of the loop for operands that were all refused.
             if (likely(queued))
                 ready_to_write();
-            if (unlikely(capped)) { // last: a watcher set again after it would drop the event that ends the component
+            if (unlikely(capped)) { // last, as in `output<>::publish()`, whose watcher is started again by the line above
                 _system_error = 0;
                 disconnect(event::disconnect_reason::buffer_overflow);
             }
