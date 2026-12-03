@@ -3408,7 +3408,7 @@ TEST(UdpDatagramOwnErrors, AnObjectsOwnWriteThatThrowsMidPassIsContainedAsFromIt
 // An operand a server's own publish (`server << x`) refuses whole queues nothing, and no datagram leaves for it. The
 // transport's proxy removed the record it had begun for it (Huly QB-304); `io<>::publish()` then named `out()` a
 // second time, to return it, and that `out()` began another record, with no payload: an EMPTY datagram was sent to
-// the destination. Red on round 9 on every system, at each of the two refusals (mutant U95).
+// the destination. Red on round 9, on Linux and on Windows, at each of the two refusals (mutant U95).
 TEST(UdpDatagramOwnErrors, AnOperandAServersOwnPublishRefusesLeavesNoEmptyDatagram) {
     qb::io::async::init();
     {
@@ -3442,7 +3442,7 @@ TEST(UdpDatagramOwnErrors, AnOperandAnOutputOnlyObjectsOwnPublishRefusesLeavesNo
 // A handler that disconnects its server and THEN publishes: the publish is refused -- nothing is appended once the
 // object is ending (Huly QB-292) --, and nothing leaves for it. `io<>::publish()` returned `out()` for the refusal,
 // which began a record with no payload; the dispatch found output queued, wrote it before it ended the object, and the
-// sender received an EMPTY datagram. Red on round 9 on every system (mutant U97).
+// sender received an EMPTY datagram. Red on round 9, on Linux and on Windows (mutant U97).
 TEST(UdpDatagramOwnErrors, WhatAHandlerPublishesAfterItDisconnectedItsServerNeverLeaves) {
     qb::io::async::init();
     {
@@ -3467,7 +3467,7 @@ TEST(UdpDatagramOwnErrors, WhatAHandlerPublishesAfterItDisconnectedItsServerNeve
 
 // What is published to a server that is ending, then to one that has ended, queues nothing: started again, it sends
 // nothing of it. The record `io<>::publish()` began for the refusal stayed queued, and left -- an EMPTY datagram --
-// when the object was started again. Red on round 9 on every system (mutant U97).
+// when the object was started again. Red on round 9, on Linux and on Windows (mutant U97).
 TEST(UdpDatagramOwnErrors, AServerThatEndsQueuesNothingForWhatIsPublishedToIt) {
     qb::io::async::init();
     {
@@ -3499,8 +3499,8 @@ TEST(UdpDatagramOwnErrors, AnOutputOnlyObjectThatEndsQueuesNothingForWhatIsPubli
 
 // The publish that finds a server's queue at its write-buffer cap ends the server (`buffer_overflow`) and queues
 // nothing. `io<>::publish()` returned `out()` for that refusal too: a record with no payload, queued PAST the cap,
-// which left behind what was queued before it once the object was started again. Red on round 9 on every system
-// (mutant U98).
+// which left behind what was queued before it once the object was started again. Red on round 9, on Linux and on
+// Windows (mutant U98).
 TEST(UdpDatagramOwnErrors, AServerAtItsWriteCapQueuesNothingForThePublishThatEndsIt) {
     qb::io::async::init();
     {
@@ -3534,7 +3534,7 @@ TEST(UdpDatagramOwnErrors, AnOutputOnlyObjectAtItsWriteCapQueuesNothingForThePub
 // and so does its place in it: the transport opened again, the next `out() << x` -- no `setDestination()` in between:
 // a destination set once -- begins a datagram of its own. `stream::close()` emptied the queue and the transport kept
 // the place: the append took what lay there in the emptied buffer for its record. Four shapes of what was pending,
-// each red on round 9 at its own line, on every system (mutant U101):
+// each red on round 9 under its own trace, on Linux and on Windows (mutant U101):
 //   - "abc": the padding of that record was released from an EMPTY queue, whose end moved before its beginning, and
 //     the append threw `std::bad_alloc`;
 //   - "abcdefgh", nothing appended (`out()` alone), and "abcdefgh" behind a datagram queued before it: no padding to
@@ -3590,8 +3590,8 @@ TEST(UdpDatagramOwnErrors, ADatagramBegunWhenItsTransportIsClosedIsForgottenWith
 }
 
 // The same through an async object, by its public calls: a client whose destination is set once ends with a datagram
-// still queued, is closed (`close()`: the queue dropped), opened again, started, and publishes. Red on round 9 on
-// every system: eight octets queued and no record, where one datagram of one octet is (mutant U101).
+// still queued, is closed (`close()`: the queue dropped), opened again, started, and publishes. Red on round 9, on
+// Linux and on Windows: eight octets queued and no record, where one datagram of one octet is (mutant U101).
 TEST(UdpDatagramOwnErrors, AClientClosedWithADatagramBegunPublishesAWholeOneOnceOpenedAgain) {
     qb::io::async::init();
     {

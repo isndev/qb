@@ -950,8 +950,8 @@ public:
      *          `std::bad_alloc`; `write()` then sent "abc", the datagram the close had dropped. With no padding --
      *          eight octets -- nothing threw: the octet appended went to the front of the buffer, over the header of
      *          a dropped datagram, the queue held eight octets and no record, and the sizes went to the place
-     *          remembered; `write()` sent that datagram's eight octets and the one after them -- past the buffer's
-     *          allocation when the datagram ended there: a heap over-read, sent to the peer -- and the queue no longer
+     *          remembered; `write()` sent the remembered datagram and the octet after it -- past the buffer's
+     *          allocation when that datagram ended there: a heap over-read, sent to the peer -- and the queue no longer
      *          read empty: an async object made a write at every loop pass, each one dropped. The datagrams queued
      *          are dropped with the queue, as before; nothing is counted for them (`dropped_writes()` counts what
      *          the system refused).
