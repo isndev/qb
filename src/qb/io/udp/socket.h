@@ -31,6 +31,10 @@
 #include <filesystem>
 #include <string>
 
+namespace qb::io::transport {
+class udp; // the datagram transport: what it asks of its socket about a refused send is at the end of the class below
+} // namespace qb::io::transport
+
 namespace qb::io::udp {
 
 /*!
@@ -223,45 +227,18 @@ public:
      *          peer read back, the send). An AF_UNIX destination that names no path -- what those systems report for
      *          an unbound sender, a socket pair's other end among them -- names the peer only when neither the peer
      *          nor this socket is bound to a path (this socket's own name is read too, a fourth call): a bound socket
-     *          may hear an unbound third one, whose answer never goes to the peer. A datagram named to another
-     *          destination stays refused. An empty `to` names no address (Huly QB-1284).
+     *          may hear an unbound third one, whose answer never goes to the peer. An AF_UNIX path names the peer as
+     *          the system resolves it, whatever length it is passed with -- a C string that ends at its first NUL or
+     *          at the address's length: padded to a whole `sockaddr_un`, `SUN_LEN()` with no NUL counted, or its
+     *          octets and one NUL are one name (review 7, m1: compared as addresses, a server bound with a whole
+     *          `sockaddr_un` was not the peer of a socket that named it through `endpoint::as_un()`, and every
+     *          datagram to it was dropped) --; a Linux abstract name, by every octet to its length. A name all the
+     *          same, never the socket: another spelling of the same path -- relative, through a symbolic link -- is
+     *          another name. A datagram named to another destination stays refused. An empty `to` names no address
+     *          (Huly QB-1284).
      * @see qb::io::socket::sendto(const void*, int, const endpoint&, int)
      */
     int write(const void *data, std::size_t len, qb::io::endpoint const &to) const noexcept;
-
-#if defined(__linux__)
-    /**
-     * @brief Sends once more a datagram, to an AF_UNIX destination, that this socket was just refused with a
-     *        would-block (`EAGAIN`): what the system answers that second send tells whose the refusal was (Linux only).
-     * @param data Pointer to the datagram.
-     * @param len Its length in bytes.
-     * @param to The destination the refused send named; an empty one is the peer this socket is connected to.
-     * @param its_destination Set to true when the refusal is the destination's queue alone -- a peer that does not
-     *        read, which is not the peer this socket is connected to: a datagram to drop, never to wait for. False
-     *        otherwise.
-     * @return The bytes sent when the second send was taken: the datagram has left. -1 otherwise, with the system error
-     *         of the send that refused it: a would-block with `its_destination` false is a datagram to keep and wait
-     *         for -- this socket's own buffer, or the peer it is connected to --; any other error is that send's own
-     *         refusal, as `write()` would have answered it.
-     * @details Linux answers three refusals alike. This socket's OWN BUFFER: what it has sent that no receiver has
-     *          read yet stays charged to it, and a send is refused once that fills the buffer -- read first here
-     *          (`SIOCOUTQ` against `SO_SNDBUF`, the kernel's own test), and answered with no second send: waited for.
-     *          Its CONNECTED PEER, whose queue is full: the kernel registers the sender's wake on that very send, and
-     *          wakes it as the peer reads -- so a datagram for that peer is sent again UNNAMED, to the socket this one
-     *          is connected to and never to whatever its name designates now, and waited for when refused again.
-     *          ANOTHER DESTINATION, whose queue is full -- `net.unix.max_dgram_qlen` + 1 datagrams at a socket not
-     *          connected to the sender --: no wake ever comes for it, and the socket stays writable; sent again named,
-     *          and refused again, it is that destination's alone (`its_destination`). The second send is what makes
-     *          the answer exact: what is charged to a socket only falls between two of its own sends, so once it reads
-     *          under the whole, that send cannot be refused for the socket's own buffer -- one reading alone took a
-     *          buffer that a receiver had just read from for a destination's queue (Huly QB-1284, review 6 M1). The
-     *          socket's writability tells none of them apart: Linux reports an AF_UNIX datagram socket writable only
-     *          under a quarter of its buffer charged, while its sends succeed up to the whole. Two system calls when
-     *          the buffer is this socket's own; otherwise four for a destination named -- the two readings, the name
-     *          of the peer, the send -- and three with none: on the path of a refused send alone.
-     */
-    [[nodiscard]] int write_again(const void *data, std::size_t len, qb::io::endpoint const &to, bool &its_destination) const noexcept;
-#endif
 
     /**
      * @brief Set the socket's send and receive buffer sizes (SO_SNDBUF, SO_RCVBUF).
@@ -342,6 +319,67 @@ public:
      *          that association. It then calls `qb::io::socket::close()`.
      */
     int disconnect() const noexcept;
+
+#if defined(__linux__)
+
+protected:
+    friend class qb::io::transport::udp;
+
+    /**
+     * @brief Sends once more a datagram, to an AF_UNIX destination, that this socket was just refused with a
+     *        would-block (`EAGAIN`): what the system answers that second send tells whose the refusal was. Linux only,
+     *        and no application's call: `transport::udp` asks it of its socket, and a class derived from this one may.
+     * @param data Pointer to the datagram.
+     * @param len Its length in bytes.
+     * @param to The destination the refused send named; an empty one is the peer this socket is connected to.
+     * @param its_destination Set to true when the refusal is the destination's queue alone -- a peer that does not
+     *        read, which is not the peer this socket is connected to: a datagram to drop, never to wait for. False
+     *        otherwise.
+     * @return The bytes sent when the second send was taken: the datagram has left. -1 otherwise, with the system error
+     *         of the send that refused it: a would-block with `its_destination` false is a datagram to keep and wait
+     *         for -- this socket's own buffer, or the peer it is connected to --; any other error is that send's own
+     *         refusal, as `write()` would have answered it.
+     * @pre Nothing else sends on this socket between the refused send and this call: another descriptor of it --
+     *      duplicated, or inherited through a `fork()` -- that sends in between charges the buffer again, and the
+     *      second send's refusal, the buffer's own, reads as its destination's: a datagram dropped that was to be
+     *      waited for. `transport::udp` is driven from one thread and hands its descriptor to nobody.
+     * @details Linux answers three refusals alike. This socket's OWN BUFFER: what it has sent that no receiver has
+     *          read yet stays charged to it, and a send is refused once that fills the buffer -- read first here
+     *          (`SIOCOUTQ` against `SO_SNDBUF`, the kernel's own test), and answered with no second send: waited for.
+     *          Its CONNECTED PEER, whose queue is full: the kernel registers the sender's wake on that very send, and
+     *          wakes it as the peer reads -- so a datagram for that peer is sent again UNNAMED, to the socket this one
+     *          is connected to and never to whatever its name designates now, and waited for when refused again.
+     *          ANOTHER DESTINATION, whose queue is full -- `net.unix.max_dgram_qlen` + 1 datagrams at a socket not
+     *          connected to the sender --: no wake ever comes for it, and the socket stays writable; sent again named,
+     *          and refused again, it is that destination's alone (`its_destination`). The second send is what makes
+     *          the answer exact: what is charged to a socket only falls between two of its own sends, so once it reads
+     *          under the whole, that send cannot be refused for the socket's own buffer -- one reading alone took a
+     *          buffer that a receiver had just read from for a destination's queue (Huly QB-1284, review 6 M1). The
+     *          socket's writability tells none of them apart: Linux reports an AF_UNIX datagram socket writable only
+     *          under a quarter of its buffer charged, while its sends succeed up to the whole. Two system calls when
+     *          the buffer is this socket's own; otherwise four for a destination named -- the two readings, the name
+     *          of the peer, the send -- and three with none: on the path of a refused send alone.
+     *
+     *          The second send never waits (`MSG_DONTWAIT`), whatever the socket's mode: on a blocking socket with a
+     *          send timeout it waited that timeout a second time (review 7, d5). And "the peer" is the SOCKET this
+     *          one is connected to, which its name may no longer designate: a peer still alive whose path another
+     *          socket has bound since is named like that other one -- a datagram named so lands at the name's new
+     *          holder when the first send takes it, and at the connected socket when that send is refused and this
+     *          one, unnamed, is taken (review 7, d6).
+     */
+    [[nodiscard]] int write_again(const void *data, std::size_t len, qb::io::endpoint const &to, bool &its_destination) const noexcept;
+
+    /**
+     * @brief Whether this socket's send buffer has room for one more datagram (Linux only): what it has sent that no
+     *        receiver has read yet (`SIOCOUTQ`) is under `SO_SNDBUF` -- the kernel's own test, made before it looks at
+     *        any destination. True when a reading fails: the send itself then tells.
+     * @details What `transport::udp` asks before a datagram kept for a would-block is tried again later: Linux reports
+     *          an AF_UNIX datagram socket writable, and wakes it, only under a QUARTER of that buffer charged, so a
+     *          kept datagram is tried at a bounded rate where no writability comes (Huly QB-1284, review 7 M1). Two
+     *          system calls.
+     */
+    [[nodiscard]] bool send_buffer_has_room() const noexcept;
+#endif
 };
 
 } // namespace qb::io::udp

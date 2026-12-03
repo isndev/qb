@@ -27,6 +27,7 @@
 #define QB_IO_TRANSPORT_UDP_H_
 #include <array>
 #include <cerrno>
+#include <cstdint>
 #include <cstring>
 #include <limits>
 #include <memory>
@@ -55,6 +56,13 @@ class udp : public stream<io::udp::socket> {
     using base_t = stream<io::udp::socket>;
 
 public:
+    udp() = default;
+    /// Neither copied nor moved (Huly QB-1284, review 7 d9): the output proxy refers to the transport it was made in,
+    /// and the write pass an async object asked of its loop to that object and its watcher -- a copy, or what a move
+    /// left, wrote through the other one.
+    udp(udp const &)            = delete;
+    udp &operator=(udp const &) = delete;
+
     /**
      * @brief Indicates that this transport implementation is not secure.
      * @note Declared `static constexpr` for consistency with `transport::tcp`,
@@ -251,17 +259,23 @@ public:
 #ifndef _WIN32
     /**
      * @struct write_pass_request
-     * @brief The write pass an async object of this transport asks of its loop, when the head of its queue writes on
-     *        (`head_writes_on()`) and no writability may ever be reported for it (Huly QB-1284, review 6 M2).
+     * @brief The write passes an async object of this transport asks of its loop, when the head of its queue writes on
+     *        (`head_writes_on()`) and no writability may ever be reported for it (Huly QB-1284, review 6 M2, review 7
+     *        M1).
      * @details The async layer's own (`qb::io::async::detail::write_pass`: a watcher of the object's loop), kept by the
      *          transport so that an object over a stream transport carries nothing of it, and released with the
      *          transport: nothing of it outlives the object. Not for applications.
      */
     struct write_pass_request {
         virtual ~write_pass_request() = default;
-        /// One write pass at the loop's next iteration -- its I/O polled in between --, once however often it is asked.
+        /// One write pass at the loop's next iteration, once however often it is asked. An iteration as any other:
+        /// under a core's cadence it polls the backend or not as that cadence says, and what was asked is served
+        /// either way.
         virtual void ask() noexcept = 0;
-        /// What was asked is dropped: the object ends.
+        /// The head was kept for a would-block: it is tried again later -- 1 ms after it was first kept, the wait
+        /// doubled each time it is kept again, 50 ms at most --, unless a pass is asked sooner (`ask()`).
+        virtual void ask_later() noexcept = 0;
+        /// What was asked is dropped: the object stops, or ends.
         virtual void withdraw() noexcept = 0;
     };
 #endif
@@ -275,6 +289,9 @@ private:
     std::size_t      _dropped_writes = 0; /**< Datagrams a write retired, refused for themselves (`dropped_writes()`). */
 #ifndef _WIN32
     std::unique_ptr<write_pass_request> _write_pass; /**< The async layer's request (`write_pass_request`), made at its first need. */
+    /// How many times in a row the async layer armed a later try for the head of the queue (`ask_later()`): what
+    /// doubles its wait. The head's own: zero again as soon as a datagram leaves the queue, sent or dropped.
+    std::uint8_t _head_tries = 0;
     friend struct qb::io::async::detail::write_pass_access;
 #endif
 
@@ -492,6 +509,9 @@ private:
         if (!_out_buffer.size())
             _out_buffer.reset();
         _last_pushed_offset = kNoPendingMessage;
+#ifndef _WIN32
+        _head_tries = 0; // another datagram is the head: its later tries begin at the first wait
+#endif
     }
 
 #ifndef _WIN32
@@ -531,6 +551,9 @@ private:
     /// the send that refused it: this socket's own buffer or its connected peer, waited for (a would-block); a refusal
     /// of that second send for the datagram itself -- a peer gone meanwhile -- is dropped as `write()` drops one, and
     /// the socket's own failure ends the object as any. `ENOBUFS` is an allocation there: kept, nothing sent again.
+    /// The answer is exact for a socket nothing else sends on (`write_again()`'s premise: a descriptor duplicated or
+    /// inherited that sends between the two may turn this socket's own buffer into a drop), and the second send never
+    /// waits, whatever the socket's mode (review 7, d5).
     ///
     /// XNU and the BSDs answer a full destination `ENOBUFS`, the connected peer's too -- measured on macOS, whose write
     /// filter reports the socket writable while every send is refused: a wait would spin a core --: dropped.
@@ -560,6 +583,21 @@ private:
         retire_head(msg.storage_size);
         ++_dropped_writes;
         return ErrDatagramDropped;
+    }
+
+    /// Whether a write of the head, kept for a would-block, may be taken now: asked by the later try of that head
+    /// (`write_pass_request::ask_later()`) before it writes. On Linux, whether the socket's own buffer has room -- with
+    /// none the send is refused whatever its destination, and the try is put off without a write: two system calls.
+    /// With room the write is made, and its own answer tells: one system call for a datagram that leaves, five for
+    /// one that the peer the socket is connected to still refuses (`udp::socket::write_again()`). Elsewhere a
+    /// would-block is the socket's own buffer, which nothing reads for it: the write itself is the test.
+    [[nodiscard]] bool
+    kept_head_may_leave() const noexcept {
+#if defined(__linux__)
+        return transport().send_buffer_has_room();
+#else
+        return true;
+#endif
     }
 #endif
 
@@ -597,15 +635,31 @@ public:
      *          others waited for it. So such a head is written on in the same pass, 64 datagrams a pass at most, and a
      *          pass is asked of the loop at its next iteration (`write_pass_request`) for what a pass left under its
      *          budget and for what is published outside one -- `publish()`, `ready_to_write()`, `start()`: a
-     *          datagram queued from a timer or another object's handler waited for the object's next read. A pass that
-     *          ends on a datagram kept for a would-block asks for none: that one waits for writability, or for the
-     *          object's next read or publication.
+     *          datagram queued from a timer or another object's handler waited for the object's next read.
      *
-     *          False for a datagram with NO destination, which goes to the peer the socket is connected to: that
-     *          peer is waited for, as a stream's is -- Linux reports the socket writable once it has read down to a
-     *          quarter of the buffer, and wakes the sender it refused --, one datagram a writability; and telling an
-     *          AF_UNIX socket from another there would cost a system call a pass. False on Windows and for every
-     *          other family: one datagram a pass, as before.
+     *          A pass that ends on such a head KEPT for a would-block -- on Linux the socket's own buffer full, or the
+     *          peer it is connected to -- asks for no pass at the next iteration, which would come back at every one.
+     *          The head is tried again when a writability is reported, at the object's next read or publication, and
+     *          otherwise LATER, at a bounded rate: 1 ms after it was kept, the wait doubled each time it is kept
+     *          again, 50 ms at most -- twenty tries a second for as long as it stays kept --, and from 1 ms again for
+     *          the next head once a datagram has left the queue. No writability comes past a quarter of the buffer,
+     *          and it is under that quarter too that Linux wakes the sender its connected peer refused: with more than
+     *          a quarter held by a peer that does not read, the peers that filled the rest could read all of it and
+     *          nothing tried the head again -- for ever, for an object that only writes (review 7, M1). A peer that
+     *          reads is now served within those 50 ms. On Linux a later try reads first what is charged to the socket,
+     *          and writes nothing while its buffer is still full: two system calls a try, twenty tries a second at
+     *          most; with room it writes -- one more for a datagram that leaves, five more for one that the peer the
+     *          socket is connected to still refuses (`udp::socket::write_again()`). Elsewhere the write is the try.
+     *
+     *          False for a datagram with NO destination, which goes to the peer the socket is connected to: telling
+     *          an AF_UNIX socket from another there would cost a system call a pass, so it is written one datagram a
+     *          writability, as a stream's, and never tried later. That wait is exact when everything charged to the
+     *          socket is that peer's: Linux reports the socket writable once the peer has read down to a quarter of
+     *          the buffer, and wakes the sender it refused. It is not when the socket also sends to other sockets, by
+     *          name: what one of those leaves unread past a quarter of the buffer withholds that writability, and a
+     *          datagram with no destination then waits for that socket to read, or for the object's next read (review
+     *          7, d7) -- name the peer, and the head writes on. False on Windows and for every other family: one
+     *          datagram a pass, as before.
      */
     [[nodiscard]] bool
     head_writes_on() const noexcept {
@@ -747,11 +801,14 @@ public:
      *          connected to the sender, 11 by default, macOS 4096 octets: the transport no longer waits for it.
      *
      *          What its peers have not read stays charged to this socket. Once that fills its send buffer, every send
-     *          waits, without spinning, until they read -- and what is published meanwhile queues, up to
+     *          is refused and the datagram kept, without spinning -- and what is published meanwhile queues, up to
      *          `max_write_buffer_size()`: there `publish_to()` refuses a datagram (`EMSGSIZE`), and an async object's
      *          `publish()` ends it with `buffer_overflow`. From a quarter of that buffer Linux reports the socket
-     *          unwritable while its sends still succeed: a head named to an AF_UNIX destination is written without
-     *          waiting for a writability (`head_writes_on()`), 64 datagrams a pass at most.
+     *          unwritable while its sends still succeed, and wakes it only once its peers have read down to that
+     *          quarter: a head named to an AF_UNIX destination is written without waiting for a writability
+     *          (`head_writes_on()`), 64 datagrams a pass at most, and one that was kept is tried again by the async
+     *          object at a bounded rate -- 1 ms later, doubled to 50 ms at most --, so it leaves within 50 ms of the
+     *          room its peers make, however little they read. A caller that drives `write()` itself calls it again.
      *
      *          A datagram whose size would exceed `io::udp::socket::MaxDatagramSize`
      *          is rejected (the append is rolled back and `EMSGSIZE` is reported by

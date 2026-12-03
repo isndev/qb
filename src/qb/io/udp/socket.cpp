@@ -24,11 +24,13 @@
  */
 
 #include <qb/io/udp/socket.h>
+#include <algorithm>
 #include <cerrno>
 #include <charconv>
 #include <cstddef>
 #include <limits>
 #include <cstring>
+#include <string_view>
 #if !defined(_WIN32)
 #include <net/if.h>
 #include <sys/ioctl.h>
@@ -67,14 +69,38 @@ is_nameless(const qb::io::endpoint &address) noexcept {
     return address.len() <= offsetof(sockaddr_un, sun_path) || address.un_.sun_path[0] == '\0';
 #endif
 }
+
+// The name an AF_UNIX address carries, as the system resolves it -- never its spelling as a sockaddr (Huly QB-1284,
+// review 7 m1). A path is a C string that ends at its first NUL or at the address's length, whichever comes first:
+// Linux binds a path as its octets and one NUL whatever length bind() was given, XNU keeps the address as bind()
+// passed it -- the whole of a sockaddr_un, or SUN_LEN() with no NUL counted --, and both take any of those lengths
+// from a sender. Compared with its length, a peer bound one way was not the peer of a socket that named it another:
+// on Linux the peer's full queue was a third socket's, and the datagram dropped where it is waited for; on macOS
+// every datagram named to it was refused (EISCONN) and dropped. On Linux a first octet of '\0' under a length past
+// it is an abstract name: every octet to the address's length, NULs among them. Empty for an address that names
+// nothing (is_nameless()), and for that one alone.
+[[nodiscard]] std::string_view
+unix_name(const qb::io::endpoint &address) noexcept {
+    if (is_nameless(address))
+        return {};
+    const std::size_t held = std::min<std::size_t>(address.len(), sizeof(sockaddr_un)) - offsetof(sockaddr_un, sun_path);
+    const char *const name = address.un_.sun_path;
+#if defined(__linux__)
+    if (name[0] == '\0')
+        return {name, held};
+#endif
+    return {name, ::strnlen(name, held)};
+}
 #endif
 
 // Whether `to` names the peer `s` is connected to: the same family, address and port -- and IPv6 scope --, the same
-// AF_UNIX name (a path, or on Linux an abstract name, whose every octet counts), or the same address byte for byte in
-// another family. Never the whole sockaddr compared: getpeername() and recvfrom() fill the same fields, but neither
-// promises the rest of one (sin6_flowinfo, the padding). A NAME, never the socket: what it designates now may be
-// another socket than the one connected -- a peer that restarted and bound its path again --, so what is decided for
-// "the peer" is sent to it unnamed (write(), write_again()).
+// AF_UNIX name (unix_name(): a path as the system resolves it, or on Linux an abstract name, whose every octet
+// counts), or the same address byte for byte in another family. Never the whole sockaddr compared: getpeername() and
+// recvfrom() fill the same fields, but neither promises the rest of one (sin6_flowinfo, the padding, the length an
+// AF_UNIX path was bound or sent with). A NAME, never the socket: what it designates now may be another socket than
+// the one connected -- a peer that restarted and bound its path again, or one still alive whose path another socket
+// has bound since --, so what is decided for "the peer" is sent to it unnamed (write(), write_again()); and two
+// spellings of one path -- relative, through a symbolic link -- are two names.
 [[nodiscard]] bool
 names_peer(const udp::socket &s, const qb::io::endpoint &to) noexcept {
     const qb::io::endpoint peer = s.peer_endpoint();
@@ -99,7 +125,7 @@ names_peer(const udp::socket &s, const qb::io::endpoint &to) noexcept {
                 const qb::io::endpoint local = s.local_endpoint();
                 return is_nameless(peer) && local.af() == AF_UNIX && is_nameless(local);
             }
-            return peer.len() == to.len() && std::memcmp(&peer.sa_, &to.sa_, static_cast<std::size_t>(to.len())) == 0;
+            return unix_name(peer) == unix_name(to);
 #endif
         default:
             return peer.len() == to.len() && std::memcmp(&peer.sa_, &to.sa_, static_cast<std::size_t>(to.len())) == 0;
@@ -262,24 +288,38 @@ socket::write(const void *data, std::size_t len, qb::io::endpoint const &to) con
 }
 
 #if defined(__linux__)
+namespace {
+// Whether what `handle` has sent that no receiver has read yet fills its send buffer -- the kernel's own test for an
+// AF_UNIX datagram socket (sock_alloc_send_pskb()), made before it looks at any destination. False when a reading
+// fails: a send then tells. Neither call that succeeds moves the system error.
+[[nodiscard]] bool
+send_buffer_full(socket_type handle) noexcept {
+    int       charged = 0, whole = 0;
+    socklen_t size = sizeof(whole);
+    return ::ioctl(handle, SIOCOUTQ, &charged) == 0 && ::getsockopt(handle, SOL_SOCKET, SO_SNDBUF, &whole, &size) == 0 && charged >= whole;
+}
+} // namespace
+
+bool
+socket::send_buffer_has_room() const noexcept {
+    return !send_buffer_full(native_handle());
+}
+
 int
 socket::write_again(const void *data, std::size_t len, qb::io::endpoint const &to, bool &its_destination) const noexcept {
     its_destination = false;
-    // The kernel's own test (sock_alloc_send_pskb()), made before it looks at any destination: charged to the whole,
-    // the refusal was this socket's own buffer, filled by what no receiver has read yet -- waited for, and the two
-    // calls that succeeded left the system error the refused send's.
-    int       charged = 0, whole = 0;
-    socklen_t size = sizeof(whole);
-    if (::ioctl(native_handle(), SIOCOUTQ, &charged) == 0 && ::getsockopt(native_handle(), SOL_SOCKET, SO_SNDBUF, &whole, &size) == 0
-        && charged >= whole)
+    // Charged to the whole, the refusal was this socket's own buffer, filled by what no receiver has read yet --
+    // waited for, and the two calls that succeeded left the system error the refused send's.
+    if (send_buffer_full(native_handle()))
         return -1;
     // Under the whole now -- and what is charged to a socket only falls between two of its own sends: its receivers
     // read, nobody else sends on it --, so the send made here is not refused for this socket's buffer, and what it
     // answers is its destination's. One reading of the charge said less: a receiver that read one datagram between
     // the refusal and the reading made the socket's own buffer a destination's queue (review 6, M1). The peer this
     // socket is connected to is sent to UNNAMED, the socket itself: what its name designates now may be another one.
+    // Never a wait: a blocking socket with a send timeout waited it a second time here (review 7, d5).
     const bool peer = !to.len() || names_peer(*this, to);
-    const int  ret  = sendto(data, clamp_io_len(len), peer ? qb::io::endpoint{} : to);
+    const int  ret  = sendto(data, clamp_io_len(len), peer ? qb::io::endpoint{} : to, MSG_NOSIGNAL | MSG_DONTWAIT);
     its_destination = ret < 0 && !peer && (errno == EAGAIN || errno == EWOULDBLOCK);
     return ret;
 }

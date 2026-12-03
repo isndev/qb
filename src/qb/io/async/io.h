@@ -346,14 +346,25 @@ private:
 
 namespace detail {
 /**
- * @brief How the async layer reaches the request a datagram transport keeps for it
- *        (`transport::udp::write_pass_request`): the transport's own member, which it befriends this for.
+ * @brief How the async layer reaches what a datagram transport keeps for it (`transport::udp`): the request
+ *        (`write_pass_request`), how many later tries the head of its queue has had, and whether a write of a head
+ *        kept for a would-block may be taken now -- the transport's own members, which it befriends this for.
  */
 struct write_pass_access {
     template <typename T>
     [[nodiscard]] static auto
     of(T &component) noexcept -> decltype((component._write_pass)) {
         return component._write_pass;
+    }
+    template <typename T>
+    [[nodiscard]] static auto
+    head_tries(T &component) noexcept -> decltype((component._head_tries)) {
+        return component._head_tries;
+    }
+    template <typename T>
+    [[nodiscard]] static auto
+    kept_head_may_leave(T const &component) noexcept -> decltype(component.kept_head_may_leave()) {
+        return component.kept_head_may_leave();
     }
 };
 
@@ -370,19 +381,32 @@ concept asks_write_passes = requires(T &component) {
 };
 
 /**
- * @brief The write pass a datagram object asks of its loop when the head of its queue writes on and no writability
- *        may ever be reported for it (Huly QB-1284, review 6 M2): past a quarter of its send buffer charged, Linux
- *        neither reports an AF_UNIX datagram socket writable nor wakes it, while its sends succeed. A datagram queued
- *        outside a read dispatch -- from a timer, an actor's event, another object's handler --, or left by a pass
- *        that reached its budget, waited for the object's next read: for ever, for an object that only writes.
- * @details A timer of no delay, the object's own: kept by its transport, made at the first request, released with the
- *          transport -- no callback outlives the object. It fires at the loop's NEXT iteration, after that
- *          iteration's poll, never in the pending pass that asked (an event fed there is invoked in the same pass,
- *          and a pass that asked again at each budget would never leave the loop to its other watchers), and feeds
- *          the object's io watcher a writability: the pass is the object's ordinary dispatch, with its accounting,
- *          its handlers and its end. One request per object and iteration, however often it is asked. The fire asks
- *          again: an object that is stopped, or whose head no longer writes on -- written meanwhile --, is fed
+ * @brief The write passes a datagram object asks of its loop when the head of its queue writes on and no writability
+ *        may ever be reported for it (Huly QB-1284, review 6 M2, review 7 M1): past a quarter of its send buffer
+ *        charged, Linux neither reports an AF_UNIX datagram socket writable nor wakes it, while its sends succeed. A
+ *        datagram queued outside a read dispatch -- from a timer, an actor's event, another object's handler --, or
+ *        left by a pass that reached its budget, waited for the object's next read: for ever, for an object that only
+ *        writes. So did a head kept for a would-block, once the peers that had filled the buffer had read part of it.
+ * @details A timer, the object's own: kept by its transport, made at the first request, released with the transport
+ *          -- no callback outlives the object --, and stopped when the object stops or ends (`withdraw()`).
+ *
+ *          `ask()` arms it with no delay. It fires at the loop's NEXT iteration, never in the pending pass that asked
+ *          (an event fed there is invoked in the same pass, and a pass that asked again at each budget would never
+ *          leave the loop to its other watchers). An iteration as any other: its due timers and its pending events
+ *          are served, and its backend polled when that iteration polls -- under a core's cadence (`EVRUN_NOPOLL`
+ *          between two polls) not every one does, and the request is served all the same. The fire feeds the
+ *          object's io watcher a writability: the pass is the object's ordinary dispatch, with its accounting, its
+ *          handlers and its end. One request per object and iteration, however often it is asked. The fire asks the
+ *          queue again: an object that is stopped, or whose head no longer writes on -- written meanwhile --, is fed
  *          nothing.
+ *
+ *          `ask_later()` arms it with a delay, for a head a pass KEPT for a would-block: 1 ms, doubled each time that
+ *          head is kept again, 50 ms at most, and from 1 ms again once a datagram has left the queue (the transport
+ *          counts the tries of its head). A pass asked with no delay comes first: `ask()` re-arms a timer that was
+ *          waiting. The fire of a later try asks the transport whether the head may leave now (Linux: the socket's
+ *          own buffer has room). It may: the same writability is fed, and the pass that keeps the head again asks
+ *          again. It may not: nothing is written, and the next try is armed. Twenty tries a second at most for as
+ *          long as a head stays kept: nothing spins, and a peer that reads is served within 50 ms.
  */
 template <typename Component, typename Request>
 class write_pass final
@@ -390,38 +414,84 @@ class write_pass final
     , public with_timeout<write_pass<Component, Request>> {
     Component &_component;
     event::io &_watcher;
+    bool       _later = false; ///< The timer is armed for a later try of a kept head, with its delay.
+
+    /// The first wait of a head kept for a would-block and the longest, in seconds; doubled from one to the other.
+    static constexpr ev_tstamp first_wait = 0.001, longest_wait = 0.050;
+    /// The doublings that count: 1 ms doubled six times passes the longest wait.
+    static constexpr unsigned doublings = 6;
+
+    /// Arms the next try of the head: its wait doubled for each try it has had.
+    void
+    arm_later() noexcept {
+        auto           &tries = write_pass_access::head_tries(_component);
+        const ev_tstamp wait  = first_wait * static_cast<ev_tstamp>(1u << tries);
+        if (tries < doublings)
+            ++tries;
+        _later = true;
+        this->_async_event.start(wait < longest_wait ? wait : longest_wait);
+    }
 
 public:
     write_pass(Component &component, event::io &watcher)
-        : with_timeout<write_pass>(qb::duration::zero()) // not armed: ask() arms it
+        : with_timeout<write_pass>(qb::duration::zero()) // not armed: ask() and ask_later() arm it
         , _component(component)
         , _watcher(watcher) {}
 
     void
     ask() noexcept override {
-        if (!this->_async_event.is_active())
-            this->_async_event.start(0.);
+        if (this->_async_event.is_active()) {
+            if (!_later)
+                return;
+            this->_async_event.stop(); // a later try was waiting: what is asked now comes first, and tries that head
+        }
+        _later = false;
+        this->_async_event.start(0.);
+    }
+
+    void
+    ask_later() noexcept override {
+        if (this->_async_event.is_active()) {
+            // A pass is asked for the next iteration already, and tries the head first; or this head's own later
+            // try is under way, whose time stands -- a try another dispatch made brings it neither closer nor
+            // further.
+            if (!_later || write_pass_access::head_tries(_component) != 0)
+                return;
+            this->_async_event.stop(); // the try of a head that has left since: this head's waits begin
+        }
+        arm_later();
     }
 
     void
     withdraw() noexcept override {
         this->_async_event.stop();
+        _later                                    = false;
+        write_pass_access::head_tries(_component) = 0; // what the object asks once started again begins anew
     }
 
     void
     on(event::timer const &) noexcept {
-        if (_watcher.is_active() && _component.head_writes_on())
+        const bool later = _later;
+        _later           = false;
+        if (!_watcher.is_active() || !_component.head_writes_on())
+            return;
+        if (later && !write_pass_access::kept_head_may_leave(_component))
+            arm_later(); // still refused whatever its destination: no write, and the next try
+        else
             _watcher.feed_event(EV_WRITE);
     }
 };
 
-/// One write pass of `component` asked of the loop its io `watcher` runs on (`write_pass`). Nothing once the thread's
+/// A write pass of `component` asked of the loop its io `watcher` runs on (`write_pass`): at its next iteration, or
+/// `later` -- for a head a pass kept for a would-block. Nothing for a watcher that is not started -- an object that
+/// is stopped, has ended or never opened its transport asks nothing of its loop, and `start()` asks for what is
+/// queued (review 7, d4: the request was made and armed, for a fire that fed nothing) --, nothing once the thread's
 /// loop is gone, and nothing when the request cannot be made: the head then waits for a writability, or for the
 /// object's next read, as it did before.
 template <typename Component>
 QB_NOINLINE QB_COLD void
-ask_write_pass(Component &component, event::io &watcher) noexcept {
-    if (thread_loop_gone()) [[unlikely]]
+ask_write_pass(Component &component, event::io &watcher, bool const later = false) noexcept {
+    if (thread_loop_gone() || !watcher.is_active()) [[unlikely]]
         return;
     auto &request = write_pass_access::of(component);
     if (!request) {
@@ -432,10 +502,13 @@ ask_write_pass(Component &component, event::io &watcher) noexcept {
             return;
         }
     }
-    request->ask();
+    if (later)
+        request->ask_later();
+    else
+        request->ask();
 }
 
-/// What `ask_write_pass()` asked is dropped: the object ends, and leaves nothing on its loop.
+/// What `ask_write_pass()` asked is dropped: the object stops or ends, and leaves nothing on its loop.
 template <typename Component>
 QB_NOINLINE QB_COLD void
 withdraw_write_pass(Component &component) noexcept {
@@ -455,7 +528,8 @@ inline constexpr int datagrams_a_pass = 64;
  *          last, whose answer is returned for the caller's own handling: a datagram written, nothing left, a
  *          would-block kept, an error. `datagrams_a_pass` at most, so that the object's reads and the loop's other
  *          watchers are served between two passes; a pass that ends on that budget with a head that still writes on
- *          asks the loop for the next one (review 6, M2: what a pass left waited for the object's next read). As
+ *          asks the loop for the next one (review 6, M2: what a pass left waited for the object's next read), and
+ *          one that ends on a head kept for a would-block leaves it to its caller, which asks for a later try. As
  *          `noexcept` as the component's `write()`: one of an application's that throws is its caller's to contain,
  *          from the pass's second datagram as from its first (review 6, d6).
  */
@@ -2498,9 +2572,12 @@ public:
      *
      * @note **Difference from `disconnect()`:** `disconnect()` initiates a full cleanup cycle
      *       and triggers `event::disconnected`, while `stop()` only pauses operations and can be resumed.
+     *       The write pass a datagram object asked of its loop is dropped with the watcher: `start()` asks again.
      */
     void
     stop() noexcept {
+        if constexpr (detail::asks_write_passes<_Derived>)
+            detail::withdraw_write_pass(Derived); // nothing of a stopped object stays on its loop (review 7, d4)
         this->_async_event.stop();
     }
 
@@ -2564,11 +2641,15 @@ public:
             }
         }
         if constexpr (detail::asks_write_passes<_Derived>) {
-            // After the append: what was just published may be the head (`ready_to_write()`, review 6 M2).
+            // Once the record exists: what was just published may be the head (`ready_to_write()`, review 6 M2), and
+            // so may what the caller appends to the queue returned -- `publish() << x`, whose record `out()` makes
+            // here, for the destination set (review 7, d1: asked before it, an empty queue showed no head).
+            auto &queue = Derived.out();
             if (Derived.head_writes_on())
                 detail::ask_write_pass(Derived, this->_async_event);
-        }
-        return Derived.out();
+            return queue;
+        } else
+            return Derived.out();
     }
 
     /**
@@ -2691,8 +2772,14 @@ private:
                     if (ret < 0) {
                         if (qb::io::socket::not_send_error(qb::io::socket::get_last_errno())) {
                             // Writability alone, never `ready_to_write()`: a datagram kept for a would-block asks its
-                            // loop for no pass -- the pass would come back at every iteration (Huly QB-1284, review 6).
+                            // loop for no pass at its next iteration -- it would come back at every one (Huly QB-1284,
+                            // review 6) --, and for a later try when its head writes on: no writability may come for
+                            // it, and the peers that filled the buffer may have read by then (review 7, M1).
                             watch_writability();
+                            if constexpr (detail::asks_write_passes<_Derived>) {
+                                if (Derived.head_writes_on())
+                                    detail::ask_write_pass(Derived, this->_async_event, true);
+                            }
                             return;
                         }
                         goto error;
@@ -3447,7 +3534,7 @@ public:
             slice_retained_from_loop(); // a resume made while stopped, or whose dispatch a stop() dropped: asked again
         }
         if constexpr (detail::asks_write_passes<_Derived>) {
-            if (!_on_message && Derived.head_writes_on()) // queued before this start: no writability may come for it
+            if (!in_message_dispatch() && Derived.head_writes_on()) // queued before this start: no writability may come
                 detail::ask_write_pass(Derived, this->_async_event);
         }
     }
@@ -3578,12 +3665,21 @@ public:
     ready_to_write() noexcept {
         watch_writability();
         if constexpr (detail::asks_write_passes<_Derived>) {
-            if (!_on_message && Derived.head_writes_on())
+            if (!in_message_dispatch() && Derived.head_writes_on())
                 detail::ask_write_pass(Derived, this->_async_event);
         }
     }
 
 private:
+    /// Whether the dispatch of a message is on the stack: its write half follows, and writes what is queued from it.
+    /// Not while the retired protocols END: the flag is raised around that too, by a pass that may be no dispatch
+    /// at all (`protocol_pass()`), and nothing follows a destructor (review 7, d2: what one published was asked no
+    /// pass). The test `resume_read_interest()` makes.
+    [[nodiscard]] bool
+    in_message_dispatch() const noexcept {
+        return _on_message && !_protocol_list.ending();
+    }
+
     /// Writability watched: what `ready_to_write()` does, less the write pass a datagram object may ask of its loop
     /// there.
     void
@@ -3819,9 +3915,12 @@ public:
      *
      * @note **Difference from `disconnect()`:** `disconnect()` initiates a full cleanup cycle
      *       and triggers `event::disconnected`, while `stop()` only pauses operations and can be resumed.
+     *       The write pass a datagram object asked of its loop is dropped with the watcher: `start()` asks again.
      */
     void
     stop() noexcept {
+        if constexpr (detail::asks_write_passes<_Derived>)
+            detail::withdraw_write_pass(Derived); // nothing of a stopped object stays on its loop (review 7, d4)
         this->_async_event.stop();
     }
 
@@ -4003,11 +4102,15 @@ public:
             }
         }
         if constexpr (detail::asks_write_passes<_Derived>) {
-            // After the append: what was just published may be the head (`ready_to_write()`, review 6 M2).
-            if (!_on_message && Derived.head_writes_on())
+            // Once the record exists: what was just published may be the head (`ready_to_write()`, review 6 M2), and
+            // so may what the caller appends to the queue returned -- `publish() << x`, whose record `out()` makes
+            // here, for the destination set (review 7, d1: asked before it, an empty queue showed no head).
+            auto &queue = Derived.out();
+            if (!in_message_dispatch() && Derived.head_writes_on())
                 detail::ask_write_pass(Derived, this->_async_event);
-        }
-        return Derived.out();
+            return queue;
+        } else
+            return Derived.out();
     }
 
     /**
@@ -4292,8 +4395,14 @@ private:
                     if constexpr (detail::tls_io<_Derived>)
                         _tls_held = true; // OpenSSL holds the record the error met, as for a full socket
                     // Writability alone, never `ready_to_write()`: a datagram kept for a would-block asks its loop for
-                    // no pass -- the pass would come back at every iteration (Huly QB-1284, review 6).
+                    // no pass at its next iteration -- it would come back at every one (Huly QB-1284, review 6) --,
+                    // and for a later try when its head writes on: no writability may come for it, and the peers
+                    // that filled the buffer may have read by then (review 7, M1).
                     watch_writability();
+                    if constexpr (detail::asks_write_passes<_Derived>) {
+                        if (Derived.head_writes_on())
+                            detail::ask_write_pass(Derived, this->_async_event, true);
+                    }
                     return true;
                 }
                 return false;
