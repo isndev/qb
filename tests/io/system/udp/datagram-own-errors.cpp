@@ -2036,7 +2036,9 @@ TEST(UdpDatagramOwnErrors, AnAfUnixObjectNeverWaitsForAThirdSocketAsItDoesForIts
     EXPECT_EQ(object.dropped_writes(), 1u);
 
     // And with paths: a path is the peer's when it is the peer's whole path, octet for octet -- never when it begins
-    // it, nor when the peer's begins it (review 7, m1: the path is compared as the C string it is; mutant U74).
+    // it, nor when the peer's begins it (review 7, m1: the path is compared as the C string it is; mutant U94). The
+    // two abstract names above are such a pair too, "...-third" and "...-third-peer": a name of either kind that
+    // begins the peer's is stopped there (mutant U74), which is why the paths have a mutant of their own.
     unix_path           middle_path{"third-near"}, shorter_path{"third-ne"}, longer_path{"third-near-by"};
     qb::io::udp::socket middle, shorter, longer;
     ASSERT_EQ(middle.bind_un(middle_path.path), 0) << "errno " << errno;
@@ -2935,7 +2937,7 @@ TEST(UdpDatagramOwnErrors, AnAfUnixObjectsWritePassEndsTheWaitOfABlockingTurnAnd
             auto now = drain(next);
             got.insert(got.end(), now.begin(), now.end());
         }
-        EXPECT_EQ(got, expected) << "only " << got.size() << " of the " << kBurst << " answers left a parked loop, in " << turns << " turns";
+        EXPECT_EQ(got, expected) << got.size() << " datagrams left a parked loop, " << kBurst << " answers due, in " << turns << " turns";
         EXPECT_LT(steady::now() - begun, 1500ms) << "a park lasted its cap: the later try of the kept answer did not end it";
         EXPECT_EQ(server.dropped_writes(), 0u);
         EXPECT_EQ(server.disconnected_events, 0u) << "the server ended, reason " << server.disconnect_reason;
