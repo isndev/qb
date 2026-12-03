@@ -16,6 +16,10 @@
  *     answer queued behind it waited -- on Linux too once the socket read unwritable, a quarter of its buffer charged
  *     to what its peers had not read, its sends still succeeding: one datagram a writability that never came, and a
  *     datagram published outside a read, or left by a pass that reached its budget, waited for the object's next read;
+ *   - an answer kept for the socket's own buffer, or for the peer the socket is connected to, waited on Linux for a
+ *     writability that is reported under a quarter of that buffer alone: with more than a quarter held by a peer that
+ *     does not read, the peers that had filled the rest could read all of it and nothing tried the answer again; and
+ *     a path named a connected socket's peer only under the length it had been bound with;
  *   - an answer the socket's own buffer refused, on Linux, was taken for a full destination's and dropped when a
  *     receiver read one datagram before the refusal was told apart; an abstract name was taken for no name;
  *   - the report of an earlier send -- on Windows the ICMP reports (WSAECONNRESET, WSAENETRESET) of a socket that
@@ -28,7 +32,8 @@
  *
  * Each case is red on the tree before the fix, at its own assertion, or held by a mutant of the fix -- on the platforms
  * its comment names: a connected socket's empty destination is Linux's and macOS's (both measured -- Winsock sent it
- * before), its answer to its peer macOS's (Linux and Windows send to the one named).
+ * before), its answer to its peer macOS's (Linux and Windows send to the one named). One case is neither: a transport
+ * was never copied nor moved, and the case that says so pins what its base alone forbade.
  *
  * @author qb - C++ Actor Framework
  * @copyright Copyright (c) 2011-2026 qb - isndev (cpp.actor)
@@ -2665,7 +2670,7 @@ TEST(UdpDatagramOwnErrors, AnAfUnixServerTriesAgainWhatItsOwnBufferRefusedOnceIt
 // quarter held by a third socket that does not read, the wake finds the socket unwritable, nothing is reported, and
 // the datagram kept for the peer waited for ever (review 7, M1, the second flavour: red at round 8). Named to its peer
 // it is tried again at a bounded rate while it stays kept -- 1 ms after it was kept, the wait doubled at each try, 50
-// ms at most: at most 25 writes in a second, the pass of start() among them, where a try at every pass would make
+// ms at most: 25 writes a second as the waits add up, 12 to 26 taken for it here, where a try at every pass would make
 // hundreds -- and leaves within that wait of the peer's read. The waits are the head's own: a datagram that becomes
 // the head begins at 1 ms, whatever the one before it had reached, and replaces a try still armed for that one. A pass
 // asked with no delay -- a publication -- comes first, and does not wait behind a later try. And an object that ends
@@ -2728,7 +2733,7 @@ TEST(UdpDatagramOwnErrors, AnAfUnixObjectTriesItsFullConnectedPeerAgainAtABounde
         writer.start();
         std::size_t writes = writer.writes;
         passes_for(1000ms);
-        EXPECT_GE(writer.writes - writes, 8u) << "the datagram kept for the peer was hardly tried again in a second";
+        EXPECT_GE(writer.writes - writes, 12u) << "the datagram kept for the peer was hardly tried again in a second";
         EXPECT_LE(writer.writes - writes, 26u) << "the writer spun on its peer's full queue";
         EXPECT_GT(writer.pendingWrite(), 0u) << "the datagram left, or was dropped, while the peer was full";
         EXPECT_EQ(writer.dropped_writes(), 0u);
@@ -2746,7 +2751,8 @@ TEST(UdpDatagramOwnErrors, AnAfUnixObjectTriesItsFullConnectedPeerAgainAtABounde
         // (c) The next head's waits are its own. "next" is kept until its tries are 50 ms apart; one has just been
         // made; then the peer reads, "next" is written by hand, and "then" -- queued behind it -- is kept by a pass
         // the watcher is fed, as a writability the loop reports brings one: nobody's request. It is tried again from
-        // 1 ms, five times in 40 ms, where the try armed for "next" comes some 50 ms later.
+        // 1 ms, five times in 40 ms -- three writes are asked for here, that pass and two tries --, where the try
+        // armed for "next" comes some 50 ms later, and that pass is the only write.
         ASSERT_NE(writer.publish_to(peer_at, "next", 4), nullptr);
         writer.ready_to_write();
         passes_for(250ms);
@@ -2758,7 +2764,7 @@ TEST(UdpDatagramOwnErrors, AnAfUnixObjectTriesItsFullConnectedPeerAgainAtABounde
         writer.feed_writability();
         writes = writer.writes;
         passes_for(40ms);
-        EXPECT_GE(writer.writes - writes, 4u) << "the datagram that became the head waited as long as the one before it had";
+        EXPECT_GE(writer.writes - writes, 3u) << "the datagram that became the head waited as long as the one before it had";
         EXPECT_GT(writer.pendingWrite(), 0u);
 
         // (d) A pass asked with no delay comes first. "then" is kept until its tries are 50 ms apart; one has just

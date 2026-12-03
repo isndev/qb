@@ -399,8 +399,9 @@ policy.
   is published meanwhile queues up to `max_write_buffer_size()` (200 MB by default), where `publish()` ends the
   object with `buffer_overflow` and `transport::udp::publish_to()` refuses the datagram (`EMSGSIZE`). A datagram with
   NO destination, which a connected socket sends to its peer, is not tried later: it waits for a writability, which
-  is exact when everything charged to the socket is that peer's -- a socket that also sends to other sockets by
-  name, one of which leaves more than a quarter of the buffer unread, names its peer to have it tried.
+  comes for a peer that reads when everything charged to the socket is that peer's -- a socket that also sends to
+  other sockets by name, one of which leaves more than a quarter of the buffer unread, names its peer to have it
+  tried.
 
 - **`io_handler::extractSession()` refuses at compile time a session with a member `inactivity_timer_t` it cannot use
   (Huly QB-1248).** The name is the one `extractSession()` reads for the inactivity timer it stops (Fixed: "A session
