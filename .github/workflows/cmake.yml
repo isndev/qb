@@ -340,6 +340,23 @@ jobs:
           ctest --build-config ${{ matrix.build_type }} --output-on-failure --parallel 4
           --output-junit "${{ runner.temp }}/qb-cmake-results.xml"
 
+      # What the descriptor census of the close-after-peer fixtures noted in the run above and failed nothing for:
+      # another thread's descriptor, open for an instant as a case started or ended. A passing test's output, which
+      # ctest prints nowhere -- CTest's own log of the run holds it, and the script counts and prints it from there.
+      # Never a failure, and run whatever the tests' verdict was.
+      - name: The descriptor census's notes
+        if: always()
+        shell: bash
+        run: bash scripts/ci-descriptor-census-notes.sh "${{ steps.build.outputs.dir }}"
+
+      # PROBE ONLY (never merged): QB-1283 round 52, review 51 d5
+      - name: PROBE52 fstat per kind of descriptor
+        if: always()
+        shell: bash
+        run: |
+          f="$(find "${{ steps.build.outputs.dir }}" -name 'qb-probe52-fstat' -type f | head -1)"
+          if [ -n "$f" ]; then "$f"; else echo "PROBE52-FSTAT: no probe binary under the build directory"; fi
+
       - name: Assert TLS tests executed without CTest skips
         shell: bash
         run: |

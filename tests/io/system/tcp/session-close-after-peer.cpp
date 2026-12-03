@@ -141,23 +141,23 @@ public:
 /// Every case leaves nothing behind: no closing socket once the loop is cleared, no descriptor (counted on POSIX).
 class LoopCensus : public ::testing::Test {
 protected:
-    int descriptors_before = -1;
+    DescriptorCensus census;
 
     void
     SetUp() override {
         // listener::current builds its loop on first use (Huly QB-1246): ask for it. The backend's own descriptors
-        // (epoll's on Linux, the wake's on the first run) live as long as the process: the count is taken after them.
+        // (epoll's on Linux, the wake's on the first run) live as long as the process: the census starts after them.
         (void) qb::io::async::listener::current.loop();
         qb::io::async::run(EVRUN_NOWAIT);
         expect_the_backend_asked_for(); // QB_EV_BACKEND, when it pins one: a run on another backend proves nothing of it
-        descriptors_before = open_descriptors();
+        census.start();
     }
 
     void
     TearDown() override {
         qb::io::async::listener::current.clear();
         EXPECT_EQ(closing(), 0u) << "listener::clear() left a closing socket";
-        EXPECT_EQ(open_descriptors(), descriptors_before) << "the case left a descriptor open";
+        expect_no_descriptor_left(census); // named, and another thread's told apart (DescriptorCensus)
     }
 };
 

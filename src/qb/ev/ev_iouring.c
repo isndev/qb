@@ -6,7 +6,7 @@
  *   never SINGLE_ISSUER, so a loop may move between threads between calls, as libev allows.
  * - No silent loss of SQEs when the submission ring is full: flush to the kernel, then retry.
  * - Correct iouring_to_submit accounting across enter / fd_event (no blanket zero at poll end).
- * - Blocking: poll(2) on the uring fd (aligned with timerfd absolute deadline when armed), EINTR-safe.
+ * - Blocking: poll(2) on the ring fd for the pass's own deadline (the timerfd, absolute, its precise wake), EINTR-safe.
  * - mmap: MAP_POPULATE first, fallback without; EINTR retry; total ring size bounds + overflow checks.
  * - Memory fences on SQ tail, CQ head/tail visibility; POLL_ADD one-shot re-arm via fd_change like linuxaio.
  * - CQEs: a stale generation is ignored; a current poll that ended without an event (res 0,
@@ -240,9 +240,10 @@ submit_sqe(EV_P_ struct io_uring_sqe *sqe) {
 static void
 iouring_tfd_cb(EV_P_ ev_io *w, int revents) {
     uint64_t val;
+    ssize_t  n;
     (void) revents;
     for (;;) {
-        ssize_t n = read(iouring_tfd, &val, sizeof(val));
+        n = read(iouring_tfd, &val, sizeof(val));
         if (n == (ssize_t) sizeof(val))
             break;
         if (n < 0 && errno == EINTR)
@@ -252,7 +253,12 @@ iouring_tfd_cb(EV_P_ ev_io *w, int revents) {
             ev_syserr("(libev) io_uring timerfd read");
         break;
     }
-    iouring_tfd_to = EV_TSTAMP_HUGE;
+    /* qev (qb Huly QB-1283, review 51 m4): the timerfd names no deadline once an expiry was read -- it is one-shot,
+     * disarmed from then on. A read that found none is the callback of a completion iouring_poll answered by arming
+     * the timerfd again (timerfd_settime resets the count): it is armed for iouring_tfd_to, which stays. Reset there
+     * too, the next pass with that same deadline -- the usual one: the timer still pending -- armed it once more. */
+    if (n == (ssize_t) sizeof(val))
+        iouring_tfd_to = EV_TSTAMP_HUGE;
 }
 
 static void
@@ -286,13 +292,21 @@ iouring_modify(EV_P_ int fd, int oev, int nev) {
 }
 
 /* Drain all currently-visible CQEs into the libev pending queue, advancing the
- * CQ head. Bounded by IOURING_CQ_DRAIN_BUDGET to keep one iteration fair. */
-static void
-iouring_cq_drain(EV_P) {
+ * CQ head. Bounded by IOURING_CQ_DRAIN_BUDGET to keep one iteration fair.
+ * Returns how many of them changed the loop -- an event fed, a descriptor killed or
+ * re-armed --: a POLL_REMOVE's own completion, and a poll of an older generation
+ * (the one a POLL_REMOVE cancelled), change nothing (Huly QB-1283).
+ * The loop's own timerfd is not counted there: its expiry is fed and re-armed like any
+ * descriptor's, and noted in *tfd_fired -- told apart by its descriptor, the one thing a
+ * completion carries. It says a deadline passed, not which pass's: iouring_poll reads the
+ * clock against its own (qb Huly QB-1283, review 51 m4). */
+static unsigned
+iouring_cq_drain(EV_P_ int *tfd_fired) {
     ECB_MEMORY_FENCE_ACQUIRE;
     unsigned head    = *iouring_cq_head;
     unsigned mask    = *iouring_cq_ring_mask;
     unsigned drained = 0;
+    unsigned told    = 0;
 
     for (;;) {
         unsigned tail;
@@ -326,6 +340,7 @@ iouring_cq_drain(EV_P) {
         if (ecb_expect_false(res <= 0)) {
             /* The generation matched, so this poll ended without being asked to: a POLL_REMOVE of
              * ours bumps the generation before the poll it cancels completes. */
+            ++told;
             if (res == -EBADF)
                 fd_kill(EV_A_ fd);
             else if (res == 0 || res == -ECANCELED || res == -EINTR || res == -ENOENT) {
@@ -353,6 +368,10 @@ iouring_cq_drain(EV_P) {
 
         if (ev) {
             /* POLL_ADD is one-shot; mirror linuxaio_fd_rearm so fd_reify re-submits. */
+            if (ecb_expect_false(fd == iouring_tfd))
+                *tfd_fired = 1;
+            else
+                ++told;
             fd_event(EV_A_ fd, ev);
             anfds[fd].events = 0;
             fd_change(EV_A_ fd, EV_ANFD_REIFY);
@@ -364,6 +383,7 @@ iouring_cq_drain(EV_P) {
 
     ECB_MEMORY_FENCE_RELEASE;
     *iouring_cq_head = head;
+    return told;
 }
 
 static void
@@ -376,9 +396,27 @@ iouring_poll(EV_P_ ev_tstamp timeout) {
      * reset iouring_tfd_to to HUGE, the POLL_ADD had to be re-armed (io_uring_enter), and the
      * next pass armed "now" again -- three syscalls per cycle, ~300k cycles/s, a quiet-socket
      * pass measured at 1345 ns against epoll's 28.5 (47x), whatever the poll cadence. Upstream
-     * libev carries the same `>=`; nobody drives it at millions of NOWAIT passes a second. */
+     * libev carries the same `>=`; nobody drives it at millions of NOWAIT passes a second.
+     * The deadline is wait_deadline()'s (qb Huly QB-1283, review 50 m2): the timerfd is armed ABSOLUTE, and under an io
+     * collect interval ev_run slept before this wait with mn_now left where it was -- armed for mn_now + timeout it
+     * expired that sleep early, its completion one that tells, and the pass ended there with its timer unfired.
+     * And the pass's OWN deadline is the reference of its wait (review 51 m4): the timerfd is re-armed below only for
+     * an EARLIER deadline -- a pass ended by an event leaves it standing, so that the next one, the same timer pending,
+     * need not arm it again --, and it may stand armed for a deadline an earlier pass had and this one has not: a
+     * timer stopped or pushed back since, the idle timeout every request of a connection moves. Its expiry then says
+     * a deadline passed, not this pass's. The poll's own timeout, and whether the wait is made again, are read
+     * against tfd_to; the timerfd's completion is told apart in the drain and never ends the pass by itself. Upstream
+     * libev reads all three from the standing deadline: such a pass ended there, nothing told and its timer unfired
+     * -- with EVRUN_ONCE, a pass that returns early having invoked nothing. */
+    ev_tstamp now       = mn_now; /* the clock the deadline below is read against, then the clock itself */
+    ev_tstamp tfd_to    = 0.;     /* this pass's own deadline, when its wait has one (timeout > 0.) */
+    int       tfd_fired = 0;      /* the timerfd expired, its one-shot poll with it: seen by a drain of this pass */
+
     if (timeout > 0.) {
-        ev_tstamp tfd_to = mn_now + timeout;
+        tfd_to = wait_deadline(EV_A_ timeout);
+
+        if (ecb_expect_false(io_blocktime))
+            now = tfd_to - timeout; /* the clock wait_deadline() read as this wait begins */
 
         if (tfd_to < iouring_tfd_to) {
             struct itimerspec its;
@@ -393,11 +431,17 @@ iouring_poll(EV_P_ ev_tstamp timeout) {
     /* Must sleep until a CQ event (POLL_ADD one-shots, timerfd, other fds). */
     int blocking = (timeout < 0.) || (timeout > 0.);
 
-    int ret = 0;
+    int      ret = 0;
+    unsigned told;
 
     while (iouring_to_submit > 0)
         (void) iouring_enter_submit(EV_A_ iouring_to_submit, "(libev) io_uring_enter (submit)");
 
+    /* qev (Huly QB-1283): a blocking wait that only completions changing nothing woke -- a POLL_REMOVE's own, and
+     * the poll of an older generation it cancelled, both posted as soon as the remove is submitted -- waits again for
+     * the time it has left. Every watcher stopped or changed before a pass submits such a remove: that pass's wait
+     * ended at once, with nothing to tell, its timer unfired -- where epoll, poll, select and kqueue wait. */
+again:
     /* Wait for completion traffic on the ring fd (avoids GETEVENTS with min_complete
      * when nothing is in flight, which can misbehave). Skip sleep if CQ already has work. */
     if (blocking) {
@@ -412,29 +456,17 @@ iouring_poll(EV_P_ ev_tstamp timeout) {
             pfd.revents = 0;
             if (timeout < 0.)
                 pms = -1;
-            else {
-                /* Prefer deadline from timerfd arm (absolute) so poll matches sub-ms timer wakeups. */
-                if (iouring_tfd_to < EV_TSTAMP_HUGE) {
-                    if (iouring_tfd_to > mn_now) {
-                        msd = (iouring_tfd_to - mn_now) * 1000. + 0.9999;
-                        if (msd >= (double) INT_MAX)
-                            pms = INT_MAX;
-                        else if (msd <= 0.)
-                            pms = 0;
-                        else
-                            pms = (int) msd;
-                    } else
-                        pms = 0; /* timer already elapsed; poll once without sleeping */
-                } else {
-                    msd = EV_TS_TO_MSEC(timeout);
-                    if (msd >= (double) INT_MAX)
-                        pms = INT_MAX;
-                    else if (msd <= 0.)
-                        pms = 0;
-                    else
-                        pms = (int) msd;
-                }
-            }
+            else if (tfd_to > now) {
+                /* The time left to this pass's own deadline, in milliseconds rounded UP: the backstop of the
+                 * timerfd, which is armed for that deadline or an earlier one and wakes this poll, through the ring,
+                 * at its own resolution. */
+                msd = (tfd_to - now) * 1000. + 0.9999;
+                if (msd >= (double) INT_MAX)
+                    pms = INT_MAX;
+                else
+                    pms = (int) msd;
+            } else
+                pms = 0; /* the deadline already passed: poll once without sleeping */
             for (;;) {
                 EV_RELEASE_CB;
                 ret = poll(&pfd, 1, pms);
@@ -453,7 +485,7 @@ iouring_poll(EV_P_ ev_tstamp timeout) {
         }
     }
 
-    iouring_cq_drain(EV_A);
+    told = iouring_cq_drain(EV_A_ & tfd_fired);
 
     /* If the CQ ring overflowed (more completions than ring slots — easy to hit
      * with many ready fds), modern kernels (IORING_FEAT_NODROP) park the surplus
@@ -479,7 +511,38 @@ iouring_poll(EV_P_ ev_tstamp timeout) {
             break;
         }
 
-        iouring_cq_drain(EV_A);
+        told += iouring_cq_drain(EV_A_ & tfd_fired);
+    }
+
+    if (blocking && told == 0) {
+        /* woken by what changes nothing -- the CQ held it before the sleep, or it ended the sleep --, or by the
+           timerfd: the time left to this pass's own deadline decides. A sleep that deadline ended leaves none, and so
+           does the timerfd's expiry when it was armed for it; armed for an earlier pass's, it leaves the rest. */
+        now = get_clock();
+        if (timeout < 0. || tfd_to > now) {
+            if (tfd_fired && timeout > 0.) {
+                /* The timerfd expired before this pass's deadline: armed again, for it, and its poll -- one-shot,
+                 * spent with the expiry -- submitted again here, since fd_reify, which the drain asked for, runs only
+                 * with the next pass: one timerfd_settime and one io_uring_enter, on this path alone. With the poll
+                 * the wait made again ends as a first wait does; on poll(2)'s timeout alone, whole milliseconds
+                 * rounded up, it ends later by up to that millisecond (measured, 300 such passes three times on Linux
+                 * 6.6: 0.28 ms late at the median with the poll, a first wait's own lateness there, and 0.74 to
+                 * 0.79 ms on the timeout alone). The watcher's mask is put back as the reify would compute it, so
+                 * that this reify finds nothing changed and submits no second poll. */
+                struct itimerspec its;
+                iouring_tfd_to = tfd_to;
+                EV_TS_SET(its.it_interval, 0.);
+                EV_TS_SET(its.it_value, tfd_to);
+                if (ecb_expect_false(timerfd_settime(iouring_tfd, TFD_TIMER_ABSTIME, &its, 0) < 0))
+                    ev_syserr("(libev) io_uring timerfd_settime");
+                iouring_modify(EV_A_ iouring_tfd, 0, EV_READ);
+                anfds[iouring_tfd].events = EV_READ;
+                while (iouring_to_submit > 0)
+                    (void) iouring_enter_submit(EV_A_ iouring_to_submit, "(libev) io_uring_enter (submit)");
+                tfd_fired = 0;
+            }
+            goto again;
+        }
     }
 }
 
