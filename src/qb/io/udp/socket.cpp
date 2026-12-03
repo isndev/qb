@@ -125,7 +125,7 @@ names_peer(const udp::socket &s, const qb::io::endpoint &to) noexcept {
                 const qb::io::endpoint local = s.local_endpoint();
                 return is_nameless(peer) && local.af() == AF_UNIX && is_nameless(local);
             }
-            return unix_name(peer) == unix_name(to);
+            return peer.len() == to.len() && std::memcmp(&peer.sa_, &to.sa_, static_cast<std::size_t>(to.len())) == 0;
 #endif
         default:
             return peer.len() == to.len() && std::memcmp(&peer.sa_, &to.sa_, static_cast<std::size_t>(to.len())) == 0;
