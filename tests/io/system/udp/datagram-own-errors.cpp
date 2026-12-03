@@ -2278,7 +2278,10 @@ TEST(UdpDatagramOwnErrors, AnAnswerItsOwnBufferRefusedIsNotDroppedWhenAReceiverR
 // 6, M1: red at round 7c, whose one reading of the charge dropped an answer whenever the reader got in first;
 // mutant U49). A witness on a host of two processors or more (review 7, d8): the reader's thread must read between a
 // refused send and what tells it apart, and on one processor it runs only once the server's thread is descheduled --
-// there the case may hold on a tree that drops.
+// there the case may hold on a tree that drops. Its premise, an answer KEPT at least once, is the tree's as it is
+// built: with the 2 ms pause of the case before this one planted, the reader has read by the time a refusal is told
+// apart, each refused answer leaves at that second send, and none is kept unless the reader's thread stalls --
+// measured on round 8 (one run of five) as on round 9 (two of five): those end on that premise alone, nothing dropped.
 TEST(UdpDatagramOwnErrors, AnAfUnixServerLosesNoAnswerToAPeerThatReadsWhileItsBufferFills) {
     constexpr std::size_t kRequests = 70000, kAnswers = 3 * kRequests;
     constexpr std::size_t kBacklog = 65536; // octets queued at the server past which the peer asks for nothing more
@@ -2337,7 +2340,7 @@ TEST(UdpDatagramOwnErrors, AnAfUnixServerLosesNoAnswerToAPeerThatReadsWhileItsBu
         EXPECT_EQ(server.dropped_writes(), 0u);
         EXPECT_EQ(taken.load(), kAnswers) << "an answer never reached the peer that reads";
         EXPECT_EQ(server.pendingWrite(), 0u);
-        EXPECT_GT(server.writes, kAnswers) << "no answer was ever refused: the case proves nothing";
+        EXPECT_GT(server.writes, kAnswers) << "no answer was ever kept, each refusal taken by the next send: the case proves nothing";
         EXPECT_EQ(server.disconnected_events, 0u) << "the server ended, reason " << server.disconnect_reason;
     }
     qb::io::async::listener::current.clear();
@@ -2693,11 +2696,17 @@ TEST(UdpDatagramOwnErrors, AnAfUnixObjectTriesItsFullConnectedPeerAgainAtABounde
         ASSERT_EQ(writer.transport().set_buffer_size(16384), 0); // a buffer one 4 KiB datagram charges past its quarter
         const int         fd = writer.transport().native_handle();
         const std::string big(4096, 'b');
-        for (int i = 0; i < 3 && reported_writable(fd); ++i) { // the third socket never reads: it holds what it is sent
+        // The third socket never reads: it holds what it is sent. Told by what is CHARGED to the writer, never by
+        // its writability: the system reports this socket unwritable already, for its peer's full queue -- and that
+        // unwritability a read of the peer lifts, with a wake, while less than a quarter of the buffer is charged.
+        const auto past_a_quarter = [fd] {
+            return 4 * charged_to(fd) > send_buffer_of(fd);
+        };
+        for (int i = 0; i < 3 && !past_a_quarter(); ++i) {
             ASSERT_NE(writer.publish_to(third_at, big.data(), big.size()), nullptr);
             ASSERT_EQ(writer.write(), static_cast<int>(big.size())) << "errno " << errno;
         }
-        ASSERT_FALSE(reported_writable(fd)) << "the writer's socket never read unwritable: the case proves nothing";
+        ASSERT_TRUE(past_a_quarter()) << "less than a quarter of the writer's buffer is charged: its peer's read wakes it";
         ASSERT_LT(charged_to(fd), send_buffer_of(fd)) << "its own buffer is full: not the peer's refusal";
         const auto passes_for = [](std::chrono::milliseconds window) {
             const auto until = steady::now() + window;
@@ -2723,20 +2732,21 @@ TEST(UdpDatagramOwnErrors, AnAfUnixObjectTriesItsFullConnectedPeerAgainAtABounde
         EXPECT_LE(writer.writes - writes, 26u) << "the writer spun on its peer's full queue";
         EXPECT_GT(writer.pendingWrite(), 0u) << "the datagram left, or was dropped, while the peer was full";
         EXPECT_EQ(writer.dropped_writes(), 0u);
-        ASSERT_FALSE(reported_writable(fd)) << "the writer's socket reads writable: a writability would send the datagram";
+        ASSERT_TRUE(past_a_quarter()) << "less than a quarter of the writer's buffer is charged: its peer's read wakes it";
 
         // (b) The peer reads one datagram: the kept one leaves, with no writability to tell of the room.
         ASSERT_EQ(peer.read(&octet, 1, from), 1) << "the peer read none of what filled its queue";
         EXPECT_TRUE(pump_until([&] { return writer.pendingWrite() == 0u || writer.disconnected_events > 0; }, 2000ms))
             << "the datagram kept for the peer never left once the peer had read: it waited for a wake that finds the "
                "socket unwritable";
+        ASSERT_EQ(writer.disconnected_events, 0u) << "the writer ended as its peer read, system error " << writer.system_error();
         ASSERT_EQ(writer.pendingWrite(), 0u);
         ASSERT_EQ(writer.dropped_writes(), 0u) << "the datagram kept for the peer was dropped";
 
         // (c) The next head's waits are its own. "next" is kept until its tries are 50 ms apart; one has just been
         // made; then the peer reads, "next" is written by hand, and "then" -- queued behind it -- is kept by a pass
-        // the loop's own writability brings, nobody's request: it is tried again from 1 ms, five times in 40 ms,
-        // where the try armed for "next" comes some 50 ms later.
+        // the watcher is fed, as a writability the loop reports brings one: nobody's request. It is tried again from
+        // 1 ms, five times in 40 ms, where the try armed for "next" comes some 50 ms later.
         ASSERT_NE(writer.publish_to(peer_at, "next", 4), nullptr);
         writer.ready_to_write();
         passes_for(250ms);
@@ -3210,9 +3220,10 @@ TEST(UdpDatagramOwnErrors, AnObjectsOwnWriteThatThrowsMidPassIsContainedAsFromIt
 
 // A datagram transport is neither copied nor moved. Its output proxy refers to the transport it was made in, and the
 // write pass an async object asked of its loop refers to that object and to its watcher: a copy, or what a move left,
-// wrote through the other one -- and the move was there to take, the compiler's own (review 7, d9: red at round 8,
-// where a transport could be move-constructed; and copy-constructed on Windows, which keeps no request; mutant U93).
-// Nothing in qb, its modules or its examples moves one: the async UDP objects never could.
+// would write through the other one. It never could be: its base's socket is not copied, and that base's own
+// destructor leaves it no move -- review 7 (d9) read a move the compiler does not make, and this case holds on the
+// tree before the round, on every system. The transport now says so itself, and the case pins it, should the base
+// ever be given a move: no mutant of today's tree makes it red.
 TEST(UdpDatagramOwnErrors, ADatagramTransportIsNeitherCopiedNorMoved) {
     using transport = qb::io::transport::udp;
     EXPECT_TRUE(std::is_default_constructible_v<transport>);

@@ -57,9 +57,10 @@ class udp : public stream<io::udp::socket> {
 
 public:
     udp() = default;
-    /// Neither copied nor moved (Huly QB-1284, review 7 d9): the output proxy refers to the transport it was made in,
-    /// and the write pass an async object asked of its loop to that object and its watcher -- a copy, or what a move
-    /// left, wrote through the other one.
+    /// Neither copied nor moved, and said here (Huly QB-1284, review 7 d9): the output proxy refers to the transport
+    /// it was made in, and the write pass an async object asked of its loop to that object and to its watcher -- a
+    /// copy, or what a move left, would write through the other one. The base forbade both already -- its socket is
+    /// not copied, and a destructor of its own leaves it no move --: it no longer rests on that.
     udp(udp const &)            = delete;
     udp &operator=(udp const &) = delete;
 
@@ -653,13 +654,13 @@ public:
      *
      *          False for a datagram with NO destination, which goes to the peer the socket is connected to: telling
      *          an AF_UNIX socket from another there would cost a system call a pass, so it is written one datagram a
-     *          writability, as a stream's, and never tried later. That wait is exact when everything charged to the
-     *          socket is that peer's: Linux reports the socket writable once the peer has read down to a quarter of
-     *          the buffer, and wakes the sender it refused. It is not when the socket also sends to other sockets, by
-     *          name: what one of those leaves unread past a quarter of the buffer withholds that writability, and a
-     *          datagram with no destination then waits for that socket to read, or for the object's next read (review
-     *          7, d7) -- name the peer, and the head writes on. False on Windows and for every other family: one
-     *          datagram a pass, as before.
+     *          writability, as a stream's, and never tried later. That wait ends, for a peer that reads, when
+     *          everything charged to the socket is that peer's: Linux reports the socket writable, and wakes it, once
+     *          the peer has read down to a quarter of the buffer. It may not end when the socket also sends to other
+     *          sockets, by name: what one of those leaves unread past a quarter of the buffer withholds that
+     *          writability, and a datagram with no destination then waits for that socket to read, or for the
+     *          object's next read (review 7, d7) -- name the peer, and the head writes on. False on Windows and for
+     *          every other family: one datagram a pass, as before.
      */
     [[nodiscard]] bool
     head_writes_on() const noexcept {
