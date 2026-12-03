@@ -382,8 +382,8 @@ private:
     /// the LAST of the queue -- begun at the queue's end, grown by the proxy alone, and its place forgotten by whatever
     /// queues behind it (`publish_to()`) or retires a datagram before it (`retire_head()`) --, so it lies whole inside
     /// the queue. `kNoPendingMessage` is past any queue's size: one test covers it. Against the test of the sentinel
-    /// it replaces, with the append's answer: one instruction more for an `out()` that begins a datagram, six for
-    /// `out() << x`, four or two for an async object's whole `object << x` (measured: callgrind, g++ 14 -O3).
+    /// it replaces (measured: callgrind, g++ 14 -O3): one instruction more for an `out()` that begins a datagram, six
+    /// for `out() << x`, fourteen when that goes on with a datagram begun -- `out()` and the append each test it.
     [[nodiscard]] bool
     datagram_begun() const noexcept {
         const std::size_t queued = _out_buffer.size();

@@ -1143,9 +1143,10 @@ policy.
   had asked of its loop for the head of the queue: the later try of a datagram kept for a would-block stayed armed, and
   fired after the close. `async::buffered_io<>` says in its header what it always required of its derived type: an
   `out()` that is a plain buffer. A stream object's `publish()` compiles to the same code as before (two translation
-  units compared, over TLS and over TCP); a UDP object's admitted `object << x` executes two to four instructions more
-  than it did, of some 220 (callgrind) -- the transport's test of the place and its answer; the async layer's own share
-  is none. Six cases more pin it -- five on every system, one on Linux --, and four of the earlier ones assert it too:
+  units compared, over TLS and over TCP); a UDP object's admitted `object << x` executes two to seven instructions
+  more than it did, of 145 to 219, and a raw `out() << x` six, or fourteen where it goes on with a datagram under
+  construction (callgrind) -- the transport's test of the place and its answer; the async layer's own share is none.
+  Six cases more pin it -- five on every system, one on Linux --, and four of the earlier ones assert it too:
   each red on the tree before it, on Linux and for the every-system ones on Windows, and held by a mutant of the change.
 
 - **A handler that throws no longer terminates the process: the connection it belongs to ends, with
