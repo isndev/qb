@@ -938,8 +938,10 @@ a_datagram_is_what_one_iteration_publishes_whole_or_not_at_all(Object &object, q
 /// sent, the queue's beginning moved past its end, and the next write read its record from there (red on round 10 at
 /// its first assertion). Now nothing of either leaves, the object goes on, and the next iteration's publish leaves
 /// alone (mutant U124: a throw that cuts nothing). Each shape on an object of its own -- the first one's leftovers
-/// broke the object the second ran on, on round 10 (`begun`). `object` is started, its destination `peer`.
-template <typename Object>
+/// broke the object the second ran on, on round 10 (`begun`). `object` is started, its destination `peer`; the json
+/// is published through the async base's `publish()` (`Base`), which `object << j` calls: MSVC 19.51 reads `object
+/// << j` as ambiguous with pipe.h's `operator<<(stream &, const pipe<char> &)`, a json converting to anything.
+template <typename Object, typename Base>
 void
 a_json_that_throws_cuts_the_datagram_it_was_appended_to(Object &object, qb::io::transport::udp &peer, const bool begun) {
     qb::json no_utf8;
@@ -950,7 +952,7 @@ a_json_that_throws_cuts_the_datagram_it_was_appended_to(Object &object, qb::io::
         object << std::string_view("ab");
         ASSERT_EQ(object.pendingWrite(), queued_size_of(2));
     }
-    EXPECT_THROW(object << no_utf8, qb::json::exception) << "the json put did not throw: the case proves nothing";
+    EXPECT_THROW(static_cast<Base &>(object).publish(no_utf8), qb::json::exception) << "the json put did not throw: the case proves nothing";
     EXPECT_EQ(object.pendingWrite(), 0u) << "the put that threw left octets queued";
     EXPECT_TRUE(object.is_connected());
     pump_for(100ms);
@@ -4133,7 +4135,7 @@ TEST(UdpDatagramOwnErrors, AJsonThatThrowsInAServersPublishCutsItsDatagram) {
         ASSERT_EQ(server.transport().bind_v4(0, "127.0.0.1"), 0);
         server.start();
         server.setDestination(loopback_of(peer));
-        a_json_that_throws_cuts_the_datagram_it_was_appended_to(server, peer, begun);
+        a_json_that_throws_cuts_the_datagram_it_was_appended_to<Server, qb::io::async::io<Server>>(server, peer, begun);
     }
 }
 
@@ -4149,7 +4151,7 @@ TEST(UdpDatagramOwnErrors, AJsonThatThrowsInAWriteOnlyObjectsPublishCutsItsDatag
         ASSERT_TRUE(writer.transport().init());
         writer.start();
         writer.setDestination(loopback_of(peer));
-        a_json_that_throws_cuts_the_datagram_it_was_appended_to(writer, peer, begun);
+        a_json_that_throws_cuts_the_datagram_it_was_appended_to<OutputOnly, qb::io::async::output<OutputOnly>>(writer, peer, begun);
     }
 }
 
