@@ -1212,11 +1212,12 @@ policy.
   `std::uncaught_exceptions()` reads that tell the end of an expression from its unwinding (libstdc++'s, out of line,
   through its thread-local exception globals): the read at the construction is what lets a datagram built in a
   destructor that runs during another exception's unwinding leave whole -- read once, at the end, it would take that end
-  for an unwinding and cut the datagram --; the rest is the builder's: the admission of each operand, the seal at its
-  beginning and at its end, what it took. A raw `out()` that begins a datagram six more (the tests of the cut and of the
-  cap), `out() << x` seven more. As TIME (Google Benchmark, a write-only object on the IPv4 loopback, WSL2, one
-  processor held, three copies of each binary run in a seeded random order, 108 runs a side): an admitted `object << x`
-  of 16 octets alone 193.0 ns (median) against 188.8 (+2.3 %; the copies of a side within 0.42 % of each other), and
+  for an unwinding and cut the datagram --; the rest of each increase, -3 to +73 instructions a shape, is the
+  builder's: the admission of each operand, the seal at its beginning and at its end, what it took (develop read no
+  exception count). A raw `out()` that begins a datagram six more (the tests of the cut and of the cap), `out() << x`
+  seven more. As TIME (Google Benchmark, a write-only object on the IPv4 loopback, WSL2, one processor held, three
+  copies of each binary run in a seeded random order, 108 runs a side): an admitted `object << x` of 16 octets alone
+  193.0 ns (median) against 188.8 (+2.3 %; the copies of a side within 0.42 % of each other), and
   with its write pass and the peer's read -- a datagram's whole way -- 1690.8 ns against 1682.7 (+0.5 %, the two
   interquartile ranges overlapping). A stream object compiles to the same code but for the stopped object's test (two
   translation units compared: over TCP identical, over TLS ten functions of 567 that inline `output<>`), seven
