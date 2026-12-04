@@ -445,6 +445,14 @@ private:
         _last_pushed_offset = kNoPendingMessage;
     }
 
+    /// Where the datagram under construction lies in the queue -- `kNoPendingMessage` once sealed, `kRefusedDatagram`
+    /// once cut. For the async layer's builder, which keeps the place its last take went to: another place when it
+    /// appends again, is cut or unwinds tells that a seal not its own completed what it took (Huly QB-1284, round 14).
+    [[nodiscard]] std::size_t
+    datagram_place() const noexcept {
+        return _last_pushed_offset;
+    }
+
     /// Whether the record `out()` would begin passes the write-buffer cap: `out()` begins none there, and the async
     /// layer's `publish()` with no operand ends its object for it, as for a queue at its cap (review 9, d2: the
     /// record was begun up to one header past the cap, and what was appended to it refused in silence).
@@ -1045,7 +1053,8 @@ public:
      * @param size Size of the data in bytes.
      * @return Pointer to the copied data within the output buffer.
      * @details This is a convenience method that calls `publish_to(_remote_dest, data, size)`: the data is queued as
-     *          a datagram of its own -- one datagram a call --, never appended to the one being built.
+     *          a datagram of its own -- one datagram a call --, never appended to the one being built. On an async
+     *          object it asks nothing of the object's loop, as `publish_to()` does.
      */
     char *
     publish(char const *data, std::size_t size) noexcept {
@@ -1062,6 +1071,11 @@ public:
      *          A `pushed_message` header is prepended to manage this datagram. One that queues is a seal: the datagram
      *          under construction is complete, and the next append begins another. One that is refused -- past
      *          `MaxDatagramSize` or the write-buffer cap: `nullptr`, `EMSGSIZE` -- seals nothing (Huly QB-1284).
+     * @note On an async object (`async::output<>` / `async::io<>` over this transport) it asks NOTHING of the
+     *       object's loop -- a member of the transport, it knows none --, as before 3.4: what it queues leaves with the
+     *       next write pass -- the write half that follows the dispatch of a message, one that an expression which
+     *       queues asks for, or `ready_to_write()`. Outside the dispatch of a message, call `ready_to_write()` after
+     *       it: an expression after it that the transport refuses whole asks nothing (Huly QB-1284, round 14).
      */
     char *
     publish_to(udp::identity const &to, char const *data, std::size_t size) noexcept {

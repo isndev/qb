@@ -301,3 +301,41 @@ TEST(JsonPipe, AValueWhosePutMovesThePipeBeforeItThrowsLeavesThePipeAsItFoundIt)
     pipe << "y";
     EXPECT_EQ(pipe.str(), held + "y") << "the pipe does not go on from where the put found it";
 }
+
+// =============================================================================
+// pipe.h's free operator<< and a json: no conversion reaches it (Huly QB-1284, round 14)
+// =============================================================================
+
+namespace {
+
+/// A class whose `operator<<` is a member of its BASE -- an application's sink, a session that forwards to its
+/// stream: an object of the derived class reaches it through a derived-to-base conversion.
+struct appends_to_a_pipe {
+    qb::allocator::pipe<char> out;
+    template <typename T>
+    appends_to_a_pipe &
+    operator<<(T const &value) {
+        out << value;
+        return *this;
+    }
+};
+struct derived_appender : appends_to_a_pipe {};
+
+} // namespace
+
+/**
+ * @test A json streamed into a class whose `operator<<` is its base's member reaches that member.
+ * @brief pipe.h's free `operator<<(stream &, Pipe const &)` takes its pipe as a DEDUCED parameter constrained to
+ *        `pipe<char>` (round 12, P1): no implicit conversion reaches it. With the parameter non-deduced -- `pipe<char>
+ *        const &`, mutant U152 --, MSVC takes the json for convertible to a pipe and reads `sink << value` as ambiguous
+ *        (C2666: the free operator the better for the object, the base's member for the json); g++ and clang see no
+ *        such conversion. P1's own shape -- `object << j` on an async object -- no longer reaches the free operator
+ *        since round 13 (its exclusion of the async objects, mutant U163): this case is the deduced parameter's own
+ *        witness, a build of MSVC's (round 14).
+ */
+TEST(JsonPipe, AJsonStreamedIntoAClassThroughItsBasesOperatorReachesThatOperator) {
+    qb::json         value = {{"k", 1}};
+    derived_appender sink;
+    sink << value;
+    EXPECT_EQ(sink.out.str(), R"({"k":1})");
+}
