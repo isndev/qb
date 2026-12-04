@@ -146,6 +146,17 @@ public:
     }
 };
 
+/// Which of a probe's handlers throws, after counting (Huly QB-1283): none by default.
+enum class throws_in { nothing, message, pending_read, eof, pending_write, eos };
+
+/// What a probe's handler throws: a type of its own, so the cases name exactly it.
+struct probe_threw : std::runtime_error {
+    using std::runtime_error::runtime_error;
+};
+
+/// The reason an io ends with when one of its handlers threw: `disconnect_reason::handler_error` (Huly QB-1283).
+constexpr int kHandlerError = static_cast<int>(qb::io::async::event::disconnect_reason::handler_error);
+
 class PipeInputProbe : public qb::io::async::input<PipeInputProbe> {
     SocketTransport           _transport;
     qb::allocator::pipe<char> _in;
@@ -226,15 +237,24 @@ public:
         _transport.close();
     }
 
+    // Huly QB-1283: the handler it names throws, after counting; a message "okay" suspends the reading, so that the
+    // messages after it are handed over at the resume, by the suspended read.
+    throws_in throw_in        = throws_in::nothing;
+    bool      suspend_at_okay = false;
+
     void
-    on(qb::io::async::event::pending_read &&event) noexcept {
+    on(qb::io::async::event::pending_read &&event) {
         ++pending_read_events;
         EXPECT_EQ(event.bytes, pendingRead());
+        if (throw_in == throws_in::pending_read)
+            throw probe_threw("input: on(pending_read) threw");
     }
 
     void
-    on(qb::io::async::event::eof &&) noexcept {
+    on(qb::io::async::event::eof &&) {
         ++eof_events;
+        if (throw_in == throws_in::eof)
+            throw probe_threw("input: on(eof) threw");
     }
 
     // Huly QB-256: both teardown hooks throw, after counting.
@@ -270,8 +290,12 @@ public:
     }
 
     void
-    onMessage(std::size_t size) noexcept final {
+    onMessage(std::size_t size) final {
         _io.messages.emplace_back(_io.in().begin(), size);
+        if (_io.suspend_at_okay && _io.messages.back() == "okay")
+            _io.base().pause_reading();
+        if (_io.throw_in == throws_in::message && _io.messages.back() == "boom")
+            throw probe_threw("input: on(message) threw");
         if (_invalidate_after_message)
             not_ok();
     }
@@ -398,15 +422,22 @@ public:
         return static_cast<int>(ret);
     }
 
+    // Huly QB-1283: the handler it names throws, after counting.
+    throws_in throw_in = throws_in::nothing;
+
     void
-    on(qb::io::async::event::pending_write &&event) noexcept {
+    on(qb::io::async::event::pending_write &&event) {
         ++pending_write_events;
         EXPECT_EQ(event.bytes, pendingWrite());
+        if (throw_in == throws_in::pending_write)
+            throw probe_threw("output: on(pending_write) threw");
     }
 
     void
-    on(qb::io::async::event::eos &&) noexcept {
+    on(qb::io::async::event::eos &&) {
         ++eos_events;
+        if (throw_in == throws_in::eos)
+            throw probe_threw("output: on(eos) threw");
     }
 
     // Huly QB-256: both teardown hooks throw, after counting.
@@ -591,21 +622,32 @@ public:
         _transport.close();
     }
 
+    // Huly QB-1283: the handler it names throws, after counting; a message "okay" suspends the reading, so that the
+    // messages after it are handed over at the resume, by the suspended read.
+    throws_in throw_in        = throws_in::nothing;
+    bool      suspend_at_okay = false;
+
     void
-    on(qb::io::async::event::pending_read &&event) noexcept {
+    on(qb::io::async::event::pending_read &&event) {
         ++pending_read_events;
         EXPECT_EQ(event.bytes, pendingRead());
+        if (throw_in == throws_in::pending_read)
+            throw probe_threw("duplex: on(pending_read) threw");
     }
 
     void
-    on(qb::io::async::event::pending_write &&event) noexcept {
+    on(qb::io::async::event::pending_write &&event) {
         ++pending_write_events;
         EXPECT_EQ(event.bytes, pendingWrite());
+        if (throw_in == throws_in::pending_write)
+            throw probe_threw("duplex: on(pending_write) threw");
     }
 
     void
-    on(qb::io::async::event::eof &&) noexcept {
+    on(qb::io::async::event::eof &&) {
         ++eof_events;
+        if (throw_in == throws_in::eof)
+            throw probe_threw("duplex: on(eof) threw");
     }
 
     // Huly QB-294: the eos hook leaves the thread's last socket error at would-block, as any
@@ -613,7 +655,7 @@ public:
     bool stale_would_block_in_eos = false;
 
     void
-    on(qb::io::async::event::eos &&) noexcept {
+    on(qb::io::async::event::eos &&) {
         ++eos_events;
         if (stale_would_block_in_eos) {
 #ifdef _WIN32
@@ -622,6 +664,8 @@ public:
             qb::io::socket::set_last_errno(EWOULDBLOCK);
 #endif
         }
+        if (throw_in == throws_in::eos)
+            throw probe_threw("duplex: on(eos) threw");
     }
 
     // Huly QB-256: both teardown hooks throw, after counting.
@@ -661,10 +705,14 @@ public:
     }
 
     void
-    onMessage(std::size_t size) noexcept final {
+    onMessage(std::size_t size) final {
         _io.messages.emplace_back(_io.in().begin(), size);
+        if (_io.suspend_at_okay && _io.messages.back() == "okay")
+            _io.base().pause_reading();
         if (_reply)
             _io.publish(std::string_view{"pong"});
+        if (_io.throw_in == throws_in::message && _io.messages.back() == "boom")
+            throw probe_threw("duplex: on(message) threw");
         if (_invalidate_after_message)
             not_ok();
     }
@@ -899,6 +947,27 @@ reply_of(qb::io::tcp::socket &peer, std::size_t n) {
             reply.append(more.data(), static_cast<std::size_t>(got));
     }
     return reply;
+}
+
+/// What the peer reads until its connection ends -- every octet the session's output delivered -- the loop pumped
+/// meanwhile, for at most the loopback budget (Huly QB-1283: what an io that ended on a throw still delivers).
+std::string
+everything_until_end(qb::io::tcp::socket &peer) {
+    peer.set_nonblocking(true);
+    std::string got;
+    char        buffer[64];
+    const auto  deadline = std::chrono::steady_clock::now() + qb::io::test::kLoopbackWaitBudget;
+    while (std::chrono::steady_clock::now() < deadline) {
+        qb::io::async::run(EVRUN_NOWAIT);
+        const int n = peer.read(buffer, sizeof(buffer));
+        if (n > 0)
+            got.append(buffer, static_cast<std::size_t>(n));
+        else if (qb::io::socket::get_last_errno() == 0)
+            return got; // read() clears the error on the peer's clean close
+        else
+            std::this_thread::sleep_for(std::chrono::microseconds{100});
+    }
+    return got + "<no end within the budget>";
 }
 
 /// Non-blocking loop passes until `done()` holds, for at most the loopback budget: for an event whose cause
@@ -1437,6 +1506,27 @@ TEST_F(AsyncIoBaseTest, OutputStartSendsWhatWasPublishedBeforeIt) {
     EXPECT_EQ(output.eos_events, 1u);
 
     EXPECT_EQ(reply_of(pair.peer, 5), "early");
+}
+
+// A STOPPED output writes nothing of what is published to it until its start() -- "nothing of a stopped object stays on
+// its loop" -- on every transport (Huly QB-1284, review 9 d4): once an eos had left its watcher watching nothing, a
+// publish STARTED that watcher again for writability, and the stopped output wrote (red on round 10; mutant U131). What
+// is published to an output never started still leaves when the system reports writability (the case above).
+TEST_F(AsyncIoBaseTest, AStoppedOutputWritesNothingOfWhatIsPublishedToItUntilItStarts) {
+    auto            pair = make_stream_pair();
+    PipeOutputProbe output{pair.probe};
+    output.base().start();
+    run_nowait_iterations();
+    ASSERT_EQ(output.eos_events, 1u) << "the start's write pass handed no eos: the watcher still watches writability";
+    output.base().stop();
+    output.base().publish(std::string_view{"held"});
+    run_nowait_iterations();
+    EXPECT_EQ(output.pendingWrite(), 4u) << "a stopped output wrote what was published to it";
+    EXPECT_EQ(output.eos_events, 1u) << "a stopped output handed an eos";
+    output.base().start();
+    run_nowait_iterations();
+    EXPECT_EQ(output.pendingWrite(), 0u) << "what was published to the stopped output never left at its start()";
+    EXPECT_EQ(reply_of(pair.peer, 4), "held");
 }
 
 // libev leaves the descriptor and the event mask of a new watcher indeterminate until its first set() -- ev_init()
@@ -3955,4 +4045,238 @@ TEST_F(AsyncIoBaseTest, DuplexAnErrorTheLoopReportedWhileTheProtocolsEndedIsNotL
 TEST_F(AsyncIoBaseTest, InputAnErrorTheLoopReportedWhileTheProtocolsEndedIsNotLost) {
     EXPECT_TRUE(an_error_the_loop_reported_while_the_protocols_ended_is_not_lost<PipeInputProbe>(
         &the_descriptor_dies_then_run_the_loop_in_the_destructor_input));
+}
+
+// ---- Huly QB-1283: a handler that throws ends its io, with `handler_error`; it terminated the process --------------
+//
+// Each io base called its derived class's handlers under `noexcept` frames -- the read loop (`process_messages()`),
+// the write pass (`handle_write()`), the protocol's `onMessage()` -- so a throw terminated the process; or, outside
+// them, unwound to the listener, skipping what the frame does after the handler. Now each frame contains it where it
+// calls the handler: logged, the io ended with `handler_error`, its teardown the usual one, once -- exactly as if the
+// handler had called `disconnect(handler_error)` where it threw. A message after the one that threw is not
+// dispatched; the frame finishes its steps: its write pass sends what the socket takes of the output queued, the rest
+// is dropped, and a notification it owes -- `on(pending_read)` for the input left -- may still be called.
+
+TEST_F(AsyncIoBaseTest, InputWhoseMessageHandlerThrowsEndsWithHandlerError) {
+    auto           pair = make_stream_pair();
+    PipeInputProbe input{pair.probe};
+    ASSERT_NE(input.base().switch_protocol<FourByteInputProtocol>(input), nullptr);
+    input.throw_in = throws_in::message;
+
+    input.base().start();
+    ASSERT_TRUE(deliver(pair, "okayboomnext"));
+    run_nowait_iterations();
+
+    EXPECT_EQ(input.messages, (std::vector<std::string>{"okay", "boom"})) << "a message after the one that threw was dispatched";
+    EXPECT_EQ(input.base().messages_processed(), 1u) << "the message that threw was counted as processed";
+    EXPECT_EQ(input.disconnected_events, 1u);
+    EXPECT_EQ(input.dispose_events, 1u);
+    EXPECT_EQ(input.last_disconnect_reason, kHandlerError);
+    EXPECT_FALSE(input.base().is_connected());
+    EXPECT_EQ(dispatched_over(10), 0u) << "the ended input is still dispatched";
+}
+
+TEST_F(AsyncIoBaseTest, InputWhosePendingReadOrEofHandlerThrowsEndsWithHandlerError) {
+    for (const auto which : {throws_in::pending_read, throws_in::eof}) {
+        SCOPED_TRACE(which == throws_in::pending_read ? "on(pending_read)" : "on(eof)");
+        auto           pair = make_stream_pair();
+        PipeInputProbe input{pair.probe};
+        ASSERT_NE(input.base().switch_protocol<FourByteInputProtocol>(input), nullptr);
+        input.throw_in = which;
+
+        input.base().start();
+        ASSERT_TRUE(deliver(pair, which == throws_in::pending_read ? "abcdZ" : "abcd")); // a byte left over, or none
+        run_nowait_iterations();
+
+        EXPECT_EQ(input.messages, (std::vector<std::string>{"abcd"}));
+        EXPECT_EQ(which == throws_in::pending_read ? input.pending_read_events : input.eof_events, 1u);
+        EXPECT_EQ(input.disconnected_events, 1u);
+        EXPECT_EQ(input.dispose_events, 1u);
+        EXPECT_EQ(input.last_disconnect_reason, kHandlerError);
+        EXPECT_FALSE(input.base().is_connected());
+    }
+}
+
+TEST_F(AsyncIoBaseTest, OutputWhoseEosOrPendingWriteHandlerThrowsEndsWithHandlerError) {
+    {
+        auto            pair = make_stream_pair();
+        PipeOutputProbe output{pair.probe};
+        output.throw_in = throws_in::eos;
+
+        output.base().start();
+        output.base().publish(std::string_view{"abcdef"});
+        run_nowait_iterations();
+
+        EXPECT_EQ(output.eos_events, 1u);
+        EXPECT_EQ(output.disconnected_events, 1u);
+        EXPECT_EQ(output.dispose_events, 1u);
+        EXPECT_EQ(output.last_disconnect_reason, kHandlerError);
+        EXPECT_FALSE(output.base().is_connected());
+        EXPECT_EQ(reply_of(pair.peer, 6), "abcdef") << "what was written before the throw is delivered";
+    }
+    {
+        auto            pair = make_stream_pair();
+        PipeOutputProbe output{pair.probe};
+        output.set_max_chunk(3u); // a partial write: on(pending_write)
+        output.throw_in = throws_in::pending_write;
+
+        output.base().start();
+        output.base().publish(std::string_view{"abcdef"});
+        run_nowait_iterations();
+
+        EXPECT_EQ(output.pending_write_events, 1u);
+        EXPECT_EQ(output.eos_events, 0u);
+        EXPECT_EQ(output.disconnected_events, 1u);
+        EXPECT_EQ(output.dispose_events, 1u);
+        EXPECT_EQ(output.last_disconnect_reason, kHandlerError);
+        EXPECT_FALSE(output.base().is_connected());
+        EXPECT_EQ(everything_until_end(pair.peer), "abc") << "the write pass's part is sent and the rest dropped, as after a disconnect()";
+    }
+}
+
+TEST_F(AsyncIoBaseTest, DuplexWhoseMessageHandlerThrowsDeliversWhatItPublishedThenEndsWithHandlerError) {
+    auto            pair = make_stream_pair();
+    PipeDuplexProbe session{pair.probe};
+    ASSERT_NE(session.base().switch_protocol<FourByteDuplexProtocol>(session, false, true), nullptr); // replies "pong"
+    session.throw_in = throws_in::message;
+
+    session.base().start();
+    ASSERT_TRUE(deliver(pair, "pingboomnext"));
+    run_nowait_iterations();
+
+    EXPECT_EQ(session.messages, (std::vector<std::string>{"ping", "boom"})) << "a message after the one that threw was dispatched";
+    EXPECT_EQ(session.base().messages_processed(), 1u);
+    EXPECT_EQ(session.pending_read_events, 1u) << "the dispatch owes the input left its notification, as after a disconnect()";
+    EXPECT_EQ(session.disconnected_events, 1u);
+    EXPECT_EQ(session.dispose_events, 1u);
+    EXPECT_EQ(session.last_disconnect_reason, kHandlerError);
+    EXPECT_FALSE(session.base().is_connected());
+    EXPECT_EQ(everything_until_end(pair.peer), "pongpong") << "the write pass of the dispatch sends what the handlers queued";
+    EXPECT_EQ(dispatched_over(10), 0u) << "the ended session is still dispatched";
+}
+
+// A message the suspension retained is handed over at the resume by the suspended read (`suspended_read()`), not by
+// the read pass: its handler's throw ends the io there too.
+TEST_F(AsyncIoBaseTest, InputWhoseMessageHandlerThrowsAtTheResumeEndsWithHandlerError) {
+    auto           pair = make_stream_pair();
+    PipeInputProbe input{pair.probe};
+    ASSERT_NE(input.base().switch_protocol<FourByteInputProtocol>(input), nullptr);
+    input.throw_in        = throws_in::message;
+    input.suspend_at_okay = true;
+
+    input.base().start();
+    ASSERT_TRUE(deliver(pair, "okayboomnext"));
+    run_nowait_iterations();
+    ASSERT_EQ(input.messages, (std::vector<std::string>{"okay"})) << "the suspension retained nothing";
+    ASSERT_EQ(input.disconnected_events, 0u);
+
+    input.base().resume_reading();
+    run_nowait_iterations();
+    EXPECT_EQ(input.messages, (std::vector<std::string>{"okay", "boom"})) << "a message after the one that threw was dispatched";
+    EXPECT_EQ(input.disconnected_events, 1u);
+    EXPECT_EQ(input.dispose_events, 1u);
+    EXPECT_EQ(input.last_disconnect_reason, kHandlerError);
+    EXPECT_FALSE(input.base().is_connected());
+}
+
+TEST_F(AsyncIoBaseTest, DuplexWhoseMessageHandlerThrowsAtTheResumeEndsWithHandlerError) {
+    auto            pair = make_stream_pair();
+    PipeDuplexProbe session{pair.probe};
+    ASSERT_NE(session.base().switch_protocol<FourByteDuplexProtocol>(session), nullptr);
+    session.throw_in        = throws_in::message;
+    session.suspend_at_okay = true;
+
+    session.base().start();
+    ASSERT_TRUE(deliver(pair, "okayboomnext"));
+    run_nowait_iterations();
+    ASSERT_EQ(session.messages, (std::vector<std::string>{"okay"})) << "the suspension retained nothing";
+    ASSERT_EQ(session.disconnected_events, 0u);
+
+    session.base().resume_reading();
+    run_nowait_iterations();
+    EXPECT_EQ(session.messages, (std::vector<std::string>{"okay", "boom"})) << "a message after the one that threw was dispatched";
+    EXPECT_EQ(session.disconnected_events, 1u);
+    EXPECT_EQ(session.dispose_events, 1u);
+    EXPECT_EQ(session.last_disconnect_reason, kHandlerError);
+    EXPECT_FALSE(session.base().is_connected());
+}
+
+TEST_F(AsyncIoBaseTest, DuplexWhoseNotificationHandlerThrowsEndsWithHandlerError) {
+    struct shape {
+        throws_in   which;
+        char const *name;
+        char const *sent;
+        std::size_t max_chunk;
+        char const *delivered; ///< what the peer reads before the end: the reply, or the part of it one write took
+    };
+    for (const auto &c :
+         {shape{throws_in::pending_read, "on(pending_read)", "pingZ", 64u, "pong"}, shape{throws_in::eof, "on(eof)", "ping", 64u, "pong"},
+          shape{throws_in::eos, "on(eos)", "ping", 64u, "pong"}, shape{throws_in::pending_write, "on(pending_write)", "ping", 2u, "po"}}) {
+        SCOPED_TRACE(c.name);
+        auto            pair = make_stream_pair();
+        PipeDuplexProbe session{pair.probe};
+        ASSERT_NE(session.base().switch_protocol<FourByteDuplexProtocol>(session, false, true), nullptr); // replies "pong"
+        session.set_max_chunk(c.max_chunk);
+        session.throw_in = c.which;
+
+        session.base().start();
+        ASSERT_TRUE(deliver(pair, c.sent));
+        run_nowait_iterations();
+
+        EXPECT_EQ(session.messages, (std::vector<std::string>{"ping"}));
+        EXPECT_EQ(session.disconnected_events, 1u);
+        EXPECT_EQ(session.dispose_events, 1u);
+        EXPECT_EQ(session.last_disconnect_reason, kHandlerError);
+        EXPECT_FALSE(session.base().is_connected());
+        EXPECT_EQ(everything_until_end(pair.peer), c.delivered) << "a write after the one in progress, or the end, is missing";
+        EXPECT_EQ(dispatched_over(10), 0u) << "the ended session is still dispatched";
+    }
+}
+
+TEST_F(AsyncIoBaseTest, DuplexWhoseEosHandlerThrowsAfterItsProtocolEndedEndsWithHandlerError) {
+    auto            pair = make_stream_pair();
+    PipeDuplexProbe session{pair.probe};
+    // A message that replies then ends its protocol: the reply is delivered, then eos, then the close.
+    ASSERT_NE(session.base().switch_protocol<FourByteDuplexProtocol>(session, true, true), nullptr);
+    session.throw_in = throws_in::eos;
+
+    session.base().start();
+    ASSERT_TRUE(deliver(pair, "data"));
+    run_nowait_iterations();
+
+    EXPECT_EQ(session.eos_events, 1u);
+    EXPECT_EQ(session.disconnected_events, 1u);
+    EXPECT_EQ(session.dispose_events, 1u);
+    EXPECT_EQ(session.last_disconnect_reason, kHandlerError);
+    EXPECT_FALSE(session.base().is_connected());
+    EXPECT_EQ(reply_of(pair.peer, 4), "pong");
+}
+
+namespace {
+
+/// A component whose timer handler throws: `with_timeout::on()` called it under `noexcept` (Huly QB-1283).
+class ThrowingTimer : public qb::io::async::with_timeout<ThrowingTimer> {
+public:
+    std::size_t fired = 0;
+
+    explicit ThrowingTimer(qb::duration timeout)
+        : with_timeout(timeout) {}
+
+    void
+    on(qb::io::async::event::timer &) {
+        ++fired;
+        throw probe_threw("timer: on(event::timer) threw");
+    }
+};
+
+} // namespace
+
+TEST_F(AsyncIoBaseTest, ATimerHandlerThatThrowsIsContainedByTheLoopWhichGoesOn) {
+    ThrowingTimer throwing{std::chrono::milliseconds(1)};
+    bool          later = false;
+    qb::io::async::callback([&later] { later = true; }, std::chrono::milliseconds(20));
+
+    ASSERT_TRUE(pass_until([&] { return later; }, "the timer armed after the one that threw"));
+    EXPECT_EQ(throwing.fired, 1u);
+    EXPECT_EQ(dispatched_over(10), 0u) << "the timer that threw fired again: a fire does not re-arm it";
 }

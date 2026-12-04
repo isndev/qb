@@ -46,6 +46,7 @@ qb_add_test(MODULE qb-io TIER unit NAME json-depth-guard         SOURCES protoco
 qb_add_test(MODULE qb-io TIER unit NAME json-session-parse       SOURCES protocol/json-session-parse.cpp       DEPENDS ${PROJECT_NAME})
 qb_add_test(MODULE qb-io TIER unit NAME quic-protocol-statemachine SOURCES protocol/quic-protocol-statemachine.cpp DEPENDS ${PROJECT_NAME})
 qb_add_test(MODULE qb-io TIER unit NAME varint-netstring-framing  SOURCES protocol/varint-netstring-framing.cpp  DEPENDS ${PROJECT_NAME}) # Huly QB-80
+qb_add_test(MODULE qb-io TIER unit NAME protocol-handler-throws   SOURCES protocol/protocol-handler-throws.cpp   DEPENDS ${PROJECT_NAME}) # Huly QB-1283
 
 # --- stream (templates over scripted transport / file-backed / limits) ---
 qb_add_test(MODULE qb-io TIER unit NAME stream-templates SOURCES stream/stream-templates.cpp DEPENDS ${PROJECT_NAME})
@@ -280,10 +281,14 @@ qb_add_test(MODULE qb-io TIER unit NAME region-cache SOURCES core/region-cache.c
 qb_add_test(MODULE qb-io TIER unit NAME uuid-codec SOURCES core/uuid-codec.cpp DEPENDS ${PROJECT_NAME})
 # nanolog-record pins nanolog's record and its NonGuaranteedLogger ring (Huly QB-366, QB-367, QB-368): a char array is
 # copied into the record, a text field keeps its whole length, a ring its 32-bit indices cannot count is refused. Like
-# guaranteed-logger-buffer it compiles nanolog.cpp privately, with abi.cpp for the fingerprint symbols.
+# guaranteed-logger-buffer it compiles nanolog.cpp privately, with abi.cpp for the fingerprint symbols -- and with
+# strftime() and its kin undeclared: a line's timestamp is printed by nanolog itself, a signed count (Huly QB-1283).
 qb_add_test(MODULE qb-io TIER unit NAME nanolog-record
             SOURCES core/nanolog-record.cpp ${QB_SOURCE_DIR}/io/abi.cpp
             INCLUDES ${QB_INCLUDE_DIR})
+# stdout-log-fallback (Huly QB-1283): the QB_STDOUT_LOGGING fallback's statements never throw, and the line writers mark
+# every cut -- the unit sees qb/io.h as a QB_STDOUT_LOGGING consumer does (the fallback's one build).
+qb_add_test(MODULE qb-io TIER unit NAME stdout-log-fallback SOURCES core/stdout-log-fallback.cpp DEPENDS ${PROJECT_NAME})
 # logger-startup-diagnostic (Huly QB-327): the default logger's static initialiser warns when ./qb.1.log could not be
 # OPENED -- not when the path is missing. Any qb-io executable is a probe; it is started fresh in prepared working
 # directories (writable, qb.1.log obstructed by a directory, read-only on an unprivileged POSIX host).
@@ -522,12 +527,12 @@ qb_add_test(MODULE qb-io TIER unit NAME reconnect-contract SOURCES core/reconnec
 qb_add_test(MODULE qb-io TIER unit NAME abi-header-alone SOURCES core/abi-header-alone.cpp DEPENDS ${PROJECT_NAME})
 # uri-alloc (Huly QB-1248): each allocation of a uri read or parse fails in turn -- the copy of the text, the query map,
 # decode() and encode(), normalize_path(): a failed read and an empty invalid uri, or what a std::string throws, never
-# std::terminate(). Alone in its binary: it replaces the global allocation functions, which clang's ThreadSanitizer
-# cannot link off Apple -- the gate of qb-io-test-system-close-after-peer-alloc (tests/io/system), whose replacement
-# this binary's is. Not under MSVC's Debug standard library either: its noexcept std::string constructors and moves
-# allocate a container proxy, and a failure injected there terminates in the library (a multi-config build that
-# reaches it anyway skips it in the source, on _ITERATOR_DEBUG_LEVEL).
-if (NOT (QB_SANITIZE MATCHES "thread" AND CMAKE_CXX_COMPILER_ID MATCHES "Clang" AND NOT APPLE)
+# std::terminate(). Alone in its binary: it replaces the global allocation functions, which clang's Thread- and
+# MemorySanitizer cannot link off Apple -- the gate of qb-io-test-system-close-after-peer-alloc (tests/io/system), whose
+# replacement this binary's is. Not under MSVC's Debug standard library either: its noexcept std::string constructors
+# and moves allocate a container proxy, and a failure injected there terminates in the library (a multi-config build
+# that reaches it anyway skips it in the source, on _ITERATOR_DEBUG_LEVEL).
+if (NOT (QB_SANITIZE MATCHES "thread|memory" AND CMAKE_CXX_COMPILER_ID MATCHES "Clang" AND NOT APPLE)
     AND NOT (MSVC AND CMAKE_BUILD_TYPE STREQUAL "Debug"))
     qb_add_test(MODULE qb-io TIER unit NAME uri-alloc SOURCES core/uri-alloc.cpp DEPENDS ${PROJECT_NAME})
 endif ()

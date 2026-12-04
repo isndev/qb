@@ -40,6 +40,7 @@
 #include <iostream>
 #include <limits>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -74,6 +75,17 @@ using namespace qb::io::test::close_after_peer;
 
 /// How long a case waits for what must happen: the mechanism takes a few loop passes, the bound a loaded host.
 constexpr auto kBound = 5000ms;
+
+/// Runs the loop until `happened()`, or `kBound`: what a case needs to HAVE happened before it goes on -- a read's
+/// handshake write attempted, a record taken in half, a flight out -- is waited for, never given a fixed time. A
+/// `pump(50ms)` stood there, and a host that took longer failed a "the case proves nothing" by its clock (the macOS
+/// CI, Huly QB-1283, review 52, m4). The asserts that follow say which part did not happen. What must NOT have
+/// happened keeps its fixed window, a `pump()` after this: a quiet window is the right shape for that.
+template <typename Pred>
+void
+wait_for(Pred &&happened) {
+    static_cast<void>(pump_while_not(std::forward<Pred>(happened), kBound));
+}
 
 /// An OpenSSL context of the test's own, freed with it.
 struct RawContext {
@@ -226,6 +238,22 @@ writable_now(::socket_type fd) {
     p.fd     = fd;
     p.events = POLLOUT;
     return ::poll(&p, 1, 0) == 1 && (p.revents & POLLOUT) != 0;
+#endif
+}
+
+/// Whether the system reports `fd` readable now: octets its peer sent have arrived, read or not.
+bool
+readable_now(::socket_type fd) {
+#if defined(_WIN32)
+    WSAPOLLFD p{};
+    p.fd     = fd;
+    p.events = POLLRDNORM;
+    return ::WSAPoll(&p, 1, 0) == 1 && (p.revents & POLLRDNORM) != 0;
+#else
+    pollfd p{};
+    p.fd     = fd;
+    p.events = POLLIN;
+    return ::poll(&p, 1, 0) == 1 && (p.revents & POLLIN) != 0;
 #endif
 }
 
@@ -412,10 +440,13 @@ public:
         system_error = event.error_code.value();
     }
 
-    std::size_t pending_writes = 0; ///< `pending_write` events: a write pass that left output queued.
+    std::size_t pending_writes         = 0;     ///< `pending_write` events: a write pass that left output queued.
+    bool        throw_in_pending_write = false; ///< Whether `pending_write` throws (Huly QB-1283).
     void
     on(qb::io::async::event::pending_write &&) {
         ++pending_writes;
+        if (throw_in_pending_write)
+            throw std::runtime_error("client: on(pending_write) threw");
     }
 
     std::size_t eos = 0; ///< `eos` events: what was queued, or an empty arm, written.
@@ -469,7 +500,10 @@ class PushOutput : public qb::io::async::output<PushOutput> {
     qb::allocator::pipe<char> _out;
 
 public:
-    std::size_t disconnected = 0;
+    std::size_t disconnected           = 0;
+    int         reason                 = -99;
+    std::size_t pending_writes         = 0;     ///< `pending_write` events: a write pass that left output queued.
+    bool        throw_in_pending_write = false; ///< Whether `pending_write` throws (Huly QB-1283).
 
     qb::io::tcp::ssl::socket &
     transport() noexcept {
@@ -497,8 +531,15 @@ public:
         return ret;
     }
     void
-    on(qb::io::async::event::disconnected &&) noexcept {
+    on(qb::io::async::event::disconnected &&event) noexcept {
         ++disconnected;
+        reason = event.reason;
+    }
+    void
+    on(qb::io::async::event::pending_write &&) {
+        ++pending_writes;
+        if (throw_in_pending_write)
+            throw std::runtime_error("output: on(pending_write) threw");
     }
     [[nodiscard]] int
     watching() const noexcept {
@@ -575,15 +616,17 @@ public:
 
 // One server session per case: what it saw.
 struct State {
-    std::size_t pings          = 0;
-    std::size_t disconnected   = 0;
-    int         system_error   = -99;
-    SSL        *ssl            = nullptr;
-    int         refuse_first   = 0;     ///< The session's first writes refused "try again": its handshake flight.
-    int         fail_first     = 0;     ///< ...or the first one failed once with this system error.
-    bool        greet          = false; ///< The session queues a greeting before its handshake completed.
-    bool        suspend        = false; ///< The session's reading is suspended as soon as the server holds it.
-    std::size_t pending_writes = 0;     ///< `pending_write` events: a write pass that left output queued.
+    std::size_t pings                  = 0;
+    std::size_t disconnected           = 0;
+    int         system_error           = -99;
+    SSL        *ssl                    = nullptr;
+    int         refuse_first           = 0;     ///< The session's first writes refused "try again": its handshake flight.
+    int         fail_first             = 0;     ///< ...or the first one failed once with this system error.
+    bool        greet                  = false; ///< The session queues a greeting before its handshake completed.
+    bool        suspend                = false; ///< The session's reading is suspended as soon as the server holds it.
+    std::size_t pending_writes         = 0;     ///< `pending_write` events: a write pass that left output queued.
+    bool        throw_in_pending_write = false; ///< Whether the session's `pending_write` throws (Huly QB-1283).
+    int         reason                 = -99;   ///< The reason the session ended with.
 };
 State *g_state = nullptr;
 
@@ -607,10 +650,13 @@ public:
     on(qb::io::async::event::disconnected &&event) {
         ++g_state->disconnected;
         g_state->system_error = event.error_code.value();
+        g_state->reason       = event.reason;
     }
     void
     on(qb::io::async::event::pending_write &&) {
         ++g_state->pending_writes;
+        if (g_state->throw_in_pending_write)
+            throw std::runtime_error("session: on(pending_write) threw");
     }
 
     /// What the session's watcher watches now.
@@ -807,6 +853,10 @@ protected:
         ERR_clear_error();
         ASSERT_EQ(SSL_do_handshake(peer.ssl), 1) << "the peer's HelloRequest was not sent";
         ASSERT_TRUE(peer.write("ping\n")) << "the peer could not send behind its HelloRequest";
+        // the client reads the HelloRequest and the socket refuses its ClientHello: waited for; then the window of
+        // what must not have happened by then -- the connection ended, the input behind the HelloRequest read
+        SSL *const ssl = client.transport().ssl_handle();
+        wait_for([&] { return (SSL_in_init(ssl) == 1 && refuse::attempts >= 1u) || client.disconnected != 0u; });
         pump(50ms);
         ASSERT_EQ(client.disconnected, 0u) << "the client ended the connection (system error " << client.system_error << ")";
         ASSERT_EQ(SSL_in_init(client.transport().ssl_handle()), 1) << "the case proves nothing: the client did not answer the HelloRequest";
@@ -891,9 +941,15 @@ protected:
         ERR_clear_error();
         ASSERT_EQ(SSL_do_handshake(peer.ssl), 1) << "the peer's HelloRequest was not sent";
         ASSERT_TRUE(peer.write("ping\n")) << "the peer could not send behind its HelloRequest";
+        // The request has ARRIVED before the readiness is fed below -- that read is made once, and one that found
+        // nothing left a suspended object with nothing to wait for --; then the window of what a suspended object
+        // must not do with it.
+        const auto handle = client.transport().native_handle();
+        wait_for([&] { return readable_now(handle); });
         pump(50ms);
         ASSERT_EQ(SSL_in_init(ssl), 0) << "a suspended object read its peer's HelloRequest by itself";
         ASSERT_EQ(client.pings, 0u) << "a suspended object was handed a message";
+        ASSERT_TRUE(readable_now(handle)) << "the case proves nothing: the HelloRequest never arrived";
         refuse_how();
         client.feed_readiness();
         const bool renegotiated = peer.pump_until(
@@ -1133,8 +1189,11 @@ TEST_F(TlsReadWantsWrite, AGreetingQueuedBeforeTheHandshakeCompletedDoesNotWakeT
     ASSERT_EQ(peer.tcp.connect_v4("127.0.0.1", server_port), qb::io::SocketStatus::Done);
     ASSERT_NO_FATAL_FAILURE(peer.attach());
     ASSERT_EQ(peer.handshake_step(), 0); // the ClientHello leaves
-    pump(20ms);                          // the session answers it, and waits for the client's Finished
+    // the session answers it -- its flight has reached the peer --, and waits for the client's Finished
+    wait_for([&] { return state.ssl != nullptr && readable_now(peer.tcp.native_handle()); });
+    pump(20ms);
     ASSERT_NE(state.ssl, nullptr);
+    ASSERT_TRUE(readable_now(peer.tcp.native_handle())) << "the case proves nothing: the session's flight never left";
     ASSERT_EQ(SSL_is_init_finished(state.ssl), 0) << "the case proves nothing: the session's handshake is over";
     const std::size_t events = events_in(kPasses);
     std::cout << "[ MEASURED ] a greeting waiting for the client's Finished (" << OpenSSL_version(OPENSSL_VERSION) << "): " << events
@@ -1166,7 +1225,9 @@ TEST_F(TlsReadWantsWrite, AnOutputObjectWhoseWriteWaitsForThePeerDoesNotWakeTheL
     ASSERT_EQ(peer.handshake_step(), 0); // the ClientHello leaves
     output.publish("hello\n");
     output.start(); // its write drives the server's handshake: the flight leaves, the client's Finished is awaited
+    wait_for([&] { return readable_now(peer.tcp.native_handle()); }); // the flight has reached the peer
     pump(20ms);
+    ASSERT_TRUE(readable_now(peer.tcp.native_handle())) << "the case proves nothing: the handshake flight never left";
     ASSERT_EQ(SSL_is_init_finished(output.transport().ssl_handle()), 0) << "the case proves nothing: the handshake is over";
     const std::size_t events = events_in(kPasses);
     std::cout << "[ MEASURED ] an output<> write waiting for the client's Finished (" << OpenSSL_version(OPENSSL_VERSION) << "): " << events
@@ -1221,6 +1282,68 @@ TEST_F(TlsReadWantsWrite, AnOutputObjectCompletesAHandshakeWhoseFlightItsSocketC
     tls_listener.close();
 }
 
+// ---- Huly QB-1283: a pending_write handler that throws on the TLS-only write paths ends its object ----------------
+//
+// The three places a TLS write that waits tells the object `on(pending_write)` -- output<>'s write that waits for the
+// peer (`wait_read_for_write()`), io<>'s output queued while a renegotiation drives the read (`tls_read_drives()`),
+// io<>'s write that took nothing while the first handshake waits for the peer (`tls_took_nothing()`) -- called it under
+// `noexcept`: a throw terminated the process. Each now ends the object with `handler_error`, as every other frame does.
+
+TEST_F(TlsReadWantsWrite, AnOutputObjectWhosePendingWriteThrowsWhileItsWriteWaitsForThePeerEnds) {
+    RawContext                 context{RawContext::role::client};
+    RawPeer                    peer{context, RawContext::role::client};
+    qb::io::tcp::ssl::listener tls_listener;
+    tls_listener.init(qb::io::ssl::create_server_context(TLS_server_method(), qb::io::test::ssl_resource_path("cert.pem"),
+                                                         qb::io::test::ssl_resource_path("key.pem")));
+    ASSERT_EQ(tls_listener.listen_v4(0, "127.0.0.1"), 0);
+    ASSERT_EQ(peer.tcp.connect_v4("127.0.0.1", tls_listener.local_endpoint().port()), qb::io::SocketStatus::Done);
+    PushOutput output;
+    output.throw_in_pending_write = true;
+    ASSERT_EQ(tls_listener.accept(output.transport()), 0);
+    ASSERT_NO_FATAL_FAILURE(peer.attach());
+    ASSERT_EQ(peer.handshake_step(), 0); // the ClientHello leaves
+    output.publish("hello\n");
+    output.start(); // its write drives the server's handshake and waits for the client's Finished
+    EXPECT_TRUE(pump_while_not([&] { return output.disconnected == 1u; })) << "the output whose pending_write threw stayed open";
+    EXPECT_EQ(output.pending_writes, 1u);
+    EXPECT_EQ(output.reason, static_cast<int>(qb::io::async::event::disconnect_reason::handler_error));
+    tls_listener.close();
+}
+
+TEST_F(TlsReadWantsWrite, AClientWhosePendingWriteThrowsWhileARenegotiationDrivesTheReadEnds) {
+    RawContext context{RawContext::role::server, TLS1_2_VERSION};
+    RawPeer    peer{context, RawContext::role::server};
+    PingClient client;
+    ASSERT_NO_FATAL_FAILURE(connect_to(peer, client.transport()));
+    client.start();
+    pump(20ms);
+    ASSERT_EQ(SSL_renegotiate(peer.ssl), 1);
+    ERR_clear_error();
+    ASSERT_EQ(SSL_do_handshake(peer.ssl), 1);
+    ASSERT_TRUE(pump_while_not([&] { return SSL_in_init(client.transport().ssl_handle()) == 1; }))
+        << "the client never answered the HelloRequest";
+    pump(20ms);
+    client.throw_in_pending_write = true;
+    client << "data\n"; // queued while the renegotiation is under way: the read drives it
+    EXPECT_TRUE(pump_while_not([&] { return client.disconnected == 1u; })) << "the client whose pending_write threw stayed open";
+    EXPECT_EQ(client.pending_writes, 1u);
+    EXPECT_EQ(client.reason, static_cast<int>(qb::io::async::event::disconnect_reason::handler_error));
+}
+
+TEST_F(TlsReadWantsWrite, ASessionWhosePendingWriteThrowsWhileItsGreetingWaitsForTheHandshakeEnds) {
+    state.greet                  = true;
+    state.throw_in_pending_write = true;
+    RawContext context{RawContext::role::client};
+    RawPeer    peer{context, RawContext::role::client};
+    ASSERT_NO_FATAL_FAILURE(start_server(0));
+    ASSERT_EQ(peer.tcp.connect_v4("127.0.0.1", server_port), qb::io::SocketStatus::Done);
+    ASSERT_NO_FATAL_FAILURE(peer.attach());
+    ASSERT_EQ(peer.handshake_step(), 0); // the ClientHello leaves; the session's greeting waits for the client's Finished
+    EXPECT_TRUE(pump_while_not([&] { return state.disconnected == 1u; })) << "the session whose pending_write threw stayed open";
+    EXPECT_EQ(state.pending_writes, 1u);
+    EXPECT_EQ(state.reason, static_cast<int>(qb::io::async::event::disconnect_reason::handler_error));
+}
+
 // The stall, on a real socket: the ClientHello waits for room the peer makes only by reading; once it has read, the
 // peer waits for the ClientHello and sends nothing -- readability never comes.
 TEST_F(TlsReadWantsWrite, AClientAnswersARenegotiationOnceItsFullSocketDrains) {
@@ -1238,8 +1361,11 @@ TEST_F(TlsReadWantsWrite, AClientAnswersARenegotiationOnceItsFullSocketDrains) {
     ASSERT_EQ(SSL_renegotiate(peer.ssl), 1);
     ERR_clear_error();
     ASSERT_EQ(SSL_do_handshake(peer.ssl), 1) << "the peer's HelloRequest was not sent";
-    pump(50ms); // the client reads it, and the socket refuses its ClientHello
     SSL *const ssl = client.transport().ssl_handle();
+    // the client reads it, and the socket refuses its ClientHello: waited for; then the window of what must not have
+    // happened by then -- the connection ended
+    wait_for([&] { return (SSL_in_init(ssl) == 1 && refuse::attempts >= 1u) || client.disconnected != 0u; });
+    pump(50ms);
     std::cout << "[ MEASURED ] a real full send buffer (" << OpenSSL_version(OPENSSL_VERSION) << "): client in init " << SSL_in_init(ssl)
               << ", want write " << SSL_want_write(ssl) << ", watching " << spell(client.watching()) << ", disconnected " << client.disconnected
               << '\n';
@@ -1277,8 +1403,11 @@ TEST_F(TlsReadWantsWrite, AReadThatWaitsToWriteIntoAFullSocketDoesNotWakeTheLoop
     ERR_clear_error();
     ASSERT_EQ(SSL_do_handshake(peer.ssl), 1) << "the peer's HelloRequest was not sent";
     ASSERT_TRUE(peer.write("ping\n")) << "the peer could not send behind its HelloRequest"; // queued behind it
-    pump(50ms);
     SSL *const ssl = client.transport().ssl_handle();
+    // the read that meets the HelloRequest writes, refused: waited for; then the window of what must not have happened
+    // by then -- the connection ended, the input behind the HelloRequest read
+    wait_for([&] { return (SSL_in_init(ssl) == 1 && refuse::attempts >= 1u) || client.disconnected != 0u; });
+    pump(50ms);
     ASSERT_EQ(client.disconnected, 0u) << "the client ended the connection (system error " << client.system_error << ")";
     ASSERT_EQ(SSL_in_init(ssl), 1) << "the case proves nothing: the client did not answer the HelloRequest";
     ASSERT_GE(refuse::attempts, 1u) << "the case proves nothing: the read wrote no ClientHello";
@@ -1309,6 +1438,9 @@ TEST_F(TlsReadWantsWrite, AnInputObjectThatWaitsToWriteIntoAFullSocketDoesNotWak
     ERR_clear_error();
     ASSERT_EQ(SSL_do_handshake(peer.ssl), 1) << "the peer's HelloRequest was not sent";
     ASSERT_TRUE(peer.write("ping\n")) << "the peer could not send behind its HelloRequest";
+    // the read that meets the HelloRequest writes, refused -- waited for: the passes counted below ran in under a
+    // millisecond, and a HelloRequest that arrived after them failed the precondition under them
+    wait_for([&] { return refuse::attempts >= 1u || input.disconnected != 0u; });
     const std::size_t events = events_in(kPasses);
     std::cout << "[ MEASURED ] an input<> read waiting to write into a full socket, input queued (" << OpenSSL_version(OPENSSL_VERSION)
               << "): " << events << " events in " << kPasses << " loop passes, watching " << spell(input.watching()) << '\n';
@@ -1370,7 +1502,7 @@ TEST_F(TlsReadWantsWrite, ACloseAfterDeliverMadeWhileAReadWaitsToWriteEarnsItsEo
     ASSERT_EQ(SSL_renegotiate(peer.ssl), 1);
     ERR_clear_error();
     ASSERT_EQ(SSL_do_handshake(peer.ssl), 1) << "the peer's HelloRequest was not sent";
-    pump(50ms);
+    wait_for([&] { return refuse::attempts >= 1u && client.watching() == EV_WRITE; });
     ASSERT_GE(refuse::attempts, 1u) << "the case proves nothing: the read wrote no ClientHello";
     ASSERT_EQ(client.watching(), EV_WRITE) << "the case proves nothing: the read does not wait to write";
     const std::size_t eos = client.eos;
@@ -1403,7 +1535,7 @@ TEST_F(TlsReadWantsWrite, AReadThatWaitedToWriteReadsAgainWhileOutputWaits) {
     ASSERT_EQ(SSL_verify_client_post_handshake(peer.ssl), 1);
     ERR_clear_error();
     ASSERT_EQ(SSL_do_handshake(peer.ssl), 1) << "the peer's CertificateRequest was not sent";
-    pump(50ms); // the client reads it; its Certificate waits for room
+    wait_for([&] { return refuse::attempts >= 1u; }); // the client reads it; its Certificate waits for room
     ASSERT_GE(refuse::attempts, 1u) << "the case proves nothing: the read wrote no Certificate";
     // Output that leaves after the Certificate, more than one pass writes -- and more than the peer's receive buffer,
     // empty once it has read the fill, takes at once: on XNU, where the fill outgrew kFill, it outgrows the fill too.
@@ -1524,7 +1656,7 @@ TEST_F(TlsReadWantsWrite, AnEmptyArmMadeWhileAReadWaitsToWriteEarnsItsEos) {
     ASSERT_EQ(SSL_renegotiate(peer.ssl), 1);
     ERR_clear_error();
     ASSERT_EQ(SSL_do_handshake(peer.ssl), 1) << "the peer's HelloRequest was not sent";
-    pump(50ms);
+    wait_for([&] { return refuse::attempts >= 1u && SSL_in_init(client.transport().ssl_handle()) == 1; });
     ASSERT_GE(refuse::attempts, 1u) << "the case proves nothing: the read wrote no ClientHello";
     ASSERT_EQ(SSL_in_init(client.transport().ssl_handle()), 1) << "the case proves nothing: the client did not answer the HelloRequest";
     const std::size_t eos = client.eos;
@@ -1565,7 +1697,7 @@ TEST_F(TlsReadWantsWrite, AClientStartedAgainWhileItsReadWaitsToWriteReadsAgainW
     ASSERT_EQ(SSL_renegotiate(peer.ssl), 1);
     ERR_clear_error();
     ASSERT_EQ(SSL_do_handshake(peer.ssl), 1) << "the peer's HelloRequest was not sent";
-    pump(50ms);
+    wait_for([&] { return refuse::attempts >= 1u; });
     ASSERT_GE(refuse::attempts, 1u) << "the case proves nothing: the read wrote no ClientHello";
     client.stop();
     pump(10ms);
@@ -1601,7 +1733,7 @@ TEST_F(TlsReadWantsWrite, AnEmptyArmAStopDroppedDuringAReadsWaitEarnsNoEos) {
     ASSERT_EQ(SSL_renegotiate(peer.ssl), 1);
     ERR_clear_error();
     ASSERT_EQ(SSL_do_handshake(peer.ssl), 1) << "the peer's HelloRequest was not sent";
-    pump(50ms);
+    wait_for([&] { return refuse::attempts >= 1u && SSL_in_init(client.transport().ssl_handle()) == 1; });
     ASSERT_GE(refuse::attempts, 1u) << "the case proves nothing: the read wrote no ClientHello";
     ASSERT_EQ(SSL_in_init(client.transport().ssl_handle()), 1) << "the case proves nothing: the client did not answer the HelloRequest";
     const std::size_t eos = client.eos;
@@ -1727,7 +1859,7 @@ TEST_F(TlsReadWantsWrite, AReadyToReadWhileTheReadWaitsToWriteChangesNothing) {
     ASSERT_EQ(SSL_renegotiate(peer.ssl), 1);
     ERR_clear_error();
     ASSERT_EQ(SSL_do_handshake(peer.ssl), 1) << "the peer's HelloRequest was not sent";
-    pump(50ms);
+    wait_for([&] { return refuse::attempts >= 1u; });
     ASSERT_GE(refuse::attempts, 1u) << "the case proves nothing: the read wrote no ClientHello";
     const std::size_t eos = client.eos;
     client.ready_to_read();
@@ -1755,7 +1887,7 @@ TEST_F(TlsReadWantsWrite, AResumeOfTheReadingWhileTheReadWaitsToWriteChangesNoth
     ASSERT_EQ(SSL_renegotiate(peer.ssl), 1);
     ERR_clear_error();
     ASSERT_EQ(SSL_do_handshake(peer.ssl), 1) << "the peer's HelloRequest was not sent";
-    pump(50ms);
+    wait_for([&] { return refuse::attempts >= 1u && client.watching() == EV_WRITE; });
     ASSERT_GE(refuse::attempts, 1u) << "the case proves nothing: the read wrote no ClientHello";
     ASSERT_EQ(spell(client.watching()), "EV_WRITE") << "the case proves nothing: the read does not wait to write";
     const std::size_t eos = client.eos;
@@ -1787,7 +1919,7 @@ TEST_F(TlsReadWantsWrite, AnInputObjectStartedAgainWhileItsReadWaitsToWriteReads
     ASSERT_EQ(SSL_renegotiate(peer.ssl), 1);
     ERR_clear_error();
     ASSERT_EQ(SSL_do_handshake(peer.ssl), 1) << "the peer's HelloRequest was not sent";
-    pump(50ms);
+    wait_for([&] { return refuse::attempts >= 1u; });
     ASSERT_GE(refuse::attempts, 1u) << "the case proves nothing: the read wrote no ClientHello";
     input.stop();
     pump(10ms);
@@ -1892,7 +2024,7 @@ TEST_F(TlsReadWantsWrite, ARenegotiationBehindAHalfWrittenRecordCompletes) {
     refuse::half_once        = 1;
     const std::string record = std::string(1000, 'x') + "\n";
     client.publish(record);
-    pump(20ms);
+    wait_for([&] { return refuse::hold && SSL_want_write(ssl) == 1; });
     ASSERT_TRUE(refuse::hold) << "the case proves nothing: no record was taken in half";
     ASSERT_EQ(SSL_want_write(ssl), 1) << "the case proves nothing: OpenSSL holds no record";
     ASSERT_EQ(SSL_renegotiate(peer.ssl), 1);
@@ -1901,7 +2033,9 @@ TEST_F(TlsReadWantsWrite, ARenegotiationBehindAHalfWrittenRecordCompletes) {
     ASSERT_TRUE(peer.write("ping\n")) << "the peer could not send behind its HelloRequest";
     ASSERT_TRUE(peer.write("ping\n"));
     // The client reads what it can while its record waits (the wrapper refuses a socket that has room: the object is
-    // dispatched on every pass meanwhile, the test's doing).
+    // dispatched on every pass meanwhile, the test's doing) -- waited for; then the window of what must not have
+    // happened by then: the connection ended, the renegotiation begun behind the held record.
+    wait_for([&] { return (client.pings == 2u && SSL_renegotiate_pending(ssl) == 1) || client.disconnected != 0u; });
     pump(50ms);
     std::cout << "[ MEASURED ] a HelloRequest behind a half-written record (" << OpenSSL_version(OPENSSL_VERSION) << "): pings " << client.pings
               << ", in init " << SSL_in_init(ssl) << ", renegotiation pending " << SSL_renegotiate_pending(ssl) << ", state "
@@ -1950,6 +2084,9 @@ TEST_F(TlsReadWantsWrite, ARenegotiationBehindARecordHeldAfterEnobufsCompletes) 
     refuse::hold_with        = ENOBUFS;
     const std::string record = std::string(1000, 'x') + "\n";
     client.publish(record);
+    // the record taken in half, and held on the error -- on which OpenSSL 4 ends the session --: waited for; then the
+    // window of what must not have happened where OpenSSL keeps it: the connection ended
+    wait_for([&] { return refuse::hold && (OPENSSL_version_major() < 4 || client.disconnected != 0u); });
     pump(20ms);
     ASSERT_TRUE(refuse::hold) << "the case proves nothing: no record was taken in half";
     if (OPENSSL_version_major() >= 4) {
@@ -1965,7 +2102,10 @@ TEST_F(TlsReadWantsWrite, ARenegotiationBehindARecordHeldAfterEnobufsCompletes) 
     ASSERT_EQ(SSL_do_handshake(peer.ssl), 1) << "the peer's HelloRequest was not sent";
     ASSERT_TRUE(peer.write("ping\n")) << "the peer could not send behind its HelloRequest";
     ASSERT_TRUE(peer.write("ping\n"));
-    pump(50ms); // every write pass meets the error meanwhile: the object is dispatched on every pass, the test's doing
+    // every write pass meets the error meanwhile: the object is dispatched on every pass, the test's doing. What the
+    // client must have read is waited for; then the window of what must not have happened by then.
+    wait_for([&] { return (client.pings == 2u && SSL_renegotiate_pending(ssl) == 1) || client.disconnected != 0u; });
+    pump(50ms);
     std::cout << "[ MEASURED ] a HelloRequest behind a record held after ENOBUFS (" << OpenSSL_version(OPENSSL_VERSION) << "): pings "
               << client.pings << ", in init " << SSL_in_init(ssl) << ", renegotiation pending " << SSL_renegotiate_pending(ssl)
               << ", disconnected " << client.disconnected << '\n';
@@ -2043,8 +2183,12 @@ TEST_F(TlsReadWantsWrite, AReadReachedThroughHeldInputThatMustWriteFirstWaitsFor
     ERR_clear_error();
     ASSERT_EQ(SSL_do_handshake(peer.ssl), 1) << "the peer's HelloRequest was not sent";
     ASSERT_TRUE(peer.write("ping\n"));
-    pump(50ms);
     SSL *const ssl = client.transport().ssl_handle();
+    // The record is read in its pieces and the read after them meets the HelloRequest and writes, refused: waited for
+    // -- 50 ms were given, and the macOS CI once took longer (review 52, m4). Then the window of what must not have
+    // happened by then: the connection ended.
+    wait_for([&] { return (refuse::attempts >= 1u && SSL_in_init(ssl) == 1) || client.disconnected != 0u; });
+    pump(50ms);
     ASSERT_EQ(client.disconnected, 0u) << "the client ended the connection (system error " << client.system_error << ")";
     ASSERT_GE(refuse::attempts, 1u) << "the case proves nothing: the read wrote no ClientHello";
     ASSERT_EQ(SSL_in_init(ssl), 1) << "the case proves nothing: the client did not answer the HelloRequest";
@@ -2163,13 +2307,16 @@ TEST_F(TlsReadWantsWrite, ARenegotiationBehindAHeldRecordCompletesUnderASuspensi
     refuse::half_once        = 1;
     const std::string record = std::string(1000, 'x') + "\n";
     client.publish(record);
-    pump(20ms);
+    wait_for([&] { return refuse::hold && SSL_want_write(ssl) == 1; });
     ASSERT_TRUE(refuse::hold) << "the case proves nothing: no record was taken in half";
     ASSERT_EQ(SSL_want_write(ssl), 1) << "the case proves nothing: OpenSSL holds no record";
     ASSERT_EQ(SSL_renegotiate(peer.ssl), 1);
     ERR_clear_error();
     ASSERT_EQ(SSL_do_handshake(peer.ssl), 1) << "the peer's HelloRequest was not sent";
-    pump(50ms); // the client reads the HelloRequest while its record waits
+    // the client reads the HelloRequest while its record waits: waited for; then the window of what must not have
+    // happened by then -- the connection ended, the renegotiation begun behind the held record
+    wait_for([&] { return SSL_renegotiate_pending(ssl) == 1 || client.disconnected != 0u; });
+    pump(50ms);
     ASSERT_EQ(client.disconnected, 0u) << "the connection ended while the record was held";
     ASSERT_EQ(SSL_renegotiate_pending(ssl), 1) << "the case proves nothing: the client did not take the HelloRequest";
     ASSERT_EQ(SSL_in_init(ssl), 0) << "the case proves nothing: OpenSSL started the renegotiation behind the held record";
@@ -2214,7 +2361,7 @@ TEST_F(TlsReadWantsWrite, ASuspendedClientStartedAgainWhileItsReadWaitsToWriteWa
     ASSERT_EQ(SSL_renegotiate(peer.ssl), 1);
     ERR_clear_error();
     ASSERT_EQ(SSL_do_handshake(peer.ssl), 1) << "the peer's HelloRequest was not sent";
-    pump(50ms);
+    wait_for([&] { return refuse::attempts >= 1u && client.watching() == EV_WRITE; });
     ASSERT_GE(refuse::attempts, 1u) << "the case proves nothing: the read wrote no ClientHello";
     ASSERT_EQ(spell(client.watching()), "EV_WRITE") << "the case proves nothing: the read does not wait to write";
     const std::size_t eos = client.eos;
@@ -2255,11 +2402,18 @@ TEST_F(TlsReadWantsWrite, AHandshakeReadUnderASuspensionThatFindsNoRoomUnderTheR
     ERR_clear_error();
     ASSERT_EQ(SSL_do_handshake(peer.ssl), 1) << "the peer's HelloRequest was not sent";
     ASSERT_TRUE(peer.write(two_caps_of_lines())) << "the peer could not send behind its HelloRequest"; // one record of 2 x kCap
+    // The request has ARRIVED before the readiness is fed -- that read is made once --; then the window of what a
+    // suspended client must not do with it.
+    const auto handle = client.transport().native_handle();
+    wait_for([&] { return readable_now(handle); });
     pump(50ms);
     ASSERT_EQ(SSL_in_init(ssl), 0) << "a suspended client read its peer's HelloRequest by itself";
+    ASSERT_TRUE(readable_now(handle)) << "the case proves nothing: the HelloRequest never arrived";
     client.feed_readiness();
+    // The read takes the HelloRequest, answers it, and fills the buffer to its cap with what followed: waited for; then
+    // the window of what must not have happened by then -- the connection ended, a message handed over.
+    wait_for([&] { return (client.in().size() == kCap && SSL_in_init(ssl) == 1) || client.disconnected != 0u; });
     pump(20ms);
-    // The read took the HelloRequest, answered it, and filled the buffer to its cap with what followed.
     ASSERT_EQ(client.disconnected, 0u) << "the read that filled the buffer ended the connection (reason " << client.reason << ")";
     ASSERT_EQ(client.in().size(), kCap) << "the case proves nothing: the buffer is not at its cap";
     ASSERT_EQ(SSL_in_init(ssl), 1) << "the case proves nothing: no renegotiation is under way";
