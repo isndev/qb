@@ -291,9 +291,9 @@ public:
          *          it was before the datagram began, never with an empty datagram to send (Huly QB-304) --, and
          *          every later append to it is refused with `EMSGSIZE` until the next seal (`write()`, a `read()`
          *          that delivers, another destination, a `publish_to()` that queues, `close()`: the class's doc). A
-         *          throw is
-         *          rethrown once the datagram is removed. Whatever refused it, nothing else follows from it here: an
-         *          async object's own `publish(x)` / `object << x` is what ends the object for the write-buffer cap.
+         *          throw is rethrown once the datagram is removed. Whatever refused it, nothing else follows from it
+         *          here: an async object's own `publish(x)` / `object << x` is what ends the object for the
+         *          write-buffer cap.
          */
         template <typename T>
         auto &
@@ -1121,8 +1121,7 @@ public:
      * @note It hides `stream::close()`, which is not virtual: through the base type the queue and the socket are
      *       closed the same, but nothing is sealed -- a datagram cut before stays refused until the next seal (a
      *       `write()`, a `read()` that delivers, another destination, a `publish_to()` that queues) -- and the request
-     *       stays armed
-     *       until it fires, for nothing: close the transport through its own type. The socket's own
+     *       stays armed until it fires, for nothing: close the transport through its own type. The socket's own
      *       `transport().close()` closes the descriptor alone and keeps the queue, whose datagrams leave once the
      *       socket is opened again -- the record under construction with them.
      */

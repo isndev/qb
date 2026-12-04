@@ -455,21 +455,21 @@ Inherit a CRTP helper to get a transport, in/out buffers, and protocol wiring. D
   Linux socket is connected to and its own buffer full waited for, the kept datagram tried again at a bounded rate,
   50 ms at most between two tries --, never retried for ever ahead of every other answer; what is queued for an
   AF_UNIX destination outside a read is written at the loop's next iteration, 64 datagrams a pass), the report of
-  an earlier send (a Windows ICMP
-  report, a connected POSIX socket's), a sender whose address no endpoint holds -- that datagram is dropped and counted
-  (`dropped_reads()` / `dropped_writes()`), and the object reads and sends on (since 3.4, Huly QB-1284). A datagram
-  an async object SENDS is what ONE publish expression appends -- `*this << a << b << end;`, `publish(a, b) << c;`, or
-  one builder held by name, `auto &&d = publish(); d << a; d << b;`, during its scope --: two statements are two
-  datagrams, whatever the loop does between them, and batching several messages into one datagram is one expression
-  or one named builder. It leaves whole or not at all: an operand past `MaxDatagramSize` or the write-buffer cap, or
-  one that throws -- or anything that unwinds the expression -- cuts that datagram alone, the operands after a
-  refusal in it refused; the datagrams before it leave (the cap also ends the object, `buffer_overflow`, whichever
-  operand met it); an expression whose datagram is cut asks nothing of the loop and earns no `eos`. `operator<<` and
-  `publish()` of a datagram object return that datagram as it is built, no longer the object: a statement compiles
-  as before, a reference bound to the result does not. Through the raw transport (`out() << x`) a datagram is what is
-  appended between two seals -- a write, a read that delivers, another destination, a `publish_to()` that queues,
-  `close()` --, and on an async object the next publish expression, its end and its `start()` seal a raw build too
-  (since 3.4).
+  an earlier send (a Windows ICMP report, a connected POSIX socket's), a sender whose address no endpoint holds -- that
+  datagram is dropped and counted (`dropped_reads()` / `dropped_writes()`), and the object reads and sends on (since
+  3.4, Huly QB-1284). A datagram an async object SENDS is what ONE publish expression appends -- `*this << a << b <<
+  end;`, `publish(a, b) << c;`, or one builder held by name, `auto &&d = publish(); d << a; d << b;`, during its scope
+  --: two statements are two datagrams, whatever the loop does between them, and batching several messages into one
+  datagram is one expression or one named builder. It leaves whole or not at all: an operand past `MaxDatagramSize` or
+  the write-buffer cap, or one that throws -- or anything that unwinds the expression -- cuts that datagram alone, the
+  operands after a refusal in it refused; the datagrams before it leave (the cap also ends the object,
+  `buffer_overflow`, whichever operand met it); an expression whose datagram is cut asks nothing of the loop and earns
+  no `eos`. `operator<<` and `publish()` of a datagram object return that datagram as it is built, no longer the object:
+  a statement compiles as before; a reference bound to the result does not, and past a second `<<` it would name a
+  builder that ended with its statement -- a builder is held by name only as `publish()` returns it. Through the raw
+  transport (`out() << x`) a datagram is what is appended between two seals -- a write, a read that delivers, another
+  destination, a `publish_to()` that queues, `close()` --, and on an async object the next publish expression, its end
+  and its `start()` seal a raw build too (since 3.4).
 - QUIC/HTTP3: `qb::io::use<T>::quic::{client,server,io_handler}` (needs `QB_HAS_QUIC`).
 - A server-associated TCP session's `ip()` returns an owned `std::string` from its socket's lazy peer-IP cache. Failed/non-IP lookups are not cached; socket moves transfer the cache, while close, raw release and low-level connection attempts invalidate it. After a raw-handle/static-helper peer mutation, call `transport().invalidate_peer_ip()`. Custom transports without a compatible `peer_ip()` retain their endpoint fallback. _(src/qb/io/async/tcp/client.h:153-167; src/qb/io/system/sys__socket.h:1220-1231)_
 - QUIC `smoothed_rtt(connection_id)` is an optional per-peer duration, not the server's aggregate statistic. `set_accepting_connections(false)` asks a live listener to refuse new handshakes while known CIDs continue; check its boolean result. Custom backends inherit `nullopt` / `false` defaults, so callers must choose an explicit fallback rather than assume these capabilities exist. Neither endpoint call creates a missing backend. _(src/qb/io/quic/backend.h:88-92; src/qb/io/async/quic/endpoint.h:1093-1101; src/qb/io/quic.cpp:877-897,2093-2101)_

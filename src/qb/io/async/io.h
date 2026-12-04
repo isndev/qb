@@ -470,8 +470,9 @@ cut_datagram_under_construction(Component &component) noexcept {
  *        << c`, `publish() << a` -- or one builder held by name during its lifetime (`auto &&d = publish(); d << a; d
  *        << b;`), whole or not at all (Huly QB-1284, round 12). What `operator<<` and `publish()` of a datagram
  *        component (`answers_what_it_took`: `async::output<>` / `async::io<>` over `transport::udp`) return, as a
- *        prvalue: it ends with the full expression, or with the scope of the name it is bound to. Neither copied nor
- *        moved, and not for applications to name -- what they do with it is `<<`.
+ *        prvalue: it ends with the full expression, or with the scope of the name it is bound to -- bound as it is
+ *        returned: a `<<` on it returns a reference to it, and a name bound to THAT (`auto &&d = publish() << a;`)
+ *        outlives it. Neither copied nor moved, and not for applications to name -- what they do with it is `<<`.
  * @details
  *   - Its construction SEALS what was open -- a raw `out()` build, a datagram that something interrupted -- and takes
  *     the queue's size: two statements, two events, two handlers are two datagrams, whatever the loop does between
@@ -2931,8 +2932,9 @@ public:
      * @tparam _Args The datagram's operands, in order; none BEGINS a datagram -- alone, `publish();` queues an empty
      *         one -- for what is chained: `publish() << a << b`.
      * @return The datagram as it is being built, a prvalue that ends with the full expression -- or with the scope of
-     *         the name it is bound to, `auto &&d = publish(); d << a; d << b;` --: chain `<<` to it. Since 3.4 it is
-     *         no longer the raw output; its `<<` admits every operand as this call does the first.
+     *         the name it is bound to, `auto &&d = publish(); d << a; d << b;`, never through what a `<<` on it
+     *         returns --: chain `<<` to it. Since 3.4 it is no longer the raw output; its `<<` admits every operand as
+     *         this call does the first.
      * @details A DATAGRAM is what ONE publish expression appends -- `*this << a << b << end;`, `publish(a, b) << c;`,
      *          `publish() << a << b;` -- or one builder held by name during its lifetime: two statements, two events,
      *          two handlers publish two datagrams, whatever the loop does between them. It begins with the expression,
@@ -2974,7 +2976,8 @@ public:
      * @brief Begins ONE DATAGRAM with `data` on a datagram transport (`transport::udp`): `*this << a << b << end;` is
      *        one datagram, whole or not at all, the admission applied to every operand (Huly QB-1284, round 12).
      * @return The datagram as it is being built, which ends with the full expression (`publish()` above). Since 3.4
-     *         it is no longer the component: a statement compiles as it did, a reference bound to the result does not.
+     *         it is no longer the component: a statement compiles as it did; a reference bound to the result does
+     *         not, and past a second `<<` it would name a builder that ended with its statement.
      */
     template <typename T>
     requires detail::answers_what_it_took<_Derived>
@@ -4453,7 +4456,7 @@ public:
      *        the read that delivered it sealed what came before, and the expression seals at its beginning.
      * @tparam _Args The datagram's operands, in order; none BEGINS a datagram, for what is chained.
      * @return The datagram as it is being built, a prvalue that ends with the full expression -- or with the scope of
-     *         the name it is bound to --: chain `<<` to it.
+     *         the name it is bound to, never through what a `<<` on it returns --: chain `<<` to it.
      */
     template <typename... _Args>
     requires detail::answers_what_it_took<_Derived>
@@ -4481,7 +4484,8 @@ public:
      *        text << Protocol::end;` is one datagram, whole or not at all, the admission applied to every operand (Huly
      *        QB-1284, round 12; `output<>::operator<<` says the same).
      * @return The datagram as it is being built, which ends with the full expression. Since 3.4 it is no longer the
-     *         component: a statement compiles as it did, a reference bound to the result does not.
+     *         component: a statement compiles as it did; a reference bound to the result does not, and past a second
+     *         `<<` it would name a builder that ended with its statement.
      */
     template <typename T>
     requires detail::answers_what_it_took<_Derived>

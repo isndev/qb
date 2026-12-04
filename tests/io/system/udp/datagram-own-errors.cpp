@@ -1290,8 +1290,10 @@ two_timers_of_one_iteration_publish_two_datagrams(Object &object, qb::io::transp
 /// that HAS ENDED is refused, and queues nothing: started again on a socket opened anew, the object sends nothing of
 /// it, and serves as before. `object << x`, `publish();` alone and `publish() << x` alike: the record `publish()` with
 /// no operand would begin passes the admission an operand passes (round 12, the builder's begin constructor; without
-/// it `publish();` alone begins a record on the ending object, an EMPTY datagram at the restart -- mutant U153; green
-/// on round 11, a pin). `object` is started, its destination `peer`; `publish` is the async base's (`Base`).
+/// it `publish();` alone begins a record on the ending object, an EMPTY datagram at the restart -- mutant U153), and
+/// so does the operand chained to it: round 11 appended `x` to the raw output a refused `publish()` returned, with no
+/// admission -- a record queued on the ending object, sent at its restart (red on round 11; U149 holds it now).
+/// `object` is started, its destination `peer`; `publish` is the async base's (`Base`).
 template <typename Object, typename Base>
 void
 an_object_that_ends_queues_nothing_for_what_is_published_to_it(Object &object, qb::io::transport::udp &peer) {
@@ -5068,7 +5070,8 @@ TEST(UdpDatagramOwnErrors, WhatAHandlerPublishesAfterItDisconnectedItsServerNeve
 // What is published to a server that is ending, then to one that has ended, queues nothing: started again, it sends
 // nothing of it. The record `io<>::publish()` began for the refusal stayed queued, and left -- an EMPTY datagram --
 // when the object was started again. Red on round 9, on Linux and on Windows (mutant U97). Since round 12 the
-// builder's admission refuses it (U149), and `publish()` with no operand on the ending object too (U153).
+// builder's admission refuses it (U149), and `publish()` with no operand on the ending object too (U153);
+// `publish() << x` on it was red on round 11 too, on Linux and on Windows (its operand passed no admission).
 TEST(UdpDatagramOwnErrors, AServerThatEndsQueuesNothingForWhatIsPublishedToIt) {
     qb::io::async::init();
     {

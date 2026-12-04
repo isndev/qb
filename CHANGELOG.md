@@ -1170,12 +1170,14 @@ policy.
   its `publish()` and `ready_to_write()` STARTED that watcher again for writability, and the stopped object wrote
   (`async::io<>` keeps a stopped watcher's mask, and was not affected).
   **Behaviour change (datagram objects):** a datagram built across several statements -- `*this << header; *this <<
-  body;` -- is now several datagrams: build it in ONE expression, `*this << header << body;`, or one named builder.
-  And `operator<<` and `publish()` of a datagram object return the datagram as it is built (an internal
+  body;` -- is now several datagrams: build it in ONE expression, `*this << header << body;`, or one named builder. And
+  `operator<<` and `publish()` of a datagram object return the datagram as it is built (an internal
   `async::detail::datagram_builder`, neither copied nor moved), no longer the component nor its raw output: a statement
-  compiles unchanged, a reference bound to the result (`auto &r = *this << x;`) does not, and `publish(x) << y` admits
-  `y` as it admits `x`. A stream component's `operator<<` and `publish()` return what they returned, and the builder
-  changes none of their code (two translation units compared, over TLS and over TCP).
+  compiles unchanged; a reference bound to the result (`auto &r = *this << x;`) does not, and past a second `<<` (`auto
+  &r = *this << x << y;`) it names a builder that ended with its statement -- hold one by name as `publish()` returns
+  it, `auto &&d = publish();` --; and `publish(x) << y` admits `y` as it admits `x`. A stream component's `operator<<`
+  and `publish()` return what they returned, and the builder changes none of their code (two translation units compared,
+  over TLS and over TCP).
   `async::buffered_io<>` says in its header what it always required of its derived type: an `out()` that is a plain
   buffer.
   What the rule costs, counted (callgrind, g++ 14 -O3, against the tree before it): an admitted publish expression of
