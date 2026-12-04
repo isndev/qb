@@ -867,12 +867,11 @@ a_datagram_its_queue_has_no_room_for_ends_the_object(Object &object, qb::io::tra
 /// round 10 at that line). And `publish(a, b, c)` whose `b` the queue has no room for: nothing of it -- round 10 sent
 /// "ab" at the restart --, and `c` is refused behind the refusal (the builder's admission: a refusal of this builder
 /// refuses the rest; one that went on would read `c`'s refusal, the cut's, and not end the object -- mutant U105).
-/// Round 11 cut "abc" built
-/// in a statement of its own, one iteration being one datagram; since round 12 a datagram is ONE publish expression:
-/// `object << "abc";` is complete at the end of its statement, the refusal of `object << more;` cuts its own datagram
-/// alone and ends the object, and "abc" leaves at the restart, alone, before "hello" (changed deliberately: round 11
-/// cut it). `publish` is the async base's (`Base`): a datagram object has the transport's too. `object` is started,
-/// its destination `peer`.
+/// Round 11 cut "abc" built in a statement of its own, one iteration being one datagram; since round 12 a datagram is
+/// ONE publish expression: `object << "abc";` is complete at the end of its statement, the refusal of `object << more;`
+/// cuts its own datagram alone and ends the object, and "abc" leaves at the restart, alone, before "hello" (changed
+/// deliberately: round 11 cut it). `publish` is the async base's (`Base`): a datagram object has the transport's too.
+/// `object` is started, its destination `peer`.
 template <typename Object, typename Base>
 void
 an_operand_past_the_cap_ends_the_object_and_cuts_its_whole_datagram(Object &object, qb::io::transport::udp &peer) {
