@@ -1288,16 +1288,27 @@ two_timers_of_one_iteration_publish_two_datagrams(Object &object, qb::io::transp
 
 /// What is published to an object that IS ENDING -- `disconnect()` asked, its teardown still to come -- and to one
 /// that HAS ENDED is refused, and queues nothing: started again on a socket opened anew, the object sends nothing of
-/// it, and serves as before. `object` is started, its destination `peer`.
-template <typename Object>
+/// it, and serves as before. `object << x`, `publish();` alone and `publish() << x` alike: the record `publish()` with
+/// no operand would begin passes the admission an operand passes (round 12, the builder's begin constructor; without
+/// it `publish();` alone begins a record on the ending object, an EMPTY datagram at the restart -- mutant U153; green
+/// on round 11, a pin). `object` is started, its destination `peer`; `publish` is the async base's (`Base`).
+template <typename Object, typename Base>
 void
 an_object_that_ends_queues_nothing_for_what_is_published_to_it(Object &object, qb::io::transport::udp &peer) {
     object.disconnect();
     object << std::string_view("late");
     EXPECT_EQ(object.pendingWrite(), 0u) << "published to an object that is ending: refused, yet a record was queued";
+    static_cast<void>(static_cast<Base &>(object).publish());
+    EXPECT_EQ(object.pendingWrite(), 0u) << "publish() with no operand began a record on an object that is ending";
+    static_cast<Base &>(object).publish() << std::string_view("late");
+    EXPECT_EQ(object.pendingWrite(), 0u) << "publish() << x queued a record on an object that is ending";
     ASSERT_TRUE(pump_until([&] { return object.disconnected_events > 0; })) << "the object never ended";
     object << std::string_view("later");
     EXPECT_EQ(object.pendingWrite(), 0u) << "published to an object that has ended: refused, yet a record was queued";
+    static_cast<void>(static_cast<Base &>(object).publish());
+    EXPECT_EQ(object.pendingWrite(), 0u) << "publish() with no operand began a record on an object that has ended";
+    static_cast<Base &>(object).publish() << std::string_view("later");
+    EXPECT_EQ(object.pendingWrite(), 0u) << "publish() << x queued a record on an object that has ended";
 
     ASSERT_NO_FATAL_FAILURE(open_again(object));
     object.start();
@@ -1316,8 +1327,10 @@ an_object_that_ends_queues_nothing_for_what_is_published_to_it(Object &object, q
 /// and nothing after it. `object` is started, its destination `peer`. What fills the queue is queued WHOLE
 /// (`publish_to()`), so that no datagram is under construction when the refusal comes: `out()` begins none while one
 /// is -- filled by `object << x`, the queue's last datagram was what the refusal's `out()` named, and the case held
-/// on round 9.
-template <typename Object>
+/// on round 9. Then `publish();` with no operand at the cap: the same refusal, the object ends and no record is begun
+/// (round 12, the builder's begin constructor; the edge's test would refuse it the same: a pin, green on round 11).
+/// `publish` is the async base's (`Base`).
+template <typename Object, typename Base>
 void
 an_object_at_its_cap_queues_nothing_for_the_publish_that_ends_it(Object &object, qb::io::transport::udp &peer) {
     const std::size_t one = queued_size_of(8);
@@ -1340,6 +1353,14 @@ an_object_at_its_cap_queues_nothing_for_the_publish_that_ends_it(Object &object,
     pump_for(300ms);
     EXPECT_EQ(datagram_within(peer, 200ms), "<nothing>") << "a datagram followed it: the record of the refused publish";
     EXPECT_EQ(object.disconnected_events, 1u) << "the object ended again";
+
+    ASSERT_NE(object.publish_to(loopback_of(peer), "12345678", 8), nullptr); // the queue at its cap again
+    ASSERT_EQ(object.pendingWrite(), one);
+    static_cast<void>(static_cast<Base &>(object).publish());
+    EXPECT_EQ(object.pendingWrite(), one) << "publish() with no operand began a record at the cap";
+    EXPECT_FALSE(object.is_connected()) << "the queue was at its cap: publish() with no operand did not end the object";
+    ASSERT_TRUE(pump_until([&] { return object.disconnected_events > 1; })) << "the object never ended";
+    EXPECT_EQ(object.disconnection_reason(), static_cast<int>(disconnect_reason::buffer_overflow));
 }
 
 #if defined(__linux__) && defined(QB_ENABLE_UDS) && QB__HAS_UDS
@@ -5046,7 +5067,8 @@ TEST(UdpDatagramOwnErrors, WhatAHandlerPublishesAfterItDisconnectedItsServerNeve
 
 // What is published to a server that is ending, then to one that has ended, queues nothing: started again, it sends
 // nothing of it. The record `io<>::publish()` began for the refusal stayed queued, and left -- an EMPTY datagram --
-// when the object was started again. Red on round 9, on Linux and on Windows (mutant U97).
+// when the object was started again. Red on round 9, on Linux and on Windows (mutant U97). Since round 12 the
+// builder's admission refuses it (U149), and `publish()` with no operand on the ending object too (U153).
 TEST(UdpDatagramOwnErrors, AServerThatEndsQueuesNothingForWhatIsPublishedToIt) {
     qb::io::async::init();
     {
@@ -5056,12 +5078,12 @@ TEST(UdpDatagramOwnErrors, AServerThatEndsQueuesNothingForWhatIsPublishedToIt) {
         ASSERT_EQ(server.transport().bind_v4(0, "127.0.0.1"), 0);
         server.start();
         server.setDestination(loopback_of(peer));
-        an_object_that_ends_queues_nothing_for_what_is_published_to_it(server, peer);
+        an_object_that_ends_queues_nothing_for_what_is_published_to_it<Server, qb::io::async::io<Server>>(server, peer);
     }
     qb::io::async::listener::current.clear();
 }
 
-// The same for a write-only object (red on round 9; mutant U99).
+// The same for a write-only object (red on round 9; mutant U99; since round 12 U149 and U153).
 TEST(UdpDatagramOwnErrors, AnOutputOnlyObjectThatEndsQueuesNothingForWhatIsPublishedToIt) {
     qb::io::async::init();
     {
@@ -5071,7 +5093,7 @@ TEST(UdpDatagramOwnErrors, AnOutputOnlyObjectThatEndsQueuesNothingForWhatIsPubli
         ASSERT_TRUE(writer.transport().init());
         writer.start();
         writer.setDestination(loopback_of(peer));
-        an_object_that_ends_queues_nothing_for_what_is_published_to_it(writer, peer);
+        an_object_that_ends_queues_nothing_for_what_is_published_to_it<OutputOnly, qb::io::async::output<OutputOnly>>(writer, peer);
     }
     qb::io::async::listener::current.clear();
 }
@@ -5079,7 +5101,7 @@ TEST(UdpDatagramOwnErrors, AnOutputOnlyObjectThatEndsQueuesNothingForWhatIsPubli
 // The publish that finds a server's queue at its write-buffer cap ends the server (`buffer_overflow`) and queues
 // nothing. `io<>::publish()` returned `out()` for that refusal too: a record with no payload, queued PAST the cap,
 // which left behind what was queued before it once the object was started again. Red on round 9, on Linux and on
-// Windows (mutant U98).
+// Windows (mutant U98; since round 12 U148, the builder's admission).
 TEST(UdpDatagramOwnErrors, AServerAtItsWriteCapQueuesNothingForThePublishThatEndsIt) {
     qb::io::async::init();
     {
@@ -5089,12 +5111,12 @@ TEST(UdpDatagramOwnErrors, AServerAtItsWriteCapQueuesNothingForThePublishThatEnd
         ASSERT_EQ(server.transport().bind_v4(0, "127.0.0.1"), 0);
         server.start();
         server.setDestination(loopback_of(peer));
-        an_object_at_its_cap_queues_nothing_for_the_publish_that_ends_it(server, peer);
+        an_object_at_its_cap_queues_nothing_for_the_publish_that_ends_it<Server, qb::io::async::io<Server>>(server, peer);
     }
     qb::io::async::listener::current.clear();
 }
 
-// The same for a write-only object (red on round 9; mutant U100).
+// The same for a write-only object (red on round 9; mutant U100; since round 12 U148).
 TEST(UdpDatagramOwnErrors, AnOutputOnlyObjectAtItsWriteCapQueuesNothingForThePublishThatEndsIt) {
     qb::io::async::init();
     {
@@ -5104,7 +5126,7 @@ TEST(UdpDatagramOwnErrors, AnOutputOnlyObjectAtItsWriteCapQueuesNothingForThePub
         ASSERT_TRUE(writer.transport().init());
         writer.start();
         writer.setDestination(loopback_of(peer));
-        an_object_at_its_cap_queues_nothing_for_the_publish_that_ends_it(writer, peer);
+        an_object_at_its_cap_queues_nothing_for_the_publish_that_ends_it<OutputOnly, qb::io::async::output<OutputOnly>>(writer, peer);
     }
     qb::io::async::listener::current.clear();
 }
