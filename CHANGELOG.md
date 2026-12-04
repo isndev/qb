@@ -1242,9 +1242,9 @@ policy.
   that inline `output<>`): a publish that starts its watcher for writability executes 234 instructions (233 on develop;
   seven more than on the lots this rule was written on), one that finds it watched none more. MSVC 19.51 inlines `object
   << x` into its caller -- the construction, the operand's admission, the end --, the transport's append, the cut and
-  `watch_writability()` called out of line; on clang-cl the construction with its operands is out of line and the end
-  inlined for `async::output<>`, both out of line for `async::io<>`. The end by unwinding, and the writability asked for
-  what an expression's beginning completed, are out of line everywhere.
+  `watch_writability()` called out of line; on clang-cl the construction with its operands and the end are out of line
+  for both bases. The end by unwinding, and the writability asked for what an expression's beginning completed, are out
+  of line everywhere.
   124 cases pin it in the datagram binary -- 117 run on Linux, 91 on macOS and 85 on Windows, by count, three of them
   death tests in a build without NDEBUG; those that built one datagram across several statements changed deliberately
   (two statements are two datagrams) --, two cases of transport-datagram changed deliberately (QB-304's contract for an
