@@ -459,17 +459,32 @@ Inherit a CRTP helper to get a transport, in/out buffers, and protocol wiring. D
   datagram is dropped and counted (`dropped_reads()` / `dropped_writes()`), and the object reads and sends on (since
   3.4, Huly QB-1284). A datagram an async object SENDS is what ONE publish expression appends -- `*this << a << b <<
   end;`, `publish(a, b) << c;`, or one builder held by name, `auto &&d = publish(); d << a; d << b;`, during its scope
-  --: two statements are two datagrams, whatever the loop does between them, and batching several messages into one
-  datagram is one expression or one named builder. It leaves whole or not at all: an operand past `MaxDatagramSize` or
-  the write-buffer cap, or one that throws -- or anything that unwinds the expression -- cuts that datagram alone, the
-  operands after a refusal in it refused; the datagrams before it leave (the cap also ends the object,
-  `buffer_overflow`, whichever operand met it); an expression whose datagram is cut asks nothing of the loop and earns
-  no `eos`. `operator<<` and `publish()` of a datagram object return that datagram as it is built, no longer the object:
-  a statement compiles as before; a reference bound to the result does not, and past a second `<<` it would name a
-  builder that ended with its statement -- a builder is held by name only as `publish()` returns it. Through the raw
-  transport (`out() << x`) a datagram is what is appended between two seals -- a write, a read that delivers, another
+  while nothing else touches the object's datagram (another expression or builder, `publish_to()`, another destination
+  or a `write()` seals it there; a raw `out()` append goes into it) --: two statements are two datagrams, whatever the
+  loop does between them, and batching several messages into one datagram is one expression or one named builder. A
+  publish expression must not contain a `co_await`, nor an operand that runs the loop (a nested `run()`, qbm-redis's
+  `Redis::await()`): its datagram is split where the loop ran -- the head leaves alone --, and a coroutine frame
+  destroyed at that suspension ends it as a normal one, the head leaving (the object must outlive the frame); await
+  into a local first, `auto v = co_await f(); *this << a << v;`. It leaves whole or not at all: an operand past
+  `MaxDatagramSize` or the write-buffer cap, or one that throws -- or anything that unwinds the expression -- cuts that
+  datagram alone, the operands after a refusal in it refused; the datagrams before it leave (the cap also ends the
+  object, `buffer_overflow`, whichever operand met it); the loop is asked for what an expression took, never for a
+  datagram it cut (no `eos` for it) nor of an object that is ending. `operator<<` and `publish()` of a datagram object
+  return that datagram as it is built, no longer the object: `auto &&r` and `auto r` hold it by name as `publish()`
+  returns it, `const auto &r` too (no `<<`, its end delayed to that scope's end), `auto &r` does not compile, and past a
+  second `<<` a name binds a builder that ended with its statement. An operand is taken by the datagram's own `<<` and
+  written by the transport's pipe: a `pipe<char>` goes in at any position. An application's free `operator<<`
+  TEMPLATE for its type (`template <class S> S &operator<<(S &, T const &)`, found by ADL) serves no datagram object:
+  for a const operand that comes first it receives the OBJECT -- `return s << a << b;` does not compile, a body of
+  statements publishes a datagram a statement --, and anywhere else (a later operand, `publish(x)`, `publish() << x`,
+  a non-const operand) g++, clang and clang-cl read the call as ambiguous with the builder's own `<<` or the pipe's,
+  and MSVC takes the template where it can bind the builder (`publish(x)`, a third operand on: one datagram) and
+  fails inside the pipe elsewhere (C2665, `std::to_string`); give T a `qb::allocator::pipe<char>::put<T>`
+  specialization instead (qb's own hook, `qb::json`'s: every position, every compiler) or format it first. A
+  derived class's `operator<<` that forwards to the base's publishes a datagram an operand. Through the raw transport
+  (`out() << x`) a datagram is what is appended between two seals -- a write, a read that delivers, another
   destination, a `publish_to()` that queues, `close()` --, and on an async object the next publish expression, its end
-  and its `start()` seal a raw build too (since 3.4).
+  and its `start()` seal a raw build too, the expression asking the loop to write it (since 3.4).
 - QUIC/HTTP3: `qb::io::use<T>::quic::{client,server,io_handler}` (needs `QB_HAS_QUIC`).
 - A server-associated TCP session's `ip()` returns an owned `std::string` from its socket's lazy peer-IP cache. Failed/non-IP lookups are not cached; socket moves transfer the cache, while close, raw release and low-level connection attempts invalidate it. After a raw-handle/static-helper peer mutation, call `transport().invalidate_peer_ip()`. Custom transports without a compatible `peer_ip()` retain their endpoint fallback. _(src/qb/io/async/tcp/client.h:153-167; src/qb/io/system/sys__socket.h:1220-1231)_
 - QUIC `smoothed_rtt(connection_id)` is an optional per-peer duration, not the server's aggregate statistic. `set_accepting_connections(false)` asks a live listener to refuse new handshakes while known CIDs continue; check its boolean result. Custom backends inherit `nullopt` / `false` defaults, so callers must choose an explicit fallback rather than assume these capabilities exist. Neither endpoint call creates a missing backend. _(src/qb/io/quic/backend.h:88-92; src/qb/io/async/quic/endpoint.h:1093-1101; src/qb/io/quic.cpp:877-897,2093-2101)_
