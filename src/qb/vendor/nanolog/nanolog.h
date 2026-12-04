@@ -31,6 +31,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SO
 #include <iosfwd>
 #include <limits>
 #include <memory>
+#include <new>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -39,9 +40,15 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SO
 namespace nanolog {
 enum class LogLevel : uint8_t { DEBUG, VERBOSE, INFO, WARN, CRIT };
 
+// qb fork (Huly QB-1283): a log statement never throws and never waits for memory. A record is built in place and
+// pushed without a throw: a field the record cannot hold (memory exhausted) or format (its operator<< threw, or left its
+// stream failed) CUTS the line there -- no later field is recorded, and the line ends with what cut it
+// (see stringify()) --, and a line the queue cannot take is dropped, counted, and the count written when it can take
+// one again (see GuaranteedLogger). Only the evaluation of a field's own expression -- the caller's code -- can still
+// throw out of a statement.
 class NanoLogLine {
 public:
-    NanoLogLine(LogLevel level, char const *file, char const *function, uint32_t line);
+    NanoLogLine(LogLevel level, char const *file, char const *function, uint32_t line) noexcept;
     ~NanoLogLine() = default;
 
     NanoLogLine(NanoLogLine &&)            = default;
@@ -51,10 +58,22 @@ public:
 
     template <typename T>
     NanoLogLine &
-    operator<<(T const &data) {
-        std::ostringstream os;
-        os << data;
-        *this << os.str();
+    operator<<(T const &data) noexcept {
+        if (m_cut != cut_none)
+            return *this; // cut: its operator<< is not run for a field that would not be recorded
+        try {
+            std::ostringstream os;
+            os << data;
+            if (!os) { // the stream's own verdict: an exception its inserter caught, or a value it could not insert
+                cut(cut_format);
+                return *this;
+            }
+            *this << os.str();
+        } catch (std::bad_alloc const &) {
+            cut(cut_memory);
+        } catch (...) {
+            cut(cut_format);
+        }
         return *this;
     }
 
@@ -70,7 +89,7 @@ public:
     // memchr for char_traits::find; only an array whose last byte is not NUL is searched, bounded by its N bytes.
     template <size_t N>
     NanoLogLine &
-    operator<<(const char (&arg)[N]) {
+    operator<<(const char (&arg)[N]) noexcept {
         static_assert(N > 0, "an array has at least one element");
         size_t length;
         if (arg[N - 1] == '\0') {
@@ -92,7 +111,7 @@ public:
     };
 
     NanoLogLine &
-    operator<<(string_literal_t arg) {
+    operator<<(string_literal_t arg) noexcept {
         append_scalar(arg, tag_literal);
         return *this;
     }
@@ -105,11 +124,23 @@ private:
     static constexpr size_t text_field_overhead = 1 + sizeof(uint32_t);
     static constexpr size_t max_text_field      = std::numeric_limits<uint32_t>::max();
 
-    // Out of line, in nanolog.cpp: the two writers that grow the buffer first, and the decoder.
-    void encode_scalar(void const *value, size_t size, Tag tag);
-    void encode_c_string(char const *arg, size_t length);
-    void resize_buffer_if_needed(size_t additional_bytes);
+    // Out of line, in nanolog.cpp: the two writers that grow the buffer first, and the decoder. qb fork (Huly QB-1283):
+    // the buffer grows -- or the record is cut, memory exhausted -- without a throw.
+    void encode_scalar(void const *value, size_t size, Tag tag) noexcept;
+    void encode_c_string(char const *arg, size_t length) noexcept;
+    bool resize_buffer_if_needed(size_t additional_bytes) noexcept;
     void stringify(std::ostream &os, char *start, char const *const end);
+
+    // qb fork (Huly QB-1283): why the record was cut, which stringify() writes at its end. A cut record takes no field:
+    // its capacity becomes what it holds, so every inline path below goes out of line, where the cut is read.
+    enum Cut : uint8_t { cut_none = 0, cut_memory = 1, cut_format = 2 };
+
+    void
+    cut(Cut why) noexcept {
+        if (m_cut == cut_none)
+            m_cut = why;
+        m_buffer_size = m_bytes_used;
+    }
 
     char *
     cursor() noexcept {
@@ -122,7 +153,7 @@ private:
     // past 4 GiB, written as consecutive fields. An empty text writes no field, as there.
     template <typename Arg>
     void
-    append_scalar(Arg const &arg, Tag tag) {
+    append_scalar(Arg const &arg, Tag tag) noexcept {
         static_assert(std::is_trivially_copyable_v<Arg>, "a scalar field is its bytes");
         if (m_bytes_used + 1 + sizeof(Arg) <= m_buffer_size) [[likely]] {
             char *const b = cursor();
@@ -135,7 +166,7 @@ private:
     }
 
     void
-    append_text(char const *text, size_t length) {
+    append_text(char const *text, size_t length) noexcept {
         if (length == 0)
             return;
         if (length <= max_text_field && m_bytes_used + text_field_overhead + length <= m_buffer_size) [[likely]] {
@@ -154,71 +185,72 @@ private:
     size_t                  m_bytes_used;
     size_t                  m_buffer_size;
     std::unique_ptr<char[]> m_heap_buffer;
-    char                    m_stack_buffer[256 - 2 * sizeof(size_t) - sizeof(decltype(m_heap_buffer)) - 8 /* Reserved */];
+    char                    m_stack_buffer[256 - 2 * sizeof(size_t) - sizeof(decltype(m_heap_buffer)) - 8 /* Reserved */ - 1 /* m_cut */];
+    Cut                     m_cut = cut_none; // qb fork (Huly QB-1283): a byte the stack buffer gave, the record's size unchanged
 };
 
 // The fields the record encodes directly -- the rest go through the ostringstream of the primary template. Inline, so
 // that a field is written in the caller (Huly QB-1004); they were defined in nanolog.cpp, a call per field.
 template <>
 inline NanoLogLine &
-NanoLogLine::operator<< <char>(char const &arg) {
+NanoLogLine::operator<< <char>(char const &arg) noexcept {
     append_scalar(arg, tag_char);
     return *this;
 }
 template <>
 inline NanoLogLine &
-NanoLogLine::operator<< <int32_t>(int32_t const &arg) {
+NanoLogLine::operator<< <int32_t>(int32_t const &arg) noexcept {
     append_scalar(arg, tag_int32);
     return *this;
 }
 template <>
 inline NanoLogLine &
-NanoLogLine::operator<< <uint32_t>(uint32_t const &arg) {
+NanoLogLine::operator<< <uint32_t>(uint32_t const &arg) noexcept {
     append_scalar(arg, tag_uint32);
     return *this;
 }
 template <>
 inline NanoLogLine &
-NanoLogLine::operator<< <int64_t>(int64_t const &arg) {
+NanoLogLine::operator<< <int64_t>(int64_t const &arg) noexcept {
     append_scalar(arg, tag_int64);
     return *this;
 }
 template <>
 inline NanoLogLine &
-NanoLogLine::operator<< <uint64_t>(uint64_t const &arg) {
+NanoLogLine::operator<< <uint64_t>(uint64_t const &arg) noexcept {
     append_scalar(arg, tag_uint64);
     return *this;
 }
 template <>
 inline NanoLogLine &
-NanoLogLine::operator<< <double>(double const &arg) {
+NanoLogLine::operator<< <double>(double const &arg) noexcept {
     append_scalar(arg, tag_double);
     return *this;
 }
 // A C string is copied up to its NUL; a null pointer writes nothing.
 template <>
 inline NanoLogLine &
-NanoLogLine::operator<< <char const *>(char const *const &arg) {
+NanoLogLine::operator<< <char const *>(char const *const &arg) noexcept {
     if (arg != nullptr)
         append_text(arg, std::strlen(arg));
     return *this;
 }
 template <>
 inline NanoLogLine &
-NanoLogLine::operator<< <char *>(char *const &arg) {
+NanoLogLine::operator<< <char *>(char *const &arg) noexcept {
     if (arg != nullptr)
         append_text(arg, std::strlen(arg));
     return *this;
 }
 template <>
 inline NanoLogLine &
-NanoLogLine::operator<< <std::string>(std::string const &arg) {
+NanoLogLine::operator<< <std::string>(std::string const &arg) noexcept {
     append_text(arg.data(), arg.size());
     return *this;
 }
 template <>
 inline NanoLogLine &
-NanoLogLine::operator<< <std::string_view>(std::string_view const &arg) {
+NanoLogLine::operator<< <std::string_view>(std::string_view const &arg) noexcept {
     append_text(arg.data(), arg.size());
     return *this;
 }
@@ -228,12 +260,12 @@ struct NanoLog {
      * Ideally this should have been operator+=
      * Could not get that to compile, so here we are...
      */
-    bool operator==(NanoLogLine &);
+    bool operator==(NanoLogLine &) noexcept; // qb fork (Huly QB-1283): pushes without a throw (see GuaranteedLogger)
 };
 
-void set_log_level(LogLevel level);
+void set_log_level(LogLevel level) noexcept;
 
-bool is_logged(LogLevel level);
+bool is_logged(LogLevel level) noexcept;
 
 /*
  * Non guaranteed logging. Uses a ring buffer to hold log lines.
@@ -255,7 +287,13 @@ struct NonGuaranteedLogger {
  * Provides a guarantee log lines will not be dropped -- qb fork (Huly QB-1207): with exceptions (see initialize()
  * below): a record still being written when its logger is stopped (replaced, or at exit), and those after it, unless
  * a later initialize() takes that logger back; a line logged after the exit drain; and what is queued or unflushed at
- * exit when that drain is skipped.
+ * exit when that drain is skipped. qb fork (Huly QB-1283): and a line logged while the memory of the queue's next
+ * buffer (8 MiB of records and 128 KiB of write flags, allocated when one fills) cannot be had: that line is dropped
+ * and counted -- the push never throws, and never waits for an allocation that failed -- and the next line that can
+ * allocate that buffer writes the count as one of its first lines, at CRIT (a count line dropped in its turn puts its
+ * count back). The queue wedged there: the allocation's std::bad_alloc left it
+ * full for good, and every later push, on any thread, spun for ever. A roll of the log file whose next stream cannot
+ * be allocated keeps writing into the current file, and is tried again at the next line: it ended the program.
  */
 struct GuaranteedLogger {};
 
