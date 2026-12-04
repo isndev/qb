@@ -53,15 +53,18 @@ namespace qb::io::transport {
  * It provides support for identity tracking of remote endpoints, message buffering
  * specific to datagrams, and methods for sending and receiving UDP packets.
  *
- * What a datagram is (Huly QB-1284, round 11): what is appended for ONE destination (`out() << x`, an async object's
- * `publish(x)` / `object << x`) between two SEALS, and it leaves whole or not at all. A seal is every `write()`,
- * whatever it sends or keeps; a `read()` that delivers a datagram -- the answer to it begins a datagram of its own;
- * `setDestination()` to ANOTHER destination (the same one never seals); `publish_to()`, which queues a datagram whole;
- * `close()`; and, for an async object, its end, its `start()` and each iteration of its loop: what it publishes in one
- * iteration is one datagram per destination, never glued to what an earlier iteration left unsealed. An append refused
- * -- past `MaxDatagramSize` or the write-buffer cap -- or whose operand THROWS refuses its WHOLE datagram: everything
- * appended to it since its last seal is removed, and every later append to it is refused (`EMSGSIZE`) until the next
- * seal -- a suffix is never sent alone. The datagrams queued before it are left as they were.
+ * What a datagram is (Huly QB-1284, rounds 11 and 12): what is appended for ONE destination between two SEALS, and
+ * it leaves whole or not at all. A seal is every `write()`, whatever it sends or keeps; a `read()` that delivers a
+ * datagram -- the answer to it begins a datagram of its own; `setDestination()` to ANOTHER destination (the same one
+ * never seals); a `publish_to()` that queues -- a refused one seals nothing --; `close()`; and, for an async object
+ * (`async::output<>` / `async::io<>` over this transport), its end, its `start()`, and the beginning and the end of
+ * each PUBLISH EXPRESSION: there a datagram is what one expression appends -- `*this << a << b << end;`,
+ * `publish(a, b) << c;` -- or one builder held by name during its lifetime, and two statements are two datagrams,
+ * whatever the loop does between them (`async::detail::datagram_builder`). An append refused -- past `MaxDatagramSize`
+ * or the write-buffer cap -- or whose operand THROWS refuses its WHOLE datagram: everything appended to it since its
+ * last seal is removed, and every later append to it is refused (`EMSGSIZE`) until the next seal. The datagrams queued
+ * before it are left as they were. Through this transport alone (`out() << x`, no async object) the caller's `write()`
+ * is the boundary; on an async object a raw `out()` build is sealed by its next publish expression.
  */
 class udp : public stream<io::udp::socket> {
     using base_t = stream<io::udp::socket>;
@@ -287,7 +290,8 @@ public:
          *          WHOLE datagram: everything appended to it since its last seal is removed -- the queue is left as
          *          it was before the datagram began, never with an empty datagram to send (Huly QB-304) --, and
          *          every later append to it is refused with `EMSGSIZE` until the next seal (`write()`, a `read()`
-         *          that delivers, another destination, `publish_to()`, `close()`: the class's doc). A throw is
+         *          that delivers, another destination, a `publish_to()` that queues, `close()`: the class's doc). A
+         *          throw is
          *          rethrown once the datagram is removed. Whatever refused it, nothing else follows from it here: an
          *          async object's own `publish(x)` / `object << x` is what ends the object for the write-buffer cap.
          */
@@ -402,10 +406,6 @@ private:
     static constexpr std::size_t kRefusedDatagram = kNoPendingMessage - 1u;
 
     std::size_t _last_pushed_offset = kNoPendingMessage;
-    /// The iteration of its loop in which the async object of this transport last published (`ev_iteration()`): its
-    /// publish seals the datagram under construction -- or the cut -- of an earlier iteration before it appends
-    /// (`seal_unless_published_in()`, Huly QB-1284, round 11).
-    unsigned int _published_in = 0;
 
     /// Whether a datagram is under construction: its place is remembered AND a record fits there in the queue. The
     /// second half is what holds when the queue was emptied by something that knows nothing of that place -- the
@@ -438,23 +438,11 @@ private:
     }
 
     /// Seals the datagram under construction: it stays queued, complete, and the next append begins another; a cut
-    /// one is refused no more. For the async layer's end and start of an object (`async::detail::output_access`).
+    /// one is refused no more. For the async layer: the end and the start of an object, the beginning and the end of
+    /// each publish expression (`async::detail::output_access`, `async::detail::datagram_builder`).
     void
     seal_datagram() noexcept {
         _last_pushed_offset = kNoPendingMessage;
-    }
-
-    /// An async object's publish in iteration `iteration` of its loop: what an earlier iteration left -- a datagram
-    /// under construction, or its cut -- is sealed before anything is appended (Huly QB-1284, round 11). Under
-    /// backpressure no `write()` comes for many iterations, and every publish to one destination went into the
-    /// last record; and a cut left nothing for a `write()` to seal, so an object with nothing else queued refused
-    /// everything it published. In ONE iteration the datagram goes on: `object << a << b` is one datagram.
-    void
-    seal_unless_published_in(unsigned int const iteration) noexcept {
-        if (_published_in != iteration) {
-            _published_in       = iteration;
-            _last_pushed_offset = kNoPendingMessage;
-        }
     }
 
     /// Whether the record `out()` would begin passes the write-buffer cap: `out()` begins none there, and the async
@@ -468,10 +456,11 @@ private:
     }
 
     /// The output proxy as it stands: what `out()` returns, less the datagram `out()` begins when none is pending -- an
-    /// append through the proxy begins one itself. For the async layer's `publish()`, which returns it for operands it
-    /// REFUSED -- an object that has ended or is ending, a queue at its cap -- (`async::detail::output_access`): the
-    /// record `out()` began there stayed queued with no payload, and left as an empty datagram -- in the dispatch
-    /// that ended the object, or when it was started again (Huly QB-1284, round 9b).
+    /// append through the proxy begins one itself. For the async layer's datagram builder, which appends its operands
+    /// to it and names no `out()` for an operand it refuses -- an object that has ended or is ending, a queue at its
+    /// cap -- (`async::detail::output_access`): the record `out()` began there stayed queued with no payload, and left
+    /// as an empty datagram -- in the dispatch that ended the object, or when it was started again (Huly QB-1284,
+    /// rounds 9b and 12).
     [[nodiscard]] ProxyOut &
     out_as_it_stands() noexcept {
         return _out;
@@ -857,6 +846,14 @@ public:
      *          `EMSGSIZE`, for a datagram cut since its last seal -- every append to it is refused until then -- nor
      *          past the write-buffer cap: no bare record is ever queued, to leave as an empty datagram (Huly QB-1284,
      *          round 11).
+     * @note What `out() << x` appends is ONE datagram until the next seal (the class's doc). Through this transport
+     *       alone, the caller's `write()` is the boundary: a datagram cut is sealed by the next `write()` -- which
+     *       also sends the head of the queue, if one is queued --, by `close()`, a `publish_to()` that queues or
+     *       another destination; setting the same destination again seals nothing. On an async object a raw build is
+     *       sealed by its next publish expression, by a read that delivers, and by its end and its `start()`; a handler
+     *       that throws with one open has it cut in `on(message)` alone (`drop_datagram_on_handler_exception()`), and
+     *       any other handler's leaves at its next seal. Build a datagram through ONE API: a raw build and the publish
+     *       expression after it are two datagrams (Huly QB-1284, round 12).
      */
     auto &
     out() {
@@ -1046,8 +1043,8 @@ public:
      * @param data Pointer to the data to publish.
      * @param size Size of the data in bytes.
      * @return Pointer to the copied data within the output buffer.
-     * @details This is a convenience method that calls `publish_to(_remote_dest, data, size)`.
-     *          The data is added as a new datagram or appended to the current one being built for `_remote_dest`.
+     * @details This is a convenience method that calls `publish_to(_remote_dest, data, size)`: the data is queued as
+     *          a datagram of its own -- one datagram a call --, never appended to the one being built.
      */
     char *
     publish(char const *data, std::size_t size) noexcept {
@@ -1061,7 +1058,9 @@ public:
      * @param size Size of the data in bytes.
      * @return Pointer to the copied data within the output buffer.
      * @details Adds the data as a new datagram in the `_out_buffer`, targeting the specified `to` endpoint.
-     *          A `pushed_message` header is prepended to manage this datagram.
+     *          A `pushed_message` header is prepended to manage this datagram. One that queues is a seal: the datagram
+     *          under construction is complete, and the next append begins another. One that is refused -- past
+     *          `MaxDatagramSize` or the write-buffer cap: `nullptr`, `EMSGSIZE` -- seals nothing (Huly QB-1284).
      */
     char *
     publish_to(udp::identity const &to, char const *data, std::size_t size) noexcept {
@@ -1121,7 +1120,8 @@ public:
      *          for a transport closed while its object is started -- whose watcher is the object's to stop.
      * @note It hides `stream::close()`, which is not virtual: through the base type the queue and the socket are
      *       closed the same, but nothing is sealed -- a datagram cut before stays refused until the next seal (a
-     *       `write()`, a `read()` that delivers, another destination, `publish_to()`) -- and the request stays armed
+     *       `write()`, a `read()` that delivers, another destination, a `publish_to()` that queues) -- and the request
+     *       stays armed
      *       until it fires, for nothing: close the transport through its own type. The socket's own
      *       `transport().close()` closes the descriptor alone and keeps the queue, whose datagrams leave once the
      *       socket is opened again -- the record under construction with them.

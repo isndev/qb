@@ -50,6 +50,9 @@ qb_add_test(MODULE qb-core TIER system NAME core-park-wake   SOURCES engine/core
 # died with (Huly QB-1270): an engine never waits for it, a core that lives on keeps it until the peer closes, a core
 # that stops closes it before join() returns, and a destructor's close in a stopped core leaves nothing behind.
 qb_add_test(MODULE qb-core TIER system NAME actor-close-after-peer SOURCES engine/actor-close-after-peer.cpp DEPENDS ${PROJECT_NAME})
+# actor-udp-datagrams pins what a datagram is for an actor that is a UDP object (Huly QB-1284): the events one pass of
+# its core delivers -- one iteration of its loop -- publish one datagram each, and one message too long is refused alone.
+qb_add_test(MODULE qb-core TIER system NAME actor-udp-datagrams SOURCES engine/actor-udp-datagrams.cpp DEPENDS ${PROJECT_NAME})
 # engine-io-smoke drives the LOGGING BACKEND itself -- it points the global logger at a throwaway
 # temp path with qb::io::log::init() and reads the rolled files back. That namespace, and nanolog
 # behind it, only exist when QB_WITH_LOGGING is ON, and the test uses them unguarded, so with

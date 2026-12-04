@@ -966,11 +966,15 @@ pipe<char> &pipe<char>::put<pipe<char>>(pipe<char> const &rhs);
 
 /**
  * @brief Stream output operator for pipe<char>
+ * @details The pipe is a DEDUCED parameter constrained to `pipe<char>`, so no implicit conversion reaches it: a
+ *          parameter of type `pipe<char> const &` was a candidate for every argument the compiler took for
+ *          convertible to a pipe -- MSVC takes nlohmann's `qb::json` for one --, and `object << j` on an async io
+ *          object was ambiguous there (C2666) with the object's own `operator<<` (Huly QB-1284, round 12).
  */
-template <typename stream>
-requires(!std::is_same_v<stream, qb::allocator::pipe<char>>)
+template <typename stream, typename Pipe>
+requires(std::is_same_v<Pipe, qb::allocator::pipe<char>> && !std::is_same_v<stream, qb::allocator::pipe<char>>)
 stream &
-operator<<(stream &os, qb::allocator::pipe<char> const &p) {
+operator<<(stream &os, Pipe const &p) {
     os << std::string_view(p.begin(), p.size());
     return os;
 }

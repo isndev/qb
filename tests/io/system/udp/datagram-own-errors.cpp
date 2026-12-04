@@ -43,7 +43,11 @@
  *     that no longer described the queue; what was published in a later iteration, after a restart, or in answer to
  *     a later datagram of the same peer went into a datagram begun before; and a stopped write-only object wrote what
  *     was published to it. A datagram is now what is appended for one destination between two seals, whole or not at
- *     all.
+ *     all;
+ *   - and the seal of an async object was its loop's iteration: every message one iteration published to a destination
+ *     was ONE datagram, and one bad message -- too long, refused for the cap, a json that threw -- took every other
+ *     message of the iteration with it, in silence, an `event::eos` handed for nothing; a chained operand passed no
+ *     admission. A datagram of an async object is now what ONE publish expression appends.
  *
  * Each case is red on the tree before the fix, at its own assertion, or held by a mutant of the fix -- on the platforms
  * its comment names: a connected socket's empty destination is Linux's and macOS's (both measured -- Winsock sent it
@@ -101,6 +105,7 @@
 
 #include <qb/io/async.h>
 #include <qb/io/async/udp/server.h>
+#include <qb/io/protocol/text.h>
 #include <qb/io/stream.h>
 #include <qb/io/system/sys__socket.h>
 #include <qb/io/transport/udp.h>
@@ -233,10 +238,12 @@ burst_word(int i) {
 /// An async UDP server that records what it is handed and how it ends; it answers its sender "pong" to "reply", 4096
 /// octets to "big", 1024 to "big1k", three datagrams -- "one", "two", "six" -- to "three", and `kBurst` of them to
 /// "burst"; to "leave" it disconnects, THEN publishes "late" -- which its publish refuses. Through its own publish
-/// (`*this << x`, never `publish_to()`): "answer" to "answer"; to "throw", "HDR:" and then it throws; to "too-long",
-/// examples/02-io/04-udp.cpp's answer -- "Response to: ", the text, "\n" -- with a text past `MaxDatagramSize`; to
-/// "past-cap", "HDR:" and a body of 64 octets (the case sets a cap the body passes). It counts the writes the async
-/// layer makes (a pass that spins on its queue counts one a pass) and the `event::eos` it is handed.
+/// (`*this << x`, never `publish_to()`): "answer" to "answer"; to "throw-published", "HDR:" in a statement of its
+/// own, and then it throws; to "too-long", examples/02-io/04-udp.cpp's answer -- "Response to: ", the text, "\n" --
+/// with a text past `MaxDatagramSize`; to "past-cap", "HDR:" and a body of 64 octets (the case sets a cap the body
+/// passes). Through the RAW transport (`out() << x`): to "throw", "HDR:" and then it throws. To "throw-early" it throws
+/// before it publishes anything. It counts the writes the async layer makes (a pass that spins on its queue counts one
+/// a pass) and the `event::eos` it is handed.
 class Server : public qb::io::async::udp::server<Server> {
 public:
     using Protocol = WholeDatagram<Server>;
@@ -262,6 +269,12 @@ public:
     watching() const noexcept {
         return this->_async_event.is_active();
     }
+    /// Feeds the watcher a readability, as the loop does when the system reports one: dispatched in the iteration
+    /// that feeds it, from a watcher of that iteration.
+    void
+    feed_readability() noexcept {
+        this->_async_event.feed_event(EV_READ);
+    }
     void
     on(Protocol::message &&msg) {
         received.push_back(std::move(msg.payload));
@@ -283,9 +296,14 @@ public:
         } else if (asked == "answer")
             *this << std::string_view("answer");
         else if (asked == "throw") {
-            *this << std::string_view("HDR:");
+            this->out() << std::string_view("HDR:"); // a raw build, left open
             throw std::runtime_error("the handler threw after it began its answer");
-        } else if (asked == "too-long")
+        } else if (asked == "throw-published") {
+            *this << std::string_view("HDR:"); // a datagram of its own, complete at the end of the statement
+            throw std::runtime_error("the handler threw after it published");
+        } else if (asked == "throw-early")
+            throw std::runtime_error("the handler threw before it published anything");
+        else if (asked == "too-long")
             *this << std::string_view("Response to: ") << std::string(qb::io::udp::socket::MaxDatagramSize, 't') << std::string_view("\n");
         else if (asked == "past-cap")
             *this << std::string_view("HDR:") << std::string(64, 'B');
@@ -298,6 +316,27 @@ public:
     on(qb::io::async::event::disconnected &&event) {
         ++disconnected_events;
         disconnect_reason = event.reason;
+    }
+};
+
+/// The server of examples/02-io/04-udp.cpp: lines (`qb::protocol::text::command`), each answered `*this << "Response
+/// to: " << text << Protocol::end` -- one datagram a line, two lines of one request two answers. It counts the
+/// `event::eos` it is handed.
+class TextServer : public qb::io::async::udp::server<TextServer> {
+public:
+    using Protocol = qb::protocol::text::command<TextServer>;
+
+    std::size_t lines      = 0;
+    std::size_t eos_events = 0;
+
+    void
+    on(Protocol::message &&msg) {
+        ++lines;
+        *this << "Response to: " << msg.text << Protocol::end;
+    }
+    void
+    on(qb::io::async::event::eos &&) {
+        ++eos_events;
     }
 };
 
@@ -820,32 +859,41 @@ a_datagram_its_queue_has_no_room_for_ends_the_object(Object &object, qb::io::tra
     EXPECT_EQ(object.disconnected_events, 1u) << "the object ended again";
 }
 
-/// The same refusal for a datagram that is ALREADY under construction, and in the middle of one publish: it cuts the
-/// WHOLE datagram, and the object ends. `object << "abc"` begins a datagram; the next operand, in the same iteration,
-/// would grow it past the cap: refused, the object ends, and nothing of the datagram is left -- round 10 kept "abc",
-/// which left at the restart, a datagram cut short (round 11: changed, deliberately). Started again, the object sends
-/// what it publishes then alone: round 10 kept the place of "abc" across the end and the start, and "hello" went into
-/// it -- the peer read "abchello" (review 9, m1, sequence 1: red on round 10 at that line). And `publish(a, b, c)`
-/// whose `b` the queue has no room for: nothing of it -- round 10 sent "ab" at the restart --, and `c` is never
-/// appended behind the refusal (the fold stops there: a fold that went on would read `c`'s refusal, the cut's, and not
-/// end the object -- mutants U105 and U106). `publish` is the async base's (`Base`): a datagram object has the
-/// transport's too. `object` is started, its destination `peer`.
+/// The same refusal for a datagram that is ALREADY under construction, in the middle of one expression: it cuts the
+/// WHOLE datagram, and the object ends. `object << "abc" << more`: `more` would grow the datagram past the cap --
+/// refused, the object ends, and nothing of the datagram is left; round 10 kept "abc", which left at the restart, a
+/// datagram cut short. Started again, the object sends what it publishes then alone: round 10 kept the place of "abc"
+/// across the end and the start, and "hello" went into it -- the peer read "abchello" (review 9, m1, sequence 1: red on
+/// round 10 at that line). And `publish(a, b, c)` whose `b` the queue has no room for: nothing of it -- round 10 sent
+/// "ab" at the restart --, and `c` is refused behind the refusal (the builder's admission: a refusal of this builder
+/// refuses the rest; one that went on would read `c`'s refusal, the cut's, and not end the object -- mutant U105).
+/// Round 11 cut "abc" built
+/// in a statement of its own, one iteration being one datagram; since round 12 a datagram is ONE publish expression:
+/// `object << "abc";` is complete at the end of its statement, the refusal of `object << more;` cuts its own datagram
+/// alone and ends the object, and "abc" leaves at the restart, alone, before "hello" (changed deliberately: round 11
+/// cut it). `publish` is the async base's (`Base`): a datagram object has the transport's too. `object` is started,
+/// its destination `peer`.
 template <typename Object, typename Base>
 void
 an_operand_past_the_cap_ends_the_object_and_cuts_its_whole_datagram(Object &object, qb::io::transport::udp &peer) {
-    const std::size_t one = queued_size_of(8);
+    const std::size_t one = queued_size_of(8), cap = object.max_write_buffer_size();
     ASSERT_NE(one, 0u);
     const std::string more(16, 'y'); // with what the datagram holds, past one record of eight octets
     using qb::io::async::event::disconnect_reason;
-    const auto ended_then_restarted_sends_what_follows = [&](std::size_t ends) {
+    const auto ended_then_restarted_sends_what_follows = [&](std::size_t ends, std::string_view kept) {
         EXPECT_FALSE(object.is_connected()) << "the queue had no room for the operand, and the publish did not end the object";
         ASSERT_TRUE(pump_until([&] { return object.disconnected_events >= ends; }, 1000ms)) << "the object never ended";
         EXPECT_EQ(object.disconnection_reason(), static_cast<int>(disconnect_reason::buffer_overflow));
         EXPECT_EQ(datagram_within(peer, 200ms), "<nothing>") << "a datagram left as the object ended";
         ASSERT_NO_FATAL_FAILURE(open_again(object));
         object.start();
-        object << std::string_view("hello"); // in the iteration of the start: only the end and the start seal before it
+        // An expression of its own, which seals at its beginning -- as the end and the start sealed before it: what
+        // the refusal left is nothing (the cut) or a complete datagram (`kept`), and "hello" is never glued to it.
+        object << std::string_view("hello");
         static_cast<void>(pump_until([&] { return object.pendingWrite() == 0u; }, 2000ms));
+        if (!kept.empty()) {
+            EXPECT_EQ(datagram_within(peer, 1000ms), kept) << "the datagram complete before the refusal, at the restart";
+        }
         EXPECT_EQ(datagram_within(peer, 1000ms), "hello")
             << "the datagram published at the restart is not alone: something of the one the cap cut went with it";
         pump_for(300ms);
@@ -853,34 +901,51 @@ an_operand_past_the_cap_ends_the_object_and_cuts_its_whole_datagram(Object &obje
     };
 
     object.set_max_write_buffer_size(one + 8);
-    object << std::string_view("abc");
-    ASSERT_EQ(object.pendingWrite(), one) << "a datagram of three octets takes the room of one of eight";
-    object << more;
+    object << std::string_view("abc") << more;
     EXPECT_EQ(object.pendingWrite(), 0u) << "the operand past the cap left what its datagram held queued: a datagram cut short";
-    ASSERT_NO_FATAL_FAILURE(ended_then_restarted_sends_what_follows(1));
+    ASSERT_NO_FATAL_FAILURE(ended_then_restarted_sends_what_follows(1, {}));
     ASSERT_EQ(object.disconnected_events, 1u);
 
     static_cast<Base &>(object).publish(std::string_view("ab"), more, std::string_view("cd"));
     EXPECT_EQ(object.pendingWrite(), 0u) << "the queue holds something of the publish whose operand passed the cap";
-    ASSERT_NO_FATAL_FAILURE(ended_then_restarted_sends_what_follows(2));
-    EXPECT_EQ(object.disconnected_events, 2u);
+    ASSERT_NO_FATAL_FAILURE(ended_then_restarted_sends_what_follows(2, {}));
+    ASSERT_EQ(object.disconnected_events, 2u);
+
+    object << std::string_view("abc"); // complete at the end of its statement
+    ASSERT_EQ(object.pendingWrite(), one) << "a datagram of three octets takes the room of one of eight";
+    object << more; // a datagram of its own: refused for the cap, cut alone
+    EXPECT_EQ(object.pendingWrite(), one) << "the refusal of a statement cut the datagram an earlier statement completed";
+    object.set_max_write_buffer_size(cap); // room again, at the restart, for "hello" behind "abc"
+    ASSERT_NO_FATAL_FAILURE(ended_then_restarted_sends_what_follows(3, "abc"));
+    EXPECT_EQ(object.disconnected_events, 3u);
     EXPECT_EQ(object.dropped_writes(), 0u);
 }
 
-/// A datagram is what ONE iteration of the loop publishes for one destination, and it leaves whole or not at all (Huly
-/// QB-1284, round 11). In one iteration two publishes are one datagram -- `object << "a"; object << "b"` reads "ab"
-/// (the stretch kept: a control, mutant U133 -- a publish that seals whatever its iteration). `publish("head-",
-/// <MaxDatagramSize octets>, "-tail")` cuts its WHOLE datagram: nothing of it leaves -- round 10 sent "head--tail", a
-/// datagram with a hole in it (review 9, m2, sequence 1: red on round 10) -- and nothing is asked of the loop, though
-/// "head-" was taken before the cut (mutants U127, U128: what was taken, not what is queued); the object goes on. In
-/// the same iteration what is published after the cut is refused -- the suffix of a datagram is never sent alone
-/// (mutant U125) --, and `publish()` with no operand begins no record for it and asks nothing (U126; U140, U141). The
-/// next iteration seals the cut: what it publishes leaves whole, through `publish(x)` and through `publish() << x`
-/// (the amendment's first witness: mutants U132 -- no iteration seals --, U134, U135). `object` is started, its
-/// destination `peer`, and it watches writability no more; `publish` is the async base's (`Base`).
+/// What `object` sends `peer` once its queue has drained: `expected`, in order, and nothing after them.
+template <typename Object>
+void
+drains_to(Object &object, qb::io::transport::udp &peer, std::vector<std::string> const &expected, char const *what) {
+    EXPECT_TRUE(pump_until([&] { return object.pendingWrite() == 0u || object.disconnected_events > 0; })) << what;
+    for (auto const &datagram : expected)
+        EXPECT_EQ(datagram_within(peer, 1000ms), datagram) << what;
+    EXPECT_EQ(datagram_within(peer, 200ms), "<nothing>") << what << ": a datagram followed";
+}
+
+/// A datagram of an async object is what ONE publish expression appends, and it leaves whole or not at all (Huly
+/// QB-1284, round 12, decision E). Two statements are two datagrams, in one iteration with nothing between them --
+/// round 11 read ONE, "ab" (its iteration rule: this control changed deliberately) --, and one expression is one:
+/// `object << "a" << "b"`, `publish("c", "d")`, `publish() << "e" << "f"`. An expression begins and ends with a seal:
+/// a raw build after a statement is a datagram of its own (mutant U144), and so is the statement after a raw build
+/// (U143) -- round 11 glued the three, "xab", in one iteration. `publish("head-", <MaxDatagramSize octets>, "-tail")`
+/// cuts its WHOLE datagram: nothing of it leaves -- round 10 sent "head--tail" (review 9, m2, sequence 1) -- and
+/// nothing is asked of the loop, though "head-" was taken before the cut (mutants U107, U127: what was taken, not what
+/// is queued); the object goes on; `object << <too long> << "y"`, cut at its first operand, the same. The statement
+/// after a cut is a datagram of its own and leaves, and `publish()` alone queues an EMPTY datagram (round 10's
+/// contract; mutant U87) -- round 11 refused both in the cut's iteration (changed deliberately). `object` is started,
+/// its destination `peer`, and it watches writability no more; `publish` is the async base's (`Base`).
 template <typename Object, typename Base>
 void
-a_datagram_is_what_one_iteration_publishes_whole_or_not_at_all(Object &object, qb::io::transport::udp &peer) {
+a_datagram_is_one_publish_expression_whole_or_not_at_all(Object &object, qb::io::transport::udp &peer) {
     const std::string too_long(qb::io::udp::socket::MaxDatagramSize, 'x'); // with "head-", past MaxDatagramSize
     const auto        idle = [&] {
         return pump_until([&] { return !object.is_writing(); }, 2000ms);
@@ -889,10 +954,22 @@ a_datagram_is_what_one_iteration_publishes_whole_or_not_at_all(Object &object, q
 
     object << std::string_view("a");
     object << std::string_view("b");
-    EXPECT_EQ(object.pendingWrite(), queued_size_of(2)) << "two publishes of one iteration are not one datagram";
-    EXPECT_TRUE(pump_until([&] { return object.pendingWrite() == 0u || object.disconnected_events > 0; }));
-    EXPECT_EQ(datagram_within(peer, 1000ms), "ab") << "two publishes of one iteration";
-    EXPECT_EQ(datagram_within(peer, 200ms), "<nothing>") << "a datagram followed the one of the iteration";
+    EXPECT_EQ(object.pendingWrite(), 2 * queued_size_of(1)) << "two statements of one iteration are one datagram";
+    drains_to(object, peer, {"a", "b"}, "two statements");
+    ASSERT_TRUE(idle());
+
+    object << std::string_view("a") << std::string_view("b");
+    static_cast<Base &>(object).publish(std::string_view("c"), std::string_view("d"));
+    static_cast<Base &>(object).publish() << std::string_view("e") << std::string_view("f");
+    EXPECT_EQ(object.pendingWrite(), 3 * queued_size_of(2)) << "an expression is not one datagram";
+    drains_to(object, peer, {"ab", "cd", "ef"}, "three expressions");
+    ASSERT_TRUE(idle());
+
+    object << std::string_view("x");
+    object.out() << std::string_view("a"); // a raw build after a statement
+    object << std::string_view("b");       // a statement after a raw build
+    EXPECT_EQ(object.pendingWrite(), 3 * queued_size_of(1)) << "an expression and a raw build share a datagram";
+    drains_to(object, peer, {"x", "a", "b"}, "a statement, a raw build, a statement");
     ASSERT_TRUE(idle());
 
     const std::size_t writes = object.writes, eos = object.eos_events;
@@ -900,35 +977,30 @@ a_datagram_is_what_one_iteration_publishes_whole_or_not_at_all(Object &object, q
     EXPECT_EQ(object.pendingWrite(), 0u) << "the datagram an operand past MaxDatagramSize belonged to stayed queued";
     EXPECT_FALSE(object.is_writing()) << "a publish whose datagram was cut watched writability for nothing";
     EXPECT_TRUE(object.is_connected()) << "past MaxDatagramSize: the object ended for one datagram's refusal";
-    object << std::string_view("tail");
-    EXPECT_EQ(object.pendingWrite(), 0u) << "what was published after the cut, in its iteration, began a datagram of its own";
-    static_cast<void>(static_cast<Base &>(object).publish());
-    EXPECT_EQ(object.pendingWrite(), 0u) << "publish() with no operand began a record for a datagram that was cut";
-    EXPECT_FALSE(object.is_writing()) << "publish() with no operand watched writability for a datagram that was cut";
-    pump_for(100ms);
-    EXPECT_EQ(object.writes, writes) << "a write pass ran for publishes that queued nothing";
-    EXPECT_EQ(object.eos_events, eos) << "an eos was handed for publishes that queued nothing";
-    EXPECT_EQ(datagram_within(peer, 200ms), "<nothing>") << "something of the datagram that was cut left";
-    ASSERT_EQ(object.disconnected_events, 0u);
-
-    static_cast<Base &>(object).publish() << std::string_view("ok"); // a later iteration: the cut is sealed
-    EXPECT_EQ(object.pendingWrite(), queued_size_of(2)) << "what a later iteration publishes is refused by an earlier one's cut";
-    EXPECT_TRUE(pump_until([&] { return object.pendingWrite() == 0u || object.disconnected_events > 0; }));
-    EXPECT_EQ(datagram_within(peer, 1000ms), "ok") << "the datagram published in the iteration after the cut";
-    EXPECT_EQ(datagram_within(peer, 200ms), "<nothing>");
-    ASSERT_TRUE(idle());
-
     object << std::string(qb::io::udp::socket::MaxDatagramSize + 1u, 'x') << std::string_view("y"); // cut at its first
     EXPECT_EQ(object.pendingWrite(), 0u) << "the operand after a datagram cut at its first began one of its own";
-    pump_for(50ms);
-    object << std::string_view("fine"); // a later iteration again, through publish(x)
-    EXPECT_EQ(object.pendingWrite(), queued_size_of(4)) << "what a later iteration publishes is refused by an earlier one's cut";
-    EXPECT_TRUE(pump_until([&] { return object.pendingWrite() == 0u || object.disconnected_events > 0; }));
-    EXPECT_EQ(datagram_within(peer, 1000ms), "fine");
-    EXPECT_EQ(datagram_within(peer, 200ms), "<nothing>");
+    EXPECT_FALSE(object.is_writing()) << "an expression whose datagram was cut watched writability for nothing";
+    pump_for(100ms);
+    EXPECT_EQ(object.writes, writes) << "a write pass ran for expressions that queued nothing";
+    EXPECT_EQ(object.eos_events, eos) << "an eos was handed for expressions that queued nothing";
+    EXPECT_EQ(datagram_within(peer, 200ms), "<nothing>") << "something of a datagram that was cut left";
+    ASSERT_EQ(object.disconnected_events, 0u);
+
+    static_cast<Base &>(object).publish(std::string_view("head-"), too_long);
+    object << std::string_view("tail");                       // the statement after a cut, in its iteration
+    static_cast<void>(static_cast<Base &>(object).publish()); // alone: an empty datagram
+    EXPECT_EQ(object.pendingWrite(), queued_size_of(4) + queued_size_of(0)) << "the statements after a cut, in its iteration, were refused";
+    drains_to(object, peer, {"tail", ""}, "the statements after a cut");
     EXPECT_EQ(object.dropped_writes(), 0u);
     EXPECT_EQ(object.disconnected_events, 0u);
 }
+
+/// How the json that throws is published (`a_json_that_throws_cuts_the_datagram_it_was_appended_to()`).
+enum class json_shape {
+    alone,          ///< `object << j`, nothing under construction
+    after_operands, ///< `object << "ab" << j`, "ab" under construction in the same expression
+    in_publish,     ///< `publish("ab", j)`: the throw out of the builder's construction
+};
 
 /// What qb's own `qb::json` put throws part-way -- a member whose string is no UTF-8: `{"k":` written, then `dump()`
 /// throws (nlohmann's type_error 316) -- cuts the datagram it was appended to, and the exception propagates (review 9,
@@ -936,48 +1008,61 @@ a_datagram_is_what_one_iteration_publishes_whole_or_not_at_all(Object &object, q
 /// datagram was sent, then those octets read as a record -- the object spun on them, or ended (red on round 10:
 /// `pendingWrite()` 141). (b) With "ab" under construction the record said 144 octets where 143 were queued: "ab" was
 /// sent, the queue's beginning moved past its end, and the next write read its record from there (red on round 10 at
-/// its first assertion). Now nothing of either leaves, the object goes on, and the next iteration's publish leaves
-/// alone (mutant U124: a throw that cuts nothing). Each shape on an object of its own -- the first one's leftovers
-/// broke the object the second ran on, on round 10 (`begun`). `object` is started, its destination `peer`; the json
-/// is published through the async base's `publish()` (`Base`), which `object << j` calls: MSVC 19.51 reads `object
-/// << j` as ambiguous with pipe.h's `operator<<(stream &, const pipe<char> &)`, a json converting to anything.
+/// its first assertion). Now nothing of either leaves, the object goes on, nothing is asked of its loop -- round 11
+/// built (b) in two statements, and the first one's writability ran a write pass over the cut (changed: one expression
+/// since round 12) --, and the next publish leaves alone (mutant U124: a throw that cuts nothing). (c) The same throw
+/// out of `publish("ab", j)`, the builder's construction: the datagram is cut AND sealed -- a raw build after it is
+/// taken (round 11 refused it until the next seal; mutant U146). Each shape on an object of its own -- the first one's
+/// leftovers broke the object the second ran on, on round 10. `object` is started, its destination `peer`. The json is
+/// published as `object << j` (Huly QB-1284 round 12, P1: MSVC 19.51 read it as ambiguous with pipe.h's free
+/// `operator<<(stream &, const pipe<char> &)` -- error C2666 --, a json being, for it, convertible to a pipe; round 11
+/// published through `Base::publish()` to compile there); `publish` is the async base's (`Base`).
 template <typename Object, typename Base>
 void
-a_json_that_throws_cuts_the_datagram_it_was_appended_to(Object &object, qb::io::transport::udp &peer, const bool begun) {
+a_json_that_throws_cuts_the_datagram_it_was_appended_to(Object &object, qb::io::transport::udp &peer, const json_shape shape) {
     qb::json no_utf8;
     no_utf8["k"] = std::string("\xff");
     ASSERT_TRUE(pump_until([&] { return !object.is_writing(); }, 2000ms)) << "the object watches writability with nothing queued";
     const std::size_t writes = object.writes;
-    if (begun) {
-        object << std::string_view("ab");
-        ASSERT_EQ(object.pendingWrite(), queued_size_of(2));
+    if (shape == json_shape::alone) {
+        EXPECT_THROW(object << no_utf8, qb::json::exception) << "the json put did not throw: the case proves nothing";
+    } else if (shape == json_shape::after_operands) {
+        EXPECT_THROW(object << std::string_view("ab") << no_utf8, qb::json::exception) << "the json put did not throw";
+    } else {
+        EXPECT_THROW(static_cast<Base &>(object).publish(std::string_view("ab"), no_utf8), qb::json::exception) << "the json put did not throw";
     }
-    EXPECT_THROW(static_cast<Base &>(object).publish(no_utf8), qb::json::exception) << "the json put did not throw: the case proves nothing";
     EXPECT_EQ(object.pendingWrite(), 0u) << "the put that threw left octets queued";
     EXPECT_TRUE(object.is_connected());
+    if (shape == json_shape::in_publish) {
+        object.out() << std::string_view("x"); // a raw build after the builder that unwound
+        EXPECT_EQ(object.pendingWrite(), queued_size_of(1)) << "the builder that unwound left its datagram unsealed: the raw build was refused";
+    }
     pump_for(100ms);
     EXPECT_EQ(datagram_within(peer, 200ms), "<nothing>") << "something left for the datagram the throw cut";
-    EXPECT_EQ(object.writes, begun ? writes + 1u : writes) << "a write pass ran over what the throw left";
+    EXPECT_EQ(object.writes, writes) << "a write pass ran for an expression the throw cut";
     EXPECT_EQ(object.dropped_writes(), 0u);
     ASSERT_EQ(object.disconnected_events, 0u) << "the object ended on what the throw left";
-    object << std::string_view("ok"); // a later iteration
-    EXPECT_TRUE(pump_until([&] { return object.pendingWrite() == 0u || object.disconnected_events > 0; }));
-    EXPECT_EQ(datagram_within(peer, 1000ms), "ok") << "the datagram published after the throw";
-    EXPECT_EQ(datagram_within(peer, 200ms), "<nothing>") << "a datagram followed it";
+    object << std::string_view("ok");
+    if (shape == json_shape::in_publish)
+        drains_to(object, peer, {"x", "ok"}, "the raw build, then the statement after the throw");
+    else
+        drains_to(object, peer, {"ok"}, "the statement after the throw");
     EXPECT_EQ(object.disconnected_events, 0u);
 }
 
 /// A datagram built before its object ENDS is sealed with the end, and one built before it STARTS with the start: what
-/// follows begins a datagram of its own (Huly QB-1284, round 11; review 9, m1). The end: "abc" published, the object
-/// ended, then -- in the same iteration, through the raw transport: no publish to seal -- "def" appended and written.
-/// The start: a stopped object publishes "abc", is started, and `publish() << "def"` in the same iteration. Both read
-/// "abcdef" on round 10 (red there); mutants U118 to U121. `object` is started, its destination `peer`; `publish` is
-/// the async base's (`Base`).
-template <typename Object, typename Base>
+/// follows begins a datagram of its own (Huly QB-1284, round 11; review 9, m1). Through the RAW transport (`out() <<
+/// x`) on both sides: a publish expression seals at its beginning and at its end (round 12), and would hide the seal
+/// of the end or of the start between two of them -- round 11 published "abc" and the start's "def", sealed by the
+/// iteration's stamp then; changed to raw builds deliberately. The end: "abc" built, the object ended, then -- in the
+/// same iteration -- "def" built and written. The start: a stopped object builds "abc", is started, and builds "def"
+/// in the same iteration. Both read "abcdef" on round 10 (red there); mutants U118 to U121. `object` is started, its
+/// destination `peer`.
+template <typename Object>
 void
 a_datagram_built_before_its_object_ends_or_starts_is_sealed_there(Object &object, qb::io::transport::udp &peer) {
     ASSERT_TRUE(pump_until([&] { return !object.is_writing(); }, 2000ms)) << "the object watches writability with nothing queued";
-    object << std::string_view("abc");
+    object.out() << std::string_view("abc");
     object.end_now();
     ASSERT_EQ(object.disconnected_events, 1u);
     ASSERT_NO_FATAL_FAILURE(open_again(object));
@@ -992,10 +1077,10 @@ a_datagram_built_before_its_object_ends_or_starts_is_sealed_there(Object &object
     object.start();
     ASSERT_TRUE(pump_until([&] { return !object.is_writing(); }, 2000ms));
     object.stop();
-    object << std::string_view("abc");
+    object.out() << std::string_view("abc");
     object.start();
-    static_cast<Base &>(object).publish() << std::string_view("def"); // the iteration of the start
-    EXPECT_EQ(object.pendingWrite(), 2 * queued_size_of(3)) << "what was published after the start went into the datagram begun before it";
+    object.out() << std::string_view("def"); // the iteration of the start
+    EXPECT_EQ(object.pendingWrite(), 2 * queued_size_of(3)) << "what was built after the start went into the datagram begun before it";
     EXPECT_TRUE(pump_until([&] { return object.pendingWrite() == 0u || object.disconnected_events > 1; }));
     EXPECT_EQ(datagram_within(peer, 1000ms), "abc") << "the datagram built before the start";
     EXPECT_EQ(datagram_within(peer, 1000ms), "def") << "the datagram published after the start";
@@ -1034,6 +1119,172 @@ a_publish_with_no_operand_at_the_caps_edge_ends_the_object(Object &object, qb::i
     pump_for(300ms);
     EXPECT_EQ(datagram_within(peer, 200ms), "<nothing>") << "a datagram followed it: the record publish() began";
     EXPECT_EQ(object.disconnected_events, 1u);
+}
+
+/// Review 10, M1, sequence 1: 700 statements `object << <100 octets>` in ONE iteration -- an actor's events of one core
+/// pass, a loop in a handler -- are 700 datagrams of 100 octets (Huly QB-1284, round 12, decision E). Round 11 made
+/// them ONE datagram, its iteration's: the 656th passed `MaxDatagramSize` and cut the 655 before it, the sentinel
+/// refused the 44 after -- the peer read NOTHING, nothing counted, the object connected, and an `event::eos` was handed
+/// for a queue nothing had left (red on round 11). Round 10 (1d30c620a) sent ONE datagram of 65 500 octets, messages 1
+/// to 655 glued, and refused the 45 after it one by one. The peer reads while the loop writes -- one datagram a pass
+/// --, so that its socket's buffer drops none. `object` is started, its destination `peer`, and it watches writability
+/// no more.
+template <typename Object>
+void
+seven_hundred_statements_are_seven_hundred_datagrams(Object &object, qb::io::transport::udp &peer) {
+    constexpr std::size_t kMessages = 700;
+    ASSERT_TRUE(pump_until([&] { return !object.is_writing(); }, 2000ms)) << "the object watches writability with nothing queued";
+    const std::size_t writes = object.writes, eos = object.eos_events;
+    const std::string message(100, 'm');
+    for (std::size_t i = 0; i < kMessages; ++i)
+        object << message;
+    EXPECT_EQ(object.pendingWrite(), kMessages * queued_size_of(message.size())) << "700 statements are not 700 datagrams";
+    EXPECT_TRUE(object.is_connected());
+    std::size_t whole = 0, other = 0;
+    const auto  deadline = steady::now() + 20s;
+    while (steady::now() < deadline && (object.pendingWrite() != 0u || whole + other < kMessages)) {
+        qb::io::async::run(EVRUN_NOWAIT);
+        while (qb::io::socket::handle_read_ready(peer.transport().native_handle(), 1ms) > 0) {
+            const int got = peer.read();
+            if (got == static_cast<int>(message.size()) && std::string_view(peer.in().begin(), peer.pendingRead()) == message)
+                ++whole;
+            else
+                ++other;
+            peer.in().reset();
+        }
+        if (object.disconnected_events > 0)
+            break;
+    }
+    EXPECT_EQ(whole, kMessages) << "the datagrams of 100 octets the peer read";
+    EXPECT_EQ(other, 0u) << "the peer read datagrams that were not one message each";
+    pump_for(50ms);
+    EXPECT_EQ(datagram_within(peer, 200ms), "<nothing>");
+    EXPECT_EQ(object.writes, writes + kMessages) << "not one write a datagram";
+    EXPECT_EQ(object.eos_events, eos + 1u) << "one eos, for the queue the 700 datagrams emptied";
+    EXPECT_EQ(object.dropped_writes(), 0u);
+    EXPECT_EQ(object.disconnected_events, 0u);
+}
+
+/// What an exception unwinds leaves nothing (Huly QB-1284, round 12): `object << "ab" << f()` with `f()` throwing --
+/// "ab" appended, then the operand's evaluation throws, and the expression's datagram is cut as it unwinds -- and a
+/// builder held by name, `auto &&d = publish(); d << "cd"; d << "ef";`, whose scope a throw ends: nothing of either
+/// leaves, nothing is asked of the loop (round 11 kept both, which left at the next write pass: red there; mutant
+/// U145, an end by unwinding that cuts nothing). The same builder whose scope ends well is ONE datagram, "ghij". Last,
+/// an expression that throws AFTER an operand refused for the write-buffer cap still ends the object -- the cap ends it
+/// for every operand (round 11 ended it at the refusal itself: green there; mutant U150, an end by unwinding that ends
+/// nothing). `object` is started, its destination `peer`; `publish` is the async base's (`Base`).
+template <typename Object, typename Base>
+void
+an_expression_that_unwinds_leaves_nothing(Object &object, qb::io::transport::udp &peer) {
+    const auto throws = []() -> std::string_view {
+        throw std::runtime_error("an operand's evaluation threw");
+    };
+    ASSERT_TRUE(pump_until([&] { return !object.is_writing(); }, 2000ms)) << "the object watches writability with nothing queued";
+    const std::size_t writes = object.writes;
+    EXPECT_THROW(object << std::string_view("ab") << throws(), std::runtime_error);
+    EXPECT_EQ(object.pendingWrite(), 0u) << "the expression an exception unwound left what it had appended";
+    EXPECT_THROW(
+        [&] {
+            auto &&datagram = static_cast<Base &>(object).publish();
+            datagram << std::string_view("cd");
+            datagram << std::string_view("ef");
+            throw std::runtime_error("the scope of the builder's name unwound");
+        }(),
+        std::runtime_error);
+    EXPECT_EQ(object.pendingWrite(), 0u) << "the builder whose scope an exception unwound left what it had appended";
+    EXPECT_FALSE(object.is_writing()) << "an expression that left nothing watched writability";
+    pump_for(100ms);
+    EXPECT_EQ(object.writes, writes) << "a write pass ran for expressions that left nothing";
+    EXPECT_EQ(datagram_within(peer, 200ms), "<nothing>") << "something an exception unwound left";
+    {
+        auto &&datagram = static_cast<Base &>(object).publish();
+        datagram << std::string_view("gh");
+        datagram << std::string_view("ij");
+    }
+    EXPECT_EQ(object.pendingWrite(), queued_size_of(4)) << "a builder held by name is not one datagram";
+    drains_to(object, peer, {"ghij"}, "a builder held by name");
+    ASSERT_EQ(object.disconnected_events, 0u);
+
+    object.set_max_write_buffer_size(queued_size_of(8)); // no room for 64 octets
+    EXPECT_THROW(object << std::string(64, 'z') << throws(), std::runtime_error);
+    EXPECT_EQ(object.pendingWrite(), 0u);
+    EXPECT_FALSE(object.is_connected()) << "an operand refused for the cap ended nothing: an operand after it threw";
+    ASSERT_TRUE(pump_until([&] { return object.disconnected_events > 0; }, 1000ms)) << "the object never ended";
+    EXPECT_EQ(object.disconnection_reason(), static_cast<int>(qb::io::async::event::disconnect_reason::buffer_overflow));
+    EXPECT_EQ(datagram_within(peer, 200ms), "<nothing>");
+}
+
+/// Review 10, d4: an operand CHAINED to a publish that the write-buffer cap refuses ends the object, as the first one
+/// does -- `publish() << x`, the record `publish()` began and `x` past the cap: round 11 appended `x` through the raw
+/// proxy, which refused it in silence -- the object connected, and the record's write pass ran over the cut, an
+/// `event::eos` for nothing (red on round 11; mutants U147, the builder that drops the transport's answer for the cap,
+/// and U103). And an expression whose datagram is cut asks NOTHING of its loop: `object << "Response to: " << <too
+/// long> << '\n'` -- round 11's three publishes, the first of which asked for writability: a write pass and an `eos`
+/// for nothing (red on round 11; mutants U107 and U127). `object` is started, its destination `peer`; `publish` is the
+/// async base's (`Base`).
+template <typename Object, typename Base>
+void
+a_chained_operand_is_admitted_as_the_first(Object &object, qb::io::transport::udp &peer) {
+    ASSERT_TRUE(pump_until([&] { return !object.is_writing(); }, 2000ms)) << "the object watches writability with nothing queued";
+    const std::size_t writes = object.writes, eos = object.eos_events;
+    object << std::string_view("Response to: ") << std::string(qb::io::udp::socket::MaxDatagramSize, 't') << '\n';
+    EXPECT_EQ(object.pendingWrite(), 0u) << "something of the expression whose text was too long stayed queued";
+    EXPECT_FALSE(object.is_writing()) << "an expression whose datagram was cut watched writability";
+    pump_for(100ms);
+    EXPECT_EQ(object.writes, writes) << "a write pass ran for an expression whose datagram was cut";
+    EXPECT_EQ(object.eos_events, eos) << "an eos was handed for an expression whose datagram was cut";
+    EXPECT_EQ(datagram_within(peer, 200ms), "<nothing>");
+    ASSERT_TRUE(object.is_connected()) << "past MaxDatagramSize: the object ended for one datagram's refusal";
+
+    object.set_max_write_buffer_size(queued_size_of(0) + 8); // the record publish() begins, and no room for 16 octets
+    static_cast<Base &>(object).publish() << std::string(16, 'p');
+    EXPECT_EQ(object.pendingWrite(), 0u) << "the record publish() began, or what was chained to it, stayed queued";
+    EXPECT_FALSE(object.is_connected()) << "an operand chained to publish() past the cap did not end the object";
+    ASSERT_TRUE(pump_until([&] { return object.disconnected_events > 0; }, 1000ms)) << "the object never ended";
+    EXPECT_EQ(object.disconnection_reason(), static_cast<int>(qb::io::async::event::disconnect_reason::buffer_overflow));
+    EXPECT_EQ(object.eos_events, eos) << "an eos was handed for an expression whose datagram was cut";
+    EXPECT_EQ(datagram_within(peer, 200ms), "<nothing>");
+}
+
+/// Review 10, M1, sequence 3: two TIMERS of one iteration publish to one destination -- A a status, B a json that
+/// throws (a string that is no UTF-8) -- and A's status leaves whole: B's throw cuts B's datagram alone (Huly QB-1284,
+/// round 12). Round 11 made them one datagram, the iteration's: B's throw cut A's status with it, or -- B first --
+/// its cut refused A (red on round 11, either order). The two timers are armed for the same time and the loop is run
+/// once both are due; that they fired in one iteration is asserted, not assumed. `object` is started, its destination
+/// `peer`.
+template <typename Object>
+void
+two_timers_of_one_iteration_publish_two_datagrams(Object &object, qb::io::transport::udp &peer) {
+    qb::json no_utf8;
+    no_utf8["k"] = std::string("\xff");
+    ASSERT_TRUE(pump_until([&] { return !object.is_writing(); }, 2000ms)) << "the object watches writability with nothing queued";
+    unsigned int iterations[2] = {0, 0};
+    bool         ran[2]        = {false, false};
+    bool         threw         = false;
+    qb::io::async::callback(
+        [&] {
+            iterations[0] = qb::io::async::listener::current.loop().iteration();
+            ran[0]        = true;
+            object << std::string_view("status");
+        },
+        5ms);
+    qb::io::async::callback(
+        [&] {
+            iterations[1] = qb::io::async::listener::current.loop().iteration();
+            ran[1]        = true;
+            try {
+                object << no_utf8;
+            } catch (qb::json::exception const &) {
+                threw = true;
+            }
+        },
+        5ms);
+    std::this_thread::sleep_for(30ms); // both due before the loop runs
+    ASSERT_TRUE(pump_until([&] { return ran[0] && ran[1]; }, 2000ms)) << "the timers never fired";
+    ASSERT_TRUE(threw) << "the json put did not throw: the case proves nothing";
+    ASSERT_EQ(iterations[0], iterations[1]) << "the two timers fired in two iterations: the case proves nothing";
+    drains_to(object, peer, {"status"}, "A's status, B's json cut");
+    EXPECT_EQ(object.disconnected_events, 0u);
 }
 
 /// What is published to an object that IS ENDING -- `disconnect()` asked, its teardown still to come -- and to one
@@ -3725,8 +3976,9 @@ read_past_the_fillers(qb::io::udp::socket &peer, Done &&done, std::chrono::milli
 // A server whose head is KEPT for a would-block -- the peer its socket is connected to is full -- answers that peer
 // twice, `*this << "answer"`: two datagrams. The read of the second request kept the place of the first answer for the
 // same peer, and the head kept was never retired: the second answer went into the first's record -- one datagram,
-// "answeranswer" (review 9, m2, sequence 3: red on round 10). Held by three seals -- the read, the iteration, and the
-// write of each later try --, which no one mutant removes: the raw transport's case holds the read's (U117).
+// "answeranswer" (review 9, m2, sequence 3: red on round 10). Held by four seals -- the read, the beginning and the end
+// of each answer's expression (round 12; the iteration's until then), and the write of each later try --, which no one
+// mutant removes: the raw transport's case holds the read's (U117).
 TEST(UdpDatagramOwnErrors, AnAfUnixServersTwoAnswersToOnePeerWhileItsHeadIsKeptAreTwoDatagrams) {
     unix_path           peer_path{"two-peer"}, own_path{"two-own"};
     qb::io::udp::socket peer;
@@ -3762,11 +4014,14 @@ TEST(UdpDatagramOwnErrors, AnAfUnixServersTwoAnswersToOnePeerWhileItsHeadIsKeptA
     }
 }
 
-// What a write-only object publishes to one destination in two iterations while its queue cannot drain -- the peer its
-// socket is connected to is full, and reports no writability: no write() comes between them -- is two datagrams: the
-// iteration seals (the amendment's second witness on Linux). Every publish went into the last record while the queue
-// waited: "ab", one datagram (red on round 10; mutants U132, U135).
-TEST(UdpDatagramOwnErrors, AWriteOnlyObjectsPublishesOfTwoIterationsWhileItsPeerIsFullAreTwoDatagrams) {
+// What a write-only object publishes to one destination in two statements while its queue cannot drain -- the peer its
+// socket is connected to is full, and reports no writability: no write() comes between them -- is two datagrams, in
+// ONE iteration: each expression seals (Huly QB-1284, round 12). Every publish went into the last record while the
+// queue waited: "ab", one datagram (red on round 10); round 11's case published them in two iterations, its stamp's
+// witness on Linux, and two statements of one iteration were "ab" there (red on round 11: changed deliberately; held
+// by the two seals of an expression together, as the every-system case of a stopped server). Renamed from
+// AWriteOnlyObjectsPublishesOfTwoIterationsWhileItsPeerIsFullAreTwoDatagrams.
+TEST(UdpDatagramOwnErrors, AWriteOnlyObjectsTwoPublishStatementsWhileItsPeerIsFullAreTwoDatagrams) {
     unix_path           peer_path{"iter-peer"};
     qb::io::udp::socket peer;
     ASSERT_EQ(peer.bind(peer_path.endpoint()), 0) << "errno " << errno;
@@ -3792,11 +4047,9 @@ TEST(UdpDatagramOwnErrors, AWriteOnlyObjectsPublishesOfTwoIterationsWhileItsPeer
         ASSERT_GT(writer.pendingWrite(), 0u);
         const std::size_t writes = writer.writes;
         writer << std::string_view("a");
-        qb::io::async::run(EVRUN_NOWAIT); // the next iteration
-        writer << std::string_view("b");
-        ASSERT_EQ(writer.writes, writes) << "a write between the two publishes: the case proves nothing of the iteration's seal";
-        EXPECT_EQ(writer.pendingWrite(), queued_size_of(4) + 2 * queued_size_of(1))
-            << "what a later iteration published went into the record of an earlier one";
+        writer << std::string_view("b"); // the same iteration: no loop between them
+        ASSERT_EQ(writer.writes, writes) << "a write between the two publishes: the case proves nothing of the expression's seals";
+        EXPECT_EQ(writer.pendingWrite(), queued_size_of(4) + 2 * queued_size_of(1)) << "two statements went into one record";
         const auto got = read_past_the_fillers(peer, [&] { return writer.pendingWrite() == 0u || writer.disconnected_events > 0; });
         EXPECT_EQ(got, (std::vector<std::string>{"held", "a", "b"}));
         EXPECT_EQ(writer.dropped_writes(), 0u);
@@ -3810,7 +4063,8 @@ TEST(UdpDatagramOwnErrors, AWriteOnlyObjectsPublishesOfTwoIterationsWhileItsPeer
 // again after it -- `output<>`'s writability, `start(fd, events)` -- clears it, and nothing would dispatch the object
 // again. The order of the end and `ready_to_write()` in `publish()` was this case's question (review 9, P4 of the
 // pilot's reading); since round 11 a publish refused never asks writability (its queue is no larger than before), and
-// the mutant that holds the case asks it after the end (U130). Green on round 10: a mutant's witness.
+// the mutant that holds the case asks it after the end (U130: since round 12 in the expression's end,
+// `detail::datagram_builder`). Green on round 10: a mutant's witness.
 TEST(UdpDatagramOwnErrors, AWriteOnlyObjectPastItsCapEndsOnASocketThatReportsNoWritability) {
     unix_path           reader_path{"cap-reader"};
     qb::io::udp::socket reader;
@@ -4090,10 +4344,12 @@ TEST(UdpDatagramOwnErrors, AnOperandPastAnOutputOnlyObjectsWriteCapEndsItAndCuts
 }
 
 // ---- a datagram is what is appended for one destination between two seals; whole or not at all (round 11) ---------
+// ---- on an async object, what ONE publish expression appends (round 12) --------------------------------------------
 
-// A server's datagram is what one iteration publishes for one destination, whole or not at all: the shared body above
-// (red on round 10, on Linux and on Windows).
-TEST(UdpDatagramOwnErrors, AServersDatagramIsWhatOneIterationPublishesWholeOrNotAtAll) {
+// A server's datagram is what one publish expression appends, whole or not at all: the shared body above (round 11's
+// AServersDatagramIsWhatOneIterationPublishesWholeOrNotAtAll, renamed: red on round 11 at its changed controls, on
+// Linux and on Windows).
+TEST(UdpDatagramOwnErrors, AServersDatagramIsOnePublishExpressionWholeOrNotAtAll) {
     qb::io::async::init();
     {
         qb::io::transport::udp peer;
@@ -4102,14 +4358,14 @@ TEST(UdpDatagramOwnErrors, AServersDatagramIsWhatOneIterationPublishesWholeOrNot
         ASSERT_EQ(server.transport().bind_v4(0, "127.0.0.1"), 0);
         server.start();
         server.setDestination(loopback_of(peer));
-        a_datagram_is_what_one_iteration_publishes_whole_or_not_at_all<Server, qb::io::async::io<Server>>(server, peer);
+        a_datagram_is_one_publish_expression_whole_or_not_at_all<Server, qb::io::async::io<Server>>(server, peer);
     }
     qb::io::async::listener::current.clear();
 }
 
-// The same for a write-only object, the amendment's first witness: nothing but the next iteration seals the cut of an
-// object that reads nothing and has nothing else to write (red on round 10, on Linux and on Windows).
-TEST(UdpDatagramOwnErrors, AWriteOnlyObjectsDatagramIsWhatOneIterationPublishesWholeOrNotAtAll) {
+// The same for a write-only object, which reads nothing: only its own expressions seal what it publishes (round 11's
+// AWriteOnlyObjectsDatagramIsWhatOneIterationPublishesWholeOrNotAtAll, renamed).
+TEST(UdpDatagramOwnErrors, AWriteOnlyObjectsDatagramIsOnePublishExpressionWholeOrNotAtAll) {
     qb::io::async::init();
     {
         qb::io::transport::udp peer;
@@ -4118,15 +4374,23 @@ TEST(UdpDatagramOwnErrors, AWriteOnlyObjectsDatagramIsWhatOneIterationPublishesW
         ASSERT_TRUE(writer.transport().init());
         writer.start();
         writer.setDestination(loopback_of(peer));
-        a_datagram_is_what_one_iteration_publishes_whole_or_not_at_all<OutputOnly, qb::io::async::output<OutputOnly>>(writer, peer);
+        a_datagram_is_one_publish_expression_whole_or_not_at_all<OutputOnly, qb::io::async::output<OutputOnly>>(writer, peer);
     }
     qb::io::async::listener::current.clear();
 }
 
-// A json a server's publish throws in cuts its datagram (review 9, M1: red on round 10, on Linux and on Windows).
+/// The shapes of `a_json_that_throws_cuts_the_datagram_it_was_appended_to()`, each with its trace.
+constexpr std::pair<json_shape, char const *> kJsonShapes[] = {
+    {json_shape::alone, "object << j, nothing under construction"},
+    {json_shape::after_operands, "object << \"ab\" << j"},
+    {json_shape::in_publish, "publish(\"ab\", j)"},
+};
+
+// A json a server's publish throws in cuts its datagram (review 9, M1: red on round 10, on Linux and on Windows; the
+// third shape and the write pass for nothing red on round 11). Written `object << j`: P1's witness on Windows.
 TEST(UdpDatagramOwnErrors, AJsonThatThrowsInAServersPublishCutsItsDatagram) {
-    for (const bool begun : {false, true}) {
-        SCOPED_TRACE(begun ? "\"ab\" under construction" : "nothing under construction");
+    for (const auto &[shape, what] : kJsonShapes) {
+        SCOPED_TRACE(what);
         qb::io::async::init();
         const clears_the_listener when_the_shape_ends;
         qb::io::transport::udp    peer;
@@ -4135,14 +4399,14 @@ TEST(UdpDatagramOwnErrors, AJsonThatThrowsInAServersPublishCutsItsDatagram) {
         ASSERT_EQ(server.transport().bind_v4(0, "127.0.0.1"), 0);
         server.start();
         server.setDestination(loopback_of(peer));
-        a_json_that_throws_cuts_the_datagram_it_was_appended_to<Server, qb::io::async::io<Server>>(server, peer, begun);
+        a_json_that_throws_cuts_the_datagram_it_was_appended_to<Server, qb::io::async::io<Server>>(server, peer, shape);
     }
 }
 
-// The same for a write-only object (review 9, M1: red on round 10, on Linux and on Windows).
+// The same for a write-only object (review 9, M1: red on round 10, on Linux and on Windows; round 11 as above).
 TEST(UdpDatagramOwnErrors, AJsonThatThrowsInAWriteOnlyObjectsPublishCutsItsDatagram) {
-    for (const bool begun : {false, true}) {
-        SCOPED_TRACE(begun ? "\"ab\" under construction" : "nothing under construction");
+    for (const auto &[shape, what] : kJsonShapes) {
+        SCOPED_TRACE(what);
         qb::io::async::init();
         const clears_the_listener when_the_shape_ends;
         qb::io::transport::udp    peer;
@@ -4151,7 +4415,7 @@ TEST(UdpDatagramOwnErrors, AJsonThatThrowsInAWriteOnlyObjectsPublishCutsItsDatag
         ASSERT_TRUE(writer.transport().init());
         writer.start();
         writer.setDestination(loopback_of(peer));
-        a_json_that_throws_cuts_the_datagram_it_was_appended_to<OutputOnly, qb::io::async::output<OutputOnly>>(writer, peer, begun);
+        a_json_that_throws_cuts_the_datagram_it_was_appended_to<OutputOnly, qb::io::async::output<OutputOnly>>(writer, peer, shape);
     }
 }
 
@@ -4165,7 +4429,7 @@ TEST(UdpDatagramOwnErrors, AServersDatagramBuiltBeforeItEndsOrStartsIsSealedTher
         ASSERT_EQ(server.transport().bind_v4(0, "127.0.0.1"), 0);
         server.start();
         server.setDestination(loopback_of(peer));
-        a_datagram_built_before_its_object_ends_or_starts_is_sealed_there<Server, qb::io::async::io<Server>>(server, peer);
+        a_datagram_built_before_its_object_ends_or_starts_is_sealed_there(server, peer);
     }
     qb::io::async::listener::current.clear();
 }
@@ -4180,7 +4444,7 @@ TEST(UdpDatagramOwnErrors, AWriteOnlyObjectsDatagramBuiltBeforeItEndsOrStartsIsS
         ASSERT_TRUE(writer.transport().init());
         writer.start();
         writer.setDestination(loopback_of(peer));
-        a_datagram_built_before_its_object_ends_or_starts_is_sealed_there<OutputOnly, qb::io::async::output<OutputOnly>>(writer, peer);
+        a_datagram_built_before_its_object_ends_or_starts_is_sealed_there(writer, peer);
     }
     qb::io::async::listener::current.clear();
 }
@@ -4227,10 +4491,12 @@ ask_the_server(Server &server, qb::io::transport::udp &peer, std::string_view re
     pump_for(50ms); // the dispatch's write half, and a write pass, have run
 }
 
-// A handler that THROWS after it began its answer (`*this << "HDR:"`, then a throw): nothing of that answer leaves --
-// round 10 kept "HDR:" queued, and the dispatch's write half sent it, an answer cut short -- the server goes on
-// (Huly QB-1283), and its next answer, to the next datagram, leaves whole (round 11, D3: red on round 10, on Linux and
-// on Windows; mutant U142: the throw's containment does not cut the answer).
+// A handler that THROWS after it began its answer through the raw transport (`out() << "HDR:"`, then a throw): nothing
+// of that answer leaves -- round 10 kept "HDR:" queued, and the dispatch's write half sent it, an answer cut short --
+// the server goes on (Huly QB-1283), and its next answer, to the next datagram, leaves whole (round 11, D3: red on
+// round 10, on Linux and on Windows; mutant U142: the throw's containment does not cut the answer). Round 11 began the
+// answer with `*this << "HDR:"`: since round 12 that statement is a datagram of its own, complete before the throw
+// (the next case) -- what the containment cuts is a raw build left open (changed deliberately).
 TEST(UdpDatagramOwnErrors, WhatAServersHandlerBeganBeforeItThrewNeverLeaves) {
     qb::io::async::init();
     {
@@ -4249,6 +4515,94 @@ TEST(UdpDatagramOwnErrors, WhatAServersHandlerBeganBeforeItThrewNeverLeaves) {
         EXPECT_EQ(server.disconnected_events, 0u);
     }
     qb::io::async::listener::current.clear();
+}
+
+// A handler that PUBLISHED, in a statement of its own, and then throws: that statement is a datagram, complete at its
+// end, and it leaves -- the throw concerns what follows it (Huly QB-1284, round 12, decision E: two statements, two
+// datagrams). Round 11 cut it with the rest of its iteration (red there, on Linux and on Windows; mutant U144: a
+// builder that seals nothing at its end leaves it open for the containment's cut).
+TEST(UdpDatagramOwnErrors, WhatAServersHandlerPublishedBeforeItThrewLeavesWhole) {
+    qb::io::async::init();
+    {
+        qb::io::transport::udp peer;
+        ASSERT_NO_FATAL_FAILURE(open_receiver(peer));
+        Server server;
+        ASSERT_EQ(server.transport().bind_v4(0, "127.0.0.1"), 0);
+        server.start();
+        ASSERT_NO_FATAL_FAILURE(ask_the_server(server, peer, "throw-published"));
+        ASSERT_EQ(server.disconnected_events, 0u) << "the server ended on its handler's exception";
+        EXPECT_EQ(datagram_within(peer, 1000ms), "HDR:") << "the datagram the handler completed before it threw";
+        EXPECT_EQ(datagram_within(peer, 200ms), "<nothing>");
+        ASSERT_NO_FATAL_FAILURE(ask_the_server(server, peer, "answer"));
+        EXPECT_EQ(datagram_within(peer, 1000ms), "answer") << "the answer to the next datagram";
+        EXPECT_EQ(datagram_within(peer, 200ms), "<nothing>");
+        EXPECT_EQ(server.disconnected_events, 0u);
+    }
+    qb::io::async::listener::current.clear();
+}
+
+// Review 10, m3 (b): a handler that throws BEFORE it publishes anything cuts nothing and refuses nothing -- the publish
+// of a later event of the same iteration to the same peer leaves whole. One iteration, deterministically: a timer's
+// callback has the request sent and the server's watcher fed its readability -- dispatched in the same iteration, after
+// the callback -- and defers the heartbeat to the tail of that iteration. `published_before`: the callback publishes to
+// another destination first.
+inline void
+a_handler_that_throws_before_it_publishes_refuses_nothing(bool const published_before) {
+    qb::io::async::init();
+    const clears_the_listener when_the_case_ends;
+    qb::io::transport::udp    peer, other;
+    ASSERT_NO_FATAL_FAILURE(open_receiver(peer));
+    ASSERT_NO_FATAL_FAILURE(open_receiver(other));
+    Server server;
+    ASSERT_EQ(server.transport().bind_v4(0, "127.0.0.1"), 0);
+    server.start();
+    pump_for(20ms);
+    const auto   to            = qb::io::endpoint().as_in("127.0.0.1", server.transport().local_endpoint().port());
+    unsigned int iterations[2] = {0, 0};
+    bool         ran[2]        = {false, false};
+    bool         readable      = false;
+    qb::io::async::callback(
+        [&] {
+            iterations[0] = qb::io::async::listener::current.loop().iteration();
+            ran[0]        = true;
+            if (published_before) {
+                server.setDestination(loopback_of(other));
+                server << std::string_view("to-other"); // a publish of this iteration, to another destination
+            }
+            static_cast<void>(peer.transport().write("throw-early", 11, to));
+            readable = qb::io::socket::handle_read_ready(server.transport().native_handle(), 1000ms) > 0;
+            server.feed_readability(); // the request: read and handled in this iteration, after this callback
+            qb::io::async::defer([&] {
+                iterations[1] = qb::io::async::listener::current.loop().iteration();
+                ran[1]        = true;
+                server << std::string_view("heartbeat"); // to the reply target: the sender of the request
+            });
+        },
+        5ms);
+    ASSERT_TRUE(pump_until([&] { return ran[1]; }, 2000ms)) << "the iteration never ran";
+    ASSERT_TRUE(readable) << "the request never reached the server: the case proves nothing";
+    ASSERT_EQ(server.received, std::vector<std::string>{"throw-early"}) << "the request was not handled in the iteration";
+    ASSERT_EQ(iterations[0], iterations[1]) << "the heartbeat was published in another iteration: the case proves nothing";
+    ASSERT_EQ(server.disconnected_events, 0u) << "the server ended on its handler's exception";
+    EXPECT_TRUE(pump_until([&] { return server.pendingWrite() == 0u || server.disconnected_events > 0; }));
+    EXPECT_EQ(datagram_within(other, published_before ? 1000ms : 200ms), published_before ? "to-other" : "<nothing>");
+    EXPECT_EQ(datagram_within(peer, 1000ms), "heartbeat") << "the publish after a handler that threw before publishing was refused";
+    EXPECT_EQ(datagram_within(peer, 200ms), "<nothing>");
+    EXPECT_EQ(server.dropped_writes(), 0u);
+}
+
+// The shape review 10 named (m3 (b)): the throw, then a publish of the same iteration to the same peer -- the
+// heartbeat leaves. It left on round 11 too, by reading (green there, as the red step shows): the heartbeat was the
+// iteration's first publish, and its iteration's seal cleared the mark the throw's containment stored.
+TEST(UdpDatagramOwnErrors, AHandlerThatThrowsBeforeItPublishesRefusesNothingOfItsIteration) {
+    a_handler_that_throws_before_it_publishes_refuses_nothing(false);
+}
+
+// The same, the object having published earlier in that iteration -- here, to another destination: round 11's stamp
+// then kept the mark, and the heartbeat was refused (`EMSGSIZE`, in silence; red on round 11, on Linux and on
+// Windows). Since round 12 a publish expression seals at its beginning: nothing outlives the expression that cut.
+TEST(UdpDatagramOwnErrors, AHandlerThatThrowsBeforeItPublishesRefusesNothingAfterAPublishOfItsIteration) {
+    a_handler_that_throws_before_it_publishes_refuses_nothing(true);
 }
 
 // examples/02-io/04-udp.cpp's answer, `*this << "Response to: " << text << Protocol::end`, with a text past
@@ -4298,29 +4652,27 @@ TEST(UdpDatagramOwnErrors, AnAnswerWhoseBodyPassesTheCapSendsNothingAndEndsTheSe
     qb::io::async::listener::current.clear();
 }
 
-// Two datagrams a server publishes in two iterations while its queue cannot drain -- the server stopped: no write
-// pass comes -- are two datagrams, never glued into one record (the amendment's second witness, every system: red on
-// round 10, "ab", on Linux and on Windows; mutants U132, U134). The publishes of one iteration are one datagram: the
-// shared body above holds that. An iteration is the LOOP's (`ev_iteration()`): a pass of the listener that finds
-// nothing for the loop -- no watcher started, nothing pending, no timer within reach -- does not run it at all (Huly
-// QB-190), and is none; a second server, started, gives this loop something to poll at each pass.
-TEST(UdpDatagramOwnErrors, AStoppedServersPublishesOfTwoIterationsAreTwoDatagrams) {
+// Two statements a server publishes while its queue cannot drain -- the server stopped: no write pass comes -- are two
+// datagrams, in ONE iteration, never glued into one record (Huly QB-1284, round 12, decision E, every system). Round
+// 11's case published them in two iterations, its stamp's witness (red on round 10, "ab"); since the stamp is gone the
+// boundary is the expression, and two statements of one iteration were ONE datagram on round 11 -- "ab", red there, on
+// Linux and on Windows (changed deliberately). Held by the two seals of an expression, at its end and at the next one's
+// beginning, which no one mutant removes (U143 and U144 each have a raw build for witness, in the shared body above).
+// Renamed from AStoppedServersPublishesOfTwoIterationsAreTwoDatagrams.
+TEST(UdpDatagramOwnErrors, AStoppedServersTwoPublishStatementsAreTwoDatagrams) {
     qb::io::async::init();
     {
         qb::io::transport::udp peer;
         ASSERT_NO_FATAL_FAILURE(open_receiver(peer));
-        Server server, polled;
+        Server server;
         ASSERT_EQ(server.transport().bind_v4(0, "127.0.0.1"), 0);
-        ASSERT_EQ(polled.transport().bind_v4(0, "127.0.0.1"), 0);
         server.start();
-        polled.start(); // what the loop polls while the server is stopped
         server.setDestination(loopback_of(peer));
         pump_for(20ms);
         server.stop();
         server << std::string_view("a");
-        qb::io::async::run(EVRUN_NOWAIT); // the next iteration
-        server << std::string_view("b");
-        EXPECT_EQ(server.pendingWrite(), 2 * queued_size_of(1)) << "what a later iteration published went into the record of an earlier one";
+        server << std::string_view("b"); // the same iteration: no loop between them
+        EXPECT_EQ(server.pendingWrite(), 2 * queued_size_of(1)) << "two statements went into one record";
         EXPECT_EQ(server.writes, 0u) << "a stopped server wrote";
         server.start();
         EXPECT_TRUE(pump_until([&] { return server.pendingWrite() == 0u || server.disconnected_events > 0; }));
@@ -4375,6 +4727,189 @@ TEST(UdpDatagramOwnErrors, AStoppedWriteOnlyObjectWritesNothingOfWhatIsPublished
         server.start();
         EXPECT_TRUE(pump_until([&] { return server.pendingWrite() == 0u || server.disconnected_events > 0; }));
         EXPECT_EQ(datagram_within(peer, 1000ms), "kept");
+    }
+    qb::io::async::listener::current.clear();
+}
+
+// ---- review 10: one bad message never takes the messages of its iteration with it (round 12) ----------------------
+
+// M1, sequence 1, through a write-only object -- the review's own shape (red on round 11, on Linux and on Windows).
+TEST(UdpDatagramOwnErrors, SevenHundredStatementsOfAWriteOnlyObjectAreSevenHundredDatagrams) {
+    qb::io::async::init();
+    {
+        qb::io::transport::udp peer;
+        ASSERT_NO_FATAL_FAILURE(open_receiver(peer));
+        OutputOnly writer;
+        ASSERT_TRUE(writer.transport().init());
+        writer.start();
+        writer.setDestination(loopback_of(peer));
+        seven_hundred_statements_are_seven_hundred_datagrams(writer, peer);
+    }
+    qb::io::async::listener::current.clear();
+}
+
+// The same through a server (red on round 11).
+TEST(UdpDatagramOwnErrors, SevenHundredStatementsOfAServerAreSevenHundredDatagrams) {
+    qb::io::async::init();
+    {
+        qb::io::transport::udp peer;
+        ASSERT_NO_FATAL_FAILURE(open_receiver(peer));
+        Server server;
+        ASSERT_EQ(server.transport().bind_v4(0, "127.0.0.1"), 0);
+        server.start();
+        server.setDestination(loopback_of(peer));
+        seven_hundred_statements_are_seven_hundred_datagrams(server, peer);
+    }
+    qb::io::async::listener::current.clear();
+}
+
+// M1, sequence 2 -- examples/02-io/04-udp.cpp's server: ONE request datagram holding two lines, the second's text too
+// long for its answer ("Response to: ", 65 494 octets and the end: one octet past `MaxDatagramSize`), the two answers
+// together past it too. The first answer leaves; nothing of the second (Huly QB-1284, round 12). Round 11 made the two
+// answers one datagram -- no seal between two frames of one datagram --, and the second's text cut the FIRST answer
+// too: nothing left (red there, on Linux and on Windows); round 10 sent the first answer glued to the second's prefix
+// and end. One `event::eos`, the first answer's.
+TEST(UdpDatagramOwnErrors, TheAnswerToALineLeavesWhenTheAnswerToTheNextIsTooLong) {
+    qb::io::async::init();
+    const clears_the_listener when_the_case_ends;
+    qb::io::udp::socket       asker;
+    ASSERT_NO_FATAL_FAILURE(open_sender(asker, AF_INET));
+    TextServer server;
+    ASSERT_EQ(server.transport().bind_v4(0, "127.0.0.1"), 0);
+    ASSERT_EQ(server.transport().set_buffer_size(1u << 20), 0);
+    server.start();
+    const auto        to      = qb::io::endpoint().as_in("127.0.0.1", server.transport().local_endpoint().port());
+    const std::string text    = std::string(qb::io::udp::socket::MaxDatagramSize - 13u, 't'); // its answer: 65 508 octets
+    const std::string request = "first\n" + text + "\n";
+    ASSERT_LE(request.size(), qb::io::udp::socket::MaxDatagramSize);
+    ASSERT_EQ(asker.write(request.data(), request.size(), to), static_cast<int>(request.size()));
+    ASSERT_TRUE(pump_until([&] { return server.lines >= 2; })) << "the server never handled the two lines";
+    EXPECT_TRUE(pump_until([&] { return server.pendingWrite() == 0u; }));
+    std::vector<std::string> answers;
+    char                     buffer[256];
+    qb::io::endpoint         from;
+    while (qb::io::socket::handle_read_ready(asker.native_handle(), answers.empty() ? 1000ms : 200ms) > 0) {
+        const int got = asker.read(buffer, sizeof(buffer), from);
+        if (got < 0)
+            break;
+        answers.emplace_back(buffer, static_cast<std::size_t>(got));
+    }
+    EXPECT_EQ(answers, std::vector<std::string>{"Response to: first\n"}) << "the first answer did not leave alone";
+    EXPECT_EQ(server.eos_events, 1u) << "the eos of the first answer's datagram, and none for the cut";
+}
+
+// M1, sequence 3, through a write-only object (red on round 11, on Linux and on Windows).
+TEST(UdpDatagramOwnErrors, AWriteOnlyObjectsTwoTimersOfOneIterationPublishTwoDatagrams) {
+    qb::io::async::init();
+    {
+        qb::io::transport::udp peer;
+        ASSERT_NO_FATAL_FAILURE(open_receiver(peer));
+        OutputOnly writer;
+        ASSERT_TRUE(writer.transport().init());
+        writer.start();
+        writer.setDestination(loopback_of(peer));
+        two_timers_of_one_iteration_publish_two_datagrams(writer, peer);
+    }
+    qb::io::async::listener::current.clear();
+}
+
+// The same through a server (red on round 11).
+TEST(UdpDatagramOwnErrors, AServersTwoTimersOfOneIterationPublishTwoDatagrams) {
+    qb::io::async::init();
+    {
+        qb::io::transport::udp peer;
+        ASSERT_NO_FATAL_FAILURE(open_receiver(peer));
+        Server server;
+        ASSERT_EQ(server.transport().bind_v4(0, "127.0.0.1"), 0);
+        server.start();
+        server.setDestination(loopback_of(peer));
+        two_timers_of_one_iteration_publish_two_datagrams(server, peer);
+    }
+    qb::io::async::listener::current.clear();
+}
+
+// An expression, or a named builder's scope, that an exception unwinds leaves nothing: a server (red on round 11).
+TEST(UdpDatagramOwnErrors, AServersExpressionThatUnwindsLeavesNothing) {
+    qb::io::async::init();
+    {
+        qb::io::transport::udp peer;
+        ASSERT_NO_FATAL_FAILURE(open_receiver(peer));
+        Server server;
+        ASSERT_EQ(server.transport().bind_v4(0, "127.0.0.1"), 0);
+        server.start();
+        server.setDestination(loopback_of(peer));
+        an_expression_that_unwinds_leaves_nothing<Server, qb::io::async::io<Server>>(server, peer);
+    }
+    qb::io::async::listener::current.clear();
+}
+
+// The same for a write-only object (red on round 11).
+TEST(UdpDatagramOwnErrors, AWriteOnlyObjectsExpressionThatUnwindsLeavesNothing) {
+    qb::io::async::init();
+    {
+        qb::io::transport::udp peer;
+        ASSERT_NO_FATAL_FAILURE(open_receiver(peer));
+        OutputOnly writer;
+        ASSERT_TRUE(writer.transport().init());
+        writer.start();
+        writer.setDestination(loopback_of(peer));
+        an_expression_that_unwinds_leaves_nothing<OutputOnly, qb::io::async::output<OutputOnly>>(writer, peer);
+    }
+    qb::io::async::listener::current.clear();
+}
+
+// The limit `detail::datagram_builder` names: an operand whose EVALUATION publishes to the same object seals the
+// expression's datagram there -- the inner expression's construction seals --, so `object << "a" << f()` with `f()`
+// publishing "z" and returning "b" is three datagrams, "a", "z", "b": what follows such an operand is a datagram of its
+// own (Huly QB-1284, round 12). Round 11 made the three ONE datagram, "azb", its iteration's (red there).
+TEST(UdpDatagramOwnErrors, AnOperandThatPublishesToItsObjectSplitsTheExpressionThere) {
+    qb::io::async::init();
+    {
+        qb::io::transport::udp peer;
+        ASSERT_NO_FATAL_FAILURE(open_receiver(peer));
+        OutputOnly writer;
+        ASSERT_TRUE(writer.transport().init());
+        writer.start();
+        writer.setDestination(loopback_of(peer));
+        ASSERT_TRUE(pump_until([&] { return !writer.is_writing(); }, 2000ms)) << "the writer watches writability with nothing queued";
+        const auto publishes_z = [&]() -> std::string_view {
+            writer << std::string_view("z");
+            return "b";
+        };
+        writer << std::string_view("a") << publishes_z();
+        EXPECT_EQ(writer.pendingWrite(), 3 * queued_size_of(1)) << "an operand that published did not split its expression";
+        drains_to(writer, peer, {"a", "z", "b"}, "an operand that publishes");
+        EXPECT_EQ(writer.disconnected_events, 0u);
+    }
+    qb::io::async::listener::current.clear();
+}
+
+// Review 10, d4, through a server: a chained operand is admitted as the first (red on round 11).
+TEST(UdpDatagramOwnErrors, AServersChainedOperandIsAdmittedAsTheFirst) {
+    qb::io::async::init();
+    {
+        qb::io::transport::udp peer;
+        ASSERT_NO_FATAL_FAILURE(open_receiver(peer));
+        Server server;
+        ASSERT_EQ(server.transport().bind_v4(0, "127.0.0.1"), 0);
+        server.start();
+        server.setDestination(loopback_of(peer));
+        a_chained_operand_is_admitted_as_the_first<Server, qb::io::async::io<Server>>(server, peer);
+    }
+    qb::io::async::listener::current.clear();
+}
+
+// The same for a write-only object (red on round 11).
+TEST(UdpDatagramOwnErrors, AWriteOnlyObjectsChainedOperandIsAdmittedAsTheFirst) {
+    qb::io::async::init();
+    {
+        qb::io::transport::udp peer;
+        ASSERT_NO_FATAL_FAILURE(open_receiver(peer));
+        OutputOnly writer;
+        ASSERT_TRUE(writer.transport().init());
+        writer.start();
+        writer.setDestination(loopback_of(peer));
+        a_chained_operand_is_admitted_as_the_first<OutputOnly, qb::io::async::output<OutputOnly>>(writer, peer);
     }
     qb::io::async::listener::current.clear();
 }

@@ -30,6 +30,7 @@
 #define QB_IO_ASYNC_IO_H
 
 #include <cassert>
+#include <exception>
 #include <filesystem>
 #include <memory>
 #include <new>
@@ -91,10 +92,12 @@ void cut_datagram_under_construction(Component &component) noexcept;
  * @brief A datagram object's message handler threw (Huly QB-1283): the object goes on -- it serves every peer -- and
  *        the rest of THIS datagram, its sender's, is dropped with the protocol's partial state, as `handle_post_read()`
  *        drops an incomplete frame (Huly QB-303). Called from the `catch (...)` that contains the exception. And the
- *        answer the handler was building is cut, as a refused append cuts its datagram (Huly QB-1284, round 11): the
- *        read that delivered the datagram sealed what came before it, so what is under construction is this
- *        dispatch's own, never sent in part -- what the handler completed (`publish_to()`, another destination)
- *        stays.
+ *        answer the handler was building through the RAW transport (`out() << x`) is cut, as a refused append cuts
+ *        its datagram (Huly QB-1284, rounds 11 and 12): a publish expression (`*this << a << b`) seals or cuts its own
+ *        datagram before the handler goes on (`datagram_builder`), so a raw build is all that can be under
+ *        construction here -- this dispatch's own: the read that delivered the datagram sealed what came before it --,
+ *        never sent in part; what the handler's expressions completed leaves. Only here: a raw build that another
+ *        handler leaves when it throws -- a timer's, `on(event::eos)` -- is sealed by the next seal and leaves.
  */
 template <typename Component>
 QB_NOINLINE QB_COLD void
@@ -419,20 +422,15 @@ struct output_access {
         return queue.append(std::forward<T>(operand));
     }
 
-    /// The seals the async layer makes of a datagram transport's datagram under construction (Huly QB-1284, round
-    /// 11): at the object's end and start (`seal()`), and at its first publish of an iteration of its loop
-    /// (`seal_unless_published_in()`); the cut of the one its handler was building when it threw (`cut()`); and
-    /// whether the record `out()` would begin passes the write-buffer cap, and whether one is under construction --
-    /// for `publish()` with no operand. The transport's own members, named in each declaration as above.
+    /// The seals the async layer makes of a datagram transport's datagram under construction (Huly QB-1284, rounds
+    /// 11 and 12): at the object's end and start, and at the beginning and the end of each publish expression
+    /// (`seal()`, `datagram_builder`); the cut of a publish expression's datagram, and of the raw build its handler
+    /// left when it threw (`cut()`); and whether the record `out()` would begin passes the write-buffer cap -- for
+    /// `publish()` with no operand. The transport's own members, named in each declaration as above.
     template <typename T>
     static auto
     seal(T &component) noexcept -> decltype(component.seal_datagram()) {
         component.seal_datagram();
-    }
-    template <typename T>
-    static auto
-    seal_unless_published_in(T &component, unsigned int const iteration) noexcept -> decltype(component.seal_unless_published_in(iteration)) {
-        component.seal_unless_published_in(iteration);
     }
     template <typename T>
     static auto
@@ -444,18 +442,13 @@ struct output_access {
     begins_past_the_cap(T const &component) noexcept -> decltype(component.begins_past_the_cap()) {
         return component.begins_past_the_cap();
     }
-    template <typename T>
-    [[nodiscard]] static auto
-    begun(T const &component) noexcept -> decltype(component.datagram_begun()) {
-        return component.datagram_begun();
-    }
 };
 
 /**
  * @brief A component whose output answers what became of an operand appended to it: a datagram transport's
- *        (`transport::udp`). Its `publish()` then appends its operands one by one and reads each answer (Huly QB-1284,
- *        round 10); any other component compiles the code it always did. Spelled over the type, as
- *        `asks_write_passes` is.
+ *        (`transport::udp`). Its `publish()` and `operator<<` then return a `datagram_builder`, which appends the
+ *        operands one by one and reads each answer (Huly QB-1284, rounds 10 and 12); any other component compiles
+ *        the code it always did. Spelled over the type, as `asks_write_passes` is.
  */
 template <typename T>
 concept answers_what_it_took = requires(T &component, char octet) {
@@ -471,6 +464,164 @@ cut_datagram_under_construction(Component &component) noexcept {
     else
         static_cast<void>(component);
 }
+
+/**
+ * @brief ONE datagram of a datagram object: what one publish expression appends -- `*this << a << b`, `publish(a, b)
+ *        << c`, `publish() << a` -- or one builder held by name during its lifetime (`auto &&d = publish(); d << a; d
+ *        << b;`), whole or not at all (Huly QB-1284, round 12). What `operator<<` and `publish()` of a datagram
+ *        component (`answers_what_it_took`: `async::output<>` / `async::io<>` over `transport::udp`) return, as a
+ *        prvalue: it ends with the full expression, or with the scope of the name it is bound to. Neither copied nor
+ *        moved, and not for applications to name -- what they do with it is `<<`.
+ * @details
+ *   - Its construction SEALS what was open -- a raw `out()` build, a datagram that something interrupted -- and takes
+ *     the queue's size: two statements, two events, two handlers are two datagrams, whatever the loop does between
+ *     them.
+ *   - Every operand passes the admission of `publish()`: refused once the object has ended or is ending, refused for
+ *     the write-buffer cap when its queue is at it, and refused after a refusal of this builder. A refusal -- that, or
+ *     the transport's: past `MaxDatagramSize`, past the cap (`EMSGSIZE`) -- CUTS the datagram: what this builder
+ *     appended is removed, the datagrams queued before it are left as they were, and every later operand is refused.
+ *   - Its end: unwound by an exception -- an operand's put that threw, or anything that unwinds the expression or the
+ *     scope of its name, `*this << a << f()` with `f()` throwing -- the datagram is cut; otherwise it is sealed,
+ *     complete, and the loop is asked for writability only for a queue larger than at the construction: a datagram cut
+ *     asks nothing -- no write pass, no `event::eos`. Either way, an operand refused for the cap ends the object
+ *     (`buffer_overflow`), LAST: `output<>`'s writability STARTS its watcher, which would drop the end's event.
+ *   - Nothing in its end throws or runs a handler: the end of the object is `disconnect()`, an event fed to the
+ *     object's watcher for its loop's next dispatch (`detail::feed_own_watcher()`).
+ *   - It refers to its object and to its queue as it found it: never held across a `co_await` or a run of its loop,
+ *     nor past the object. An operand whose evaluation publishes to the same object seals this datagram there (its own
+ *     construction seals): what follows it in the expression is a datagram of its own.
+ * @tparam Base The async base it serves: `output<Object>` or `io<Object>`, which befriends it.
+ * @tparam Object The datagram object, derived from `Base`.
+ */
+template <typename Base, typename Object>
+class datagram_builder {
+    Base       &_object;
+    std::size_t _before;          ///< The queue's size at the construction.
+    int         _unwinding;       ///< `std::uncaught_exceptions()` at the construction: what tells an end by unwinding.
+    bool        _refused = false; ///< An operand of this builder was refused: the datagram is cut, the rest refused.
+    bool        _capped  = false; ///< ... for the write-buffer cap: the object ends with the builder.
+
+    struct operands_t {};
+    struct begin_t {};
+    friend Base;
+
+    [[nodiscard]] Object &
+    derived() noexcept {
+        return static_cast<Object &>(_object);
+    }
+
+    /// The target of the two constructors below: what was open is sealed, the queue's size taken.
+    explicit datagram_builder(Base &object) noexcept
+        : _object(object)
+        , _before(static_cast<Object &>(object).pendingWrite())
+        , _unwinding(std::uncaught_exceptions()) {
+        output_access::seal(derived());
+    }
+
+    /// `publish(a, b)`, `object << x`: the operands, in order. A throw out of this body runs the destructor
+    /// ([except.ctor]): the datagram is cut and sealed, as for one an expression unwinds.
+    template <typename... T>
+    datagram_builder(operands_t, Base &object, T &&...operands)
+        : datagram_builder(object) {
+        static_cast<void>((*this << ... << std::forward<T>(operands)));
+    }
+
+    /// `publish()` with no operand BEGINS the datagram -- alone, `publish();` queues an empty one --, for what the
+    /// caller appends to the builder returned. Its admission is an operand's; where the record it would begin passes
+    /// the write-buffer cap, the cap's refusal: nothing is begun, and the object ends (review 9, d2).
+    datagram_builder(begin_t, Base &object)
+        : datagram_builder(object) {
+        if (!admits())
+            return;
+        if (unlikely(output_access::begins_past_the_cap(derived()))) {
+            refuse(true);
+            return;
+        }
+        static_cast<void>(derived().out());
+    }
+
+    template <typename... T>
+    static datagram_builder
+    of(Base &object, T &&...operands) {
+        if constexpr (sizeof...(T) == 0)
+            return datagram_builder(begin_t{}, object);
+        else
+            return datagram_builder(operands_t{}, object, std::forward<T>(operands)...);
+    }
+
+    /// The datagram cut, and every later operand of this builder refused.
+    void
+    refuse(bool const capped) noexcept {
+        output_access::cut(derived());
+        _refused = true;
+        _capped  = capped;
+    }
+
+    /// `publish()`'s admission, for each operand and for the record `publish()` with no operand begins.
+    [[nodiscard]] bool
+    admits() noexcept {
+        if (unlikely(_refused))
+            return false;
+        if (unlikely(_object._is_disposed || _object._reason)) {
+            refuse(false);
+            return false;
+        }
+        const auto max_write = derived().max_write_buffer_size();
+        if (unlikely(max_write != static_cast<std::size_t>(-1) && derived().pendingWrite() >= max_write)) {
+            refuse(true);
+            return false;
+        }
+        return true;
+    }
+
+    /// The object ends for the write-buffer cap, as a stream object's publish past it does.
+    void
+    end_for_the_cap() noexcept {
+        _object._system_error = 0;
+        _object.disconnect(event::disconnect_reason::buffer_overflow);
+    }
+
+    /// The end by unwinding: the datagram cut, then sealed -- what follows begins its own.
+    QB_NOINLINE QB_COLD void
+    unwound() noexcept {
+        output_access::cut(derived());
+        output_access::seal(derived());
+        if (_capped)
+            end_for_the_cap();
+    }
+
+public:
+    datagram_builder(datagram_builder const &)            = delete;
+    datagram_builder(datagram_builder &&)                 = delete;
+    datagram_builder &operator=(datagram_builder const &) = delete;
+    datagram_builder &operator=(datagram_builder &&)      = delete;
+
+    ~datagram_builder() {
+        if (unlikely(std::uncaught_exceptions() > _unwinding)) {
+            unwound();
+            return;
+        }
+        output_access::seal(derived());
+        if (likely(derived().pendingWrite() > _before))
+            _object.ready_to_write();
+        if (unlikely(_capped))
+            end_for_the_cap();
+    }
+
+    /// Appends `operand` to the datagram, through the transport's own append, unless the admission refuses it.
+    template <typename T>
+    datagram_builder &
+    operator<<(T &&operand) {
+        if (likely(admits())) {
+            const auto answer = output_access::appended(output_access::as_it_stands(derived()), std::forward<T>(operand));
+            if (unlikely(!answer.taken)) { // the transport's refusal: its guard cut the datagram
+                _refused = true;
+                _capped  = answer.capped;
+            }
+        }
+        return *this;
+    }
+};
 
 /**
  * @brief A datagram component whose object asks its loop for write passes (Huly QB-1284, review 6 M2): its head may
@@ -2451,6 +2602,9 @@ class output : public base<output<_Derived>, event::io> {
     int         _system_error  = 0;     /**< Stores the system error code (errno) if an I/O error occurred. */
     std::size_t _bytes_written = 0;     /**< Total number of bytes written to the transport. */
 
+    /// A datagram's admission and its end (Huly QB-1284, round 12).
+    friend class detail::datagram_builder<output, _Derived>;
+
 public:
     using base_io_t                        = output<_Derived>; /**< Base I/O type alias for CRTP. */
     constexpr static const bool has_server = false;            /**< Indicates this component is not inherently a server. */
@@ -2722,37 +2876,17 @@ public:
      *         which admits nothing (no write-buffer cap, no disconnection check) -- chain with
      *         `operator<<`, or pass every operand to this one call.
      * @details Calls `ready_to_write()` to ensure the event loop is monitoring for write readiness,
-     *          then streams all `args` into the output buffer provided by `_Derived::out()`. That `out()` is named
-     *          ONCE a publish at most, and for none that is refused: on a datagram transport it begins a datagram when
-     *          none is pending, so a second one, named after an operand the transport refused whole, queued an EMPTY
-     *          datagram, and so did the one named for a component that has ended or whose queue is at its cap (Huly
-     *          QB-1284, round 9b; `detail::output_access`). A datagram transport's operands go to its proxy as it
-     *          stands, whose first append begins the datagram: `out()` is named there for a publish with no operand
-     *          alone.
+     *          then streams all `args` into the output buffer provided by `_Derived::out()`, named ONCE a publish at
+     *          most, and for none that is refused (Huly QB-1284, round 9b; `detail::output_access`). A STREAM
+     *          component's: a datagram component (`transport::udp`) has the overload below, which returns the datagram.
      *
      *          The write-buffer cap ends the component (`buffer_overflow`) on every transport, wherever the cap is
-     *          met: a queue already at it, a stream's operands that pass it, a datagram transport's operand that its
-     *          queue has no room for, and the record a publish with no operand would begin past it -- refused, nothing
-     *          queued for it; until 3.4 the component stayed connected there, and every publish after it was refused
-     *          the same, in silence (Huly QB-1284, rounds 10 and 11).
-     *
-     *          On a datagram transport a DATAGRAM is what the component publishes for one destination in one iteration
-     *          of its loop -- `*this << a << b` is one datagram --, unless something seals it sooner (a read that
-     *          delivers, a write, `publish_to()`, another destination, its end or its `start()`: `transport::udp`).
-     *          It leaves whole or not at all: an operand refused -- past `MaxDatagramSize`, past the cap -- or that
-     *          throws cuts the WHOLE datagram, what this publish and the earlier ones of the iteration appended to it,
-     *          and the operands after it are refused (`EMSGSIZE`) until the next seal -- the next iteration at the
-     *          latest (round 11: a refused operand was left out of a datagram that went on without it, and the
-     *          suffix after it went alone). Past `MaxDatagramSize`, and for an operand after a cut, the component goes
-     *          on; past the cap it ends; a throw propagates from here, the datagram cut. A publish that leaves the
-     *          queue no larger than it found it asks nothing of its loop -- no writability, no pass, no `event::eos`.
-     *          What the rule costs a datagram publish: the read of the loop's iteration (`ev_iteration()`, one call
-     *          out of line) and the queue's size before and after the operands -- measured (callgrind, g++ 14 -O3,
-     *          against the tree before it): an `object << x` that begins a datagram six instructions more (of 242)
-     *          through `output<>`, eight (of 239) through `io<>`, ten to twelve in the first publish of a new
-     *          iteration; one that goes on with a datagram two to four fewer, `publish(a, b)` one or two fewer (the
-     *          transport's append is shorter by as much). A stream transport's operands are appended in order: one
-     *          that throws leaves those before it in the buffer -- qb's own `qb::json` is put whole or not at all.
+     *          met: a queue already at it, a stream's operands that pass it, and on a datagram transport each operand
+     *          its queue has no room for and the record a publish with no operand would begin past it -- refused,
+     *          nothing queued for it; until 3.4 the component stayed connected there, and every publish after it was
+     *          refused the same, in silence (Huly QB-1284, rounds 10 to 12). A stream transport's operands are
+     *          appended in order: one that throws leaves those before it in the buffer -- qb's own `qb::json` is put
+     *          whole or not at all.
      */
     template <typename... _Args>
     inline auto &
@@ -2766,79 +2900,60 @@ public:
             return detail::output_access::as_it_stands(Derived); // refused too
         }
 
-        if constexpr (detail::answers_what_it_took<_Derived>) {
-            // A datagram is what one iteration of the loop appends for one destination (Huly QB-1284, round 11): what
-            // an earlier iteration left -- a datagram under construction, or its cut -- is sealed before anything
-            // is appended.
-            detail::output_access::seal_unless_published_in(Derived, this->_async_event.loop.iteration());
-        }
-        if constexpr (detail::answers_what_it_took<_Derived> && sizeof...(_Args) != 0) {
-            // A datagram transport's operands: each through the transport's own append, which answers what became of
-            // it (Huly QB-1284, round 10), to its proxy AS IT STANDS -- the first append begins the datagram. No
-            // `out()` is named for operands, before them or after: named after a refused one it began a record with
-            // no payload (round 9b). An operand refused, for either reason, cuts its WHOLE datagram -- what this
-            // publish and an earlier one of the same iteration appended to it -- and refuses every later operand of
-            // it until a seal (round 11): the fold stops at the first one refused, as the transport would refuse
-            // the rest. One that throws cuts it the same, and the exception propagates from here.
-            auto      &queue  = detail::output_access::as_it_stands(Derived);
+        watch_writability();
+        // The one `out()` of this publish: the operands are appended to what it returns, and that is what is
+        // returned.
+        auto &queue = Derived.out();
+        if constexpr (sizeof...(_Args)) {
             const auto before = Derived.pendingWrite();
-            bool       capped = false;
-            const auto goes   = [&queue, &capped](auto &&operand) {
-                const auto answer = detail::output_access::appended(queue, std::forward<decltype(operand)>(operand));
-                capped            = answer.capped;
-                return answer.taken;
-            };
-            static_cast<void>((goes(std::forward<_Args>(args)) && ...));
-            // Only for a queue that holds more than before: a datagram cut holds nothing of this publish -- nor, cut
-            // whole, of an earlier one --, and a write pass asked for it ran over nothing, an `event::eos` for a
-            // publish that queued nothing.
-            if (likely(Derived.pendingWrite() > before))
-                ready_to_write();
-            if (unlikely(capped)) { // never with the call above: a refusal leaves the queue no larger than before
-                _system_error = 0;
-                disconnect(event::disconnect_reason::buffer_overflow);
-            }
-            return queue;
-        } else if constexpr (detail::answers_what_it_took<_Derived>) {
-            // A datagram transport, no operand: `out()` begins the record -- before the head is looked at (review 7,
-            // d1) --, for what the caller appends to the queue returned: `publish() << x`. One that the record would
-            // pass the write-buffer cap is the cap's refusal: the component ends, as for a queue at its cap, and no
-            // record is begun (review 9, d2). A datagram cut in this iteration has none begun either: nothing is
-            // asked for it.
-            if (unlikely(detail::output_access::begins_past_the_cap(Derived))) {
-                _system_error = 0;
-                disconnect(event::disconnect_reason::buffer_overflow);
-                return detail::output_access::as_it_stands(Derived);
-            }
-            auto &queue = Derived.out();
-            if (likely(detail::output_access::begun(Derived)))
-                ready_to_write();
-            return queue;
-        } else {
-            watch_writability();
-            // The one `out()` of this publish: the operands are appended to what it returns, and that is what is
-            // returned.
-            auto &queue = Derived.out();
-            if constexpr (sizeof...(_Args)) {
-                const auto before = Derived.pendingWrite();
-                (queue << ... << std::forward<_Args>(args));
-                const auto after = Derived.pendingWrite();
-                if (unlikely(max_write != static_cast<std::size_t>(-1) && after > max_write)) {
-                    // Best-effort rollback of the just-appended tail to keep the
-                    // write buffer bounded even when callers stream without
-                    // checking publish(char*, size) return codes.
-                    const auto added    = after - before;
-                    const auto overflow = after - max_write;
-                    if constexpr (requires { queue.free_back(std::size_t{}); }) {
-                        if (overflow <= added)
-                            queue.free_back(overflow);
-                    }
-                    _system_error = 0;
-                    disconnect(event::disconnect_reason::buffer_overflow);
+            (queue << ... << std::forward<_Args>(args));
+            const auto after = Derived.pendingWrite();
+            if (unlikely(max_write != static_cast<std::size_t>(-1) && after > max_write)) {
+                // Best-effort rollback of the just-appended tail to keep the
+                // write buffer bounded even when callers stream without
+                // checking publish(char*, size) return codes.
+                const auto added    = after - before;
+                const auto overflow = after - max_write;
+                if constexpr (requires { queue.free_back(std::size_t{}); }) {
+                    if (overflow <= added)
+                        queue.free_back(overflow);
                 }
+                _system_error = 0;
+                disconnect(event::disconnect_reason::buffer_overflow);
             }
-            return queue;
         }
+        return queue;
+    }
+
+    /**
+     * @brief Publishes ONE DATAGRAM on a datagram transport (`transport::udp`): what this call and the `<<` chained to
+     *        what it returns append (Huly QB-1284, round 12, `detail::datagram_builder`).
+     * @tparam _Args The datagram's operands, in order; none BEGINS a datagram -- alone, `publish();` queues an empty
+     *         one -- for what is chained: `publish() << a << b`.
+     * @return The datagram as it is being built, a prvalue that ends with the full expression -- or with the scope of
+     *         the name it is bound to, `auto &&d = publish(); d << a; d << b;` --: chain `<<` to it. Since 3.4 it is
+     *         no longer the raw output; its `<<` admits every operand as this call does the first.
+     * @details A DATAGRAM is what ONE publish expression appends -- `*this << a << b << end;`, `publish(a, b) << c;`,
+     *          `publish() << a << b;` -- or one builder held by name during its lifetime: two statements, two events,
+     *          two handlers publish two datagrams, whatever the loop does between them. It begins with the expression,
+     *          sealing whatever was open (a raw `out()` build, a datagram that something interrupted), and it ends with
+     *          it. It leaves whole or not at all: an operand refused -- past `MaxDatagramSize`, past the write-buffer
+     *          cap, or once the component ends -- or a throw -- an operand's own, or anything that unwinds the
+     *          expression or the builder's scope, `*this << a << f()` with `f()` throwing -- cuts it, and the operands
+     *          after a refusal in it are refused (`EMSGSIZE` for the transport's refusals). Nothing else is touched:
+     *          the datagrams before it are complete and leave. A refusal for the cap ends the component
+     *          (`buffer_overflow`), for every operand of the expression; past `MaxDatagramSize` it goes on; a throw
+     *          propagates, the datagram cut. An expression that leaves the queue no larger than it found it asks
+     *          nothing of its loop -- no writability, no write pass, no `event::eos`. Batching several messages into
+     *          one datagram is explicit -- one expression, `publish(a, b, c)`, or a named builder --; one datagram a
+     *          message is any statement of its own, or `transport::udp::publish_to()`. Until 3.4 a datagram had no
+     *          rule for its end (the CHANGELOG).
+     */
+    template <typename... _Args>
+    requires detail::answers_what_it_took<_Derived>
+    detail::datagram_builder<output, _Derived>
+    publish(_Args &&...args) {
+        return detail::datagram_builder<output, _Derived>::of(*this, std::forward<_Args>(args)...);
     }
 
     /**
@@ -2846,13 +2961,26 @@ public:
      *        `*this << a << b` passes the admission `publish()` applies to the first: the write-buffer
      *        cap, and nothing appended once the component is disconnecting (Huly QB-292).
      * @return The component (it returned the raw output buffer before 3.3, which let every operand
-     *         after the first bypass both checks).
+     *         after the first bypass both checks). A STREAM component's: a datagram component has the overload below.
      */
     template <typename T>
     _Derived &
     operator<<(T &&data) {
         publish(std::forward<T>(data));
         return Derived;
+    }
+
+    /**
+     * @brief Begins ONE DATAGRAM with `data` on a datagram transport (`transport::udp`): `*this << a << b << end;` is
+     *        one datagram, whole or not at all, the admission applied to every operand (Huly QB-1284, round 12).
+     * @return The datagram as it is being built, which ends with the full expression (`publish()` above). Since 3.4
+     *         it is no longer the component: a statement compiles as it did, a reference bound to the result does not.
+     */
+    template <typename T>
+    requires detail::answers_what_it_took<_Derived>
+    detail::datagram_builder<output, _Derived>
+    operator<<(T &&data) {
+        return detail::datagram_builder<output, _Derived>::of(*this, std::forward<T>(data));
     }
 
     /**
@@ -3151,6 +3279,9 @@ class io : public base<io<_Derived>, event::io> {
     std::size_t _bytes_read             = 0;                   /**< Total number of bytes read from the transport. */
     std::size_t _bytes_written          = 0;                   /**< Total number of bytes written to the transport. */
     std::size_t _messages_processed     = 0;                   /**< Total number of messages successfully processed. */
+
+    /// A datagram's admission and its end (Huly QB-1284, round 12).
+    friend class detail::datagram_builder<io, _Derived>;
 
     /**
      * @brief The bound of a lingering close (Huly QB-1089): armed when a server session's close_after_deliver()
@@ -4269,29 +4400,17 @@ public:
      * @return Reference to `_Derived::out()` buffer: the RAW buffer, which admits nothing (no
      *         write-buffer cap, no disconnection check) -- chain with `operator<<`, or pass every
      *         operand to this one call.
-     * @details `_Derived::out()` is named ONCE a publish at most, and for none that is refused: on a datagram transport
-     *          it begins a datagram when none is pending, so a second one, named after an operand the transport refused
-     *          whole, queued an EMPTY datagram, and so did the one named for a component that has ended, is ending --
-     *          a handler that disconnects, then publishes: that datagram left in the same dispatch -- or whose queue
-     *          is at its cap (Huly QB-1284, round 9b; `detail::output_access`). A datagram transport's operands go to
-     *          its proxy as it stands, whose first append begins the datagram: `out()` is named there for a publish
-     *          with no operand alone.
+     * @details `_Derived::out()` is named ONCE a publish at most, and for none that is refused (Huly QB-1284, round 9b;
+     *          `detail::output_access`). A STREAM component's: a datagram component (`transport::udp`) has the
+     *          overload below, which returns the datagram, as `output<>::publish()` says.
      *
      *          The write-buffer cap ends the component (`buffer_overflow`) on every transport, wherever the cap is
-     *          met: a queue already at it, a stream's operands that pass it, a datagram transport's operand that its
-     *          queue has no room for, and the record a publish with no operand would begin past it -- refused, nothing
-     *          queued for it; until 3.4 the component stayed connected there, and every publish after it was refused
-     *          the same, in silence (Huly QB-1284, rounds 10 and 11).
-     *
-     *          On a datagram transport a DATAGRAM is what the component publishes for one destination in one iteration
-     *          of its loop, unless something seals it sooner -- the read that delivers the datagram a handler answers
-     *          is one: an answer never goes into a datagram begun before it, even to the same peer (`transport::udp`).
-     *          It leaves whole or not at all, as `output<>::publish()` says: an operand refused or that throws cuts the
-     *          whole datagram, and the operands after it are refused until the next seal -- the next read, the next
-     *          iteration at the latest. A handler that throws has the answer it was building cut the same (round 11).
-     *          A publish that leaves the queue no larger than it found it asks nothing of its loop. A stream
-     *          transport's operands are appended in order: one that throws leaves those before it in the buffer --
-     *          qb's own `qb::json` is put whole or not at all.
+     *          met: a queue already at it, a stream's operands that pass it, and on a datagram transport each operand
+     *          its queue has no room for and the record a publish with no operand would begin past it -- refused,
+     *          nothing queued for it; until 3.4 the component stayed connected there, and every publish after it was
+     *          refused the same, in silence (Huly QB-1284, rounds 10 to 12). A stream transport's operands are
+     *          appended in order: one that throws leaves those before it in the buffer -- qb's own `qb::json` is put
+     *          whole or not at all.
      */
     template <typename... _Args>
     inline auto &
@@ -4305,67 +4424,42 @@ public:
             return detail::output_access::as_it_stands(Derived); // refused too
         }
 
-        if constexpr (detail::answers_what_it_took<_Derived>) {
-            // One iteration of the loop, one datagram a destination, as in `output<>::publish()` (Huly QB-1284, round
-            // 11): what an earlier iteration left is sealed before anything is appended.
-            detail::output_access::seal_unless_published_in(Derived, this->_async_event.loop.iteration());
-        }
-        if constexpr (detail::answers_what_it_took<_Derived> && sizeof...(_Args) != 0) {
-            // A datagram transport's operands, as in `output<>::publish()`: each through the transport's own append,
-            // which answers what became of it, to its proxy as it stands (Huly QB-1284, round 10); the first one
-            // refused cuts its whole datagram and ends the fold (round 11).
-            auto      &queue  = detail::output_access::as_it_stands(Derived);
+        watch_writability();
+        // The one `out()` of this publish, as `output<>::publish()` names it: the operands are appended to what
+        // it returns, and that is what is returned.
+        auto &queue = Derived.out();
+        if constexpr (sizeof...(_Args)) {
             const auto before = Derived.pendingWrite();
-            bool       capped = false;
-            const auto goes   = [&queue, &capped](auto &&operand) {
-                const auto answer = detail::output_access::appended(queue, std::forward<decltype(operand)>(operand));
-                capped            = answer.capped;
-                return answer.taken;
-            };
-            static_cast<void>((goes(std::forward<_Args>(args)) && ...));
-            // Only for a queue that holds more than before: nothing is asked of the loop for a datagram cut.
-            if (likely(Derived.pendingWrite() > before))
-                ready_to_write();
-            if (unlikely(capped)) { // never with the call above: a refusal leaves the queue no larger than before
-                _system_error = 0;
-                disconnect(event::disconnect_reason::buffer_overflow);
-            }
-            return queue;
-        } else if constexpr (detail::answers_what_it_took<_Derived>) {
-            // A datagram transport, no operand: `out()` begins the record before the head is looked at (review 7, d1);
-            // none past the write-buffer cap -- the component ends -- nor for a datagram cut in this iteration, for
-            // which nothing is asked (review 9, d2; round 11).
-            if (unlikely(detail::output_access::begins_past_the_cap(Derived))) {
-                _system_error = 0;
-                disconnect(event::disconnect_reason::buffer_overflow);
-                return detail::output_access::as_it_stands(Derived);
-            }
-            auto &queue = Derived.out();
-            if (likely(detail::output_access::begun(Derived)))
-                ready_to_write();
-            return queue;
-        } else {
-            watch_writability();
-            // The one `out()` of this publish, as `output<>::publish()` names it: the operands are appended to what
-            // it returns, and that is what is returned.
-            auto &queue = Derived.out();
-            if constexpr (sizeof...(_Args)) {
-                const auto before = Derived.pendingWrite();
-                (queue << ... << std::forward<_Args>(args));
-                const auto after = Derived.pendingWrite();
-                if (unlikely(max_write != static_cast<std::size_t>(-1) && after > max_write)) {
-                    const auto added    = after - before;
-                    const auto overflow = after - max_write;
-                    if constexpr (requires { queue.free_back(std::size_t{}); }) {
-                        if (overflow <= added)
-                            queue.free_back(overflow);
-                    }
-                    _system_error = 0;
-                    disconnect(event::disconnect_reason::buffer_overflow);
+            (queue << ... << std::forward<_Args>(args));
+            const auto after = Derived.pendingWrite();
+            if (unlikely(max_write != static_cast<std::size_t>(-1) && after > max_write)) {
+                const auto added    = after - before;
+                const auto overflow = after - max_write;
+                if constexpr (requires { queue.free_back(std::size_t{}); }) {
+                    if (overflow <= added)
+                        queue.free_back(overflow);
                 }
+                _system_error = 0;
+                disconnect(event::disconnect_reason::buffer_overflow);
             }
-            return queue;
         }
+        return queue;
+    }
+
+    /**
+     * @brief Publishes ONE DATAGRAM on a datagram transport (`transport::udp`): what this call and the `<<` chained to
+     *        what it returns append, whole or not at all -- as `output<>::publish()` says (Huly QB-1284, round 12,
+     *        `detail::datagram_builder`). The answer to a datagram a handler is given begins a datagram of its own:
+     *        the read that delivered it sealed what came before, and the expression seals at its beginning.
+     * @tparam _Args The datagram's operands, in order; none BEGINS a datagram, for what is chained.
+     * @return The datagram as it is being built, a prvalue that ends with the full expression -- or with the scope of
+     *         the name it is bound to --: chain `<<` to it.
+     */
+    template <typename... _Args>
+    requires detail::answers_what_it_took<_Derived>
+    detail::datagram_builder<io, _Derived>
+    publish(_Args &&...args) {
+        return detail::datagram_builder<io, _Derived>::of(*this, std::forward<_Args>(args)...);
     }
 
     /**
@@ -4373,13 +4467,27 @@ public:
      *        `*this << a << b` passes the admission `publish()` applies to the first: the write-buffer
      *        cap, and nothing appended once the component is disconnecting (Huly QB-292).
      * @return The component (it returned the raw output buffer before 3.3, which let every operand
-     *         after the first bypass both checks).
+     *         after the first bypass both checks). A STREAM component's: a datagram component has the overload below.
      */
     template <typename T>
     _Derived &
     operator<<(T &&data) {
         publish(std::forward<T>(data));
         return Derived;
+    }
+
+    /**
+     * @brief Begins ONE DATAGRAM with `data` on a datagram transport (`transport::udp`): `*this << "Response to: " <<
+     *        text << Protocol::end;` is one datagram, whole or not at all, the admission applied to every operand (Huly
+     *        QB-1284, round 12; `output<>::operator<<` says the same).
+     * @return The datagram as it is being built, which ends with the full expression. Since 3.4 it is no longer the
+     *         component: a statement compiles as it did, a reference bound to the result does not.
+     */
+    template <typename T>
+    requires detail::answers_what_it_took<_Derived>
+    detail::datagram_builder<io, _Derived>
+    operator<<(T &&data) {
+        return detail::datagram_builder<io, _Derived>::of(*this, std::forward<T>(data));
     }
 
     /**
