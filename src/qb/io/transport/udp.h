@@ -254,6 +254,18 @@ public:
             if (too_long || (max_write != static_cast<std::size_t>(-1) && out_buffer.size() + new_padding > max_write)) {
                 // The datagram's refusal, or else the queue's: the guard cuts the whole datagram, the record a
                 // refused FIRST append began with it -- never kept to leave as an EMPTY datagram (Huly QB-304).
+                out_buffer.free_back(added);
+                if (previous_payload == 0) {
+                    out_buffer.free_back(sizeof(pushed_message));
+                    proxy._last_pushed_offset = kNoPendingMessage;
+                } else {
+                    if (previous_padding)
+                        out_buffer.allocate_back(previous_padding);
+                    p               = reinterpret_cast<udp::pushed_message *>(out_buffer.begin() + proxy._last_pushed_offset);
+                    p->size         = previous_payload;
+                    p->storage_size = message_storage_size(previous_payload);
+                }
+                whole.taken = true;
                 qb::io::socket::set_last_errno(EMSGSIZE);
                 return {false, !too_long};
             }
