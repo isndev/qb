@@ -1387,8 +1387,9 @@ later(OutputOnly *writer, std::size_t *queued_when_resumed) {
 /// and the queue drains -- the watcher watches nothing, an `event::eos` is handed --; resumed, "tail" begins a record
 /// SMALLER than the first one. Round 12's end asked for writability only for a queue larger than at its construction:
 /// "tail" stayed queued, with no writability nor eos, for ever on an object that only writes (red on round 12). The end
-/// asks for what its builder took (round 13; mutant U154, a take that sets nothing). That the queue had drained when
-/// the coroutine resumed is asserted, not assumed. `writer` is started, its destination `peer`.
+/// asks for what its builder took (round 13). That the queue had drained when the coroutine resumed is asserted, not
+/// assumed -- under mutant U154 (a take that sets nothing) nothing asks for the first datagram and the assertion
+/// refuses the case: U154's own witnesses are the shared bodies' drains. `writer` is started, its destination `peer`.
 inline void
 an_expression_split_at_a_co_await_leaves_what_it_took(OutputOnly &writer, qb::io::transport::udp &peer) {
     ASSERT_TRUE(pump_until([&] { return !writer.is_writing(); }, 2000ms)) << "the writer watches writability with nothing queued";
@@ -1509,7 +1510,10 @@ an_operand_the_admission_refuses_cuts_what_its_expression_took(Object &object, q
 /// drops the end's event (round 10, D5): on a socket that reports no writability the object never ended (the Linux case
 /// below). Here the object is asked nothing (mutant U158: the end asks of an object that is ending), and it ends; what
 /// the builder took is complete -- nothing refused it -- and leaves when the object is started again, before what
-/// follows. `object` is started, its destination `peer`; `publish` is the async base's (`Base`).
+/// follows. Last, the BEGINNING of an expression on an object that is ending: its seal completes a raw build, and asks
+/// nothing for it either (mutant U165, the construction's ask that does not look; green on round 12, which asked
+/// nothing there -- the coverage run of round 13 found that branch never taken). `object` is started, its destination
+/// `peer`; `publish` is the async base's (`Base`).
 template <typename Object, typename Base>
 void
 an_object_that_begins_to_end_in_an_expression_is_asked_nothing(Object &object, qb::io::transport::udp &peer) {
@@ -1541,7 +1545,15 @@ an_object_that_begins_to_end_in_an_expression_is_asked_nothing(Object &object, q
     EXPECT_EQ(object.pendingWrite(), queued_size_of(1));
     EXPECT_FALSE(object.is_writing()) << "the end of a builder held by name asked writability of an object that was ending";
     ASSERT_NO_FATAL_FAILURE(ended_then_restarted_sends(2, "y"));
-    EXPECT_EQ(object.disconnected_events, 2u);
+
+    ASSERT_TRUE(pump_until([&] { return !object.is_writing(); }, 2000ms)) << "the object watches writability with nothing queued";
+    object.out() << std::string_view("z"); // a raw build, left open
+    object.disconnect();
+    object << std::string_view("late"); // its beginning completes "z"; itself refused: the object is ending
+    EXPECT_EQ(object.pendingWrite(), queued_size_of(1));
+    EXPECT_FALSE(object.is_writing()) << "the beginning of an expression asked writability of an object that was ending";
+    ASSERT_NO_FATAL_FAILURE(ended_then_restarted_sends(3, "z"));
+    EXPECT_EQ(object.disconnected_events, 3u);
 }
 
 /// Round 13: what the seal at the BEGINNING of an expression completes leaves -- a datagram under construction there
