@@ -4544,15 +4544,15 @@ TEST(UdpDatagramOwnErrors, WhatAServersHandlerPublishedBeforeItThrewLeavesWhole)
 // Review 10, m3 (b): a handler that throws BEFORE it publishes anything cuts nothing and refuses nothing -- the publish
 // of a later event of the same iteration to the same peer leaves whole. One iteration, deterministically: a timer's
 // callback has the request sent and the server's watcher fed its readability -- dispatched in the same iteration, after
-// the callback -- and defers the heartbeat to the tail of that iteration. `published_before`: the callback publishes to
-// another destination first.
+// the callback -- and defers the heartbeat to the tail of that iteration. `published_before`: the callback first
+// publishes a datagram the transport refuses (past `MaxDatagramSize`): the object has published in the iteration, and
+// queued nothing -- the read's dispatch then has nothing to write, and a write, a seal of its own, does not come.
 inline void
 a_handler_that_throws_before_it_publishes_refuses_nothing(bool const published_before) {
     qb::io::async::init();
     const clears_the_listener when_the_case_ends;
-    qb::io::transport::udp    peer, other;
+    qb::io::transport::udp    peer;
     ASSERT_NO_FATAL_FAILURE(open_receiver(peer));
-    ASSERT_NO_FATAL_FAILURE(open_receiver(other));
     Server server;
     ASSERT_EQ(server.transport().bind_v4(0, "127.0.0.1"), 0);
     server.start();
@@ -4561,14 +4561,14 @@ a_handler_that_throws_before_it_publishes_refuses_nothing(bool const published_b
     unsigned int iterations[2] = {0, 0};
     bool         ran[2]        = {false, false};
     bool         readable      = false;
+    std::size_t  queued        = 0;
     qb::io::async::callback(
         [&] {
             iterations[0] = qb::io::async::listener::current.loop().iteration();
             ran[0]        = true;
-            if (published_before) {
-                server.setDestination(loopback_of(other));
-                server << std::string_view("to-other"); // a publish of this iteration, to another destination
-            }
+            if (published_before)
+                server << std::string(qb::io::udp::socket::MaxDatagramSize + 1u, 'x'); // a publish of this iteration
+            queued = server.pendingWrite();
             static_cast<void>(peer.transport().write("throw-early", 11, to));
             readable = qb::io::socket::handle_read_ready(server.transport().native_handle(), 1000ms) > 0;
             server.feed_readability(); // the request: read and handled in this iteration, after this callback
@@ -4583,24 +4583,27 @@ a_handler_that_throws_before_it_publishes_refuses_nothing(bool const published_b
     ASSERT_TRUE(readable) << "the request never reached the server: the case proves nothing";
     ASSERT_EQ(server.received, std::vector<std::string>{"throw-early"}) << "the request was not handled in the iteration";
     ASSERT_EQ(iterations[0], iterations[1]) << "the heartbeat was published in another iteration: the case proves nothing";
+    ASSERT_EQ(queued, 0u) << "something was queued before the request: the read's dispatch writes it, and its write seals";
     ASSERT_EQ(server.disconnected_events, 0u) << "the server ended on its handler's exception";
     EXPECT_TRUE(pump_until([&] { return server.pendingWrite() == 0u || server.disconnected_events > 0; }));
-    EXPECT_EQ(datagram_within(other, published_before ? 1000ms : 200ms), published_before ? "to-other" : "<nothing>");
     EXPECT_EQ(datagram_within(peer, 1000ms), "heartbeat") << "the publish after a handler that threw before publishing was refused";
     EXPECT_EQ(datagram_within(peer, 200ms), "<nothing>");
     EXPECT_EQ(server.dropped_writes(), 0u);
 }
 
 // The shape review 10 named (m3 (b)): the throw, then a publish of the same iteration to the same peer -- the
-// heartbeat leaves. It left on round 11 too, by reading (green there, as the red step shows): the heartbeat was the
-// iteration's first publish, and its iteration's seal cleared the mark the throw's containment stored.
+// heartbeat leaves. It left on round 11 too (green there: round 12's red step): the heartbeat was the iteration's first
+// publish, and its iteration's seal cleared the mark the throw's containment stored.
 TEST(UdpDatagramOwnErrors, AHandlerThatThrowsBeforeItPublishesRefusesNothingOfItsIteration) {
     a_handler_that_throws_before_it_publishes_refuses_nothing(false);
 }
 
-// The same, the object having published earlier in that iteration -- here, to another destination: round 11's stamp
-// then kept the mark, and the heartbeat was refused (`EMSGSIZE`, in silence; red on round 11, on Linux and on
-// Windows). Since round 12 a publish expression seals at its beginning: nothing outlives the expression that cut.
+// The same, the object having published earlier in that iteration a datagram the transport refused: round 11's stamp
+// kept the mark, nothing queued for the read's dispatch to write -- its write would have sealed --, and the heartbeat
+// was refused (`EMSGSIZE`, in silence; red on round 11, on Linux and on Windows). An earlier publish that QUEUED left
+// the heartbeat whole on round 11: the dispatch wrote it, and `write()` sealed (round 12's first red step: the shape
+// was green there). Since round 12 a publish expression seals at its beginning: nothing outlives the expression that
+// cut.
 TEST(UdpDatagramOwnErrors, AHandlerThatThrowsBeforeItPublishesRefusesNothingAfterAPublishOfItsIteration) {
     a_handler_that_throws_before_it_publishes_refuses_nothing(true);
 }
