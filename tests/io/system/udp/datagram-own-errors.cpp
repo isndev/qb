@@ -1545,24 +1545,33 @@ an_object_that_begins_to_end_in_an_expression_is_asked_nothing(Object &object, q
 }
 
 /// Round 13: what the seal at the BEGINNING of an expression completes leaves -- a datagram under construction there
-/// is complete, and nothing else asks the loop for it: the expression does, whatever becomes of its own. (a) A raw
-/// `out()` build, then an expression the transport refuses whole: the raw build leaves -- round 12 asked only for a
-/// queue larger than at the construction, and the raw build waited (red on round 12; develop asked for writability at
-/// every publish). (b) An expression SPLIT by an operand that publishes (the limit the builder's doc names) whose inner
-/// publish is refused, the outer's own next operand refused too: the head the split completed leaves alone -- an end
-/// that asks only for what its builder took would leave it with no asker (mutant U159; round 12 asked for the queue's
-/// size, green there). `object` is started, its destination `peer`.
+/// is complete, and nothing else asks the loop for it: the expression does, whatever becomes of its own. A raw `out()`
+/// build, then an expression the transport refuses whole: the raw build leaves -- round 12 asked only for a queue
+/// larger than at the construction, and the raw build waited for ever (red on round 12; develop asked for writability
+/// at every publish; mutant U159). `object` is started, its destination `peer`.
 template <typename Object>
 void
-what_the_beginning_of_an_expression_completes_leaves(Object &object, qb::io::transport::udp &peer) {
+a_raw_build_an_expression_completes_leaves(Object &object, qb::io::transport::udp &peer) {
     const std::string too_long(qb::io::udp::socket::MaxDatagramSize + 1u, 'x');
     ASSERT_TRUE(pump_until([&] { return !object.is_writing(); }, 2000ms)) << "the object watches writability with nothing queued";
     object.out() << std::string_view("raw");
     object << too_long;
     EXPECT_EQ(object.pendingWrite(), queued_size_of(3)) << "the expression refused whole took the raw build with it";
     drains_to(object, peer, {"raw"}, "a raw build, then an expression refused whole");
-    ASSERT_TRUE(pump_until([&] { return !object.is_writing(); }, 2000ms));
+    EXPECT_EQ(object.dropped_writes(), 0u);
+    EXPECT_EQ(object.disconnected_events, 0u);
+}
 
+/// The same for the head of an expression SPLIT by an operand that publishes (the limit the builder's doc names), the
+/// inner publish refused, and the outer's own next operand refused too: the head -- complete since the inner
+/// expression's construction sealed it, never cut by the outer refusal -- leaves alone. An end that asks only for what
+/// its builder took leaves it with no asker, for ever on an object that only writes (mutant U159); round 12 asked for
+/// the queue's size, and it left (a pin there). `object` is started, its destination `peer`.
+template <typename Object>
+void
+the_head_a_split_expression_completed_leaves(Object &object, qb::io::transport::udp &peer) {
+    const std::string too_long(qb::io::udp::socket::MaxDatagramSize + 1u, 'x');
+    ASSERT_TRUE(pump_until([&] { return !object.is_writing(); }, 2000ms)) << "the object watches writability with nothing queued";
     const auto publishes_too_long = [&]() -> std::string const & {
         object << too_long; // refused whole: it takes nothing
         return too_long;
@@ -5412,8 +5421,9 @@ TEST(UdpDatagramOwnErrors, AWriteOnlyObjectThatBeginsToEndInAnExpressionIsAskedN
     qb::io::async::listener::current.clear();
 }
 
-// What the beginning of an expression completes leaves -- a server (red on round 12 at the raw build; mutant U159).
-TEST(UdpDatagramOwnErrors, WhatTheBeginningOfAServersExpressionCompletesLeaves) {
+// A raw build that the beginning of an expression completes leaves, the expression refused -- a server (red on round
+// 12; mutant U159).
+TEST(UdpDatagramOwnErrors, ARawBuildTheBeginningOfAServersExpressionCompletesLeaves) {
     qb::io::async::init();
     {
         qb::io::transport::udp peer;
@@ -5422,13 +5432,13 @@ TEST(UdpDatagramOwnErrors, WhatTheBeginningOfAServersExpressionCompletesLeaves) 
         ASSERT_EQ(server.transport().bind_v4(0, "127.0.0.1"), 0);
         server.start();
         server.setDestination(loopback_of(peer));
-        what_the_beginning_of_an_expression_completes_leaves(server, peer);
+        a_raw_build_an_expression_completes_leaves(server, peer);
     }
     qb::io::async::listener::current.clear();
 }
 
-// The same for a write-only object (red on round 12 at the raw build; mutant U159).
-TEST(UdpDatagramOwnErrors, WhatTheBeginningOfAWriteOnlyObjectsExpressionCompletesLeaves) {
+// The same for a write-only object (red on round 12; mutant U159).
+TEST(UdpDatagramOwnErrors, ARawBuildTheBeginningOfAWriteOnlyObjectsExpressionCompletesLeaves) {
     qb::io::async::init();
     {
         qb::io::transport::udp peer;
@@ -5437,7 +5447,38 @@ TEST(UdpDatagramOwnErrors, WhatTheBeginningOfAWriteOnlyObjectsExpressionComplete
         ASSERT_TRUE(writer.transport().init());
         writer.start();
         writer.setDestination(loopback_of(peer));
-        what_the_beginning_of_an_expression_completes_leaves(writer, peer);
+        a_raw_build_an_expression_completes_leaves(writer, peer);
+    }
+    qb::io::async::listener::current.clear();
+}
+
+// The head a split expression completed leaves, both expressions refused after it -- a server (green on round 12: a
+// pin; mutant U159).
+TEST(UdpDatagramOwnErrors, TheHeadASplitServersExpressionCompletedLeaves) {
+    qb::io::async::init();
+    {
+        qb::io::transport::udp peer;
+        ASSERT_NO_FATAL_FAILURE(open_receiver(peer));
+        Server server;
+        ASSERT_EQ(server.transport().bind_v4(0, "127.0.0.1"), 0);
+        server.start();
+        server.setDestination(loopback_of(peer));
+        the_head_a_split_expression_completed_leaves(server, peer);
+    }
+    qb::io::async::listener::current.clear();
+}
+
+// The same for a write-only object (green on round 12: a pin; mutant U159).
+TEST(UdpDatagramOwnErrors, TheHeadASplitWriteOnlyObjectsExpressionCompletedLeaves) {
+    qb::io::async::init();
+    {
+        qb::io::transport::udp peer;
+        ASSERT_NO_FATAL_FAILURE(open_receiver(peer));
+        OutputOnly writer;
+        ASSERT_TRUE(writer.transport().init());
+        writer.start();
+        writer.setDestination(loopback_of(peer));
+        the_head_a_split_expression_completed_leaves(writer, peer);
     }
     qb::io::async::listener::current.clear();
 }
