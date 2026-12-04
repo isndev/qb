@@ -33,6 +33,15 @@ qb_add_test(MODULE qb-io TIER system NAME callback-dispatch      SOURCES async/c
 qb_add_test(MODULE qb-io TIER system NAME timer-stress           SOURCES async/timer-stress.cpp           DEPENDS ${PROJECT_NAME} LABELS slow)
 qb_add_test(MODULE qb-io TIER system NAME event-loop-lifecycle   SOURCES async/event-loop-lifecycle.cpp   DEPENDS ${PROJECT_NAME})
 qb_add_test(MODULE qb-io TIER system NAME kernel-events          SOURCES async/kernel-events.cpp          DEPENDS ${PROJECT_NAME} LABELS signal)
+# closed-descriptor-pass (Huly QB-1283): a pass after a watched descriptor was closed reports what is ready, and waits
+# -- on kqueue a kevent() whose changes met an error returned that error alone. POSIX descriptor numbers:
+# WINDOWS_EXCLUDE.
+qb_add_test(MODULE qb-io TIER system NAME closed-descriptor-pass SOURCES async/closed-descriptor-pass.cpp DEPENDS ${PROJECT_NAME} WINDOWS_EXCLUDE)
+# Huly QB-1283 (review 28, m4): what the loop contains -- a deferred callable's, a callback's, a pipeline transform's --
+# is logged.
+if (QB_WITH_LOGGING) # a line to read only with a logger: without one the case would skip, and ctest call it passed (review 29, d2)
+    qb_add_test(MODULE qb-io TIER system NAME contained-exception-log SOURCES async/contained-exception-log.cpp DEPENDS ${PROJECT_NAME})
+endif ()
 # event-combined couples signal + FILE-CHANGE (ev::stat/inotify) events and delivers SIGINT via
 # `system("kill -2")` (POSIX); the file watcher has no reliable Windows equivalent. Signal handling
 # on Windows is already covered by kernel-events (above, not excluded). Hence WINDOWS_EXCLUDE.
@@ -94,8 +103,19 @@ qb_add_test(MODULE qb-io TIER system NAME quic-handshake   SOURCES quic/quic-han
 qb_add_test(MODULE qb-io TIER system NAME quic-endpoint-loop SOURCES quic/quic-endpoint-loop.cpp DEPENDS ${PROJECT_NAME} REQUIRES quic ssl network)
 # Huly QB-1246: close() no longer arms its timer, so an endpoint with static storage -- closed after its thread's loop -- ends cleanly at exit.
 qb_add_test(MODULE qb-io TIER system NAME quic-endpoint-static-exit SOURCES quic/quic-endpoint-static-exit.cpp DEPENDS ${PROJECT_NAME} REQUIRES quic ssl network LABELS coroutine)
+# Huly QB-1283 (review 12, d6): a native send whose allocations fail says what it did -- operator new replaced, in
+# memory. Alone in its binary, not under clang's Thread- or MemorySanitizer off Apple: it replaces the global allocation
+# functions, each a duplicate definition of that runtime's own (close-after-peer-alloc's gate below says why; without
+# it this binary's link failed the sanitize-thread lane's build, none of its tests ran: review 52, M1; review 53, d6).
+if (NOT (QB_SANITIZE MATCHES "thread|memory" AND CMAKE_CXX_COMPILER_ID MATCHES "Clang" AND NOT APPLE))
+    qb_add_test(MODULE qb-io TIER system NAME quic-native-alloc-failure SOURCES quic/quic-native-alloc-failure.cpp DEPENDS ${PROJECT_NAME} REQUIRES quic ssl)
+endif ()
 if (TARGET qb-io-test-system-quic-handshake AND NOT QB_INSTALL)
     target_compile_definitions(qb-io-test-system-quic-handshake PRIVATE QB_IO_QUIC_TEST_HOOKS=1)
+endif ()
+# Huly QB-1283, review 22 (R4): the allocation sweep of a read the native backend fails needs the ALPN NOACK hook.
+if (TARGET qb-io-test-system-quic-native-alloc-failure AND NOT QB_INSTALL)
+    target_compile_definitions(qb-io-test-system-quic-native-alloc-failure PRIVATE QB_IO_QUIC_TEST_HOOKS=1)
 endif ()
 
 # -----------------------------------------------------------------------------
@@ -166,7 +186,8 @@ if (QB_HAS_SSL)
                 qb-io-test-system-text-session-loopback
                 qb-io-test-system-quic-handshake
                 qb-io-test-system-quic-endpoint-loop
-                qb-io-test-system-quic-endpoint-static-exit)
+                qb-io-test-system-quic-endpoint-static-exit
+                qb-io-test-system-quic-native-alloc-failure)
             if (TARGET ${_ssl_dep})
                 add_dependencies(${_ssl_dep} generate_ssl_certs)
             endif ()
@@ -221,6 +242,7 @@ endif ()
 
 # A teardown completes when a handler throws, or when an acceptor has none (Huly QB-256).
 qb_add_test(MODULE qb-io TIER system NAME teardown-throwing-handlers SOURCES tcp/teardown-throwing-handlers.cpp DEPENDS ${PROJECT_NAME} REQUIRES network)
+qb_add_test(MODULE qb-io TIER system NAME handler-throws SOURCES tcp/handler-throws.cpp DEPENDS ${PROJECT_NAME} REQUIRES network) # Huly QB-1283
 
 # A connect falls back through a list of addresses (Huly QB-164): the async connector, callback and coroutine
 # forms, past a refused address and within an attempt's share of the deadline past a silent one; a socket handed
@@ -279,12 +301,12 @@ qb_add_test(MODULE qb-io TIER system NAME tls-read-wants-write SOURCES tls/tls-r
 # clear() closes as many closing sockets as a loop may hold.
 qb_add_test(MODULE qb-io TIER system NAME close-after-peer-teardown SOURCES tcp/close-after-peer-teardown.cpp DEPENDS ${PROJECT_NAME} REQUIRES network LABELS coroutine)
 # Each of the three allocations of a closing socket's node fails in turn: closed at once, nothing left registered.
-# Alone in its binary: it replaces the global allocation functions (Huly QB-1270) -- which clang's ThreadSanitizer cannot
-# link off Apple: there its runtime is a static archive whose new/delete object defines every form, and each replaced
-# one is a duplicate definition (clang-22, libclang_rt.tsan_cxx, the sanitize-thread lane; the string test meets the
-# same). A capability gate, not a skip: g++'s TSan and Apple's (shared runtimes, measured: 2 / 2 on the macOS image),
-# ASan and every other build run it.
-if (NOT (QB_SANITIZE MATCHES "thread" AND CMAKE_CXX_COMPILER_ID MATCHES "Clang" AND NOT APPLE))
+# Alone in its binary: it replaces the global allocation functions (Huly QB-1270) -- which clang's Thread- and
+# MemorySanitizer cannot link off Apple: there each runtime is a static archive whose new/delete object defines every
+# form, and each replaced one is a duplicate definition (clang-22, libclang_rt.tsan_cxx, the sanitize-thread lane;
+# clang 19, libclang_rt.msan_cxx; the string test meets the same). A capability gate, not a skip: g++'s TSan and
+# Apple's (shared runtimes, measured: 2 / 2 on the macOS image), ASan and every other build run it.
+if (NOT (QB_SANITIZE MATCHES "thread|memory" AND CMAKE_CXX_COMPILER_ID MATCHES "Clang" AND NOT APPLE))
     qb_add_test(MODULE qb-io TIER system NAME close-after-peer-alloc SOURCES tcp/close-after-peer-alloc.cpp DEPENDS ${PROJECT_NAME} REQUIRES network)
 endif ()
 # A server session that ends its own connection with everything written is released at once and its descriptor
@@ -336,6 +358,8 @@ if (QB_IO_EV_TEST_BACKENDS)
     # loop then reads what a TLS peer answers as bytes -- each backend must hear that socket to its EOF.
     # tls-read-wants-write (Huly QB-1270): a TLS read that must write first moves its watcher from readability to
     # writability and back, and is fed the read again in the pass it modified it -- each backend must hear the change.
+    # closed-descriptor-pass (Huly QB-1283): a watcher stopped and its descriptor closed, or its number taken again,
+    # before the next pass -- each backend must still report what is ready in that pass, and wait in a blocking one.
     set(QB_IO_BACKEND_SENSITIVE_TESTS
             qb-io-test-system-tcp-socket-loopback
             qb-io-test-system-async-bases-framing
@@ -350,6 +374,7 @@ if (QB_IO_EV_TEST_BACKENDS)
             qb-io-test-system-session-close-after-peer
             qb-io-test-system-tls-close-notify
             qb-io-test-system-tls-read-wants-write
+            qb-io-test-system-closed-descriptor-pass
             qb-io-test-system-event-loop-lifecycle)
     foreach (_qb_tgt ${QB_IO_BACKEND_SENSITIVE_TESTS})
         if (TARGET ${_qb_tgt})

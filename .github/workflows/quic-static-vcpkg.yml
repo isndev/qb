@@ -1,7 +1,7 @@
 # Link one native QUIC test against the pinned vcpkg x64-linux static archives.
-# The original link failure is recorded at
-# https://github.com/isndev/qb-dev/actions/runs/37798605239 (undefined
-# SSL_set_quic_tls_cbs and SSL_set_quic_tls_transport_params).
+# The original link failure was met in the maintainers' integration CI, which
+# the public cannot open: undefined SSL_set_quic_tls_cbs and
+# SSL_set_quic_tls_transport_params.
 name: quic-static-vcpkg
 
 on:
