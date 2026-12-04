@@ -16,7 +16,7 @@ concurrency:
 
 jobs:
   format-check:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04 # a named image (Huly QB-1283): ubuntu-latest moved to 26.04, which llvm.sh refused; a newer image is a change of its own, run green first
     env:
       LLVM_VERSION: "22"
 

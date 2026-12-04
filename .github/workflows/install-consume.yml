@@ -24,7 +24,7 @@ concurrency:
 jobs:
   install-and-consume:
     name: install + find_package
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04 # a named image (Huly QB-1283): ubuntu-latest moved to 26.04, which llvm.sh refused; a newer image is a change of its own, run green first
     steps:
       - uses: actions/checkout@v6
         with:
@@ -257,7 +257,7 @@ jobs:
   # script says so out loud on a non-clang leg rather than reporting a green it did not earn.
   installed-header-gates:
     name: installed headers self-contained + entry points link
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04 # a named image (Huly QB-1283): ubuntu-latest moved to 26.04, which llvm.sh refused; a newer image is a change of its own, run green first
     env:
       LLVM_VERSION: "22"
       PFX: ${{ github.workspace }}/_prefix_gates
@@ -324,7 +324,7 @@ jobs:
   # indistinguishable from a switch that is not wired up.
   packaging-switches:
     name: QB_REQUIRE_FEATURES + QB_USE_SYSTEM_NLOHMANN + abi-fingerprint
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04 # a named image (Huly QB-1283): ubuntu-latest moved to 26.04, which llvm.sh refused; a newer image is a change of its own, run green first
     steps:
       - uses: actions/checkout@v6
         with:
@@ -530,7 +530,7 @@ jobs:
   # the side's remedy. The digest pins the base image; the packages are the archive's of the day.
   installed-quic-consumer:
     name: installed QUIC qb consumed on Linux (OpenSSL majors on ELF)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04 # a named image (Huly QB-1283): ubuntu-latest moved to 26.04, which llvm.sh refused; a newer image is a change of its own, run green first
     container:
       # 26.04 by its index digest (Docker Hub, pushed 2026-10-27): the first LTS whose archive carries
       # libngtcp2-crypto-ossl-dev.

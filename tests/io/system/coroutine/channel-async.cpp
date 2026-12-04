@@ -512,6 +512,92 @@ TEST_F(ChannelAsync, MakePipelineThrowingTransformClosesOutputInsteadOfHanging) 
     EXPECT_TRUE(out->is_closed()) << "a throwing transform must still close the output channel";
 }
 
+// A make_pipeline transform that throws ends the pipeline for its producers too: `in` is closed with `out`, so a
+// producer blocked on the full input is woken -- its send throws channel_closed -- instead of parking for ever. Red
+// before (Huly QB-1283, review 28, m5): the worker closed `out` alone, and a producer past the input's buffer never
+// resumed. The worker throws on the first value: by then the producer has filled the input's two slots with 2 and 3 and
+// PARKED on 4 -- the send the close wakes (review 29, m3: thrown later, the parked send was taken in by a receive, and
+// the one refused was a later send, at await_ready on a channel already closed). The transform reads the park itself,
+// where it throws.
+TEST_F(ChannelAsync, MakePipelineThrowingTransformReleasesItsProducers) {
+    channel<int>            *input = nullptr; // the pipeline's input, read by the transform once the worker runs it
+    std::atomic<std::size_t> parked_when_thrown{0};
+    auto [in, out] = make_pipeline<int, int>(
+        [&input, &parked_when_thrown](int v) -> int {
+            if (v == 1) {
+                parked_when_thrown.store(input->waiter_census().senders); // review 30, d1: the park, read where it is
+                throw std::runtime_error("transform boom");
+            }
+            return v * 10;
+        },
+        2);
+    input = in.get();
+
+    std::atomic<bool> producer_done{false};
+    std::atomic<bool> consumer_done{false};
+    std::atomic<int>  refused{0};
+    std::atomic<int>  refused_value{0};
+
+    coro_scheduler().spawn([in = in.get(), &producer_done, &refused, &refused_value]() -> task<void> {
+        int i = 1;
+        try {
+            for (; i <= 20; ++i)
+                co_await in->send(i);
+        } catch (const channel_closed &) {
+            ++refused;
+            refused_value.store(i);
+        }
+        producer_done.store(true);
+    });
+    coro_scheduler().spawn([out = out.get(), &consumer_done]() -> task<void> {
+        while (auto v = co_await out->recv()) {
+        }
+        consumer_done.store(true);
+    });
+
+    EXPECT_TRUE(pump_until([&] { return consumer_done.load(); })) << "the consumer was stranded";
+    EXPECT_TRUE(pump_until([&] { return producer_done.load(); })) << "the producer parked for ever on the pipeline's input";
+    EXPECT_EQ(refused.load(), 1) << "the producer's send was not refused once the pipeline ended";
+    EXPECT_EQ(parked_when_thrown.load(), 1u) << "no producer was parked on the full input when the transform threw";
+    EXPECT_EQ(refused_value.load(), 4) << "the send refused was not the one parked on the full input";
+    EXPECT_TRUE(in->is_closed()) << "a throwing transform left the pipeline's input open";
+}
+
+// A consumer that closes the pipeline's output ends it for its producers too: the worker meets the closed `out` at its
+// next send -- the value it holds then is dropped --, closes `in`, and a producer past the input's buffer is refused
+// instead of parking for ever (Huly QB-1283, review 29, m3: no case closed `out` downstream, so a worker that skipped
+// `in` there -- returning from that catch, say -- passed every case).
+TEST_F(ChannelAsync, MakePipelineOutputClosedDownstreamReleasesItsProducers) {
+    auto [in, out] = make_pipeline<int, int>([](int v) { return v * 10; }, 2);
+
+    std::atomic<bool> producer_done{false};
+    std::atomic<bool> consumer_done{false};
+    std::atomic<int>  refused{0};
+    std::atomic<int>  received{0};
+
+    coro_scheduler().spawn([in = in.get(), &producer_done, &refused]() -> task<void> {
+        try {
+            for (int i = 1; i <= 20; ++i)
+                co_await in->send(i);
+        } catch (const channel_closed &) {
+            ++refused;
+        }
+        producer_done.store(true);
+    });
+    coro_scheduler().spawn([out = out.get(), &consumer_done, &received]() -> task<void> {
+        if (auto v = co_await out->recv(); v && *v == 10)
+            ++received;
+        out->close(); // the consumer is done: the pipeline's output closed downstream
+        consumer_done.store(true);
+    });
+
+    EXPECT_TRUE(pump_until([&] { return consumer_done.load(); })) << "the consumer never got its value";
+    EXPECT_EQ(received.load(), 1);
+    EXPECT_TRUE(pump_until([&] { return producer_done.load(); })) << "the producer parked for ever on the pipeline's input";
+    EXPECT_EQ(refused.load(), 1) << "the producer's send was not refused once the output was closed downstream";
+    EXPECT_TRUE(in->is_closed()) << "an output closed downstream left the pipeline's input open";
+}
+
 TEST_F(ChannelAsync, MakePipelineTypeChangingTransform) {
     auto [in, out] = make_pipeline<int, std::string>([](int v) { return "item" + std::to_string(v); }, 4);
 

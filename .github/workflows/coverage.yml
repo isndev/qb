@@ -28,7 +28,7 @@ concurrency:
 
 jobs:
   coverage:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04 # a named image (Huly QB-1283): ubuntu-latest moved to 26.04, which llvm.sh refused; a newer image is a change of its own, run green first
 
     steps:
       - uses: actions/checkout@v6
@@ -58,6 +58,12 @@ jobs:
 
       - name: Generate lcov report
         run: cmake --build build/coverage --target qb-coverage --parallel "$(nproc)"
+
+      # The descriptor census's notes of the suite the target above ran (ctest, in build/coverage): a passing test's
+      # output, read from CTest's own log (see the same step in cmake.yml). Never a failure.
+      - name: The descriptor census's notes
+        if: always()
+        run: bash scripts/ci-descriptor-census-notes.sh build/coverage
 
       - name: Generate Cobertura XML
         run: cmake --build build/coverage --target qb-coverage-xml --parallel "$(nproc)"

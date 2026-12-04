@@ -25,6 +25,7 @@
 #include <filesystem>
 #include <fstream>
 #include <mutex>
+#include <new>
 #include <random>
 #include <sstream>
 #include <string>
@@ -39,7 +40,7 @@
 #include <gtest/gtest.h>
 
 namespace guaranteed_logger_buffer_test {
-enum Phase { before_publish, after_publish, destroyed, writer_draining, writer_wrote, stopping };
+enum Phase { before_publish, after_publish, destroyed, writer_draining, writer_wrote, stopping, allocating, rotated };
 void hook(int phase, unsigned int index);
 
 // Logs from its destructor once armed (Huly QB-1207). Defined BEFORE nanolog.cpp's globals below, so it is
@@ -65,6 +66,37 @@ std::atomic<int> buffers_destroyed{0};
 // The fork test's parent (Huly QB-1246): a child of it that reaches `stopping` stops a logger of its parent the way
 // the parent does -- before the join of a thread the child does not have. Exits 4 there, on every C library.
 std::atomic<long> fork_test_parent{0};
+
+// The allocations nanolog survives (Huly QB-1283, review 29, m4), each announced by `allocating` with its kind -- 0 a
+// Buffer, 1 its records, 2 a record's growth, 3 the next log file's stream: while its kind is armed, the next `count`
+// of them throw std::bad_alloc, as the allocation would, on whatever thread makes it. Each one thrown is counted.
+constexpr unsigned int    a_buffer = 1u << 0, its_records = 1u << 1, a_log_file = 1u << 3;
+std::atomic<unsigned int> failing_kinds{0};
+std::atomic<int>          failing_left{0};
+std::atomic<int>          failed_allocations{0};
+
+void
+fail_allocations(unsigned int const kinds, int const count) noexcept {
+    failing_left.store(count, std::memory_order_relaxed);
+    failing_kinds.store(kinds, std::memory_order_release);
+}
+
+// Run once by the `rotated` hook -- a rotation that allocated its Buffer, before it writes what was dropped -- when
+// set.
+std::atomic<void (*)()> once_rotated{nullptr};
+
+// Whatever a case that arms these hooks ends with -- an ASSERT that returns, an exception out of its body --, they are
+// disarmed when it ends: armed, they would fail the next case's allocations, or run its step from another case's
+// rotation, on a queue gone with the case's frame (review 31, m3).
+struct hooks_disarmed_at_exit {
+    hooks_disarmed_at_exit()                                          = default;
+    hooks_disarmed_at_exit(hooks_disarmed_at_exit const &)            = delete;
+    hooks_disarmed_at_exit &operator=(hooks_disarmed_at_exit const &) = delete;
+    ~hooks_disarmed_at_exit() {
+        fail_allocations(0, 0);
+        once_rotated.store(nullptr);
+    }
+};
 
 // The exit test's hold (Huly QB-1207): armed, the writer waits after its first write until a logger begins to stop.
 // Atomics only, so trivially destructible: defined after nanolog.cpp's statics, they are destroyed before StopAtExit
@@ -96,6 +128,21 @@ thread_local bool   marked_thread = false;
 
 void
 hook(int phase, unsigned int index) {
+    if (phase == rotated) {
+        if (auto *const step = once_rotated.exchange(nullptr))
+            step();
+        return;
+    }
+    if (phase == allocating) {
+        if ((failing_kinds.load(std::memory_order_acquire) & (1u << index)) == 0)
+            return;
+        for (int left = failing_left.load(std::memory_order_relaxed); left > 0;)
+            if (failing_left.compare_exchange_weak(left, left - 1, std::memory_order_relaxed)) {
+                failed_allocations.fetch_add(1, std::memory_order_release);
+                throw std::bad_alloc();
+            }
+        return;
+    }
 #if !defined(_WIN32)
     if (phase == stopping && fork_test_parent.load(std::memory_order_relaxed) != 0
         && fork_test_parent.load(std::memory_order_relaxed) != static_cast<long>(::getpid()))
@@ -265,6 +312,189 @@ TEST(GuaranteedLoggerBuffer, ConcurrentProducersCrossRolloverWithoutLoss) {
     ASSERT_EQ(received, total);
     for (std::size_t i = 0; i < total; ++i)
         ASSERT_TRUE(seen[i]) << "missing record " << i;
+}
+
+// What a record writes, `[time][level][thread][fn:line] fields\n`.
+std::string
+text_of(nanolog::NanoLogLine &record) {
+    std::ostringstream output;
+    record.stringify(output);
+    return output.str();
+}
+
+/**
+ * @test A rotation that cannot allocate the next Buffer loses a line, never the queue (Huly QB-1283, review 29, m4).
+ * @brief The record that fills a Buffer rotates to the next one. That allocation threw std::bad_alloc out of its push,
+ *        the index left past the Buffer's end and no next Buffer made: every later push, on any thread, spun for ever
+ *        waiting for a reset that never came -- a core thread inside its log line, and Main::join() never returned.
+ *        Now the filling record stays in and the rotation is left pending; the next push takes it, and drops ITSELF
+ *        when it fails again -- at the records this time, the Buffer itself allocated and freed --; the one after, with
+ *        memory back, rotates, writes at CRIT how many were dropped, then itself.
+ */
+TEST(GuaranteedLoggerBuffer, ARotationThatCannotAllocateLosesALineNeverTheQueue) {
+    hooks_disarmed_at_exit const disarm;
+    failed_allocations.store(0);
+    // On the heap: a push that never returns keeps it, and the case still ends.
+    auto *const queue = new nanolog::QueueBuffer();
+    for (std::size_t i = 0; i + 1 < nanolog::Buffer::size; ++i)
+        queue->push(line(i));
+
+    fail_allocations(a_buffer, 1);
+    queue->push(line(nanolog::Buffer::size - 1)); // fills the Buffer: its rotation fails at the Buffer
+    EXPECT_EQ(failed_allocations.load(), 1) << "the push that filled the Buffer allocated no next one";
+
+    fail_allocations(its_records, 1);
+    std::atomic<bool> returned{false};
+    std::thread       next([&] {
+        queue->push(line(nanolog::Buffer::size)); // takes the pending rotation, which fails again: dropped
+        returned.store(true, std::memory_order_release);
+    });
+    for (int i = 0; i < 10000 && !returned.load(std::memory_order_acquire); ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    if (!returned.load(std::memory_order_acquire)) {
+        fail_allocations(0, 0);
+        next.detach(); // it spins in the queue, which is never freed
+        FAIL() << "a push after a rotation that could not allocate never returned: the queue is wedged";
+    }
+    next.join();
+    EXPECT_EQ(failed_allocations.load(), 2) << "the next push did not take the pending rotation";
+    fail_allocations(0, 0);
+
+    queue->push(line(nanolog::Buffer::size + 1)); // memory back: the rotation succeeds
+
+    nanolog::NanoLogLine out = line();
+    for (std::size_t i = 0; i < nanolog::Buffer::size; ++i) {
+        ASSERT_TRUE(queue->try_pop(out)) << "missing record " << i;
+        ASSERT_EQ(sequence_of(out), i);
+    }
+    ASSERT_TRUE(queue->try_pop(out)) << "nothing after the full Buffer";
+    auto const dropped = text_of(out);
+    EXPECT_NE(dropped.find("[CRIT]"), std::string::npos) << dropped;
+    EXPECT_NE(dropped.find("[nanolog] 1 log line(s) dropped"), std::string::npos) << "no line says what was dropped: " << dropped;
+    ASSERT_TRUE(queue->try_pop(out)) << "the line pushed with memory back is missing";
+    EXPECT_EQ(sequence_of(out), nanolog::Buffer::size + 1);
+    EXPECT_FALSE(queue->try_pop(out)) << "the dropped line was queued after all";
+    delete queue;
+}
+
+/**
+ * @test Producers that meet failing rotations lose only the lines that were dropped, and those are counted; none waits
+ *       for ever (Huly QB-1283, review 29, m4).
+ * @brief Four producers cross the first rollover while 40 rotations in a row cannot allocate their records (the Buffer
+ *        itself allocated, then freed): the push that filled the Buffer keeps its record, each of the 39 later attempts
+ *        drops its own, then one succeeds and writes the count. Every record is read once, or counted once.
+ */
+TEST(GuaranteedLoggerBuffer, ProducersThroughFailingRotationsLoseOnlyTheLinesTheyCount) {
+    hooks_disarmed_at_exit const disarm;
+    failed_allocations.store(0);
+    nanolog::QueueBuffer  queue;
+    constexpr std::size_t producers  = 4;
+    constexpr std::size_t per_thread = nanolog::Buffer::size / 2 + 31;
+    constexpr std::size_t total      = producers * per_thread;
+    constexpr int         failures   = 40;
+    std::vector<bool>     seen(total, false);
+    std::size_t           received = 0;
+    std::uint64_t         dropped  = 0;
+    std::atomic<bool>     start{false};
+
+    fail_allocations(its_records, failures); // each rotation allocates its Buffer, then fails at its records
+    std::thread consumer([&] {
+        nanolog::NanoLogLine out      = line();
+        auto const           deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+        while (received + dropped < total && std::chrono::steady_clock::now() < deadline) {
+            if (!queue.try_pop(out)) {
+                std::this_thread::yield();
+                continue;
+            }
+            auto const text = text_of(out);
+            if (auto const at = text.find("[nanolog] "); at != std::string::npos) {
+                dropped += std::stoull(text.substr(at + 10));
+                continue;
+            }
+            auto const sequence = std::stoull(text.substr(text.rfind("] ") + 2));
+            if (sequence >= total || seen[sequence])
+                ADD_FAILURE() << "duplicate or invalid record " << sequence;
+            else
+                seen[sequence] = true;
+            ++received;
+        }
+    });
+
+    std::vector<std::thread> writers;
+    writers.reserve(producers);
+    for (std::size_t t = 0; t < producers; ++t) {
+        writers.emplace_back([&, t] {
+            while (!start.load(std::memory_order_acquire))
+                std::this_thread::yield();
+            for (std::size_t i = 0; i < per_thread; ++i)
+                queue.push(line(t * per_thread + i));
+        });
+    }
+    start.store(true, std::memory_order_release);
+    for (auto &writer : writers)
+        writer.join();
+    consumer.join();
+    fail_allocations(0, 0);
+
+    EXPECT_EQ(failed_allocations.load(), failures);
+    EXPECT_EQ(dropped, static_cast<std::uint64_t>(failures - 1)) << "the filling push drops nothing, each later failure one";
+    EXPECT_EQ(received + dropped, total) << "a line was lost without being counted, or counted and read";
+}
+
+namespace {
+nanolog::QueueBuffer *count_case_queue = nullptr;
+}
+
+/**
+ * @test A count line that cannot be queued keeps its count (Huly QB-1283, review 30, m1)
+ * @brief Two lines are dropped while rotations fail. The rotation that then succeeds writes their count; before it
+ *        does, other records fill the new Buffer, whose own rotation fails: the count line finds the rotation pending,
+ *        tries it, fails, and is dropped. Dropped, it counted ONE -- and the two lines it reported were never said. It
+ *        puts its two back: the next rotation that succeeds writes 2. (The hook stands for the other threads: it runs
+ *        between the rotation's success and its count.)
+ */
+TEST(GuaranteedLoggerBuffer, ACountLineThatCannotBeQueuedKeepsItsCount) {
+    failed_allocations.store(0);
+    nanolog::QueueBuffer queue;
+    count_case_queue = &queue;
+    hooks_disarmed_at_exit const disarm; // destroyed before the queue: no step runs on it once the case ended
+    for (std::size_t i = 0; i + 1 < nanolog::Buffer::size; ++i)
+        queue.push(line(i));
+    fail_allocations(a_buffer, 3);
+    queue.push(line(nanolog::Buffer::size - 1)); // fills the first Buffer: its rotation fails, left pending
+    queue.push(line(1000000));                   // dropped
+    queue.push(line(1000001));                   // dropped
+    ASSERT_EQ(failed_allocations.load(), 3);
+    once_rotated.store(+[] {
+        // The rotation the next push makes succeeded: fill its Buffer before the count goes in, the last record's own
+        // rotation failing; the count line's attempt fails too.
+        for (std::size_t i = 0; i + 1 < nanolog::Buffer::size; ++i)
+            count_case_queue->push(line(2000000 + i));
+        fail_allocations(a_buffer, 2);
+        count_case_queue->push(line(2000000 + nanolog::Buffer::size - 1));
+    });
+    queue.push(line(3000000)); // its rotation succeeds; the count line dropped; then it rotates again, and goes in
+    EXPECT_EQ(failed_allocations.load(), 5);
+    fail_allocations(0, 0);
+    EXPECT_EQ(once_rotated.load(), nullptr) << "no rotation succeeded";
+
+    nanolog::NanoLogLine out = line();
+    for (std::size_t i = 0; i < nanolog::Buffer::size; ++i) {
+        ASSERT_TRUE(queue.try_pop(out)) << "missing record " << i;
+        ASSERT_EQ(sequence_of(out), i);
+    }
+    for (std::size_t i = 0; i < nanolog::Buffer::size; ++i) {
+        ASSERT_TRUE(queue.try_pop(out)) << "missing record " << 2000000 + i;
+        ASSERT_EQ(sequence_of(out), 2000000 + i);
+    }
+    ASSERT_TRUE(queue.try_pop(out)) << "no line says what was dropped";
+    auto const count = text_of(out);
+    EXPECT_NE(count.find("[nanolog] 2 log line(s) dropped"), std::string::npos)
+        << "the count line dropped took the count it carried with it: " << count;
+    ASSERT_TRUE(queue.try_pop(out));
+    EXPECT_EQ(sequence_of(out), 3000000u);
+    EXPECT_FALSE(queue.try_pop(out));
+    count_case_queue = nullptr;
 }
 
 // =============================================================================
@@ -539,6 +769,38 @@ TEST(GuaranteedLoggerReplacement, LogFileOpenedOnAnotherThreadRacesNoInitialize)
     done.store(true, std::memory_order_release);
     reader.join();
     EXPECT_EQ(wrong.load(), 0) << "the published logger's file opened every time";
+}
+
+/**
+ * @test A roll of the log file that cannot allocate its next stream writes on into the current file, and rolls at the
+ *       next line (Huly QB-1283, review 29, m4).
+ * @brief The roll closed the current file, then allocated the next stream: std::bad_alloc out of the writer thread
+ *        ended the program -- its entry is noexcept. The next stream is allocated first now, and the current file kept
+ *        when it cannot be: every line is written once, and the roll happens.
+ */
+TEST(GuaranteedLoggerReplacement, ARollThatCannotAllocateWritesOnIntoTheCurrentFile) {
+    hooks_disarmed_at_exit const disarm;
+    failed_allocations.store(0);
+    LogDir const dir;
+    nanolog::initialize(nanolog::GuaranteedLogger(), dir.path() / "roll", 1); // a roll past 1 MiB
+    fail_allocations(a_log_file, 1);
+    std::string const       padding(64, 'p');
+    constexpr std::uint64_t count = 20000; // about 2.5 MiB
+    for (std::uint64_t n = 0; n < count; ++n)
+        NANO_LOG(nanolog::LogLevel::INFO) << "line " << n << ' ' << padding;
+    // The writer reaches its roll on its own thread: the armed failure is its, never the next logger's file -- which
+    // initialize() opens on this thread, and whose failure would throw out of it.
+    for (int i = 0; i < 10000 && failed_allocations.load(std::memory_order_acquire) == 0; ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    fail_allocations(0, 0);
+    nanolog::initialize(nanolog::GuaranteedLogger(), dir.path() / "flush", 1); // drained: every file complete, closed
+
+    EXPECT_EQ(failed_allocations.load(), 1) << "no roll allocated its next file";
+    auto const seen = lines_written(dir.path(), count);
+    for (std::uint64_t n = 0; n < count; ++n)
+        ASSERT_EQ(seen[n], 1) << "line " << n << " was written " << seen[n] << " times";
+    EXPECT_EQ(seen[count], 0) << "lines that are none of this case's";
+    EXPECT_TRUE(std::filesystem::exists(dir.path() / "roll.2.log")) << "the roll was not tried again";
 }
 
 /**

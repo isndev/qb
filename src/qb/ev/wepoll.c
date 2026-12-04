@@ -327,6 +327,8 @@ WEPOLL_INTERNAL port_state_t *port_new(HANDLE *iocp_handle_out);
 WEPOLL_INTERNAL int           port_close(port_state_t *port_state);
 WEPOLL_INTERNAL int           port_delete(port_state_t *port_state);
 
+WEPOLL_INTERNAL int port_global_init(void);
+
 WEPOLL_INTERNAL int port_wait(port_state_t *port_state, struct epoll_event *events, int maxevents, int timeout);
 
 WEPOLL_INTERNAL int port_ctl(port_state_t *port_state, int op, SOCKET sock, struct epoll_event *ev);
@@ -777,7 +779,7 @@ init__once_callback(INIT_ONCE *once, void *parameter, void **context) {
     unused_var(context);
 
     /* N.b. that initialization order matters here. */
-    if (ws_global_init() < 0 || nt_global_init() < 0 || reflock_global_init() < 0 || epoll_global_init() < 0)
+    if (ws_global_init() < 0 || nt_global_init() < 0 || reflock_global_init() < 0 || epoll_global_init() < 0 || port_global_init() < 0)
         return FALSE;
 
     WEPOLL_STORE_REL(&init__done, 1);
@@ -1150,6 +1152,50 @@ port__poll(port_state_t *port_state, struct epoll_event *events, OVERLAPPED_ENTR
     return port__feed_events(port_state, events, iocp_events, completion_count);
 }
 
+/* qev (qb Huly QB-1283): a timed wait is measured on the performance counter, the clock the loop judges its timers on
+ * (ev_win32.c), and ends at its deadline, never before. Upstream measured the wait made again after a completion that
+ * brought no event on GetTickCount64(), whose steps are the system tick's, and took GetQueuedCompletionStatusEx()'s own
+ * time-out for the deadline -- and that call can return before its time-out (seen up to 9.3 ms early on a 100 ms one;
+ * the mechanism is not established): the loop's pass ended with its timer not due, having invoked nothing.
+ * port_wait() now waits again after ANY return that brought no event, its own time-out included, for what the counter
+ * leaves of the wait, until it reaches the deadline -- one wait of the loop's still. The deadline is the time-out in
+ * counter ticks and what is left of it in milliseconds, each rounded UP: never short of the time-out, never 0 (a wait
+ * that blocks no more) while a tick is left. A wait of 0 and an infinite one read no clock; a timed one reads the
+ * counter once, and once more after each return that brought no event. The frequency is fixed at boot: read once, by
+ * init(). */
+static uint64_t port__qpc_frequency;
+
+int
+port_global_init(void) {
+    LARGE_INTEGER frequency;
+
+    QueryPerformanceFrequency(&frequency); /* Cannot fail on XP and later. */
+    port__qpc_frequency = (uint64_t) frequency.QuadPart;
+    return 0;
+}
+
+static inline uint64_t
+port__qpc_now(void) {
+    LARGE_INTEGER count;
+
+    QueryPerformanceCounter(&count); /* Cannot fail on XP and later. */
+    return (uint64_t) count.QuadPart;
+}
+
+static inline uint64_t
+port__ms_to_qpc(DWORD ms) {
+    uint64_t const frequency = port__qpc_frequency;
+
+    return ms / 1000 * frequency + ((uint64_t) (ms % 1000) * frequency + 999) / 1000;
+}
+
+static inline DWORD
+port__qpc_to_ms(uint64_t ticks) {
+    uint64_t const frequency = port__qpc_frequency;
+
+    return (DWORD) (ticks / frequency * 1000 + ((ticks % frequency) * 1000 + frequency - 1) / frequency);
+}
+
 int
 port_wait(port_state_t *port_state, struct epoll_event *events, int maxevents, int timeout) {
     OVERLAPPED_ENTRY  stack_iocp_events[PORT__MAX_ON_STACK_COMPLETIONS];
@@ -1181,7 +1227,7 @@ port_wait(port_state_t *port_state, struct epoll_event *events, int maxevents, i
     /* Compute the timeout for GetQueuedCompletionStatus, and the wait end
      * time, if the user specified a timeout other than zero or infinite. */
     if (timeout > 0) {
-        due          = GetTickCount64() + (uint64_t) timeout;
+        due          = port__qpc_now() + port__ms_to_qpc((DWORD) timeout);
         gqcs_timeout = (DWORD) timeout;
     } else if (timeout == 0) {
         gqcs_timeout = 0;
@@ -1197,14 +1243,17 @@ port_wait(port_state_t *port_state, struct epoll_event *events, int maxevents, i
         uint64_t now;
 
         result = port__poll(port_state, events, iocp_events, (DWORD) maxevents, gqcs_timeout);
-        if (result < 0 || result > 0)
-            break; /* Result, error, or time-out. */
+        if (result > 0 || timeout == 0)
+            break; /* Result, or a wait that does not block: no clock. */
+        if (result < 0 && GetLastError() != WAIT_TIMEOUT)
+            break; /* Error. */
 
         if (timeout < 0)
             continue; /* When timeout is negative, never time out. */
 
-        /* Update time. */
-        now = GetTickCount64();
+        /* No event -- a completion that fed nothing, or the call's own time-out, which can come before it (qev): update
+         * time, on the performance counter. */
+        now = port__qpc_now();
 
         /* Do not allow the due time to be in the past. */
         if (now >= due) {
@@ -1212,8 +1261,8 @@ port_wait(port_state_t *port_state, struct epoll_event *events, int maxevents, i
             break;
         }
 
-        /* Recompute time-out argument for GetQueuedCompletionStatus. */
-        gqcs_timeout = (DWORD) (due - now);
+        /* Recompute time-out argument for GetQueuedCompletionStatus: what is left, rounded up. */
+        gqcs_timeout = port__qpc_to_ms(due - now);
     }
 
     port__update_events_if_polling(port_state);

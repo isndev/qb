@@ -37,7 +37,7 @@ jobs:
           # ELF. The only platform where --gc-sections can defeat the check, and therefore the
           # only platform where the SHF_GNU_RETAIN assertion means anything.
           - name: linux-gcc
-            os: ubuntu-latest
+            os: ubuntu-24.04 # a named image (Huly QB-1283): ubuntu-latest moved to 26.04, which llvm.sh refused; a newer image is a change of its own, run green first
             cc: gcc-14
             cxx: g++-14
           # This axis is also the project's ONLY clang+libstdc++ build, and that pairing is
@@ -51,14 +51,14 @@ jobs:
           # <= 18 defaults to it and clang >= 19 does not, so leaving it implicit means this
           # coverage silently expires the day the runner image bumps its default clang.
           - name: linux-clang
-            os: ubuntu-latest
+            os: ubuntu-24.04 # a named image (Huly QB-1283): ubuntu-latest moved to 26.04, which llvm.sh refused; a newer image is a change of its own, run green first
             cc: clang
             cxx: clang++
             cxxflags: -fno-sized-deallocation
           # Mach-O. `used` already implies no_dead_strip here; the assertion is that the
           # references survive -O2 and -Wl,-dead_strip.
           - name: macos-clang
-            os: macos-latest
+            os: macos-26 # a named image (Huly QB-1283): a *-latest one moves under an unchanged workflow; a newer image is a change of its own, run green first
             cc: clang
             cxx: clang++
 

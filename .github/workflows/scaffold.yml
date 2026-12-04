@@ -67,7 +67,7 @@ concurrency:
 jobs:
   module:
     name: qb-new-module.sh (init.defaultBranch=${{ matrix.default_branch }})
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04 # a named image (Huly QB-1283): ubuntu-latest moved to 26.04, which llvm.sh refused; a newer image is a change of its own, run green first
     timeout-minutes: 10
     strategy:
       fail-fast: false
@@ -489,7 +489,7 @@ jobs:
     # in the module job above, which exercises the SAME shared body -- the two scaffolders differ
     # only in a configuration block, and scripts/check-scaffold-consistency.sh asserts that.
     name: qb-new-project.sh
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04 # a named image (Huly QB-1283): ubuntu-latest moved to 26.04, which llvm.sh refused; a newer image is a change of its own, run green first
     timeout-minutes: 40
 
     steps:

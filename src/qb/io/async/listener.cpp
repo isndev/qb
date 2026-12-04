@@ -105,4 +105,20 @@ detail::report_refused_scheduler_reset(void const *const scheduler) noexcept {
     std::fflush(stderr);
 }
 
+// What a pipeline's transform or its send threw (coroutine/channel.h): said, never thrown on -- a log line never throws
+// (Huly QB-1283, review 29, m4).
+namespace detail {
+void
+log_pipeline_failure() noexcept {
+    try {
+        throw;
+    } catch ([[maybe_unused]] std::exception const &e) {
+        QB_LOG_WARN("[qb-io] a pipeline's transform or its send threw: " << e.what() << " -- the pipeline ends, both channels closed");
+    } catch (...) {
+        QB_LOG_WARN("[qb-io] a pipeline's transform or its send threw a non-std exception -- the pipeline ends, both channels "
+                    "closed");
+    }
+}
+} // namespace detail
+
 } // namespace qb::io::async
