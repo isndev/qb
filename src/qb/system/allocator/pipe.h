@@ -969,10 +969,15 @@ pipe<char> &pipe<char>::put<pipe<char>>(pipe<char> const &rhs);
  * @details The pipe is a DEDUCED parameter constrained to `pipe<char>`, so no implicit conversion reaches it: a
  *          parameter of type `pipe<char> const &` was a candidate for every argument the compiler took for
  *          convertible to a pipe -- MSVC takes nlohmann's `qb::json` for one --, and `object << j` on an async io
- *          object was ambiguous there (C2666) with the object's own `operator<<` (Huly QB-1284, round 12).
+ *          object was ambiguous there (C2666) with the object's own `operator<<` (Huly QB-1284, round 12). Never an
+ *          async io object's (a `base_io_t` is what every async base declares): its own `operator<<` publishes the
+ *          pipe -- the same octets on a stream --, where this one, chosen for a const pipe that came first, published
+ *          it as an expression of its own, and a datagram object's expression was split there; a non-const pipe was
+ *          ambiguous between the two (round 13).
  */
 template <typename stream, typename Pipe>
-requires(std::is_same_v<Pipe, qb::allocator::pipe<char>> && !std::is_same_v<stream, qb::allocator::pipe<char>>)
+requires(std::is_same_v<Pipe, qb::allocator::pipe<char>> && !std::is_same_v<stream, qb::allocator::pipe<char>>
+         && !requires { typename stream::base_io_t; })
 stream &
 operator<<(stream &os, Pipe const &p) {
     os << std::string_view(p.begin(), p.size());

@@ -1925,6 +1925,51 @@ TEST_F(AsyncIoBaseTest, DuplexChainedInsertionAdmitsEveryOperand) {
     EXPECT_EQ(std::string_view(session.out().begin(), session.out().size()), "abcd") << "nothing is appended once refused";
 }
 
+// Huly QB-1284, round 13 (review 11, m1) -- pipe.h's free `operator<<(stream &, Pipe const &)` never takes an async io
+// object: the object's own `operator<<` publishes a pipe operand, and a stream's octets are what they were -- the free
+// operator, chosen for a CONST pipe that came first, published them as a string view through that same member (a pin,
+// green before).
+TEST_F(AsyncIoBaseTest, OutputAndDuplexPublishAConstPipeOperandAsItsOctets) {
+    qb::allocator::pipe<char> pipe;
+    pipe << std::string_view{"body"};
+    const auto &body = pipe;
+
+    auto            output_pair = make_stream_pair();
+    PipeOutputProbe output{output_pair.probe};
+    output.base().start();
+    output << body << std::string_view{"-end"};
+    output << std::string_view{"+"} << body;
+    EXPECT_EQ(std::string_view(output.out().begin(), output.out().size()), "body-end+body");
+
+    auto            duplex_pair = make_stream_pair();
+    PipeDuplexProbe session{duplex_pair.probe};
+    session.base().start();
+    session << body << std::string_view{"-end"};
+    session << std::string_view{"+"} << body;
+    EXPECT_EQ(std::string_view(session.out().begin(), session.out().size()), "body-end+body");
+}
+
+// The same for a NON-CONST pipe and a pipe RVALUE, which were ambiguous between the two operators and compiled nowhere
+// (red as a build before round 13): the object's own operator takes them, the same octets.
+TEST_F(AsyncIoBaseTest, OutputAndDuplexPublishANonConstPipeOperandAsItsOctets) {
+    qb::allocator::pipe<char> pipe;
+    pipe << std::string_view{"body"};
+
+    auto            output_pair = make_stream_pair();
+    PipeOutputProbe output{output_pair.probe};
+    output.base().start();
+    output << pipe << std::string_view{"-ref"};                            // ambiguous until round 13
+    output << qb::allocator::pipe<char>(pipe) << std::string_view{"-tmp"}; // ambiguous until round 13
+    EXPECT_EQ(std::string_view(output.out().begin(), output.out().size()), "body-refbody-tmp");
+
+    auto            duplex_pair = make_stream_pair();
+    PipeDuplexProbe session{duplex_pair.probe};
+    session.base().start();
+    session << pipe << std::string_view{"-ref"};                            // ambiguous until round 13
+    session << qb::allocator::pipe<char>(pipe) << std::string_view{"-tmp"}; // ambiguous until round 13
+    EXPECT_EQ(std::string_view(session.out().begin(), session.out().size()), "body-refbody-tmp");
+}
+
 // ---------------------------------------------------------------------------------------------
 // Huly QB-293 -- a framer that rejects its input invalidates itself and answers 0 (qb's own
 // size_as_header on a zero-length header). The framing loop took that 0 for "need more bytes" and

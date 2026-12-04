@@ -423,14 +423,22 @@ struct output_access {
     }
 
     /// The seals the async layer makes of a datagram transport's datagram under construction (Huly QB-1284, rounds
-    /// 11 and 12): at the object's end and start, and at the beginning and the end of each publish expression
-    /// (`seal()`, `datagram_builder`); the cut of a publish expression's datagram, and of the raw build its handler
-    /// left when it threw (`cut()`); and whether the record `out()` would begin passes the write-buffer cap -- for
-    /// `publish()` with no operand. The transport's own members, named in each declaration as above.
+    /// 11 to 13): at the object's end and start, and at the end of each publish expression (`seal()`); at its
+    /// beginning, which also says whether a datagram WAS under construction -- complete now, for the loop to write
+    /// (`seal_completes()`, `datagram_builder`); the cut of a publish expression's datagram, and of the raw build its
+    /// handler left when it threw (`cut()`); and whether the record `out()` would begin passes the write-buffer cap --
+    /// for `publish()` with no operand. The transport's own members, named in each declaration as above.
     template <typename T>
     static auto
     seal(T &component) noexcept -> decltype(component.seal_datagram()) {
         component.seal_datagram();
+    }
+    template <typename T>
+    [[nodiscard]] static auto
+    seal_completes(T &component) noexcept -> decltype(component.datagram_begun()) {
+        const bool begun = component.datagram_begun();
+        component.seal_datagram();
+        return begun;
     }
     template <typename T>
     static auto
@@ -468,39 +476,53 @@ cut_datagram_under_construction(Component &component) noexcept {
 /**
  * @brief ONE datagram of a datagram object: what one publish expression appends -- `*this << a << b`, `publish(a, b)
  *        << c`, `publish() << a` -- or one builder held by name during its lifetime (`auto &&d = publish(); d << a; d
- *        << b;`), whole or not at all (Huly QB-1284, round 12). What `operator<<` and `publish()` of a datagram
- *        component (`answers_what_it_took`: `async::output<>` / `async::io<>` over `transport::udp`) return, as a
- *        prvalue: it ends with the full expression, or with the scope of the name it is bound to -- bound as it is
- *        returned: a `<<` on it returns a reference to it, and a name bound to THAT (`auto &&d = publish() << a;`)
- *        outlives it. Neither copied nor moved, and not for applications to name -- what they do with it is `<<`.
+ *        << b;`), whole or not at all (Huly QB-1284, rounds 12 and 13). What `operator<<` and `publish()` of a
+ *        datagram component (`answers_what_it_took`: `async::output<>` / `async::io<>` over `transport::udp`) return,
+ *        as a prvalue: it ends with the full expression, or with the scope of the name it is bound to. `auto &&d` and
+ *        `auto d` (guaranteed elision) hold it by name as `publish()` returns it; `const auto &d` holds it too, takes
+ *        no `<<`, and delays its end -- the writability it asks, the cap's end -- to that scope's end; `auto &d` does
+ *        not compile; and a name bound to what a `<<` on it returns (`auto &&d = publish() << a;`, a reference to the
+ *        temporary) outlives it. Neither copied nor moved, and not for applications to name -- what they do with it
+ *        is `<<`.
  * @details
- *   - Its construction SEALS what was open -- a raw `out()` build, a datagram that something interrupted -- and takes
- *     the queue's size: two statements, two events, two handlers are two datagrams, whatever the loop does between
- *     them.
+ *   - Its construction SEALS what was open -- a raw `out()` build, a datagram that something interrupted -- and asks
+ *     the loop to write what that seal completed, which no one else asks for (round 13): two statements, two events,
+ *     two handlers are two datagrams, whatever the loop does between them.
  *   - Every operand passes the admission of `publish()`: refused once the object has ended or is ending, refused for
  *     the write-buffer cap when its queue is at it, and refused after a refusal of this builder. A refusal -- that, or
  *     the transport's: past `MaxDatagramSize`, past the cap (`EMSGSIZE`) -- CUTS the datagram: what this builder
  *     appended is removed, the datagrams queued before it are left as they were, and every later operand is refused.
  *   - Its end: unwound by an exception -- an operand's put that threw, or anything that unwinds the expression or the
  *     scope of its name, `*this << a << f()` with `f()` throwing -- the datagram is cut; otherwise it is sealed,
- *     complete, and the loop is asked for writability only for a queue larger than at the construction: a datagram cut
- *     asks nothing -- no write pass, no `event::eos`. Either way, an operand refused for the cap ends the object
- *     (`buffer_overflow`), LAST: `output<>`'s writability STARTS its watcher, which would drop the end's event.
+ *     complete, and the loop is asked for writability for what THIS builder took -- an operand, or the record
+ *     `publish()` with no operand began -- unless a refusal cut it, never for a size of the queue (round 13): a
+ *     datagram cut asks nothing -- no write pass, no `event::eos` --, and neither does an object that has ended or is
+ *     ending (`output<>`'s writability STARTS its watcher, which would drop the end's event). Either way, an operand
+ *     refused for the cap ends the object (`buffer_overflow`), LAST, for that reason. What tells the two ends apart
+ *     is `std::uncaught_exceptions()`, read at the construction and at the end: a datagram built in a destructor that
+ *     runs during another exception's unwinding ends as a normal one, and leaves.
  *   - Nothing in its end throws or runs a handler: the end of the object is `disconnect()`, an event fed to the
  *     object's watcher for its loop's next dispatch (`detail::feed_own_watcher()`).
- *   - It refers to its object and to its queue as it found it: never held across a `co_await` or a run of its loop,
- *     nor past the object. An operand whose evaluation publishes to the same object seals this datagram there (its own
- *     construction seals): what follows it in the expression is a datagram of its own.
+ *   - It refers to its object: never past the object. Its datagram is one only while nothing else touches the
+ *     object's datagram: an operand whose evaluation publishes to the same object, another expression or a second
+ *     builder alive at once (whose construction seals this one's record), `publish_to()`, another destination or a
+ *     `write()` seals it there -- what follows is a datagram of its own --, and a raw `out()` append goes INTO it.
+ *   - A publish EXPRESSION must not contain a `co_await`, nor an operand that runs the loop (a nested `run()`,
+ *     qbm-redis's `Redis::await()`), and a builder held by name must not be held across either: the builder lives
+ *     across the suspension, a write pass or a read seals its datagram there -- the head leaves alone, what follows
+ *     is a datagram of its own --, and a coroutine frame destroyed at that suspension ends the builder as a NORMAL end:
+ *     the head leaves, and the object must outlive the frame. Await into a local first: `auto v = co_await f(); *this
+ *     << a << v;`.
  * @tparam Base The async base it serves: `output<Object>` or `io<Object>`, which befriends it.
  * @tparam Object The datagram object, derived from `Base`.
  */
 template <typename Base, typename Object>
 class datagram_builder {
-    Base       &_object;
-    std::size_t _before;          ///< The queue's size at the construction.
-    int         _unwinding;       ///< `std::uncaught_exceptions()` at the construction: what tells an end by unwinding.
-    bool        _refused = false; ///< An operand of this builder was refused: the datagram is cut, the rest refused.
-    bool        _capped  = false; ///< ... for the write-buffer cap: the object ends with the builder.
+    Base &_object;
+    int   _unwinding;       ///< `std::uncaught_exceptions()` at the construction: what tells an end by unwinding.
+    bool  _took    = false; ///< What this builder appended is queued: an operand taken, or the record `publish()` began.
+    bool  _refused = false; ///< An operand of this builder was refused: the datagram is cut, the rest refused.
+    bool  _capped  = false; ///< ... for the write-buffer cap: the object ends with the builder.
 
     struct operands_t {};
     struct begin_t {};
@@ -511,12 +533,18 @@ class datagram_builder {
         return static_cast<Object &>(_object);
     }
 
-    /// The target of the two constructors below: what was open is sealed, the queue's size taken.
+    /// Whether the object has ended or is ending: what the admission refuses, and what is asked nothing.
+    [[nodiscard]] bool
+    ending() const noexcept {
+        return _object._is_disposed || _object._reason;
+    }
+
+    /// The target of the two constructors below: what was open is sealed, and what that completed asked for.
     explicit datagram_builder(Base &object) noexcept
         : _object(object)
-        , _before(static_cast<Object &>(object).pendingWrite())
         , _unwinding(std::uncaught_exceptions()) {
-        output_access::seal(derived());
+        if (unlikely(output_access::seal_completes(derived())))
+            completed_one();
     }
 
     /// `publish(a, b)`, `object << x`: the operands, in order. A throw out of this body runs the destructor
@@ -539,6 +567,7 @@ class datagram_builder {
             return;
         }
         static_cast<void>(derived().out());
+        _took = true;
     }
 
     template <typename... T>
@@ -550,10 +579,11 @@ class datagram_builder {
             return datagram_builder(operands_t{}, object, std::forward<T>(operands)...);
     }
 
-    /// The datagram cut, and every later operand of this builder refused.
+    /// The datagram cut -- and what this builder took into it with it --, and every later operand of it refused.
     void
     refuse(bool const capped) noexcept {
         output_access::cut(derived());
+        _took    = false;
         _refused = true;
         _capped  = capped;
     }
@@ -563,7 +593,7 @@ class datagram_builder {
     admits() noexcept {
         if (unlikely(_refused))
             return false;
-        if (unlikely(_object._is_disposed || _object._reason)) {
+        if (unlikely(ending())) {
             refuse(false);
             return false;
         }
@@ -591,6 +621,15 @@ class datagram_builder {
             end_for_the_cap();
     }
 
+    /// The construction's seal completed a datagram -- a raw `out()` build, or one another expression began and an
+    /// operand of it interrupted --, which nothing else asks the loop for: this builder does, at once, unless the
+    /// object is ending. Out of line: an expression finds nothing under construction but where one is interrupted.
+    QB_NOINLINE QB_COLD void
+    completed_one() noexcept {
+        if (!ending())
+            _object.ready_to_write();
+    }
+
 public:
     datagram_builder(datagram_builder const &)            = delete;
     datagram_builder(datagram_builder &&)                 = delete;
@@ -603,7 +642,7 @@ public:
             return;
         }
         output_access::seal(derived());
-        if (likely(derived().pendingWrite() > _before))
+        if (likely(_took && !ending()))
             _object.ready_to_write();
         if (unlikely(_capped))
             end_for_the_cap();
@@ -615,12 +654,22 @@ public:
     operator<<(T &&operand) {
         if (likely(admits())) {
             const auto answer = output_access::appended(output_access::as_it_stands(derived()), std::forward<T>(operand));
-            if (unlikely(!answer.taken)) { // the transport's refusal: its guard cut the datagram
+            _took             = answer.taken; // refused: the transport's guard cut the datagram, what was taken too
+            if (unlikely(!answer.taken)) {
                 _refused = true;
                 _capped  = answer.capped;
             }
         }
         return *this;
+    }
+
+    /// A CONST pipe operand, appended as the template above appends it. Named for it: pipe.h's free `operator<<(stream
+    /// &, Pipe const &)` is viable for a builder too -- its stream deduced as this class --, and partial ordering does
+    /// not tell the two templates apart (g++ 14 reads the call as ambiguous); a non-template beats both (Huly QB-1284,
+    /// round 13). A non-const pipe, or a pipe rvalue, binds the template better.
+    datagram_builder &
+    operator<<(qb::allocator::pipe<char> const &operand) {
+        return this->template operator<< <qb::allocator::pipe<char> const &>(operand);
     }
 };
 
@@ -2928,28 +2977,35 @@ public:
 
     /**
      * @brief Publishes ONE DATAGRAM on a datagram transport (`transport::udp`): what this call and the `<<` chained to
-     *        what it returns append (Huly QB-1284, round 12, `detail::datagram_builder`).
+     *        what it returns append (Huly QB-1284, rounds 12 and 13, `detail::datagram_builder`).
      * @tparam _Args The datagram's operands, in order; none BEGINS a datagram -- alone, `publish();` queues an empty
      *         one -- for what is chained: `publish() << a << b`.
      * @return The datagram as it is being built, a prvalue that ends with the full expression -- or with the scope of
-     *         the name it is bound to, `auto &&d = publish(); d << a; d << b;`, never through what a `<<` on it
-     *         returns --: chain `<<` to it. Since 3.4 it is no longer the raw output; its `<<` admits every operand as
-     *         this call does the first.
+     *         the name it is bound to, never through what a `<<` on it returns --: chain `<<` to it. `auto &&d =
+     *         publish();` or `auto d = publish();` holds it by name (`d << a; d << b;`); `const auto &d` holds it too,
+     *         takes no `<<` and delays its end to that scope's end; `auto &d` does not compile. Since 3.4 it is no
+     *         longer the raw output; its `<<` admits every operand as this call does the first.
      * @details A DATAGRAM is what ONE publish expression appends -- `*this << a << b << end;`, `publish(a, b) << c;`,
-     *          `publish() << a << b;` -- or one builder held by name during its lifetime: two statements, two events,
-     *          two handlers publish two datagrams, whatever the loop does between them. It begins with the expression,
-     *          sealing whatever was open (a raw `out()` build, a datagram that something interrupted), and it ends with
-     *          it. It leaves whole or not at all: an operand refused -- past `MaxDatagramSize`, past the write-buffer
-     *          cap, or once the component ends -- or a throw -- an operand's own, or anything that unwinds the
-     *          expression or the builder's scope, `*this << a << f()` with `f()` throwing -- cuts it, and the operands
-     *          after a refusal in it are refused (`EMSGSIZE` for the transport's refusals). Nothing else is touched:
-     *          the datagrams before it are complete and leave. A refusal for the cap ends the component
+     *          `publish() << a << b;` -- or one builder held by name during its lifetime, while nothing else touches
+     *          the component's datagram (another expression or builder, `publish_to()`, another destination, a
+     *          `write()` seal it; a raw `out()` append goes into it): two statements, two events, two handlers publish
+     *          two datagrams, whatever the loop does between them. It begins with the expression, sealing whatever was
+     *          open (a raw `out()` build, a datagram that something interrupted: the loop is asked to write it), and it
+     *          ends with it. It leaves whole or not at all: an operand refused -- past `MaxDatagramSize`, past the
+     *          write-buffer cap, or once the component ends -- or a throw -- an operand's own, or anything that unwinds
+     *          the expression or the builder's scope, `*this << a << f()` with `f()` throwing -- cuts it, and the
+     *          operands after a refusal in it are refused (`EMSGSIZE` for the transport's refusals). Nothing else is
+     *          touched: the datagrams before it are complete and leave. A refusal for the cap ends the component
      *          (`buffer_overflow`), for every operand of the expression; past `MaxDatagramSize` it goes on; a throw
-     *          propagates, the datagram cut. An expression that leaves the queue no larger than it found it asks
-     *          nothing of its loop -- no writability, no write pass, no `event::eos`. Batching several messages into
-     *          one datagram is explicit -- one expression, `publish(a, b, c)`, or a named builder --; one datagram a
-     *          message is any statement of its own, or `transport::udp::publish_to()`. Until 3.4 a datagram had no
-     *          rule for its end (the CHANGELOG).
+     *          propagates, the datagram cut. The loop is asked for writability for what the expression took, never for
+     *          a datagram it cut -- no write pass, no `event::eos` for that --, nor of a component that is ending. The
+     *          expression must not contain a `co_await`, nor an operand that runs the loop (a nested `run()`,
+     *          qbm-redis's `Redis::await()`): the datagram is split where the loop ran -- the head leaves alone --, and
+     *          a coroutine frame destroyed at that suspension ends it as a normal end, the head leaving (the component
+     *          must outlive the frame). Await into a local first: `auto v = co_await f(); *this << a << v;`. Batching
+     *          several messages into one datagram is explicit -- one expression, `publish(a, b, c)`, or a named
+     *          builder --; one datagram a message is any statement of its own, or `transport::udp::publish_to()`.
+     *          Until 3.4 a datagram had no rule for its end (the CHANGELOG).
      */
     template <typename... _Args>
     requires detail::answers_what_it_took<_Derived>
@@ -2974,10 +3030,16 @@ public:
 
     /**
      * @brief Begins ONE DATAGRAM with `data` on a datagram transport (`transport::udp`): `*this << a << b << end;` is
-     *        one datagram, whole or not at all, the admission applied to every operand (Huly QB-1284, round 12).
-     * @return The datagram as it is being built, which ends with the full expression (`publish()` above). Since 3.4
-     *         it is no longer the component: a statement compiles as it did; a reference bound to the result does
-     *         not, and past a second `<<` it would name a builder that ended with its statement.
+     *        one datagram, whole or not at all, the admission applied to every operand (Huly QB-1284, rounds 12 and
+     *        13). The expression must not contain a `co_await`, nor an operand that runs the loop (`publish()` above).
+     * @return The datagram as it is being built, which ends with the full expression (`publish()` above): no longer
+     *         the component, since 3.4. `auto &&r = *this << x;` and `auto r = *this << x;` hold it by name, `const
+     *         auto &r` too (no `<<`, its end delayed to that scope's end); `auto &r` does not compile, and a name bound
+     *         past a second `<<` names a builder that ended with its statement. An operand is taken by the datagram's
+     *         own `<<`, which the transport's pipe writes: an application's free `operator<<` template for its type
+     *         receives this component for a const operand that comes first -- `return s << a << b;` does not compile
+     *         there, and a body of statements publishes a datagram a statement --, and a derived class's `operator<<`
+     *         that forwards to this one publishes a datagram an operand (the CHANGELOG, 3.4).
      */
     template <typename T>
     requires detail::answers_what_it_took<_Derived>
@@ -4451,12 +4513,15 @@ public:
 
     /**
      * @brief Publishes ONE DATAGRAM on a datagram transport (`transport::udp`): what this call and the `<<` chained to
-     *        what it returns append, whole or not at all -- as `output<>::publish()` says (Huly QB-1284, round 12,
-     *        `detail::datagram_builder`). The answer to a datagram a handler is given begins a datagram of its own:
-     *        the read that delivered it sealed what came before, and the expression seals at its beginning.
+     *        what it returns append, whole or not at all -- as `output<>::publish()` says (Huly QB-1284, rounds 12 and
+     *        13, `detail::datagram_builder`). The answer to a datagram a handler is given begins a datagram of its own:
+     *        the read that delivered it sealed what came before, and the expression seals at its beginning. The
+     *        expression must not contain a `co_await`, nor an operand that runs the loop: the datagram is split where
+     *        the loop ran (`output<>::publish()`). Await into a local first: `auto v = co_await f(); *this << a << v;`.
      * @tparam _Args The datagram's operands, in order; none BEGINS a datagram, for what is chained.
      * @return The datagram as it is being built, a prvalue that ends with the full expression -- or with the scope of
-     *         the name it is bound to, never through what a `<<` on it returns --: chain `<<` to it.
+     *         the name it is bound to (`auto &&d` or `auto d`; `const auto &d`, which takes no `<<` and delays its
+     *         end; never `auto &d`), never through what a `<<` on it returns --: chain `<<` to it.
      */
     template <typename... _Args>
     requires detail::answers_what_it_took<_Derived>
@@ -4482,10 +4547,14 @@ public:
     /**
      * @brief Begins ONE DATAGRAM with `data` on a datagram transport (`transport::udp`): `*this << "Response to: " <<
      *        text << Protocol::end;` is one datagram, whole or not at all, the admission applied to every operand (Huly
-     *        QB-1284, round 12; `output<>::operator<<` says the same).
-     * @return The datagram as it is being built, which ends with the full expression. Since 3.4 it is no longer the
-     *         component: a statement compiles as it did; a reference bound to the result does not, and past a second
-     *         `<<` it would name a builder that ended with its statement.
+     *        QB-1284, rounds 12 and 13; `output<>::operator<<` says the same). The expression must not contain a
+     *        `co_await`, nor an operand that runs the loop.
+     * @return The datagram as it is being built, which ends with the full expression: no longer the component, since
+     *         3.4. `auto &&r` and `auto r` hold it by name, `const auto &r` too (no `<<`, its end delayed); `auto &r`
+     *         does not compile, and a name bound past a second `<<` names a builder that ended with its statement. An
+     *         application's free `operator<<` template for its type receives this component for a const operand that
+     *         comes first, and a derived class's `operator<<` that forwards to this one publishes a datagram an
+     *         operand: `output<>::operator<<` says what follows.
      */
     template <typename T>
     requires detail::answers_what_it_took<_Derived>

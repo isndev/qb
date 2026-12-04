@@ -850,10 +850,11 @@ public:
      *       alone, the caller's `write()` is the boundary: a datagram cut is sealed by the next `write()` -- which
      *       also sends the head of the queue, if one is queued --, by `close()`, a `publish_to()` that queues or
      *       another destination; setting the same destination again seals nothing. On an async object a raw build is
-     *       sealed by its next publish expression, by a read that delivers, and by its end and its `start()`; a handler
-     *       that throws with one open has it cut in `on(message)` alone (`drop_datagram_on_handler_exception()`), and
-     *       any other handler's leaves at its next seal. Build a datagram through ONE API: a raw build and the publish
-     *       expression after it are two datagrams (Huly QB-1284, round 12).
+     *       sealed by its next publish expression -- which asks the loop to write it, whatever becomes of its own
+     *       datagram (round 13) --, by a read that delivers, and by its end and its `start()`; a handler that throws
+     *       with one open has it cut in `on(message)` alone (`drop_datagram_on_handler_exception()`), and any other
+     *       handler's leaves at its next seal. Build a datagram through ONE API: a raw build and the publish expression
+     *       after it are two datagrams (Huly QB-1284, round 12).
      */
     auto &
     out() {
