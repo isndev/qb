@@ -3106,9 +3106,11 @@ public:
      *         past a second `<<` names a builder that ended with its statement. An operand is taken by the datagram's
      *         own `<<`, which the transport's pipe writes: an application's free `operator<<` TEMPLATE for its type
      *         receives this component for a const operand that comes first (`return s << a << b;` does not compile, a
-     *         body of statements publishes a datagram a statement); anywhere else g++, clang and clang-cl read it as
-     *         ambiguous, MSVC takes it where it binds the builder (`publish(x)`, a third operand on) and fails in the
-     *         pipe elsewhere (C2665): specialize `qb::allocator::pipe<char>::put<T>` instead, or format it first. A
+     *         body of statements publishes a datagram a statement); a const operand anywhere else g++, clang and
+     *         clang-cl read as ambiguous, MSVC takes it where it binds the builder (`publish(x)`, a third operand on)
+     *         and fails in the pipe elsewhere (C2665); a non-const operand first is ambiguous, and anywhere else the
+     *         builder's or the pipe's `<<` binds it better and the pipe's generic put fails (`std::to_string`, the
+     *         four compilers alike): specialize `qb::allocator::pipe<char>::put<T>` instead, or format it first. A
      *         derived class's `operator<<` that forwards to this one publishes a datagram an operand (CHANGELOG 3.4).
      */
     template <typename T>
@@ -4627,8 +4629,9 @@ public:
      *         3.4. `auto &&r` and `auto r` hold it by name, `const auto &r` too (no `<<`, its end delayed); `auto &r`
      *         does not compile, and a name bound past a second `<<` names a builder that ended with its statement. An
      *         application's free `operator<<` TEMPLATE for its type receives this component for a const operand that
-     *         comes first and is ambiguous anywhere else (MSVC: not everywhere), and a derived class's `operator<<`
-     *         that forwards to this one publishes a datagram an operand: `output<>::operator<<` says what follows.
+     *         comes first and is ambiguous for one anywhere else (MSVC: not everywhere), a non-const operand past the
+     *         first fails in the pipe (`std::to_string`), and a derived class's `operator<<` that forwards to this one
+     *         publishes a datagram an operand: `output<>::operator<<` says what follows.
      */
     template <typename T>
     requires detail::answers_what_it_took<_Derived>

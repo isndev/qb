@@ -460,26 +460,34 @@ Inherit a CRTP helper to get a transport, in/out buffers, and protocol wiring. D
   3.4, Huly QB-1284). A datagram an async object SENDS is what ONE publish expression appends -- `*this << a << b <<
   end;`, `publish(a, b) << c;`, or one builder held by name, `auto &&d = publish(); d << a; d << b;`, during its scope
   while nothing else touches the object's datagram (another expression or builder, `publish_to()`, another destination
-  or a `write()` seals it there; a raw `out()` append goes into it) --: two statements are two datagrams, whatever the
-  loop does between them, and batching several messages into one datagram is one expression or one named builder. A
-  publish expression must not contain a `co_await`, nor an operand that runs the loop (a nested `run()`, qbm-redis's
-  `Redis::await()`): its datagram is split where the loop ran -- the head leaves alone --, and a coroutine frame
-  destroyed at that suspension ends it as a normal one, the head leaving (the object must outlive the frame); await
-  into a local first, `auto v = co_await f(); *this << a << v;`. It leaves whole or not at all: an operand past
-  `MaxDatagramSize` or the write-buffer cap, or one that throws -- or anything that unwinds the expression -- cuts that
-  datagram alone, the operands after a refusal in it refused; the datagrams before it leave (the cap also ends the
-  object, `buffer_overflow`, whichever operand met it); the loop is asked for what an expression took, never for a
-  datagram it cut (no `eos` for it) nor of an object that is ending. `operator<<` and `publish()` of a datagram object
+  or a `write()` seals it there, what it took before staying queued, complete; a raw `out()` append goes into it) --:
+  two statements are two datagrams, whatever the loop does between them, and batching several messages into one
+  datagram is one expression or one named builder. A publish expression must not contain a `co_await`, nor an operand
+  that runs the loop (a nested `run()`, qbm-redis's `Redis::await()`): its datagram may be split where the loop ran --
+  the head leaves alone --, and a coroutine frame destroyed at that suspension ends it as a normal one, the head
+  leaving, unless another exception unwinds then, which cuts it (the object must outlive the frame); a build without
+  NDEBUG asserts the rule at each operand and at a normal end (keyed on the loop's passes: an aid, no guarantee). Await
+  into a local first, `auto v = co_await f(); *this << a << v;` -- and on an object that reads save the source first:
+  every read that delivers makes its sender the destination, `auto to = getSource(); auto v = co_await f();
+  setDestination(to); *this << a << v;`. It leaves whole or not at all: an operand past `MaxDatagramSize` or the
+  write-buffer cap, or one that throws -- or anything that unwinds the expression -- cuts that datagram alone, the
+  operands after a refusal in it refused; the datagrams before it leave (the cap also ends the object,
+  `buffer_overflow`, whichever operand met it); the loop is asked for what an expression took and is still queued,
+  never for a datagram it cut nor for an empty queue (no `eos` for them) nor of an object that is ending.
+  `publish_to()` and `publish(data, size)` ask nothing of an async object's loop: outside the dispatch of a message,
+  `ready_to_write()` after them sends what they queued. `operator<<` and `publish()` of a datagram object
   return that datagram as it is built, no longer the object: `auto &&r` and `auto r` hold it by name as `publish()`
   returns it, `const auto &r` too (no `<<`, its end delayed to that scope's end), `auto &r` does not compile, and past a
   second `<<` a name binds a builder that ended with its statement. An operand is taken by the datagram's own `<<` and
   written by the transport's pipe: a `pipe<char>` goes in at any position. An application's free `operator<<`
   TEMPLATE for its type (`template <class S> S &operator<<(S &, T const &)`, found by ADL) serves no datagram object:
   for a const operand that comes first it receives the OBJECT -- `return s << a << b;` does not compile, a body of
-  statements publishes a datagram a statement --, and anywhere else (a later operand, `publish(x)`, `publish() << x`,
-  a non-const operand) g++, clang and clang-cl read the call as ambiguous with the builder's own `<<` or the pipe's,
-  and MSVC takes the template where it can bind the builder (`publish(x)`, a third operand on: one datagram) and
-  fails inside the pipe elsewhere (C2665, `std::to_string`); give T a `qb::allocator::pipe<char>::put<T>`
+  statements publishes a datagram a statement --; a const operand anywhere else (a later operand, `publish(x)`,
+  `publish() << x`) g++, clang and clang-cl read as ambiguous with the builder's own `<<` or the pipe's, and MSVC takes
+  the template where it can bind the builder (`publish(x)`, a third operand on: one datagram) and fails inside the
+  pipe elsewhere (C2665, `std::to_string`); a NON-const operand first is ambiguous, as on a stream object, and anywhere
+  else the builder's or the pipe's own `<<` binds it better than the template's `T const &` and the pipe's generic
+  put fails (`std::to_string`, on g++, clang, MSVC and clang-cl alike); give T a `qb::allocator::pipe<char>::put<T>`
   specialization instead (qb's own hook, `qb::json`'s: every position, every compiler) or format it first. A
   derived class's `operator<<` that forwards to the base's publishes a datagram an operand. Through the raw transport
   (`out() << x`) a datagram is what is appended between two seals -- a write, a read that delivers, another

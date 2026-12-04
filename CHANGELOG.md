@@ -1154,28 +1154,37 @@ policy.
   queue drained; and an operand chained to `publish()` passed no admission at all. Past `MaxDatagramSize` the object
   goes on. A datagram object's `on(message)` handler that throws (Huly QB-1283: the object goes on) has a raw build it
   left open cut, never sent in part; a raw build another handler leaves when it throws is sealed by the next seal and
-  leaves. An expression asks its loop for writability for what it took, never for the size of the queue -- and for a
-  datagram the seal at its beginning completed: a raw build, or the head of an expression one of its operands
-  interrupted, which nothing else asks for --; never for a datagram it cut (no write pass, no `event::eos` for it),
-  and never of an object that is ending (`async::output<>`'s writability starts its watcher, which would drop the end's
+  leaves. An expression asks its loop for writability for what it took and is still queued, never for the size of the
+  queue nor for an empty one -- for what a seal not its own (`publish_to()`, another destination, a `write()` in a named
+  builder's scope) completed of it too, which no later cut removes, whether the expression then ends well or unwinds;
+  and for a datagram the seal at its beginning completed: a raw build, or the head of an expression one of its operands
+  interrupted, which nothing else asks for --; never for a datagram it cut (no write pass, no `event::eos` for it), and
+  never of an object that is ending (`async::output<>`'s writability starts its watcher, which would drop the end's
   event): a publish asked for writability before it looked at its operands, and an `eos` was handed for output that
   never left. A publish expression must not contain a `co_await`, nor an operand that runs the loop (a nested `run()`,
-  qbm-redis's `Redis::await()`): its datagram is split where the loop ran -- the head leaves alone, what follows is a
-  datagram of its own, and nothing of it stalls --, and a coroutine frame destroyed at that suspension ends the
-  expression as a normal one, its head leaving (the object must outlive the frame); await into a local first, `auto v
-  = co_await f(); *this << a << v;`. And `pipe<char>::put<qb::json>` writes the whole value or nothing, on every
-  transport: what it wrote before a `dump()` threw is taken back, the exception rethrown -- a stream's peer read a
-  frame cut in the middle. The transport-level calls end nothing: `out() << x`, `transport::udp::publish()` and
-  `publish_to()` answer `EMSGSIZE` / `nullptr`. The place of a datagram under construction is believed only while a
-  record fits there in the queue, so the base's `close()` reached through `stream<udp::socket>` (it is not virtual)
-  and the base's raw buffer leave nothing of it behind once they have emptied the queue -- they seal nothing: a
-  datagram cut before stays refused until the next seal --; they left that place, and the next append took
-  `std::bad_alloc`, or left a queue with no record. And `transport::udp::close()` withdraws, on POSIX, what the async
-  object had asked of its loop for the head of the queue: the later try of a datagram kept for a would-block stayed
-  armed, and fired after the close. A write-only object (`async::output<>`, on every transport) that is stopped writes
-  nothing of what is published to it until its `start()`: once an `event::eos` had left its watcher watching nothing,
-  its `publish()` and `ready_to_write()` STARTED that watcher again for writability, and the stopped object wrote
-  (`async::io<>` keeps a stopped watcher's mask, and was not affected).
+  qbm-redis's `Redis::await()`): its datagram may be split where the loop ran -- the head leaves alone, what follows is
+  a datagram of its own, and nothing of it stalls --, and a coroutine frame destroyed at that suspension ends the
+  expression as a normal one, its head leaving, unless another exception unwinds as it is destroyed, which cuts it (the
+  object must outlive the frame). A build without NDEBUG checks the rule: the builder asserts, at each operand and at a
+  normal end, that no pass of its loop ran since the expression began -- a debug aid keyed on the loop's iteration
+  count, no guarantee (a pass a core's cadence makes without the loop is not seen; an end by unwinding is not checked).
+  Await into a local first, `auto v = co_await f(); *this << a << v;` -- and on an object that reads (`udp::server`,
+  `udp::client`), whose every read that delivers makes its sender the destination, save the source before the await, or
+  the answer goes to the sender of the LAST datagram read: `auto to = getSource(); auto v = co_await f();
+  setDestination(to); *this << a << v;`. And `pipe<char>::put<qb::json>` writes the whole value or nothing, on every
+  transport: what it wrote before a `dump()` threw is taken back, the exception rethrown -- a stream's peer read a frame
+  cut in the middle. The transport-level calls end nothing: `out() << x`, `transport::udp::publish()` and `publish_to()`
+  answer `EMSGSIZE` / `nullptr`; and `publish()` / `publish_to()` ask nothing of an async object's loop, as before:
+  outside the dispatch of a message, `ready_to_write()` after them sends what they queued. The place of a datagram under
+  construction is believed only while a record fits there in the queue, so the base's `close()` reached through
+  `stream<udp::socket>` (it is not virtual) and the base's raw buffer leave nothing of it behind once they have emptied
+  the queue -- they seal nothing: a datagram cut before stays refused until the next seal --; they left that place, and
+  the next append took `std::bad_alloc`, or left a queue with no record. And `transport::udp::close()` withdraws, on
+  POSIX, what the async object had asked of its loop for the head of the queue: the later try of a datagram kept for a
+  would-block stayed armed, and fired after the close. A write-only object (`async::output<>`, on every transport) that
+  is stopped writes nothing of what is published to it until its `start()`: once an `event::eos` had left its watcher
+  watching nothing, its `publish()` and `ready_to_write()` STARTED that watcher again for writability, and the stopped
+  object wrote (`async::io<>` keeps a stopped watcher's mask, and was not affected).
   **Behaviour change (datagram objects):** a datagram built across several statements -- `*this << header; *this <<
   body;` -- is now several datagrams: build it in ONE expression, `*this << header << body;`, or one named builder,
   which is one datagram while nothing else touches the object's datagram during its scope (another expression or
@@ -1186,17 +1195,20 @@ policy.
   builder's end, its writability and the cap's end, to that scope's end --, `auto &r = *this << x;` does not compile,
   and past a second `<<` (`auto &r = *this << x << y;`) a name binds a builder that ended with its statement; and
   `publish(x) << y` admits `y` as it admits `x`. Each operand goes to the datagram's own `<<`, which the transport's
-  pipe writes: a statement of operands the pipe writes -- text, numbers, a `pipe<char>` at any position, a `qb::json`
-  -- compiles as it did and is one datagram. An application's free `operator<<` TEMPLATE for its own type
+  pipe writes: a statement of operands the pipe writes -- text, numbers, a CONST `pipe<char>` at any position, a
+  `qb::json` -- compiles as it did and is one datagram, and a non-const pipe or a pipe rvalue first, ambiguous before
+  on every compiler, compiles now and is one datagram too. An application's free `operator<<` TEMPLATE for its own type
   (`template <class S> S &operator<<(S &, T const &)`, found by ADL) no longer serves a datagram object: for a const
   operand that comes FIRST it receives the OBJECT -- written `return s << a << b;` it no longer compiles (the builder
-  is no `S &`), written as statements it publishes a datagram a statement --, and anywhere else it does not compile
-  on g++, clang and clang-cl: the call is AMBIGUOUS, with the builder's own `<<` where the template can take the
-  builder (`publish(x)`, a third operand on) and, inside the transport, with the pipe's where it cannot (`publish() <<
-  x`, a second operand: the builder there is a prvalue, which binds no `S &`). MSVC 19.51 reports neither: it takes
-  the application's template in the first case -- the operand goes into the one datagram -- and the pipe's own
-  `operator<<` in the second, whose generic `put` formats with `std::to_string`, which has no overload for the type
-  (C2665). A non-const operand first was ambiguous already, as on a stream object. Give the type a
+  is no `S &`), written as statements it publishes a datagram a statement --, and a const operand anywhere else does
+  not compile on g++, clang and clang-cl: the call is AMBIGUOUS, with the builder's own `<<` where the template can
+  take the builder (`publish(x)`, a third operand on) and, inside the transport, with the pipe's where it cannot
+  (`publish() << x`, a second operand: the builder there is a prvalue, which binds no `S &`). MSVC 19.51 reports
+  neither: it takes the application's template in the first case -- the operand goes into the one datagram -- and the
+  pipe's own `operator<<` in the second, whose generic `put` formats with `std::to_string`, which has no overload for
+  the type (C2665). A NON-const operand first was ambiguous already, as on a stream object; anywhere else (a later
+  operand, `publish(x)`, `publish() << x`) the builder's own `<<` or the pipe's binds it better than the template's
+  `T const &`, and the pipe's generic `put` fails in `std::to_string` -- on the four compilers alike. Give the type a
   `qb::allocator::pipe<char>::put<T>` specialization instead (qb's own hook, `qb::json`'s), which every position
   takes on the four compilers, or format the value first, `*this << to_string(x)`. A derived class's `operator<<`
   that forwards to its base's (as qbm-http's HTTP/2 session does over TCP) publishes a datagram an operand on a
@@ -1204,33 +1216,41 @@ policy.
   changes none of their code (two translation units compared, over TLS and over TCP).
   `async::buffered_io<>` says in its header what it always required of its derived type: an `out()` that is a plain
   buffer.
-  What the rule costs, counted (callgrind, g++ 14 -O3, the same probe and commands on develop before it: 858a74f33, 3.3
-  and the lots of 3.4 that precede this one): an admitted publish expression of a datagram object executes 49 to 125
-  instructions more -- `object << x` 290 through `async::output<>` (211 before) and 293 through `async::io<>` (214),
-  `object << a << b` 429 and 432 (380, 374), `publish(a, b)` 429 and 432 (317, 340), `publish() << x` 326 and 325 (201,
-  205), whose operand passes the admission now. About 52 instructions of every expression are the two
-  `std::uncaught_exceptions()` reads that tell the end of an expression from its unwinding (libstdc++'s, out of line,
-  through its thread-local exception globals): the read at the construction is what lets a datagram built in a
-  destructor that runs during another exception's unwinding leave whole -- read once, at the end, it would take that end
-  for an unwinding and cut the datagram --; the rest of each increase, -3 to +73 instructions a shape, is the
-  builder's: the admission of each operand, the seal at its beginning and at its end, what it took (develop read no
-  exception count). A raw `out()` that begins a datagram six more (the tests of the cut and of the cap), `out() << x`
-  seven more. As TIME (Google Benchmark, a write-only object on the IPv4 loopback, WSL2, one processor held, three
-  copies of each binary run in a seeded random order, 108 runs a side): an admitted `object << x` of 16 octets alone
-  193.0 ns (median) against 188.8 (+2.3 %; the copies of a side within 0.42 % of each other), and
-  with its write pass and the peer's read -- a datagram's whole way -- 1690.8 ns against 1682.7 (+0.5 %, the two
-  interquartile ranges overlapping). A stream object compiles to the same code but for the stopped object's test (two
-  translation units compared: over TCP identical, over TLS ten functions of 567 that inline `output<>`), seven
-  instructions more for a publish that starts its watcher for writability (234), none for one that finds it watched.
-  MSVC 19.51 inlines `object << x` into its caller -- the construction, the operand's admission, the end --, the
-  transport's append, the cut and `watch_writability()` called out of line; on clang-cl the construction with its
-  operands is out of line and the end inlined for `async::output<>`, both out of line for `async::io<>`. The end by
-  unwinding, and the writability asked for what an expression's beginning completed, are out of line everywhere.
-  114 cases pin it in the datagram binary -- 107 run on Linux, 81 on macOS and 75 on Windows, by count; those
-  that built one datagram across several statements changed deliberately (two statements are two datagrams) --, two
-  cases of transport-datagram changed deliberately (QB-304's contract for an operand is the datagram's now), three in
-  async-bases-framing (the stopped write-only object; a stream object's pipe operand, const and not), two in json-pipe
-  (a value whose put throws, and one whose put compacts and grows the pipe before it throws), one in session-json
+  What the rule costs, counted (callgrind, g++ 14 -O3, the same probe and commands on develop as published, 4401d31df):
+  an admitted publish expression of a datagram object executes 29 to 102 instructions more -- `object << x` 293 through
+  `async::output<>` (239 on develop) and 297 through `async::io<>` (240), `object << a << b` 445 and 438 (405, 409),
+  `publish(a, b)` 445 and 438 (369, 370), `publish() << x` 329 and 329 (227, 229), whose operand passes the admission
+  now. Develop as published is not the tree this rule was written on: the 3.4 lots between them (unpublished when
+  counted) made the same shapes 24 to 52 instructions cheaper, so the rule's own share is 64 to 128 instructions a
+  shape. About 52 of them, in every expression, are the two `std::uncaught_exceptions()` reads that tell the end of an
+  expression from its unwinding (libstdc++'s, out of line, through its thread-local exception globals): the read at the
+  construction is what lets a datagram built in a destructor that runs during another exception's unwinding leave whole
+  -- read once, at the end, it would take that end for an unwinding and cut the datagram --; the rest is the builder's:
+  the admission of each operand, the seal at its beginning and at its end, what it took and where (develop read no
+  exception count). A raw `out()` that begins a datagram executes 87 instructions (92 on develop), `out() << x` 196
+  (195). As TIME (Google Benchmark 1.9.5, a write-only object on the IPv4 loopback, WSL2, one processor held, three
+  copies of each binary run in a seeded random order, 108 runs a side, against develop as published): an admitted
+  `object << x` of 16 octets alone -- the benchmark's own clock reads around it measured apart and taken off (167 ns a
+  pause and a resume, on both sides) -- 26.8 ns against 21.6 (+5.3 ns, +24 %; the nine pairs of copies +4.0 to +6.8 ns),
+  and 26.8 against 20.2 (+6.6 ns) with both sides built with functions, loops and jumps aligned on 64 octets, which
+  rules out a layout's chance; 64 of them in a row 28.4 ns each (develop sends those 64 as one datagram: no batch to set
+  beside them). With its write pass and the peer's read -- a datagram's whole way -- 1693.6 ns against 1678.3 (+15.3 ns,
+  +0.9 %; the copies of a side within 0.75 %), aligned +13.0 ns (+0.8 %): the publish's own difference is a third of it,
+  0.3 % of the whole way, and the rest lies in the write pass and the read, which this measure does not split -- develop
+  as published differs from the tree it measures in the other 3.4 lots too. A stream object compiles to the same code
+  but for the stopped object's test (two translation units compared: over TCP identical, over TLS ten functions of 567
+  that inline `output<>`): a publish that starts its watcher for writability executes 234 instructions (233 on develop;
+  seven more than on the lots this rule was written on), one that finds it watched none more. MSVC 19.51 inlines `object
+  << x` into its caller -- the construction, the operand's admission, the end --, the transport's append, the cut and
+  `watch_writability()` called out of line; on clang-cl the construction with its operands is out of line and the end
+  inlined for `async::output<>`, both out of line for `async::io<>`. The end by unwinding, and the writability asked for
+  what an expression's beginning completed, are out of line everywhere.
+  124 cases pin it in the datagram binary -- 117 run on Linux, 91 on macOS and 85 on Windows, by count, three of them
+  death tests in a build without NDEBUG; those that built one datagram across several statements changed deliberately
+  (two statements are two datagrams) --, two cases of transport-datagram changed deliberately (QB-304's contract for an
+  operand is the datagram's now), three in async-bases-framing (the stopped write-only object; a stream object's pipe
+  operand, const and not), three in json-pipe (a value whose put throws, one whose put compacts and grows the pipe
+  before it throws, and a json streamed into a class whose `operator<<` is its base's member), one in session-json
   (`*this << j` over TCP) and a qb-core suite, actor-udp-datagrams (an actor that is a UDP object publishes one
   datagram an event of one core pass); every change is held by a mutant or by a build that fails without it.
 
@@ -1246,7 +1266,10 @@ policy.
   constrained to `pipe<char>`, which no conversion reaches; every call with a pipe argument reads as before. A case of
   the json session suite publishes `*this << j` over TCP (an `async::io<>`), and the datagram suite's json cases
   publish `object << j` on `async::output<>` and `async::io<>` objects: MSVC's build of either failed with the old
-  operator (C2666), and both build and pass on MSVC and clang-cl now. And the operator never takes an async io object
+  operator (C2666), and both build and pass on MSVC and clang-cl now. Since the exclusion below no async object reaches
+  the operator, and the deduced parameter has a witness of its own: a json-pipe case streams a `qb::json` into a class
+  whose `operator<<` is its base's member, which MSVC reads as ambiguous with the parameter non-deduced (C2666; g++,
+  clang and clang-cl compile either). And the operator never takes an async io object
   (one whose type declares `base_io_t`, which every async base does): the object's own `operator<<` publishes a pipe
   operand -- on a stream, the same octets. Chosen for a CONST pipe that came first (it bound the object as it is, the
   member through a derived-to-base conversion), it published the pipe as an expression of its own -- under 3.4's
