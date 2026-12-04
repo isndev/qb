@@ -220,3 +220,84 @@ TEST(JsonPipe, SerializesBinaryValuesAsDumpDoes) {
     EXPECT_EQ(pipe_json(values[1]), R"({"bytes":[0,127,255],"subtype":null})");
     EXPECT_EQ(pipe_json(values[2]), R"({"bytes":[1,2],"subtype":42})");
 }
+
+// =============================================================================
+// THE WHOLE VALUE OR NOTHING (Huly QB-1284, round 11)
+// =============================================================================
+
+/**
+ * @test A value whose serialization throws part-way leaves the pipe as it found it, and the exception propagates.
+ * @brief `put<json>` wrote piece by piece: a member's string that is no UTF-8 makes `dump()` throw (nlohmann's
+ *        type_error 316) after `{"k":` -- or more, for a member after others, a nested one, an array's element --
+ *        was written, and those octets stayed: a stream's peer read a frame cut in the middle, a datagram transport's
+ *        record no longer described its queue (review 9, M1). Each shape here is red on round 10 with what was left
+ *        (and under mutant U129, the rollback removed).
+ *        A KEY that is no UTF-8 throws the same, from `json(key).dump()`.
+ */
+TEST(JsonPipe, AValueWhosePutThrowsLeavesThePipeAsItFoundIt) {
+    const std::string no_utf8("\xff");
+    qb::json          member;
+    member["k"] = no_utf8;
+    qb::json after_others;
+    after_others["a"] = 1;
+    after_others["b"] = "two";
+    after_others["c"] = no_utf8; // keys sorted: "a" and "b" are written first
+    qb::json nested;
+    nested["outer"]["inner"] = qb::json::array({1, no_utf8});
+    qb::json key;
+    key[no_utf8]         = 1;
+    const qb::json array = qb::json::array({1, "two", no_utf8});
+    struct shape {
+        const char     *what;
+        qb::json const &value;
+    };
+    for (const shape &throws :
+         {shape{"a member", member}, shape{"a member after others", after_others}, shape{"a nested array's element", nested},
+          shape{"a key", key}, shape{"an array's element", array}}) {
+        SCOPED_TRACE(throws.what);
+        qb::allocator::pipe<char> pipe;
+        pipe << "x";
+        EXPECT_THROW(pipe.put<qb::json>(throws.value), qb::json::exception) << "the put did not throw: the shape proves nothing";
+        EXPECT_EQ(pipe.str(), "x") << "the put that threw left what it had written";
+        pipe << "y";
+        EXPECT_EQ(pipe.str(), "xy") << "the pipe does not go on from where the put found it";
+    }
+    // A value that does not throw is put whole, as before.
+    qb::allocator::pipe<char> pipe;
+    pipe << "x";
+    pipe.put<qb::json>(after_others.at("a"));
+    EXPECT_EQ(pipe.str(), "x1");
+}
+
+/**
+ * @test A put that MOVES the pipe before it throws -- compacts it to the front, then grows it -- leaves it as it found
+ *       it (Huly QB-1284, round 12; review 10, d6).
+ * @brief The rollback takes back `size()` less the size before the put: it reads no address, so a put that
+ *        reorders the live octets (`allocate_back()` with room at the front only) or moves them to a larger allocation
+ *        before a later piece throws must still leave the octets the pipe held, in order, and nothing more. The pipe
+ *        holds 100 octets at 2 900 of its 4 096 (the rest retired, `free_front()`); the value writes three members of
+ *        1 500 octets -- the first one does not fit behind them: the pipe is COMPACTED to its front; the third does not
+ *        fit in the 4 096: the pipe GROWS -- and then the fourth member's string, which is no UTF-8, throws. Each move
+ *        is asserted, not assumed.
+ */
+TEST(JsonPipe, AValueWhosePutMovesThePipeBeforeItThrowsLeavesThePipeAsItFoundIt) {
+    qb::allocator::pipe<char> pipe;
+    const std::size_t         capacity = pipe.capacity();
+    ASSERT_GE(capacity, 4096u) << "the pipe's first allocation is not the one this case is written for";
+    const std::string held(100, 'h');
+    pipe << std::string(2900, 'r') << held;
+    pipe.free_front(2900); // retired: the room is at the front
+    ASSERT_EQ(pipe.str(), held);
+    ASSERT_EQ(pipe.begin() - pipe.data(), 2900) << "the octets held do not lie where the case needs them";
+    qb::json value;
+    value["a"] = std::string(1500, 'a'); // keys sorted: "a", "b", "c", then "d"
+    value["b"] = std::string(1500, 'b');
+    value["c"] = std::string(1500, 'c');
+    value["d"] = std::string("\xff");
+    EXPECT_THROW(pipe.put<qb::json>(value), qb::json::exception) << "the put did not throw: the case proves nothing";
+    EXPECT_EQ(pipe.begin(), pipe.data()) << "the put did not compact the pipe: the case proves nothing";
+    EXPECT_GT(pipe.capacity(), capacity) << "the put did not grow the pipe: the case proves nothing";
+    EXPECT_EQ(pipe.str(), held) << "the put that moved the pipe and threw left what it had written, or lost what it held";
+    pipe << "y";
+    EXPECT_EQ(pipe.str(), held + "y") << "the pipe does not go on from where the put found it";
+}
