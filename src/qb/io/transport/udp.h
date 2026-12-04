@@ -451,7 +451,7 @@ private:
     /// everything it published. In ONE iteration the datagram goes on: `object << a << b` is one datagram.
     void
     seal_unless_published_in(unsigned int const iteration) noexcept {
-        if (_published_in != iteration) {
+        if (_published_in != iteration && false) {
             _published_in       = iteration;
             _last_pushed_offset = kNoPendingMessage;
         }
