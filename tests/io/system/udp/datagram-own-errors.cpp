@@ -1444,11 +1444,10 @@ void
 a_pipe_operand_once_ambiguous_goes_into_the_one_datagram(Object &object, qb::io::transport::udp &peer) {
     qb::allocator::pipe<char> pipe;
     pipe << std::string_view("body");
-    const auto &body = pipe;
     ASSERT_TRUE(pump_until([&] { return !object.is_writing(); }, 2000ms)) << "the object watches writability with nothing queued";
-    object << pipe << std::string_view("-end");                              // ambiguous until round 13
-    object << qb::allocator::pipe<char>(pipe) << std::string_view("-moved"); // ambiguous until round 13
-    object << std::string_view("a") << std::string_view("-") << body;        // ambiguous until round 13
+    object << pipe << std::string_view("-end");                                      // ambiguous until round 13
+    object << qb::allocator::pipe<char>(pipe) << std::string_view("-moved");         // ambiguous until round 13
+    object << std::string_view("a") << std::string_view("-") << std::as_const(pipe); // ambiguous until round 13
     object << std::string_view("b") << std::string_view("-") << pipe;
     object << std::string_view("c") << std::string_view("-") << qb::allocator::pipe<char>(pipe);
     EXPECT_EQ(object.pendingWrite(), queued_size_of(8) + queued_size_of(10) + 3 * queued_size_of(6)) << "an expression is not one datagram";

@@ -3036,10 +3036,12 @@ public:
      *         the component, since 3.4. `auto &&r = *this << x;` and `auto r = *this << x;` hold it by name, `const
      *         auto &r` too (no `<<`, its end delayed to that scope's end); `auto &r` does not compile, and a name bound
      *         past a second `<<` names a builder that ended with its statement. An operand is taken by the datagram's
-     *         own `<<`, which the transport's pipe writes: an application's free `operator<<` template for its type
+     *         own `<<`, which the transport's pipe writes: an application's free `operator<<` TEMPLATE for its type
      *         receives this component for a const operand that comes first -- `return s << a << b;` does not compile
-     *         there, and a body of statements publishes a datagram a statement --, and a derived class's `operator<<`
-     *         that forwards to this one publishes a datagram an operand (the CHANGELOG, 3.4).
+     *         there, and a body of statements publishes a datagram a statement --, and anywhere else (a later operand,
+     *         `publish(x)`, `publish() << x`) it is ambiguous with the builder's `<<` or the pipe's: give the type a
+     *         `qb::allocator::pipe<char>::put<T>` specialization instead, or format it first. A derived class's
+     *         `operator<<` that forwards to this one publishes a datagram an operand (the CHANGELOG, 3.4).
      */
     template <typename T>
     requires detail::answers_what_it_took<_Derived>
@@ -4552,9 +4554,9 @@ public:
      * @return The datagram as it is being built, which ends with the full expression: no longer the component, since
      *         3.4. `auto &&r` and `auto r` hold it by name, `const auto &r` too (no `<<`, its end delayed); `auto &r`
      *         does not compile, and a name bound past a second `<<` names a builder that ended with its statement. An
-     *         application's free `operator<<` template for its type receives this component for a const operand that
-     *         comes first, and a derived class's `operator<<` that forwards to this one publishes a datagram an
-     *         operand: `output<>::operator<<` says what follows.
+     *         application's free `operator<<` TEMPLATE for its type receives this component for a const operand that
+     *         comes first and is ambiguous anywhere else, and a derived class's `operator<<` that forwards to this one
+     *         publishes a datagram an operand: `output<>::operator<<` says what follows.
      */
     template <typename T>
     requires detail::answers_what_it_took<_Derived>
