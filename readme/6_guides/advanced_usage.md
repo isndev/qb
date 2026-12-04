@@ -89,7 +89,7 @@ public:
     }
 
     // Called once a full message is buffered; reconstruct and dispatch it.
-    void onMessage(std::size_t size) noexcept override {
+    void onMessage(std::size_t size) override { // not noexcept: a throw ends the session (handler_error)
         auto &buffer = this->_io.in();
         MessageHeader header{};
         std::memcpy(&header, buffer.cbegin(), HEADER_SIZE);
@@ -104,7 +104,7 @@ public:
 } // namespace chat
 ```
 
-This bounds the length before allocation and waits for the complete frame, but it does not make `onMessage() noexcept` resilient to memory exhaustion or a throwing handler: constructing the payload string and dispatching can still terminate the process.
+This bounds the length before allocation and waits for the complete frame. Constructing the payload string and dispatching can still throw -- memory exhaustion, a throwing handler -- and `onMessage()` is not `noexcept`, so the read loop contains it: logged with its `what()`, the session ended with `disconnect_reason::handler_error` (Huly QB-1283). Declared `noexcept`, it would terminate the process.
 
 The outbound half is a single specialization in a `.cpp`:
 
