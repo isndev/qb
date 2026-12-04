@@ -458,12 +458,17 @@ Inherit a CRTP helper to get a transport, in/out buffers, and protocol wiring. D
   an earlier send (a Windows ICMP
   report, a connected POSIX socket's), a sender whose address no endpoint holds -- that datagram is dropped and counted
   (`dropped_reads()` / `dropped_writes()`), and the object reads and sends on (since 3.4, Huly QB-1284). A datagram
-  SENT is what is appended for one destination between two seals -- a write, a read that delivers (the answer to it
-  is its own datagram), another destination, `publish_to()`, `close()`, the object's end, its `start()`, and each
-  iteration of its loop: `*this << a << b` in one handler is ONE datagram, two iterations' publishes are two --, and it
-  leaves whole or not at all: an operand past `MaxDatagramSize` or the write-buffer cap, or one that throws, cuts the
-  whole datagram, and the operands after it are refused until the next seal (the cap also ends the object,
-  `buffer_overflow`). Build a datagram in one stretch; a text too long sends nothing, never a prefix or an end alone
+  an async object SENDS is what ONE publish expression appends -- `*this << a << b << end;`, `publish(a, b) << c;`, or
+  one builder held by name, `auto &&d = publish(); d << a; d << b;`, during its scope --: two statements are two
+  datagrams, whatever the loop does between them, and batching several messages into one datagram is one expression
+  or one named builder. It leaves whole or not at all: an operand past `MaxDatagramSize` or the write-buffer cap, or
+  one that throws -- or anything that unwinds the expression -- cuts that datagram alone, the operands after a
+  refusal in it refused; the datagrams before it leave (the cap also ends the object, `buffer_overflow`, whichever
+  operand met it); an expression whose datagram is cut asks nothing of the loop and earns no `eos`. `operator<<` and
+  `publish()` of a datagram object return that datagram as it is built, no longer the object: a statement compiles
+  as before, a reference bound to the result does not. Through the raw transport (`out() << x`) a datagram is what is
+  appended between two seals -- a write, a read that delivers, another destination, a `publish_to()` that queues,
+  `close()` --, and on an async object the next publish expression, its end and its `start()` seal a raw build too
   (since 3.4).
 - QUIC/HTTP3: `qb::io::use<T>::quic::{client,server,io_handler}` (needs `QB_HAS_QUIC`).
 - A server-associated TCP session's `ip()` returns an owned `std::string` from its socket's lazy peer-IP cache. Failed/non-IP lookups are not cached; socket moves transfer the cache, while close, raw release and low-level connection attempts invalidate it. After a raw-handle/static-helper peer mutation, call `transport().invalidate_peer_ip()`. Custom transports without a compatible `peer_ip()` retain their endpoint fallback. _(src/qb/io/async/tcp/client.h:153-167; src/qb/io/system/sys__socket.h:1220-1231)_

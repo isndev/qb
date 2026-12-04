@@ -1119,65 +1119,99 @@ policy.
   same code as before (two translation units compared, over TLS and over TCP). Nine cases pin it, on every system:
   each red on the tree before it, on Linux and on Windows, and held by a mutant of the change.
 
-- **A UDP datagram is what is appended for one destination between two seals, and it leaves whole or not at all; an
-  object whose write buffer has no room for it ends with `buffer_overflow`; a publish that queued nothing asks nothing
-  of its loop (Huly QB-1284).** `transport::udp` had no rule for where a datagram ends. An operand an append refused --
-  past `MaxDatagramSize`, or past the write-buffer cap -- was left out of a datagram that went on without it:
-  `publish("head-", <too long>, "-tail")` sent "head--tail", and the answer of examples/02-io/04-udp.cpp, `*this <<
-  "Response to: " << text << Protocol::end`, sent the prefix and the end with no text when the text was too long. An
-  operand that threw part-way -- qb's own `qb::json` with a string that is no UTF-8 -- left a record whose sizes no
-  longer described the queue: an EMPTY datagram was sent, then octets no record described, on which an async object
-  spun or ended; with a datagram under construction the queue's beginning moved past its end. And a datagram had no
-  end in time: the answer to the next request of the same peer, while the head was kept for a would-block, went into
-  the previous answer's record -- two answers in one datagram, or the second lost to `MaxDatagramSize` --; under
-  backpressure every publish to one destination went into the last record; and what was built before an object ended
-  went out glued to what it published once started again. A datagram is now SEALED by every `write()`, whatever it
-  sends or keeps; by a `read()` that delivers a datagram -- the answer to it begins its own, even to the same peer --;
-  by `setDestination()` to another destination (the same one never seals: with an empty queue it did); by
-  `publish_to()` and `close()`; and, for an async object, by its end, its `start()` and each ITERATION of its loop --
-  what it publishes for one destination in one iteration is one datagram (`*this << a << b` is one), never glued to what
-  an earlier iteration left. An append refused, for either reason, or whose operand throws, removes the WHOLE datagram
-  -- everything appended to it since its last seal; the datagrams queued before it are left as they were; a throw is
-  rethrown once it is removed --, and every later append to it is refused (`EMSGSIZE`) until the next seal: a suffix
-  never leaves alone, and the next iteration at the latest lets an async object publish again. This replaces Huly
-  QB-304's contract for an operand ("the queue as it was") with one for the datagram: as it was before the datagram
-  began. `async::io<>::publish()` / `async::output<>::publish()` stop at the first operand refused, and end the object
-  (`buffer_overflow`) when it was the write-buffer cap -- as for a queue already at it, and now for the record that
-  `publish()` with no operand would begin past it (it began one up to a header past the cap, and what was appended to
-  it was refused in silence) --: before, an operand the queue had no room for was refused, nothing followed, the object
-  stayed connected, and so did every publish after it until the queue drained. Past `MaxDatagramSize` the object goes
-  on. A datagram object's handler that throws (Huly QB-1283: the object goes on) has the answer it was building cut
-  the same, never sent in part. A publish that leaves the queue no larger than it found it asks its loop for nothing
-  -- no writability, no pass, no `event::eos`; it asked for writability before it looked at its operands. And
-  `pipe<char>::put<qb::json>` writes the whole value or nothing, on every transport: what it wrote before a `dump()`
-  threw is taken back, the exception rethrown -- a stream's peer read a frame cut in the middle. The transport-level
-  calls end nothing: `out() << x`, `transport::udp::publish()` and `publish_to()` answer `EMSGSIZE` / `nullptr`. The
-  place of a datagram under construction is believed only while a record fits there in the queue, so the base's
-  `close()` reached through `stream<udp::socket>` (it is not virtual) and the base's raw buffer leave nothing of it
-  behind once they have emptied the queue -- they seal nothing: a datagram cut before stays refused until the next
-  seal --; they left that place, and the next append took `std::bad_alloc`, or left a queue with no record. And
-  `transport::udp::close()` withdraws, on POSIX, what the async object had asked of its loop for the head of the queue:
-  the later try of a datagram kept for a would-block stayed armed, and fired after the close. A write-only object
-  (`async::output<>`, on every transport) that is stopped writes nothing of what is published to it until its
-  `start()`: once an `event::eos` had left its watcher watching nothing, its `publish()` and `ready_to_write()`
-  STARTED that watcher again for writability, and the stopped object wrote (`async::io<>` keeps a stopped watcher's
-  mask, and was not affected).
+- **A UDP datagram is what is appended for one destination between two seals -- for an async object, what ONE publish
+  EXPRESSION appends -- and it leaves whole or not at all; an object whose write buffer has no room for it ends with
+  `buffer_overflow`; an expression that queued nothing asks nothing of its loop (Huly QB-1284).** `transport::udp` had
+  no rule for where a datagram ends. An operand an append refused -- past `MaxDatagramSize`, or past the write-buffer
+  cap -- was left out of a datagram that went on without it: `publish("head-", <too long>, "-tail")` sent
+  "head--tail", and the answer of examples/02-io/04-udp.cpp, `*this << "Response to: " << text << Protocol::end`, sent
+  the prefix and the end with no text when the text was too long. An operand that threw part-way -- qb's own
+  `qb::json` with a string that is no UTF-8 -- left a record whose sizes no longer described the queue: an EMPTY
+  datagram was sent, then octets no record described, on which an async object spun or ended; with a datagram under
+  construction the queue's beginning moved past its end. And a datagram had no end in time: the answer to the next
+  request of the same peer, while the head was kept for a would-block, went into the previous answer's record -- two
+  answers in one datagram, or the second lost to `MaxDatagramSize` --; under backpressure every publish to one
+  destination went into the last record; and what was built before an object ended went out glued to what it
+  published once started again. Through the transport alone (`out() << x`), a datagram is now SEALED by every
+  `write()`, whatever it sends or keeps -- the caller's boundary --; by a `read()` that delivers a datagram -- the
+  answer to it begins its own, even to the same peer --; by `setDestination()` to another destination (the same one
+  never seals: with an empty queue it did); by a `publish_to()` that queues and by `close()`. On an async object
+  (`async::output<>` / `async::io<>` over `transport::udp`: `udp::server`, `udp::client`) a datagram is what ONE
+  publish expression appends -- `*this << a << b << end;`, `publish(a, b) << c;`, `publish() << a << b;` -- or one
+  builder held by name during its scope (`auto &&d = publish(); d << a; d << b;`): two statements, two events, two
+  handlers are two datagrams, whatever the loop does between them. The expression begins by sealing what was open (a
+  raw `out()` build left by a handler) and ends with itself; the object's end and its `start()` seal too. A datagram
+  leaves whole or not at all: an operand refused -- past `MaxDatagramSize`, past the cap, or once the object ends --
+  or a throw -- an operand's own, or anything that unwinds the expression or the builder's scope (`*this << a << f()`
+  with `f()` throwing) -- removes it WHOLE, the operands after a refusal in it refused (`EMSGSIZE` for the
+  transport's refusals; a throw rethrown once it is removed); nothing else is touched -- the datagrams before it are
+  complete and leave, and one bad message never takes another with it. This replaces Huly QB-304's contract for an
+  operand ("the queue as it was") with one for the datagram: as it was before the datagram began. A refusal for the
+  write-buffer cap ends the object (`buffer_overflow`) for EVERY operand of an expression, chained ones included -- as
+  for a queue already at it, and now for the record `publish()` with no operand would begin past it (it began one up to
+  a header past the cap, and what was appended to it was refused in silence) --: before, an operand the queue had no
+  room for was refused, nothing followed, the object stayed connected, and so did every publish after it until the
+  queue drained; and an operand chained to `publish()` passed no admission at all. Past `MaxDatagramSize` the object
+  goes on. A datagram object's `on(message)` handler that throws (Huly QB-1283: the object goes on) has a raw build it
+  left open cut, never sent in part; a raw build another handler leaves when it throws is sealed by the next seal and
+  leaves. An expression that leaves the queue no larger than it found it asks its loop for nothing -- no writability,
+  no write pass, no `event::eos` --: a publish asked for writability before it looked at its operands, and an `eos`
+  was handed for output that never left. And `pipe<char>::put<qb::json>` writes the whole value or nothing, on every
+  transport: what it wrote before a `dump()` threw is taken back, the exception rethrown -- a stream's peer read a
+  frame cut in the middle. The transport-level calls end nothing: `out() << x`, `transport::udp::publish()` and
+  `publish_to()` answer `EMSGSIZE` / `nullptr`. The place of a datagram under construction is believed only while a
+  record fits there in the queue, so the base's `close()` reached through `stream<udp::socket>` (it is not virtual)
+  and the base's raw buffer leave nothing of it behind once they have emptied the queue -- they seal nothing: a
+  datagram cut before stays refused until the next seal --; they left that place, and the next append took
+  `std::bad_alloc`, or left a queue with no record. And `transport::udp::close()` withdraws, on POSIX, what the async
+  object had asked of its loop for the head of the queue: the later try of a datagram kept for a would-block stayed
+  armed, and fired after the close. A write-only object (`async::output<>`, on every transport) that is stopped writes
+  nothing of what is published to it until its `start()`: once an `event::eos` had left its watcher watching nothing,
+  its `publish()` and `ready_to_write()` STARTED that watcher again for writability, and the stopped object wrote
+  (`async::io<>` keeps a stopped watcher's mask, and was not affected).
+  **Behaviour change (datagram objects):** a datagram built across several statements -- `*this << header; *this <<
+  body;` -- is now several datagrams: build it in ONE expression, `*this << header << body;`, or one named builder.
+  And `operator<<` and `publish()` of a datagram object return the datagram as it is built (an internal
+  `async::detail::datagram_builder`, neither copied nor moved), no longer the component nor its raw output: a statement
+  compiles unchanged, a reference bound to the result (`auto &r = *this << x;`) does not, and `publish(x) << y` admits
+  `y` as it admits `x`. A stream component's `operator<<` and `publish()` return what they returned, and the builder
+  changes none of their code (two translation units compared, over TLS and over TCP).
   `async::buffered_io<>` says in its header what it always required of its derived type: an `out()` that is a plain
-  buffer. What the rule costs, counted (callgrind, g++ 14 -O3, against the tree before it): an admitted `object << x`
-  that begins a datagram executes six to eight instructions more (of 239 to 242) -- the read of the loop's iteration
-  (`ev_iteration()`, one call out of line) and the queue's size before and after the operands --, ten to twelve in the
-  first publish of a new iteration, two to four FEWER where it goes on with a datagram and one or two fewer for
-  `publish(a, b)` (the append no longer puts a refused operand's datagram back); a raw `out()` that begins a datagram
-  five more (the tests of the cut and of the cap), `out() << x` one more, one that goes on five fewer. A stream object
-  compiles to the same code but for the stopped object's test (two translation units compared: over TCP identical,
-  over TLS ten functions of 567 that inline `output<>`), seven instructions more for a publish that starts its watcher
-  for writability, none for one that finds it watched. On MSVC 19.51 `io<>::publish()` with two operands is no longer
-  inlined into its caller; the transport's append was not before either. Twenty-four cases more pin it in the
-  datagram binary -- twenty on every system, four on Linux, two of them round 10's changed deliberately (what a
-  datagram held before an operand past the cap no longer leaves) --, two of transport-datagram changed deliberately
-  (QB-304's contract for an operand is the datagram's now), one in async-bases-framing and one in json-pipe: each red on
-  the tree before it on Linux and for the every-system ones on Windows -- but the one of a write-only object past its
-  cap on a socket that reports no writability, held by a mutant of the change --, and each change held by a mutant.
+  buffer.
+  What the rule costs, counted (callgrind, g++ 14 -O3, against the tree before it): an admitted publish expression of
+  a datagram object executes 32 to 97 instructions more -- `object << x` 288 through `async::output<>` (236 before) and
+  290 through `async::io<>` (221), `object << a << b` 426 (394, 390), `publish(a, b)` 426 and 428 (373, 359),
+  `publish() << x` 313 and 307 (216, 219), whose operand passes the admission now --, of which about 52 are the two
+  `std::uncaught_exceptions()` reads that tell the end of an expression from its unwinding (libstdc++'s, out of line,
+  through its thread-local exception globals); a raw `out()` that begins a datagram five more (the tests of the cut
+  and of the cap), `out() << x` one more. A stream object compiles to the same code but for the stopped object's test
+  (two translation units compared: over TCP identical, over TLS ten functions of 567 that inline `output<>`), seven
+  instructions more for a publish that starts its watcher for writability (234), none for one that finds it watched.
+  On MSVC 19.51 the end of an expression -- its seal, the writability it asks, the cap's end -- is inlined into its
+  caller, `object << x` (the construction with its first operand) and each chained operand kept out of line, and
+  `publish(a, b)` inlined whole; on clang-cl the construction with its operands is out of line and the end inlined
+  for `async::output<>`, both out of line for `async::io<>`. The end by unwinding is out of line everywhere.
+  Ninety-eight cases pin it in the datagram binary -- 91 run on Linux, 67 on macOS and 61 on Windows, by count; those
+  that built one datagram across several statements changed deliberately (two statements are two datagrams) --, two
+  cases of transport-datagram changed deliberately (QB-304's contract for an operand is the datagram's now), one in
+  async-bases-framing (the stopped write-only object), two in json-pipe (a value whose put throws, and one whose put
+  compacts and grows the pipe before it throws), one in session-json (`*this << j` over TCP) and a qb-core suite,
+  actor-udp-datagrams (an actor that is a UDP object publishes one datagram an event of one core pass); every change
+  is held by a mutant.
+
+- **`*this << j` -- a `qb::json` published with `operator<<` on an async io object -- compiles on MSVC (Huly
+  QB-1284).** pipe.h's free `operator<<(stream &, const pipe<char> &)` took its pipe as a NON-deduced parameter: a
+  candidate for every argument the compiler held convertible to a pipe. MSVC 19.51 holds `qb::json` convertible to
+  one: nlohmann's `from_json` for an array type names `pipe<char>::value_type` in its trailing return type, a type
+  only the pipe's PRIVATE base `std::allocator<char>` declares, and MSVC does not check that access there (it does in
+  a class template's partial specialization) -- so it finds a `from_json` for a pipe, and with it the json's
+  conversion. So `object << j` on an `async::output<>` / `async::io<>` / `async::buffered_io<>` object -- over every
+  transport -- was ambiguous there between that operator and the object's own `operator<<` (error C2666); g++, clang
+  and clang-cl check the access, refuse the conversion and compiled it. The pipe is now a DEDUCED parameter
+  constrained to `pipe<char>`, which no conversion reaches; every call with a pipe argument reads as before. A case of
+  the json session suite publishes `*this << j` over TCP (an `async::io<>`), and the datagram suite's json cases
+  publish `object << j` on `async::output<>` and `async::io<>` objects: MSVC's build of either failed with the old
+  operator (C2666), and both build and pass on MSVC and clang-cl now.
 
 - **A handler that throws no longer terminates the process: the connection it belongs to ends, with
   `disconnect_reason::handler_error`, and an object that serves many peers drops what the throw concerned and goes on
