@@ -826,10 +826,13 @@ private:
                 _deferred_taken = taken + 1; // before the call: the head's number whenever a callback runs
                 if (fn) {
                     // Runs inside the loop: an escaping exception would unwind through
-                    // libev's C frames (UB). Contain it, exactly as `Timeout` does.
+                    // libev's C frames (UB). Contained, and said -- as a watcher's handler's is (`on()`):
+                    // dropped without a word, a deferred start's failure left its object closed in
+                    // silence (Huly QB-1283, review 27, m1).
                     try {
                         fn();
                     } catch (...) {
+                        log_contained_exception("a deferred callable");
                     }
                     ++drained;
                 }
@@ -1304,6 +1307,23 @@ public:
         }
     }
 
+private:
+    /// The line `on()` logs for an exception a watcher's handler threw -- and the deferred-call drain for a deferred
+    /// callable's --, called from its `catch (...)`: rethrown here to read its `what()` (Huly QB-1283: the line said
+    /// only that one escaped). Out of line and cold. A log line never throws (nanolog, Huly QB-1283, review 29, m4):
+    /// nothing leaves this `noexcept` frame.
+    QB_NOINLINE QB_COLD static void
+    log_contained_exception([[maybe_unused]] char const *what_threw = "an event handler") noexcept {
+        try {
+            throw;
+        } catch ([[maybe_unused]] std::exception const &e) {
+            QB_LOG_WARN("[qb-io] " << what_threw << " threw: " << e.what() << " -- contained by the event loop");
+        } catch (...) {
+            QB_LOG_WARN("[qb-io] " << what_threw << " threw a non-std exception -- contained by the event loop");
+        }
+    }
+
+public:
     /**
      * @brief Generic event callback handler invoked by libev for any active watcher.
      *
@@ -1329,21 +1349,31 @@ public:
         DispatchNode node{w._interface, _dispatch_top};
         _dispatch_top = &node;
         // Contain user exceptions HERE — the single locus every watcher dispatch flows
-        // through. `invoke()` runs arbitrary user code (`on(event::disconnected&&)`,
-        // `on(event::pending_read&&)`, `on(event::eos&&)`, a protocol handler, an
-        // `ev::stat` observer, …), and libev is built as C (qb/src/qb/ev, LANGUAGES C):
-        // letting an exception unwind through `ev_invoke_pending`/`ev_run` is UB — it
-        // skips libev's own epilogue (`--loop_depth`, the `loop_done = EVBREAK_CANCEL`
+        // through. `invoke()` runs arbitrary user code -- a timer's `on(event::timer&)`, an
+        // `ev::stat` observer, a signal handler, … -- and libev is built as C (qb/src/qb/ev,
+        // LANGUAGES C): letting an exception unwind through `ev_invoke_pending`/`ev_run` is
+        // UB — it skips libev's own epilogue (`--loop_depth`, the `loop_done = EVBREAK_CANCEL`
         // reset that re-arms a broken loop) and, on toolchains that do not emit unwind
         // info for C (MSVC), is a hard failure. It also strands `_dispatch_top` on a
         // destroyed stack frame, permanently corrupting the re-entrancy guard `clear()`
         // reads. Zero cost on the non-throwing path (table-driven EH), and it matches the
         // policy already applied at every other loop-facing boundary (`Timeout::on`,
-        // `ScopedTimeout::on`, `_drain_deferred`).
+        // `ScopedTimeout::on`, `_drain_deferred`). An io object's own handlers are contained
+        // where the io calls them, not here (Huly QB-1283): `on(message)` through its protocol,
+        // `on(pending_read)`, `on(eof)`, `on(pending_write)`, `on(eos)`, its `with_timeout`'s
+        // `on(event::timer&)` end a connection with `handler_error` -- a datagram object goes on;
+        // an acceptor's `on(socket)`, a file watcher's handlers, a QUIC stream session's handlers
+        // and an endpoint's `on(StreamSession&)` are contained in their own frames too, and the
+        // teardown hooks (teardown.h) -- those frames have steps of their own after the handler,
+        // which an exception unwinding to here would skip, and some are `noexcept`. What reaches
+        // here is a leaf handler's -- a timer of anything that is not an io, a signal, a directory
+        // watcher's change -- and the first exception a QUIC endpoint held under its on(io) or on(timer):
+        // its handlers', a failed transport's close (a write flush's too), its credit drain's, its backend's
+        // drain_events()'s, its reap's -- let go on from its outermost call (endpoint::call_scope).
         try {
             w._interface->invoke();
         } catch (...) {
-            QB_LOG_WARN("[qb-io] exception escaped an event handler; contained by the event loop");
+            log_contained_exception();
         }
         _dispatch_top = node.prev;
         ++_nb_invoked_events;

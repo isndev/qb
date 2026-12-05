@@ -58,6 +58,13 @@ public:
     using socket_type = io::tcp::ssl::socket;
 
     /**
+     * @brief Every message is ONE connection, and the object serves every peer that connects through this one socket: a
+     *        handler that throws must not take the service from all the others (Huly QB-1283;
+     *        `qb::io::async::detail::serves_every_peer`). Declared, never inferred from a member's name.
+     */
+    static constexpr bool accepts_connections = true;
+
+    /**
      * @brief Get the underlying SSL TCP listener
      * @return Reference to the SSL TCP listener
      */

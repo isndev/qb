@@ -53,7 +53,7 @@ event handled in an ordinary `on()`.** Use a bare `callback` only for work that 
 outlive its actor. See [the `async::callback` lifetime rules](./error_handling.md) and
 [Capture safety](../5_core_io_integration/async_in_actors.md#capture-safety-the-actor-may-be-gone) for
 the full contract.
-<!-- src: qb/src/qb/core/Actor.h:1532,2339-2341, qb/src/qb/core/Actor.h:870-873, qb/src/qb/core/Actor.cpp:823-835, qb/src/qb/io/async/io.h:398-406,431 -->
+<!-- src: qb/src/qb/core/Actor.h:1532,2339-2341, qb/src/qb/core/Actor.h:870-873, qb/src/qb/core/Actor.cpp:823-835, qb/src/qb/io/async/io.h:470-478,505 -->
 
 ## Recipe: one-shot timer
 
@@ -515,7 +515,7 @@ co_await qb::run_saga(ctx, [inventory, payment](qb::ScopedCoroContext ctx, qb::S
   until their own `timeout`.
 - A field named `id` in a `Request`/`AskEvent` subtype shadows the `Event` type-id field — name request
   fields anything else (`symbol`, `key`, …).
-- Compensations are best-effort (a throwing compensation is swallowed so the rest still run) and run on
+- Compensations are best-effort (a throwing compensation is contained, and logged at WARN, so the rest still run) and run on
   the live actor scope — design them to be idempotent.
 
 ## Recipe: resilient ask (retry & circuit breaker)

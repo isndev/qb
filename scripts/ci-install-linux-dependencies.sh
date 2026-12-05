@@ -168,10 +168,85 @@ apt_has_package() {
   apt-cache show "$1" >/dev/null 2>&1
 }
 
+# apt.llvm.org's repository, added here -- not through its llvm.sh (Huly QB-1283). llvm.sh was fetched unpinned and
+# run as root, and it checks its repository with a `wget --method=HEAD --timeout=15 --tries=3` of
+# https://apt.llvm.org/<codename>/ whose every failure it reports as "Distribution ... is not supported" (exit 2): on
+# 2026-12-04 a job of qb's cmake run died that way on Ubuntu 26.04 -- the HEAD unanswered for 15 s, where the same check
+# on the same release had answered in 38 ms on 2026-11-13: a host that did not answer, read as a release refused.
+# Here the archive key is fetched and accepted only under the fingerprint below; the source is written with
+# `signed-by` (the key trusted for this source alone -- llvm.sh put it in trusted.gpg.d, for every source); the index
+# is fetched by apt, with its own retries, for that source alone. Each fetch is made three times at most, 10 s then
+# 20 s apart, and the third failure names the host and the URL. The packages are llvm.sh's (clang, lldb, lld and clangd
+# of LLVM_VERSION) and clang-format when asked. The suite is apt.llvm.org's for the release's codename and a released
+# branch, llvm-toolchain-<codename>-<version>: the snapshot's (no version in its name) is not one this script adds.
+LLVM_APT_HOST="apt.llvm.org"
+LLVM_APT_KEY_FINGERPRINT="6084F3CF814B57C1CF12EFD515CF4D18AF4F7421" # Sylvestre Ledru - Debian LLVM packages
+LLVM_APT_KEYRING="/etc/apt/keyrings/apt.llvm.org.gpg"
+LLVM_APT_LIST="/etc/apt/sources.list.d/apt.llvm.org.list"
+
+# <what> <url> <command...>: the command three times at most, 10 s then 20 s apart; past the third, an error that
+# names the host and the URL it did not answer
+fetch_retry() {
+  local what="$1" url="$2" attempt
+  shift 2
+  for attempt in 1 2 3; do
+    if "$@"; then
+      return 0
+    fi
+    if ((attempt < 3)); then
+      echo "::warning::${what}: ${url} did not answer (attempt ${attempt}/3); again in $((attempt * 10)) s" >&2
+      sleep $((attempt * 10))
+    fi
+  done
+  echo "::error::${what}: ${LLVM_APT_HOST} did not answer ${url} in 3 attempts (unreachable or failing)" >&2
+  return 1
+}
+
+llvm_fetch_key() { # $1: where the armored key goes
+  timeout 60 wget --quiet --tries=2 --timeout=20 --waitretry=2 --retry-connrefused -O "$1" \
+    "https://${LLVM_APT_HOST}/llvm-snapshot.gpg.key"
+}
+
+llvm_fetch_index() { # $1: the suite -- apt.llvm.org's source alone updated, then asked whether clang came from it
+  local policy
+  "${SUDO[@]}" timeout 120 apt-get "${APT_LOCK_OPTS[@]}" -o Acquire::https::Timeout=30 update \
+    -o Dir::Etc::sourcelist="${LLVM_APT_LIST}" -o Dir::Etc::sourceparts=- -o APT::Get::List-Cleanup=0 || return 1
+  policy="$(apt-cache policy "clang-${LLVM_VERSION}")" || return 1
+  [[ "${policy}" == *" $1/main "* ]]
+}
+
 install_llvm_repo() {
-  wget -O /tmp/llvm.sh https://apt.llvm.org/llvm.sh
-  chmod +x /tmp/llvm.sh
-  "${SUDO[@]}" /tmp/llvm.sh "${LLVM_VERSION}"
+  local codename suite work fingerprint
+  codename="$( (. /etc/os-release && echo "${UBUNTU_CODENAME:-${VERSION_CODENAME:-}}") 2>/dev/null || true)"
+  [[ -n "${codename}" ]] || codename="$(lsb_release -cs 2>/dev/null || true)"
+  if [[ -z "${codename}" ]]; then
+    echo "::error::no release codename (/etc/os-release, lsb_release -cs): apt.llvm.org names its suites by it" >&2
+    return 1
+  fi
+  suite="llvm-toolchain-${codename}-${LLVM_VERSION}"
+  work="$(mktemp -d)"
+  if ! fetch_retry "the ${LLVM_APT_HOST} key" "https://${LLVM_APT_HOST}/llvm-snapshot.gpg.key" \
+    llvm_fetch_key "${work}/key.asc"; then
+    rm -rf "${work}"
+    return 1
+  fi
+  # the primary key's fingerprint: the first fpr record (awk reads to the end -- no early exit under pipefail)
+  fingerprint="$(GNUPGHOME="${work}" gpg --batch --with-colons --show-keys "${work}/key.asc" 2>/dev/null |
+    awk -F: '$1 == "fpr" && !seen { print $10; seen = 1 }' || true)"
+  if [[ "${fingerprint}" != "${LLVM_APT_KEY_FINGERPRINT}" ]]; then
+    echo "::error::https://${LLVM_APT_HOST}/llvm-snapshot.gpg.key is ${fingerprint:-no key gpg reads}," \
+      "not ${LLVM_APT_KEY_FINGERPRINT}: refused" >&2
+    rm -rf "${work}"
+    return 1
+  fi
+  GNUPGHOME="${work}" gpg --batch --yes --dearmor -o "${work}/key.gpg" "${work}/key.asc"
+  "${SUDO[@]}" install -d -m 0755 "$(dirname "${LLVM_APT_KEYRING}")"
+  "${SUDO[@]}" install -m 0644 "${work}/key.gpg" "${LLVM_APT_KEYRING}"
+  rm -rf "${work}"
+  echo "deb [signed-by=${LLVM_APT_KEYRING}] https://${LLVM_APT_HOST}/${codename}/ ${suite} main" |
+    "${SUDO[@]}" tee "${LLVM_APT_LIST}" > /dev/null
+  fetch_retry "the ${LLVM_APT_HOST} index of ${suite}" "https://${LLVM_APT_HOST}/${codename}/dists/${suite}/" \
+    llvm_fetch_index "${suite}"
 }
 
 install_ngtcp2() {
@@ -256,8 +331,8 @@ apt_retry install -y "${packages[@]}" "${extra_repo_pkgs[@]}"
 
 if [[ "${install_llvm_clang}" == true || "${install_llvm_format}" == true ]]; then
   install_llvm_repo
-  llvm_packages=()
-  [[ "${install_llvm_clang}" == true ]] && llvm_packages+=("clang-${LLVM_VERSION}")
+  # what llvm.sh installed whatever was asked (the lanes ran with it), and clang-format when asked
+  llvm_packages=("clang-${LLVM_VERSION}" "lldb-${LLVM_VERSION}" "lld-${LLVM_VERSION}" "clangd-${LLVM_VERSION}")
   [[ "${install_llvm_format}" == true ]] && llvm_packages+=("clang-format-${LLVM_VERSION}")
   apt_retry install -y "${llvm_packages[@]}"
 fi

@@ -16,7 +16,7 @@ concurrency:
 
 jobs:
   sanitize:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04 # a named image (Huly QB-1283), the organisation's runners' release: an input of the verdict, moved only by a change run green first; it stops the release float alone -- GitHub still rebuilds it weekly
 
     env:
       LLVM_VERSION: "22"
@@ -45,7 +45,7 @@ jobs:
       # The step below needs it, and the first version of that step carried the qb-dev
       # SUPERPROJECT's layout, `build/presets/<preset>`. This repo's own presets put it at
       # ${sourceDir}/build/${presetName} (CMakePresets.json), so the step died with
-      # FileNotFoundError on every run — isndev/qb 31259162131 and 31278887042 — having never
+      # FileNotFoundError on every run — the lane's two runs of that version, in this repository — having never
       # looked at a compile line. A guard that cannot find its subject is not a guard.
       - name: Configure
         run: |
@@ -104,3 +104,9 @@ jobs:
 
       - name: Test
         run: ctest --preset sanitize
+
+      # The descriptor census's notes of that run: a passing test's output, read from CTest's own log (see the same
+      # step in cmake.yml). Never a failure.
+      - name: The descriptor census's notes
+        if: always()
+        run: bash scripts/ci-descriptor-census-notes.sh "${SANITIZE_BUILD_DIR:-}"

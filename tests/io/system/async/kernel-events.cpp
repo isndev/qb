@@ -39,6 +39,7 @@
  * @ingroup Tests
  */
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <csignal>
@@ -52,8 +53,10 @@
 #include <qb/io/async/listener.h>
 #include <qb/io/system/file.h>
 #include <qb/utility/build_macros.h>
+#include <stdexcept>
 #include <string>
 #include <thread>
+#include <vector>
 
 #if defined(_WIN32)
 #include <process.h> // _getpid
@@ -524,3 +527,159 @@ TEST(KernelEvents, ReadAllEndsWhenTheInputBufferHoldsItsCap) {
     }
     qb::io::async::listener::current.clear();
 }
+
+// ===========================================================================
+// file_watcher::read_all() when a handler throws (Huly QB-1283)
+// ===========================================================================
+//
+// read_all() handed each message to the protocol's onMessage(), noexcept, and a handler that threw terminated the
+// process. A watcher reads ONE file that others write -- a log it tails -- so it goes on now, as a datagram object
+// does: the message that threw is skipped (logged, consumed, the protocol reset to the next message's start) and the
+// read goes on; an on(eof) that throws is logged and the read goes on. Its raw on(event::file) that throws no longer
+// skips the read of the change that came with it.
+
+namespace kernel_events_test {
+
+/// A line framer whose reset() is counted: the reader's state after a handler that threw.
+template <typename Reader>
+class CountedLines : public qb::io::async::AProtocol<Reader> {
+public:
+    struct message {
+        std::string text;
+    };
+
+    std::size_t resets = 0u;
+
+    explicit CountedLines(Reader &io) noexcept
+        : qb::io::async::AProtocol<Reader>(io) {}
+
+    std::size_t
+    getMessageSize() noexcept final {
+        auto      &in = this->_io.in();
+        const auto at = std::find(in.cbegin(), in.cend(), '\n');
+        return at == in.cend() ? 0u : static_cast<std::size_t>(at - in.cbegin()) + 1u;
+    }
+    void
+    onMessage(std::size_t size) final {
+        this->_io.on(message{std::string(this->_io.in().cbegin(), size - 1u)});
+    }
+    void
+    reset() noexcept final {
+        ++resets;
+    }
+};
+
+/// A file reader that hands each line to its handler; "boom" makes it throw, and so does on(eof) -- or the raw
+/// on(event::file) -- when asked.
+class LineReader
+    : public qb::io::async::file_watcher<LineReader>
+    , public qb::io::transport::file {
+public:
+    using Protocol = CountedLines<LineReader>;
+
+    std::vector<std::string> lines;
+    std::size_t              eofs          = 0u;
+    std::size_t              file_events   = 0u;
+    bool                     throw_in_eof  = false;
+    bool                     throw_in_file = false;
+
+    void
+    on(Protocol::message &&message) {
+        lines.push_back(message.text);
+        if (message.text == "boom")
+            throw std::runtime_error("reader: on(message) threw");
+    }
+
+    void
+    on(qb::io::async::event::eof &&) {
+        ++eofs;
+        if (throw_in_eof)
+            throw std::runtime_error("reader: on(eof) threw");
+    }
+
+    void
+    on(qb::io::async::event::file const &) {
+        ++file_events;
+        if (throw_in_file)
+            throw std::runtime_error("reader: on(event::file) threw");
+    }
+};
+
+} // namespace kernel_events_test
+
+TEST(KernelEvents, ReadAllSkipsTheMessageWhoseHandlerThrewAndGoesOn) {
+    qb::io::async::init();
+    {
+        const ScopedTempDir tmp;
+        const std::string   path = tmp("lines.file");
+        {
+            std::ofstream seed(path, std::ios::binary);
+            seed << "okay\nboom\nnext\n";
+        }
+
+        kernel_events_test::LineReader reader;
+        auto *const                    protocol = reader.switch_protocol<kernel_events_test::LineReader::Protocol>(reader);
+        ASSERT_NE(protocol, nullptr);
+        ASSERT_GE(reader.transport().open(path), 0) << "cannot open " << path;
+
+        EXPECT_EQ(reader.read_all(), 0) << "a handler that threw ended the read";
+        EXPECT_EQ(reader.lines, (std::vector<std::string>{"okay", "boom", "next"})) << "the line after the one that threw was not handed over";
+        EXPECT_EQ(protocol->resets, 1u) << "the protocol the handler left part-way was not reset";
+        EXPECT_EQ(reader.pendingRead(), 0u) << "the line that threw was not consumed";
+        EXPECT_EQ(reader.eofs, 2u) << "one eof per read: the read of the lines, then the read that found nothing";
+        reader.close();
+    }
+    {
+        const ScopedTempDir tmp;
+        const std::string   path = tmp("line.file");
+        {
+            std::ofstream seed(path, std::ios::binary);
+            seed << "okay\n";
+        }
+
+        kernel_events_test::LineReader reader;
+        reader.throw_in_eof = true;
+        ASSERT_NE(reader.switch_protocol<kernel_events_test::LineReader::Protocol>(reader), nullptr);
+        ASSERT_GE(reader.transport().open(path), 0) << "cannot open " << path;
+
+        EXPECT_EQ(reader.read_all(), 0) << "an eof handler that threw ended the read";
+        EXPECT_EQ(reader.lines, (std::vector<std::string>{"okay"}));
+        EXPECT_EQ(reader.eofs, 2u) << "the eof that threw ended the read: the read that finds nothing never came";
+        reader.close();
+    }
+    qb::io::async::listener::current.clear();
+}
+
+#ifndef _WIN32
+TEST(KernelEvents, AWatcherWhoseRawFileHandlerThrowsStillReadsTheChange) {
+    // The raw on(event::file) is forwarded before the read of the change: unwound to the listener, a throw there
+    // skipped that read, and what was appended stayed unread until another change (Huly QB-1283).
+    qb::io::async::init();
+    {
+        const ScopedTempDir tmp;
+        const std::string   path = tmp("tail.file");
+        {
+            std::ofstream seed(path, std::ios::binary);
+        }
+
+        kernel_events_test::LineReader reader;
+        reader.throw_in_file = true;
+        ASSERT_NE(reader.switch_protocol<kernel_events_test::LineReader::Protocol>(reader), nullptr);
+        ASSERT_GE(reader.transport().open(path), 0) << "cannot open " << path;
+        reader.start(path);
+        qb::io::async::run_for(std::chrono::milliseconds(20));
+
+        {
+            std::ofstream tail(path, std::ios::binary | std::ios::app);
+            tail << "line\n";
+        }
+        EXPECT_TRUE(qb::io::test::pump_until([&] { return !reader.lines.empty(); }, std::chrono::seconds(5)))
+            << "the change whose raw handler threw was not read (" << reader.file_events << " file events)";
+        EXPECT_EQ(reader.lines, (std::vector<std::string>{"line"}));
+        EXPECT_GE(reader.file_events, 1u);
+        reader.disconnect();
+        reader.close();
+    }
+    qb::io::async::listener::current.clear();
+}
+#endif

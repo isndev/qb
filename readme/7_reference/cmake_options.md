@@ -128,8 +128,8 @@ the machine that built it, or on hardware you know matches it — never for some
 | Option | Default | Purpose |
 |---|---|---|
 | `QB_BUILD_COVERAGE` | `OFF` | Code coverage instrumentation (Debug builds, non-Windows only); sets up the `qb-coverage`, `qb-coverage-xml`, and `qb-coverage-html` targets via lcov/gcovr — those three read `.gcno`/`.gcda`, so they are real targets only on a gcov toolchain and fail-fast stubs under clang's LLVM instrumentation. |
-| `QB_SANITIZE` | `""` (empty/off) | Comma-separated sanitizer list (for example `address,undefined`, `thread`, `memory`, `leak`) applied to every qb, qbm, and test target plus their link step (GCC/Clang). MSVC supports only `/fsanitize=address`. |
-| `QB_DEBUG_MEMORY` | `OFF` | Legacy alias: when set and `QB_SANITIZE` is empty, turns on `QB_SANITIZE=address,undefined`. Also defines `QB_DEBUG_MEMORY=1`. |
+| `QB_SANITIZE` | `""` (empty/off) | Comma-separated sanitizer list (for example `address,undefined`, `thread`, `memory`, `leak`) applied to every qb, qbm, and test target plus their link step (GCC/Clang). `leak` alone is held with clang on Linux by a whole run of the root's suite (563 registered, 562 executed, 1 skipped under clang 19); the allocation-failure tests that replace the global `operator new` are not built there. MSVC supports only `/fsanitize=address`, with cl (Release and MinSizeRel given `/Z7` and a `/DEBUG` link, so a report names its frames); with clang-cl `QB_SANITIZE=address` is refused at configure (its binaries do not run clean). |
+| `QB_DEBUG_MEMORY` | `OFF` | Legacy alias: when set and `QB_SANITIZE` is empty, turns on `QB_SANITIZE=address,undefined`. Also defines `QB_DEBUG_MEMORY=1`. With clang-cl it is refused at configure as `QB_SANITIZE=address` is, the refusal naming `QB_DEBUG_MEMORY`. |
 | `QB_DEBUG_ACTOR` | `OFF` | Enable actor debugging; defines `QB_DEBUG_ACTOR=1`. |
 | `QB_STDOUT_LOGGING` | `OFF` | Enable the stdout logging fallback; defines `QB_STDOUT_LOGGING=1`. |
 

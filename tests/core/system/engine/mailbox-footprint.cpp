@@ -72,7 +72,8 @@
 #endif
 
 // A sanitizer counts in the process's memory too: the shadow of what each core touches and its per-thread state. clang
-// answers __has_feature; gcc and MSVC define __SANITIZE_*.
+// answers __has_feature; gcc and MSVC define __SANITIZE_*. LeakSanitizer alone keeps no shadow and is held to the plain
+// budget: +26.3 to +26.8 MiB under clang 19's against a bound of 48.25, +22.3 to +22.9 without one (Huly QB-1283).
 #if defined(__has_feature)
 #if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer) || __has_feature(memory_sanitizer)
 #define QB_FOOTPRINT_UNDER_SANITIZER 1
