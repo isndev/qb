@@ -1247,7 +1247,7 @@ policy.
   `watch_writability()` called out of line; on clang-cl the construction with its operands and the end are out of line
   for both bases. The end by unwinding, and the writability asked for what an expression's beginning completed, are out
   of line everywhere.
-  125 cases pin it in the datagram binary -- 118 run on Linux, 92 on macOS and 86 on Windows, by count, three of them
+  127 cases pin it in the datagram binary -- 120 run on Linux, 94 on macOS and 88 on Windows, by count, four of them
   death tests in a build without NDEBUG; those that built one datagram across several statements changed deliberately
   (two statements are two datagrams) --, two cases of transport-datagram changed deliberately (QB-304's contract for an
   operand is the datagram's now), three in async-bases-framing (the stopped write-only object; a stream object's pipe

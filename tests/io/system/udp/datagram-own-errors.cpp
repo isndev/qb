@@ -971,11 +971,12 @@ drains_to(Object &object, qb::io::transport::udp &peer, std::vector<std::string>
 /// a raw build after a statement is a datagram of its own (mutant U144), and so is the statement after a raw build
 /// (U143) -- round 11 glued the three, "xab", in one iteration. `publish("head-", <MaxDatagramSize octets>, "-tail")`
 /// cuts its WHOLE datagram: nothing of it leaves -- round 10 sent "head--tail" (review 9, m2, sequence 1) -- and
-/// nothing is asked of the loop, though "head-" was taken before the cut (mutants U107, U127: what was taken, not what
-/// is queued); the object goes on; `object << <too long> << "y"`, cut at its first operand, the same. The statement
-/// after a cut is a datagram of its own and leaves, and `publish()` alone queues an EMPTY datagram (round 10's
-/// contract; mutant U87) -- round 11 refused both in the cut's iteration (changed deliberately). `object` is started,
-/// its destination `peer`, and it watches writability no more; `publish` is the async base's (`Base`).
+/// nothing is asked of the loop, though "head-" was taken before the cut (an empty queue, which no end asks for since
+/// round 14: U107 and U127, which asked here until round 13, are caught where a datagram nobody asked for is queued --
+/// the `publish_to()` pins); the object goes on; `object << <too long> << "y"`, cut at its first operand, the same. The
+/// statement after a cut is a datagram of its own and leaves, and `publish()` alone queues an EMPTY datagram (round
+/// 10's contract; mutant U87) -- round 11 refused both in the cut's iteration (changed deliberately). `object` is
+/// started, its destination `peer`, and it watches writability no more; `publish` is the async base's (`Base`).
 template <typename Object, typename Base>
 void
 a_datagram_is_one_publish_expression_whole_or_not_at_all(Object &object, qb::io::transport::udp &peer) {
@@ -1260,8 +1261,9 @@ an_expression_that_unwinds_leaves_nothing(Object &object, qb::io::transport::udp
 /// `event::eos` for nothing (red on round 11; mutants U147, the builder that drops the transport's answer for the cap,
 /// and U103). And an expression whose datagram is cut asks NOTHING of its loop: `object << "Response to: " << <too
 /// long> << '\n'` -- round 11's three publishes, the first of which asked for writability: a write pass and an `eos`
-/// for nothing (red on round 11; mutants U107 and U127). `object` is started, its destination `peer`; `publish` is the
-/// async base's (`Base`).
+/// for nothing (red on round 11; mutants U107 and U127 until round 13 -- the cut leaves an empty queue, which no end
+/// asks for since round 14: their witnesses are the `publish_to()` pins). `object` is started, its destination `peer`;
+/// `publish` is the async base's (`Base`).
 template <typename Object, typename Base>
 void
 a_chained_operand_is_admitted_as_the_first(Object &object, qb::io::transport::udp &peer) {
@@ -1525,10 +1527,13 @@ a_pipe_operand_once_ambiguous_goes_into_the_one_datagram(Object &object, qb::io:
 /// "b"`, the cap one datagram of eight octets -- the eight are taken (its record, payload and padding equal the cap,
 /// not past it), then "b" meets a queue AT the cap: refused, the object ends (`buffer_overflow`), and the eight octets
 /// go with the cut. (b) An operand's EVALUATION ends the object: `object << "ab" << (object.disconnect(), "c")` -- "c"
-/// is refused, and "ab" goes with the cut. Neither expression asks for writability (mutant U156: a refusal that keeps
-/// what was taken asked for it), and started again the object sends what is published then, alone (U162: a refusal that
-/// cuts nothing left "aaaaaaaa" and "ab" queued, sent at the restart). Every earlier refusal by the admission met a
-/// builder that had taken nothing, so the cut cut nothing. `object` is started, its destination `peer`.
+/// is refused, and "ab" goes with the cut. Neither expression asks for writability, and started again the object
+/// sends what is published then, alone (U162: a refusal that cuts nothing left "aaaaaaaa" and "ab" queued, sent at the
+/// restart). Every earlier refusal by the admission met a builder that had taken nothing, so the cut cut nothing. (c)
+/// The refusal of (a) where the cut leaves a datagram nobody asked for: `publish_to()` queues "p" first -- it asks
+/// nothing --, the cap is "p" and the eight octets: nothing of the expression stays queued, and nothing is asked for
+/// "p" (mutant U156: a refusal that keeps what was taken asks for it; since round 14 an end asks nothing of an EMPTY
+/// queue, which (a) and (b) leave -- U156's witness is (c) alone). `object` is started, its destination `peer`.
 template <typename Object>
 void
 an_operand_the_admission_refuses_cuts_what_its_expression_took(Object &object, qb::io::transport::udp &peer) {
@@ -1564,6 +1569,18 @@ an_operand_the_admission_refuses_cuts_what_its_expression_took(Object &object, q
     EXPECT_FALSE(object.is_writing()) << "an expression whose datagram was cut watched writability";
     ASSERT_NO_FATAL_FAILURE(ended_then_restarted_sends_what_follows_alone(2, disconnect_reason::user_initiated));
     EXPECT_EQ(object.disconnected_events, 2u);
+
+    ASSERT_TRUE(pump_until([&] { return !object.is_writing(); }, 2000ms)) << "the object watches writability with nothing queued";
+    ASSERT_NE(object.publish_to(loopback_of(peer), "p", 1), nullptr);
+    object.set_max_write_buffer_size(queued_size_of(1) + one);
+    object << std::string(8, 'a') << std::string_view("b");
+    EXPECT_EQ(object.pendingWrite(), queued_size_of(1)) << "the operand the cap refused left what its expression took queued";
+    EXPECT_FALSE(object.is_writing()) << "an expression whose datagram was cut asked writability for a datagram it never took";
+    EXPECT_FALSE(object.is_connected()) << "the queue was at its cap for an operand: the expression did not end the object";
+    object.set_max_write_buffer_size(cap);
+    ASSERT_TRUE(pump_until([&] { return object.disconnected_events >= 3; }, 1000ms)) << "the object never ended";
+    EXPECT_EQ(object.disconnection_reason(), static_cast<int>(disconnect_reason::buffer_overflow));
+    EXPECT_EQ(object.disconnected_events, 3u);
     EXPECT_EQ(object.dropped_writes(), 0u);
 }
 
@@ -1576,7 +1593,9 @@ an_operand_the_admission_refuses_cuts_what_its_expression_took(Object &object, q
 /// the builder took is complete -- nothing refused it -- and leaves when the object is started again, before what
 /// follows. Last, the BEGINNING of an expression on an object that is ending: its seal completes a raw build, and asks
 /// nothing for it either (mutant U165, the construction's ask that does not look; green on round 12, which asked
-/// nothing there -- the coverage run of round 13 found that branch never taken). `object` is started, its destination
+/// nothing there -- the coverage run of round 13 found that branch never taken). And the end BY UNWINDING of an
+/// expression that kept what a seal not its own completed asks nothing of an object that is ending either (round 14:
+/// mutant U178; the coverage run of round 14 found that branch never taken). `object` is started, its destination
 /// `peer`; `publish` is the async base's (`Base`).
 template <typename Object, typename Base>
 void
@@ -1617,7 +1636,31 @@ an_object_that_begins_to_end_in_an_expression_is_asked_nothing(Object &object, q
     EXPECT_EQ(object.pendingWrite(), queued_size_of(1));
     EXPECT_FALSE(object.is_writing()) << "the beginning of an expression asked writability of an object that was ending";
     ASSERT_NO_FATAL_FAILURE(ended_then_restarted_sends(3, "z"));
-    EXPECT_EQ(object.disconnected_events, 3u);
+
+    // Round 14: the end BY UNWINDING of an expression that kept a take a seal not its own completed -- `publish_to()`
+    // completes "head", the object begins to end, the next operand throws -- cuts nothing of "head" and asks nothing
+    // of an object that is ending (mutant U178: the end by unwinding asks of it all the same).
+    ASSERT_TRUE(pump_until([&] { return !object.is_writing(); }, 2000ms)) << "the object watches writability with nothing queued";
+    const auto throws = []() -> std::string_view {
+        throw std::runtime_error("an operand threw once its object was ending");
+    };
+    EXPECT_THROW(object << std::string_view("head")
+                        << (static_cast<void>(object.publish_to(loopback_of(peer), "p", 1)), object.disconnect(), throws()),
+                 std::runtime_error);
+    EXPECT_EQ(object.pendingWrite(), queued_size_of(4) + queued_size_of(1)) << "the end by unwinding cut what a seal had completed";
+    EXPECT_FALSE(object.is_writing()) << "the end by unwinding of an expression asked writability of an object that was ending";
+    ASSERT_TRUE(pump_until([&] { return object.disconnected_events >= 4; }, 1000ms)) << "the object never ended";
+    EXPECT_EQ(datagram_within(peer, 200ms), "<nothing>") << "a datagram left as the object ended";
+    ASSERT_NO_FATAL_FAILURE(open_again(object));
+    object.start();
+    object << std::string_view("hello");
+    static_cast<void>(pump_until([&] { return object.pendingWrite() == 0u; }, 2000ms));
+    EXPECT_EQ(datagram_within(peer, 1000ms), "head") << "what a seal completed before the end by unwinding, at the restart";
+    EXPECT_EQ(datagram_within(peer, 1000ms), "p");
+    EXPECT_EQ(datagram_within(peer, 1000ms), "hello");
+    pump_for(300ms);
+    EXPECT_EQ(datagram_within(peer, 200ms), "<nothing>") << "a datagram followed it";
+    EXPECT_EQ(object.disconnected_events, 4u);
 }
 
 /// Round 13: what the seal at the BEGINNING of an expression completes leaves -- a datagram under construction there
@@ -1818,6 +1861,49 @@ expressions_in_passes_of_their_own_are_held_to_their_own(OutputOnly &writer, qb:
     }
     drains_to(writer, peer, sent, "forty expressions, each in a pass of its own");
     EXPECT_EQ(writer.dropped_writes(), 0u);
+    EXPECT_EQ(writer.disconnected_events, 0u);
+}
+
+/// Round 14 (decision 6): builders that END OUT OF ORDER -- `new auto(publish())`, which only a test does: a builder is
+/// for an expression or a scope, whose ends come in order -- leave the table of passes right: the first one's entry
+/// goes from under the second's, which moves down and stays its own. `first` takes "a"; `second`'s construction seals
+/// it and takes "b"; `first` ends -- its seal completes "b" --; `second` takes "c" in the same pass, which its check
+/// finds and passes, and ends. Three datagrams leave: "a", "b", "c". A pin in every build (the coverage run of round
+/// 14 found the table's out-of-order removal never run). `writer` is started, its destination `peer`.
+inline void
+builders_that_end_out_of_order_are_each_held_to_their_own(OutputOnly &writer, qb::io::transport::udp &peer) {
+    using base = qb::io::async::output<OutputOnly>;
+    ASSERT_TRUE(pump_until([&] { return !writer.is_writing(); }, 2000ms)) << "the writer watches writability with nothing queued";
+    auto *first = new auto(static_cast<base &>(writer).publish());
+    *first << std::string_view("a");
+    auto *second = new auto(static_cast<base &>(writer).publish());
+    *second << std::string_view("b");
+    delete first;
+    *second << std::string_view("c");
+    delete second;
+    drains_to(writer, peer, {"a", "b", "c"}, "builders that end out of order");
+    EXPECT_EQ(writer.dropped_writes(), 0u);
+    EXPECT_EQ(writer.disconnected_events, 0u);
+}
+
+/// Round 14 (decision 6): the case above with a pass of the loop after `first` ended -- `second` is held across it,
+/// what the texts forbid: in a build without NDEBUG its check, at "c", still finds the pass `second` began in -- the
+/// table moved its entry down -- and stops the program (a death test there; mutant U179: an out-of-order end that moves
+/// nothing loses `second`'s entry, and nothing stops). In a release build the pass sends "a" and "b", and "c" is a
+/// datagram of its own. `writer` is started, its destination `peer`.
+inline void
+a_builder_an_earlier_one_ended_under_is_held_to_its_expression(OutputOnly &writer, qb::io::transport::udp &peer) {
+    using base = qb::io::async::output<OutputOnly>;
+    ASSERT_TRUE(pump_until([&] { return !writer.is_writing(); }, 2000ms)) << "the writer watches writability with nothing queued";
+    auto *first = new auto(static_cast<base &>(writer).publish());
+    *first << std::string_view("a");
+    auto *second = new auto(static_cast<base &>(writer).publish());
+    *second << std::string_view("b");
+    delete first;
+    qb::io::async::run(EVRUN_NOWAIT); // a pass of the loop with `second` alive
+    *second << std::string_view("c");
+    delete second;
+    drains_to(writer, peer, {"a", "b", "c"}, "a builder held across a pass after an earlier one ended out of order");
     EXPECT_EQ(writer.disconnected_events, 0u);
 }
 
@@ -4952,7 +5038,8 @@ TEST(UdpDatagramOwnErrors, AnObjectsOwnWriteThatThrowsMidPassIsContainedAsFromIt
 // the destination. Red on round 9, on Linux and on Windows, at each of the two refusals (mutant U95). And what refused
 // it decides what follows (round 10; red on round 9b, on Linux and on Windows): past `MaxDatagramSize` the server goes
 // on, and no write pass runs nor `eos` comes for a publish that queued nothing (it asked for writability first: mutant
-// U107); past the write-buffer cap the server ends, `buffer_overflow` (it was dropped in silence: mutants U102, U103).
+// U107 until round 13 -- nothing is queued, which no end asks for since round 14); past the write-buffer cap the server
+// ends, `buffer_overflow` (it was dropped in silence: mutants U102, U103).
 TEST(UdpDatagramOwnErrors, AnOperandAServersOwnPublishRefusesLeavesNoEmptyDatagram) {
     qb::io::async::init();
     {
@@ -5883,6 +5970,22 @@ TEST(UdpDatagramOwnErrors, AWriteOnlyObjectsExpressionUnwoundAfterAPassIsCut) {
 // build without NDEBUG).
 TEST(UdpDatagramOwnErrors, AWriteOnlyObjectsExpressionsInPassesOfTheirOwnAreEachHeldToItsOwn) {
     on_a_write_only_object(expressions_in_passes_of_their_own_are_held_to_their_own);
+}
+
+// Decision 6: builders that end out of order -- the table's out-of-order removal, which no expression makes -- are each
+// held to their own pass; a pin in every build.
+TEST(UdpDatagramOwnErrors, AWriteOnlyObjectsBuildersThatEndOutOfOrderAreEachHeldToTheirOwn) {
+    on_a_write_only_object(builders_that_end_out_of_order_are_each_held_to_their_own);
+}
+
+// Decision 6: a builder held across a pass after an earlier one ended out of order is still held to its own pass -- in
+// a build without NDEBUG the program stops (mutant U179: the removal that moves nothing loses its entry).
+TEST(UdpDatagramOwnErrorsDeathTest, AWriteOnlyObjectsBuilderAnEarlierOneEndedUnderIsHeldToItsExpression) {
+    GTEST_FLAG_SET(death_test_style, "threadsafe");
+#ifndef NDEBUG
+    qb::io::test::drain_log_writer_before_fork(); // a --gtest_repeat pass follows this binary's logging cases (Huly QB-1206)
+#endif
+    EXPECT_DEBUG_DEATH(on_a_write_only_object(a_builder_an_earlier_one_ended_under_is_held_to_its_expression), kHeldAcrossAPass);
 }
 
 // m1 (b): what a seal not the expression's own completed leaves, whatever the expression does after it -- a server
