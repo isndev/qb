@@ -527,10 +527,11 @@ cut_datagram_under_construction(Component &component) noexcept {
  *     frame. A build without NDEBUG checks the rule (round 14): at each operand and at a normal end the builder
  *     asserts that no pass of its loop ran since its construction -- keyed on the loop's iteration count, an aid and
  *     no guarantee: a pass the listener makes without the loop (a core's cadence between two polls) is not seen, and
- *     an end by unwinding is not checked. Await into a local first: `auto v = co_await f(); *this << a << v;` -- and
- *     on an object that READS (`async::io<>`: every read that delivers makes its sender the destination), save the
- *     source before the await and publish to it after, or the answer goes to the sender of the LAST datagram read:
- *     `auto to = getSource(); auto v = co_await f(); setDestination(to); *this << a << v;`.
+ *     an end by unwinding is not checked; the counts are kept outside the builder, whose layout NDEBUG leaves alone.
+ *     Await into a local first: `auto v = co_await f(); *this << a << v;` -- and on an object that READS
+ *     (`async::io<>`: every read that delivers makes its sender the destination), save the source before the await
+ *     and publish to it after, or the answer goes to the sender of the LAST datagram read: `auto to = getSource();
+ *     auto v = co_await f(); setDestination(to); *this << a << v;`.
  * @tparam Base The async base it serves: `output<Object>` or `io<Object>`, which befriends it.
  * @tparam Object The datagram object, derived from `Base`.
  */
@@ -543,10 +544,6 @@ class datagram_builder {
     bool        _kept    = false; ///< ... and a seal not its own completed a datagram of it: queued, whatever is cut after.
     bool        _refused = false; ///< An operand of this builder was refused: the datagram is cut, the rest refused.
     bool        _capped  = false; ///< ... for the write-buffer cap: the object ends with the builder.
-#ifndef NDEBUG
-    /// Its object's loop's iteration count at the construction (`ran_no_pass()`, a build without NDEBUG alone).
-    unsigned int _pass = loop_iteration();
-#endif
 
     struct operands_t {};
     struct begin_t {};
@@ -572,13 +569,55 @@ class datagram_builder {
             _kept = true;
     }
 
-#ifndef NDEBUG
     /// Its loop's iteration count -- 0 once the thread's loop is gone (Huly QB-1246), whose count is read no more.
     [[nodiscard]] unsigned int
     loop_iteration() const noexcept {
         return thread_loop_gone() ? 0u : _object._async_event.loop.iteration();
     }
+
+    /// The loop passes at which this thread's builders of this kind began, oldest first: what a build without NDEBUG
+    /// checks an expression against (round 14). Kept OUTSIDE the builder, so that NDEBUG changes no layout (qb's rule:
+    /// a consumer's NDEBUG is its own -- `scripts/check-abi-macro-split.py`); a Release build compiles no use of it.
+    /// Bounded: a builder that finds it full is not checked. A program whose translation units disagree on NDEBUG and
+    /// publish to one object type may find an entry of an address another mode's builder never removed.
+    struct began_at {
+        datagram_builder const *builder;
+        unsigned int            pass;
+    };
+    struct passes_t {
+        began_at     at[16];
+        unsigned int count;
+    };
+    [[nodiscard]] static passes_t &
+    passes() noexcept {
+        static thread_local passes_t of_this_thread{};
+        return of_this_thread;
+    }
+
+    /// A build without NDEBUG: the pass this builder begins in, kept (`passes()`), unless the table is full.
+    void
+    keep_its_pass() noexcept {
+#ifndef NDEBUG
+        auto &kept = passes();
+        if (kept.count != sizeof(kept.at) / sizeof(kept.at[0]))
+            kept.at[kept.count++] = began_at{this, loop_iteration()};
 #endif
+    }
+
+    /// A build without NDEBUG: the pass this builder began in, removed at its end -- either end.
+    void
+    forget_its_pass() noexcept {
+#ifndef NDEBUG
+        auto &kept = passes();
+        for (auto i = kept.count; i-- != 0;) {
+            if (kept.at[i].builder == this) {
+                for (--kept.count; i != kept.count; ++i)
+                    kept.at[i] = kept.at[i + 1];
+                return;
+            }
+        }
+#endif
+    }
 
     /// A build without NDEBUG checks the rule an expression is held to (round 14), at each operand and at a normal end:
     /// no pass of its object's loop since the construction -- a `co_await` resumed in a later pass, a nested `run()`.
@@ -587,14 +626,23 @@ class datagram_builder {
     /// the same drain are not seen -- an aid, not a guarantee. An end by unwinding is not checked.
     void
     ran_no_pass() const noexcept {
-        assert(loop_iteration() == _pass
-               && "a datagram publish expression was held across a pass of its loop: a co_await, or a nested run(), in it");
+#ifndef NDEBUG
+        auto const &kept = passes();
+        for (auto i = kept.count; i-- != 0;) {
+            if (kept.at[i].builder == this) {
+                assert(loop_iteration() == kept.at[i].pass
+                       && "a datagram publish expression was held across a pass of its loop: a co_await, or a nested run(), in it");
+                return;
+            }
+        }
+#endif
     }
 
     /// The target of the two constructors below: what was open is sealed, and what that completed asked for.
     explicit datagram_builder(Base &object) noexcept
         : _object(object)
         , _unwinding(std::uncaught_exceptions()) {
+        keep_its_pass();
         if (unlikely(output_access::seal_completes(derived())))
             completed_one();
     }
@@ -696,9 +744,11 @@ public:
     ~datagram_builder() {
         if (unlikely(std::uncaught_exceptions() > _unwinding)) {
             unwound();
+            forget_its_pass();
             return;
         }
         ran_no_pass();
+        forget_its_pass();
         output_access::seal(derived());
         if (likely((_took || _kept) && !ending() && derived().pendingWrite() != 0))
             _object.ready_to_write();

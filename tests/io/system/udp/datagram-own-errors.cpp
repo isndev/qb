@@ -1797,6 +1797,30 @@ an_expression_unwound_after_a_pass_is_cut(OutputOnly &writer, qb::io::transport:
     EXPECT_EQ(writer.disconnected_events, 0u);
 }
 
+/// Round 14 (decision 6): the builder's check keeps the pass each builder began in OUTSIDE the builder -- a table of
+/// the thread's, sixteen entries, which each end clears of its own -- so that NDEBUG changes no layout. Forty
+/// expressions from ONE call site, each in a pass of its own (the loop runs once between two of them): each is checked
+/// against the pass it began in, none stops the program, and forty datagrams leave, in order. Were an end to keep its
+/// entry (mutant U177), the table would be full after sixteen, and the seventeenth expression -- at the address of the
+/// sixteenth -- read against the sixteenth's pass: a build without NDEBUG stops there. A release build keeps nothing: a
+/// pin. `writer` is started, its destination `peer`.
+inline void
+expressions_in_passes_of_their_own_are_held_to_their_own(OutputOnly &writer, qb::io::transport::udp &peer) {
+    ASSERT_TRUE(pump_until([&] { return !writer.is_writing(); }, 2000ms)) << "the writer watches writability with nothing queued";
+    std::vector<std::string> sent;
+    for (int i = 0; i < 40; ++i) {
+        const unsigned int pass = qb::io::async::listener::current.loop().iteration();
+        writer << std::to_string(i);
+        sent.push_back(std::to_string(i));
+        qb::io::async::run(EVRUN_NOWAIT);
+        ASSERT_NE(qb::io::async::listener::current.loop().iteration(), pass)
+            << "no pass of the loop between two expressions: the case proves nothing";
+    }
+    drains_to(writer, peer, sent, "forty expressions, each in a pass of its own");
+    EXPECT_EQ(writer.dropped_writes(), 0u);
+    EXPECT_EQ(writer.disconnected_events, 0u);
+}
+
 /// How a seal not the expression's own completes its head in the case below (review 12, m1 (b)).
 enum class foreign_seal {
     publish_to,      ///< `object << "head" << (object.publish_to(peer, "p", 1), <too long>)`
@@ -5852,6 +5876,13 @@ TEST(UdpDatagramOwnErrorsDeathTest, AnOperandThatRunsTheLoopOfAWriteOnlyObjectIs
 // every build (mutant U174 stops the program in a build without NDEBUG).
 TEST(UdpDatagramOwnErrors, AWriteOnlyObjectsExpressionUnwoundAfterAPassIsCut) {
     on_a_write_only_object(an_expression_unwound_after_a_pass_is_cut);
+}
+
+// Decision 6: forty expressions from one call site, each in a pass of its own, are each checked against the pass it
+// began in -- the table of passes, kept outside the builder, cleared by each end (mutant U177 stops the program in a
+// build without NDEBUG).
+TEST(UdpDatagramOwnErrors, AWriteOnlyObjectsExpressionsInPassesOfTheirOwnAreEachHeldToItsOwn) {
+    on_a_write_only_object(expressions_in_passes_of_their_own_are_held_to_their_own);
 }
 
 // m1 (b): what a seal not the expression's own completed leaves, whatever the expression does after it -- a server

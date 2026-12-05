@@ -1167,7 +1167,9 @@ policy.
   expression as a normal one, its head leaving, unless another exception unwinds as it is destroyed, which cuts it (the
   object must outlive the frame). A build without NDEBUG checks the rule: the builder asserts, at each operand and at a
   normal end, that no pass of its loop ran since the expression began -- a debug aid keyed on the loop's iteration
-  count, no guarantee (a pass a core's cadence makes without the loop is not seen; an end by unwinding is not checked).
+  count, no guarantee (a pass a core's cadence makes without the loop is not seen; an end by unwinding is not checked);
+  the count each builder began in is kept outside it, in a table of its thread's (sixteen builders alive at once, past
+  which one goes unchecked), so that NDEBUG changes no layout and a release build compiles nothing of the check.
   Await into a local first, `auto v = co_await f(); *this << a << v;` -- and on an object that reads (`udp::server`,
   `udp::client`), whose every read that delivers makes its sender the destination, save the source before the await, or
   the answer goes to the sender of the LAST datagram read: `auto to = getSource(); auto v = co_await f();
@@ -1245,7 +1247,7 @@ policy.
   `watch_writability()` called out of line; on clang-cl the construction with its operands and the end are out of line
   for both bases. The end by unwinding, and the writability asked for what an expression's beginning completed, are out
   of line everywhere.
-  124 cases pin it in the datagram binary -- 117 run on Linux, 91 on macOS and 85 on Windows, by count, three of them
+  125 cases pin it in the datagram binary -- 118 run on Linux, 92 on macOS and 86 on Windows, by count, three of them
   death tests in a build without NDEBUG; those that built one datagram across several statements changed deliberately
   (two statements are two datagrams) --, two cases of transport-datagram changed deliberately (QB-304's contract for an
   operand is the datagram's now), three in async-bases-framing (the stopped write-only object; a stream object's pipe
