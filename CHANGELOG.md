@@ -1217,6 +1217,8 @@ policy.
   the dispatch of a message writes one datagram, and now watches writability for what it left -- one datagram a pass,
   until the queue is drained --, where a handler that queued two datagrams or more had the first written and the others
   left with no asker, until the object's next read: for ever on a server nobody else writes to (so before 3.4 too).
+  A handler that answers ONE datagram pays nothing for it: the loop passes of one request execute the instructions they
+  executed (1884 through `*this << x`, 1590 through `publish(data, size)`; callgrind, g++ 14 -O3).
   Outside the dispatch of a message -- a timer, another object's handler, an object that only writes -- nothing asks
   for them: `ready_to_write()` after them sends what they queued; an expression after them asks for what it takes
   itself, and for a raw build only when it finds it open. The place of a datagram under
@@ -1281,7 +1283,10 @@ policy.
   beside them). With its write pass and the peer's read -- a datagram's whole way -- 1693.6 ns against 1678.3 (+15.3 ns,
   +0.9 %; the copies of a side within 0.75 %), aligned +13.0 ns (+0.8 %): the publish's own difference is a third of it,
   0.3 % of the whole way, and the rest lies in the write pass and the read, which this measure does not split -- develop
-  as published differs from the tree it measures in the other 3.4 lots too. Those times are against develop as
+  as published differs from the tree it measures in the other 3.4 lots too. The same measure again on the lot's final
+  code read the publish alone +5.7 ns (+6.1 aligned) and the whole way inside the copies' spread; with one benchmark
+  more in the measuring program the same code read +10.9 ns (+9.5 aligned): such a figure is the measured binary's as
+  much as the library's. Those times are against develop as
   published, as the first instruction counts are: against the tree the rule was written on -- the lots of 3.4 before
   it, where the rule's own share is the 64 to 128 instructions above -- a publish was last timed with the harness's
   clock reads on both sides, 193.0 ns against 188.8 (+4.2 ns). And they are Linux's, g++ 14: Windows is not timed yet
@@ -1291,9 +1296,9 @@ policy.
   that inline `output<>`): a publish that starts its watcher for writability executes 234 instructions (233 on develop;
   seven more than on the lots this rule was written on), one that finds it watched none more. MSVC 19.51 inlines `object
   << x` into its caller -- the construction, the operand's admission, the end --, the transport's append, the cut and
-  `watch_writability()` called out of line; on clang-cl the construction with its operands and the end are out of line
-  for both bases. The end by unwinding, and the writability asked for what an expression's beginning completed, are out
-  of line everywhere.
+  `watch_writability()` called out of line; clang-cl inlines the construction with its operand and calls the end out
+  of line, for both bases. The end by unwinding, and the writability asked for what an expression's beginning
+  completed, are out of line everywhere.
   134 cases pin it in the datagram source -- 127 run on Linux, 100 on macOS and 94 on Windows, by count, five of them
   death tests in a build without NDEBUG; those that built one datagram across several statements changed deliberately
   (two statements are two datagrams) --, in THREE binaries of that one source, a part of its cases each
