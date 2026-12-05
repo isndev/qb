@@ -242,7 +242,10 @@ TEST_F(CloseAfterPeerLoop, ANumberClosedBetweenTwoPassesAndReusedAtOnceIsHeard) 
     Client old_client;
     Pair   old_pair;
     ASSERT_NO_FATAL_FAILURE(connect_pair(old_client, old_pair));
-    pump(20ms); // the backend's poll on the old socket is pending
+    // The backend's poll on the old socket is pending: a loop pass registers the watcher, whatever time it takes -- two
+    // passes, where 20 ms stood (a host that ran no pass in them had no poll pending, and the case proved nothing).
+    qb::io::async::run(EVRUN_NOWAIT);
+    qb::io::async::run(EVRUN_NOWAIT);
     const auto            handle = old_client.transport().native_handle();
     qb::io::tcp::listener listener; // before the close: it must not be the one that takes the number
     ASSERT_EQ(listener.listen_v4(0, "127.0.0.1"), qb::io::SocketStatus::Done);

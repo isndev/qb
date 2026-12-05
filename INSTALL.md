@@ -12,9 +12,9 @@ Continuous integration builds and tests every change on the following matrix:
 
 | OS                         | Compilers   | Standard library | CI status |
 |----------------------------|-------------|------------------|-----------|
-| Linux (`ubuntu-latest`)    | GCC, Clang  | libstdc++        | enabled |
-| macOS (`macos-latest`)     | Apple Clang | libc++           | enabled |
-| Windows (`windows-latest`) | MSVC        | MSVC STL         | **currently disabled** |
+| Linux (`ubuntu-24.04`)     | GCC, Clang  | libstdc++        | enabled |
+| macOS (`macos-26`)         | Apple Clang | libc++           | enabled |
+| Windows (`windows-2025-vs2026`) | MSVC   | MSVC STL         | **currently disabled** |
 
 > **Windows/MSVC is supported source, but is not exercised by CI right now.** The
 > `windows-msvc-cxx20-release` matrix entry is commented out in
