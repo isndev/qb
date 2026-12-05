@@ -74,7 +74,12 @@ qb_add_test(MODULE qb-io TIER system NAME io-handler-broadcast-reentrancy SOURCE
 qb_add_test(MODULE qb-io TIER system NAME socket-options    SOURCES udp/socket-options.cpp    DEPENDS ${PROJECT_NAME} REQUIRES network)
 qb_add_test(MODULE qb-io TIER system NAME transport-datagram SOURCES udp/transport-datagram.cpp DEPENDS ${PROJECT_NAME} REQUIRES network)
 qb_add_test(MODULE qb-io TIER system NAME udp-datagram      SOURCES udp/udp-datagram.cpp      DEPENDS ${PROJECT_NAME} REQUIRES network)
-qb_add_test(MODULE qb-io TIER system NAME datagram-own-errors SOURCES udp/datagram-own-errors.cpp DEPENDS ${PROJECT_NAME} REQUIRES network)
+# Huly QB-1284, round 15: ONE source, three binaries -- its cases wait on purpose, and one binary ran them in 57 s under the sanitizers and 61 s on macOS, half this tier's 120 s. QB_DATAGRAM_CASES names the part each registers (the file's head says which).
+qb_add_test(MODULE qb-io TIER system NAME datagram-own-errors SOURCES udp/datagram-own-errors.cpp DEFINES QB_DATAGRAM_CASES=1 DEPENDS ${PROJECT_NAME} REQUIRES network)
+qb_add_test(MODULE qb-io TIER system NAME datagram-expression SOURCES udp/datagram-own-errors.cpp DEFINES QB_DATAGRAM_CASES=2 DEPENDS ${PROJECT_NAME} REQUIRES network)
+qb_add_test(MODULE qb-io TIER system NAME datagram-loop       SOURCES udp/datagram-own-errors.cpp DEFINES QB_DATAGRAM_CASES=3 DEPENDS ${PROJECT_NAME} REQUIRES network)
+# Huly QB-1284, round 15: every spelling the texts give for a datagram object's publish() compiles in the classes they name -- a BUILD witness.
+qb_add_test(MODULE qb-io TIER system NAME datagram-spellings SOURCES udp/datagram-spellings.cpp DEPENDS ${PROJECT_NAME} REQUIRES network)
 
 # --- tls (loopback TLS text / peer verification / starttls upgrade) ---
 qb_add_test(MODULE qb-io TIER system NAME tls-text-roundtrip    SOURCES tls/tls-text-roundtrip.cpp    DEPENDS ${PROJECT_NAME} REQUIRES ssl network)

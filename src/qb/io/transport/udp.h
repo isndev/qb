@@ -785,7 +785,8 @@ public:
      *          send, and the two readings that tell whose refusal it was), five when it is the peer the socket is
      *          connected to that refuses it again --, and the later tries go on from the wait they had reached. An
      *          object that publishes at every iteration while its head stays kept pays that at every iteration; a
-     *          publish the transport refuses whole asks for nothing. No writability comes past a quarter of the buffer,
+     *          publish the transport refuses whole, or that an operand's throw cut, asks for nothing (round 15: a throw
+     *          out of an operand's put asked). No writability comes past a quarter of the buffer,
      *          and it is under that quarter too that Linux wakes the sender its connected peer refused: with more than
      *          a quarter held by a peer that does not read, the peers that filled the rest could read all of it and
      *          nothing tried the head again -- for ever, for an object that only writes (review 7, M1). A peer that
@@ -857,12 +858,16 @@ public:
      * @note What `out() << x` appends is ONE datagram until the next seal (the class's doc). Through this transport
      *       alone, the caller's `write()` is the boundary: a datagram cut is sealed by the next `write()` -- which
      *       also sends the head of the queue, if one is queued --, by `close()`, a `publish_to()` that queues or
-     *       another destination; setting the same destination again seals nothing. On an async object a raw build is
-     *       sealed by its next publish expression -- which asks the loop to write it, whatever becomes of its own
-     *       datagram (round 13) --, by a read that delivers, and by its end and its `start()`; a handler that throws
-     *       with one open has it cut in `on(message)` alone (`drop_datagram_on_handler_exception()`), and any other
-     *       handler's leaves at its next seal. Build a datagram through ONE API: a raw build and the publish expression
-     *       after it are two datagrams (Huly QB-1284, round 12).
+     *       another destination; setting the same destination again seals nothing. On an async object a raw build asks
+     *       NOTHING of the loop, as `publish_to()`: the publish expression that finds it OPEN seals it and asks the
+     *       loop to write it, whatever becomes of its own datagram (round 13); sealed by something else first -- a read
+     *       that delivers, another destination, a `publish_to()`, the object's end or its `start()` --, it leaves with
+     *       the next write pass: built by the handler of a message, with that dispatch's write half; anywhere else,
+     *       call `ready_to_write()` (round 15: an expression after it that is refused whole, or unwinds, asks nothing).
+     *       A handler that throws with one open has it cut in `on(message)` alone
+     *       (`drop_datagram_on_handler_exception()`), and any other handler's leaves at its next seal. Build a datagram
+     *       through ONE API: a raw build and the publish expression after it are two datagrams (Huly QB-1284, round
+     *       12).
      */
     auto &
     out() {
@@ -1054,7 +1059,9 @@ public:
      * @return Pointer to the copied data within the output buffer.
      * @details This is a convenience method that calls `publish_to(_remote_dest, data, size)`: the data is queued as
      *          a datagram of its own -- one datagram a call --, never appended to the one being built. On an async
-     *          object it asks nothing of the object's loop, as `publish_to()` does.
+     *          object it asks nothing of the object's loop, as `publish_to()` does. In a class that brings its async
+     *          base's `publish` into its scope -- `async::udp::server` and `client` do (round 15) -- this one is
+     *          spelled `transport::udp::publish(data, size)`: unqualified, the pair is refused at compile time.
      */
     char *
     publish(char const *data, std::size_t size) noexcept {
@@ -1073,9 +1080,13 @@ public:
      *          `MaxDatagramSize` or the write-buffer cap: `nullptr`, `EMSGSIZE` -- seals nothing (Huly QB-1284).
      * @note On an async object (`async::output<>` / `async::io<>` over this transport) it asks NOTHING of the
      *       object's loop -- a member of the transport, it knows none --, as before 3.4: what it queues leaves with the
-     *       next write pass -- the write half that follows the dispatch of a message, one that an expression which
-     *       queues asks for, or `ready_to_write()`. Outside the dispatch of a message, call `ready_to_write()` after
-     *       it: an expression after it that the transport refuses whole asks nothing (Huly QB-1284, round 14).
+     *       next write pass. Called by the handler of a message, that is the write half of its dispatch, which sends
+     *       EVERY datagram the handler queued -- the first at once, the others a datagram a pass, writability watched
+     *       for them (Huly QB-1284, round 15: they waited for the object's next read). Anywhere else -- a timer,
+     *       another object's handler, an object that only writes -- call `ready_to_write()` after it: an expression
+     *       after it asks for what it takes itself, and for nothing when the transport refuses it whole or an operand
+     *       throws (round 14). On `async::udp::server` / `client` the name `publish` is the async base's: this member's
+     *       sibling is spelled `transport::udp::publish(data, size)` there.
      */
     char *
     publish_to(udp::identity const &to, char const *data, std::size_t size) noexcept {

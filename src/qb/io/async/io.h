@@ -471,6 +471,21 @@ concept answers_what_it_took = requires(T &component, char octet) {
     { output_access::appended(component.out(), octet).capped } -> std::convertible_to<bool>;
 };
 
+/// What a count of octets may be passed as: an integer, or an unscoped enumeration.
+template <typename Size>
+concept counts_octets = std::is_integral_v<Size> || (std::is_enum_v<Size> && std::is_convertible_v<Size, std::size_t>);
+
+/**
+ * @brief Two arguments that read as a transport's `publish(data, size)`: a pointer to `char` -- a string literal, a
+ *        `char` array, `text.data()` -- and a count of octets. A datagram component's variadic `publish()` refuses the
+ *        pair at compile time (Huly QB-1284, round 15): it would publish the text and the number's digits, never `size`
+ *        octets at `data`.
+ */
+template <typename Data, typename Size>
+concept reads_as_data_and_size =
+    std::is_pointer_v<std::decay_t<Data>> && std::is_same_v<std::remove_cv_t<std::remove_pointer_t<std::decay_t<Data>>>, char>
+    && counts_octets<std::remove_cvref_t<Size>>;
+
 template <typename Component>
 void
 cut_datagram_under_construction(Component &component) noexcept {
@@ -483,14 +498,17 @@ cut_datagram_under_construction(Component &component) noexcept {
 /**
  * @brief ONE datagram of a datagram object: what one publish expression appends -- `*this << a << b`, `publish(a, b)
  *        << c`, `publish() << a` -- or one builder held by name during its lifetime (`auto &&d = publish(); d << a; d
- *        << b;`), whole or not at all (Huly QB-1284, rounds 12 to 14). What `operator<<` and `publish()` of a
+ *        << b;`), whole or not at all (Huly QB-1284, rounds 12 to 15). What `operator<<` and `publish()` of a
  *        datagram component (`answers_what_it_took`: `async::output<>` / `async::io<>` over `transport::udp`) return,
  *        as a prvalue: it ends with the full expression, or with the scope of the name it is bound to. `auto &&d` and
  *        `auto d` (guaranteed elision) hold it by name as `publish()` returns it; `const auto &d` holds it too, takes
  *        no `<<`, and delays its end -- the writability it asks, the cap's end -- to that scope's end; `auto &d` does
  *        not compile; and a name bound to what a `<<` on it returns (`auto &&d = publish() << a;`, a reference to the
  *        temporary) outlives it. Neither copied nor moved, and not for applications to name -- what they do with it
- *        is `<<`.
+ *        is `<<`. `publish` unqualified is the async base's where a class brings it into its scope:
+ *        `async::udp::server` and `client` do; a class of an application's own over an async base and the transport,
+ *        which both declare the name, writes `using qb::io::async::io<Mine>::publish;` (or `output<Mine>`) -- and
+ *        `*this << a` compiles everywhere (round 15: the name was ambiguous in the two classes).
  * @details
  *   - Its construction SEALS what was open -- a raw `out()` build, a datagram that something interrupted -- and asks
  *     the loop to write what that seal completed, which no one else asks for (round 13): two statements, two events,
@@ -506,8 +524,11 @@ cut_datagram_under_construction(Component &component) noexcept {
  *     began, unless a refusal cut it; and what a seal not its own -- `publish_to()`, another destination, a `write()`
  *     in its lifetime -- completed of it, which no later cut removes: the normal end and an end by unwinding ask for
  *     that alike (round 14: it stayed queued with no asker). A datagram cut asks nothing -- no write pass, no
- *     `event::eos` --, nor does one a `write()` in its scope sent, nor an object that has ended or is ending
- *     (`output<>`'s writability STARTS its watcher, which would drop the end's event). Either way, an operand refused
+ *     `event::eos` --, whatever cut it: a refusal, or the throw of an operand's PUT, which the transport cuts for and
+ *     after which the builder holds nothing taken and refuses what follows, the throw caught in its scope or not
+ *     (round 15: it asked for a datagram it never kept); nor does one a `write()` in its scope sent, nor an object
+ *     that has ended or is ending (`output<>`'s writability STARTS its watcher, which would drop the end's event).
+ *     Either way, an operand refused
  *     for the cap ends the object (`buffer_overflow`), LAST, for that reason. What tells the two ends apart is
  *     `std::uncaught_exceptions()`, read at the construction and at the end: a datagram built in a destructor that
  *     runs during another exception's unwinding ends as a normal one, and leaves.
@@ -526,12 +547,17 @@ cut_datagram_under_construction(Component &component) noexcept {
  *     leaves -- unless it is destroyed while another exception unwinds, which cuts it; the object must outlive the
  *     frame. A build without NDEBUG checks the rule (round 14): at each operand and at a normal end the builder
  *     asserts that no pass of its loop ran since its construction -- keyed on the loop's iteration count, an aid and
- *     no guarantee: a pass the listener makes without the loop (a core's cadence between two polls) is not seen, and
- *     an end by unwinding is not checked; the counts are kept outside the builder, whose layout NDEBUG leaves alone.
- *     Await into a local first: `auto v = co_await f(); *this << a << v;` -- and on an object that READS
- *     (`async::io<>`: every read that delivers makes its sender the destination), save the source before the await
- *     and publish to it after, or the answer goes to the sender of the LAST datagram read: `auto to = getSource();
- *     auto v = co_await f(); setDestination(to); *this << a << v;`.
+ *     no guarantee: a pass the listener makes without the loop (a core's cadence between two polls) is not seen -- so
+ *     under a `VirtualCore` the SAME misuse may stop one run and pass another, as a poll fell inside it or not --,
+ *     and an end by unwinding is not checked; the counts are kept outside the builder, whose layout NDEBUG leaves
+ *     alone, and a program whose translation units disagree on NDEBUG is never stopped for it: a builder is checked
+ *     against its own pass or not at all (round 15). Await into a local first: `auto v = co_await f(); *this << a <<
+ *     v;` -- and on an object that READS (`async::io<>`: every read that delivers makes its sender the destination),
+ *     save the source before the await and publish to it after, or the answer goes to the sender of the LAST
+ *     datagram read: `auto to = getSource(); auto v = co_await f(); setDestination(to); *this << a << v;` -- `to` a
+ *     COPY (`const auto &to` names the object's own source, which every read rewrites), and the object's destination
+ *     from then on, until its next read that delivers: what a timer or another coroutine publishes meanwhile goes to
+ *     `to`. Where the destination must stay what it is, `publish_to(to, data, size)` then `ready_to_write()`.
  * @tparam Base The async base it serves: `output<Object>` or `io<Object>`, which befriends it.
  * @tparam Object The datagram object, derived from `Base`.
  */
@@ -577,9 +603,10 @@ class datagram_builder {
 
     /// The loop passes at which this thread's builders of this kind began, oldest first: what a build without NDEBUG
     /// checks an expression against (round 14). Kept OUTSIDE the builder, so that NDEBUG changes no layout (qb's rule:
-    /// a consumer's NDEBUG is its own -- `scripts/check-abi-macro-split.py`); a Release build compiles no use of it.
-    /// Bounded: a builder that finds it full is not checked. A program whose translation units disagree on NDEBUG and
-    /// publish to one object type may find an entry of an address another mode's builder never removed.
+    /// a consumer's NDEBUG is its own -- `scripts/check-abi-macro-split.py`). Bounded: a builder that finds it full is
+    /// not checked. A Release build compiles NOTHING of it (round 15): the three functions below are called under
+    /// `#ifndef NDEBUG` alone, and a member of a class template that nothing names is not instantiated -- neither they
+    /// nor the table (called with empty bodies, MSVC emitted two of them for each base).
     struct began_at {
         datagram_builder const *builder;
         unsigned int            pass;
@@ -588,27 +615,35 @@ class datagram_builder {
         began_at     at[16];
         unsigned int count;
     };
-    [[nodiscard]] static passes_t &
-    passes() noexcept {
-        static thread_local passes_t of_this_thread{};
-        return of_this_thread;
-    }
+    /// The table: a data member, `inline` and `QB_ABI_ANCHOR` as qb's other thread-locals in headers are -- one a
+    /// thread across the shared images of a program --, never a function's local static, which clang and g++ may
+    /// name apart for a class whose arguments carry libstdc++'s cxx11 tag: two tables in one program
+    /// (`scripts/check-cross-compiler-statics.sh`; round 15). Constant-initialized, trivially destructible.
+    QB_ABI_ANCHOR static inline thread_local passes_t _passes{};
 
-    /// A build without NDEBUG: the pass this builder begins in, kept (`passes()`), unless the table is full.
+    /// A build without NDEBUG: the pass this builder begins in, kept (`_passes`), unless the table is full. Every entry
+    /// of THIS address goes first: a builder is being constructed here, so the one such an entry names has ended, and
+    /// by an end that forgot nothing -- in a program whose translation units disagree on NDEBUG the linker keeps ONE
+    /// destructor, which may be a Release unit's --: stale by construction (round 15: sixteen of them, one call site's,
+    /// filled the table with one address, and the seventeenth expression of a correct program was read against the
+    /// sixteenth's pass -- a false abort). A builder this constructor made then reads its own pass, or none.
     void
     keep_its_pass() noexcept {
-#ifndef NDEBUG
-        auto &kept = passes();
+        auto        &kept = _passes;
+        unsigned int live = 0;
+        for (unsigned int i = 0; i != kept.count; ++i) {
+            if (kept.at[i].builder != this)
+                kept.at[live++] = kept.at[i];
+        }
+        kept.count = live;
         if (kept.count != sizeof(kept.at) / sizeof(kept.at[0]))
             kept.at[kept.count++] = began_at{this, loop_iteration()};
-#endif
     }
 
     /// A build without NDEBUG: the pass this builder began in, removed at its end -- either end.
     void
     forget_its_pass() noexcept {
-#ifndef NDEBUG
-        auto &kept = passes();
+        auto &kept = _passes;
         for (auto i = kept.count; i-- != 0;) {
             if (kept.at[i].builder == this) {
                 for (--kept.count; i != kept.count; ++i)
@@ -616,18 +651,17 @@ class datagram_builder {
                 return;
             }
         }
-#endif
     }
 
     /// A build without NDEBUG checks the rule an expression is held to (round 14), at each operand and at a normal end:
     /// no pass of its object's loop since the construction -- a `co_await` resumed in a later pass, a nested `run()`.
     /// Keyed on the loop's iteration count (`ev_iteration()`), which every pass that runs the loop moves: a pass the
     /// listener makes without it (a core's cadence between two polls, nothing due) and a coroutine resumed again in
-    /// the same drain are not seen -- an aid, not a guarantee. An end by unwinding is not checked.
+    /// the same drain are not seen -- an aid, not a guarantee, and under a `VirtualCore` the same misuse may stop one
+    /// run and pass another: whether a poll fell inside it. An end by unwinding is not checked.
     void
     ran_no_pass() const noexcept {
-#ifndef NDEBUG
-        auto const &kept = passes();
+        auto const &kept = _passes;
         for (auto i = kept.count; i-- != 0;) {
             if (kept.at[i].builder == this) {
                 assert(loop_iteration() == kept.at[i].pass
@@ -635,14 +669,32 @@ class datagram_builder {
                 return;
             }
         }
-#endif
     }
+
+    /// An operand whose PUT throws (round 15): the transport's guard has cut the datagram under construction, and what
+    /// this builder took into it with it. The take's flag says so before anything reads it -- `unwound()`, or a later
+    /// operand and the normal end when the throw is caught in the scope of a named builder: read as it stood, the cut
+    /// was taken for a seal not the builder's own, and the loop asked for a datagram the builder never kept --, and
+    /// every later operand is refused, as after any refusal: a suffix never leaves alone. A destructor, not a handler:
+    /// nothing on the path of an operand that is put.
+    struct until_put {
+        datagram_builder &builder;
+        bool              put = false;
+        ~until_put() {
+            if (!put) {
+                builder._took    = false;
+                builder._refused = true;
+            }
+        }
+    };
 
     /// The target of the two constructors below: what was open is sealed, and what that completed asked for.
     explicit datagram_builder(Base &object) noexcept
         : _object(object)
         , _unwinding(std::uncaught_exceptions()) {
+#ifndef NDEBUG
         keep_its_pass();
+#endif
         if (unlikely(output_access::seal_completes(derived())))
             completed_one();
     }
@@ -744,11 +796,15 @@ public:
     ~datagram_builder() {
         if (unlikely(std::uncaught_exceptions() > _unwinding)) {
             unwound();
+#ifndef NDEBUG
             forget_its_pass();
+#endif
             return;
         }
+#ifndef NDEBUG
         ran_no_pass();
         forget_its_pass();
+#endif
         output_access::seal(derived());
         if (likely((_took || _kept) && !ending() && derived().pendingWrite() != 0))
             _object.ready_to_write();
@@ -756,14 +812,19 @@ public:
             end_for_the_cap();
     }
 
-    /// Appends `operand` to the datagram, through the transport's own append, unless the admission refuses it.
+    /// Appends `operand` to the datagram, through the transport's own append, unless the admission refuses it. A put
+    /// that throws leaves the builder with nothing taken and its later operands refused (`until_put`).
     template <typename T>
     datagram_builder &
     operator<<(T &&operand) {
+#ifndef NDEBUG
         ran_no_pass();
+#endif
         if (likely(admits())) {
             mind_its_take();
+            until_put  whole{*this};
             const auto answer = output_access::appended(output_access::as_it_stands(derived()), std::forward<T>(operand));
+            whole.put         = true;
             _took             = answer.taken; // refused: the transport's guard cut the datagram, what was taken too
             _record           = output_access::place(derived());
             if (unlikely(!answer.taken)) {
@@ -3088,14 +3149,18 @@ public:
 
     /**
      * @brief Publishes ONE DATAGRAM on a datagram transport (`transport::udp`): what this call and the `<<` chained to
-     *        what it returns append (Huly QB-1284, rounds 12 to 14, `detail::datagram_builder`).
+     *        what it returns append (Huly QB-1284, rounds 12 to 15, `detail::datagram_builder`).
      * @tparam _Args The datagram's operands, in order; none BEGINS a datagram -- alone, `publish();` queues an empty
-     *         one -- for what is chained: `publish() << a << b`.
+     *         one -- for what is chained: `publish() << a << b`. Two arguments that read as the transport's
+     *         `publish(data, size)` -- a pointer to `char` and an integer -- are refused at compile time (below).
      * @return The datagram as it is being built, a prvalue that ends with the full expression -- or with the scope of
      *         the name it is bound to, never through what a `<<` on it returns --: chain `<<` to it. `auto &&d =
      *         publish();` or `auto d = publish();` holds it by name (`d << a; d << b;`); `const auto &d` holds it too,
      *         takes no `<<` and delays its end to that scope's end; `auto &d` does not compile. Since 3.4 it is no
      *         longer the raw output; its `<<` admits every operand as this call does the first.
+     * @note The transport declares a `publish` too. In a class over this base AND the transport the name alone is found
+     *       in both: bring this one into the class -- `using qb::io::async::output<Mine>::publish;`, as
+     *       `async::udp::server` / `client` bring `io<>`'s -- or publish with `*this << a`, which is this base's alone.
      * @details A DATAGRAM is what ONE publish expression appends -- `*this << a << b << end;`, `publish(a, b) << c;`,
      *          `publish() << a << b;` -- or one builder held by name during its lifetime, while nothing else touches
      *          the component's datagram (another expression or builder, `publish_to()`, another destination, a
@@ -3116,14 +3181,17 @@ public:
      *          where the loop ran -- the head leaves alone --, and a coroutine frame destroyed at that suspension ends
      *          it as a normal end, the head leaving, unless another exception unwinds then, which cuts it (the
      *          component must outlive the frame); a build without NDEBUG asserts the rule at each operand and at a
-     *          normal end, a debug aid keyed on the loop's passes (`detail::datagram_builder`). Await into a local
-     *          first: `auto v = co_await f(); *this << a << v;` -- on an object that also reads (`io<>`), whose every
-     *          read that delivers makes its sender the destination, save the source before the await and set it again
-     *          after (`io<>::publish()`). Batching several messages into one datagram is explicit -- one expression,
+     *          normal end, a debug aid keyed on the loop's passes -- under a `VirtualCore` the same misuse may stop
+     *          one run and pass another (`detail::datagram_builder`). Await into a local first: `auto v = co_await
+     *          f(); *this << a << v;` -- on an object that also reads (`io<>`), whose every read that delivers makes
+     *          its sender the destination, save the source before the await and set it again after
+     *          (`io<>::publish()`). Batching several messages into one datagram is explicit -- one expression,
      *          `publish(a, b, c)`, or a named builder --; one datagram a message is any statement of its own.
-     *          `transport::udp::publish_to()` and `publish(data, size)` queue a datagram of their own and ask NOTHING
-     *          of the loop, as before 3.4: `ready_to_write()` after them sends it -- an expression after them asks
-     *          only for what it takes itself. Until 3.4 a datagram had no rule for its end (the CHANGELOG).
+     *          `transport::udp::publish_to()`, `transport::udp::publish(data, size)` and a raw `out()` build queue a
+     *          datagram of their own and ask NOTHING of the loop, as before 3.4: `ready_to_write()` after them sends
+     *          it -- an expression after them asks only for what it takes itself, and for a raw build only when it
+     *          finds it open; in the handler of a message of an `io<>`, the dispatch's write half sends every datagram
+     *          the handler queued (round 15). Until 3.4 a datagram had no rule for its end (the CHANGELOG).
      */
     template <typename... _Args>
     requires detail::answers_what_it_took<_Derived>
@@ -3131,6 +3199,21 @@ public:
     publish(_Args &&...args) {
         return detail::datagram_builder<output, _Derived>::of(*this, std::forward<_Args>(args)...);
     }
+
+    /**
+     * @brief REFUSED at compile time on a datagram component: two arguments that read as the transport's `publish(data,
+     *        size)` -- a pointer to `char` and an integer (`detail::reads_as_data_and_size`; Huly QB-1284, round 15).
+     * @details Through this base the pair would be a datagram of two OPERANDS -- `publish("abc", 3)` the four octets
+     *          "abc3" --, never `size` octets at `data`: where a class brings this `publish` into its own scope (`using
+     *          output<...>::publish;`), as `async::udp::server` / `client` bring `io<>`'s, a call meant for the
+     *          transport's would compile, and send something else. Say which is meant: `transport::udp::publish(data,
+     *          size)` for the octets (it asks nothing of the loop: `ready_to_write()` after it outside a message's
+     *          dispatch), `publish() << text << number` or `*this << text << number` for the two operands. A stream
+     *          component compiles what it did.
+     */
+    template <typename _Data, typename _Size>
+    requires(detail::answers_what_it_took<_Derived> && detail::reads_as_data_and_size<_Data, _Size>)
+    void publish(_Data &&, _Size &&) = delete;
 
     /**
      * @brief Publishes one operand and returns the component, so that EVERY operand of a chain
@@ -4195,6 +4278,16 @@ private:
         return _on_message && !_protocol_list.ending();
     }
 
+    /// Whether what a write pass left queued has its next pass asked of the loop already: the head of a datagram
+    /// object's queue writes on, and `detail::write_on()` asked for it -- no writability is watched for that head.
+    [[nodiscard]] bool
+    head_has_its_pass() noexcept {
+        if constexpr (detail::asks_write_passes<_Derived>)
+            return Derived.head_writes_on();
+        else
+            return false;
+    }
+
     /// Writability watched: what `ready_to_write()` does, less the write pass a datagram object may ask of its loop
     /// there.
     void
@@ -4636,18 +4729,28 @@ public:
     /**
      * @brief Publishes ONE DATAGRAM on a datagram transport (`transport::udp`): what this call and the `<<` chained to
      *        what it returns append, whole or not at all -- as `output<>::publish()` says (Huly QB-1284, rounds 12 to
-     *        14, `detail::datagram_builder`). The answer to a datagram a handler is given begins a datagram of its own:
+     *        15, `detail::datagram_builder`). The answer to a datagram a handler is given begins a datagram of its own:
      *        the read that delivered it sealed what came before, and the expression seals at its beginning. The
      *        expression must not contain a `co_await`, nor an operand that runs the loop: the datagram may be split
      *        where the loop ran (`output<>::publish()`). Await into a local first -- and save the source before: every
      *        read that delivers makes its sender the destination, so after a suspension the destination is the sender
      *        of the LAST datagram read (round 14): `auto to = getSource(); auto v = co_await f(); setDestination(to);
-     *        *this << a << v;`. Outside the dispatch of a message, `publish_to()` asks nothing of the loop:
-     *        `ready_to_write()` after it.
+     *        *this << a << v;` -- `to` a COPY (`const auto &to` names the object's own source, which every read
+     *        rewrites), and the object's destination from then on, until its next read that delivers: what a timer or
+     *        another coroutine publishes meanwhile goes to `to`. Where the destination must stay what it is,
+     *        `publish_to(to, data, size)` then `ready_to_write()` (round 15).
+     * @details What a handler queues through what asks nothing of the loop -- `publish_to()`,
+     *          `transport::udp::publish(data, size)`, a raw `out()` build -- leaves with the write half of its
+     *          dispatch: the first datagram at once, the others a datagram a pass, writability watched for them (round
+     *          15: they waited for the object's next read). Outside the dispatch of a message nothing asks for them:
+     *          `ready_to_write()` after them.
      * @tparam _Args The datagram's operands, in order; none BEGINS a datagram, for what is chained.
      * @return The datagram as it is being built, a prvalue that ends with the full expression -- or with the scope of
      *         the name it is bound to (`auto &&d` or `auto d`; `const auto &d`, which takes no `<<` and delays its
      *         end; never `auto &d`), never through what a `<<` on it returns --: chain `<<` to it.
+     * @note In a class over this base and `transport::udp` the name `publish` alone is found in both:
+     *       `async::udp::server` / `client` bring this one into their scope, and a class of an application's own writes
+     *       `using qb::io::async::io<Mine>::publish;` (`output<>::publish()`).
      */
     template <typename... _Args>
     requires detail::answers_what_it_took<_Derived>
@@ -4655,6 +4758,16 @@ public:
     publish(_Args &&...args) {
         return detail::datagram_builder<io, _Derived>::of(*this, std::forward<_Args>(args)...);
     }
+
+    /**
+     * @brief REFUSED at compile time on a datagram component: two arguments that read as the transport's `publish(data,
+     *        size)`, a pointer to `char` and an integer -- as `output<>`'s (Huly QB-1284, round 15): `publish("abc",
+     *        3)` would be the datagram "abc3". `transport::udp::publish(data, size)` is the transport's; `publish() <<
+     *        text << number` the two operands.
+     */
+    template <typename _Data, typename _Size>
+    requires(detail::answers_what_it_took<_Derived> && detail::reads_as_data_and_size<_Data, _Size>)
+    void publish(_Data &&, _Size &&) = delete;
 
     /**
      * @brief Publishes one operand and returns the component, so that EVERY operand of a chain
@@ -5023,6 +5136,18 @@ private:
             if constexpr (detail::tls_io<_Derived>) {
                 if ((this->_async_event.events & (EV_READ | EV_WRITE)) != (EV_READ | EV_WRITE))
                     rearm_queued_output();
+            }
+            if constexpr (detail::resets_input_per_read<_Derived>) {
+                // A datagram transport writes ONE datagram a call: what this write left is what was queued behind it,
+                // and after a read's dispatch nothing may be watching for it -- a handler's `publish_to()`,
+                // `publish(data, size)` and raw `out()` builds ask nothing, so the second datagram a handler queued
+                // waited for the object's next read, for ever on a quiet server (Huly QB-1284, round 15: before 3.4
+                // too). Writability is watched for it, as an expression's end asks: one datagram a pass, and the drain
+                // watches readability alone again. Not for a head that writes on, whose pass `write_on()` asked for;
+                // a would-block returned above, and watches by itself; and nothing is asked of an object that is
+                // ending (a `disconnect()` made by the handler of the message had writability asked by the read pass).
+                if (is_connected() && !head_has_its_pass())
+                    watch_writability();
             }
             if constexpr (qb::has_on<_Derived, event::pending_write>) {
                 // A throw ends a connection, a datagram object goes on (Huly QB-1283).
