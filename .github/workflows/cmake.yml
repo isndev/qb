@@ -32,21 +32,21 @@ jobs:
       matrix:
         include:
           - name: ubuntu-gcc-cxx20-release
-            os: ubuntu-latest
+            os: ubuntu-24.04 # a named image (Huly QB-1283), the organisation's runners' release: an input of the verdict, moved only by a change run green first; it stops the release float alone -- GitHub still rebuilds it weekly
             c_compiler: gcc-14
             cpp_compiler: g++-14
             build_type: Release
             cxx_standard: 20
 
           - name: ubuntu-clang-cxx20-release
-            os: ubuntu-latest
+            os: ubuntu-24.04 # a named image (Huly QB-1283), the organisation's runners' release: an input of the verdict, moved only by a change run green first; it stops the release float alone -- GitHub still rebuilds it weekly
             c_compiler: clang-22
             cpp_compiler: clang++-22
             build_type: Release
             cxx_standard: 20
 
           - name: macos-clang-cxx20-release
-            os: macos-latest
+            os: macos-26 # a named image (Huly QB-1283): an input of the verdict, moved only by a change run green first; it stops the release float alone -- GitHub still rebuilds it weekly
             c_compiler: clang
             cpp_compiler: clang++
             build_type: Release
@@ -69,12 +69,12 @@ jobs:
           # Re-enable by uncommenting. Worth doing once the CI has a vcpkg binary cache, which is
           # what makes this job affordable — right now every run rebuilds all dependencies.
           # - name: windows-msvc-cxx20-release
-          #   os: windows-latest
+          #   os: windows-2025-vs2026
           #   build_type: Release
           #   cxx_standard: 20
 
           - name: ubuntu-clang-cxx23-release
-            os: ubuntu-latest
+            os: ubuntu-24.04 # a named image (Huly QB-1283), the organisation's runners' release: an input of the verdict, moved only by a change run green first; it stops the release float alone -- GitHub still rebuilds it weekly
             c_compiler: clang-22
             cpp_compiler: clang++-22
             build_type: Release
@@ -113,7 +113,7 @@ jobs:
           # the loop of Huly QB-190 lost, while every timer still fired on time (Huly QB-1277). The suite under
           # the option; the benchmarks only compile the same loop again, so they are left out of this row.
           - name: ubuntu-gcc-cxx20-release-timerfd
-            os: ubuntu-latest
+            os: ubuntu-24.04 # a named image (Huly QB-1283), the organisation's runners' release: an input of the verdict, moved only by a change run green first; it stops the release float alone -- GitHub still rebuilds it weekly
             c_compiler: gcc-14
             cpp_compiler: g++-14
             build_type: Release
@@ -340,6 +340,15 @@ jobs:
           ctest --build-config ${{ matrix.build_type }} --output-on-failure --parallel 4
           --output-junit "${{ runner.temp }}/qb-cmake-results.xml"
 
+      # What the descriptor census of the close-after-peer fixtures noted in the run above and failed nothing for:
+      # another thread's descriptor, open for an instant as a case started or ended. A passing test's output, which
+      # ctest prints nowhere -- CTest's own log of the run holds it, and the script counts and prints it from there.
+      # Never a failure, and run whatever the tests' verdict was.
+      - name: The descriptor census's notes
+        if: always()
+        shell: bash
+        run: bash scripts/ci-descriptor-census-notes.sh "${{ steps.build.outputs.dir }}"
+
       - name: Assert TLS tests executed without CTest skips
         shell: bash
         run: |
@@ -384,7 +393,7 @@ jobs:
   # build, no dependencies beyond the two compilers.
   cross-compiler-statics:
     name: ubuntu-abi-sentinel-sweep
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04 # a named image (Huly QB-1283), the organisation's runners' release: an input of the verdict, moved only by a change run green first; it stops the release float alone -- GitHub still rebuilds it weekly
     env:
       LLVM_VERSION: "22"
     steps:

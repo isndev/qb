@@ -274,8 +274,50 @@ linuxaio_fd_rearm(EV_P_ int fd) {
     fd_change(EV_A_ fd, EV_ANFD_REIFY);
 }
 
-static void
+/* qev (qb Huly QB-1283, review 53 d4): the descriptors io_submit refuses -- a terminal polled for input -- are watched
+ * in the embedded epoll set, and the set through its own descriptor's poll here. A watcher stopped on one of them has
+ * it taken out of the set by its reify (linuxaio_modify()), but a completion of the set's poll posted before -- the
+ * descriptor became ready while its watcher was active -- was found by the next blocking pass, which it ended at once
+ * with nothing to invoke: the drain (linuxaio_epoll_cb()) fed nobody. Such a completion tells the wait something only
+ * when the set's drain feeds a watcher -- epoll_wait_once()'s own count, by the descriptors' masks: a watcher another
+ * thread changed during the wait (EV_RELEASE_CB) still counts by its old one, and ends the pass, as on epoll -- or asks
+ * for the kernel's state to be made again: drained here, on a blocking pass, when it is the one completion that told
+ * (its watcher pending since this parse). Fed nothing -- nothing in the set ready, or a removal made by the drain --,
+ * the poll, one-shot and spent, is submitted again at once, so that the wait made again sees the set, its watcher's
+ * mask put back as the reify the parse asked for would compute it, and that reify's flag cleared: fd_event() feeds no
+ * descriptor whose reify is pending, and the completion of the poll submitted here must reach its watcher, in this
+ * wait or after it (the reify then finds nothing changed). Returns whether the completion told something: a watcher
+ * fed, the state to be made again, or the poll not submitted again. */
+ecb_noinline ecb_cold static int
+linuxaio_epoll_tells(EV_P) {
+    int const    fd = (int) (uintptr_t) backend_fd;
+    int          told;
+    struct iocb *iocb;
+
+    (void) ev_clear_pending(EV_A_ & linuxaio_epoll_w); /* drained here: its callback would drain the set again */
+    (void) epoll_wait_once(EV_A_ EV_TS_CONST(0.), &told);
+    if (told)
+        return 1;
+
+    iocb           = &linuxaio_iocbps[fd]->io;
+    iocb->aio_buf  = POLLIN | POLLRDHUP; /* EV_READ, as linuxaio_modify() asks it */
+    iocb->aio_data = (uint32_t) fd | ((__u64) (uint32_t) anfds[fd].egen << 32);
+    if (evsys_io_submit(linuxaio_ctx, 1, &iocb) != 1) {
+        iocb->aio_buf = 0; /* left to the reify: the pass ends, as before */
+        return 1;
+    }
+    anfds[fd].events = EV_READ;
+    anfds[fd].reify  = 0; /* its entry in fdchanges stays: a reify of no flag and no change does nothing */
+    return 0;
+}
+
+/* returns how many of them told something: an event of an older generation tells nothing -- the cancel of a stopped
+ * or changed watcher's poll, posted by a kernel worker after io_cancel returned, or a poll that completed before its
+ * watcher changed, left in the ring (Huly QB-1283) */
+static int
 linuxaio_parse_events(EV_P_ struct io_event *ev, int nr) {
+    int told = 0;
+
     while (nr) {
         int      fd  = (int) (uint32_t) (ev->data & 0xffffffffU);
         uint32_t gen = (uint32_t) (ev->data >> 32);
@@ -291,18 +333,22 @@ linuxaio_parse_events(EV_P_ struct io_event *ev, int nr) {
 
             /* linux aio is oneshot: rearm fd. TODO: this does more work than strictly needed */
             linuxaio_fd_rearm(EV_A_ fd);
+            ++told;
         }
 
         --nr;
         ++ev;
     }
+
+    return told;
 }
 
-/* get any events from ring buffer, return true if any were handled */
+/* get any events from ring buffer, return how many of them told something (0: none, or only an older generation's) */
 static int
 linuxaio_get_events_from_ring(EV_P) {
     struct aio_ring *ring = (struct aio_ring *) linuxaio_ctx;
     unsigned         head, tail;
+    int              told;
 
     /* the kernel reads and writes both of these variables, */
     /* as a C extension, we assume that volatile use here */
@@ -316,18 +362,18 @@ linuxaio_get_events_from_ring(EV_P) {
 
     /* parse all available events, but only once, to avoid starvation */
     if (ecb_expect_true(tail > head)) /* normal case around */
-        linuxaio_parse_events(EV_A_ ring->io_events + head, tail - head);
+        told = linuxaio_parse_events(EV_A_ ring->io_events + head, tail - head);
     else /* wrapped around */
     {
-        linuxaio_parse_events(EV_A_ ring->io_events + head, ring->nr - head);
-        linuxaio_parse_events(EV_A_ ring->io_events, tail);
+        told = linuxaio_parse_events(EV_A_ ring->io_events + head, ring->nr - head);
+        told += linuxaio_parse_events(EV_A_ ring->io_events, tail);
     }
 
     ECB_MEMORY_FENCE_RELEASE;
     /* as an extension to C, we hope that the volatile will make this atomic and once-only */
     *(volatile unsigned *) &ring->head = tail;
 
-    return 1;
+    return told;
 }
 
 inline_size int
@@ -338,17 +384,36 @@ linuxaio_ringbuf_valid(EV_P) {
            && ring->header_length == sizeof(struct aio_ring); /* TODO: or use it to find io_event[0]? */
 }
 
-/* read at least one event from kernel, or timeout */
+/* read at least one event from kernel, or timeout -- qev (Huly QB-1283): events of an older generation only (the
+ * cancel of a stopped or changed watcher's poll, posted by a kernel worker after io_cancel returned -- found in the
+ * ring as the pass begins, or ending its sleep, as the scheduler has it) tell nothing: the pass goes on to its sleep,
+ * or sleeps again for the time it has left. The blocking pass after every stopped or changed watcher ended at once,
+ * its timer unfired, where epoll, poll and select wait. An interrupted wait ends the wait, as before. And on a blocking
+ * pass the embedded epoll set's poll, the one completion that told, tells as the set's drain says (review 53 d4:
+ * linuxaio_epoll_tells()). */
 inline_size void
 linuxaio_get_events(EV_P_ ev_tstamp timeout) {
     struct timespec ts;
     struct io_event ioev[8];           /* 256 octet stack space */
     int             want          = 1; /* how many events to request */
     int             ringbuf_valid = linuxaio_ringbuf_valid(EV_A);
+    int             told          = 0; /* events that told something */
+    int             interrupted   = 0;
+    ev_tstamp const whole         = timeout;
+    /* whether this wait has a deadline -- a flag, never the deadline's own value: a wall clock at or before the epoch
+       gives one of 0 or less (review 50 d10) */
+    int const       timed         = timeout > 0.;
+    ev_tstamp       deadline      = 0.;
+    /* a blocking pass, the embedded epoll set's watcher not pending as it begins: a parse that told one completion and
+       left that watcher pending told the set's poll alone, which tells as its drain says (linuxaio_epoll_tells()) */
+    int const       epoll_check   = timed && !ev_is_pending(&linuxaio_epoll_w);
 
     if (ecb_expect_true(ringbuf_valid)) {
-        /* if the ring buffer has any events, we don't wait or call the kernel at all */
-        if (linuxaio_get_events_from_ring(EV_A))
+        /* if the ring buffer has any events that tell something, we don't wait or call the kernel at all */
+        told = linuxaio_get_events_from_ring(EV_A);
+        if (ecb_expect_false(told == 1 && epoll_check && ev_is_pending(&linuxaio_epoll_w)))
+            told = linuxaio_epoll_tells(EV_A);
+        if (told)
             return;
 
         /* if the ring buffer is empty, and we don't have a timeout, then don't call the kernel */
@@ -357,6 +422,12 @@ linuxaio_get_events(EV_P_ ev_tstamp timeout) {
     } else
         /* no ringbuffer, request slightly larger batch */
         want = sizeof(ioev) / sizeof(ioev[0]);
+
+    /* the wait is made from here, and its deadline taken here: a pass the ring answered read no clock (review 50 d1).
+       The loop's own time -- no clock read more, but whenever an io collect interval is set, its sleep taken or not
+       (wait_deadline()) --, moved by wait_left() alone, when a wall clock stepped back */
+    if (timed)
+        deadline = wait_deadline(EV_A_ timeout);
 
     /* no events, so wait for some
      * for fairness reasons, we do this in a loop, to fetch all events
@@ -371,28 +442,41 @@ linuxaio_get_events(EV_P_ ev_tstamp timeout) {
 
         EV_ACQUIRE_CB;
 
-        if (res < 0)
+        if (res < 0) {
             if (errno == EINTR)
-                /* ignored, retry */;
+                interrupted = 1; /* ignored, retry without waiting */
             else
                 ev_syserr("(libev) linuxaio io_getevents");
-        else if (res) {
+        } else if (res) {
             /* at least one event available, handle them */
-            linuxaio_parse_events(EV_A_ ioev, res);
+            int got = linuxaio_parse_events(EV_A_ ioev, res);
+
+            if (ecb_expect_true(ringbuf_valid))
+                /* if we have a ring buffer, handle any remaining events in it */
+                got += linuxaio_get_events_from_ring(EV_A);
+            if (ecb_expect_false(got == 1 && !told && epoll_check && ev_is_pending(&linuxaio_epoll_w)))
+                got = linuxaio_epoll_tells(EV_A); /* the embedded epoll set's poll alone: as its drain says */
+            told += got;
 
             if (ecb_expect_true(ringbuf_valid)) {
-                /* if we have a ring buffer, handle any remaining events in it */
-                linuxaio_get_events_from_ring(EV_A);
-
-                /* at this point, we should have handled all outstanding events */
-                break;
-            } else if (res < want)
+                /* at this point, we should have handled all outstanding events -- and told something, or wait on */
+                if (told)
+                    break;
+            } else if (res < want && told)
                 /* otherwise, if there were fewer events than we wanted, we assume there are no more */
                 break;
         } else
             break; /* no events from the kernel, we are done */
 
-        timeout = EV_TS_CONST(0.); /* only wait in the first iteration */
+        if (told || interrupted || !timed)
+            timeout = EV_TS_CONST(0.); /* only wait in the first iteration */
+        else {
+            /* everything read told nothing -- an older generation's, or the epoll set's poll that fed nobody: wait
+               again, for the time left */
+            timeout = wait_left(&deadline, whole);
+            if (timeout <= 0.)
+                break;
+        }
     }
 }
 
@@ -405,6 +489,10 @@ linuxaio_io_setup(EV_P) {
 static void
 linuxaio_poll(EV_P_ ev_tstamp timeout) {
     int submitted;
+    /* qev (Huly QB-1283): the pass's changes are submitted here, after ev_run sized the wait -- a descriptor refused
+     * now (io_submit's EBADF in a build without assertions, or epoll's ENOSPC / ENOMEM in the EINVAL fallback below, in
+     * every build) is killed, its watchers told EV_ERROR, and this pass does not then wait for it */
+    unsigned int const pending_before = timeout > 0. ? ev_pending_count(EV_A) : 0U;
 
     /* first phase: submit new iocbs */
 
@@ -484,6 +572,9 @@ linuxaio_poll(EV_P_ ev_tstamp timeout) {
     }
 
     linuxaio_submitcnt = 0;
+
+    if (timeout > 0. && ev_pending_count(EV_A) != pending_before)
+        timeout = EV_TS_CONST(0.); /* a kill at submission: its EV_ERROR is pending */
 
     /* second phase: fetch and parse events */
 

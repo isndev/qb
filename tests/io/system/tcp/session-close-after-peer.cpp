@@ -68,6 +68,7 @@ struct State {
     int                disconnected   = 0;
     int                reason         = 0;
     bool               lingering_seen = false;
+    int                commands       = 0; ///< commands the session has read
     steady::time_point command_at{};
     double             destroyed_ms           = -1; ///< since the last command
     std::size_t        closing_at_destruction = 99;
@@ -102,6 +103,7 @@ public:
     void
     on(Protocol::message &&message) {
         g_state->command_at = steady::now();
+        ++g_state->commands;
         if (message.text == "bye") { // says its last bytes and ends the connection, everything written
             *this << LAST;
             disconnect();
@@ -141,23 +143,23 @@ public:
 /// Every case leaves nothing behind: no closing socket once the loop is cleared, no descriptor (counted on POSIX).
 class LoopCensus : public ::testing::Test {
 protected:
-    int descriptors_before = -1;
+    DescriptorCensus census;
 
     void
     SetUp() override {
         // listener::current builds its loop on first use (Huly QB-1246): ask for it. The backend's own descriptors
-        // (epoll's on Linux, the wake's on the first run) live as long as the process: the count is taken after them.
+        // (epoll's on Linux, the wake's on the first run) live as long as the process: the census starts after them.
         (void) qb::io::async::listener::current.loop();
         qb::io::async::run(EVRUN_NOWAIT);
         expect_the_backend_asked_for(); // QB_EV_BACKEND, when it pins one: a run on another backend proves nothing of it
-        descriptors_before = open_descriptors();
+        census.start();
     }
 
     void
     TearDown() override {
         qb::io::async::listener::current.clear();
         EXPECT_EQ(closing(), 0u) << "listener::clear() left a closing socket";
-        EXPECT_EQ(open_descriptors(), descriptors_before) << "the case left a descriptor open";
+        expect_no_descriptor_left(census); // named, and another thread's told apart (DescriptorCensus)
     }
 };
 
@@ -428,7 +430,12 @@ TEST_F(SessionCloseAfterPeer, ASessionWithOutputStillQueuedClosesWithTheSession)
     std::size_t pending = 0;
     int         fills   = 0;
     for (; fills < 32 && pending == 0; ++fills) {
+        const int handled = state.commands;
         ASSERT_EQ(peer.write("fill\n", 5), 5);
+        // The session reads the command -- waited for --, then 30 ms for its socket to take what it takes of the
+        // 8 MiB: what is queued after them, the socket did not take. The 30 ms stood for both, and a window in which
+        // the host ran no loop pass read no command: nothing queued, one send more.
+        ASSERT_TRUE(pump_while_not([&] { return state.commands > handled; })) << "send " << fills << " was never read";
         pump(30ms);
         for (auto &[id, session] : server->sessions())
             pending = session->out().size();

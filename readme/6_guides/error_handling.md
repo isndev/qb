@@ -82,7 +82,7 @@ Two practical rules follow. First, sending an event never throws, so you cannot 
 | `push`/`send` to a dead or unknown `ActorId`, or to an actor with no handler for the type | A dead letter on the receiving core | Event dropped and disposed; sender keeps running | The receiving core: `getCoreStats().dead_letters`, a WARN line (the first 16, then one per power of two), its `DeadLetterHandler` — never the sender; design an explicit ack/timeout if the sender must know |
 | A watched actor ends, whatever ended it | One `qb::DownEvent{watched, reason}` to each watcher, after its destructor | Nothing else changes; the watcher decides | Each actor that called `watch()` on it — see [Supervision](#supervision) |
 | Peer closes, socket error, protocol violation | `on(event::disconnected&&)` | Connection disposed; event delivered to the I/O component | The actor's `disconnected` handler |
-| Callback exception (`async::callback`, `scoped_callback`) | Swallowed | Caught by an internal `catch (...)`. `async::callback`'s `Timeout` (`src/qb/io/async/io.h:293`) then deletes itself; `scoped_callback`'s `ScopedTimeout` (`src/qb/io/async/io.h:509`) does **not** — it is owned by its handle and only marks itself fired | Nobody — see [the callback footgun](#the-asynccallback-lifetime-footgun) |
+| Callback exception (`async::callback`, `scoped_callback`) | Contained and logged on the timer; an inline `callback()` propagates | On the timer: caught by an internal `catch (...)` and logged at WARN with its `what()` (until 3.4: silently). Run inline -- `callback(fn)`, `callback(fn, delay <= 0)` -- `fn` throws into the caller, as a direct call does; `scoped_callback(fn, delay <= 0)` contains and logs it. `async::callback`'s `Timeout` (`src/qb/io/async/io.h:365`) then deletes itself; `scoped_callback`'s `ScopedTimeout` (`src/qb/io/async/io.h:583`) does **not** — it is owned by its handle and only marks itself fired | The log only — see [the callback footgun](#the-asynccallback-lifetime-footgun) |
 
 ### Dead letters: what reached no actor
 
@@ -337,6 +337,7 @@ The `reason` field is an `int`, kept ABI-compatible with raw error codes. The fr
 | Protocol error | `protocol_error` | `-1` | The protocol marked itself `not_ok()`. |
 | Message too large | `message_too_large` | `-2` | DoS guard: an incoming message exceeded `max_message_size()`. |
 | Buffer overflow | `buffer_overflow` | `-3` | DoS guard: a read/write buffer exceeded its configured maximum. |
+| Handler error | `handler_error` | `-4` | An exception escaped one of the connection's handlers that qb-io dispatched; logged with its `what()`, the connection ended as by a `disconnect()` with this reason (Huly QB-1283). A datagram object is not ended: it drops that datagram. |
 
 Negative values are reserved for the framework. Positive values above `1` are available for application-specific codes (for example, `qbm-http` defines its own positive `DisconnectedReason` set).
 
@@ -363,21 +364,21 @@ Errors from the underlying `read`/`write` syscalls are handled inside the transp
 
 `qb::io::async::callback` (`src/qb/io/async/io.h`) schedules work on the loop thread. Despite the name it does **not** always defer: `callback(fn)` and `callback(fn, delay <= 0)` run `fn` **inline, right now**; only `callback(fn, delay > 0)` defers, via a heap timer. For "run after the current handler unwinds, on the next loop turn" (no delay), use **`qb::io::async::defer(fn)`** instead (see below). `callback` has two sharp edges that cause use-after-free in practice.
 
-### Exceptions in callbacks are swallowed
+### Exceptions in callbacks are contained, and logged
 
-Both the immediate path and the timer path wrap the call in `try { _func(); } catch (...) {}`:
+The timer path wraps the call in `try`, its `catch (...)` logging what it caught at WARN -- with `QB_WITH_LOGGING`, the default (on stdout with `QB_STDOUT_LOGGING` instead; with neither, nothing is written) -- (since 3.4, Huly QB-1283: it was discarded without a word). The inline path of `callback()` wraps nothing -- an exception reaches its caller --, while `scoped_callback()`'s inline path contains and logs it as the timer does:
 
 ```cpp
 // src: qb/src/qb/io/async/io.h (Timeout::on, abridged)
 void on(event::timer const & /*event*/) {
     if (!_delete_only) {
-        try { _func(); } catch (...) {}   // any exception is discarded here
+        try { _func(); } catch (...) { /* logged at WARN, with what() */ }   // contained here, never propagated
     }
     delete this;                          // the timer self-deletes regardless
 }
 ```
 
-A throw from inside a callback does **not** reach the `VirtualCore` fail-stop boundary and does **not** set `hasError()`. It is silently dropped, and the timer still cleans itself up. Do not rely on a callback throwing to signal anything. If a callback must report failure, have it `push` an event or write a status it owns — and wrap its own risky work in `try`/`catch` if you need to observe the error.
+A throw from inside a callback on its timer does **not** reach the `VirtualCore` fail-stop boundary and does **not** set `hasError()`. It is logged at WARN with its `what()`, and the timer still cleans itself up. Do not rely on a callback throwing to signal anything. If a callback must report failure, have it `push` an event or write a status it owns — and wrap its own risky work in `try`/`catch` if you need to observe the error.
 
 ### Fire-and-forget callbacks outlive their captures
 
@@ -388,7 +389,7 @@ A throw from inside a callback does **not** reach the `VirtualCore` fail-stop bo
 Another option is to **own the timer with `scoped_callback`** so it is cancelled deterministically when the actor dies. `scoped_callback` returns `std::unique_ptr<ScopedTimeout<…>>`; store it as an actor member. When the actor is destroyed, the member's destructor stops the watcher and releases its registration, so the callback cannot run after the actor is gone:
 
 ```cpp
-// src: qb/src/qb/io/async/io.h:509 (class ScopedTimeout), :575, :587-594 (scoped_callback overloads)
+// src: qb/src/qb/io/async/io.h:583 (class ScopedTimeout), :651, :663-670 (scoped_callback overloads)
 #include <qb/actor.h>
 #include <qb/io/async.h>
 #include <chrono>
@@ -423,7 +424,7 @@ The correct primitive for "continue **after the current event handler returns**,
 Use it when a handler must do something that is unsafe inline — above all, destroy or replace the very object it is running on:
 
 ```cpp
-// src: qb/src/qb/io/async/listener.h:2218 (qb::io::async::defer), :1555 (listener::defer)
+// src: qb/src/qb/io/async/listener.h:2248 (qb::io::async::defer), :1618 (listener::defer)
 // This connection is owned by std::shared_ptr and derives from
 // std::enable_shared_from_this<Connection>.
 void on(event::disconnected const &) {
@@ -437,7 +438,7 @@ void on(event::disconnected const &) {
 }
 ```
 
-Captured state is released when the callback fires **or** when the loop is torn down (whichever comes first), so a strong (`shared_ptr`) capture keeps its target alive exactly until then, leak-free. A throwing `fn` is contained (same as `callback`). Same-thread only. In coroutine code the equivalent cooperative yield is `co_await sleep(std::chrono::milliseconds(0))`.
+Captured state is released when the callback fires **or** when the loop is torn down (whichever comes first), so a strong (`shared_ptr`) capture keeps its target alive exactly until then, leak-free. A throwing `fn` is contained and logged at WARN with its `what()`, as a callback on its timer is. Same-thread only. In coroutine code the equivalent cooperative yield is `co_await sleep(std::chrono::milliseconds(0))`.
 
 Decision table:
 
@@ -453,7 +454,7 @@ Decision table:
 - **Throwing across a `noexcept` boundary.** A throw from `push`'s OOM path or a user handler declared `noexcept` calls `std::terminate` and bypasses even `start_thread`'s catch. Keep `noexcept` code non-throwing.
 - **Throwing a non-`std::exception` type.** It is caught — the worker boundary has a `catch (...)` beside the `catch (const std::exception &)` and both publish a phase-appropriate error — but only the typed arm can log *what* was thrown, so the crash report names nothing. Throw standard exception types.
 - **Treating `push` failure as catchable.** Sending is `noexcept` and never reports a bad destination to the SENDER. A message to a dead or unknown `ActorId` is dropped — and since 3.3 reported as a dead letter by the core that received it — but nothing comes back. If delivery matters, design an explicit acknowledgement plus a timeout.
-- **Relying on a callback exception to signal anything.** `async::callback` swallows exceptions and its timer self-deletes anyway (`scoped_callback`'s does not, but it swallows them just the same). Report via an event or owned state instead.
+- **Relying on a callback exception to signal anything.** `async::callback` contains an exception on its timer -- logged, never propagated -- and its timer self-deletes anyway (`scoped_callback`'s does not, but it contains them just the same). Report via an event or owned state instead.
 - **Fire-and-forget callbacks that capture `this`.** A deferred `callback()` can run after the actor is destroyed; even calling `is_alive()` through that pointer is a use-after-free. Use an actor-scoped `spawn` with `ctx.sleep()` and a context event, or own the timer with `scoped_callback`.
 - **Reusing a `not_ok()` protocol.** `not_ok()` is irreversible and `reset()` does not clear it. To continue on the same transport, install a new protocol with `switch_protocol`.
 - **Reading `hasError()` mid-run.** It reflects the start barrier and is only meaningful after the engine has stopped. For live health, `watch()` the actors you depend on (one `DownEvent` when one is gone) and `co_await qb::ping` the ones that might be stuck — see [Supervision](#supervision).
