@@ -53,8 +53,10 @@
  * @ingroup Tests
  */
 
+#include <algorithm>
 #include <atomic>
 #include <cstdint>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -791,6 +793,307 @@ TEST(TextSessionUdp, ADatagramCarriesWholeFramesAndAnIncompleteTailIsDropped) {
     ASSERT_TRUE(pump_until([] { return udp_framing.texts.size() == 4; }, std::chrono::seconds(2)));
     EXPECT_EQ(udp_framing.texts[3], "w") << "the dropped tail 'zz' prefixed the next datagram's frame";
     EXPECT_EQ(udp_framing.reply_ports[3], peer_a.local_endpoint().port());
+    async::listener::current.clear();
+}
+
+namespace {
+
+// What the throwing server below saw: the frames handed to its handler, the reason of any end, the incomplete tails
+// reported, and the resets of its protocol.
+struct udp_throw_seen {
+    std::vector<std::string> texts;
+    std::vector<int>         reasons;
+    std::size_t              pending               = 0;
+    std::size_t              resets                = 0;
+    std::size_t              eos                   = 0;
+    std::size_t              eofs                  = 0;
+    bool                     throw_in_eof          = false;
+    bool                     throw_in_pending_read = false;
+    bool                     throw_in_eos          = false;
+};
+udp_throw_seen udp_throw;
+
+/// A line framer whose reset() is counted: what a datagram whose handler threw leaves of the protocol's state.
+template <typename Io>
+class CountedDatagramLines : public qb::io::async::AProtocol<Io> {
+public:
+    struct message {
+        std::string text;
+    };
+
+    explicit CountedDatagramLines(Io &io) noexcept
+        : qb::io::async::AProtocol<Io>(io) {}
+
+    std::size_t
+    getMessageSize() noexcept final {
+        auto      &in = this->_io.in();
+        const auto at = std::find(in.cbegin(), in.cend(), '\n');
+        return at == in.cend() ? 0u : static_cast<std::size_t>(at - in.cbegin()) + 1u;
+    }
+    void
+    onMessage(std::size_t size) final {
+        this->_io.on(message{std::string(this->_io.in().cbegin(), size - 1u)});
+    }
+    void
+    reset() noexcept final {
+        ++udp_throw.resets;
+    }
+};
+
+/// Echoes each frame to its sender; a frame "boom" makes its handler throw before it answers, a frame "quit" makes it
+/// disconnect() the server and then throw; its notifications throw when asked.
+class UdpThrowingServer : public use<UdpThrowingServer>::udp::server {
+public:
+    using Protocol = CountedDatagramLines<UdpThrowingServer>;
+    void
+    on(Protocol::message &&msg) {
+        udp_throw.texts.emplace_back(msg.text);
+        if (msg.text == "boom")
+            throw std::runtime_error("udp server: on(message) threw");
+        if (msg.text == "quit") {
+            disconnect();
+            throw std::runtime_error("udp server: on(message) threw after it disconnected the server");
+        }
+        *this << msg.text << '\n';
+    }
+    void
+    on(async::event::pending_read &&) {
+        ++udp_throw.pending;
+        if (udp_throw.throw_in_pending_read)
+            throw std::runtime_error("udp server: on(pending_read) threw");
+    }
+    void
+    on(async::event::eof &&) {
+        ++udp_throw.eofs;
+        if (udp_throw.throw_in_eof)
+            throw std::runtime_error("udp server: on(eof) threw");
+    }
+    void
+    on(async::event::eos &&) {
+        ++udp_throw.eos;
+        if (udp_throw.throw_in_eos)
+            throw std::runtime_error("udp server: on(eos) threw");
+    }
+    void
+    on(async::event::disconnected &&evt) {
+        udp_throw.reasons.push_back(evt.reason);
+    }
+};
+
+/// The loop pumped while `peer` reads a datagram back.
+std::string
+udp_reply_of(qb::io::udp::socket &peer) {
+    std::string      got;
+    char             buffer[64];
+    qb::io::endpoint from;
+    static_cast<void>(pump_until(
+        [&] {
+            const int n = peer.read(buffer, sizeof(buffer), from);
+            if (n > 0)
+                got.assign(buffer, static_cast<std::size_t>(n));
+            return !got.empty();
+        },
+        std::chrono::seconds(2)));
+    return got;
+}
+
+} // namespace
+
+/**
+ * @test A datagram whose handler throws is dropped, and the datagram server goes on serving every peer (Huly QB-1283)
+ * @brief A `udp::server` is ONE socket for every peer. Its handler's exception terminated the process under the
+ *        protocol's noexcept `onMessage()`; ended like a connection, the server would have been deaf to every peer
+ *        after one bad datagram. Now the throw is logged, the rest of THAT datagram -- its sender's -- is dropped
+ *        with the protocol's state, the server is not ended, and the next datagrams, from either peer, are served.
+ */
+TEST(TextSessionUdp, ADatagramWhoseHandlerThrowsIsDroppedAndTheServerGoesOn) {
+    async::init();
+    udp_throw = {};
+
+    UdpThrowingServer server;
+    ASSERT_EQ(server.transport().bind_v4(0, "127.0.0.1"), 0);
+    const auto to = endpoint().as_in("127.0.0.1", server.transport().local_endpoint().port());
+    server.start();
+
+    qb::io::udp::socket peer_a;
+    qb::io::udp::socket peer_b;
+    ASSERT_TRUE(peer_a.init());
+    ASSERT_TRUE(peer_b.init());
+    ASSERT_EQ(peer_a.bind_v4(0, "127.0.0.1"), 0);
+    ASSERT_EQ(peer_b.bind_v4(0, "127.0.0.1"), 0);
+    peer_a.set_nonblocking(true);
+    peer_b.set_nonblocking(true);
+
+    // Peer A: a frame whose handler throws, then one more frame in the SAME datagram -- dropped with it, not reported
+    // as an incomplete frame, the protocol the handler left part-way reset.
+    ASSERT_EQ(peer_a.write("boom\nlost\n", 10, to), 10);
+    ASSERT_TRUE(pump_until([] { return udp_throw.texts.size() == 1; }, std::chrono::seconds(2))) << "A's datagram never read";
+    EXPECT_EQ(udp_throw.resets, 1u) << "the protocol the handler left part-way was not reset";
+    EXPECT_EQ(udp_throw.pending, 0u) << "the dropped rest of the datagram was reported as an incomplete frame";
+
+    // Peer B: served, and answered.
+    ASSERT_EQ(peer_b.write("ping\n", 5, to), 5);
+    EXPECT_EQ(udp_reply_of(peer_b), "ping\n") << "the datagram server stopped serving after a handler threw";
+
+    // Peer A again: served, framed from the start of its datagram.
+    ASSERT_EQ(peer_a.write("next\n", 5, to), 5);
+    EXPECT_EQ(udp_reply_of(peer_a), "next\n");
+    EXPECT_EQ(udp_throw.texts, (std::vector<std::string>{"boom", "ping", "next"})) << "the rest of the datagram that threw was served";
+
+    // A notification that throws -- on(eof) after each datagram, on(eos) after each reply written, on(pending_read) for
+    // an incomplete tail -- does not end it either.
+    const auto eos_before  = udp_throw.eos;
+    udp_throw.throw_in_eof = true;
+    udp_throw.throw_in_eos = true;
+    ASSERT_EQ(peer_b.write("more\n", 5, to), 5);
+    EXPECT_EQ(udp_reply_of(peer_b), "more\n");
+    ASSERT_TRUE(pump_until([&] { return udp_throw.eos > eos_before; }, std::chrono::seconds(2))) << "on(eos) never came";
+    udp_throw.throw_in_eof          = false;
+    udp_throw.throw_in_eos          = false;
+    udp_throw.throw_in_pending_read = true;
+    ASSERT_EQ(peer_b.write("tail", 4, to), 4);
+    ASSERT_TRUE(pump_until([] { return udp_throw.pending == 1u; }, std::chrono::seconds(2))) << "the incomplete tail never reported";
+    udp_throw.throw_in_pending_read = false;
+    ASSERT_EQ(peer_a.write("last\n", 5, to), 5);
+    EXPECT_EQ(udp_reply_of(peer_a), "last\n") << "the datagram server stopped serving after a notification threw";
+    EXPECT_EQ(udp_throw.texts.back(), "last") << "the dropped tail prefixed the next datagram's frame";
+    EXPECT_TRUE(udp_throw.reasons.empty()) << "the datagram server was ended";
+
+    // A handler that disconnect()s the server and then throws: that end stands, with its own reason -- the throw does
+    // not turn it into one that goes on, and nothing of one that goes on runs: neither the drop of the rest of the
+    // datagram with its protocol's state, nor the on(eof) that follows a datagram served (either way the reason ends
+    // it, so the reason alone could not tell the two apart).
+    const auto resets_before = udp_throw.resets;
+    const auto eofs_before   = udp_throw.eofs;
+    ASSERT_EQ(peer_a.write("quit\n", 5, to), 5);
+    EXPECT_TRUE(pump_until([] { return !udp_throw.reasons.empty(); }, std::chrono::seconds(2)))
+        << "the server its handler disconnected went on";
+    EXPECT_EQ(udp_throw.reasons, (std::vector<int>{static_cast<int>(async::event::disconnect_reason::user_initiated)}));
+    EXPECT_EQ(udp_throw.resets, resets_before) << "the datagram was dropped as if the server its handler ended went on";
+    EXPECT_EQ(udp_throw.eofs, eofs_before) << "the server its handler ended was told on(eof), as one that goes on";
+    async::listener::current.clear();
+}
+
+namespace text_session_udp_timer_test {
+
+/// A datagram server with a housekeeping timer of its own that throws -- after ending the server, disarming its timer,
+/// or arming its watcher for 10 s itself, when asked.
+class TickingUdpServer
+    : public use<TickingUdpServer>::udp::server
+    , public use<TickingUdpServer>::timeout {
+public:
+    using Protocol = qb::protocol::text::command<TickingUdpServer>;
+
+    enum class first { throws, disconnects, disarms, arms_for_long };
+
+    first            before_it_throws = first::throws;
+    std::size_t      ticks            = 0;
+    std::vector<int> reasons;
+
+    TickingUdpServer()
+        : with_timeout(std::chrono::milliseconds(20)) {}
+
+    void
+    on(Protocol::message &&msg) {
+        *this << msg.text << Protocol::end;
+    }
+    void
+    on(async::event::timer &) {
+        ++ticks;
+        if (before_it_throws == first::disconnects)
+            disconnect(); // its own end, with its own reason
+        else if (before_it_throws == first::disarms)
+            setTimeout(qb::duration::zero());
+        else if (before_it_throws == first::arms_for_long) // its watcher, armed by the handler: not by its timeout
+            this->async::base<async::with_timeout<TickingUdpServer>, async::event::timer>::_async_event.start(10.);
+        throw std::runtime_error("udp server: its timer threw");
+    }
+    void
+    on(async::event::disconnected &&evt) {
+        reasons.push_back(evt.reason);
+    }
+};
+
+/// A bound, started server with its timer as `before_it_throws` says: its first tick waited for.
+void
+start_ticking(TickingUdpServer &server, TickingUdpServer::first before_it_throws) {
+    server.before_it_throws = before_it_throws;
+    ASSERT_EQ(server.transport().bind_v4(0, "127.0.0.1"), 0);
+    server.start();
+    ASSERT_TRUE(pump_until([&] { return server.ticks == 1u; }, std::chrono::seconds(2))) << "the server's timer never fired";
+}
+
+} // namespace text_session_udp_timer_test
+
+/**
+ * @test A datagram server whose own timer throws goes on serving, and its timer goes on (Huly QB-1283)
+ * @brief The timer of an io object is one of its handlers, and a datagram server serves every peer: the throw is
+ *        logged and the server is not ended. Its timer is armed again: the handler that threw had not -- a periodic
+ *        sweep stopped for good after one throw (review 3, m5; review 4, m6: the test stopped at the first tick).
+ */
+TEST(TextSessionUdp, ADatagramServerWhoseTimerThrowsGoesOn) {
+    using text_session_udp_timer_test::TickingUdpServer;
+    async::init();
+    TickingUdpServer server;
+    text_session_udp_timer_test::start_ticking(server, TickingUdpServer::first::throws);
+    const auto to = endpoint().as_in("127.0.0.1", server.transport().local_endpoint().port());
+
+    qb::io::udp::socket peer;
+    ASSERT_TRUE(peer.init());
+    ASSERT_EQ(peer.bind_v4(0, "127.0.0.1"), 0);
+    peer.set_nonblocking(true);
+    ASSERT_EQ(peer.write("ping\n", 5, to), 5);
+    EXPECT_EQ(udp_reply_of(peer), "ping\n") << "the datagram server whose timer threw stopped serving";
+    EXPECT_TRUE(server.reasons.empty()) << "the datagram server whose timer threw was ended";
+    EXPECT_TRUE(pump_until([&] { return server.ticks >= 2u; }, std::chrono::seconds(2))) << "the timer of the server that goes on stopped";
+    async::listener::current.clear();
+}
+
+/**
+ * @test A datagram server whose timer handler ended it, then threw, is not armed again
+ * @brief Review 4, d7: the server "goes on" only when its handler did not end it. One that disconnect()ed it ends with
+ *        that reason, disposed of at its next dispatch, and its timer is not armed again -- it fired on the ended
+ *        server, and its handler ran again, every 20 ms.
+ */
+TEST(TextSessionUdp, ADatagramServerWhoseTimerEndedItThenThrewIsNotArmedAgain) {
+    using text_session_udp_timer_test::TickingUdpServer;
+    async::init();
+    TickingUdpServer server;
+    text_session_udp_timer_test::start_ticking(server, TickingUdpServer::first::disconnects);
+    EXPECT_TRUE(pump_until([&] { return !server.reasons.empty(); }, std::chrono::seconds(2))) << "the server its handler ended went on";
+    EXPECT_EQ(server.reasons, (std::vector<int>{static_cast<int>(async::event::disconnect_reason::user_initiated)}));
+    EXPECT_FALSE(pump_until([&] { return server.ticks >= 2u; }, std::chrono::milliseconds(200)))
+        << "the timer of the ended server was armed again";
+    async::listener::current.clear();
+}
+
+/**
+ * @test A datagram server whose timer handler disarmed it, then threw, is not armed again
+ * @brief Review 4, m6: the re-arm's `_timeout > 0` had no witness. A timeout of zero is "no timer" (setTimeout()):
+ *        armed with it, the timer fired at once, every pass.
+ */
+TEST(TextSessionUdp, ADatagramServerWhoseTimerHandlerDisarmedItIsNotArmedAgain) {
+    using text_session_udp_timer_test::TickingUdpServer;
+    async::init();
+    TickingUdpServer server;
+    text_session_udp_timer_test::start_ticking(server, TickingUdpServer::first::disarms);
+    EXPECT_FALSE(pump_until([&] { return server.ticks >= 2u; }, std::chrono::milliseconds(200))) << "a disarmed timer was armed again";
+    EXPECT_TRUE(server.reasons.empty());
+    async::listener::current.clear();
+}
+
+/**
+ * @test A datagram server whose timer handler armed its watcher itself, then threw, keeps what the handler armed
+ * @brief Review 4, m6: the re-arm's "the handler did not re-arm it" had no witness: armed again with its timeout over
+ *        the handler's own arming, the timer fired after 20 ms instead of 10 s.
+ */
+TEST(TextSessionUdp, ADatagramServerWhoseTimerHandlerArmedItKeepsThatArming) {
+    using text_session_udp_timer_test::TickingUdpServer;
+    async::init();
+    TickingUdpServer server;
+    text_session_udp_timer_test::start_ticking(server, TickingUdpServer::first::arms_for_long);
+    EXPECT_FALSE(pump_until([&] { return server.ticks >= 2u; }, std::chrono::milliseconds(200)))
+        << "the timer the handler armed for 10 s was armed again with its timeout";
     async::listener::current.clear();
 }
 
