@@ -465,8 +465,12 @@ Inherit a CRTP helper to get a transport, in/out buffers, and protocol wiring. D
   datagram is one expression or one named builder. `publish` unqualified is the async base's in `udp::server` and
   `udp::client`; in a class of your own over an async base and `transport::udp` -- both declare the name: it is
   ambiguous there -- write `using qb::io::async::io<Mine>::publish;` (or `output<Mine>`), or publish with `*this <<
-  a`. The transport's is spelled `transport::udp::publish(data, size)`; `publish(<pointer to char>, <integer>)` is
-  refused at compile time, never taken for two operands -- write `publish() << text << number`. A publish expression
+  a`. The transport's is spelled `qb::io::transport::udp::publish(data, size)` -- in full: `transport` alone names the
+  class's member function --; `publish(<pointer to char>, <integer>)` is refused at compile time, never taken for two
+  operands -- write `publish() << text << number` --, where the integer is no character type nor `bool`: a text and a
+  character, or a flag (`publish("PONG", Protocol::end)`, `publish(name.c_str(), '\n')`, `publish("on=", true)`), are
+  two operands, as on a stream object (`signed char` / `unsigned char`, the `int8_t` / `uint8_t` lengths, are
+  integers). A publish expression
   must not contain a `co_await`, nor an operand
   that runs the loop (a nested `run()`, qbm-redis's `Redis::await()`): its datagram may be split where the loop ran --
   the head leaves alone --, and a coroutine frame destroyed at that suspension ends it as a normal one, the head
@@ -482,9 +486,11 @@ Inherit a CRTP helper to get a transport, in/out buffers, and protocol wiring. D
   operands after a refusal or a throw in it refused; the datagrams before it leave (the cap also ends the object,
   `buffer_overflow`, whichever operand met it); the loop is asked for what an expression took and is still queued,
   never for a datagram it cut nor for an empty queue (no `eos` for them) nor of an object that is ending.
-  `publish_to()`, `transport::udp::publish(data, size)` and a raw `out()` build ask nothing of an async object's loop:
+  `publish_to()`, the transport's `publish(data, size)` and a raw `out()` build ask nothing of an async object's loop:
   what a HANDLER queues through them leaves with the write half of its dispatch -- every datagram, one a pass --, and
-  outside the dispatch of a message `ready_to_write()` after them sends what they queued. `operator<<` and `publish()`
+  outside the dispatch of a message `ready_to_write()` after them sends what they queued (a STREAM object's raw
+  `out()` build is the same: its handler's dispatch writes it, and watches writability for what the socket did not
+  take; anywhere else, `ready_to_write()`). `operator<<` and `publish()`
   of a datagram object
   return that datagram as it is built, no longer the object: `auto &&r` and `auto r` hold it by name as `publish()`
   returns it, `const auto &r` too (no `<<`, its end delayed to that scope's end), `auto &r` does not compile, and past a
@@ -498,7 +504,10 @@ Inherit a CRTP helper to get a transport, in/out buffers, and protocol wiring. D
   pipe elsewhere (C2665, `std::to_string`); a NON-const operand first is ambiguous, as on a stream object, and anywhere
   else the builder's or the pipe's own `<<` binds it better than the template's `T const &` and the pipe's generic
   put fails (`std::to_string`, on g++, clang, MSVC and clang-cl alike); give T a `qb::allocator::pipe<char>::put<T>`
-  specialization instead (qb's own hook, `qb::json`'s: every position, every compiler) or format it first. A
+  specialization instead (qb's own hook, `qb::json`'s: every position, every compiler) or format it first. That put
+  must not TOUCH the object it is put into -- no publish to it, no `publish_to()`, no other destination, no `write()`:
+  the datagram's record is half-written while a put runs (a build without NDEBUG asserts it when the put returns; in a
+  release build the misuse is undefined behaviour). An operand's EVALUATION may: it runs before the append. A
   derived class's `operator<<` that forwards to the base's publishes a datagram an operand. Through the raw transport
   (`out() << x`) a datagram is what is appended between two seals -- a write, a read that delivers, another
   destination, a `publish_to()` that queues, `close()` --, and on an async object the next publish expression, its end

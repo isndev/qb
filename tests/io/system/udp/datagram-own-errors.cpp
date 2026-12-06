@@ -56,7 +56,10 @@
  *     `publish(data, size)`, a raw `out()` build -- had the first written and the others left with no asker, until the
  *     object's next read; an operand whose put threw after its expression had taken one had the loop asked for a
  *     datagram the expression never kept; and the debug check of a correct expression stopped a program whose
- *     translation units disagree on NDEBUG.
+ *     translation units disagree on NDEBUG;
+ *   - and an operand whose PUT touched the object it was put into -- a publish to it, another destination -- had the
+ *     record's sizes written where no record was (3.3 and before the same): a build without NDEBUG now stops there, and
+ *     the texts say what a put must not do.
  *
  * Each case is red on the tree before the fix, at its own assertion, or held by a mutant of the fix -- on the platforms
  * its comment names: a connected socket's empty destination is Linux's and macOS's (both measured -- Winsock sent it
@@ -136,6 +139,10 @@
 //                            passes, what a handler queued (rounds 14, 15)
 #ifndef QB_DATAGRAM_CASES
 #error "QB_DATAGRAM_CASES=<1|2|3> names the part of this file's cases a binary registers (tests/io/system/CMakeLists.txt)"
+#endif
+// Any other value compiles the fixtures and no case: a binary of no case, which gtest answers 0 for (round 16).
+#if QB_DATAGRAM_CASES < 1 || QB_DATAGRAM_CASES > 3
+#error "QB_DATAGRAM_CASES is 1, 2 or 3: another value registers no case of this file, and a binary of no case passes"
 #endif
 
 using namespace std::chrono_literals;
@@ -569,6 +576,27 @@ public:
         ++disconnected_events;
     }
 };
+
+/// An operand whose PUT -- its `qb::allocator::pipe<char>::put<T>`, the hook the texts name for a type of an
+/// application's own -- publishes "p" to a transport, then writes "x": to ANOTHER object, which a put may do; or to the
+/// very object it is being put into, which it must not (round 16; review 14, d7).
+struct PublishesFromItsPut {
+    qb::io::transport::udp *transport;
+    qb::io::endpoint        to;
+};
+
+} // namespace datagram_own_errors_test
+
+namespace qb::allocator {
+template <>
+pipe<char> &
+pipe<char>::put<datagram_own_errors_test::PublishesFromItsPut>(const datagram_own_errors_test::PublishesFromItsPut &operand) {
+    static_cast<void>(operand.transport->publish_to(operand.to, "p", 1));
+    return put(std::string_view("x"));
+}
+} // namespace qb::allocator
+
+namespace datagram_own_errors_test {
 
 #ifdef _WIN32
 /// Turns the port-unreachable report back on, as a socket made outside `udp::socket` has it.
@@ -2256,8 +2284,11 @@ every_datagram_a_handler_queued_leaves(Server &server, qb::io::transport::udp &p
 /// (`LeavesAtTheReadsEnd`) -- before the dispatch's write half. That half writes the first datagram, as it did, and
 /// watches NOTHING for the others: nothing is asked of an object that is ending (round 13's rule; mutant U184: the
 /// write half watches writability all the same). The end's event comes, the object ends, and what stayed queued leaves
-/// when it is started again. A pin: green on round 14, which watched nothing there at all. `server` is started on the
-/// IPv4 loopback; `peer` sends a datagram and reads.
+/// when it is started again. A pin: green on round 14, which watched nothing there at all -- and a pin of the watcher's
+/// MASK, no witness of harm (round 16; review 14, d3): `io<>` modifies its watcher in place, so a watch made there
+/// drops nothing -- the event the `disconnect()` fed stays pending, and the object ends in the same pass either way.
+/// What the condition saves is a change of the mask for a write that is never made. `server` is started on the IPv4
+/// loopback; `peer` sends a datagram and reads.
 inline void
 an_object_ended_before_its_write_half_is_asked_nothing(LeavesAtTheReadsEnd &server, qb::io::transport::udp &peer) {
     const auto server_at = qb::io::endpoint().as_in("127.0.0.1", server.transport().local_endpoint().port());
@@ -2327,12 +2358,13 @@ a_raw_build_something_else_sealed_waits_until_asked(Object &object, qb::io::tran
 /// whose translation units disagree on NDEBUG the linker keeps ONE destructor, and it may be a Release unit's, which
 /// forgets nothing: every expression a Debug unit's constructor kept then leaves its entry, sixteen of them from one
 /// call site fill the table with one address, and the seventeenth -- not kept -- was read against the sixteenth's pass:
-/// a correct program stopped (that mixed link is the round's script witness: exc/r15/mixed_ndebug). Here, in ONE build:
-/// builders made one after the other at ONE address and never ended -- each new over the one before, a test's doing --,
-/// each in a pass of its own. The construction drops what the table holds of its address, so no check ever reads
-/// another builder's pass (mutant U190, a construction that drops nothing: a build without NDEBUG stops at the
-/// seventeenth; red on round 14 the same way). A release build keeps nothing: a pin there. What each builder took is
-/// complete at the next seal, and leaves. `writer` is started, its destination `peer`.
+/// a correct program stopped (witnessed by such a program, built outside this suite: two translation units, the one
+/// compiled with NDEBUG first in the link). Here, in ONE build: builders made one after the other at ONE address and
+/// never ended -- each new over the one before, a test's doing --, each in a pass of its own. The construction drops
+/// what the table holds of its address, and since round 16 a builder reads the table only when its OWN constructor kept
+/// it there (review 14, m2): no check ever reads another builder's pass (red on round 14, which stopped at the
+/// seventeenth). A pin in every build since round 16 -- the drop's own witness is the death test below. What each
+/// builder took is complete at the next seal, and leaves. `writer` is started, its destination `peer`.
 inline void
 a_builder_made_where_one_never_ended_is_held_to_its_own_pass(OutputOnly &writer, qb::io::transport::udp &peer) {
     using base      = qb::io::async::output<OutputOnly>;
@@ -2357,6 +2389,77 @@ a_builder_made_where_one_never_ended_is_held_to_its_own_pass(OutputOnly &writer,
     EXPECT_EQ(writer.dropped_writes(), 0u);
     EXPECT_EQ(writer.disconnected_events, 0u);
 }
+
+/// Round 16 (review 14, m2): what the construction's drop is FOR, now that a builder reads the table only when its own
+/// constructor kept it there. Twenty builders made at ONE address and never ended, each in a pass of its own -- what a
+/// program that mixes NDEBUG leaves --: without the drop their entries fill the table, sixteen of one address, and a
+/// builder made afterwards at ANOTHER address finds it full, is not kept, and is not checked. That one is held across a
+/// pass of the loop -- what the texts forbid --: in a build without NDEBUG its check, at "b", stops the program (a
+/// death test there; mutant U190, a construction that drops nothing: nothing stops). In a release build the pass writes
+/// a datagram -- a `write()` seals: "a" is complete --, and "b" is a datagram of its own: twenty-two leave, in order.
+/// `writer` is started, its destination `peer`.
+inline void
+a_builder_held_across_a_pass_where_others_never_ended_is_held_to_its_expression(OutputOnly &writer, qb::io::transport::udp &peer) {
+    using base      = qb::io::async::output<OutputOnly>;
+    using builder_t = decltype(static_cast<base &>(writer).publish());
+    ASSERT_TRUE(pump_until([&] { return !writer.is_writing(); }, 2000ms)) << "the writer watches writability with nothing queued";
+    struct slot {
+        alignas(builder_t) unsigned char octets[sizeof(builder_t)];
+    };
+    slot                     storage[2];
+    std::vector<std::string> sent;
+    for (int i = 0; i < 20; ++i) {
+        auto *abandoned = ::new (static_cast<void *>(storage[0].octets)) auto(static_cast<base &>(writer).publish());
+        *abandoned << std::to_string(i);
+        sent.push_back(std::to_string(i));
+        qb::io::async::run(EVRUN_NOWAIT); // and never ended: its storage is the next builder's
+    }
+    auto *held = ::new (static_cast<void *>(storage[1].octets)) auto(static_cast<base &>(writer).publish());
+    *held << std::string_view("a");
+    qb::io::async::run(EVRUN_NOWAIT); // a pass of the loop with `held` alive
+    *held << std::string_view("b");
+    std::destroy_at(held);
+    sent.emplace_back("a");
+    sent.emplace_back("b");
+    drains_to(writer, peer, sent, "a builder held across a pass where twenty others never ended");
+    EXPECT_EQ(writer.disconnected_events, 0u);
+}
+
+/// What an operand's PUT may do (round 16; review 14, d7): publish to ANOTHER object. `writer << "a" << operand`, whose
+/// put publishes "p" to `other` and writes "x": "ax" is the writer's one datagram, and "p" waits on `other` until it is
+/// asked for -- `publish_to()` asks nothing. A pin in every build. `writer` is started, its destination `peer`.
+inline void
+a_put_that_publishes_to_another_object_leaves_both_datagrams(OutputOnly &writer, qb::io::transport::udp &peer) {
+    OutputOnly other;
+    ASSERT_TRUE(other.transport().init());
+    other.start();
+    other.setDestination(loopback_of(peer));
+    ASSERT_TRUE(pump_until([&] { return !writer.is_writing() && !other.is_writing(); }, 2000ms))
+        << "an object watches writability with nothing queued";
+    writer << std::string_view("a") << PublishesFromItsPut{&other, loopback_of(peer)};
+    EXPECT_EQ(writer.pendingWrite(), queued_size_of(2)) << "the operand's put did not go into its expression's one datagram";
+    EXPECT_EQ(other.pendingWrite(), queued_size_of(1)) << "what the put published to the other object is not queued there";
+    drains_to(writer, peer, {"ax"}, "an expression whose operand's put published to another object");
+    EXPECT_FALSE(other.is_writing()) << "publish_to() from a put asked writability of the other object";
+    other.ready_to_write();
+    drains_to(other, peer, {"p"}, "what the put published to the other object");
+    EXPECT_EQ(writer.disconnected_events + other.disconnected_events, 0u);
+}
+
+/// What it must NOT do: touch the object it is put into. `writer << operand`, whose put publishes to `writer` itself:
+/// the transport's append has released the record's padding and not yet written its sizes, the publish seals the
+/// datagram under construction and queues behind it, and the append then looked for its record at `begin() +
+/// kNoPendingMessage`: the sizes written where no record is, on 3.3 and before the same. A build without NDEBUG stops
+/// the program when the put returns (the death test's body; mutant U196, the assert gone). Never run in a release
+/// build, where the misuse is undefined behaviour and the texts say so.
+inline void
+a_put_that_publishes_to_its_own_object(OutputOnly &writer, qb::io::transport::udp &peer) {
+    writer << PublishesFromItsPut{&writer, loopback_of(peer)};
+}
+
+/// What the transport's append prints, in a build without NDEBUG, when an operand's put touched the datagram it was put
+/// into (round 16): the death test's pattern, plain words.
+inline constexpr char const *kPutTouchedItsDatagram = "put touched the datagram it is put into"; // `inline`: a part's cases may not name it
 
 #if defined(__linux__) && defined(QB_ENABLE_UDS) && QB__HAS_UDS
 /// Bound AF_UNIX sockets that ask a server for 4 KiB answers ("big") and never read them: what they hold stays charged
@@ -6482,8 +6585,10 @@ TEST(UdpDatagramOwnErrors, AServerEndedBeforeItsWriteHalfIsAskedNothingForWhatIt
 #if defined(__linux__) && defined(QB_ENABLE_UDS) && QB__HAS_UDS
 // m2: what the write half of a dispatch leaves for its BUDGET, behind a head named to an AF_UNIX destination, has its
 // pass asked of the loop, as before -- never a writability beside it (a pin, green on round 14; mutant U185: the write
-// half watches writability for a head that has its pass). The socket reads WRITABLE here, where a writability watched
-// would come: the peer is connected to the server, which lifts its queue's limit, and has read what the pass wrote.
+// half watches writability for a head that has its pass -- a pin of the watcher's mask, as the case above: a head kept
+// for a would-block has writability watched for it by that path itself). The socket reads WRITABLE here, where a
+// writability watched would come: the peer is connected to the server, which lifts its queue's limit, and has read
+// what the pass wrote.
 // "burst" queues 70 datagrams: the dispatch's pass writes 64, and the six others leave at the pass asked.
 TEST(UdpDatagramOwnErrors, WhatAnAfUnixServersWriteHalfLeavesForItsBudgetHasItsPassAsked) {
     unix_path server_path{"half-srv"}, next_path{"half-next"};
@@ -6570,9 +6675,37 @@ TEST(UdpDatagramOwnErrors, ARawBuildSomethingElseSealedWaitsOnAWriteOnlyObjectUn
 
 // m4: a builder made where one never ended -- what a program that mixes NDEBUG leaves in the table of passes, its
 // Release destructor kept by the linker -- is held to its OWN pass: in a build without NDEBUG round 14 stopped a
-// correct program at the seventeenth (red there; mutant U190); a pin in a release build.
+// correct program at the seventeenth (red there); a pin in every build since round 16, whose builders read the table
+// only when their own constructor kept them there.
 TEST(UdpDatagramOwnErrors, AWriteOnlyObjectsBuilderMadeWhereOneNeverEndedIsHeldToItsOwnPass) {
     on_a_write_only_object(a_builder_made_where_one_never_ended_is_held_to_its_own_pass);
+}
+
+// ---- review 14: what the construction's drop is for; an operand's put that touches its own object (round 16) -------
+
+// m2: a builder held across a pass after twenty others never ended at ONE address is still held to its expression --
+// the construction drops what the table holds of its address, or those twenty fill it and nothing is checked any more:
+// in a build without NDEBUG the program stops (mutant U190, a construction that drops nothing: it does not die).
+TEST(UdpDatagramOwnErrorsDeathTest, AWriteOnlyObjectsBuilderHeldAcrossAPassWhereOthersNeverEndedIsHeldToItsExpression) {
+    GTEST_FLAG_SET(death_test_style, "threadsafe");
+#ifndef NDEBUG
+    qb::io::test::drain_log_writer_before_fork(); // a --gtest_repeat pass follows this binary's logging cases (Huly QB-1206)
+#endif
+    EXPECT_DEBUG_DEATH(on_a_write_only_object(a_builder_held_across_a_pass_where_others_never_ended_is_held_to_its_expression),
+                       kHeldAcrossAPass);
+}
+
+// d7: an operand's PUT may publish to another object -- both datagrams whole, in every build --, and must not touch the
+// object it is put into: a build without NDEBUG stops the program when such a put returns (round 15 and develop wrote
+// the record's sizes where no record is: red there in a build without NDEBUG, which does not die on the assert; mutant
+// U196, the assert gone). A release build compiles no check and the misuse is undefined there: it is not run.
+TEST(UdpDatagramOwnErrorsDeathTest, AnOperandsPutThatTouchesItsOwnObjectStopsABuildWithoutNdebug) {
+    on_a_write_only_object(a_put_that_publishes_to_another_object_leaves_both_datagrams);
+#ifndef NDEBUG
+    GTEST_FLAG_SET(death_test_style, "threadsafe");
+    qb::io::test::drain_log_writer_before_fork(); // a --gtest_repeat pass follows this binary's logging cases (Huly QB-1206)
+    EXPECT_DEATH(on_a_write_only_object(a_put_that_publishes_to_its_own_object), kPutTouchedItsDatagram);
+#endif
 }
 
 // m2: on an object that reads, the destination after a suspension is the sender of the LAST datagram read -- every read

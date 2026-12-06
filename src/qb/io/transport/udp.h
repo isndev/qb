@@ -26,6 +26,7 @@
 #ifndef QB_IO_TRANSPORT_UDP_H_
 #define QB_IO_TRANSPORT_UDP_H_
 #include <array>
+#include <cassert>
 #include <cerrno>
 #include <cstdint>
 #include <cstring>
@@ -65,6 +66,15 @@ namespace qb::io::transport {
  * last seal is removed, and every later append to it is refused (`EMSGSIZE`) until the next seal. The datagrams queued
  * before it are left as they were. Through this transport alone (`out() << x`, no async object) the caller's `write()`
  * is the boundary; on an async object a raw `out()` build is sealed by its next publish expression.
+ *
+ * An operand's PUT -- what writes it into the queue: the pipe's `put`, or a `qb::allocator::pipe<char>::put<T>` of an
+ * application's own -- must not touch the transport it is put into, nor the async object over it: no publish to it, no
+ * `publish_to()`, no other destination, no `write()`, no `close()` (Huly QB-1284, round 16). While the put runs the
+ * record has no padding and its sizes are not written yet: a seal made there leaves the append to write them where no
+ * record is, and a `write()` sends a record that describes no datagram -- on 3.3 and before the same. An operand's
+ * EVALUATION may do all of that (it runs before the append: the seal completes what the expression took). A build
+ * without NDEBUG asserts the rule when the put returns; a release build checks nothing -- a check there costs every
+ * append two to eight instructions, counted --, and the misuse is undefined behaviour.
  */
 class udp : public stream<io::udp::socket> {
     using base_t = stream<io::udp::socket>;
@@ -215,6 +225,11 @@ public:
          *         the same, and the exception is rethrown as it came, the system error untouched. The datagrams
          *         queued before it are left as they were; a refused or thrown FIRST append leaves no record at all,
          *         never an empty datagram to send (Huly QB-304).
+         * @pre The operand's put does not touch this transport's datagram (the class's doc): it runs between the
+         *      release of the record's padding and the writing of its sizes. A put that publishes to the same object,
+         *      changes its destination or calls its `write()` seals or retires the record there, and the sizes below
+         *      were written at `begin() + kNoPendingMessage` (round 16: on develop too). Asserted after the put in a
+         *      build without NDEBUG; a release build compiles no check.
          */
         template <typename T>
         [[nodiscard]] appended
@@ -241,6 +256,8 @@ public:
                 m.storage_size            = message_storage_size(0);
             }
 
+            [[maybe_unused]] const auto place = proxy._last_pushed_offset; // what the put below must leave as it is
+
             auto      *p                = reinterpret_cast<udp::pushed_message *>(out_buffer.begin() + proxy._last_pushed_offset);
             const auto previous_payload = p->size;
             const auto previous_padding = p->storage_size - sizeof(pushed_message) - previous_payload;
@@ -249,6 +266,10 @@ public:
 
             const auto start_size = out_buffer.size();
             out_buffer << std::forward<T>(data);
+            // The put must not have touched the datagram it was put into (the precondition): its record is where it
+            // was, and still the one under construction.
+            assert(proxy._last_pushed_offset == place && proxy.datagram_begun()
+                   && "an operand's put touched the datagram it is put into: a publish to its own object, another destination, a write()");
             const auto added       = static_cast<std::size_t>(out_buffer.size() - start_size);
             const auto new_payload = previous_payload + added;
             const auto new_padding = message_padding_size(new_payload);
@@ -1061,7 +1082,9 @@ public:
      *          a datagram of its own -- one datagram a call --, never appended to the one being built. On an async
      *          object it asks nothing of the object's loop, as `publish_to()` does. In a class that brings its async
      *          base's `publish` into its scope -- `async::udp::server` and `client` do (round 15) -- this one is
-     *          spelled `transport::udp::publish(data, size)`: unqualified, the pair is refused at compile time.
+     *          spelled `qb::io::transport::udp::publish(data, size)`, in full -- `transport` alone names the member
+     *          function of such a class, not this namespace (round 16) --: unqualified, the pair is refused at compile
+     *          time.
      */
     char *
     publish(char const *data, std::size_t size) noexcept {
@@ -1086,7 +1109,7 @@ public:
      *       another object's handler, an object that only writes -- call `ready_to_write()` after it: an expression
      *       after it asks for what it takes itself, and for nothing when the transport refuses it whole or an operand
      *       throws (round 14). On `async::udp::server` / `client` the name `publish` is the async base's: this member's
-     *       sibling is spelled `transport::udp::publish(data, size)` there.
+     *       sibling is spelled `qb::io::transport::udp::publish(data, size)` there.
      */
     char *
     publish_to(udp::identity const &to, char const *data, std::size_t size) noexcept {

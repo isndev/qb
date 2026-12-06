@@ -91,6 +91,8 @@ qb_add_test(MODULE qb-io TIER system NAME tls-worker-deadline SOURCES tls/tls-wo
 qb_add_test(MODULE qb-io TIER system NAME text-session-loopback SOURCES session/text-session-loopback.cpp DEPENDS ${PROJECT_NAME} REQUIRES network)
 qb_add_test(MODULE qb-io TIER system NAME session-json          SOURCES session/session-json.cpp          DEPENDS ${PROJECT_NAME} REQUIRES network)
 qb_add_test(MODULE qb-io TIER system NAME read-suspension       SOURCES session/read-suspension.cpp       DEPENDS ${PROJECT_NAME} REQUIRES network)
+# Huly QB-1284, round 16: output a write pass leaves queued is watched for on a stream transport too -- a handler's raw out() build past the socket's send buffer arrives whole, the peer only reading (over TCP, and over TLS as pins).
+qb_add_test(MODULE qb-io TIER system NAME raw-output-drains     SOURCES session/raw-output-drains.cpp     DEPENDS ${PROJECT_NAME} REQUIRES network)
 qb_add_test(MODULE qb-io TIER system NAME text-protocol-roundtrip SOURCES session/text-protocol-roundtrip.cpp DEPENDS ${PROJECT_NAME} REQUIRES network)
 qb_add_test(MODULE qb-io TIER system NAME varint-netstring-roundtrip SOURCES session/varint-netstring-roundtrip.cpp DEPENDS ${PROJECT_NAME} REQUIRES network) # Huly QB-80
 # --- io (blocking + async file ops, the logger at a fork's exit) / quic (native + loopback handshake) ---
@@ -171,6 +173,7 @@ if (QB_HAS_SSL)
                 qb-io-test-system-secure-transport-loopback
                 qb-io-test-system-tls-text-roundtrip
                 qb-io-test-system-read-suspension
+                qb-io-test-system-raw-output-drains
                 qb-io-test-system-tls-peer-verification
                 qb-io-test-system-tls-starttls-upgrade
                 qb-io-test-system-session-json

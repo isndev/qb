@@ -13,11 +13,17 @@
  *
  * The transport's `publish(data, size)` is then hidden there. Called unqualified, the pair would be a datagram of two
  * operands -- `publish("abc", 3)` the four octets "abc3" --: a datagram component's `publish()` refuses a pointer to
- * `char` and an integer at compile time, and the transport's is spelled `transport::udp::publish(data, size)`.
+ * `char` and an integer at compile time, and the transport's is spelled `qb::io::transport::udp::publish(data, size)`
+ * -- in full: `transport` alone names the member function every async class has (round 16; review 14, d1).
  *
- * This file is a BUILD witness first: on the tree before the round it does not compile (the ambiguous lookups, at the
- * lines of the classes' members), and without the refusal its `static_assert`s fail. Its cases run each spelling, and
- * read the one datagram each must be.
+ * A CHARACTER or a `bool` is no count of octets (round 16; review 14, m1): round 15 refused every integral type, so
+ * `publish("PONG", Protocol::end)` -- the end byte of qb's own line protocols is a `char` --, `publish(text.c_str(),
+ * '\n')` and `publish("on=", true)` selected the deleted overload on a datagram object, where a stream object compiles
+ * the same line. They are two operands again; `signed char` and `unsigned char` -- `int8_t`, `uint8_t` -- stay counts.
+ *
+ * This file is a BUILD witness first: on the tree before round 15 it does not compile (the ambiguous lookups, at the
+ * lines of the classes' members), without the refusal its `static_assert`s fail, and on round 15 the lines that pass a
+ * character or a `bool` do not compile. Its cases run each spelling, and read the one datagram each must be.
  *
  * @author qb - C++ Actor Framework
  * @copyright Copyright (c) 2011-2026 qb - isndev (cpp.actor)
@@ -37,6 +43,7 @@
 
 #include <chrono>
 #include <cstddef>
+#include <cstdint>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -49,6 +56,7 @@
 #include <qb/io/async/tcp/client.h>
 #include <qb/io/async/udp/client.h>
 #include <qb/io/async/udp/server.h>
+#include <qb/io/protocol/text.h>
 #include <qb/io/system/sys__socket.h>
 #include <qb/io/transport/tcp.h>
 #include <qb/io/transport/udp.h>
@@ -81,8 +89,8 @@ public:
     reset() noexcept final {}
 };
 
-/// As the texts write it: an `async::udp::server` whose own members publish through every spelling they give -- seven
-/// statements, seven datagrams.
+/// As the texts write it: an `async::udp::server` whose own members publish through every spelling they give -- nine
+/// statements, nine datagrams.
 class Server : public qb::io::async::udp::server<Server> {
 public:
     using Protocol = WholeDatagram<Server>;
@@ -108,7 +116,10 @@ public:
             static_cast<void>(datagram);
         } // "i"
         *this << std::string_view("j") << std::string_view("k"); // "jk"
-        // The transport's, named: `size` octets at `data`, a datagram of its own. It asks nothing of the loop.
+        // A text and a CHARACTER, a text and a `bool`: two operands, as on a stream object (round 16: refused).
+        publish("no", '!');   // "no!"
+        publish("on=", true); // "on=1"
+        // The transport's, named IN FULL: `size` octets at `data`, a datagram of its own. It asks nothing of the loop.
         static_cast<void>(qb::io::transport::udp::publish("lmn", 2)); // "lm"
         this->ready_to_write();
     }
@@ -126,8 +137,28 @@ public:
     spell_every_text() {
         publish(std::string_view("a"), std::string_view("b")) << std::string_view("c"); // "abc"
         publish() << std::string_view("d");                                             // "d"
+        publish("no", '!');                                                             // "no!"
+        static_cast<void>(qb::io::transport::udp::publish("xyz", 2));                   // "xy": the transport's, in full
         auto &&datagram = publish();
         datagram << std::string_view("e") << std::string_view("f"); // "ef", at the end of this member
+    }
+};
+
+/// A server of LINES (`qb::protocol::text::command`, whose `end` is a `char`): review 14's own line, `publish("PONG",
+/// Protocol::end)`, in a member -- one datagram, the text and its end byte.
+class Lines : public qb::io::async::udp::server<Lines> {
+public:
+    using Protocol = qb::protocol::text::command<Lines>;
+
+    void
+    on(Protocol::message &&) {}
+
+    void
+    spell_every_text() {
+        publish("PONG", Protocol::end);       // "PONG\n"
+        *this << "PING" << Protocol::end;     // "PING\n": what the same line spells through `<<`
+        const std::string text("line");       // ... and a text with a separator
+        publish(text.c_str(), Protocol::end); // "line\n"
     }
 };
 
@@ -150,6 +181,8 @@ public:
     spell_every_text() {
         publish(std::string_view("a"), std::string_view("b")) << std::string_view("c"); // "abc"
         publish() << std::string_view("d");                                             // "d"
+        publish("on=", false);                                                          // "on=0"
+        static_cast<void>(qb::io::transport::udp::publish("xyz", 2));                   // "xy": the transport's, in full
         auto &&datagram = publish();
         datagram << std::string_view("e") << std::string_view("f"); // "ef", at the end of this member
     }
@@ -207,11 +240,38 @@ static_assert(!publishes<Server, char const *const &, int const &>); // ... two 
 static_assert(!publishes<Server, char *, int>);                      // a pointer to char that is not const
 static_assert(!publishes<Server, char (&)[8], unsigned int>);        // a buffer and its length
 static_assert(!publishes<Server, char const *, unsigned char>);      // a length of one octet
-static_assert(!publishes<Server, char const *, octets_t>);           // an unscoped enumeration
+static_assert(!publishes<Server, char const *, signed char>);        // ... signed
+static_assert(!publishes<Server, char const *, std::uint8_t>);       // ... as the fixed-width types spell them
+static_assert(!publishes<Server, char const *, std::int8_t>);
+static_assert(!publishes<Server, char const *, short>);
+static_assert(!publishes<Server, char const *, long long>);
+static_assert(!publishes<Server, char const *, octets_t>); // an unscoped enumeration
 static_assert(!publishes<Client, char const (&)[4], int>);
 static_assert(!publishes<Client, char const *, std::size_t>);
+static_assert(!publishes<Client, char const *, std::uint8_t>);
 static_assert(!publishes<OwnWriter, char const (&)[4], int>);
 static_assert(!publishes<OwnWriter, char const *, std::size_t>);
+static_assert(!publishes<OwnWriter, char const *, std::int8_t>);
+
+// A CHARACTER or a `bool` is no count of octets (round 16; review 14, m1): a text and its protocol's end byte, a text
+// and a separator, a text and a flag are two OPERANDS -- on a datagram object as on a stream's, which compiled the same
+// line all along (round 15 refused the three: mutant U193, a count that is any integral type).
+static_assert(publishes<Server, char const (&)[5], char const &>); // publish("PONG", Protocol::end)
+static_assert(publishes<Server, char const *, char>);              // publish(text.c_str(), '\n')
+static_assert(publishes<Server, char const (&)[4], bool>);         // publish("on=", true)
+static_assert(publishes<Server, char *, char>);                    // a buffer and a character
+static_assert(publishes<Server, char const *, wchar_t>);           // the other character types read as none either
+static_assert(publishes<Server, char const *, char8_t>);
+static_assert(publishes<Server, char const *, char16_t>);
+static_assert(publishes<Server, char const *, char32_t>);
+static_assert(publishes<Client, char const (&)[5], char const &>);
+static_assert(publishes<Client, char const *, char>);
+static_assert(publishes<Client, char const (&)[4], bool>);
+static_assert(publishes<OwnWriter, char const (&)[5], char const &>);
+static_assert(publishes<OwnWriter, char const *, char>);
+static_assert(publishes<OwnWriter, char const (&)[4], bool>);
+static_assert(publishes<Lines, char const (&)[5], decltype((Lines::Protocol::end))>); // the line itself, with the protocol's own member
+static_assert(publishes<qb::io::async::io<Server>, char const (&)[5], char const &>); // ... and through the async base named
 // ... and through the async base named, which compiled the pair as two operands until round 15.
 static_assert(!publishes<qb::io::async::io<Server>, char const (&)[4], int>);
 static_assert(!publishes<qb::io::async::output<Unspelled>, char const *, std::size_t>);
@@ -226,9 +286,10 @@ static_assert(!publishes<Unspelled>);
 static_assert(!publishes<Unspelled, std::string_view>);
 static_assert(!publishes<Unspelled, char const *, std::size_t>);
 
-// A stream object publishes a pointer to `char` and an integer as it did: two operands.
+// A stream object publishes a pointer to `char` and an integer as it did: two operands -- and a text and a character.
 static_assert(publishes<Stream, char const (&)[4], int>);
 static_assert(publishes<Stream, char const *, std::size_t>);
+static_assert(publishes<Stream, char const (&)[5], char const &>);
 
 /// The loop, run until `done()` or the budget.
 template <typename Done>
@@ -288,7 +349,24 @@ TEST(UdpDatagramSpellings, AServersOwnMembersPublishThroughEverySpellingTheTexts
         Server server;
         ASSERT_EQ(server.transport().bind_v4(0, "127.0.0.1"), 0);
         server.start();
-        each_spelling_is_one_datagram(server, peer, {"abc", "de", "fg", "h", "i", "jk", "lm"});
+        each_spelling_is_one_datagram(server, peer, {"abc", "de", "fg", "h", "i", "jk", "no!", "on=1", "lm"});
+    }
+    qb::io::async::listener::current.clear();
+}
+
+// Review 14's own line in a member of a server of lines: `publish("PONG", Protocol::end)` -- the protocol's end byte is
+// a `char` -- is ONE datagram of two operands, as `*this << "PING" << Protocol::end` is (a build that fails on round
+// 15: the deleted overload; mutant U193).
+TEST(UdpDatagramSpellings, ATextAndItsProtocolsEndByteAreOneDatagramOfTwoOperands) {
+    qb::io::async::init();
+    {
+        qb::io::transport::udp peer;
+        ASSERT_TRUE(peer.transport().init());
+        ASSERT_EQ(peer.transport().bind_v4(0, "127.0.0.1"), 0);
+        Lines server;
+        ASSERT_EQ(server.transport().bind_v4(0, "127.0.0.1"), 0);
+        server.start();
+        each_spelling_is_one_datagram(server, peer, {"PONG\n", "PING\n", "line\n"});
     }
     qb::io::async::listener::current.clear();
 }
@@ -303,7 +381,7 @@ TEST(UdpDatagramSpellings, AClientsOwnMembersPublishThroughEverySpellingTheTexts
         Client client;
         ASSERT_EQ(client.transport().bind_v4(0, "127.0.0.1"), 0);
         client.start();
-        each_spelling_is_one_datagram(client, peer, {"abc", "d", "ef"});
+        each_spelling_is_one_datagram(client, peer, {"abc", "d", "no!", "xy", "ef"});
     }
     qb::io::async::listener::current.clear();
 }
@@ -319,7 +397,7 @@ TEST(UdpDatagramSpellings, AnApplicationsOwnClassBringsItsBasesPublishIntoItsSco
         OwnWriter writer;
         ASSERT_TRUE(writer.transport().init());
         writer.start();
-        each_spelling_is_one_datagram(writer, peer, {"abc", "d", "ef"});
+        each_spelling_is_one_datagram(writer, peer, {"abc", "d", "on=0", "xy", "ef"});
     }
     qb::io::async::listener::current.clear();
 }
