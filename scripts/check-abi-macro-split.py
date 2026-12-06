@@ -24,13 +24,16 @@ That is this script.
 WHAT IT FORBIDS
 ---------------
 Inside a `#if`/`#ifdef`/`#ifndef`/`#elif` conditional on a build-mode macro
-(`NDEBUG`, `_DEBUG`, `DEBUG`, or a macro `#define`d inside such a conditional, which
-governs as the macro it derives from does) in a scanned header, these are errors:
+(`NDEBUG`, `_DEBUG`, `DEBUG`, or a macro derived from one: `#define`d inside such a
+conditional, or whose replacement names a derived macro -- it governs as the macro it
+derives from does) in a scanned header, these are errors. The conditional is read WHOLE:
+its continuation lines are joined to it (`#if defined(X) \\` / `&& !defined(NDEBUG)`).
 
   1. an alignment: `alignas(...)`, `#pragma pack`, `__declspec(align(...))`,
-     `__attribute__((aligned / packed))`, `[[gnu::aligned / packed]]`, and the project's
-     alignment macros -- a name the scanned headers `#define` as one of those, or any
-     `QB_*ALIGN*`
+     `__attribute__((aligned / packed))`, `[[gnu::aligned / packed]]` -- in any position
+     of its list: `[[nodiscard, gnu::aligned(8)]]`, `__attribute__((unused,
+     aligned(8)))`, `__declspec(noinline align(8))` --, and the project's alignment
+     macros -- a name the scanned headers `#define` as one of those, or any `QB_*ALIGN*`
   2. a type alias           `using X = ...;`  /  `typedef ...;`
   3. a class/struct/union/enum DEFINITION (a forward declaration is fine)
   4. a NON-STATIC DATA MEMBER, read STRUCTURALLY: at class scope, every declaration
@@ -47,13 +50,22 @@ governs as the macro it derives from does) in a scanned header, these are errors
      slot of the vtable, and the pointer to it, in one build mode alone
   6. a BASE CLASS: a line of a class head that the conditional governs when the head
      began outside it
+  9. an `#include` at class scope: the file it names declares members there, and the
+     directive is no code this reads
 
 And anywhere in a scanned header, conditional or not:
 
   7. `qb::debug` -- the `constexpr bool` that qb/io.h derives from `NDEBUG` -- as a
      template argument, an array bound or the operand of `alignas`
-  8. a macro `#define`d inside a build-mode conditional, expanded in a class head or in
-     a declaration at class scope: a member, a base or a `virtual` behind a `#define`
+  8. a macro derived from a build-mode macro, expanded in a class head, in a declaration
+     at class scope -- a member, a base or a `virtual` behind a `#define` -- or in a type
+     alias WHEREVER it stands (`using id_type = QB_ID_T;` at namespace scope, under no
+     conditional, then `struct Event { id_type id; };`: the 2026-08 defect, through a
+     macro)
+ 10. a header whose braces this cannot follow (below): the structural rules 4, 5, 6 and 8
+     are off for it, so it is an error of its own unless a line of the header says why --
+     `// abi-lint: unfollowed <reason>` --, and that line is an error where the braces
+     ARE followed, or with no reason
 
 Outside class scope -- at namespace scope, in a function body -- rule 4 is the first
 version's SHAPE match (`Type name;` with no initialiser and no `(`), unchanged.
@@ -74,7 +86,10 @@ conditionals are followed (each branch read from the scope its `#if` began in), 
 braces are matched to tell a class's scope from a namespace's, a function's body or an
 initializer's. A declaration at class scope is then classified by its shape: a
 parameter list makes a function, `static` a static member, anything else a data
-member. What that reading misses, by construction:
+member. A name in capitals before a parenthesis is read as a macro's -- unless it stands
+where a function's own name does: behind exactly one type (`void RESET();`), or as the
+constructor or destructor of its class --, and `void (*get())(int);` as the function it
+declares. What that reading misses, by construction:
 
   * a layout selected by `qb::debug` named WITHOUT its namespace (`debug` alone, inside
     `namespace qb`), or through a variable or a trait computed from it;
@@ -84,13 +99,28 @@ member. What that reading misses, by construction:
   * a macro defined OUTSIDE the scanned roots from a build-mode macro (a compiler's, a
     dependency's), and a macro that derives from one through `#if defined(X)` in a file
     the scan does not read;
+  * a derived macro expanded where no rule looks: a function's parameter or return type,
+    an enumeration's underlying type, a variable or a constant at namespace scope that a
+    type then reads (`inline constexpr std::size_t n = QB_N; struct S { char a[n]; };`),
+    a template argument outside an alias and outside a class;
   * a function-like macro invoked at class scope with no `;` after it, which is read as
-    part of the declaration that follows; and a member declared with a parenthesised
-    declarator-id (`int (x);`), read as a function;
-  * a data member of a class defined INSIDE a function body's own conditional when the
-    body's braces are unbalanced across `#if` branches in a way the snapshot of the
-    scope cannot follow -- a header whose braces do not balance is reported as not
-    followed (the summary line counts them), and the shape rule alone applies to it;
+    part of the declaration that follows; a member declared with a parenthesised
+    declarator-id (`int (x);`), read as a function; and a data member whose declarator
+    a macro from OUTSIDE the scanned roots produces directly behind its type (`Flags
+    DEP_FIELD(mask);`): a name in capitals behind one type is read as a function's own
+    unless the scanned headers `#define` it or it carries the project's prefix (`QB_`,
+    `QBM_`, `QEV_`);
+  * an alignment attribute written over several lines, its keyword on a line of its own
+    (rule 1 reads a line at a time);
+  * an `#include` under a build-mode conditional OUTSIDE class scope whose file declares
+    types or aliases (the file is read on its own when it lies under the scanned roots,
+    with no knowledge of the conditional that includes it);
+  * a header whose braces do not balance once comments and literals are blanked -- a
+    brace a macro supplies, a brace the two branches of an `#if` do not agree on in a
+    way the snapshot of the scope cannot follow: rule 10 refuses it, and with its
+    `abi-lint: unfollowed <reason>` line the shape rule ALONE reads its declarations: a
+    member with an initializer, a base or a virtual function under a build-mode
+    conditional are not seen in that header (the note the run prints says so);
   * anything in a file the scan excludes (vendored code) or that is not a header.
 
 The bias is deliberate — a false positive costs one annotated line, a false negative
@@ -134,13 +164,19 @@ COND_ELIF = re.compile(r"^\s*#\s*(elif|elifdef|elifndef|else)\b(.*)$")
 COND_CLOSE = re.compile(r"^\s*#\s*endif\b")
 DIRECTIVE = re.compile(r"^\s*#")
 DEFINE = re.compile(r"^\s*#\s*define\s+([A-Za-z_]\w*)(.*)$")
+INCLUDE = re.compile(r"^\s*#\s*include\b")
 
 ALLOW = re.compile(r"//\s*abi-lint:\s*allow\b(?P<reason>.*)$")
+UNFOLLOWED = re.compile(r"//\s*abi-lint:\s*unfollowed\b(?P<reason>.*)$")
 
+# An alignment, wherever it stands in its list: `[[nodiscard, gnu::aligned(8)]]`, `__attribute__((unused,
+# aligned(8)))`, `__declspec(noinline align(8))` -- the first version anchored each as the FIRST of its list.
 ALIGNMENT = (
-    r"alignas\s*\(|#\s*pragma\s+pack\b|__declspec\s*\(\s*align"
-    r"|__attribute__\s*\(\s*\(\s*_*(?:aligned|packed)"
-    r"|\[\[\s*(?:gnu|clang)\s*::\s*(?:aligned|packed)"
+    r"alignas\s*\(|#\s*pragma\s+pack\b"
+    r"|__declspec\s*\((?:[^()]|\([^()]*\))*?\balign\s*\("
+    r"|__attribute__\s*\(\s*\((?:[^()]|\([^()]*\))*?\b_*(?:aligned|packed)_*\b"
+    r"|\[\[[^\[\]]*?\b(?:gnu|clang)\s*::\s*(?:aligned|packed)\b"
+    r"|\[\[\s*using\s+(?:gnu|clang)\s*:[^\[\]]*?\b(?:aligned|packed)\b"
 )
 ALIGNMENT_RE = re.compile(ALIGNMENT)
 
@@ -152,9 +188,16 @@ RULE_VIRTUAL = "virtual function declared inside a build-mode conditional"
 RULE_BASE = "base class selected by a build-mode macro"
 RULE_DEBUG = "qb::debug selects a template argument, an array bound or an alignment"
 RULE_EXPANDS = "macro defined under a build-mode conditional expands at class scope"
+RULE_EXPANDS_ALIAS = "macro defined under a build-mode conditional expands in a type alias"
+RULE_INCLUDE = "#include at class scope inside a build-mode conditional"
+RULE_UNFOLLOWED = "braces not followed: the structural rules cannot read this header"
+RULE_FOLLOWED = "`abi-lint: unfollowed` on a header whose braces are followed"
 RULE_NO_REASON = "`abi-lint: allow` without a reason"
+RULE_UNFOLLOWED_NO_REASON = "`abi-lint: unfollowed` without a reason"
 
 ALIAS_RE = re.compile(r"^\s*(?:template\s*<[^>]*>\s*)?(?:using\s+\w+\s*=|typedef\b)")
+# A whole declaration that is an alias, wherever it stands and however many lines it is written on.
+ALIAS_DECL = re.compile(r"^\s*(?:template\s*<.*?>\s*)?(?:using\s+[A-Za-z_]\w*\s*(?:\[\[.*?\]\]\s*)?=|typedef\b)")
 TYPE_RE = re.compile(r"^\s*(?:template\s*<[^>]*>\s*)?(?:struct|class|union|enum)\b(?![^{;]*;\s*$)")
 # The first version's rule 4, kept for what is not at class scope: `Qualified::Type  name;` /
 # `Type *name;` — no '(', no '=', not a statement keyword.
@@ -174,7 +217,15 @@ ACCESS = re.compile(r"^\s*(?:(?:public|private|protected)\s*:(?!:)\s*)+")
 NOT_A_MEMBER = ("using", "typedef", "friend", "static_assert", "template", "namespace", "concept", "requires")
 # What may stand before a parenthesis without making a function of the declaration.
 NO_CALL = r"\b(?:alignas|__attribute__|__declspec|decltype|__typeof__|typeof|noexcept|requires|sizeof)\s*\(\)"
-MACRO_CALL = re.compile(r"\b[A-Z][A-Z0-9_]{2,}\s*\(\)")
+MACRO_CALL = re.compile(r"\b([A-Z][A-Z0-9_]{2,})\s*\(\)")
+CAPITALS = re.compile(r"^[A-Z][A-Z0-9_]{2,}$")
+PROJECT_PREFIXES = ("QB_", "QBM_", "QEV_")  # a name in capitals that begins so is a macro of the project's, never a function
+# What a declaration's type is made of when it is no name of the program's: the fundamental types' words, and the
+# words that are neither a type nor a declarator's name.
+TYPE_WORDS = frozenset("void bool char wchar_t char8_t char16_t char32_t short int long signed unsigned float double auto".split())
+NO_NAME = frozenset(("static inline constexpr consteval constinit virtual explicit friend mutable extern thread_local const volatile "
+                     "typename register struct class union enum template").split())
+QUALIFIED = re.compile(r"[A-Za-z_]\w*(?:\s*<>)?(?:\s*::\s*[A-Za-z_]\w*(?:\s*<>)?)*")
 
 
 def spaces(text: str) -> str:
@@ -257,7 +308,9 @@ def flatten(text: str) -> str:
                 j += 1
             inner = t[i + 1:j - 1].strip()
             if c == "(" and re.match(r"(?:[\w:<>\s]*::\s*)?[*&^]", inner):
-                out.append("(*)")
+                # `(*fn)` declares a pointer; `(*get())` -- a parameter list INSIDE the group -- declares a function
+                # that returns one (`void (*get())(int);`): its own `()` is kept for the reader of the declaration
+                out.append(" returns_declarator_ () " if re.search(r"\w\s*\(", inner) else "(*)")
             else:
                 out.append(c + pairs[c])
             i = j
@@ -293,15 +346,57 @@ def before_initializer(flat: str) -> str:
     return flat[:m.start()] if m else flat
 
 
-def calls(flat: str) -> str:
+def names_a_function(before: str, name: str, own: str, macros: frozenset[str]) -> bool:
+    """Whether `name`, written in capitals before a parenthesis, stands where a FUNCTION's name does and not a
+    macro's: behind exactly one type -- `void RESET()`, `unsigned long RESET()`, `Result RESET()`, `std::size_t
+    COUNT()` -- or as the constructor or the destructor of the class `own`. Never a name the scanned headers
+    `#define` (`macros`), nor one that carries the project's prefix: `Flags QB_FIELD(mask);` declares what the macro
+    expands to, a data member as far as this can tell. Behind a type AND a name it is a macro invoked after a
+    declarator (`int x GUARDED_BY(mutex);`), and with nothing before it a macro that declares (`QB_ALIGNED(8) int
+    x;`): both leave the declaration a data member's. A name in capitals with no parenthesis (`QB_NODISCARD`) is
+    neither a type nor a name."""
+    if name in macros or name.startswith(PROJECT_PREFIXES):
+        return False
+    if own and name == own:
+        return True
+    words = named = 0
+    for token in QUALIFIED.findall(before):
+        if token in NO_NAME or CAPITALS.match(token):
+            continue
+        if token in TYPE_WORDS:
+            words += 1
+        else:
+            named += 1
+    return (words > 0 and named == 0) or (words == 0 and named == 1)
+
+
+def calls(flat: str, own: str = "", macros: frozenset[str] = frozenset()) -> str:
     """A flattened declaration with the parentheses that make no function of it taken out: an operand of `alignas`,
-    `decltype` and their like, a macro's arguments, and a declarator -- `(*fn)(int)`, `(*table)[4]`."""
-    flat = re.sub(r"\(\*\)(?:\s*(?:\(\)|\[\]))*", " declarator_ ", flat)
-    return MACRO_CALL.sub(" ", re.sub(NO_CALL, " ", flat))
+    `decltype` and their like, a declarator -- `(*fn)(int)`, `(*table)[4]` --, and a macro's arguments: a name in
+    capitals before a parenthesis, unless it stands where a function's own name does (`names_a_function()`: the first
+    version read `void RESET();` as a data member)."""
+    flat = re.sub(NO_CALL, " ", re.sub(r"\(\*\)(?:\s*(?:\(\)|\[\]))*", " declarator_ ", flat))
+    out: list[str] = []
+    last = 0
+    for m in MACRO_CALL.finditer(flat):
+        if names_a_function(flat[:m.start()], m.group(1), own, macros):
+            continue
+        out.append(flat[last:m.start()])
+        out.append(" ")
+        last = m.end()
+    out.append(flat[last:])
+    return "".join(out)
 
 
-def classify_member(text: str) -> str:
-    """What a declaration at class scope is: 'data', 'function', 'virtual' or 'other'."""
+def class_name(head: str) -> str:
+    """The name a class head declares: its last name before the base clause, `final` aside."""
+    names = [name for name in IDENT.findall(re.split(r"(?<!:):(?!:)", flatten(head), maxsplit=1)[0]) if name != "final"]
+    return names[-1] if names else ""
+
+
+def classify_member(text: str, own: str = "", macros: frozenset[str] = frozenset()) -> str:
+    """What a declaration at class scope is: 'data', 'function', 'virtual' or 'other'. `own`: the class's name;
+    `macros`: the names the scanned headers `#define`."""
     t = ACCESS.sub("", text)
     flat = re.sub(r"^(?:\s*\[\]\s*)+", "", flatten(t)).strip()
     if not flat:
@@ -312,7 +407,7 @@ def classify_member(text: str) -> str:
     head = before_initializer(flat)
     if "static" in IDENT.findall(head):
         return "other"  # a static member: no part of an object
-    function = "operator" in IDENT.findall(head) or "operator_" in head or "()" in calls(head)
+    function = "operator" in IDENT.findall(head) or "operator_" in head or "()" in calls(head, own, macros)
     if function:
         if re.search(r"\bvirtual\b", head) or re.search(r"\(\)[\w\s&]*\b(?:override|final)\b", flat):
             return "virtual"
@@ -331,10 +426,11 @@ def classify_member(text: str) -> str:
 class Scope:
     """One level of braces: what it is, and the declaration being read in it."""
 
-    __slots__ = ("kind", "buf", "lines", "paren", "pending_end")
+    __slots__ = ("kind", "name", "buf", "lines", "paren", "pending_end")
 
-    def __init__(self, kind: str) -> None:
+    def __init__(self, kind: str, name: str = "") -> None:
         self.kind = kind  # 'ns', 'class', 'enum', 'init' (a braced initializer) or 'other' (a function's body)
+        self.name = name  # a class's own name: what its constructors and its destructor are written with
         self.buf: list[str] = []
         self.lines: dict[int, bool] = {}  # the lines of the declaration: whether a build-mode conditional governs each
         self.paren = 0
@@ -347,11 +443,13 @@ class Scope:
 class Reader:
     """Follows the braces of one header and classifies what is declared at class scope."""
 
-    def __init__(self, derived: frozenset[str]) -> None:
+    def __init__(self, derived: frozenset[str], macros: frozenset[str] = frozenset()) -> None:
         self.stack = [Scope("ns")]
         self.derived = derived
+        self.macros = macros  # every name the scanned headers `#define`: never a function's own name
         self.found: list[tuple[int, str, tuple[int, ...]]] = []  # (line, rule, the governed lines of the declaration)
         self.underflow = False
+        self.lost_at = 0  # the line of the first closing brace that matched no opening one
 
     def snapshot(self) -> list[Scope]:
         return copy.deepcopy(self.stack)
@@ -359,8 +457,7 @@ class Reader:
     def restore(self, stack: list[Scope]) -> None:
         self.stack = copy.deepcopy(stack)
 
-    @staticmethod
-    def group_kind(top: Scope) -> str:
+    def group_kind(self, top: Scope) -> str:
         """What the brace about to open at `top` is, from what was read before it."""
         if top.paren:
             return "other"  # inside a parenthesis: a lambda's body, a braced argument
@@ -369,7 +466,7 @@ class Reader:
         if before_initializer(flat) != flat:
             return "init"
         names = IDENT.findall(flat)
-        function = "()" in calls(flat) or "operator" in names or "operator_" in names
+        function = "()" in calls(flat, top.name, self.macros) or "operator" in names or "operator_" in names
         if not function:
             if "namespace" in names or re.match(r'^\s*extern\s*"\s*"\s*$', head):
                 return "ns"
@@ -382,21 +479,28 @@ class Reader:
 
     def function_like(self, top: Scope) -> bool:
         flat = before_initializer(flatten("".join(top.buf)))
-        return "()" in calls(flat) or "operator_" in flat
+        return "()" in calls(flat, top.name, self.macros) or "operator_" in flat
 
     def end_declaration(self, scope: Scope) -> None:
         text, lines = "".join(scope.buf).strip(), scope.lines
         scope.reset()
-        if scope.kind != "class" or not text:
+        if not text:
             return
         governed = tuple(sorted(n for n, g in lines.items() if g))
         at = governed[0] if governed else min(lines) if lines else 0
-        if self.derived and self.derived.intersection(IDENT.findall(text)):
+        expands = bool(self.derived and self.derived.intersection(IDENT.findall(text)))
+        if scope.kind != "class":
+            # An alias made of such a macro selects a type wherever it stands -- at namespace scope, and under no
+            # conditional: `using id_type = QB_ID_T;`, then `struct Event { id_type id; };`
+            if expands and ALIAS_DECL.match(text):
+                self.found.append((at, RULE_EXPANDS_ALIAS, governed or (at,)))
+            return
+        if expands:
             self.found.append((at, RULE_EXPANDS, governed or (at,)))
             return
         if not governed:
             return
-        what = classify_member(text)
+        what = classify_member(text, scope.name, self.macros)
         if what == "data":
             self.found.append((at, RULE_MEMBER, governed))
         elif what == "virtual":
@@ -421,10 +525,12 @@ class Reader:
                     self.found.append((late[0], RULE_BASE, tuple(late)))
                 if self.derived and self.derived.intersection(IDENT.findall("".join(top.buf))):
                     self.found.append((head[0] if head else line, RULE_EXPANDS, tuple(late) or (head[0] if head else line,)))
-            self.stack.append(Scope(kind))
+            self.stack.append(Scope(kind, class_name("".join(top.buf)) if kind == "class" else ""))
             return
         if ch == "}":
             if len(self.stack) == 1:
+                if not self.underflow:
+                    self.lost_at = line
                 self.underflow = True
                 return
             closed = self.stack.pop()
@@ -456,50 +562,72 @@ def read_lines(path: str) -> list[str]:
         raise SystemExit(2)
 
 
-def directives(code: list[str]) -> list[bool]:
-    """For each blanked line, whether it belongs to a preprocessor directive -- its continuation lines too."""
-    flags, continued = [], False
-    for line in code:
-        directive = continued or bool(DIRECTIVE.match(line))
-        flags.append(directive)
-        continued = directive and line.rstrip().endswith("\\")
-    return flags
+def directive_texts(code: list[str]) -> list[str | None]:
+    """For each blanked line: None when it belongs to no preprocessor directive; at the line that BEGINS a directive,
+    the directive whole -- its continuation lines joined to it, the backslashes dropped: `#if defined(X) \\` /
+    `&& !defined(NDEBUG)` is ONE conditional, and it names a build-mode macro --; and "" at each continuation line,
+    which is read with the line that began it."""
+    texts: list[str | None] = [None] * len(code)
+    i = 0
+    while i < len(code):
+        if not DIRECTIVE.match(code[i]):
+            i += 1
+            continue
+        parts, j = [], i
+        while True:
+            line = code[j].rstrip()
+            continued = line.endswith("\\")
+            parts.append(line[:-1] if continued else line)
+            texts[j] = ""
+            if not continued or j + 1 == len(code):
+                break
+            j += 1
+        texts[i] = " ".join(parts)
+        i = j + 1
+    return texts
 
 
-def defined_names(paths: list[str]) -> tuple[frozenset[str], frozenset[str]]:
-    """The macros the headers define inside a build-mode conditional (to a fixpoint: a conditional on one of them
-    governs as the macro it derives from does), and those they define as an alignment."""
+def defined_names(paths: list[str]) -> tuple[frozenset[str], frozenset[str], frozenset[str]]:
+    """The macros the headers derive from a build-mode macro, those they define as an alignment, and every name they
+    `#define`. Derived, to a fixpoint: a macro `#define`d inside a build-mode conditional -- a conditional on one of
+    them governs as the macro it derives from does --, and a macro whose REPLACEMENT names one, wherever it is defined
+    (`#define QB_FIELD QB_DBG(int x;)`, under no conditional: what expands `QB_FIELD` expands `QB_DBG`)."""
     blanked = {path: blank("\n".join(read_lines(path))).split("\n") for path in paths}
     derived: set[str] = set()
     aligned: set[str] = set()
+    defined: set[str] = set()
     while True:
         macros = re.compile(r"\b(" + "|".join(BUILD_MODE_MACROS + tuple(sorted(derived))) + r")\b")
+        expands = re.compile(r"\b(" + "|".join(sorted(derived)) + r")\b") if derived else None
         align = re.compile(ALIGNMENT + "".join(r"|\b%s\b" % re.escape(name) for name in sorted(aligned)))
         before = (len(derived), len(aligned))
         for code in blanked.values():
             stack: list[bool] = []
-            for line, directive in zip(code, directives(code)):
-                m = COND_OPEN.match(line)
+            for text in directive_texts(code):
+                if not text:  # no directive, or a continuation line read with the line that began it
+                    continue
+                m = COND_OPEN.match(text)
                 if m:
                     stack.append(bool(macros.search(m.group(2))))
                     continue
-                m = COND_ELIF.match(line)
+                m = COND_ELIF.match(text)
                 if m:
                     if stack and m.group(1) != "else" and macros.search(m.group(2)):
                         stack[-1] = True
                     continue
-                if COND_CLOSE.match(line):
+                if COND_CLOSE.match(text):
                     if stack:
                         stack.pop()
                     continue
-                m = DEFINE.match(line) if directive else None
+                m = DEFINE.match(text)
                 if m:
-                    if any(stack):
+                    defined.add(m.group(1))
+                    if any(stack) or (expands is not None and expands.search(m.group(2))):
                         derived.add(m.group(1))
                     if align.search(m.group(2)):
                         aligned.add(m.group(1))
         if before == (len(derived), len(aligned)):
-            return frozenset(derived), frozenset(aligned)
+            return frozenset(derived), frozenset(aligned), frozenset(defined)
 
 
 def debug_selects(code: str) -> list[int]:
@@ -527,7 +655,8 @@ def debug_selects(code: str) -> list[int]:
     return hits
 
 
-def scan(path: str, derived: frozenset[str] = frozenset(), aligned: frozenset[str] = frozenset()) -> tuple[list[tuple[int, str, str]], bool]:
+def scan(path: str, derived: frozenset[str] = frozenset(), aligned: frozenset[str] = frozenset(),
+         defined: frozenset[str] = frozenset()) -> tuple[list[tuple[int, str, str]], bool]:
     """Return ([(lineno, rule, source line)], whether the header's braces were followed) for one file."""
     raw = read_lines(path)
     text = blank("\n".join(raw))
@@ -538,39 +667,51 @@ def scan(path: str, derived: frozenset[str] = frozenset(), aligned: frozenset[st
     governed = [False] * (len(code) + 1)
     class_scope = [False] * (len(code) + 1)
     conditional = [False] * (len(code) + 1)
-    reader = Reader(derived)
+    included: set[int] = set()  # the `#include` lines a build-mode conditional governs at class scope
+    reader = Reader(derived, defined)
     stack: list[bool] = []  # is this conditional nesting level governed by a build-mode macro?
     branches: list[tuple[list[Scope], list[Scope] | None]] = []  # the scope each #if began in; what its first branch left
-    for n, (line, directive) in enumerate(zip(code, directives(code)), 1):
-        m = COND_OPEN.match(line)
-        if m:
-            stack.append(bool(macros.search(m.group(2))))
-            branches.append((reader.snapshot(), None))
-            conditional[n] = True
+    of_a_conditional = False  # the directive being read, and its continuation lines, is a conditional's
+    for n, (line, directive) in enumerate(zip(code, directive_texts(code)), 1):
+        if directive == "":  # a continuation line: read with the line that began its directive
+            conditional[n] = of_a_conditional
+            governed[n] = any(stack)
             continue
-        m = COND_ELIF.match(line)
-        if m:
-            if stack:
-                # `#else` keeps the governing state of its `#if`; `#elif` may add a macro.
-                if m.group(1) != "else" and macros.search(m.group(2)):
-                    stack[-1] = True
-                began, first = branches[-1]
-                if first is None:
-                    branches[-1] = (began, reader.snapshot())
-                reader.restore(began)  # each branch is read from the scope its #if began in
-            conditional[n] = True
-            continue
-        if COND_CLOSE.match(line):
-            if stack:
-                stack.pop()
-                began, first = branches.pop()
-                if first is not None:
-                    reader.restore(first)  # ... and what follows from what the first branch left
-            conditional[n] = True
+        if directive is not None:
+            of_a_conditional = True
+            m = COND_OPEN.match(directive)
+            if m:
+                stack.append(bool(macros.search(m.group(2))))
+                branches.append((reader.snapshot(), None))
+                conditional[n] = True
+                continue
+            m = COND_ELIF.match(directive)
+            if m:
+                if stack:
+                    # `#else` keeps the governing state of its `#if`; `#elif` may add a macro.
+                    if m.group(1) != "else" and macros.search(m.group(2)):
+                        stack[-1] = True
+                    began, first = branches[-1]
+                    if first is None:
+                        branches[-1] = (began, reader.snapshot())
+                    reader.restore(began)  # each branch is read from the scope its #if began in
+                conditional[n] = True
+                continue
+            if COND_CLOSE.match(directive):
+                if stack:
+                    stack.pop()
+                    began, first = branches.pop()
+                    if first is not None:
+                        reader.restore(first)  # ... and what follows from what the first branch left
+                conditional[n] = True
+                continue
+            of_a_conditional = False
+            governed[n] = any(stack)
+            # A file included at class scope declares members there: the directive is no code the reader follows
+            if governed[n] and INCLUDE.match(directive) and reader.stack[-1].kind == "class":
+                included.add(n)
             continue
         governed[n] = any(stack)
-        if directive:
-            continue
         class_scope[n] = reader.stack[-1].kind == "class"
         for ch in line:
             reader.feed(ch, n, governed[n])
@@ -602,6 +743,8 @@ def scan(path: str, derived: frozenset[str] = frozenset(), aligned: frozenset[st
         # type-definition rule; "alignment" is the useful message.
         if alignment.search(line):
             findings[n] = RULE_ALIGNMENT
+        elif n in included:
+            findings[n] = RULE_INCLUDE
         elif ALIAS_RE.search(line):
             findings[n] = RULE_ALIAS
         elif TYPE_RE.search(line):
@@ -614,6 +757,19 @@ def scan(path: str, derived: frozenset[str] = frozenset(), aligned: frozenset[st
                 continue
             if 0 < at <= len(raw):
                 findings[at] = rule
+    # A header whose braces the reader lost is read by the first version's shape rule alone -- the blind spot the
+    # structural rules closed, back for one file: an error, unless a line of the header says why
+    # (`// abi-lint: unfollowed <reason>`); and that line is an error on a header that IS followed.
+    said = [(n, UNFOLLOWED.search(line)) for n, line in enumerate(raw, 1)]
+    marks = [(n, m.group("reason").strip()) for n, m in said if m]
+    for n, reason in marks:
+        if not reason:
+            findings[n] = RULE_UNFOLLOWED_NO_REASON
+        elif followed:
+            findings[n] = RULE_FOLLOWED
+    if not followed and not marks:
+        at = reader.lost_at or len(raw) or 1
+        findings.setdefault(min(at, max(len(raw), 1)), RULE_UNFOLLOWED)
     lines_of = [0]
     for line in code:
         lines_of.append(lines_of[-1] + len(line) + 1)
@@ -650,11 +806,11 @@ def main(argv: list[str]) -> int:
         return 2
 
     files = sorted(files)
-    derived, aligned = defined_names(files)
+    derived, aligned, defined = defined_names(files)
     total = 0
     unfollowed: list[str] = []
     for path in files:
-        found, followed = scan(path, derived, aligned)
+        found, followed = scan(path, derived, aligned, defined)
         if not followed:
             unfollowed.append(path)
         for lineno, rule, text in found:
@@ -662,7 +818,8 @@ def main(argv: list[str]) -> int:
             print("%s:%d: error: %s" % (path, lineno, rule))
             print("    %s" % text)
     for path in unfollowed:
-        print("%s: note: its braces were not followed -- the shape rule alone read its declarations" % path)
+        print("%s: note: its braces were not followed -- the shape rule alone read its declarations: a member with an "
+              "initializer, a base, a virtual function under a build-mode conditional are NOT seen in it" % path)
 
     if total:
         print()
@@ -673,6 +830,8 @@ def main(argv: list[str]) -> int:
         print("not required to match the one qb was compiled with, so the two disagree about")
         print("memory layout with no diagnostic. Pick one representation for all build modes,")
         print("or annotate the line `// abi-lint: allow <reason>` if it provably changes no layout.")
+        print("A header whose braces are not followed is an error of its own: balance them, or say why")
+        print("on a line of the header, `// abi-lint: unfollowed <reason>`.")
         return 1
 
     print("check-abi-macro-split: OK — %d header(s) scanned (%d followed brace by brace), no build-mode macro selects a "
