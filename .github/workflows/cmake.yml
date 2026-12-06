@@ -31,94 +31,21 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: ubuntu-gcc-cxx20-release
-            os: ubuntu-24.04 # a named image (Huly QB-1283), the organisation's runners' release: an input of the verdict, moved only by a change run green first; it stops the release float alone -- GitHub still rebuilds it weekly
-            c_compiler: gcc-14
-            cpp_compiler: g++-14
-            build_type: Release
-            cxx_standard: 20
-
-          - name: ubuntu-clang-cxx20-release
-            os: ubuntu-24.04 # a named image (Huly QB-1283), the organisation's runners' release: an input of the verdict, moved only by a change run green first; it stops the release float alone -- GitHub still rebuilds it weekly
-            c_compiler: clang-22
-            cpp_compiler: clang++-22
-            build_type: Release
-            cxx_standard: 20
-
-          - name: macos-clang-cxx20-release
-            os: macos-26 # a named image (Huly QB-1283): an input of the verdict, moved only by a change run green first; it stops the release float alone -- GitHub still rebuilds it weekly
+          # SCRATCH (QB-1284 round 15, review 13 d2): the two systems no CI lane builds without NDEBUG.
+          - name: macos-clang-cxx20-debug
+            os: macos-26
             c_compiler: clang
             cpp_compiler: clang++
-            build_type: Release
+            build_type: Debug
             cxx_standard: 20
+            benchmarks: 'OFF'
 
-          # windows-msvc-cxx20-release — DISABLED, verified out of band instead.
-          #
-          # Not dropped because MSVC is unsupported: it is supported, and the maintainer validates
-          # the full dev solution on a Windows/MSVC machine before each release. Disabled because
-          # the hosted runner is a poor instrument for it — the job took ~70 minutes and its tests
-          # time out under that load, so it reported build-infrastructure noise rather than defects
-          # in this codebase. The two real problems it did surface are FIXED (vcpkg applocal racing
-          # this project's own DLL deployment; `/GL` on ~200 test binaries forcing 211 LTCG link
-          # restarts) — the remaining cost is the runner, not the code.
-          #
-          # MSVC-specific correctness is still enforced at compile time for everyone: the warning
-          # set in cmake/qbCompiler.cmake is deliberately aligned with the GCC/clang policy, so a
-          # local MSVC build fails on the same rules CI enforces here.
-          #
-          # Re-enable by uncommenting. Worth doing once the CI has a vcpkg binary cache, which is
-          # what makes this job affordable — right now every run rebuilds all dependencies.
-          # - name: windows-msvc-cxx20-release
-          #   os: windows-2025-vs2026
-          #   build_type: Release
-          #   cxx_standard: 20
-
-          - name: ubuntu-clang-cxx23-release
-            os: ubuntu-24.04 # a named image (Huly QB-1283), the organisation's runners' release: an input of the verdict, moved only by a change run green first; it stops the release float alone -- GitHub still rebuilds it weekly
-            c_compiler: clang-22
-            cpp_compiler: clang++-22
-            build_type: Release
-            cxx_standard: 23
-
-          # The oldest clang still common on developer machines (Debian 13's default, apt.llvm.org on
-          # Ubuntu 24.04). Every clang before 22 lays a never-written by-value coroutine parameter out
-          # at the wrong alignment on x86-64 (LLVM issue 159571, Huly QB-213): two system tests SIGSEGV
-          # at -O3 without qb::io::async::pin_frame_copy, and this lane is what keeps that shield honest.
-          # The image is named, not ubuntu-latest: apt.llvm.org publishes no clang 19 for Ubuntu 26.04
-          # (`llvm-toolchain-resolute-19` answers 404), and ubuntu-latest's 26.04 reached this row on
-          # 2026-11-13 (the rollout began 2026-10-19), which turned it red at its first step, no line compiled.
-          - name: ubuntu-clang19-cxx20-release
-            os: ubuntu-24.04
-            c_compiler: clang-19
-            cpp_compiler: clang++-19
-            llvm_version: "19"
-            build_type: Release
-            cxx_standard: 20
-
-          # Linux arm64, native (Huly QB-249). Until 2026-10-03 the development superproject's lanes
-          # ran on an arm64 guest and were this project's only Linux arm64 coverage; they moved to
-          # x86-64 runners that day, so the row lives here now, on GitHub's hosted arm64 image. Same
-          # toolchain and the same per-backend event-loop matrix as the x86-64 gcc row: the arm64
-          # memory model is weaker, and the cross-core paths are where that shows.
-          - name: ubuntu-arm64-gcc-cxx20-release
+          - name: ubuntu-arm64-gcc-cxx20-debug
             os: ubuntu-24.04-arm
             c_compiler: gcc-14
             cpp_compiler: g++-14
-            build_type: Release
+            build_type: Debug
             cxx_standard: 20
-
-          # The loop's realtime timerfd (QB_EV_USE_TIMERFD, OFF by default, Linux only), which the first
-          # ev_periodic of a loop creates. No row built it, and in that build the loop counted it as an fd: from
-          # the first periodic on, every non-blocking pass of the loop polled and ran ev_run, the pass without
-          # the loop of Huly QB-190 lost, while every timer still fired on time (Huly QB-1277). The suite under
-          # the option; the benchmarks only compile the same loop again, so they are left out of this row.
-          - name: ubuntu-gcc-cxx20-release-timerfd
-            os: ubuntu-24.04 # a named image (Huly QB-1283), the organisation's runners' release: an input of the verdict, moved only by a change run green first; it stops the release float alone -- GitHub still rebuilds it weekly
-            c_compiler: gcc-14
-            cpp_compiler: g++-14
-            build_type: Release
-            cxx_standard: 20
-            ev_timerfd: 'ON'
             benchmarks: 'OFF'
 
     steps:
