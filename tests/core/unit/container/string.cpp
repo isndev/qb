@@ -54,12 +54,15 @@
 // alloc-dealloc mismatch (gtest's stable_sort takes its buffer with the nothrow form and frees it with the sized one).
 // The array and aligned forms are left whole to one family -- the runtime's, or the library's, which call these.
 //
-// Not under clang's ThreadSanitizer: its runtime is a static archive whose new/delete object defines the scalar forms
-// beside the array ones it supplies, so replacing the scalar forms is a duplicate definition at link (clang-22,
-// libclang_rt.tsan_cxx). There the probe counts nothing and the bound below is not asserted; the release, ASan and
-// MSVC builds assert it, and gcc's TSan (a shared runtime) still does.
+// Not under clang's Thread-, Memory- or DataFlowSanitizer, nor its LeakSanitizer alone: each runtime is a static
+// archive that defines the scalar forms beside the array ones, strong, so replacing the scalar forms is a duplicate
+// definition at link (clang-22, libclang_rt.tsan_cxx; clang 19, libclang_rt.msan_cxx, libclang_rt.dfsan and
+// libclang_rt.lsan -- with Address- or HWAddressSanitizer, LeakSanitizer is theirs, whose forms are weak: review 55,
+// m1). There the probe counts nothing and the bound below is not asserted; the release, ASan and MSVC builds assert it,
+// and gcc's sanitizers (shared runtimes) still do.
 #if defined(__clang__) && defined(__has_feature)
-#if __has_feature(thread_sanitizer)
+#if __has_feature(thread_sanitizer) || __has_feature(memory_sanitizer) || __has_feature(dataflow_sanitizer) \
+    || (__has_feature(leak_sanitizer) && !__has_feature(address_sanitizer) && !__has_feature(hwaddress_sanitizer))
 #define QB_STRING_PROBE_REPLACES_ALLOCATOR 0
 #endif
 #endif

@@ -56,7 +56,12 @@ A `REQUIRES live` test derives from the module's shared skip-not-fail fixture
 (`REDIS_URI`, `QB_PG_DSN`); if the daemon is unreachable the fixture `GTEST_SKIP`s with the
 sentinel `QBM_INTEGRATION_SKIP_DAEMON_UNREACHABLE`, which the CMake helper wires into CTest's
 `SKIP_REGULAR_EXPRESSION` so the run reports **Skipped, not Failed**. Never `throw` / `ASSERT`
-on a missing daemon.
+on a missing daemon. The expression is the whole BINARY's: CTest reports it Skipped whatever its
+exit code once the sentinel is printed, so a case that FAILS beside one that printed it reads
+Skipped. Print it only where the binary's daemon is unreachable -- never streamed into an
+assertion, never for a second connection after the fixture's connected (a failure with its own
+message), never for a condition of one case that is not the daemon (a plain `GTEST_SKIP`: gtest
+reports it and CTest reads the binary's own verdict) -- and carry the client's own error in it.
 
 ## Adding a test
 
