@@ -200,9 +200,14 @@ apt_has_package() {
 # *.sources in one name order, and that name comes after the host's lists (why: the warning below).
 # A HOST THAT LISTS THE SOURCE -- an entry of the same URI and suite, apt's key for a source; another suite of
 # apt.llvm.org is no conflict and is only named -- is read before apt-get update reads it (llvm_before_update): the
-# host's entries are parsed (llvm_other_sources) and the keyring each names is read by gpg as the vendored key is, with
-# NO network, and one of any other key, of none gpg reads, or whose pinned key is no longer valid refuses the step at
-# once, naming the file, its line, the keyring and the fingerprints against the pin. Where gpg is not installed yet it
+# host's entries are parsed as apt reads them (llvm_other_sources: the files of sources.list.d apt reads -- a name of
+# letters, digits, `_`, `-`, `:` and `.` --, a stanza whose `Enabled:` apt's StringToBool reads as false skipped); an
+# entry the host trusts unverified (trusted=yes, `Trusted: yes`: apt verifies nothing for the source then, and refuses
+# this script's entry beside it) or whose Signed-By is not one keyring path or an inline key is refused by name
+# (llvm_host_forms); then the keyring each names is read by gpg as the vendored key is, with NO network, and one of any
+# other key, of none gpg reads, or whose pinned key is no longer valid refuses the step at once, naming the file, its
+# line, the keyring and the fingerprints against the pin. This script's own list of an earlier run is removed first
+# (the general update would read it), the source added again below. Where gpg is not installed yet it
 # comes with the base packages (gnupg), and the keyrings are read then, before anything of the suite is installed. The
 # suite's index is then fetched through a copy of those entries -- apt's order kept, each with its keyring, an inline
 # key written 0644 in a root-owned 0755 directory, for apt's verifier runs as _apt -- BEFORE the general update: a
@@ -223,14 +228,16 @@ apt_has_package() {
 # The index of the source alone is fetched by apt, with its own retries, and what apt-get update printed decides (apt
 # is read in the C locale). A REFUSAL is told at once with apt's line, never asked again: the suite not published
 # ("does not have a Release file" -- apt 2.8.4 prints it once the InRelease was a 404, whatever the Release fallback
-# then answered, 404, 403 or a 5xx: measured), a 4xx other than 408 and 429 on dists/<suite>/InRelease or Release, apt
+# then answered, 404, 403 or a 5xx: measured --, and "no longer has a Release file" where the suite's lists of an
+# earlier fetch are there: measured), a 4xx other than 408 and 429 on dists/<suite>/InRelease or Release, apt
 # refusing the entries of the source together ("Conflicting values set for option Signed-By"). So is a KEY error -- a
 # `W:` line naming the host that says GPG error, signature verification, NO_PUBKEY, EXPKEYSIG, BADSIG or Missing key:
 # gpgv's (apt 2.8.4: `W: GPG error: ... NO_PUBKEY`, then `E: ... is not signed`) and sqv's (apt 3.0: `W: OpenPGP
 # signature verification failed`), and their form when the suite's lists of an earlier fetch are there -- `W:` lines
 # alone and exit 0, the old index kept ("An error occurred during the signature verification. The repository is not
-# updated and the previous index files will be used", apt 2.8.4, measured) --, or "is not signed" for an InRelease the
-# host answered with no fetch failed -- whose error names the keyring that did not verify: llvm-snapshot.gpg.key and
+# updated and the previous index files will be used", apt 2.8.4, measured) --, or "is not signed" for an InRelease or a
+# Release the host answered with no fetch failed ("is no longer signed" with the suite's lists there, before apt looks
+# at a `trusted` option: measured) -- whose error names the keyring that did not verify: llvm-snapshot.gpg.key and
 # the pin below, which move together, or the host's. Every other `E:` or `W:` line naming the host is asked again,
 # apt's line its status: an index whose size or hash is not the one the InRelease gives ("Mirror sync in progress?" --
 # a suite being published again), a Release "not valid yet", a 5xx -- `E: Failed to fetch ... 503` when the host sent
@@ -301,10 +308,11 @@ fetch_retry() {
 # output shown. LLVM_FETCH_KEYS names the keyring(s) the list verifies with, LLVM_FETCH_REMEDY what to do about a key
 # error. 0: the index arrived (apt-cache policy names the suite; for a list of `deb-src` entries alone, no line naming
 # the host). 2, not asked again, the error said: apt refusing the list's entries together ("Conflicting values"), a
-# refusal (the suite not published -- "does not have a Release file" --, a 4xx but 408 and 429 on
-# dists/<suite>/(In)Release), a key error (a `W:` line naming the host that says GPG error, signature verification,
-# NO_PUBKEY, EXPKEYSIG, BADSIG or Missing key -- with an exit 0 too: the old index kept --, "is not signed" for an
-# InRelease the host answered and no fetch failed), apt-cache unable to read the sources,
+# refusal (the suite not published -- "does not have a Release file", or "no longer has a Release file" when the lists
+# of an earlier fetch are there --, a 4xx but 408 and 429 on dists/<suite>/(In)Release), a key error (a `W:` line
+# naming the host that says GPG error, signature verification, NO_PUBKEY, EXPKEYSIG, BADSIG or Missing key -- with an
+# exit 0 too: the old index kept --, "is not signed", or "is no longer signed" with the lists of an earlier fetch there,
+# for an InRelease or a Release the host answered and no fetch failed), apt-cache unable to read the sources,
 # an index that arrived and names no clang of the version. 1, asked again, LLVM_FETCH_STATUS apt's line: any other `E:`
 # line naming the host, then a failure that names none (apt's lock: its last `E:` line; `timeout`: "timed out after
 # 120 s"), then -- the index not there -- a `W:` line naming the host (a fetch nothing answered; a 5xx, 408 or 429 apt
@@ -324,7 +332,8 @@ llvm_fetch_index() {
       "not asked again -- ${line}" >&2
     return 2
   fi
-  line="$(grep -m1 -E "^E: The repository '[^']*${host_re}[^']*' does not have a Release file" <<< "${out}" || true)"
+  line="$(grep -m1 -E "^E: The repository '[^']*${host_re}[^']*' (does not have|no longer has) a Release file" <<< "${out}" ||
+    true)"
   while IFS= read -r code; do
     [[ -n "${line}" ]] && break
     case "$(sed -E 's/^.*  (4[0-9][0-9])  .*$/\1/' <<< "${code}")" in
@@ -338,9 +347,9 @@ llvm_fetch_index() {
   fi
   line="$(grep -E "^W: .*${host_re}" <<< "${out}" |
     grep -m1 -E "GPG error|signature verification|NO_PUBKEY|EXPKEYSIG|BADSIG|Missing key" || true)"
-  if [[ -z "${line}" ]] && grep -qE "^(Get|Hit):[0-9]+ [^ ]*${host_re}[^ ]* ${suite_re} InRelease" <<< "${out}" &&
+  if [[ -z "${line}" ]] && grep -qE "^(Get|Hit):[0-9]+ [^ ]*${host_re}[^ ]* ${suite_re} (In)?Release" <<< "${out}" &&
     ! grep -qE "^[EW]: Failed to fetch [^ ]*${host_re}" <<< "${out}"; then
-    line="$(grep -m1 -E "^E: The repository '[^']*${host_re}[^']*' is not signed" <<< "${out}" || true)"
+    line="$(grep -m1 -E "^E: The repository '[^']*${host_re}[^']*' is (not|no longer) signed" <<< "${out}" || true)"
   fi
   if [[ -n "${line}" ]]; then
     echo "::error::the ${LLVM_APT_HOST} index of $1: its signature does not verify with ${LLVM_FETCH_KEYS}, not asked" \
@@ -387,42 +396,92 @@ llvm_fetch_index() {
 }
 
 # The files apt reads its sources from, in its order: sources.list, then sources.list.d's *.list and *.sources in one
-# name order (apt sorts the names of both kinds together, bytewise)
+# name order (apt sorts the names of both kinds together, bytewise). apt skips, silently, a file of sources.list.d whose
+# name holds a byte outside ASCII letters, digits, `_`, `-`, `:` and `.` (GetListOfFilesInDir, as run-parts does), and
+# so does this list: such a file is never read here -- a name with a space never reaches a `read` below --, and one
+# that names apt.llvm.org is said (a ::notice::)
 llvm_source_files() {
+  local f
   echo "${LLVM_APT_ETC}/sources.list"
-  printf '%s\n' "${LLVM_APT_ETC}"/sources.list.d/*.list "${LLVM_APT_ETC}"/sources.list.d/*.sources | LC_ALL=C sort
+  for f in "${LLVM_APT_ETC}"/sources.list.d/*.list "${LLVM_APT_ETC}"/sources.list.d/*.sources; do
+    [[ -e "${f}" ]] || continue
+    if [[ "${f##*/}" == *$'\n'* ]] || ! LC_ALL=C grep -qxE '[A-Za-z0-9_:.-]+' <<< "${f##*/}"; then
+      if grep -qE "^[^#]*://${LLVM_APT_HOST//./[.]}" "${f}" 2> /dev/null; then
+        echo "::notice::${f} names ${LLVM_APT_HOST}, and apt reads no file of that name (a character outside letters," \
+          "digits, _, -, : and .): not read" >&2
+      fi
+      continue
+    fi
+    printf '%s\n' "${f}"
+  done | LC_ALL=C sort
 }
+
+# apt's StringToBool (apt-pkg/contrib/strutl.cc), the reading of a deb822 `Enabled:` and of the `trusted` option: a
+# value strtol reads whole (base 0: 0x.. hex, 0.. octal) as 0 or 1 is that, then no / false / without / off / disable
+# and yes / true / with / on / enable in any case, anything else the caller's default -- `Enabled:` true (an entry
+# disabled only by a value read as false), `trusted` false (an entry trusted unverified only by a value read as true)
+LLVM_AWK_BOOL='
+  function bool_off(v) {
+    v = tolower(v)
+    return v == "no" || v == "false" || v == "without" || v == "off" || v == "disable" || v ~ /^[-+]?(0[x]0+|0+)$/
+  }
+  function bool_on(v) {
+    v = tolower(v)
+    return v == "yes" || v == "true" || v == "with" || v == "on" || v == "enable" || v ~ /^[+]?(0[x]0*1|0*1)$/
+  }'
 
 # $1: the URI (no trailing slash), $2: the suite, $3: a scratch directory. No network, no gpg. Every file naming
 # apt.llvm.org in the sources apt reads but this script's list is named (a ::notice::), and each enabled entry of THIS
 # source -- the same URI and suite: apt's key for a source, so another suite of the host is no conflict -- is one line
-# of LLVM_HOST_ENTRIES, in apt's reading order: "<file>:<line> <deb|deb-src> <keyring>", the keyring its signed-by, `-`
-# for none, or "inline:<a file of $3>" for a deb822 Signed-By that holds the key itself (a field of several lines). A
+# of LLVM_HOST_ENTRIES, in apt's reading order: "<file>:<line> <deb|deb-src> <trusted> <keyring>" -- trusted `yes`
+# when the entry says trusted=yes (deb822 `Trusted: yes`, any value apt reads as true), "?<the value>" for a value apt
+# reads as neither (how apt takes it is not this script's to guess), `-` with none or one read as false; the keyring its
+# signed-by when it is ONE absolute path, `-` for none, "inline:<a file of $3>" for a deb822 Signed-By that holds the
+# key itself, or "?<the value>" for any other form (fingerprints, a list: apt reads them, this script does not). A
 # one-line file is read entry by entry, a deb822 file (*.sources) stanza by stanza -- its field names in any case, a
-# stanza `Enabled: no` skipped, its Types read (deb, deb-src or both: one line each). Nothing of the host's is written
-# or removed here; what each entry is, llvm_host_keyrings says
+# stanza whose `Enabled:` apt reads as false skipped, its Types read (deb, deb-src or both: one line each), a
+# Signed-By read over its continuation lines (an inline key when the value begins its armour, else a path, wherever it
+# stands). Nothing of the host's is written or removed here; llvm_host_forms then llvm_host_keyrings say what each
+# entry is
 LLVM_HOST_ENTRIES=""
 llvm_other_sources() {
-  local f hits entries where type key
+  local f hits entries where type trusted key
   LLVM_HOST_ENTRIES=""
   while IFS= read -r f; do
     [[ -f "${f}" && "${f}" != "${LLVM_APT_LIST}" ]] || continue
     hits="$(grep -n -E "^[^#]*://${LLVM_APT_HOST//./[.]}" "${f}" || true)"
     [[ -n "${hits}" ]] || continue
     echo "::notice::${f} names ${LLVM_APT_HOST} too: $(tr '\n' ' ' <<< "${hits}")" >&2
-    # one line per entry of this source: "<line> <type> <its signed-by, or - for none>"; a key written in a deb822
-    # field is put in a file of $3 and given as "inline:<that file>"
+    # one line per entry of this source: "<line> <type> <trusted> <its signed-by, - for none>"; a key written in a
+    # deb822 field is put in a file of $3 and given as "inline:<that file>"
     if [[ "${f}" == *.sources ]]; then
-      entries="$(awk -v uri="$1" -v suite="$2" -v dir="$3" -v name="${f##*/}" '
+      entries="$(awk -v uri="$1" -v suite="$2" -v dir="$3" -v name="${f##*/}" "${LLVM_AWK_BOOL}"'
+        function key_of(t, kf, body) {
+          t = sbv
+          if (inl != "") t = t "\n" inl
+          gsub(/^[ \t\n]+|[ \t\n]+$/, "", t)
+          if (t == "") return "-"
+          if (index(t, "-----BEGIN PGP PUBLIC KEY BLOCK-----") == 1) {
+            kf = dir "/inline-" name "-" at ".asc"
+            body = inl
+            if (sbv != "") body = sbv "\n" inl
+            printf "%s", body > kf
+            close(kf)
+            return "inline:" kf
+          }
+          if (t ~ /^\/[^ \t\n,]+$/) return t
+          gsub(/[ \t\n]+/, " ", t)
+          return "?" t
+        }
         function done_() {
           if (at && on && u && s) {
-            if (inl != "") { kf = dir "/inline-" name "-" at ".asc"; printf "%s", inl > kf; close(kf); key = "inline:" kf }
+            key = key_of()
             n = split(types, t, /[ \t]+/)
-            for (i = 1; i <= n; i++) if (t[i] == "deb" || t[i] == "deb-src") print at, t[i], (key == "" ? "-" : key)
+            for (i = 1; i <= n; i++) if (t[i] == "deb" || t[i] == "deb-src") print at, t[i], trusted, key
           }
-          at = 0; on = 1; u = 0; s = 0; key = ""; field = ""; inl = ""; types = ""
+          at = 0; on = 1; u = 0; s = 0; sbv = ""; field = ""; inl = ""; types = ""; trusted = "-"
         }
-        BEGIN { on = 1 }
+        BEGIN { on = 1; trusted = "-" }
         /^[ \t]*$/ { done_(); next }
         /^#/ { next }
         /^[ \t]/ {
@@ -439,30 +498,72 @@ llvm_other_sources() {
             if (field == "suites" && v == suite) s = 1
           }
           gsub(/^[ \t]+|[ \t]+$/, "", value)
-          if (field == "enabled" && tolower(value) == "no") on = 0
+          if (field == "enabled" && bool_off(value)) on = 0
+          if (field == "trusted" && !bool_off(value)) {
+            tv = value
+            gsub(/[ \t]+/, "_", tv)
+            trusted = (bool_on(value) ? "yes" : "?" tv)
+          }
           if (field == "types") types = value
-          if (field == "signed-by") key = value
+          if (field == "signed-by") sbv = value
         }
         END { done_() }' "${f}")"
     else
-      entries="$(awk -v uri="$1" -v suite="$2" '
+      entries="$(awk -v uri="$1" -v suite="$2" "${LLVM_AWK_BOOL}"'
         /^[ \t]*#/ { next }
         $1 == "deb" || $1 == "deb-src" {
-          i = 2; key = "-"
+          i = 2; key = "-"; trusted = "-"
           if ($2 ~ /^\[/) {
             opts = ""
             for (; i <= NF; i++) { opts = opts " " $i; if ($i ~ /\]$/) { i++; break } }
-            if (match(opts, /signed-by=[^] ]*/)) key = substr(opts, RSTART + 10, RLENGTH - 10)
+            gsub(/\[/, " ", opts); gsub(/\]/, " ", opts)
+            n = split(opts, o, /[ \t]+/)
+            for (j = 1; j <= n; j++) {
+              if (index(o[j], "signed-by=") == 1) key = substr(o[j], 11)
+              if (index(o[j], "trusted=") == 1 && !bool_off(substr(o[j], 9)))
+                trusted = (bool_on(substr(o[j], 9)) ? "yes" : "?" substr(o[j], 9))
+            }
+            if (key == "") key = "-"
+            else if (key != "-" && key !~ /^\/[^,]+$/) key = "?" key
           }
           v = $i; sub(/\/$/, "", v)
-          if (v == uri && $(i + 1) == suite) print NR, $1, key
+          if (v == uri && $(i + 1) == suite) print NR, $1, trusted, key
         }' "${f}")"
     fi
-    while read -r where type key; do
+    while read -r where type trusted key; do
       [[ -n "${where}" ]] || continue
-      LLVM_HOST_ENTRIES+="${f}:${where} ${type} ${key}"$'\n'
+      LLVM_HOST_ENTRIES+="${f}:${where} ${type} ${trusted} ${key}"$'\n'
     done <<< "${entries}"
   done < <(llvm_source_files)
+}
+
+# Each entry of LLVM_HOST_ENTRIES read for what this script judges with no network and no gpg, before anything else:
+#  - trusted=yes (deb822 `Trusted: yes`): the host trusts the source unverified -- apt verifies nothing for it, and
+#    refuses this script's entry beside it ("Conflicting values set for option Trusted", measured on apt 2.8.4) --:
+#    refused by name; so is any trusted value StringToBool does not read as false (trusted=no asks no less: read on);
+#  - a Signed-By that is not ONE absolute path or an inline key (a fingerprint, a list, ...): refused by name -- this
+#    script reads one keyring path or an inline key.
+# Nothing written either way (exit 1)
+llvm_host_forms() {
+  local where type trusted key
+  while read -r where type trusted key; do
+    [[ -n "${where}" ]] || continue
+    if [[ "${trusted}" == yes ]]; then
+      echo "::error::${where} lists ${LLVM_URI}/ ${LLVM_SUITE} (${type}) trusted=yes: the host trusts the source" \
+        "unverified -- refused, nothing written" >&2
+      return 1
+    fi
+    if [[ "${trusted}" != - ]]; then
+      echo "::error::${where} lists ${LLVM_URI}/ ${LLVM_SUITE} (${type}) trusted=${trusted#\?}, a value apt's" \
+        "StringToBool does not read as false: the host may trust the source unverified -- refused, nothing written" >&2
+      return 1
+    fi
+    if [[ "${key}" == \?* ]]; then
+      echo "::error::${where} lists ${LLVM_URI}/ ${LLVM_SUITE} (${type}) signed-by ${key#\?}: this script reads one" \
+        "keyring path or an inline key -- refused, nothing written" >&2
+      return 1
+    fi
+  done <<< "${LLVM_HOST_ENTRIES}"
 }
 
 # Each entry of LLVM_HOST_ENTRIES judged, gpg reading its keyring as it reads the vendored key (llvm_primaries):
@@ -473,17 +574,18 @@ llvm_other_sources() {
 #    compares a source's keyrings across deb and deb-src by path (measured on apt 2.8.4);
 #  - signed-by a keyring of any other key, of more than one, of a pinned key no longer valid, or of none gpg reads:
 #    refused (exit 1), naming the file, its line, the keyring and the fingerprints read against the pin;
-#  - with no signed-by (llvm.sh's own line): a ::warning:: -- the host's global keys verify it alone, any of them;
-#    beside this script's entry, read after it, the source is verified by the pin.
+#  - with no signed-by (llvm.sh's own line): a ::warning:: -- the host's global keys verify it alone, any of them (an
+#    entry the host trusts unverified never comes here: llvm_host_forms refused it); beside this script's entry, read
+#    after it, the source is verified by the pin.
 LLVM_REUSE_KEYRING=""
 LLVM_REUSE_WHERE=""
 LLVM_SRC_KEYRING=""
 llvm_host_keyrings() {
-  local where type key label found
+  local where type trusted key label found
   LLVM_REUSE_KEYRING=""
   LLVM_REUSE_WHERE=""
   LLVM_SRC_KEYRING=""
-  while read -r where type key; do
+  while read -r where type trusted key; do
     [[ -n "${where}" ]] || continue
     if [[ "${key}" == - ]]; then
       echo "::warning::${where} lists ${LLVM_URI}/ ${LLVM_SUITE} (${type}) with no signed-by (llvm.sh's own line): the" \
@@ -531,11 +633,16 @@ llvm_host_keyrings() {
 
 # $1: a list of this step's. The host's entries of the source copied into it, apt's order kept, each with the keyring
 # it names -- an inline key installed 0644 in LLVM_KEYDIR, a root-owned 0755 directory: apt's verifier runs as _apt,
-# which cannot read the runner's 0700 scratch directory, and a key it cannot read is a NO_PUBKEY (measured on apt 2.8.4)
+# which cannot read the runner's 0700 scratch directory, and a key it cannot read is a NO_PUBKEY (measured on apt 2.8.4).
+# The copy keeps each entry's type and keyring and nothing else: trusted= cannot be there (llvm_host_forms refused it),
+# and the options it drops -- arch=, lang=, target=, by-hash=, check-valid-until=, allow-insecure= and the others --
+# change what the restricted fetch asks, never which key verifies it: with no arch= apt asks the indexes of the
+# architectures dpkg is configured for that the suite's Release lists (apt 2.8.4 with i386 added to dpkg, measured:
+# amd64's alone, no line about i386), where the host's entry may have asked fewer
 llvm_copy_host_entries() {
-  local where type key n=0
+  local where type trusted key n=0
   : > "$1"
-  while read -r where type key; do
+  while read -r where type trusted key; do
     [[ -n "${where}" ]] || continue
     if [[ "${key}" == inline:* ]]; then
       if [[ -z "${LLVM_KEYDIR}" ]]; then
@@ -558,7 +665,13 @@ llvm_copy_host_entries() {
 # first, and every failure of the suite would end there in apt_retry's three generic attempts): its entries read, their
 # keyrings judged -- with no network, gpg's reading, when gpg is installed; else once the base packages bring it --,
 # then the suite's index fetched through a copy of them, its failures told by their class. A host that lists none
-# returns at once: the general update reads no entry of the source
+# returns at once: the general update reads no entry of the source. This script's own list of an earlier run
+# (LLVM_APT_LIST, a host where the step ran before) is removed first, said: the general update would read it, a refusal
+# of the suite then ending in apt_retry's three generic attempts, and the source is added again below -- through the
+# classified fetch, under the vendored key as it is now -- or not at all when the host lists it (a second entry of
+# another keyring beside the host's would be refused by apt). The file is this script's: install_llvm_repo writes it
+# whole and removes it on a failure; tree59's name, apt.llvm.org.list, is read as a host's entry (reused when it is
+# signed-by a keyring of the pin alone)
 llvm_before_update() {
   local codename wheres
   codename="$( (. /etc/os-release && echo "${UBUNTU_CODENAME:-${VERSION_CODENAME:-}}") 2>/dev/null || true)"
@@ -570,8 +683,15 @@ llvm_before_update() {
   LLVM_SUITE="llvm-toolchain-${codename}-${LLVM_VERSION}"
   LLVM_URI="https://${LLVM_APT_HOST}/${codename}"
   LLVM_WORK="$(mktemp -d)"
+  if [[ -e "${LLVM_APT_LIST}" ]]; then
+    echo "::notice::${LLVM_APT_LIST}, this script's list of an earlier run, removed before apt-get update reads it:" \
+      "$(grep -v '^#' "${LLVM_APT_LIST}" | tr -s '\n' ' ' || true)-- the source is added again below, or the host's own" \
+      "entry of it used" >&2
+    "${SUDO[@]}" rm -f "${LLVM_APT_LIST}"
+  fi
   llvm_other_sources "${LLVM_URI}" "${LLVM_SUITE}" "${LLVM_WORK}"
   [[ -n "${LLVM_HOST_ENTRIES}" ]] || return 0
+  llvm_host_forms || return 1
   if command -v gpg > /dev/null 2>&1; then
     llvm_host_keyrings || return 1
     LLVM_KEYS_READ=true
@@ -582,9 +702,9 @@ llvm_before_update() {
   fi
   llvm_copy_host_entries "${LLVM_WORK}/host.list"
   wheres="$(awk 'NF == 0 { next } {
-      w = "signed-by " $3
-      if ($3 == "-") w = "with no signed-by: the global keys"
-      else if ($3 ~ /^inline:/) w = "its key written in its Signed-By field"
+      w = "signed-by " $4
+      if ($4 == "-") w = "with no signed-by: the global keys"
+      else if ($4 ~ /^inline:/) w = "its key written in its Signed-By field"
       printf "%s%s %s", (NR > 1 ? "; " : ""), $1, w
     }' <<< "${LLVM_HOST_ENTRIES}")"
   LLVM_FETCH_KEYS="the host's entries of the source (${wheres})"

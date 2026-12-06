@@ -4,24 +4,33 @@
 ci-install-linux-dependencies.sh adds apt.llvm.org's repository itself. The archive key is read beside it
 (llvm-snapshot.gpg.key, never fetched) and dearmored only when gpg reads exactly one primary key in it, of the
 fingerprint apt.llvm.org publishes, valid. The source is written with signed-by in zz-apt.llvm.org.list, read after the
-host's lists. A host that lists the source is read BEFORE the general update reads it: its entries parsed, the keyring
-each names judged with no network (of the pinned key alone and valid: a deb entry reused, nothing of the script's
-written; any other key, none gpg reads, a stale pin: refused, the fingerprints named; no signed-by: a warning; where gpg
-is not installed yet, judged once the base packages bring it), then the suite's index fetched through a copy of them,
-its failures told by their class -- never by the general update's three generic attempts. The source's index is
-fetched by apt; a refusal of the host (the suite not published, a 4xx but 408 and 429 on its InRelease, apt refusing
-the entries together) and a key error (gpgv's NO_PUBKEY / EXPKEYSIG, apt 3.0's "Missing key", their W:-only form when
-the lists of an earlier fetch are there) are told at once with apt's line, the key's naming the keyring that did not
-verify; every other failure is asked again, three fetches at most, apt's line its status (a 5xx with or without a body,
-a publish under way, "not valid yet", a 429, nothing answering, apt's lock, a time-out). Each package is installed only
-when its candidate is the suite's. The general update is asked three times at most, 15 s then 30 s apart, apt's last
-line in each warning and in its error.
+host's lists; that list of an earlier run is removed before the general update. A host that lists the source is read
+BEFORE the general update reads it: its entries parsed as apt reads them (the file names apt reads, a stanza `Enabled:`
+false in any of StringToBool's words), an entry trusted unverified or whose Signed-By is not one path or an inline key
+refused by name, the keyring each names judged with no network (of the pinned key alone and valid: a deb entry reused,
+nothing of the script's written; any other key, none gpg reads, a stale pin: refused, the fingerprints named; no
+signed-by: a warning; where gpg is not installed yet, judged once the base packages bring it), then the suite's index
+fetched through a copy of them, its failures told by their class -- never by the general update's three generic
+attempts. The source's index is fetched by apt; a refusal of the host (the suite not published -- "does not have", or
+"no longer has", a Release file --, a 4xx but 408 and 429 on its InRelease, apt refusing the entries together) and a
+key error (gpgv's NO_PUBKEY / EXPKEYSIG, apt 3.0's "Missing key", their W:-only form when the lists of an earlier fetch
+are there, a Release that "is not signed" or "is no longer signed") are told at once with apt's line, the key's naming
+the keyring that did not verify; every other failure is asked again, three fetches at most, apt's line its status (a
+5xx with or without a body, a publish under way, "not valid yet", a 429, nothing answering, apt's lock, a time-out).
+Each package is installed only when its candidate is the suite's. The general update is asked three times at most, 15 s
+then 30 s apart, apt's last line in each warning and in its error.
 This runs the real script with the real gpg; apt-get and apt-cache (one Python stub, APT below), wget, sudo,
 lsb_release and sleep are stubbed first on PATH, and the apt directory is a temporary one (QB_CI_APT_ETC): nothing is
-fetched, installed or written outside it. The stub reads the host's sources as apt does -- sources.list, then
-sources.list.d's *.list and *.sources in one name order; Signed-By merged over a source's deb and deb-src entries as
-apt 2.8.4 merges it (state apt2: an entry with no signed-by read after one with it refused) or apt 3.0 (kept); a
-keyring verifies only when apt's verifier, which runs as _apt, can read it (the file readable by others, every
+fetched, installed or written outside it, and its directories and files take a host's modes (0755, 0644) whatever the
+umask. The stub reads the host's sources as apt 2.8.4 does, from apt's behaviour measured on the hosted ubuntu-24.04
+(QB-1283 round 61, qb run 47636627390), never from the installer's parser -- sources.list, then the files of
+sources.list.d apt reads (ASCII letters, digits, `_`, `-`, `:` and `.`, no leading dot, `.list` or `.sources`) in one
+name order; a deb822 stanza disabled by an `Enabled:` apt's StringToBool reads as false (no, false, off, 0, disable,
+without, any case; 00, +0, 0x0); a Signed-By a path, a list of paths and fingerprints, or an inline key, wherever its
+value stands; Signed-By merged over a source's deb and deb-src entries as apt 2.8.4 merges it (state apt2: an entry
+with no signed-by read after one with it refused) or apt 3.0 (kept); the source's trusted option merged as apt does
+(two entries that differ refused, in either order), a source trusted unverified taking an index that does not verify;
+a keyring verifies only when apt's verifier, which runs as _apt, can read it (the file readable by others, every
 directory above it searchable) and it holds the pin; an entry with no signed-by is verified by the global keys
 (trusted.gpg, trusted.gpg.d) -- and refuses nothing the script asks of it but records a violation for a restricted
 update whose list is neither the host's entries of the source nor one entry signed-by the script's keyring (or the
@@ -31,7 +40,9 @@ updates that read it), the pauses asked, the files written, that the host's own 
 stub recorded no violation, and a failing one that no LLVM package was installed. The stubs print what apt printed
 for each case: apt 2.8.4 on the hosted ubuntu-24.04 (QB-1283 round 60, qb runs 47602471103 and 47606186469: NO_PUBKEY,
 EXPKEYSIG, the W:-only form of a key error once the lists are there, a 404 / 403 / 5xx / 408 / 429 with and without a
-body, a size mismatch, "not valid yet", the Signed-By conflicts, its lists lock) and apt 3.0 on this project's Debian
+body, a size mismatch, "not valid yet", the Signed-By conflicts, its lists lock; round 61, qb run 47636627390: "no
+longer has a Release file", an unsigned Release that "is not signed" or "is no longer signed", the Trusted conflict, a
+source trusted unverified) and apt 3.0 on this project's Debian
 (rounds 58-60: sqv's "Missing key", the lock). apt's words follow the locale: the stubs answer in French unless LC_ALL
 is C, as the script sets it where it reads them.
 """
@@ -58,12 +69,14 @@ VERSION = "22"
 # where the state gpg-arrives says it was missing); `update` of a list (Dir::Etc::sourcelist) is a restricted update of
 # the source, recorded in `updates`, checked (violations); `update` of everything reads the host's sources and, when
 # they list the source, fetches it too (recorded in `general`); `general-failing` fails that many general updates
-# first. A fetch of the source: apt's Signed-By merge, then a counter file (timeout, lock, index-race, index-not-yet,
-# index-failing, index-throttled, index-failing-body, index-unanswered) fails that many fetches, a flag file
-# (index-refused, index-forbidden, key-missing, key-expired, key-sqv) every one, and a keyring that does not verify is
-# NO_PUBKEY -- in W: lines alone, exit 0, once the source's lists of an earlier fetch are there (`release`).
-# apt-cache: `show` finds every package; `policy` reads the host's sources (the Signed-By merge refuses as apt does) and
-# names the suite's candidate once its binary index arrived and a deb entry of the source is listed
+# first. A fetch of the source: apt's Signed-By and Trusted merge, then a counter file (timeout, lock, index-race,
+# index-not-yet, index-failing, index-throttled, index-failing-body, index-unanswered) fails that many fetches, a flag
+# file (index-refused, index-forbidden, index-unsigned, key-missing, key-expired, key-sqv) every one, and a keyring that
+# does not verify is NO_PUBKEY -- in W: lines alone, exit 0, once the source's lists of an earlier fetch are there
+# (`release`), where a refusal says "no longer has a Release file" and an unsigned Release "is no longer signed"; a
+# source trusted unverified takes an index that does not verify, with a W: line, while no lists of it are there.
+# apt-cache: `show` finds every package; `policy` reads the host's sources (the merge refuses as apt does) and names the
+# suite's candidate once its binary index arrived and a deb entry of the source is listed
 APT = r'''#!/usr/bin/env python3
 import os
 from pathlib import Path
@@ -103,13 +116,34 @@ def take(name):
 
 
 class Entry:
-    def __init__(self, kind, uri, suite, key, where, opts=""):
+    def __init__(self, kind, uri, suite, key, where, opts="", trusted=None):
         self.kind, self.uri, self.suite, self.key, self.where, self.opts = kind, uri.rstrip("/"), suite, key, where, opts
+        self.trusted = trusted  # the entry's trusted option as apt reads it: True, False, or None (not given)
+
+
+def string_to_bool(text, default):
+    """apt's StringToBool (apt-pkg/contrib/strutl.cc), measured on apt 2.8.4 through Enabled: (QB-1283 round 61, qb run
+    47636627390): a value strtol reads whole (base 0) as 0 or 1 is that; then no / false / without / off / disable and
+    yes / true / with / on / enable in any case; anything else, the empty value included, the default"""
+    t = text.strip()
+    m = re.fullmatch(r"([+-]?)(0[xX][0-9a-fA-F]+|0[0-7]*|[1-9][0-9]*)", t)
+    if m:
+        digits = m.group(2)
+        v = int(digits, 16) if digits[:2] in ("0x", "0X") else int(digits, 8) if digits.startswith("0") else int(digits)
+        v = -v if m.group(1) == "-" else v
+        if v in (0, 1):
+            return bool(v)
+    if t.lower() in ("no", "false", "without", "off", "disable"):
+        return False
+    if t.lower() in ("yes", "true", "with", "on", "enable"):
+        return True
+    return default
 
 
 def read_entries(path):
-    """Every enabled entry of a sources file: one-line, or deb822 (*.sources) stanza by stanza; its key the signed-by
-    path, the inline key's text, or "" for none"""
+    """Every enabled entry of a sources file: one-line, or deb822 (*.sources) stanza by stanza (disabled by an
+    `Enabled:` StringToBool reads as false); its key the signed-by value -- a path, a list or fingerprints as written,
+    the inline key's text, or "" for none --, its trusted option as StringToBool reads it (default false)"""
     out, text = [], path.read_text() if path.is_file() else ""
     if path.suffix != ".sources":
         for n, line in enumerate(text.splitlines(), 1):
@@ -117,17 +151,20 @@ def read_entries(path):
             if m:
                 opts = m.group(2) or ""
                 key = next((o.split("=", 1)[1] for o in opts.split() if o.startswith("signed-by=")), "")
-                out.append(Entry(m.group(1), m.group(3), m.group(4), key, f"{path}:{n}", opts))
+                given = next((o.split("=", 1)[1] for o in opts.split() if o.startswith("trusted=")), None)
+                trusted = None if given is None else string_to_bool(given, False)
+                out.append(Entry(m.group(1), m.group(3), m.group(4), key, f"{path}:{n}", opts, trusted))
         return out
     fields, at, field = {}, 0, ""
     for n, line in enumerate(text.splitlines() + [""], 1):
         if not line.strip():
-            if fields and (fields.get("enabled") or ["yes"])[0].lower() != "no":
+            if fields and string_to_bool((fields.get("enabled") or [""])[0], True):
                 key = "\n".join(fields.get("signed-by", [])).strip()
+                trusted = None if "trusted" not in fields else string_to_bool((fields["trusted"] or [""])[0], False)
                 for kind in fields.get("types", [""])[0].split():
                     for uri in fields.get("uris", [""])[0].split():
                         for suite in fields.get("suites", [""])[0].split():
-                            out.append(Entry(kind, uri, suite, key, f"{path}:{at}"))
+                            out.append(Entry(kind, uri, suite, key, f"{path}:{at}", "", trusted))
             fields, at, field = {}, 0, ""
         elif line.startswith("#"):
             continue
@@ -143,9 +180,13 @@ def read_entries(path):
 
 
 def host_files(but=None):
-    """apt's order: sources.list, then sources.list.d's *.list and *.sources in one name order"""
+    """apt's order: sources.list, then sources.list.d's *.list and *.sources in one name order -- of the names apt
+    reads, measured on apt 2.8.4 (qb run 47636627390): ASCII letters, digits, `_`, `-`, `:` and `.`, not beginning with
+    a dot, the extension in lower case (`+`, `~`, `@`, `,`, `=`, a space, a non-ASCII letter, a leading dot and `.LIST`
+    each left unread, silently)"""
     d = ETC / "sources.list.d"
-    parts = sorted((p for p in d.iterdir() if p.suffix in (".list", ".sources")), key=lambda p: p.name.encode())
+    parts = sorted((p for p in d.iterdir() if p.suffix in (".list", ".sources") and re.fullmatch(r"[A-Za-z0-9_:.-]+", p.name)
+                    and not p.name.startswith(".")), key=lambda p: p.name.encode())
     return [p for p in [ETC / "sources.list", *parts] if p.is_file() and str(p) != str(but)]
 
 
@@ -164,7 +205,9 @@ def shown(key):
 def merge(entries):
     """apt's Signed-By of one source, over its deb and deb-src entries in reading order (debmetaindex.cc SetSignedBy):
     a set value after an empty one replaces it, two set values that differ conflict, and an empty value after a set
-    one conflicts on apt 2.8.4 (state apt2) and is kept by apt 3.0. (key, None) or (None, apt's line)"""
+    one conflicts on apt 2.8.4 (state apt2) and is kept by apt 3.0. Then its Trusted (SetTrusted): the entries' trusted
+    options must be the same -- given or not --, else apt refuses them, in either order (measured on apt 2.8.4, qb run
+    47636627390: [trusted=yes] beside an entry without the option). (key, trusted, None) or (None, None, apt's line)"""
     cur = None
     for e in entries:
         if cur is None or e.key == cur:
@@ -174,8 +217,10 @@ def merge(entries):
         elif e.key == "" and not flag("apt2"):
             continue
         else:
-            return None, f"E: Conflicting values set for option Signed-By regarding source {URI}/ {SUITE}: {shown(cur)} != {shown(e.key)}"
-    return cur or "", None
+            return None, None, f"E: Conflicting values set for option Signed-By regarding source {URI}/ {SUITE}: {shown(cur)} != {shown(e.key)}"
+    if len({e.trusted for e in entries}) > 1:
+        return None, None, f"E: Conflicting values set for option Trusted regarding source {URI}/ {SUITE}"
+    return cur or "", bool(entries) and entries[0].trusted is True, None
 
 
 def fingerprints(path):
@@ -195,6 +240,11 @@ def readable_by_apt(p):
         return False
 
 
+def global_keys():
+    glob = [ETC / "trusted.gpg"] + sorted((ETC / "trusted.gpg.d").glob("*") if (ETC / "trusted.gpg.d").is_dir() else [])
+    return any(p.is_file() and PIN in fingerprints(str(p)) for p in glob)
+
+
 def verifies(key):
     if key.startswith("-----BEGIN"):  # apt hands an inline key to its verifier itself
         with tempfile.NamedTemporaryFile("w", suffix=".asc", delete=False) as f:
@@ -203,10 +253,14 @@ def verifies(key):
             return PIN in fingerprints(f.name)
         finally:
             os.unlink(f.name)
-    if key:
-        return readable_by_apt(Path(key)) and PIN in fingerprints(key)
-    glob = [ETC / "trusted.gpg"] + sorted((ETC / "trusted.gpg.d").glob("*") if (ETC / "trusted.gpg.d").is_dir() else [])
-    return any(p.is_file() and PIN in fingerprints(str(p)) for p in glob)
+    if key:  # paths and fingerprints, separated by commas or white space (measured on apt 2.8.4: both read)
+        for item in (i for i in re.split(r"[,\s]+", key) if i):
+            if item.startswith("/") and readable_by_apt(Path(item)) and PIN in fingerprints(item):
+                return True
+            if item.rstrip("!").upper() == PIN and global_keys():
+                return True
+        return False
+    return global_keys()
 
 
 def unsigned():
@@ -218,7 +272,7 @@ def unreadable():
 
 
 def fetch(entries):
-    key, conflict = merge(entries)
+    key, trusted, conflict = merge(entries)
     if conflict:
         print(conflict, file=sys.stderr)
         unreadable()
@@ -232,18 +286,36 @@ def fetch(entries):
             "E: Impossible d'obtenir le verrou /var/lib/apt/lists/lock. Il est tenu par le processus 4242 (apt-get)")
         say("E: Unable to lock directory /var/lib/apt/lists/", "E: Impossible de verrouiller le repertoire /var/lib/apt/lists/")
         sys.exit(100)
-    if flag("index-refused"):
+    if flag("index-refused"):  # with the lists of an earlier fetch there: "no longer has" (apt 2.8.4, qb run 47636627390)
         print(f"Ign:1 {u} {SUITE} InRelease"); print(f"Err:2 {u} {SUITE} Release"); print(f"  404  Not Found {IP}")
-        say(f"E: The repository '{u} {SUITE} Release' does not have a Release file.",
-            f"E: Le depot << {u} {SUITE} Release >> n'a pas de fichier Release.")
+        if kept:
+            say(f"E: The repository '{u} {SUITE} Release' no longer has a Release file.",
+                f"E: Le depot << {u} {SUITE} Release >> n'a plus de fichier Release.")
+        else:
+            say(f"E: The repository '{u} {SUITE} Release' does not have a Release file.",
+                f"E: Le depot << {u} {SUITE} Release >> n'a pas de fichier Release.")
         sys.exit(100)
     if flag("index-forbidden"):
         print(f"Err:1 {u} {SUITE} InRelease"); print(f"  403  Forbidden {IP}")
         say(f"E: Failed to fetch {D}/InRelease  403  Forbidden {IP}", f"E: Impossible de recuperer {D}/InRelease  403  Forbidden {IP}")
         unsigned()
         sys.exit(100)
-    trusted = bool(entries) and all("trusted=yes" in e.opts for e in entries)
-    if flag("key-missing") or flag("key-expired") or flag("key-sqv") or not (trusted or verifies(key)):
+    if flag("index-unsigned"):  # a Release with no InRelease and no Release.gpg (apt 2.8.4, qb run 47636627390)
+        print(f"Ign:1 {u} {SUITE} InRelease"); print(f"Get:2 {u} {SUITE} Release [287 B]"); print(f"Ign:3 {u} {SUITE} Release.gpg")
+        if kept:  # before apt looks at a trusted option (measured: [trusted=yes signed-by=...] refused the same)
+            say(f"E: The repository '{u} {SUITE} Release' is no longer signed.", f"E: Le depot << {u} {SUITE} Release >> n'est plus signe.")
+            sys.exit(100)
+        if not trusted:
+            say(f"E: The repository '{u} {SUITE} Release' is not signed.", f"E: Le depot << {u} {SUITE} Release >> n'est pas signe.")
+            sys.exit(100)
+    elif trusted and not kept and (flag("key-missing") or not verifies(key)):
+        # the source trusted unverified: apt warns and takes the index (apt 2.8.4, qb run 47636627390, [trusted=yes]
+        # with no key: `W: GPG error ... NO_PUBKEY`, exit 0, the candidate the suite's)
+        print(f"Get:1 {u} {SUITE} InRelease [5560 B]"); print(f"Ign:1 {u} {SUITE} InRelease")
+        say(f"W: GPG error: {u} {SUITE} InRelease: The following signatures couldn't be verified because the public key is not "
+            "available: NO_PUBKEY 15CF4D18AF4F7421", f"W: Erreur de GPG : {u} {SUITE} InRelease : NO_PUBKEY 15CF4D18AF4F7421")
+    elif flag("key-missing") or flag("key-expired") or flag("key-sqv") or not verifies(key):
+        # with the lists of an earlier fetch there, trusted=yes or not: the W: lines and the old index (measured)
         print(f"Get:1 {u} {SUITE} InRelease [5560 B]"); print(f"Err:1 {u} {SUITE} InRelease")
         if flag("key-expired"):
             why = "The following signatures were invalid: EXPKEYSIG 15CF4D18AF4F7421 Sylvestre Ledru - Debian LLVM packages"
@@ -354,7 +426,7 @@ def update(args):
 
 
 def policy():
-    key, conflict = merge(host_entries())
+    key, trusted, conflict = merge(host_entries())
     if conflict:
         print(conflict, file=sys.stderr)
         unreadable()
@@ -504,6 +576,13 @@ def run(script: Path, setup: Optional[Callable[[Path, Path], None]] = None, args
             (tmp / "scripts" / KEY_NAME).write_bytes(key if key is not None else script.with_name(KEY_NAME).read_bytes())
         if setup:
             setup(etc, state)
+        # the host's apt directory and keyrings as a host has them, whatever umask this test runs under: directories
+        # 0755, files 0644 -- under 027 or 077 apt's verifier (_apt) would read none of them, and every case of a host
+        # keyring would be a NO_PUBKEY (review 60 d10)
+        for d in (etc, tmp / "host-keyrings"):
+            for p in ([d, *d.rglob("*")] if d.is_dir() else []):
+                if not p.is_symlink():
+                    p.chmod(0o755 if p.is_dir() else 0o644)
         before = host_files(tmp)
         path = f"{bin_dir}:{without_gpg(tmp)}" if no_gpg else f"{bin_dir}:{os.environ['PATH']}"
         if no_gpg:
@@ -770,6 +849,25 @@ def main() -> int:
           "still a key error, never the old index",
           run(script, both(state_file("release"), state_file("index", f"{uri} {suite}\n"), state_file("key-missing"))),
           **dict(refused, says=[key_error.format("W: An error occurred during the signature verification.*NO_PUBKEY")]))
+    check("the suite's lists of an earlier fetch there, the key then failing under sqv (apt 3.0's W:-only form): a key "
+          "error, never the old index",
+          run(script, both(state_file("release"), state_file("index", f"{uri} {suite}\n"), state_file("key-sqv"))),
+          **dict(refused, says=[key_error.format("W: An error occurred during the signature verification.*OpenPGP signature "
+                                                 "verification failed: .*Missing key")]))
+    # the forms apt prints once the suite's lists of an earlier fetch are there (review 60 d5; measured on apt 2.8.4)
+    check("the suite's lists of an earlier fetch there, then the suite refused (404): 'no longer has a Release file', "
+          "told at once",
+          run(script, both(state_file("release"), state_file("index-refused"))),
+          **dict(refused, says=[r"^::error::.*refused it, not asked again -- E: The repository '.*' no longer has a Release "
+                                r"file\."], never=[r"attempt [12]/3"]))
+    check("a Release with no signature (no InRelease, no Release.gpg): 'is not signed', a key error told at once",
+          run(script, state_file("index-unsigned")),
+          **dict(refused, says=[key_error.format(r"E: The repository '.*' is not signed\.")], never=[r"attempt [12]/3"]))
+    check("the suite's lists of an earlier fetch there, then a Release with no signature: 'is no longer signed', a key "
+          "error told at once",
+          run(script, both(state_file("release"), state_file("index-unsigned"))),
+          **dict(refused, says=[key_error.format(r"E: The repository '.*' is no longer signed\.")],
+                 never=[r"attempt [12]/3"]))
     check("the suite's index arrived and names no clang of the version: told at once, the source removed again",
           run(script, state_file("index-without-clang")),
           **dict(refused, says=[rf"^::error::.*{suite} arrived and names no clang-{VERSION}"]))
@@ -865,6 +963,12 @@ def main() -> int:
                  says=[r"^::error::.*refused it.*does not have a Release file",
                        r"^::error::the host's entries of .* left as they were: this script wrote nothing"],
                  never=[r"failed three times", r"^::warning::apt-get update failed"]))
+    check("the same, the suite's lists of an earlier fetch there, then the suite refused (404): 'no longer has a Release "
+          "file' told at once by the fetch before the general update",
+          run(script, both(host_entry(pinned_ring), state_file("release"), state_file("index-refused"))),
+          **dict(refused, keyring=False, outside=True,
+                 says=[r"^::error::.*refused it, not asked again -- E: The repository '.*' no longer has a Release file\."],
+                 never=[r"attempt [12]/3", r"failed three times"]))
     check("the same, a publish under way once: asked again through the host's entry, then the general update reads it",
           run(script, both(host_entry(pinned_ring), state_file("index-race", "1"))),
           **dict(reused, updates=2, slept=[10], says=[r"^::warning::.*through the host's entries: .* -- E: Failed to fetch "
@@ -959,6 +1063,95 @@ def main() -> int:
                                f"Types: deb deb-src\nURIs: {uri}\nSuites: {suite}\nComponents: main\n"
                                f"Signed-By: {etc.parent / 'host-keyrings' / 'llvm.gpg'}\n"))),
           **dict(reused, says=[host_says("notice", r"llvm\.sources:1") + r"signed-by .*reused"]))
+
+    # the host's sources read as apt reads them, and what apt reads that this script does not judge (review 60 d3, d4;
+    # measured on apt 2.8.4, qb run 47636627390)
+    def ring_of(etc: Path, name: str = "llvm.gpg") -> str:
+        return str(etc.parent / "host-keyrings" / name)
+
+    def line_with(options: str, ring: bytes = pinned_ring) -> Callable[[Path, Path], None]:
+        """an entry of the source in sources.list.d/llvm-22.list whose options are `options` -- {ring}: the host's
+        keyring, `ring`"""
+        def setup(etc: Path, state: Path) -> None:
+            host_entry(ring, file=None)(etc, state)
+            (etc / "sources.list.d" / "llvm-22.list").write_text(
+                f"deb [{options.replace('{ring}', ring_of(etc))}] {uri} {suite} main\n")
+        return setup
+
+    def stanza(fields: str, ring: bytes = pinned_ring, file: str = "llvm.sources") -> Callable[[Path, Path], None]:
+        """a deb822 stanza of the source in sources.list.d/<file>, `fields` after its Components -- {ring}: the host's
+        keyring, `ring`"""
+        def setup(etc: Path, state: Path) -> None:
+            host_entry(ring, file=None)(etc, state)
+            (etc / "sources.list.d" / file).write_text(f"Types: deb\nURIs: {uri}\nSuites: {suite}\nComponents: main\n"
+                                                      + fields.replace("{ring}", ring_of(etc)))
+        return setup
+
+    trusts = r"trusted=yes: the host trusts the source unverified -- refused, nothing written"
+    check("an entry [trusted=yes signed-by=<a keyring of the pin>] (one-line): refused by name before any network -- apt "
+          "would verify nothing for the source",
+          run(script, line_with("trusted=yes signed-by={ring}")),
+          **dict(told_before, says=[host_says("error") + rf"\(deb\) {trusts}"], never=[r"reused"]))
+    check("a deb822 stanza Trusted: yes, Signed-By a keyring of the pin: refused by name before any network",
+          run(script, stanza("Signed-By: {ring}\nTrusted: yes\n")),
+          **dict(told_before, says=[host_says("error", r"llvm\.sources:1") + rf"\(deb\) {trusts}"]))
+    check("an entry [trusted=yes] with no signed-by, the pin among the global keys: refused by name, never named as "
+          "verified by the global keys",
+          run(script, both(global_pin, write("llvm-22.list", f"deb [trusted=yes] {uri} {suite} main\n"))),
+          **dict(told_before, says=[host_says("error") + rf"\(deb\) {trusts}"], never=[r"^::warning::"]))
+    check("an entry [trusted=maybe signed-by=<a keyring of the pin>] (a value StringToBool reads as neither): refused by "
+          "name -- how apt takes it is not this script's to guess",
+          run(script, line_with("trusted=maybe signed-by={ring}")),
+          **dict(told_before, says=[host_says("error") + r"\(deb\) trusted=maybe, a value apt's StringToBool does not read "
+                                                         r"as false: the host may trust the source unverified -- refused"]))
+    check("POSITIVE CONTROL: an entry [trusted=no signed-by=<a keyring of the pin>] (no less verified): reused",
+          run(script, line_with("trusted=no signed-by={ring}")),
+          **dict(reused, says=[host_says("notice") + r"signed-by .*llvm\.gpg, which holds the pinned key alone"]))
+    one_path = r"this script reads one keyring path or an inline key -- refused, nothing written"
+    check("an entry signed-by=<the pin's fingerprint> (apt reads it; this script does not): refused by name, never as "
+          "'no key'",
+          run(script, line_with(f"signed-by={PUBLISHED}")),
+          **dict(told_before, says=[host_says("error") + rf"\(deb\) signed-by {PUBLISHED}: {one_path}"],
+                 never=[r"gpg reads no key"]))
+    check("an entry signed-by=<a list of two keyrings>: refused by name",
+          run(script, line_with("signed-by={ring},{ring}")),
+          **dict(told_before, says=[host_says("error") + rf"\(deb\) signed-by /.*llvm\.gpg,/.*llvm\.gpg: {one_path}"]))
+    check("a deb822 stanza Signed-By: <the pin's fingerprint>: refused by name",
+          run(script, stanza(f"Signed-By: {PUBLISHED}\n")),
+          **dict(told_before, says=[host_says("error", r"llvm\.sources:1") + rf"\(deb\) signed-by {PUBLISHED}: {one_path}"]))
+    check("a deb822 stanza whose Signed-By path stands on a continuation line: read as the path it is, reused",
+          run(script, stanza("Signed-By:\n {ring}\n")),
+          **dict(reused, says=[host_says("notice", r"llvm\.sources:1") + r"signed-by .*llvm\.gpg, which holds the pinned "
+                                                                          r"key alone"]))
+    for value in ("false", "OFF", "0x0", "without"):
+        check(f"a deb822 stanza of the source Enabled: {value} (apt's StringToBool: false), signed-by a keyring of another "
+              f"key: not read, the source added",
+              run(script, stanza(f"Signed-By: {{ring}}\nEnabled: {value}\n", ring=other_ring, file="off.sources")),
+              **dict(ok, says=[r"^::notice::.*off\.sources names apt\.llvm\.org too"], never=[r"^::error::", r"^::warning::"]))
+    check("POSITIVE CONTROL: the same stanza Enabled: junk (StringToBool's default, true): read, refused for its key",
+          run(script, stanza("Signed-By: {ring}\nEnabled: junk\n", ring=other_ring, file="off.sources")),
+          **dict(told_before, says=[host_says("error", r"off\.sources:1") + rf"\(deb\) .*in which gpg reads {other}"]))
+    for name in ("llvm+22.list", "llvm 22.list"):
+        check(f"an entry signed-by a keyring of another key in {name!r}, a name apt does not read: not read, said, the "
+              f"source added",
+              run(script, host_entry(other_ring, file=name)),
+              **dict(ok, says=[rf"^::notice::.*/{re.escape(name)} names apt\.llvm\.org, and apt reads no file of that name"],
+                     never=[r"^::error::", r"^::warning::"]))
+
+    # this script's own list of an earlier run (review 60 d6): removed before the general update reads it
+    def earlier_run(etc: Path, state: Path) -> None:
+        (etc / "keyrings").mkdir(exist_ok=True)
+        (etc / "keyrings" / "apt.llvm.org.gpg").write_bytes(pinned_ring)
+        (etc / "sources.list.d" / OWN_LIST).write_text(f"deb [signed-by={etc / 'keyrings' / 'apt.llvm.org.gpg'}] {uri} {suite} main\n")
+
+    removed = rf"^::notice::.*/{re.escape(OWN_LIST)}, this script's list of an earlier run, removed before apt-get update reads it"
+    check("this script's list of an earlier run there, the suite answering: removed first, then written again",
+          run(script, earlier_run), **dict(ok, says=[removed]))
+    check("this script's list of an earlier run there, the suite then refused (404): removed before the general update, "
+          "the refusal told by its class -- never apt_retry's three attempts",
+          run(script, both(earlier_run, state_file("index-refused"))),
+          **dict(refused, says=[removed, r"^::error::.*refused it, not asked again"],
+                 never=[r"failed three times", r"^::warning::apt-get update failed"]))
 
     # deb-src: apt compares a source's keyrings across deb and deb-src (measured on apt 2.8.4)
     check("the suite listed deb-src only, signed-by a keyring of the pinned key: this script's deb entry signed-by THAT "
