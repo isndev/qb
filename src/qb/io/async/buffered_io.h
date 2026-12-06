@@ -28,6 +28,14 @@ namespace qb::io::async {
  *   - pendingRead(), pendingWrite()
  *   - flush(std::size_t)
  *
+ * out() must be a PLAIN buffer -- a pipe the derived type owns: naming it queues nothing. publish() names it for
+ * each of its refusals, for its operands and to return it. An output that BEGINS a record when it is named -- a
+ * datagram transport's, `transport::udp::out()` -- is outside this contract: a publish that is refused, or whose
+ * operand the transport refuses whole, would leave a record with no payload queued, sent as an empty datagram (what
+ * `async::io<>::publish()` and `async::output<>::publish()` did until Huly QB-1284; those two name their output once
+ * and ask a datagram transport's own append). A datagram object is `async::io<>` or `async::output<>` on
+ * `transport::udp`, never this class.
+ *
  * This intentionally mirrors the protocol contract of async::io: protocols are
  * owned here, can be switched at runtime, and always parse from Derived::in().
  */
