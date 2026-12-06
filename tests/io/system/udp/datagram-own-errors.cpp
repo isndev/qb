@@ -2425,6 +2425,50 @@ a_builder_held_across_a_pass_where_others_never_ended_is_held_to_its_expression(
     EXPECT_EQ(writer.disconnected_events, 0u);
 }
 
+/// Round 16 (review 14, m2), the BOUND of the check, in one build: the table of passes holds sixteen builders, and one
+/// made while sixteen are alive is not kept -- so it is not marked, and is never checked: not at its operands, not at
+/// its end, whatever the table holds by then. Sixteen builders alive at once, each with what it took; a seventeenth;
+/// the sixteen end, no pass having run (each is held to its own, and passes); then the seventeenth is held across a
+/// pass of the loop -- what the texts forbid, and what the check stops for a builder it keeps (the death tests) --:
+/// nothing stops it, in a build without NDEBUG as in a release build. The documented limit of a debug aid, pinned: an
+/// unmarked builder's `operator<<` and its end read nothing of the table. What each builder took is complete at the
+/// next seal and leaves, in order; the pass writes one datagram -- a `write()` seals: "a" is complete --, and "b" is a
+/// datagram of its own. `writer` is started, its destination `peer`.
+inline void
+a_builder_made_past_the_sixteenth_alive_is_not_checked(OutputOnly &writer, qb::io::transport::udp &peer) {
+    using base      = qb::io::async::output<OutputOnly>;
+    using builder_t = decltype(static_cast<base &>(writer).publish());
+    ASSERT_TRUE(pump_until([&] { return !writer.is_writing(); }, 2000ms)) << "the writer watches writability with nothing queued";
+    struct slot {
+        alignas(builder_t) unsigned char octets[sizeof(builder_t)];
+    };
+    slot                     storage[17];
+    builder_t               *alive[16];
+    std::vector<std::string> sent;
+    for (int i = 0; i < 16; ++i) {
+        alive[i] = ::new (static_cast<void *>(storage[i].octets)) auto(static_cast<base &>(writer).publish());
+        *alive[i] << std::to_string(i);
+        sent.push_back(std::to_string(i));
+    }
+    // The table is full: this one is not kept.
+    auto *past = ::new (static_cast<void *>(storage[16].octets)) auto(static_cast<base &>(writer).publish());
+    *past << std::string_view("z");
+    sent.emplace_back("z");
+    for (auto *builder : alive)
+        std::destroy_at(builder); // each ended in the pass it began in; the first end seals "z"
+    *past << std::string_view("a");
+    const unsigned int pass = qb::io::async::listener::current.loop().iteration();
+    qb::io::async::run(EVRUN_NOWAIT); // a pass of the loop with `past` alive
+    ASSERT_NE(qb::io::async::listener::current.loop().iteration(), pass) << "no pass of the loop: the case proves nothing";
+    *past << std::string_view("b");
+    std::destroy_at(past);
+    sent.emplace_back("a");
+    sent.emplace_back("b");
+    drains_to(writer, peer, sent, "seventeen builders alive at once, the seventeenth held across a pass");
+    EXPECT_EQ(writer.dropped_writes(), 0u);
+    EXPECT_EQ(writer.disconnected_events, 0u);
+}
+
 /// What an operand's PUT may do (round 16; review 14, d7): publish to ANOTHER object. `writer << "a" << operand`, whose
 /// put publishes "p" to `other` and writes "x": "ax" is the writer's one datagram, and "p" waits on `other` until it is
 /// asked for -- `publish_to()` asks nothing. A pin in every build. `writer` is started, its destination `peer`.
@@ -6693,6 +6737,13 @@ TEST(UdpDatagramOwnErrorsDeathTest, AWriteOnlyObjectsBuilderHeldAcrossAPassWhere
 #endif
     EXPECT_DEBUG_DEATH(on_a_write_only_object(a_builder_held_across_a_pass_where_others_never_ended_is_held_to_its_expression),
                        kHeldAcrossAPass);
+}
+
+// m2, the check's bound: a builder made while sixteen are alive is not kept, so it is never checked -- held across a
+// pass, nothing stops it, in any build (a pin, green on round 15 too: the side of the check a build of ONE mode
+// reaches for an unmarked builder -- the mutant of the mark's test, U195, is a program's whose units mix NDEBUG).
+TEST(UdpDatagramOwnErrors, AWriteOnlyObjectsBuilderMadePastTheSixteenthAliveIsNotChecked) {
+    on_a_write_only_object(a_builder_made_past_the_sixteenth_alive_is_not_checked);
 }
 
 // d7: an operand's PUT may publish to another object -- both datagrams whole, in every build --, and must not touch the

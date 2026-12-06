@@ -1239,7 +1239,9 @@ policy.
   written and the others left with no asker, until the object's next read: for ever on a server nobody else writes to
   (so before 3.4 too).
   A handler that answers ONE datagram pays nothing for it: the loop passes of one request execute no instruction more
-  than they did (1882 through `*this << x`, 1590 through `publish(data, size)`; callgrind, g++ 14 -O3).
+  than they did (about 1880 through `*this << x` and 1590 through `publish(data, size)`; callgrind, g++ 14 -O3 -- two
+  runs read 1882 and 1876, 1590 and 1584: the count moves by six instructions with the run, the same six on the code
+  before and after, never between them).
   Outside the dispatch of a message -- a timer, another object's handler, an object that only writes -- nothing asks
   for them: `ready_to_write()` after them sends what they queued; an expression after them asks for what it takes
   itself, and for a raw build only when it finds it open. The place of a datagram under
@@ -1330,11 +1332,11 @@ policy.
   transport's append, the cut and `watch_writability()` called out of line; clang-cl inlines the construction with its
   operand and calls the end out of line, for both bases. The end by unwinding, and the writability asked for what an
   expression's beginning completed, are out of line everywhere.
-  136 cases pin it in the datagram source -- 129 run on Linux, 102 on macOS and 96 on Windows, by count, seven of them
+  137 cases pin it in the datagram source -- 130 run on Linux, 103 on macOS and 97 on Windows, by count, seven of them
   death tests in a build without NDEBUG; those that built one datagram across several statements changed deliberately
   (two statements are two datagrams) --, in THREE binaries of that one source, a part of its cases each
-  (`datagram-own-errors`, `datagram-expression`, `datagram-loop`: 67, 40 and 22 on Linux, 41, 40 and 21 on macOS, 35,
-  40 and 21 on Windows): the cases wait on purpose, and one binary ran them in about a minute, half the system tier's
+  (`datagram-own-errors`, `datagram-expression`, `datagram-loop`: 67, 40 and 23 on Linux, 41, 40 and 22 on macOS, 35,
+  40 and 22 on Windows): the cases wait on purpose, and one binary ran them in about a minute, half the system tier's
   timeout; four in `datagram-spellings`, a build witness -- every spelling of `publish` the texts give, written in
   the members of a `udp::server`, of a `udp::client` and of an application's own class, a text and its protocol's end
   byte in a server of lines, and the pairs refused and accepted, as `static_assert`s --, two cases of
