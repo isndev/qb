@@ -1369,12 +1369,16 @@ collect(channel<T> &ch) {
  * }, buffer_size);
  * @endcode
  *
- * Lifetime: a worker coroutine transforms every value `in` receives into `out` until `in` is closed, then closes
- * `out`. It co-owns both channels, so it never touches a freed one. The two handles returned, and every copy of them,
- * share one lease on it (Huly QB-981): when the last of them goes, the worker is destroyed wherever it waits, `in`
- * closed or not -- it transforms nothing more, and values still buffered in either channel go with the channels. A
- * coroutine that feeds `in` or reads `out` after the caller's own handles are gone holds a copy of its handle, not a
- * raw pointer: the handles are the only owners of the pipeline.
+ * Lifetime: a worker coroutine transforms every value `in` receives into `out` until `in` is closed, then closes `out`.
+ * A worker that ends otherwise closes `in` too, so its producers are refused -- `send()` throws `channel_closed`,
+ * `try_send()` and `send_for()` return false -- instead of parking for ever (Huly QB-1283): a transform or a send that
+ * threw, said at WARN with its `what()` (a transform's own `channel_closed` included); or `out` closed downstream, met
+ * at the worker's next send -- the value it then holds, transformed, is dropped. It co-owns both channels, so it never
+ * touches a freed one. The two handles returned, and every copy of them, share one lease on it (Huly QB-981): when the
+ * last of them goes, the worker is destroyed wherever it waits, `in` closed or not -- it transforms nothing more, and
+ * values still buffered in either channel go with the channels. A coroutine that feeds `in` or reads `out` after the
+ * caller's own handles are gone holds a copy of its handle, not a raw pointer: the handles are the only owners of the
+ * pipeline.
  */
 template <typename T, typename U, typename F>
 auto
@@ -1392,25 +1396,38 @@ make_pipeline(F f, size_t buffer_size = 10) {
     return std::make_pair(std::shared_ptr<channel<T>>(lease, lease->in.get()), std::shared_ptr<channel<U>>(lease, lease->out.get()));
 }
 
+namespace detail {
+/// What a pipeline's transform -- or its send -- threw, said at WARN with its `what()` (Huly QB-1283, review 28, m5: it
+/// was dropped without a word). Called from the worker's `catch (...)` only; out of line (async/listener.cpp), so that
+/// this header needs no logger.
+void log_pipeline_failure() noexcept;
+} // namespace detail
+
 // Free function: fn, in, out and the slot of its lease are VALUE parameters stored in the coroutine frame, so nothing
 // dangles once make_pipeline returns, and the channels are co-owned for the worker's whole lifetime.
 template <typename T, typename U, typename F>
 task<void>
 pipeline_worker(F fn, std::shared_ptr<channel<T>> in, std::shared_ptr<channel<U>> out, detail::worker_lease::slot_guard self = {}) {
     detail::worker_lease::slot_guard ends_the_slot{std::move(self)}; // first: clears the slot however this frame ends
-    // Close `out` on EVERY exit: a transform (or a send) that throws ends the stream for the consumer, never strands it.
+    // Close BOTH channels on every exit: `out`, so the consumer is never stranded; `in`, so its producers are not
+    // either -- a worker gone with `in` open left them parked for ever once its buffer filled (Huly QB-1283, review 28,
+    // m5).
     try {
         while (true) {
             auto val = co_await in->recv();
             if (!val)
                 break;
-            co_await out->send(fn(*val));
+            auto result = fn(*val); // the transform's own throw -- a `channel_closed` too -- is a failure (review 29, d3)
+            try {
+                co_await out->send(std::move(result));
+            } catch (const channel_closed &) {
+                break; // `out` closed downstream: terminal state, not an error
+            }
         }
-    } catch (const channel_closed &) {
-        // Downstream closed `out` — terminal state, not an error.
     } catch (...) {
-        // Transform / send failed: fall through to close() so the consumer isn't stranded.
+        detail::log_pipeline_failure(); // a transform or a send that failed: the pipeline ends, and says so
     }
+    in->close();
     out->close();
 }
 

@@ -1869,8 +1869,8 @@ TEST(TestKit, AnExpectationWithdrawnAfterItsAnswerGivesTheEventBackAtOnce) {
 TEST(TestKit, AQuietWindowAnsweredLateByALiveProbeIsNotReadAsAnArrival) {
     // The asker timed its own ask -- the window plus a grace of 250 ms -- and read its timeout as "an event arrived".
     // On a host that stalled past it the probe's window and that timeout came due in one pass of the core, the timeout
-    // ran first, and expect_none returned false for a window nothing broke (Windows CI, run 45985436624: 994 ms for a
-    // 300 ms case). The probe, the stall and the driver share core 0, and the window runs when the stall begins.
+    // ran first, and expect_none returned false for a window nothing broke (the Windows CI: 994 ms for a 300 ms case,
+    // Huly QB-57). The probe, the stall and the driver share core 0, and the window runs when the stall begins.
     a_quiet_window_holds_through_a_stall_of_the_probes_core(0);
 }
 

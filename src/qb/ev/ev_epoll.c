@@ -181,13 +181,38 @@ dec_egen:
     --anfds[fd].egen;
 }
 
-static void
-epoll_poll(EV_P_ ev_tstamp timeout) {
+/* Both paths of epoll_poll() inline the one wait below: a non-blocking pass is then upstream's and a test of its
+ * timeout, the count of what it fed and the verdict dead code there. Written as one function with the wait made
+ * again, the deadline and the whole wait kept across the system call, it cost the NOWAIT pass over a quiet socket 3 %
+ * (qb Huly QB-1283, round 53: 98 ns against 101, g++-14, measured in a shuffled order). Forced for clang too: libecb's
+ * ECB_GCC_VERSION is 0 under clang, which made it a hint there (review 53 m1); clang-cl, which defines _MSC_VER as
+ * well, takes the attribute. The pass measured with g++-14 (round 53) and clang 19 (round 54): qev's CHANGELOG. */
+#if ECB_GCC_VERSION(3, 1) || ECB_CLANG_VERSION(2, 8)
+#define EV_EPOLL_WAIT_INLINE static inline __attribute__((__always_inline__))
+#elif defined(_MSC_VER)
+#define EV_EPOLL_WAIT_INLINE static __forceinline
+#else
+#define EV_EPOLL_WAIT_INLINE static inline
+#endif
+
+/* One wait of the kernel's set, and what it fed (upstream's epoll_poll, the events it feeds counted). Returns 1 when
+ * the wait may be made again (qb Huly QB-1283, review 52 m3): it fed nothing -- every event for a descriptor no
+ * watcher wants, its removal made by that event --, and events ended it or it was not made at all (the epoll_eperms
+ * list made it non-blocking, and lost there what no watcher wants any more); never after an interruption, nor once
+ * the kernel's state must be made again (postfork). *told says whether the wait fed a watcher, or asked for that
+ * state to be made again: what linux aio's drain of its embedded set reads (review 53 d4; dead in epoll_poll's
+ * copies, which read the verdict alone). */
+EV_EPOLL_WAIT_INLINE int
+epoll_wait_once(EV_P_ ev_tstamp timeout, int *told) {
     int i;
     int eventcnt;
+    int fed    = 0; /* the events of this wait a watcher of their descriptor wants: what it gave the pass to invoke */
+    int forced = 0; /* the epoll_eperms list made this wait a non-blocking one */
 
-    if (ecb_expect_false(epoll_epermcnt))
+    if (ecb_expect_false(epoll_epermcnt)) {
         timeout = EV_TS_CONST(0.);
+        forced  = 1;
+    }
 
     /* epoll wait times cannot be larger than (LONG_MAX - 999UL) / HZ msecs, which is below */
     /* the default libev max wait time, however. */
@@ -215,7 +240,8 @@ epoll_poll(EV_P_ ev_tstamp timeout) {
         if (errno != EINTR)
             ev_syserr("(libev) epoll_wait");
 
-        return;
+        *told = 0;
+        return 0;
     }
 
     for (i = 0; i < eventcnt; ++i) {
@@ -228,9 +254,12 @@ epoll_poll(EV_P_ ev_tstamp timeout) {
         /* the kernel only ever returns fds we registered, which stay < anfdmax
          * (anfds is never shrunk), so this never trips in correct operation; the
          * guard hardens the unconditional anfds[fd] indexing below against a
-         * corrupted/foreign event, mirroring the kqueue backend. */
-        if (ecb_expect_false(fd < 0 || fd >= anfdmax))
+         * corrupted/foreign event, mirroring the kqueue backend. Such an event
+         * ends the pass, as it always did: nothing here can take it out of the set. */
+        if (ecb_expect_false(fd < 0 || fd >= anfdmax)) {
+            fed = EV_READ | EV_WRITE;
             continue;
+        }
 
         int want = anfds[fd].events;
         int got  = (ev->events & (EPOLLOUT | EPOLLERR | EPOLLHUP) ? EV_WRITE : 0)
@@ -272,6 +301,7 @@ epoll_poll(EV_P_ ev_tstamp timeout) {
             }
         }
 
+        fed |= got & want;
         fd_event(EV_A_ fd, got);
     }
 
@@ -290,12 +320,51 @@ epoll_poll(EV_P_ ev_tstamp timeout) {
 #endif
         unsigned char events = anfds[fd].events & (EV_READ | EV_WRITE);
 
-        if (anfds[fd].emask & EV_EMASK_EPERM && events)
+        if (anfds[fd].emask & EV_EMASK_EPERM && events) {
+            fed |= events;
             fd_event(EV_A_ fd, events);
-        else {
+        } else {
             epoll_eperms[i] = epoll_eperms[--epoll_epermcnt];
             anfds[fd].emask = 0;
         }
+    }
+
+    /* nothing to invoke: events that fed nothing ended the wait, or it was not made at all -- the epoll_eperms list,
+       emptied above of what no watcher wants any more */
+    *told = fed || postfork;
+    return !fed && (eventcnt || forced) && !postfork;
+}
+
+static void
+epoll_poll(EV_P_ ev_tstamp timeout) {
+    /* qev (qb Huly QB-1283, review 52 m3): a BLOCKING wait whose events fed nothing waits again, for the time left to
+     * its deadline. epoll_modify() ignores a removal, so a watcher stopped on a descriptor that stays open and ready
+     * -- a reading suspended, a size guard -- left it in the kernel's set: the next wait returned at once with that
+     * descriptor's event, which epoll_wait_once() answers with the removal and feeds to nobody, and the pass ended
+     * there, nothing to invoke and its timer unfired -- once per such stop (upstream libev's). poll, select, kqueue and
+     * io_uring wait there. The same for a watcher stopped on a descriptor epoll refuses (EPERM, a regular file): its
+     * place in epoll_eperms made the next pass a non-blocking one, which only took it off the list. The deadline is
+     * the one every backend sizes a wait made again against (wait_deadline(), wait_left(): never more than the whole
+     * wait); the clock is read on that path alone, and whenever an io collect interval is set. A non-blocking pass
+     * waits once, as upstream's did; an interrupted wait still ends the pass. Under EV_RELEASE_CB another thread may
+     * start a watcher while the wait runs (review 53 d8): its descriptor's mask is the reify's to change, so a stale
+     * event of it is answered with the removal -- the descriptor's kernel mask left empty, the reify that follows the
+     * pass an EPOLL_CTL_ADD -- and the wait goes on until what libev's threading contract asks of that thread wakes it
+     * (ev_async_send(), whose event is fed); upstream's pass ended at that stale event, by accident. */
+    ev_tstamp whole, deadline;
+    int       told; /* not read here: the verdict says it all */
+
+    if (ecb_expect_true(timeout <= EV_TS_CONST(0.))) {
+        (void) epoll_wait_once(EV_A_ timeout, &told);
+        return;
+    }
+
+    whole    = timeout;
+    deadline = wait_deadline(EV_A_ timeout);
+    while (ecb_expect_false(epoll_wait_once(EV_A_ timeout, &told))) {
+        timeout = wait_left(&deadline, whole);
+        if (timeout <= EV_TS_CONST(0.))
+            break;
     }
 }
 

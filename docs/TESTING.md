@@ -56,7 +56,20 @@ A `REQUIRES live` test derives from the module's shared skip-not-fail fixture
 (`REDIS_URI`, `QB_PG_DSN`); if the daemon is unreachable the fixture `GTEST_SKIP`s with the
 sentinel `QBM_INTEGRATION_SKIP_DAEMON_UNREACHABLE`, which the CMake helper wires into CTest's
 `SKIP_REGULAR_EXPRESSION` so the run reports **Skipped, not Failed**. Never `throw` / `ASSERT`
-on a missing daemon.
+on a missing daemon. The expression is the whole BINARY's: CTest reports it Skipped whatever its
+exit code once the sentinel is printed, so a case that FAILS beside one that printed it reads
+Skipped. Print it only where the binary's daemon is unreachable -- never streamed into an
+assertion, never for a second connection after the fixture's connected (a failure with its own
+message), never for a condition of one case that is not the daemon (a plain `GTEST_SKIP`: gtest
+reports it and CTest reads the binary's own verdict) -- and carry the client's own error in it.
+"Unreachable" is the PROCESS's: once a connection of the binary reached a DSN, a later fixture
+that cannot is a FAILURE with the client's error (the daemon went away mid-binary, or it refuses
+this connection), never the sentinel -- both fixtures keep a process-wide record per DSN
+(`QB_PG_DAEMON_UNREACHABLE`, `QB_REDIS_CONNECT_OR_SKIP`) -- and a Redis that answers but whose
+FLUSHALL keeps failing (`-BUSY`, `-MISCONF`, `-LOADING`, `NOAUTH`) is reachable: a failure too.
+The module lanes (`qbm-pgsql` and `qbm-redis` `tests.yml`, the root `qbm-tests.yml`) fail on any
+ctest `Skipped`, so a sentinel that hides a failure turns them red all the same -- saying "the
+daemon was unreachable", which is why the sentinel must mean exactly that.
 
 ## Adding a test
 

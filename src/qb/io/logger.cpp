@@ -27,7 +27,10 @@
 #include <cstdio>
 #include <exception>
 #include <filesystem>
+#include <ios>
+#include <sstream>
 #include <string>
+#include <string_view>
 #include <system_error>
 #include <qb/io.h>
 #include <qb/io/async/coroutine/cancellation.h> // cancelled_error — the one exception NOT reported
@@ -76,13 +79,54 @@ qb::io::log::setLevel(io::log::Level lvl) {
 // (std::cerr.exceptions(std::ios::badbit) with a failing stream) -- and the report paths that write through
 // qb::io::cerr exist precisely for the moment something already went wrong (a coroutine's escaped exception).
 // Writing a line is best-effort: a line that cannot be written is lost, the process is not
-// (Huly QB-388). `ss.str()` stays a copy: `ss.view()` would avoid it, but it is not in every libc++ qb supports.
+// (Huly QB-388). `ss.view()` would read the text with no copy, but it is not in every libc++ qb supports.
+namespace {
+// What a line writer writes when it dies (Huly QB-1283): all it holds, then the mark of a cut when it was cut short --
+// an exception thrown since the writer was built still in flight where it dies (its statement, or its scope, left by a
+// throw), or its stream failed (an inserter could not insert, and every insertion after it -- the newline too -- did
+// nothing). Every cut is marked, as nanolog marks a line it cuts: an unended line is ended there with ` [cut]` and a
+// newline -- left unended, the next line written would continue it --, and a cut that left no line unended -- before
+// anything was written, or right after a newline -- is the line `[cut]` of its own. Nothing is lost without a trace;
+// the crash reporters write through cerr when something already went wrong (reviews 33 d7, 34 m2).
+// The text and its mark are ONE string, written by ONE insertion -- one write of the standard stream's buffer: written
+// in two, another writer of that stream outside qb's lock (printf, a direct std::cerr, the runtime's terminate message)
+// could land between a line and its mark and continue the unended line the mark is there to end (review 35, m4). What
+// writes to the descriptor itself (a sanitizer's report), or a C library that writes an unbuffered stream in pieces (a
+// line longer than one of them), can still split it (review 36, d4). The text is read out of the stream's buffer into a
+// string sized for it -- and for the longest mark when the writer was cut short, decided first: an uncut line is the
+// one allocation the copy `ss.str()` was, held inline when short, and a cut one grows nothing on the path where a
+// stream fails because its own growth could not be had (reviews 34 m1, 36 d1). Read to the high-water mark, as `str()`
+// reads: all the stream holds, whatever a caller's seekp left the put position at (review 36, m2). The count of
+// exceptions in flight is the thread's: a statement a coroutine left mid-way -- its frame destroyed while suspended --,
+// or a writer that lives across a suspension and dies under another unwinding than the one it was built under, is not
+// told apart (review 34, d4).
+std::string
+line_to_write(std::stringstream &ss, int const unwinding) {
+    constexpr std::string_view marked = " [cut]\n";
+    bool const                 cut    = std::uncaught_exceptions() > unwinding || ss.fail();
+    auto *const                buf    = ss.rdbuf();
+    std::streamoff const       end    = buf->pubseekoff(0, std::ios_base::end, std::ios_base::out); // the high-water mark
+    std::size_t const          held   = end > 0 ? static_cast<std::size_t>(end) : 0;
+    std::string                line(held + (cut ? marked.size() : 0), '\0');
+    buf->pubseekpos(0, std::ios_base::in);
+    std::streamsize const got  = held != 0 ? buf->sgetn(line.data(), static_cast<std::streamsize>(held)) : 0;
+    std::size_t const     size = got > 0 ? static_cast<std::size_t>(got) : 0;
+    std::string_view      mark;
+    if (cut)
+        mark = size == 0 || line[size - 1] == '\n' ? marked.substr(1) : marked;
+    mark.copy(line.data() + size, mark.size());
+    line.resize(size + mark.size());
+    return line;
+}
+} // namespace
+
 std::mutex qb::io::cout::io_lock;
 
 qb::io::cout::~cout() {
     try {
+        auto const                  line = line_to_write(ss, _unwinding);
         std::lock_guard<std::mutex> lock(io_lock);
-        std::cout << ss.str() << std::flush;
+        std::cout << line << std::flush;
     } catch (...) {
         // best-effort: the line is lost, never the process
     }
@@ -92,8 +136,9 @@ std::mutex qb::io::cerr::io_lock;
 
 qb::io::cerr::~cerr() {
     try {
+        auto const                  line = line_to_write(ss, _unwinding);
         std::lock_guard<std::mutex> lock(io_lock);
-        std::cerr << ss.str() << std::flush;
+        std::cerr << line << std::flush;
     } catch (...) {
         // best-effort: the line is lost, never the process
     }

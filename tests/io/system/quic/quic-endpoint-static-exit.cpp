@@ -25,8 +25,8 @@
  * The cases after the loop each run in a CHILD process (a death test, re-executed): an `atexit` handler registered
  * before the endpoint is built is their judge (`static_exit_support.h`). The two in-process cases pin what the timer
  * held aside must not break: an endpoint that closes connects again and completes a handshake -- its timer is its
- * own again -- and a handler that closes and connects again from inside the close, whose `connect()` finds no timer
- * and registers one, leaves the endpoint the two registrations it had and none behind it once destroyed.
+ * own again -- and a handler that closes and connects again from inside the close, whose `connect()` is refused (Huly
+ * QB-1283), leaves the endpoint the two registrations it had and none behind it once destroyed.
  */
 
 #include <chrono>
@@ -133,8 +133,9 @@ TEST_F(QuicEndpointStaticExitOnceDeathTest, AHandshakeInFlight) {
 // ---- What the timer held aside must not break ----------------------------------------------------------------------
 
 /// A client whose handler, told its connection ended, closes and connects again -- once, and from inside the close
-/// that reports it. Its own close() releases the socket, so the connect() is accepted (on a socket still bound it is
-/// refused before anything is registered).
+/// that reports it. That connect() is refused, nothing registered: a start from under the endpoint's own close() waits
+/// for that close to return (Huly QB-1283; before it, the connect() registered a timer the close released as it
+/// resumed, and the close then ended what the handler started).
 class ReconnectsFromItsClose : public qb::io::async::quic::endpoint {
 public:
     std::string again;
@@ -180,9 +181,8 @@ TEST(QuicEndpointClose, AnEndpointThatClosedConnectsAgainOnItsOwnTimer) {
 }
 
 // The close holds the endpoint's timer aside and gives it back as it returns, whatever its handlers did. A handler
-// that closes and connects again from inside it finds no timer: its connect() registers one, and arms it. The close
-// releases that one as it resumes -- kept, it would stay registered on the loop with the endpoint as its handler,
-// armed, after the endpoint is destroyed -- and ends what the handler started, as it did before it held anything.
+// that closes and connects again from inside it is refused (Huly QB-1283): nothing registered, nothing left on the loop
+// after the endpoint is destroyed -- and once the close returned, the endpoint connects again on its two registrations.
 TEST(QuicEndpointClose, AHandlerThatConnectsAgainFromInsideTheCloseLeavesTheTwoRegistrations) {
     ASSERT_TRUE(qb::io::test::require_ssl_files());
     CallbackQuicServer server;
@@ -197,9 +197,12 @@ TEST(QuicEndpointClose, AHandlerThatConnectsAgainFromInsideTheCloseLeavesTheTwoR
         client.again = uri;
         client.close(0, "and again");
         ASSERT_EQ(client.asked, 1) << "the close reported no connection ended: the case is no witness";
-        ASSERT_EQ(client.accepted, 1) << "the connect() made from inside the close registered nothing: the case is no witness";
-        EXPECT_EQ(qb::io::async::listener::current.size(), registered_before + 2u) << "the close kept a second timer registered";
+        EXPECT_EQ(client.accepted, 0) << "a connect() from under the endpoint's own close() was accepted";
+        EXPECT_EQ(qb::io::async::listener::current.size(), registered_before + 2u) << "the close left a second timer registered";
         EXPECT_EQ(client.current_state(), State::closed);
+        ASSERT_TRUE(client.connect(qb::io::uri{uri}, client_tls(), {"h3"})) << "the close returned, and a connect() was refused";
+        ASSERT_TRUE(pump_until(nullptr, [&] { return client.current_state() == State::connected && server.connected == 2; }));
+        EXPECT_EQ(qb::io::async::listener::current.size(), registered_before + 2u) << "the connect after the close registered again";
     }
     EXPECT_EQ(qb::io::async::listener::current.size(), registered_before) << "a destroyed endpoint left a registration behind";
 }
