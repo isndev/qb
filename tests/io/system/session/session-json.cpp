@@ -155,6 +155,89 @@ TEST(SessionJson, JsonOverTcp) {
 }
 
 // =============================================================================
+// JSON PUBLISHED THROUGH operator<< OVER PLAIN TCP (Huly QB-1284, round 12, P1)
+// =============================================================================
+
+namespace {
+
+std::atomic<std::size_t> operator_count_server{0};
+std::atomic<std::size_t> operator_count_client{0};
+
+class JsonOperatorServer;
+class JsonOperatorSession : public use<JsonOperatorSession>::tcp::client<JsonOperatorServer> {
+public:
+    using Protocol = qb::protocol::json<JsonOperatorSession>;
+    explicit JsonOperatorSession(IOServer &server)
+        : client(server) {}
+    void
+    on(Protocol::message &&msg) {
+        EXPECT_EQ(msg.json["message"].get<std::string>().size(), MESSAGE_LEN);
+        *this << msg.json << '\0';
+        ++operator_count_server;
+    }
+};
+class JsonOperatorServer : public use<JsonOperatorServer>::tcp::server<JsonOperatorSession> {
+public:
+    void
+    on(IOSession &) {}
+};
+class JsonOperatorClient : public use<JsonOperatorClient>::tcp::client<> {
+public:
+    using Protocol = qb::protocol::json<JsonOperatorClient>;
+    void
+    on(Protocol::message &&msg) {
+        EXPECT_EQ(msg.json["message"].get<std::string>().size(), MESSAGE_LEN);
+        ++operator_count_client;
+    }
+    void
+    send(qb::json const &j) {
+        *this << j << '\0';
+    }
+};
+
+} // namespace
+
+/**
+ * @test A `qb::json` published as `*this << j` on a TCP io object -- a session and a client -- round-trips.
+ * @brief MSVC 19.51 read `*this << j` as AMBIGUOUS (error C2666) between the object's member `operator<<` and pipe.h's
+ *        free `operator<<(stream &, const pipe<char> &)`: it takes a `qb::json` for convertible to a pipe (nlohmann's
+ *        conversion operator, whose array gate reads `pipe<char>::value_type` through its private base where g++ and
+ *        clang deny the access). The free operator's pipe is now a deduced parameter, which no conversion reaches (Huly
+ *        QB-1284, round 12, P1): red on MSVC as a BUILD of this file before it.
+ */
+TEST(SessionJson, JsonPublishedThroughTheOperatorOverTcp) {
+    async::init();
+    operator_count_server.store(0);
+    operator_count_client.store(0);
+
+    JsonOperatorServer server;
+    ASSERT_EQ(server.transport().listen_v4(0, "127.0.0.1"), 0);
+    const auto port = server.transport().local_endpoint().port();
+    ASSERT_NE(port, 0);
+    server.start();
+
+    std::thread worker([port] {
+        async::init();
+        JsonOperatorClient client;
+        ASSERT_EQ(client.transport().connect(uri{"tcp://127.0.0.1:" + std::to_string(port)}), SocketStatus::Done);
+        client.start();
+
+        for (std::size_t i = 0; i < NB_ITERATION; ++i)
+            client.send(qb::json{{"message", STRING_MESSAGE}});
+
+        EXPECT_TRUE(pump_until([&] { return operator_count_client.load() == NB_ITERATION; }, std::chrono::seconds(10)));
+    });
+
+    EXPECT_TRUE(pump_until([&] { return operator_count_server.load() == NB_ITERATION && operator_count_client.load() == NB_ITERATION; },
+                           std::chrono::seconds(10)));
+    worker.join();
+
+    EXPECT_EQ(operator_count_server.load(), NB_ITERATION);
+    EXPECT_EQ(operator_count_client.load(), NB_ITERATION);
+    async::listener::current.clear();
+}
+
+// =============================================================================
 // JSON (MSGPACK) OVER SECURE TCP
 // =============================================================================
 

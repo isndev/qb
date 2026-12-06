@@ -27,6 +27,7 @@
 #include <utility>
 #include <vector>
 #include <qb/core/Actor.h>
+#include <qb/io.h> // QB_LOG_WARN
 #include <qb/io/async/coroutine.h>
 
 namespace qb {
@@ -64,8 +65,9 @@ public:
 
     /**
      * @brief Run all registered compensations in reverse order, then clear them.
-     * @details Best-effort: an exception from one compensation is swallowed so the remaining
-     *          rollbacks still run. Invoked automatically by `run_saga` on failure.
+     * @details Best-effort: an exception from one compensation is contained -- logged at WARN with its `what()`
+     *          (until 3.4: dropped without a word) -- so the remaining rollbacks still run. Invoked automatically by
+     *          `run_saga` on failure.
      * @note Cancellation-aware: if a compensation throws `cancelled_error` (the actor is being
      *       killed), the rollback **stops** rather than spinning through the remaining
      *       compensations — every subsequent one would immediately re-throw `cancelled_error`
@@ -81,8 +83,24 @@ public:
             } catch (const qb::io::async::cancelled_error &) {
                 break; // actor killed mid-rollback — abort the remaining compensations.
             } catch (...) {
-                // best-effort rollback: keep unwinding the remaining compensations.
+                // best-effort rollback: keep unwinding the remaining compensations -- and say which failed (Huly
+                // QB-1283, review 28, m5: dropped without a word, a rollback ended incomplete in silence).
+                log_failed_compensation();
             }
+        }
+    }
+
+private:
+    /// The line a compensation that threw leaves, with its `what()`; called from a `catch` only. A log line never
+    /// throws (Huly QB-1283, review 29, m4): nothing leaves the rollback.
+    static void
+    log_failed_compensation() noexcept {
+        try {
+            throw;
+        } catch ([[maybe_unused]] std::exception const &e) {
+            QB_LOG_WARN("[qb-core] a saga's compensation threw: " << e.what() << " -- the rollback goes on");
+        } catch (...) {
+            QB_LOG_WARN("[qb-core] a saga's compensation threw a non-std exception -- the rollback goes on");
         }
     }
 };

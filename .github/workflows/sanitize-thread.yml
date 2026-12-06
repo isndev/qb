@@ -16,7 +16,7 @@ concurrency:
 
 jobs:
   sanitize-thread:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04 # a named image (Huly QB-1283), the organisation's runners' release: an input of the verdict, moved only by a change run green first; it stops the release float alone -- GitHub still rebuilds it weekly
 
     env:
       LLVM_VERSION: "22"
@@ -86,3 +86,9 @@ jobs:
 
       - name: Test
         run: ctest --preset sanitize-thread
+
+      # The descriptor census's notes of that run: a passing test's output, read from CTest's own log (see the same
+      # step in cmake.yml). Never a failure.
+      - name: The descriptor census's notes
+        if: always()
+        run: bash scripts/ci-descriptor-census-notes.sh "${SANITIZE_BUILD_DIR:-}"

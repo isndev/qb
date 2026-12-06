@@ -1,0 +1,325 @@
+/**
+ * @file qb/tests/io/system/udp/datagram-spellings.cpp
+ * @brief Every spelling the texts give for a datagram object's `publish()` compiles where they give it, and a call that
+ *        reads as the transport's `publish(data, size)` is refused at compile time (Huly QB-1284, round 15).
+ *
+ * `publish` is a member of both bases of `async::udp::server` / `client` -- the async base's, which publishes ONE
+ * datagram an expression, and `transport::udp`'s, `publish(data, size)` -- and of every class over an async base and
+ * that transport: a call that names neither base was an ambiguous lookup, whatever its arguments. So `publish(a, b) <<
+ * c;`, `publish() << a;` and `auto &&d = publish();`, the spellings every text of the lot gives, did not compile in the
+ * members of the classes the texts name (review 13, m3). The two classes now bring the async base's `publish` into
+ * their scope, as `async::tcp::client` does, and an application's class over a base and the transport writes the same
+ * using-declaration.
+ *
+ * The transport's `publish(data, size)` is then hidden there. Called unqualified, the pair would be a datagram of two
+ * operands -- `publish("abc", 3)` the four octets "abc3" --: a datagram component's `publish()` refuses a pointer to
+ * `char` and an integer at compile time, and the transport's is spelled `transport::udp::publish(data, size)`.
+ *
+ * This file is a BUILD witness first: on the tree before the round it does not compile (the ambiguous lookups, at the
+ * lines of the classes' members), and without the refusal its `static_assert`s fail. Its cases run each spelling, and
+ * read the one datagram each must be.
+ *
+ * @author qb - C++ Actor Framework
+ * @copyright Copyright (c) 2011-2026 qb - isndev (cpp.actor)
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *         http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ * @ingroup Tests
+ */
+
+#include <chrono>
+#include <cstddef>
+#include <string>
+#include <string_view>
+#include <thread>
+#include <utility>
+#include <vector>
+
+#include <gtest/gtest.h>
+
+#include <qb/io/async.h>
+#include <qb/io/async/tcp/client.h>
+#include <qb/io/async/udp/client.h>
+#include <qb/io/async/udp/server.h>
+#include <qb/io/system/sys__socket.h>
+#include <qb/io/transport/tcp.h>
+#include <qb/io/transport/udp.h>
+#include <qb/io/udp/socket.h>
+
+using namespace std::chrono_literals;
+
+namespace datagram_spellings_test {
+
+using steady = std::chrono::steady_clock;
+
+/// A protocol that frames a datagram whole: its message is everything the read put in the input buffer.
+template <typename IO>
+class WholeDatagram : public qb::io::async::AProtocol<IO> {
+public:
+    struct message {};
+
+    explicit WholeDatagram(IO &io) noexcept
+        : qb::io::async::AProtocol<IO>(io) {}
+
+    std::size_t
+    getMessageSize() noexcept final {
+        return this->_io.in().size();
+    }
+    void
+    onMessage(std::size_t) final {
+        this->_io.on(message{});
+    }
+    void
+    reset() noexcept final {}
+};
+
+/// As the texts write it: an `async::udp::server` whose own members publish through every spelling they give -- seven
+/// statements, seven datagrams.
+class Server : public qb::io::async::udp::server<Server> {
+public:
+    using Protocol = WholeDatagram<Server>;
+
+    void
+    on(Protocol::message &&) {}
+
+    void
+    spell_every_text() {
+        publish(std::string_view("a"), std::string_view("b")) << std::string_view("c"); // "abc"
+        publish() << std::string_view("d") << std::string_view("e");                    // "de"
+        {
+            auto &&datagram = publish(); // held by name: one datagram, to its scope's end
+            datagram << std::string_view("f");
+            datagram << std::string_view("g");
+        } // "fg"
+        {
+            auto datagram = publish(); // guaranteed elision
+            datagram << std::string_view("h");
+        } // "h"
+        {
+            const auto &datagram = publish(std::string_view("i")); // takes no `<<`: its end delayed to here
+            static_cast<void>(datagram);
+        } // "i"
+        *this << std::string_view("j") << std::string_view("k"); // "jk"
+        // The transport's, named: `size` octets at `data`, a datagram of its own. It asks nothing of the loop.
+        static_cast<void>(qb::io::transport::udp::publish("lmn", 2)); // "lm"
+        this->ready_to_write();
+    }
+};
+
+/// The same for an `async::udp::client`.
+class Client : public qb::io::async::udp::client<Client> {
+public:
+    using Protocol = WholeDatagram<Client>;
+
+    void
+    on(Protocol::message &&) {}
+
+    void
+    spell_every_text() {
+        publish(std::string_view("a"), std::string_view("b")) << std::string_view("c"); // "abc"
+        publish() << std::string_view("d");                                             // "d"
+        auto &&datagram = publish();
+        datagram << std::string_view("e") << std::string_view("f"); // "ef", at the end of this member
+    }
+};
+
+/// What an application's own class over an async base and the transport writes: the using-declaration, itself. Over
+/// `async::output<>` ...
+class OwnWriter
+    : public qb::io::async::output<OwnWriter>
+    , public qb::io::transport::udp {
+public:
+    using qb::io::async::output<OwnWriter>::publish;
+
+    ~OwnWriter() {
+        this->_async_event.stop(); // before transport::udp, a later base, closes the socket
+    }
+
+    void
+    on(qb::io::async::event::disconnected &&) {}
+
+    void
+    spell_every_text() {
+        publish(std::string_view("a"), std::string_view("b")) << std::string_view("c"); // "abc"
+        publish() << std::string_view("d");                                             // "d"
+        auto &&datagram = publish();
+        datagram << std::string_view("e") << std::string_view("f"); // "ef", at the end of this member
+    }
+};
+
+/// ... and a class that writes NO using-declaration: the name stays ambiguous there, as the texts say -- only `*this <<
+/// x`, a member of the async base alone, publishes.
+class Unspelled
+    : public qb::io::async::output<Unspelled>
+    , public qb::io::transport::udp {
+public:
+    ~Unspelled() {
+        this->_async_event.stop();
+    }
+
+    void
+    on(qb::io::async::event::disconnected &&) {}
+};
+
+/// A STREAM object, whose `publish` its class brings into scope the same way (`async::tcp::client`): nothing of the
+/// refusal is its.
+class Stream : public qb::io::async::tcp::client<Stream, qb::io::transport::tcp> {
+public:
+    void
+    on(qb::io::async::event::disconnected &&) {}
+};
+
+/// An unscoped enumeration, which a size may be.
+enum octets_t { three_octets = 3 };
+
+/// Whether `object.publish(args...)` is a call the compiler takes: the lookup of the name in `Object`, the overload
+/// chosen, and that it is not a deleted one.
+template <typename Object, typename... Args>
+concept publishes = requires(Object &object, Args &&...args) { object.publish(std::forward<Args>(args)...); };
+
+// What the texts give compiles, on each class they give it for.
+static_assert(publishes<Server>);
+static_assert(publishes<Server, std::string_view>);
+static_assert(publishes<Server, std::string_view, std::string_view>);
+static_assert(publishes<Server, char const (&)[4]>);                   // a literal alone: one operand
+static_assert(publishes<Server, char const (&)[4], std::string_view>); // a literal and a text: two operands
+static_assert(publishes<Server, char const (&)[4], double>);           // a literal and a value that is no size
+static_assert(publishes<Server, std::string_view, int>);               // a text that is no pointer, and a number
+static_assert(publishes<Server, char const (&)[4], int, int>);         // three operands: no `publish(data, size)`
+static_assert(publishes<Client> && publishes<Client, std::string_view, std::string_view>);
+static_assert(publishes<OwnWriter> && publishes<OwnWriter, std::string_view, std::string_view>);
+
+// A pointer to `char` and an integer read as the transport's `publish(data, size)`: REFUSED at compile time, whatever
+// the pointer and the integer are -- never the two operands "abc3".
+static_assert(!publishes<Server, char const (&)[4], int>);           // publish("abc", 3)
+static_assert(!publishes<Server, char const (&)[4], std::size_t>);   // publish("abc", std::size_t{3})
+static_assert(!publishes<Server, char const *, std::size_t>);        // publish(text.data(), text.size())
+static_assert(!publishes<Server, char const *&, std::size_t &>);     // publish(data, size), two lvalues
+static_assert(!publishes<Server, char const *const &, int const &>); // ... two lvalues that are const
+static_assert(!publishes<Server, char *, int>);                      // a pointer to char that is not const
+static_assert(!publishes<Server, char (&)[8], unsigned int>);        // a buffer and its length
+static_assert(!publishes<Server, char const *, unsigned char>);      // a length of one octet
+static_assert(!publishes<Server, char const *, octets_t>);           // an unscoped enumeration
+static_assert(!publishes<Client, char const (&)[4], int>);
+static_assert(!publishes<Client, char const *, std::size_t>);
+static_assert(!publishes<OwnWriter, char const (&)[4], int>);
+static_assert(!publishes<OwnWriter, char const *, std::size_t>);
+// ... and through the async base named, which compiled the pair as two operands until round 15.
+static_assert(!publishes<qb::io::async::io<Server>, char const (&)[4], int>);
+static_assert(!publishes<qb::io::async::output<Unspelled>, char const *, std::size_t>);
+static_assert(publishes<qb::io::async::output<Unspelled>, std::string_view, int>);
+
+// The transport's own is the transport's: named, it takes the pair.
+static_assert(publishes<qb::io::transport::udp, char const (&)[4], int>);
+static_assert(publishes<qb::io::transport::udp, char const *, std::size_t>);
+
+// A class that writes no using-declaration: the name is ambiguous, whatever the arguments.
+static_assert(!publishes<Unspelled>);
+static_assert(!publishes<Unspelled, std::string_view>);
+static_assert(!publishes<Unspelled, char const *, std::size_t>);
+
+// A stream object publishes a pointer to `char` and an integer as it did: two operands.
+static_assert(publishes<Stream, char const (&)[4], int>);
+static_assert(publishes<Stream, char const *, std::size_t>);
+
+/// The loop, run until `done()` or the budget.
+template <typename Done>
+[[nodiscard]] bool
+pump_until(Done &&done, std::chrono::milliseconds budget = 5000ms) {
+    const auto deadline = steady::now() + budget;
+    while (!done()) {
+        if (steady::now() >= deadline)
+            return false;
+        qb::io::async::run(EVRUN_NOWAIT);
+        std::this_thread::sleep_for(1ms);
+    }
+    return true;
+}
+
+/// What `receiver` reads within `budget`: the datagram's octets, or "<nothing>" -- and its input emptied for the next.
+[[nodiscard]] inline std::string
+datagram_within(qb::io::transport::udp &receiver, std::chrono::milliseconds budget) {
+    const auto deadline = steady::now() + budget;
+    do {
+        if (qb::io::socket::handle_read_ready(receiver.transport().native_handle(), 5ms) > 0) {
+            const int   got = receiver.read();
+            std::string out = got < 0 ? std::string("<error>") : std::string(receiver.in().begin(), receiver.pendingRead());
+            receiver.in().reset();
+            return out;
+        }
+    } while (steady::now() < deadline);
+    return "<nothing>";
+}
+
+/// `object`, started with `peer` its destination, spells every text, and `peer` reads `expected`: one datagram a
+/// spelling, in order, and nothing after them.
+template <typename Object>
+void
+each_spelling_is_one_datagram(Object &object, qb::io::transport::udp &peer, std::vector<std::string> const &expected) {
+    object.setDestination(qb::io::endpoint().as_in("127.0.0.1", peer.transport().local_endpoint().port()));
+    object.spell_every_text();
+    EXPECT_TRUE(pump_until([&] { return object.pendingWrite() == 0u; }, 2000ms)) << "what the spellings queued never left";
+    for (auto const &datagram : expected)
+        EXPECT_EQ(datagram_within(peer, 1000ms), datagram);
+    EXPECT_EQ(datagram_within(peer, 200ms), "<nothing>") << "a datagram followed";
+    EXPECT_TRUE(object.is_connected());
+}
+
+} // namespace datagram_spellings_test
+
+using namespace datagram_spellings_test;
+
+// The spellings of the texts in a server's own members: each is one datagram (a build that fails on round 14 -- the
+// name ambiguous at each line of `spell_every_text()`; mutant U188, the using-declaration gone).
+TEST(UdpDatagramSpellings, AServersOwnMembersPublishThroughEverySpellingTheTextsGive) {
+    qb::io::async::init();
+    {
+        qb::io::transport::udp peer;
+        ASSERT_TRUE(peer.transport().init());
+        ASSERT_EQ(peer.transport().bind_v4(0, "127.0.0.1"), 0);
+        Server server;
+        ASSERT_EQ(server.transport().bind_v4(0, "127.0.0.1"), 0);
+        server.start();
+        each_spelling_is_one_datagram(server, peer, {"abc", "de", "fg", "h", "i", "jk", "lm"});
+    }
+    qb::io::async::listener::current.clear();
+}
+
+// The same in a client's (mutant U189).
+TEST(UdpDatagramSpellings, AClientsOwnMembersPublishThroughEverySpellingTheTextsGive) {
+    qb::io::async::init();
+    {
+        qb::io::transport::udp peer;
+        ASSERT_TRUE(peer.transport().init());
+        ASSERT_EQ(peer.transport().bind_v4(0, "127.0.0.1"), 0);
+        Client client;
+        ASSERT_EQ(client.transport().bind_v4(0, "127.0.0.1"), 0);
+        client.start();
+        each_spelling_is_one_datagram(client, peer, {"abc", "d", "ef"});
+    }
+    qb::io::async::listener::current.clear();
+}
+
+// And in an application's own class over `async::output<>` and the transport, which writes the using-declaration
+// itself.
+TEST(UdpDatagramSpellings, AnApplicationsOwnClassBringsItsBasesPublishIntoItsScope) {
+    qb::io::async::init();
+    {
+        qb::io::transport::udp peer;
+        ASSERT_TRUE(peer.transport().init());
+        ASSERT_EQ(peer.transport().bind_v4(0, "127.0.0.1"), 0);
+        OwnWriter writer;
+        ASSERT_TRUE(writer.transport().init());
+        writer.start();
+        each_spelling_is_one_datagram(writer, peer, {"abc", "d", "ef"});
+    }
+    qb::io::async::listener::current.clear();
+}
