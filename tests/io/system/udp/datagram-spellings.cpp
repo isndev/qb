@@ -14,12 +14,19 @@
  * The transport's `publish(data, size)` is then hidden there. Called unqualified, the pair would be a datagram of two
  * operands -- `publish("abc", 3)` the four octets "abc3" --: a datagram component's `publish()` refuses a pointer to
  * `char` and an integer at compile time, and the transport's is spelled `qb::io::transport::udp::publish(data, size)`
- * -- in full: `transport` alone names the member function every async class has (round 16; review 14, d1).
+ * -- from `qb::` (round 16; review 14, d1). The reason is the language's (round 17; review 15, d3): the name before a
+ * `::` is looked up among namespaces and types alone -- the member function `transport()` every async class has is no
+ * part of that lookup --, so `transport::udp::publish(data, size)` fails in a class of an application's for want of a
+ * namespace `transport` in scope there, and compiles, and calls the transport's, where `qb::io` is in scope:
+ * `InScope` below, behind a `using namespace qb::io;`.
  *
  * A CHARACTER or a `bool` is no count of octets (round 16; review 14, m1): round 15 refused every integral type, so
  * `publish("PONG", Protocol::end)` -- the end byte of qb's own line protocols is a `char` --, `publish(text.c_str(),
  * '\n')` and `publish("on=", true)` selected the deleted overload on a datagram object, where a stream object compiles
  * the same line. They are two operands again; `signed char` and `unsigned char` -- `int8_t`, `uint8_t` -- stay counts.
+ * `char8_t` and `wchar_t` are read as characters only where the dialect HAS them as types (round 17; review 15, m1):
+ * under `-fno-char8_t` / `/Zc:char8_t-` the first is no keyword, and under MSVC's `/Zc:wchar_t-` the second is
+ * `unsigned short` -- `std::uint16_t`, a count, refused in every dialect.
  *
  * This file is a BUILD witness first: on the tree before round 15 it does not compile (the ambiguous lookups, at the
  * lines of the classes' members), without the refusal its `static_assert`s fail, and on round 15 the lines that pass a
@@ -210,8 +217,36 @@ public:
     on(qb::io::async::event::disconnected &&) {}
 };
 
-/// An unscoped enumeration, which a size may be.
+/// The transport's `publish(data, size)` spelled SHORT, where the language finds it (round 17; review 15, d3): a
+/// class of an application's in a namespace that brings `qb::io` into scope. The name before `::` is looked up among
+/// namespaces and types alone, so `transport` is `qb::io::transport` here -- never the member function `transport()`
+/// of the class, which that lookup does not consider -- and the call is the transport's: two octets, a datagram of
+/// its own. In a namespace without the using-directive the same line does not compile -- "'transport' is not a class,
+/// namespace, or enumeration", g++ and clang say: a build that must fail is no part of this file.
+namespace in_scope {
+using namespace qb::io;
+
+class InScope : public async::udp::server<InScope> {
+public:
+    using Protocol = WholeDatagram<InScope>;
+
+    void
+    on(Protocol::message &&) {}
+
+    void
+    spell_every_text() {
+        static_cast<void>(transport::udp::publish("lmn", 2)); // "lm": the transport's, found through `qb::io`
+        static_cast<void>(this->transport());                 // ... and the member function is still the socket's
+        this->ready_to_write();
+    }
+};
+} // namespace in_scope
+using in_scope::InScope;
+
+/// An unscoped enumeration, which a size may be -- and one whose underlying type is `char`: a count all the same, as
+/// the texts say (an enumeration is no character type).
 enum octets_t { three_octets = 3 };
+enum small_octets_t : char { two_octets = 2 };
 
 /// Whether `object.publish(args...)` is a call the compiler takes: the lookup of the name in `Object`, the overload
 /// chosen, and that it is not a deleted one.
@@ -245,7 +280,9 @@ static_assert(!publishes<Server, char const *, std::uint8_t>);       // ... as t
 static_assert(!publishes<Server, char const *, std::int8_t>);
 static_assert(!publishes<Server, char const *, short>);
 static_assert(!publishes<Server, char const *, long long>);
-static_assert(!publishes<Server, char const *, octets_t>); // an unscoped enumeration
+static_assert(!publishes<Server, char const *, std::uint16_t>);  // ... what `wchar_t` IS under MSVC's `/Zc:wchar_t-` (round 17)
+static_assert(!publishes<Server, char const *, octets_t>);       // an unscoped enumeration
+static_assert(!publishes<Server, char const *, small_octets_t>); // ... whose underlying type is `char`: a count all the same
 static_assert(!publishes<Client, char const (&)[4], int>);
 static_assert(!publishes<Client, char const *, std::size_t>);
 static_assert(!publishes<Client, char const *, std::uint8_t>);
@@ -260,8 +297,17 @@ static_assert(publishes<Server, char const (&)[5], char const &>); // publish("P
 static_assert(publishes<Server, char const *, char>);              // publish(text.c_str(), '\n')
 static_assert(publishes<Server, char const (&)[4], bool>);         // publish("on=", true)
 static_assert(publishes<Server, char *, char>);                    // a buffer and a character
-static_assert(publishes<Server, char const *, wchar_t>);           // the other character types read as none either
+// The other character types read as none either -- where the dialect has them as TYPES (round 17; review 15, m1):
+// `wchar_t` is `unsigned short` under MSVC's `/Zc:wchar_t-`, a count (refused above as `std::uint16_t`), and `char8_t`
+// is no keyword under `-fno-char8_t` / `/Zc:char8_t-`.
+#if !defined(_MSC_VER) || defined(_NATIVE_WCHAR_T_DEFINED)
+static_assert(publishes<Server, char const *, wchar_t>);
+#else
+static_assert(!publishes<Server, char const *, wchar_t>);
+#endif
+#ifdef __cpp_char8_t
 static_assert(publishes<Server, char const *, char8_t>);
+#endif
 static_assert(publishes<Server, char const *, char16_t>);
 static_assert(publishes<Server, char const *, char32_t>);
 static_assert(publishes<Client, char const (&)[5], char const &>);
@@ -367,6 +413,23 @@ TEST(UdpDatagramSpellings, ATextAndItsProtocolsEndByteAreOneDatagramOfTwoOperand
         ASSERT_EQ(server.transport().bind_v4(0, "127.0.0.1"), 0);
         server.start();
         each_spelling_is_one_datagram(server, peer, {"PONG\n", "PING\n", "line\n"});
+    }
+    qb::io::async::listener::current.clear();
+}
+
+// d3 (round 17): where `qb::io` is in scope, `transport::udp::publish(data, size)` IS the transport's -- the name
+// before `::` is a namespace's, never the member function's: `size` octets at `data`, one datagram (a BUILD witness of
+// the reason the texts give for spelling it from `qb::` everywhere else; on every compiler of the matrix).
+TEST(UdpDatagramSpellings, TheTransportsPublishSpelledShortWhereItsNamespaceIsInScope) {
+    qb::io::async::init();
+    {
+        qb::io::transport::udp peer;
+        ASSERT_TRUE(peer.transport().init());
+        ASSERT_EQ(peer.transport().bind_v4(0, "127.0.0.1"), 0);
+        InScope server;
+        ASSERT_EQ(server.transport().bind_v4(0, "127.0.0.1"), 0);
+        server.start();
+        each_spelling_is_one_datagram(server, peer, {"lm"});
     }
     qb::io::async::listener::current.clear();
 }

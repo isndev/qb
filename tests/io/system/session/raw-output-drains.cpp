@@ -10,6 +10,17 @@
  * peer that reads its answer before it sends anything more (3.3 and before the same; a would-block watched, a partial
  * send did not). The write pass now watches writability for what it leaves, on every transport.
  *
+ * Which of the shapes below are 3.3's and develop's as published, and which are this release's alone (round 17; review
+ * 15, d2): a raw build past the send buffer, through the library's write or a throttled one, and the close asked at
+ * the read's end are 3.3's -- witnessed by a RUN on develop as published (4401d31df: the same handlers, 425,984 of
+ * 4,194,304 octets read, then nothing) --; the SUSPENSION (`pause_reading()`) is 3.4's own, so its two cases are red
+ * on round 15 alone: no published tree has the call.
+ *
+ * A case through the library's `write()` asserts the PARTIAL send only where a system gives one (a POSIX TCP socket).
+ * Where the socket takes the answer whole -- Windows; a TLS session, whose records OpenSSL hands over as it can -- the
+ * case still proves the answer arrives and says that it proved LESS: a line on stdout and a `partial_send` property
+ * (round 17; review 15, d5).
+ *
  * What is held here, over TCP and -- as pins: `rearm_queued_output()` watched there already -- over TLS:
  *  - a raw build past the socket's send buffer arrives whole, the peer only reading; the drain goes back to
  *    readability alone, one `eos`, and the session reads on;
@@ -44,6 +55,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstddef>
+#include <cstdio>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -427,6 +439,17 @@ expect_the_answer_arrives_whole(Link<SessionOf, Transport, Accept> &io, std::str
     if (g_probe.cap != 0) {
         ASSERT_TRUE(partial) << "a throttled write left nothing queued: the case proves nothing";
     }
+    // What the case proved, said where a log is read (round 17; review 15, d5): with no partial send -- the socket took
+    // the answer whole, or its one write took none of it -- nothing was left for a writability to be watched for, and
+    // the case shows only that the answer arrives.
+    ::testing::Test::RecordProperty("partial_send", partial ? "yes" : "no");
+    if (!partial) {
+        std::printf("[ PROVED LESS ] no partial send on this system for \"%.*s\": %zu octets written, %zu queued after the dispatch -- "
+                    "the case shows that the answer arrives, not that writability is watched for a rest\n",
+                    static_cast<int>(request.size()), request.data(), static_cast<std::size_t>(io.session()->bytes_written()),
+                    static_cast<std::size_t>(io.session()->queued()));
+        std::fflush(stdout);
+    }
     if (io.session()->queued() != 0u) {
         EXPECT_TRUE(io.session()->is_writing()) << "the write half of the dispatch left " << io.session()->queued()
                                                 << " octets queued, and nothing watches writability for them";
@@ -472,7 +495,7 @@ TEST(RawOutputDrains, ARawBuildPastTheSendBufferArrivesWholeOverTcp) {
 }
 
 // The same through a session whose write() takes a bounded part of the queue a call: a partial send on every system
-// (red on round 15 and on develop the same way, Windows included).
+// (red on round 15, on Windows too; on develop as published the same shape is red by a run on Linux).
 TEST(RawOutputDrains, ARawBuildATransportTakesInPartsArrivesWholeOverTcp) {
     expect_a_raw_build_past_the_send_buffer_arrives_whole<Throttled, transport::tcp, transport::accept>(kThrottledAnswer, kThrottle);
 }
@@ -515,7 +538,8 @@ expect_a_raw_build_under_a_suspension_arrives_whole(std::size_t answer, std::siz
 }
 
 // d2, the reading suspended by the handler that built the answer: nothing reads, so nothing ever wrote the rest -- the
-// connection's next read could not come (red on round 15 and on develop).
+// connection's next read could not come (red on round 15 ALONE: `pause_reading()` is this release's own, 3.3 and
+// develop as published have no such call -- the shape is no defect of theirs).
 TEST(RawOutputDrains, ARawBuildOfAHandlerThatSuspendsItsReadingArrivesWholeOverTcp) {
     expect_a_raw_build_under_a_suspension_arrives_whole<Session, transport::tcp, transport::accept>(kAnswer, 0);
 }
@@ -555,7 +579,8 @@ expect_a_raw_build_is_delivered_before_the_close(std::string_view request, std::
 
 // d2: close_after_deliver() asked at the END of the read that handed the request over -- after the handler, before
 // the write half: the drain must finish, and with nothing watching writability it waited for the peer's next octets
-// or its end (red on round 15 and on develop: the client reads its answer before it closes).
+// or its end (red on round 15, and on develop as published by a run of the same handlers: the client reads its
+// answer before it closes).
 TEST(RawOutputDrains, ARawBuildIsDeliveredBeforeACloseAskedAtTheReadsEndOverTcp) {
     expect_a_raw_build_is_delivered_before_the_close<Session, transport::tcp, transport::accept>("raw-eof-close", kAnswer, 0);
 }

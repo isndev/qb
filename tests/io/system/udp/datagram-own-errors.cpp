@@ -59,7 +59,8 @@
  *     translation units disagree on NDEBUG;
  *   - and an operand whose PUT touched the object it was put into -- a publish to it, another destination -- had the
  *     record's sizes written where no record was (3.3 and before the same): a build without NDEBUG now stops there, and
- *     the texts say what a put must not do.
+ *     the texts say what a put must not do -- at the touch itself (round 17: a raw `out()` append from the put, and a
+ *     touch that a throw followed, passed the assert round 16 made once the put had returned).
  *
  * Each case is red on the tree before the fix, at its own assertion, or held by a mutant of the fix -- on the platforms
  * its comment names: a connected socket's empty destination is Linux's and macOS's (both measured -- Winsock sent it
@@ -585,6 +586,36 @@ struct PublishesFromItsPut {
     qb::io::endpoint        to;
 };
 
+/// What an operand's put does to a transport before it writes "x" (round 17; review 15, d1): every touch a put must
+/// not make of the transport it is being put into -- each stopped WHERE it is made in a build without NDEBUG --, and
+/// what touches nothing of it.
+enum class put_touch {
+    raw_append,            ///< `out() << "y"`: an append nested in the append that runs the put
+    publish_to_then_throw, ///< `publish_to()`, then a throw: no line after the put sees it
+    expression,            ///< a publish expression to the async object over it: its construction seals
+    write,                 ///< `write()`
+    another_destination,   ///< `setDestination()` to another destination
+    close,                 ///< `close()`
+    read,                  ///< a `read()` that delivers a datagram
+    empties_the_queue,     ///< the queue emptied through the BASE type, which no member of the transport sees
+    nothing_of_it,         ///< the same destination set again, and a `publish_to()` the transport refuses
+};
+
+/// An operand whose put touches `transport` as `how` says, then writes "x".
+struct TouchesFromItsPut {
+    qb::io::transport::udp *transport;
+    OutputOnly             *object; ///< the async object over it, for `put_touch::expression` alone
+    qb::io::endpoint        to;
+    put_touch               how;
+};
+
+/// An operand whose put appends `inner` to ANOTHER transport, through that one's raw `out()`, then writes "x": two
+/// puts run at once, one inside the other -- and `inner`'s may touch the transport the outer one is put into.
+struct PutsIntoAnother {
+    qb::io::transport::udp *other;
+    PublishesFromItsPut     inner;
+};
+
 } // namespace datagram_own_errors_test
 
 namespace qb::allocator {
@@ -592,6 +623,53 @@ template <>
 pipe<char> &
 pipe<char>::put<datagram_own_errors_test::PublishesFromItsPut>(const datagram_own_errors_test::PublishesFromItsPut &operand) {
     static_cast<void>(operand.transport->publish_to(operand.to, "p", 1));
+    return put(std::string_view("x"));
+}
+
+template <>
+pipe<char> &
+pipe<char>::put<datagram_own_errors_test::TouchesFromItsPut>(const datagram_own_errors_test::TouchesFromItsPut &operand) {
+    using datagram_own_errors_test::put_touch;
+    auto &transport = *operand.transport;
+    switch (operand.how) {
+        case put_touch::raw_append:
+            transport.out() << std::string_view("y");
+            break;
+        case put_touch::publish_to_then_throw:
+            static_cast<void>(transport.publish_to(operand.to, "p", 1));
+            throw std::runtime_error("the put threw after it touched");
+        case put_touch::expression:
+            *operand.object << std::string_view("y");
+            break;
+        case put_touch::write:
+            static_cast<void>(transport.write());
+            break;
+        case put_touch::another_destination:
+            transport.setDestination(operand.to);
+            break;
+        case put_touch::close:
+            transport.close();
+            break;
+        case put_touch::read:
+            static_cast<void>(transport.read());
+            break;
+        case put_touch::empties_the_queue:
+            static_cast<qb::io::stream<qb::io::udp::socket> &>(transport).out().reset();
+            break;
+        case put_touch::nothing_of_it: {
+            static const std::string too_long(qb::io::udp::socket::MaxDatagramSize + 1u, 'p');
+            transport.setDestination(operand.to);                                                  // the destination it has: no seal
+            static_cast<void>(transport.publish_to(operand.to, too_long.data(), too_long.size())); // refused: nothing queued, no seal
+            break;
+        }
+    }
+    return put(std::string_view("x"));
+}
+
+template <>
+pipe<char> &
+pipe<char>::put<datagram_own_errors_test::PutsIntoAnother>(const datagram_own_errors_test::PutsIntoAnother &operand) {
+    operand.other->out() << operand.inner;
     return put(std::string_view("x"));
 }
 } // namespace qb::allocator
@@ -2494,16 +2572,76 @@ a_put_that_publishes_to_another_object_leaves_both_datagrams(OutputOnly &writer,
 /// the transport's append has released the record's padding and not yet written its sizes, the publish seals the
 /// datagram under construction and queues behind it, and the append then looked for its record at `begin() +
 /// kNoPendingMessage`: the sizes written where no record is, on 3.3 and before the same. A build without NDEBUG stops
-/// the program when the put returns (the death test's body; mutant U196, the assert gone). Never run in a release
-/// build, where the misuse is undefined behaviour and the texts say so.
+/// the program AT the `publish_to()` (round 17, the death test's body; mutant U203, that assert gone -- round 16
+/// stopped it once the put had returned). Never run in a release build, where the misuse is undefined behaviour and
+/// the texts say so.
 inline void
 a_put_that_publishes_to_its_own_object(OutputOnly &writer, qb::io::transport::udp &peer) {
     writer << PublishesFromItsPut{&writer, loopback_of(peer)};
 }
 
-/// What the transport's append prints, in a build without NDEBUG, when an operand's put touched the datagram it was put
-/// into (round 16): the death test's pattern, plain words.
-inline constexpr char const *kPutTouchedItsDatagram = "put touched the datagram it is put into"; // `inline`: a part's cases may not name it
+/// What a transport prints, in a build without NDEBUG, where an operand's put touches the transport it is put into
+/// (round 17) is "... put touched the transport it is put into: <the touch>", each touch its own words; and once the
+/// put has returned, for what no member of the transport saw, "... put touched the datagram it is put into: its record
+/// is no longer where the append began it" (round 16's assert, kept for the queue emptied through the base type). The
+/// death tests' patterns are those words, plain.
+///
+/// Review 15, d1: each touch a put must not make of its own object, alone -- `writer << operand`, whose put touches
+/// `writer` as `how` says. In a build without NDEBUG the program stops where the touch is made (the death test's
+/// bodies): round 16 asserted after the put, which a raw `out()` append passed -- the nested append released the
+/// padding a second time and counted its own as payload: nine octets sent for "yx" -- and which a touch followed by a
+/// throw never reached. Never run in a release build. `writer` is started, its destination `peer`.
+inline void
+a_put_that_touches_its_own_object(OutputOnly &writer, qb::io::transport::udp &peer, put_touch how) {
+    qb::io::transport::udp elsewhere;
+    ASSERT_NO_FATAL_FAILURE(open_receiver(elsewhere));
+    if (how == put_touch::read) {
+        // a datagram waits on the writer's own socket: it sends one -- its socket takes a port --, and the peer answers
+        writer << std::string_view("hello");
+        ASSERT_TRUE(pump_until([&] { return writer.pendingWrite() == 0u; }, 2000ms));
+        ASSERT_EQ(datagram_within(peer, 2000ms), "hello");
+        ASSERT_EQ(peer.transport().write("r", 1, peer.getSource()), 1);
+        ASSERT_GT(qb::io::socket::handle_read_ready(writer.transport().native_handle(), 2000ms), 0) << "no datagram waits on the writer";
+    }
+    writer << TouchesFromItsPut{&writer, &writer, loopback_of(elsewhere), how};
+}
+
+/// The same through TWO puts, one inside the other (round 17): `writer << operand`, whose put appends to `other` an
+/// operand whose own put publishes to `writer` -- the transport the outer put is still running for. The touch is
+/// stopped all the same: what a touch asks is whether its transport is ANYWHERE among the puts that run (mutant U209,
+/// which asks the innermost alone: it is `other`'s, and nothing stops).
+inline void
+a_put_whose_nested_put_touches_the_first_object(OutputOnly &writer, qb::io::transport::udp &peer) {
+    qb::io::transport::udp other;
+    ASSERT_TRUE(other.transport().init());
+    other.setDestination(loopback_of(peer));
+    writer << PutsIntoAnother{&other, PublishesFromItsPut{&writer, loopback_of(peer)}};
+}
+
+/// The other polarity, in every build: a put may touch ANOTHER transport in each of those ways -- a raw append to it, a
+/// `write()` of it, another destination for it -- and its own expression's datagram is whole each time; and what
+/// touches NOTHING of its own transport is no touch: the destination it has set again, a `publish_to()` the transport
+/// refuses (mutant U210, a touch that asks whether ANY put runs: the first expression stops a build without NDEBUG).
+/// `other` sends its "y" from inside the second put, before any pass of the loop: it arrives first. `writer` is
+/// started, its destination `peer`.
+inline void
+a_put_may_touch_another_transport_and_nothing_of_its_own(OutputOnly &writer, qb::io::transport::udp &peer) {
+    qb::io::transport::udp other, elsewhere;
+    ASSERT_TRUE(other.transport().init());
+    ASSERT_NO_FATAL_FAILURE(open_receiver(elsewhere));
+    other.setDestination(loopback_of(peer));
+    ASSERT_TRUE(pump_until([&] { return !writer.is_writing(); }, 2000ms)) << "the writer watches writability with nothing queued";
+    writer << std::string_view("a") << TouchesFromItsPut{&other, nullptr, loopback_of(peer), put_touch::raw_append};
+    EXPECT_EQ(other.pendingWrite(), queued_size_of(1)) << "the put's raw append to the other transport is not its one datagram";
+    writer << std::string_view("b") << TouchesFromItsPut{&other, nullptr, loopback_of(peer), put_touch::write};
+    EXPECT_EQ(other.pendingWrite(), 0u) << "the put's write() of the other transport sent nothing";
+    writer << std::string_view("c") << TouchesFromItsPut{&other, nullptr, loopback_of(elsewhere), put_touch::another_destination};
+    writer << std::string_view("d") << TouchesFromItsPut{&writer, nullptr, loopback_of(peer), put_touch::nothing_of_it};
+    EXPECT_EQ(writer.pendingWrite(), 4u * queued_size_of(2)) << "an expression whose put touched another transport is not one datagram";
+    drains_to(writer, peer, {"y", "ax", "bx", "cx", "dx"}, "expressions whose puts touched another transport, or nothing of their own");
+    EXPECT_EQ(writer.dropped_writes(), 0u);
+    EXPECT_EQ(writer.disconnected_events, 0u);
+}
 
 #if defined(__linux__) && defined(QB_ENABLE_UDS) && QB__HAS_UDS
 /// Bound AF_UNIX sockets that ask a server for 4 KiB answers ("big") and never read them: what they hold stays charged
@@ -6747,16 +6885,60 @@ TEST(UdpDatagramOwnErrors, AWriteOnlyObjectsBuilderMadePastTheSixteenthAliveIsNo
 }
 
 // d7: an operand's PUT may publish to another object -- both datagrams whole, in every build --, and must not touch the
-// object it is put into: a build without NDEBUG stops the program when such a put returns (round 15 and develop wrote
-// the record's sizes where no record is: red there in a build without NDEBUG, which does not die on the assert; mutant
-// U196, the assert gone). A release build compiles no check and the misuse is undefined there: it is not run.
+// object it is put into: a build without NDEBUG stops the program at the touch (round 15 and develop wrote the
+// record's sizes where no record is: red there in a build without NDEBUG, which does not die on an assert; round 16
+// stopped it once the put had returned, round 17 at the `publish_to()` itself: mutant U203, that assert gone). A
+// release build compiles no check and the misuse is undefined there: it is not run.
 TEST(UdpDatagramOwnErrorsDeathTest, AnOperandsPutThatTouchesItsOwnObjectStopsABuildWithoutNdebug) {
     on_a_write_only_object(a_put_that_publishes_to_another_object_leaves_both_datagrams);
 #ifndef NDEBUG
     GTEST_FLAG_SET(death_test_style, "threadsafe");
     qb::io::test::drain_log_writer_before_fork(); // a --gtest_repeat pass follows this binary's logging cases (Huly QB-1206)
-    EXPECT_DEATH(on_a_write_only_object(a_put_that_publishes_to_its_own_object), kPutTouchedItsDatagram);
+    EXPECT_DEATH(on_a_write_only_object(a_put_that_publishes_to_its_own_object), "put touched the transport it is put into: a publish_to");
 #endif
+}
+
+// d1 (round 17; review 15): EVERY touch a put makes of its own object is stopped where it is made, in a build without
+// NDEBUG -- the two round 16's assert after the put let pass among them: a raw `out()` append (the nested append
+// released the record's padding a second time: nine octets sent for "yx") and a `publish_to()` that a throw follows
+// (no line after the put is reached; the cut freed nothing and the record stayed queued, half-written). Each touch
+// dies at its OWN assert: `failed to die` or another assert's words on round 16 for the first two, and under the
+// mutant that removes that one assert (U201 to U207); the chain's push removed, U200; two puts one inside the other,
+// U209. The last statement is what the assert after the put is kept for -- a queue emptied through the base type,
+// which no member of the transport sees (U196). Then, in EVERY build, the other polarity: a put may touch another
+// transport, and what touches nothing of its own is no touch (U210). The forbidden puts are not run in a release
+// build: undefined behaviour there, said in the texts.
+TEST(UdpDatagramOwnErrorsDeathTest, AnOperandsPutIsStoppedWhereItTouchesItsOwnObject) {
+#ifndef NDEBUG
+    GTEST_FLAG_SET(death_test_style, "threadsafe");
+    qb::io::test::drain_log_writer_before_fork(); // a --gtest_repeat pass follows this binary's logging cases (Huly QB-1206)
+    struct touch_t {
+        put_touch   how;
+        char const *where; ///< what its own assert prints: plain words
+    };
+    static constexpr touch_t touches[] = {
+        {put_touch::raw_append, "put touched the transport it is put into: a raw append"},
+        {put_touch::publish_to_then_throw, "put touched the transport it is put into: a publish_to"},
+        {put_touch::expression, "put touched the transport it is put into: a seal by its async object"},
+        {put_touch::write, "put touched the transport it is put into: a write"},
+        {put_touch::another_destination, "put touched the transport it is put into: another destination"},
+        {put_touch::close, "put touched the transport it is put into: a close"},
+        {put_touch::read, "put touched the transport it is put into: a read that delivered"},
+        {put_touch::empties_the_queue, "put touched the datagram it is put into"}, // round 16's assert, kept: the same words there
+    };
+    for (const auto &touch : touches) {
+        SCOPED_TRACE(touch.where);
+        EXPECT_DEATH(on_a_write_only_object(
+                         [&](OutputOnly &writer, qb::io::transport::udp &peer) { a_put_that_touches_its_own_object(writer, peer, touch.how); }),
+                     touch.where);
+    }
+    {
+        SCOPED_TRACE("two puts, one inside the other: the inner one touches the transport of the outer");
+        EXPECT_DEATH(on_a_write_only_object(a_put_whose_nested_put_touches_the_first_object),
+                     "put touched the transport it is put into: a publish_to");
+    }
+#endif
+    on_a_write_only_object(a_put_may_touch_another_transport_and_nothing_of_its_own);
 }
 
 // m2: on an object that reads, the destination after a suspension is the sender of the LAST datagram read -- every read

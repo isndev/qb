@@ -377,6 +377,16 @@ policy.
   project's prefix, stays a macro's. And a header whose braces the script cannot follow -- its structural rules are
   then off for that header -- is an error of its own, where the run printed a note and passed, unless a line of the
   header says why (`// abi-lint: unfollowed <reason>`).
+  Those two readings each let a data member through, and no longer do: a name in capitals behind one type is a
+  function's own only before what ENDS a function's declarator -- `int DEP_ATTR(8) debug_x;` invokes a macro behind its
+  type and declares a member, and so do an array's bound, a bit-field's width or a second declarator behind the
+  parenthesis --, and `(*name ...)` declares a function only where a parenthesis stands directly behind the declared
+  name: `void (*hooks[sizeof(void *)])(int);` is an array of pointers. Three shapes that still passed are refused: a
+  macro such a conditional defines that CARRIES the declaration -- `#define QB_ID_DECL using id_type = std::uint16_t`,
+  an alias or a type's definition in its replacement, refused at the `#define` and, for a macro that carries one
+  through a derived macro, where it is expanded outside class scope --; an alias behind an attribute or a macro that
+  takes no `;` (`[[maybe_unused]] typedef QB_ID_T id_type;`); and a conditional continued through a block comment
+  (`#if defined(X) /* ...` / `... */ && !defined(NDEBUG)`: a comment is one space before a directive is read).
   qb's headers, and the three modules', are clean under it, each followed brace by brace.
 
 - **`qb_add_build_contract()` (`cmake/qbBuildContract.cmake`): a compile-time refusal held by a ctest entry (Huly
@@ -1174,8 +1184,10 @@ policy.
   server's or a client's own members was an ambiguous lookup, whatever its arguments --, and a class of an
   application's own over an async base and the transport writes that using-declaration itself (`*this << a`, a member
   of the async base alone, compiles everywhere). The transport's is then spelled
-  `qb::io::transport::udp::publish(data, size)` -- in full: `transport` alone names the member function of such a class,
-  never the namespace --, and a datagram component's `publish()` REFUSES at compile time two arguments that read as it
+  `qb::io::transport::udp::publish(data, size)` -- from `qb::`: the name before a `::` is looked up among namespaces
+  and types alone, so `transport::udp` names the transport only where `qb::io` is in scope (inside it, or behind a
+  `using namespace qb::io;`), which a class of an application's is not --, and a datagram component's `publish()`
+  REFUSES at compile time two arguments that read as it
   -- a pointer to `char` and an integer that is no character type nor `bool`, or an unscoped enumeration:
   `publish("abc", 3)` would be a datagram of two operands, "abc3", never three octets --: write `publish() << text <<
   number`, or `*this << text << number`, for the two operands (through the async base named, `static_cast<io<D>
@@ -1183,7 +1195,9 @@ policy.
   compiles what it did). A text and a CHARACTER, or a `bool`, read as no count: `publish("PONG", Protocol::end)` --
   the end byte of qb's own line protocols is a `char` --, `publish(text.c_str(), '\n')` and `publish("on=", true)` are
   two operands, on a datagram object as on a stream's (`signed char` and `unsigned char`, the `int8_t` / `uint8_t`
-  lengths, are integers, and refused). The expression begins by sealing what was open (a
+  lengths, are integers, and refused; `char8_t` and `wchar_t` are read as characters where the dialect has them as
+  types -- the header compiles under `-fno-char8_t` / `/Zc:char8_t-`, where the first is no keyword, and under MSVC's
+  `/Zc:wchar_t-` the second is `unsigned short`, a count, refused). The expression begins by sealing what was open (a
   raw `out()` build left by a handler) and ends with itself; the object's end and its `start()` seal too. A datagram
   leaves whole or not at all: an operand refused -- past `MaxDatagramSize`, past the cap, or once the object ends --
   or a throw -- an operand's own, or anything that unwinds the expression or the builder's scope (`*this << a << f()`
@@ -1280,13 +1294,18 @@ policy.
   `T const &`, and the pipe's generic `put` fails in `std::to_string` -- on the four compilers alike. Give the type a
   `qb::allocator::pipe<char>::put<T>` specialization instead (qb's own hook, `qb::json`'s), which every position
   takes on the four compilers, or format the value first, `*this << to_string(x)`. That put -- an operand's PUT, what
-  writes it into the queue -- must not touch the object it is put into: no publish to it, no `publish_to()`, no other
-  destination, no `write()`. While a put runs the datagram's record has no padding and its sizes are not written yet;
-  a seal made there left the append writing them where no record is (`begin() + SIZE_MAX`: UBSan's report on develop as
-  published and before this), and a `write()` sends a record that describes no datagram. A build without NDEBUG now
-  asserts it when the put returns; a release build checks nothing -- a check there costs every append two to eight
-  instructions (counted, g++ 14 and clang 19) --, and the misuse is undefined behaviour. An operand's EVALUATION may do
-  all of that: it runs before the append, and the seal completes what the expression took. A derived class's
+  writes it into the queue -- appends to the pipe it is given and must not touch the object it is put into: no publish
+  to it, no raw `out()` append, no `publish_to()`, no other destination, no `write()`, no read, no `close()`. While a
+  put runs the datagram's record has no padding and its sizes are not written yet; a seal made there left the append
+  writing them where no record is (`begin() + SIZE_MAX`: UBSan's report on develop as published and before this), a
+  `write()` sends a record that describes no datagram, and an append nested in it counts its own padding as payload.
+  A build without NDEBUG now asserts it WHERE the touch is made -- each member that touches the datagram asks whether
+  a put into its transport is running on the thread (a chain of the puts that run, kept outside the transport: no
+  member, no layout NDEBUG changes), so a raw append and a touch that a throw follows are stopped too, and so is a
+  put into one object that publishes to another whose put touches the first --; a release build checks nothing -- a
+  check there costs every append two to eight instructions (counted, g++ 14 and clang 19), and the chain none: the
+  same instructions executed with it as without --, and the misuse is undefined behaviour. An operand's EVALUATION may
+  do all of that: it runs before the append, and the seal completes what the expression took. A derived class's
   `operator<<` that forwards to its base's (as qbm-http's HTTP/2 session does over TCP) publishes a datagram an
   operand on a datagram object. A stream component's `operator<<` and `publish()` return what they returned, and the
   builder changes none of their code (two translation units compared, over TLS and over TCP).
@@ -1332,14 +1351,21 @@ policy.
   transport's append, the cut and `watch_writability()` called out of line; clang-cl inlines the construction with its
   operand and calls the end out of line, for both bases. The end by unwinding, and the writability asked for what an
   expression's beginning completed, are out of line everywhere.
-  137 cases pin it in the datagram source -- 130 run on Linux, 103 on macOS and 97 on Windows, by count, seven of them
+  138 cases pin it in the datagram source -- 131 run on Linux, 104 on macOS and 98 on Windows, by count, eight of them
   death tests in a build without NDEBUG; those that built one datagram across several statements changed deliberately
   (two statements are two datagrams) --, in THREE binaries of that one source, a part of its cases each
-  (`datagram-own-errors`, `datagram-expression`, `datagram-loop`: 67, 40 and 23 on Linux, 41, 40 and 22 on macOS, 35,
-  40 and 22 on Windows): the cases wait on purpose, and one binary ran them in about a minute, half the system tier's
-  timeout; four in `datagram-spellings`, a build witness -- every spelling of `publish` the texts give, written in
+  (`datagram-own-errors`, `datagram-expression`, `datagram-loop`: 67, 40 and 24 on Linux, 41, 40 and 23 on macOS, 35,
+  40 and 23 on Windows): the cases wait on purpose, and one binary ran them in about a minute, half the system tier's
+  timeout; five in `datagram-spellings`, a build witness -- every spelling of `publish` the texts give, written in
   the members of a `udp::server`, of a `udp::client` and of an application's own class, a text and its protocol's end
-  byte in a server of lines, and the pairs refused and accepted, as `static_assert`s --, two cases of
+  byte in a server of lines, the transport's `publish(data, size)` spelled short where `qb::io` is in scope, and the
+  pairs refused and accepted, as `static_assert`s --; one in `datagram-mixed-ndebug`, a binary two of whose units are
+  compiled in a mode of their own, one without NDEBUG and one with it, whatever the tree's (each says it in its
+  source, before its first header): a builder the Release unit makes where a builder the Debug unit made left its
+  entry is not stopped -- the test reads first, in three child processes, what the toolchain made of the two units,
+  and SKIPS with the reason where that is not the program it names (g++ 14 gives it, and MSVC in a Release tree, and
+  clang 19 and clang-cl once their inliner is asked for more on that one unit; MSVC in a Debug tree, where nothing
+  is inlined, does not: the test skips there) --; two cases of
   transport-datagram changed deliberately (QB-304's contract for an
   operand is the datagram's now), three in async-bases-framing (the stopped write-only object; a stream object's pipe
   operand, const and not), three in json-pipe (a value whose put throws, one whose put compacts and grows the pipe
@@ -1352,10 +1378,11 @@ policy.
   `write()` -- a stream's write is one send. For an answer built through the raw `out()` -- neither `publish()`
   (`*this << x`) nor `ready_to_write()`, which watch writability at once -- nothing watched writability: when the
   socket took PART of it (an answer past its send buffer), the rest stayed queued until the connection's next read --
-  for ever from a peer that reads its answer before it sends anything more, or once the handler had suspended its
-  reading (`pause_reading()`) --, and a `close_after_deliver()` asked at the end of that read (`on(event::eof)`)
-  delivered nothing more until the peer wrote again or left (3.3 and develop as published the same: a would-block
-  watched, a partial send did not; a TLS session's write pass watched already). The write pass now watches
+  for ever from a peer that reads its answer before it sends anything more --, and a `close_after_deliver()` asked at
+  the end of that read (`on(event::eof)`) delivered nothing more until the peer wrote again or left (3.3 and develop as
+  published the same, those two shapes run there: a would-block watched, a partial send did not; a TLS session's write
+  pass watched already). A handler that suspends its reading (`pause_reading()`, new in this release: no published
+  version has the call) left such a rest for ever too -- nothing read, so nothing wrote. The write pass now watches
   writability for what it leaves queued, on EVERY transport -- it did for a datagram's, above --: the watcher's mask
   alone, so readability stays what it was (none under a suspension), and the drain goes back to readability alone,
   with its one `eos`. Not for an object that is ending: `disconnect()` stays an abort, what its one write did not take
@@ -1369,8 +1396,9 @@ policy.
   a raw build executes 7480 (7963 with clang 19) -- before, its rest never left. Fifteen cases in a new binary,
   `raw-output-drains` (over TCP, and over TLS as pins; through the
   library's `write()` and through a session whose `write()` hands its socket a bounded part of the queue a call,
-  which makes the partial send on every system -- a Windows loopback socket takes a send of any size whole); a mutant
-  of the watch is caught by six of them.
+  which makes the partial send on every system -- a Windows loopback socket takes a send of any size whole: a case
+  through the library's `write()` that met no partial send says that it proved less, a line on stdout and a
+  `partial_send` property); a mutant of the watch is caught by six of them.
 
 - **`*this << j` -- a `qb::json` published with `operator<<` on an async io object -- compiles on MSVC (Huly
   QB-1284).** pipe.h's free `operator<<(stream &, const pipe<char> &)` took its pipe as a NON-deduced parameter: a

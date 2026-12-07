@@ -32,6 +32,7 @@
 #include <cstring>
 #include <limits>
 #include <memory>
+#include <qb/utility/abi.h> /* QB_ABI_ANCHOR */
 #include <qb/utility/branch_hints.h>
 #include <qb/utility/functional.h>
 #include "../stream.h"
@@ -68,13 +69,17 @@ namespace qb::io::transport {
  * is the boundary; on an async object a raw `out()` build is sealed by its next publish expression.
  *
  * An operand's PUT -- what writes it into the queue: the pipe's `put`, or a `qb::allocator::pipe<char>::put<T>` of an
- * application's own -- must not touch the transport it is put into, nor the async object over it: no publish to it, no
- * `publish_to()`, no other destination, no `write()`, no `close()` (Huly QB-1284, round 16). While the put runs the
- * record has no padding and its sizes are not written yet: a seal made there leaves the append to write them where no
- * record is, and a `write()` sends a record that describes no datagram -- on 3.3 and before the same. An operand's
- * EVALUATION may do all of that (it runs before the append: the seal completes what the expression took). A build
- * without NDEBUG asserts the rule when the put returns; a release build checks nothing -- a check there costs every
- * append two to eight instructions, counted --, and the misuse is undefined behaviour.
+ * application's own -- appends to the pipe it is given, and must not touch the transport it is put into, nor the async
+ * object over it: no publish to it, no raw `out()` append, no `publish_to()`, no other destination, no `write()`, no
+ * read, no `close()` (Huly QB-1284, rounds 16 and 17). While the put runs the record has no padding and its sizes are
+ * not written yet: a seal made there leaves the append to write them where no record is, a `write()` sends a record
+ * that describes no datagram, and an append nested in it releases a padding the record no longer has and counts its
+ * own as payload -- on 3.3 and before the same. An operand's EVALUATION may do all of that (it runs before the
+ * append: the seal completes what the expression took). A build without NDEBUG asserts the rule WHERE the touch is
+ * made (`a_put_runs()`: round 16 asserted once the put had returned, which saw neither a raw append nor a touch a
+ * throw followed) -- what touches nothing passes: the same destination set again, a `publish_to()` the transport
+ * refuses, a touch of ANOTHER transport --; a release build checks nothing -- a check there costs every append two to
+ * eight instructions, counted --, and the misuse is undefined behaviour.
  */
 class udp : public stream<io::udp::socket> {
     using base_t = stream<io::udp::socket>;
@@ -228,12 +233,16 @@ public:
          * @pre The operand's put does not touch this transport's datagram (the class's doc): it runs between the
          *      release of the record's padding and the writing of its sizes. A put that publishes to the same object,
          *      changes its destination or calls its `write()` seals or retires the record there, and the sizes below
-         *      were written at `begin() + kNoPendingMessage` (round 16: on develop too). Asserted after the put in a
-         *      build without NDEBUG; a release build compiles no check.
+         *      were written at `begin() + kNoPendingMessage` (round 16: on develop too); one that appends to it
+         *      through `out()` has this function entered a second time for the same record. A build without NDEBUG
+         *      asserts it where the touch is made -- here at the entry, and in each member that seals (`a_put_runs()`,
+         *      round 17) --, and once more after the put for what no member of this class sees: a queue emptied under
+         *      the record through the base type. A release build compiles no check.
          */
         template <typename T>
         [[nodiscard]] appended
         append(T &&data) {
+            assert(!proxy.a_put_runs() && "an operand's put touched the transport it is put into: a raw append through its out()");
             auto            &out_buffer = static_cast<udp::base_t &>(proxy).out();
             cut_unless_taken whole{proxy}; // a refusal, either one, and a throw cut the whole datagram
             // Ensure a pushed_message header exists and _last_pushed_offset is
@@ -265,11 +274,18 @@ public:
                 out_buffer.free_back(previous_padding);
 
             const auto start_size = out_buffer.size();
-            out_buffer << std::forward<T>(data);
+            {
+#ifndef NDEBUG
+                const put_in_progress running{proxy}; // this transport is in the chain for the put alone
+#endif
+                out_buffer << std::forward<T>(data);
+            }
             // The put must not have touched the datagram it was put into (the precondition): its record is where it
-            // was, and still the one under construction.
+            // was, and still the one under construction. Every member of this class that touches it asserts that
+            // itself, where the touch is made (round 17); what is left to see here is what none of them sees -- the
+            // queue emptied under the record through the base type (`stream<>::close()`, its raw buffer).
             assert(proxy._last_pushed_offset == place && proxy.datagram_begun()
-                   && "an operand's put touched the datagram it is put into: a publish to its own object, another destination, a write()");
+                   && "an operand's put touched the datagram it is put into: its record is no longer where the append began it");
             const auto added       = static_cast<std::size_t>(out_buffer.size() - start_size);
             const auto new_payload = previous_payload + added;
             const auto new_padding = message_padding_size(new_payload);
@@ -428,6 +444,47 @@ private:
 
     std::size_t _last_pushed_offset = kNoPendingMessage;
 
+    /// One link of the chain of the transports whose operand PUT is running on this thread (Huly QB-1284, round 17):
+    /// an append keeps one on its stack around the put, in a build without NDEBUG (`ProxyOut::append()`), and every
+    /// member that touches a transport's datagram asserts its transport is in no link (`a_put_runs()`) -- the touch is
+    /// named where it is made, a raw `out()` append and a touch that a throw follows included, which an assert after
+    /// the put never saw (review 15, d1). A CHAIN, not one transport: a put into A that publishes to B, whose own put
+    /// touches A, is stopped too. Defined in every build mode, and its two members the same in each -- a program whose
+    /// translation units disagree on NDEBUG keeps ONE constructor and ONE destructor of it, whichever unit's, and they
+    /// pair --; only its use is under `#ifndef NDEBUG`: a release build makes no link and compiles nothing of it.
+    struct put_in_progress {
+        udp const             *transport;
+        put_in_progress const *outer;
+
+        explicit put_in_progress(udp const &into) noexcept
+            : transport(&into)
+            , outer(_puts) {
+            _puts = this;
+        }
+        put_in_progress(put_in_progress const &)            = delete;
+        put_in_progress &operator=(put_in_progress const &) = delete;
+        ~put_in_progress() {
+            _puts = outer;
+        }
+    };
+    /// The chain's innermost link, or null: a data member, `inline` and `QB_ABI_ANCHOR` as qb's other thread-locals in
+    /// headers are -- one a thread across the shared images of a program (`scripts/check-cross-compiler-statics.sh`:
+    /// never a function's local static) --, kept OUTSIDE the transport's object, whose layout NDEBUG leaves alone
+    /// (`scripts/check-abi-macro-split.py`), as the builder's table of passes is. Constant-initialized, trivially
+    /// destructible, and READ under `#ifndef NDEBUG` alone.
+    QB_ABI_ANCHOR static inline thread_local put_in_progress const *_puts = nullptr;
+
+    /// Whether an operand's put into THIS transport is running on this thread: what each touch of the datagram asserts
+    /// is false, in a build without NDEBUG -- nothing else calls it, and a release build compiles nothing of it.
+    [[nodiscard]] bool
+    a_put_runs() const noexcept {
+        for (auto const *link = _puts; link != nullptr; link = link->outer) {
+            if (link->transport == this)
+                return true;
+        }
+        return false;
+    }
+
     /// Whether a datagram is under construction: its place is remembered AND a record fits there in the queue. The
     /// second half is what holds when the queue was emptied by something that knows nothing of that place -- the
     /// base's `close()` or its raw buffer, reached through `stream<io::udp::socket>`, and this class's own `close()`:
@@ -463,6 +520,7 @@ private:
     /// each publish expression (`async::detail::output_access`, `async::detail::datagram_builder`).
     void
     seal_datagram() noexcept {
+        assert(!a_put_runs() && "an operand's put touched the transport it is put into: a seal by its async object, as a publish to it");
         _last_pushed_offset = kNoPendingMessage;
     }
 
@@ -607,6 +665,7 @@ private:
     /// a would-block was never retired, and the next answer to the same peer went into the previous answer's record).
     int
     delivered(int size) noexcept {
+        assert(!a_put_runs() && "an operand's put touched the transport it is put into: a read that delivered a datagram");
         static_cast<qb::io::endpoint &>(_remote_source) = _datagram_source;
         setDestination(_remote_source);
         _last_pushed_offset = kNoPendingMessage;
@@ -862,6 +921,7 @@ public:
     void
     setDestination(udp::identity const &to) noexcept {
         if (to != _remote_dest) {
+            assert(!a_put_runs() && "an operand's put touched the transport it is put into: another destination");
             _remote_dest        = to;
             _last_pushed_offset = kNoPendingMessage;
         }
@@ -1016,6 +1076,7 @@ public:
      */
     int
     write() noexcept {
+        assert(!a_put_runs() && "an operand's put touched the transport it is put into: a write() of it");
         _last_pushed_offset = kNoPendingMessage; // a seal (the class's doc)
         // Every queued datagram occupies a whole multiple of `alignof(pushed_message)`, so the
         // buffer offsets that address a header — `begin()` below, after any number of
@@ -1082,9 +1143,10 @@ public:
      *          a datagram of its own -- one datagram a call --, never appended to the one being built. On an async
      *          object it asks nothing of the object's loop, as `publish_to()` does. In a class that brings its async
      *          base's `publish` into its scope -- `async::udp::server` and `client` do (round 15) -- this one is
-     *          spelled `qb::io::transport::udp::publish(data, size)`, in full -- `transport` alone names the member
-     *          function of such a class, not this namespace (round 16) --: unqualified, the pair is refused at compile
-     *          time.
+     *          spelled `qb::io::transport::udp::publish(data, size)`, from `qb::` -- the name before a `::` is looked
+     *          up among namespaces and types alone, and a class of an application's is outside `qb::io`:
+     *          `transport::udp` names this class only where `qb::io` is in scope, inside it or behind a `using
+     *          namespace qb::io;` (round 17) --: unqualified, the pair is refused at compile time.
      */
     char *
     publish(char const *data, std::size_t size) noexcept {
@@ -1125,6 +1187,7 @@ public:
             return nullptr;
         }
 
+        assert(!a_put_runs() && "an operand's put touched the transport it is put into: a publish_to() that queues behind its record");
         auto &m        = _out_buffer.allocate_size<pushed_message>(required - sizeof(pushed_message));
         m.ident        = to;
         m.size         = size;
@@ -1176,6 +1239,7 @@ public:
      */
     void
     close() noexcept {
+        assert(!a_put_runs() && "an operand's put touched the transport it is put into: a close() of it");
 #ifndef _WIN32
         if (_write_pass)
             _write_pass->withdraw(); // nothing of the queue stays on the loop; the head's tries are zeroed there

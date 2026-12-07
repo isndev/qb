@@ -465,8 +465,10 @@ Inherit a CRTP helper to get a transport, in/out buffers, and protocol wiring. D
   datagram is one expression or one named builder. `publish` unqualified is the async base's in `udp::server` and
   `udp::client`; in a class of your own over an async base and `transport::udp` -- both declare the name: it is
   ambiguous there -- write `using qb::io::async::io<Mine>::publish;` (or `output<Mine>`), or publish with `*this <<
-  a`. The transport's is spelled `qb::io::transport::udp::publish(data, size)` -- in full: `transport` alone names the
-  class's member function --; `publish(<pointer to char>, <integer>)` is refused at compile time, never taken for two
+  a`. The transport's is spelled `qb::io::transport::udp::publish(data, size)` -- from `qb::`: the name before a `::`
+  is looked up among namespaces and types alone, and `transport::udp` names the transport only where `qb::io` is in
+  scope (inside it, or behind `using namespace qb::io;`) --; `publish(<pointer to char>, <integer>)` is refused at
+  compile time, never taken for two
   operands -- write `publish() << text << number` --, where the integer is no character type nor `bool`: a text and a
   character, or a flag (`publish("PONG", Protocol::end)`, `publish(name.c_str(), '\n')`, `publish("on=", true)`), are
   two operands, as on a stream object (`signed char` / `unsigned char`, the `int8_t` / `uint8_t` lengths, are
@@ -505,9 +507,10 @@ Inherit a CRTP helper to get a transport, in/out buffers, and protocol wiring. D
   else the builder's or the pipe's own `<<` binds it better than the template's `T const &` and the pipe's generic
   put fails (`std::to_string`, on g++, clang, MSVC and clang-cl alike); give T a `qb::allocator::pipe<char>::put<T>`
   specialization instead (qb's own hook, `qb::json`'s: every position, every compiler) or format it first. That put
-  must not TOUCH the object it is put into -- no publish to it, no `publish_to()`, no other destination, no `write()`:
-  the datagram's record is half-written while a put runs (a build without NDEBUG asserts it when the put returns; in a
-  release build the misuse is undefined behaviour). An operand's EVALUATION may: it runs before the append. A
+  appends to the pipe it is given and must not TOUCH the object it is put into -- no publish to it, no raw `out()`
+  append, no `publish_to()`, no other destination, no `write()`, no read, no `close()`: the datagram's record is
+  half-written while a put runs (a build without NDEBUG asserts it where the touch is made; in a release build the
+  misuse is undefined behaviour). An operand's EVALUATION may: it runs before the append. A
   derived class's `operator<<` that forwards to the base's publishes a datagram an operand. Through the raw transport
   (`out() << x`) a datagram is what is appended between two seals -- a write, a read that delivers, another
   destination, a `publish_to()` that queues, `close()` --, and on an async object the next publish expression, its end

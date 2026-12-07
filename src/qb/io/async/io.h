@@ -473,8 +473,24 @@ concept answers_what_it_took = requires(T &component, char octet) {
 
 /// An integral type that is read as a character or a truth value, never as a number: `bool`, `char` and the wide and
 /// Unicode character types. Not `signed char` nor `unsigned char`, which are `int8_t` and `uint8_t`.
+///
+/// Two of its arms name a type that a dialect may not have, and each is guarded for that (Huly QB-1284, round 17):
+///  - `char8_t` is a keyword only where `__cpp_char8_t` is defined. Under `-fno-char8_t` (g++, clang) and
+///    `/Zc:char8_t-` (cl, clang-cl) -- C++20 switches a code base that passes `u8""` literals as `char const *` builds
+///    with -- the name is not declared, and round 16, which named it here unguarded, stopped every translation unit
+///    that includes an async header from compiling there, a datagram in it or not.
+///  - `wchar_t` is a type of its own everywhere but under MSVC's `/Zc:wchar_t-`, where it is a typedef of `unsigned
+///    short` and `_NATIVE_WCHAR_T_DEFINED` is not defined: named there, the arm read `std::uint16_t` -- a count -- as
+///    a character, and `publish(data, std::uint16_t{n})` was two operands, the text and the count's digits, where
+///    every other dialect refuses it.
 template <typename T>
-concept reads_as_a_character = std::is_same_v<T, bool> || std::is_same_v<T, char> || std::is_same_v<T, wchar_t> || std::is_same_v<T, char8_t>
+concept reads_as_a_character = std::is_same_v<T, bool> || std::is_same_v<T, char>
+#if !defined(_MSC_VER) || defined(_NATIVE_WCHAR_T_DEFINED)
+                               || std::is_same_v<T, wchar_t>
+#endif
+#ifdef __cpp_char8_t
+                               || std::is_same_v<T, char8_t>
+#endif
                                || std::is_same_v<T, char16_t> || std::is_same_v<T, char32_t>;
 
 /// What a count of octets may be passed as: an integer that is no character type nor `bool`, or an unscoped
@@ -548,10 +564,14 @@ cut_datagram_under_construction(Component &component) noexcept {
  *     object's datagram: an operand whose evaluation publishes to the same object, another expression or a second
  *     builder alive at once (whose construction seals this one's record), `publish_to()`, another destination or a
  *     `write()` seals it there -- what follows is a datagram of its own, what it took before stays queued, complete
- *     --, and a raw `out()` append goes INTO it. An operand's PUT is another moment than its evaluation: what writes
- *     it into the queue -- the pipe's `put`, or a `qb::allocator::pipe<char>::put<T>` of an application's own -- must
- *     touch NOTHING of the object it is put into (round 16; `transport::udp`'s doc: the record is half-written while
- *     the put runs). A build without NDEBUG asserts it when the put returns; in a release build it is undefined.
+ *     --, and a raw `out()` append goes INTO it. All of that from a statement, or from an operand's EVALUATION. An
+ *     operand's PUT is another moment: what writes it into the queue -- the pipe's `put`, or a
+ *     `qb::allocator::pipe<char>::put<T>` of an application's own -- appends to the pipe it is given, and touches
+ *     nothing of the transport it is put into nor of the async object over it: no publish to it, no raw `out()`
+ *     append, no `publish_to()`, no other destination, no `write()`, no read, no `close()` (`transport::udp`'s doc:
+ *     the record is half-written while the put runs). A build without NDEBUG asserts it WHERE the touch is made
+ *     (round 17: round 16 asserted once the put had returned, and saw neither a raw append nor a touch that a throw
+ *     followed); in a release build it is undefined.
  *   - A publish EXPRESSION must not contain a `co_await`, nor an operand that runs the loop (a nested `run()`,
  *     qbm-redis's `Redis::await()`), and a builder held by name must not be held across either: the builder lives
  *     across the suspension, and the datagram MAY be split there -- a write pass or a read the loop makes seals it,
@@ -3246,9 +3266,12 @@ public:
      *          "abc3" --, never `size` octets at `data`: where a class brings this `publish` into its own scope (`using
      *          output<...>::publish;`), as `async::udp::server` / `client` bring `io<>`'s, a call meant for the
      *          transport's would compile, and send something else. Say which is meant:
-     *          `qb::io::transport::udp::publish(data, size)` for the octets -- spelled in full: `transport` alone names
-     *          the member function of the class -- (it asks nothing of the loop: `ready_to_write()` after it outside a
-     *          message's dispatch), `publish() << text << number` or `*this << text << number` for the two operands. A
+     *          `qb::io::transport::udp::publish(data, size)` for the octets -- spelled from `qb::`: the name before a
+     *          `::` is looked up among namespaces and types alone, so `transport::udp` names the transport only where
+     *          `qb::io` is in scope, inside it or behind a `using namespace qb::io;` (round 17: the member function
+     *          `transport()` is no part of that lookup) -- (it asks nothing of the loop: `ready_to_write()` after it
+     *          outside a message's dispatch), `publish() << text << number` or `*this << text << number` for the two
+     *          operands. A
      *          text and a CHARACTER, or a `bool` -- `publish("PONG", Protocol::end)`, `publish(text.c_str(), '\n')`,
      *          `publish("on=", true)` -- read as no count: two operands, as on a stream component (round 16: round 15
      *          refused them). A stream component compiles what it did.

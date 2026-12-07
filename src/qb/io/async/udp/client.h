@@ -54,10 +54,12 @@ public:
      * @details Both bases declare the name, so a call that named neither was ambiguous whatever its arguments: the
      *          spellings above did not compile in a client's own members. The transport's -- `size` octets at `data`,
      *          queued as a datagram of their own, nothing asked of the loop -- is spelled
-     *          `qb::io::transport::udp::publish(data, size)`, in full (`transport` alone names this class's member
-     *          function); unqualified, a pointer to `char` and an integer that is no character type nor `bool` are
-     *          refused at compile time, never taken for two operands -- a text and a character, `publish("PONG",
-     *          Protocol::end)`, are two operands (round 16). `async::tcp::client` brings its base's `publish` the same.
+     *          `qb::io::transport::udp::publish(data, size)`, from `qb::` (the name before a `::` is looked up among
+     *          namespaces and types alone: `transport::udp` names the transport only where `qb::io` is in scope, which
+     *          a client of an application's is not -- round 17); unqualified, a pointer to `char` and an integer that
+     *          is no character type nor `bool` are refused at compile time, never taken for two operands -- a text and
+     *          a character, `publish("PONG", Protocol::end)`, are two operands (round 16). `async::tcp::client` brings
+     *          its base's `publish` the same.
      */
     using io<_Derived>::publish;
 
