@@ -83,6 +83,32 @@ qb_add_test(MODULE qb-io TIER system NAME io-handler-broadcast-reentrancy SOURCE
 qb_add_test(MODULE qb-io TIER system NAME socket-options    SOURCES udp/socket-options.cpp    DEPENDS ${PROJECT_NAME} REQUIRES network)
 qb_add_test(MODULE qb-io TIER system NAME transport-datagram SOURCES udp/transport-datagram.cpp DEPENDS ${PROJECT_NAME} REQUIRES network)
 qb_add_test(MODULE qb-io TIER system NAME udp-datagram      SOURCES udp/udp-datagram.cpp      DEPENDS ${PROJECT_NAME} REQUIRES network)
+# Huly QB-1284, round 15: ONE source, three binaries -- its cases wait on purpose, and one binary ran them in 57 s under the sanitizers and 61 s on macOS, half this tier's 120 s. QB_DATAGRAM_CASES names the part each registers (the file's head says which).
+qb_add_test(MODULE qb-io TIER system NAME datagram-own-errors SOURCES udp/datagram-own-errors.cpp DEFINES QB_DATAGRAM_CASES=1 DEPENDS ${PROJECT_NAME} REQUIRES network)
+qb_add_test(MODULE qb-io TIER system NAME datagram-expression SOURCES udp/datagram-own-errors.cpp DEFINES QB_DATAGRAM_CASES=2 DEPENDS ${PROJECT_NAME} REQUIRES network)
+qb_add_test(MODULE qb-io TIER system NAME datagram-loop       SOURCES udp/datagram-own-errors.cpp DEFINES QB_DATAGRAM_CASES=3 DEPENDS ${PROJECT_NAME} REQUIRES network)
+# Huly QB-1284, round 15: every spelling the texts give for a datagram object's publish() compiles in the classes they name -- a BUILD witness.
+qb_add_test(MODULE qb-io TIER system NAME datagram-spellings SOURCES udp/datagram-spellings.cpp DEPENDS ${PROJECT_NAME} REQUIRES network)
+# Huly QB-1284, rounds 16 and 17: ONE binary whose translation units DISAGREE on NDEBUG -- a datagram builder is checked against its own pass or not at all, whichever unit's members the linker kept. Two of its units say their own mode, whatever the tree's: debug-unit.cpp undefines NDEBUG before its first header (its members of the builder keep and check a pass), release-unit.cpp defines it -- and must be OPTIMIZED, so that its constructor and its destructor are inlined: the options below, where the tree's mode has none (MSVC's Debug configuration cannot optimize one source -- /RTC1 refuses /O2 --, and the test skips there). The order of SOURCES is the link's: the Debug unit first, so that what the Release unit left out of line is the Debug unit's. The test's probes read what the toolchain made of the two, and it SKIPS, with the reason, where that is not the program it names.
+qb_add_test(MODULE qb-io TIER system NAME datagram-mixed-ndebug SOURCES udp/mixed-ndebug/debug-unit.cpp udp/mixed-ndebug/release-unit.cpp udp/datagram-mixed-ndebug.cpp DEPENDS ${PROJECT_NAME} REQUIRES network)
+if (TARGET qb-io-test-system-datagram-mixed-ndebug)
+    set(_qb_release_unit_options "")
+    if (NOT MSVC)
+        list(APPEND _qb_release_unit_options -O2)
+    endif ()
+    if (CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+        # clang's [[gnu::flatten]] does not reach the builder's constructor through publish() (clang 19 and clang-cl
+        # 22: the test skipped); its inliner, asked for more on this one unit, does.
+        list(APPEND _qb_release_unit_options -mllvm -inline-threshold=100000)
+    endif ()
+    if (_qb_release_unit_options)
+        set_source_files_properties(udp/mixed-ndebug/release-unit.cpp PROPERTIES COMPILE_OPTIONS "${_qb_release_unit_options}")
+    endif ()
+    unset(_qb_release_unit_options)
+    # The test's skip is CTest's too: a GTEST_SKIP() ends the binary with exit code 0, which CTest counts as PASSED --
+    # a pass for a program the toolchain did not build. Its own words make it a Skipped line of the suite's log.
+    set_tests_properties(qb-io-test-system-datagram-mixed-ndebug PROPERTIES SKIP_REGULAR_EXPRESSION "NOT THE PROGRAM THIS TEST NAMES")
+endif ()
 
 # --- tls (loopback TLS text / peer verification / starttls upgrade) ---
 qb_add_test(MODULE qb-io TIER system NAME tls-text-roundtrip    SOURCES tls/tls-text-roundtrip.cpp    DEPENDS ${PROJECT_NAME} REQUIRES ssl network)
@@ -94,6 +120,8 @@ qb_add_test(MODULE qb-io TIER system NAME tls-worker-deadline SOURCES tls/tls-wo
 qb_add_test(MODULE qb-io TIER system NAME text-session-loopback SOURCES session/text-session-loopback.cpp DEPENDS ${PROJECT_NAME} REQUIRES network)
 qb_add_test(MODULE qb-io TIER system NAME session-json          SOURCES session/session-json.cpp          DEPENDS ${PROJECT_NAME} REQUIRES network)
 qb_add_test(MODULE qb-io TIER system NAME read-suspension       SOURCES session/read-suspension.cpp       DEPENDS ${PROJECT_NAME} REQUIRES network)
+# Huly QB-1284, round 16: output a write pass leaves queued is watched for on a stream transport too -- a handler's raw out() build past the socket's send buffer arrives whole, the peer only reading (over TCP, and over TLS as pins).
+qb_add_test(MODULE qb-io TIER system NAME raw-output-drains     SOURCES session/raw-output-drains.cpp     DEPENDS ${PROJECT_NAME} REQUIRES network)
 qb_add_test(MODULE qb-io TIER system NAME text-protocol-roundtrip SOURCES session/text-protocol-roundtrip.cpp DEPENDS ${PROJECT_NAME} REQUIRES network)
 qb_add_test(MODULE qb-io TIER system NAME varint-netstring-roundtrip SOURCES session/varint-netstring-roundtrip.cpp DEPENDS ${PROJECT_NAME} REQUIRES network) # Huly QB-80
 # --- io (blocking + async file ops, the logger at a fork's exit) / quic (native + loopback handshake) ---
@@ -181,6 +209,7 @@ if (QB_HAS_SSL)
                 qb-io-test-system-secure-transport-loopback
                 qb-io-test-system-tls-text-roundtrip
                 qb-io-test-system-read-suspension
+                qb-io-test-system-raw-output-drains
                 qb-io-test-system-tls-peer-verification
                 qb-io-test-system-tls-starttls-upgrade
                 qb-io-test-system-session-json
