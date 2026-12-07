@@ -859,6 +859,57 @@ function(config_compiler_and_linker)
 endfunction()
 
 # -----------------------------------------------------------------------------
+# AddressSanitizer on Windows: what cl and clang-cl need beyond the flag (Huly QB-1283, review 55 m3)
+# -----------------------------------------------------------------------------
+# cl warns C5072 for every object compiled with /fsanitize=address and no debug information -- an error in
+# GoogleTest's own targets, which build with /WX: with QB_SANITIZE=address a Release build stopped there,
+# nothing linked (measured, MSVC 19.51). Debug information is what the warning asks for: /Z7 (kept in the
+# object, no PDB server) where the configuration has none. A report names its frames from the link's PDB, and
+# Release and MinSizeRel link without one (/INCREMENTAL:NO, no /DEBUG): their reports read module+offset for
+# every frame of qb's -- so the link writes one there too, under the sanitizer (review 56 d4), with /OPT:REF and
+# /OPT:ICF beside it: /DEBUG alone turns the linker's defaults to /OPT:NOREF /OPT:NOICF, qb's targets restate
+# /OPT:REF alone and GoogleTest's neither, so a binary would be laid out unfolded (review 57 d9). Folded, a frame in
+# a function /OPT:ICF merged with an identical one may name that twin (review 58 d5).
+if(QB_COMPILER_MSVC AND NOT QB_COMPILER_CLANG_CL AND QB_SANITIZE MATCHES "address")
+    add_compile_options($<$<CONFIG:Release,MinSizeRel>:/Z7>)
+    list(APPEND QB_SANITIZE_COMPILE_OPTS $<$<CONFIG:Release,MinSizeRel>:/Z7>)
+    foreach(_qb_asan_link IN ITEMS /DEBUG /OPT:REF /OPT:ICF)
+        add_link_options($<$<CONFIG:Release,MinSizeRel>:${_qb_asan_link}>)
+        list(APPEND QB_SANITIZE_LINK_OPTS $<$<CONFIG:Release,MinSizeRel>:${_qb_asan_link}>)
+    endforeach()
+endif()
+# clang-cl takes the MSVC branch of the sanitizers above -- /fsanitize=address, build-wide -- and its binaries do not
+# run clean: QB_SANITIZE=address is refused with clang-cl, with the reason (measured with clang-cl 22.1 and its own
+# runtime). Nothing names the runtime at the link -- cl stamps an /INFERASANLIBS directive into each object, from
+# which link.exe pulls the runtime, and the clang-cl DRIVER adds it when IT links; CMake links with the linker
+# directly, and every instrumented binary failed on undefined __asan_* symbols. Named by hand as the driver names it
+# (clang_rt.asan_dynamic and, whole, the thunk of the C runtime), they link; lld-link's tail merging must then be off
+# (/OPT:NOLLDTAILMERGE): it lays a string literal inside another whose last bytes are the same, an instrumented
+# literal's last bytes being its redzone, and GoogleTest's static initialization read a "" laid in another literal's
+# redzone, a global-buffer-overflow before main. With both, a binary that starts no thread ran clean, but
+# close-after-peer-alloc met the MSVC C runtime's thread-local teardown (__dyn_tls_dtor), which has clang's runtime
+# poison an exiting thread's thread_local storage: a later thread's thread_local initializer (listener::current's)
+# wrote into it, a use-after-poison; and uri-alloc's allocation-failure cases took access violations (the mechanism
+# not established). The debug C runtime clang-cl refuses outright with -fsanitize=address. cl's own
+# AddressSanitizer runs the same binaries clean, in Release and in Debug. The refusal names what was set: QB_SANITIZE,
+# or QB_DEBUG_MEMORY -- the legacy alias qbConfig.cmake turns into QB_SANITIZE=address,undefined when QB_SANITIZE is
+# empty, the cache entry left empty (review 56 d3).
+if(QB_COMPILER_CLANG_CL AND QB_SANITIZE MATCHES "address")
+    if(QB_DEBUG_MEMORY AND "$CACHE{QB_SANITIZE}" STREQUAL "" AND QB_SANITIZE STREQUAL "address,undefined")
+        set(_qb_asan_asked "QB_DEBUG_MEMORY=ON (the legacy alias of QB_SANITIZE='${QB_SANITIZE}')")
+        set(_qb_asan_unset "QB_DEBUG_MEMORY")
+    else()
+        set(_qb_asan_asked "QB_SANITIZE='${QB_SANITIZE}'")
+        set(_qb_asan_unset "QB_SANITIZE")
+    endif()
+    message(FATAL_ERROR "${_qb_asan_asked} is not supported with clang-cl: CMake links its objects without "
+                        "AddressSanitizer's runtime, and with the runtime named by hand its binaries meet the MSVC C "
+                        "runtime's thread-local teardown (a use-after-poison in a later thread's thread_local "
+                        "initializer). Build an AddressSanitizer configuration with cl (MSVC's /fsanitize=address), or "
+                        "configure clang-cl without ${_qb_asan_unset}.")
+endif()
+
+# -----------------------------------------------------------------------------
 # Publish compiler state to CACHE INTERNAL (cross-scope visibility)
 # -----------------------------------------------------------------------------
 # qb_apply_compiler_flags() / qb_apply_linker_flags() are invoked from foreign

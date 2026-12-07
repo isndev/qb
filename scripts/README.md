@@ -45,6 +45,9 @@ Verified by grep across all six repositories, not by filename.
 | `check-installed-quic-openssl.sh` | `.github/workflows/install-consume.yml` (`installed-quic-consumer`, Linux); humans on macOS, against a prefix installed with QUIC |
 | `installed-entry-points/` | `check-installed-headers.sh` phase 2, via `--entry-dir` |
 | `ci-install-{linux,macos}-dependencies.sh`, `ci-install-windows-dependencies.ps1` | every build workflow here, plus the superproject's `benchmarks.yml` and `package-consume.yml` |
+| `llvm-snapshot.gpg.key` | data for `ci-install-linux-dependencies.sh`: apt.llvm.org's archive key, read beside it and never fetched -- accepted only as one primary key of the fingerprint apt.llvm.org publishes |
+| `test-ci-linux-dependencies.py`, `test-ci-macos-dependencies.py` | `.github/workflows/cmake.yml` (its `linux-installer` job, and its macOS row): each installer run against stubbed package tools, nothing installed |
+| `ci-descriptor-census-notes.sh` | `.github/workflows/cmake.yml`, `sanitize.yml`, `sanitize-thread.yml`, `coverage.yml`, after the suite: prints the descriptor census's notes from CTest's log, a `::warning::` annotation where there is no log to read, never fails |
 | `check-spawn-dangling-closure.py` | **only** the superproject (`dev/agent/verify.sh`, root `guards.yml`) — see below |
 | `check-vendor-attribution.py` | **only** the superproject (same) — see below |
 | `clang-tidy.sh` | **humans only, deliberately.** `CONTRIBUTING.md` and `readme/7_reference/building.md` both state that clang-tidy is not a CI gate; run it locally before submitting |

@@ -108,6 +108,13 @@ public:
         return !_is_disposed && _reason == 0;
     }
 
+    /// Whether `dispose()` has run: the object has ended and been told so. Its owner hands nothing more over to it
+    /// (Huly QB-1283: a QUIC stream session disposed of is neither drained nor reset again).
+    [[nodiscard]] bool
+    is_disposed() const noexcept {
+        return _is_disposed;
+    }
+
     [[nodiscard]] bool
     has_pending_read() const noexcept {
         return _protocol->ok() && derived().pendingRead() > 0; // sentinel ok()==false ⇒ no framed read
@@ -230,8 +237,13 @@ public:
             if constexpr (qb::has_on<_Derived, event::pending_read>) {
                 const auto pending = derived().pendingRead();
                 if (pending) {
-                    auto evt = event::pending_read{pending};
-                    derived().on(std::move(evt));
+                    // A throw ends the object (`handler_error`), answered as the message path answers a reason: the
+                    // caller reads the result to dispose of it (Huly QB-1283).
+                    if (!detail::run_session_handler(*this, "on(event::pending_read)", [this, pending] {
+                            auto evt = event::pending_read{pending};
+                            derived().on(std::move(evt));
+                        }))
+                        return derived().pendingWrite() > 0;
                 }
             }
             return true;
@@ -277,8 +289,14 @@ public:
             // protocol's value now is equivalent and removes every post-onMessage deref.
             auto      *protocol         = _protocol;
             const bool old_should_flush = protocol->should_flush();
-            protocol->onMessage(ret);
-            ++_messages_processed;
+            // What the handler throws through its protocol is contained here (Huly QB-1283): logged, the reason set
+            // (`handler_error`), read just below as a `disconnect()` the handler made.
+            try {
+                protocol->onMessage(ret);
+                ++_messages_processed;
+            } catch (...) {
+                detail::end_on_handler_exception(*this, "on(message)");
+            }
 
             if (unlikely(_reason)) {
                 if (likely(old_should_flush))
@@ -308,18 +326,27 @@ public:
         end_dispatch();
 
         if constexpr (qb::has_on<_Derived, event::pending_read> || qb::has_on<_Derived, event::eof>) {
-            const auto pending = derived().pendingRead();
+            // A throw ends the object (`handler_error`), answered as the message path answers a reason: the caller
+            // reads the result to dispose of it (Huly QB-1283).
+            bool       returned = true;
+            const auto pending  = derived().pendingRead();
             if (pending) {
                 if constexpr (qb::has_on<_Derived, event::pending_read>) {
-                    auto evt = event::pending_read{pending};
-                    derived().on(std::move(evt));
+                    returned = detail::run_session_handler(*this, "on(event::pending_read)", [this, pending] {
+                        auto evt = event::pending_read{pending};
+                        derived().on(std::move(evt));
+                    });
                 }
             } else {
                 if constexpr (qb::has_on<_Derived, event::eof>) {
-                    auto evt = event::eof{};
-                    derived().on(std::move(evt));
+                    returned = detail::run_session_handler(*this, "on(event::eof)", [this] {
+                        auto evt = event::eof{};
+                        derived().on(std::move(evt));
+                    });
                 }
             }
+            if (unlikely(!returned))
+                return derived().pendingWrite() > 0;
         }
         return _protocol->ok(); // sentinel ok()==false (loop above only runs for a real protocol)
     }
@@ -344,7 +371,11 @@ public:
 
         if constexpr (requires { _Derived::has_server; }) {
             if constexpr (_Derived::has_server) {
-                if constexpr (requires { derived().connection_id(); })
+                // The server forgets this object -- not whatever it holds under its ids by then: a reconnected QUIC
+                // connector's stream ids start again (Huly QB-1283, review 7, m4).
+                if constexpr (requires { derived().server().disconnected(derived()); })
+                    derived().server().disconnected(derived());
+                else if constexpr (requires { derived().connection_id(); })
                     derived().server().disconnected(derived().connection_id(), derived().id());
                 else
                     derived().server().disconnected(derived().id());

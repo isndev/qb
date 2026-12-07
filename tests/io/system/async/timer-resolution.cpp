@@ -1,0 +1,432 @@
+/**
+ * @file qb/tests/io/system/async/timer-resolution.cpp
+ * @brief A process no one sees waits the millisecond qb-io asks for (Windows 11; Huly QB-1283).
+ *
+ * qb-io's static initialisation asks for a 1 ms timer resolution (`timeBeginPeriod(1)`, sys__socket.cpp). Since
+ * Windows 11 a process that is fully occluded, minimized or otherwise invisible to the user is not guaranteed a
+ * resolution finer than the system's default, 15.625 ms, unless it opts out of that power throttling
+ * (`SetProcessInformation(ProcessPowerThrottling)`, `PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION` in the control
+ * mask, not in the state mask). Measured on the machine this was found on (Windows 11 Enterprise LTSC 2024, 10.0.26100)
+ * in a process with no window, one with a hidden console window of its own and one on a hidden console it inherited:
+ * `Sleep(1)` lasted 2 ms for the first 2.3 s of each, then 15.7 ms from 3.3 s on, the system's resolution back at its
+ * default -- the request ignored; with the opt-out, 2 ms all along. Three spawn-on cases that sleep 150 us per event ran
+ * into the engine's watchdog there, in every preset of the gate.
+ *
+ * One case. The opt-out is this process's state after qb-io's static initialisation, read back with
+ * `GetProcessInformation` where the system answers that class (Windows 11 here), and the behaviour holds everywhere:
+ * two children of this binary -- one with a console window of its own that is never shown, one with no window
+ * (`CREATE_NO_WINDOW`), started together -- each time 1 ms `Sleep` calls and 1 ms timers of their thread's loop in
+ * batches of 25 for 8 s, and of the time spent in the batches begun past 4 s (the throttling came at about 3 s) at most
+ * a quarter may be in batches whose mean is 4 ms or more (1 to 2 ms at the millisecond asked for, 15.6 ms at the default
+ * tick). The share of the TIME, not of the batches: a batch at the tick lasts 0.4 s and one at the millisecond 0.05 s, so
+ * a median of the batches would pass a throttling that began past 4.4 s, and the share catches one that begins before
+ * 7 s. A system that honours the request without the opt-out (Windows 10, a Windows Server that does not throttle) holds
+ * the behaviour either way. A third child is created suspended, its execution-speed throttling (EcoQoS) set on its
+ * handle before qb-io's initialisation runs in it, then resumed: qb-io's opt-out must keep that choice -- a call
+ * replaces the process's whole power-throttling state -- where the system answers the class. A child is this case
+ * itself, run again with `QB_TIMER_RESOLUTION_CHILD` set (`measure` or `state`): it prints what it found and returns.
+ * Each child inherits its pipe's write end alone, and a child that does not end within 60 s is terminated. Registered
+ * on Windows alone (tests/io/system/CMakeLists.txt), `serial`: a measured wait.
+ *
+ * @author qb - C++ Actor Framework
+ * @copyright Copyright (c) 2011-2026 qb - isndev (cpp.actor)
+ * Licensed under the Apache License, Version 2.0 (http://www.apache.org/licenses/LICENSE-2.0)
+ * @ingroup Tests
+ */
+
+#include <algorithm>
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <iterator>
+#include <string>
+#include <vector>
+
+#include <gtest/gtest.h>
+
+#include <qb/io/async.h>
+
+#ifndef _WIN32
+#error "a Windows property: registered on WIN32 alone (qb/tests/io/system/CMakeLists.txt)"
+#endif
+#include <windows.h>
+
+namespace timer_resolution_test {
+
+using steady = std::chrono::steady_clock;
+using namespace std::chrono_literals;
+
+constexpr char kChildVariable[] = "QB_TIMER_RESOLUTION_CHILD";
+constexpr char kMarker[]        = "QB-TIMER-RESOLUTION";
+constexpr char kCase[]          = "TimerResolution.AProcessNoOneSeesWaitsTheMillisecondQbIoAsksFor";
+constexpr int  kPerBatch        = 25;
+constexpr auto kChildRun        = 8s;   ///< how long a measuring child measures
+constexpr auto kJudgedFrom      = 4s;   ///< the batches begun from here are judged: the throttling came at about 3 s
+constexpr long kBoundUs         = 4000; ///< a 1 ms wait at the 1 ms resolution: 1-2 ms; at the default tick: 15.6 ms
+constexpr auto kChildrenEnd     = 60s;  ///< every child has ended by then, or is terminated
+
+// processthreadsapi.h's names, spelled here as sys__socket.cpp spells them: PROCESS_POWER_THROTTLING_STATE, the class
+// ProcessPowerThrottling (4), PROCESS_POWER_THROTTLING_CURRENT_VERSION and the two mechanisms' bits -- the test builds
+// with any SDK qb-io builds with, and reaches the two functions as qb-io does (kernel32, at run time).
+struct PowerThrottlingState {
+    ULONG Version;
+    ULONG ControlMask;
+    ULONG StateMask;
+};
+constexpr int   kProcessPowerThrottling = 4;
+constexpr ULONG kThrottlingVersion      = 1;
+constexpr ULONG kExecutionSpeed         = 0x1; ///< PROCESS_POWER_THROTTLING_EXECUTION_SPEED (EcoQoS)
+constexpr ULONG kIgnoreTimerResolution  = 0x4; ///< PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION
+using ProcessInformation                = BOOL(WINAPI *)(HANDLE, int, LPVOID, DWORD);
+
+ProcessInformation
+kernel32_function(char const *const name) {
+    HMODULE const kernel32 = ::GetModuleHandleW(L"kernel32.dll");
+    return kernel32 == nullptr ? nullptr : reinterpret_cast<ProcessInformation>(reinterpret_cast<void (*)()>(::GetProcAddress(kernel32, name)));
+}
+
+/// A process's power-throttling state, or the error the system answered when it does not know the class.
+struct Throttling {
+    bool  answered = false;
+    DWORD error    = 0;
+    ULONG control  = 0;
+    ULONG state    = 0;
+};
+
+Throttling
+throttling_of_this_process() {
+    Throttling               out;
+    ProcessInformation const get = kernel32_function("GetProcessInformation");
+    PowerThrottlingState     s{kThrottlingVersion, 0, 0};
+    if (get == nullptr) {
+        out.error = ERROR_PROC_NOT_FOUND;
+        return out;
+    }
+    if (!get(::GetCurrentProcess(), kProcessPowerThrottling, &s, sizeof(s))) {
+        out.error = ::GetLastError();
+        return out;
+    }
+    out.answered = true;
+    out.control  = s.ControlMask;
+    out.state    = s.StateMask;
+    return out;
+}
+
+/// The mean, in microseconds, of `wait()` timed `kPerBatch` times, and how long the batch lasted.
+struct Batch {
+    long mean_us  = 0;
+    long total_us = 0;
+};
+
+template <typename Wait>
+Batch
+batch_of(Wait &&wait) {
+    const auto start = steady::now();
+    for (int i = 0; i < kPerBatch; ++i)
+        wait();
+    Batch b;
+    b.total_us = static_cast<long>(std::chrono::duration_cast<std::chrono::microseconds>(steady::now() - start).count());
+    b.mean_us  = b.total_us / kPerBatch;
+    return b;
+}
+
+long
+median_of(std::vector<long> values) {
+    if (values.empty())
+        return -1;
+    std::sort(values.begin(), values.end());
+    return values[values.size() / 2];
+}
+
+/// The judged batches of one kind of wait: their means, the time they took, and the time taken by those at the tick.
+struct Judged {
+    std::vector<long> means;
+    long long         time_us = 0;
+    long long         slow_us = 0;
+
+    void
+    add(Batch const &b) {
+        means.push_back(b.mean_us);
+        time_us += b.total_us;
+        if (b.mean_us >= kBoundUs)
+            slow_us += b.total_us;
+    }
+};
+
+/// The state child's part: what qb-io's initialisation left of the state its launcher set, printed on one line.
+void
+report_the_state() {
+    const Throttling t = throttling_of_this_process();
+    std::printf("%s answered=%d error=%lu control=0x%lx state=0x%lx\n", kMarker, t.answered ? 1 : 0, static_cast<unsigned long>(t.error),
+                static_cast<unsigned long>(t.control), static_cast<unsigned long>(t.state));
+    std::fflush(stdout);
+}
+
+/// The measuring child's part: batches of 1 ms sleeps and of 1 ms timers of the loop for `kChildRun`; of those begun past
+/// `kJudgedFrom`, the time each kind took and the time its batches at the tick took, printed on one line the parent
+/// reads, with their medians and the first batches' (the process's first moments).
+void
+measure_as_the_child() {
+    Judged     sleeps, timers;
+    long       first_sleep = -1, first_timer = -1;
+    const auto begin = steady::now();
+    while (steady::now() - begin < kChildRun) {
+        const bool  judged = steady::now() - begin >= kJudgedFrom;
+        const Batch sleep  = batch_of([] { ::Sleep(1); });
+        const Batch timer  = batch_of([] {
+            bool fired = false;
+            qb::io::async::callback([&fired] { fired = true; }, 1ms);
+            while (!fired)
+                qb::io::async::run(EVRUN_ONCE);
+        });
+        if (first_sleep < 0) {
+            first_sleep = sleep.mean_us;
+            first_timer = timer.mean_us;
+        }
+        if (judged) {
+            sleeps.add(sleep);
+            timers.add(timer);
+        }
+    }
+    qb::io::async::listener::current.clear();
+    const Throttling t = throttling_of_this_process();
+    std::printf("%s answered=%d error=%lu control=0x%lx state=0x%lx sleep_us=%ld timer_us=%ld batches=%zu sleep_ms=%lld "
+                "sleep_slow_ms=%lld timer_ms=%lld timer_slow_ms=%lld first_sleep_us=%ld first_timer_us=%ld\n",
+                kMarker, t.answered ? 1 : 0, static_cast<unsigned long>(t.error), static_cast<unsigned long>(t.control),
+                static_cast<unsigned long>(t.state), median_of(sleeps.means), median_of(timers.means), sleeps.means.size(),
+                sleeps.time_us / 1000, sleeps.slow_us / 1000, timers.time_us / 1000, timers.slow_us / 1000, first_sleep, first_timer);
+    std::fflush(stdout);
+}
+
+/// How a child is started: with a console window of its own that is never shown, or with no window at all
+/// (`CREATE_NO_WINDOW`) -- two processes no one sees, both throttled by Windows 11 after about 3 s (measured) --, or
+/// suspended with no window, its execution-speed throttling set on its handle before it runs, then resumed.
+enum class Launch { hidden_console, no_window, eco_preset };
+
+/// A child started: its process, the read end of the pipe that holds its stdout and stderr, and whether its launcher's
+/// state was set on it (eco_preset).
+struct Child {
+    bool                started = false;
+    DWORD               error   = 0; ///< GetLastError() of the step that failed to start it
+    PROCESS_INFORMATION process{};
+    HANDLE              read_end     = nullptr;
+    bool                preset       = false;
+    DWORD               preset_error = 0;
+};
+
+/// This binary again, started as `launch` says, running this case alone with `kChildVariable` set (`state` for the
+/// eco_preset child, `measure` for the others); it inherits the write end of its pipe and nothing else (an explicit
+/// handle list).
+Child
+start_child(Launch const launch) {
+    Child       child;
+    wchar_t     path[MAX_PATH * 4];
+    const DWORD n = ::GetModuleFileNameW(nullptr, path, static_cast<DWORD>(std::size(path)));
+    if (n == 0 || n >= std::size(path)) {
+        child.error = ::GetLastError();
+        return child;
+    }
+    SECURITY_ATTRIBUTES inherit{sizeof(SECURITY_ATTRIBUTES), nullptr, TRUE};
+    HANDLE              write_end = nullptr;
+    if (!::CreatePipe(&child.read_end, &write_end, &inherit, 1 << 16)) {
+        child.error = ::GetLastError();
+        return child;
+    }
+    ::SetHandleInformation(child.read_end, HANDLE_FLAG_INHERIT, 0);
+    SIZE_T list_size = 0;
+    ::InitializeProcThreadAttributeList(nullptr, 1, 0, &list_size);
+    std::vector<unsigned char> list_bytes(list_size);
+    auto const                 list = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(list_bytes.data());
+    if (!::InitializeProcThreadAttributeList(list, 1, 0, &list_size)
+        || !::UpdateProcThreadAttribute(list, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, &write_end, sizeof(write_end), nullptr, nullptr)) {
+        child.error = ::GetLastError();
+        ::CloseHandle(write_end);
+        return child;
+    }
+    std::wstring command = L"\"" + std::wstring(path) + L"\" --gtest_filter=";
+    for (char const *c = kCase; *c; ++c)
+        command += static_cast<wchar_t>(*c);
+    STARTUPINFOEXW start{};
+    start.StartupInfo.cb         = sizeof(start);
+    start.StartupInfo.dwFlags    = STARTF_USESTDHANDLES;
+    start.StartupInfo.hStdInput  = nullptr;
+    start.StartupInfo.hStdOutput = write_end;
+    start.StartupInfo.hStdError  = write_end;
+    start.lpAttributeList        = list;
+    DWORD flags                  = EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW;
+    if (launch == Launch::hidden_console) {
+        flags = EXTENDED_STARTUPINFO_PRESENT | CREATE_NEW_CONSOLE;
+        start.StartupInfo.dwFlags |= STARTF_USESHOWWINDOW;
+        start.StartupInfo.wShowWindow = SW_HIDE;
+    } else if (launch == Launch::eco_preset) {
+        flags |= CREATE_SUSPENDED;
+    }
+    ::SetEnvironmentVariableA(kChildVariable, launch == Launch::eco_preset ? "state" : "measure");
+    child.started =
+        ::CreateProcessW(nullptr, command.data(), nullptr, nullptr, TRUE, flags, nullptr, nullptr, &start.StartupInfo, &child.process) != FALSE;
+    if (!child.started)
+        child.error = ::GetLastError();
+    ::SetEnvironmentVariableA(kChildVariable, nullptr);
+    ::DeleteProcThreadAttributeList(list);
+    ::CloseHandle(write_end); // the child holds the only writer: its end is the pipe's end
+    if (child.started && launch == Launch::eco_preset) {
+        // What a launcher may set on a process before it runs: EcoQoS on (the bit in both masks). qb-io's static
+        // initialisation runs once the thread is resumed.
+        ProcessInformation const set = kernel32_function("SetProcessInformation");
+        PowerThrottlingState     eco{kThrottlingVersion, kExecutionSpeed, kExecutionSpeed};
+        child.preset = set != nullptr && set(child.process.hProcess, kProcessPowerThrottling, &eco, sizeof(eco));
+        if (!child.preset)
+            child.preset_error = set == nullptr ? ERROR_PROC_NOT_FOUND : ::GetLastError();
+        ::ResumeThread(child.process.hThread);
+    }
+    return child;
+}
+
+/// What a child printed, its exit code, and whether it ended by `deadline`.
+struct ChildRun {
+    bool        ended = false;
+    DWORD       exit  = 0;
+    std::string output;
+};
+
+/// Whatever the pipe holds now, never waiting for more; false once no writer is left and it is empty.
+bool
+drain(HANDLE const read_end, std::string &output) {
+    char  buffer[4096];
+    DWORD available = 0;
+    while (::PeekNamedPipe(read_end, nullptr, 0, nullptr, &available, nullptr)) {
+        if (available == 0)
+            return true;
+        DWORD got = 0;
+        if (!::ReadFile(read_end, buffer, static_cast<DWORD>(std::min<std::size_t>(available, sizeof(buffer))), &got, nullptr) || got == 0)
+            return false;
+        output.append(buffer, got);
+    }
+    return false; // ERROR_BROKEN_PIPE: the child's end is closed and nothing is left
+}
+
+/// The child's output until it ends, or until `deadline`, when it is terminated: never a read that waits on a child
+/// that does not end.
+ChildRun
+collect(Child &child, steady::time_point const deadline) {
+    ChildRun run;
+    for (;;) {
+        drain(child.read_end, run.output);
+        if (::WaitForSingleObject(child.process.hProcess, 20) == WAIT_OBJECT_0) {
+            run.ended = true;
+            break;
+        }
+        if (steady::now() >= deadline) {
+            ::TerminateProcess(child.process.hProcess, 1);
+            ::WaitForSingleObject(child.process.hProcess, 5000);
+            break;
+        }
+    }
+    // The child is gone, and its end of the pipe with it: what it wrote is there (a pipe that still has a writer, which
+    // the handle list leaves none, is read for half a second more).
+    for (int i = 0; i < 50 && drain(child.read_end, run.output); ++i)
+        ::Sleep(10);
+    ::GetExitCodeProcess(child.process.hProcess, &run.exit);
+    ::CloseHandle(child.process.hThread);
+    ::CloseHandle(child.process.hProcess);
+    ::CloseHandle(child.read_end);
+    return run;
+}
+
+/// The value after `key=` on the child's line, or -1.
+long long
+field_of(std::string const &line, char const *const key) {
+    const std::string needle = std::string(" ") + key + "=";
+    const auto        at     = line.find(needle);
+    if (at == std::string::npos)
+        return -1;
+    return std::strtoll(line.c_str() + at + needle.size(), nullptr, 0);
+}
+
+/// The child's line, or "" when it printed none.
+std::string
+line_of(ChildRun const &run) {
+    const auto at = run.output.find(kMarker);
+    return at == std::string::npos ? std::string{} : run.output.substr(at, run.output.find('\n', at) - at);
+}
+
+TEST(TimerResolution, AProcessNoOneSeesWaitsTheMillisecondQbIoAsksFor) {
+    if (char const *const mode = std::getenv(kChildVariable)) { // a child: measure or report, print, return
+        if (std::strcmp(mode, "state") == 0)
+            report_the_state();
+        else
+            measure_as_the_child();
+        return;
+    }
+    // This process, after qb-io's static initialisation: opted out of the timer-resolution throttling, where the
+    // system answers the class.
+    const Throttling self = throttling_of_this_process();
+    if (self.answered) {
+        EXPECT_NE(self.control & kIgnoreTimerResolution, 0u)
+            << "qb-io did not take this process out of the timer-resolution throttling (control 0x" << std::hex << self.control << ")";
+        EXPECT_EQ(self.state & kIgnoreTimerResolution, 0u)
+            << "this process asks for its timer resolution to be IGNORED (state 0x" << std::hex << self.state << ")";
+    } else {
+        std::printf("GetProcessInformation(ProcessPowerThrottling): not answered here (error %lu) -- the behaviour "
+                    "below holds the property\n",
+                    static_cast<unsigned long>(self.error));
+    }
+
+    // Three children together: two forms of a process no one sees, one whose console window is never shown and one with
+    // no window at all, which measure; one whose launcher set its EcoQoS before it ran, which reports its state.
+    Launch const launches[] = {Launch::hidden_console, Launch::no_window, Launch::eco_preset};
+    Child        children[] = {start_child(launches[0]), start_child(launches[1]), start_child(launches[2])};
+    const auto   deadline   = steady::now() + kChildrenEnd;
+    ChildRun     runs[std::size(children)];
+    for (std::size_t i = 0; i < std::size(children); ++i) {
+        if (children[i].started)
+            runs[i] = collect(children[i], deadline);
+        else if (children[i].read_end != nullptr)
+            ::CloseHandle(children[i].read_end);
+    }
+    for (std::size_t i = 0; i < std::size(children); ++i) {
+        char const *const kind = launches[i] == Launch::hidden_console ? "a hidden console"
+                                 : launches[i] == Launch::no_window    ? "no window"
+                                                                       : "EcoQoS set before it ran";
+        SCOPED_TRACE(kind);
+        ASSERT_TRUE(children[i].started) << "the child could not be started (error " << children[i].error << ")";
+        ChildRun const &child = runs[i];
+        ASSERT_TRUE(child.ended) << "the child did not end within " << kChildrenEnd.count() << " s (terminated):\n" << child.output;
+        EXPECT_EQ(child.exit, 0u) << child.output;
+        const std::string line = line_of(child);
+        ASSERT_FALSE(line.empty()) << "the child printed no line:\n" << child.output;
+        std::printf("child with %s: %s\n", kind, line.c_str());
+        if (launches[i] == Launch::eco_preset) {
+            // qb-io's opt-out kept what was set before it -- a call replaces the whole state -- and added its own bit.
+            if (!children[i].preset) {
+                std::printf("child with %s: its EcoQoS could not be set (error %lu) -- nothing to keep\n", kind,
+                            static_cast<unsigned long>(children[i].preset_error));
+                continue;
+            }
+            if (field_of(line, "answered") != 1)
+                continue; // the system does not answer the class: the state cannot be read back
+            const long long control = field_of(line, "control"), state = field_of(line, "state");
+            EXPECT_NE(control & static_cast<long long>(kExecutionSpeed), 0)
+                << "qb-io's opt-out gave the execution-speed throttling its launcher set back to the system: " << line;
+            EXPECT_NE(state & static_cast<long long>(kExecutionSpeed), 0) << "the EcoQoS its launcher set is lost: " << line;
+            EXPECT_NE(control & static_cast<long long>(kIgnoreTimerResolution), 0) << line;
+            EXPECT_EQ(state & static_cast<long long>(kIgnoreTimerResolution), 0) << line;
+            continue;
+        }
+        const long long sleep_ms = field_of(line, "sleep_ms"), sleep_slow = field_of(line, "sleep_slow_ms");
+        const long long timer_ms = field_of(line, "timer_ms"), timer_slow = field_of(line, "timer_slow_ms");
+        ASSERT_GT(sleep_ms, 0) << "no batch begun past " << kJudgedFrom.count() << " s: " << line;
+        ASSERT_GT(timer_ms, 0) << line;
+        EXPECT_LT(sleep_slow * 4, sleep_ms) << "Sleep(1) in a process no one sees spent more than a quarter of the judged time "
+                                            << "in batches at the tick: " << line;
+        EXPECT_LT(timer_slow * 4, timer_ms) << "a 1 ms timer of the loop in a process no one sees spent more than a quarter of "
+                                            << "the judged time in batches at the tick: " << line;
+        if (field_of(line, "answered") == 1) {
+            EXPECT_NE(field_of(line, "control") & static_cast<long long>(kIgnoreTimerResolution), 0) << line;
+            EXPECT_EQ(field_of(line, "state") & static_cast<long long>(kIgnoreTimerResolution), 0) << line;
+        }
+    }
+}
+
+} // namespace timer_resolution_test

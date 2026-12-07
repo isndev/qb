@@ -135,7 +135,7 @@ concurrency:
 
 jobs:
   doc-lint:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04 # a named image (Huly QB-1283), the organisation's runners' release: an input of the verdict, moved only by a change run green first; it stops the release float alone -- GitHub still rebuilds it weekly
     steps:
       - uses: actions/checkout@v6
       - name: Run documentation anti-drift guard

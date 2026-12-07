@@ -71,14 +71,21 @@
 #include <psapi.h>
 #endif
 
-// A sanitizer counts in the process's memory too: the shadow of what each core touches and its per-thread state. clang
-// answers __has_feature; gcc and MSVC define __SANITIZE_*.
+// A sanitizer counts in the process's memory too: the shadow of what each core touches and its per-thread state --
+// HWAddressSanitizer's as well (a tag byte per 16 bytes, and state of its own per thread). clang answers __has_feature;
+// gcc and MSVC define __SANITIZE_*. LeakSanitizer alone keeps no shadow and is held to the plain budget: +26.3 to
+// +26.8 MiB under clang 19's against a bound of 48.25, +22.3 to +22.9 without one (Huly QB-1283).
 #if defined(__has_feature)
-#if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer) || __has_feature(memory_sanitizer)
+#if __has_feature(address_sanitizer) || __has_feature(hwaddress_sanitizer) || __has_feature(thread_sanitizer)
+#define QB_FOOTPRINT_UNDER_SANITIZER 1
+#elif __has_feature(memory_sanitizer)
 #define QB_FOOTPRINT_UNDER_SANITIZER 1
 #endif
 #endif
 #if !defined(QB_FOOTPRINT_UNDER_SANITIZER) && (defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__))
+#define QB_FOOTPRINT_UNDER_SANITIZER 1
+#endif
+#if !defined(QB_FOOTPRINT_UNDER_SANITIZER) && defined(__SANITIZE_HWADDRESS__)
 #define QB_FOOTPRINT_UNDER_SANITIZER 1
 #endif
 #if !defined(QB_FOOTPRINT_UNDER_SANITIZER)
