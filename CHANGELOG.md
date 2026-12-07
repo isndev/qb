@@ -1363,9 +1363,9 @@ policy.
   compiled in a mode of their own, one without NDEBUG and one with it, whatever the tree's (each says it in its
   source, before its first header): a builder the Release unit makes where a builder the Debug unit made left its
   entry is not stopped -- the test reads first, in three child processes, what the toolchain made of the two units,
-  and SKIPS with the reason where that is not the program it names (g++ 14 gives it, and MSVC in a Release tree, and
-  clang 19 and clang-cl once their inliner is asked for more on that one unit; MSVC in a Debug tree, where nothing
-  is inlined, does not: the test skips there) --; two cases of
+  and SKIPS with the reason where that is not the program it names, a skip CTest reports as Skipped, never as a pass
+  (g++ 14 gives it, and MSVC in a Release tree, and clang 19 and clang-cl once their inliner is asked for more on
+  that one unit; MSVC in a Debug tree, where nothing is inlined, does not: the test skips there) --; two cases of
   transport-datagram changed deliberately (QB-304's contract for an
   operand is the datagram's now), three in async-bases-framing (the stopped write-only object; a stream object's pipe
   operand, const and not), three in json-pipe (a value whose put throws, one whose put compacts and grows the pipe

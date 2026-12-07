@@ -96,6 +96,9 @@ if (TARGET qb-io-test-system-datagram-mixed-ndebug)
         set_source_files_properties(udp/mixed-ndebug/release-unit.cpp PROPERTIES COMPILE_OPTIONS "${_qb_release_unit_options}")
     endif ()
     unset(_qb_release_unit_options)
+    # The test's skip is CTest's too: a GTEST_SKIP() ends the binary with exit code 0, which CTest counts as PASSED --
+    # a pass for a program the toolchain did not build. Its own words make it a Skipped line of the suite's log.
+    set_tests_properties(qb-io-test-system-datagram-mixed-ndebug PROPERTIES SKIP_REGULAR_EXPRESSION "NOT THE PROGRAM THIS TEST NAMES")
 endif ()
 
 # --- tls (loopback TLS text / peer verification / starttls upgrade) ---

@@ -28,7 +28,9 @@
  *       feeds across a pass is NOT stopped: the sixteen entries are still there -- the Release unit's destructor
  *       forgot nothing --, the table is full, and a builder it cannot keep is not checked.
  * When a probe reads otherwise the test SKIPS and says which, and why: it never passes for a program that is not the
- * one it names. (Mutant U195, the mark ignored: the witness stops, where the probes still read the shape.)
+ * one it names -- nor for CTest, which counts a binary that skipped (exit code 0) as passed: the first words of each
+ * skip below are this test's SKIP_REGULAR_EXPRESSION (tests/io/system/CMakeLists.txt), and the suite's log says
+ * Skipped. (Mutant U195, the mark ignored: the witness stops, where the probes still read the shape.)
  *
  * @author qb - C++ Actor Framework
  * @copyright Copyright (c) 2011-2026 qb - isndev (cpp.actor)
