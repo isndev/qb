@@ -1312,7 +1312,42 @@ socket::gai_strerror(int error) {
 #ifdef _WIN32
 #include <timeapi.h> // timeBeginPeriod / timeEndPeriod (1ms timer resolution)
 #pragma comment(lib, "winmm.lib")
+// winnt.h's names of the power-throttling state's version and of its timer-resolution bit, which the Windows 11 SDK
+// (10.0.22000) added: an older SDK builds the same request
+#ifndef PROCESS_POWER_THROTTLING_CURRENT_VERSION
+#define PROCESS_POWER_THROTTLING_CURRENT_VERSION 1
+#endif
+#ifndef PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION
+#define PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION 0x4
+#endif
 namespace {
+// Windows 11 honours a timer-resolution request only for a process the user can see: one that is fully occluded,
+// minimized or otherwise invisible -- a process with no window, a headless server, a CI job, a console process behind
+// another window -- is not guaranteed a resolution finer than the system's default, 15.625 ms, unless it opts out of
+// that power throttling. Measured on Windows 11 24H2 (10.0.26100), from about 3 s into such a process's life: Sleep(1)
+// 15.9 ms and a 1 ms timer of the loop 16.0 ms, where they took 2 ms before (Huly QB-1283). The opt-out is the
+// timer-resolution bit alone -- in the control mask, cleared in the state mask: the request below is honoured --; the
+// execution-speed throttling (EcoQoS) stays the system's to decide. A Windows that does not know the bit (before
+// Windows 11, which honoured the request anyway) refuses the call: its failure is ignored. SetProcessInformation is
+// resolved at run time, as ev_win32.c resolves GetSystemTimePreciseAsFileTime, so the library still loads where
+// kernel32 lacks it.
+void
+opt_out_of_timer_resolution_throttling() noexcept {
+    using set_process_information_t = BOOL(WINAPI *)(HANDLE, PROCESS_INFORMATION_CLASS, LPVOID, DWORD);
+    HMODULE const kernel32          = ::GetModuleHandleW(L"kernel32.dll");
+    if (kernel32 == nullptr)
+        return;
+    auto const set =
+        reinterpret_cast<set_process_information_t>(reinterpret_cast<void (*)()>(::GetProcAddress(kernel32, "SetProcessInformation")));
+    if (set == nullptr)
+        return;
+    PROCESS_POWER_THROTTLING_STATE state{};
+    state.Version     = PROCESS_POWER_THROTTLING_CURRENT_VERSION;
+    state.ControlMask = PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION;
+    state.StateMask   = 0;
+    (void) set(::GetCurrentProcess(), ProcessPowerThrottling, &state, sizeof(state));
+}
+
 struct ws2_32_gc {
     WSADATA dat = {0};
 
@@ -1324,7 +1359,9 @@ struct ws2_32_gc {
         // every short ev_timer / async sleep up to the next ~15.6ms tick, which
         // both slows the whole async stack down and makes sub-15ms timing
         // (coroutine sleeps, timeouts) wildly imprecise versus Linux/macOS. 1ms
-        // matches the behaviour the rest of the framework assumes.
+        // matches the behaviour the rest of the framework assumes -- and on
+        // Windows 11 only once the process opted out of the throttling above.
+        opt_out_of_timer_resolution_throttling();
         timeBeginPeriod(1);
     }
     ~ws2_32_gc(void) {

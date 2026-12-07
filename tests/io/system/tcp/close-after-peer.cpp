@@ -112,9 +112,33 @@ write_without_reading(qb::io::tcp::socket &peer, std::chrono::milliseconds budge
 
 class CloseAfterPeer : public CleanLoop {};
 
+/// A timer's firings: what the loop passes a pump ran did (the pump's case).
+struct Fired {
+    int times = 0;
+
+    void
+    on_timer(ev::timer &, int) {
+        ++times;
+    }
+};
+
 } // namespace close_after_peer_test
 
 using namespace close_after_peer_test;
+
+// The fixtures' pump() is a window -- "let it happen", or "what must not happen did not" --, and a window in which no
+// loop pass ran proves nothing either way: a host that stalled past it before its first look at the clock ran none
+// (Huly QB-1283, round 53: the pilot's reading, P1). A pump of no time at all is that host: a timer due at once is
+// fired by its one pass (the loop's iteration count cannot tell: qb's run() makes no libev pass with nothing due).
+TEST_F(CloseAfterPeer, APumpOfNoTimeRunsOneLoopPass) {
+    Fired     fired;
+    ev::timer due(qb::io::async::listener::current.loop());
+    due.set<Fired, &Fired::on_timer>(&fired);
+    due.start(0., 0.);
+    pump(0ms);
+    due.stop();
+    EXPECT_EQ(fired.times, 1) << "the pump ran no loop pass";
+}
 
 // The defect, as a peer meets it: after our disconnect() it goes on writing and never reads. In 3.3 it filled the two
 // socket buffers (2.7 MB on Linux, 327 KB on Windows) and then blocked for ever: no write failed.
@@ -470,6 +494,7 @@ TEST_F(CloseAfterPeer, TheLastReadBeforeTheFinalCloseKeepsWhatIsStillToBeDeliver
     Client client;
     Pair   pair;
     ASSERT_NO_FATAL_FAILURE(connect_pair(client, pair));
+    const auto handle = client.transport().native_handle();
     client.set_linger(20s);
     const std::string payload(64 * 1024, 'd');
     for (int i = 0; i < 4096 && client.out().size() < 4 * payload.size(); ++i) { // until the socket takes no more
@@ -485,7 +510,17 @@ TEST_F(CloseAfterPeer, TheLastReadBeforeTheFinalCloseKeepsWhatIsStillToBeDeliver
     ASSERT_EQ(closing(), 1u);
     const std::vector<char> late(4096, 'l');
     ASSERT_EQ(pair.peer.write(late.data(), late.size()), 4096); // arrives; no loop pass reads it
-    std::this_thread::sleep_for(50ms);
+    // ARRIVED, looked at without consuming anything and without a loop pass. 50 ms were given: octets that reach the
+    // socket after its close draw a reset, and the peer reads that where it was to read what was still to be delivered.
+    bool       arrived  = false;
+    const auto deadline = steady::now() + 5s;
+    while (!arrived && steady::now() < deadline) {
+        char octet = 0;
+        arrived    = static_cast<int>(::recv(handle, &octet, 1, MSG_PEEK)) == 1;
+        if (!arrived)
+            std::this_thread::sleep_for(1ms);
+    }
+    ASSERT_TRUE(arrived) << "the peer's late bytes never arrived";
     qb::io::async::listener::current.clear(); // the closing socket ends here, its input unread
     std::this_thread::sleep_for(100ms);
     const Read got = read_all(pair.peer, 10000ms, false);
@@ -528,14 +563,17 @@ TEST_F(CloseAfterPeer, TheCapClosesTheOldestFirstAndTheCountNeverExceedsIt) {
         }
     }
     EXPECT_EQ(most, cap) << "the count went above the cap";
-    // From the peers' side: the evicted connection is closed (a second write fails), another still drops what it gets.
-    auto second_write = [&](std::size_t i) {
-        static_cast<void>(peers[i].write("x", 1));
-        pump(50ms);
-        return peers[i].write("x", 1);
+    // From the peers' side: the evicted connection is closed -- a write to it draws a reset, and the writes made once
+    // that has arrived fail: waited for, never given 50 ms --; another still drops what it gets: a write, the 50 ms a
+    // reset would have come in, and a second write is taken.
+    static_cast<void>(peers[0].write("x", 1));
+    const auto refused = [&] {
+        return peers[0].write("x", 1) == -1;
     };
-    EXPECT_EQ(second_write(0), -1) << "the evicted connection still takes writes";
-    EXPECT_EQ(second_write(cap + 1), 1) << "a connection under the cap was closed";
+    EXPECT_TRUE(pump_while_not(refused)) << "the evicted connection still takes writes";
+    static_cast<void>(peers[cap + 1].write("x", 1));
+    pump(50ms);
+    EXPECT_EQ(peers[cap + 1].write("x", 1), 1) << "a connection under the cap was closed";
 }
 
 // set_linger(zero) closes IN the dispose pass, with no closing socket at any moment: read inside on(event::dispose&&)
@@ -734,7 +772,5 @@ TEST_F(CloseAfterPeer, AHundredClosesLeaveNoDescriptorBehind) {
         pair.peer.close();
         ASSERT_TRUE(pump_while_not([] { return closing() == 0u; })) << "close " << i;
     }
-    if (descriptors_at_start >= 0) {
-        EXPECT_EQ(open_descriptors(), descriptors_at_start) << "a descriptor leaked over a hundred closes";
-    }
+    expect_no_descriptor_left(census, "a descriptor leaked over a hundred closes");
 }
