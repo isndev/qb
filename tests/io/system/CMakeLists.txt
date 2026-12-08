@@ -89,6 +89,96 @@ qb_add_test(MODULE qb-io TIER system NAME io-handler-broadcast-reentrancy SOURCE
 qb_add_test(MODULE qb-io TIER system NAME socket-options    SOURCES udp/socket-options.cpp    DEPENDS ${PROJECT_NAME} REQUIRES network)
 qb_add_test(MODULE qb-io TIER system NAME transport-datagram SOURCES udp/transport-datagram.cpp DEPENDS ${PROJECT_NAME} REQUIRES network)
 qb_add_test(MODULE qb-io TIER system NAME udp-datagram      SOURCES udp/udp-datagram.cpp      DEPENDS ${PROJECT_NAME} REQUIRES network)
+# Huly QB-1284, round 15: ONE source, three binaries -- its cases wait on purpose, and one binary ran them in 57 s under the sanitizers and 61 s on macOS, half this tier's 120 s. QB_DATAGRAM_CASES names the part each registers (the file's head says which).
+qb_add_test(MODULE qb-io TIER system NAME datagram-own-errors SOURCES udp/datagram-own-errors.cpp DEFINES QB_DATAGRAM_CASES=1 DEPENDS ${PROJECT_NAME} REQUIRES network)
+qb_add_test(MODULE qb-io TIER system NAME datagram-expression SOURCES udp/datagram-own-errors.cpp DEFINES QB_DATAGRAM_CASES=2 DEPENDS ${PROJECT_NAME} REQUIRES network)
+qb_add_test(MODULE qb-io TIER system NAME datagram-loop       SOURCES udp/datagram-own-errors.cpp DEFINES QB_DATAGRAM_CASES=3 DEPENDS ${PROJECT_NAME} REQUIRES network)
+# Huly QB-1284, round 15: every spelling the texts give for a datagram object's publish() compiles in the classes they name -- a BUILD witness.
+qb_add_test(MODULE qb-io TIER system NAME datagram-spellings SOURCES udp/datagram-spellings.cpp DEPENDS ${PROJECT_NAME} REQUIRES network)
+# Huly QB-1284, round 18 (review 16, m1): the async headers and what a datagram object's publish(data, x) takes for a
+# count, compiled in the DIALECTS that lack a character type -- `char8_t` is no keyword under -fno-char8_t (g++, clang,
+# Apple clang) and /Zc:char8_t- (cl, clang-cl), and `wchar_t` is `unsigned short` under MSVC's /Zc:wchar_t-. In the
+# default dialect of every tree the guarded `reads_as_a_character` and the unguarded one are the same tokens: without
+# these units no suite and no lane reads either guard. Each is an OBJECT library of udp/dialects/{io-alone,dialects}.cpp
+# -- compile only: nothing links it, nothing runs it, and it is no test of CTest's --, built with the tests in every
+# tree (a target of ALL), with the tests' own warnings. A unit is told its dialect (QB_TEST_DIALECT_*) and does not
+# compile in another: a switch that did nothing is no witness. The switch is asked of the compiler first, at qb's
+# language level. Every compiler qb names takes its switches -- g++, clang and clang-cl, Apple clang, cl
+# (`CMAKE_CXX_COMPILER_ID` GNU, Clang, AppleClang, MSVC) --, so a refusal there is a regression of the toolchain or of
+# the check, and FAILS the configure: as a warning it left the lane with the witness gone and nothing red, since no lane
+# reads a configure's warnings (round 19; review 17, d1). Any other compiler builds that unit in NO dialect, and the
+# configure says so. The answer is CACHED (QB_TEST_CXX_TAKES_*), as every check of a configure is, and CMake does not
+# see a compiler changed in place: the id and the version it prints are those it identified, and a tree keeps the
+# answers of that compiler until a fresh configure (`cmake --fresh`) asks again. A stale answer is never silent: a
+# switch the compiler no longer takes stops the build of its unit (its own refusal, or dialect.h where it ignores the
+# switch), and a refusal cached for a compiler qb names stops the configure, saying how to ask again.
+if (TARGET qb-io-test-system-datagram-spellings)
+    set(_qb_io_dialect_compilers GNU Clang AppleClang MSVC)
+    function(_qb_io_dialect_witness name flag accepted definition)
+        set(CMAKE_CXX_STANDARD ${QB_CXX_STANDARD}) # the probe at qb's language level (CMP0067), as qb_check_cpp_features()
+        set(CMAKE_CXX_STANDARD_REQUIRED ON)
+        check_cxx_compiler_flag("${flag}" ${accepted})
+        if (NOT ${accepted})
+            set(_refused "${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION} refuses ${flag} (the answer cached as ${accepted}: a fresh configure, `cmake --fresh`, asks again)")
+            if (CMAKE_CXX_COMPILER_ID IN_LIST _qb_io_dialect_compilers)
+                qb_error_message("${_refused}: a compiler qb names takes it, and ${name}, which compiles the async headers in that dialect, would be left out of the tests' build (Huly QB-1284)")
+            endif ()
+            qb_warning_message("${_refused}: ${name} is NOT built -- nothing in this tree compiles the async headers in that dialect (Huly QB-1284)")
+            return()
+        endif ()
+        add_library(${name} OBJECT udp/dialects/io-alone.cpp udp/dialects/dialects.cpp)
+        _qb_apply_target_properties(${name})
+        _qb_link_openssl_first(${name})
+        _qb_apply_dependencies(${name} "${PROJECT_NAME}")
+        target_compile_options(${name} PRIVATE ${flag})
+        target_compile_definitions(${name} PRIVATE ${definition})
+        set_target_properties(${name} PROPERTIES FOLDER "Tests/qb-io/system")
+        qb_apply_test_werror(${name})
+        qb_status_message("Dialect witness ${name}: the async headers are compiled with ${flag}")
+    endfunction()
+    if (MSVC)
+        _qb_io_dialect_witness(qb-io-test-dialect-no-char8-t "/Zc:char8_t-" QB_TEST_CXX_TAKES_ZC_CHAR8_T_OFF QB_TEST_DIALECT_NO_CHAR8_T)
+        _qb_io_dialect_witness(qb-io-test-dialect-no-wchar-t "/Zc:wchar_t-" QB_TEST_CXX_TAKES_ZC_WCHAR_T_OFF QB_TEST_DIALECT_NO_WCHAR_T)
+    else ()
+        _qb_io_dialect_witness(qb-io-test-dialect-no-char8-t "-fno-char8_t" QB_TEST_CXX_TAKES_FNO_CHAR8_T QB_TEST_DIALECT_NO_CHAR8_T)
+    endif ()
+    unset(_qb_io_dialect_compilers)
+endif ()
+# Huly QB-1284, rounds 16 and 17: ONE binary whose translation units DISAGREE on NDEBUG -- a datagram builder is checked against its own pass or not at all, whichever unit's members the linker kept. Two of its units say their own mode, whatever the tree's: debug-unit.cpp undefines NDEBUG before its first header (its members of the builder keep and check a pass), release-unit.cpp defines it -- and must be OPTIMIZED, so that its constructor and its destructor are inlined: the options below, where the tree's mode has none (MSVC's Debug configuration cannot optimize one source -- /RTC1 refuses /O2 --, and the test skips there). The order of SOURCES is the link's: the Debug unit first, so that what the Release unit left out of line is the Debug unit's. The test's probes read what the toolchain made of the two, and it SKIPS, with the reason, where that is not the program it names.
+qb_add_test(MODULE qb-io TIER system NAME datagram-mixed-ndebug SOURCES udp/mixed-ndebug/debug-unit.cpp udp/mixed-ndebug/release-unit.cpp udp/datagram-mixed-ndebug.cpp DEPENDS ${PROJECT_NAME} REQUIRES network)
+if (TARGET qb-io-test-system-datagram-mixed-ndebug)
+    set(_qb_release_unit_options "")
+    if (NOT MSVC)
+        list(APPEND _qb_release_unit_options -O2)
+    endif ()
+    if (CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+        # clang's [[gnu::flatten]] does not reach the builder's constructor through publish() (clang 19 and clang-cl
+        # 22: the test skipped); its inliner, asked for more on this one unit, does. An `-mllvm` option is LLVM's own,
+        # no interface: clang ends on one it does not know. So it is asked of the compiler first (round 18; review 16,
+        # d2): a clang that does not take it builds the unit as the tree builds it, and the test's probes say what that
+        # gave -- it skips, saying so --, where the option given unasked stopped the build of the whole suite. The
+        # answer is cached as the dialect switches' is (above): in a tree whose clang took it, a clang changed in place
+        # for one that does not is given it all the same -- the build of this unit stops, the compiler naming it --
+        # until a fresh configure asks again (round 19; review 17, d1).
+        set(_qb_release_unit_inliner -mllvm -inline-threshold=100000)
+        string(REPLACE ";" " " _qb_release_unit_inliner_flag "${_qb_release_unit_inliner}")
+        check_cxx_compiler_flag("${_qb_release_unit_inliner_flag}" QB_TEST_CXX_TAKES_MLLVM_INLINE_THRESHOLD)
+        if (QB_TEST_CXX_TAKES_MLLVM_INLINE_THRESHOLD)
+            list(APPEND _qb_release_unit_options ${_qb_release_unit_inliner})
+        else ()
+            qb_status_message("datagram-mixed-ndebug: ${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION} refuses `${_qb_release_unit_inliner_flag}`: its Release unit is built as the tree builds it")
+        endif ()
+        unset(_qb_release_unit_inliner)
+        unset(_qb_release_unit_inliner_flag)
+    endif ()
+    if (_qb_release_unit_options)
+        set_source_files_properties(udp/mixed-ndebug/release-unit.cpp PROPERTIES COMPILE_OPTIONS "${_qb_release_unit_options}")
+    endif ()
+    unset(_qb_release_unit_options)
+    # The test's skip is CTest's too: a GTEST_SKIP() ends the binary with exit code 0, which CTest counts as PASSED --
+    # a pass for a program the toolchain did not build. Its own words make it a Skipped line of the suite's log.
+    set_tests_properties(qb-io-test-system-datagram-mixed-ndebug PROPERTIES SKIP_REGULAR_EXPRESSION "NOT THE PROGRAM THIS TEST NAMES")
+endif ()
 
 # --- tls (loopback TLS text / peer verification / starttls upgrade) ---
 qb_add_test(MODULE qb-io TIER system NAME tls-text-roundtrip    SOURCES tls/tls-text-roundtrip.cpp    DEPENDS ${PROJECT_NAME} REQUIRES ssl network)
@@ -100,6 +190,8 @@ qb_add_test(MODULE qb-io TIER system NAME tls-worker-deadline SOURCES tls/tls-wo
 qb_add_test(MODULE qb-io TIER system NAME text-session-loopback SOURCES session/text-session-loopback.cpp DEPENDS ${PROJECT_NAME} REQUIRES network)
 qb_add_test(MODULE qb-io TIER system NAME session-json          SOURCES session/session-json.cpp          DEPENDS ${PROJECT_NAME} REQUIRES network)
 qb_add_test(MODULE qb-io TIER system NAME read-suspension       SOURCES session/read-suspension.cpp       DEPENDS ${PROJECT_NAME} REQUIRES network)
+# Huly QB-1284, round 16: output a write pass leaves queued is watched for on a stream transport too -- a handler's raw out() build past the socket's send buffer arrives whole, the peer only reading (over TCP, and over TLS as pins).
+qb_add_test(MODULE qb-io TIER system NAME raw-output-drains     SOURCES session/raw-output-drains.cpp     DEPENDS ${PROJECT_NAME} REQUIRES network)
 qb_add_test(MODULE qb-io TIER system NAME text-protocol-roundtrip SOURCES session/text-protocol-roundtrip.cpp DEPENDS ${PROJECT_NAME} REQUIRES network)
 qb_add_test(MODULE qb-io TIER system NAME varint-netstring-roundtrip SOURCES session/varint-netstring-roundtrip.cpp DEPENDS ${PROJECT_NAME} REQUIRES network) # Huly QB-80
 # --- io (blocking + async file ops, the logger at a fork's exit) / quic (native + loopback handshake) ---
@@ -187,6 +279,7 @@ if (QB_HAS_SSL)
                 qb-io-test-system-secure-transport-loopback
                 qb-io-test-system-tls-text-roundtrip
                 qb-io-test-system-read-suspension
+                qb-io-test-system-raw-output-drains
                 qb-io-test-system-tls-peer-verification
                 qb-io-test-system-tls-starttls-upgrade
                 qb-io-test-system-session-json

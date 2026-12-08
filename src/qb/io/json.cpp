@@ -10,17 +10,21 @@
 
 namespace qb::allocator {
 
-template <>
-pipe<char> &
-pipe<char>::put<qb::json>(const qb::json &val) {
+namespace {
+
+/// What `pipe<char>::put<qb::json>` writes of `val`, piece by piece -- a key's and a value's `dump()` may throw
+/// part-way (a string that is no UTF-8: nlohmann's type_error 316), and the specialization below takes back what was
+/// written.
+void
+put_json(pipe<char> &out, const qb::json &val) {
     switch (val.type()) {
         case qb::json::value_t::object: {
             if (val.empty()) {
-                *this << "{}";
-                return *this;
+                out << "{}";
+                return;
             }
 
-            *this << '{';
+            out << '{';
 
             // first n-1 elements
             auto i = val.cbegin();
@@ -29,55 +33,55 @@ pipe<char>::put<qb::json>(const qb::json &val) {
                 // char would otherwise emit syntactically-invalid JSON (and be a
                 // JSON-injection vector). `json(key).dump()` yields the fully
                 // quoted+escaped string. Values already go through `dump()`.
-                *this << qb::json(i.key()).dump();
-                *this << ':';
-                put(i.value());
-                *this << ',';
+                out << qb::json(i.key()).dump();
+                out << ':';
+                put_json(out, i.value());
+                out << ',';
             }
 
             // last element
-            *this << qb::json(i.key()).dump();
-            *this << ':';
-            put(i.value());
+            out << qb::json(i.key()).dump();
+            out << ':';
+            put_json(out, i.value());
 
-            *this << '}';
+            out << '}';
 
-            return *this;
+            return;
         }
 
         case qb::json::value_t::array: {
             if (val.empty()) {
-                *this << "[]";
-                return *this;
+                out << "[]";
+                return;
             }
-            *this << '[';
+            out << '[';
 
             // first n-1 elements
             for (auto i = val.cbegin(); i != val.cend() - 1; ++i) {
-                put(i.value());
-                *this << ',';
+                put_json(out, i.value());
+                out << ',';
             }
 
             // last element
-            put(val.back());
+            put_json(out, val.back());
 
-            *this << ']';
+            out << ']';
 
-            return *this;
+            return;
         }
 
         case qb::json::value_t::string: {
-            *this << val.dump();
-            return *this;
+            out << val.dump();
+            return;
         }
 
         case qb::json::value_t::boolean: {
             if (val.get<bool>()) {
-                *this << "true";
+                out << "true";
             } else {
-                *this << "false";
+                out << "false";
             }
-            return *this;
+            return;
         }
 
         case qb::json::value_t::number_integer:
@@ -88,26 +92,44 @@ pipe<char>::put<qb::json>(const qb::json &val) {
             // previous get<int>/get<unsigned int>/get<float> truncated every value
             // to 32 bits (a 64-bit timestamp came out negative) and lost double
             // precision.
-            *this << val.dump();
-            return *this;
+            out << val.dump();
+            return;
         }
 
         case qb::json::value_t::discarded: {
-            *this << "<discarded>";
-            return *this;
+            out << "<discarded>";
+            return;
         }
 
         case qb::json::value_t::null: {
-            *this << "null";
-            return *this;
+            out << "null";
+            return;
         }
 
         case qb::json::value_t::binary: {
             // What dump() writes for a binary value: {"bytes":[...],"subtype":n|null}. Without this case the
             // switch fell to its default and wrote NOTHING -- `{"a":}` for a member, `[]` for an array of one.
-            *this << val.dump();
-            return *this;
+            out << val.dump();
+            return;
         }
+    }
+}
+
+} // namespace
+
+/// The whole value or nothing (Huly QB-1284, round 11): what the recursion wrote before a `dump()` threw -- `{"k":` of
+/// a member whose string is no UTF-8 -- is taken back, the pipe left as it found it, and the exception rethrown as it
+/// came. Kept, it went out on the wire: a stream's peer read a frame cut in the middle, and a datagram transport's
+/// record no longer described its queue. One rollback, at the outermost call: the recursion is the helper's.
+template <>
+pipe<char> &
+pipe<char>::put<qb::json>(const qb::json &val) {
+    const std::size_t before = size();
+    try {
+        put_json(*this, val);
+    } catch (...) {
+        free_back(size() - before);
+        throw;
     }
     return *this;
 }

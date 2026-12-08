@@ -375,7 +375,7 @@ int         seq  = back["seq"].get<int>();
 ```
 <!-- src: qb/src/qb/json.h -->
 
-A `qb::allocator::pipe<char>::put<qb::json>` specialization lets JSON be written directly into a pipe buffer, and the JSON wire protocol (`qb::protocol::json`) frames JSON over NUL-terminated messages with a nesting-depth guard. See [Protocols](./protocols.md). _(`qb/src/qb/json.h:284-289`.)_
+A `qb::allocator::pipe<char>::put<qb::json>` specialization lets JSON be written directly into a pipe buffer -- the whole value or nothing: a member whose string is no UTF-8 makes nlohmann's `dump()` throw part-way, and what was written before is taken back, the pipe left as it was found, the exception rethrown (since 3.4, Huly QB-1284: those octets stayed, and went out as a frame cut in the middle) --, and the JSON wire protocol (`qb::protocol::json`) frames JSON over NUL-terminated messages with a nesting-depth guard. See [Protocols](./protocols.md). _(`qb/src/qb/json.h:284-289`.)_
 
 ---
 

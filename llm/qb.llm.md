@@ -449,6 +449,74 @@ Inherit a CRTP helper to get a transport, in/out buffers, and protocol wiring. D
   `#error` without it, so guard their include the same way -- 3.3, Huly QB-1015).
 - UDP: `qb::io::use<T>::udp::server`, `::udp::client` (datagram-oriented, no per-peer session demux). A datagram
   carries whole frames: what the protocol leaves of one is reported as `event::pending_read`, then dropped (since 3.3).
+  What concerns ONE datagram never ends the object: a datagram a read cannot keep whole (past 65527 octets, or past the
+  room under the read cap), a send its destination refuses, an answer to an AF_UNIX peer that does not read (its queue
+  full: dropped at that refusal -- a burst past the queue to a peer that has not read loses the rest, the peer a
+  Linux socket is connected to and its own buffer full waited for, the kept datagram tried again at a bounded rate,
+  50 ms at most between two tries --, never retried for ever ahead of every other answer; what is queued for an
+  AF_UNIX destination outside a read is written at the loop's next iteration, 64 datagrams a pass), the report of
+  an earlier send (a Windows ICMP report, a connected POSIX socket's), a sender whose address no endpoint holds -- that
+  datagram is dropped and counted (`dropped_reads()` / `dropped_writes()`), and the object reads and sends on (since
+  3.4, Huly QB-1284). A datagram an async object SENDS is what ONE publish expression appends -- `*this << a << b <<
+  end;`, `publish(a, b) << c;`, or one builder held by name, `auto &&d = publish(); d << a; d << b;`, during its scope
+  while nothing else touches the object's datagram (another expression or builder, `publish_to()`, another destination
+  or a `write()` seals it there, what it took before staying queued, complete; a raw `out()` append goes into it) --:
+  two statements are two datagrams, whatever the loop does between them, and batching several messages into one
+  datagram is one expression or one named builder. `publish` unqualified is the async base's in `udp::server` and
+  `udp::client`; in a class of your own over an async base and `transport::udp` -- both declare the name: it is
+  ambiguous there -- write `using qb::io::async::io<Mine>::publish;` (or `output<Mine>`), or publish with `*this <<
+  a`. The transport's is spelled `qb::io::transport::udp::publish(data, size)` -- from `qb::`: the name before a `::`
+  is looked up among namespaces and types alone, and `transport::udp` names the transport only where `qb::io` is in
+  scope (inside it, or behind `using namespace qb::io;`) --; `publish(<pointer to char>, <integer>)` is refused at
+  compile time, never taken for two
+  operands -- write `publish() << text << number` --, where the integer is no character type nor `bool`: a text and a
+  character, or a flag (`publish("PONG", Protocol::end)`, `publish(name.c_str(), '\n')`, `publish("on=", true)`), are
+  two operands, as on a stream object (`signed char` / `unsigned char`, the `int8_t` / `uint8_t` lengths, are
+  integers). A publish expression
+  must not contain a `co_await`, nor an operand
+  that runs the loop (a nested `run()`, qbm-redis's `Redis::await()`): its datagram may be split where the loop ran --
+  the head leaves alone --, and a coroutine frame destroyed at that suspension ends it as a normal one, the head
+  leaving, unless another exception unwinds then, which cuts it (the object must outlive the frame); a build without
+  NDEBUG asserts the rule at each operand and at a normal end (keyed on the loop's passes: an aid, no guarantee -- under
+  a `VirtualCore` the same misuse may stop one run and pass another). Await into a local first, `auto v = co_await
+  f(); *this << a << v;` -- and on an object that reads save the source first: every read that delivers makes its
+  sender the destination, `auto to = getSource(); auto v = co_await f(); setDestination(to); *this << a << v;` -- `to`
+  a copy (never `const auto &to`: the object's own source, which every read rewrites), and the object's destination
+  from then on, until its next read that delivers; where the destination must stay what it is, `publish_to(to, data,
+  size); ready_to_write();`. It leaves whole or not at all: an operand past `MaxDatagramSize` or the
+  write-buffer cap, or one that throws -- or anything that unwinds the expression -- cuts that datagram alone, the
+  operands after a refusal or a throw in it refused; the datagrams before it leave (the cap also ends the object,
+  `buffer_overflow`, whichever operand met it); the loop is asked for what an expression took and is still queued,
+  never for a datagram it cut nor for an empty queue (no `eos` for them) nor of an object that is ending.
+  `publish_to()`, the transport's `publish(data, size)` and a raw `out()` build ask nothing of an async object's loop:
+  what a HANDLER queues through them leaves with the write half of its dispatch -- every datagram, one a pass --, and
+  outside the dispatch of a message `ready_to_write()` after them sends what they queued (a STREAM object's raw
+  `out()` build is the same: its handler's dispatch writes it, and watches writability for what the socket did not
+  take; anywhere else, `ready_to_write()`). `operator<<` and `publish()`
+  of a datagram object
+  return that datagram as it is built, no longer the object: `auto &&r` and `auto r` hold it by name as `publish()`
+  returns it, `const auto &r` too (no `<<`, its end delayed to that scope's end), `auto &r` does not compile, and past a
+  second `<<` a name binds a builder that ended with its statement. An operand is taken by the datagram's own `<<` and
+  written by the transport's pipe: a `pipe<char>` goes in at any position. An application's free `operator<<`
+  TEMPLATE for its type (`template <class S> S &operator<<(S &, T const &)`, found by ADL) serves no datagram object:
+  for a const operand that comes first it receives the OBJECT -- `return s << a << b;` does not compile, a body of
+  statements publishes a datagram a statement --; a const operand anywhere else (a later operand, `publish(x)`,
+  `publish() << x`) g++, clang and clang-cl read as ambiguous with the builder's own `<<` or the pipe's, and MSVC takes
+  the template where it can bind the builder (`publish(x)`, a third operand on: one datagram) and fails inside the
+  pipe elsewhere (C2665, `std::to_string`); a NON-const operand first is ambiguous, as on a stream object, and anywhere
+  else the builder's or the pipe's own `<<` binds it better than the template's `T const &` and the pipe's generic
+  put fails (`std::to_string`, on g++, clang, MSVC and clang-cl alike); give T a `qb::allocator::pipe<char>::put<T>`
+  specialization instead (qb's own hook, `qb::json`'s: every position, every compiler) or format it first. That put
+  appends to the pipe it is given and must not TOUCH the object it is put into -- no publish to it, no raw `out()`
+  append, no `publish_to()`, no other destination, no `write()`, no read, no `close()`: the datagram's record is
+  half-written while a put runs (a build without NDEBUG asserts it where the touch is made; in a release build the
+  misuse is undefined behaviour). An operand's EVALUATION may: it runs before the append. A
+  derived class's `operator<<` that forwards to the base's publishes a datagram an operand. Through the raw transport
+  (`out() << x`) a datagram is what is appended between two seals -- a write, a read that delivers, another
+  destination, a `publish_to()` that queues, `close()` --, and on an async object the next publish expression, its end
+  and its `start()` seal a raw build too; the expression that finds a raw build OPEN asks the loop to write it, and
+  one sealed by anything else waits for the next write pass -- `ready_to_write()`, outside a message's dispatch (since
+  3.4).
 - QUIC/HTTP3: `qb::io::use<T>::quic::{client,server,io_handler}` (needs `QB_HAS_QUIC`).
 - A server-associated TCP session's `ip()` returns an owned `std::string` from its socket's lazy peer-IP cache. Failed/non-IP lookups are not cached; socket moves transfer the cache, while close, raw release and low-level connection attempts invalidate it. After a raw-handle/static-helper peer mutation, call `transport().invalidate_peer_ip()`. Custom transports without a compatible `peer_ip()` retain their endpoint fallback. _(src/qb/io/async/tcp/client.h:153-167; src/qb/io/system/sys__socket.h:1220-1231)_
 - QUIC `smoothed_rtt(connection_id)` is an optional per-peer duration, not the server's aggregate statistic. `set_accepting_connections(false)` asks a live listener to refuse new handshakes while known CIDs continue; check its boolean result. Custom backends inherit `nullopt` / `false` defaults, so callers must choose an explicit fallback rather than assume these capabilities exist. Neither endpoint call creates a missing backend. _(src/qb/io/quic/backend.h:88-92; src/qb/io/async/quic/endpoint.h:1119-1127; src/qb/io/quic.cpp:887-907,2123-2131)_
