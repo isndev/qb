@@ -1508,6 +1508,27 @@ TEST_F(AsyncIoBaseTest, OutputStartSendsWhatWasPublishedBeforeIt) {
     EXPECT_EQ(reply_of(pair.peer, 5), "early");
 }
 
+// A STOPPED output writes nothing of what is published to it until its start() -- "nothing of a stopped object stays on
+// its loop" -- on every transport (Huly QB-1284, review 9 d4): once an eos had left its watcher watching nothing, a
+// publish STARTED that watcher again for writability, and the stopped output wrote (red on round 10; mutant U131). What
+// is published to an output never started still leaves when the system reports writability (the case above).
+TEST_F(AsyncIoBaseTest, AStoppedOutputWritesNothingOfWhatIsPublishedToItUntilItStarts) {
+    auto            pair = make_stream_pair();
+    PipeOutputProbe output{pair.probe};
+    output.base().start();
+    run_nowait_iterations();
+    ASSERT_EQ(output.eos_events, 1u) << "the start's write pass handed no eos: the watcher still watches writability";
+    output.base().stop();
+    output.base().publish(std::string_view{"held"});
+    run_nowait_iterations();
+    EXPECT_EQ(output.pendingWrite(), 4u) << "a stopped output wrote what was published to it";
+    EXPECT_EQ(output.eos_events, 1u) << "a stopped output handed an eos";
+    output.base().start();
+    run_nowait_iterations();
+    EXPECT_EQ(output.pendingWrite(), 0u) << "what was published to the stopped output never left at its start()";
+    EXPECT_EQ(reply_of(pair.peer, 4), "held");
+}
+
 // libev leaves the descriptor and the event mask of a new watcher indeterminate until its first set() -- ev_init()
 // sets neither -- and the three bases READ that mask as what they watch: is_reading(), is_writing(),
 // ready_to_read(), ready_to_write(), before their first start() too. event::io sets both at construction (Huly
@@ -1902,6 +1923,51 @@ TEST_F(AsyncIoBaseTest, DuplexChainedInsertionAdmitsEveryOperand) {
 
     session << std::string_view{"x"} << std::string_view{"y"};
     EXPECT_EQ(std::string_view(session.out().begin(), session.out().size()), "abcd") << "nothing is appended once refused";
+}
+
+// Huly QB-1284, round 13 (review 11, m1) -- pipe.h's free `operator<<(stream &, Pipe const &)` never takes an async io
+// object: the object's own `operator<<` publishes a pipe operand, and a stream's octets are what they were -- the free
+// operator, chosen for a CONST pipe that came first, published them as a string view through that same member (a pin,
+// green before).
+TEST_F(AsyncIoBaseTest, OutputAndDuplexPublishAConstPipeOperandAsItsOctets) {
+    qb::allocator::pipe<char> pipe;
+    pipe << std::string_view{"body"};
+    const auto &body = pipe;
+
+    auto            output_pair = make_stream_pair();
+    PipeOutputProbe output{output_pair.probe};
+    output.base().start();
+    output << body << std::string_view{"-end"};
+    output << std::string_view{"+"} << body;
+    EXPECT_EQ(std::string_view(output.out().begin(), output.out().size()), "body-end+body");
+
+    auto            duplex_pair = make_stream_pair();
+    PipeDuplexProbe session{duplex_pair.probe};
+    session.base().start();
+    session << body << std::string_view{"-end"};
+    session << std::string_view{"+"} << body;
+    EXPECT_EQ(std::string_view(session.out().begin(), session.out().size()), "body-end+body");
+}
+
+// The same for a NON-CONST pipe and a pipe RVALUE, which were ambiguous between the two operators and compiled nowhere
+// (red as a build before round 13): the object's own operator takes them, the same octets.
+TEST_F(AsyncIoBaseTest, OutputAndDuplexPublishANonConstPipeOperandAsItsOctets) {
+    qb::allocator::pipe<char> pipe;
+    pipe << std::string_view{"body"};
+
+    auto            output_pair = make_stream_pair();
+    PipeOutputProbe output{output_pair.probe};
+    output.base().start();
+    output << pipe << std::string_view{"-ref"};                            // ambiguous until round 13
+    output << qb::allocator::pipe<char>(pipe) << std::string_view{"-tmp"}; // ambiguous until round 13
+    EXPECT_EQ(std::string_view(output.out().begin(), output.out().size()), "body-refbody-tmp");
+
+    auto            duplex_pair = make_stream_pair();
+    PipeDuplexProbe session{duplex_pair.probe};
+    session.base().start();
+    session << pipe << std::string_view{"-ref"};                            // ambiguous until round 13
+    session << qb::allocator::pipe<char>(pipe) << std::string_view{"-tmp"}; // ambiguous until round 13
+    EXPECT_EQ(std::string_view(session.out().begin(), session.out().size()), "body-refbody-tmp");
 }
 
 // ---------------------------------------------------------------------------------------------
