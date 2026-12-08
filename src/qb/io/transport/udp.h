@@ -77,9 +77,11 @@ namespace qb::io::transport {
  * own as payload -- on 3.3 and before the same. An operand's EVALUATION may do all of that (it runs before the
  * append: the seal completes what the expression took). A build without NDEBUG asserts the rule WHERE the touch is
  * made (`a_put_runs()`: round 16 asserted once the put had returned, which saw neither a raw append nor a touch a
- * throw followed) -- what touches nothing passes: the same destination set again, a `publish_to()` the transport
- * refuses, a touch of ANOTHER transport --; a release build checks nothing -- a check there costs every append two to
- * eight instructions, counted --, and the misuse is undefined behaviour.
+ * throw followed; round 18: nor the CUT the async object makes for an operand it refuses, when the put feeds the
+ * builder it is put into) -- what touches nothing passes: the same destination set again, a `publish_to()` the
+ * transport refuses, a `read()` that delivers no datagram, a touch of ANOTHER transport --; a release build checks
+ * nothing -- a check there costs every append two to eight instructions, counted --, and the misuse is undefined
+ * behaviour.
  */
 class udp : public stream<io::udp::socket> {
     using base_t = stream<io::udp::socket>;
@@ -235,9 +237,9 @@ public:
          *      changes its destination or calls its `write()` seals or retires the record there, and the sizes below
          *      were written at `begin() + kNoPendingMessage` (round 16: on develop too); one that appends to it
          *      through `out()` has this function entered a second time for the same record. A build without NDEBUG
-         *      asserts it where the touch is made -- here at the entry, and in each member that seals (`a_put_runs()`,
-         *      round 17) --, and once more after the put for what no member of this class sees: a queue emptied under
-         *      the record through the base type. A release build compiles no check.
+         *      asserts it where the touch is made -- here at the entry, in each member that seals and in the one that
+         *      cuts (`a_put_runs()`, rounds 17 and 18) --, and once more after the put for what no member of this
+         *      class sees: a queue emptied under the record through the base type. A release build compiles no check.
          */
         template <typename T>
         [[nodiscard]] appended
@@ -282,8 +284,9 @@ public:
             }
             // The put must not have touched the datagram it was put into (the precondition): its record is where it
             // was, and still the one under construction. Every member of this class that touches it asserts that
-            // itself, where the touch is made (round 17); what is left to see here is what none of them sees -- the
-            // queue emptied under the record through the base type (`stream<>::close()`, its raw buffer).
+            // itself, where the touch is made (round 17; the cut too since round 18); what is left to see here is
+            // what none of them sees -- the queue emptied under the record through the base type (`stream<>::close()`,
+            // its raw buffer).
             assert(proxy._last_pushed_offset == place && proxy.datagram_begun()
                    && "an operand's put touched the datagram it is put into: its record is no longer where the append began it");
             const auto added       = static_cast<std::size_t>(out_buffer.size() - start_size);
@@ -446,9 +449,10 @@ private:
 
     /// One link of the chain of the transports whose operand PUT is running on this thread (Huly QB-1284, round 17):
     /// an append keeps one on its stack around the put, in a build without NDEBUG (`ProxyOut::append()`), and every
-    /// member that touches a transport's datagram asserts its transport is in no link (`a_put_runs()`) -- the touch is
-    /// named where it is made, a raw `out()` append and a touch that a throw follows included, which an assert after
-    /// the put never saw (review 15, d1). A CHAIN, not one transport: a put into A that publishes to B, whose own put
+    /// member that touches a transport's datagram asserts its transport is in no link (`a_put_runs()`) -- the append at
+    /// its entry, each seal, and since round 18 the cut (`cut_datagram()`) --: the touch is named where it is made, a
+    /// raw `out()` append and a touch that a throw follows included, which an assert after the put never saw (review
+    /// 15, d1). A CHAIN, not one transport: a put into A that publishes to B, whose own put
     /// touches A, is stopped too. Defined in every build mode, and its two members the same in each -- a program whose
     /// translation units disagree on NDEBUG keeps ONE constructor and ONE destructor of it, whichever unit's, and they
     /// pair --; only its use is under `#ifndef NDEBUG`: a release build makes no link and compiles nothing of it.
@@ -505,8 +509,18 @@ private:
     /// its last seal go -- it is the last of the queue (above), so the queue is left as it was before it began, the
     /// datagrams before it untouched -- and its place reads `kRefusedDatagram` until the next seal. Out of line: the
     /// path of a refusal or of a throw.
+    ///
+    /// Never while an operand's put into THIS transport runs, and a build without NDEBUG asserts it, as every member
+    /// that touches the record does (round 18; review 16, d1). The async layer's builder cuts for an operand its
+    /// admission refuses -- the object has ended, the queue is at its cap --, and a put that feeds the builder it is
+    /// being put into reached this from under the append that runs it: the record freed, and the program stopped only
+    /// after the put, with another assert's words -- or not at all when the put then threw. The cuts that are no touch
+    /// are made outside any put into this transport: the append's own guard once the put's link is gone (a refusal, a
+    /// put that threw), the builder's end by unwinding, the raw build a handler left when it threw, and a cut made
+    /// inside a put for an append to ANOTHER transport.
     QB_NOINLINE QB_COLD void
     cut_datagram() noexcept {
+        assert(!a_put_runs() && "an operand's put touched the transport it is put into: a cut by its async object");
         if (datagram_begun()) {
             _out_buffer.free_back(_out_buffer.size() - _last_pushed_offset);
             if (!_out_buffer.size())

@@ -19,7 +19,8 @@
  * A case through the library's `write()` asserts the PARTIAL send only where a system gives one (a POSIX TCP socket).
  * Where the socket takes the answer whole -- Windows; a TLS session, whose records OpenSSL hands over as it can -- the
  * case still proves the answer arrives and says that it proved LESS: a line on stdout and a `partial_send` property
- * (round 17; review 15, d5).
+ * (round 17; review 15, d5) -- and which of the two it met (round 18; review 16, d5): a write that took ALL of the
+ * answer left nothing to watch for; one that took NONE of it left all of it queued, and the watch is asserted for it.
  *
  * What is held here, over TCP and -- as pins: `rearm_queued_output()` watched there already -- over TLS:
  *  - a raw build past the socket's send buffer arrives whole, the peer only reading; the drain goes back to
@@ -439,15 +440,21 @@ expect_the_answer_arrives_whole(Link<SessionOf, Transport, Accept> &io, std::str
     if (g_probe.cap != 0) {
         ASSERT_TRUE(partial) << "a throttled write left nothing queued: the case proves nothing";
     }
-    // What the case proved, said where a log is read (round 17; review 15, d5): with no partial send -- the socket took
-    // the answer whole, or its one write took none of it -- nothing was left for a writability to be watched for, and
-    // the case shows only that the answer arrives.
+    // What the case proved, said where a log is read (round 17; review 15, d5). With no partial send the write took ALL
+    // of the answer or NONE of it, and the two prove different things (round 18; review 16, d5): taken whole, nothing
+    // was left for a writability to be watched for, and the case shows only that the answer arrives; with none taken
+    // -- a would-block at the first octet -- all of it is queued, and the watch IS asserted just below: what the case
+    // does not show is the watch for the rest of a send taken in PART.
     ::testing::Test::RecordProperty("partial_send", partial ? "yes" : "no");
     if (!partial) {
-        std::printf("[ PROVED LESS ] no partial send on this system for \"%.*s\": %zu octets written, %zu queued after the dispatch -- "
-                    "the case shows that the answer arrives, not that writability is watched for a rest\n",
+        const bool none_taken = io.session()->queued() != 0u;
+        std::printf("[ PROVED LESS ] no partial send on this system for \"%.*s\": %zu octets written, %zu queued after the dispatch -- %s\n",
                     static_cast<int>(request.size()), request.data(), static_cast<std::size_t>(io.session()->bytes_written()),
-                    static_cast<std::size_t>(io.session()->queued()));
+                    static_cast<std::size_t>(io.session()->queued()),
+                    none_taken ? "the write took NONE of the answer: writability is watched for all of it (asserted), not for the rest of a "
+                                 "send taken in part"
+                               : "the write took ALL of the answer: the case shows that it arrives, not that writability is watched for a "
+                                 "rest");
         std::fflush(stdout);
     }
     if (io.session()->queued() != 0u) {

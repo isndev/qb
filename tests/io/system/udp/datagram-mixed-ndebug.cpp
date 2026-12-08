@@ -27,10 +27,17 @@
  *   (3) after sixteen builders the Debug unit made and the Release unit ended, a seventeenth the Debug unit makes and
  *       feeds across a pass is NOT stopped: the sixteen entries are still there -- the Release unit's destructor
  *       forgot nothing --, the table is full, and a builder it cannot keep is not checked.
- * When a probe reads otherwise the test SKIPS and says which, and why: it never passes for a program that is not the
- * one it names -- nor for CTest, which counts a binary that skipped (exit code 0) as passed: the first words of each
- * skip below are this test's SKIP_REGULAR_EXPRESSION (tests/io/system/CMakeLists.txt), and the suite's log says
- * Skipped. (Mutant U195, the mark ignored: the witness stops, where the probes still read the shape.)
+ * When a probe reads otherwise the test SKIPS and says which: it never passes for a program that is not the one it
+ * names -- nor for CTest, which counts a binary that skipped (exit code 0) as passed: the first words of each skip
+ * below are this test's SKIP_REGULAR_EXPRESSION (tests/io/system/CMakeLists.txt), and the suite's log says Skipped.
+ * (Mutant U195, the mark ignored: the witness stops, where the probes still read the shape.)
+ *
+ * A probe READS only two things (round 18; review 16, d2): its child was stopped BY THE BUILDER'S CHECK -- it wrote the
+ * check's own words, which the death matcher keeps --, or it ran to the end. A child that ends any other way -- a
+ * crash, another assert, an exception, a setup that failed -- is a FAILURE of this test, never a reading of the
+ * toolchain: CTest's SKIP_REGULAR_EXPRESSION outranks the exit code, so no skip is said once anything failed (round 17
+ * took any death for the check's, and said its skip behind a probe that had failed: a failure read as Skipped). And a
+ * skip says what was read, nothing of why the toolchain gave it: the three shapes above say that.
  *
  * @author qb - C++ Actor Framework
  * @copyright Copyright (c) 2011-2026 qb - isndev (cpp.actor)
@@ -50,7 +57,9 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <ostream>
 #include <string>
+#include <string_view>
 
 #include <gtest/gtest.h>
 
@@ -170,16 +179,60 @@ a_release_made_builder_where_a_debug_made_one_was_ended_by_the_release_unit() {
     leave(ran && passed ? kRanToTheEnd : kSetupFailed);
 }
 
-/// What a child's exit status was: 's' the check (or anything else) stopped it, 'r' it ran to the end, 'f' its setup
-/// failed. A predicate for EXPECT_EXIT that accepts every status and keeps what it read.
+/// What the builder's check prints when it stops a program: words of its assert (qb/io/async/io.h, `ran_no_pass()`),
+/// which glibc, Apple's libc and the MSVC runtime all print with the expression.
+constexpr std::string_view kTheChecksWords = "held across a pass of its loop";
+
+/// What a probe's child did: how it ended -- 'r' it ran to the end, 'f' its setup failed, 's' something stopped it --
+/// and what it wrote on its standard error.
+struct probe {
+    char        ended = '?';
+    std::string said;
+};
+
+/// What a child's exit status was. A predicate for EXPECT_EXIT that accepts every status and keeps what it read.
 struct outcome {
-    char *into;
+    probe *into;
     bool
     operator()(int status) const {
-        into[0] = ::testing::ExitedWithCode(kRanToTheEnd)(status) ? 'r' : ::testing::ExitedWithCode(kSetupFailed)(status) ? 'f' : 's';
+        into->ended = ::testing::ExitedWithCode(kRanToTheEnd)(status) ? 'r' : ::testing::ExitedWithCode(kSetupFailed)(status) ? 'f' : 's';
         return true;
     }
 };
+
+/// What a child wrote on its standard error, KEPT: a matcher for EXPECT_EXIT that accepts every text, so that the test
+/// reads the words itself (round 18; review 16, d2: the matcher was "", and any death read as the check's).
+class keeps_what_the_child_said : public ::testing::MatcherInterface<const std::string &> {
+    probe *_into;
+
+public:
+    explicit keeps_what_the_child_said(probe *into) noexcept
+        : _into(into) {}
+    bool
+    MatchAndExplain(const std::string &said, ::testing::MatchResultListener *) const override {
+        _into->said = said;
+        return true;
+    }
+    void
+    DescribeTo(std::ostream *os) const override {
+        *os << "is whatever the child wrote (kept for the test to read)";
+    }
+};
+
+[[nodiscard]] ::testing::Matcher<const std::string &>
+what_it_said(probe *into) {
+    return ::testing::MakeMatcher(new keeps_what_the_child_said(into));
+}
+
+/// How a probe is judged: 's' its child was stopped BY THE BUILDER'S CHECK -- stopped, and the check's words are in
+/// what it wrote --, 'r' it ran to the end, '!' anything else: its setup failed, or something that is not the check
+/// stopped it (a crash, another assert, an exception gtest caught): no reading of the toolchain, a failure of the test.
+[[nodiscard]] char
+judged(probe const &read) {
+    if (read.ended == 'r')
+        return 'r';
+    return read.ended == 's' && read.said.find(kTheChecksWords) != std::string::npos ? 's' : '!';
+}
 
 } // namespace datagram_mixed_ndebug_test
 
@@ -193,30 +246,46 @@ TEST(UdpDatagramMixedNdebugDeathTest, ABuilderIsCheckedAgainstItsOwnPassOrNotAtA
     qb::io::test::drain_log_writer_before_fork();
     ASSERT_FALSE(debug_unit_has_ndebug());
     ASSERT_TRUE(release_unit_has_ndebug());
+    // The judgement first, on what a child may have written: only the check's own words make a stop the check's
+    // (mutant U214, a stop that is the check's whatever was written: these lines, in every lane).
+    ASSERT_EQ(judged(
+                  {'s', "io.h:724: Assertion `loop_iteration() == kept.at[i].pass && \"a datagram publish expression was held across "
+                        "a pass of its loop: a co_await, or a nested run(), in it\"' failed."}),
+              's');
+    ASSERT_EQ(judged({'s', "Segmentation fault"}), '!');
+    ASSERT_EQ(judged({'s', ""}), '!');
+    ASSERT_EQ(judged({'f', ""}), '!');
+    ASSERT_EQ(judged({'r', ""}), 'r');
     // The probes: what this toolchain made of the two units. Each child ends by itself, whatever it read.
-    char checks = '?', release_made = '?', release_ended = '?';
-    EXPECT_EXIT(a_debug_made_builder_fed_across_a_pass(), outcome{&checks}, "");
-    EXPECT_EXIT(a_release_made_builder_fed_across_a_pass(), outcome{&release_made}, "");
-    EXPECT_EXIT(a_debug_made_builder_after_sixteen_the_release_unit_ended(), outcome{&release_ended}, "");
+    probe first, second, third;
+    EXPECT_EXIT(a_debug_made_builder_fed_across_a_pass(), outcome{&first}, what_it_said(&first));
+    EXPECT_EXIT(a_release_made_builder_fed_across_a_pass(), outcome{&second}, what_it_said(&second));
+    EXPECT_EXIT(a_debug_made_builder_after_sixteen_the_release_unit_ended(), outcome{&third}, what_it_said(&third));
     // A child of a death test runs this body again up to its own statement, the others skipped: it reads nothing above.
     if (!::testing::internal::InDeathTestChild()) {
-        ASSERT_NE(checks, 'f') << "the sockets of the first probe could not be set up";
-        ASSERT_NE(release_made, 'f') << "the sockets of the second probe could not be set up";
-        ASSERT_NE(release_ended, 'f') << "the sockets of the third probe could not be set up";
+        const char checks = judged(first), release_made = judged(second), release_ended = judged(third);
+        EXPECT_NE(checks, '!') << "the first probe's child read nothing: it ended as '" << first.ended << "' and wrote: " << first.said;
+        EXPECT_NE(release_made, '!') << "the second probe's child read nothing: it ended as '" << second.ended
+                                     << "' and wrote: " << second.said;
+        EXPECT_NE(release_ended, '!') << "the third probe's child read nothing: it ended as '" << third.ended << "' and wrote: " << third.said;
+        // A probe that failed, however it failed, is a FAILURE of this test: no skip is said behind it -- CTest reads a
+        // skip's words before the exit code, and would report the failure as Skipped (review 16, d2; mutant U213).
+        if (::testing::Test::HasFailure())
+            return;
         ::testing::Test::RecordProperty("debug_unit_checks", std::string(1, checks));
         ::testing::Test::RecordProperty("release_unit_constructor_is_its_own", std::string(1, release_made));
         ::testing::Test::RecordProperty("release_unit_destructor_is_its_own", std::string(1, release_ended));
         if (checks != 's') {
-            GTEST_SKIP() << "NOT THE PROGRAM THIS TEST NAMES: a builder the unit compiled without NDEBUG made and fed across a pass "
-                            "was not stopped -- its constructor or its operator<< is not the checking one in this link";
+            GTEST_SKIP() << "NOT THE PROGRAM THIS TEST NAMES: a builder the unit compiled without NDEBUG made, held across a pass and "
+                            "fed by that unit, was not stopped by the builder's check";
         }
         if (release_made != 'r') {
-            GTEST_SKIP() << "NOT THE PROGRAM THIS TEST NAMES: a builder the unit compiled with NDEBUG made was checked -- this "
-                            "toolchain kept that unit's constructor out of line, and the linker gave it the other unit's";
+            GTEST_SKIP() << "NOT THE PROGRAM THIS TEST NAMES: a builder the unit compiled with NDEBUG made, held across a pass and fed "
+                            "by the other unit, was stopped by the builder's check";
         }
         if (release_ended != 'r') {
-            GTEST_SKIP() << "NOT THE PROGRAM THIS TEST NAMES: a builder the unit compiled with NDEBUG ended left no entry -- this "
-                            "toolchain kept that unit's destructor out of line, and the linker gave it the other unit's";
+            GTEST_SKIP() << "NOT THE PROGRAM THIS TEST NAMES: after sixteen builders the unit compiled with NDEBUG ended, a "
+                            "seventeenth the other unit made, held across a pass and fed, was stopped by the builder's check";
         }
     }
     EXPECT_EXIT(a_release_made_builder_where_a_debug_made_one_was_ended_by_the_release_unit(), ::testing::ExitedWithCode(kRanToTheEnd), "")

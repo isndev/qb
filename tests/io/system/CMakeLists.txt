@@ -80,6 +80,41 @@ qb_add_test(MODULE qb-io TIER system NAME datagram-expression SOURCES udp/datagr
 qb_add_test(MODULE qb-io TIER system NAME datagram-loop       SOURCES udp/datagram-own-errors.cpp DEFINES QB_DATAGRAM_CASES=3 DEPENDS ${PROJECT_NAME} REQUIRES network)
 # Huly QB-1284, round 15: every spelling the texts give for a datagram object's publish() compiles in the classes they name -- a BUILD witness.
 qb_add_test(MODULE qb-io TIER system NAME datagram-spellings SOURCES udp/datagram-spellings.cpp DEPENDS ${PROJECT_NAME} REQUIRES network)
+# Huly QB-1284, round 18 (review 16, m1): the async headers and what a datagram object's publish(data, x) takes for a
+# count, compiled in the DIALECTS that lack a character type -- `char8_t` is no keyword under -fno-char8_t (g++, clang,
+# Apple clang) and /Zc:char8_t- (cl, clang-cl), and `wchar_t` is `unsigned short` under MSVC's /Zc:wchar_t-. In the
+# default dialect of every tree the guarded `reads_as_a_character` and the unguarded one are the same tokens: without
+# these units no suite and no lane reads either guard. Each is an OBJECT library of udp/dialects/{io-alone,dialects}.cpp
+# -- compile only: nothing links it, nothing runs it, and it is no test of CTest's --, built with the tests in every
+# tree (a target of ALL), with the tests' own warnings. A unit is told its dialect (QB_TEST_DIALECT_*) and does not
+# compile in another: a switch that did nothing is no witness. The switch is asked of the compiler first, at qb's
+# language level; a compiler that refuses one builds that unit in NO dialect, and the configure SAYS so.
+if (TARGET qb-io-test-system-datagram-spellings)
+    function(_qb_io_dialect_witness name flag accepted definition)
+        set(CMAKE_CXX_STANDARD ${QB_CXX_STANDARD}) # the probe at qb's language level (CMP0067), as qb_check_cpp_features()
+        set(CMAKE_CXX_STANDARD_REQUIRED ON)
+        check_cxx_compiler_flag("${flag}" ${accepted})
+        if (NOT ${accepted})
+            qb_warning_message("${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION} refuses ${flag}: ${name} is NOT built -- nothing in this tree compiles the async headers in that dialect (Huly QB-1284)")
+            return()
+        endif ()
+        add_library(${name} OBJECT udp/dialects/io-alone.cpp udp/dialects/dialects.cpp)
+        _qb_apply_target_properties(${name})
+        _qb_link_openssl_first(${name})
+        _qb_apply_dependencies(${name} "${PROJECT_NAME}")
+        target_compile_options(${name} PRIVATE ${flag})
+        target_compile_definitions(${name} PRIVATE ${definition})
+        set_target_properties(${name} PROPERTIES FOLDER "Tests/qb-io/system")
+        qb_apply_test_werror(${name})
+        qb_status_message("Dialect witness ${name}: the async headers are compiled with ${flag}")
+    endfunction()
+    if (MSVC)
+        _qb_io_dialect_witness(qb-io-test-dialect-no-char8-t "/Zc:char8_t-" QB_TEST_CXX_TAKES_ZC_CHAR8_T_OFF QB_TEST_DIALECT_NO_CHAR8_T)
+        _qb_io_dialect_witness(qb-io-test-dialect-no-wchar-t "/Zc:wchar_t-" QB_TEST_CXX_TAKES_ZC_WCHAR_T_OFF QB_TEST_DIALECT_NO_WCHAR_T)
+    else ()
+        _qb_io_dialect_witness(qb-io-test-dialect-no-char8-t "-fno-char8_t" QB_TEST_CXX_TAKES_FNO_CHAR8_T QB_TEST_DIALECT_NO_CHAR8_T)
+    endif ()
+endif ()
 # Huly QB-1284, rounds 16 and 17: ONE binary whose translation units DISAGREE on NDEBUG -- a datagram builder is checked against its own pass or not at all, whichever unit's members the linker kept. Two of its units say their own mode, whatever the tree's: debug-unit.cpp undefines NDEBUG before its first header (its members of the builder keep and check a pass), release-unit.cpp defines it -- and must be OPTIMIZED, so that its constructor and its destructor are inlined: the options below, where the tree's mode has none (MSVC's Debug configuration cannot optimize one source -- /RTC1 refuses /O2 --, and the test skips there). The order of SOURCES is the link's: the Debug unit first, so that what the Release unit left out of line is the Debug unit's. The test's probes read what the toolchain made of the two, and it SKIPS, with the reason, where that is not the program it names.
 qb_add_test(MODULE qb-io TIER system NAME datagram-mixed-ndebug SOURCES udp/mixed-ndebug/debug-unit.cpp udp/mixed-ndebug/release-unit.cpp udp/datagram-mixed-ndebug.cpp DEPENDS ${PROJECT_NAME} REQUIRES network)
 if (TARGET qb-io-test-system-datagram-mixed-ndebug)
@@ -89,8 +124,20 @@ if (TARGET qb-io-test-system-datagram-mixed-ndebug)
     endif ()
     if (CMAKE_CXX_COMPILER_ID MATCHES "Clang")
         # clang's [[gnu::flatten]] does not reach the builder's constructor through publish() (clang 19 and clang-cl
-        # 22: the test skipped); its inliner, asked for more on this one unit, does.
-        list(APPEND _qb_release_unit_options -mllvm -inline-threshold=100000)
+        # 22: the test skipped); its inliner, asked for more on this one unit, does. An `-mllvm` option is LLVM's own,
+        # no interface: clang ends on one it does not know. So it is asked of the compiler first (round 18; review 16,
+        # d2): a clang that no longer takes it builds the unit as the tree builds it, and the test's probes say what
+        # that gave -- it skips, saying so --, where the option given unasked stopped the build of the whole suite.
+        set(_qb_release_unit_inliner -mllvm -inline-threshold=100000)
+        string(REPLACE ";" " " _qb_release_unit_inliner_flag "${_qb_release_unit_inliner}")
+        check_cxx_compiler_flag("${_qb_release_unit_inliner_flag}" QB_TEST_CXX_TAKES_MLLVM_INLINE_THRESHOLD)
+        if (QB_TEST_CXX_TAKES_MLLVM_INLINE_THRESHOLD)
+            list(APPEND _qb_release_unit_options ${_qb_release_unit_inliner})
+        else ()
+            qb_status_message("datagram-mixed-ndebug: ${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION} refuses `${_qb_release_unit_inliner_flag}`: its Release unit is built as the tree builds it")
+        endif ()
+        unset(_qb_release_unit_inliner)
+        unset(_qb_release_unit_inliner_flag)
     endif ()
     if (_qb_release_unit_options)
         set_source_files_properties(udp/mixed-ndebug/release-unit.cpp PROPERTIES COMPILE_OPTIONS "${_qb_release_unit_options}")

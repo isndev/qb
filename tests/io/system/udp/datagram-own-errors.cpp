@@ -60,7 +60,9 @@
  *   - and an operand whose PUT touched the object it was put into -- a publish to it, another destination -- had the
  *     record's sizes written where no record was (3.3 and before the same): a build without NDEBUG now stops there, and
  *     the texts say what a put must not do -- at the touch itself (round 17: a raw `out()` append from the put, and a
- *     touch that a throw followed, passed the assert round 16 made once the put had returned).
+ *     touch that a throw followed, passed the assert round 16 made once the put had returned; round 18: so did a CUT
+ *     -- a put that fed its own builder once the object had ended, or its queue stood at the cap --, and a read from
+ *     a put that delivers nothing is no touch).
  *
  * Each case is red on the tree before the fix, at its own assertion, or held by a mutant of the fix -- on the platforms
  * its comment names: a connected socket's empty destination is Linux's and macOS's (both measured -- Winsock sent it
@@ -596,9 +598,10 @@ enum class put_touch {
     write,                 ///< `write()`
     another_destination,   ///< `setDestination()` to another destination
     close,                 ///< `close()`
-    read,                  ///< a `read()` that delivers a datagram
+    read,                  ///< a `read()`: a touch when it DELIVERS a datagram, none when it delivers nothing (round 18)
     empties_the_queue,     ///< the queue emptied through the BASE type, which no member of the transport sees
     nothing_of_it,         ///< the same destination set again, and a `publish_to()` the transport refuses
+    refused_append,        ///< a raw `out()` append the transport refuses, past `MaxDatagramSize`: its own guard cuts (round 18)
 };
 
 /// An operand whose put touches `transport` as `how` says, then writes "x".
@@ -607,6 +610,22 @@ struct TouchesFromItsPut {
     OutputOnly             *object; ///< the async object over it, for `put_touch::expression` alone
     qb::io::endpoint        to;
     put_touch               how;
+    int                    *answer = nullptr; ///< where a put that reads leaves what its `read()` answered
+};
+
+/// What a publish to a write-only object returns: the builder of ONE datagram.
+using writer_builder = decltype(std::declval<qb::io::async::output<OutputOnly> &>().publish());
+
+/// An operand whose put FEEDS THE BUILDER IT IS BEING PUT INTO -- a publish to its own object, which a put must not
+/// make -- once that builder's admission can only refuse (round 18; review 16, d1): the object ended (`disconnect()`),
+/// or its queue set at the write-buffer cap. No append is reached: the admission's refusal CUTS the datagram -- the
+/// record the append that runs this put is half-way through. Then the put writes "z" where that record was and, when
+/// asked, throws, so that no line after the put is reached.
+struct FeedsTheBuilderItIsPutInto {
+    OutputOnly     *object;
+    writer_builder *builder;
+    bool            at_the_cap;  ///< the admission refuses for the write-buffer cap; otherwise for an object that ends
+    bool            then_throws; ///< the put throws once it has written
 };
 
 /// An operand whose put appends `inner` to ANOTHER transport, through that one's raw `out()`, then writes "x": two
@@ -650,9 +669,12 @@ pipe<char>::put<datagram_own_errors_test::TouchesFromItsPut>(const datagram_own_
         case put_touch::close:
             transport.close();
             break;
-        case put_touch::read:
-            static_cast<void>(transport.read());
+        case put_touch::read: {
+            const int answer = transport.read();
+            if (operand.answer != nullptr)
+                *operand.answer = answer;
             break;
+        }
         case put_touch::empties_the_queue:
             static_cast<qb::io::stream<qb::io::udp::socket> &>(transport).out().reset();
             break;
@@ -662,8 +684,27 @@ pipe<char>::put<datagram_own_errors_test::TouchesFromItsPut>(const datagram_own_
             static_cast<void>(transport.publish_to(operand.to, too_long.data(), too_long.size())); // refused: nothing queued, no seal
             break;
         }
+        case put_touch::refused_append: {
+            static const std::string too_long(qb::io::udp::socket::MaxDatagramSize + 1u, 'q');
+            transport.out() << too_long; // refused: that transport's own guard cuts its datagram, inside this put
+            break;
+        }
     }
     return put(std::string_view("x"));
+}
+
+template <>
+pipe<char> &
+pipe<char>::put<datagram_own_errors_test::FeedsTheBuilderItIsPutInto>(const datagram_own_errors_test::FeedsTheBuilderItIsPutInto &operand) {
+    if (operand.at_the_cap)
+        operand.object->set_max_write_buffer_size(1); // the record this put is written into is past it already
+    else
+        operand.object->disconnect();
+    *operand.builder << std::string_view("y"); // refused by the builder's admission, which cuts the datagram
+    put(std::string_view("z"));
+    if (operand.then_throws)
+        throw std::runtime_error("the put threw after its builder's admission cut the datagram");
+    return *this;
 }
 
 template <>
@@ -2618,10 +2659,25 @@ a_put_whose_nested_put_touches_the_first_object(OutputOnly &writer, qb::io::tran
     writer << PutsIntoAnother{&other, PublishesFromItsPut{&writer, loopback_of(peer)}};
 }
 
+/// Review 16, d1: the touch round 17 named nowhere -- a CUT. `auto &&d = writer.publish(); d << operand;`, whose put
+/// feeds `d` itself once `d`'s admission can only refuse (the object ended, or its queue set at the cap): no append's
+/// entry is reached, the admission's `refuse()` cuts the datagram -- the record the append that runs the put released
+/// the padding of, and will write the sizes of. Round 17 stopped that only once the put had returned, with the words
+/// kept for a queue emptied through the base type, and not at all when the put then threw: the record was gone, "z"
+/// stayed queued where no record described it. A build without NDEBUG now stops the program AT the cut (mutant U211,
+/// that assert gone). Never run in a release build. `writer` is started, its destination `peer`.
+inline void
+a_put_that_feeds_the_builder_it_is_put_into(OutputOnly &writer, bool at_the_cap, bool then_throws) {
+    auto &&datagram = static_cast<qb::io::async::output<OutputOnly> &>(writer).publish();
+    datagram << FeedsTheBuilderItIsPutInto{&writer, &datagram, at_the_cap, then_throws};
+}
+
 /// The other polarity, in every build: a put may touch ANOTHER transport in each of those ways -- a raw append to it, a
 /// `write()` of it, another destination for it -- and its own expression's datagram is whole each time; and what
 /// touches NOTHING of its own transport is no touch: the destination it has set again, a `publish_to()` the transport
 /// refuses (mutant U210, a touch that asks whether ANY put runs: the first expression stops a build without NDEBUG).
+/// And a CUT made inside a put is another transport's (round 18): a raw append to `other` that `other` refuses -- its
+/// own guard cuts its datagram while the writer's put still runs -- stops nothing, and both queues are what they were.
 /// `other` sends its "y" from inside the second put, before any pass of the loop: it arrives first. `writer` is
 /// started, its destination `peer`.
 inline void
@@ -2637,8 +2693,42 @@ a_put_may_touch_another_transport_and_nothing_of_its_own(OutputOnly &writer, qb:
     EXPECT_EQ(other.pendingWrite(), 0u) << "the put's write() of the other transport sent nothing";
     writer << std::string_view("c") << TouchesFromItsPut{&other, nullptr, loopback_of(elsewhere), put_touch::another_destination};
     writer << std::string_view("d") << TouchesFromItsPut{&writer, nullptr, loopback_of(peer), put_touch::nothing_of_it};
-    EXPECT_EQ(writer.pendingWrite(), 4u * queued_size_of(2)) << "an expression whose put touched another transport is not one datagram";
-    drains_to(writer, peer, {"y", "ax", "bx", "cx", "dx"}, "expressions whose puts touched another transport, or nothing of their own");
+    writer << std::string_view("e") << TouchesFromItsPut{&other, nullptr, loopback_of(peer), put_touch::refused_append};
+    EXPECT_EQ(other.pendingWrite(), 0u) << "the append the other transport refused inside the put left something of its datagram";
+    EXPECT_EQ(writer.pendingWrite(), 5u * queued_size_of(2)) << "an expression whose put touched another transport is not one datagram";
+    drains_to(writer, peer, {"y", "ax", "bx", "cx", "dx", "ex"}, "expressions whose puts touched another transport, or nothing of their own");
+    EXPECT_EQ(writer.dropped_writes(), 0u);
+    EXPECT_EQ(writer.disconnected_events, 0u);
+}
+
+/// Review 16, d4: a `read()` of its OWN transport from a put is a touch only when it DELIVERS a datagram -- the texts
+/// say "no read" for short, the assert is the delivery's. A read that would block, and one whose datagram is taken off
+/// the socket and dropped -- longer than what the read may keep --, seal nothing and move neither the source nor the
+/// destination: each expression is its one datagram, in every build (mutant U212, the assert at `read()`'s entry: the
+/// first expression stops a build without NDEBUG). `writer` is started, its destination `peer`.
+inline void
+a_read_from_a_put_that_delivers_nothing_is_no_touch(OutputOnly &writer, qb::io::transport::udp &peer) {
+    // the writer sends one datagram first: its socket takes a port, and a read of it has something to wait for
+    writer << std::string_view("hello");
+    drains_to(writer, peer, {"hello"}, "the datagram that gives the writer's socket its port");
+    const qb::io::endpoint writer_at = peer.getSource();
+    int                    answer    = 0;
+    writer << std::string_view("a") << TouchesFromItsPut{&writer, nullptr, loopback_of(peer), put_touch::read, &answer};
+    EXPECT_LT(answer, 0) << "nothing waits on the writer's socket: its read must answer that it would block";
+    EXPECT_NE(answer, qb::io::ErrDatagramDropped);
+    EXPECT_EQ(writer.dropped_reads(), 0u);
+    EXPECT_EQ(writer.pendingWrite(), queued_size_of(2)) << "an expression whose put made a read that would block is not one datagram";
+    // a datagram waits now, and the read has no room for it: taken off the socket, dropped, counted -- not delivered
+    ASSERT_EQ(peer.transport().write("r", 1, writer_at), 1);
+    ASSERT_GT(qb::io::socket::handle_read_ready(writer.transport().native_handle(), 2000ms), 0) << "no datagram waits on the writer";
+    writer.set_max_read_buffer_size(0);
+    answer = 0;
+    writer << std::string_view("b") << TouchesFromItsPut{&writer, nullptr, loopback_of(peer), put_touch::read, &answer};
+    EXPECT_EQ(answer, qb::io::ErrDatagramDropped) << "the put's read did not drop the datagram it had no room for";
+    EXPECT_EQ(writer.dropped_reads(), 1u);
+    EXPECT_EQ(writer.pendingWrite(), 2u * queued_size_of(2))
+        << "an expression whose put made a read that dropped a datagram is not one datagram";
+    drains_to(writer, peer, {"ax", "bx"}, "expressions whose puts read their own transport and were delivered nothing");
     EXPECT_EQ(writer.dropped_writes(), 0u);
     EXPECT_EQ(writer.disconnected_events, 0u);
 }
@@ -6937,8 +7027,37 @@ TEST(UdpDatagramOwnErrorsDeathTest, AnOperandsPutIsStoppedWhereItTouchesItsOwnOb
         EXPECT_DEATH(on_a_write_only_object(a_put_whose_nested_put_touches_the_first_object),
                      "put touched the transport it is put into: a publish_to");
     }
+    // Review 16, d1 (round 18): a put that feeds the builder it is put into, once that builder's admission refuses,
+    // has its datagram CUT under it -- a touch round 17 named nowhere. With a throw behind it, "threw an exception" on
+    // round 17 (no line after the put was reached); without, death after the put, with the words kept for a queue
+    // emptied through the base type. Each dies AT the cut now (mutant U211).
+    struct fed_t {
+        bool        at_the_cap, then_throws;
+        char const *what;
+    };
+    static constexpr fed_t feeds[] = {
+        {false, true, "a put that ends its object, feeds its own builder, then throws"},
+        {true, true, "a put that sets its queue at the cap, feeds its own builder, then throws"},
+        {false, false, "a put that ends its object and feeds its own builder"},
+        {true, false, "a put that sets its queue at the cap and feeds its own builder"},
+    };
+    for (const auto &fed : feeds) {
+        SCOPED_TRACE(fed.what);
+        EXPECT_DEATH(on_a_write_only_object([&](OutputOnly &writer, qb::io::transport::udp &) {
+                         a_put_that_feeds_the_builder_it_is_put_into(writer, fed.at_the_cap, fed.then_throws);
+                     }),
+                     "put touched the transport it is put into: a cut by its async object");
+    }
 #endif
     on_a_write_only_object(a_put_may_touch_another_transport_and_nothing_of_its_own);
+}
+
+// d4 (round 18; review 16): the texts say "no read" from a put; what is asserted is a read that DELIVERS. One that
+// delivers nothing -- a would-block, a datagram dropped and counted -- touches nothing of the datagram: a pin in every
+// build, each expression its one datagram (mutant U212, the assert moved to `read()`'s entry: a build without NDEBUG
+// stops at the first).
+TEST(UdpDatagramOwnErrors, AReadFromAnOperandsPutThatDeliversNothingIsNoTouch) {
+    on_a_write_only_object(a_read_from_a_put_that_delivers_nothing_is_no_touch);
 }
 
 // m2: on an object that reads, the destination after a suspension is the sender of the LAST datagram read -- every read

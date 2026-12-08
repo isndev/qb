@@ -474,24 +474,28 @@ concept answers_what_it_took = requires(T &component, char octet) {
 /// An integral type that is read as a character or a truth value, never as a number: `bool`, `char` and the wide and
 /// Unicode character types. Not `signed char` nor `unsigned char`, which are `int8_t` and `uint8_t`.
 ///
-/// Two of its arms name a type that a dialect may not have, and each is guarded for that (Huly QB-1284, round 17):
-///  - `char8_t` is a keyword only where `__cpp_char8_t` is defined. Under `-fno-char8_t` (g++, clang) and
-///    `/Zc:char8_t-` (cl, clang-cl) -- C++20 switches a code base that passes `u8""` literals as `char const *` builds
-///    with -- the name is not declared, and round 16, which named it here unguarded, stopped every translation unit
-///    that includes an async header from compiling there, a datagram in it or not.
+/// Two of its arms name a type that a dialect may not have, and each is guarded for that (Huly QB-1284, rounds 17 and
+/// 18); a build of the tests compiles them in each of those dialects its compiler has a switch for
+/// (tests/io/system/udp/dialects):
+///  - `char8_t` is a keyword only where `__cpp_char8_t` is defined -- the standard's feature-test macro: the name
+///    cannot be written where it is none. Under `-fno-char8_t` (g++, clang) and `/Zc:char8_t-` (cl, clang-cl) -- C++20
+///    switches a code base that passes `u8""` literals as `char const *` builds with -- the name is not declared, and
+///    round 16, which named it here unguarded, stopped every translation unit that includes an async header from
+///    compiling there, a datagram in it or not.
 ///  - `wchar_t` is a type of its own everywhere but under MSVC's `/Zc:wchar_t-`, where it is a typedef of `unsigned
-///    short` and `_NATIVE_WCHAR_T_DEFINED` is not defined: named there, the arm read `std::uint16_t` -- a count -- as
-///    a character, and `publish(data, std::uint16_t{n})` was two operands, the text and the count's digits, where
-///    every other dialect refuses it.
+///    short`: named there unguarded, the arm read `std::uint16_t` -- a count -- as a character, and `publish(data,
+///    std::uint16_t{n})` was two operands, the text and the count's digits, where every other dialect refuses it. The
+///    arm asks the TYPE, and no macro (round 18): it answers as round 17's `_MSC_VER` / `_NATIVE_WCHAR_T_DEFINED` did
+///    on cl and clang-cl in each dialect, and rightly where those macros do not tell -- clang targeting MSVC without
+///    its Microsoft extensions (`-fno-ms-extensions`) defines `_MSC_VER` and not `_NATIVE_WCHAR_T_DEFINED`, and
+///    `wchar_t` is a type of its own there.
 template <typename T>
-concept reads_as_a_character = std::is_same_v<T, bool> || std::is_same_v<T, char>
-#if !defined(_MSC_VER) || defined(_NATIVE_WCHAR_T_DEFINED)
-                               || std::is_same_v<T, wchar_t>
-#endif
+concept reads_as_a_character =
+    std::is_same_v<T, bool> || std::is_same_v<T, char> || (!std::is_same_v<wchar_t, unsigned short> && std::is_same_v<T, wchar_t>)
 #ifdef __cpp_char8_t
-                               || std::is_same_v<T, char8_t>
+    || std::is_same_v<T, char8_t>
 #endif
-                               || std::is_same_v<T, char16_t> || std::is_same_v<T, char32_t>;
+    || std::is_same_v<T, char16_t> || std::is_same_v<T, char32_t>;
 
 /// What a count of octets may be passed as: an integer that is no character type nor `bool`, or an unscoped
 /// enumeration. A character is none (Huly QB-1284, round 16): `publish("PONG", Protocol::end)` -- the end byte of qb's
@@ -571,7 +575,8 @@ cut_datagram_under_construction(Component &component) noexcept {
  *     append, no `publish_to()`, no other destination, no `write()`, no read, no `close()` (`transport::udp`'s doc:
  *     the record is half-written while the put runs). A build without NDEBUG asserts it WHERE the touch is made
  *     (round 17: round 16 asserted once the put had returned, and saw neither a raw append nor a touch that a throw
- *     followed); in a release build it is undefined.
+ *     followed; round 18: nor a put that feeds this very builder once its admission refuses -- the refusal CUTS the
+ *     datagram under the put, and the transport stops it there); in a release build it is undefined.
  *   - A publish EXPRESSION must not contain a `co_await`, nor an operand that runs the loop (a nested `run()`,
  *     qbm-redis's `Redis::await()`), and a builder held by name must not be held across either: the builder lives
  *     across the suspension, and the datagram MAY be split there -- a write pass or a read the loop makes seals it,

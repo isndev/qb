@@ -26,7 +26,8 @@
  * the same line. They are two operands again; `signed char` and `unsigned char` -- `int8_t`, `uint8_t` -- stay counts.
  * `char8_t` and `wchar_t` are read as characters only where the dialect HAS them as types (round 17; review 15, m1):
  * under `-fno-char8_t` / `/Zc:char8_t-` the first is no keyword, and under MSVC's `/Zc:wchar_t-` the second is
- * `unsigned short` -- `std::uint16_t`, a count, refused in every dialect.
+ * `unsigned short` -- `std::uint16_t`, a count, refused in every dialect. Those dialects are compiled with every tree
+ * by the units of udp/dialects (round 18; review 16, m1): this file is the default dialect's.
  *
  * This file is a BUILD witness first: on the tree before round 15 it does not compile (the ambiguous lookups, at the
  * lines of the classes' members), without the refusal its `static_assert`s fail, and on round 15 the lines that pass a
@@ -54,6 +55,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -299,12 +301,9 @@ static_assert(publishes<Server, char const (&)[4], bool>);         // publish("o
 static_assert(publishes<Server, char *, char>);                    // a buffer and a character
 // The other character types read as none either -- where the dialect has them as TYPES (round 17; review 15, m1):
 // `wchar_t` is `unsigned short` under MSVC's `/Zc:wchar_t-`, a count (refused above as `std::uint16_t`), and `char8_t`
-// is no keyword under `-fno-char8_t` / `/Zc:char8_t-`.
-#if !defined(_MSC_VER) || defined(_NATIVE_WCHAR_T_DEFINED)
-static_assert(publishes<Server, char const *, wchar_t>);
-#else
-static_assert(!publishes<Server, char const *, wchar_t>);
-#endif
+// is no keyword under `-fno-char8_t` / `/Zc:char8_t-`. This binary is built in the tree's dialect alone; the same
+// assertions are compiled in the other dialects by udp/dialects/dialects.cpp, with every tree (round 18).
+static_assert(publishes<Server, char const *, wchar_t> == !std::is_same_v<wchar_t, unsigned short>);
 #ifdef __cpp_char8_t
 static_assert(publishes<Server, char const *, char8_t>);
 #endif
