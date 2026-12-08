@@ -2701,11 +2701,12 @@ a_put_may_touch_another_transport_and_nothing_of_its_own(OutputOnly &writer, qb:
     EXPECT_EQ(writer.disconnected_events, 0u);
 }
 
-/// Review 16, d4: a `read()` of its OWN transport from a put is a touch only when it DELIVERS a datagram -- the texts
-/// say "no read" for short, the assert is the delivery's. A read that would block, and one whose datagram is taken off
-/// the socket and dropped -- longer than what the read may keep --, seal nothing and move neither the source nor the
-/// destination: each expression is its one datagram, in every build (mutant U212, the assert at `read()`'s entry: the
-/// first expression stops a build without NDEBUG). `writer` is started, its destination `peer`.
+/// Review 16, d4: the contract forbids a put every `read()` of its OWN transport -- a put cannot know whether its read
+/// will deliver --; the assert stops the read that DELIVERS a datagram, and one that delivers nothing touches nothing
+/// (review 17, d3). A read that would block, and one whose datagram is taken off the socket and dropped -- longer than
+/// what the read may keep --, seal nothing and move neither the source nor the destination: each expression is its one
+/// datagram, in every build (mutant U212, the assert at `read()`'s entry: the first expression stops a build without
+/// NDEBUG). `writer` is started, its destination `peer`.
 inline void
 a_read_from_a_put_that_delivers_nothing_is_no_touch(OutputOnly &writer, qb::io::transport::udp &peer) {
     // the writer sends one datagram first: its socket takes a port, and a read of it has something to wait for

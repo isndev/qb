@@ -88,14 +88,27 @@ qb_add_test(MODULE qb-io TIER system NAME datagram-spellings SOURCES udp/datagra
 # -- compile only: nothing links it, nothing runs it, and it is no test of CTest's --, built with the tests in every
 # tree (a target of ALL), with the tests' own warnings. A unit is told its dialect (QB_TEST_DIALECT_*) and does not
 # compile in another: a switch that did nothing is no witness. The switch is asked of the compiler first, at qb's
-# language level; a compiler that refuses one builds that unit in NO dialect, and the configure SAYS so.
+# language level. Every compiler qb names takes its switches -- g++, clang and clang-cl, Apple clang, cl
+# (`CMAKE_CXX_COMPILER_ID` GNU, Clang, AppleClang, MSVC) --, so a refusal there is a regression of the toolchain or of
+# the check, and FAILS the configure: as a warning it left the lane with the witness gone and nothing red, since no lane
+# reads a configure's warnings (round 19; review 17, d1). Any other compiler builds that unit in NO dialect, and the
+# configure says so. The answer is CACHED (QB_TEST_CXX_TAKES_*), as every check of a configure is, and CMake does not
+# see a compiler changed in place: the id and the version it prints are those it identified, and a tree keeps the
+# answers of that compiler until a fresh configure (`cmake --fresh`) asks again. A stale answer is never silent: a
+# switch the compiler no longer takes stops the build of its unit (its own refusal, or dialect.h where it ignores the
+# switch), and a refusal cached for a compiler qb names stops the configure, saying how to ask again.
 if (TARGET qb-io-test-system-datagram-spellings)
+    set(_qb_io_dialect_compilers GNU Clang AppleClang MSVC)
     function(_qb_io_dialect_witness name flag accepted definition)
         set(CMAKE_CXX_STANDARD ${QB_CXX_STANDARD}) # the probe at qb's language level (CMP0067), as qb_check_cpp_features()
         set(CMAKE_CXX_STANDARD_REQUIRED ON)
         check_cxx_compiler_flag("${flag}" ${accepted})
         if (NOT ${accepted})
-            qb_warning_message("${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION} refuses ${flag}: ${name} is NOT built -- nothing in this tree compiles the async headers in that dialect (Huly QB-1284)")
+            set(_refused "${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION} refuses ${flag} (the answer cached as ${accepted}: a fresh configure, `cmake --fresh`, asks again)")
+            if (CMAKE_CXX_COMPILER_ID IN_LIST _qb_io_dialect_compilers)
+                qb_error_message("${_refused}: a compiler qb names takes it, and ${name}, which compiles the async headers in that dialect, would be left out of the tests' build (Huly QB-1284)")
+            endif ()
+            qb_warning_message("${_refused}: ${name} is NOT built -- nothing in this tree compiles the async headers in that dialect (Huly QB-1284)")
             return()
         endif ()
         add_library(${name} OBJECT udp/dialects/io-alone.cpp udp/dialects/dialects.cpp)
@@ -114,6 +127,7 @@ if (TARGET qb-io-test-system-datagram-spellings)
     else ()
         _qb_io_dialect_witness(qb-io-test-dialect-no-char8-t "-fno-char8_t" QB_TEST_CXX_TAKES_FNO_CHAR8_T QB_TEST_DIALECT_NO_CHAR8_T)
     endif ()
+    unset(_qb_io_dialect_compilers)
 endif ()
 # Huly QB-1284, rounds 16 and 17: ONE binary whose translation units DISAGREE on NDEBUG -- a datagram builder is checked against its own pass or not at all, whichever unit's members the linker kept. Two of its units say their own mode, whatever the tree's: debug-unit.cpp undefines NDEBUG before its first header (its members of the builder keep and check a pass), release-unit.cpp defines it -- and must be OPTIMIZED, so that its constructor and its destructor are inlined: the options below, where the tree's mode has none (MSVC's Debug configuration cannot optimize one source -- /RTC1 refuses /O2 --, and the test skips there). The order of SOURCES is the link's: the Debug unit first, so that what the Release unit left out of line is the Debug unit's. The test's probes read what the toolchain made of the two, and it SKIPS, with the reason, where that is not the program it names.
 qb_add_test(MODULE qb-io TIER system NAME datagram-mixed-ndebug SOURCES udp/mixed-ndebug/debug-unit.cpp udp/mixed-ndebug/release-unit.cpp udp/datagram-mixed-ndebug.cpp DEPENDS ${PROJECT_NAME} REQUIRES network)
@@ -126,8 +140,11 @@ if (TARGET qb-io-test-system-datagram-mixed-ndebug)
         # clang's [[gnu::flatten]] does not reach the builder's constructor through publish() (clang 19 and clang-cl
         # 22: the test skipped); its inliner, asked for more on this one unit, does. An `-mllvm` option is LLVM's own,
         # no interface: clang ends on one it does not know. So it is asked of the compiler first (round 18; review 16,
-        # d2): a clang that no longer takes it builds the unit as the tree builds it, and the test's probes say what
-        # that gave -- it skips, saying so --, where the option given unasked stopped the build of the whole suite.
+        # d2): a clang that does not take it builds the unit as the tree builds it, and the test's probes say what that
+        # gave -- it skips, saying so --, where the option given unasked stopped the build of the whole suite. The
+        # answer is cached as the dialect switches' is (above): in a tree whose clang took it, a clang changed in place
+        # for one that does not is given it all the same -- the build of this unit stops, the compiler naming it --
+        # until a fresh configure asks again (round 19; review 17, d1).
         set(_qb_release_unit_inliner -mllvm -inline-threshold=100000)
         string(REPLACE ";" " " _qb_release_unit_inliner_flag "${_qb_release_unit_inliner}")
         check_cxx_compiler_flag("${_qb_release_unit_inliner_flag}" QB_TEST_CXX_TAKES_MLLVM_INLINE_THRESHOLD)

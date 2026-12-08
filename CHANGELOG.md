@@ -386,7 +386,13 @@ policy.
   convention or a macro, `void (__cdecl *hook)(int);`, `void (WINAPI *hook)(DWORD);`, `int (DEP_UNUSED *p);` -- was
   read as a function's parameter list; it is a declarator where it stands directly behind the declaration's type,
   and a parameter list behind a name (`void RESET(Event *other);`) or behind the class's own name, as its
-  constructor's. Three shapes that still passed are refused: a
+  constructor's. A pointer to member's operator is its class's qualified NAME before the `*` (`Event::*`,
+  `A::B::*`, `T<int, long>::*`), behind a calling convention or a macro too: a parameter's type words before that
+  name no longer make a data member of a member function or a constructor whose parameter is a pointer to member
+  (`void visit(int Event::*field) const;`, `Event(int Event::*f);` -- qbm-pgsql's error class defines one, read with
+  the member behind its body as one declaration), and a pointer to member of a template-id of two arguments or
+  behind an attribute (`void (__attribute__((cdecl)) Event::*pm)(int);`), which passed, is refused. Three shapes that
+  still passed are refused: a
   macro such a conditional defines that CARRIES the declaration -- `#define QB_ID_DECL using id_type = std::uint16_t`,
   an alias or a type's definition in its replacement, refused at the `#define` and, for a macro that carries one
   through a derived macro, where it is expanded outside class scope --; an alias behind an attribute or a macro that
@@ -1373,7 +1379,9 @@ policy.
   pairs refused and accepted, as `static_assert`s --, whose pairs are compiled again with every build in the dialects
   that lack a character type (`tests/io/system/udp/dialects`: two units compile-only, an OBJECT library a dialect,
   under `-fno-char8_t` on g++ and clang, under `/Zc:char8_t-` and `/Zc:wchar_t-` on cl and clang-cl -- the switch asked
-  of the compiler first, and a compiler that refuses one named at configure time); one in `datagram-mixed-ndebug`, a
+  of the compiler first: a refusal by one of those compilers, or Apple clang, fails the configure, where a warning that
+  no lane reads left the lane green without its witness; any other compiler is named at configure time); one in
+  `datagram-mixed-ndebug`, a
   binary two of whose units are
   compiled in a mode of their own, one without NDEBUG and one with it, whatever the tree's (each says it in its
   source, before its first header): a builder the Release unit makes where a builder the Debug unit made left its
