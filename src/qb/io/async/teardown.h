@@ -68,6 +68,105 @@ run_teardown_hook([[maybe_unused]] char const *hook, Run &&run) noexcept {
     }
 }
 
+/**
+ * @brief Log the exception a handler threw, from inside the `catch (...)` that contains it: rethrown here to read its
+ *        `what()`, one WARN line naming the handler and what follows (Huly QB-1283).
+ * @details Out of line and cold, so that the frame that contains the exception -- an io's read loop, its write pass --
+ *          keeps one `catch (...)` and a call. Called anywhere else, with no exception being handled, it would
+ *          terminate: only from a `catch` block.
+ * @param handler The handler's name, for the log line.
+ * @param outcome What the caller does next, for the log line.
+ */
+QB_NOINLINE QB_COLD inline void
+log_handler_exception([[maybe_unused]] char const *handler, [[maybe_unused]] char const *outcome) noexcept {
+    try {
+        throw;
+    } catch ([[maybe_unused]] std::exception const &e) {
+        QB_LOG_WARN("[qb-io] " << handler << " threw: " << e.what() << " -- contained, " << outcome);
+    } catch (...) {
+        QB_LOG_WARN("[qb-io] " << handler << " threw a non-std exception -- contained, " << outcome);
+    }
+}
+
+/**
+ * @brief End an io object whose handler threw (Huly QB-1283): the exception logged, the object disconnected with
+ *        `disconnect_reason::handler_error`. Called from the `catch (...)` that contains it.
+ * @details The handler stopped part-way: what it left of the object's state -- and of its protocol's, a switch
+ *          included -- is unknown, and a peer that can make it throw would make it throw on every message. So the
+ *          connection ends, as asyncio, Twisted and Go's net/http end one whose data handler raised or panicked, and as
+ *          qb-io ends one on a protocol error -- exactly as if the handler had called `disconnect(handler_error)` where
+ *          it threw: no further message is dispatched and nothing more is published; the frame that called the handler
+ *          finishes its own steps (a read loop ends its pass, a write pass may send part of the output queued -- what
+ *          the socket takes then -- and the rest is dropped; a notification that frame owes may still be called); the
+ *          next dispatch disposes of the object, and `on(event::disconnected&&)` reads the reason.
+ * @param io      The io base (`input<>`, `output<>`, `io<>`, `buffered_io<>`), whose `disconnect(int)` is called --
+ *                never one the derived class declares.
+ * @param handler The handler's name, for the log line.
+ * @param reason_before The reason the object had when the handler was called: 0 everywhere but a QUIC stream session
+ *                told `on(event::eos)` after its protocol ended it (protocol_error, set by qb-io). Not the handler's
+ *                own.
+ */
+template <typename Io>
+QB_NOINLINE QB_COLD void
+end_on_handler_exception(Io &io, char const *handler, int reason_before = 0) noexcept {
+    // An object that had ended before its handler threw -- the handler ended it itself, with a reason of its own --:
+    // that end, and its reason, stand, as a datagram object's does (review 3, d7). Overwritten, on(event::disconnected)
+    // read handler_error for an end the handler had chosen. The reason the object had when qb-io called the handler is
+    // not the handler's: the throw ends it with handler_error (review 4, m5). Reasons are compared, not who set them: a
+    // handler that sets the very reason qb-io had set (protocol_error, on a QUIC stream session's on(eos)) and then
+    // throws cannot be told apart, and ends with handler_error too (review 5, d7).
+    if constexpr (requires { io.disconnection_reason(); }) {
+        if (const int reason = io.disconnection_reason(); reason != 0 && reason != reason_before) {
+            log_handler_exception(handler, "the object ends: it had ended before its handler threw");
+            return;
+        }
+    }
+    log_handler_exception(handler, "the object ends (handler_error)");
+    io.disconnect(static_cast<int>(event::disconnect_reason::handler_error));
+}
+
+/**
+ * @brief What a handler's exception does to its io object (Huly QB-1283).
+ */
+enum class after_throw : bool {
+    ends,    ///< A connection: it ends with `handler_error` (`end_on_handler_exception()`).
+    goes_on, ///< An object that serves every peer through ONE socket -- a datagram object, an acceptor: logged, it goes on.
+};
+
+/**
+ * @brief Call one of an io object's notification handlers -- `on(pending_read)`, `on(eof)`, `on(pending_write)`,
+ *        `on(eos)`, a session's `on(event::timer&)` -- from inside the io's own frame, what it throws contained there
+ *        (Huly QB-1283).
+ * @details Contained here, not at the listener: the frame that calls the handler has steps of its own after it -- the
+ *          input a TLS transport holds fed again, the output drained, the watcher re-armed -- which an exception
+ *          unwinding to the listener would skip, and some of these frames are `noexcept`, where it terminated the
+ *          process. On a throw a connection ends (`end_on_handler_exception()`); an object that serves every peer -- a
+ *          datagram object, an acceptor -- which one handler must not take from all the others, goes on
+ *          (`after_throw::goes_on`).
+ * @tparam Then   What the throw does to the object.
+ * @param io      The io base, as for `end_on_handler_exception()`.
+ * @param handler The handler's name, for the log line.
+ * @param run     A lambda written inside the base's member function that calls the handler (it keeps that function's
+ *                access, as `run_teardown_hook()`'s does).
+ * @return False when the handler threw and the object is being ended, true otherwise.
+ */
+template <after_throw Then = after_throw::ends, typename Io, typename Run>
+bool
+run_session_handler([[maybe_unused]] Io &io, char const *handler, Run &&run) noexcept {
+    try {
+        std::forward<Run>(run)();
+        return true;
+    } catch (...) {
+        if constexpr (Then == after_throw::goes_on) {
+            log_handler_exception(handler, "the object goes on: it serves every peer");
+            return true;
+        } else {
+            end_on_handler_exception(io, handler);
+            return false;
+        }
+    }
+}
+
 /// The bound that says "this transport is not closed after its peer": a datagram transport, kept as it is. Only
 /// `close_bound()` makes it: an object's own linger is never read as it, however negative.
 inline constexpr qb::duration keep_descriptor{-1};

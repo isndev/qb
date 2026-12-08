@@ -6,12 +6,14 @@
 #ifndef QB_IO_ASYNC_QUIC_STREAM_H_
 #define QB_IO_ASYNC_QUIC_STREAM_H_
 
+#include <atomic>
 #include <cstdint>
 #include <cstring>
 #include <memory>
 #include <string>
 #include <string_view>
 #include <type_traits>
+#include <utility>
 #include <qb/system/allocator/pipe.h>
 #include <qb/utility/type_traits.h>
 #include "../buffered_io.h"
@@ -76,6 +78,9 @@ public:
 template <typename Derived, typename Server = void>
 class client;
 
+template <typename Derived, typename StreamSession>
+class io_handler;
+
 namespace detail {
 
 template <typename Derived>
@@ -88,11 +93,39 @@ class session_base : public qb::io::async::buffered_io<Derived> {
     std::size_t               _max_read_buffer_size  = QB_MAX_READ_BUFFER_SIZE;
     std::size_t               _max_write_buffer_size = QB_MAX_WRITE_BUFFER_SIZE;
     bool                      _open                  = false;
+    // What only the registry knows of its stream, written by the facade's io_handler (Huly QB-1283, review 6): a
+    // session the application holds past its registry's entry is told by none of its own handlers.
+    bool _stream_gone = false; ///< Its stream closed, or its connection's sessions were cleared: nothing to reset or finish
+    bool _fin_sent    = false; ///< Its stream's FIN went out: one FIN, whoever sends it, and nothing written after it
+    bool _fin_went    = false; ///< Its FIN's send returned: it left (a refused one did not) -- the stream is finished, never reset
+    // While the registry keeps it taken out (`io_handler::_taken_out`): its destruction is counted there, and the
+    // registry settles the stream it leaves after its endpoint's next drain (review 9, m-2 and m-3; review 10).
+    std::weak_ptr<std::atomic<std::size_t>> _taken_out_notice;
+
+    template <typename, typename>
+    friend class qb::io::async::quic::io_handler;
 
 public:
     using base_io_t = base_t;
-    using base_t::operator<<;
-    using base_t::publish;
+
+    /// The io base's `publish(args...)`, refused as `publish(char const *, std::size_t)` refuses: once the session was
+    /// closed, its stream's FIN went out or its stream is gone (Huly QB-1283, reviews 7 and 8) -- nothing of it would
+    /// leave (the hand-over drops it), and it is not taken. Returns the output, as the base does.
+    template <typename... Args>
+    auto &
+    publish(Args &&...args) {
+        if (!_open || _fin_sent || _stream_gone) [[unlikely]]
+            return this->out();
+        return base_t::publish(std::forward<Args>(args)...);
+    }
+
+    /// `*this << data`: this session's `publish()` -- the base's writes past the refusal.
+    template <typename T>
+    Derived &
+    operator<<(T &&data) {
+        publish(std::forward<T>(data));
+        return static_cast<Derived &>(*this);
+    }
 
     session_base() {
         attach_protocol_if_declared();
@@ -115,7 +148,12 @@ public:
     session_base &operator=(session_base const &) = delete;
     session_base(session_base &&)                 = delete;
     session_base &operator=(session_base &&)      = delete;
-    ~session_base() noexcept                      = default;
+    /// Tells the registry that kept it taken out that it is gone (no allocation: a count it reads after its next
+    /// drain).
+    ~session_base() noexcept {
+        if (const auto notice = _taken_out_notice.lock())
+            ++*notice;
+    }
 
     [[nodiscard]] std::uint64_t
     id() const noexcept {
@@ -166,8 +204,11 @@ public:
 
     void
     assign_stream_id(std::uint64_t stream_id) noexcept {
-        _stream_id = stream_id;
-        _open      = true;
+        _stream_id   = stream_id;
+        _open        = true;
+        _stream_gone = false;
+        _fin_sent    = false;
+        _fin_went    = false;
     }
 
     void
@@ -180,6 +221,9 @@ public:
         _connection_id = connection_id;
         _stream_id     = stream_id;
         _open          = true;
+        _stream_gone   = false;
+        _fin_sent      = false;
+        _fin_went      = false;
     }
 
     bool
@@ -203,7 +247,10 @@ public:
 
     char *
     publish(char const *data, std::size_t size) {
-        if (!_open)
+        // Nothing more once the session has ended or been disposed of, as buffered_io::publish() refuses it (review 3,
+        // d6), nor once its stream's FIN went out or its stream is gone: nothing of it leaves after its end (review 6,
+        // d2, d3).
+        if (!_open || _fin_sent || _stream_gone || !this->is_connected()) [[unlikely]]
             return nullptr;
         const auto max_write = max_write_buffer_size();
         if (max_write < pendingWrite() || size > max_write - pendingWrite()) {
