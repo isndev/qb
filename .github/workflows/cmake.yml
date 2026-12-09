@@ -508,3 +508,10 @@ jobs:
 
       - name: Check the Linux dependency installer
         run: python3 scripts/test-ci-linux-dependencies.py
+
+      # PROBE (not for merge; QB-1283 round 66, I5): how this image's apt keys a flat entry whose joined Release URL is
+      # the source's own -- the same source as `https://apt.llvm.org/<codename>/ <suite> main`, or another. No root, no
+      # network; two controls bound it. Its result is read by hand: the pilot drops this commit at the composition.
+      - name: PROBE (not for merge) -- I5, apt's key of a flat entry joined to the source's own URL
+        if: always()
+        run: bash scripts/probe-r66-i5-apt-key.sh "$(. /etc/os-release && echo "${VERSION_CODENAME}")"
