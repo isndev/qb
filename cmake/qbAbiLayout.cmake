@@ -5,12 +5,14 @@
 #
 # A header must not change a record's layout with a build-mode macro (NDEBUG, _DEBUG, DEBUG): a library built in one
 # mode and a consumer in another then disagree on every object between them. scripts/check-abi-layout-modes.py compiles
-# ONE translation unit of a library's headers in each mode with clang's dump of every complete record's layout, and
-# compares the layouts record by record -- after a planted positive control that must come out exactly. It is the
-# completeness authority for record layouts; scripts/check-abi-macro-split.py, the reader of the headers' text, is the
-# early warning (its docstring and the script's say what each sees). A vtable is NOT compared: clang lays one out only
-# for code generation, none under -fsyntax-only, and a virtual function added to a class that already has a vtable
-# moves no byte of its record -- the text reader's rule 5 guards it.
+# ONE translation unit of a library's headers in five modes (-DNDEBUG, none, -D_DEBUG, -DDEBUG, -D_DEBUG -DDEBUG) with
+# clang's dump of every complete record's layout, canonical types, and probes of the enumerations the records hold, and
+# compares the layouts record by record -- after a planted positive control that must come out exactly. Every record
+# present in every mode that differs is a finding, whoever owns it; a record of a project namespace that exists in some
+# modes only is one too. It is the completeness authority for record layouts; scripts/check-abi-macro-split.py, the
+# reader of the headers' text, is the early warning. A vtable is NOT compared: clang lays one out only for code
+# generation, none under -fsyntax-only, and a virtual function added to a class that already has a vtable moves no byte
+# of its record -- the text reader's rule 5 guards it (the script's docstring says what each sees).
 #
 #   qb_add_abi_layout_test(MODULE <module> NAME <name> TARGET <target> FLOOR <n>
 #                          [HEADERS <header>...] [INCLUDE_ROOT <dir> TREES <subdirectory>...] [EXCLUDE <regex>...]
@@ -19,22 +21,23 @@
 # The entry is <module>-test-unit-<name>. The TU includes HEADERS (as `#include <header>`, in order), then every .h and
 # .hpp under INCLUDE_ROOT/<subdirectory> of each of TREES, sorted, less those an EXCLUDE regex matches in the path
 # relative to INCLUDE_ROOT -- an EXCLUDE that matches nothing fails the entry. Its flags are TARGET's own, read when the
-# build is generated: the include directories (as -I, in the target's order), the compile definitions and options
-# (transitively, from what it links), the standard, CMAKE_CXX_FLAGS and the toolchain's target, sysroot and Apple
-# architectures; the script itself sets each mode's macros. FLOOR is the number of records of the project's namespaces
-# (NAMESPACES, default qb -- the namespace of qb and of every qbm module) the compare must reach in every mode: under
-# it, the entry fails, and so does a mode the headers do not compile in. A qbm module calls it for its
-# own headers with its own target -- qb_add_abi_layout_test(MODULE qbm-http NAME abi-layout-modes TARGET qbm-http
-# INCLUDE_ROOT <its src> TREES qbm/http FLOOR <n>) -- once qb is configured (this file is qb's source tree's, never
-# installed). SELF_TEST registers <module>-test-unit-<name>-refusals beside it: the script's --self-test, its refusals on
-# planted cases (a missing compiler, a mode that does not compile, a floor not met, an exclusion that excludes nothing, a
-# compiler that dumps nothing, one blind to the macros, under which the control must fail; and the flags a target may
-# carry, a -DNDEBUG and a warning made an error) with the same compiler and flags -- qb's call has it.
+# build is generated (the list below, in the body); the script itself sets each mode's macros, after them. FLOOR is
+# the number of records of the project's namespaces (NAMESPACES, default qb -- the namespace of qb and of every qbm
+# module; qb's own call adds the vendored nanolog, ska and uuids) the compare must reach in every mode: under it, the
+# entry fails, and so does a mode the headers do not compile in. A qbm module calls it for its own headers with its own
+# target -- qb_add_abi_layout_test(MODULE qbm-http NAME abi-layout-modes TARGET qbm-http INCLUDE_ROOT <its src> TREES
+# qbm/http FLOOR <n>) -- once qb is configured (this file is qb's source tree's, never installed). SELF_TEST registers
+# <module>-test-unit-<name>-refusals beside it: the script's --self-test, its refusals on planted cases (a missing
+# compiler, a mode that does not compile, a floor not met, an exclusion that excludes nothing, an enumeration it cannot
+# name, a compiler that dumps nothing, one blind to the macros, under which the control must fail; the flags a target
+# may carry, a -DNDEBUG and a warning made an error; on macOS two architectures) with the same compiler and flags --
+# qb's call has it.
 #
-# Where it cannot run, the entry is registered all the same and SKIPS, saying why: a compiler that is not clang with
-# the GNU driver (GCC, MSVC, clang-cl: their layouts are not dumped by this option, or are dumped in another format),
-# no Python 3.9. A clang that does not take -Xclang -fdump-record-layouts-complete makes the script exit 77, a skip too.
-# PROCESSORS 4: the script runs its four modes at once.
+# Where it cannot run, the entry is registered all the same and SKIPS, saying why: a compiler that is not clang (GCC,
+# MSVC), a compiler on the Microsoft ABI -- clang-cl, or clang++ on an MSVC target, by CMAKE_CXX_SIMULATE_ID: their
+# layouts are dumped in another format, and _DEBUG selects MSVC's standard library's own layouts --, no Python 3.9. A
+# clang that does not take -Xclang -fdump-record-layouts-complete makes the script exit 77, a skip too. PROCESSORS 5:
+# the script runs its five modes at once; TIMEOUT 300: two compiles a mode, once per architecture.
 
 function(qb_add_abi_layout_test)
     cmake_parse_arguments(PARSE_ARGV 0 AL "SELF_TEST" "MODULE;NAME;TARGET;FLOOR;INCLUDE_ROOT"
@@ -68,8 +71,10 @@ function(qb_add_abi_layout_test)
     set(_al_skip "")
     if(NOT CMAKE_CXX_COMPILER_ID MATCHES "^(Apple)?Clang$")
         set(_al_skip "the compiler is ${CMAKE_CXX_COMPILER_ID}: the layouts are dumped by clang's -fdump-record-layouts-complete")
-    elseif(CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
-        set(_al_skip "the compiler is clang-cl: its record layouts are the Microsoft ABI's, dumped in another format, and _DEBUG selects its standard library's own")
+    elseif(MSVC OR CMAKE_CXX_SIMULATE_ID STREQUAL "MSVC")
+        # By the ABI, not the driver: clang-cl, and clang++ with the GNU driver on an MSVC target, both lay records out
+        # by the Microsoft ABI -- dumped in another format -- over MSVC's standard library, whose layouts _DEBUG selects.
+        set(_al_skip "the compiler targets the Microsoft ABI (${CMAKE_CXX_COMPILER_ID}, simulating ${CMAKE_CXX_SIMULATE_ID}): its records are laid out and dumped otherwise, and _DEBUG selects its standard library's own layouts")
     else()
         find_package(Python3 3.9 COMPONENTS Interpreter QUIET)
         if(NOT Python3_Interpreter_FOUND)
@@ -105,33 +110,89 @@ function(qb_add_abi_layout_test)
     endif()
     set(_al_def "$<TARGET_PROPERTY:${AL_TARGET},COMPILE_DEFINITIONS>")
     set(_al_opt "$<TARGET_PROPERTY:${AL_TARGET},COMPILE_OPTIONS>")
-    set(_al_std "$<TARGET_PROPERTY:${AL_TARGET},CXX_STANDARD>")
-    set(_al_ext "$<TARGET_PROPERTY:${AL_TARGET},CXX_EXTENSIONS>")
-    set(_al_toolchain "")
-    if(CMAKE_CXX_FLAGS)
-        separate_arguments(_al_cxx_flags NATIVE_COMMAND "${CMAKE_CXX_FLAGS}")
-        list(APPEND _al_toolchain ${_al_cxx_flags})
+    # The standard as CMake writes it for this compiler (c++2b on a clang older than 17), the target's extensions as
+    # CMake defaults them (on, unless CMAKE_CXX_EXTENSIONS or the property says otherwise).
+    get_target_property(_al_std ${AL_TARGET} CXX_STANDARD)
+    if(NOT _al_std)
+        set(_al_std ${QB_CXX_STANDARD})
     endif()
+    get_target_property(_al_ext ${AL_TARGET} CXX_EXTENSIONS)
+    if(_al_ext STREQUAL "_al_ext-NOTFOUND")
+        if(DEFINED CMAKE_CXX_EXTENSIONS)
+            set(_al_ext ${CMAKE_CXX_EXTENSIONS})
+        else()
+            set(_al_ext ON)
+        endif()
+    endif()
+    if(_al_ext)
+        set(_al_std_option "${CMAKE_CXX${_al_std}_EXTENSION_COMPILE_OPTION}")
+    else()
+        set(_al_std_option "${CMAKE_CXX${_al_std}_STANDARD_COMPILE_OPTION}")
+    endif()
+    if(NOT _al_std_option)
+        set(_al_std_option "-std=$<IF:$<BOOL:${_al_ext}>,gnu++,c++>${_al_std}")
+    endif()
+    # What the compiler is given on every line of this build: CMAKE_CXX_COMPILER_ARG1, CMAKE_CXX_FLAGS, the flags of
+    # the configuration (per $<CONFIG>), the toolchain's target, its GCC toolchain, sysroot, standard include
+    # directories, and on Apple the deployment target, the SDK and every architecture (the script runs once per
+    # architecture). NOT carried: the SYSTEM-ness of an include directory (each is written -I, in the target's order),
+    # an SDK given by its name that CMake has not resolved to a path, CMAKE_<LANG>_COMPILER_LAUNCHER, and anything a
+    # generator adds of its own. A flag of the configuration has its `,` `>` and `;` escaped for the expression.
+    set(_al_toolchain "")
+    foreach(_al_flags IN ITEMS CMAKE_CXX_COMPILER_ARG1 CMAKE_CXX_FLAGS)
+        if(${_al_flags})
+            separate_arguments(_al_split NATIVE_COMMAND "${${_al_flags}}")
+            list(APPEND _al_toolchain ${_al_split})
+        endif()
+    endforeach()
     if(CMAKE_CXX_COMPILER_TARGET)
         list(APPEND _al_toolchain "--target=${CMAKE_CXX_COMPILER_TARGET}")
+    endif()
+    if(CMAKE_CXX_COMPILER_EXTERNAL_TOOLCHAIN)
+        list(APPEND _al_toolchain "--gcc-toolchain=${CMAKE_CXX_COMPILER_EXTERNAL_TOOLCHAIN}")
     endif()
     if(CMAKE_SYSROOT)
         list(APPEND _al_toolchain "--sysroot=${CMAKE_SYSROOT}")
     endif()
-    if(APPLE AND CMAKE_OSX_SYSROOT)
-        list(APPEND _al_toolchain -isysroot "${CMAKE_OSX_SYSROOT}")
-    endif()
+    foreach(_al_std_inc IN LISTS CMAKE_CXX_STANDARD_INCLUDE_DIRECTORIES)
+        list(APPEND _al_toolchain -isystem "${_al_std_inc}")
+    endforeach()
     if(APPLE)
+        if(CMAKE_OSX_DEPLOYMENT_TARGET AND CMAKE_CXX_OSX_DEPLOYMENT_TARGET_FLAG)
+            list(APPEND _al_toolchain "${CMAKE_CXX_OSX_DEPLOYMENT_TARGET_FLAG}${CMAKE_OSX_DEPLOYMENT_TARGET}")
+        endif()
+        if(IS_ABSOLUTE "${CMAKE_OSX_SYSROOT}") # as CMake writes it: only when the build names one
+            list(APPEND _al_toolchain -isysroot "${CMAKE_OSX_SYSROOT}")
+        elseif(CMAKE_OSX_SYSROOT AND IS_ABSOLUTE "${_CMAKE_OSX_SYSROOT_PATH}")
+            list(APPEND _al_toolchain -isysroot "${_CMAKE_OSX_SYSROOT_PATH}")
+        endif()
         foreach(_al_arch IN LISTS CMAKE_OSX_ARCHITECTURES)
             list(APPEND _al_toolchain -arch ${_al_arch})
         endforeach()
     endif()
     list(JOIN _al_toolchain "\n" _al_toolchain)
-    file(GENERATE OUTPUT "${_al_dir}/flags-$<CONFIG>.txt" CONTENT
-         "$<$<BOOL:${_al_inc}>:-I$<JOIN:${_al_inc},\n-I>\n>$<$<BOOL:${_al_def}>:-D$<JOIN:${_al_def},\n-D>\n>$<$<BOOL:${_al_opt}>:$<JOIN:${_al_opt},\n>\n>-std=$<IF:$<BOOL:${_al_ext}>,gnu++,c++>$<IF:$<BOOL:${_al_std}>,${_al_std},${QB_CXX_STANDARD}>\n${_al_toolchain}\n"
+    set(_al_configs ${CMAKE_CONFIGURATION_TYPES} ${CMAKE_BUILD_TYPE} Debug Release RelWithDebInfo MinSizeRel)
+    list(REMOVE_DUPLICATES _al_configs)
+    set(_al_config_flags "")
+    foreach(_al_config IN LISTS _al_configs)
+        string(TOUPPER "${_al_config}" _al_config_upper)
+        if(CMAKE_CXX_FLAGS_${_al_config_upper})
+            separate_arguments(_al_split NATIVE_COMMAND "${CMAKE_CXX_FLAGS_${_al_config_upper}}")
+            list(JOIN _al_split "\n" _al_split)
+            string(REPLACE ">" "$<ANGLE-R>" _al_split "${_al_split}")
+            string(REPLACE "," "$<COMMA>" _al_split "${_al_split}")
+            string(REPLACE ";" "$<SEMICOLON>" _al_split "${_al_split}")
+            string(APPEND _al_config_flags "$<$<CONFIG:${_al_config}>:${_al_split}\n>")
+        endif()
+    endforeach()
+    # One file per configuration and per language: file(GENERATE) evaluates once per enabled language (C is, for the
+    # loop), and a target whose options carry $<COMPILE_LANGUAGE:CXX> would write one file twice, differently.
+    file(GENERATE OUTPUT "${_al_dir}/flags-$<CONFIG>-$<COMPILE_LANGUAGE>.txt" CONTENT
+         "$<$<BOOL:${_al_inc}>:-I$<JOIN:${_al_inc},\n-I>\n>$<$<BOOL:${_al_def}>:-D$<JOIN:${_al_def},\n-D>\n>${_al_config_flags}$<$<BOOL:${_al_opt}>:$<JOIN:${_al_opt},\n>\n>${_al_std_option}\n${_al_toolchain}\n"
          TARGET ${AL_TARGET})
+    set(_al_flags_file "${_al_dir}/flags-$<CONFIG>-CXX.txt")
 
-    set(_al_args --compiler "${CMAKE_CXX_COMPILER}" --flags-file "${_al_dir}/flags-$<CONFIG>.txt" --floor ${AL_FLOOR})
+    set(_al_args --compiler "${CMAKE_CXX_COMPILER}" --flags-file "${_al_flags_file}" --floor ${AL_FLOOR})
     if(AL_INCLUDE_ROOT)
         list(APPEND _al_args --include-root "${AL_INCLUDE_ROOT}")
     endif()
@@ -148,7 +209,7 @@ function(qb_add_abi_layout_test)
     if(AL_SELF_TEST)
         add_test(NAME ${_al_test}-refusals
                  COMMAND "${Python3_EXECUTABLE}" -I "${_al_script}" --self-test --compiler "${CMAKE_CXX_COMPILER}"
-                         --flags-file "${_al_dir}/flags-$<CONFIG>.txt")
+                         --flags-file "${_al_flags_file}")
     endif()
-    set_tests_properties(${_al_tests} PROPERTIES LABELS "${_al_labels}" TIMEOUT 120 PROCESSORS 4 SKIP_RETURN_CODE 77)
+    set_tests_properties(${_al_tests} PROPERTIES LABELS "${_al_labels}" TIMEOUT 300 PROCESSORS 5 SKIP_RETURN_CODE 77)
 endfunction()

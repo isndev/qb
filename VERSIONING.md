@@ -212,10 +212,14 @@ compares qb's configuration against qb's configuration. It cannot see, and does 
   What qb owes in exchange is that no public type, member declaration or alignment in a shipped
   header is selected by `NDEBUG` (or `_DEBUG`/`DEBUG`) — the disagreement would be invisible to the
   linker *and* to `find_package`, surfacing as silent memory corruption. Two such splits existed and
-  were removed in 3.0 (`qb::unordered_map`/`unordered_set`, and `qb::Event::id_type`); the test
-  `qb-core-test-unit-abi-layout-modes` compiles qb's headers in each mode and compares the layout of
-  every record ([`scripts/check-abi-layout-modes.py`](./scripts/check-abi-layout-modes.py), since 3.4),
-  and [`scripts/check-abi-macro-split.py`](./scripts/check-abi-macro-split.py) reads their text in CI.
+  were removed in 3.0 (`qb::unordered_map`/`unordered_set`, and `qb::Event::id_type`). Since 3.4 the
+  test `qb-core-test-unit-abi-layout-modes` compiles qb's headers with clang in five modes and fails
+  when a record they lay out differs between two of them -- its members' canonical types, the
+  underlying type of an enumeration it holds -- or when a record of qb's or of a library it vendors
+  exists in some modes only ([`scripts/check-abi-layout-modes.py`](./scripts/check-abi-layout-modes.py));
+  it counts, without comparing, another library's record that some modes only instantiate; it cannot
+  see a vtable or a template no header instantiates, and GCC and MSVC builds skip it.
+  [`scripts/check-abi-macro-split.py`](./scripts/check-abi-macro-split.py) reads the headers' text in CI.
   One residual is **open and stated rather than papered over**: `assert()` sites inside `inline` and
   template bodies in shipped headers mean two translation units that disagree about `NDEBUG` emit two
   bodies under one vague-linkage symbol, and object order alone decides which survives — so a

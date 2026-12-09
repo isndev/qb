@@ -267,7 +267,7 @@ struct LogInitializer {
 #ifdef NDEBUG
         qb::io::log::setLevel(qb::io::log::Level::INFO);
 #else
-        qb::io::log::setLevel(qb::io::log::Level::DEBUG);
+        qb::io::log::setLevel(nanolog::log_level_debug); // not Level::DEBUG: a DEBUG macro rewrites it (Huly QB-1284)
 #endif
         if (!opened)
             warn_log_not_opened(std::string{kLogBase} + ".1.log", "its log file",
