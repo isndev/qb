@@ -12,9 +12,10 @@ how the installed archive was built.
 `check-abi-macro-split.py` reads the headers' TEXT for the shapes that do that. Five review rounds (Huly
 QB-1284) each found shapes it reads wrongly: a reader of C++ text is not a compiler. This script asks the
 compiler. It compiles ONE translation unit of the given headers once per build mode and compares the layout
-clang computed for every record, record by record, and the underlying type of every enumeration a record
-holds. It is the completeness authority for those layouts; the text reader stays the early warning,
-line-precise, for what no layout shows (below).
+clang computed for every record, record by record, and the underlying type of every enumeration a record of
+every mode holds by value as a member, whatever its spelling. It is the completeness authority for those
+layouts; the text reader stays the early warning, line-precise, for what no layout shows (below) -- and it
+skips the vendored headers (`/vendor/`), which only this script reads, through the headers that include them.
 
 HOW IT READS
 ------------
@@ -30,19 +31,26 @@ size, data size and alignment, every base and every member at its offset with it
 printed as the type it names, so a member whose alias widens prints another type even where the next
 member's alignment absorbs the width -- and the layouts of the bases and members held by value inside it. A
 record is keyed by its name as clang prints it, template arguments included (`struct std::array<int, 5>`),
-a lambda's closure by its place (`class (lambda at qb/io/async/listener.h:931:39)`). clang prints a
-function's local class without its function (`struct Busy`): two local classes of one name share a key, and
-the layouts under one key are compared as a MULTISET -- a change in either is a difference, since a layout
-carries each member's name and type, and only two of them trading their exact layouts between modes would
-compare equal.
+a lambda's closure by its place (`class (lambda at qb/io/async/listener.h:931:39)`), the path of a place
+normalised (`qb/io/async/../system/sys__socket.h` is `qb/io/system/sys__socket.h`: a header is one place
+whichever spelling a mode entered it by first). clang prints a function's local class without its function
+(`struct Busy`), and a closure of a function template once per instantiation under one place: such a key
+names several records, and holds their layouts as a multiset.
 
-An enumeration prints by its name alone (`enum qb::level l`), its underlying type nowhere: a second compile
-per mode appends a PROBE for every enumeration a record present in every mode holds by value --
-`template struct qb_abi_enum_probe<enum qb::level>;`, a record of the underlying type, the enumeration and a
-`char` (explicit instantiation, so a private nested enumeration is named too) -- and the probe is compared as
-any record: its underlying type, size and alignment, mode against mode. An enumeration clang names without
-a spelling (`enum (unnamed at ...)`, one in a function) is not probed: the run counts and lists it, and a
-probe that does not compile is dropped, listed the same way, before the second compile runs again.
+An enumeration prints by its name alone (`enum qb::level l`, `qb::state_t s` for one a typedef names), its
+underlying type nowhere: a second compile per mode appends a PROBE for every member of a record present in
+every mode whose type may be an enumeration -- not a builtin type, a record, a pointer, a reference -- that
+takes the type from the MEMBER: `template std::size_t qb_abi_member_probe<7, decltype(qb::route::kind)>();`,
+its cv-qualifiers and array extents taken off, instantiates `qb_abi_enum_probe<E>` -- a record of the
+underlying type, the enumeration and a `char` -- when the type is an enumeration (`std::is_enum_v`), and
+nothing otherwise. A const or volatile member, an enumeration a typedef names and an unnamed one are probed
+alike; explicit instantiation names a private member too; the members of an anonymous union or structure are
+the record's own, and those of a member of an unnamed type are reached through its name (`state.kind`). A
+record C++ cannot name -- a closure, a local class -- has each such member probed by its type's spelling
+instead (`qb_abi_member_probe<8, enum qb::level>`). A probe that does not compile is dropped and the second
+compile runs again: a member's gives way to its type's spelling; a type's leaves its member NOT PROBED, and
+that fails the run (an enumeration of a function, an unnamed one in a record without a name). The probe is
+compared as any record: its underlying type, size and alignment, mode against mode. The probes need C++17.
 
 The flags are the caller's -- a target's include directories, definitions and options -- and each mode's
 own `-D`/`-U` of the three macros come after them: the `-DNDEBUG` of CMake's Release flags is undone in
@@ -53,25 +61,33 @@ architecture, each with its own control, and fails when one does.
 
 WHAT IS A FINDING
 -----------------
-  * Every record present in every mode whose layouts differ -- whoever owns it: qb's own, a vendored
-    library's (`uuids::uuid` is the public `qb::uuid`, returned by value from the library; nanolog's
-    `NanoLogLine` is built inline by `QB_LOG_*` in the consumer and read by the library), the standard
-    library's, a C structure, a local class or a lambda's closure of an inline function (a static of one is
-    one object per program). A record of another namespace is named with the records that hold it by value
-    -- as a base or a member, an array of it, at any depth --, and an enumeration's probe with the records
-    that hold the enumeration.
+  * A record present in every mode whose layouts differ -- whoever owns it: qb's own, a vendored library's
+    (`uuids::uuid` is the public `qb::uuid`, returned by value from the library; nanolog's `NanoLogLine` is
+    built inline by `QB_LOG_*` in the consumer and read by the library), the standard library's, a C
+    structure, a local class or a lambda's closure of an inline function (a static of one is one object per
+    program). A record of another namespace is named with the records that hold it by value -- as a base or
+    a member, const or not, an array of it, at any depth --, and an enumeration's probe with the records
+    that hold the enumeration. Under a key that names several records, the layouts differ when two modes
+    each hold a layout the other holds fewer of -- a record changed; some modes holding MORE records, every
+    record of the others among them (a debug-only copy of a closure, an instantiation of their own), is no
+    difference: it is counted.
   * A record of a project namespace (`--namespace`; qb's call names `qb`, `nanolog`, `ska` and `uuids` --
     every namespace qb and the three qbm modules declare is `qb` or nested in it, and the three others are
     the vendored libraries qb ships) whose OWN name -- its keyword and template arguments taken off -- is in
     one of them, and that exists in some modes only: a shipped header declares a type in one build mode
-    alone. A template's specialization is the exception the run measures rather than assumes: the second
-    compile instantiates it in every mode (`template struct qb_abi_record_probe<struct qb::checked<int>>;`)
-    and compares it there -- one that only an `assert` instantiates splits nothing when its layout is the
-    same in every mode, and is then no finding.
+    alone. A template's specialization is the exception the run measures rather than assumes, by DIRECTION:
+    when two modes each instantiate a specialization of one template that the other does not, a mode SELECTS
+    which -- a static or an inline variable of the type a mode chooses, one object per program of two
+    layouts -- and each such specialization is a finding; when one mode only lacks some (an `assert`
+    instantiates them), the second compile instantiates each in every mode
+    (`template struct qb_abi_record_probe<struct qb::checked<int>>;`) and compares it there -- one whose
+    layout is the same in every mode is then no finding.
+  * A member of a record of every mode that may be an enumeration and that no probe reaches (above): an
+    enumeration not compared is not passed.
   * Counted, not reported: a record of another namespace that exists in some modes only -- the standard
     library instantiates its traits in the modes without `NDEBUG` alone (assert's machinery: 15 on qb's tree,
     `std::__is_val_expr<class std::shared_ptr<class qb::CircuitBreaker> >` among them); a record one mode
-    never has holds no object of the other mode's -- and an enumeration not probed (above).
+    never has holds no object of the other mode's -- and a key some modes hold more records under (above).
 
 WHAT IT DOES NOT SEE
 --------------------
@@ -81,43 +97,63 @@ WHAT IT DOES NOT SEE
     -femit-all-decls` -- 36 of them for a class of `qb::`, not every one, in 2.7 times the time. A virtual
     function added under a conditional to a class that has no other one adds the vtable pointer, a layout,
     and is seen; one added to a class that already has a vtable moves no byte of the record and is not:
-    `check-abi-macro-split.py`'s rule 5 is that guard;
+    `check-abi-macro-split.py`'s rule 5 is that guard for qb's own headers, and none for the vendored ones;
   * a template the headers never instantiate: it has no layout until something does (the text reader reads
-    its text);
-  * an enumeration that no record of every mode holds by value (one passed by value to a function only),
-    and one that is not probed (above);
+    qb's own; nothing reads a vendored one's);
+  * an enumeration that no record of every mode holds by value as a member: one held through a pointer or a
+    reference -- a `std::vector<E>`'s element, whose stride follows the mode --, one a static member or a
+    function's parameter has;
+  * an enumerator's VALUE: an enumerator declared under a conditional renumbers the ones after it and moves no
+    byte (`enum class state : std::uint8_t { running, #ifndef NDEBUG checking, #endif stopped }`): no layout
+    shows it, and this script leaves it to the reader of the text;
+  * under a key that names several records (a local class's name, a closure's place): some modes holding a
+    record of a layout the others have none of while every record of the others is among theirs -- the
+    debug-only `qb::io::async::task<short>` brings a `final_awaiter` of its own -- is taken for an
+    instantiation of those modes, not a change; and records that trade their exact layouts between modes, or
+    any permutation of them, compare equal;
+  * a closure or a local class that a mode selects from two places of a function's code: each exists in some
+    modes only, as a record of another namespace, and is counted; the type of a static or an inline variable
+    that a mode selects among a template of another namespace's specializations (`std::array<tick_t, 4>`) or
+    among builtin types;
   * a header that is not in the TU, a combination of macros that is none of the five modes (`NDEBUG` with
     `DEBUG`), and a layout chosen by anything but the three macros -- the configuration's capabilities
     (`QB_HAS_SSL`, ...) are the ABI fingerprint's axes;
-  * what is no layout: a function's signature or body (`assert`), a static member, an inline variable.
+  * what is no layout: a function's signature or body (`assert`), a static member, an inline variable of a
+    type that is the same in every mode.
 
 THE POSITIVE CONTROL
 --------------------
 Before the headers, every run compiles a planted fixture in the same five modes, with the same compiler and
 flags, through the same two compiles and the same compare. For each of the three macros: a member, a base,
 a virtual function (the class's only one), an alignment, an alias whose width the next member's alignment
-absorbs, an enumeration's underlying type absorbed the same way, an enumeration's underlying type and one
-widened by an enumerator (each with a member behind it), a class template instantiated by a member, a
-record that exists under the conditional only, a template that only that mode instantiates with a member
-under it, a record of another namespace held as a member and one held as a base, one held by nothing, one
-instantiated with a project type, a local class, two local classes of one name and a lambda's capture --
-each under a conditional on that macro; an alias and an enumeration selected through a constant derived
-from `NDEBUG` (as `qb::debug` is); and a member under `_DEBUG` and `DEBUG` together. Every planted record
-must be named, for the reason planted, as differing in exactly the modes its conditional selects; a twin
-whose conditional changes no layout (static members, member functions, an alias, a function body) must not
-be seen differing, a template only one mode instantiates with one layout in all must not be named, and an
-instantiation of another namespace's template in some modes only must be counted. A control that does not
-come out exactly so fails the run: a broken oracle is never green.
+absorbs, an enumeration's underlying type absorbed the same way -- held by a member, a const member and a
+volatile one, an enumeration a typedef names, an unnamed one and one in a member of unnamed type --, an
+enumeration's underlying type and one widened by an enumerator (each with a member behind it), a class
+template instantiated by a member, a record that exists under the conditional only, a template that only
+that mode instantiates with a member under it,
+the two specializations a static of the mode's type selects, a record of another namespace held as a member
+and one held as a base, one held by nothing, one instantiated with a project type, a local class, two local
+classes of one name of two layouts and two of one layout, and a lambda's capture -- each under a
+conditional on that macro; an alias and an enumeration selected through a constant derived from `NDEBUG` (as
+`qb::debug` is); and a member under `_DEBUG` and `DEBUG` together. Every planted record must be named, for
+the reason planted, as differing in exactly the modes its conditional selects, and every probed one with the
+records that hold it; a twin whose conditional changes no layout (static members, member functions, an
+alias, a function body) must not be seen differing, a template only one mode instantiates with one layout in
+all must not be named, an instantiation of another namespace's template in some modes only must be counted,
+and two closures of a function template that one mode instantiates more -- a copy, and one of another
+layout -- must be counted as held more, not named. No member of the fixture may be left not probed. A
+control that does not come out exactly so fails the run: a broken oracle is never green.
 
 REFUSING TO PASS VACUOUSLY
 --------------------------
 The run FAILS, saying why, when: the compiler cannot be run; a mode does not compile (its errors are
 printed) -- a build-mode macro that breaks the headers is a finding too: until 3.4, a `DEBUG` macro rewrote
 nanolog's `LogLevel::DEBUG` and no translation unit that defined it compiled `<qb/io.h>` (Huly QB-1284); the
-second compile fails where no probe is to blame; a mode prints no layout; fewer records of a project
-namespace than `--floor` were compared in every mode; an `--exclude` matches no header of the trees (an
-exclusion that outlives its file). A compiler that does not take `-Xclang -fdump-record-layouts-complete`
-(not clang, or a clang without it) ends the run SKIPPED, exit status 77, with what the compiler said.
+second compile fails where no probe is to blame; a member that may be an enumeration is not probed; a mode
+prints no layout; fewer records of a project namespace than `--floor` were compared in every mode; an
+`--exclude` matches no header of the trees (an exclusion that outlives its file). A compiler that does not take
+`-Xclang -fdump-record-layouts-complete` (not clang, or a clang without it) ends the run SKIPPED, exit status 77,
+with what the compiler said.
 
 USAGE
 -----
@@ -134,7 +170,8 @@ order, first; `--tree SUBDIR` adds every `.h` and `.hpp` under `--include-root`/
 names a project namespace (default `qb`). `--floor` is the number of records of a project namespace the
 compare must reach in every mode. `--dump-dir` keeps each mode's layouts. `--self-test` runs the refusals
 above on planted headers -- each must refuse, with its words, and the sound cases pass, a caller's `-DNDEBUG`
-and a warning made an error among them -- with the compiler and flags given; off Windows, three stand-in
+and a warning made an error among them, and a header entered by two spellings of its path must be one place
+-- with the compiler and flags given (C++17 when no flags file gives a standard); off Windows, three stand-in
 compilers too: one that refuses the dump option (a skip), one that prints nothing, and the real one blind to
 the three macros, under which the positive control must fail the run; on macOS, two architectures, the
 second of which a planted header splits.
@@ -147,6 +184,7 @@ dumps no layout).
 from __future__ import annotations
 
 import argparse
+import collections
 import concurrent.futures
 import contextlib
 import difflib
@@ -187,10 +225,18 @@ SHOWN_RECORDS = 25    # records shown in full
 
 ENUM_PROBE = "qb_abi_enum_probe"
 RECORD_PROBE = "qb_abi_record_probe"
-PROBE_PRELUDE = ("#include <cstddef>\n#include <type_traits>\n"
+MEMBER_PROBE = "qb_abi_member_probe"
+# A member's probe takes its type from the member itself (decltype), cv-qualifiers and array extents off: an enumeration
+# -- named, typedef-named or unnamed, const or volatile -- instantiates the enumeration's probe, anything else nothing.
+PROBE_PRELUDE = ("#if __cplusplus < 201703L\n#error the layout oracle's probes need C++17 or later\n#endif\n"
+                 "#include <cstddef>\n#include <type_traits>\n"
                  "template <class E> struct %s { std::underlying_type_t<E> underlying; E value; char after; };\n"
                  "template <class T> struct %s { static constexpr std::size_t size = sizeof(T); };\n"
-                 % (ENUM_PROBE, RECORD_PROBE))
+                 "template <std::size_t N, class M, class E = std::remove_cv_t<std::remove_all_extents_t<M>>>\n"
+                 "std::size_t %s() { if constexpr (std::is_enum_v<E>) return sizeof(%s<E>); else return 0; }\n"
+                 % (ENUM_PROBE, RECORD_PROBE, MEMBER_PROBE, ENUM_PROBE))
+PROBE_OPTIONS = ("-ferror-limit=0",)  # every probe that does not compile is named at once
+PROBE_ATTEMPTS = 4  # a member's probe, then its type's, each dropped when it does not compile
 
 
 class Failure(Exception):
@@ -253,10 +299,19 @@ def split_architectures(flags: list[str]) -> list[list[str]]:
 
 Layouts = tuple  # the layouts printed under one key in one mode, sorted: a multiset
 
+# A place clang names a record by -- a closure, an unnamed or anonymous record -- carries the path of its header as the
+# preprocessor first entered it (`qb/io/async/../system/sys__socket.h`): normalised, one header is one place whichever
+# spelling a mode reached it by first.
+PLACE_RE = re.compile(r"\((lambda|unnamed|anonymous) at (.+?):(\d+):(\d+)\)")
+
+
+def _normal_place(m: re.Match) -> str:
+    return "(%s at %s:%s:%s)" % (m.group(1), os.path.normpath(m.group(2)), m.group(3), m.group(4))
+
 
 def parse_dump(text: str) -> tuple[dict[str, Layouts], int]:
     """{record key: the multiset of its layouts}, and the number of layouts read."""
-    chunks = text.split(DUMP_MARK)
+    chunks = PLACE_RE.sub(_normal_place, text).split(DUMP_MARK)
     if chunks[0].strip():
         raise Failure("the compiler printed something before its first layout: %r" % chunks[0].strip()[:200])
     records: dict[str, list[str]] = {}
@@ -306,9 +361,13 @@ def _content(line: str) -> str:
     return line.split("|", 1)[1].strip() if "|" in line else line.strip()
 
 
+CV_RE = re.compile(r"^(?:(?:const|volatile) )+")
+
+
 def holds(text: str, key: str) -> bool:
-    """Whether a layout line is a base or a member OF TYPE `key` held by value (an array of it too) -- not a pointer
-    to it, a reference or a function."""
+    """Whether a layout line is a base or a member OF TYPE `key` held by value (an array of it too, const or volatile)
+    -- not a pointer to it, a reference or a function."""
+    text = CV_RE.sub("", text)
     if not text.startswith(key):
         return False
     rest = text[len(key):]
@@ -319,26 +378,90 @@ def holds(text: str, key: str) -> bool:
     return rest[0] == " " and not rest[1:].lstrip().startswith(("*", "&", "("))
 
 
-def enumerations_held(layouts: Layouts) -> set[str]:
-    """The enumerations a record's layouts hold by value (`enum qb::level l`, `enum qb::level[4] ls`), as typed."""
-    out: set[str] = set()
-    for layout in layouts:
-        for line in layout.splitlines()[1:]:
-            text = _content(line)
-            if not text.startswith("enum "):
+# A layout's member line: its offset (`20:0-3` for a bit-field), then two spaces of indentation a level.
+FIELD_RE = re.compile(r"^\s*\d+(?::\d+-\d+)? \|(?P<indent> +)(?P<text>\S.*)$")
+NOT_A_MEMBER_RE = re.compile(r" \((?:primary |virtual )?base\)(?: \(empty\))?$|^\([^()]* pointer\)$")
+UNSPELLABLE_RE = re.compile(r"\((?:lambda|unnamed|anonymous) at ")
+CLOSURE_RE = re.compile(r"\(lambda at [^()]*\)$")
+RECORD_TYPE_RE = re.compile(r"^(?:struct|class|union|__interface) ")
+MEMBER_NAME_RE = re.compile(r"^(?P<type>.*\S) (?P<name>[A-Za-z_]\w*)$")
+# What no enumeration is: a builtin type (a member of one is never probed).
+BUILTIN_TYPES = frozenset((
+    "_Bool", "bool", "char", "signed char", "unsigned char", "wchar_t", "char8_t", "char16_t", "char32_t", "short",
+    "unsigned short", "int", "unsigned int", "long", "unsigned long", "long long", "unsigned long long", "__int128",
+    "unsigned __int128", "float", "double", "long double", "_Float16", "__fp16", "__bf16", "std::nullptr_t"))
+
+
+def spell(name: str) -> str | None:
+    """A type or record as C++ spells it at namespace scope, or None: a closure and an unnamed record have no name."""
+    name = RECORD_TYPE_RE.sub("", name).replace("(anonymous namespace)::", "")
+    if UNSPELLABLE_RE.search(name):
+        return None
+    return re.sub(r"\b_Bool\b", "bool", name)
+
+
+def _outside_arguments(text: str) -> str:
+    """The text less its template argument lists and the places of unnamed records."""
+    text = PLACE_RE.sub("", text)
+    out, depth = [], 0
+    for ch in text:
+        if ch == "<":
+            depth += 1
+        elif ch == ">" and depth:
+            depth -= 1
+        elif not depth:
+            out.append(ch)
+    return "".join(out)
+
+
+def may_be_enumeration(typ: str) -> str | None:
+    """A member's type with its cv-qualifiers and array extents off, unless it can be no enumeration held by value: a
+    builtin type, a record (compared itself), a pointer, a reference, a function, an atomic."""
+    t = CV_RE.sub("", re.sub(r"(?:\[\d*\])+$", "", CV_RE.sub("", typ.strip()))).strip()
+    if not t or t in BUILTIN_TYPES or RECORD_TYPE_RE.match(t):
+        return None
+    if any(c in _outside_arguments(t) for c in "*&()"):
+        return None
+    return t
+
+
+def members(key: str, layout: str) -> tuple[list[tuple[str | None, str]], list[str]]:
+    """A record's data members, as (the path a member is named by from the record, or None: a closure's capture has no
+    name; its type as printed), the members of an anonymous union or structure among the record's own and those of a
+    member of an unnamed type through its name (`state.kind`); and the unnamed records so reached."""
+    closure = bool(CLOSURE_RE.search(key))
+    out: list[tuple[str | None, str]] = []
+    reached: list[str] = []
+    reach: dict[int, str] = {1: ""}  # depth -> the path prefix of the members reachable at it
+    for line in layout.splitlines()[1:]:
+        m = FIELD_RE.match(line)
+        if not m:
+            continue
+        depth = (len(m.group("indent")) - 1) // 2
+        for d in [d for d in reach if d > depth]:
+            del reach[d]
+        if depth not in reach:
+            continue
+        prefix = reach[depth]
+        text = m.group("text")
+        if NOT_A_MEMBER_RE.search(text):
+            continue
+        text = re.sub(r" \(empty\)$", "", text)
+        bare = CV_RE.sub("", text)
+        if RECORD_TYPE_RE.match(bare) and UNSPELLABLE_RE.search(bare) and not closure:
+            # A member of an unnamed type: its own members are reached through it, an anonymous one's as the record's.
+            place = PLACE_RE.search(bare)
+            rest = bare[place.end():].strip() if place else ""
+            if place and (not rest or re.fullmatch(r"[A-Za-z_]\w*", rest)):
+                reach[depth + 1] = prefix + (rest + "." if rest else "")
+                reached.append(bare[:place.end()].replace("(anonymous at ", "(unnamed at "))
                 continue
-            body = text[len("enum "):]
-            body = re.sub(r"\s+", " ", re.sub(r"(\[\d+\])+", " ", body)).strip()
-            if body.endswith(("*", "&")) or "(*" in body or "(&" in body:
-                continue
-            if " " in body:
-                head, tail = body.rsplit(" ", 1)
-                if re.fullmatch(r"[A-Za-z_]\w*", tail) and head.count("<") == head.count(">"):
-                    body = head.strip()
-            if body.endswith(("*", "&")):
-                continue
-            out.add(body)
-    return out
+        name = MEMBER_NAME_RE.match(text) if not closure else None
+        if name:
+            out.append((prefix + name.group("name"), name.group("type")))
+        else:
+            out.append((None, text))
+    return out, reached
 
 
 # --------------------------------------------------------------------------------------------------------------
@@ -349,8 +472,9 @@ class Finding:
         self.why, self.layouts, self.holders = why, layouts, holders
 
 
-OWN, FOREIGN, ENUMERATION, ONE_MODE = ("of a project namespace", "of another namespace",
-                                       "an enumeration's underlying type", "exists in some modes only")
+OWN, FOREIGN, ENUMERATION, ONE_MODE, SELECTED = (
+    "of a project namespace", "of another namespace", "an enumeration's underlying type", "exists in some modes only",
+    "a specialization a mode selects -- its template's differ both ways between modes")
 
 
 class Compared:
@@ -359,6 +483,7 @@ class Compared:
     def __init__(self) -> None:
         self.findings: dict[str, Finding] = {}
         self.counted: list[str] = []  # differing records not reported: another namespace's, in some modes only
+        self.grown: list[str] = []  # keys some modes hold more records under, every record of the others among them
         self.own_compared = 0  # records of a project namespace present in every mode
         self.compared = 0  # records present in every mode
         self.not_probed: list[str] = []  # enumerations held and not probed
@@ -374,12 +499,23 @@ def partition(layouts: dict[str, Layouts | None]) -> list[tuple[str, ...]]:
 
 
 def probe_target(key: str) -> str | None:
-    """The enumeration an enumeration probe's key names, or None."""
-    m = re.fullmatch(r"struct %s<enum (.+)>" % ENUM_PROBE, key)
+    """The enumeration an enumeration probe's key names, as a member's type prints it (`enum qb::level`, `qb::state_t`
+    for an enumeration named by a typedef), or None."""
+    m = re.fullmatch(r"struct %s<(.+)>" % ENUM_PROBE, key)
     return m.group(1).rstrip() if m else None
 
 
-def compare(per_mode: dict[str, dict[str, Layouts]], ownership: Ownership) -> Compared:
+def splits(layouts: dict[str, Layouts]) -> bool:
+    """Whether two modes hold, under one key, each a layout the other has fewer of: a record that changed. Some modes
+    holding more of the records -- a copy, an instantiation of their own -- while every record of the others is among
+    them changes none (a key names several records: a local class's name, a closure's place in a template, a record
+    keyed by a closure)."""
+    counts = [collections.Counter(v) for v in layouts.values()]
+    return any(a - b and b - a for i, a in enumerate(counts) for b in counts[i + 1:])
+
+
+def compare(per_mode: dict[str, dict[str, Layouts]], ownership: Ownership,
+            selected: frozenset[str] = frozenset()) -> Compared:
     out = Compared()
     modes = [m for m in MODE_NAMES if m in per_mode]
     keys: set[str] = set()
@@ -395,14 +531,17 @@ def compare(per_mode: dict[str, dict[str, Layouts]], ownership: Ownership) -> Co
         if len(set(layouts.values())) == 1:
             continue
         if present:
-            differing[key] = layouts
+            if splits(layouts):
+                differing[key] = layouts
+            else:
+                out.grown.append(key)
         elif own:
-            out.findings[key] = Finding(ONE_MODE, layouts, [])
+            out.findings[key] = Finding(SELECTED if key in selected else ONE_MODE, layouts, [])
         else:
             out.counted.append(key)
     if differing:
         # Who holds what differs: a record held by value, an enumeration held by a member.
-        wanted = {key: ("enum " + probe_target(key)) if probe_target(key) else key for key in differing}
+        wanted = {key: probe_target(key) or key for key in differing}
         holders: dict[str, set[str]] = {key: set() for key in differing}
         for key in keys:
             for recs in per_mode.values():
@@ -421,6 +560,7 @@ def compare(per_mode: dict[str, dict[str, Layouts]], ownership: Ownership) -> Co
                 why = FOREIGN
             out.findings[key] = Finding(why, layouts, sorted(holders[key]))
     out.counted.sort()
+    out.grown.sort()
     return out
 
 
@@ -456,8 +596,8 @@ class ModeRun:
         self.mode, self.rc, self.stdout, self.stderr, self.seconds = mode, rc, stdout, stderr, seconds
 
 
-def run_mode(compiler: str, flags: list[str], mode: str, tu: str) -> ModeRun:
-    cmd = [compiler, *flags, *mode_flags(mode), *DUMP_OPTIONS]
+def run_mode(compiler: str, flags: list[str], mode: str, tu: str, extra: tuple[str, ...] = ()) -> ModeRun:
+    cmd = [compiler, *flags, *mode_flags(mode), *extra, *DUMP_OPTIONS]
     start = time.monotonic()
     try:
         proc = subprocess.run(cmd, input=tu, capture_output=True, text=True, encoding="utf-8", errors="replace",
@@ -471,9 +611,9 @@ def run_mode(compiler: str, flags: list[str], mode: str, tu: str) -> ModeRun:
     return ModeRun(mode, proc.returncode, proc.stdout, proc.stderr, time.monotonic() - start)
 
 
-def run_modes(compiler: str, flags: list[str], tu: str, jobs: int) -> dict[str, ModeRun]:
+def run_modes(compiler: str, flags: list[str], tu: str, jobs: int, extra: tuple[str, ...] = ()) -> dict[str, ModeRun]:
     with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, jobs)) as pool:
-        futures = {mode: pool.submit(run_mode, compiler, flags, mode, tu) for mode in MODE_NAMES}
+        futures = {mode: pool.submit(run_mode, compiler, flags, mode, tu, extra) for mode in MODE_NAMES}
         return {mode: f.result() for mode, f in futures.items()}
 
 
@@ -510,60 +650,133 @@ class Layout:
     def __init__(self) -> None:
         self.per_mode: dict[str, dict[str, Layouts]] = {}
         self.runs: dict[str, ModeRun] = {}
-        self.enums_probed = 0
+        self.members_probed = 0  # members of a record of every mode probed through decltype
+        self.types_probed = 0  # member types probed by their spelling (a closure's, a local class's)
+        self.enums_probed = 0  # enumerations among them
         self.records_probed = 0
-        self.not_probed: list[str] = []
+        self.selected: frozenset[str] = frozenset()  # specializations of a template that a mode selects
+        self.not_probed: list[str] = []  # a member type that may be an enumeration, and that no probe compiled for
+
+
+class Probe:
+    def __init__(self, kind: str, what: str, argument: str, holders: list[str], fallback: str | None = None) -> None:
+        self.kind, self.what, self.argument, self.holders, self.fallback = kind, what, argument, holders, fallback
+
+
+def member_probes(first: dict[str, dict[str, Layouts]], keys_all: set[str]) -> tuple[list[Probe], list[str]]:
+    """A probe for every member of a record of every mode whose type may be an enumeration: through decltype of the
+    member when the record can be named, of its type's spelling when not (a closure, a local class); and what neither
+    can reach, an enumeration of a function or an unnamed one in a record without a name."""
+    per_key: dict[str, set[tuple[str | None, str]]] = {}
+    reached: set[str] = set()
+    for key in keys_all:
+        common: set[tuple[str | None, str]] | None = None
+        for recs in first.values():
+            here: set[tuple[str | None, str]] = set()
+            for layout in recs[key]:
+                fields, unnamed = members(key, layout)
+                here |= {(path, t) for path, typ in fields for t in [may_be_enumeration(typ)] if t}
+                if spell(key):
+                    reached.update(unnamed)
+            common = here if common is None else common & here
+        if common:
+            per_key[key] = common
+    probes: list[Probe] = []
+    by_type: dict[str, list[str]] = {}
+    for key in sorted(per_key):
+        if key in reached:
+            continue  # an unnamed record a member of a named one holds: probed through that one's members
+        holder = spell(key)
+        # A key without a namespace is a C structure or a local class, printed alike: a local class of the name of
+        # another record would have that one's member probed -- its type's spelling is probed too, when it has one.
+        unqualified = "::" not in own_name(key)
+        for path, t in sorted(per_key[key], key=lambda c: (c[0] or "", c[1])):
+            if holder and path:
+                probes.append(Probe("member", "%s::%s" % (key, path), "decltype(%s::%s)" % (holder, path), [key], t))
+                if not unqualified or not spell(t):
+                    continue
+            by_type.setdefault(t, []).append(key)
+    unreachable: list[str] = []
+    for t, holders in sorted(by_type.items()):
+        if spell(t):
+            probes.append(Probe("type", t, spell(t), sorted(set(holders))))
+        else:
+            unreachable.append("%s (held by %s)" % (t, ", ".join(sorted(set(holders)))))
+    return probes, unreachable
 
 
 def lay_out(compiler: str, flags: list[str], tu: str, ownership: Ownership, jobs: int, what: str) -> Layout:
-    """Compile `tu` in every mode, then again with a probe for every enumeration a record of every mode holds and
-    for every template specialization of a project namespace that some modes only instantiate."""
+    """Compile `tu` in every mode, then again with a probe for every member of a record of every mode that may be an
+    enumeration, and for every template specialization of a project namespace that some modes only instantiate, when no
+    mode selects it."""
     first_runs = run_modes(compiler, flags, tu, jobs)
     first = parse_modes(first_runs, what)
     keys_all = set.intersection(*(set(recs) for recs in first.values()))
     keys_any = set.union(*(set(recs) for recs in first.values()))
-    enums: set[str] = set()
-    for key in keys_all:
-        for recs in first.values():
-            enums |= enumerations_held(recs[key])
     out = Layout()
     out.per_mode, out.runs = first, first_runs
-    probes: list[tuple[str, str]] = []  # (what it probes, its line)
-    for e in sorted(enums):
-        if "(" in e:
-            out.not_probed.append(e)  # unnamed, or in a function: no spelling
-        else:
-            probes.append((e, "template struct %s<enum %s>;" % (ENUM_PROBE, e)))
-    for key in sorted(keys_any - keys_all):
-        if ownership.owns(key) and "<" in key and "(" not in key:
-            probes.append((key, "template struct %s<%s>;" % (RECORD_PROBE, key)))
-    for attempt in (1, 2):
+    probes, out.not_probed = member_probes(first, keys_all)
+    # A template of a project namespace whose specializations two modes differ by BOTH ways: each mode instantiates one
+    # the other does not -- a mode SELECTS which (a static, an inline variable of the type a mode chooses); one way only
+    # -- an assert's instantiation -- is probed in every mode instead, and compared there.
+    families: dict[str, set[str]] = {}
+    for key in keys_any - keys_all:
+        if ownership.owns(key) and "<" in key:
+            families.setdefault(own_name(key), set()).add(key)
+    selected: set[str] = set()
+    for family in families.values():
+        sets = [{k for k in family if k in recs} for recs in first.values()]
+        if any(a - b and b - a for a in sets for b in sets):
+            selected |= family
+    out.selected = frozenset(selected)
+    for key in sorted(keys_any - keys_all - selected):
+        if ownership.owns(key) and "<" in key and spell(key):
+            probes.append(Probe("record", key, spell(key), []))
+    header_lines = tu.rstrip("\n").split("\n")
+    for attempt in range(1, PROBE_ATTEMPTS + 1):
         if not probes:
             return out
-        header_lines = tu.rstrip("\n").split("\n")
         lines = header_lines + PROBE_PRELUDE.rstrip("\n").split("\n")
         first_probe_line = len(lines) + 1
-        runs = run_modes(compiler, flags, "\n".join(lines + [p for _, p in probes]) + "\n", jobs)
+        for i, p in enumerate(probes):
+            if p.kind == "record":
+                lines.append("template struct %s<%s>;" % (RECORD_PROBE, p.argument))
+            else:
+                lines.append("template std::size_t %s<%d, %s>();" % (MEMBER_PROBE, i, p.argument))
+        runs = run_modes(compiler, flags, "\n".join(lines) + "\n", jobs, PROBE_OPTIONS)
         failed = {m: r for m, r in runs.items() if r.rc != 0}
         if not failed:
             out.per_mode, out.runs = parse_modes(runs, what + " and its probes"), runs
-            out.enums_probed = sum(1 for _, p in probes if ENUM_PROBE in p)
-            out.records_probed = sum(1 for _, p in probes if RECORD_PROBE in p)
+            out.members_probed = sum(1 for p in probes if p.kind == "member")
+            out.types_probed = sum(1 for p in probes if p.kind == "type")
+            out.records_probed = sum(1 for p in probes if p.kind == "record")
+            out.enums_probed = sum(1 for k in out.per_mode[REFERENCE_MODE] if probe_target(k))
             return out
         blamed: set[int] = set()
         for mode, r in failed.items():
             # A line of the headers cited, or none of a probe: the probes are not to blame. A line of the prelude is
             # a probe's instantiation, which the probe's own line is cited for too.
-            cited = {int(n) for n in STDIN_LINE_RE.findall(r.stderr)}
+            cited = {int(n) for line in r.stderr.splitlines() if not line.startswith("In file included from ")
+                     for n in STDIN_LINE_RE.findall(line)}  # an error's place, not the include stack above it
             probed = {n - first_probe_line for n in cited if n >= first_probe_line}
-            if attempt == 2 or not probed or any(n <= len(header_lines) for n in cited):
+            if attempt == PROBE_ATTEMPTS or not probed or any(n <= len(header_lines) for n in cited):
                 raise Failure("the %s mode does not compile %s with its probes (exit status %d):\n%s"
                               % (mode, what, r.rc, "\n".join("    " + line for line in first_errors(r.stderr))))
             blamed |= probed
-        # A probe that does not compile is dropped: an enumeration's, listed as not probed; a record's, whose record
-        # then stays in some modes only -- a finding.
-        out.not_probed += [probes[i][0] for i in sorted(blamed) if ENUM_PROBE in probes[i][1]]
-        probes = [p for i, p in enumerate(probes) if i not in blamed]
+        # A probe that does not compile is dropped: a member's gives way to its type's spelling (a local class's
+        # member); a type's leaves its member not probed -- a failure; a record's leaves its record in some modes only
+        # -- a finding.
+        kept = [p for i, p in enumerate(probes) if i not in blamed]
+        spelled = {p.argument for p in kept if p.kind == "type"}
+        for i in sorted(blamed):
+            p = probes[i]
+            if p.kind == "member" and p.fallback and spell(p.fallback):
+                if spell(p.fallback) not in spelled:
+                    kept.append(Probe("type", p.fallback, spell(p.fallback), p.holders))
+                    spelled.add(spell(p.fallback))
+            elif p.kind != "record":
+                out.not_probed.append("%s (held by %s)" % (p.fallback or p.what, ", ".join(p.holders)))
+        probes = kept
     return out
 
 
@@ -681,6 +894,62 @@ struct enum_wide_{t} {{
     wide_{t} w;
     char c;
 }};
+enum class cv_level_{t} :
+{c}
+    std::uint16_t
+#else
+    std::uint8_t
+#endif
+{{ lo, hi }};
+struct const_member_{t} {{
+    const cv_level_{t} l;
+    std::uint32_t next;
+}};
+enum class vol_level_{t} :
+{c}
+    std::uint16_t
+#else
+    std::uint8_t
+#endif
+{{ lo, hi }};
+struct volatile_member_{t} {{
+    volatile vol_level_{t} l;
+    std::uint32_t next;
+}};
+typedef enum :
+{c}
+    std::uint16_t
+#else
+    std::uint8_t
+#endif
+{{ tag_lo_{t}, tag_hi_{t} }} tag_{t}_t;
+struct typedef_enum_{t} {{
+    tag_{t}_t tag;
+    std::uint32_t next;
+}};
+struct unnamed_enum_{t} {{
+    enum :
+{c}
+        std::uint16_t
+#else
+        std::uint8_t
+#endif
+    {{ u_lo_{t}, u_hi_{t} }} state;
+    std::uint32_t next;
+}};
+struct nested_enum_{t} {{
+    struct {{
+        enum :
+{c}
+            std::uint16_t
+#else
+            std::uint8_t
+#endif
+        {{ n_lo_{t}, n_hi_{t} }} e;
+        std::uint32_t pad;
+    }} s;
+    std::uint32_t next;
+}};
 template <class T>
 struct box_{t} {{
     T v;
@@ -713,6 +982,19 @@ inline std::size_t once_use_{t}() {{
 #else
     return 0;
 #endif
+}}
+template <class T>
+struct select_{t} {{
+    T slots[2];
+}};
+{c}
+using selected_{t} = long long;
+#else
+using selected_{t} = int;
+#endif
+inline select_{t}<selected_{t}> &selected_ring_{t}() {{ // one object per program, of the specialization a mode selects
+    static select_{t}<selected_{t}> r{{}};
+    return r;
 }}
 struct calm_{t} {{
     int a;
@@ -765,6 +1047,36 @@ inline int lambda_{t}(int x) {{
 #endif
     ]() {{ return a; }};
     return fn_{t}();
+}}
+inline int same_a_{t}() {{
+    struct same_local_{t} {{
+        int a;
+    }};
+    static same_local_{t} s{{}};
+    return s.a;
+}}
+inline int same_b_{t}() {{ // two local classes of one name, alike but in one mode: the other keeps its layout
+    struct same_local_{t} {{
+        int a;
+{c}
+        int extra;
+#endif
+    }};
+    static same_local_{t} s{{}};
+    return s.a;
+}}
+template <class T>
+inline int copies_{t}(T v) {{
+    auto empty_{t} = [] {{ return 1; }};
+    auto capture_{t} = [v] {{ return int(v); }};
+    return empty_{t}() + capture_{t}();
+}}
+inline int copies_use_{t}() {{ // some modes instantiate more: a copy of a closure, and one of another layout
+{c}
+    return copies_{t}(1) + copies_{t}(2L);
+#else
+    return copies_{t}(1);
+#endif
 }}
 }} // namespace {ns}
 namespace {other} {{
@@ -852,12 +1164,40 @@ def control_expected(fixture: str) -> dict[str, tuple[str, str, tuple[str, ...],
                 ("held by nothing", "struct %s::noisy_%s" % (other, t), FOREIGN, []),
                 ("instantiated", "struct %s::wrap_%s<struct %s::calm_%s>" % (other, t, ns, t), FOREIGN, None),
                 ("local class", "struct local_state_" + t, FOREIGN, None),
-                ("two local classes of one name", "struct twin_local_" + t, FOREIGN, None)):
+                ("two local classes of one name", "struct twin_local_" + t, FOREIGN, None),
+                ("two local classes of one name alike", "struct same_local_" + t, FOREIGN, None),
+                ("const member's enumeration", enum_probe_key("%s::cv_level_%s" % (ns, t)), ENUMERATION,
+                 [own("const_member_" + t)]),
+                ("volatile member's enumeration", enum_probe_key("%s::vol_level_%s" % (ns, t)), ENUMERATION,
+                 [own("volatile_member_" + t)]),
+                ("enumeration named by a typedef", "struct %s<%s::tag_%s_t>" % (ENUM_PROBE, ns, t), ENUMERATION,
+                 [own("typedef_enum_" + t)]),
+                ("selected specialization", own("select_%s<long long>" % t), SELECTED, None),
+                ("selected specialization", own("select_%s<int>" % t), SELECTED, None)):
             exp[key] = (plant, why, modes, holders)
         marker = "    static auto fn_%s = [" % t
         row = next(i for i, line in enumerate(lines) if line.startswith(marker))
         exp["class (lambda at <stdin>:%d:%d)" % (row + 1, len(marker))] = ("lambda capture", FOREIGN, modes, None)
+        row = next(i for i, line in enumerate(lines) if line == "struct unnamed_enum_%s {" % t) + 1
+        exp[enum_probe_key("%s::unnamed_enum_%s::(unnamed at <stdin>:%d:5)" % (ns, t, row + 1))] = (
+            "unnamed enumeration", ENUMERATION, modes, [own("unnamed_enum_" + t)])
+        row = next(i for i, line in enumerate(lines) if line == "struct nested_enum_%s {" % t) + 1
+        exp[enum_probe_key("%s::nested_enum_%s::(unnamed at <stdin>:%d:9)" % (ns, t, row + 2))] = (
+            "unnamed enumeration in a member of unnamed type", ENUMERATION, modes,
+            [own("nested_enum_" + t), own("nested_enum_%s::(unnamed at <stdin>:%d:5)" % (t, row + 1))])
     return exp
+
+
+def control_grown(fixture: str) -> list[str]:
+    """The closures some modes instantiate more of -- an identical copy, and one of another layout -- each record of
+    the other modes among them: counted, never named."""
+    lines = fixture.split("\n")
+    out = []
+    for t, _c, _modes in CONTROL_MACROS:
+        for marker in ("    auto empty_%s = [" % t, "    auto capture_%s = [" % t):
+            row = next(i for i, line in enumerate(lines) if line.startswith(marker))
+            out.append("class (lambda at <stdin>:%d:%d)" % (row + 1, len(marker)))
+    return out
 
 
 TWINS = ["struct {ns}::calm_{t}", "struct {ns}::once_same_{t}<int>"]
@@ -890,6 +1230,10 @@ def check_control(found: Compared, fixture: str) -> list[str]:
             key = name.format(ns=CONTROL_NS, other=OTHER_NS, t=t)
             if key not in found.counted:
                 wrong.append("`%s` exists in some modes only and is not counted" % key)
+    for key in control_grown(fixture):
+        if key not in found.grown:
+            wrong.append("`%s` is held more in some modes, every record of the others among them, and is not counted so"
+                         % key)
     for key in sorted(set(found.findings) - set(expected)):
         wrong.append("`%s` is named, and nothing was planted there" % key)
     return wrong
@@ -947,6 +1291,12 @@ SELF_TEST_HEADERS = {
                              "        local_kind k;\n    };\n    static holder h{};\n    return int(h.k);\n}\n}\n"),
     "planted/arch.h": ("namespace qb {\nstruct arch_split {\n    int a;\n#if defined(__x86_64__) && !defined(NDEBUG)\n"
                        "    int x86_debug_only;\n#endif\n};\n}\n"),
+    # One header, entered first through another spelling of its path in the modes without NDEBUG.
+    "planted/path/a.h": ("#pragma once\nnamespace qb {\nstruct path_anchor {\n    int a;\n};\ninline int path_state(int x) {\n"
+                         "    static auto fn = [a = x\n#ifndef NDEBUG\n                      , b = x\n#endif\n"
+                         "    ]() { return a; };\n    return fn();\n}\n}\n"),
+    "planted/path/sub/keep.h": "// a directory the other spelling walks through\n",
+    "planted/path_main.h": '#ifndef NDEBUG\n#include "path/sub/../a.h"\n#endif\n#include "path/a.h"\n',
 }
 
 
@@ -973,7 +1323,7 @@ def self_test(compiler: str, flags_file: str | None, jobs: int) -> int:
                 os.chmod(path, 0o755)
                 stubs[name] = path
         common = ["--jobs", str(jobs)] + (["--flags-file", flags_file] if flags_file else [])
-        extra = ["--", "-I" + inc]
+        extra = ["--", "-I" + inc] + ([] if flags_file else ["-std=c++17"])  # the probes' standard
         not_release = ",".join(m for m in MODE_NAMES if m != REFERENCE_MODE)
         cases = [
             ("a sound header passes", [compiler, "--header", "planted/clean.h", "--floor", "2"], 0,
@@ -986,9 +1336,12 @@ def self_test(compiler: str, flags_file: str | None, jobs: int) -> int:
             ("a warning made an error fails nothing", [compiler, "--header", "planted/warns.h", "--floor", "1", "--",
                                                        "-Werror", "-Wunused-variable", "-pedantic-errors"], 0,
              "OK -- "),
-            ("an enumeration a function declares is counted as not probed", [compiler, "--header",
-                                                                             "planted/enum_local.h", "--floor", "1"],
-             0, "not probed: local_kind"),
+            ("an enumeration no probe reaches fails the run", [compiler, "--header", "planted/enum_local.h",
+                                                               "--floor", "1"], 1,
+             "not probed: enum local_kind (held by struct holder)"),
+            ("a header entered by two spellings of its path is one place", [compiler, "--header",
+                                                                            "planted/path_main.h", "--floor", "1"], 1,
+             "planted/path/a.h:7:22) -- of another namespace"),
             ("a mode that does not compile fails the run", [compiler, "--header", "planted/refuse_udebug.h",
                                                             "--floor", "1"], 1,
              "the _DEBUG mode does not compile the headers"),
@@ -997,7 +1350,8 @@ def self_test(compiler: str, flags_file: str | None, jobs: int) -> int:
             ("a missing compiler fails the run", [os.path.join(tmp, "no-such-compiler"), "--header", "planted/clean.h",
                                                   "--floor", "1"], 1, "cannot run the compiler"),
             ("a tree less its exclusions passes", [compiler, "--include-root", inc, "--tree", "planted", "--exclude",
-                                                   "/(refuse_|layout|arch)", "--floor", "2"], 0, "OK -- "),
+                                                   "/(refuse_|layout|arch|enum_local|path)", "--floor", "2"], 0,
+             "OK -- "),
             ("an exclusion that excludes nothing fails the run", [compiler, "--include-root", inc, "--tree", "planted",
                                                                   "--exclude", "/no_such_header", "--floor", "1"], 1,
              "an exclusion that excludes nothing"),
@@ -1049,15 +1403,17 @@ def check_one(compiler: str, flags: list[str], args: argparse.Namespace, namespa
     # 1. The positive control, before the headers.
     fixture = control_fixture()
     control_layout = lay_out(compiler, flags, fixture, Ownership([CONTROL_NS]), args.jobs, "the control's fixture")
-    control = compare(control_layout.per_mode, Ownership([CONTROL_NS]))
+    control = compare(control_layout.per_mode, Ownership([CONTROL_NS]), control_layout.selected)
     wrong = check_control(control, fixture)
+    wrong += ["a member of the control could not be probed: %s" % n for n in control_layout.not_probed]
     if wrong:
         note("FAIL -- the positive control did not come out exactly; the compare cannot be trusted:")
         for w in wrong:
             say("  " + w)
         return 1
     note("control -- %d planted records named, each in its conditional's modes alone; %d twins not named, %d "
-         "counted" % (len(control.findings), len(TWINS) * len(CONTROL_MACROS), len(control.counted)))
+         "counted, %d held more in some modes" % (len(control.findings), len(TWINS) * len(CONTROL_MACROS),
+                                                  len(control.counted), len(control.grown)))
 
     # 2. The headers.
     headers, taken = collect_headers(args.include_root, args.tree, args.header, args.exclude)
@@ -1076,14 +1432,17 @@ def check_one(compiler: str, flags: list[str], args: argparse.Namespace, namespa
         own = sum(1 for k in recs if ownership.owns(k))
         say("  %-13s %6d records (%d of a project namespace) in %.1f s" % (mode, len(recs), own,
                                                                          layout.runs[mode].seconds))
-    say("  probes: %d enumerations, %d templates of some modes only" % (layout.enums_probed, layout.records_probed))
+    say("  probes: %d members (%d by decltype, %d by their type's spelling), %d enumerations among them; %d "
+        "specializations of some modes only, %d a mode selects" % (
+            layout.members_probed + layout.types_probed, layout.members_probed, layout.types_probed,
+            layout.enums_probed, layout.records_probed, len(layout.selected)))
     if args.dump_dir:
         os.makedirs(args.dump_dir, exist_ok=True)
         for mode in MODE_NAMES:
             with open(os.path.join(args.dump_dir, (label.strip(" :") + "." if label else "") + mode + ".layouts"), "w",
                       encoding="utf-8") as f:
                 f.write(layout.runs[mode].stdout)
-    found = compare(layout.per_mode, ownership)
+    found = compare(layout.per_mode, ownership, layout.selected)
     if found.own_compared < args.floor:
         raise Failure("%d records of a project namespace compared in every mode, under the floor of %d: the TU "
                       "does not reach what it must" % (found.own_compared, args.floor))
@@ -1095,18 +1454,24 @@ def check_one(compiler: str, flags: list[str], args: argparse.Namespace, namespa
                 break
             for line in show_finding(key, found.findings[key]):
                 say(line)
+    if layout.not_probed:
+        note("FAIL -- %d member type(s) of a record of every mode may be an enumeration and no probe reaches them "
+             "(an enumeration of a function, an unnamed one in a record without a name):" % len(layout.not_probed))
+        for n in layout.not_probed:
+            say("  not probed: %s" % n)
+    if found.findings or layout.not_probed:
         return 1
     note("OK -- %d records compared in %d modes, %d of a project namespace (floor %d), %d enumerations probed; "
-         "none differs. Counted, not compared: %d record(s) of another namespace that exist in some modes only, "
-         "%d enumeration(s) not probed%s"
+         "none differs. Counted, not compared: %d record(s) of another namespace that exist in some modes only, %d "
+         "key(s) some modes hold more records under, every record of the others among them"
          % (found.compared, len(layout.per_mode), found.own_compared, args.floor, layout.enums_probed,
-            len(found.counted), len(layout.not_probed),
-            (" (not probed: %s)" % ", ".join(layout.not_probed)) if layout.not_probed else ""))
-    for i, k in enumerate(found.counted):
-        if i == SHOWN_RECORDS:
-            say("  ... and %d more" % (len(found.counted) - i))
-            break
-        say("  counted: %s" % k)
+            len(found.counted), len(found.grown)))
+    for what, keys in (("counted", found.counted), ("held more", found.grown)):
+        for i, k in enumerate(keys):
+            if i == SHOWN_RECORDS:
+                say("  ... and %d more" % (len(keys) - i))
+                break
+            say("  %s: %s" % (what, k))
     return 0
 
 

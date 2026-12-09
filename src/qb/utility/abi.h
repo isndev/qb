@@ -85,7 +85,7 @@
  * Deliberately **excluded**, each for a reason that must be re-argued before it changes:
  *
  * - **`NDEBUG`** — measured to change **no** record layout (`qb/scripts/check-abi-layout-modes.py`, ctest `qb-core-test-unit-abi-layout-modes`,
- *   clang only; a vtable is not compared: `qb/scripts/check-abi-macro-split.py` reads that). A Debug consumer against a Release archive is a
+ *   clang only; what it does not compare, a vtable among them, its docstring lists). A Debug consumer against a Release archive is a
  *   *supported, CI-tested* configuration (`.github/workflows/install-consume.yml` builds
  *   Release, Debug **and** an unset `CMAKE_BUILD_TYPE` against one Release install), and an
  *   unset `CMAKE_BUILD_TYPE` is CMake's **default**. Putting `NDEBUG` in the fingerprint would
