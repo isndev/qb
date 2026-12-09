@@ -476,6 +476,13 @@ public:
     end_now() noexcept {
         this->disconnect_now();
     }
+    /// What libev's fd_kill() does to the watcher of a descriptor its backend refused: stops it, and feeds it an error
+    /// with a readability and a writability (review X-SEAMS-C, d1).
+    void
+    killed_as_fd_kill_does() noexcept {
+        this->_async_event.stop();
+        this->_async_event.feed_event(EV_ERROR | EV_READ | EV_WRITE);
+    }
     void
     on(Protocol::message &&msg) {
         received.push_back(std::move(msg.payload));
@@ -4186,11 +4193,11 @@ TEST(UdpDatagramOwnErrors, AnOutputOnlyAfUnixObjectWritesOnPastAQuarterOfItsBuff
 // io_uring one write more follows each refused try, at the loop's next iteration: the send the full peer refuses frees
 // its buffer, and Linux wakes the socket's writability for it (unix_write_space(): the socket's own buffer has room);
 // io_uring's one-shot poll reports that wake as it comes, where epoll asks the socket again and reports nothing
-// (unix_dgram_poll(): the peer is full) -- read in the kernel and in qb/src/qb/ev/ev_iouring.c. Sixteen writes,
-// measured on the six Linux rows of the lane: the pass, the 1 ms try with the report of the pass's refusal (one event,
-// fed to a watcher already pending), then seven tries and seven reports -- 1 + 1 + 7 x 2. One report a refused try at
-// most: the poll is armed again only at the iteration after the write it reported, past that write's own wake. The
-// bound is twice epoll's, on every backend: a spin makes ten times as many.
+// (unix_dgram_poll(): the peer is full) -- read in the kernel and in qb/src/qb/ev/ev_iouring.c, and measured by a probe
+// on the six Linux rows of the lane: one writability reported after each refused send, poll(POLLOUT) 0 at the report,
+// none after a send made from it; nine writes under epoll, sixteen under io_uring -- the pass, the 1 ms try with the
+// report of the pass's refusal (one event, fed to a watcher already pending), then seven tries and seven reports, each
+// one iteration after its try: 1 + 1 + 7 x 2. The bound is twice epoll's, on every backend: a spin makes ten times as many.
 // Held by the mutants of the peer's wait (U40), of the abstract name (U51), of a kept datagram's pass (U61) and of the
 // path's length (U73).
 TEST(UdpDatagramOwnErrors, AnAfUnixObjectConnectedToItsPeerWaitsForItAndIsWokenAsItReads) {
@@ -7610,8 +7617,10 @@ TEST(UdpDatagramOwnErrors, AClientClosedWithADatagramBegunPublishesAWholeOneOnce
 // to tell the peer the stream is over -- which tells nobody anything for a datagram socket, and leaves the socket the
 // object keeps unable to send: a socket CONNECTED to its peer takes the shutdown (the cases below), and Linux marks an
 // unconnected one shut down for sending while the call answers ENOTCONN (inet_shutdown(), read: this case was red on
-// the six Linux rows of the lane, on this lot's base composed with QB-1283 state 65, whose replaced lines are the same).
-// macOS refuses the call on an unconnected socket (ENOTCONN, measured) and leaves it as it was: green there before.
+// the six Linux rows of the lane, 3.3's teardown composed with the rest of 3.4's: its first write ended it; on the 3.4
+// tree, where EPIPE on an unconnected socket is one datagram's own, each send is dropped and counted instead,
+// `dropped_writes()` rising, and nothing more ends the object). macOS refuses the call on an unconnected socket
+// (ENOTCONN, measured) and leaves it as it was: green there before.
 // Winsock takes it, by reading MSDN (not run). So an object -- ended by `disconnect()`, or by a queue past its cap --
 // that was started again read what it was sent and sent nothing, ending again at its first write; every case above
 // opens the socket anew before it starts the object again (`open_again()`). Here it is not: the SAME socket -- where it
@@ -7646,17 +7655,19 @@ TEST(UdpDatagramOwnErrors, AClientThatEndedItselfSendsAgainOnTheSocketItKept) {
         client << std::string_view("again");
         EXPECT_TRUE(pump_until([&] { return client.pendingWrite() == 0u || client.disconnected_events > 1; }));
         EXPECT_EQ(client.disconnected_events, 1u) << "started again on the socket it kept, the object ended at its first write";
-        EXPECT_EQ(client.dropped_writes(), 0u);
+        EXPECT_EQ(client.dropped_writes(), 0u)
+            << "the socket the object kept refused its sends, each dropped and counted: shut down for sending, as 3.3 left it";
         EXPECT_EQ(datagram_within(peer, 1000ms), "again") << "the object sends nothing on the socket it kept";
         EXPECT_EQ(where_it_came_from(peer), same.where) << "the datagram left from another socket than the one the object kept";
+        EXPECT_EQ(identity_of(client), same) << "started again, the object's socket is another one";
         ASSERT_NO_FATAL_FAILURE(reads_its_peers_answer(client, peer));
     }
     qb::io::async::listener::current.clear();
 }
 
 // The same on a socket CONNECTED to its peer, whose shutdown every system measured takes: red on macOS with the fix
-// undone, and on Linux on this lot's base composed with QB-1283 state 65 (the client ended again at its first write,
-// nothing received).
+// undone, and on the six Linux rows of the lane with 3.3's teardown (the client ended again at its first write, EPIPE
+// on a connected socket being the socket's, nothing received).
 TEST(UdpDatagramOwnErrors, AConnectedClientThatEndedItselfSendsAgainOnTheSocketItKept) {
     qb::io::async::init();
     {
@@ -7687,9 +7698,11 @@ TEST(UdpDatagramOwnErrors, AConnectedClientThatEndedItselfSendsAgainOnTheSocketI
         client << std::string_view("again");
         EXPECT_TRUE(pump_until([&] { return client.pendingWrite() == 0u || client.disconnected_events > 1; }));
         EXPECT_EQ(client.disconnected_events, 1u) << "started again on the socket it kept, the object ended at its first write";
-        EXPECT_EQ(client.dropped_writes(), 0u);
+        EXPECT_EQ(client.dropped_writes(), 0u)
+            << "the socket the object kept refused its sends, each dropped and counted: shut down for sending, as 3.3 left it";
         EXPECT_EQ(datagram_within(peer, 1000ms), "again") << "the object sends nothing on the socket it kept";
         EXPECT_EQ(where_it_came_from(peer), same.where) << "the datagram left from another socket than the one the object kept";
+        EXPECT_EQ(identity_of(client), same) << "started again, the object's socket is another one";
         ASSERT_NO_FATAL_FAILURE(reads_its_peers_answer(client, peer));
     }
     qb::io::async::listener::current.clear();
@@ -7734,9 +7747,11 @@ TEST(UdpDatagramOwnErrors, AConnectedClientEndedByItsQueuesCapSendsWhatItQueuedO
         client.start();
         EXPECT_TRUE(pump_until([&] { return client.pendingWrite() == 0u || client.disconnected_events > 1; }));
         EXPECT_EQ(client.disconnected_events, 1u) << "started again on the socket it kept, the object ended at its first write";
-        EXPECT_EQ(client.dropped_writes(), 0u);
+        EXPECT_EQ(client.dropped_writes(), 0u)
+            << "the socket the object kept refused its sends, each dropped and counted: shut down for sending, as 3.3 left it";
         EXPECT_EQ(datagram_within(peer, 1000ms), "12345678") << "what the object had queued never left the socket it kept";
         EXPECT_EQ(where_it_came_from(peer), same.where) << "the datagram left from another socket than the one the object kept";
+        EXPECT_EQ(identity_of(client), same) << "started again, the object's socket is another one";
         EXPECT_EQ(datagram_within(peer, 1000ms), "87654321");
         EXPECT_EQ(datagram_within(peer, 200ms), "<nothing>") << "something of the refused publish left";
         ASSERT_NO_FATAL_FAILURE(reads_its_peers_answer(client, peer));
@@ -7777,9 +7792,11 @@ TEST(UdpDatagramOwnErrors, AConnectedWriteOnlyObjectThatEndedItselfSendsAgainOnT
         writer << std::string_view("again");
         EXPECT_TRUE(pump_until([&] { return writer.pendingWrite() == 0u || writer.disconnected_events > 1; }));
         EXPECT_EQ(writer.disconnected_events, 1u) << "started again on the socket it kept, the object ended at its first write";
-        EXPECT_EQ(writer.dropped_writes(), 0u);
+        EXPECT_EQ(writer.dropped_writes(), 0u)
+            << "the socket the object kept refused its sends, each dropped and counted: shut down for sending, as 3.3 left it";
         EXPECT_EQ(datagram_within(peer, 1000ms), "again") << "the object sends nothing on the socket it kept";
         EXPECT_EQ(where_it_came_from(peer), same.where) << "the datagram left from another socket than the one the object kept";
+        EXPECT_EQ(identity_of(writer), same) << "started again, the object's socket is another one";
         EXPECT_EQ(readable_now(kept), 0) << "nothing was sent to the socket the object kept, and it reports a read: shut for receiving";
     }
     qb::io::async::listener::current.clear();
@@ -7819,9 +7836,11 @@ TEST(UdpDatagramOwnErrors, AConnectedReadOnlyObjectThatEndedItselfKeepsItsSocket
 
         reader.start();
         ASSERT_NE(transport.publish("again", 5), nullptr);
-        EXPECT_EQ(transport.write(), 5) << "the socket the object kept refused a send, error " << qb::io::socket::get_last_errno();
+        EXPECT_EQ(transport.write(), 5) << "the socket the object kept refused a send -- shut down for sending, as 3.3 left it --, error "
+                                        << qb::io::socket::get_last_errno();
         EXPECT_EQ(datagram_within(peer, 1000ms), "again") << "the socket the object kept sends nothing";
         EXPECT_EQ(where_it_came_from(peer), same.where) << "the datagram left from another socket than the one the object kept";
+        EXPECT_EQ(identity_of(reader), same) << "started again, the object's socket is another one";
         ASSERT_NO_FATAL_FAILURE(reads_its_peers_answer(reader, peer));
     }
     qb::io::async::listener::current.clear();
@@ -7865,9 +7884,11 @@ TEST(UdpDatagramOwnErrors, AnAfUnixClientThatEndedItselfSendsAgainOnTheSocketItK
         client << std::string_view("again");
         EXPECT_TRUE(pump_until([&] { return client.pendingWrite() == 0u || client.disconnected_events > 1; }));
         EXPECT_EQ(client.disconnected_events, 1u) << "started again on the socket it kept, the object ended at its first write";
-        EXPECT_EQ(client.dropped_writes(), 0u);
+        EXPECT_EQ(client.dropped_writes(), 0u)
+            << "the socket the object kept refused its sends, each dropped and counted: shut down for sending, as 3.3 left it";
         EXPECT_EQ(datagram_within(peer, 1000ms), "again") << "the object sends nothing on the socket it kept";
         EXPECT_EQ(where_it_came_from(peer), same.where) << "the datagram left from another socket than the one the object kept";
+        EXPECT_EQ(identity_of(client), same) << "started again, the object's socket is another one";
         ASSERT_NO_FATAL_FAILURE(reads_its_peers_answer(client, peer));
     }
 }
@@ -7902,14 +7923,14 @@ TEST(UdpDatagramOwnErrors, ADatagramSocketThatCannotGiveItsDescriptorAwayIsKeptA
     EXPECT_EQ(datagram_within(peer, 1000ms), "x");
 }
 
-// A send its socket refuses with EPIPE is that datagram's, never the object's (review X-SEAMS-B, d8). qb shuts no
-// datagram socket down -- an object that ended itself keeps its socket as it is (above) --, so EPIPE comes from
-// elsewhere: on Linux, an AF_UNIX destination that shut its receiving side (`unix_dgram_sendmsg()`, read) -- ONE peer,
-// which ended an object that serves every peer (the case after this one) --, or the application's own shutdown, which
-// nothing tells apart from it. Here the application shuts its object's socket, connected to its peer, down for sending:
-// each send is dropped and counted, and the object goes on -- it reads (red on macOS before, measured: the object ended
-// at the first send, EPIPE). Winsock answers such a send WSAESHUTDOWN (MSDN, read; not run): dropped the same.
-TEST(UdpDatagramOwnErrors, AnObjectWhoseSocketTheApplicationShutForSendingDropsEachSendAndGoesOn) {
+// EPIPE (WSAESHUTDOWN) on a socket CONNECTED to its peer is the socket's, never one datagram's (review X-SEAMS-C, d4):
+// its one peer refuses for good -- on Linux an AF_UNIX peer that shut its receiving side --, or the application shut it
+// down for sending, and every send is refused there. The object ends, as in 3.3 (red while EPIPE was one datagram's on
+// every socket: each send dropped and counted, the object going on for ever). Here the application shuts it: the
+// object ends at its first send, EPIPE (WSAESHUTDOWN on Windows, MSDN, read; not run), nothing sent. Under the poll
+// backend on macOS it reaches that send only since a read that would block serves the writability its event carries
+// (poll(2) answers POLLHUP alone there: before, nothing was written and the loop came back for ever).
+TEST(UdpDatagramOwnErrors, AConnectedObjectWhoseSocketTheApplicationShutForSendingEnds) {
     qb::io::async::init();
     {
         qb::io::transport::udp peer;
@@ -7927,12 +7948,106 @@ TEST(UdpDatagramOwnErrors, AnObjectWhoseSocketTheApplicationShutForSendingDropsE
 
         ASSERT_EQ(::shutdown(client.transport().native_handle(), QB_SD_SEND), 0) << "error " << qb::io::socket::get_last_errno();
         client << std::string_view("refused");
+        EXPECT_TRUE(pump_until([&] { return client.disconnected_events > 0; }, 2000ms))
+            << "the object never ended: a send its connected socket refuses for good was dropped, error " << client.system_error()
+            << ", dropped " << client.dropped_writes();
+        EXPECT_EQ(client.disconnected_events, 1u);
+#ifdef _WIN32
+        EXPECT_EQ(client.system_error(), WSAESHUTDOWN);
+#else
+        EXPECT_EQ(client.system_error(), EPIPE);
+#endif
+        EXPECT_EQ(client.dropped_writes(), 0u) << "the send its connected socket refused for good was dropped as one datagram's";
+        EXPECT_EQ(datagram_within(peer, 200ms), "<nothing>") << "a datagram left a socket shut down for sending";
+    }
+    qb::io::async::listener::current.clear();
+}
+
+#if defined(__linux__)
+// The same shutdown on an UNCONNECTED socket (review X-SEAMS-C, d4): Linux marks it shut down for sending while the call
+// answers ENOTCONN (inet_shutdown(), read), and each send answers EPIPE -- told apart by nothing from an AF_UNIX
+// destination that shut its receiving side, ONE of the peers a server answers (the next case): one datagram's, dropped
+// and counted, and the object goes on (red, by reading, while EPIPE ended every datagram object). macOS refuses the
+// call on an unconnected socket and leaves it as it was (measured): nothing to hold there.
+TEST(UdpDatagramOwnErrors, AnUnconnectedObjectWhoseSocketTheApplicationShutForSendingDropsEachSendAndGoesOn) {
+    qb::io::async::init();
+    {
+        qb::io::transport::udp peer;
+        ASSERT_NO_FATAL_FAILURE(open_receiver(peer));
+
+        Client client;
+        ASSERT_TRUE(client.transport().init(AF_INET));
+        client.setDestination(loopback_of(peer));
+        client.start();
+        client << std::string_view("before");
+        EXPECT_TRUE(pump_until([&] { return client.pendingWrite() == 0u || client.disconnected_events > 0; }));
+        ASSERT_EQ(datagram_within(peer, 1000ms), "before");
+
+        errno         = 0;
+        const int rc  = ::shutdown(client.transport().native_handle(), SHUT_WR);
+        const int err = errno;
+        ASSERT_TRUE(rc == 0 || err == ENOTCONN) << "errno " << err;
+        client << std::string_view("refused");
         client << std::string_view("refused too");
         EXPECT_TRUE(pump_until([&] { return client.pendingWrite() == 0u || client.disconnected_events > 0; }));
-        EXPECT_EQ(client.disconnected_events, 0u) << "a send its socket refused ended the object, error " << client.system_error();
+        EXPECT_EQ(client.disconnected_events, 0u) << "a send its unconnected socket refused ended the object, error " << client.system_error();
         EXPECT_EQ(client.dropped_writes(), 2u) << "each send its socket refused is not dropped and counted";
         EXPECT_EQ(datagram_within(peer, 200ms), "<nothing>") << "a datagram left a socket shut down for sending";
         ASSERT_NO_FATAL_FAILURE(reads_its_peers_answer(client, peer));
+    }
+    qb::io::async::listener::current.clear();
+}
+
+// A datagram object whose socket the application shut for RECEIVING still sends what it queues (review X-SEAMS-C, m1).
+// Linux reports such a socket readable and writable for good -- datagram_poll(): EPOLLIN|EPOLLRDHUP under RCV_SHUTDOWN,
+// EPOLLOUT from its own buffer --, and a read that does not wait answers EAGAIN (read): io<>'s dispatch returned at
+// that read, before its write half, at every pass, on every backend, epoll included (3.3.0 the same) -- what was queued
+// never left and the loop came back for ever. Red by reading until a read that would block served the writability its
+// event carries; Linux-only: macOS hands such a socket a read of 0 (measured), which serves the write half already.
+TEST(UdpDatagramOwnErrors, AnObjectWhoseSocketTheApplicationShutForReceivingStillSends) {
+    qb::io::async::init();
+    {
+        qb::io::transport::udp peer;
+        ASSERT_NO_FATAL_FAILURE(open_receiver(peer));
+        qb::io::socket generic;
+        ASSERT_TRUE(generic.open(AF_INET, SOCK_DGRAM, 0));
+        ASSERT_EQ(generic.connect(loopback_of(peer)), 0);
+
+        Client client;
+        client.transport() = qb::io::udp::socket(std::move(generic));
+        client.start();
+        ASSERT_EQ(::shutdown(client.transport().native_handle(), SHUT_RD), 0) << "errno " << errno;
+        pump_for(20ms); // the loop has heard the socket shut for receiving
+        client << std::string_view("x");
+        EXPECT_TRUE(pump_until([&] { return client.pendingWrite() == 0u || client.disconnected_events > 0; }, 1000ms))
+            << "what the object queued never left its socket shut for receiving";
+        EXPECT_EQ(datagram_within(peer, 1000ms), "x");
+        EXPECT_EQ(client.dropped_writes(), 0u);
+        EXPECT_EQ(client.disconnected_events, 0u);
+    }
+    qb::io::async::listener::current.clear();
+}
+#endif
+
+// An error the loop reports with a readability and a writability ends the object, whose read finds nothing (review
+// X-SEAMS-C, d1): libev's fd_kill() -- epoll_ctl refused the descriptor (ENOMEM, ENOSPC past max_user_watches) --
+// stops the watcher and feeds it EV_ERROR|EV_READ|EV_WRITE. The read would block, and the dispatch returned there, then
+// went on to the write half and returned: the object never told, its watcher stopped (red before at its end).
+TEST(UdpDatagramOwnErrors, AnErrorTheLoopReportsWithAReadThatWouldBlockEndsTheObject) {
+    qb::io::async::init();
+    {
+        qb::io::transport::udp peer;
+        ASSERT_NO_FATAL_FAILURE(open_receiver(peer));
+        Client client;
+        ASSERT_TRUE(client.transport().init(AF_INET));
+        client.setDestination(loopback_of(peer));
+        client.start();
+        client << std::string_view("queued");
+        ASSERT_GT(client.pendingWrite(), 0u) << "the datagram left before the error was fed: the case tests nothing";
+        client.killed_as_fd_kill_does();
+        EXPECT_TRUE(pump_until([&] { return client.disconnected_events > 0; }, 1000ms))
+            << "the object was never told of an error its loop reported with a read that would block";
+        EXPECT_EQ(client.disconnected_events, 1u);
     }
     qb::io::async::listener::current.clear();
 }
