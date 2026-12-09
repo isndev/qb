@@ -1404,6 +1404,21 @@ policy.
   (`*this << j` over TCP) and a qb-core suite, actor-udp-datagrams (an actor that is a UDP object publishes one
   datagram an event of one core pass); every change is held by a mutant or by a build that fails without it.
 
+- **A datagram object that ended itself sends again on the socket it kept (Huly QB-1284).** A UDP object that ends
+  itself -- `disconnect()`, a queue past its cap -- keeps its socket: there is no stream to end and no peer to close
+  after. Since 3.3 (read in 3.3.0's lines, not run there) its teardown shut that socket down for sending all the same,
+  as it shuts a stream's down so the peer reads its end -- which tells nobody anything for a datagram socket, and
+  leaves the socket the object keeps unable to send. Measured on the code as it was: on a socket CONNECTED to its peer
+  the shutdown is taken, and the object started again on that socket ends again at its first write, nothing sent (macOS
+  and Linux); on an unconnected one macOS refuses the call (ENOTCONN) and leaves the socket as it was, and Linux
+  answers ENOTCONN and marks the socket shut down for sending all the same (`inet_shutdown()`), so the object ends
+  again at its first write there too. Winsock is not measured. A datagram transport is now kept as it is
+  (`detail::end_transport`, `keep_descriptor`); a stream transport, and one that cannot give its descriptor away, end
+  as before. `qb-io-test-system-datagram-own-errors` holds it with two clients ended by `disconnect()` and started
+  again on the same descriptor: one connected to its peer (red on macOS and on the six Linux rows of the `cmake` lane on
+  the code as it was: `disconnected_events` 2, `<nothing>` received), one with a destination set (red on those six
+  Linux rows, green on macOS before and after).
+
 - **An answer a stream session's handler builds through the raw `out()` leaves whole when the socket takes part of
   it (Huly QB-1284).** The write half that follows the dispatch of a message writes what its handler queued in ONE
   `write()` -- a stream's write is one send. For an answer built through the raw `out()` -- neither `publish()`

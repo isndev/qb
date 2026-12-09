@@ -300,8 +300,8 @@ shutdown_send([[maybe_unused]] Transport &transport, std::remove_cv_t<decltype(q
  *            included: the bound is how long the peer is waited for, not whether the stream is ended properly.
  *            The alert is never waited for, and what the peer answers is dropped by the loop as bytes.
  *            A listening socket has no sending side and is not handed over: an acceptor keeps its port until its
- *            destruction. A datagram transport (`keep_descriptor`) and a transport that cannot give its
- *            descriptor away are shut down for sending and kept, as before.
+ *            destruction. A datagram transport (`keep_descriptor`) is kept AS IT IS (Huly QB-1284: shut down for
+ *            sending, it sent no more once started again); one that cannot give its descriptor away is shut down and kept.
  *
  *          `dispose()` of a server session calls it too, for a session that ended its own connection with nothing
  *          left to write (`io<>::dispose()`): the server releases the session at once and the loop closes the
@@ -342,8 +342,8 @@ end_transport(Transport &transport, bool ended_by_peer, [[maybe_unused]] bool co
         // Not a listening socket (`accept()`), and not a transport that cannot give its descriptor away.
         if constexpr (requires { transport.release_handle(); } && !requires { transport.accept(); }) {
             if (linger < qb::duration::zero()) {
-                static_cast<void>(::shutdown(handle, QB_SD_SEND)); // kept: the FIN leaves after what is queued
-                return;
+                // A datagram transport: kept AS IT IS. A shutdown tells no peer anything there, and the object started
+                return; // again on the socket it keeps sent no more (measured: a connected one, and any one on Linux)
             }
             // A TLS stream this object wrote whole is ended for the peer while the descriptor is still the
             // transport's: one alert, never awaited -- on a socket made non-blocking first, as the closer makes it (a
