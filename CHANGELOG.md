@@ -488,15 +488,40 @@ policy.
   pointer operator made a parameter list of a declarator (`const Foo (__cdecl *Tpl<int, long>::*x);`). Functions the
   reading refused for no reason are accepted: `= delete` and `= default` behind a parameter list, a name in two pairs
   of parentheses (`int ((max))(int);`, `void (*((get))(int))(int);`), `[ [gnu::cold] ]`, a pointer to member of a
-  pointer to member, a return type of the global namespace behind a macro of the project. What is still read wrongly
-  is, each way, in the script's head, with a form of the control for each line of it: the misses are what the text of
-  a header cannot tell apart -- a macro from outside the scanned roots that spells a declarator, a type or a specifier
-  (`Event (DEP_UNUSED *next);`, `Flags DEP_FIELD(mask);`, `int *DEP_NONNULL (p);`, `void check() const DEP_OVERRIDE;`)
-  --, and the rest are functions refused, one annotated line each (`DEP_NODISCARD Result RESET();`, `void f()
-  dep_cold;`). The control holds every rule of the reading: of 100 single replacements in the script, 92 turn a form
-  of it to MISSED; of the eight others, one changes a property of the template pass that a check of its own holds, and
-  seven change the reading of no declaration found among 152 867 (the forms, the fuzz's misread rows and three sweeps)
-  nor in six trees.
+  pointer to member, a return type of the global namespace behind a macro of the project.
+  The second review also found what passed at every commit of the round, and each is refused now. An alias with a
+  macro or a GNU attribute between its name and its `=` was read by no rule -- `using id_type QB_DEPRECATED("use
+  EventId") = const char *;`, the 2026-08 defect decorated, `using id_type __attribute__((deprecated)) = ...` --: an
+  alias is now `using` NAME, then what holds no `;`, `{` or `=` at its top level, then an `=`, ONE definition that the
+  line rule, the rule for an alias over several lines, rule 8 and the carrying macros all read. Behind keywords, an
+  attribute or a macro and ONE type, a group whose inside is one name and a bound or an attribute was a parameter list
+  (`const Foo (x[4]);`, `__attribute__((unused)) Foo (x[4]);`, `QB_API Foo (x[4]);`): it is a declarator. A macro
+  whose replacement is a build-mode macro itself (`#define QB_CHECKED _DEBUG`, `#define QB_RELEASE defined(NDEBUG)`)
+  governed nothing: it is derived. Rule 1 read a pack only in `#pragma pack`: `_Pragma("pack(push, 1)")`,
+  `__pragma(pack(push, 1))`, qb's own `DO_PRAGMA(pack(push, 1))` and `#pragma ms_struct on` are refused under the
+  conditional. A class head with a macro's call in lower case (`class dep_export(1) Box {`) had its body read as a
+  function's, with no note: the header is now "braces not followed", rule 10. A derived macro in an enumeration's
+  underlying type at namespace scope (`enum class Kind : QB_KIND_T { ... };`) was read by no rule: rule 8 reads an
+  enumeration's head as it reads a class's. Digraph braces (`struct Event <% ... %>;`) were no braces, and the class
+  was read at namespace scope. The markers were read in string literals: `"// abi-lint: allow x"` exempted the member
+  it initialized, and `"// abi-lint: unfollowed ..."` silenced rule 10 -- a marker counts in a comment only. An
+  enumerator under the conditional in an unscoped enumeration of no fixed type can change the enumeration's size
+  (`debug_wide = 0x100000000`; any enumerator under `-fshort-enums`), and was accepted -- the control held two such
+  enumerations as accepted forms --: it is refused, and the enumerators of a scoped enumeration, or of one with `:
+  type`, stay accepted. A continued conditional was joined with a space (`#ifndef NDE\` / `BUG` read `NDE BUG`): it is
+  spliced as the preprocessor splices it. And rule 3 at namespace scope read a definition behind an attribute, never
+  behind a macro (`DEP_NODISCARD enum class Kind : T { A };`). Braces that macros supply on BOTH sides of a class are
+  not in the header's text: the script's head states that limit, and the control plants it.
+  What is still read wrongly is, each way, in the script's head, with a form of the control for each sentence of it:
+  misses where a macro from outside the scanned roots spells a declarator, a type or a specifier and the text reads as
+  a function's declaration (`Event (DEP_UNUSED *next);`, `Flags DEP_FIELD(mask);`, `int *DEP_NONNULL (p);`, `void
+  check() const DEP_OVERRIDE;`), the other misses the head names (`qb::debug` without its namespace, a build-mode
+  macro in an expression, a macro defined outside the roots, a directive spelled with a digraph, an alignment
+  attribute over several lines, braces a macro supplies, an excluded file), and functions refused, one annotated line
+  each (`DEP_NODISCARD Result RESET();`, `void f() dep_cold;`, `void visit(Foo (x[4]));`). The control plants each
+  shape this entry names beside the form it must still accept, and a form for each sentence of the script head's
+  lists, with `_DEBUG` and `DEBUG` among the conditions: on this script 273 forms are refused and 169 accepted, none
+  missed.
   qb's headers, and the three modules', are clean under it, each followed brace by brace.
 
 - **`qb_add_build_contract()` (`cmake/qbBuildContract.cmake`): a compile-time refusal held by a ctest entry (Huly
