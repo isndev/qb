@@ -895,24 +895,28 @@ LLVM_AWK_LINE='
 # the key itself, or "?<the value>" for any other form (fingerprints, a list: apt reads them, this script does not). A
 # deb822 file's field names are read in any case, a stanza whose `Enabled:` apt reads as false skipped, its Types read
 # (deb, deb-src or both: one line each), a Signed-By read over its continuation lines (an inline key when the value
-# begins its armour, else a path, wherever it stands). Nothing of the host's is written or removed here; llvm_host_forms
-# then llvm_host_keyrings say what each entry is
+# begins its armour, else a path, wherever it stands). A file the awk fails on refuses the step by name (exit 1), its
+# entries never taken for none. Nothing of the host's is written or removed here; llvm_host_forms then
+# llvm_host_keyrings say what each entry is
 LLVM_HOST_ENTRIES=""
 LLVM_HOST_SPELLINGS=""
 llvm_other_sources() {
-  local f hits entries where type trusted opts spell key path
+  local f hits entries where type trusted opts spell key path rc
   LLVM_HOST_ENTRIES=""
   LLVM_HOST_SPELLINGS=""
   path="${1#*://*/}"
   path="/${path}"
   while IFS= read -r f; do
     [[ -f "${f}" && "${f}" != "${LLVM_APT_LIST}" ]] || continue
+    rc=0
     # the host as written, in any case, after any user (review 61 m3): said; every file is read all the same -- apt
     # decodes a one-line word (`apt%2Ellvm.org`), and a `#` in an option block is no comment to it (review 62 d7)
     hits="$(grep -n -i -E "^[^#]*://([^/@[:space:]]*@)?${LLVM_APT_HOST//./[.]}" "${f}" || true)"
     [[ -z "${hits}" ]] || echo "::notice::${f} names ${LLVM_APT_HOST} too: $(tr '\n' ' ' <<< "${hits}")" >&2
     # one line per entry of this source: "<line> <type> <trusted> <its signed-by, - for none>"; a key written in a
     # deb822 field is put in a file of $3 and given as "inline:<that file>"
+    # the reading is checked, never left to `set -e` (a caller's `||` turns it off in here): a file this script cannot
+    # read refuses the step by name -- an entry it holds is never taken for none
     if [[ "${f}" == *.sources ]]; then
       entries="$(LC_ALL=C awk -v uri="$1" -v suite="$2" -v dir="$3" -v name="${f##*/}" -v host="${LLVM_APT_HOST}" -v path="${path}" "${LLVM_AWK_BOOL}"'
         function key_of(t, kf, body) {
@@ -971,9 +975,14 @@ llvm_other_sources() {
           if (field == "types") types = value
           if (field == "signed-by") sbv = value
         }
-        END { done_() }' "${f}")"
+        END { done_() }' "${f}")" || rc=$?
     else
-      entries="$(LC_ALL=C awk -v uri="$1" -v suite="$2" -v host="${LLVM_APT_HOST}" -v path="${path}" "${LLVM_AWK_BOOL}${LLVM_AWK_LINE}" "${f}")"
+      entries="$(LC_ALL=C awk -v uri="$1" -v suite="$2" -v host="${LLVM_APT_HOST}" -v path="${path}" "${LLVM_AWK_BOOL}${LLVM_AWK_LINE}" "${f}")" || rc=$?
+    fi
+    if ((rc != 0)); then
+      echo "::error::${f}: this script could not read it (awk exit ${rc}): its entries are not judged, and an entry of" \
+        "${LLVM_APT_HOST} there would pass unread -- refused, nothing written" >&2
+      return 1
     fi
     while read -r where type trusted opts spell key; do
       [[ -n "${where}" ]] || continue
@@ -1285,7 +1294,8 @@ llvm_before_update() {
   LLVM_URI="https://${LLVM_APT_HOST}/${codename}"
   LLVM_SRCKEY="${LLVM_APT_HOST}/${codename}/" # the key apt reads the source by (apt_key in LLVM_AWK_BOOL)
   [[ -n "${LLVM_WORK}" ]] || LLVM_WORK="$(mktemp -d)"
-  llvm_other_sources "${LLVM_URI}" "${LLVM_SUITE}" "${LLVM_WORK}" || return 1
+  # called plainly, never under `||`: that would turn `set -e` off inside it -- a return 1 ends the step all the same
+  llvm_other_sources "${LLVM_URI}" "${LLVM_SUITE}" "${LLVM_WORK}"
   [[ -n "${LLVM_HOST_ENTRIES}${LLVM_HOST_SPELLINGS}" ]] || return 0
   llvm_host_forms || return 1
   [[ -n "${LLVM_HOST_ENTRIES}" ]] || return 0
