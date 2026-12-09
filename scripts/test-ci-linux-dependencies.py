@@ -14,12 +14,12 @@ reads, a one-line entry's words decoded -- a %00 kept, every octet below 0x21 on
 stanza with a non-empty `Enabled:` false in any of StringToBool's words, a one-line file apt refuses whole holding no
 entry: an error at once, before any network, when the line apt refuses it at names no host), the line naming the host
 that apt refuses a one-line file at (the whole file), an entry of the suite in a spelling the script reads -- the path
-apt requests, the URI, dists/ and the suite joined (a path split across the two too; a flat one joined to the source's
-own URL named as not measured) -- trusted unverified, weakening its verification (allow-insecure, allow-weak,
-allow-downgrade-to-insecure), or, of the source, whose Signed-By is not one path or an inline key, refused by name, and
-so is an entry of any suite whose URI holds the host's name before its path in a spelling the script does not read
-(the host in brackets, no `//`, a `/` in the user part; a mirror whose path holds it is another repository); a
-trusted=no
+apt requests, the URI, dists/ and the suite joined (a path split across the two too; a flat entry joined to the source's
+own Release URL is the source -- one source to apt 2.8.4, measured -- and judged as it, never reused) -- trusted
+unverified, weakening its verification (allow-insecure, allow-weak, allow-downgrade-to-insecure), or, of the source,
+whose Signed-By is not one path or an inline key, refused by name, and so is an entry of any suite whose URI holds the
+host's name before its path in a spelling the script does not read (the host in brackets, no `//`, a `/` in the user
+part; a mirror whose path holds it is another repository); a trusted=no
 on every entry carried by the script's own, beside an entry with none refused; the keyring each names judged with no
 network (of the pinned key alone and valid: a deb entry reused, nothing of the script's written; any other key, none
 gpg reads, a stale pin: refused, the fingerprints named; no signed-by: a warning; where gpg is not installed yet,
@@ -49,7 +49,8 @@ StringToBool to the NUL; a deb822 stanza's values as written, the stanza disable
 StringToBool reads as false (no, false, off, 0, disable, without, any case; 00, +0, 0x0, 0b0; the empty value is false
 to StringToBool, the empty `Enabled:` enabled); a Signed-By a path, a list of paths and fingerprints, or an inline key,
 wherever its value stands; a source keyed as apt keys it (URItoFileName: the access method and any user dropped, the
-port as atoi reads it -- http:// and https:// one source); Signed-By merged over a source's deb and deb-src entries as
+port as atoi reads it -- http:// and https:// one source; a flat entry joined to the source's own Release URL one
+source with it, measured on apt 2.8.4); Signed-By merged over a source's deb and deb-src entries as
 apt 2.8.4 merges it (state apt2: an entry with no signed-by read after one with it refused) or apt 3.0 (kept); the
 source's trusted option merged as apt does (two entries that differ refused, in either order; an empty deb822 `Trusted:`
 a value, false), a source trusted unverified, or allow-insecure, taking an index that does not verify; a keyring
@@ -375,8 +376,24 @@ def printed(uri):
     return uri.split("://", 1)[0] + "://" + apt_key(uri).rstrip("/")
 
 
+def joined(uri, suite):
+    """The Release URL apt joins for an entry, keyed as apt keys a URI: the URI, a slash added when none ends it, then
+    nothing for the suite `/`, the suite for one that ends with `/` (the flat form), `dists/`, the suite and `/` for any
+    other"""
+    base = uri if uri.endswith("/") else uri + "/"
+    return apt_key(base + ("" if suite == "/" else suite if suite.endswith("/") else f"dists/{suite}/"))
+
+
+def flat(e):
+    return e.suite.endswith("/")
+
+
 def of_source(entries):
-    return [e for e in entries if apt_key(e.uri) == apt_key(URI) and e.suite == SUITE]
+    """The entries apt keys as the source: its URI and its suite -- and a flat entry whose joined Release URL is the
+    source's own, ONE source with it to apt (measured on apt 2.8.4, QB-1283 round 66's probe, qb run 48348612925: two
+    keyrings refused together, "Conflicting values set for option Signed-By"), which lists no `<suite>/main` index"""
+    return [e for e in entries if (apt_key(e.uri) == apt_key(URI) and e.suite == SUITE)
+            or (flat(e) and joined(e.uri, e.suite) == joined(URI, SUITE))]
 
 
 def host_entries(but=None, apt_reads_none_of_a_malformed_file=False):
@@ -575,9 +592,10 @@ def fetch(entries):
         sys.exit(0)
     print(f"Get:1 {u} {SUITE} InRelease [5560 B]")
     (S / "release").write_text("")
-    if any(e.kind == "deb" for e in entries):
+    indexed = [e for e in entries if e.kind == "deb" and not flat(e)]  # a flat entry lists no <suite>/main index
+    if indexed:
         print(f"Get:2 {u} {SUITE}/main amd64 Packages [13.6 kB]")
-        (S / "index").write_text(f"{printed(entries[0].uri)}/ {SUITE}\n")  # the source's URI: its first entry's, as apt prints it
+        (S / "index").write_text(f"{printed(indexed[0].uri)}/ {SUITE}\n")  # the source's URI: its first entry's, as apt prints it
     if any(e.kind == "deb-src" for e in entries):
         print(f"Get:3 {u} {SUITE}/main Sources [2217 B]")
     sys.exit(0)
@@ -603,16 +621,17 @@ def check_restricted(args, path):
     except Malformed as e:
         note("violations", f"{path}: a restricted update of a list apt refuses: {e}")
         return
-    host = host_entries(but=path, apt_reads_none_of_a_malformed_file=True)
+    every = host_entries(but=path, apt_reads_none_of_a_malformed_file=True)
+    host = [h for h in every if not flat(h)]  # a flat entry of the source is never copied
     # trusted=no only in the script's own entry, and only where every host entry of the source says it (round 62, d3)
-    own_no = len(got) == 1 and got[0].trusted is False and bool(host) and all(h.trusted is False for h in host)
+    own_no = len(got) == 1 and got[0].trusted is False and bool(every) and all(h.trusted is False for h in every)
     if "trusted=" in text and not (own_no and re.findall(r"trusted=\S*", text) == ["trusted=no"]):
         bad.append("trusted= in the list")
     if any(w in text for w in WEAKENING):
         bad.append("an option that takes verification away in the list")
     copy = len(got) == len(host) > 0 and all(a.kind == b.kind and same_key(a.key, b.key) for a, b in zip(got, host))
     one = len(got) == 1 and got[0].kind == "deb" and got[0].key != "" and (
-        got[0].key == OWN_KEYRING or any(h.kind == "deb-src" and h.key == got[0].key for h in host))
+        got[0].key == OWN_KEYRING or any((h.kind == "deb-src" or flat(h)) and h.key == got[0].key for h in every))
     if not (copy or one):
         bad.append(f"the list is neither the host's entries of the source nor one deb entry signed-by the script's keyring: {text!r}")
     for b in bad:
@@ -1513,8 +1532,8 @@ def main() -> int:
     check("the suite listed deb-src only, its key written in its Signed-By field: refused by name, nothing written",
           run(script, write("src.sources", f"Types: deb-src\nURIs: {uri}\nSuites: {suite}\nComponents: main\n"
                                            f"Signed-By:\n{inline_pin}")),
-          **dict(told_before, says=[r"^::error::the host lists .* deb-src only, its key written in its Signed-By field: "
-                                    r".* refused"]))
+          **dict(told_before, says=[r"^::error::the host lists .* deb-src only or flat, its key written in its Signed-By "
+                                    r"field: .* refused"]))
     check("the suite listed http:// (ONE source with https:// to apt) with no signed-by, and another suite: the entry a "
           "warning as llvm.sh's line, the other suite named, the source added",
           run(script, both(global_pin, state_file("apt2"), write("other.list", f"deb http://apt.llvm.org/{code}/ {suite} main\n"
@@ -1740,17 +1759,54 @@ def main() -> int:
           run(script, write("other.list", f"deb [trusted=yes] https://apt.llvm.org/x/ ../{code}/dists/./{suite} main\n")),
           **dict(ok, says=[r"^::notice::.*other\.list names apt\.llvm\.org too"],
                  never=[r"^::error::", r"^::warning::", r"trusts the source unverified"]))
-    # a flat entry whose joined Release URL is the source's own (review 64-B i5): whether apt keys it as the source or as
-    # another is not measured -- the notice says neither
-    check(f"a flat entry https://apt.llvm.org/ {code}/dists/{suite}/ signed-by a keyring of another key (its joined Release "
-          f"URL the source's own): named for what was measured -- never 'another source to apt' --, not refused",
-          run(script, both(host_entry(other_ring, file=None),
-                           lambda etc, state: write("other.list", f"deb [signed-by={ring_of(etc)}] https://apt.llvm.org/ "
-                                                                  f"{code}/dists/{suite}/\n")(etc, state))),
-          **dict(ok, says=[rf"^::notice::.*other\.list:1 lists https://apt\.llvm\.org/ {code}/dists/{suite}/ \(deb\): the "
-                           rf"source's own Release URL once joined \(https://apt\.llvm\.org/{code}/dists/{suite}/\), in "
-                           r"another spelling -- whether apt reads it as this script's source or as another is not measured"],
-                 never=[r"^::error::", r"^::warning::", r"another source to apt \(its host"]))
+    # a flat entry whose joined Release URL is the source's own (review 64-B i5): ONE source with the script's to apt --
+    # measured on apt 2.8.4 by QB-1283 round 66's probe (qb run 48348612925): beside the source's entry under another
+    # keyring, "Conflicting values set for option Signed-By" -- so judged AS THE SOURCE, its form, its trusted value and
+    # its keyring against the pin, never copied or reused (it lists no `<suite>/main`); both flat spellings, and the
+    # probe's control, `//<codename>/`, another source, as their twin
+    one_source = (r"the source's own Release URL once joined \(https://apt\.llvm\.org/{code}/dists/{suite}/\) -- one "
+                  r"source with this script's to apt \(measured on apt 2\.8\.4").format(code=code, suite=suite)
+
+    def flat_entry(written: str, ring: bytes) -> Callable[[Path, Path], None]:
+        return both(host_entry(ring, file=None),
+                    lambda etc, state: write("other.list", f"deb [signed-by={ring_of(etc)}] {written}\n")(etc, state))
+
+    for written in (f"https://apt.llvm.org/ {code}/dists/{suite}/", f"https://apt.llvm.org/{code}/dists/ {suite}/"):
+        check(f"a flat entry `{written}` (its joined Release URL the source's own: ONE source to apt, measured) "
+              f"signed-by a keyring of another key: judged as the source -- refused before any network, the "
+              f"fingerprints named",
+              run(script, flat_entry(written, other_ring)),
+              **dict(told_before, says=[rf"^::notice::.*other\.list:1 lists {re.escape(written)} \(deb\): " + one_source,
+                                        rf"^::error::.*other\.list:1 lists {re.escape(written)} \(deb\) signed-by .*, in "
+                                        rf"which gpg reads {other} -- the pin is"]))
+    flat_written = f"https://apt.llvm.org/ {code}/dists/{suite}/"
+    case = (f"a flat entry `{flat_written}` signed-by a keyring of the pin: the source to apt, never reused (it lists no "
+            f"{suite}/main) -- this script's entry signed-by THAT keyring, apt comparing a source's keyrings by path")
+    r = run(script, flat_entry(flat_written, pinned_ring))
+    check(case, r, **dict(ok, general=1, keyring=False,
+                          says=[rf"^::notice::.*other\.list:1 lists {re.escape(flat_written)} \(deb\) signed-by .*llvm\.gpg, "
+                                r"which holds the pinned key alone: a flat entry of the source, never reused"],
+                          never=[r"that entry is the source -- reused", r"^::error::", r"^::warning::"]))
+    if r.list != f"deb [signed-by={r.etc.parent / 'host-keyrings' / 'llvm.gpg'}] {uri} {suite} main\n":
+        FAILED.append(case)
+        print(f"FAIL {case}: the list {r.list!r}")
+    check(f"a flat entry `{flat_written}` signed-by=<the pin's fingerprint>: judged as the source -- refused by name, "
+          f"this script reads one keyring path",
+          run(script, write("other.list", f"deb [signed-by={PUBLISHED}] {flat_written}\n")),
+          **dict(told_before, says=[rf"^::error::.*other\.list:1 lists {re.escape(flat_written)} \(deb\) signed-by "
+                                    rf"{PUBLISHED}: {one_path}"]))
+    check(f"a deb822 flat stanza URIs: https://apt.llvm.org/ Suites: {code}/dists/{suite}/ whose Signed-By holds the pinned "
+          f"key itself: the source to apt, never reused -- refused by name, this script's entry cannot name that keyring",
+          run(script, write("flat.sources", f"Types: deb\nURIs: https://apt.llvm.org/\nSuites: {code}/dists/{suite}/\n"
+                                            f"Signed-By:\n{inline_pin}")),
+          **dict(told_before, says=[r"^::error::the host lists .* deb-src only or flat, its key written in its Signed-By "
+                                    r"field: .* refused"]))
+    check(f"POSITIVE CONTROL, the probe's control as the twin: https://apt.llvm.org//{code}/ {suite} (another source to apt, "
+          f"measured in round 64 and by the probe) signed-by a keyring of another key: said, not refused, the source added",
+          run(script, spelled_by(f"https://apt.llvm.org//{code}/", other_ring)),
+          **dict(ok, says=[rf"^::notice::.*other\.list:1 lists https://apt\.llvm\.org//{code}/ {suite} \(deb\): another "
+                           r"source to apt"],
+                 never=[r"^::error::", r"^::warning::", r"one source with this script's"]))
     # a host file this script's reader fails on (round 66: a caller's `||` turned `set -e` off inside the reading, and the
     # awk's failure on such a file left its entries unread -- an entry trusted=yes there passed): refused by name before
     # any network, never taken for a file of no entry

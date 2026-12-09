@@ -215,10 +215,13 @@ apt_has_package() {
 # `:0443`, `//<codename>/`, `/<codename>/./`, a deb822 %XX escape, a path split across the URI and the suite such as
 # `https://apt.llvm.org/ ../<codename>/dists/<suite>`, are another source to apt, which requests the path as written and
 # such a server serves as the suite's, said; a flat entry whose joined Release URL is the source's own, such as
-# `https://apt.llvm.org/ <codename>/dists/<suite>/`, is the source to apt or another -- not measured: said so, review
-# 64-B i5) -- that the host trusts unverified (trusted=yes, `Trusted: yes`: with no lists of the suite there apt takes
-# its index unverified -- with them it keeps the old index against a re-signed one and refuses an unsigned Release,
-# measured --, and it refuses this script's entry beside it), that weakens its verification (allow-insecure, allow-weak,
+# `https://apt.llvm.org/ <codename>/dists/<suite>/` or `https://apt.llvm.org/<codename>/dists/ <suite>/`, is the source
+# to apt -- measured on apt 2.8.4, QB-1283 round 66's probe (qb run 48348612925): beside the source's entry under
+# another keyring, "Conflicting values set for option Signed-By" -- and judged as the source, its keyring against the
+# pin, never copied or reused: it lists no `<suite>/main`, and this script's entry carries its keyring) -- that the host
+# trusts unverified (trusted=yes, `Trusted: yes`: with no lists of the suite there apt takes its index unverified --
+# with them it keeps the old index against a re-signed one and refuses an unsigned Release, measured --, and it refuses
+# this script's entry beside it), that weakens its verification (allow-insecure, allow-weak,
 # allow-downgrade-to-insecure), or, of the source, whose Signed-By is not one keyring path or an inline key is refused
 # by name (llvm_host_forms); a trusted=no on every entry of the source is carried by this script's own entry (apt reads
 # one value of Trusted for a source); then the keyring each names is read by gpg as the vendored key is, with NO
@@ -698,9 +701,10 @@ LLVM_AWK_BOOL='
   # "!<uri>%20<the suite>" for another source to apt whose requests name the suite of the host -- the host as
   # names_host reads it, the joined path /<codename>/dists/<suite> (another key, the suite in another spelling, or a
   # path split across the URI and the suite) --, "^<uri>%20<the suite>" for such an entry whose joined Release URL is
-  # the URL of the source itself (a flat entry: whether apt keys it as the source or as another is not measured),
-  # "?<uri>%20<the suite>" for an entry whose URI holds the name of the host while names_host reads another host (a
-  # spelling of the host this script does not read: refused by name, whatever its suite), "" for none of them
+  # the URL of the source itself (a flat entry: the source to apt, measured on apt 2.8.4 -- an entry of the source,
+  # judged as it, never copied or reused), "?<uri>%20<the suite>" for an entry whose URI holds the name of the host
+  # while names_host reads another host (a spelling of the host this script does not read: refused by name, whatever its
+  # suite), "" for none of them
   function spelling(v, d,   s) {
     if (d == suite) {
       s = v
@@ -898,24 +902,24 @@ LLVM_AWK_LINE='
 # escape: lab 2 of round 64), the suite in such a spelling, or the path split across the URI and the suite (the URI,
 # `dists/` and the suite joined: `https://apt.llvm.org/ ../<codename>/dists/<suite>`; round 65's lab) is ANOTHER source
 # of the suite: LLVM_HOST_SPELLINGS (spelling `!<the URI>%20<the suite>`), judged for what takes verification away,
-# never copied or reused; so is a flat entry whose joined Release URL is the source's own (`https://apt.llvm.org/
-# <codename>/dists/<suite>/`), the source to apt or another -- not measured (review 64-B i5): spelling `^<the
-# URI>%20<the suite>` --; and an entry, of any suite, whose URI holds the host's name before its path while names_host
-# reads another host in it (the host in brackets, a URI with no `//`, a `/` in brackets in the user part: review 64-B
-# m1) is a spelling of the host this script does not read -- spelling `?<the URI>%20<the suite>`, refused by name by
-# llvm_host_forms. trusted: `yes` when the entry says trusted=yes (deb822 `Trusted: yes`, any value apt reads as true),
-# `no` for a value apt reads as false (the empty one too), "?<the value>" for a value apt reads as neither (how apt
-# takes it is not this script's to guess), `-` with none. options: `-`, or the options that take verification away and
-# are not read as false -- allow-insecure, allow-weak, allow-downgrade-to-insecure (deb822 Allow-Insecure, Allow-Weak,
-# Allow-Downgrade-To-Insecure) --, each "<name>=<value>", comma-separated; or, for the line naming the host that apt
-# refuses a one-line file at -- the whole file with it --, "malformed:<apt's words>:<the word it names>" alone. keyring:
-# its signed-by when it is ONE absolute path, `-` for none, "inline:<a file of $3>" for a deb822 Signed-By that holds
-# the key itself, or "?<the value>" for any other form (fingerprints, a list: apt reads them, this script does not). A
-# deb822 file's field names are read in any case, a stanza whose `Enabled:` apt reads as false skipped, its Types read
-# (deb, deb-src or both: one line each), a Signed-By read over its continuation lines (an inline key when the value
-# begins its armour, else a path, wherever it stands). A file the awk fails on refuses the step by name (exit 1), its
-# entries never taken for none. Nothing of the host's is written or removed here; llvm_host_forms then
-# llvm_host_keyrings say what each entry is
+# never copied or reused; a flat entry whose joined Release URL is the source's own (`https://apt.llvm.org/
+# <codename>/dists/<suite>/`) is THE source to apt (measured on apt 2.8.4: two keyrings of it refused together) --
+# LLVM_HOST_ENTRIES, spelling `^<the URI>%20<the suite>`, judged as the source, never copied or reused --; and an entry,
+# of any suite, whose URI holds the host's name before its path while names_host reads another host in it (the host in
+# brackets, a URI with no `//`, a `/` in brackets in the user part: review 64-B m1) is a spelling of the host this
+# script does not read -- spelling `?<the URI>%20<the suite>`, refused by name by llvm_host_forms. trusted: `yes` when
+# the entry says trusted=yes (deb822 `Trusted: yes`, any value apt reads as true), `no` for a value apt reads as false
+# (the empty one too), "?<the value>" for a value apt reads as neither (how apt takes it is not this script's to guess),
+# `-` with none. options: `-`, or the options that take verification away and are not read as false -- allow-insecure,
+# allow-weak, allow-downgrade-to-insecure (deb822 Allow-Insecure, Allow-Weak, Allow-Downgrade-To-Insecure) --, each
+# "<name>=<value>", comma-separated; or, for the line naming the host that apt refuses a one-line file at -- the whole
+# file with it --, "malformed:<apt's words>:<the word it names>" alone. keyring: its signed-by when it is ONE absolute
+# path, `-` for none, "inline:<a file of $3>" for a deb822 Signed-By that holds the key itself, or "?<the value>" for
+# any other form (fingerprints, a list: apt reads them, this script does not). A deb822 file's field names are read in
+# any case, a stanza whose `Enabled:` apt reads as false skipped, its Types read (deb, deb-src or both: one line each),
+# a Signed-By read over its continuation lines (an inline key when the value begins its armour, else a path, wherever it
+# stands). A file the awk fails on refuses the step by name (exit 1), its entries never taken for none. Nothing of the
+# host's is written or removed here; llvm_host_forms then llvm_host_keyrings say what each entry is
 LLVM_HOST_ENTRIES=""
 LLVM_HOST_SPELLINGS=""
 llvm_other_sources() {
@@ -1015,7 +1019,7 @@ llvm_other_sources() {
           "written" >&2
         return 1
       fi
-      if [[ "${spell}" == \!* || "${spell}" == ^* || "${spell}" == \?* ]]; then
+      if [[ "${spell}" == \!* || "${spell}" == \?* ]]; then
         LLVM_HOST_SPELLINGS+="${f}:${where} ${type} ${trusted} ${opts} ${spell} ${key}"$'\n'
       else
         LLVM_HOST_ENTRIES+="${f}:${where} ${type} ${trusted} ${opts} ${spell} ${key}"$'\n'
@@ -1059,8 +1063,8 @@ llvm_other_sources() {
 #    or of the suite, or a path split across the two, apt keys as another source -- verified by its own keyring or the
 #    global keys, never the pin) refused for none of the above: said (a ::notice::) -- this script installs only a
 #    candidate its own source holds (llvm_candidates_from); a flat entry whose joined Release URL is the source's own
-#    (spelling `^`) the same, its notice saying that apt may read it as the source or as another (not measured: review
-#    64-B i5) -- as the same, beside this script's entry under another keyring apt refuses the pair, told at once.
+#    (spelling `^`, LLVM_HOST_ENTRIES) is the source to apt (measured on apt 2.8.4): named so, and judged by the rules
+#    of the source above and by llvm_host_keyrings.
 LLVM_TRUSTED_NO=false
 # $1: a URI (and a suite) as a line of this script's spells it, one word (word_of in LLVM_AWK_BOOL): as apt reads it
 llvm_shown() {
@@ -1162,15 +1166,12 @@ llvm_host_forms() {
       continue
     fi
     if [[ "${spell}" == ^* ]]; then
-      # a flat entry whose joined Release URL is the source's own (review 64-B i5): whether apt keys it as the source
-      # or as another is not measured, and this notice says neither
+      # a flat entry whose joined Release URL is the source's own: ONE source with this script's to apt (measured on
+      # apt 2.8.4, QB-1283 round 66's probe, qb run 48348612925: two keyrings refused together) -- judged as the
+      # source below and by llvm_host_keyrings, never copied or reused
       echo "::notice::${where} lists ${uri} (${type}): the source's own Release URL once joined" \
-        "(${LLVM_URI}/dists/${LLVM_SUITE}/), in another spelling -- whether apt reads it as this script's source" \
-        "or as another is not measured: as another, verified by" \
-        "$(if [[ "${key}" == - ]]; then echo "the global keys"; else echo "its own keyring"; fi)," \
-        "never the pin; as the same, apt refuses it beside this script's entry when their keyrings differ, told at" \
-        "once with apt's line -- this script installs only a candidate ${LLVM_URI}/ holds" >&2
-      continue
+        "(${LLVM_URI}/dists/${LLVM_SUITE}/) -- one source with this script's to apt (measured on apt 2.8.4: two" \
+        "keyrings of it refused together), judged as the source" >&2
     fi
     if [[ "${key}" == \?* ]]; then
       echo "::error::${where} lists ${uri} (${type}) signed-by ${key#\?}: this script reads one keyring path or an" \
@@ -1197,7 +1198,11 @@ llvm_host_forms() {
 #    refused (exit 1), naming the file, its line, the keyring and the fingerprints read against the pin;
 #  - with no signed-by (llvm.sh's own line): a ::warning:: -- the host's global keys verify it alone, any of them (an
 #    entry the host trusts unverified never comes here: llvm_host_forms refused it); beside this script's entry, read
-#    after it, the source is verified by the pin.
+#    after it, the source is verified by the pin;
+#  - a flat entry of the source (spelling `^`: its joined Release URL the source's own, one source to apt, measured on
+#    apt 2.8.4): the same rules, but never reused -- the proof of a reuse (llvm_candidates_from) asks for the candidate
+#    under `<suite>/main`, which it does not list --: signed-by a keyring of the pin alone, its keyring is kept as a
+#    deb-src entry's is (LLVM_SRC_KEYRING), this script's entry signed-by it; an inline key there is refused by name.
 LLVM_REUSE_KEYRING=""
 LLVM_REUSE_WHERE=""
 LLVM_SRC_KEYRING=""
@@ -1208,10 +1213,15 @@ llvm_host_keyrings() {
   LLVM_SRC_KEYRING=""
   while read -r where type trusted opts spell key; do
     [[ -n "${where}" ]] || continue
-    uri="${LLVM_URI}/"
-    [[ "${spell}" == = ]] || uri="$(llvm_shown "${spell:1}")"
+    # what the entry lists: the URI as apt reads it and the suite (a flat entry, `^`, spells both its own way)
+    case "${spell}" in
+      =) uri="${LLVM_URI}/ ${LLVM_SUITE}" ;;
+      ^*) uri="$(llvm_shown "${spell:1}")" ;;
+      *) uri="$(llvm_shown "${spell:1}") ${LLVM_SUITE}" ;;
+    esac
     if [[ "${key}" == - ]]; then
-      echo "::warning::${where} lists ${uri} ${LLVM_SUITE} (${type}) with no signed-by (llvm.sh's own line): the" \
+      label="$([[ "${spell}" == ^* ]] || echo " (llvm.sh's own line)")"
+      echo "::warning::${where} lists ${uri} (${type}) with no signed-by${label}: the" \
         "host's global keys verify it alone, any of them; beside this script's entry, read after it" \
         "(${LLVM_APT_LIST##*/}), the source is verified by the pin -- apt 2.8.4 refuses that pair of keyrings only when" \
         "the entry with no signed-by is read second, apt 3.0 never; a trusted=no there is carried by this script's" \
@@ -1225,20 +1235,28 @@ llvm_host_keyrings() {
     fi
     found="$(llvm_primaries "${key}")"
     if [[ "${found}" != "${LLVM_APT_KEY_FINGERPRINT}" ]]; then
-      echo "::error::${where} lists ${uri} ${LLVM_SUITE} (${type}) signed-by ${label}, in which gpg reads" \
+      echo "::error::${where} lists ${uri} (${type}) signed-by ${label}, in which gpg reads" \
         "$(if [[ -n "${found}" ]]; then tr '\n' ' ' <<< "${found}"; else echo "no key "; fi)-- the pin is" \
         "${LLVM_APT_KEY_FINGERPRINT}, alone and valid: another key for the source, refused, nothing written" >&2
       return 1
     fi
-    if [[ "${type}" == deb ]]; then
-      echo "::notice::${where} lists ${uri} ${LLVM_SUITE} signed-by ${label}, which holds the pinned key alone" \
+    if [[ "${spell}" == ^* ]]; then
+      # one source with this script's to apt (measured), and no reuse: the proof of one (llvm_candidates_from) asks for
+      # the candidate under the source's URI and `<suite>/main`, which a flat entry does not list -- this script's
+      # entry carries its keyring, apt comparing a source's keyrings by path
+      echo "::notice::${where} lists ${uri} (${type}) signed-by ${label}, which holds the pinned key alone: a flat" \
+        "entry of the source, never reused -- this script's entry is signed-by that keyring, apt comparing a" \
+        "source's keyrings by path" >&2
+      [[ -n "${LLVM_SRC_KEYRING}" ]] || LLVM_SRC_KEYRING="${key}"
+    elif [[ "${type}" == deb ]]; then
+      echo "::notice::${where} lists ${uri} signed-by ${label}, which holds the pinned key alone" \
         "(${LLVM_APT_KEY_FINGERPRINT}): that entry is the source -- reused, no entry of this script's written" >&2
       if [[ -z "${LLVM_REUSE_KEYRING}" ]]; then
         LLVM_REUSE_KEYRING="${key}"
         LLVM_REUSE_WHERE="${where}"
       fi
     else
-      echo "::notice::${where} lists ${uri} ${LLVM_SUITE} deb-src only, signed-by ${label}, which holds the" \
+      echo "::notice::${where} lists ${uri} deb-src only, signed-by ${label}, which holds the" \
         "pinned key alone: apt installs nothing from it" >&2
       [[ -n "${LLVM_SRC_KEYRING}" ]] || LLVM_SRC_KEYRING="${key}"
     fi
@@ -1247,9 +1265,9 @@ llvm_host_keyrings() {
     LLVM_SRC_KEYRING=""
   elif [[ -n "${LLVM_SRC_KEYRING}" && "${LLVM_SRC_KEYRING}" == "${LLVM_WORK}"/* ]]; then
     # an inline key: apt compares it as the key's text, never as a path this script could name -- refused by name
-    echo "::error::the host lists ${LLVM_URI}/ ${LLVM_SUITE} deb-src only, its key written in its Signed-By field:" \
-      "this script's deb entry cannot name that keyring, and apt refuses two keyrings for one source -- add deb to" \
-      "that stanza's Types, refused, nothing written" >&2
+    echo "::error::the host lists ${LLVM_URI}/ ${LLVM_SUITE} deb-src only or flat, its key written in its Signed-By" \
+      "field: this script's deb entry cannot name that keyring, and apt refuses two keyrings for one source -- list" \
+      "the suite with deb and its keyring's path, refused, nothing written" >&2
     return 1
   fi
   return 0
@@ -1271,6 +1289,8 @@ llvm_copy_host_entries() {
   : > "$1"
   while read -r where type trusted opts spell key; do
     [[ -n "${where}" ]] || continue
+    # a flat entry: the source to apt, but no index of its suite's packages comes through it
+    [[ "${spell}" != ^* ]] || continue
     # the entry's URI as apt reads it, one word apt reads back as it (word_of): another spelling of the source is
     # fetched as the host fetches it
     uri="${LLVM_URI}/"
@@ -1326,7 +1346,10 @@ llvm_before_update() {
       "them now" >&2
   fi
   llvm_copy_host_entries "${LLVM_WORK}/host.list"
-  wheres="$(awk 'NF == 0 { next } {
+  # the host's entries of the source flat alone: none to fetch the suite through, this script's entry carries their
+  # keyring (llvm_host_keyrings)
+  [[ -s "${LLVM_WORK}/host.list" ]] || return 0
+  wheres="$(awk 'NF == 0 || $5 ~ /^\^/ { next } {
       w = "signed-by " $6
       if ($6 == "-") w = "with no signed-by: the global keys"
       else if ($6 ~ /^inline:/) w = "its key written in its Signed-By field"
@@ -1416,7 +1439,7 @@ install_llvm_repo() {
   fi
   keyring="${LLVM_APT_KEYRING}"
   if [[ -n "${LLVM_SRC_KEYRING}" ]]; then
-    keyring="${LLVM_SRC_KEYRING}" # the host's deb-src entry's keyring of the pin: apt reads one keyring for a source
+    keyring="${LLVM_SRC_KEYRING}" # the keyring of the pin of the host's deb-src or flat entry: one keyring per source
   else
     GNUPGHOME="${LLVM_WORK}" gpg --batch --yes --dearmor -o "${LLVM_WORK}/key.gpg" "${LLVM_APT_KEY_FILE}"
     "${SUDO[@]}" install -d -m 0755 "$(dirname "${LLVM_APT_KEYRING}")"
@@ -1432,7 +1455,7 @@ install_llvm_repo() {
     LLVM_FETCH_KEYS="${LLVM_APT_KEY_FILE##*/} (${LLVM_APT_KEY_FINGERPRINT})"
     LLVM_FETCH_REMEDY=" -- a new archive key moves that file and LLVM_APT_KEY_FINGERPRINT together, in one commit"
   else
-    LLVM_FETCH_KEYS="${keyring}, the keyring of the host's deb-src entry"
+    LLVM_FETCH_KEYS="${keyring}, the keyring of the host's deb-src or flat entry of the source"
     LLVM_FETCH_REMEDY=""
   fi
   if ! fetch_retry "the ${LLVM_APT_HOST} index of ${LLVM_SUITE}" "${LLVM_URI}/dists/${LLVM_SUITE}/" llvm_fetch_index \
