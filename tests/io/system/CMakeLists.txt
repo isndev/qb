@@ -462,8 +462,8 @@ if (QB_IO_EV_TEST_BACKENDS)
     # (Huly QB-1284) --: each backend must serve those moves. Of the binaries of a datagram socket, those named in below
     # for that reason (close-after-peer, in for another, runs a datagram object too); measured on macOS by a select
     # backend that tells each move to writability. CI runs the matrix on the Linux rows (epoll, io_uring) and on the
-    # macOS row (kqueue, select, poll) of the `cmake` lane; the QUIC members on the macOS row alone, the one that builds
-    # QUIC.
+    # macOS row (select, poll: kqueue is its default) of the `cmake` lane; the QUIC members on the macOS row alone, the
+    # one that builds QUIC.
     #   datagram-own-errors, datagram-expression, datagram-loop (one source, three parts): in, each part runs them.
     #   datagram-spellings: in, what each spelling publishes leaves through the loop.
     #   text-session-loopback: in, its TextSessionUdp cases run a udp::server and client that answer through a publish.

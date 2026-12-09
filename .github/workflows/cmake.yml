@@ -215,16 +215,16 @@ jobs:
             # (QB_IO_BACKEND_SENSITIVE_TESTS) and the anti-vacuity guard (event-loop-lifecycle) run once
             # more per backend with QB_EV_BACKEND in their environment, two ctest entries each. io_uring comes up on
             # these hosted runners (qev's own lane measures per-backend-smoke iouring=MATCH); where
-            # a kernel or a seccomp profile refuses it, the guard makes the io_uring variant FAIL
-            # rather than let it test epoll under an io_uring name. Never measured before 3.2.0:
+            # a kernel or a seccomp profile refuses it, the guard's own io_uring variant FAILs (a member's
+            # variant would test epoll under an io_uring name, and pass). Never measured before 3.2.0:
             # the backend went 47x slower than epoll on a quiet socket to parity once looked at.
             args+=("-DQB_IO_EV_TEST_BACKENDS=epoll;iouring")
           elif [ "$RUNNER_OS" == "macOS" ]; then
-            # The same matrix on the macOS row (Huly QB-1284), with the backends qev builds there: the QUIC members
-            # run in no other row (the Linux rows' test lists hold no QUIC binary but quic-handshake), and poll's
-            # POLLHUP for a socket shut for sending is macOS's alone. The guard makes a variant whose backend did not
-            # come up FAIL here too.
-            args+=("-DQB_IO_EV_TEST_BACKENDS=kqueue;select;poll")
+            # The same matrix on the macOS row (Huly QB-1284), with the backends qev builds there but kqueue, the
+            # row's default, which the base runs already use: the QUIC members run in no other row (the Linux rows'
+            # test lists hold no QUIC binary but quic-handshake), and poll's POLLHUP for a socket shut for sending is
+            # macOS's alone. The guard holds its own variant to its backend, as on Linux, not every member's.
+            args+=("-DQB_IO_EV_TEST_BACKENDS=select;poll")
           fi
 
           cmake "${args[@]}"
