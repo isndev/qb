@@ -1408,11 +1408,15 @@ policy.
   and Linux); on an unconnected one macOS refuses the call (ENOTCONN) and leaves the socket as it was, and Linux
   answers ENOTCONN and marks the socket shut down for sending all the same (`inet_shutdown()`), so the object ends
   again at its first write there too. Winsock is not measured. A datagram transport is now kept as it is
-  (`detail::end_transport`, `keep_descriptor`); a stream transport, and one that cannot give its descriptor away, end
-  as before. `qb-io-test-system-datagram-own-errors` holds it with two clients ended by `disconnect()` and started
+  (`detail::end_transport`, `keep_descriptor`), whether or not it can give its descriptor away: the keep is tested
+  before the branch of a transport that can -- a datagram transport over a socket type that shows no
+  `release_handle()` took the branch after it and was still shut down; a stream transport ends as before.
+  `qb-io-test-system-datagram-own-errors` holds it with two clients ended by `disconnect()` and started
   again on the same descriptor: one connected to its peer (red on macOS and on the six Linux rows of the `cmake` lane on
   the code as it was: `disconnected_events` 2, `<nothing>` received), one with a destination set (red on those six
-  Linux rows, green on macOS before and after).
+  Linux rows, green on macOS before and after); and with a datagram transport of the test's own that shows no
+  `release_handle()`, ended as an object's `dispose()` ends it, over a socket connected to its peer (red on macOS
+  before the keep was moved: its send refused, EPIPE).
 
 - **An answer a stream session's handler builds through the raw `out()` leaves whole when the socket takes part of
   it (Huly QB-1284).** The write half that follows the dispatch of a message writes what its handler queued in ONE

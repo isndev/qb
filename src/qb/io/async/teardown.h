@@ -187,7 +187,7 @@ inline constexpr qb::duration keep_descriptor{-1};
 /**
  * @brief The bound of the close of a connection its own side ended (`end_transport`'s `linger`).
  * @param datagram Whether the transport is a datagram one (`detail::resets_input_per_read`): there is no stream to
- *                 end, the descriptor is kept as before.
+ *                 end, the descriptor is kept as it is -- neither shut down nor handed to the loop (Huly QB-1284).
  * @param reason   The reason the io object ended the connection with. One of the io's own size guards --
  *                 `message_too_large`, `buffer_overflow` -- closes at once: nothing was said that a reset could
  *                 destroy, the peer is the one that sent too much or reads too little, and reading it for the bound
@@ -313,8 +313,8 @@ shutdown_send([[maybe_unused]] Transport &transport, std::remove_cv_t<decltype(q
  *            included: the bound is how long the peer is waited for, not whether the stream is ended properly.
  *            The alert is never waited for, and what the peer answers is dropped by the loop as bytes.
  *            A listening socket has no sending side and is not handed over: an acceptor keeps its port until its
- *            destruction. A datagram transport (`keep_descriptor`) is kept AS IT IS (Huly QB-1284: shut down for
- *            sending, it sent no more once started again); one that cannot give its descriptor away is shut down and kept.
+ *            destruction. A datagram transport (`keep_descriptor`) is kept AS IT IS, whether it can give its descriptor
+ *            away or not (Huly QB-1284); any other that cannot give it away is shut down for sending and kept.
  *
  *          `dispose()` of a server session calls it too, for a session that ended its own connection with nothing
  *          left to write (`io<>::dispose()`): the server releases the session at once and the loop closes the
@@ -352,12 +352,12 @@ end_transport(Transport &transport, bool ended_by_peer, [[maybe_unused]] bool co
         const handle_type handle = transport.native_handle();
         if (handle == qb::io::invalid_socket)
             return;
+        // A datagram transport (`keep_descriptor`), whether or not it can give its descriptor away: kept AS IT IS. A
+        // shutdown tells no peer anything, and a socket that takes it refuses the object's sends once started again.
+        if (linger < qb::duration::zero())
+            return;
         // Not a listening socket (`accept()`), and not a transport that cannot give its descriptor away.
         if constexpr (requires { transport.release_handle(); } && !requires { transport.accept(); }) {
-            if (linger < qb::duration::zero()) {
-                // A datagram transport: kept AS IT IS. A shutdown tells no peer anything there, and the object started
-                return; // again on the socket it keeps sent no more (measured: a connected one, and any one on Linux)
-            }
             // A TLS stream this object wrote whole is ended for the peer while the descriptor is still the
             // transport's: one alert, never awaited -- on a socket made non-blocking first, as the closer makes it (a
             // transport never started may still block, and a full send buffer must not hold the close). A stream it

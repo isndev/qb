@@ -2808,6 +2808,34 @@ drain(qb::io::udp::socket &s) {
 }
 #endif
 
+/// A DATAGRAM transport that cannot give its descriptor away (review X-SEAMS-A, m1): it declares what makes
+/// `detail::close_bound()` keep the descriptor -- `has_reset_on_pending_read`, which `transport::udp` declares and any
+/// transport may -- over a socket whose `release_handle()` it does not show, as a transport over a socket type of an
+/// application's own may not.
+class DatagramTransportWithoutRelease {
+public:
+    static constexpr bool has_reset_on_pending_read = true;
+
+    explicit DatagramTransportWithoutRelease(qb::io::udp::socket &&socket) noexcept
+        : _socket(std::move(socket)) {}
+
+    [[nodiscard]] socket_type
+    native_handle() const noexcept {
+        return _socket.native_handle();
+    }
+    void
+    close() noexcept {
+        _socket.close();
+    }
+
+private:
+    qb::io::udp::socket _socket;
+};
+
+/// A transport that can give its descriptor away: what `detail::end_transport()` asks before it hands one over.
+template <typename Transport>
+concept gives_its_descriptor_away = requires(Transport &transport) { transport.release_handle(); };
+
 } // namespace datagram_own_errors_test
 
 using namespace datagram_own_errors_test;
@@ -7527,6 +7555,40 @@ TEST(UdpDatagramOwnErrors, AConnectedClientThatEndedItselfSendsAgainOnTheSocketI
         EXPECT_EQ(datagram_within(peer, 1000ms), "again") << "the object sends nothing on the socket it kept";
     }
     qb::io::async::listener::current.clear();
+}
+
+// A datagram transport is kept AS IT IS whether or not it can give its descriptor away (review X-SEAMS-A, m1). The keep
+// was tested inside the branch of a transport that can, and one that cannot -- a datagram transport over a socket type
+// that shows no `release_handle()` -- took the branch after it, a stream's that cannot: shut down for sending and kept.
+// Its socket, connected to its peer, then refused every send (red at the send on the tree before, on macOS: EPIPE).
+TEST(UdpDatagramOwnErrors, ADatagramTransportThatCannotGiveItsDescriptorAwayIsKeptAsItIs) {
+    namespace detail = qb::io::async::detail;
+    using transport  = DatagramTransportWithoutRelease;
+    static_assert(detail::resets_input_per_read<transport>, "a datagram transport, as close_bound() reads one");
+    static_assert(!gives_its_descriptor_away<transport>, "a transport that cannot give its descriptor away");
+    static_assert(gives_its_descriptor_away<qb::io::udp::socket>, "the concept reads what udp::socket shows");
+
+    qb::io::transport::udp peer;
+    ASSERT_NO_FATAL_FAILURE(open_receiver(peer));
+    qb::io::socket generic;
+    ASSERT_TRUE(generic.open(AF_INET, SOCK_DGRAM, 0));
+    ASSERT_EQ(generic.connect(loopback_of(peer)), 0);
+    transport  kept{qb::io::udp::socket(std::move(generic))};
+    const auto handle = kept.native_handle();
+    ASSERT_NE(handle, qb::io::invalid_socket);
+
+    // What the dispose() of an object over it does when the object ended the connection itself (io.h: every standalone
+    // dispose() passes `close_bound(resets_input_per_read<_Derived>, ...)`).
+    const qb::duration bound =
+        detail::close_bound(detail::resets_input_per_read<transport>, static_cast<int>(qb::io::async::event::disconnect_reason::user_initiated),
+                            detail::default_linger);
+    ASSERT_TRUE(bound == detail::keep_descriptor) << "close_bound() keeps no datagram transport's descriptor: the case tests nothing";
+    detail::end_transport(kept, false, true, bound);
+    ASSERT_EQ(kept.native_handle(), handle) << "the transport was closed: the case tests nothing";
+
+    EXPECT_EQ(qb::io::socket::send(handle, "x", 1), 1)
+        << "the socket kept refused a send -- shut down for sending --, error " << qb::io::socket::get_last_errno();
+    EXPECT_EQ(datagram_within(peer, 1000ms), "x");
 }
 
 // A datagram transport is neither copied nor moved. Its output proxy refers to the transport it was made in, and the
