@@ -1208,6 +1208,8 @@ class end_point_identity {
     EVP_PKEY                  *_key{nullptr};
     X509                      *_certificate{nullptr};
     std::vector<unsigned char> _der; // the octets the server presents
+    // names_none alone: the server context that presents it is at security level 0 (see server_context()).
+    bool _level_0{false};
 
     [[nodiscard]] static EVP_PKEY *
     make_key(signed_with how) {
@@ -1257,6 +1259,7 @@ class end_point_identity {
 
 public:
     explicit end_point_identity(signed_with how) {
+        _level_0        = how == signed_with::names_none;
         _key            = make_key(how);
         _certificate    = X509_new();
         X509_NAME *name = X509_NAME_new();
@@ -1319,10 +1322,15 @@ public:
         return {out, out + size};
     }
 
-    // A server context presenting it; falsy when this OpenSSL does not take it.
+    // A server context presenting it; falsy when this OpenSSL does not take it. The certificate of an algorithm OpenSSL
+    // does not know is the one fixture OpenSSL neither flags self-signed nor has signature information for, and OpenSSL
+    // 3.0 refuses to load such a certificate at security levels 1 and 2 ("ca md too weak"; 3.5 and 4.1 take it): that
+    // fixture's SERVER context alone is at level 0. The client keeps its default level and reads the certificate.
     [[nodiscard]] qb::io::ssl::Context
     server_context() const {
         SSL_CTX *ctx = SSL_CTX_new(TLS_server_method());
+        if (ctx && _level_0)
+            SSL_CTX_set_security_level(ctx, 0);
         if (ctx && SSL_CTX_use_certificate(ctx, _certificate) == 1 && SSL_CTX_use_PrivateKey(ctx, _key) == 1)
             return qb::io::ssl::Context::adopt(ctx);
         SSL_CTX_free(ctx);
