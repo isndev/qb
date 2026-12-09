@@ -669,9 +669,9 @@ set(QB_ABI_UNORDERED_MAP "ska" CACHE INTERNAL "qb::unordered_map/set implementat
 #
 # `qb_failed_flag_check(<out> <switch> <cache entry> <asked>)` gives the words of ONE failed check, for every call
 # site: the switch, the compiler, whether THIS configure asked (`<asked>`) or found the entry set -- in the cache (its
-# value read from the cache: `$CACHE{}`), or as a normal variable set before the check, by the project that includes
-# qb or by a toolchain file, which hides a cache entry of that name (CMake reads the variable first: `-D` and `-U`
-# then change what nothing reads) --, the log of the try-compile with the line to look for in it --
+# value read from the cache: `$CACHE{}`), or as a normal variable set before the check -- by a toolchain file, a
+# CMAKE_PROJECT_INCLUDE file, or a project that includes qb where qb is not the top-level project --, which hides a
+# cache entry of that name (CMake reads the variable first: `-D` and `-U` then change what nothing reads) --, the log of the try-compile with the line to look for in it --
 # CMakeConfigureLog.yaml under CMake 3.26 and later, CMakeError.log under an earlier one: named by the version of the
 # CMake that ASKED, which a failed check asked at a configure records in the cache (`<cache entry>_ASKED_BY`), never
 # by a file found in the tree (a tree an earlier CMake configured keeps its CMakeError.log after an upgrade, a later one
@@ -684,13 +684,13 @@ function(qb_failed_flag_check out flag accepted asked)
     if (asked)
         set(_when "asked at this configure, the answer cached as ${accepted}")
     elseif (DEFINED CACHE{${accepted}} AND "${${accepted}}" STREQUAL "$CACHE{${accepted}}")
-        set(_when "NOT asked at this configure: the cache holds ${accepted}=\"$CACHE{${accepted}}\" -- an earlier configure's answer, or a value given to the cache: -D, -C, or a set(... CACHE ...) of the project that includes qb")
-        string(APPEND _ways " -- unless the project that includes qb, or a toolchain file, sets the entry itself: a variable of that name hides the cache entry, a set(... CACHE ... FORCE) overwrites it at every configure; then where it is set")
+        set(_when "NOT asked at this configure: the cache holds ${accepted}=\"$CACHE{${accepted}}\" -- an earlier configure's answer, or a value given to the cache: -D, -C, or a set(... CACHE ...) of a toolchain file, a CMAKE_PROJECT_INCLUDE file or a project that includes qb")
+        string(APPEND _ways " -- unless a toolchain file, a CMAKE_PROJECT_INCLUDE file or a project that includes qb sets the entry itself: a variable of that name hides the cache entry, a set(... CACHE ... FORCE) overwrites it at every configure; then where it is set")
     elseif (DEFINED CACHE{${accepted}})
-        set(_when "NOT asked at this configure: a variable ${accepted}=\"${${accepted}}\", set by the project that includes qb or by a toolchain file, hides the cache entry ${accepted}=\"$CACHE{${accepted}}\"")
+        set(_when "NOT asked at this configure: a variable ${accepted}=\"${${accepted}}\", set before the check by a toolchain file, a CMAKE_PROJECT_INCLUDE file or a project that includes qb, hides the cache entry ${accepted}=\"$CACHE{${accepted}}\"")
         set(_ways "set that variable to ON where it is set to configure without asking; -D and -U change the cache entry it hides, not it")
     else ()
-        set(_when "NOT asked at this configure: a variable ${accepted}=\"${${accepted}}\" was set before the check, by the project that includes qb or by a toolchain file")
+        set(_when "NOT asked at this configure: a variable ${accepted}=\"${${accepted}}\" was set before the check, by a toolchain file, a CMAKE_PROJECT_INCLUDE file or a project that includes qb")
         set(_ways "set that variable to ON where it is set to configure without asking, or unset it there to ask again")
     endif ()
     if (asked)
@@ -711,7 +711,8 @@ endfunction()
 # `qb_check_build_flag(<switch> <cache entry> <failed>)` asks whether a try-compile with the tree's flags takes a
 # switch, as cmake/qbCompiler.cmake always asked: CMAKE_CXX_FLAGS and the flags of the configuration
 # CMAKE_TRY_COMPILE_CONFIGURATION names -- none where it names none under a single-configuration generator (Makefiles,
-# Ninja), Debug's under a multi-configuration one (Xcode): measured with CMake 4.5.1, and 3.22.1 for the first two --,
+# Ninja), Debug's under a multi-configuration one (Xcode, Ninja Multi-Config): measured with CMake 4.5.1, and 3.22.1
+# for all but Xcode; Visual Studio, a multi-configuration generator too, was not measured --,
 # so NOT the Release flags the build adds (`-flto`, `-march=native`); and LINKED, unless CMAKE_TRY_COMPILE_TARGET_TYPE
 # is STATIC_LIBRARY (a toolchain file may set it: an object that does not link is then accepted, measured).
 # `<failed>` receives nothing where the answer is yes, and `qb_failed_flag_check()`'s words where it is no. The switch
