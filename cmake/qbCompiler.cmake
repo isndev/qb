@@ -393,18 +393,18 @@ if(QB_ENABLE_OPTIMIZATIONS)
                 list(APPEND QB_CXX_FLAGS_RELEASE "SHELL:-Xarch_x86_64 -march=x86-64")
             endif()
         elseif(QB_ENABLE_NATIVE_ARCH)
-            # Tune for the build-host CPU. Verify support before using it: older
-            # Apple Clang rejects -march=native on arm64, where -mcpu=native is the
-            # accepted spelling. Fall back gracefully so the build never breaks.
-            check_cxx_compiler_flag("-march=native" QB_HAS_MARCH_NATIVE)
+            # Tune for the build-host CPU. Ask before using it, as the build is built: older Apple Clang
+            # rejects -march=native on arm64, where -mcpu=native is the accepted spelling. A check that
+            # fails is SAID as one (qb_check_build_flag(), qbConfig.cmake) and the build never breaks.
+            qb_check_build_flag("-march=native" QB_HAS_MARCH_NATIVE _qb_march_failed)
             if(QB_HAS_MARCH_NATIVE)
                 list(APPEND QB_CXX_FLAGS_RELEASE "-march=native")
             else()
-                check_cxx_compiler_flag("-mcpu=native" QB_HAS_MCPU_NATIVE)
+                qb_check_build_flag("-mcpu=native" QB_HAS_MCPU_NATIVE _qb_mcpu_failed)
                 if(QB_HAS_MCPU_NATIVE)
                     list(APPEND QB_CXX_FLAGS_RELEASE "-mcpu=native")
                 else()
-                    qb_warning_message("QB_ENABLE_NATIVE_ARCH on, but neither -march=native nor -mcpu=native is supported; using compiler default target")
+                    qb_warn_failed_build_checks("QB_ENABLE_NATIVE_ARCH is ON and neither `-march=native` nor `-mcpu=native` is added, the build keeps the compiler's default target" "${_qb_march_failed}" "${_qb_mcpu_failed}")
                 endif()
             endif()
         elseif(QB_ARCH_ARM64 AND NOT APPLE)
@@ -437,7 +437,7 @@ if(QB_ENABLE_LTO)
         
     elseif(QB_COMPILER_GCC OR QB_COMPILER_CLANG)
         # GCC/Clang LTO
-        check_cxx_compiler_flag("-flto" QB_HAS_LTO_FLAG)
+        qb_check_build_flag("-flto" QB_HAS_LTO_FLAG _qb_lto_failed)
         if(QB_HAS_LTO_FLAG)
             list(APPEND QB_CXX_FLAGS_RELEASE "-flto")
             set(CMAKE_EXE_LINKER_FLAGS_RELEASE "${CMAKE_EXE_LINKER_FLAGS_RELEASE} -flto")
@@ -446,7 +446,7 @@ if(QB_ENABLE_LTO)
                 list(APPEND QB_CXX_FLAGS_RELEASE "-fuse-linker-plugin")
             endif()
         else()
-            qb_warning_message("LTO requested but not supported by compiler")
+            qb_warn_failed_build_checks("QB_ENABLE_LTO is ON and `-flto` is not added, the build is not link-time optimized" "${_qb_lto_failed}")
         endif()
     endif()
 endif()

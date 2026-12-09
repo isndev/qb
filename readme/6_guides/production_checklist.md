@@ -14,7 +14,7 @@ Defaults are tuned for *development on the build host*. The most common producti
 
 ## 1. Build a portable binary
 
-`QB_ENABLE_NATIVE_ARCH` is **`OFF`** by default, so a default build is already portable. Turning it **on** adds `-march=native` (or `-mcpu=native` where `-march=native` is unsupported, e.g. older Apple Clang on arm64; MSVC targeting x64 uses `/arch:AVX2`), and a binary built that way may execute illegal instructions on an older or different CPU. Check it explicitly before shipping: the `release-native` and `benchmarks` presets turn it on.
+`QB_ENABLE_NATIVE_ARCH` is **`OFF`** by default, so a default build is already portable. Turning it **on** adds `-march=native` (or `-mcpu=native` where the check of `-march=native` fails, e.g. older Apple Clang on arm64; MSVC targeting x64 uses `/arch:AVX2`), and a binary built that way may execute illegal instructions on an older or different CPU. Check it explicitly before shipping: the `release-native` and `benchmarks` presets turn it on. Where both checks fail, qb warns and keeps the compiler's default target; the warning is the one section 2 describes for `-flto`.
 
 <!-- src: qb/cmake/qbConfig.cmake:144-152 (QB_ENABLE_NATIVE_ARCH declared OFF, with the rationale), qb/cmake/qbCompiler.cmake:366-367 (MSVC /arch:AVX2), :395-409 (-march=native, -mcpu=native fallback) -->
 
@@ -62,9 +62,9 @@ cmake --preset release-lto                       # Release + QB_ENABLE_LTO=ON
 cmake -DCMAKE_BUILD_TYPE=Release -DQB_ENABLE_LTO=ON -DQB_ENABLE_NATIVE_ARCH=OFF -B build
 ```
 
-LTO flags are only applied to the `Release` configuration. If the compiler reports `-flto` as unsupported, qb emits a warning and continues without it rather than failing the build.
+LTO flags are only applied to the `Release` configuration. `-flto` is asked of the toolchain first, as the build is built -- with the flags the tree is configured with, the object linked -- and where that check fails qb emits a warning and continues without the flag rather than failing the build. The warning says that the CHECK failed, never that the compiler lacks the switch: CMake's check answers no for any diagnostic in its output, so a flag of your own that the compiler warns about (`-DCMAKE_CXX_FLAGS=-falign-jumps=64` under clang) fails it too -- and then the same check of no switch at all fails, which the warning says. It names the log of the try-compile and the way through once that log is read: `-DQB_HAS_LTO_FLAG=ON` (`-DQB_HAS_MARCH_NATIVE=ON`, `-DQB_HAS_MCPU_NATIVE=ON` for native targeting) configures without asking, and `cmake --fresh` asks again.
 
-<!-- src: qb/cmake/qbCompiler.cmake:438-450 (Release-only -flto + unsupported-flag warning) -->
+<!-- src: qb/cmake/qbCompiler.cmake:438-450 (Release-only -flto + failed-check warning) -->
 
 **Checklist**
 
