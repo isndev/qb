@@ -2355,18 +2355,30 @@ killed_by_its_loop(int const revents) noexcept {
 /// or a write that failed reported its own error first): EBADF (WSAENOTSOCK on Windows) -- what asking the descriptor
 /// its type answers -- for one closed behind the object; for a descriptor still valid, one the backend could not watch
 /// (out of memory, or past a watch limit -- the backend's own errno is gone by the dispatch): ENOMEM (WSAENOBUFS on
-/// Windows), never the would-block a read left (review X-SEAMS-E, m3).
-inline void
+/// Windows), never the would-block a read left (review X-SEAMS-E, m3). Only that answer means "gone": a valid
+/// descriptor that is no socket -- a pipe, a pty, a device under a file transport -- answers ENOTSOCK, and is still
+/// valid (review X-SEAMS-F, d1). Out of line and cold: a kill is rare, the dispatch's success path tests it alone.
+QB_NOINLINE QB_COLD inline void
 set_killed_error(socket_type const handle) noexcept {
     int       type = 0;
     socklen_t size = static_cast<socklen_t>(sizeof(type));
-    if (::getsockopt(handle, SOL_SOCKET, SO_TYPE, reinterpret_cast<char *>(&type), &size) != 0)
-        return; // the descriptor is gone: the error asking it answered
 #ifdef _WIN32
+    if (::getsockopt(handle, SOL_SOCKET, SO_TYPE, reinterpret_cast<char *>(&type), &size) != 0 && ::WSAGetLastError() == WSAENOTSOCK)
+        return;                    // the socket is gone: the error asking it answered
     ::WSASetLastError(WSAENOBUFS); // what qb::io::socket::set_last_errno() does there
 #else
+    if (::getsockopt(handle, SOL_SOCKET, SO_TYPE, reinterpret_cast<char *>(&type), &size) != 0 && errno == EBADF)
+        return; // the descriptor is gone: the error asking it answered
     errno = ENOMEM;
 #endif
+}
+
+/// `set_killed_error()` for a component's own descriptor, out of line and cold: the dispatch that tests the kill keeps
+/// nothing live for it -- its success path is one test of the event (review X-SEAMS-F, d3).
+template <typename Component>
+QB_NOINLINE QB_COLD void
+set_killed_error_of(Component &component) noexcept {
+    set_killed_error(component.transport().native_handle());
 }
 } // namespace detail
 

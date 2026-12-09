@@ -2609,9 +2609,9 @@ private:
         } else
             goto error;
     dispatched:
-        if (!detail::killed_by_its_loop(event._revents)) [[likely]]
+        if (!detail::killed_by_its_loop(this->_async_event._revents)) [[likely]] // the watcher's own: nothing kept live
             return;
-        detail::set_killed_error(Derived.transport().native_handle()); // every exit, after the read (review X-SEAMS-E m3)
+        detail::set_killed_error_of(Derived); // every exit, after the read (review X-SEAMS-E m3); out of line, cold
     error:
         // No Windows would-block exemption (Huly QB-294): a genuine would-block goes to `dispatched:` on not_recv_error();
         // a read that failed reports its own error (EBADF for a descriptor closed behind the object), a watcher its
@@ -3473,9 +3473,9 @@ private:
         } else
             goto error;
     dispatched:
-        if (!detail::killed_by_its_loop(event._revents)) [[likely]]
+        if (!detail::killed_by_its_loop(this->_async_event._revents)) [[likely]] // the watcher's own: nothing kept live
             return;
-        detail::set_killed_error(Derived.transport().native_handle()); // every exit, after the write (review X-SEAMS-E m1)
+        detail::set_killed_error_of(Derived); // every exit, after the write (review X-SEAMS-E m1); out of line, cold
     error:
         // No Windows would-block exemption (Huly QB-294): a genuine would-block goes to `dispatched:` on
         // not_send_error(), against the same last error; a write that failed reports its own error, a watcher its
@@ -5408,7 +5408,7 @@ private:
         // would block ended it, and only here: the watcher stayed stopped on every other exit, the object deaf for
         // good and never told (Huly QB-1284; review X-SEAMS-D, m3).
         if (detail::killed_by_its_loop(event._revents)) [[unlikely]] {
-            detail::set_killed_error(Derived.transport().native_handle());
+            detail::set_killed_error_of(Derived);
             goto error;
         }
         if (ok || returns)
@@ -5444,7 +5444,11 @@ private:
             // write. A genuine read/write error leaves the protocol ok() (it is the socket, not the
             // protocol, that failed), so its real errno is still reported. The only path that reaches
             // here with !_reason && !ok() is that graceful close (protocol errors set _reason = -1) -- but a watcher its
-            // loop killed under it, which reports what `set_killed_error()` set.
+            // loop killed under it, which reports what `set_killed_error()` sets: here too, for the drain's last write
+            // goes to this label straight from handle_write(), past `dispatched:`, and no call of the dispatch set the
+            // thread's last error -- a stale one was reported (review X-SEAMS-F, m1).
+            if (!this->_protocol->ok() && detail::killed_by_its_loop(event._revents)) [[unlikely]]
+                detail::set_killed_error_of(Derived);
             _system_error = this->_protocol->ok() || detail::killed_by_its_loop(event._revents) ? qb::io::socket::get_last_errno() : 0;
         }
         dispose();

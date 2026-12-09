@@ -1143,14 +1143,20 @@ policy.
   `EAGAIN`, the watcher left stopped on every other exit, the object deaf and never told. The error it ends with is a
   failed read's or write's own -- `EBADF` for a descriptor closed behind the object --, and otherwise `ENOMEM`
   (`WSAENOBUFS` on Windows) for a descriptor still valid, which the backend could not watch, or `EBADF` (`WSAENOTSOCK`)
-  when asking the descriptor its type says it is gone. A dispatch the object refused for that error while retired
-  protocols ended -- a destructor ran the loop -- is kept and handed back as itself once the ending is over; it came
-  back as qb's `EV_UNDEF`, which carries the error bit too and is none. One refused under the object's read pass needs
-  no keeping: the nested dispatch rewrites the event the object's own dispatch was handed -- its watcher's --, and the
-  test after the read meets it (measured), so that path's instructions are 3.3.0's. A `disconnect()` still pending at a
-  `start()` -- a contract a debug build asserts -- ended the restarted object of a release build. Held by
-  `AConnectedObjectWhoseSocketTheApplicationShutForSendingEnds` (red on macOS while EPIPE was one datagram's on every
-  socket; under poll it reaches its send only since the dispatch serves the writability),
+  when asking the descriptor its type says it is gone -- that answer alone: a valid descriptor that is no socket, a pipe
+  under a file transport, answers `ENOTSOCK` and ends with `ENOMEM` (review X-SEAMS-F, d1). The dispatch whose write
+  delivers the last of a `close_after_deliver()` drain under such an error ends with it too: it went to its end straight
+  from the write and reported a last error no call of it had set (review X-SEAMS-F, m1). A dispatch the object refused
+  for that error while retired protocols ended -- a destructor ran the loop -- is kept and handed back as itself once
+  the ending is over; it came back as qb's `EV_UNDEF`, which carries the error bit too and is none. One refused under
+  the object's read pass needs no keeping: the nested dispatch rewrites the event the object's own dispatch was handed
+  -- its watcher's --, and the test after the read meets it (measured), so the return path's instructions (`protocol.h`)
+  are the base's -- 3.3.0 had no protocol list. That test is one branch on the watcher's own event, its handling out of
+  line: two loads, a compare and a branch on the success path of `async::input<>` and `async::output<>` against the base
+  (clang 21 `-O2`, arm64, measured), nothing kept live across the read or the write (review X-SEAMS-F, d3). A
+  `disconnect()` still pending at a `start()` -- a contract a debug build asserts -- ended the restarted object of a
+  release build. Held by `AConnectedObjectWhoseSocketTheApplicationShutForSendingEnds` (red on macOS while EPIPE was one
+  datagram's on every socket; under poll it reaches its send only since the dispatch serves the writability),
   `AnUnconnectedObjectWhoseSocketTheApplicationShutForSendingEnds` (POSIX: a socket connected, shut down for sending,
   then disconnected, which macOS answers `EPIPE`, measured; red while EPIPE was one datagram's on an unconnected
   socket), `AConnectedAfUnixObjectGoesOnWhenADestinationItNamedShutItsReceivingSide` and
@@ -1169,6 +1175,8 @@ policy.
   `AnErrorTheLoopReportsWithAReadThatWouldBlockEndsTheObject`,
   `AnErrorTheLoopReportsWithAReadThatDeliversEndsTheObject`, `AnErrorTheLoopReportsEndsAReadOnlyObject`,
   `AnErrorTheLoopReportsEndsAWriteOnlyObject`, `ADescriptorClosedBehindAReadOnlyObjectReportsEbadf`,
+  `AKillUnderTheLastWriteOfADrainEndsWithTheKillsErrorNeverAStaleOne` and
+  `AKilledWatcherOfAValidPipeEndsWithEnomemNeverEnotsock` (red at the seventh pass's commit),
   `AnErrorTheLoopReportsUnderAReadOnlyObjectsReadPassEndsIt` and
   `AnObjectStartedAgainUnderAPendingDisconnectGoesOnInARelease` (each red on macOS before),
   `AnErrorTheLoopReportsUnderTheObjectsReadPassEndsIt` (green before, and green whatever is kept: it pins the rewritten
@@ -1459,11 +1467,11 @@ policy.
   transport's append, the cut and `watch_writability()` called out of line; clang-cl inlines the construction with its
   operand and calls the end out of line, for both bases. The end by unwinding, and the writability asked for what an
   expression's beginning completed, are out of line everywhere.
-  170 cases pin it in the datagram source -- 163 run on Linux and 114 on Windows, by count, 132 on macOS, measured
+  172 cases pin it in the datagram source -- 165 run on Linux and 115 on Windows, by count, 134 on macOS, measured
   (`--gtest_list_tests` of each part's binary, a Debug and a Release build alike), nine of them death tests in a build
   without NDEBUG; those that built one datagram across several statements changed deliberately (two statements are two
   datagrams) --, in THREE binaries of that one source, a part of its cases each (`datagram-own-errors`,
-  `datagram-expression`, `datagram-loop`: 98, 40 and 25 on Linux, 68, 40 and 24 on macOS, 50, 40 and 24 on Windows):
+  `datagram-expression`, `datagram-loop`: 100, 40 and 25 on Linux, 70, 40 and 24 on macOS, 51, 40 and 24 on Windows):
   the cases wait on purpose, and one binary ran them in about a minute, half the system tier's
   timeout; five in `datagram-spellings`, a build witness -- every spelling of `publish` the texts give, written in
   the members of a `udp::server`, of a `udp::client` and of an application's own class, a text and its protocol's end

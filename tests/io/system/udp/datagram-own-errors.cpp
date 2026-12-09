@@ -8162,6 +8162,89 @@ TEST(UdpDatagramOwnErrors, ADescriptorClosedBehindAReadOnlyObjectReportsEbadf) {
     qb::io::async::listener::current.clear();
 }
 
+// A kill the loop reports in the dispatch whose write delivers the last of a `close_after_deliver()` drain (review
+// X-SEAMS-F, m1): delivered, nothing to linger for -- a datagram object --, the dispatch went to its end straight from
+// the write, past the test of the kill that sets the error, and reported a thread's last error no call of it had set
+// (red at 7c347104: the EDOM the case leaves there; 7909cef8 ended it with 0). It ends with the error a kill sets.
+TEST(UdpDatagramOwnErrors, AKillUnderTheLastWriteOfADrainEndsWithTheKillsErrorNeverAStaleOne) {
+    qb::io::async::init();
+    {
+        qb::io::transport::udp peer;
+        ASSERT_NO_FATAL_FAILURE(open_receiver(peer));
+        Client client;
+        ASSERT_TRUE(client.transport().init(AF_INET));
+        client.setDestination(loopback_of(peer));
+        client.start();
+        client << std::string_view("last");
+        client.close_after_deliver();
+        client.killed_as_fd_kill_does();
+        qb::io::socket::set_last_errno(EDOM); // a value no call of the dispatch sets: what a stale error reads
+        EXPECT_TRUE(pump_until([&] { return client.disconnected_events > 0; }, 1000ms));
+        EXPECT_EQ(client.disconnected_events, 1u);
+        EXPECT_NE(client.system_error(), EDOM) << "the end reported a last error no call of its dispatch set";
+        EXPECT_EQ(client.system_error(), kKilledWatcherError);
+        EXPECT_EQ(datagram_within(peer, 1000ms), "last") << "the drain was not delivered";
+    }
+    qb::io::async::listener::current.clear();
+}
+
+#ifndef _WIN32
+/// A read-only object over a descriptor that is valid and is no socket: a pipe, under a file transport.
+class PipeReader
+    : public qb::io::async::input<PipeReader>
+    , public qb::io::transport::file {
+public:
+    using Protocol = qb::protocol::text::command<PipeReader>;
+
+    std::vector<std::string> received;
+    std::size_t              disconnected_events = 0;
+
+    PipeReader() {
+        this->template switch_protocol<Protocol>(*this);
+    }
+    ~PipeReader() {
+        this->_async_event.stop();
+    }
+    /// What libev's fd_kill() does to the watcher of a descriptor its backend refused (kqueue refuses /dev/null).
+    void
+    killed_as_fd_kill_does() noexcept {
+        this->_async_event.stop();
+        this->_async_event.feed_event(EV_ERROR | EV_READ | EV_WRITE);
+    }
+    void
+    on(Protocol::message &&msg) {
+        received.emplace_back(msg.text);
+    }
+    void
+    on(qb::io::async::event::disconnected &&) {
+        ++disconnected_events;
+    }
+};
+
+// A killed watcher of a VALID descriptor that is no socket -- a pipe -- ends its object with the error of a descriptor
+// the backend could not watch, ENOMEM (review X-SEAMS-F, d1): the system answers the question of its type ENOTSOCK,
+// which was taken for "gone" and reported (red at 7c347104: ENOTSOCK). EBADF alone is a descriptor gone.
+TEST(UdpDatagramOwnErrors, AKilledWatcherOfAValidPipeEndsWithEnomemNeverEnotsock) {
+    int fds[2] = {-1, -1};
+    ASSERT_EQ(::pipe(fds), 0) << "errno " << errno;
+    ASSERT_EQ(::fcntl(fds[0], F_SETFL, ::fcntl(fds[0], F_GETFL) | O_NONBLOCK), 0) << "errno " << errno;
+    qb::io::async::init();
+    {
+        PipeReader reader;
+        ASSERT_EQ(reader.transport().open(fds[0]), fds[0]) << "errno " << errno;
+        reader.start();
+        ASSERT_EQ(::write(fds[1], "x\n", 2), 2) << "errno " << errno;
+        reader.killed_as_fd_kill_does();
+        EXPECT_TRUE(pump_until([&] { return reader.disconnected_events > 0; }, 1000ms));
+        EXPECT_EQ(reader.disconnected_events, 1u);
+        EXPECT_EQ(reader.received, std::vector<std::string>{"x"}) << "what the pipe held was not read before the end";
+        EXPECT_EQ(reader.system_error(), ENOMEM) << "a valid descriptor that is no socket was reported as gone";
+    }
+    ::close(fds[1]);
+    qb::io::async::listener::current.clear();
+}
+#endif
+
 /// A client whose handler kills its own watcher, as fd_kill() does, then runs the loop: a nested run under its read
 /// pass, which dispatches the error to the client and sees it refused (review X-SEAMS-E, m2).
 class KilledUnderItsReadPass : public qb::io::async::udp::client<KilledUnderItsReadPass> {
