@@ -6,7 +6,10 @@
 # - the subdirectory's C compiler given the Microsoft kind, in its scope alone (cl's, which a GNU option would make
 #   compile and link): the C unit gets -Zs, the C++ unit keeps -fsyntax-only -- read from the top-level directory, where
 #   no C variable is set, it would get the GNU option;
-# - the subdirectory's C compiler given no id: the configure stops, naming the unit.
+# - the subdirectory's C compiler given no id: the configure stops, naming the unit;
+# and the check itself (cmake -P qbAbiLayout.cmake) on the C unit with a compiler that says it ignored an option (cl's
+# D9002) while it checks the unit all the same: the check fails -- the control's macro passes, but "ignored" is no
+# syntax check one can trust (POSIX: the stand-in compiler is a shell script).
 #
 #   cmake -DQB_CMAKE_MODULE_DIR=<qb>/cmake -DWORK_DIR=<scratch> -DGENERATOR=<this build's> [-DMAKE_PROGRAM=..]
 #         [-DC_COMPILER=..] [-DCXX_COMPILER=..] -P check.cmake
@@ -88,6 +91,29 @@ if(_rc EQUAL 0 OR NOT _text MATCHES "no C compiler id known where scope_c is def
                           "unit")
 endif()
 message("debug-macro-scope: no C compiler id in the subdirectory -- configure exit ${_rc}")
+
+# 4. a compiler that says it ignored an option, and checks the unit all the same
+_unit(plain C _c_compiler _c_syntax)
+if(CMAKE_HOST_WIN32)
+    message("debug-macro-scope: SKIPPED the ignored-option case (cannot plant on this platform: the stand-in compiler "
+            "is a shell script)")
+elseif(_c_compiler)
+    set(_fake "${WORK_DIR}/ignoring/cl-ignoring")
+    file(WRITE "${_fake}" "#!/bin/sh\necho \"cl : Command line warning D9002 : ignoring unknown option '-fsyntax-only'\" >&2\n"
+                         "exec \"${_c_compiler}\" \"$@\"\n")
+    file(CHMOD "${_fake}" PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE)
+    file(WRITE "${WORK_DIR}/ignoring/scope_c/flags--C.txt" "")
+    file(WRITE "${WORK_DIR}/ignoring/units.txt" "C|scope_c|${_fixture}/c/c_unit.c|${_fake}|-fsyntax-only\n")
+    execute_process(COMMAND "${CMAKE_COMMAND}" "-DQB_DEBUG_MACRO_UNITS=${WORK_DIR}/ignoring/units.txt"
+                            "-DQB_DEBUG_MACRO_DIR=${WORK_DIR}/ignoring" "-DQB_DEBUG_MACRO_CONFIG="
+                            -P "${QB_CMAKE_MODULE_DIR}/qbAbiLayout.cmake"
+                    RESULT_VARIABLE _rc OUTPUT_VARIABLE _text ERROR_VARIABLE _text)
+    if(_rc EQUAL 0 OR NOT _text MATCHES "the C control is not compiled")
+        list(APPEND _failures "a compiler that says it ignored an option: the check exit ${_rc}, and not the control's "
+                              "refusal")
+    endif()
+    message("debug-macro-scope: a compiler that says it ignored an option -- the check exit ${_rc}")
+endif()
 
 if(_failures)
     list(JOIN _failures "\n  " _failures)
