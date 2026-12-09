@@ -133,7 +133,8 @@ behind a type (`void RESET(Event *other);`, `DEP_NODISCARD Result visit(Other
 Event::*f);`), or behind the class's own name with no type before it, its constructor's
 (`Event(Event *parent);`) -- the name read as any name, a macro the scanned headers
 define or not. Its inside READS as one, or as nothing else: it is empty, begins with a
-type's word, a qualified name, `...` or an attribute, or is names and a pointer -- never
+type's word, a qualified name, `...` or an attribute, or is names and a pointer, or a
+name and a parenthesised declarator (`Foo (*cb)(int)`) -- never
 a group, a number, a literal, an operator or an operand's keyword (`dbg_attr(8) int x;`,
 `int x dbg_attr(8);`: unread -- a group that wholly holds another is none either: `Foo
 DEP_ATTR ((x));` declares x). And nothing behind it says otherwise: another group
@@ -742,8 +743,9 @@ def read_group(inner: str) -> tuple[str, str, bool]:
       "list"     it READS as a parameter list: it is empty, or begins with a type's word, a qualified name or a
                  template-id, `...` or an attribute (`int *p`, `const Event &e`, `int Event::*field`, `std::string
                  *s`, `decltype(x) *p`, `T<int> v`, `[[maybe_unused]] int n`), or with names that a comma, a default
-                 argument, a bound or `...` follows (`Tag, int`, `Foo x = 1`, `Foo a[4]`, `Args... args`), or it
-                 names nothing behind its operator (`Event *`), or holds a comma or a default argument behind it;
+                 argument, a bound or `...` follows (`Tag, int`, `Foo x = 1`, `Foo a[4]`, `Args... args`), or with
+                 a name and a parenthesised declarator (`Foo (*cb)(int)`, `Foo (&a)[4]`), or it names nothing behind
+                 its operator (`Event *`), or holds a comma or a default argument behind it;
       "unread"   anything else, and nothing of it can be told: template arguments that open in it and never close,
                  a group (`(*p)`: no parameter list begins with a parenthesis), a number, a literal, an operator, a
                  brace, an operand's keyword (`sizeof`, `nullptr`), a name with its arguments and nothing behind
@@ -786,6 +788,11 @@ def read_group(inner: str) -> tuple[str, str, bool]:
         names.append(name.group())
         plain, certain = True, certain or name.group() in NO_TYPE
         i = name.end()
+        if k < n and inner[k] == "(" and pointer_ops(inner, k + 1) >= 0:
+            # a name before a parenthesised declarator -- `Foo (*cb)(int)`, `Foo (&a)[4]`, `Foo (Bar::*pm)(int)` -- is a
+            # parameter's type: no macro's arguments begin with a pointer operator (`Event(Event (*copy)(Event const
+            # &));` was refused: the pilot's probe)
+            return "list", "", False
         if k < n and inner[k] == "(":  # the parenthesis a leading name takes: `__attribute__((cdecl))`, `DEP_ATTR(8)`
             i, plain = closing(inner, k), False
             if i < 0:
