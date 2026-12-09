@@ -4021,14 +4021,17 @@ TEST_F(AsyncIoBaseTest, InputARefusedReadinessDoesNotBringBackADisconnectionASto
 
 // ---- What "more than a readiness" covers (the seventh independent review's findings) --------------------------------
 
-TEST_F(AsyncIoBaseTest, WhatARefusedDispatchWasForIsKeptInThreeBits) {
+// The loop's error is kept apart from the event a disconnect() feeds -- a fourth bit --, so that it is handed back as
+// itself, never as qb's EV_UNDEF, which carries EV_ERROR's bit too (review X-SEAMS-E, m2: folded into "more", the
+// error came back as EV_UNDEF, which a dispatch no longer takes for a killed watcher).
+TEST_F(AsyncIoBaseTest, WhatARefusedDispatchWasForIsKeptInFourBits) {
     using qb::io::async::detail::refused_for;
     EXPECT_EQ(refused_for(EV_READ), 1u);
     EXPECT_EQ(refused_for(EV_WRITE), 2u);
     EXPECT_EQ(refused_for(EV_READ | EV_WRITE), 3u);
     EXPECT_EQ(refused_for(EV_UNDEF), 7u) << "the event a disconnect() feeds: more than a readiness";
-    EXPECT_EQ(refused_for(EV_ERROR | EV_READ | EV_WRITE), 7u) << "what the loop reports for a dead descriptor: more than a readiness";
-    EXPECT_EQ(refused_for(EV_ERROR), 4u);
+    EXPECT_EQ(refused_for(EV_ERROR | EV_READ | EV_WRITE), 11u) << "what the loop reports for a watcher it killed: its own bit";
+    EXPECT_EQ(refused_for(EV_ERROR), 8u);
     EXPECT_EQ(refused_for(0), 0u);
 }
 
@@ -4048,6 +4051,23 @@ void
 the_descriptor_dies_then_run_the_loop_in_the_destructor_input(PipeInputProbe &io) {
     (void) io.base().switch_protocol<FourByteInputProtocol>(io);
     io.transport().close();
+    io.killed_by_the_loop();
+    run_the_loop_from_a_destructor();
+}
+
+/// The same with the descriptor ALIVE: the backend could not watch it (epoll_ctl's ENOMEM, or ENOSPC past
+/// max_user_watches) -- nothing reads to find out. The error is handed back as itself, never as EV_UNDEF, and ends the
+/// component (review X-SEAMS-E, m2: the hand-back read, would block, and returned -- the component deaf for good).
+void
+the_watcher_is_killed_then_run_the_loop_in_the_destructor_duplex(PipeDuplexProbe &io) {
+    (void) io.base().switch_protocol<FourByteDuplexProtocol>(io);
+    io.killed_by_the_loop();
+    run_the_loop_from_a_destructor();
+}
+
+void
+the_watcher_is_killed_then_run_the_loop_in_the_destructor_input(PipeInputProbe &io) {
+    (void) io.base().switch_protocol<FourByteInputProtocol>(io);
     io.killed_by_the_loop();
     run_the_loop_from_a_destructor();
 }
@@ -4090,6 +4110,16 @@ TEST_F(AsyncIoBaseTest, DuplexAnErrorTheLoopReportedWhileTheProtocolsEndedIsNotL
 TEST_F(AsyncIoBaseTest, InputAnErrorTheLoopReportedWhileTheProtocolsEndedIsNotLost) {
     EXPECT_TRUE(an_error_the_loop_reported_while_the_protocols_ended_is_not_lost<PipeInputProbe>(
         &the_descriptor_dies_then_run_the_loop_in_the_destructor_input));
+}
+
+TEST_F(AsyncIoBaseTest, DuplexAnErrorTheLoopReportedForALiveDescriptorWhileTheProtocolsEndedIsNotLost) {
+    EXPECT_TRUE(an_error_the_loop_reported_while_the_protocols_ended_is_not_lost<PipeDuplexProbe>(
+        &the_watcher_is_killed_then_run_the_loop_in_the_destructor_duplex));
+}
+
+TEST_F(AsyncIoBaseTest, InputAnErrorTheLoopReportedForALiveDescriptorWhileTheProtocolsEndedIsNotLost) {
+    EXPECT_TRUE(an_error_the_loop_reported_while_the_protocols_ended_is_not_lost<PipeInputProbe>(
+        &the_watcher_is_killed_then_run_the_loop_in_the_destructor_input));
 }
 
 // ---- Huly QB-1283: a handler that throws ends its io, with `handler_error`; it terminated the process --------------

@@ -551,6 +551,12 @@ public:
     halt_watcher() noexcept {
         this->_async_event.stop();
     }
+    /// What libev's fd_kill() does to the watcher of a descriptor its backend refused (`Client::killed_as_fd_kill_does()`).
+    void
+    killed_as_fd_kill_does() noexcept {
+        this->_async_event.stop();
+        this->_async_event.feed_event(EV_ERROR | EV_READ | EV_WRITE);
+    }
     /// Feeds the watcher a writability, as the loop does when the system reports one.
     void
     feed_writability() noexcept {
@@ -8118,6 +8124,159 @@ TEST(UdpDatagramOwnErrors, AnErrorTheLoopReportsEndsAReadOnlyObject) {
         reader.killed_as_fd_kill_does();
         EXPECT_TRUE(pump_until([&] { return reader.disconnected_events > 0; }, 1000ms))
             << "the read-only object was never told of an error its loop reported";
+        EXPECT_EQ(reader.disconnected_events, 1u);
+        EXPECT_EQ(reader.system_error(), kKilledWatcherError);
+    }
+    qb::io::async::listener::current.clear();
+}
+
+// The same error ends a write-only datagram object (`async::output`) after its write (review X-SEAMS-E, m1): it wrote one
+// datagram and returned with the second queued, the watcher left stopped -- nothing started it again, every later
+// publication queued behind it (red before: the peer read "a", 0 ends).
+TEST(UdpDatagramOwnErrors, AnErrorTheLoopReportsEndsAWriteOnlyObject) {
+    qb::io::async::init();
+    {
+        qb::io::transport::udp peer;
+        ASSERT_NO_FATAL_FAILURE(open_receiver(peer));
+        OutputOnly writer;
+        ASSERT_TRUE(writer.transport().init(AF_INET));
+        writer.setDestination(loopback_of(peer));
+        writer.start();
+        writer << std::string_view("a");
+        writer << std::string_view("b");
+        writer.killed_as_fd_kill_does();
+        EXPECT_TRUE(pump_until([&] { return writer.disconnected_events > 0; }, 1000ms))
+            << "the write-only object was never told of an error its loop reported, queued " << writer.pendingWrite();
+        EXPECT_EQ(writer.disconnected_events, 1u);
+        EXPECT_EQ(writer.system_error(), kKilledWatcherError);
+    }
+    qb::io::async::listener::current.clear();
+}
+
+// A descriptor closed behind a read-only object reports its own error, EBADF, as 3.3.0 did -- the kill is tested after
+// the read, whose error wins (review X-SEAMS-E, m3: tested before it, the object ended with ENOMEM, "out of memory").
+TEST(UdpDatagramOwnErrors, ADescriptorClosedBehindAReadOnlyObjectReportsEbadf) {
+    qb::io::async::init();
+    {
+        InputOnly reader;
+        ASSERT_TRUE(reader.transport().init(AF_INET));
+        ASSERT_EQ(reader.transport().bind(qb::io::endpoint().as_in("127.0.0.1", 0)), 0) << "errno " << errno;
+        reader.start();
+        ASSERT_EQ(::close(reader.transport().native_handle()), 0) << "errno " << errno; // closed behind the object
+        reader.killed_as_fd_kill_does();                                                // what select's and poll's fd_ebadf() do then
+        EXPECT_TRUE(pump_until([&] { return reader.disconnected_events > 0; }, 1000ms));
+        EXPECT_EQ(reader.disconnected_events, 1u);
+#ifdef _WIN32
+        EXPECT_EQ(reader.system_error(), WSAENOTSOCK);
+#else
+        EXPECT_EQ(reader.system_error(), EBADF);
+#endif
+    }
+    qb::io::async::listener::current.clear();
+}
+
+/// A client whose handler kills its own watcher, as fd_kill() does, then runs the loop: a nested run under its read
+/// pass, which dispatches the error to the client and sees it refused (review X-SEAMS-E, m2).
+class KilledUnderItsReadPass : public qb::io::async::udp::client<KilledUnderItsReadPass> {
+public:
+    using Protocol = WholeDatagram<KilledUnderItsReadPass>;
+
+    std::size_t received            = 0;
+    std::size_t disconnected_events = 0;
+    bool        refused_under_pass  = false; ///< the nested run dispatched the error under the read pass
+
+    void
+    on(Protocol::message &&) {
+        ++received;
+        this->_async_event.stop();
+        this->_async_event.feed_event(EV_ERROR | EV_READ | EV_WRITE);
+        for (int i = 0; i < 4 && this->_async_event.is_pending(); ++i)
+            (void) qb::io::async::run(EVRUN_NOWAIT); // the error is dispatched here, and refused
+        refused_under_pass = !this->_async_event.is_pending();
+    }
+    void
+    on(qb::io::async::event::disconnected &&) {
+        ++disconnected_events;
+    }
+};
+
+// A kill the object refused under its read pass is kept, and handed back when the pass is over (review X-SEAMS-E, m2):
+// the list dropped it, the slicing loop making good only what the object had asked. For `async::io` that was not lost
+// at 7909cef8 (measured): the event a dispatch is handed is its watcher's own, which the nested dispatch rewrote, and
+// io<>'s test after its write half met the error there. The read-only object's next case was red.
+TEST(UdpDatagramOwnErrors, AnErrorTheLoopReportsUnderTheObjectsReadPassEndsIt) {
+    qb::io::async::init();
+    {
+        qb::io::transport::udp peer;
+        ASSERT_NO_FATAL_FAILURE(open_receiver(peer));
+        KilledUnderItsReadPass client;
+        ASSERT_TRUE(client.transport().init(AF_INET));
+        client.setDestination(loopback_of(peer));
+        client.start();
+        client << std::string_view("ask");
+        EXPECT_TRUE(pump_until([&] { return client.pendingWrite() == 0u || client.disconnected_events > 0; }));
+        ASSERT_EQ(datagram_within(peer, 1000ms), "ask");
+        ASSERT_NE(peer.publish_to(peer.getSource(), "ans", 3), nullptr);
+        ASSERT_EQ(peer.write(), 3) << "error " << qb::io::socket::get_last_errno();
+        EXPECT_TRUE(pump_until([&] { return client.disconnected_events > 0; }, 1000ms))
+            << "the object never ended: a kill refused under its read pass was lost, read " << client.received;
+        EXPECT_TRUE(client.refused_under_pass) << "the nested run never dispatched the error: the case tests nothing";
+        EXPECT_EQ(client.received, 1u);
+        EXPECT_EQ(client.disconnected_events, 1u);
+        EXPECT_EQ(client.system_error(), kKilledWatcherError);
+    }
+    qb::io::async::listener::current.clear();
+}
+
+/// A read-only datagram object (`async::input`) whose handler does what `KilledUnderItsReadPass`'s does.
+class ReaderKilledUnderItsReadPass
+    : public qb::io::async::input<ReaderKilledUnderItsReadPass>
+    , public qb::io::transport::udp {
+public:
+    using Protocol = WholeDatagram<ReaderKilledUnderItsReadPass>;
+
+    std::size_t received            = 0;
+    std::size_t disconnected_events = 0;
+    bool        refused_under_pass  = false;
+
+    ReaderKilledUnderItsReadPass() {
+        this->template switch_protocol<Protocol>(*this);
+    }
+    ~ReaderKilledUnderItsReadPass() {
+        this->_async_event.stop(); // before transport::udp, a later base, closes the socket
+    }
+    void
+    on(Protocol::message &&) {
+        ++received;
+        this->_async_event.stop();
+        this->_async_event.feed_event(EV_ERROR | EV_READ | EV_WRITE);
+        for (int i = 0; i < 4 && this->_async_event.is_pending(); ++i)
+            (void) qb::io::async::run(EVRUN_NOWAIT);
+        refused_under_pass = !this->_async_event.is_pending();
+    }
+    void
+    on(qb::io::async::event::disconnected &&) {
+        ++disconnected_events;
+    }
+};
+
+// The same for a read-only object: its test of the kill stood at its dispatch's head, before the read, and the kill
+// refused under the read pass was lost there -- the watcher stopped, the object deaf for good (red at 7909cef8: 0 ends).
+TEST(UdpDatagramOwnErrors, AnErrorTheLoopReportsUnderAReadOnlyObjectsReadPassEndsIt) {
+    qb::io::async::init();
+    {
+        ReaderKilledUnderItsReadPass reader;
+        ASSERT_TRUE(reader.transport().init(AF_INET));
+        ASSERT_EQ(reader.transport().bind(qb::io::endpoint().as_in("127.0.0.1", 0)), 0) << "errno " << errno;
+        reader.start();
+        qb::io::udp::socket sender;
+        ASSERT_TRUE(sender.init(AF_INET));
+        auto const to = qb::io::endpoint().as_in("127.0.0.1", reader.transport().local_endpoint().port());
+        ASSERT_EQ(sender.write("x", 1, to), 1) << "errno " << errno;
+        EXPECT_TRUE(pump_until([&] { return reader.disconnected_events > 0; }, 1000ms))
+            << "the read-only object never ended: a kill refused under its read pass was lost, read " << reader.received;
+        EXPECT_TRUE(reader.refused_under_pass) << "the nested run never dispatched the error: the case tests nothing";
+        EXPECT_EQ(reader.received, 1u);
         EXPECT_EQ(reader.disconnected_events, 1u);
         EXPECT_EQ(reader.system_error(), kKilledWatcherError);
     }

@@ -168,17 +168,17 @@ concept says_handshaking = requires(T &component) {
  */
 enum read_state : std::uint8_t { read_flowing = 0, read_suspended = 1, read_resumed = 2 };
 
-/// What a dispatch the component refused was for, in the three bits the protocol list keeps while retired protocols
-/// end (`protocol_list::dispatch_refused()`): readability, writability, and anything more -- the event a
-/// `disconnect()` feeds, an error the loop reports.
-enum refused_dispatch : std::uint32_t { refused_read = 1u, refused_write = 2u, refused_more = 4u };
+/// What a dispatch the component refused was for, in the four bits the protocol list keeps (`dispatch_refused()`):
+/// readability, writability, anything more -- the event a `disconnect()` feeds --, and the loop's error (fd_kill()),
+/// which it keeps under a read pass too and which is handed back as itself, never as EV_UNDEF (review X-SEAMS-E, m2).
+enum refused_dispatch : std::uint32_t { refused_read = 1u, refused_write = 2u, refused_more = 4u, refused_error = 8u };
 
 [[nodiscard]] constexpr std::uint32_t
 refused_for(int const revents) noexcept {
     static_assert(EV_READ == static_cast<int>(refused_read) && EV_WRITE == static_cast<int>(refused_write));
     const auto          bits      = static_cast<std::uint32_t>(revents);
-    const std::uint32_t readiness = refused_read | refused_write;
-    return (bits & readiness) | ((bits & ~readiness) != 0u ? static_cast<std::uint32_t>(refused_more) : 0u);
+    const std::uint32_t readiness = refused_read | refused_write, more = killed_by_its_loop(revents) ? refused_error : refused_more;
+    return (bits & readiness) | ((bits & ~readiness) != 0u ? more : 0u);
 }
 
 /// What the read branch of a dispatch does once `suspended_read()` has looked at a component that is not flowing.
@@ -2535,9 +2535,9 @@ private:
             // Refused. Under a read pass, what the component itself asked this dispatch for is made good when the
             // handler returns: the slicing loop tests a disconnection, goes on after a resume, and the read's end
             // feeds held input again -- not a readiness the loop reported by itself, which a level-triggered
-            // backend reports again, nor an error it reported for a descriptor closed behind it. Under the end of
-            // retired protocols nothing follows: the list keeps what was refused and hands it back
-            // (protocols_ended()).
+            // backend reports again. Under the end of retired protocols nothing follows: the list keeps what was
+            // refused and hands it back (protocols_ended()); and the loop's error it keeps under a read pass too,
+            // handed back when that pass is over -- nothing else makes it good (review X-SEAMS-E, m2).
             static_assert(detail::protocol_list::told<base_io_t>, "befriend detail::protocol_list: it calls protocols_ended()");
             _protocol_list.dispatch_refused(detail::refused_for(event._revents));
             return;
@@ -2552,9 +2552,9 @@ private:
             _self_guard = Derived.shared();
         }
 
-        if (_reason || !_protocol->ok() || detail::killed_by_its_loop(event._revents)) {
-            // Protocol error — or no protocol at all (the NoProtocol sentinel reads ok() == false) -- captured before
-            // disposing; or a watcher its loop killed, before every exit of the read (Huly QB-1284; review X-SEAMS-D m3).
+        if (_reason || !_protocol->ok()) {
+            // Protocol error — or no protocol at all (the NoProtocol sentinel reads ok() == false).
+            // Capture it before disposing.
             if (!_protocol->ok()) {
                 _system_error = 0;  // Protocol error, not system error
                 _reason       = -1; // Use reason code -1 for protocol errors (reserved for qb-io)
@@ -2567,7 +2567,7 @@ private:
             if (_read_paused != detail::read_flowing) [[unlikely]] {
                 if (suspended_read() == detail::suspended_dispatch::failed)
                     goto error;
-                return;
+                goto dispatched;
             }
             auto ret = static_cast<std::size_t>(Derived.read());
             if (unlikely(ret == invalid_ret)) {
@@ -2576,7 +2576,7 @@ private:
                         if (Derived.transport().read_wants_write())
                             watch_write_for_read();
                     }
-                    return;
+                    goto dispatched;
                 }
                 goto error;
             }
@@ -2585,7 +2585,7 @@ private:
                 // for itself (Huly QB-1284): never the end of an object that serves every peer. The next datagram comes
                 // at the next readiness, as after a read that would block.
                 if (unlikely(ret == static_cast<std::size_t>(qb::io::ErrDatagramDropped)))
-                    return;
+                    goto dispatched;
             }
 
             // Check for buffer size limit exceeded (DoS protection)
@@ -2603,19 +2603,19 @@ private:
 
             Derived.eof();
             handle_post_read();
-            return feed_held_input(ret);
-        }
-        if constexpr (detail::tls_io<_Derived>) {
-            // Writability, which only a read that had to write first asks this object for (above): read again.
-            if (event._revents & EV_WRITE) {
-                read_after_write();
-                return;
-            }
-        }
+            feed_held_input(ret);
+        } else if (detail::tls_io<_Derived> && (event._revents & EV_WRITE)) {
+            read_after_write(); // writability, asked only by a TLS read that had to write first: read again
+        } else
+            goto error;
+    dispatched:
+        if (!detail::killed_by_its_loop(event._revents)) [[likely]]
+            return;
+        detail::set_killed_error(Derived.transport().native_handle()); // every exit, after the read (review X-SEAMS-E m3)
     error:
-        // No Windows would-block exemption (Huly QB-294): a genuine would-block returns above on
-        // not_recv_error(), against the same last error, and every other path here either set a reason
-        // or carries a real socket error (a killed watcher's its own) -- a WSAEWOULDBLOCK here is a stale one.
+        // No Windows would-block exemption (Huly QB-294): a genuine would-block goes to `dispatched:` on not_recv_error();
+        // a read that failed reports its own error (EBADF for a descriptor closed behind the object), a watcher its
+        // loop killed what set_killed_error() set, every other path a reason -- a WSAEWOULDBLOCK here is a stale one.
         if (!_reason)
             _system_error = qb::io::socket::get_last_errno();
         dispose();
@@ -2719,17 +2719,17 @@ private:
         }
     }
 
-    /// The retired protocols have ended, and a dispatch of this component was REFUSED while they did
-    /// (`detail::protocol_list::dispatch_refused()`): one of their destructors ran the loop under the raised flag,
-    /// and no slicing loop follows an ending to make good what that dispatch was for -- the slice a
-    /// `resume_reading()` owes, the teardown a `disconnect()` fed, input the transport holds below its descriptor.
-    /// Asked of the loop again, as it was asked: what was more than a readiness -- the event a `disconnect()` feeds,
-    /// an error the loop reported -- whatever the watcher's state, as it was fed; a readiness only of a watcher still
-    /// started -- a `stop()` made since drops what was asked, and `start()` asks again. Nothing here reads the
-    /// component's own state: what was not refused is not asked (Huly QB-1278).
+    /// A dispatch of this component was REFUSED while retired protocols ended -- one of their destructors ran the loop
+    /// under the raised flag, and no slicing loop follows to make good the slice a `resume_reading()` owes, the
+    /// teardown a `disconnect()` fed, input the transport holds below its descriptor -- or, the loop's error, under a
+    /// read pass (`detail::protocol_list::dispatch_refused()`). Asked of the loop again, as it was asked: the loop's
+    /// error as itself (review X-SEAMS-E, m2), the event a `disconnect()` feeds, whatever the watcher's state; a
+    /// readiness only of a watcher still started -- `start()` asks again (Huly QB-1278).
     QB_NOINLINE QB_COLD void
     protocols_ended(std::uint32_t const refused) noexcept {
-        if ((refused & detail::refused_more) != 0u)
+        if ((refused & detail::refused_error) != 0u)
+            detail::feed_own_watcher(this->_async_event, EV_ERROR | EV_READ | EV_WRITE); // never EV_UNDEF: no kill
+        else if ((refused & detail::refused_more) != 0u)
             detail::feed_own_watcher(this->_async_event, EV_UNDEF);
         else if (this->_async_event.is_active())
             this->_async_event.feed_event(static_cast<int>(refused));
@@ -3427,7 +3427,7 @@ private:
                     if constexpr (detail::tls_io<_Derived>) {
                         if (ret == 0 && Derived.pendingWrite() && Derived.transport().write_wants_read()) {
                             wait_read_for_write();
-                            return;
+                            goto dispatched;
                         }
                     }
                     if (ret < 0) {
@@ -3441,7 +3441,7 @@ private:
                                 if (Derived.head_writes_on())
                                     detail::ask_write_pass(Derived, this->_async_event, true);
                             }
-                            return;
+                            goto dispatched;
                         }
                         goto error;
                     }
@@ -3466,21 +3466,21 @@ private:
                     Derived.on(std::move(evt__pending_write));
                 });
             }
+            goto dispatched;
+        }
+        if (detail::tls_io<_Derived> && (event._revents & EV_READ)) {
+            write_after_read(); // readability, asked only by a write that waited for the peer: OpenSSL reads it there
+        } else
+            goto error;
+    dispatched:
+        if (!detail::killed_by_its_loop(event._revents)) [[likely]]
             return;
-        }
-        if constexpr (detail::tls_io<_Derived>) {
-            // Readability, which only a write that waited for the peer asks this object for (above): write again --
-            // OpenSSL reads the peer's message from the write.
-            if (event._revents & EV_READ) {
-                write_after_read();
-                return;
-            }
-        }
+        detail::set_killed_error(Derived.transport().native_handle()); // every exit, after the write (review X-SEAMS-E m1)
     error:
-        // No Windows would-block exemption (Huly QB-294): a genuine would-block returns above on
-        // not_send_error(), against the same last error, and every other path here either set a reason
-        // or carries a real socket error (EV_ERROR included) -- a WSAEWOULDBLOCK seen here could only be
-        // a stale one, and honouring it left the component undisposed.
+        // No Windows would-block exemption (Huly QB-294): a genuine would-block goes to `dispatched:` on
+        // not_send_error(), against the same last error; a write that failed reports its own error, a watcher its
+        // loop killed what set_killed_error() set, every other path a reason -- a WSAEWOULDBLOCK seen here could only
+        // be a stale one, and honouring it left the component undisposed.
         if (!_reason)
             _system_error = qb::io::socket::get_last_errno();
         dispose();
@@ -3901,17 +3901,17 @@ class io : public base<io<_Derived>, event::io> {
         }
     }
 
-    /// The retired protocols have ended, and a dispatch of this component was REFUSED while they did
-    /// (`detail::protocol_list::dispatch_refused()`): one of their destructors ran the loop under the raised flag,
-    /// and no slicing loop follows an ending to make good what that dispatch was for -- the slice a
-    /// `resume_reading()` owes, the teardown a `disconnect()` fed, input the transport holds below its descriptor.
-    /// Asked of the loop again, as it was asked: what was more than a readiness -- the event a `disconnect()` feeds,
-    /// an error the loop reported -- whatever the watcher's state, as it was fed; a readiness only of a watcher still
-    /// started -- a `stop()` made since drops what was asked, and `start()` asks again. Nothing here reads the
-    /// component's own state: what was not refused is not asked (Huly QB-1278).
+    /// A dispatch of this component was REFUSED while retired protocols ended -- one of their destructors ran the loop
+    /// under the raised flag, and no slicing loop follows to make good the slice a `resume_reading()` owes, the
+    /// teardown a `disconnect()` fed, input the transport holds below its descriptor -- or, the loop's error, under a
+    /// read pass (`detail::protocol_list::dispatch_refused()`). Asked of the loop again, as it was asked: the loop's
+    /// error as itself (review X-SEAMS-E, m2), the event a `disconnect()` feeds, whatever the watcher's state; a
+    /// readiness only of a watcher still started -- `start()` asks again (Huly QB-1278).
     QB_NOINLINE QB_COLD void
     protocols_ended(std::uint32_t const refused) noexcept {
-        if ((refused & detail::refused_more) != 0u)
+        if ((refused & detail::refused_error) != 0u)
+            detail::feed_own_watcher(this->_async_event, EV_ERROR | EV_READ | EV_WRITE); // never EV_UNDEF: no kill
+        else if ((refused & detail::refused_more) != 0u)
             detail::feed_own_watcher(this->_async_event, EV_UNDEF);
         else if (this->_async_event.is_active())
             this->_async_event.feed_event(static_cast<int>(refused));
@@ -5407,8 +5407,10 @@ private:
         // what the dispatch read served and its answers written first --, whatever the read found. Only a read that
         // would block ended it, and only here: the watcher stayed stopped on every other exit, the object deaf for
         // good and never told (Huly QB-1284; review X-SEAMS-D, m3).
-        if (detail::killed_by_its_loop(event._revents)) [[unlikely]]
+        if (detail::killed_by_its_loop(event._revents)) [[unlikely]] {
+            detail::set_killed_error(Derived.transport().native_handle());
             goto error;
+        }
         if (ok || returns)
             return;
         // Nothing was read or written: the not-ok path, the one place a lingering close is served -- the ok
@@ -5431,7 +5433,7 @@ private:
     error:
         // No Windows would-block exemption here (Huly QB-294): a genuine would-block never reaches this
         // label -- the read and write paths return on not_recv_error() / not_send_error() first, against
-        // the same last error, and a watcher its loop killed sets its own (`killed_by_its_loop()`) --
+        // the same last error, and a watcher its loop killed sets its own (`set_killed_error()`) --
         // so the only path that arrived here with no reason and a WSAEWOULDBLOCK
         // in the thread's last error was the graceful close of close_after_deliver(), reading a STALE
         // error some earlier call left: it returned without disposing and the session never closed.
@@ -5441,8 +5443,9 @@ private:
             // NOT a socket failure, so do not surface a stale errno left by an earlier non-fatal
             // write. A genuine read/write error leaves the protocol ok() (it is the socket, not the
             // protocol, that failed), so its real errno is still reported. The only path that reaches
-            // here with !_reason && !ok() is that graceful close (protocol errors set _reason = -1).
-            _system_error = this->_protocol->ok() ? qb::io::socket::get_last_errno() : 0;
+            // here with !_reason && !ok() is that graceful close (protocol errors set _reason = -1) -- but a watcher its
+            // loop killed under it, which reports what `set_killed_error()` set.
+            _system_error = this->_protocol->ok() || detail::killed_by_its_loop(event._revents) ? qb::io::socket::get_last_errno() : 0;
         }
         dispose();
     }
