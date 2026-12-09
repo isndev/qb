@@ -6,13 +6,15 @@
 # A header must not change a record's layout with a build-mode macro (NDEBUG, _DEBUG, DEBUG): a library built in one
 # mode and a consumer in another then disagree on every object between them. scripts/check-abi-layout-modes.py compiles
 # ONE translation unit of a library's headers in five modes (-DNDEBUG, none, -D_DEBUG, -DDEBUG, -D_DEBUG -DDEBUG) with
-# clang's dump of every complete record's layout, canonical types, and probes of the enumerations the records hold, and
-# compares the layouts record by record -- after a planted positive control that must come out exactly. Every record
-# present in every mode that differs is a finding, whoever owns it; a record of a project namespace that exists in some
-# modes only is one too. It is the completeness authority for record layouts; scripts/check-abi-macro-split.py, the
-# reader of the headers' text, is the early warning. A vtable is NOT compared: clang lays one out only for code
-# generation, none under -fsyntax-only, and a virtual function added to a class that already has a vtable moves no byte
-# of its record -- the text reader's rule 5 guards it (the script's docstring says what each sees).
+# clang's dump of every complete record's layout, canonical types, and probes of the enumerations the records' members
+# hold (through decltype of the member), and compares the layouts record by record -- after a planted positive control
+# that must come out exactly. Every record present in every mode that differs is a finding, whoever owns it; a record
+# of a project namespace that exists in some modes only is one too, but for a template specialization only some modes
+# instantiate with one layout in all -- not one a mode selects. It is the completeness authority for record layouts;
+# scripts/check-abi-macro-split.py, the reader of qb's own headers' text (not the vendored ones), is the early warning.
+# A vtable is NOT compared: clang lays one out only for code generation, none under -fsyntax-only, and a virtual
+# function added to a class that already has a vtable moves no byte of its record -- the text reader's rule 5 guards it
+# in qb's own headers (the script's docstring says what it does not see).
 #
 #   qb_add_abi_layout_test(MODULE <module> NAME <name> TARGET <target> FLOOR <n>
 #                          [HEADERS <header>...] [INCLUDE_ROOT <dir> TREES <subdirectory>...] [EXCLUDE <regex>...]
@@ -25,13 +27,14 @@
 # the number of records of the project's namespaces (NAMESPACES, default qb -- the namespace of qb and of every qbm
 # module; qb's own call adds the vendored nanolog, ska and uuids) the compare must reach in every mode: under it, the
 # entry fails, and so does a mode the headers do not compile in. A qbm module calls it for its own headers with its own
-# target -- qb_add_abi_layout_test(MODULE qbm-http NAME abi-layout-modes TARGET qbm-http INCLUDE_ROOT <its src> TREES
-# qbm/http FLOOR <n>) -- once qb is configured (this file is qb's source tree's, never installed). SELF_TEST registers
+# target and qb's namespaces, whose vendored records its headers reach too -- qb_add_abi_layout_test(MODULE qbm-http
+# NAME abi-layout-modes TARGET qbm-http INCLUDE_ROOT <its src> TREES qbm/http NAMESPACES qb nanolog ska uuids FLOOR
+# <n>) -- once qb is configured (this file is qb's source tree's, never installed). SELF_TEST registers
 # <module>-test-unit-<name>-refusals beside it: the script's --self-test, its refusals on planted cases (a missing
-# compiler, a mode that does not compile, a floor not met, an exclusion that excludes nothing, an enumeration it cannot
-# name, a compiler that dumps nothing, one blind to the macros, under which the control must fail; the flags a target
-# may carry, a -DNDEBUG and a warning made an error; on macOS two architectures) with the same compiler and flags --
-# qb's call has it.
+# compiler, a mode that does not compile, a floor not met, an exclusion that excludes nothing, an enumeration no probe
+# reaches, a header entered by two spellings of its path, a compiler that dumps nothing, one blind to the macros, under
+# which the control must fail; the flags a target may carry, a -DNDEBUG and a warning made an error; on macOS two
+# architectures) with the same compiler and flags -- qb's call has it.
 #
 # Where it cannot run, the entry is registered all the same and SKIPS, saying why: a compiler that is not clang (GCC,
 # MSVC), a compiler on the Microsoft ABI -- clang-cl, or clang++ on an MSVC target, by CMAKE_CXX_SIMULATE_ID: their

@@ -3,9 +3,9 @@
 
 The completeness authority is a compiled fact, `check-abi-layout-modes.py` (ctest
 `qb-core-test-unit-abi-layout-modes`: qb's headers compiled in each build mode, the layout
-clang gives every record compared), and this reader of the text is the early warning,
-line-precise, and the only guard of what no layout shows -- a template no header
-instantiates, a virtual function added to a class that already has a vtable.
+clang gives every record compared), and this reader of qb's own text is the early warning,
+line-precise, and a guard of two things no layout shows -- a template no header instantiates,
+a virtual function added to a class that has a vtable; the vendored headers it skips.
 
 WHY THIS EXISTS
 ---------------

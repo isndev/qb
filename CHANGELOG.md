@@ -598,36 +598,49 @@ policy.
   read from CMake when the build is generated, in five modes, `-DNDEBUG`, none, `-D_DEBUG`, `-DDEBUG` and
   `-D_DEBUG -DDEBUG`, with clang's `-Xclang -fdump-record-layouts-complete -Xclang -fdump-record-layouts-canonical`, and
   compares the layouts between the modes record by record: a member's canonical type (an alias counts for the type it
-  names), and, through a second compile that probes every enumeration a record holds, that enumeration's underlying
-  type, size and alignment -- a width the next member's alignment absorbs, which a layout alone does not show, is seen.
-  Every record present in every mode whose layout differs fails it, whoever owns it: qb's, the vendored `uuids` (the
-  public `qb::uuid`), `nanolog` (`NanoLogLine`, built in the consumer by `QB_LOG_*`) and `ska`, the standard library's,
-  a local class or a lambda's closure; so does a record of `qb`, `nanolog`, `ska` or `uuids` that some modes only
-  declare, unless it is a template specialization that the second compile instantiates in every mode with one layout (an
-  `assert`'s `sizeof` instantiates one in some modes only). Counted and listed, not compared: a record of another
-  namespace that some modes only instantiate (15 standard-library traits of assert's machinery on qb's tree) and an
-  enumeration clang names without a spelling (1 of the standard library's). Several Apple architectures are compared one
-  run each: the driver read the translation unit from stdin for the first one only. Before the headers, a planted
-  fixture must come out named exactly, each record in the modes its conditional selects: for each of the three macros a
-  member, a base, a virtual function, an alignment, an alias and an enumeration whose width the next member absorbs, an
-  enumeration's underlying type and one widened by an enumerator, a template, a record and a template specialization of
-  one mode, records of another namespace held as a member, as a base, by nothing and instantiated with a fixture type, a
-  local class, two local classes of one name and a lambda's capture; an alias and an enumeration selected through a
-  constant derived from `NDEBUG`, as `qb::debug` is; and a member under `_DEBUG` and `DEBUG` together -- and the twins
-  must not be named. A run under its floor, with a mode that does not compile or with an exclusion that excludes nothing
-  fails, said, and `qb-core-test-unit-abi-layout-modes-refusals` (the script's `--self-test`) holds those refusals, an
-  enumeration it cannot name, the control's failure under a compiler blind to the macros and, on macOS, two
-  architectures, on planted headers. Measured on macOS arm64 with the script this entry ships: 156 headers in five
-  modes, 18 677 records compared, 600 of `qb`, `nanolog`, `ska` and `uuids`, 42 enumerations probed, none differs, with
-  AppleClang 21 (Release); 18 193 and 600 with clang 22; 148 headers and 571 with SSL, compression and QUIC off (Debug)
-  -- the floor is 540, 571 less 5 %. A vtable is NOT compared: clang lays one out only for code generation -- none under
-  `-fsyntax-only`; for the five umbrella headers, 128 vtables under `-emit-llvm -femit-all-decls`, not every one, in 2.7
-  times the time --, so a virtual function added under a conditional to a class that already has one stays the text
-  reader's (its rule 5), as do a template no header instantiates and the GCC and MSVC builds, where both entries skip,
-  saying why -- by the ABI: clang-cl and clang++ on an MSVC target skip too. `qb_add_abi_layout_test()`
-  (`cmake/qbAbiLayout.cmake`) registers the entries and is the hook a qbm module calls for its own headers with its own
-  target; it carries the configuration's `CMAKE_CXX_FLAGS_<CONFIG>` and writes the standard as CMake does. Its first
-  runs found that the `DEBUG` mode did not compile at all (Fixed, below).
+  names), and, through a second compile that probes every member of a record of every mode whose type may be an
+  enumeration -- its type taken from the member by `decltype`, so a const or volatile member, an enumeration a typedef
+  names and an unnamed one are probed alike --, that enumeration's underlying type, size and alignment: a width the next
+  member's alignment absorbs, which a layout alone does not show, is seen, and a member that no probe reaches (an
+  enumeration of a function held by a local class) fails the run. Every record present in every mode whose layout
+  differs fails it, whoever owns it: qb's, the vendored `uuids` (the public `qb::uuid`), `nanolog` (`NanoLogLine`, built
+  in the consumer by `QB_LOG_*`) and `ska`, the standard library's, a local class or a lambda's closure -- a key that
+  names several records (a local class's name, a closure's place in a template) differs when two modes each hold a
+  layout the other holds fewer of, not when some modes hold more of them (a debug-only copy, an instantiation of their
+  own: counted); so does a record of `qb`, `nanolog`, `ska` or `uuids` that some modes only declare, and a template
+  specialization of theirs that a mode SELECTS -- two modes each instantiate one of the template the other does not, a
+  static or an inline variable of the type a mode chooses --, while one that only some modes instantiate (an `assert`'s
+  `sizeof`) is instantiated in every mode by the second compile and compared there. The places in a key are normalised
+  (`qb/io/async/../system/sys__socket.h`), so a header entered by another spelling in some modes is one place. Counted
+  and listed, not compared: a record of another namespace that some modes only instantiate (15 standard-library traits
+  of assert's machinery on qb's tree). Several Apple architectures are compared one run each: the driver read the
+  translation unit from stdin for the first one only. Before the headers, a planted fixture must come out named exactly,
+  each record in the modes its conditional selects: for each of the three macros a member, a base, a virtual function,
+  an alignment, an alias and an enumeration whose width the next member absorbs -- held by a member, a const member, a
+  volatile member, an enumeration a typedef names and an unnamed one --, an enumeration's underlying type and one
+  widened by an enumerator, a template, a record and a template specialization of one mode, the two specializations a
+  static of the mode's type selects, records of another namespace held as a member, as a base, by nothing and
+  instantiated with a fixture type, a local class, two local classes of one name of two layouts and two of one layout,
+  and a lambda's capture; an alias and an enumeration selected through a constant derived from `NDEBUG`, as `qb::debug`
+  is; and a member under `_DEBUG` and `DEBUG` together -- and the twins must not be named, two closures one mode
+  instantiates more of must be counted. A run under its floor, with a mode that does not compile or with an exclusion
+  that excludes nothing fails, said, and `qb-core-test-unit-abi-layout-modes-refusals` (the script's `--self-test`)
+  holds those refusals, an enumeration no probe reaches, a header entered by two spellings, the control's failure under
+  a compiler blind to the macros and, on macOS, two architectures, on planted headers. Measured on macOS arm64 with the
+  script this entry ships: 156 headers in five modes, 18 683 records compared, 600 of `qb`, `nanolog`, `ska` and
+  `uuids`, 179 members probed and 48 enumerations among them, none differs, with AppleClang 21 (Release); 148 headers,
+  571 and 46 with SSL, compression and QUIC off -- the floor is 540, 571 less 5 %. Not seen, and said in the script: a
+  vtable -- clang lays one out only for code generation, none under `-fsyntax-only`; for the five umbrella headers, 128
+  vtables under `-emit-llvm -femit-all-decls`, not every one, in 2.7 times the time --, so a virtual function added
+  under a conditional to a class that already has one stays the text reader's (its rule 5) for qb's headers, as does a
+  template no header instantiates; an enumeration held through a pointer or a container, by a static member or a
+  function's parameter; an enumerator's value; a layout some modes add under a key of several records while keeping
+  every one of the others'; a closure or a local class a mode selects from two places of a function. The vendored
+  headers are read by this entry only: the text reader skips them. On GCC and MSVC both entries skip, saying why -- by
+  the ABI: clang-cl and clang++ on an MSVC target skip too. `qb_add_abi_layout_test()` (`cmake/qbAbiLayout.cmake`)
+  registers the entries and is the hook a qbm module calls for its own headers with its own target; it carries the
+  configuration's `CMAKE_CXX_FLAGS_<CONFIG>` and writes the standard as CMake does. Its first runs found that the
+  `DEBUG` mode did not compile at all (Fixed, below).
 
 - **`qb_add_build_contract()` (`cmake/qbBuildContract.cmake`): a compile-time refusal held by a ctest entry (Huly
   QB-1248).** The entry builds, on demand, a unit that must not compile, and passes when the build fails with one
