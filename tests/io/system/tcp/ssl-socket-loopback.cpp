@@ -1299,6 +1299,12 @@ public:
         EVP_PKEY_free(_key);
     }
 
+    // Whether this OpenSSL made the key at all: one that cannot (a build without the algorithm) has no case to run.
+    [[nodiscard]] bool
+    has_key() const noexcept {
+        return _key != nullptr;
+    }
+
     [[nodiscard]] bool
     ok() const noexcept {
         return !_der.empty();
@@ -1451,6 +1457,8 @@ TEST(SSLSocketLoopback, TheEndPointHashOfACertificateNamingMd5OrSha1IsSha256) {
 // value no peer shares, with which a "p=" binding could only end in the server's error.
 TEST(SSLSocketLoopback, ACertificateWhoseSignatureHasNoDigestOfItsOwnGivesNoEndPointHash) {
     const end_point_identity identity(signed_with::ed25519);
+    if (!identity.has_key())
+        GTEST_SKIP() << "this OpenSSL makes no Ed25519 key: there is no such certificate to present";
     ASSERT_TRUE(identity.ok()) << "this OpenSSL did not make the Ed25519 certificate";
     ASSERT_EQ(identity.signature_digest(), NID_undef) << "the signature names a digest: the case tests nothing";
     const auto reading = read_end_point_over_loopback(identity);
@@ -1477,6 +1485,7 @@ TEST(SSLSocketLoopback, ACertificateWhoseSignatureAlgorithmIsUnknownGivesNoEndPo
 TEST(SSLSocketLoopback, ACertificateWhoseSignatureDigestCannotBeComputedGivesNoEndPointHash) {
     const end_point_identity identity(signed_with::names_md2);
     ASSERT_TRUE(identity.ok()) << "this OpenSSL did not parse the rewritten certificate";
+    ASSERT_EQ(EVP_get_digestbynid(NID_md2), nullptr) << "this OpenSSL has a method for MD2: the case tests nothing";
     const auto reading = read_end_point_over_loopback(identity);
     ASSERT_TRUE(reading.connected);
     ASSERT_TRUE(reading.peer_certificate) << "the link has no peer certificate: the case tests another cause";
