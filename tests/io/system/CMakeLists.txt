@@ -88,27 +88,84 @@ qb_add_test(MODULE qb-io TIER system NAME datagram-spellings SOURCES udp/datagra
 # -- compile only: nothing links it, nothing runs it, and it is no test of CTest's --, built with the tests in every
 # tree (a target of ALL), with the tests' own warnings. A unit is told its dialect (QB_TEST_DIALECT_*) and does not
 # compile in another: a switch that did nothing is no witness. The switch is asked of the compiler first, at qb's
-# language level. Every compiler qb names takes its switches -- g++, clang and clang-cl, Apple clang, cl
-# (`CMAKE_CXX_COMPILER_ID` GNU, Clang, AppleClang, MSVC) --, so a refusal there is a regression of the toolchain or of
-# the check, and FAILS the configure: as a warning it left the lane with the witness gone and nothing red, since no lane
-# reads a configure's warnings (round 19; review 17, d1). Any other compiler builds that unit in NO dialect, and the
-# configure says so. The answer is CACHED (QB_TEST_CXX_TAKES_*), as every check of a configure is, and CMake does not
-# see a compiler changed in place: the id and the version it prints are those it identified, and a tree keeps the
-# answers of that compiler until a fresh configure (`cmake --fresh`) asks again. A stale answer is never silent: a
-# switch the compiler no longer takes stops the build of its unit (its own refusal, or dialect.h where it ignores the
-# switch), and a refusal cached for a compiler qb names stops the configure, saying how to ask again.
+# language level and ALONE (`_qb_io_compiler_takes()`, below). The four compilers of the list below take their switches
+# -- g++, clang and clang-cl, Apple clang, cl (`CMAKE_CXX_COMPILER_ID` GNU, Clang, AppleClang, MSVC: the four qb is
+# built and tested with, not every compiler cmake/qbCompiler.cmake has a branch for -- Intel's is none of them) --, so
+# a check that fails there is a regression of the toolchain or of the check, and FAILS the configure: as a warning it
+# left the lane with the witness gone and nothing red, since no lane reads a configure's warnings (round 19; review
+# 17, d1). The error says what is known -- the check failed, asked at this configure or read from the cache --, names
+# the log that holds the compiler's own lines and the way through, `-D<the entry>=ON` once that log is read (round 20;
+# review 18, m1). Any other compiler builds that unit in NO dialect, and the configure says so. The answer is CACHED
+# (QB_TEST_CXX_TAKES_*), as every check of a configure is, and CMake does not see a compiler changed in place: the id
+# and the version it prints are those it identified, and a tree keeps the answers of that compiler until a fresh
+# configure (`cmake --fresh`) asks again. A stale answer is never silent, in its three cases: a switch the compiler no
+# longer takes stops the build of its unit (its own refusal, or dialect.h where it ignores the switch); a refusal
+# cached for one of the four stops the configure, saying how to ask again; and a refusal cached for any other compiler
+# is the warning again at every configure -- which a person reads and a lane does not: the reason the four fail.
+#
+# `_qb_io_compiler_takes(<switch> <cache entry> <asked>)` asks the compiler about ONE switch and about nothing else
+# (round 20; review 18, m1); `<asked>` receives whether THIS configure asked or read the entry from the cache.
+# `check_cxx_compiler_flag` answers no for ANY diagnostic its patterns find in the output of its try-compile, and that
+# try-compile is given, with the switch, what the user put in the tree's global flags: CMAKE_CXX_FLAGS (CXXFLAGS, a
+# toolchain file's), the flags of the configuration it is built in (the one CMAKE_TRY_COMPILE_CONFIGURATION names;
+# Debug's under a multi-configuration generator), CMAKE_REQUIRED_FLAGS and CMAKE_REQUIRED_LINK_OPTIONS where a parent
+# project left them set, and, since it links, the linker's (CMAKE_EXE_LINKER_FLAGS, LDFLAGS). So a flag of the USER's
+# that the compiler warns about read as the SWITCH refused, and round 19 stopped the configure on it:
+# `-DCMAKE_CXX_FLAGS=-falign-jumps=64` under clang ("optimization flag '-falign-jumps=64' is not supported": the
+# performance protocol's own flag), `-Wstrict-prototypes` under g++ ("valid for C/ObjC but not for C++"). Here the
+# compiler's flags are empty for the one call -- in this function's scope: nothing of the tree's moves --, and the
+# probe is COMPILED, not linked (CMAKE_TRY_COMPILE_TARGET_TYPE STATIC_LIBRARY): the units the answer is for are
+# compiled with the switch and nothing is linked for its sake, and a toolchain that links only with the user's flags
+# (a sysroot, a linker) answers all the same, where a probe linked without them would fail for the link.
+# CMAKE_REQUIRED_FLAGS is one space, not nothing: CMake 4.5's module unsets an empty one and then reads a cache entry
+# of that name; CMAKE_REQUIRED_LINK_OPTIONS is empty: a probe that does not link hands it to its archiver. What no
+# scope of CMake empties still reaches the probe -- an option in the compiler's own command (`CXX="clang++
+# -falign-jumps=64"`) or in its environment (clang's CCC_OVERRIDE_OPTIONS) --, which is why a check that fails is
+# reported as a check that failed, never as the compiler's refusal.
+function(_qb_io_compiler_takes flag accepted asked)
+    if (DEFINED ${accepted})
+        set(${asked} FALSE PARENT_SCOPE)
+    else ()
+        set(${asked} TRUE PARENT_SCOPE)
+    endif ()
+    set(CMAKE_CXX_STANDARD ${QB_CXX_STANDARD}) # the probe at qb's language level (CMP0067), as qb_check_cpp_features()
+    set(CMAKE_CXX_STANDARD_REQUIRED ON)
+    set(CMAKE_TRY_COMPILE_TARGET_TYPE STATIC_LIBRARY)
+    set(CMAKE_CXX_FLAGS "")
+    foreach (_configuration IN ITEMS Debug ${CMAKE_TRY_COMPILE_CONFIGURATION}) # the one a try-compile is built in
+        string(TOUPPER "${_configuration}" _configuration)
+        set(CMAKE_CXX_FLAGS_${_configuration} "")
+    endforeach ()
+    set(CMAKE_REQUIRED_FLAGS " ")
+    set(CMAKE_REQUIRED_LINK_OPTIONS "")
+    check_cxx_compiler_flag("${flag}" ${accepted})
+endfunction()
+# What a failed check of `_qb_io_compiler_takes()` is said with: the switch, the compiler, whether THIS configure asked,
+# the log of the try-compile -- CMakeConfigureLog.yaml where the running CMake writes one, CMakeError.log before it did
+# --, and the two ways on.
+function(_qb_io_failed_check out flag accepted asked)
+    if (asked)
+        set(_when "asked at this configure, the answer cached as ${accepted}")
+    else ()
+        set(_when "NOT asked at this configure: the cache holds ${accepted}=\"${${accepted}}\", an earlier configure's answer or the command line's")
+    endif ()
+    set(_log "${CMAKE_BINARY_DIR}/CMakeFiles/CMakeConfigureLog.yaml")
+    if (NOT EXISTS "${_log}")
+        set(_log "${CMAKE_BINARY_DIR}/CMakeFiles/CMakeError.log")
+    endif ()
+    set(${out} "the check of `${flag}` failed for ${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION} (${_when}). `check_cxx_compiler_flag` answers no for any diagnostic in the output of its try-compile, the switch's or not: where a configure of this tree asked, that output is in ${_log}, at \"Performing Test ${accepted}\". If it shows the compiler took the switch, -D${accepted}=ON configures without asking; a fresh configure (`cmake --fresh`) asks again" PARENT_SCOPE)
+endfunction()
 if (TARGET qb-io-test-system-datagram-spellings)
     set(_qb_io_dialect_compilers GNU Clang AppleClang MSVC)
     function(_qb_io_dialect_witness name flag accepted definition)
-        set(CMAKE_CXX_STANDARD ${QB_CXX_STANDARD}) # the probe at qb's language level (CMP0067), as qb_check_cpp_features()
-        set(CMAKE_CXX_STANDARD_REQUIRED ON)
-        check_cxx_compiler_flag("${flag}" ${accepted})
+        _qb_io_compiler_takes("${flag}" ${accepted} _asked)
         if (NOT ${accepted})
-            set(_refused "${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION} refuses ${flag} (the answer cached as ${accepted}: a fresh configure, `cmake --fresh`, asks again)")
+            _qb_io_failed_check(_failed "${flag}" ${accepted} ${_asked})
             if (CMAKE_CXX_COMPILER_ID IN_LIST _qb_io_dialect_compilers)
-                qb_error_message("${_refused}: a compiler qb names takes it, and ${name}, which compiles the async headers in that dialect, would be left out of the tests' build (Huly QB-1284)")
+                string(REPLACE ";" ", " _compilers "${_qb_io_dialect_compilers}")
+                qb_error_message("${_failed}. The compilers qb builds with (${_compilers}) take the switch, and ${name}, which compiles the async headers in that dialect, would be left out of the tests' build (Huly QB-1284)")
             endif ()
-            qb_warning_message("${_refused}: ${name} is NOT built -- nothing in this tree compiles the async headers in that dialect (Huly QB-1284)")
+            qb_warning_message("${_failed}. ${name} is NOT built -- nothing in this tree compiles the async headers in that dialect (Huly QB-1284)")
             return()
         endif ()
         add_library(${name} OBJECT udp/dialects/io-alone.cpp udp/dialects/dialects.cpp)
@@ -144,17 +201,22 @@ if (TARGET qb-io-test-system-datagram-mixed-ndebug)
         # gave -- it skips, saying so --, where the option given unasked stopped the build of the whole suite. The
         # answer is cached as the dialect switches' is (above): in a tree whose clang took it, a clang changed in place
         # for one that does not is given it all the same -- the build of this unit stops, the compiler naming it --
-        # until a fresh configure asks again (round 19; review 17, d1).
+        # until a fresh configure asks again (round 19; review 17, d1). And it is asked ALONE, as they are (round 20):
+        # under `-DCMAKE_CXX_FLAGS=-falign-jumps=64` the check answered no for the user's flag, the unit lost the option
+        # and the line below said that clang "refuses" what it took.
         set(_qb_release_unit_inliner -mllvm -inline-threshold=100000)
         string(REPLACE ";" " " _qb_release_unit_inliner_flag "${_qb_release_unit_inliner}")
-        check_cxx_compiler_flag("${_qb_release_unit_inliner_flag}" QB_TEST_CXX_TAKES_MLLVM_INLINE_THRESHOLD)
+        _qb_io_compiler_takes("${_qb_release_unit_inliner_flag}" QB_TEST_CXX_TAKES_MLLVM_INLINE_THRESHOLD _qb_release_unit_asked)
         if (QB_TEST_CXX_TAKES_MLLVM_INLINE_THRESHOLD)
             list(APPEND _qb_release_unit_options ${_qb_release_unit_inliner})
         else ()
-            qb_status_message("datagram-mixed-ndebug: ${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION} refuses `${_qb_release_unit_inliner_flag}`: its Release unit is built as the tree builds it")
+            _qb_io_failed_check(_qb_release_unit_failed "${_qb_release_unit_inliner_flag}" QB_TEST_CXX_TAKES_MLLVM_INLINE_THRESHOLD ${_qb_release_unit_asked})
+            qb_status_message("datagram-mixed-ndebug: ${_qb_release_unit_failed}. Its Release unit is built as the tree builds it")
+            unset(_qb_release_unit_failed)
         endif ()
         unset(_qb_release_unit_inliner)
         unset(_qb_release_unit_inliner_flag)
+        unset(_qb_release_unit_asked)
     endif ()
     if (_qb_release_unit_options)
         set_source_files_properties(udp/mixed-ndebug/release-unit.cpp PROPERTIES COMPILE_OPTIONS "${_qb_release_unit_options}")
