@@ -1398,6 +1398,13 @@ policy.
   before it throws, and a json streamed into a class whose `operator<<` is its base's member), one in session-json
   (`*this << j` over TCP) and a qb-core suite, actor-udp-datagrams (an actor that is a UDP object publishes one
   datagram an event of one core pass); every change is held by a mutant or by a build that fails without it.
+  The per-backend matrix (`-DQB_IO_EV_TEST_BACKENDS`; epoll and io_uring on the Linux rows of the `cmake` lane) runs the
+  datagram binaries whose cases run a datagram object on the loop, and those alone: `datagram-own-errors`,
+  `datagram-expression`, `datagram-loop` and `datagram-spellings` (`tests/io/system/CMakeLists.txt` says why each other
+  is out). Run on macOS, on this lot's tree: each passed 10 runs in 10 under kqueue, select and poll, with
+  `event-loop-lifecycle`'s backend guard green in the same runs; with the select backend's poll planted to abort, each
+  of the four aborted under select, and `transport-datagram`, `udp-datagram` and `socket-options` passed -- they run no
+  loop. Not run under epoll or io_uring, on Linux, nor on Windows.
 
 - **A datagram object that ended itself sends again on the socket it kept (Huly QB-1284).** A UDP object that ends
   itself -- `disconnect()`, a queue past its cap -- keeps its socket: there is no stream to end and no peer to close
