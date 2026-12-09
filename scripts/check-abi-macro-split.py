@@ -79,14 +79,16 @@ read).
      slot of the vtable, and the pointer to it, in one build mode alone
   6. a BASE CLASS, or an enumeration's UNDERLYING TYPE: a line of a class's or an
      enumeration's head that the conditional governs when the head began outside it; and
-     an ENUMERATOR in an enumeration whose underlying type is not fixed -- an unscoped
-     `enum` with no `: type`, whose size the compiler chooses from its enumerators' values
-     (from any of them under `-fshort-enums`): `debug_wide = 0x100000000,` under the
-     conditional -- at class or namespace scope (one in a function's body sizes no type a
-     header ships), an unnamed one too, constants alone: `sizeof` of one of its enumerators
-     reads its size (`enum { k = 4, ... }; char pad[sizeof(k)];`). A scoped enumeration, or
-     one with `: type`, has its type fixed: its enumerators under the conditional change no
-     layout
+     an ENUMERATOR under the conditional, in an enumeration at class or namespace scope
+     (one in a function's body sizes no type a header ships), whatever its underlying
+     type: it shifts the VALUES of the enumerators behind it (`enum class state :
+     std::uint8_t { running, checking, stopped };`, `checking` under the conditional: a
+     Release library stores `stopped` as 1, a Debug consumer reads 1 as `checking`), which
+     no layout shows; and, in an unscoped `enum` with no `: type`, its size, which the
+     compiler chooses from the enumerators' values (from any of them under
+     `-fshort-enums`: `debug_wide = 0x100000000,`) -- an unnamed one too, constants alone:
+     `sizeof` of one of its enumerators reads its size (`enum { k = 4, ... }; char
+     pad[sizeof(k)];`). An enumerator a build exempts is annotated (`// abi-lint: allow`)
   9. an `#include` at class scope: the file it names declares members there, and the
      directive is no code this reads
 
@@ -232,7 +234,12 @@ arguments hold: `<<`, `<=` and `>=` between them are operators, no brackets
 What that reading misses, by construction:
 
   * a layout selected by `qb::debug` named WITHOUT its namespace (`debug` alone, inside
-    `namespace qb`), or through a variable or a trait computed from it;
+    `namespace qb`) -- in a member's type, in an alias a record then holds (`using tick_t =
+    std::conditional_t<debug, std::uint64_t, std::uint32_t>;`), in an enumeration's
+    underlying type (`enum class kind : std::conditional_t<debug, std::uint16_t,
+    std::uint8_t> {...};`) --, or through a variable or a trait computed from it (the
+    compiled layout check measures each, in a record it compiles: an alias or an
+    enumeration no record holds, it does not);
   * a build-mode macro tested in an expression (`#if` aside): `sizeof`, a template
     argument or an array bound that names `NDEBUG`-derived constants other than
     `qb::debug`;
@@ -443,7 +450,8 @@ RULE_MEMBER = "data member declared inside a build-mode conditional"
 RULE_VIRTUAL = "virtual function declared inside a build-mode conditional"
 RULE_BASE = "base class selected by a build-mode macro"
 RULE_ENUM_BASE = "underlying type of an enumeration selected by a build-mode macro"
-RULE_ENUMERATOR = "enumerator inside a build-mode conditional, in an enumeration whose underlying type is not fixed"
+RULE_ENUMERATOR = ("enumerator inside a build-mode conditional: the values of the enumerators behind it, and the size of "
+                   "an enumeration of no fixed type, differ by build mode")
 RULE_DEBUG = "qb::debug selects a template argument, an array bound or an alignment"
 RULE_EXPANDS = "macro defined under a build-mode conditional expands at class scope"
 RULE_EXPANDS_ALIAS = "macro defined under a build-mode conditional expands in a type alias"
@@ -1534,20 +1542,6 @@ def decorations_off(text: str) -> str:
     return text[i:]
 
 
-def fixed_enumeration(head: str) -> bool:
-    """Whether the enumeration this head opens has a FIXED underlying type: scoped (`enum class`, `enum struct`: `int`
-    when none is written), or with `: type` behind its name. An unscoped `enum` with none -- its size is the compiler's
-    choice from its enumerators' values (`-fshort-enums`: from any of them) -- is not (review 1284-20-B, m9)."""
-    flat = flatten(head)
-    key = None
-    for key in re.finditer(r"\benum\b", flat):
-        pass
-    if key is None:
-        return True  # no keyword read: said fixed, as before -- the enumeration's head is not this reader's
-    tail = flat[key.end():]
-    return re.match(r"\s*(?:class|struct)\b", tail) is not None or re.search(r"(?<!:):(?!:)", tail) is not None
-
-
 class Scope:
     """One level of braces: what it is, and the declaration being read in it."""
 
@@ -1562,7 +1556,7 @@ class Scope:
         self.pending_end = False  # a function's braces just closed: the declaration ends unless `,` or `{` follows
         self.init_brace = False  # a brace of the declaration was an initializer's (group_kind())
         self.closed_at = 0  # where in `buf` the declaration's last closed brace ends
-        self.fixed = fixed  # an enumeration's: whether its underlying type is fixed (scoped, or `: type`)
+        self.fixed = fixed  # an enumeration's: True where the enumerator rule does not read it
 
     def reset(self) -> None:
         self.buf, self.lines, self.paren, self.pending_end = [], {}, 0, False
@@ -1716,9 +1710,11 @@ class Reader:
                 # an enumeration whose head the conditional governs is another rule's whole (rule 3, rule 2): its
                 # enumerators are not said again -- asked at an enumeration's brace alone (at every brace it cost a
                 # scan of the declaration's lines: review 1284-20-C, m1); and an enumeration in a function's body
-                # sizes no type a header ships (m9's rule reads class and namespace scope: review 1284-20-C, d1)
+                # sizes no type a header ships (m9's rule reads class and namespace scope: review 1284-20-C, d1).
+                # Whatever its underlying type: an enumerator under the conditional shifts the values of those behind
+                # it, which no layout shows (review A4-B, MINOR 5)
                 began = top.lines[min(top.lines)] if top.lines else False
-                fixed = began or top.kind not in ("class", "ns") or fixed_enumeration("".join(top.buf))
+                fixed = began or top.kind not in ("class", "ns")
             self.stack.append(Scope(kind, class_name("".join(top.buf)) if kind == "class" else "", fixed))
             return
         if ch == "}":
@@ -1730,7 +1726,8 @@ class Reader:
             closed = self.stack.pop()
             top = self.stack[-1]
             if closed.kind == "enum" and not closed.fixed:
-                # an enumerator under the conditional, the underlying type not fixed: the size may change (m9)
+                # an enumerator under the conditional: the values behind it change, and the size of an enumeration of
+                # no fixed type may (m9; review A4-B, MINOR 5)
                 late = tuple(sorted(n for n, g in closed.lines.items() if g))
                 if late:
                     self.found.append((late[0], RULE_ENUMERATOR, late))
