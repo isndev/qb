@@ -1045,6 +1045,40 @@ TEST_F(CoroutineAwaiterTests, ASleepWokenThenDestroyedIsNeverResumed) {
     EXPECT_EQ(detail::CoroutineFrameAllocator::live_frames, baseline) << "the woken, destroyed coroutine left a frame";
 }
 
+/**
+ * @test timer_awaiter::wake(): a frame destroyed by its TASK after the wake is never resumed
+ * @brief The sleep is awaited by an inner task of a spawned coroutine; the owner wakes it -- the INNER frame is queued
+ *        -- and the spawned coroutine is reclaimed: `cancel_spawned()` scrubs the outer frame alone, and the inner one
+ *        goes with the `task` that held it. Its queued resumption must go with it.
+ */
+TEST_F(CoroutineAwaiterTests, ASleepWokenThenDestroyedByItsTaskIsNeverResumed) {
+    const long     baseline = detail::CoroutineFrameAllocator::live_frames;
+    timer_awaiter *parked   = nullptr;
+    int            resumed  = 0;
+
+    auto                                        parked_ptr  = &parked;
+    auto                                        resumed_ptr = &resumed;
+    const qb::io::test::coroutine_scope_cleanup cleanup_wake4;
+    const auto                                  frame = coro_scheduler().spawn_tracked([](timer_awaiter **out, int *count) -> task<void> {
+        co_await [](timer_awaiter **inner_out, int *inner_count) -> task<void> {
+            auto nap   = sleep(3000ms);
+            *inner_out = &nap;
+            co_await nap;
+            ++*inner_count;
+        }(out, count);
+        ++*count;
+    }(parked_ptr, resumed_ptr));
+    coro_scheduler().run_ready();
+    ASSERT_NE(parked, nullptr);
+    ASSERT_TRUE(parked->started_) << "the sleep is not parked on its timer: the case tests nothing";
+    parked->wake();                         // the inner frame is queued
+    coro_scheduler().cancel_spawned(frame); // the outer frame; the inner one goes with its task
+    coro_scheduler().run_ready();
+    qb::io::async::run_for(10ms);
+    EXPECT_EQ(resumed, 0) << "a coroutine destroyed with its task was resumed";
+    EXPECT_EQ(detail::CoroutineFrameAllocator::live_frames, baseline) << "the woken, destroyed coroutines left a frame";
+}
+
 // =============================================================================
 // async_awaiter<T> — the callback → co_await bridge
 // =============================================================================

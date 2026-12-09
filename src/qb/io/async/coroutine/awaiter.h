@@ -433,14 +433,14 @@ struct timer_awaiter : awaiter_base {
 
     /**
      * @brief End the wait now, from the owner of this awaiter: the timer is stopped, and the coroutine is woken ONCE.
-     * @details For an owner that keeps the awaiter of a `sleep()` it awaits -- a member of an awaiter of its own, a
-     *          local of its frame -- and must end that sleep before its time. The frame is resumed from the
-     *          scheduler's next drain, as when the timer fires, never inline. Whatever the order, it is woken once:
-     *          called after the timer fired, a second time, or on a `sleep(0)` (a yield, already queued), `wake()`
-     *          does nothing, and the timer it stopped cannot fall after it. Called before the coroutine suspends, the
-     *          sleep does not suspend. The frame may be destroyed after it: the destructor scrubs what was queued.
-     *          `on_event_ready()` is not this contract: it is libev's entry, leaves the timer armed, and a timer that
-     *          falls before the frame runs wakes it again. Call it on the thread that awaits (Huly QB-1283).
+     * @details For an owner that keeps the awaiter of a `sleep()` it awaits and must end that sleep before its time.
+     *          The frame is resumed from the scheduler's next drain, as when the timer fires, never inline, and once:
+     *          called after the timer fired or a second time, `wake()` does nothing, and the timer it stopped cannot
+     *          fall after it. Called before the coroutine suspends, the sleep does not suspend; but a `sleep(0)` is a
+     *          yield, not a timer: `wake()` does nothing to it, and it yields when awaited. The frame may be destroyed
+     *          after it: its destruction scrubs what was queued. `on_event_ready()` is libev's entry: it leaves the
+     *          timer armed. Only on the thread that awaits: from another it would stop a timer of a loop that thread
+     *          does not run, and queue the frame on the caller's scheduler (Huly QB-1283).
      */
     void
     wake() noexcept {
