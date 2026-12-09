@@ -35,6 +35,7 @@ Verified by grep across all six repositories, not by filename.
 | `gen-llms-txt.py` | `doc-lint.sh` §1d |
 | `llm-guard.baseline`, `llm-cite-digest.baseline` | data for `llm-guard.py`; both are `paths:` triggers in `doc-lint.yml` |
 | `check-abi-macro-split.py` | `.github/workflows/format-check.yml` |
+| `check-abi-layout-modes.py` | the ctest entries `qb-core-test-unit-abi-layout-modes` and `-refusals`, through `qb_add_abi_layout_test()` (`cmake/qbAbiLayout.cmake`), which a qbm module calls for its own headers |
 | `check-header-extensions.py` | `.github/workflows/format-check.yml` |
 | `check-header-linkage.py` | `.github/workflows/format-check.yml` |
 | `check-namespace-scoped-includes.py` | `.github/workflows/format-check.yml` |
