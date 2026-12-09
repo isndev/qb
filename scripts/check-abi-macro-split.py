@@ -149,14 +149,16 @@ parameter list: a declarator led by a calling convention, a macro or an attribut
 (`void (__cdecl *hook)(int);`, `void (WINAPI *hook)(DWORD);`, `int (DEP_UNUSED *p);`,
 `decltype(x) (__cdecl Event::*pm)(int);`, `Event (DEP_UNUSED Event::*pm) = nullptr;`), a
 declared name in parentheses (`int (x);`, `int ((x));` -- and `int (max)(int a, int
-b);`, the function it is), or a group that is neither: a macro's arguments before the
+b);`, the function it is; a call in lower case behind such a name is a macro's: `int (x)
+dep_guard(mu);` declares x), or a group that is neither: a macro's arguments before the
 declaration (`dep_attr(8) int x;`), a bit-field's width (`unsigned bits : (4);`), a
 declarator in two pairs of parentheses behind a word (`const Foo ((*p));`), a group
 behind a group nothing resolved. What the reading cannot resolve is a data member's,
 refused -- never a function's. A group that a calling convention or `__attribute__` /
 `__declspec` leads is a declarator wherever it stands (`Event (__cdecl *next);`: no
 constructor). A type is its words, ONE name or `decltype(...)`; a template-id counts
-for its name whatever its arguments hold (`std::vector<std::vector<int>>`); and names
+for its name whatever its arguments hold (`std::vector<std::vector<int>>`; an `operator`
+they name declares no operator: `Bind<&Foo::operator()> (cb);` declares cb); and names
 are joined by `::` across no white space before it (`QB_ATTR ::ns::Foo` is a macro and
 a type). The words the reading writes for itself -- an operator's name, `->`, what a
 declarator returns -- are spelled as no identifier of a header is: `int
@@ -418,14 +420,19 @@ NO_NAME = frozenset(("static inline constexpr consteval constinit virtual explic
 # a `::`: `QB_ATTR ::ns::Foo` is a macro and a type, two tokens (read as one, it was a macro's call: review
 # 1284-20-A, m5 f).
 QUALIFIED = re.compile(r"(?:::\s*)?[A-Za-z_]\w*(?:\s*<>)?(?:::\s*(?:template\s+)?[A-Za-z_]\w*(?:\s*<>)?)*")
+# What stands between an initializer's closing brace and the next declarator's: `, NAME` (group_kind())
+INIT_NEXT = re.compile(r"\s*,\s*[A-Za-z_]\w*\s*")
+# A name and its parenthesis, behind a declarator's own name written without its parentheses (flatten(), m2)
+FOLLOWER = re.compile(r"\s*([A-Za-z_]\w*)\s*\(")
 # A call the project's prefix marks as a macro's, in any case (`QB_handle_t (x)`): never a function's own name.
 PREFIXED_CALL = re.compile(r"\b(?:%s)\w*\s*\(\)" % "|".join(PROJECT_PREFIXES))
 # What may follow the parameter list of a FUNCTION's declarator, in a flattened declaration: its qualifiers -- an
 # attribute is `[[]]` there, an array's bound `[]` --, then the declaration's end, a body, `= 0` / `= default` / `=
-# delete`, a trailing return type, a requires-clause or a function-try-block. Anything else behind a name in capitals
+# delete`, a trailing return type, a requires-clause or a function-try-block (`&&?(?!&)`: a run of `&` is read one way,
+# not as every split into `&` and `&&` -- review 1284-20-B, m4). Anything else behind a name in capitals
 # and its parenthesis -- a declarator's name, a bound, a bit-field's width, a comma -- makes that name a macro's.
 ENDS_A_FUNCTION = re.compile(
-    r"\s*(?:(?:const\b|volatile\b|noexcept\b|override\b|final\b|&&?|\[\[\]\]|throw\s*\(\))\s*)*(?:$|;|\{\}|=|%s\b|requires\b|try\b)" % ARROW)
+    r"\s*(?:(?:const\b|volatile\b|noexcept\b|override\b|final\b|&&?(?!&)|\[\[\]\]|throw\s*\(\))\s*)*(?:$|;|\{\}|=|%s\b|requires\b|try\b)" % ARROW)
 # The pointer and reference operators a declarator begins with, and their qualifiers -- behind the class's name, for a
 # pointer to member (`member_of()`).
 POINTERS = re.compile(r"[*&^]\s*(?:(?:[*&^]|const\b|volatile\b)\s*)*")
@@ -448,7 +455,7 @@ NESTING_READ = 64
 # A colon that is no half of `::`: a constructor's initializer list begins at one, and so does a bit-field's width.
 LONE_COLON = re.compile(r"(?<!:):(?!:)")
 # How many parenthesised groups of ONE declaration are read against what stands before them: past it a group is
-# unresolved -- the safe side --, and a line of any length is read in a time proportional to it.
+# unresolved -- the safe side --, and is not read so.
 GROUPS_READ = 64
 
 
@@ -672,51 +679,54 @@ def declares_a_function(inner: str) -> bool:
     The groups are read in a
     loop, `NESTING_READ` deep at most: past it the declarator declares no function, and nothing recurses (1 100
     nested groups ended in a RecursionError: m6)."""
-    text = inner
+    text, i = inner, 0  # walked by INDEX: slicing at each name read a group of n names in n * n steps (review 1284-20-B, m4)
     for _ in range(NESTING_READ):
         while True:
-            ops = pointer_ops(text)
-            text = text[ops:] if ops >= 0 else text.lstrip()
-            if text.startswith("("):
+            ops = pointer_ops(text, i)
+            i = ops if ops >= 0 else blanks(text, i)
+            if text.startswith("(", i):
                 break
-            name = DECLARED_NAME.match(text)
+            name = DECLARED_NAME.match(text, i)
             if not name:
                 return False
-            rest = text[name.end():]
-            if not rest.startswith("("):
-                if not rest or rest[0] == "[":
+            r = name.end()
+            if not text.startswith("(", r):
+                if r >= len(text) or text[r] == "[":
                     return False  # the declared name, and no parenthesis behind it
-                text = rest  # a name another one follows, or an operator: a calling convention, a macro
+                i = r  # a name another one follows, or an operator: a calling convention, a macro
                 continue
-            end = closing(rest, 0)
+            end = closing(text, r)
             if end < 0:
                 return False
-            tail = rest[end:].lstrip()
-            kind = read_group(rest[1:end - 1].strip())[0]
+            t = blanks(text, end)
+            group = text[r + 1:end - 1].strip()
+            kind = read_group(group)[0]
             macro = CAPITALS.match(name.group().strip()) or name.group().strip() in NO_TYPE
-            if wrapped(rest[1:end - 1].strip()) or kind not in (("list",) if macro else ("list", "led", "name")):
+            if wrapped(group) or kind not in (("list",) if macro else ("list", "led", "name")):
                 # arguments that read as no parameter list -- `DEP_ATTR(8)`, `__attribute__((unused))`, `dep_attr(8)`,
                 # a group whole: `get((x))` --, or, behind a name in capitals or a calling convention, as none for
                 # sure -- `DEP_NONNULL (x)`, a name in parentheses behind a macro --: the declared name follows, or
                 # nothing
-                text = tail
+                i = t
                 continue
             while True:  # what a function's own parameter list is followed by, inside its group: `pick() const`
-                word = IDENT.match(tail)
+                word = IDENT.match(text, t)
                 if word and word.group() in FUNCTION_ONLY:
-                    tail = tail[word.end():].lstrip()
-                elif tail[:1] == "&":
-                    tail = tail.lstrip("&").lstrip()
-                elif tail.startswith("[["):
-                    close = closing(tail, 0)
-                    tail = tail[close:].lstrip() if close > 0 else ""
+                    t = blanks(text, word.end())
+                elif text.startswith("&", t):
+                    while text.startswith("&", t):
+                        t += 1
+                    t = blanks(text, t)
+                elif text.startswith("[[", t):
+                    close = closing(text, t)
+                    t = blanks(text, close) if close > 0 else len(text)
                 else:
                     break
-            return not tail or tail[0] in "(["  # the declared name, its parameter list directly behind it
-        end = closing(text, 0)
+            return t >= len(text) or text[t] in "(["  # the declared name, its parameter list directly behind it
+        end = closing(text, i)
         if end < 0:
             return False
-        inner, behind = text[1:end - 1].strip(), text[end:].lstrip()
+        inner, behind = text[i + 1:end - 1].strip(), text[end:].lstrip()
         # a name in parentheses is the name -- in two pairs too, as at a declaration's top (`int ((max))(int);`):
         # `*(get)(int which)` and `*((get))(int which)` declare the function `*get(int which)` does
         name = inner
@@ -724,7 +734,7 @@ def declares_a_function(inner: str) -> bool:
             if not wrapped(name):
                 break
             name = name[1:-1].strip()
-        text = name + behind if DECLARED_NAME.fullmatch(name) and behind.startswith("(") else inner
+        text, i = (name + behind if DECLARED_NAME.fullmatch(name) and behind.startswith("(") else inner), 0
     return False
 
 
@@ -880,12 +890,13 @@ def stands(before: str, own: str, macros: frozenset[str]) -> tuple[str, bool, st
         if not before.endswith("[[]]", 0, end):
             break
         end -= 4
-    head = before[:end]
-    if re.search(r"\boperator\b", head):
-        return "parameters", False, ""
-    head, inside = without_template_arguments(head)
+    head, inside = without_template_arguments(before[:end])
     if inside:
         return "template", False, ""
+    # an operator's declaration -- on the text less its template arguments: `Bind<&Foo::operator()> (cb)` declares
+    # no operator (review 1284-20-B, m3)
+    if re.search(r"\boperator\b", head):
+        return "parameters", False, ""
     head, called = CALLED.subn(" ", TYPE_CALLED.sub(" %s " % DECLTYPE, head))
     head = head.rstrip()
     tokens = list(QUALIFIED.finditer(head))
@@ -982,6 +993,10 @@ def flatten(text: str, own: str | None = None, macros: frozenset[str] = frozense
     # character --, and whether the next character continues it. (The 48 last elements of `out` were read for it: an
     # identifier of 49 characters that ends in `catch` was that keyword, review 1284-20-A, m5.)
     token, open_word = "", False
+    # the last word of a declarator's own name written without its parentheses (`int (x)` reads `int x`) where a name in
+    # lower case and its call follow it: the call is no parameter list -- `int (x) dep_guard(mu);` declares x (review
+    # 1284-20-B, m2: refused at 43067fca and 4e1a8f84, passed at bf105bbf)
+    named = ""
     while i < n:
         c = t[i]
         if c in pairs:
@@ -1018,6 +1033,7 @@ def flatten(text: str, own: str | None = None, macros: frozenset[str] = frozense
                     # behind a name whose type a macro may spell, only where the inside READS as one or a function's
                     # qualifier follows
                     parameters = behind != "refuses" and not certain and token != "(?)" and not wrapped(inner) and (
+                        not named or token == named) and (
                         where == "parameters" or (where == "behind" and (kind == "list" or behind == "function")))
                     if kind == "unread" or where == "template":
                         out.append("(?)")
@@ -1031,6 +1047,12 @@ def flatten(text: str, own: str | None = None, macros: frozenset[str] = frozense
                         # declares x, and the macro behind it stands behind a type AND a name (kept in its
                         # parentheses where a name followed, the group was no name, and the macro a function's)
                         out.append(" %s " % part)
+                        # behind it, a name in lower case and its call (`(x) dep_guard(mu)`): that call is a macro's
+                        follower = FOLLOWER.match(t, j)
+                        if follower and not (follower.group(1) in TYPE_WORDS or follower.group(1) in NO_NAME
+                                             or follower.group(1) in FUNCTION_ONLY or follower.group(1) in OPERAND_OF
+                                             or CAPITALS.match(follower.group(1))):
+                            named = part.split()[-1]
                     elif parameters:
                         out.append("()")
                         # a name in capitals may be a macro's, whose call makes no function (`calls()` tells)
@@ -1179,10 +1201,14 @@ OVERRIDES = re.compile(r"\b(?:override|final)\b")
 INITIALIZES_A_FUNCTION = re.compile(r"\s*(?:0|default|delete(?:\s*\(\))?)\s*(?:\{\}\s*)?")
 CLASS_KEY = re.compile(r"\b(?:class|struct|union)\b")
 # What a class's head holds behind its keyword: attributes, an alignment or a macro's call (one in capitals), the
-# class's name -- behind macros, with what qualifies it, `final` behind it --, then a base clause.
+# class's name -- behind macros, with what qualifies it, `final` behind it --, then a base clause. An item begins with `::`
+# only where neither a name nor a `>` stands directly before it, and `::template b` is read one way (`template` is no name
+# after a `::`): `a::b::c` is ONE item -- read as `a` + `::b` + `::c` too, a head that fails to match was tried every
+# way, and 26 names took 16 s (review 1284-20-B, m4).
 CLASS_TAIL = re.compile(
     r"(?:\s*(?:\[\[\]\]|\b(?:alignas|_Alignas|__attribute__|__attribute|__declspec|_declspec)\s*\(\)|\b[A-Z][A-Z0-9_]*\s*\(\)"
-    r"|(?:::\s*)?\b[A-Za-z_]\w*\b(?!\s*\()(?:\s*<>)?(?:::\s*(?:template\s+)?[A-Za-z_]\w*\b(?:\s*<>)?)*))*\s*(?::(?!:).*)?", re.S)
+    r"|(?:(?<![\w>])::\s*)?\b[A-Za-z_]\w*\b(?!\s*\()(?:\s*<>)?(?:::\s*(?:template\s+)?(?!template\b)[A-Za-z_]\w*\b(?:\s*<>)?)*))*"
+    r"\s*(?::(?!:).*)?", re.S)
 
 
 def template_heads_off(text: str) -> str | None:
@@ -1308,7 +1334,7 @@ def defines_a_type(text: str) -> bool:
 class Scope:
     """One level of braces: what it is, and the declaration being read in it."""
 
-    __slots__ = ("kind", "name", "buf", "lines", "paren", "pending_end")
+    __slots__ = ("kind", "name", "buf", "lines", "paren", "pending_end", "init_brace", "closed_at")
 
     def __init__(self, kind: str, name: str = "") -> None:
         self.kind = kind  # 'ns', 'class', 'enum', 'init' (a braced initializer) or 'other' (a function's body)
@@ -1317,9 +1343,12 @@ class Scope:
         self.lines: dict[int, bool] = {}  # the lines of the declaration: whether a build-mode conditional governs each
         self.paren = 0
         self.pending_end = False  # a function's braces just closed: the declaration ends unless `,` or `{` follows
+        self.init_brace = False  # a brace of the declaration was an initializer's (group_kind())
+        self.closed_at = 0  # where in `buf` the declaration's last closed brace ends
 
     def reset(self) -> None:
         self.buf, self.lines, self.paren, self.pending_end = [], {}, 0, False
+        self.init_brace, self.closed_at = False, 0
 
 
 class Reader:
@@ -1346,6 +1375,19 @@ class Reader:
         a template head whose brackets never close -- nothing tells a class's body from a function's there."""
         if top.paren:
             return "other"  # inside a parenthesis: a lambda's body, a braced argument
+        # Two braces answered from the END of the declaration, before it is joined and read whole (each brace read the
+        # whole declaration so far: n braces in one declaration were n * n steps -- review 1284-20-B, m4), where no
+        # template head begins it (a template head that never closes is "unread", below): a brace directly behind the
+        # declaration's own `=` (`int a0 = {0}, ...`), and a brace behind `, NAME` where the declaration's last brace
+        # was an initializer's (`int a0{0}, a1{1}, ...`) -- each an initializer's.
+        if "template" not in "".join(top.buf[:64]):
+            k = len(top.buf) - 1
+            while k >= 0 and top.buf[k] == " ":
+                k -= 1
+            if k > 0 and top.buf[k] == "=" and top.buf[k - 1] not in "=!<>":
+                return "init"
+            if top.init_brace and INIT_NEXT.fullmatch("".join(top.buf[top.closed_at:])):
+                return "init"
         head = template_heads_off("".join(top.buf))
         if head is None:
             return "unread"
@@ -1425,6 +1467,7 @@ class Reader:
                 self.end_declaration(top)
         if ch == "{":
             kind = self.group_kind(top)
+            top.init_brace = top.init_brace or kind == "init"
             if kind == "unread":
                 self.unread, kind = True, "other"
                 self.lost_at = self.lost_at or line
@@ -1456,6 +1499,7 @@ class Reader:
             closed = self.stack.pop()
             top = self.stack[-1]
             top.buf.append("{}")
+            top.closed_at = len(top.buf)
             if top.paren == 0:
                 if closed.kind == "ns":
                     top.reset()
