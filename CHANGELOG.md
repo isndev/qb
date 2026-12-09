@@ -503,10 +503,14 @@ policy.
   check() const DEP_OVERRIDE;`), the other misses the head names (`qb::debug` without its namespace, a build-mode
   macro in an expression, a macro defined outside the roots, a directive spelled with a digraph, an alignment
   attribute over several lines, braces a macro supplies, an excluded file), and functions refused, one annotated line
-  each (`DEP_NODISCARD Result RESET();`, `void f() dep_cold;`, `void visit(Foo (x[4]));`). The control plants each
-  shape this entry names beside the form it must still accept, and a form for each sentence of the script head's
-  lists, with `_DEBUG` and `DEBUG` among the conditions: on this script 273 forms are refused and 169 accepted, none
-  missed.
+  each (`DEP_NODISCARD Result RESET();`, `void f() dep_cold;`, `void visit(Foo (x[4]));`, `QB_HANDLE_T
+  open(Peer[4]);`). The control plants each shape this entry names beside the form it must still accept, and a form
+  for each sentence of the script head's lists, with `_DEBUG` and `DEBUG` among the conditions: on this script 275
+  forms are refused and 171 accepted, none missed. Of the 120 single replacements in the script that the passes of
+  this round and its first review wrote, and that still apply, 108 turn a form of it to MISSED, four are held by the
+  time of the growth shapes and one by a check of the template pass's own; seven change the reading of no declaration
+  found among 152 870 (the forms and the fuzz's rows) nor in six trees. Each of the fourteen the second review wrote
+  turns a form to MISSED.
   qb's headers, and the three modules', are clean under it, each followed brace by brace.
 
 - **`qb_add_build_contract()` (`cmake/qbBuildContract.cmake`): a compile-time refusal held by a ctest entry (Huly
@@ -1585,7 +1589,12 @@ policy.
   asked at that
   configure, fails too -- the case of a user's flag, where no check says anything of its switch. ONE function gives
   those words to these three checks and to the dialect witnesses' two (`qb_failed_flag_check()`,
-  `cmake/qbConfig.cmake`). The checks themselves are unchanged -- asked with the tree's flags, and linked --, and each
+  `cmake/qbConfig.cmake`). The checks themselves are unchanged -- asked with `CMAKE_CXX_FLAGS` and the flags of the
+  configuration `CMAKE_TRY_COMPILE_CONFIGURATION` names (none where it names none under Makefiles or Ninja, Debug's
+  under Xcode), and linked unless a toolchain file sets `CMAKE_TRY_COMPILE_TARGET_TYPE` to `STATIC_LIBRARY` --; the
+  log the warning names is the one the CMake that asked writes (`CMakeConfigureLog.yaml` from 3.26 on, `CMakeError.log`
+  before; a failed check records that version in the cache), never a file found in the tree, which an upgraded tree
+  keeps; and each
   was weighed against the probe the dialect witnesses use (the switch alone, compiled and not linked): with `-arch
   x86_64` in `CMAKE_CXX_FLAGS` on an arm64 Mac the compiler refuses `-march=native` ("unknown target CPU") and that
   probe answers yes, for a build whose every unit would fail; and on a toolchain whose linker reads no LTO object the

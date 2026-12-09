@@ -668,28 +668,47 @@ set(QB_ABI_UNORDERED_MAP "ska" CACHE INTERNAL "qb::unordered_map/set implementat
 # and the one line that said why was wrong.
 #
 # `qb_failed_flag_check(<out> <switch> <cache entry> <asked>)` gives the words of ONE failed check, for every call
-# site: the switch, the compiler, whether THIS configure asked (`<asked>`) or read the entry from the cache, the log of
-# the try-compile with the line to look for in it -- CMakeConfigureLog.yaml where the running CMake writes one,
-# CMakeError.log before it did: the two files name the check in different words --, and the ways on: `-D<cache
-# entry>=ON` once that log is read; `-U<cache entry>`, or `cmake --fresh`, to ask again.
+# site: the switch, the compiler, whether THIS configure asked (`<asked>`) or found the entry set -- in the cache, or as
+# a variable of the calling scope (a parent project's) --, the log of the try-compile with the line to look for in it
+# -- CMakeConfigureLog.yaml under CMake 3.26 and later, CMakeError.log under an earlier one: named by the version of
+# the CMake that ASKED, which a failed check asked at a configure records in the cache (`<cache entry>_ASKED_BY`; the
+# running CMake where none is recorded: an answer given on the command line), never by a file found in the tree (a
+# tree an earlier CMake configured keeps its CMakeError.log after an upgrade, a later one its CMakeConfigureLog.yaml
+# after a downgrade); the two files name the check in different words --, and the ways on: `-D<cache entry>=ON` once
+# that log is read; `-U<cache entry>`, or `cmake --fresh`, to ask again.
 function(qb_failed_flag_check out flag accepted asked)
     if (asked)
         set(_when "asked at this configure, the answer cached as ${accepted}")
-    else ()
+    elseif (DEFINED CACHE{${accepted}})
         set(_when "NOT asked at this configure: the cache holds ${accepted}=\"${${accepted}}\", an earlier configure's answer or the command line's")
+    else ()
+        set(_when "NOT asked at this configure: a variable of the calling scope holds ${accepted}=\"${${accepted}}\", a parent project's")
     endif ()
-    set(_log "${CMAKE_BINARY_DIR}/CMakeFiles/CMakeConfigureLog.yaml")
-    set(_entry "Performing Test ${accepted}")
-    if (NOT EXISTS "${_log}")
+    if (asked)
+        set(${accepted}_ASKED_BY "${CMAKE_VERSION}" CACHE INTERNAL "the CMake that asked ${accepted}")
+    endif ()
+    set(_asker "${CMAKE_VERSION}")
+    if (DEFINED CACHE{${accepted}_ASKED_BY})
+        set(_asker "$CACHE{${accepted}_ASKED_BY}")
+    endif ()
+    if (_asker VERSION_LESS 3.26) # the CMake that asked names the log, not a file found in the tree
         set(_log "${CMAKE_BINARY_DIR}/CMakeFiles/CMakeError.log")
         set(_entry "Performing C++ SOURCE FILE Test ${accepted} failed")
+    else ()
+        set(_log "${CMAKE_BINARY_DIR}/CMakeFiles/CMakeConfigureLog.yaml")
+        set(_entry "Performing Test ${accepted}")
     endif ()
     set(${out} "the check of `${flag}` failed for ${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION} (${_when}). `check_cxx_compiler_flag` answers no where its try-compile fails, or prints a line one of CMake's patterns matches -- the switch's line or not: where a configure of this tree asked, that output is in ${_log}, at \"${_entry}\". If it shows the compiler took the switch, -D${accepted}=ON configures without asking; -U${accepted}, or a fresh configure (`cmake --fresh`), asks again" PARENT_SCOPE)
 endfunction()
 
-# `qb_check_build_flag(<switch> <cache entry> <failed>)` asks whether the BUILD of this tree takes a switch, as
-# cmake/qbCompiler.cmake always asked: with the tree's own flags, and LINKED. `<failed>` receives nothing where the
-# answer is yes, and `qb_failed_flag_check()`'s words where it is no. The switch is NOT asked alone, as the tests'
+# `qb_check_build_flag(<switch> <cache entry> <failed>)` asks whether a try-compile with the tree's flags takes a
+# switch, as cmake/qbCompiler.cmake always asked: CMAKE_CXX_FLAGS and the flags of the configuration
+# CMAKE_TRY_COMPILE_CONFIGURATION names -- none where it names none under a single-configuration generator (Makefiles,
+# Ninja), Debug's under a multi-configuration one (Xcode): measured with CMake 4.5.1, and 3.22.1 for the first two --,
+# so NOT the Release flags the build adds (`-flto`, `-march=native`); and LINKED, unless CMAKE_TRY_COMPILE_TARGET_TYPE
+# is STATIC_LIBRARY (a toolchain file may set it: an object that does not link is then accepted, measured).
+# `<failed>` receives nothing where the answer is yes, and `qb_failed_flag_check()`'s words where it is no. The switch
+# is NOT asked alone, as the tests'
 # probe asks its dialect switches (`_qb_io_compiler_takes()`, tests/io/system): that was weighed for each of the three,
 # with runs, and is wrong for each. `-march=native` and `-mcpu=native` mean what the tree's flags make them mean: with
 # `-arch x86_64` in CMAKE_CXX_FLAGS on an arm64 Mac the compiler refuses `-march=native` ("unknown target CPU"), a
@@ -697,8 +716,8 @@ endfunction()
 # the LINK of the object it compiles, which a compiled-only probe does not make: on a toolchain whose linker reads no
 # LTO object the linked check answers no and the probe alone answered yes, for a build whose every link would fail.
 # (The switch itself stands on the try-compile's COMPILE line only -- CMake 3.22 and 4.5, measured -- : what the link
-# proves is that the toolchain links an object compiled with it.) So the answer stays the build's, and what changes is
-# what a no is said with.
+# proves is that the toolchain links an object compiled with it.) So the answer stays the one the tree's flags give,
+# and what changes is what a no is said with.
 function(qb_check_build_flag flag accepted failed)
     include(CheckCXXCompilerFlag)
     if (DEFINED ${accepted})
@@ -731,7 +750,9 @@ function(qb_warn_failed_build_checks lacks)
     endif ()
     set(_failed "")
     math(EXPR _last "${ARGC} - 1")
-    foreach (_n RANGE ${_last}) # each argument WHOLE (0 is <lacks>): a failed check's words hold a `;`, ARGN is a list
+    # each argument WHOLE, by its index (0 is <lacks>): ARGN is a list, and a failed check's words hold a `;`
+    # (qb_failed_flag_check(): "configures without asking; -U<entry>")
+    foreach (_n RANGE ${_last})
         if (_n GREATER 0 AND NOT "${ARGV${_n}}" STREQUAL "")
             if (NOT _failed STREQUAL "")
                 string(APPEND _failed ". And ")
