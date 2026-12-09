@@ -556,8 +556,18 @@ socket::bind_un(const std::filesystem::path &path) noexcept {
 }
 
 int
-socket::disconnect() const noexcept {
-    return shutdown();
+socket::disconnect() noexcept {
+    if (!is_open())
+        return -1;
+    close(QB_SD_NONE); // no shutdown, as for every close of a datagram socket (`qb::io::socket::close()`)
+    return 0;
 }
+
+#if !defined(_WIN32)
+bool
+socket::names_its_peer(qb::io::endpoint const &to) const noexcept {
+    return names_peer(*this, to);
+}
+#endif
 
 } // namespace qb::io::udp

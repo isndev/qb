@@ -450,14 +450,17 @@ Inherit a CRTP helper to get a transport, in/out buffers, and protocol wiring. D
 - UDP: `qb::io::use<T>::udp::server`, `::udp::client` (datagram-oriented, no per-peer session demux). A datagram
   carries whole frames: what the protocol leaves of one is reported as `event::pending_read`, then dropped (since 3.3).
   What concerns ONE datagram never ends the object: a datagram a read cannot keep whole (past 65527 octets, or past the
-  room under the read cap), a send its destination refuses, an answer to an AF_UNIX peer that does not read (its queue
+  room under the read cap), a send ONE destination refuses (on Linux an AF_UNIX one that shut its receiving side,
+  named, other than the peer: `EPIPE`), an answer to an AF_UNIX peer that does not read (its queue
   full: dropped at that refusal -- a burst past the queue to a peer that has not read loses the rest, the peer a
   Linux socket is connected to and its own buffer full waited for, the kept datagram tried again at a bounded rate,
   50 ms at most between two tries --, never retried for ever ahead of every other answer; what is queued for an
   AF_UNIX destination outside a read is written at the loop's next iteration, 64 datagrams a pass), the report of
   an earlier send (a Windows ICMP report, a connected POSIX socket's), a sender whose address no endpoint holds -- that
   datagram is dropped and counted (`dropped_reads()` / `dropped_writes()`), and the object reads and sends on (since
-  3.4, Huly QB-1284). A datagram an async object SENDS is what ONE publish expression appends -- `*this << a << b <<
+  3.4, Huly QB-1284). What the socket refuses for good ends it: its own shutdown for sending (`EPIPE`, `WSAESHUTDOWN`),
+  a peer it is connected to that shut its receiving side (Linux `EPIPE`, macOS `EINVAL`) or exited (Linux `ENOTCONN`
+  after one `ECONNREFUSED`, macOS `ECONNRESET`). A datagram an async object SENDS is what ONE publish expression appends -- `*this << a << b <<
   end;`, `publish(a, b) << c;`, or one builder held by name, `auto &&d = publish(); d << a; d << b;`, during its scope
   while nothing else touches the object's datagram (another expression or builder, `publish_to()`, another destination
   or a `write()` seals it there, what it took before staying queued, complete; a raw `out()` append goes into it) --:

@@ -312,13 +312,28 @@ public:
     bool is_bound() const noexcept;
 
     /**
-     * @brief Disconnect a previously connected UDP socket or clear default remote endpoint.
-     * @return 0 on success, or a non-zero error code on failure.
+     * @brief Disconnect a previously connected UDP socket or clear default remote endpoint: closes it.
+     * @return 0 on success, or a non-zero error code on failure (`-1`: the socket was not open).
      * @details For UDP, `connect` can be used to set a default destination for `send()` and to filter
      *          incoming packets to only those from that destination. This `disconnect` call removes
-     *          that association. It then calls `qb::io::socket::close()`.
+     *          that association, as 3.3.0 documented: it closes this socket (`close()`), which ends the association
+     *          for this holder. Nothing else: no shutdown -- 3.3.0 shut the socket down both ways and left it open --
+     *          and no `connect()` to AF_UNSPEC: either would reach every other holder of a shared descriptor (`dup()`,
+     *          `fork()`, SCM_RIGHTS, a socket-activation manager), and neither tells a datagram peer anything
+     *          (Huly QB-1284; review X-SEAMS-D, m4).
      */
-    int disconnect() const noexcept;
+    int disconnect() noexcept;
+
+#if !defined(_WIN32)
+
+protected:
+    friend class qb::io::transport::udp;
+
+    /// Whether `to` names the peer this socket is connected to (getpeername()): the same address -- an AF_UNIX path
+    /// as the system resolves it, a nameless one only between two nameless sockets --, never compared as a whole
+    /// sockaddr. Asked by the transport of a send refused for good or for one destination (Huly QB-1284).
+    [[nodiscard]] bool names_its_peer(qb::io::endpoint const &to) const noexcept;
+#endif
 
 #if defined(__linux__)
 

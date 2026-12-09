@@ -386,6 +386,11 @@ private:
     qb::io::endpoint _datagram_source;    /**< What a read's `recvfrom` names: the source once its datagram is delivered. */
     std::size_t      _dropped_reads  = 0; /**< Datagrams a read took off the socket and dropped (`dropped_reads()`). */
     std::size_t      _dropped_writes = 0; /**< Datagrams a write retired, refused for themselves (`dropped_writes()`). */
+#if defined(__linux__)
+    /// The socket a send with no destination was refused ECONNREFUSED on: a connected socket -- an unconnected one
+    /// answers ENOTCONN or EDESTADDRREQ there --, whose peer Linux found gone (`a_datagrams_own_refusal()`).
+    socket_type _refused_by_its_peer = qb::io::invalid_socket;
+#endif
 #ifndef _WIN32
     std::unique_ptr<write_pass_request> _write_pass; /**< The async layer's request (`write_pass_request`), made at its first need. */
     /// How many times in a row the async layer armed a later try for the head of the queue (`ask_later()`): what
@@ -604,19 +609,16 @@ private:
     /// address this socket cannot use or of another family, refused by a policy (broadcast, a firewall), an AF_UNIX
     /// peer that shut its receiving side --; the network it goes through; an ICMP report of an earlier datagram. That
     /// datagram is dropped as a network drops one, and the queue goes on (Huly QB-1284: one unreachable peer ended the
-    /// object that serves every peer). So is a send on a socket the APPLICATION shut down for sending (EPIPE,
-    /// WSAESHUTDOWN): qb shuts no datagram socket down, and on Linux nothing tells that errno from the AF_UNIX peer's
-    /// -- each such send is dropped and counted --, but on a socket connected to its peer (`refused_for_good()`). A
-    /// failure of the socket itself -- closed (EBADF, WSAENOTSOCK), out of memory -- is none.
+    /// object that serves every peer). A failure of the socket itself -- closed (EBADF, WSAENOTSOCK), out of memory,
+    /// shut down for sending (EPIPE, WSAESHUTDOWN) -- is none; `a_datagrams_own_refusal()` says where one of these
+    /// errnos is a datagram's after all, or the socket's for good.
     [[nodiscard]] static constexpr bool
     a_datagrams_own_send_error(int error) noexcept {
 #ifdef _WIN32
         // WSAEINVAL is not one: sendto() reports it for its flags. WSAEFAULT is: a destination shorter than this socket's
         // family (an IPv4 one on an IPv6 socket), the buffer being the queue's. No destination, on an unconnected socket:
         // WSAENOTCONN, WSAEDESTADDRREQ or WSAEFAULT (MSDN names all three; which one, unmeasured) -- each listed.
-        // WSAESHUTDOWN: the application shut the socket down for sending (MSDN; not run), as EPIPE on POSIX below.
         switch (error) {
-            case WSAESHUTDOWN:
             case WSAEMSGSIZE:
             case WSAEHOSTUNREACH:
             case WSAENETUNREACH:
@@ -642,13 +644,10 @@ private:
         // that bound nothing, a reply target never set). EISCONN: a destination other than its peer named to a
         // connected socket of macOS or a BSD (`udp::socket::write()` sends one named to that peer unnamed).
         // ENOPROTOOPT, EPROTO and ENONET: the hard ICMP reports of an earlier datagram that Linux delivers to a
-        // connected socket, met by its next send as its next read would meet them (review 4, m4). EPIPE: on Linux an
-        // AF_UNIX destination that shut its receiving side (unix_dgram_sendmsg(), read; macOS answers EINVAL there,
-        // measured), told apart by nothing from the application's own shutdown for sending -- qb shuts none since 3.4.
-        // A would-block and ENOBUFS are not one -- the socket's own buffer, or an allocation, retried -- but for an
-        // AF_UNIX destination whose queue is full: `refused_by_an_af_unix_destination()`.
+        // connected socket, met by its next send as its next read would meet them (review 4, m4). A would-block and
+        // ENOBUFS are not one -- the socket's own buffer, or an allocation, retried -- but for an AF_UNIX destination
+        // whose queue is full: `refused_by_an_af_unix_destination()`.
         switch (error) {
-            case EPIPE:
             case EMSGSIZE:
             case EHOSTUNREACH:
             case ENETUNREACH:
@@ -680,39 +679,63 @@ private:
 #endif
     }
 
-protected:
-    /// Whether a send refused with `error` is refused for GOOD -- the socket's, whatever `a_datagrams_own_send_error()`
-    /// says --: EPIPE (WSAESHUTDOWN) on a socket CONNECTED to its peer. Its one peer refuses for good -- on Linux an
-    /// AF_UNIX peer that shut its receiving side --, or the application shut the socket down for sending: every send is
-    /// refused, and the object ends, as in 3.3. On an unconnected socket the same errno is ONE destination's -- that
-    /// AF_UNIX peer among those a server answers -- or the application's shutdown, told apart by nothing: one
-    /// datagram's, dropped (Huly QB-1284; review X-SEAMS-C, d4).
-    [[nodiscard]] static constexpr bool
-    refused_for_good(int error, bool connected) noexcept {
-#ifdef _WIN32
-        return connected && error == WSAESHUTDOWN;
-#else
-        return connected && error == EPIPE;
-#endif
-    }
-
-private:
-    /// Whether the send refused with `error` was refused for ONE datagram (`a_datagrams_own_send_error()`) and not for
-    /// good (`refused_for_good()`): the socket is asked whether it is connected (getpeername()) on that one errno
-    /// alone, and the error is left as the refusing send set it.
+    /// Whether the send of the datagram at the head of the queue, refused with `error`, was refused for that ONE
+    /// datagram -- dropped and counted, the queue going on -- and not for the socket: the object ends then (Huly
+    /// QB-1284; review X-SEAMS-D, m1, m2, m5, d2). `a_datagrams_own_send_error()` decides, but in three places, each
+    /// where an errno is the socket's for good on one shape and a datagram's on another:
+    /// - EPIPE (WSAESHUTDOWN) is the socket shut down for sending, which nothing lifts: the object ends, as in 3.3,
+    ///   connected or not -- everywhere but one place. On Linux an AF_UNIX DESTINATION that shut its receiving side
+    ///   answers it too (unix_dgram_sendmsg(), read): a datagram NAMED to another socket than the peer this one is
+    ///   connected to -- or by an unconnected socket -- is that destination's, dropped (`names_its_peer()`).
+    /// - EINVAL, on macOS: an AF_UNIX peer that shut its receiving side answers it to every send that reaches it, and
+    ///   nothing else measured gives a send that reaches the peer EINVAL (a size answers EMSGSIZE, a full peer
+    ///   ENOBUFS, the socket's own shutdown EPIPE, a peer gone ECONNRESET then EDESTADDRREQ): a send with no
+    ///   destination on an AF_UNIX socket, or one named to its peer (sent to it unnamed: `udp::socket::write()`),
+    ///   ends the object, as Linux's EPIPE does. A named one stays the destination's -- an address this socket cannot
+    ///   use answers EINVAL too.
+    /// - ENOTCONN, on Linux, for a send with no destination on a socket whose peer Linux found gone: its first send
+    ///   after the peer exited answers ECONNREFUSED -- the kernel disconnects the socket there -- and every later one
+    ///   ENOTCONN, for ever, the server's path bound again or not (3.3.0 ended at the ECONNREFUSED; macOS ends at its
+    ///   ECONNRESET). ECONNREFUSED stays one datagram's -- an IP peer's ICMP report is transient --, and the socket it
+    ///   came on is remembered: ENOTCONN there ends the object. A socket never connected answers ENOTCONN too, a
+    ///   reply target never set: one datagram's.
+    /// The socket is asked about its peer on those refusals alone, and the error is left as the refusing send set it.
     [[nodiscard]] bool
-    a_datagrams_own_refusal(int error) noexcept {
+    a_datagrams_own_refusal(pushed_message const &msg, int const error) noexcept {
+#ifdef _WIN32
+        static_cast<void>(msg);
+        return a_datagrams_own_send_error(error); // WSAESHUTDOWN is none: the socket shut down for sending, for good
+#else
+        if (error == EPIPE) [[unlikely]] {
+#if defined(__linux__)
+            if (msg.ident.len() != 0 && msg.ident.af() == AF_UNIX) {
+                const bool its_peer = transport().names_its_peer(msg.ident);
+                qb::io::socket::set_last_errno(error);
+                return !its_peer;
+            }
+#endif
+            return false;
+        }
         if (!a_datagrams_own_send_error(error))
             return false;
-#ifdef _WIN32
-        if (error != WSAESHUTDOWN)
-#else
-        if (error != EPIPE)
+#if defined(__APPLE__)
+        if (error == EINVAL) [[unlikely]] {
+            const bool its_peer = msg.ident.len() == 0 ? transport().address_family() == AF_UNIX
+                                                       : msg.ident.af() == AF_UNIX && transport().names_its_peer(msg.ident);
+            qb::io::socket::set_last_errno(error);
+            return !its_peer;
+        }
 #endif
-            return true;
-        const bool connected = static_cast<bool>(transport().peer_endpoint());
-        qb::io::socket::set_last_errno(error);
-        return !refused_for_good(error, connected);
+#if defined(__linux__)
+        if (msg.ident.len() == 0) [[unlikely]] {
+            if (error == ECONNREFUSED)
+                _refused_by_its_peer = transport().native_handle();
+            else if (error == ENOTCONN && _refused_by_its_peer == transport().native_handle())
+                return false;
+        }
+#endif
+        return true;
+#endif
     }
 
     /// A datagram read whole, of `size` octets (already in the input buffer): its sender becomes the source and the reply
@@ -846,7 +869,7 @@ private:
             retire_head(msg.storage_size);
             return ret;
         }
-        if (!its_destination && !a_datagrams_own_refusal(qb::io::socket::get_last_errno()))
+        if (!its_destination && !a_datagrams_own_refusal(msg, qb::io::socket::get_last_errno()))
             return ret;
 #else
         static_cast<void>(payload);
@@ -1092,10 +1115,11 @@ public:
      *          this socket cannot use or of another family, refused by a policy, an AF_UNIX peer that shut its receiving
      *          side --, the network it goes through, an ICMP report of an earlier datagram. That datagram is retired and
      *          dropped, as a network drops one, and the queue goes on (Huly QB-1284: one unreachable peer ended the
-     *          object that serves every peer). An application that shuts its own datagram socket down for sending sees
-     *          each send dropped and counted the same (EPIPE, WSAESHUTDOWN): no error tells it from that peer's on Linux
-     *          -- on an unconnected socket: on one connected to its peer that errno is refused for good, and the object
-     *          ends, as in 3.3 (`refused_for_good()`).
+     *          object that serves every peer). A socket shut down for sending (EPIPE, WSAESHUTDOWN) ends the object, as
+     *          in 3.3 -- but on Linux for a datagram named to an AF_UNIX destination other than the socket's peer, which
+     *          answers EPIPE when it shut its receiving side: dropped --, and so do, on macOS, an AF_UNIX peer that shut
+     *          its receiving side (EINVAL) and, on Linux, a peer gone (ENOTCONN after ECONNREFUSED): see
+     *          `a_datagrams_own_refusal()`.
      *
      *          So is, on POSIX, a datagram to an AF_UNIX destination whose queue is full -- a peer that does not read:
      *          the send came back at once, for ever, and every datagram queued behind it waited. Linux answers it with
@@ -1178,7 +1202,7 @@ public:
             return ret;
         }
 
-        if (a_datagrams_own_refusal(qb::io::socket::get_last_errno())) [[unlikely]] {
+        if (a_datagrams_own_refusal(msg, qb::io::socket::get_last_errno())) [[unlikely]] {
             retire_head(msg.storage_size); // that datagram's refusal, not the socket's: dropped, the queue goes on
             ++_dropped_writes;
             return ErrDatagramDropped;
