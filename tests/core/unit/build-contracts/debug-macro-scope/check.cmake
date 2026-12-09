@@ -2,7 +2,7 @@
 # and its kind where the unit's language is enabled, never where the check is registered. The fixture beside this file
 # enables C in a subdirectory alone, as qb configured on its own does (src/qb/ev), and is configured three times:
 # - as it is: the C unit is listed with the subdirectory's C compiler and -fsyntax-only, the C++ unit with
-#   -fsyntax-only;
+#   -fsyntax-only, the .c given LANGUAGE CXX as a C++ unit, and the HEADER_FILE_ONLY part not at all;
 # - the subdirectory's C compiler given the Microsoft kind, in its scope alone (cl's, which a GNU option would make
 #   compile and link): the C unit gets -Zs, the C++ unit keeps -fsyntax-only -- read from the top-level directory, where
 #   no C variable is set, it would get the GNU option;
@@ -72,6 +72,12 @@ if(NOT _rc EQUAL 0 OR NOT _c_compiler OR NOT _c_syntax STREQUAL "-fsyntax-only"
                           "for both)")
 endif()
 message("debug-macro-scope: as it is -- C unit ${_c_compiler} ${_c_syntax}, C++ unit ${_cxx_compiler} ${_cxx_syntax}")
+file(STRINGS "${WORK_DIR}/plain/scope-test-unit-dm/units.txt" _plain_units)
+if(NOT _plain_units MATCHES "CXX\\|scope_cxx\\|[^|;]*/lang_cxx\\.c\\|" OR _plain_units MATCHES "parts\\.cpp")
+    list(APPEND _failures "as it is: the .c given LANGUAGE CXX is not a C++ unit, or the HEADER_FILE_ONLY part is a "
+                          "unit: ${_plain_units}")
+endif()
+message("debug-macro-scope: as it is -- a .c given LANGUAGE CXX checked as C++, a HEADER_FILE_ONLY part not checked")
 
 # 2. the subdirectory's C compiler of the Microsoft kind
 _configure(msvc _rc _text)

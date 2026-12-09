@@ -488,6 +488,9 @@ function(_qb_debug_macro_build_units _du_dir _du_root _du_test)
                 qb_error_message("${_du_test}: ${_du_target}'s source ${_du_source} is a generator expression, which "
                                  "this check cannot evaluate at configure: list the unit plainly")
             endif()
+            # A source's properties are found by its full path: a relative one is read against the CURRENT directory
+            # -- the top-level one, here --, not the one DIRECTORY names.
+            cmake_path(ABSOLUTE_PATH _du_source BASE_DIRECTORY "${_du_source_dir}" NORMALIZE)
             get_source_file_property(_du_header "${_du_source}" DIRECTORY "${_du_source_dir}" HEADER_FILE_ONLY)
             if(_du_header)
                 continue() # not compiled by the build either
@@ -524,7 +527,6 @@ function(_qb_debug_macro_build_units _du_dir _du_root _du_test)
             get_directory_property(_du_id DIRECTORY "${_du_source_dir}" DEFINITION CMAKE_${_du_lang}_COMPILER_ID)
             get_directory_property(_du_variant DIRECTORY "${_du_source_dir}"
                                    DEFINITION CMAKE_${_du_lang}_COMPILER_FRONTEND_VARIANT)
-            cmake_path(ABSOLUTE_PATH _du_source BASE_DIRECTORY "${_du_source_dir}" NORMALIZE)
             if(NOT _du_compiler OR NOT _du_id)
                 qb_error_message("${_du_test}: no ${_du_lang} compiler id known where ${_du_target} is defined "
                                  "(${_du_source_dir}), for its unit ${_du_source}: the check cannot choose its options")
