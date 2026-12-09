@@ -53,12 +53,13 @@ value moves no project record's byte.
 
 WHAT IT DOES NOT SEE
 --------------------
-  * a VTABLE: clang lays one out only when code generation needs it. Measured on qb's five umbrella headers
-    (a TU with 205 dynamic records, 42 of them in `qb::`): `-Xclang -fdump-vtable-layouts` dumps none under
-    `-fsyntax-only`, 7 under `-emit-llvm` and 128 under `-emit-llvm -femit-all-decls` -- 36 of them for a
-    class of `qb::`, in 2.7 times the time. A virtual function added under a conditional to a class that has
-    no other one adds the vtable pointer, a layout, and is seen; one added to a class that already has a
-    vtable moves no byte of the record and is not: `check-abi-macro-split.py`'s rule 5 is that guard;
+  * a VTABLE is NOT compared: clang lays one out only when code generation needs it. Measured on qb's
+    five umbrella headers (a TU with 205 dynamic records, 42 of them in `qb::`): `-Xclang
+    -fdump-vtable-layouts` dumps none under `-fsyntax-only`, 7 under `-emit-llvm` and 128 under `-emit-llvm
+    -femit-all-decls` -- 36 of them for a class of `qb::`, not every one, in 2.7 times the time. A virtual
+    function added under a conditional to a class that has no other one adds the vtable pointer, a layout,
+    and is seen; one added to a class that already has a vtable moves no byte of the record and is not:
+    `check-abi-macro-split.py`'s rule 5 is that guard;
   * a template the headers never instantiate: it has no layout until something does (the text reader reads
     its text);
   * a header that is not in the TU, and a layout chosen by anything but the three macros -- the
@@ -82,24 +83,19 @@ out exactly so fails the run: a broken oracle is never green.
 REFUSING TO PASS VACUOUSLY
 --------------------------
 The run FAILS, saying why, when: the compiler cannot be run; a mode does not compile (its errors are
-printed); a mode prints no layout; fewer records of a project namespace than `--floor` were compared in
-every mode; an
-`--exclude` matches no header of the trees (an exclusion that outlives its file); a mode declared
-`--known-failing` compiles (the failure it names is gone: compare its layouts, drop the declaration). A
-compiler that does not take `-Xclang -fdump-record-layouts-complete` (not clang, or a clang without it) ends
-the run SKIPPED, exit status 77, with what the compiler said.
-
-`--known-failing MODE=REASON` declares a mode the headers do not compile in: the mode is compiled all the
-same, must FAIL, and the reason and its first errors are printed at every run. A mode the headers refuse
-splits no layout -- there is nothing to compare --, and the day it compiles the run fails until its
-layouts are compared.
+printed) -- a build-mode macro that breaks the headers is a finding too: until 3.4, a `DEBUG` macro rewrote
+nanolog's `LogLevel::DEBUG` and no translation unit that defined it compiled `<qb/io.h>` (Huly QB-1284); a mode
+prints no layout; fewer records of a project namespace than `--floor` were compared in every mode; an
+`--exclude` matches no header of the trees (an exclusion that outlives its file). A compiler that does not
+take `-Xclang -fdump-record-layouts-complete` (not clang, or a clang without it) ends the run SKIPPED, exit
+status 77, with what the compiler said.
 
 USAGE
 -----
     check-abi-layout-modes.py --compiler clang++ --floor N
                               [--flags-file FILE] [--include-root DIR --tree SUBDIR ...]
                               [--header H ...] [--exclude REGEX ...] [--namespace NS ...]
-                              [--known-failing MODE=REASON ...] [--dump-dir DIR] [--jobs N] [-- FLAG ...]
+                              [--dump-dir DIR] [--jobs N] [-- FLAG ...]
     check-abi-layout-modes.py --self-test --compiler clang++ [--flags-file FILE]
 
 `--flags-file` holds one compiler argument per line (CMake writes it, cmake/qbAbiLayout.cmake); a line
@@ -109,9 +105,9 @@ order, first; `--tree SUBDIR` adds every `.h` and `.hpp` under `--include-root`/
 the number of records of a project namespace the compare must reach in every mode. `--dump-dir` keeps each
 mode's layouts. `--self-test` runs the refusals above on planted headers -- each must refuse, with its words,
 and the sound cases pass, a caller's `-DNDEBUG` and a warning made an error among them -- with the compiler and
-flags given; off Windows, three stand-in compilers too: one
-that refuses the dump option (a skip), one that prints nothing, and the real one blind to the three macros,
-under which the positive control must fail the run.
+flags given; off Windows, three stand-in compilers too: one that refuses the dump option (a skip), one that
+prints nothing, and the real one blind to the three macros, under which the positive control must fail the
+run.
 
 Exit status: 0 no difference (and the control came out exactly), 1 a finding or a failure, 2 a usage error,
 77 skipped (the compiler dumps no layout).
@@ -641,12 +637,10 @@ def collect_headers(include_root: str | None, trees: list[str], named: list[str]
 
 # --------------------------------------------------------------------------------------------------------------
 
-def parse_modes(per_run: dict[str, ModeRun], skip_known: dict[str, str], what: str) -> dict[str, dict[str, frozenset[str]]]:
+def parse_modes(per_run: dict[str, ModeRun], what: str) -> dict[str, dict[str, frozenset[str]]]:
     per_mode: dict[str, dict[str, frozenset[str]]] = {}
     for mode in MODE_NAMES:
         r = per_run[mode]
-        if mode in skip_known:
-            continue
         if r.rc != 0:
             refused = [line for line in r.stderr.splitlines()
                        if UNKNOWN_OPTION_RE.search(line) and ("fdump-record-layouts-complete" in line or "Xclang" in line)]
@@ -669,7 +663,6 @@ SELF_TEST_HEADERS = {
     "planted/layout.h": ("namespace qb {\nstruct planted_layout {\n    int a;\n#ifndef NDEBUG\n    int debug_only;\n#endif\n"
                          "};\n}\n"),
     "planted/refuse_udebug.h": "#ifdef _DEBUG\n#error planted: this header refuses _DEBUG\n#endif\nnamespace qb {\nstruct r {\n};\n}\n",
-    "planted/refuse_debug.h": "#ifdef DEBUG\n#error planted: this header refuses DEBUG\n#endif\nnamespace qb {\nstruct s {\n};\n}\n",
     "planted/warns.h": ("namespace qb {\nstruct warns {\n    int a;\n};\ninline int warns_f() {\n    int unused = 0;\n"
                         "    return 0;\n}\n}\n"),
 }
@@ -717,12 +710,6 @@ def self_test(compiler: str, flags_file: str | None, jobs: int) -> int:
              "2 records of a project namespace compared in every mode, under the floor of 3"),
             ("a missing compiler fails the run", [os.path.join(tmp, "no-such-compiler"), "--header", "planted/clean.h",
                                                   "--floor", "1"], 1, "cannot run the compiler"),
-            ("a declared failing mode that fails passes, said", [compiler, "--header", "planted/refuse_debug.h",
-                                                                 "--floor", "1", "--known-failing", "DEBUG=planted"],
-             0, "the DEBUG mode does not compile, as declared: planted"),
-            ("a declared failing mode that compiles fails the run", [compiler, "--header", "planted/clean.h", "--floor",
-                                                                     "1", "--known-failing", "DEBUG=planted"], 1,
-             "is declared --known-failing (planted) and compiles now"),
             ("a tree less its exclusions passes", [compiler, "--include-root", inc, "--tree", "planted", "--exclude",
                                                    "/(refuse_|layout)", "--floor", "2"], 0, "OK -- "),
             ("an exclusion that excludes nothing fails the run", [compiler, "--include-root", inc, "--tree", "planted",
@@ -773,7 +760,6 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--header", action="append", default=[])
     ap.add_argument("--exclude", action="append", default=[])
     ap.add_argument("--namespace", action="append", default=[])
-    ap.add_argument("--known-failing", action="append", default=[], metavar="MODE=REASON")
     ap.add_argument("--dump-dir")
     ap.add_argument("--jobs", type=int, default=4)
     ap.add_argument("flags", nargs="*", help="more compiler flags, after --")
@@ -789,14 +775,6 @@ def main(argv: list[str]) -> int:
         ap.error("nothing to compile: give --header or --tree")
     if args.floor < 1:
         ap.error("--floor must be at least 1: a floor of 0 lets an empty compare pass")
-    known: dict[str, str] = {}
-    for item in args.known_failing:
-        mode, sep, reason = item.partition("=")
-        if not sep or mode not in MODE_NAMES or not reason.strip():
-            ap.error("--known-failing wants MODE=REASON, MODE one of %s, with a reason: %r" % (", ".join(MODE_NAMES), item))
-        known[mode] = reason.strip()
-    if REFERENCE_MODE in known:
-        ap.error("--known-failing %s: the release mode is the reference every other mode is compared with" % REFERENCE_MODE)
     namespaces = args.namespace or ["qb"]
     for ns in namespaces:
         if not re.fullmatch(r"[A-Za-z_]\w*(?:::[A-Za-z_]\w*)*", ns):
@@ -808,7 +786,7 @@ def main(argv: list[str]) -> int:
 
         # 1. The positive control, before the headers.
         control_runs = run_modes(args.compiler, flags, control_fixture(), args.jobs)
-        control = compare(parse_modes(control_runs, {}, "the control's fixture"), Ownership([CONTROL_NS]))
+        control = compare(parse_modes(control_runs, "the control's fixture"), Ownership([CONTROL_NS]))
         wrong = check_control(control)
         if wrong:
             say("%s: FAIL -- the positive control did not come out exactly; the compare cannot be trusted:" % PROG)
@@ -830,15 +808,7 @@ def main(argv: list[str]) -> int:
             say("  excluded by %s: %s" % (rx, " ".join(hit)))
         tu = "".join("#include <%s>\n" % h for h in headers)
         runs = run_modes(args.compiler, flags, tu, args.jobs)
-        for mode, reason in known.items():
-            r = runs[mode]
-            if r.rc == 0:
-                raise Failure("the %s mode is declared --known-failing (%s) and compiles now: drop the declaration, "
-                              "its layouts must be compared" % (mode, reason))
-            say("%s: the %s mode does not compile, as declared: %s" % (PROG, mode, reason))
-            for line in first_errors(r.stderr, 4):
-                say("    " + line)
-        per_mode = parse_modes(runs, known, "the headers")
+        per_mode = parse_modes(runs, "the headers")
         ownership = Ownership(namespaces)
         for mode in MODE_NAMES:
             if mode in per_mode:

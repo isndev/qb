@@ -8,12 +8,13 @@
 # ONE translation unit of a library's headers in each mode with clang's dump of every complete record's layout, and
 # compares the layouts record by record -- after a planted positive control that must come out exactly. It is the
 # completeness authority for record layouts; scripts/check-abi-macro-split.py, the reader of the headers' text, is the
-# early warning (its docstring and the script's say what each sees).
+# early warning (its docstring and the script's say what each sees). A vtable is NOT compared: clang lays one out only
+# for code generation, none under -fsyntax-only, and a virtual function added to a class that already has a vtable
+# moves no byte of its record -- the text reader's rule 5 guards it.
 #
 #   qb_add_abi_layout_test(MODULE <module> NAME <name> TARGET <target> FLOOR <n>
 #                          [HEADERS <header>...] [INCLUDE_ROOT <dir> TREES <subdirectory>...] [EXCLUDE <regex>...]
-#                          [NAMESPACES <namespace>...] [KNOWN_FAILING <mode>=<reason>...] [LABELS <label>...]
-#                          [SELF_TEST])
+#                          [NAMESPACES <namespace>...] [LABELS <label>...] [SELF_TEST])
 #
 # The entry is <module>-test-unit-<name>. The TU includes HEADERS (as `#include <header>`, in order), then every .h and
 # .hpp under INCLUDE_ROOT/<subdirectory> of each of TREES, sorted, less those an EXCLUDE regex matches in the path
@@ -22,15 +23,13 @@
 # (transitively, from what it links), the standard, CMAKE_CXX_FLAGS and the toolchain's target, sysroot and Apple
 # architectures; the script itself sets each mode's macros. FLOOR is the number of records of the project's namespaces
 # (NAMESPACES, default qb -- the namespace of qb and of every qbm module) the compare must reach in every mode: under
-# it, the entry fails. KNOWN_FAILING declares a mode the headers do not compile in, with the reason: the entry
-# requires it to fail, prints the reason at every run, and fails the day it compiles. A qbm module calls it for its
+# it, the entry fails, and so does a mode the headers do not compile in. A qbm module calls it for its
 # own headers with its own target -- qb_add_abi_layout_test(MODULE qbm-http NAME abi-layout-modes TARGET qbm-http
 # INCLUDE_ROOT <its src> TREES qbm/http FLOOR <n>) -- once qb is configured (this file is qb's source tree's, never
 # installed). SELF_TEST registers <module>-test-unit-<name>-refusals beside it: the script's --self-test, its refusals on
 # planted cases (a missing compiler, a mode that does not compile, a floor not met, an exclusion that excludes nothing, a
-# declared failing mode either way, a compiler that dumps nothing, one blind to the macros, under which the control must
-# fail; and the flags a target may carry, a -DNDEBUG and a warning made an error) with the same compiler and flags --
-# qb's call has it.
+# compiler that dumps nothing, one blind to the macros, under which the control must fail; and the flags a target may
+# carry, a -DNDEBUG and a warning made an error) with the same compiler and flags -- qb's call has it.
 #
 # Where it cannot run, the entry is registered all the same and SKIPS, saying why: a compiler that is not clang with
 # the GNU driver (GCC, MSVC, clang-cl: their layouts are not dumped by this option, or are dumped in another format),
@@ -39,7 +38,7 @@
 
 function(qb_add_abi_layout_test)
     cmake_parse_arguments(PARSE_ARGV 0 AL "SELF_TEST" "MODULE;NAME;TARGET;FLOOR;INCLUDE_ROOT"
-                          "HEADERS;TREES;EXCLUDE;NAMESPACES;KNOWN_FAILING;LABELS")
+                          "HEADERS;TREES;EXCLUDE;NAMESPACES;LABELS")
     if(DEFINED AL_UNPARSED_ARGUMENTS)
         qb_error_message("qb_add_abi_layout_test: arguments that follow no keyword: '${AL_UNPARSED_ARGUMENTS}'")
     endif()
@@ -136,7 +135,7 @@ function(qb_add_abi_layout_test)
     if(AL_INCLUDE_ROOT)
         list(APPEND _al_args --include-root "${AL_INCLUDE_ROOT}")
     endif()
-    foreach(_al_kind HEADERS:header TREES:tree EXCLUDE:exclude NAMESPACES:namespace KNOWN_FAILING:known-failing)
+    foreach(_al_kind HEADERS:header TREES:tree EXCLUDE:exclude NAMESPACES:namespace)
         string(REPLACE ":" ";" _al_kind "${_al_kind}")
         list(GET _al_kind 0 _al_key)
         list(GET _al_kind 1 _al_option)

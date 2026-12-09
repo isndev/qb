@@ -64,6 +64,10 @@ marked "in-header" and have no separate file — the notice travels with the cod
    Version     unversioned upstream snapshot
    License     MIT
    Vendored    src/qb/vendor/nanolog/{nanolog.h,nanolog.cpp}
+   Modified    yes -- qb's changes are commented in the source with their Huly
+               issue; among them, the log levels are declared out of a `DEBUG`
+               macro's reach, and QB_LOG_DEBUG names its level through
+               `log_level_debug` (Huly QB-1284).
    Installed   <prefix>/include/qb/vendor/nanolog/nanolog.h
    License at  in-header — both files open with the complete MIT notice, so the
                permission notice is distributed with the installed header itself.
