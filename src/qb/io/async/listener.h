@@ -2,9 +2,8 @@
  * @file qb/io/async/listener.h
  * @brief Core event loop manager for the asynchronous IO framework
  *
- * This file defines the listener class which serves as the central event loop manager
- * for the asynchronous IO framework. It provides thread-local access to the event loop,
- * registration and management of event handlers, and methods to run the event loop.
+ * This file defines the listener class, the central event loop manager of the asynchronous IO framework: thread-local
+ * access to the event loop, registration and management of event handlers, and methods to run the event loop.
  *
  * @author qb - C++ Actor Framework
  * @copyright Copyright (c) 2011-2026 qb - isndev (cpp.actor)
@@ -34,6 +33,7 @@
 #include <stdexcept>
 #include <string>
 #include <qb/io.h> /* QB_LOG_INFO and qb logging conventions */
+#include <qb/io/config.h>
 #include <qb/system/time.h>
 #include <qb/utility/branch_hints.h>
 #include <qb/utility/type_traits.h>
@@ -2337,21 +2337,31 @@ feed_own_watcher(_Watcher &watcher, int const revents) noexcept {
 /// Whether the loop reported an error for a watcher it stopped: libev's fd_kill() -- a backend that could not watch the
 /// descriptor (epoll_ctl's ENOMEM, or ENOSPC past max_user_watches; kqueue's errors; select and poll out of memory) or
 /// found it closed -- feeds EV_ERROR with a readability and a writability. Never qb's own EV_UNDEF, which carries every
-/// bit, EV_ERROR's too: a `disconnect()` fed, or a refused dispatch handed back (review X-SEAMS-D, Q2: a `disconnect()`
-/// whose EV_UNDEF stayed pending across a `start()` ended the restarted object). When it did, the thread's last error
-/// is the one the object ends with: the backend's own errno is gone by the dispatch, and a descriptor closed behind the
-/// object fails its read or write first (EBADF) -- what is left is a descriptor the backend could not watch, out of
-/// memory or past a watch limit: ENOMEM (WSAENOBUFS on Windows), never the would-block a read left (Huly QB-1284).
-[[nodiscard]] inline bool
+/// bit, EV_ERROR's too: a `disconnect()` fed (review X-SEAMS-D, Q2: a `disconnect()` whose EV_UNDEF stayed pending
+/// across a `start()` ended the restarted object). A dispatch the component refused for it is handed back as the same
+/// three bits (`detail::refused_error`), never as EV_UNDEF (review X-SEAMS-E, m2). Pure: `set_killed_error()` sets the
+/// error the object then ends with (Huly QB-1284).
+[[nodiscard]] constexpr bool
 killed_by_its_loop(int const revents) noexcept {
-    if (revents == EV_UNDEF || (revents & EV_ERROR) == 0) [[likely]]
-        return false;
+    return revents != EV_UNDEF && (revents & EV_ERROR) != 0;
+}
+
+/// The thread's last error, for an object whose watcher its loop killed and whose dispatch failed nothing else (a read
+/// or a write that failed reported its own error first): EBADF (WSAENOTSOCK on Windows) -- what asking the descriptor
+/// its type answers -- for one closed behind the object; for a descriptor still valid, one the backend could not watch
+/// (out of memory, or past a watch limit -- the backend's own errno is gone by the dispatch): ENOMEM (WSAENOBUFS on
+/// Windows), never the would-block a read left (review X-SEAMS-E, m3).
+inline void
+set_killed_error(socket_type const handle) noexcept {
+    int       type = 0;
+    socklen_t size = static_cast<socklen_t>(sizeof(type));
+    if (::getsockopt(handle, SOL_SOCKET, SO_TYPE, reinterpret_cast<char *>(&type), &size) != 0)
+        return; // the descriptor is gone: the error asking it answered
 #ifdef _WIN32
     ::WSASetLastError(WSAENOBUFS); // what qb::io::socket::set_last_errno() does there
 #else
     errno = ENOMEM;
 #endif
-    return true;
 }
 } // namespace detail
 
