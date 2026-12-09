@@ -100,6 +100,7 @@
 #include <filesystem>
 #include <fstream>
 #include <memory>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -519,9 +520,28 @@ public:
     std::size_t writes              = 0;
     std::size_t eos_events          = 0;
 
+    /// PROBE (not for merge): when set, each write() records when it came -- microseconds since `probe_t0` --, the
+    /// loop's iteration, and what poll(POLLOUT) reported of the socket then.
+    struct probe_write {
+        long long    us;
+        unsigned int iteration;
+        int          pollout;
+    };
+    std::vector<probe_write>             *probe_timeline = nullptr;
+    std::chrono::steady_clock::time_point probe_t0{};
+
     int
     write() noexcept {
         ++writes;
+#ifndef _WIN32
+        if (probe_timeline) {
+            pollfd    own{this->transport().native_handle(), POLLOUT, 0};
+            const int out = ::poll(&own, 1, 0) > 0 ? own.revents : 0;
+            probe_timeline->push_back(
+                {std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - probe_t0).count(),
+                 ev_iteration(static_cast<struct ev_loop *>(qb::io::async::listener::current.loop())), out});
+        }
+#endif
         return qb::io::transport::udp::write();
     }
     /// Ends the object at once, as its io dispatch would: `dispose()`, from outside the loop.
@@ -7828,5 +7848,190 @@ TEST(UdpDatagramOwnErrors, ADatagramTransportIsNeitherCopiedNorMoved) {
     EXPECT_FALSE(std::is_copy_assignable_v<transport>);
     EXPECT_FALSE(std::is_move_assignable_v<transport>);
 }
+
+#if !defined(_WIN32) && defined(QB_ENABLE_UDS) && QB__HAS_UDS
+// ------------------------------------------------------------------------------------------------------------------
+// PROBE (branch p2/probe-x-iouring, NOT FOR MERGE): what the loop's backend reports of an AF_UNIX datagram socket whose
+// connected peer is full, and when a datagram object's writes come against such a peer. The cases print what they
+// measured and fail, so that the lane shows it under every backend of the matrix (default, epoll, io_uring).
+// ------------------------------------------------------------------------------------------------------------------
+namespace datagram_own_errors_test {
+
+/// What poll(POLLOUT) reports of `fd` now, without waiting: its revents, 0 for nothing.
+inline int
+probe_pollout(int fd) {
+    pollfd own{fd, POLLOUT, 0};
+    return ::poll(&own, 1, 0) > 0 ? own.revents : 0;
+}
+
+/// A raw io watcher of the thread's loop: what it is reported, and poll(POLLOUT) of its descriptor at each report.
+struct probe_watch {
+    ev_io            io;
+    int              fd           = -1;
+    int              fired        = 0;
+    bool             send_on_fire = false; ///< each report makes one send, as a datagram object's write would
+    std::vector<int> pollout_at_fire;
+    std::vector<int> errno_of_send_on_fire;
+};
+
+inline void
+probe_cb(struct ev_loop *, ev_io *w, int) {
+    auto *p = static_cast<probe_watch *>(w->data);
+    ++p->fired;
+    p->pollout_at_fire.push_back(probe_pollout(p->fd));
+    if (p->send_on_fire) {
+        errno         = 0;
+        const auto rc = ::send(p->fd, "y", 1, MSG_DONTWAIT);
+        p->errno_of_send_on_fire.push_back(rc < 0 ? errno : 0);
+    }
+}
+
+/// Fills the AF_UNIX socket at `to` from sockets of their own, a few datagrams each, until one is refused: that
+/// refusal's errno (EAGAIN on Linux, ENOBUFS on XNU), 0 if nothing refused.
+inline int
+probe_fill(qb::io::endpoint const &to, descriptors &fillers) {
+    for (std::size_t sent = 0; sent < 200000;) {
+        const int f = fillers.add(::socket(AF_UNIX, SOCK_DGRAM, 0));
+        if (f < 0)
+            return -1;
+        for (int i = 0; i < 32; ++i) {
+            if (::sendto(f, "f", 1, MSG_DONTWAIT, &to.sa_, to.len()) == 1) {
+                ++sent;
+                continue;
+            }
+            return errno;
+        }
+    }
+    return 0;
+}
+
+inline std::string
+probe_backend() {
+    return qb::io::async::listener::backend_name(qb::io::async::listener::current.backend());
+}
+
+} // namespace datagram_own_errors_test
+
+// The mechanism, with no datagram object: a raw EV_WRITE watcher on a socket connected to a full AF_UNIX peer. Phase 0:
+// watched, nothing sent. Phase 1: one send at a time (refused: the peer is full), then 3 loop turns: what the backend
+// reports after each. Phase 2: nothing sent, 20 turns. Phase 3: one send, and each report makes one send more, as a
+// datagram object's write does: how many reports follow, in 20 turns.
+TEST(UdpDatagramOwnErrorsProbe, WhatTheBackendReportsOfASocketWhoseConnectedPeerIsFull) {
+    unix_path           peer_path{"probe-peer"};
+    qb::io::udp::socket peer;
+    ASSERT_EQ(peer.bind(peer_path.endpoint()), 0) << "errno " << errno;
+    descriptors fds;
+    const int   s  = fds.add(::socket(AF_UNIX, SOCK_DGRAM, 0));
+    const auto  to = peer_path.endpoint();
+    ASSERT_GE(s, 0);
+    ASSERT_EQ(::connect(s, &to.sa_, to.len()), 0) << "errno " << errno;
+    ASSERT_EQ(qb::io::socket::set_nonblocking(s, true), 0);
+    descriptors fillers;
+    const int   refusal = probe_fill(to, fillers);
+    qb::io::async::init();
+    const clears_the_listener when_the_case_ends;
+    auto                     *loop = static_cast<struct ev_loop *>(qb::io::async::listener::current.loop());
+    std::ostringstream        report;
+    report << "backend " << probe_backend() << "; the peer filled, its refusal errno " << refusal << " (" << std::strerror(refusal)
+           << "); poll(POLLOUT) of the sender before it is watched: " << probe_pollout(s) << "\n";
+    probe_watch w;
+    w.fd = s;
+    ev_io_init(&w.io, probe_cb, s, EV_WRITE);
+    w.io.data = &w;
+    ev_io_start(loop, &w.io);
+    const auto turns = [](int n) {
+        for (int i = 0; i < n; ++i) {
+            qb::io::async::run(EVRUN_NOWAIT);
+            std::this_thread::sleep_for(1ms);
+        }
+    };
+    turns(5);
+    report << "phase 0, watched, nothing sent, 5 turns: " << w.fired << " writability reported; poll(POLLOUT) now " << probe_pollout(s) << "\n";
+    for (int i = 0; i < 5; ++i) {
+        const int  before = w.fired;
+        const auto seen   = w.pollout_at_fire.size();
+        errno             = 0;
+        const auto rc     = ::send(s, "x", 1, MSG_DONTWAIT);
+        const int  e      = errno;
+        turns(3);
+        report << "phase 1, send " << i << ": rc " << rc << " errno " << e << " (" << std::strerror(e)
+               << "); 3 turns after it: " << (w.fired - before) << " writability reported, poll(POLLOUT) at each report:";
+        for (std::size_t k = seen; k < w.pollout_at_fire.size(); ++k)
+            report << " " << w.pollout_at_fire[k];
+        report << "\n";
+    }
+    {
+        const int before = w.fired;
+        turns(20);
+        report << "phase 2, nothing sent, 20 turns: " << (w.fired - before) << " writability reported\n";
+    }
+    {
+        w.send_on_fire    = true;
+        const int  before = w.fired;
+        const auto seen   = w.errno_of_send_on_fire.size();
+        errno             = 0;
+        const auto rc     = ::send(s, "x", 1, MSG_DONTWAIT);
+        const int  e      = errno;
+        turns(20);
+        report << "phase 3, one send (rc " << rc << " errno " << e << "), each report sending one more, 20 turns: " << (w.fired - before)
+               << " writability reported; errno of the sends they made:";
+        for (std::size_t k = seen; k < w.errno_of_send_on_fire.size(); ++k)
+            report << " " << w.errno_of_send_on_fire[k];
+        report << "\n";
+    }
+    ev_io_stop(loop, &w.io);
+    std::printf("[ PROBE    ] %s", report.str().c_str());
+    std::fflush(stdout);
+    ADD_FAILURE() << "PROBE, not a defect: the lines above are what was measured\n" << report.str();
+}
+
+// The writes of a datagram object whose head, named to its connected peer, is kept for a would-block -- the shape
+// `AnAfUnixObjectConnectedToItsPeerWaitsForItAndIsWokenAsItReads` counts ("the destination named") --, in time: when
+// each write came after start() (microseconds), at which loop iteration, and what poll(POLLOUT) said of the socket then.
+TEST(UdpDatagramOwnErrorsProbe, TheWritesOfAKeptHeadNamedToAFullConnectedPeerInTime) {
+    unix_path              peer_path{"probe-conn-peer"};
+    const qb::io::endpoint peer_at = peer_path.endpoint();
+    qb::io::udp::socket    peer;
+    ASSERT_EQ(peer.bind(peer_at), 0) << "errno " << errno;
+    qb::io::socket generic;
+    ASSERT_TRUE(generic.open(AF_UNIX, SOCK_DGRAM, 0));
+    ASSERT_EQ(generic.connect(peer_at), 0) << "errno " << errno;
+    descriptors fillers;
+    const int   refusal = probe_fill(peer_at, fillers);
+    qb::io::async::init();
+    const clears_the_listener when_the_case_ends;
+    std::ostringstream        report;
+    report << "backend " << probe_backend() << "; the peer filled, its refusal errno " << refusal << "\n";
+    {
+        OutputOnly writer;
+        writer.transport() = qb::io::udp::socket(std::move(generic));
+        ASSERT_EQ(writer.transport().set_nonblocking(true), 0);
+        ASSERT_NE(writer.publish_to(peer_path.endpoint(), "held", 4), nullptr);
+        const int ret   = writer.write();
+        const int error = qb::io::socket::get_last_errno();
+        report << "the first write, by hand: " << ret << " errno " << error << ", dropped " << writer.dropped_writes() << ", queued "
+               << writer.pendingWrite() << "\n";
+        std::vector<OutputOnly::probe_write> timeline;
+        timeline.reserve(4096);
+        writer.probe_t0       = steady::now();
+        writer.probe_timeline = &timeline;
+        writer.start();
+        const auto until = steady::now() + 200ms;
+        while (steady::now() < until) {
+            qb::io::async::run(EVRUN_NOWAIT);
+            std::this_thread::sleep_for(1ms);
+        }
+        writer.probe_timeline = nullptr;
+        report << timeline.size() << " writes in 200 ms (us after start(), loop iteration, poll(POLLOUT) then):\n";
+        for (auto const &w : timeline)
+            report << "  " << w.us << " us  iteration " << w.iteration << "  pollout " << w.pollout << "\n";
+        report << "queued " << writer.pendingWrite() << ", dropped " << writer.dropped_writes() << ", ended " << writer.disconnected_events
+               << "\n";
+    }
+    std::printf("[ PROBE    ] %s", report.str().c_str());
+    std::fflush(stdout);
+    ADD_FAILURE() << "PROBE, not a defect: the lines above are what was measured\n" << report.str();
+}
+#endif
 
 #endif // QB_DATAGRAM_CASES == 1
