@@ -2552,9 +2552,9 @@ private:
             _self_guard = Derived.shared();
         }
 
-        if (_reason || !_protocol->ok()) {
-            // Protocol error — or no protocol at all (the NoProtocol sentinel reads ok() == false).
-            // Capture it before disposing.
+        if (_reason || !_protocol->ok() || detail::killed_by_its_loop(event._revents)) {
+            // Protocol error — or no protocol at all (the NoProtocol sentinel reads ok() == false) -- captured before
+            // disposing; or a watcher its loop killed, before every exit of the read (Huly QB-1284; review X-SEAMS-D m3).
             if (!_protocol->ok()) {
                 _system_error = 0;  // Protocol error, not system error
                 _reason       = -1; // Use reason code -1 for protocol errors (reserved for qb-io)
@@ -2615,7 +2615,7 @@ private:
     error:
         // No Windows would-block exemption (Huly QB-294): a genuine would-block returns above on
         // not_recv_error(), against the same last error, and every other path here either set a reason
-        // or carries a real socket error -- a WSAEWOULDBLOCK seen here could only be a stale one.
+        // or carries a real socket error (a killed watcher's its own) -- a WSAEWOULDBLOCK here is a stale one.
         if (!_reason)
             _system_error = qb::io::socket::get_last_errno();
         dispose();
@@ -5274,7 +5274,8 @@ private:
         // Declaration is at function scope (above all goto targets) to satisfy
         // C++ goto-past-initialization rules.
         std::shared_ptr<void> _self_guard;
-        bool                  ok = false; // Declare early to avoid goto bypassing initialization
+        bool                  ok      = false; // Declare early to avoid goto bypassing initialization
+        bool                  returns = false; // an exit that returns, through `dispatched:` (the loop's error tested there)
 
         if (_on_message) {
             // Refused. Under a read pass, what the component itself asked this dispatch for is made good when the
@@ -5307,7 +5308,8 @@ private:
             if (_read_paused != detail::read_flowing) [[unlikely]] {
                 switch (suspended_read()) {
                     case detail::suspended_dispatch::returned:
-                        return;
+                        returns = true;
+                        goto dispatched;
                     case detail::suspended_dispatch::failed:
                         goto error;
                     case detail::suspended_dispatch::served:
@@ -5320,20 +5322,20 @@ private:
             auto ret = static_cast<std::size_t>(Derived.read());
             if (unlikely(ret == invalid_ret)) {
                 if (qb::io::socket::not_recv_error(qb::io::socket::get_last_errno())) {
+                    returns = true;
                     if constexpr (detail::tls_io<_Derived>) {
-                        if (Derived.transport().read_wants_write())
-                            return watch_write_for_read();
+                        if (Derived.transport().read_wants_write()) {
+                            watch_write_for_read();
+                            goto dispatched;
+                        }
                     }
-                    // An error reported with it ends the object (libev's fd_kill(): EV_ERROR|EV_READ|EV_WRITE on a
-                    // watcher it stopped). A writability reported with it is served, as if it had come alone -- a socket
-                    // the application shut for receiving (Linux, every backend: readable for good, its read would block)
-                    // or for sending (macOS, poll: POLLHUP alone, handed as both) wrote nothing, the loop coming back
-                    // for ever (Huly QB-1284; 3.3.0 the same).
-                    if (event._revents & EV_ERROR)
-                        goto error;
+                    // A writability reported with it is served, as if it had come alone -- a socket the application shut
+                    // for receiving (Linux, every backend: readable for good, its read would block) or for sending
+                    // (macOS, poll: POLLHUP alone, handed as both) wrote nothing, the loop coming back for ever (Huly
+                    // QB-1284; 3.3.0 the same). A stream object there now writes, meets EPIPE and ends.
                     if (event._revents & EV_WRITE)
                         goto read_served;
-                    return;
+                    goto dispatched;
                 }
                 goto error;
             }
@@ -5391,7 +5393,8 @@ private:
                 // queue tested first, the protocol's ok() last: a handshake is rarely under way.
                 if (Derived.pendingWrite() && Derived.transport().rehandshaking() && _protocol->ok()) {
                     tls_read_drives(ok);
-                    return;
+                    returns = true;
+                    goto dispatched;
                 }
             }
             if (!handle_write())
@@ -5399,7 +5402,14 @@ private:
             ok = true;
         }
 
-        if (ok)
+    dispatched:
+        // Every exit of a dispatch comes here: an error the loop reported for a watcher it stopped ends the object --
+        // what the dispatch read served and its answers written first --, whatever the read found. Only a read that
+        // would block ended it, and only here: the watcher stayed stopped on every other exit, the object deaf for
+        // good and never told (Huly QB-1284; review X-SEAMS-D, m3).
+        if (detail::killed_by_its_loop(event._revents)) [[unlikely]]
+            goto error;
+        if (ok || returns)
             return;
         // Nothing was read or written: the not-ok path, the one place a lingering close is served -- the ok
         // paths returned above and never test it (Huly QB-1089).
@@ -5421,7 +5431,8 @@ private:
     error:
         // No Windows would-block exemption here (Huly QB-294): a genuine would-block never reaches this
         // label -- the read and write paths return on not_recv_error() / not_send_error() first, against
-        // the same last error -- so the only path that arrived here with no reason and a WSAEWOULDBLOCK
+        // the same last error, and a watcher its loop killed sets its own (`killed_by_its_loop()`) --
+        // so the only path that arrived here with no reason and a WSAEWOULDBLOCK
         // in the thread's last error was the graceful close of close_after_deliver(), reading a STALE
         // error some earlier call left: it returned without disposing and the session never closed.
         if (!_reason) {
