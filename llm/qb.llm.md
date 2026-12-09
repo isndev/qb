@@ -458,9 +458,11 @@ Inherit a CRTP helper to get a transport, in/out buffers, and protocol wiring. D
   AF_UNIX destination outside a read is written at the loop's next iteration, 64 datagrams a pass), the report of
   an earlier send (a Windows ICMP report, a connected POSIX socket's), a sender whose address no endpoint holds -- that
   datagram is dropped and counted (`dropped_reads()` / `dropped_writes()`), and the object reads and sends on (since
-  3.4, Huly QB-1284). What the socket refuses for good ends it: its own shutdown for sending (`EPIPE`, `WSAESHUTDOWN`),
-  a peer it is connected to that shut its receiving side (Linux `EPIPE`, macOS `EINVAL`) or exited (Linux `ENOTCONN`
-  after one `ECONNREFUSED`, macOS `ECONNRESET`). A datagram an async object SENDS is what ONE publish expression appends -- `*this << a << b <<
+  3.4, Huly QB-1284). What the socket refuses for good ends it: its own shutdown for sending (`EPIPE`, `WSAESHUTDOWN`)
+  -- but on Linux for a datagram an AF_UNIX socket NAMES to another destination, dropped, so an unconnected one shut
+  for sending drops what it names for ever --, a peer it is connected to that shut its receiving side (Linux `EPIPE`,
+  macOS `EINVAL`) or exited (Linux `ENOTCONN` after one `ECONNREFUSED`, or `ECONNREFUSED` / `ENOENT` for a datagram
+  named to it; macOS `ECONNRESET`). A datagram an async object SENDS is what ONE publish expression appends -- `*this << a << b <<
   end;`, `publish(a, b) << c;`, or one builder held by name, `auto &&d = publish(); d << a; d << b;`, during its scope
   while nothing else touches the object's datagram (another expression or builder, `publish_to()`, another destination
   or a `write()` seals it there, what it took before staying queued, complete; a raw `out()` append goes into it) --:

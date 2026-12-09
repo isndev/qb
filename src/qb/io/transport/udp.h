@@ -704,7 +704,7 @@ private:
     /// where an errno is the socket's for good on one shape and a datagram's on another:
     /// - EPIPE (WSAESHUTDOWN) is the socket shut down for sending, which nothing lifts: the object ends, as in 3.3,
     ///   connected or not -- everywhere but one place. On Linux an AF_UNIX DESTINATION that shut its receiving side
-    ///   answers it too (unix_dgram_sendmsg(), read): a datagram NAMED to another socket than the peer this one is
+    ///   answers it too (measured, Linux 7.0): a datagram NAMED to another socket than the peer this one is
     ///   connected to -- or by an unconnected socket -- is that destination's, dropped (`names_its_peer()`).
     /// - EINVAL, on macOS: an AF_UNIX peer that shut its receiving side answers it to every send that reaches it, and
     ///   nothing else measured gives a send that reaches the peer EINVAL (a size answers EMSGSIZE, a full peer
@@ -718,6 +718,13 @@ private:
     ///   ECONNRESET). ECONNREFUSED stays one datagram's -- an IP peer's ICMP report is transient --, and the socket it
     ///   came on is remembered: ENOTCONN there ends the object. A socket never connected answers ENOTCONN too, a
     ///   reply target never set: one datagram's.
+    /// - ECONNREFUSED or ENOENT, on Linux, for a datagram NAMED to the peer a connected AF_UNIX socket is connected to:
+    ///   the peer is gone -- no socket at its path, or the path unlinked --, and the association with it is dead: the
+    ///   object ends (review X-SEAMS-E, m4: a client that had read its server's answer sends to it by name, and each
+    ///   such send was dropped for ever, where 3.3.0 ended it). Measured on Linux 7.0: getpeername() still names the
+    ///   dead peer until a send with no destination clears it. Not caught: a server bound at the path again before
+    ///   the client sends -- its sends reach the new server, whose answers the kernel refuses (EPERM, the client still
+    ///   connected to the dead one): a limit, the client told nothing.
     /// The socket is asked about its peer on those refusals alone, and the error is left as the refusing send set it.
     [[nodiscard]] bool
     a_datagrams_own_refusal(pushed_message const &msg, int const error) noexcept {
@@ -737,6 +744,14 @@ private:
         }
         if (!a_datagrams_own_send_error(error))
             return false;
+#if defined(__linux__)
+        if ((error == ECONNREFUSED || error == ENOENT) && msg.ident.len() != 0 && msg.ident.af() == AF_UNIX) [[unlikely]] {
+            const bool its_peer = transport().names_its_peer(msg.ident);
+            qb::io::socket::set_last_errno(error);
+            if (its_peer)
+                return false; // the connected peer is gone: the association is dead
+        }
+#endif
 #if defined(__APPLE__)
         if (error == EINVAL) [[unlikely]] {
             const bool its_peer = msg.ident.len() == 0 ? transport().address_family() == AF_UNIX
