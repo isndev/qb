@@ -5319,9 +5319,13 @@ private:
                         if (Derived.transport().read_wants_write())
                             return watch_write_for_read();
                     }
-                    // A writability reported with it is served, as if it had come alone: poll(2) on macOS answers a
-                    // socket shut down for sending, asked for writability, POLLHUP alone, which the poll backend hands
-                    // as both -- the read would block at every pass, and what was queued never left (Huly QB-1284).
+                    // An error reported with it ends the object (libev's fd_kill(): EV_ERROR|EV_READ|EV_WRITE on a
+                    // watcher it stopped). A writability reported with it is served, as if it had come alone -- a socket
+                    // the application shut for receiving (Linux, every backend: readable for good, its read would block)
+                    // or for sending (macOS, poll: POLLHUP alone, handed as both) wrote nothing, the loop coming back
+                    // for ever (Huly QB-1284; 3.3.0 the same).
+                    if (event._revents & EV_ERROR)
+                        goto error;
                     if (event._revents & EV_WRITE)
                         goto read_served;
                     return;

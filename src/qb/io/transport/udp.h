@@ -606,8 +606,8 @@ private:
     /// datagram is dropped as a network drops one, and the queue goes on (Huly QB-1284: one unreachable peer ended the
     /// object that serves every peer). So is a send on a socket the APPLICATION shut down for sending (EPIPE,
     /// WSAESHUTDOWN): qb shuts no datagram socket down, and on Linux nothing tells that errno from the AF_UNIX peer's
-    /// -- each such send is dropped and counted. A failure of the socket itself -- closed (EBADF, WSAENOTSOCK), out of
-    /// memory -- is none.
+    /// -- each such send is dropped and counted --, but on a socket connected to its peer (`refused_for_good()`). A
+    /// failure of the socket itself -- closed (EBADF, WSAENOTSOCK), out of memory -- is none.
     [[nodiscard]] static constexpr bool
     a_datagrams_own_send_error(int error) noexcept {
 #ifdef _WIN32
@@ -678,6 +678,41 @@ private:
                 return false;
         }
 #endif
+    }
+
+protected:
+    /// Whether a send refused with `error` is refused for GOOD -- the socket's, whatever `a_datagrams_own_send_error()`
+    /// says --: EPIPE (WSAESHUTDOWN) on a socket CONNECTED to its peer. Its one peer refuses for good -- on Linux an
+    /// AF_UNIX peer that shut its receiving side --, or the application shut the socket down for sending: every send is
+    /// refused, and the object ends, as in 3.3. On an unconnected socket the same errno is ONE destination's -- that
+    /// AF_UNIX peer among those a server answers -- or the application's shutdown, told apart by nothing: one
+    /// datagram's, dropped (Huly QB-1284; review X-SEAMS-C, d4).
+    [[nodiscard]] static constexpr bool
+    refused_for_good(int error, bool connected) noexcept {
+#ifdef _WIN32
+        return connected && error == WSAESHUTDOWN;
+#else
+        return connected && error == EPIPE;
+#endif
+    }
+
+private:
+    /// Whether the send refused with `error` was refused for ONE datagram (`a_datagrams_own_send_error()`) and not for
+    /// good (`refused_for_good()`): the socket is asked whether it is connected (getpeername()) on that one errno
+    /// alone, and the error is left as the refusing send set it.
+    [[nodiscard]] bool
+    a_datagrams_own_refusal(int error) noexcept {
+        if (!a_datagrams_own_send_error(error))
+            return false;
+#ifdef _WIN32
+        if (error != WSAESHUTDOWN)
+#else
+        if (error != EPIPE)
+#endif
+            return true;
+        const bool connected = static_cast<bool>(transport().peer_endpoint());
+        qb::io::socket::set_last_errno(error);
+        return !refused_for_good(error, connected);
     }
 
     /// A datagram read whole, of `size` octets (already in the input buffer): its sender becomes the source and the reply
@@ -811,7 +846,7 @@ private:
             retire_head(msg.storage_size);
             return ret;
         }
-        if (!its_destination && !a_datagrams_own_send_error(qb::io::socket::get_last_errno()))
+        if (!its_destination && !a_datagrams_own_refusal(qb::io::socket::get_last_errno()))
             return ret;
 #else
         static_cast<void>(payload);
@@ -1058,7 +1093,9 @@ public:
      *          side --, the network it goes through, an ICMP report of an earlier datagram. That datagram is retired and
      *          dropped, as a network drops one, and the queue goes on (Huly QB-1284: one unreachable peer ended the
      *          object that serves every peer). An application that shuts its own datagram socket down for sending sees
-     *          each send dropped and counted the same (EPIPE, WSAESHUTDOWN): no error tells it from that peer's on Linux.
+     *          each send dropped and counted the same (EPIPE, WSAESHUTDOWN): no error tells it from that peer's on Linux
+     *          -- on an unconnected socket: on one connected to its peer that errno is refused for good, and the object
+     *          ends, as in 3.3 (`refused_for_good()`).
      *
      *          So is, on POSIX, a datagram to an AF_UNIX destination whose queue is full -- a peer that does not read:
      *          the send came back at once, for ever, and every datagram queued behind it waited. Linux answers it with
@@ -1141,7 +1178,7 @@ public:
             return ret;
         }
 
-        if (a_datagrams_own_send_error(qb::io::socket::get_last_errno())) [[unlikely]] {
+        if (a_datagrams_own_refusal(qb::io::socket::get_last_errno())) [[unlikely]] {
             retire_head(msg.storage_size); // that datagram's refusal, not the socket's: dropped, the queue goes on
             ++_dropped_writes;
             return ErrDatagramDropped;
