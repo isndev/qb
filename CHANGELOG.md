@@ -1089,11 +1089,15 @@ policy.
   that had filled the rest could read all of it while the kept datagrams waited for ever. Nothing is asked of the
   loop by an object that is not started, and what was asked is dropped when the object stops or ends; a failure of
   the socket itself still ends the object, but for its shutdown for sending, which qb never makes and which no error
-  tells from that AF_UNIX peer's on Linux: an application that shuts its datagram socket down for sending sees each
-  send dropped and counted (`EPIPE`; `WSAESHUTDOWN` on Windows, read in MSDN, not run) -- held by
-  `AnObjectWhoseSocketTheApplicationShutForSendingDropsEachSendAndGoesOn` (red on macOS before: the object ended at its
-  first send) and `AnAfUnixServerGoesOnWhenOnePeerShutItsReceivingSide` (a pin on macOS, whose refusal is `EINVAL`;
-  red on Linux before, by reading). `transport::udp::dropped_reads()` and
+  tells from that AF_UNIX peer's on Linux: an application that shuts its datagram socket down for sending sees each send
+  dropped and counted (`EPIPE`; `WSAESHUTDOWN` on Windows, read in MSDN, not run). Under the poll backend on macOS such
+  a socket never sent at all: poll(2) answers a socket shut down for sending, asked for writability, `POLLHUP` alone
+  (measured), which the backend hands as a readability and a writability, and `async::io<>` returned on the read that
+  would block -- what was queued never left, the loop reporting it again at every pass; a writability an event carries
+  is now served whatever its read finds. Held by `AnObjectWhoseSocketTheApplicationShutForSendingDropsEachSendAndGoesOn`
+  (red on macOS before: the object ended at its first send; and with the loop on poll, nothing sent and nothing counted)
+  and `AnAfUnixServerGoesOnWhenOnePeerShutItsReceivingSide` (a pin on macOS, whose refusal is `EINVAL`; red on Linux
+  before, by reading). `transport::udp::dropped_reads()` and
   `dropped_writes()` (new) count what was dropped each way. An empty destination names no address (`socket::sendto()`):
   a connected socket sends to its peer, where Linux and macOS refused the empty address (`EINVAL`, both measured;
   Winsock sent it). A connected socket answers what it read on every system: `udp::socket::write()` sends a datagram

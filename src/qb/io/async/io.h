@@ -5317,8 +5317,13 @@ private:
                 if (qb::io::socket::not_recv_error(qb::io::socket::get_last_errno())) {
                     if constexpr (detail::tls_io<_Derived>) {
                         if (Derived.transport().read_wants_write())
-                            watch_write_for_read();
+                            return watch_write_for_read();
                     }
+                    // A writability reported with it is served, as if it had come alone: poll(2) on macOS answers a
+                    // socket shut down for sending, asked for writability, POLLHUP alone, which the poll backend hands
+                    // as both -- the read would block at every pass, and what was queued never left (Huly QB-1284).
+                    if (event._revents & EV_WRITE)
+                        goto read_served;
                     return;
                 }
                 goto error;
