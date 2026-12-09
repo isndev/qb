@@ -47,7 +47,8 @@ are the lines a block comment it opened runs over (`#if defined(X) /* ...` / `..
      a `static_assert`, a template or a nested type -- whatever its declarator: an
      initializer (`T x = v;`, `T x{};`), a pointer or a reference in any style
      (`T *p;`, `T &r;`), east const, a type of several words (`unsigned long long x;`,
-     `struct S s;`, `enum E e;`), a bit-field, several declarators (`int a, b;`), an
+     `struct S s;`, `enum E e;`), a bit-field, several declarators (`int a, b;` -- and
+     beside a function's: `int f(), x;`, `void f() const, (*g)(int);`), an
      array of several bounds, template arguments that hold parentheses
      (`std::function<void()> f;`), a nested name (`typename T::type x;`), a pointer to
      function (`void (*fn)(int);`) or to member (`void (Event::*pm)(int);`) -- behind a
@@ -146,7 +147,21 @@ Event::*pm)(int);`). A type's words before that name make the group a parameter 
 begins no class's name (`void visit(int ::Event::*field) const;`). And `= 0` behind a
 parameter list is a pure-specifier -- rule 5, with the `virtual` keyword or without it
 --: a data member initialized with 0 that the reading took for a function is refused
-with it. What that reading misses, by construction:
+with it.
+
+A declaration read as a function's declares ONE thing. One that holds a comma at its top
+level -- outside every group and every template-id -- declares more: `int f(), x;`, `int
+x, f();`, `void f() const, (*g)(int);`, `int (*f(int))(double), x;` each declare a data
+member beside their function, and one parameter list made the whole declaration a
+function's (until round 20). What it declares besides the function cannot be told from
+here: it is a data member's, refused. The one comma a function's declaration holds at
+that level stands between the initializers of the class's OWN constructor, behind the
+colon that follows its parameter list (`Event() : a(0), b(1) {}`; `int x : 3, f();` has
+a bit-field's colon there, and is refused). A template-id is taken out whatever its
+arguments hold: `<<`, `<=` and `>=` between them are operators, no brackets
+(`std::array<char, 1 << 10> buf() const;`, `std::enable_if_t<N >= 2, int> f();`).
+
+What that reading misses, by construction:
 
   * a layout selected by `qb::debug` named WITHOUT its namespace (`debug` alone, inside
     `namespace qb`), or through a variable or a trait computed from it;
@@ -173,13 +188,13 @@ with it. What that reading misses, by construction:
     pointer or a reference to the class's OWN type behind a macro, with nothing or a
     brace behind the group (`Event (DEP_UNUSED *next);`: the constructor `Event(Event
     *parent);`), and a pointer behind a macro, or a name in parentheses, where a macro
-    from OUTSIDE the scanned roots stands before the type, with nothing, a brace or a
-    comma behind the group (`DEP_NODISCARD Result (DEP_UNUSED *p);`, `DEP_NODISCARD
-    Result (x);`: the function `DEP_NODISCARD Result visit(Other *p);`) -- with a second
-    group or an initializer behind it, a calling convention in it, or a macro of the
-    project before the type, each is refused --; and a data member whose declarator a
-    macro produces directly behind its type -- one from OUTSIDE the scanned roots and
-    in capitals, with nothing but a function's own qualifiers after it (`Flags
+    from OUTSIDE the scanned roots stands before the type, with nothing or a brace
+    behind the group (`DEP_NODISCARD Result (DEP_UNUSED *p);`, `DEP_NODISCARD Result
+    (x);`: the function `DEP_NODISCARD Result visit(Other *p);`) -- with a second group,
+    an initializer or a second declarator behind it, a calling convention in it, or a
+    macro of the project before the type, each is refused --; and a data member whose
+    declarator a macro produces directly behind its type -- one from OUTSIDE the scanned
+    roots and in capitals, with nothing but a function's own qualifiers after it (`Flags
     DEP_FIELD(mask);`, `int DEP_ATTR(8) DEP_FIELD(x);`): a name in capitals behind one
     type is read as a function's own unless the scanned headers `#define` it or it
     carries the project's prefix (`QB_`, `QBM_`, `QEV_`); or one in lower case,
@@ -195,8 +210,9 @@ with it. What that reading misses, by construction:
     defined under the conditional whose return type is written `struct S` or `enum E`
     (rule 3 reads the line of its body as a type's definition); a macro invoked in
     lower case as a declaration of its own (`dep_declare(int, x);`: as one in capitals
-    always was); and whatever stands in a declaration behind its sixty-fourth group
-    read so;
+    always was); two functions declared in ONE declaration (`void f(), g();`: what a
+    function's declaration declares besides it is not read); and whatever stands in a
+    declaration behind its sixty-fourth group read so;
   * a directive spelled with a digraph or a trigraph (`%:ifndef NDEBUG`, `??=if`): it is
     read as code;
   * an alignment attribute written over several lines, its keyword on a line of its own
@@ -348,6 +364,8 @@ TYPE_CALLED = re.compile(r"\b(?:%s)\s*\(\)" % "|".join(TYPE_OF))
 # (`Event (__cdecl *next);` is no constructor: no parameter's type begins so).
 NO_TYPE = frozenset(("__cdecl __stdcall __fastcall __thiscall __vectorcall __clrcall __regcall __pascal _cdecl _stdcall "
                      "_fastcall _thiscall _vectorcall __attribute__ __declspec").split())
+# A colon that is no half of `::`: a constructor's initializer list begins at one, and so does a bit-field's width.
+LONE_COLON = re.compile(r"(?<!:):(?!:)")
 # How many parenthesised groups of ONE declaration are read against what stands before them: past it a group is
 # unresolved -- the safe side --, and a line of any length is read in a time proportional to it.
 GROUPS_READ = 64
@@ -803,21 +821,35 @@ def flatten(text: str, own: str | None = None, macros: frozenset[str] = frozense
     t = "".join(out)
     # Template brackets: a `<` that follows a name, `template` or another closing bracket, with the `>` that closes it,
     # every bracket between the two counted. The pairs are found in ONE pass: the scan this replaces began again at
-    # each bracket that nothing closes, and read a line of n of them in n * n steps (round 20).
+    # each bracket that nothing closes, and read a line of n of them in n * n steps (round 20). `<<`, `<=`, `>=` and
+    # their three-character kin are OPERATORS, as `angles()` reads them: counted as brackets, the shift of
+    # `std::array<char, 1 << 10>` left its template-id open and the comma of its arguments at the declaration's top
+    # level, where `declares_another()` reads a second declarator (round 20, second pass).
     closes: dict[int, int] = {}
+    operators: dict[int, int] = {}  # where an operator begins: its width
     opened: list[int] = []
-    for k, c in enumerate(t):
-        if c == "<":
+    k, n = 0, len(t)
+    while k < n:
+        if t.startswith(("<<", "<=", ">=", ">>="), k):
+            operators[k] = 3 if t.startswith(("<=>", "<<=", ">>="), k) else 2
+            k += operators[k]
+            continue
+        if t[k] == "<":
             opened.append(k)
-        elif c == ">" and opened:
+        elif t[k] == ">" and opened:
             closes[opened.pop()] = k
+        k += 1
     out = []
-    i, n, last = 0, len(t), ""  # `last`: the last character read that is no white space
+    i, last = 0, ""  # `last`: the last character read that is no white space
     while i < n:
         c = t[i]
         if c == "<" and i in closes and (last in (">", "_") or last.isalnum()):
             out.append("<>")
             i, last = closes[i] + 1, ">"
+            continue
+        if i in operators:  # no bracket, and nothing a template-id follows
+            out.append(t[i:i + operators[i]])
+            i, last = i + operators[i], "="
             continue
         out.append(c)
         if not c.isspace():
@@ -882,6 +914,23 @@ def calls(flat: str, own: str = "", macros: frozenset[str] = frozenset()) -> str
     return "".join(out)
 
 
+def declares_another(flat: str, own: str) -> bool:
+    """Whether a flattened declaration read as a FUNCTION's declares something else too: it holds a comma at its top
+    level. Every group and every template-id is taken out of a flattened declaration, so a comma left in it stands
+    between two declarators -- `int f(), x;`, `int x, f();`, `void f() const, (*g)(int);`, `int (*f(int))(double),
+    x;`: one parameter list made the whole declaration a function's, and the data member beside it passed (rounds 16
+    to 20) -- or between two initializers of the class's own constructor, behind the colon that follows its parameter
+    list (`Event() : a(0), b(1) {}`): the one place a function's declaration holds one, and it is told by the name of
+    the class `own` before that colon (`int x : 3, f();` has a bit-field's colon there, and declares two things). What
+    the declaration declares besides its function cannot be told from here: a data member's, the safe side -- two
+    functions too (`void f(), g();`: the head's false positive)."""
+    comma = flat.find(",")
+    if comma < 0:
+        return False
+    colon = LONE_COLON.search(flat, 0, comma)
+    return not (colon and own and re.search(r"(?<![\w~:])%s\s*\(\)" % re.escape(own), flat[:colon.start()]))
+
+
 def class_name(head: str) -> str:
     """The name a class head declares: its last name before the base clause, `final` aside -- read from the head's own
     keyword on: behind an access specifier (`public: struct Inner {`) the first reading split at that specifier's colon,
@@ -914,7 +963,7 @@ def classify_member(text: str, own: str = "", macros: frozenset[str] = frozenset
         if (re.search(r"\bvirtual\b", head) or re.search(r"\(\)[\w\s&]*\b(?:override|final)\b", flat)
                 or re.fullmatch(r"\s*0\s*", flat[len(head) + 1:])):
             return "virtual"
-        return "function"
+        return "data" if declares_another(flat, own) else "function"
     first = names[0]
     if first in ("class", "struct", "union", "enum"):
         if "{}" in flat:

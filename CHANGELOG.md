@@ -433,6 +433,16 @@ policy.
   time proportional to its length: of twenty-four hostile shapes timed, four were quadratic -- 20 000 template
   brackets that nothing closes took 17 s, 20 000 groups in a row 4 to 6 s --, and each is now read in a fraction of
   a second at that length (0.02 to 0.10 s on an idle host).
+  A declaration that declares a function AND something else passed whole: one parameter list made the declaration a
+  function's, and the data member declared beside it was not read -- `int f(), x;`, `int x, f();`, `void f() const,
+  (*g)(int);`, `int (*f(int))(double), x;`. A declaration read as a function's that holds a comma at its top level
+  -- outside every group and every template-id, and not between the initializers of the class's own constructor --
+  is now a data member's, refused: what it declares besides the function is not read, so two functions in one
+  declaration (`void f(), g();`) are refused with it, one annotated line. A template-id is taken out whatever its
+  arguments hold: `<<`, `<=` and `>=` between them were counted as brackets, and the comma of `std::array<char, 1 <<
+  10> buf() const;` stood at the top level. Of the declarations at class scope that hold a parameter list and such a
+  comma -- 123 in qb's headers, 141 in the three modules' --, every one is a constructor with its initializer list
+  (260) or a template (4), and none is refused.
   qb's headers, and the three modules', are clean under it, each followed brace by brace.
 
 - **`qb_add_build_contract()` (`cmake/qbBuildContract.cmake`): a compile-time refusal held by a ctest entry (Huly
