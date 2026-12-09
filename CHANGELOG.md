@@ -12,13 +12,17 @@ policy.
 - **`timer_awaiter::wake()`: the owner of a `sleep()` ends it before its time (Huly QB-1283).** The awaiter that
   `qb::io::async::sleep()` returns can be kept by what awaits it -- a local of the coroutine, a member of an awaiter of
   its own -- and ended early from there: `wake()` stops the timer, then wakes the coroutine once, from the scheduler's
-  next drain as when the timer fires, never inline. Called after the timer fired, a second time, or on a `sleep(0)`, it
-  does nothing; called before the coroutine suspends, the sleep does not suspend; the frame may be destroyed after it.
-  Until now the only way was `awaiter_base::on_event_ready()`, libev's own entry, which leaves the timer armed: a timer
-  that falls before the frame runs wakes it a second time, which one scheduler's queue refuses and a thread with two
-  does not. `qb-io-test-unit-awaiter-protocol` holds it with three cases: a sleep woken by its owner before its timer
-  (resumed once, at the next drain, the timer stopped), the timer and the wake in either order, a frame destroyed after
-  the wake (never resumed, no frame left). qbm-pgsql's run uses it for its back-off.
+  next drain as when the timer fires, never inline. Called after the timer fired, a second time, or on a `sleep(0)` --
+  a yield, not a timer, which yields when it is awaited, woken or not --, it does nothing; called before the coroutine
+  suspends, a timed sleep does not suspend; the frame may be destroyed after it, and its destruction takes back what
+  was queued. On the thread that awaits only: from another, it would stop a timer of a loop that thread does not run and
+  queue the frame on the caller's scheduler. Until now the only way was `awaiter_base::on_event_ready()`, libev's own
+  entry, which leaves the timer armed: a timer that falls before the frame runs wakes it a second time, which one
+  scheduler's queue refuses and a thread with two does not. `qb-io-test-unit-awaiter-protocol` holds it with four
+  cases: a sleep woken by its owner before its timer (resumed once, at the next drain, the timer stopped), the timer and
+  the wake in either order, a frame destroyed after the wake by `cancel_spawned()`, and one destroyed with the task that
+  held it while the coroutine that awaited that task is reclaimed (never resumed, no frame left). qbm-pgsql's run uses
+  it for its back-off.
 - **`protocol_pass()` on `qb::io::async::io`, `qb::io::async::input` and `qb::io::async::buffered_io`: a component
   that runs its protocol outside the read loop keeps it from being destroyed under its own member function (Huly
   QB-1278).** `clear_protocols()` retires the protocols when it is called from the read loop's dispatch, and destroys
