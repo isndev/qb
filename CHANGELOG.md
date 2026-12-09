@@ -605,18 +605,22 @@ policy.
   layout must not; a run under its floor of records compared, with a mode that does not compile or with an exclusion
   that excludes nothing fails, said, and `qb-core-test-unit-abi-layout-modes-refusals` (the script's `--self-test`)
   holds those refusals, and the control's failure under a compiler blind to the macros, on planted headers. Measured on
-  macOS arm64, Release, AppleClang 21: 156 headers, 18 635 records compared in each mode, 528 of them of `qb::`, none
-  differs -- 15 standard-library traits that the modes without `NDEBUG` alone instantiate (assert's machinery) are
-  counted, not reported --, in 6 s for the entry, a mode taking 2.1 s alone; with SSL, compression and QUIC off, 148
-  headers and 499 records of `qb::`, none differs. The `DEBUG` mode does not compile: nanolog's `LogLevel::DEBUG`, and
-  `QB_LOG_DEBUG`'s use of it in `qb/io/async/tcp/connector.h`, are rewritten by the macro, so no translation unit that
-  defines `DEBUG` compiles `<qb/io.h>`. The entry declares that mode failing, says so at every run and fails the day
-  it compiles; with the enumeration and `QB_LOG_DEBUG` kept out of the macro's reach (measured on a copy of nanolog.h
-  outside the tree) the four modes compile and none differs. The oracle sees no vtable -- clang lays one out only for
-  code generation, none under `-fsyntax-only` --: a virtual function added to a class that already has one stays the
-  text reader's, as does a template no header instantiates. `qb_add_abi_layout_test()` (`cmake/qbAbiLayout.cmake`)
-  registers the entries, which skip, saying why, under a compiler that is not clang with the GNU driver or without
-  Python 3.9, and is the hook a qbm module calls for its own headers with its own target.
+  macOS arm64, Release, with the script this entry ships: 156 headers; with AppleClang 21, 18 635 records compared in
+  each mode, 528 of them of `qb::`, none differs -- 15 standard-library traits that the modes without `NDEBUG` alone
+  instantiate (assert's machinery) are counted, not reported --, the entry in 2.45 s, its three modes 1.8 s each at
+  once; with clang 22, 18 151 records, 528 of `qb::`, none differs, in 3.12 s. With SSL, compression and QUIC off, 148
+  headers and 499 records of `qb::` (AppleClang 21, Debug), none differs. Planted in qb's own headers, a member under
+  `_DEBUG` in `transport::udp` -- a header the five umbrellas do not reach -- and an array bound on `debug`, the constant
+  qb/io.h derives from `NDEBUG`, named without its namespace in `async::listener` -- which the text reader passes --
+  are each named. The `DEBUG` mode does not compile: nanolog's `LogLevel::DEBUG`, and `QB_LOG_DEBUG`'s use of it in
+  `qb/io/async/tcp/connector.h`, are rewritten by the macro, so no translation unit that defines `DEBUG` compiles
+  `<qb/io.h>`. The entry declares that mode failing, says so at every run and fails the day it compiles; with the
+  enumeration and `QB_LOG_DEBUG` kept out of the macro's reach (measured on a copy of nanolog.h outside the tree) the
+  four modes compile and none differs. The oracle sees no vtable -- clang lays one out only for code generation, none
+  under `-fsyntax-only` --: a virtual function added to a class that already has one stays the text reader's, as does a
+  template no header instantiates. `qb_add_abi_layout_test()` (`cmake/qbAbiLayout.cmake`) registers the entries, which
+  skip, saying why, under a compiler that is not clang with the GNU driver or without Python 3.9, and is the hook a qbm
+  module calls for its own headers with its own target.
 
 - **`qb_add_build_contract()` (`cmake/qbBuildContract.cmake`): a compile-time refusal held by a ctest entry (Huly
   QB-1248).** The entry builds, on demand, a unit that must not compile, and passes when the build fails with one
