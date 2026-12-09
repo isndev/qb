@@ -215,14 +215,16 @@ compares qb's configuration against qb's configuration. It cannot see, and does 
   were removed in 3.0 (`qb::unordered_map`/`unordered_set`, and `qb::Event::id_type`). Since 3.4 the
   test `qb-core-test-unit-abi-layout-modes` compiles qb's headers with clang in five modes and fails
   when a record they lay out differs between two of them -- its members' canonical types, the
-  underlying type of every enumeration a member holds --, when a record of qb's or of a library it
-  vendors exists in some modes only, unless it is a template specialization that only some modes
-  instantiate and that has one layout in every mode, and when a mode selects which specialization of
-  such a template an object has ([`scripts/check-abi-layout-modes.py`](./scripts/check-abi-layout-modes.py));
-  it counts, without comparing, another library's record that some modes only instantiate. It cannot
-  see a vtable, a template no header instantiates, an enumeration held only through a pointer or a
-  container, an enumerator's value, or a closure or local class a mode picks between two places of a
-  function (the script's docstring lists what it does not see), and GCC and MSVC builds skip it.
+  underlying type of every enumeration a member holds, its signedness too --, and when a record of qb's
+  or of a library it vendors exists in some modes only -- a template specialization too, which a mode
+  may select or which only those modes instantiate (an `assert`): the run cannot tell the two apart,
+  and the second is cleared by instantiating the specialization in every mode
+  ([`scripts/check-abi-layout-modes.py`](./scripts/check-abi-layout-modes.py)); it counts, without
+  comparing, another library's record that some modes only instantiate. It cannot see a vtable, a
+  template no header instantiates, an enumeration held only through a pointer, a reference or a heap
+  container (`std::vector<E>`), an enumerator's value, or a closure or local class a mode picks
+  between two places of a function (the script's docstring lists what it does not see), and GCC and
+  MSVC builds skip it.
   [`scripts/check-abi-macro-split.py`](./scripts/check-abi-macro-split.py) reads the text of qb's own
   headers in CI -- not the vendored ones, which the compiled test alone reads.
   One residual is **open and stated rather than papered over**: `assert()` sites inside `inline` and

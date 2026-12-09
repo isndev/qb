@@ -600,54 +600,61 @@ policy.
   compares the layouts between the modes record by record: a member's canonical type (an alias counts for the type it
   names), and, through a second compile that probes every member of a record of every mode whose type may be an
   enumeration -- its type taken from the member by `decltype`, so a const or volatile member, an enumeration a typedef
-  names and an unnamed one are probed alike, and by its type's spelling too, the only probe of a closure's capture or a
-  local class's member --, that enumeration's underlying type, size and alignment: a width the next
-  member's alignment absorbs, which a layout alone does not show, is seen, and a member that no probe reaches (an
-  enumeration of a function held by a local class) fails the run. Every record present in every mode whose layout
-  differs fails it, whoever owns it: qb's, the vendored `uuids` (the public `qb::uuid`), `nanolog` (`NanoLogLine`, built
-  in the consumer by `QB_LOG_*`) and `ska`, the standard library's, a local class or a lambda's closure -- a key that
-  names several records (a local class's name, a closure's place in a template) differs when two modes each hold a
-  layout the other holds fewer of, not when some modes hold more of them (a debug-only copy, an instantiation of their
-  own: counted); so does a record of `qb`, `nanolog`, `ska` or `uuids` that some modes only declare, and a template
-  specialization of theirs that a mode SELECTS -- two modes each instantiate one of the template the other does not, a
-  static or an inline variable of the type a mode chooses --, while one that only some modes instantiate (an `assert`'s
-  `sizeof`) is instantiated in every mode by the second compile and compared there. The places in a key are normalised
-  (`qb/io/async/../system/sys__socket.h`), so a header entered by another spelling in some modes is one place. Counted
-  and listed, not compared: a record of another namespace that some modes only instantiate (15 standard-library traits
-  of assert's machinery on qb's tree). Several Apple architectures are compared one run each: the driver read the
-  translation unit from stdin for the first one only. Before the headers, a planted fixture must come out named exactly,
-  each record in the modes its conditional selects: for each of the three macros a member, a base, a virtual function,
-  an alignment, an alias and an enumeration whose width the next member absorbs -- held by a member, a const member, a
-  volatile member, an enumeration a typedef names, an unnamed one, one a local class holds and one held by a local class
-  named as a structure of the global namespace --, an enumeration's underlying type and one
-  widened by an enumerator, a template, a record and a template specialization of one mode, the two specializations a
-  static of the mode's type selects, records of another namespace held as a member, as a base, by nothing and
-  instantiated with a fixture type, a local class, two local classes of one name of two layouts and two of one layout,
-  and a lambda's capture; an alias and an enumeration selected through a constant derived from `NDEBUG`, as `qb::debug`
-  is; and a member under `_DEBUG` and `DEBUG` together -- and the twins must not be named, two closures one mode
-  instantiates more of must be counted. A run under its floor, with a mode that does not compile or with an exclusion
-  that excludes nothing fails, said, and `qb-core-test-unit-abi-layout-modes-refusals` (the script's `--self-test`)
-  holds those refusals, an enumeration no probe reaches, a header entered by two spellings, the control's failure under
-  a compiler blind to the macros and, on macOS, two architectures, on planted headers. Measured on macOS arm64 with the
-  script this entry ships: 156 headers in five modes, 18 683 records compared, 600 of `qb`, `nanolog`, `ska` and
-  `uuids`, 226 probes of members (158 through `decltype`, 68 by a type's spelling) and 48 enumerations among them, none
-  differs, with AppleClang 21 (Release); 148 headers, 571 and 46 with SSL, compression and QUIC off -- the floor is 540,
-  571 less 5 %. Not seen, and said in the script: a
-  vtable -- clang lays one out only for code generation, none under `-fsyntax-only`; for the five umbrella headers, 128
-  vtables under `-emit-llvm -femit-all-decls`, not every one, in 2.7 times the time --, so a virtual function added
-  under a conditional to a class that already has one stays the text reader's (its rule 5) for qb's headers, as does a
-  template no header instantiates; an enumeration held through a pointer or a container, by a static member or a
-  function's parameter; an enumerator's value; a layout some modes add under a key of several records while keeping
-  every one of the others'; a closure or a local class a mode selects from two places of a function. The vendored
-  headers are read by this entry only: the text reader skips them. On GCC and MSVC both entries skip, saying why -- by
-  the ABI: clang-cl and clang++ on an MSVC target skip too. `qb_add_abi_layout_test()` (`cmake/qbAbiLayout.cmake`)
-  registers the entries and is the hook a qbm module calls for its own headers with its own target; it carries the
-  configuration's `CMAKE_CXX_FLAGS_<CONFIG>` and writes the standard as CMake does. Its first runs found that the
-  `DEBUG` mode did not compile at all (Fixed, below). `tcp::connector` declares the phase of its connect out of the class
-  template, `qb::io::async::detail::connector_phase` (its private `sphase` names it): the member enumeration of a
-  specialization keyed by a closure -- qbm-http's connector -- had no name a probe could spell, and the module's call
-  failed on it; measured with qbm-http's headers, 1117 records of `qb`/`nanolog`/`ska`/`uuids`, 87 enumerations, none
-  differs.
+  names and an unnamed one are probed alike, and by its type's spelling too, the only probe of a closure's capture, a
+  local class's member or an enumeration held through `std::atomic` --, that enumeration's underlying type, its size
+  and its signedness: a width the next member's alignment absorbs, which a layout alone does not show, is seen. An
+  enumeration whose name C++ cannot spell at namespace scope -- one a function declares, one of a class template's
+  specialization keyed by a local class or a closure (`shared_task<reply>::state::status`) -- is read from clang's AST
+  of its declaration in every mode (`-ast-dump=json` filtered to its name): its fixed underlying type or its
+  enumerators' values; one neither reads (an unnamed one there, one whose underlying type a template's argument
+  decides) fails the run. Every record present in every mode whose layout differs fails it, whoever owns it: qb's, the
+  vendored `uuids` (the public `qb::uuid`), `nanolog` (`NanoLogLine`, built in the consumer by `QB_LOG_*`) and `ska`,
+  the standard library's, a local class or a lambda's closure -- a key that names several records (a local class's
+  name, a closure's place in a template) differs when two modes each hold a layout the other holds fewer of, not when
+  some modes hold more of them (a debug-only copy, an instantiation of their own: counted); so does a record of `qb`,
+  `nanolog`, `ska` or `uuids` that some modes only declare, and a specialization of one of their templates that exists
+  in some modes only: a mode may select it (a static or an inline variable of the type a mode chooses), or only those
+  modes instantiate it (an `assert`, a function body); the run cannot tell them apart and takes the safe side -- the
+  second is cleared by instantiating the specialization in every mode (a `static_assert(sizeof(...) != 0)` outside the
+  conditional), and the finding says so. The places in a key are normalised (`qb/io/async/../system/sys__socket.h`), so
+  a header entered by another spelling in some modes is one place. Counted and listed, not compared: a record of
+  another namespace that some modes only instantiate (15 standard-library traits of assert's machinery on qb's tree).
+  Several Apple architectures are compared one run each: the driver read the translation unit from stdin for the first
+  one only. Before the headers, a planted fixture must come out named exactly, each record in the modes its
+  conditional selects: for each of the three macros a member, a base, a virtual function, an alignment, an alias and
+  an enumeration whose width the next member absorbs -- held by a member, a const member, a volatile member, an
+  enumeration a typedef names, an unnamed one, one a local class holds and one held by a local class named as a
+  structure of the global namespace --, one held through `std::atomic` whose signedness alone changes, one of a
+  specialization keyed by a local class, an enumeration's underlying type and one widened by an enumerator, a template,
+  a record and template specializations of one mode -- two a static selects, one whose other side every mode holds
+  anyway, one with a member under the conditional and one with none --, records of another namespace held as a
+  member, as a base, by nothing and instantiated with a fixture type, a local class, two local classes of one name of
+  two layouts and two of one layout, and a lambda's capture; an alias and an enumeration selected through a constant
+  derived from `NDEBUG`, as `qb::debug` is; and a member under `_DEBUG` and `DEBUG` together -- and the twins must not
+  be named (a specialization a `static_assert` instantiates in every mode, an unnamed bit-field of an enumeration
+  type), two closures one mode instantiates more of must be counted. A run under its floor, with a mode that does not
+  compile or with an exclusion that excludes nothing fails, said, and `qb-core-test-unit-abi-layout-modes-refusals`
+  (the script's `--self-test`) holds those refusals, an enumeration read from its declaration and one nothing reads,
+  a header entered by two spellings, the control's failure under a compiler blind to the macros and, on macOS, two
+  architectures, on planted headers. Measured on macOS arm64 with the script this entry ships: 156 headers in five
+  modes, 18 684 records compared, 600 of `qb`, `nanolog`, `ska` and `uuids`, 227 probes of members (158 through
+  `decltype`, 69 by a type's spelling) and 49 enumerations among them, none differs, no specialization of some modes
+  only, with AppleClang 21 (Release); 148 headers, 571 and 47 with SSL, compression and QUIC off -- the floor is 540,
+  571 less 5 %. Not seen, and said in the script: a vtable -- clang lays one out only for code generation, none under
+  `-fsyntax-only`; for the five umbrella headers, 128 vtables under `-emit-llvm -femit-all-decls`, not every one, in
+  2.7 times the time --, so a virtual function added under a conditional to a class that already has one stays the
+  text reader's (its rule 5) for qb's headers, as does a template no header instantiates; an enumeration held through a
+  pointer, a reference or a heap container (`std::vector<E>`), by a static member or a function's parameter; an
+  enumerator's value; a layout some modes add under a key of several records while keeping every one of the others'; a
+  closure or a local class a mode selects from two places of a function. The vendored headers are read by this entry
+  only: the text reader skips them. On GCC and MSVC both entries skip, saying why -- by the ABI: clang-cl and clang++ on
+  an MSVC target skip too. `qb_add_abi_layout_test()` (`cmake/qbAbiLayout.cmake`) registers the entries and is the
+  hook a qbm module calls for its own headers with its own target; it carries the configuration's
+  `CMAKE_CXX_FLAGS_<CONFIG>` and writes the standard as CMake does. Its first runs found that the `DEBUG` mode did not
+  compile at all (Fixed, below). `tcp::connector` declares the phase of its connect out of the class template,
+  `qb::io::async::detail::connector_phase` (its private `sphase` names it): the member enumeration of a specialization
+  keyed by a closure -- qbm-http's connector -- had no name a probe could spell; measured with qbm-http's headers, 1117
+  records of `qb`/`nanolog`/`ska`/`uuids`, 87 enumerations, none differs.
 
 - **`qb_add_build_contract()` (`cmake/qbBuildContract.cmake`): a compile-time refusal held by a ctest entry (Huly
   QB-1248).** The entry builds, on demand, a unit that must not compile, and passes when the build fails with one
