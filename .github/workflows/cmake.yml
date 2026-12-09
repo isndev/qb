@@ -219,6 +219,12 @@ jobs:
             # rather than let it test epoll under an io_uring name. Never measured before 3.2.0:
             # the backend went 47x slower than epoll on a quiet socket to parity once looked at.
             args+=("-DQB_IO_EV_TEST_BACKENDS=epoll;iouring")
+          elif [ "$RUNNER_OS" == "macOS" ]; then
+            # The same matrix on the macOS row (Huly QB-1284), with the backends qev builds there: the QUIC members
+            # run in no other row (the Linux rows' test lists hold no QUIC binary but quic-handshake), and poll's
+            # POLLHUP for a socket shut for sending is macOS's alone. The guard makes a variant whose backend did not
+            # come up FAIL here too.
+            args+=("-DQB_IO_EV_TEST_BACKENDS=kqueue;select;poll")
           fi
 
           cmake "${args[@]}"

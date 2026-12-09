@@ -457,10 +457,13 @@ if (QB_IO_EV_TEST_BACKENDS)
     # connector-clock and timeout-clock (Huly QB-1194) hold a connect deadline and a timeout's
     # time left on the monotonic clock: each runs under every backend's wait.
     # A binary of this file is here when its cases RUN on the loop an object that moves its watcher to writability and
-    # back and keeps a later try on a timer -- a datagram object (`transport::udp` under async::io, input or output),
-    # which also feeds its loop a pass for a head that waits for no writability, or a QUIC endpoint (Huly QB-1284) --:
-    # each backend must serve those moves. Of the binaries of a datagram socket, those named in below, and those alone
-    # (measured on macOS by a select backend that tells each move to writability):
+    # back -- a datagram object (`transport::udp` under async::io, input or output), which for an AF_UNIX head also
+    # feeds its loop a pass and keeps a later try on a timer, or a QUIC endpoint, which keeps one after a failed drain
+    # (Huly QB-1284) --: each backend must serve those moves. Of the binaries of a datagram socket, those named in below
+    # for that reason (close-after-peer, in for another, runs a datagram object too); measured on macOS by a select
+    # backend that tells each move to writability. CI runs the matrix on the Linux rows (epoll, io_uring) and on the
+    # macOS row (kqueue, select, poll) of the `cmake` lane; the QUIC members on the macOS row alone, the one that builds
+    # QUIC.
     #   datagram-own-errors, datagram-expression, datagram-loop (one source, three parts): in, each part runs them.
     #   datagram-spellings: in, what each spelling publishes leaves through the loop.
     #   text-session-loopback: in, its TextSessionUdp cases run a udp::server and client that answer through a publish.
