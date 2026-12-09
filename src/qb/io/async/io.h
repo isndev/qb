@@ -5457,8 +5457,8 @@ protected:
      *         thread's loop, which shuts the sending side down -- the peer reads EOF once everything queued has
      *         left, and nothing is reset -- reads and drops what the peer still sends, and closes on its EOF, a
      *         socket error, linger() or 16 MiB dropped; a size guard, or a linger() of zero, closes at once.
-     *         Either way `transport().is_open()` is false from here on, and `on(event::dispose&&)` reads no peer
-     *         from it: read the peer in `on(event::disconnected&&)`. In 3.3 the half-closed descriptor stayed in
+     *         Either way `transport().is_open()` is false from here on (a datagram object keeps its socket), and `on(event::dispose&&)`
+     *         reads no peer from it: read the peer in `on(event::disconnected&&)`. In 3.3 the half-closed descriptor stayed in
      *         the object until its destruction or its next transport: a peer that kept writing blocked for ever,
      *         and that later close could reset away what the object had just sent (Huly QB-1270). Before 3.3 the
      *         transport was left as it was: the peer of a `disconnect()` never saw EOF, and a client whose peer
