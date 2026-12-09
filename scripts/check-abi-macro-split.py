@@ -37,12 +37,13 @@ read).
 
   1. an alignment: `alignas(...)`, `#pragma pack` -- and its operator spellings,
      `_Pragma("pack(...)")`, `__pragma(pack(...))`, a call whose argument begins with
-     `pack(` (qb's own `DO_PRAGMA(pack(push, 1))`) --, `ms_struct` (the layout of
-     bit-fields) in the same spellings, `__declspec(align(...))`,
+     `pack(` (qb's own `DO_PRAGMA(pack(push, 1))`) --, `#pragma ms_struct` and
+     `_Pragma("ms_struct ...")` (the layout of bit-fields), `__declspec(align(...))`,
      `__attribute__((aligned / packed))`, `[[gnu::aligned / packed]]` -- in any position
      of its list: `[[nodiscard, gnu::aligned(8)]]`, `__attribute__((unused,
      aligned(8)))`, `__declspec(noinline align(8))` --, and the project's alignment
-     macros -- a name the scanned headers `#define` as one of those, or any `QB_*ALIGN*`
+     macros -- a name the scanned headers `#define` as an `alignas`, an attribute or a
+     `__declspec` of those (not as a pragma: below), or any `QB_*ALIGN*`
   2. a type alias           `using X = ...;`  /  `typedef ...;` -- with a macro or an
      attribute between its name and its `=` (`using X QB_DEPRECATED("...") = ...;`, `using
      X __attribute__((deprecated)) = ...;`, `using X [[deprecated]] = ...;`; an `=` behind
@@ -82,10 +83,10 @@ read).
      `enum` with no `: type`, whose size the compiler chooses from its enumerators' values
      (from any of them under `-fshort-enums`): `debug_wide = 0x100000000,` under the
      conditional -- at class or namespace scope (one in a function's body sizes no type a
-     header ships), and, unnamed, where its declaration declares something with it
-     (`typedef enum {...} T;`, `enum {...} e;`; constants alone, `enum { kCount = 4, ... };`,
-     have no object of its type). A scoped enumeration, or one with `: type`, has its type
-     fixed: its enumerators under the conditional change no layout
+     header ships), an unnamed one too, constants alone: `sizeof` of one of its enumerators
+     reads its size (`enum { k = 4, ... }; char pad[sizeof(k)];`). A scoped enumeration, or
+     one with `: type`, has its type fixed: its enumerators under the conditional change no
+     layout
   9. an `#include` at class scope: the file it names declares members there, and the
      directive is no code this reads
 
@@ -119,7 +120,8 @@ version's SHAPE match (`Type name;` with no initialiser and no `(`), unchanged.
 WHAT IT ALLOWS
 --------------
 Everything that changes behaviour but not layout: `assert`, `static_assert`, logging,
-`fprintf` diagnostics, `constexpr bool` flags, statements, function bodies, member
+`fprintf` diagnostics, `constexpr bool` flags, statements, function bodies (an
+enumeration in one too; a type defined in one is refused, below), member
 functions and static members declared under the conditional, and `#define`s that do
 not name a type. Those are why the conditionals qb has today pass. (They still leave a
 formal ODR difference on inline functions containing `assert()` — see
@@ -168,10 +170,10 @@ Behind a name whose type only a macro of the project, or a macro's call, can spe
 (`const EV_ATOMIC_T *addr() const;`), it is one where its inside begins as a parameter
 does FOR SURE or a function's own qualifier follows it (`const`, `noexcept`, `-> T`, `=
 delete`, `= default`); and behind a type and the keywords, attributes or macros before
-it, a group whose inside is WHOLLY one name -- no type's word -- and its bounds or
-attributes is a declarator (`const Foo (x[4]);`, `QB_API Foo (x[4]);`, `const Foo (x
-[[maybe_unused]]);`) where no function's qualifier follows it; a comma or a default
-argument in it makes it a parameter list (`QB_HANDLE_T open(Peer[4], int n);`). Anywhere
+it, a group whose inside begins as ONE name -- no type's word -- and a bound or an
+attribute is a declarator (`const Foo (x[4]);`, `QB_API Foo (x[4]);`, `const Foo (x
+[[maybe_unused]]);`) where no function's qualifier follows it; a comma or an `=` at its
+top level makes it a parameter list (`QB_HANDLE_T open(Peer[4], int n);`). Anywhere
 else the group is what its inside reads as, and never a parameter list: a declarator led
 by a calling convention, a macro or an attribute
 (`void (__cdecl *hook)(int);`, `void (WINAPI *hook)(DWORD);`, `int (DEP_UNUSED *p);`,
@@ -308,12 +310,35 @@ What that reading misses, by construction:
     parameter that is ONE name and a bound in parentheses behind a type of one name (`void
     visit(Foo (x[4]));`: the group is read as a declarator); a call whose argument begins
     with a call of `pack` or `ms_struct`, on a line the conditional governs (`run(pack(x));`:
-    read as a pragma's operator spelling); and whatever stands in a declaration behind its
-    sixty-fourth group read so;
+    read as a pragma's operator spelling); a type defined under the conditional in a
+    function's body (`inline int f() { struct L { int v; }; ... }`: rule 3 reads the
+    line); and whatever stands in a declaration behind its sixty-fourth group read so;
   * a directive spelled with a digraph or a trigraph (`%:ifndef NDEBUG`, `??=if`): it is
     read as code;
   * an alignment attribute written over several lines, its keyword on a line of its own
     (rule 1 reads a line at a time);
+  * a base, an enumeration's underlying type or an enumerator in a branch of the
+    conditional other than its FIRST (`#ifdef NDEBUG` / `#else` / the line), and in a
+    build-mode conditional nested in the `#else` of another: each branch is read from the
+    scope its `#if` began in and the scope the first branch left is kept -- a member, a
+    virtual function or an alias that ends in the branch is refused, but rule 6 and the
+    enumerator rule fire when the head or the enumeration closes, behind the branch (a
+    record's base and size: the compiled layout check measures them; an enumeration no
+    record uses, it does not);
+  * a pack or `ms_struct` that a macro spells, defined outside the conditional and
+    expanded under it (`#define QB_PACK_BEGIN _Pragma("pack(push, 1)")`, and through
+    `__pragma(...)` or `DO_PRAGMA(...)`); `ms_struct` through `__pragma` or a macro's call
+    (`__pragma(ms_struct on)`, `DO_PRAGMA(ms_struct on)`: a call is read where its
+    argument begins with `ms_struct(`, which the pragma never takes); and a `_Pragma` whose
+    string stands on the next line (the compiled layout check measures each, in a record
+    it compiles);
+  * a bound written with digraphs in a group behind a type (`const Foo (x<:4:>);`: only
+    the braces' digraphs, `<%` `%>`, are read as what they spell; the compiled layout
+    check measures it);
+  * an enumeration in a function's body whose type a deduced return type carries into a
+    record (`inline auto make() { enum E { ... }; return E{}; }`, then `decltype(make())
+    e;` in a class): the enumerator rule reads class and namespace scope (the compiled
+    layout check measures it);
   * an `#include` under a build-mode conditional OUTSIDE class scope whose file declares
     types or aliases (the file is read on its own when it lies under the scanned roots,
     with no knowledge of the conditional that includes it);
@@ -327,6 +352,23 @@ What that reading misses, by construction:
     QB_END };`): they balance, nothing of them is in the header's text, and the class's
     members are read at namespace scope, where the shape rule alone looks;
   * anything in a file the scan excludes (vendored code) or that is not a header.
+
+What it costs in time: on the shapes the round measured, a time that grows as the
+header does, but for five, older than the round, where it grows as the square of a
+count. Every brace of one declaration reads the declaration again, but one directly
+behind the declaration's `=`, or behind `, NAME` where the last brace was an
+initializer's: a brace behind a type (`inline int a0 = int{0}, a1 = int{1}, ...;`), a
+lambda's body (`inline auto x = []{ return 0; }() + []{ return 0; }() ...;`), and any
+brace of a declaration whose first 64 characters hold `template` anywhere (`inline int
+template_a0 = {0}, ...`); a declaration across many conditionals (each `#if` keeps a
+copy of the scope it began in, the declaration read so far with it); and a chain of
+macros each defined from the next, in reverse order (`#define M0 M1`, `#define M1 M2`,
+...: the derivation is asked again until nothing changes).
+
+What changes the layout of a record that a compiled header defines is measured beyond
+this reading by the compiled layout check (a record-layout dump of the headers in each
+build mode, compared record by record); not a class template no header instantiates, an
+enumeration no record uses, nor a function's signature.
 
 The bias is deliberate — a false positive costs one annotated line, a false negative
 costs silent memory corruption in a consumer — and the escape hatch below is how a
@@ -441,12 +483,16 @@ def is_alias(text: str) -> bool:
             elif c in ";{":
                 break
             elif c == "=" and depth == 0:
-                # no `==`, `<=`, `!=`; and `using Base::operator=;` declares no alias: the KEYWORD `operator`
-                # ends the text before the `=` -- the identifier read backwards, whole: `using id_operator = T;`
-                # is an alias (review 1284-20-C, M1)
+                # no `==`, `<=`, `!=`; and `using Base::operator=;`, `using Base::operator+=;` declare no alias: the
+                # KEYWORD `operator` ends the text before the `=` or its compound operator -- the identifier read
+                # backwards, whole: `using id_operator = T;` is an alias (review 1284-20-C, M1)
                 j = i
                 while j > 0 and text[j - 1].isspace():
                     j -= 1
+                if j > 0 and text[j - 1] in "+-*/%^&|":
+                    j -= 1
+                    while j > 0 and text[j - 1].isspace():
+                        j -= 1
                 k = j
                 while k > 0 and (text[k - 1].isalnum() or text[k - 1] == "_"):
                     k -= 1
@@ -639,22 +685,21 @@ def closing(text: str, i: int) -> int:
 
 
 def one_name_bound(inner: str) -> bool:
-    """Whether a group's inside is WHOLLY one name -- no type's word -- and its bounds or attributes: `x[4]`, `x[2][3]`,
-    `x [[maybe_unused]]` (a declarator behind a type and the words before it: review 1284-20-B, m1). A comma or a
-    default argument at its top level makes it a parameter list: `Peer[4], int n` (review 1284-20-C, m2)."""
-    m = ONE_NAME_BOUND.match(inner)
-    if not m:
+    """Whether a group's inside begins as ONE name -- no type's word -- and a bound or an attribute, and holds no comma
+    and no `=` at its top level: `x[4]`, `x[2][3]`, `x [[maybe_unused]]` behind a type and the words before it are a
+    declarator (review 1284-20-B, m1). A declarator in parentheses never holds a comma or a default argument at its top
+    level, a parameter list does: `Peer[4], int n`, `Peer[4] = nullptr` (review 1284-20-C, m2)."""
+    if not ONE_NAME_BOUND.match(inner):
         return False
-    i = m.end() - 1
-    while True:
-        i = blanks(inner, i)
-        if i >= len(inner):
-            return True
-        if inner[i] != "[":
+    depth = 0
+    for c in inner:
+        if c in "([{":
+            depth += 1
+        elif c in ")]}":
+            depth -= 1
+        elif c in ",=" and depth == 0:
             return False
-        i = closing(inner, i)
-        if i < 0:
-            return False
+    return True
 
 
 def wrapped(inner: str) -> bool:
@@ -1489,10 +1534,6 @@ def decorations_off(text: str) -> str:
     return text[i:]
 
 
-# An enumeration's head with no name: `enum`, perhaps behind `typedef` or attributes, then nothing but attributes
-UNNAMED_ENUM = re.compile(r"\benum\s*(?:\[\[\]\]\s*|\b(?:alignas|_Alignas|__attribute__|__attribute|__declspec|_declspec)\s*\(\)\s*)*$")
-
-
 def fixed_enumeration(head: str) -> bool:
     """Whether the enumeration this head opens has a FIXED underlying type: scoped (`enum class`, `enum struct`: `int`
     when none is written), or with `: type` behind its name. An unscoped `enum` with none -- its size is the compiler's
@@ -1510,8 +1551,7 @@ def fixed_enumeration(head: str) -> bool:
 class Scope:
     """One level of braces: what it is, and the declaration being read in it."""
 
-    __slots__ = ("kind", "name", "buf", "lines", "paren", "pending_end", "init_brace", "closed_at", "fixed", "unnamed",
-                 "unnamed_enum")
+    __slots__ = ("kind", "name", "buf", "lines", "paren", "pending_end", "init_brace", "closed_at", "fixed")
 
     def __init__(self, kind: str, name: str = "", fixed: bool = True) -> None:
         self.kind = kind  # 'ns', 'class', 'enum', 'init' (a braced initializer) or 'other' (a function's body)
@@ -1523,13 +1563,10 @@ class Scope:
         self.init_brace = False  # a brace of the declaration was an initializer's (group_kind())
         self.closed_at = 0  # where in `buf` the declaration's last closed brace ends
         self.fixed = fixed  # an enumeration's: whether its underlying type is fixed (scoped, or `: type`)
-        self.unnamed = False  # an enumeration's: no name in its head
-        self.unnamed_enum: tuple[int, tuple[int, ...]] | None = None  # an unnamed enumeration's finding, held to the `;`
 
     def reset(self) -> None:
         self.buf, self.lines, self.paren, self.pending_end = [], {}, 0, False
         self.init_brace, self.closed_at = False, 0
-        self.unnamed_enum = None
 
 
 class Reader:
@@ -1606,10 +1643,7 @@ class Reader:
 
     def end_declaration(self, scope: Scope) -> None:
         text, lines = "".join(scope.buf).strip(), scope.lines
-        held = scope.unnamed_enum
         scope.reset()
-        if held and re.search(r"[A-Za-z_]", text[text.rfind("{}") + 2:]):
-            self.found.append((held[0], RULE_ENUMERATOR, held[1]))  # the unnamed enumeration declares something
         if not text:
             return
         governed = tuple(sorted(n for n, g in lines.items() if g))
@@ -1677,7 +1711,7 @@ class Reader:
                 # when that namespace closes, so it is said here
                 head = sorted(top.lines)
                 self.found.append((head[0] if head else line, self.carries("".join(top.buf)), (head[0] if head else line,)))
-            fixed, unnamed = True, False
+            fixed = True
             if kind == "enum":
                 # an enumeration whose head the conditional governs is another rule's whole (rule 3, rule 2): its
                 # enumerators are not said again -- asked at an enumeration's brace alone (at every brace it cost a
@@ -1685,10 +1719,7 @@ class Reader:
                 # sizes no type a header ships (m9's rule reads class and namespace scope: review 1284-20-C, d1)
                 began = top.lines[min(top.lines)] if top.lines else False
                 fixed = began or top.kind not in ("class", "ns") or fixed_enumeration("".join(top.buf))
-                unnamed = UNNAMED_ENUM.search(flatten("".join(top.buf))) is not None
-            scope = Scope(kind, class_name("".join(top.buf)) if kind == "class" else "", fixed)
-            scope.unnamed = unnamed
-            self.stack.append(scope)
+            self.stack.append(Scope(kind, class_name("".join(top.buf)) if kind == "class" else "", fixed))
             return
         if ch == "}":
             if len(self.stack) == 1:
@@ -1699,14 +1730,9 @@ class Reader:
             closed = self.stack.pop()
             top = self.stack[-1]
             if closed.kind == "enum" and not closed.fixed:
-                # an enumerator under the conditional, the underlying type not fixed: the size may change (m9). An
-                # unnamed enumeration's type is only had through its declaration: said where the declaration ends,
-                # if something is declared with it (`typedef enum {...} T;`, `enum {...} e;`), never for constants
-                # alone (`enum { kCount = 4, ... };`: review 1284-20-C, d1)
+                # an enumerator under the conditional, the underlying type not fixed: the size may change (m9)
                 late = tuple(sorted(n for n, g in closed.lines.items() if g))
-                if late and closed.unnamed:
-                    top.unnamed_enum = (late[0], late)
-                elif late:
+                if late:
                     self.found.append((late[0], RULE_ENUMERATOR, late))
             top.buf.append("{}")
             top.closed_at = len(top.buf)
