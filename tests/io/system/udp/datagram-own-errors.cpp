@@ -8475,6 +8475,46 @@ TEST(UdpDatagramOwnErrors, AClientConnectedToAnAfUnixServerThatExitedEnds) {
 #endif
 
 #if defined(__linux__) && defined(QB_ENABLE_UDS) && QB__HAS_UDS
+// The memory of a peer Linux found gone is its socket's, not its descriptor number's (review X-SEAMS-E, d2): the
+// ECONNREFUSED of a send with no destination is remembered with the socket's cookie (SO_COOKIE). A socket the object
+// is given under the same number -- closed and opened again, never connected -- answers ENOTCONN to such a send
+// too: a reply target never set, one datagram's, dropped (red with the number alone: it ended the object).
+TEST(UdpDatagramOwnErrors, ASocketGivenUnderTheSameNumberIsNotTheOneWhosePeerExited) {
+    const unix_path server_path{"swap-server"};
+    const unix_path own_path{"swap-client"};
+    const unix_path new_path{"swap-again"};
+    auto            server = std::make_unique<qb::io::transport::udp>();
+    ASSERT_TRUE(server->transport().init(AF_UNIX));
+    ASSERT_EQ(server->transport().bind(server_path.endpoint()), 0) << "errno " << errno;
+    qb::io::socket generic;
+    ASSERT_TRUE(generic.open(AF_UNIX, SOCK_DGRAM, 0));
+    ASSERT_EQ(generic.bind(own_path.endpoint()), 0) << "errno " << errno;
+    ASSERT_EQ(generic.connect(server_path.endpoint()), 0) << "errno " << errno;
+    qb::io::async::init();
+    const clears_the_listener when_the_case_ends;
+    {
+        Client client;
+        client.transport() = qb::io::udp::socket(std::move(generic));
+        client.start();
+        server.reset();                        // the server exits
+        client << std::string_view("refused"); // ECONNREFUSED: one datagram's, remembered
+        EXPECT_TRUE(pump_until([&] { return client.dropped_writes() > 0u || client.disconnected_events > 0; }));
+        ASSERT_EQ(client.dropped_writes(), 1u) << "error " << client.system_error();
+        client.stop();
+        const auto number = client.transport().native_handle();
+        client.transport().close(QB_SD_NONE);
+        ASSERT_TRUE(client.transport().init(AF_UNIX));
+        if (client.transport().native_handle() != number)
+            GTEST_SKIP() << "the system gave the new socket another number: nothing to tell apart";
+        ASSERT_EQ(client.transport().bind(new_path.endpoint()), 0) << "errno " << errno;
+        client.start();
+        client << std::string_view("nowhere"); // no destination, never connected: ENOTCONN
+        EXPECT_TRUE(pump_until([&] { return client.dropped_writes() > 1u || client.disconnected_events > 0; }));
+        EXPECT_EQ(client.disconnected_events, 0u) << "the new socket was taken for the one whose peer exited, error " << client.system_error();
+        EXPECT_EQ(client.dropped_writes(), 2u);
+    }
+}
+
 // On Linux an AF_UNIX DESTINATION that shut its receiving side answers EPIPE too (unix_dgram_sendmsg(), read): a
 // datagram NAMED to it, from a socket connected to another peer, is that destination's -- dropped, the object going on
 // and its peer served (review X-SEAMS-D, m2: the fourth pass ended the object because one other socket refused one

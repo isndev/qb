@@ -388,8 +388,27 @@ private:
     std::size_t      _dropped_writes = 0; /**< Datagrams a write retired, refused for themselves (`dropped_writes()`). */
 #if defined(__linux__)
     /// The socket a send with no destination was refused ECONNREFUSED on: a connected socket -- an unconnected one
-    /// answers ENOTCONN or EDESTADDRREQ there --, whose peer Linux found gone (`a_datagrams_own_refusal()`).
-    socket_type _refused_by_its_peer = qb::io::invalid_socket;
+    /// answers ENOTCONN or EDESTADDRREQ there --, whose peer Linux found gone (`a_datagrams_own_refusal()`). Its
+    /// descriptor and its cookie (SO_COOKIE, unique to one socket): another socket under the same number -- swapped in,
+    /// opened again -- is not it (review X-SEAMS-E, d2).
+    socket_type   _refused_by_its_peer        = qb::io::invalid_socket;
+    std::uint64_t _refused_by_its_peer_cookie = 0;
+
+    /// The cookie of the socket `handle` names, 0 where the system gives none; the last error left as it was.
+    [[nodiscard]] static std::uint64_t
+    cookie_of(socket_type const handle) noexcept {
+        std::uint64_t cookie = 0;
+#ifdef SO_COOKIE
+        const int error = errno;
+        socklen_t size  = sizeof(cookie);
+        if (::getsockopt(handle, SOL_SOCKET, SO_COOKIE, &cookie, &size) != 0)
+            cookie = 0;
+        errno = error;
+#else
+        static_cast<void>(handle);
+#endif
+        return cookie;
+    }
 #endif
 #ifndef _WIN32
     std::unique_ptr<write_pass_request> _write_pass; /**< The async layer's request (`write_pass_request`), made at its first need. */
@@ -728,9 +747,11 @@ private:
 #endif
 #if defined(__linux__)
         if (msg.ident.len() == 0) [[unlikely]] {
-            if (error == ECONNREFUSED)
-                _refused_by_its_peer = transport().native_handle();
-            else if (error == ENOTCONN && _refused_by_its_peer == transport().native_handle())
+            const socket_type handle = transport().native_handle();
+            if (error == ECONNREFUSED) {
+                _refused_by_its_peer        = handle;
+                _refused_by_its_peer_cookie = cookie_of(handle);
+            } else if (error == ENOTCONN && _refused_by_its_peer == handle && _refused_by_its_peer_cookie == cookie_of(handle))
                 return false;
         }
 #endif
