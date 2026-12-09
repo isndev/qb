@@ -37,7 +37,14 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SO
 #include <type_traits>
 
 namespace nanolog {
+// qb fork (Huly QB-1284): a consumer's Debug build often defines DEBUG (Xcode's Debug configuration: DEBUG=1), which
+// rewrote this enumerator and every QB_LOG_DEBUG naming it: no translation unit that defines DEBUG compiled <qb/io.h>.
+// The enumeration is declared out of the macro's reach, and QB_LOG_DEBUG names the level through log_level_debug.
+#pragma push_macro("DEBUG")
+#undef DEBUG
 enum class LogLevel : uint8_t { DEBUG, VERBOSE, INFO, WARN, CRIT };
+inline constexpr LogLevel log_level_debug = LogLevel::DEBUG;
+#pragma pop_macro("DEBUG")
 
 class NanoLogLine {
 public:
@@ -314,7 +321,7 @@ bool log_file_opened();
 // The unprefixed names still work; qb/io.h defines them as aliases, guarded so that a consumer
 // who has their own keeps theirs.
 #ifdef QB_WITH_LOGGING
-#define QB_LOG_DEBUG(X) (void) (nanolog::is_logged(nanolog::LogLevel::DEBUG) && NANO_LOG(nanolog::LogLevel::DEBUG) << X)
+#define QB_LOG_DEBUG(X) (void) (nanolog::is_logged(nanolog::log_level_debug) && NANO_LOG(nanolog::log_level_debug) << X)
 #define QB_LOG_VERB(X) (void) (nanolog::is_logged(nanolog::LogLevel::VERBOSE) && NANO_LOG(nanolog::LogLevel::VERBOSE) << X)
 #define QB_LOG_INFO(X) (void) (nanolog::is_logged(nanolog::LogLevel::INFO) && NANO_LOG(nanolog::LogLevel::INFO) << X)
 #define QB_LOG_WARN(X) (void) (nanolog::is_logged(nanolog::LogLevel::WARN) && NANO_LOG(nanolog::LogLevel::WARN) << X)

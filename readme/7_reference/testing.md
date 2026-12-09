@@ -143,12 +143,13 @@ and so does a record of another namespace that differs inside one of qb's. Befor
 member, a base, a virtual function, an alignment, two enumerations, a template, a record of one mode, for each macro
 -- must come out named exactly, or the entry fails. It fails too under its floor of records compared, when a mode does
 not compile and when an exclusion excludes nothing; `qb-core-test-unit-abi-layout-modes-refusals` runs those refusals
-on planted headers (the script's `--self-test`). The `DEBUG` mode is declared failing: nanolog's `LogLevel::DEBUG` is
-rewritten by the macro, and the entry fails the day that mode compiles. Under a compiler other than clang with the GNU
-driver, or without Python 3.9, both entries are registered and skip, saying why. `qb_add_abi_layout_test()`
-(`qb/cmake/qbAbiLayout.cmake`) registers them, and a qbm module calls it for its own headers with its own target. What
-the oracle does not see -- a vtable, a template no header instantiates -- stays with
-`qb/scripts/check-abi-macro-split.py`.
+on planted headers (the script's `--self-test`). The `DEBUG` mode compiles and is compared since 3.4 kept nanolog's
+`LogLevel::DEBUG` out of the macro's reach; `qb-io-test-unit-debug-macro-consumer` holds that compile under every
+compiler, the oracle's own skip included. Under a compiler other than clang with the GNU driver, or without Python 3.9,
+both oracle entries are registered and skip, saying why. `qb_add_abi_layout_test()` (`qb/cmake/qbAbiLayout.cmake`)
+registers them, and a qbm module calls it for its own headers with its own target. What the oracle does not see stays
+with `qb/scripts/check-abi-macro-split.py`: a vtable, which is NOT compared -- clang lays one out only for code
+generation, none under `-fsyntax-only` -- and a template no header instantiates.
 
 ### Running under sanitizers
 

@@ -521,6 +521,9 @@ qb_add_test(MODULE qb-io TIER unit NAME reconnect-contract SOURCES core/reconnec
 # abi.h alone (Huly QB-1271): it pins QB_ABI_RETAIN to ELF, the check CI runs; and it is the header's only qb include,
 # so under QB_TESTS_WERROR the warning g++ raised off ELF ("'retain' attribute ignored") fails a g++ build of it.
 qb_add_test(MODULE qb-io TIER unit NAME abi-header-alone SOURCES core/abi-header-alone.cpp DEPENDS ${PROJECT_NAME})
+# debug-macro-consumer (Huly QB-1284): a unit that defines DEBUG before <qb/io.h> compiles, QB_LOG_DEBUG included, and
+# keeps its macro -- under every compiler; the layout oracle (tests/core/unit) compares that mode where clang runs it.
+qb_add_test(MODULE qb-io TIER unit NAME debug-macro-consumer SOURCES core/debug-macro-consumer.cpp DEPENDS ${PROJECT_NAME})
 # uri-alloc (Huly QB-1248): each allocation of a uri read or parse fails in turn -- the copy of the text, the query map,
 # decode() and encode(), normalize_path(): a failed read and an empty invalid uri, or what a std::string throws, never
 # std::terminate(). Alone in its binary: it replaces the global allocation functions, which clang's ThreadSanitizer
