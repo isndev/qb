@@ -203,7 +203,7 @@ socket::socket(io::socket &&sock) noexcept
     : io::socket(sock.release_handle()) {
     stop_icmp_reports(native_handle());
 #if defined(__linux__) && defined(QB_ENABLE_UDS) && QB__HAS_UDS
-    _peer = named_unix_peer_of(*this); // read once: what it is connected to when it is adopted
+    _peer = probe_mutant() == 6 ? qb::io::endpoint{} : named_unix_peer_of(*this); // PROBE M-p7-1f
 #endif
 }
 
@@ -213,7 +213,7 @@ socket::operator=(io::socket &&sock) noexcept {
     stop_icmp_reports(native_handle());
 #if defined(__linux__)
 #if defined(QB_ENABLE_UDS) && QB__HAS_UDS
-    _peer = named_unix_peer_of(*this);
+    _peer = probe_mutant() == 5 ? qb::io::endpoint{} : named_unix_peer_of(*this); // PROBE M-p7-1e
 #else
     _peer = {};
 #endif
@@ -224,7 +224,8 @@ socket::operator=(io::socket &&sock) noexcept {
 bool
 socket::init(int af) noexcept {
 #if defined(__linux__)
-    _peer = {};
+    if (probe_mutant() != 4) // PROBE M-p7-1d
+        _peer = {};
 #endif
     auto ret = open(af, SOCK_DGRAM, 0);
 
@@ -305,7 +306,7 @@ socket::write(const void *data, std::size_t len, qb::io::endpoint const &to) con
     // (Huly QB-1284; review X-SEAMS-E, m4): sent by name, it reached whatever socket the path designates now -- a
     // server bound there again, whose answers the kernel refused (EPERM: this socket still connected to the one that
     // exited) --, the client told nothing; through the association, a peer gone answers ECONNREFUSED. In memory.
-    if (to.len() && is_its_peer(to))
+    if (to.len() && is_its_peer(to) && probe_mutant() != 1) // PROBE M-p7-1a
         return sendto(data, clamp_io_len(len), qb::io::endpoint{});
 #endif
     const int ret = sendto(data, clamp_io_len(len), to);
@@ -326,7 +327,7 @@ socket::write(const void *data, std::size_t len, qb::io::endpoint const &to) con
 bool
 socket::is_its_peer(qb::io::endpoint const &to) const noexcept {
 #if defined(QB_ENABLE_UDS) && QB__HAS_UDS
-    return _peer.len() != 0 && to.af() == AF_UNIX && unix_name(to) == unix_name(_peer);
+    return _peer.len() != 0 && to.af() == AF_UNIX && (probe_mutant() == 3 || unix_name(to) == unix_name(_peer)); // PROBE M-p7-1c
 #else
     static_cast<void>(to);
     return false;

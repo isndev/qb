@@ -91,6 +91,9 @@
  */
 
 #include <algorithm>
+#if defined(__linux__)
+#include <sys/wait.h> // PROBE
+#endif
 #include <atomic>
 #include <cerrno>
 #include <chrono>
@@ -8774,6 +8777,74 @@ TEST(UdpDatagramOwnErrors, ASocketOpenedAgainForgetsThePeerOfTheOneBefore) {
         EXPECT_EQ(client.dropped_writes(), 0u) << "the datagram named to the server did not leave by name";
         EXPECT_EQ(datagram_within(server, 1000ms), "named");
     }
+}
+#endif
+
+#if defined(__linux__) && defined(QB_ENABLE_UDS) && QB__HAS_UDS && QB_DATAGRAM_CASES == 1
+// PROBE (not for merge): item 1's mutants (the seventh pass), each run ALONE in a process of its own -- this binary again,
+// QB_P7_MUTANT set, the whole of this part but this case --, the failed cases read from its output. Base binary only
+// (QB_EV_BACKEND unset); fails on purpose, its [ PROBE    ] lines are the result.
+TEST(UdpDatagramOwnErrors, ProbeP7MutantsEachRunAlone) {
+    if (std::getenv("QB_P7_MUTANT") != nullptr)
+        GTEST_SKIP() << "a mutant's own run";
+    if (std::getenv("QB_EV_BACKEND") != nullptr)
+        GTEST_SKIP() << "the base binary runs the probe";
+    char       self[4096] = {};
+    const auto n          = ::readlink("/proc/self/exe", self, sizeof(self) - 1);
+    ASSERT_GT(n, 0) << "errno " << errno;
+    struct mutant {
+        int         id;
+        const char *name;
+        const char *expected;
+    };
+    const mutant mutants[] = {
+        {0, "M-p7-0 control (no mutant)", "none"},
+        {1, "M-p7-1a write() sends a datagram named to the known peer by name",
+         "AClientWhoseServerRestartedEndsAtItsNextSend, AConnectedClientWhoseServersPathWasUnlinkedStillReachesIt"},
+        {2, "M-p7-1b a known peer's ECONNREFUSED does not end the object",
+         "AClientConnectedToAnAfUnixServerThatExitedEnds, AClientThatReadItsServersAnswerEndsWhenTheServerExits, "
+         "AClientWhoseServerRestartedEndsAtItsNextSend, ADatagramNamedToAPeerThatRestartedEndsTheObjectNeverWaitedFor"},
+        {3, "M-p7-1c is_its_peer() compares no name",
+         "AConnectedAfUnixObjectGoesOnWhenADestinationItNamedShutItsReceivingSide, AConnectedAfUnixObjectGoesOnWhenADestinationItNamedIsGone"},
+        {4, "M-p7-1d init() keeps the peer", "ASocketOpenedAgainForgetsThePeerOfTheOneBefore"},
+        {5, "M-p7-1e operator=(io::socket &&) reads no peer", "AClientThatReadItsServersAnswerEndsWhenTheServerExits"},
+        {6, "M-p7-1f the constructor reads no peer",
+         "AClientConnectedToAnAfUnixServerThatExitedEnds, AClientWhoseServerRestartedEndsAtItsNextSend, ..."},
+        {7, "M-p7-1g ECONNREFUSED ends the object for any destination named", "AConnectedAfUnixObjectGoesOnWhenADestinationItNamedIsGone"},
+        {8, "M-p7-1h ECONNREFUSED ends the object with no peer known", "ASocketGivenUnderTheSameNumberIsNotTheOneWhosePeerExited"},
+    };
+    for (const mutant &m : mutants) {
+        const std::string command = "QB_P7_MUTANT=" + std::to_string(m.id) + " '" + std::string(self, static_cast<std::size_t>(n))
+                                    + "' --gtest_filter='UdpDatagramOwnErrors.*:-UdpDatagramOwnErrors.ProbeP7MutantsEachRunAlone' 2>&1";
+        const auto        begun   = steady::now();
+        FILE             *pipe    = ::popen(command.c_str(), "r");
+        ASSERT_NE(pipe, nullptr) << "errno " << errno;
+        std::string output;
+        char        chunk[4096];
+        for (std::size_t got; (got = std::fread(chunk, 1, sizeof(chunk), pipe)) > 0;)
+            output.append(chunk, got);
+        const int   status = ::pclose(pipe);
+        std::string failed;
+        std::size_t passed = 0;
+        for (std::size_t at = 0; at < output.size();) {
+            const std::size_t end  = output.find('\n', at);
+            const std::string line = output.substr(at, end == std::string::npos ? std::string::npos : end - at);
+            at                     = end == std::string::npos ? output.size() : end + 1;
+            const std::string tag  = "[  FAILED  ] UdpDatagramOwnErrors.";
+            if (line.rfind(tag, 0) == 0 && line.find(" (") != std::string::npos)
+                failed += (failed.empty() ? "" : ", ") + line.substr(tag.size(), line.find(" (") - tag.size());
+            if (line.rfind("[  PASSED  ] ", 0) == 0)
+                passed = std::strtoul(line.c_str() + 13, nullptr, 10);
+        }
+        const bool control = m.id == 0;
+        std::printf("[ PROBE    ] %s: %s -- exit %d, %zu passed, %lld ms; failed: %s; expected: %s\n", m.name,
+                    control ? (failed.empty() && status == 0 ? "GREEN" : "RED") : (failed.empty() ? "MISSED" : "CAUGHT"),
+                    WIFEXITED(status) ? WEXITSTATUS(status) : -1, passed,
+                    static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(steady::now() - begun).count()),
+                    failed.empty() ? "(none)" : failed.c_str(), m.expected);
+        std::fflush(stdout);
+    }
+    ADD_FAILURE() << "the probe fails on purpose: its [ PROBE    ] lines are the result";
 }
 #endif
 

@@ -746,7 +746,10 @@ private:
         if (!a_datagrams_own_send_error(error))
             return false;
 #if defined(__linux__)
-        if (error == ECONNREFUSED && transport().knows_its_peer() && (msg.ident.len() == 0 || transport().is_its_peer(msg.ident))) [[unlikely]]
+        if (qb::io::udp::socket::probe_mutant() != 2 && error == ECONNREFUSED             // PROBE M-p7-1b
+            && (transport().knows_its_peer() || qb::io::udp::socket::probe_mutant() == 8) // PROBE M-p7-1h
+            && (msg.ident.len() == 0 || transport().is_its_peer(msg.ident) || qb::io::udp::socket::probe_mutant() == 7))
+            [[unlikely]]  // PROBE M-p7-1g
             return false; // through the association of a known AF_UNIX peer: that peer is gone
 #endif
 #if defined(__APPLE__)

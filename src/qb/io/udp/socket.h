@@ -24,6 +24,7 @@
 
 #ifndef QB_IO_UDP_SOCKET_H_
 #define QB_IO_UDP_SOCKET_H_
+#include <cstdlib> // PROBE
 #include "../system/sys__socket.h"
 #include "../uri.h"
 #include <qb/system/time.h>
@@ -401,6 +402,17 @@ protected:
 #endif
 
 #if defined(__linux__)
+
+public:
+    /// PROBE (not for merge): the mutant this process runs, from QB_P7_MUTANT (0: none).
+    [[nodiscard]] static int
+    probe_mutant() noexcept {
+        static const int which = [] {
+            const char *value = std::getenv("QB_P7_MUTANT");
+            return value != nullptr ? std::atoi(value) : 0;
+        }();
+        return which;
+    }
 
 protected:
     friend class qb::io::transport::udp;
