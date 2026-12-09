@@ -490,22 +490,22 @@ jobs:
   # entry's words decoded, a %00 kept), in a spelling of the URI or the suite the script reads (the path apt requests:
   # the URI, dists/ and the suite joined), one trusted unverified, weakening its verification (allow-insecure,
   # allow-weak, allow-downgrade-to-insecure), with a line apt refuses its file at, or of a Signed-By the script does not
-  # read refused by name, and so is an entry of any suite whose URI holds the host's name in a spelling the script does
-  # not read (the host in brackets, a URI with no //, a / in the user part: the rule that closes the class); a file apt
-  # refuses whole at a line naming no host an error at once, before any network; a trusted=no carried by the script's
-  # entry, its keyrings judged with no network (the pinned key alone and valid: the entry reused, as on the io runners;
-  # any other key refused, the fingerprints named) and the suite's index fetched through a copy of its entries, every
-  # failure told by its class, never by the general update's three attempts; this script's own entry read after the
-  # host's, written 0644 under any umask, its list of an earlier run set aside first, whatever the profile -- dropped
-  # once the step wrote the source anew, or reused a host's entry of the source it is an entry of (whatever fails
-  # after), put back on every other path. The stub models what apt 2.8.4 was measured doing on the hosted image and apt
-  # 3.0.3 on this project's Debian, never the script's parser: the file names of sources.list.d apt reads, `Enabled:` by
-  # StringToBool (the empty value and 0b too), a one-line entry's words read by ParseQuoteWord (%XX decoded, `"`
-  # dropped, a %00 kept) and every refusal of a line that refuses the file (an option, a type, no URI, no suite, no
-  # component, a component after a flat suite), the Signed-By forms (a path, a list, fingerprints, an inline key), the
-  # Signed-By merge of 2.8.4 and 3.0, the Trusted merge and a source trusted unverified, apt's key of a source (http://
-  # and https:// one source, the port as atoi reads it), the lists-kept forms, a keyring _apt must read, a list the
-  # caller must read. Seconds: no build, no package installed.
+  # read refused by name, and so is an entry of any suite whose URI holds the host's name before its path in a spelling
+  # the script does not read (the host in brackets, a URI with no //, a / in the user part: the rule that closes the
+  # class); a file apt refuses whole at a line naming no host an error at once, before any network; a trusted=no carried
+  # by the script's entry, its keyrings judged with no network (the pinned key alone and valid: the entry reused, as on
+  # the io runners; any other key refused, the fingerprints named) and the suite's index fetched through a copy of its
+  # entries, every failure told by its class, never by the general update's three attempts; this script's own entry read
+  # after the host's, written 0644 under any umask, its list of an earlier run set aside first, whatever the profile --
+  # dropped once the step wrote the source anew, or reused a host's entry of the source it is an entry of (whatever
+  # fails after), put back on every other path. The stub models what apt 2.8.4 was measured doing on the hosted image
+  # and apt 3.0.3 on this project's Debian, never the script's parser: the file names of sources.list.d apt reads,
+  # `Enabled:` by StringToBool (the empty value and 0b too), a one-line entry's words read by ParseQuoteWord (%XX
+  # decoded, `"` dropped, a %00 kept) and every refusal of a line that refuses the file (an option, a type, no URI, no
+  # suite, no component, a component after a flat suite), the Signed-By forms (a path, a list, fingerprints, an inline
+  # key), the Signed-By merge of 2.8.4 and 3.0, the Trusted merge and a source trusted unverified, apt's key of a source
+  # (http:// and https:// one source, the port as atoi reads it, white space skipped), the lists-kept forms, a keyring
+  # _apt must read, a list the caller must read. Seconds: no build, no package installed.
   linux-installer:
     name: ubuntu-installer-check
     runs-on: ubuntu-24.04 # a named image (Huly QB-1283), the organisation's runners' release: an input of the verdict, moved only by a change run green first; it stops the release float alone -- GitHub still rebuilds it weekly
