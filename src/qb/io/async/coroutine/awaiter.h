@@ -439,8 +439,8 @@ struct timer_awaiter : awaiter_base {
      *          fall after it. Called before the coroutine suspends, the sleep does not suspend; but a `sleep(0)` is a
      *          yield, not a timer: `wake()` does nothing to it, and it yields when awaited. The frame may be destroyed
      *          after it: its destruction scrubs what was queued. `on_event_ready()` is libev's entry: it leaves the
-     *          timer armed. Only on the thread that awaits: from another it would stop a timer of a loop that thread
-     *          does not run, and queue the frame on the caller's scheduler (Huly QB-1283).
+     *          timer armed. Only on the thread that awaits: a call from another thread is a data race on its loop
+     *          and its scheduler -- forbidden, and not checked (Huly QB-1283).
      */
     void
     wake() noexcept {
