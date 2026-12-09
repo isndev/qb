@@ -932,6 +932,119 @@ TEST_F(CoroutineAwaiterTests, TimerAwaiterDestructorStopsArmedTimer) {
     EXPECT_EQ(after, baseline) << "timer awaiter teardown leaked " << (after - baseline) << " frame(s)";
 }
 
+/**
+ * @test timer_awaiter::wake(): a sleep ended by its owner before its timer is resumed once, from the scheduler
+ * @brief The coroutine parks on a long sleep whose awaiter it keeps as a local; its owner wakes it. Nothing runs
+ *        inline; the next drain resumes it; the timer is stopped; a second wake() does nothing.
+ */
+TEST_F(CoroutineAwaiterTests, ASleepWokenByItsOwnerBeforeItsTimerIsResumedOnce) {
+    timer_awaiter *parked  = nullptr;
+    int            resumed = 0;
+
+    auto                                        parked_ptr  = &parked;
+    auto                                        resumed_ptr = &resumed;
+    const qb::io::test::coroutine_scope_cleanup cleanup_wake1;
+    coro_scheduler().spawn([parked_ptr, resumed_ptr]() -> task<void> {
+        auto nap    = sleep(3000ms); // a timer we will not let fire
+        *parked_ptr = &nap;
+        co_await nap;
+        ++*resumed_ptr;
+        co_return;
+    });
+    coro_scheduler().run_ready(); // park on the timer
+    ASSERT_NE(parked, nullptr);
+    ASSERT_TRUE(parked->started_) << "the sleep is not parked on its timer: the case tests nothing";
+
+    const auto before = std::chrono::steady_clock::now();
+    parked->wake();
+    EXPECT_EQ(resumed, 0) << "wake() resumed the coroutine inline";
+    EXPECT_FALSE(parked->started_) << "wake() left the timer armed";
+    EXPECT_FALSE(ev_is_active(&parked->watcher_)) << "wake() left the timer armed";
+    parked->wake(); // a second time: nothing
+    coro_scheduler().run_ready();
+    EXPECT_EQ(resumed, 1) << "the woken sleep was not resumed at the next drain, or more than once";
+    qb::io::async::run_for(20ms);
+    EXPECT_EQ(resumed, 1) << "the woken sleep was resumed again";
+    EXPECT_LT(std::chrono::steady_clock::now() - before, 2000ms) << "the sleep ran to its timer";
+}
+
+/**
+ * @test timer_awaiter::wake(): the timer and the owner's wake in either order resume the coroutine once
+ * @brief The timer is due when the owner wakes the sleep (the thread slept past it without running the loop), and in
+ *        a second coroutine the timer has already fired -- its frame queued -- when the owner wakes it.
+ */
+TEST_F(CoroutineAwaiterTests, ASleepWhoseTimerFallsAsItsOwnerWakesItIsResumedOnce) {
+    timer_awaiter *due = nullptr, *fired = nullptr;
+    int            due_resumed = 0, fired_resumed = 0;
+
+    auto                                        due_ptr           = &due;
+    auto                                        fired_ptr         = &fired;
+    auto                                        due_resumed_ptr   = &due_resumed;
+    auto                                        fired_resumed_ptr = &fired_resumed;
+    const qb::io::test::coroutine_scope_cleanup cleanup_wake2;
+    coro_scheduler().spawn([due_ptr, due_resumed_ptr]() -> task<void> {
+        auto nap = sleep(20ms);
+        *due_ptr = &nap;
+        co_await nap;
+        ++*due_resumed_ptr;
+        co_return;
+    });
+    coro_scheduler().run_ready();
+    ASSERT_NE(due, nullptr);
+    std::this_thread::sleep_for(40ms); // the timer is due; the loop has not run
+    due->wake();                       // the timer is stopped before it can fall
+    EXPECT_FALSE(ev_is_active(&due->watcher_));
+    qb::io::async::run_for(30ms);
+    EXPECT_EQ(due_resumed, 1) << "a sleep whose timer was due when its owner woke it";
+
+    coro_scheduler().spawn([fired_ptr, fired_resumed_ptr]() -> task<void> {
+        auto nap   = sleep(10ms);
+        *fired_ptr = &nap;
+        co_await nap;
+        ++*fired_resumed_ptr;
+        co_return;
+    });
+    coro_scheduler().run_ready();
+    ASSERT_NE(fired, nullptr);
+    std::this_thread::sleep_for(30ms);
+    ev_run(static_cast<struct ev_loop *>(listener::current.loop()), EVRUN_NOWAIT); // libev alone: the timer fires, the frame is queued
+    ASSERT_EQ(fired_resumed, 0) << "the coroutine ran with libev alone: the case tests nothing";
+    fired->wake(); // after the timer: nothing more
+    coro_scheduler().run_ready();
+    qb::io::async::run_for(20ms);
+    EXPECT_EQ(fired_resumed, 1) << "a sleep whose timer had fired when its owner woke it";
+}
+
+/**
+ * @test timer_awaiter::wake(): a frame destroyed after the wake is never resumed
+ * @brief The owner wakes the sleep, then the coroutine is destroyed before the scheduler runs it: the awaiter's
+ *        destructor takes the queued resumption back.
+ */
+TEST_F(CoroutineAwaiterTests, ASleepWokenThenDestroyedIsNeverResumed) {
+    const long     baseline = detail::CoroutineFrameAllocator::live_frames;
+    timer_awaiter *parked   = nullptr;
+    int            resumed  = 0;
+
+    auto                                        parked_ptr  = &parked;
+    auto                                        resumed_ptr = &resumed;
+    const qb::io::test::coroutine_scope_cleanup cleanup_wake3;
+    const auto                                  frame = coro_scheduler().spawn_tracked([](timer_awaiter **out, int *count) -> task<void> {
+        auto nap = sleep(3000ms);
+        *out     = &nap;
+        co_await nap;
+        ++*count;
+        co_return;
+    }(parked_ptr, resumed_ptr));
+    coro_scheduler().run_ready();
+    ASSERT_NE(parked, nullptr);
+    parked->wake();
+    coro_scheduler().cancel_spawned(frame); // destroyed while its resumption is queued
+    coro_scheduler().run_ready();
+    qb::io::async::run_for(10ms);
+    EXPECT_EQ(resumed, 0) << "a destroyed coroutine was resumed";
+    EXPECT_EQ(detail::CoroutineFrameAllocator::live_frames, baseline) << "the woken, destroyed coroutine left a frame";
+}
+
 // =============================================================================
 // async_awaiter<T> — the callback → co_await bridge
 // =============================================================================
