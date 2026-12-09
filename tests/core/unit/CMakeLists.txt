@@ -94,12 +94,16 @@ qb_add_test(MODULE qb-core TIER unit NAME metrics-text SOURCES metrics/metrics-t
 # duration::max() timeout that waits rather than overflowing into an immediate timeout.
 qb_add_test(MODULE qb-core TIER unit NAME monotonic-wait SOURCES core/monotonic-wait.cpp DEPENDS ${PROJECT_NAME})
 # abi-layout-modes (Huly QB-1284): no build-mode macro (NDEBUG, _DEBUG, DEBUG) changes the layout of a record of qb's
-# headers -- one TU of every header of src/qb, the five umbrellas first, compiled in each mode with clang's dump of the
-# record layouts and compared record by record (scripts/check-abi-layout-modes.py, cmake/qbAbiLayout.cmake), the
-# compiled fact behind scripts/check-abi-macro-split.py. Not the loop's C headers nor the vendored libraries' (reached
-# through qb's own all the same, compared, and named where a record of qb holds one); not the headers of a capability
-# this build lacks, which refuse to compile without it. FLOOR: 528 records of qb:: compared in every mode on macOS
-# (AppleClang 21 and clang 22), 499 with SSL, compression and QUIC off.
+# headers -- one TU of every header of src/qb, the five umbrellas first, compiled in five modes with clang's dump of the
+# record layouts (canonical types, the enumerations probed) and compared record by record
+# (scripts/check-abi-layout-modes.py, cmake/qbAbiLayout.cmake), the compiled fact behind
+# scripts/check-abi-macro-split.py. Not the loop's C headers nor the vendored libraries' headers, which qb's own reach
+# all the same: their records are compared, and the vendored namespaces are qb's -- uuids::uuid is the public qb::uuid,
+# nanolog's NanoLogLine is built in the consumer. Not the headers of a capability this build lacks, which refuse to
+# compile without it. FLOOR: 600 records of qb, nanolog, ska and uuids compared in every mode on macOS (AppleClang 21 and
+# clang 22), 571 with SSL, compression and QUIC off; 540 is 571 less 5 % for another platform's headers and library. It
+# cannot hold one header that compiles to nothing under a macro -- a header's records are a few of the 571 -- and
+# nothing checks that each header contributes one.
 set(_qb_abi_layout_exclude "^qb/(ev|vendor)/")
 if(NOT QB_HAS_SSL)
     list(APPEND _qb_abi_layout_exclude "^qb/io/(tcp/ssl/|transport/s(tcp|accept)\\.h$|crypto_jwt\\.h$)")
@@ -107,8 +111,8 @@ endif()
 if(NOT QB_HAS_COMPRESSION)
     list(APPEND _qb_abi_layout_exclude "^qb/io/compression\\.h$")
 endif()
-qb_add_abi_layout_test(MODULE qb-core NAME abi-layout-modes TARGET ${PROJECT_NAME} FLOOR 400
+qb_add_abi_layout_test(MODULE qb-core NAME abi-layout-modes TARGET ${PROJECT_NAME} FLOOR 540
                        HEADERS qb/main.h qb/io.h qb/patterns.h qb/testkit.h qb/json.h
                        INCLUDE_ROOT "${QB_INCLUDE_DIR}" TREES qb EXCLUDE ${_qb_abi_layout_exclude}
-                       SELF_TEST)
+                       NAMESPACES qb nanolog ska uuids SELF_TEST)
 unset(_qb_abi_layout_exclude)

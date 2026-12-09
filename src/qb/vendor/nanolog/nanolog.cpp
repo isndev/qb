@@ -127,7 +127,7 @@ typedef std::tuple<char, uint32_t, uint64_t, int32_t, int64_t, double, NanoLogLi
 char const *
 to_string(LogLevel loglevel) {
     switch (loglevel) {
-        case LogLevel::DEBUG:
+        case log_level_debug: // qb fork (Huly QB-1284): a DEBUG macro of the build rewrites LogLevel::DEBUG
             return "DEBUG";
         case LogLevel::VERBOSE:
             return "VERB";

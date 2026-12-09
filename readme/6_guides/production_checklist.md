@@ -215,7 +215,7 @@ int main() {
 }
 ```
 
-`setLevel` sets the minimum severity recorded; messages below it are dropped. The level enum, lowest to highest, is `DEBUG, VERBOSE, INFO, WARN, CRIT`.
+`setLevel` sets the minimum severity recorded; messages below it are dropped. The level enum, lowest to highest, is `DEBUG, VERBOSE, INFO, WARN, CRIT`. A translation unit that defines `DEBUG` (Xcode's Debug configuration: `DEBUG=1`) cannot write `Level::DEBUG` -- the macro rewrites it --: it names that level `nanolog::log_level_debug`, a `qb::io::log::Level`, as `QB_LOG_DEBUG` and qb's own sources do (3.4, Huly QB-1284).
 
 <!-- src: qb/src/qb/io.h:63 (setLevel), :76-81 (the level enum), :84 (init) -->
 

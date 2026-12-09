@@ -135,21 +135,27 @@ older than 1.10, the entry's last line says the configuration was not held.
 
 `qb-core-test-unit-abi-layout-modes` (Huly QB-1284) holds qb's rule that no build-mode macro changes a layout as a
 compiled fact. It compiles one translation unit of every header of `qb/src/qb` -- the five umbrellas first; not the
-event loop's C headers nor the vendored libraries', which qb's own headers reach all the same; not the headers of a
-capability the build lacks -- with `qb-core`'s own flags, in four modes (`-DNDEBUG`, none, `-D_DEBUG`, `-DDEBUG`), with
-clang's `-Xclang -fdump-record-layouts-complete`, and compares every record's layout between the modes
-(`qb/scripts/check-abi-layout-modes.py`). A record of `qb::` that differs, or that exists in some modes only, fails it,
-and so does a record of another namespace that differs inside one of qb's. Before the headers, a planted fixture -- a
-member, a base, a virtual function, an alignment, two enumerations, a template, a record of one mode, for each macro
--- must come out named exactly, or the entry fails. It fails too under its floor of records compared, when a mode does
-not compile and when an exclusion excludes nothing; `qb-core-test-unit-abi-layout-modes-refusals` runs those refusals
-on planted headers (the script's `--self-test`). The `DEBUG` mode compiles and is compared since 3.4 kept nanolog's
-`LogLevel::DEBUG` out of the macro's reach; `qb-io-test-unit-debug-macro-consumer` holds that compile under every
-compiler, the oracle's own skip included. Under a compiler other than clang with the GNU driver, or without Python 3.9,
-both oracle entries are registered and skip, saying why. `qb_add_abi_layout_test()` (`qb/cmake/qbAbiLayout.cmake`)
-registers them, and a qbm module calls it for its own headers with its own target. What the oracle does not see stays
-with `qb/scripts/check-abi-macro-split.py`: a vtable, which is NOT compared -- clang lays one out only for code
-generation, none under `-fsyntax-only` -- and a template no header instantiates.
+event loop's C headers nor the vendored libraries' headers, which qb's own reach all the same; not the headers of a
+capability the build lacks -- with `qb-core`'s own flags, in five modes (`-DNDEBUG`, none, `-D_DEBUG`, `-DDEBUG`,
+`-D_DEBUG -DDEBUG`), with clang's dump of every record's layout and canonical member types, and a second compile that
+probes every enumeration a record holds for its underlying type (`qb/scripts/check-abi-layout-modes.py`). Every record
+present in every mode whose layout differs fails it, whoever owns it; so does a record of `qb`, `nanolog`, `ska` or
+`uuids` -- qb's call owns the vendored namespaces -- that exists in some modes only, unless it is a template
+specialization that, instantiated in every mode by the same second compile, has one layout in all. A record of another
+namespace that some modes only instantiate, and an enumeration clang names without a spelling, are counted and listed.
+Before the headers, a planted fixture -- for each macro a member, a base, a virtual function, an alignment, an alias and
+an enumeration whose width the next member absorbs, two more enumerations, templates, records of one mode, records of
+another namespace held, not held and instantiated, local classes and a lambda; an alias and an enumeration selected
+through a constant derived from `NDEBUG`; a member under `_DEBUG` and `DEBUG` together -- must come out named exactly,
+or the entry fails. It fails too under its floor of records compared, when a mode does not compile and when an exclusion
+excludes nothing; `qb-core-test-unit-abi-layout-modes-refusals` runs those refusals on planted headers (the script's
+`--self-test`). Several Apple architectures are compared one run each. `qb-io-test-unit-debug-macro-consumer` holds the
+`DEBUG` mode's compile under every compiler, the oracle's own skip included, and builds qb-io's own unit with `DEBUG=1`
+beside it. Under a compiler that is not clang or that targets the Microsoft ABI, or without Python 3.9, both oracle
+entries are registered and skip, saying why. `qb_add_abi_layout_test()` (`qb/cmake/qbAbiLayout.cmake`) registers them,
+and a qbm module calls it for its own headers with its own target. What the oracle does not see stays with
+`qb/scripts/check-abi-macro-split.py`: a vtable, which is NOT compared -- clang lays one out only for code generation,
+none under `-fsyntax-only` -- and a template no header instantiates.
 
 ### Running under sanitizers
 

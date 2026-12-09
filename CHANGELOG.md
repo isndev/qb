@@ -521,33 +521,41 @@ policy.
 - **`qb-core-test-unit-abi-layout-modes`: the compiler, not a reader of the text, is the authority on qb's build-mode
   ABI rule (Huly QB-1284).** `scripts/check-abi-macro-split.py` reads the headers' text, and five review rounds each
   found shapes it reads wrongly. `scripts/check-abi-layout-modes.py` compiles ONE translation unit of qb's headers --
-  every header of `src/qb`, the five umbrellas first, less the event loop's C headers, the vendored libraries' and those
-  of a capability the build lacks -- with `qb-core`'s own flags, read from CMake when the build is generated, in four
-  modes, `-DNDEBUG`, none, `-D_DEBUG` and `-DDEBUG`, with clang's `-Xclang -fdump-record-layouts-complete`, and compares
-  the layouts between the modes record by record. A record of `qb::` that differs or exists in some modes only fails it,
-  and so do a record instantiated with qb's types that differs and a record of another namespace that differs inside one
-  of qb's (named with its holder). Before the headers, a planted fixture -- for each of the three macros a member, a
-  base, a virtual function, an alignment, an enumeration's underlying type and one widened by an enumerator, a template,
-  a record of one mode, a record of another namespace held by one of the fixture's and one instantiated with its type --
-  must come out named exactly, each in its macro's mode alone, and twins whose conditional changes no layout must not; a
-  run under its floor of records compared, with a mode that does not compile or with an exclusion that excludes nothing
-  fails, said, and `qb-core-test-unit-abi-layout-modes-refusals` (the script's `--self-test`) holds those refusals, and
-  the control's failure under a compiler blind to the macros, on planted headers. Measured on macOS arm64 with the
-  script this entry ships: 156 headers in four modes; with AppleClang 21 (Release), 18 635 records compared in each
-  mode, 528 of them of `qb::`, none differs -- 15 standard-library traits that the modes without `NDEBUG` alone
-  instantiate (assert's machinery) are counted, not reported --, the entry in 6.70 s on a host at a load of about 20,
-  its four modes 4.7 to 4.9 s each at once; with clang 22, 18 151 records, 528 of `qb::`, none differs, in 9.41 s; with
-  SSL, compression and QUIC off (AppleClang 21, Debug), 148 headers and 499 records of `qb::`, none differs. Planted in
-  qb's own headers, a member under `_DEBUG` in `transport::udp` -- a header the five umbrellas do not reach -- and an
-  array bound on `debug`, the constant qb/io.h derives from `NDEBUG`, named without its namespace in `async::listener`
-  -- which the text reader passes -- are each named. Its first runs found that the `DEBUG` mode did not compile at all
-  (Fixed, below). The vendored libraries' records are compared too, and one that differs is a finding where a record of
-  qb's holds it. A vtable is NOT compared: clang lays one out only for code generation -- none under `-fsyntax-only`;
-  for the five umbrella headers, 128 vtables under `-emit-llvm -femit-all-decls`, not every one, in 2.7 times the time
-  --, so a virtual function added under a conditional to a class that already has a vtable stays the text reader's (its
-  rule 5), as does a template no header instantiates. `qb_add_abi_layout_test()` (`cmake/qbAbiLayout.cmake`) registers
-  the entries, which skip, saying why, under a compiler that is not clang with the GNU driver or without Python 3.9, and
-  is the hook a qbm module calls for its own headers with its own target.
+  every header of `src/qb`, the five umbrellas first, less the event loop's C headers, the vendored libraries' headers
+  (their records are reached through qb's own) and those of a capability the build lacks -- with `qb-core`'s own flags,
+  read from CMake when the build is generated, in five modes, `-DNDEBUG`, none, `-D_DEBUG`, `-DDEBUG` and
+  `-D_DEBUG -DDEBUG`, with clang's `-Xclang -fdump-record-layouts-complete -Xclang -fdump-record-layouts-canonical`, and
+  compares the layouts between the modes record by record: a member's canonical type (an alias counts for the type it
+  names), and, through a second compile that probes every enumeration a record holds, that enumeration's underlying
+  type, size and alignment -- a width the next member's alignment absorbs, which a layout alone does not show, is seen.
+  Every record present in every mode whose layout differs fails it, whoever owns it: qb's, the vendored `uuids` (the
+  public `qb::uuid`), `nanolog` (`NanoLogLine`, built in the consumer by `QB_LOG_*`) and `ska`, the standard library's,
+  a local class or a lambda's closure; so does a record of `qb`, `nanolog`, `ska` or `uuids` that some modes only
+  declare, unless it is a template specialization that the second compile instantiates in every mode with one layout (an
+  `assert`'s `sizeof` instantiates one in some modes only). Counted and listed, not compared: a record of another
+  namespace that some modes only instantiate (15 standard-library traits of assert's machinery on qb's tree) and an
+  enumeration clang names without a spelling (1 of the standard library's). Several Apple architectures are compared one
+  run each: the driver read the translation unit from stdin for the first one only. Before the headers, a planted
+  fixture must come out named exactly, each record in the modes its conditional selects: for each of the three macros a
+  member, a base, a virtual function, an alignment, an alias and an enumeration whose width the next member absorbs, an
+  enumeration's underlying type and one widened by an enumerator, a template, a record and a template specialization of
+  one mode, records of another namespace held as a member, as a base, by nothing and instantiated with a fixture type, a
+  local class, two local classes of one name and a lambda's capture; an alias and an enumeration selected through a
+  constant derived from `NDEBUG`, as `qb::debug` is; and a member under `_DEBUG` and `DEBUG` together -- and the twins
+  must not be named. A run under its floor, with a mode that does not compile or with an exclusion that excludes nothing
+  fails, said, and `qb-core-test-unit-abi-layout-modes-refusals` (the script's `--self-test`) holds those refusals, an
+  enumeration it cannot name, the control's failure under a compiler blind to the macros and, on macOS, two
+  architectures, on planted headers. Measured on macOS arm64 with the script this entry ships: 156 headers in five
+  modes, 18 677 records compared, 600 of `qb`, `nanolog`, `ska` and `uuids`, 42 enumerations probed, none differs, with
+  AppleClang 21 (Release); 18 193 and 600 with clang 22; 148 headers and 571 with SSL, compression and QUIC off (Debug)
+  -- the floor is 540, 571 less 5 %. A vtable is NOT compared: clang lays one out only for code generation -- none under
+  `-fsyntax-only`; for the five umbrella headers, 128 vtables under `-emit-llvm -femit-all-decls`, not every one, in 2.7
+  times the time --, so a virtual function added under a conditional to a class that already has one stays the text
+  reader's (its rule 5), as do a template no header instantiates and the GCC and MSVC builds, where both entries skip,
+  saying why -- by the ABI: clang-cl and clang++ on an MSVC target skip too. `qb_add_abi_layout_test()`
+  (`cmake/qbAbiLayout.cmake`) registers the entries and is the hook a qbm module calls for its own headers with its own
+  target; it carries the configuration's `CMAKE_CXX_FLAGS_<CONFIG>` and writes the standard as CMake does. Its first
+  runs found that the `DEBUG` mode did not compile at all (Fixed, below).
 
 - **`qb_add_build_contract()` (`cmake/qbBuildContract.cmake`): a compile-time refusal held by a ctest entry (Huly
   QB-1248).** The entry builds, on demand, a unit that must not compile, and passes when the build fails with one
@@ -1186,17 +1194,20 @@ policy.
 
 ### Fixed
 
-- **A translation unit that defines `DEBUG` compiles qb's headers (Huly QB-1284).** A Debug build often defines `DEBUG`
-  -- Xcode's Debug configuration defines `DEBUG=1` --, and the macro rewrote nanolog's `LogLevel::DEBUG` and every
-  `QB_LOG_DEBUG` that named it, as in 3.3.0: `#define DEBUG 1` then `#include <qb/io.h>` did not compile
-  (`expected identifier` at the enumeration, measured with AppleClang 21, clang 22 and GCC 16), nor did a header that
-  expands `QB_LOG_DEBUG` (`qb/io/async/tcp/connector.h`). nanolog.h declares its levels between
-  `#pragma push_macro("DEBUG")` and `#undef DEBUG`, and `#pragma pop_macro("DEBUG")`, so the consumer's macro is its own
-  again past the header, and `QB_LOG_DEBUG` names the level through `nanolog::log_level_debug`, a constant no macro
-  spells -- the name for a log macro of one's own where `DEBUG` may be defined; a consumer's `qb::io::log::Level::DEBUG`
-  is its own code. The layout oracle, `qb-core-test-unit-abi-layout-modes`, compares that mode now (none differs), and
-  `qb-io-test-unit-debug-macro-consumer` defines `DEBUG` before `<qb/io.h>`, expands `QB_LOG_DEBUG` and asserts that the
-  macro is still `1` past qb's headers, under every compiler; neither compiled before the fix.
+- **A translation unit that defines `DEBUG` compiles qb's headers, and qb builds where `DEBUG` is defined (Huly
+  QB-1284).** A Debug build often defines `DEBUG` -- Xcode's Debug configuration defines `DEBUG=1` --, and the macro
+  rewrote nanolog's `LogLevel::DEBUG` and every `QB_LOG_DEBUG` that named it, as in 3.3.0: `#define DEBUG 1` then
+  `#include <qb/io.h>` did not compile (`expected identifier` at the enumeration, measured with AppleClang 21, clang 22
+  and GCC 16), nor did a header that expands `QB_LOG_DEBUG` (`qb/io/async/tcp/connector.h`), nor qb-io's own unit
+  `io.cpp` for a parent that embeds qb with `DEBUG` defined at directory scope (`nanolog.cpp`'s `to_string` and
+  `logger.cpp`'s load-time level). nanolog.h declares its levels between `#pragma push_macro("DEBUG")` and
+  `#undef DEBUG`, and `#pragma pop_macro("DEBUG")`, so the consumer's macro is its own again past the header, and
+  `QB_LOG_DEBUG`, `nanolog.cpp` and `logger.cpp` name the level through `nanolog::log_level_debug`, a constant no macro
+  spells -- the spelling for a translation unit that defines `DEBUG` (`readme/6_guides/production_checklist.md`), a
+  `qb::io::log::Level`. The layout oracle compares that mode now (none differs); `qb-io-test-unit-debug-macro-consumer`
+  defines `DEBUG` before `<qb/io.h>`, expands `QB_LOG_DEBUG` and asserts that the macro is still `1` past qb's headers,
+  under every compiler, and its build compiles `io.cpp` with qb-io's own flags and `DEBUG=1` beside it; none of them
+  compiled before the fix.
 
 - **What concerns one datagram no longer ends a UDP object, and a datagram is read whole or dropped, never truncated
   (Huly QB-1284).** A UDP object -- `udp::server`, `udp::client`, any component on `transport::udp` -- serves every peer
