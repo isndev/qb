@@ -4426,27 +4426,28 @@ policy.
   times", no keyring named: the hosted ubuntu-24.04, measured): its entries are read as apt reads them, byte by byte
   whatever the caller's locale (the awk models run under `LC_ALL=C`: macOS's awk under a UTF-8 `LC_CTYPE`, which Python
   sets for its children, stopped the step on `deb http://ok.invalid/ x/<U+3000> main` with "towc: multibyte conversion
-  failure", exit 2: measured) -- the files of `sources.list.d` whose names apt reads (ASCII letters, digits, `_`, `-`,
-  `:` and `.`), a stanza disabled by any non-empty `Enabled:` value apt's StringToBool reads as false (`no`, `false`,
-  `off`, `0`, `0b0`, `disable`, `without`: measured; an empty one keeps it), a one-line entry's words decoded as apt
-  decodes them (`%XX`, and `"` dropped: `https://apt.llvm.org/%6Eoble/` and `[tru%73ted=yes]` are the source and
-  `trusted=yes` to apt; a `%00` kept as a NUL in the word, which goes on: `[tru%00sted=yes]` is an option apt does not
-  know, `[trusted=yes%00x]` is `trusted=yes`; measured on apt 3.0.3; a word that decodes to a line feed, or to any octet
-  below `!`, stays one field of the script's own lines, where a decoded line feed once split a refused line in two and
-  read the second as an entry of the host), a one-line file apt refuses whole -- at the first line it refuses: a type it
-  does not know or a type alone, an option it refuses, no URI, no suite, a URI with no `:`, no component, a component
-  after a flat suite, each measured -- holding no entry the script reads, an error at once naming the file, that line
-  and apt's words when it names no host (neither apt-get nor apt-cache reads the host's sources until it is mended:
-  before, a warning, then the general update's three generic attempts ending on "The list of sources could not be read")
-  --; an entry of the suite, in a spelling of its URI or of its suite the script reads -- one apt keys as another source
-  and whose index it requests at the URI, `dists/` and the suite joined, as written, which a server that normalises the
-  path serves as the suite's (`//<codename>/`, `/<codename>/./`, a deb822 `%XX`, a path split across the URI and the
-  suite such as `https://apt.llvm.org/ ../<codename>/dists/<suite>`: measured on apt 3.0.3) included, and a flat one
-  whose joined Release URL is the source's own (`https://apt.llvm.org/ <codename>/dists/<suite>/`), whose notice says it
-  may be the source to apt or another, which was not measured --, that the host trusts unverified (`trusted=yes`,
-  `Trusted: yes`: with no lists of the suite there apt takes its index unverified -- with them it keeps the old index
-  against a re-signed one and refuses an unsigned Release --, and it refuses the script's entry beside it, "Conflicting
-  values set for option Trusted", measured), that weakens its verification (`allow-insecure`, `allow-weak`,
+  failure", exit 2: measured; a file the reader fails on refuses the step by name) -- the files of `sources.list.d`
+  whose names apt reads (ASCII letters, digits, `_`, `-`, `:` and `.`), a stanza disabled by any non-empty `Enabled:`
+  value apt's StringToBool reads as false (`no`, `false`, `off`, `0`, `0b0`, `disable`, `without`: measured; an empty
+  one keeps it), a one-line entry's words decoded as apt decodes them (`%XX`, and `"` dropped:
+  `https://apt.llvm.org/%6Eoble/` and `[tru%73ted=yes]` are the source and `trusted=yes` to apt; a `%00` kept as a NUL
+  in the word, which goes on: `[tru%00sted=yes]` is an option apt does not know, `[trusted=yes%00x]` is `trusted=yes`;
+  measured on apt 3.0.3; a word that decodes to a line feed, or to any octet below `!`, stays one field of the script's
+  own lines, where a decoded line feed once split a refused line in two and read the second as an entry of the host), a
+  one-line file apt refuses whole -- at the first line it refuses: a type it does not know or a type alone, an option it
+  refuses, no URI, no suite, a URI with no `:`, no component, a component after a flat suite, each measured -- holding
+  no entry the script reads, an error at once naming the file, that line and apt's words when it names no host (neither
+  apt-get nor apt-cache reads the host's sources until it is mended: before, a warning, then the general update's three
+  generic attempts ending on "The list of sources could not be read") --; an entry of the suite, in a spelling of its
+  URI or of its suite the script reads -- one apt keys as another source and whose index it requests at the URI,
+  `dists/` and the suite joined, as written, which a server that normalises the path serves as the suite's
+  (`//<codename>/`, `/<codename>/./`, a deb822 `%XX`, a path split across the URI and the suite such as
+  `https://apt.llvm.org/ ../<codename>/dists/<suite>`: measured on apt 3.0.3) included, and a flat one whose joined
+  Release URL is the source's own (`https://apt.llvm.org/ <codename>/dists/<suite>/`), whose notice says it may be the
+  source to apt or another, which was not measured --, that the host trusts unverified (`trusted=yes`, `Trusted: yes`:
+  with no lists of the suite there apt takes its index unverified -- with them it keeps the old index against a
+  re-signed one and refuses an unsigned Release --, and it refuses the script's entry beside it, "Conflicting values set
+  for option Trusted", measured), that weakens its verification (`allow-insecure`, `allow-weak`,
   `allow-downgrade-to-insecure`, either form -- apt 2.8.4 reads the one-line options and none of the deb822 fields,
   measured; the fields are refused all the same, the message saying so: an apt that reads them would take what the pin
   refuses), or, of the source, whose `Signed-By` is not one keyring path or an inline key (a fingerprint, a list) is

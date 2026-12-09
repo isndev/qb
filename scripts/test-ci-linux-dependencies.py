@@ -9,13 +9,13 @@ the profile, dropped when the step writes the source anew, dropped, said, when i
 reused a host's entry of that source (a second entry of the source beside it) -- whatever fails after --, put back on
 every other path. A host that lists the source -- an entry of the suite whose URI apt keys as the script's: http:// and
 https://, `:` and `:0` one source, a host in capitals, a port, `//<codename>/` another --
-is read BEFORE the general update reads it: its entries parsed as apt reads them, byte by byte (the file names apt reads,
-a one-line entry's words decoded -- a %00 kept, every octet below 0x21 one field of the script's lines --, a stanza with
-a non-empty `Enabled:` false in any of StringToBool's words, a one-line file apt refuses whole holding no entry: an
-error at once, before any network, when the line apt refuses it at names no host), the line naming the host that apt
-refuses a one-line file at (the whole file), an entry of the suite in a spelling the script reads -- the path apt
-requests, the URI, dists/ and the suite joined (a path split across the two too; a flat one joined to the source's own
-URL named as not measured) -- trusted unverified, weakening its verification (allow-insecure, allow-weak,
+is read BEFORE the general update reads it: its entries parsed as apt reads them, byte by byte (the file names apt
+reads, a one-line entry's words decoded -- a %00 kept, every octet below 0x21 one field of the script's lines --, a
+stanza with a non-empty `Enabled:` false in any of StringToBool's words, a one-line file apt refuses whole holding no
+entry: an error at once, before any network, when the line apt refuses it at names no host), the line naming the host
+that apt refuses a one-line file at (the whole file), an entry of the suite in a spelling the script reads -- the path
+apt requests, the URI, dists/ and the suite joined (a path split across the two too; a flat one joined to the source's
+own URL named as not measured) -- trusted unverified, weakening its verification (allow-insecure, allow-weak,
 allow-downgrade-to-insecure), or, of the source, whose Signed-By is not one path or an inline key, refused by name, and
 so is an entry of any suite whose URI holds the host's name in a spelling the script does not read (the host in
 brackets, no `//`, a `/` in the user part); a trusted=no
@@ -32,32 +32,32 @@ other failure are asked again, three fetches at most, apt's line its status (a 5
 under way, "not valid yet", a 429, nothing answering, apt's lock, a time-out). Each package is installed only when its
 candidate is the suite's of the source. The general update is asked three times at most, 15 s then 30 s apart, apt's
 last line in each warning and in its error.
-This runs the real script with the real gpg; apt-get and apt-cache (one Python stub, APT below), wget, sudo,
-lsb_release and sleep are stubbed first on PATH, and the apt directory is a temporary one (QB_CI_APT_ETC): nothing is
-fetched, installed or written outside it, and its directories and files take a host's modes (0755, 0644) whatever the
-umask. The stub reads the host's sources as apt 2.8.4 does, from apt's behaviour measured on the hosted ubuntu-24.04
-(QB-1283 round 61, qb run 47636627390; round 62, qb run 47672926654) and apt 3.0.3 on this project's Debian (round
-64's labs), never from the installer's parser -- sources.list, then the files of sources.list.d apt reads (ASCII
-letters, digits, `_`, `-`, `:` and `.`, no leading dot, `.list` or `.sources`) in one name order; a one-line entry cut
-at its first `#` outside an option's brackets, its words read by ParseQuoteWord (%XX decoded, `"` dropped, a %00 kept
-as a NUL, the word going on: round 65's lab), its options refused as apt refuses them -- unparsable, too short, not
-assignment, no key, no value: its whole file --, and so are a type apt does not know, no URI, no suite, a URI with no
-`:`, no component, and a component after a flat suite (a file apt refuses refuses the list of sources; a restricted
-update, which reads its own list alone, copies none of its entries); a value with a NUL read by StringToBool to the
-NUL; a deb822
-stanza's values as written, the stanza disabled by a non-empty `Enabled:` apt's StringToBool reads as false (no, false,
-off, 0, disable, without, any case; 00, +0, 0x0, 0b0; the empty value is false to StringToBool, the empty `Enabled:`
-enabled); a Signed-By a path, a list of paths and fingerprints, or an inline key, wherever its value stands; a source
-keyed as apt keys it (URItoFileName: the access method and any user dropped, the port as atoi reads it -- http:// and
-https:// one source); Signed-By merged over a source's deb and deb-src entries as apt 2.8.4 merges it (state apt2: an
-entry with no signed-by read after one with it refused) or apt 3.0 (kept); the source's trusted option merged as apt
-does (two entries that differ refused, in either order; an empty deb822 `Trusted:` a value, false), a source trusted unverified, or allow-insecure, taking an index that
-does not verify; a keyring verifies only when apt's verifier, which runs as _apt, can read it (the file readable by
-others, every directory above it searchable) and it holds the pin; apt-cache, run as the caller, refusing a sources
-file others cannot read; an entry with no signed-by is verified by the global keys
-(trusted.gpg, trusted.gpg.d) -- and refuses nothing the script asks of it but records a violation for a restricted
-update whose list is neither the host's entries of the source nor one entry signed-by the script's keyring (or the
-keyring of the host's deb-src entry), names trusted=, or lacks Dir::Etc::sourceparts=- or APT::Get::List-Cleanup=0.
+This runs the real script with the real gpg; apt-get and apt-cache (one Python stub, APT below), wget, sudo, lsb_release
+and sleep are stubbed first on PATH (and awk, the system's but for a file named awk-fails.*), and the apt directory is a
+temporary one (QB_CI_APT_ETC): nothing is fetched, installed or written outside it, and its directories and files take a
+host's modes (0755, 0644) whatever the umask. The stub reads the host's sources as apt 2.8.4 does, from apt's behaviour
+measured on the hosted ubuntu-24.04 (QB-1283 round 61, qb run 47636627390; round 62, qb run 47672926654) and apt 3.0.3
+on this project's Debian (round 64's labs), never from the installer's parser -- sources.list, then the files of
+sources.list.d apt reads (ASCII letters, digits, `_`, `-`, `:` and `.`, no leading dot, `.list` or `.sources`) in one
+name order; a one-line entry cut at its first `#` outside an option's brackets, its words read by ParseQuoteWord (%XX
+decoded, `"` dropped, a %00 kept as a NUL, the word going on: round 65's lab), its options refused as apt refuses them
+-- unparsable, too short, not assignment, no key, no value: its whole file --, and so are a type apt does not know, no
+URI, no suite, a URI with no `:`, no component, and a component after a flat suite (a file apt refuses refuses the list
+of sources; a restricted update, which reads its own list alone, copies none of its entries); a value with a NUL read by
+StringToBool to the NUL; a deb822 stanza's values as written, the stanza disabled by a non-empty `Enabled:` apt's
+StringToBool reads as false (no, false, off, 0, disable, without, any case; 00, +0, 0x0, 0b0; the empty value is false
+to StringToBool, the empty `Enabled:` enabled); a Signed-By a path, a list of paths and fingerprints, or an inline key,
+wherever its value stands; a source keyed as apt keys it (URItoFileName: the access method and any user dropped, the
+port as atoi reads it -- http:// and https:// one source); Signed-By merged over a source's deb and deb-src entries as
+apt 2.8.4 merges it (state apt2: an entry with no signed-by read after one with it refused) or apt 3.0 (kept); the
+source's trusted option merged as apt does (two entries that differ refused, in either order; an empty deb822 `Trusted:`
+a value, false), a source trusted unverified, or allow-insecure, taking an index that does not verify; a keyring
+verifies only when apt's verifier, which runs as _apt, can read it (the file readable by others, every directory above
+it searchable) and it holds the pin; apt-cache, run as the caller, refusing a sources file others cannot read; an entry
+with no signed-by is verified by the global keys (trusted.gpg, trusted.gpg.d) -- and refuses nothing the script asks of
+it but records a violation for a restricted update whose list is neither the host's entries of the source nor one entry
+signed-by the script's keyring (or the keyring of the host's deb-src entry), names trusted=, or lacks
+Dir::Etc::sourceparts=- or APT::Get::List-Cleanup=0.
 Each case asserts the exit, the messages, the requests (the restricted updates of the source, and the general
 updates that read it), the pauses asked, the files written, that the host's own files kept their bytes, that the
 stub recorded no violation, and a failing one that no LLVM package was installed. The stubs print what apt printed
@@ -713,8 +713,12 @@ STUBS = {
     "wget": '#!/usr/bin/env bash\necho "wget $*" >> "$STUB_STATE/wget"\necho "wget: (stub) no network" >&2\nexit 4\n',
     "lsb_release": ('#!/usr/bin/env bash\n. /etc/os-release\n'
                     'case "$1" in -cs) echo "${UBUNTU_CODENAME:-$VERSION_CODENAME}" ;; *) echo "$NAME" ;; esac\n'),
+    # the system's awk, but for a host file named awk-fails.list or awk-fails.sources: one the reader fails on (exit 2)
+    "awk": ('#!/usr/bin/env bash\nfor a; do case "$a" in */awk-fails.list | */awk-fails.sources) '
+            'echo "awk: (stub) cannot read $a" >&2; exit 2 ;; esac; done\nexec "$STUB_AWK" "$@"\n'),
 }
 GPG = shutil.which("gpg") or "gpg"
+AWK = shutil.which("awk") or "/usr/bin/awk"
 
 
 def codename() -> str:
@@ -830,7 +834,7 @@ def run(script: Path, setup: Optional[Callable[[Path, Path], None]] = None, args
         code = codename()
         env = dict(os.environ, PATH=path, QB_CI_APT_ETC=str(etc), STUB_STATE=str(state), STUB_VERSION=VERSION,
                    LLVM_VERSION=VERSION, GITHUB_ENV=str(tmp / "github-env"), STUB_PIN=pin, STUB_GPG=GPG,
-                   STUB_SYSBIN=str(tmp / "sysbin"), STUB_URI=f"https://apt.llvm.org/{code}",
+                   STUB_SYSBIN=str(tmp / "sysbin"), STUB_AWK=AWK, STUB_URI=f"https://apt.llvm.org/{code}",
                    STUB_SUITE=f"llvm-toolchain-{code}-{VERSION}")
         # apt's words are read in the C locale the script asks for, and in no other: the stubs answer in French
         # unless LC_ALL is C, so a call that does not ask for it reads words the script does not match
@@ -1731,6 +1735,16 @@ def main() -> int:
                            rf"source's own Release URL once joined \(https://apt\.llvm\.org/{code}/dists/{suite}/\), in "
                            r"another spelling -- whether apt reads it as this script's source or as another is not measured"],
                  never=[r"^::error::", r"^::warning::", r"another source to apt \(its host"]))
+    # a host file this script's reader fails on (round 66: a caller's `||` turned `set -e` off inside the reading, and the
+    # awk's failure on such a file left its entries unread -- an entry trusted=yes there passed): refused by name before
+    # any network, never taken for a file of no entry
+    for name, text in (("awk-fails.list", f"deb [trusted=yes] {uri} {suite} main\n"),
+                       ("awk-fails.sources", f"Types: deb\nURIs: {uri}\nSuites: {suite}\nComponents: main\nTrusted: yes\n")):
+        check(f"a host file this script's reader fails on ({name}: the awk stubbed to exit 2), an entry of the source "
+              f"trusted=yes in it: refused by name before any network -- never read as a file of no entry",
+              run(script, write(name, text)),
+              **dict(told_before, says=[rf"^::error::.*/{re.escape(name)}: this script could not read it \(awk exit 2\)"],
+                     never=[r"trusts the source unverified"]))
     # the awk read byte by byte whatever the caller's locale (review 64-B i7): a suite whose last bytes are a wide space
     # in UTF-8 is no flat suite to apt -- an entry, read on
     check("POSITIVE CONTROL: an entry `deb http://ok.invalid/ x/<U+3000> main` (no flat suite to apt, bytes after its /): "
