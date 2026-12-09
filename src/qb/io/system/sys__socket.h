@@ -1408,7 +1408,7 @@ public:
     QB__DECL int shutdown(int how = QB_SD_BOTH) const;
 
     /**
-     * @brief close, a shutdown (`shut_how`) first -- every holder of a shared descriptor meets it; QB_SD_NONE: none
+     * @brief close, a shutdown (`shut_how`) first -- on Linux every holder of a shared descriptor meets it; QB_SD_NONE: none
      * @params:
      *        shut_how: [QB_SD_SEND] or [QB_SD_RECEIVE] or [QB_SD_BOTH] or [QB_SD_NONE]
      *
