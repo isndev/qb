@@ -1100,26 +1100,28 @@ policy.
   `EINVAL` there (a size answers `EMSGSIZE`, a full peer `ENOBUFS`, the socket's own shutdown `EPIPE`, a peer gone
   `ECONNRESET` then `EDESTADDRREQ`): the object ends, as Linux's `EPIPE` ends it. macOS also stops reporting such a
   socket writable (measured: poll, select and kqueue), so a datagram with no destination waits, never written, until the
-  object's next read writes it (3.3 the same). A client whose connected AF_UNIX server exited ends, told at its next
-  send. On Linux a socket adopted connected to an AF_UNIX peer (`udp::socket(io::socket &&)` and its assignment,
-  `getpeername()` read once there) sends a datagram named to that peer UNNAMED, through the association, compared in
-  memory -- no system call more a send; a peer gone answers there `ECONNREFUSED`, never a transient report on such a
-  socket, and the object ends at that send, as 3.3.0 did (measured, Linux 7.0); a socket opened again (`init()`) knows
-  no peer. Sent by name -- a client that read its server's answer names it --, each send was dropped for ever
-  (`ECONNREFUSED`, `ENOENT` once the path was unlinked), and a server bound at the path again received what the client
-  sent while the kernel refused its answers (`EPERM`, the client still connected to the one that exited), the client
-  told nothing; and a server alive whose path was unlinked is still reached. A socket connected behind the object, its
-  peer unknown to it, ends at the `ENOTCONN` that follows the first `ECONNREFUSED` of a send with no destination
-  (measured), the socket told by its descriptor and its cookie (`SO_COOKIE`): another socket the object is given under
-  the same number answers `ENOTCONN` there for a reply target never set, one datagram's. macOS answers `ECONNRESET`
-  (measured), which ends it. qb never shuts down a datagram socket it KEEPS -- an object that ended itself keeps its
-  socket as it is (the entry on a datagram object that ended itself) --, but closing any socket shuts it down first, as
-  in 3.3.0: `qb::io::socket::close()` and its destructor, the transport's `close()`, and `udp::socket::disconnect()`,
-  which shuts the socket down both ways and leaves it open, as in 3.3.0 -- whose text said it removed the association
-  and closed the socket; it now says what it does. A documented limit: the shutdown reaches every holder of a shared
-  descriptor (`dup()`, `fork()`, SCM_RIGHTS, a socket-activation manager), whose sends it refuses, and on Linux a
-  listener stops listening for all of them while the shutdown is what wakes a thread blocked in `accept()` (read; said
-  where `tcp::listener` is documented); `close(QB_SD_NONE)` closes without it. And an `async::io<>` object serves a
+  object's next read writes it (3.3 the same). A connected AF_UNIX datagram object whose peer is gone ends at its next
+  send to that peer, named or not; a new socket bound at the path is not the peer. On Linux a socket adopted connected
+  to an AF_UNIX peer (`udp::socket(io::socket &&)` and its assignment, `getpeername()` read once there) sends a datagram
+  named to that peer UNNAMED, through the association, compared in memory -- no system call more a send; a peer gone
+  answers there `ECONNREFUSED`, never a transient report on such a socket, and the object ends at that send, as 3.3.0
+  did (measured, Linux 7.0); a socket opened again (`init()`) knows no peer. Sent by name -- a client that read its
+  server's answer names it --, each send was dropped for ever (`ECONNREFUSED`, `ENOENT` once the path was unlinked), and
+  a server bound at the path again received what the client sent while the kernel refused its answers (`EPERM`, the
+  client still connected to the one that exited), the client told nothing -- and a datagram named to a peer that
+  restarted, the new socket's queue full, was dropped and the socket sent by name from there; and a server alive whose
+  path was unlinked is still reached. A socket connected behind the object, its peer unknown to it, ends at the
+  `ENOTCONN` that follows the first `ECONNREFUSED` of a send with no destination (measured), the socket told by its
+  descriptor and its cookie (`SO_COOKIE`): another socket the object is given under the same number answers `ENOTCONN`
+  there for a reply target never set, one datagram's. macOS answers `ECONNRESET` (measured), which ends it. qb never
+  shuts down a datagram socket it KEEPS -- an object that ended itself keeps its socket as it is (the entry on a
+  datagram object that ended itself) --, but closing any socket shuts it down first, as in 3.3.0:
+  `qb::io::socket::close()` and its destructor, the transport's `close()`, and `udp::socket::disconnect()`, which shuts
+  the socket down both ways and leaves it open, as in 3.3.0 -- whose text said it removed the association and closed the
+  socket; it now says what it does. A documented limit: the shutdown reaches every holder of a shared descriptor
+  (`dup()`, `fork()`, SCM_RIGHTS, a socket-activation manager), whose sends it refuses, and on Linux a listener stops
+  listening for all of them while the shutdown is what wakes a thread blocked in `accept()` (read; said where
+  `tcp::listener` is documented); `close(QB_SD_NONE)` closes without it. And an `async::io<>` object serves a
   writability its event carries when its read would block -- not for a TLS read that must write first, which waits for
   writability to read, nor after a read that fails, which ends the object --: a socket the application shut for
   receiving (Linux, every backend: readable for good, its read answering `EAGAIN`, measured on Linux 7.0) or for sending
@@ -1154,6 +1156,8 @@ policy.
   Linux at the sixth pass, by reading), `ASocketOpenedAgainForgetsThePeerOfTheOneBefore` (a pin on macOS),
   `AnObjectWhosePairShutItsReceivingSideEnds` and `AnObjectWhosePairShutItsReceivingSideEndsAtItsAnswer` (red on macOS
   before), `AClientConnectedToAnAfUnixServerThatExitedEnds` (Linux: at its first send now; macOS ended before),
+  `ADatagramNamedToAPeerThatRestartedEndsTheObjectNeverWaitedFor` (Linux; review 6 m1's case, which dropped it),
+  `AConnectedAfUnixObjectGoesOnWhenADestinationItNamedIsGone` (only the peer's own refusal ends the object),
   `ASocketGivenUnderTheSameNumberIsNotTheOneWhosePeerExited` (Linux; red with the number alone, by reading),
   `ClosingASocketShutsItDownForEveryHolderOfItsDescriptorButWithQbSdNone` (the limit pinned, and its way around),
   `AnObjectWhoseSocketTheApplicationShutForReceivingStillSends` (Linux; red before by reading),
@@ -1450,11 +1454,11 @@ policy.
   transport's append, the cut and `watch_writability()` called out of line; clang-cl inlines the construction with its
   operand and calls the end out of line, for both bases. The end by unwinding, and the writability asked for what an
   expression's beginning completed, are out of line everywhere.
-  169 cases pin it in the datagram source -- 162 run on Linux and 114 on Windows, by count, 131 on macOS, measured
+  170 cases pin it in the datagram source -- 163 run on Linux and 114 on Windows, by count, 132 on macOS, measured
   (`--gtest_list_tests` of each part's binary, a Debug and a Release build alike), nine of them death tests in a build
   without NDEBUG; those that built one datagram across several statements changed deliberately (two statements are two
   datagrams) --, in THREE binaries of that one source, a part of its cases each (`datagram-own-errors`,
-  `datagram-expression`, `datagram-loop`: 97, 40 and 25 on Linux, 67, 40 and 24 on macOS, 50, 40 and 24 on Windows):
+  `datagram-expression`, `datagram-loop`: 98, 40 and 25 on Linux, 68, 40 and 24 on macOS, 50, 40 and 24 on Windows):
   the cases wait on purpose, and one binary ran them in about a minute, half the system tier's
   timeout; five in `datagram-spellings`, a build witness -- every spelling of `publish` the texts give, written in
   the members of a `udp::server`, of a `udp::client` and of an application's own class, a text and its protocol's end
