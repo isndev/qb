@@ -509,7 +509,11 @@ jobs:
       - uses: actions/checkout@v6
 
       - name: Check the Linux dependency installer
-        run: python3 scripts/test-ci-linux-dependencies.py
+        run: |
+          # PROBE (not for merge; QB-1283 round 66, I4): which awk and which locale this job's installer runs under
+          echo "awk: $(readlink -f "$(command -v awk)") -- $( (awk -W version 2>&1 || awk --version 2>&1) | head -n 1)"
+          locale
+          python3 scripts/test-ci-linux-dependencies.py
 
       # PROBE (not for merge; QB-1283 round 66, I5): how this image's apt keys a flat entry whose joined Release URL is
       # the source's own -- the same source as `https://apt.llvm.org/<codename>/ <suite> main`, or another. No root, no

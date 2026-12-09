@@ -363,7 +363,7 @@ trap llvm_cleanup EXIT
 # (LLVM_AWK_LINE's spelling `=` or `~`)
 llvm_list_of_source() {
   [[ -n "${LLVM_URI}" && -n "${LLVM_SUITE}" ]] || return 1
-  LC_ALL=C awk -v uri="${LLVM_URI}" -v suite="${LLVM_SUITE}" -v host="${LLVM_APT_HOST}" -v path="/${LLVM_URI#*://*/}" \
+  awk -v uri="${LLVM_URI}" -v suite="${LLVM_SUITE}" -v host="${LLVM_APT_HOST}" -v path="/${LLVM_URI#*://*/}" \
     "${LLVM_AWK_BOOL}${LLVM_AWK_LINE}" "$1" | awk '$5 == "=" || $5 ~ /^~/ { found = 1 } END { exit found ? 0 : 1 }'
 }
 
@@ -499,7 +499,7 @@ llvm_fetch_index() {
     echo "::error::apt-cache policy cannot read the sources -- $(grep -m1 -E '^E: ' <<< "${policy}" || true)" >&2
     return 2
   fi
-  if LC_ALL=C awk -v key="${LLVM_SRCKEY}" -v suite="$1/main" "${LLVM_AWK_BOOL}"'
+  if awk -v key="${LLVM_SRCKEY}" -v suite="$1/main" "${LLVM_AWK_BOOL}"'
       /^ +-?[0-9]+ / && $3 == suite && apt_key($2) == key { found = 1 }
       END { exit found ? 0 : 1 }' <<< "${policy}"; then
     return 0
@@ -940,7 +940,7 @@ llvm_other_sources() {
     # the reading is checked, never left to `set -e` (a caller's `||` turns it off in here): a file this script cannot
     # read refuses the step by name -- an entry it holds is never taken for none
     if [[ "${f}" == *.sources ]]; then
-      entries="$(LC_ALL=C awk -v uri="$1" -v suite="$2" -v dir="$3" -v name="${f##*/}" -v host="${LLVM_APT_HOST}" -v path="${path}" "${LLVM_AWK_BOOL}"'
+      entries="$(awk -v uri="$1" -v suite="$2" -v dir="$3" -v name="${f##*/}" -v host="${LLVM_APT_HOST}" -v path="${path}" "${LLVM_AWK_BOOL}"'
         function key_of(t, kf, body) {
           t = sbv
           if (inl != "") t = t "\n" inl
@@ -999,7 +999,7 @@ llvm_other_sources() {
         }
         END { done_() }' "${f}")" || rc=$?
     else
-      entries="$(LC_ALL=C awk -v uri="$1" -v suite="$2" -v host="${LLVM_APT_HOST}" -v path="${path}" "${LLVM_AWK_BOOL}${LLVM_AWK_LINE}" "${f}")" || rc=$?
+      entries="$(awk -v uri="$1" -v suite="$2" -v host="${LLVM_APT_HOST}" -v path="${path}" "${LLVM_AWK_BOOL}${LLVM_AWK_LINE}" "${f}")" || rc=$?
     fi
     if ((rc != 0)); then
       echo "::error::${f}: this script could not read it (awk exit ${rc}): its entries are not judged, and an entry of" \
@@ -1379,7 +1379,7 @@ llvm_candidates_from() {
       echo "::error::apt-cache policy ${pkg}: $(tr '\n' ' ' <<< "${policy}")" >&2
       return 1
     }
-    if ! LC_ALL=C awk -v key="${LLVM_SRCKEY}" -v suite="${suite}/main" "${LLVM_AWK_BOOL}"'
+    if ! awk -v key="${LLVM_SRCKEY}" -v suite="${suite}/main" "${LLVM_AWK_BOOL}"'
         $1 == "Candidate:" { cand = $2 }
         /^ (\*\*\*|   ) [^ ]+ -?[0-9]+/ { ver = ($1 == "***") ? $2 : $1 }
         /^        +-?[0-9]+ / && cand != "" && ver == cand && $3 == suite && apt_key($2) == key { found = 1 }
