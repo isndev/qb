@@ -1408,7 +1408,7 @@ public:
     QB__DECL int shutdown(int how = QB_SD_BOTH) const;
 
     /**
-     * @brief close sends
+     * @brief close: a shutdown (`shut_how`) first, but for a datagram socket, never shut down (Huly QB-1284)
      * @params:
      *        shut_how: [QB_SD_SEND] or [QB_SD_RECEIVE] or [QB_SD_BOTH] or [QB_SD_NONE]
      *

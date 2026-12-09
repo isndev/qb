@@ -1267,11 +1267,25 @@ socket::shutdown(int how) const {
     return ::shutdown(this->fd, how);
 }
 
+namespace {
+// Whether `fd` is a datagram socket (SO_TYPE). False when the answer cannot be read: the close then shuts it down, as
+// it always did.
+[[nodiscard]] bool
+is_a_datagram_socket(socket_type fd) noexcept {
+    int       type = 0;
+    socklen_t len  = static_cast<socklen_t>(sizeof(type));
+    return ::getsockopt(fd, SOL_SOCKET, SO_TYPE, reinterpret_cast<char *>(&type), &len) == 0 && type == SOCK_DGRAM;
+}
+} // namespace
+
 void
 socket::close(int shut_how) {
     invalidate_peer_ip();
     if (is_open()) {
-        if (shut_how >= 0)
+        // A datagram socket is closed without a shutdown: it tells no datagram peer anything, and it reaches every
+        // other holder of a shared descriptor -- dup(), fork(), SCM_RIGHTS, a socket-activation manager --, whose
+        // sends it then refuses (EPIPE) and whose reads Linux reports for good (Huly QB-1284; review X-SEAMS-D, m4).
+        if (shut_how >= 0 && !is_a_datagram_socket(this->fd))
             ::shutdown(this->fd, shut_how);
         ::QB_CLOSESOCKET(this->fd);
         this->fd = invalid_socket;
