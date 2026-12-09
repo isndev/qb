@@ -419,9 +419,10 @@ policy.
   calling convention or a macro, any type the reader did not know (`decltype(x) (__cdecl Event::*pm)(int);`,
   `std::vector<std::vector<int>> (WINAPI Event::*make)(int);`, `DEP_NODISCARD Result (__cdecl Event::*pm)(int);`,
   `Event (DEP_UNUSED Event::*pm) = nullptr;`). A group is now read ON THE SAFE SIDE: a function's parameter list only
-  where one stands -- behind a declared name that stands behind a type, or behind the class's own name -- and where
-  no second group, no initializer and no type's word follows it; anywhere else it is a declarator, a declared name
-  in parentheses (`int (x);`, which passed) or a macro's arguments, and the declaration a data member's, refused.
+  where one stands -- behind a declared name that stands behind a type, or behind the class's own name --, where its
+  inside reads as one or as nothing else, and where no second group, no initializer, no type's word and no name in
+  lower case follows it; anywhere else it is a declarator, a declared name in parentheses (`int (x);`, which passed)
+  or a macro's arguments, and the declaration a data member's, refused.
   The class of a pointer to member is read by a scan that counts its brackets, to any depth, with `template` and
   `decltype(...)`; a type's word begins no class's name (`void visit(int ::Event::*field) const;` was refused as a
   data member); an elaborated type before a parenthesised declarator declares (`struct tm (*clock_fn)(void);`, `enum
@@ -429,10 +430,14 @@ policy.
   pure-specifier, a virtual function's with the keyword or without (`void visit() = 0;` passed); and a class's name
   is read from its head (behind `public:` it was read as `public`, and a constructor of that class whose one
   parameter is a pointer was refused). What the reading of a group still takes wrongly, each way, is listed in the
-  script's head, and each case of that list is a form of the control, planted as it is read. And a line is read in a
-  time proportional to its length: of twenty-four hostile shapes timed, four were quadratic -- 20 000 template
-  brackets that nothing closes took 17 s, 20 000 groups in a row 4 to 6 s --, and each is now read in a fraction of
-  a second at that length (0.02 to 0.10 s on an idle host).
+  script's head, and each case of that list is a form of the control, planted as it is read. Time, as measured:
+  forty-six shapes of a hostile line at 2 000, 20 000 and 200 000 repeats are each read in a time that grows as the
+  line does -- ten times the repeats, 9.5 to 10.4 times the time for the 31 shapes that take 0.05 s or more at 20 000
+  --, the slowest in 3.0 s for 1.2 MB (attributes behind a name, then sixty groups) on a busy host; the twenty-eight
+  shapes an independent review timed at 500 to 32 000 repeats take 1.05 s at most. Of those, the round's first pass
+  had made three quadratic and three were older: 8 000 attributes before a function took 2.1 s, 8 000 `X() ->` before
+  a brace 13 s, and 2 000 nested `(*` ended in a Python traceback; they take 0.02 s, 0.12 s and 0.01 s, and a
+  declarator nested deeper than sixty-four groups declares no function.
   A declaration that declares a function AND something else passed whole: one parameter list made the declaration a
   function's, and the data member declared beside it was not read -- `int f(), x;`, `int x, f();`, `void f() const,
   (*g)(int);`, `int (*f(int))(double), x;`. A declaration read as a function's that holds a comma at its top level
@@ -443,6 +448,41 @@ policy.
   10> buf() const;` stood at the top level. Of the declarations at class scope that hold a parameter list and such a
   comma -- 123 in qb's headers, 141 in the three modules' --, every one is a constructor with its initializer list
   (260) or a template (4), and none is refused.
+  An independent review then read the script on forms of its own, and "what the reading cannot resolve is a data
+  member's, never a function's" was not what it did on every path; each of these passed, most since the structural
+  reading began, and is refused now. A group was a parameter list wherever one may stand, whatever it held: `const Foo
+  ((*p));`, `Event ((*next));`, `DEP_ATTR Foo ((x));` -- its inside is now READ, and a group, a number, a literal or
+  an operator begins no parameter. Every group behind a name the scanned headers `#define` was one: with `#define
+  dbg_attr(n)` in the tree, `dbg_attr(8) int x;` was a function, and the same line with the macro unknown was refused
+  -- such a name is read as any name. In a declarator the first name behind the pointer operator was the declared one:
+  `void (*__attribute__((unused)) fn)(int);`, `int (*DEP_ATTR(8) p);`. The first word of an initializer was read
+  alone: `DEP_NODISCARD Ratio (r) = 0.5;` passed for a pure-specifier. Words the lists lacked: `void (*fn)(int)
+  throw();`, `int x __attribute((unused));`. Names were joined across white space: `QB_ATTR ::ns::Foo (x);`. A keyword
+  was read in the last 48 characters before a group, an identifier of 49 that ends in `catch` with it. The words the
+  reading writes for itself were words of the source: `int operator_count;` was a function. A type written in capitals
+  counted for nothing before a name in capitals: `SSL *ssl DEP_GUARDED_BY(mu);`, `DWORD n DEP_GUARDED_BY(mu);` -- and
+  the first pass of this round had made a type of `decltype(...)` there, so that `decltype(x) DEP_FIELD(mask);`,
+  refused until then, passed: it is refused again, and `decltype(x) RESET();` with it. A class whose head held a group
+  that nothing explained, or an `=`, had its body read as a function's or an initializer's, with no note: `template
+  <class T> requires std::integral<T> && (sizeof(T) == 4) struct Box { ... };` -- the last class keyword of a head
+  makes it a class's whatever stands before it, and a template head whose brackets never close is the header's "braces
+  not followed". An elaborated type with two names and braces was a type's definition (`[[maybe_unused]] struct tag
+  mark{};`), and a type's definition behind an access specifier or an attribute passed whole (`public: enum class Kind
+  { A, B };`: rule 3 read a line that begins with the keyword); `override` behind a trailing return type or an
+  attribute was not seen (`auto name() const -> std::string override;`); an alias written over two lines, and an
+  enumeration's underlying type under the conditional, were not read, and the comma of template arguments behind a
+  pointer operator made a parameter list of a declarator (`const Foo (__cdecl *Tpl<int, long>::*x);`). Functions the
+  reading refused for no reason are accepted: `= delete` and `= default` behind a parameter list, a name in two pairs
+  of parentheses (`int ((max))(int);`, `void (*((get))(int))(int);`), `[ [gnu::cold] ]`, a pointer to member of a
+  pointer to member, a return type of the global namespace behind a macro of the project. What is still read wrongly
+  is, each way, in the script's head, with a form of the control for each line of it: the misses are what the text of
+  a header cannot tell apart -- a macro from outside the scanned roots that spells a declarator, a type or a specifier
+  (`Event (DEP_UNUSED *next);`, `Flags DEP_FIELD(mask);`, `int *DEP_NONNULL (p);`, `void check() const DEP_OVERRIDE;`)
+  --, and the rest are functions refused, one annotated line each (`DEP_NODISCARD Result RESET();`, `void f()
+  dep_cold;`). The control holds every rule of the reading: of 99 single replacements in the script, 91 turn a form of
+  it to MISSED; of the eight others, one changes a property of the template pass that a check of its own holds, and
+  seven change the reading of no declaration found among 152 854 (the forms, the fuzz's misread rows and three sweeps)
+  nor in six trees.
   qb's headers, and the three modules', are clean under it, each followed brace by brace.
 
 - **`qb_add_build_contract()` (`cmake/qbBuildContract.cmake`): a compile-time refusal held by a ctest entry (Huly
