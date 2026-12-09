@@ -2333,6 +2333,26 @@ feed_own_watcher(_Watcher &watcher, int const revents) noexcept {
     if (!thread_loop_gone()) [[likely]]
         watcher.feed_event(revents);
 }
+
+/// Whether the loop reported an error for a watcher it stopped: libev's fd_kill() -- a backend that could not watch the
+/// descriptor (epoll_ctl's ENOMEM, or ENOSPC past max_user_watches; kqueue's errors; select and poll out of memory) or
+/// found it closed -- feeds EV_ERROR with a readability and a writability. Never qb's own EV_UNDEF, which carries every
+/// bit, EV_ERROR's too: a `disconnect()` fed, or a refused dispatch handed back (review X-SEAMS-D, Q2: a `disconnect()`
+/// whose EV_UNDEF stayed pending across a `start()` ended the restarted object). When it did, the thread's last error
+/// is the one the object ends with: the backend's own errno is gone by the dispatch, and a descriptor closed behind the
+/// object fails its read or write first (EBADF) -- what is left is a descriptor the backend could not watch, out of
+/// memory or past a watch limit: ENOMEM (WSAENOBUFS on Windows), never the would-block a read left (Huly QB-1284).
+[[nodiscard]] inline bool
+killed_by_its_loop(int const revents) noexcept {
+    if (revents == EV_UNDEF || (revents & EV_ERROR) == 0) [[likely]]
+        return false;
+#ifdef _WIN32
+    ::WSASetLastError(WSAENOBUFS); // what qb::io::socket::set_last_errno() does there
+#else
+    errno = ENOMEM;
+#endif
+    return true;
+}
 } // namespace detail
 
 } // namespace qb::io::async

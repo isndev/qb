@@ -509,6 +509,12 @@ public:
     ~InputOnly() {
         this->_async_event.stop(); // before transport::udp, a later base, closes the socket
     }
+    /// What libev's fd_kill() does to the watcher of a descriptor its backend refused (`Client::killed_as_fd_kill_does()`).
+    void
+    killed_as_fd_kill_does() noexcept {
+        this->_async_event.stop();
+        this->_async_event.feed_event(EV_ERROR | EV_READ | EV_WRITE);
+    }
 
     void
     on(Protocol::message &&msg) {
@@ -2952,6 +2958,14 @@ reads_its_peers_answer(Object &object, qb::io::transport::udp &peer) {
     EXPECT_EQ(readable_now(object.transport().native_handle()), 0)
         << "nothing is queued at the socket the object kept, and it reports a read: shut for receiving";
 }
+
+/// The system error an object ends with when its loop killed its watcher (`detail::killed_by_its_loop()`): ENOMEM,
+/// WSAENOBUFS on Windows -- never the would-block its read left (review X-SEAMS-D, d1).
+#ifdef _WIN32
+inline constexpr int kKilledWatcherError = WSAENOBUFS;
+#else
+inline constexpr int kKilledWatcherError = ENOMEM;
+#endif
 
 } // namespace datagram_own_errors_test
 
@@ -8056,6 +8070,87 @@ TEST(UdpDatagramOwnErrors, AnErrorTheLoopReportsWithAReadThatWouldBlockEndsTheOb
         EXPECT_TRUE(pump_until([&] { return client.disconnected_events > 0; }, 1000ms))
             << "the object was never told of an error its loop reported with a read that would block";
         EXPECT_EQ(client.disconnected_events, 1u);
+        EXPECT_EQ(client.system_error(), kKilledWatcherError) << "the object ended with its read's would-block (review X-SEAMS-D, d1)";
+    }
+    qb::io::async::listener::current.clear();
+}
+
+// The same error ends the object whatever its read finds (review X-SEAMS-D, m3): the loop kills a VALID descriptor too --
+// epoll_ctl's ENOMEM or ENOSPC, kqueue's errors, select and poll out of memory --, and there the read often delivers.
+// Only a read that would block ended it: a datagram waiting was read and answered, the watcher left stopped, the
+// object deaf for good and never told (red before: 0 ends). Nothing is queued; the peer's answer waits on the socket.
+TEST(UdpDatagramOwnErrors, AnErrorTheLoopReportsWithAReadThatDeliversEndsTheObject) {
+    qb::io::async::init();
+    {
+        qb::io::transport::udp peer;
+        ASSERT_NO_FATAL_FAILURE(open_receiver(peer));
+        Client client;
+        ASSERT_TRUE(client.transport().init(AF_INET));
+        client.setDestination(loopback_of(peer));
+        client.start();
+        client << std::string_view("before");
+        EXPECT_TRUE(pump_until([&] { return client.pendingWrite() == 0u || client.disconnected_events > 0; }));
+        ASSERT_EQ(datagram_within(peer, 1000ms), "before");
+        ASSERT_NE(peer.publish_to(peer.getSource(), "back", 4), nullptr);
+        ASSERT_EQ(peer.write(), 4) << "error " << qb::io::socket::get_last_errno();
+        ASSERT_GT(qb::io::socket::handle_read_ready(client.transport().native_handle(), qb::duration(std::chrono::seconds(1))), 0)
+            << "the answer never reached the client"; // waited for without the loop: the dispatch reads it
+        client.killed_as_fd_kill_does();
+        EXPECT_TRUE(pump_until([&] { return client.disconnected_events > 0; }, 1000ms))
+            << "the object was never told of an error its loop reported with a read that delivered";
+        EXPECT_EQ(client.disconnected_events, 1u);
+        EXPECT_EQ(client.system_error(), kKilledWatcherError);
+        EXPECT_EQ(client.received, std::vector<std::string>{"back"}) << "what the dispatch read was not served first";
+    }
+    qb::io::async::listener::current.clear();
+}
+
+// The same for a read-only datagram object (`async::input`), its read finding nothing (review X-SEAMS-D, m3: its own
+// read that would block returned, the watcher left stopped -- red before: 0 ends).
+TEST(UdpDatagramOwnErrors, AnErrorTheLoopReportsEndsAReadOnlyObject) {
+    qb::io::async::init();
+    {
+        InputOnly reader;
+        ASSERT_TRUE(reader.transport().init(AF_INET));
+        ASSERT_EQ(reader.transport().bind(qb::io::endpoint().as_in("127.0.0.1", 0)), 0) << "errno " << errno;
+        reader.start();
+        reader.killed_as_fd_kill_does();
+        EXPECT_TRUE(pump_until([&] { return reader.disconnected_events > 0; }, 1000ms))
+            << "the read-only object was never told of an error its loop reported";
+        EXPECT_EQ(reader.disconnected_events, 1u);
+        EXPECT_EQ(reader.system_error(), kKilledWatcherError);
+    }
+    qb::io::async::listener::current.clear();
+}
+
+// qb's own EV_UNDEF carries every bit, EV_ERROR's too: it is never a watcher its loop killed (review X-SEAMS-D, Q2).
+// A `disconnect()` whose EV_UNDEF stays pending across a `start()` -- the object stopped, told to disconnect, started
+// again before its loop ran -- breaks the start() contract, which a build without NDEBUG stops there (Huly QB-202). A
+// release build goes on, as 3.3 did: the restarted object, its reason zeroed, takes the event as a readability with
+// nothing to read and a writability, and writes. The fourth pass ended it there, `system_error()` the read's
+// would-block (red then: 1 end, EAGAIN).
+TEST(UdpDatagramOwnErrorsDeathTest, AnObjectStartedAgainUnderAPendingDisconnectGoesOnInARelease) {
+    GTEST_FLAG_SET(death_test_style, "threadsafe");
+    qb::io::async::init();
+    {
+        qb::io::transport::udp peer;
+        ASSERT_NO_FATAL_FAILURE(open_receiver(peer));
+        Client client;
+        ASSERT_TRUE(client.transport().init(AF_INET));
+        client.setDestination(loopback_of(peer));
+        client.start();
+        client.stop();
+        client.disconnect(); // fed to a stopped watcher: pending until the loop runs
+#ifdef NDEBUG
+        client.start();
+        client << std::string_view("x");
+        EXPECT_TRUE(pump_until([&] { return client.pendingWrite() == 0u || client.disconnected_events > 0; }));
+        pump_for(50ms);
+        EXPECT_EQ(client.disconnected_events, 0u) << "the restarted object ended on its own EV_UNDEF, error " << client.system_error();
+        EXPECT_EQ(datagram_within(peer, 1000ms), "x");
+#else
+        EXPECT_DEATH(client.start(), "while a disconnect\\(\\) is pending");
+#endif
     }
     qb::io::async::listener::current.clear();
 }
