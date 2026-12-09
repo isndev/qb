@@ -170,7 +170,7 @@ enum read_state : std::uint8_t { read_flowing = 0, read_suspended = 1, read_resu
 
 /// What a dispatch the component refused was for, in the four bits the protocol list keeps (`dispatch_refused()`):
 /// readability, writability, anything more -- the event a `disconnect()` feeds --, and the loop's error (fd_kill()),
-/// which it keeps under a read pass too and which is handed back as itself, never as EV_UNDEF (review X-SEAMS-E, m2).
+/// handed back as itself once the ending is over, never as EV_UNDEF (review X-SEAMS-E, m2).
 enum refused_dispatch : std::uint32_t { refused_read = 1u, refused_write = 2u, refused_more = 4u, refused_error = 8u };
 
 [[nodiscard]] constexpr std::uint32_t
@@ -2536,8 +2536,8 @@ private:
             // handler returns: the slicing loop tests a disconnection, goes on after a resume, and the read's end
             // feeds held input again -- not a readiness the loop reported by itself, which a level-triggered
             // backend reports again. Under the end of retired protocols nothing follows: the list keeps what was
-            // refused and hands it back (protocols_ended()); and the loop's error it keeps under a read pass too,
-            // handed back when that pass is over -- nothing else makes it good (review X-SEAMS-E, m2).
+            // refused and hands it back (protocols_ended()). The loop's error under a read pass needs no keeping: the
+            // nested dispatch rewrote the event this one was handed, its watcher's own: the test after the read meets it.
             static_assert(detail::protocol_list::told<base_io_t>, "befriend detail::protocol_list: it calls protocols_ended()");
             _protocol_list.dispatch_refused(detail::refused_for(event._revents));
             return;
@@ -2721,8 +2721,8 @@ private:
 
     /// A dispatch of this component was REFUSED while retired protocols ended -- one of their destructors ran the loop
     /// under the raised flag, and no slicing loop follows to make good the slice a `resume_reading()` owes, the
-    /// teardown a `disconnect()` fed, input the transport holds below its descriptor -- or, the loop's error, under a
-    /// read pass (`detail::protocol_list::dispatch_refused()`). Asked of the loop again, as it was asked: the loop's
+    /// teardown a `disconnect()` fed, input the transport holds below its descriptor, the loop's error
+    /// (`detail::protocol_list::dispatch_refused()`). Asked of the loop again, as it was asked: the loop's
     /// error as itself (review X-SEAMS-E, m2), the event a `disconnect()` feeds, whatever the watcher's state; a
     /// readiness only of a watcher still started -- `start()` asks again (Huly QB-1278).
     QB_NOINLINE QB_COLD void
@@ -3903,8 +3903,8 @@ class io : public base<io<_Derived>, event::io> {
 
     /// A dispatch of this component was REFUSED while retired protocols ended -- one of their destructors ran the loop
     /// under the raised flag, and no slicing loop follows to make good the slice a `resume_reading()` owes, the
-    /// teardown a `disconnect()` fed, input the transport holds below its descriptor -- or, the loop's error, under a
-    /// read pass (`detail::protocol_list::dispatch_refused()`). Asked of the loop again, as it was asked: the loop's
+    /// teardown a `disconnect()` fed, input the transport holds below its descriptor, the loop's error
+    /// (`detail::protocol_list::dispatch_refused()`). Asked of the loop again, as it was asked: the loop's
     /// error as itself (review X-SEAMS-E, m2), the event a `disconnect()` feeds, whatever the watcher's state; a
     /// readiness only of a watcher still started -- `start()` asks again (Huly QB-1278).
     QB_NOINLINE QB_COLD void
