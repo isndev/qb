@@ -29,7 +29,8 @@
 # installed). SELF_TEST registers <module>-test-unit-<name>-refusals beside it: the script's --self-test, its refusals on
 # planted cases (a missing compiler, a mode that does not compile, a floor not met, an exclusion that excludes nothing, a
 # declared failing mode either way, a compiler that dumps nothing, one blind to the macros, under which the control must
-# fail) with the same compiler and flags -- qb's call has it.
+# fail; and the flags a target may carry, a -DNDEBUG and a warning made an error) with the same compiler and flags --
+# qb's call has it.
 #
 # Where it cannot run, the entry is registered all the same and SKIPS, saying why: a compiler that is not clang with
 # the GNU driver (GCC, MSVC, clang-cl: their layouts are not dumped by this option, or are dumped in another format),
