@@ -430,18 +430,22 @@ if (QB_IO_EV_TEST_BACKENDS)
     # to auto would pass while testing another backend than the one its name promises.
     # connector-clock and timeout-clock (Huly QB-1194) hold a connect deadline and a timeout's
     # time left on the monotonic clock: each runs under every backend's wait.
-    # The datagram binaries (Huly QB-1284) are here when their cases RUN a datagram object -- `transport::udp` under
-    # async::io, input or output -- on the loop, and only then: such an object asks its loop for its write passes (a
-    # watcher moved to writability and back, a pass fed to the loop for a head that waits for no writability, a later
-    # try kept on a timer), and each backend must serve them.
+    # A binary of this file is here when its cases RUN on the loop an object that moves its watcher to writability and
+    # back and keeps a later try on a timer -- a datagram object (`transport::udp` under async::io, input or output),
+    # which also feeds its loop a pass for a head that waits for no writability, or a QUIC endpoint (Huly QB-1284) --:
+    # each backend must serve those moves. Of the binaries of a datagram socket, those named in below, and those alone
+    # (measured on macOS by a select backend that tells each move to writability):
     #   datagram-own-errors, datagram-expression, datagram-loop (one source, three parts): in, each part runs them.
     #   datagram-spellings: in, what each spelling publishes leaves through the loop.
+    #   text-session-loopback: in, its TextSessionUdp cases run a udp::server and client that answer through a publish.
+    #   quic-endpoint-loop, quic-native-alloc-failure: in, an endpoint's flush past its batch budget and a drain that
+    #     failed wait for writability; REQUIRES quic ssl gates each, and its variants with it: no target, no variant.
+    #   quic-handshake, quic-endpoint-static-exit: out, no case of theirs moves an endpoint's watcher to writability.
     #   transport-datagram, udp-datagram, socket-options: out, they drive the transport or the socket themselves and
     #     no case runs a loop (transport-datagram's one async case makes two objects it never starts).
     #   datagram-mixed-ndebug: out, it runs the loop but a variant copies LABELS and TIMEOUT alone: without its
     #     SKIP_REGULAR_EXPRESSION, a program its toolchain did not build -- Skipped by the test -- would pass in each.
-    #   quic-*: out, the QUIC endpoint is no datagram object: it owns its UDP socket and its watcher, and asks its loop
-    #     for no write pass.
+    #   qb-core's actor-udp-datagrams runs a datagram object on a core's loop: this file's matrix reaches no other's.
     # close-after-peer, close-after-peer-loop and session-close-after-peer (Huly QB-1270): the loop closes a
     # descriptor number that the system hands out again at once, and a second watcher is started on a number
     # whose first watcher was stopped in the same pass -- each backend must hear the new socket.
@@ -462,6 +466,9 @@ if (QB_IO_EV_TEST_BACKENDS)
             qb-io-test-system-datagram-expression
             qb-io-test-system-datagram-loop
             qb-io-test-system-datagram-spellings
+            qb-io-test-system-text-session-loopback
+            qb-io-test-system-quic-endpoint-loop
+            qb-io-test-system-quic-native-alloc-failure
             qb-io-test-system-close-after-peer
             qb-io-test-system-close-after-peer-loop
             qb-io-test-system-session-close-after-peer

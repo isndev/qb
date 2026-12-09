@@ -1373,11 +1373,12 @@ policy.
   transport's append, the cut and `watch_writability()` called out of line; clang-cl inlines the construction with its
   operand and calls the end out of line, for both bases. The end by unwinding, and the writability asked for what an
   expression's beginning completed, are out of line everywhere.
-  139 cases pin it in the datagram source -- 132 run on Linux, 105 on macOS and 99 on Windows, by count, eight of them
-  death tests in a build without NDEBUG; those that built one datagram across several statements changed deliberately
-  (two statements are two datagrams) --, in THREE binaries of that one source, a part of its cases each
-  (`datagram-own-errors`, `datagram-expression`, `datagram-loop`: 67, 40 and 25 on Linux, 41, 40 and 24 on macOS, 35,
-  40 and 24 on Windows): the cases wait on purpose, and one binary ran them in about a minute, half the system tier's
+  148 cases pin it in the datagram source -- 141 run on Linux and 106 on Windows, by count, 114 on macOS, measured
+  (`--gtest_list_tests` of each part's binary, a Debug and a Release build alike), eight of them death tests in a build
+  without NDEBUG; those that built one datagram across several statements changed deliberately (two statements are two
+  datagrams) --, in THREE binaries of that one source, a part of its cases each (`datagram-own-errors`,
+  `datagram-expression`, `datagram-loop`: 76, 40 and 25 on Linux, 50, 40 and 24 on macOS, 42, 40 and 24 on Windows):
+  the cases wait on purpose, and one binary ran them in about a minute, half the system tier's
   timeout; five in `datagram-spellings`, a build witness -- every spelling of `publish` the texts give, written in
   the members of a `udp::server`, of a `udp::client` and of an application's own class, a text and its protocol's end
   byte in a server of lines, the transport's `publish(data, size)` spelled short where `qb::io` is in scope, and the
@@ -1404,12 +1405,16 @@ policy.
   (`*this << j` over TCP) and a qb-core suite, actor-udp-datagrams (an actor that is a UDP object publishes one
   datagram an event of one core pass); every change is held by a mutant or by a build that fails without it.
   The per-backend matrix (`-DQB_IO_EV_TEST_BACKENDS`; epoll and io_uring on the Linux rows of the `cmake` lane) runs the
-  datagram binaries whose cases run a datagram object on the loop, and those alone: `datagram-own-errors`,
-  `datagram-expression`, `datagram-loop` and `datagram-spellings` (`tests/io/system/CMakeLists.txt` says why each other
-  is out). Run on macOS, on this lot's tree: each passed 10 runs in 10 under kqueue, select and poll, with
-  `event-loop-lifecycle`'s backend guard green in the same runs; with the select backend's poll planted to abort, each
-  of the four aborted under select, and `transport-datagram`, `udp-datagram` and `socket-options` passed -- they run no
-  loop. Not run under epoll or io_uring, on Linux, nor on Windows.
+  binaries whose cases run, on the loop, an object that moves its watcher to writability and back and keeps a later try
+  on a timer -- a datagram object or a QUIC endpoint --, and of the binaries of a datagram socket those alone:
+  `datagram-own-errors`, `datagram-expression`, `datagram-loop`, `datagram-spellings`, `text-session-loopback` (its UDP
+  cases), `quic-endpoint-loop` and `quic-native-alloc-failure`, the last two gated by their REQUIRES as their base is
+  (`tests/io/system/CMakeLists.txt` says why each other is out; `quic-handshake` and `quic-endpoint-static-exit` run
+  endpoints on the loop and move no watcher of theirs to writability, measured on macOS by a select backend that tells
+  each move). Run on macOS: each passed 10 runs in 10 under kqueue, select and poll, with `event-loop-lifecycle`'s
+  backend guard green in the same runs; with the select backend's poll planted to abort, each aborted under select, and
+  `transport-datagram`, `udp-datagram` and `socket-options` passed -- they run no loop. Not run under epoll or io_uring,
+  on Linux, nor on Windows.
 
 - **A datagram object that ended itself sends again on the socket it kept (Huly QB-1284).** A UDP object that ends
   itself -- `disconnect()`, a queue past its cap -- keeps its socket: there is no stream to end and no peer to close
