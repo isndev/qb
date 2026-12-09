@@ -116,3 +116,7 @@ qb_add_abi_layout_test(MODULE qb-core NAME abi-layout-modes TARGET ${PROJECT_NAM
                        INCLUDE_ROOT "${QB_INCLUDE_DIR}" TREES qb EXCLUDE ${_qb_abi_layout_exclude}
                        NAMESPACES qb nanolog ska uuids SELF_TEST)
 unset(_qb_abi_layout_exclude)
+# debug-macro-sources (Huly QB-1284): every unit of the loop, of qb-io and of qb-core checked for syntax with its own
+# flags, DEBUG=1 defined and NDEBUG taken off -- as a parent that embeds qb with a directory-scope DEBUG compiles them
+# (cmake/qbAbiLayout.cmake, qb_add_debug_macro_build_test). Under every compiler; no code is generated.
+qb_add_debug_macro_build_test(MODULE qb-core NAME debug-macro-sources TARGETS qb::ev qb-io ${PROJECT_NAME})

@@ -1219,8 +1219,12 @@ policy.
   spells -- the spelling for a translation unit that defines `DEBUG` (`readme/6_guides/production_checklist.md`), a
   `qb::io::log::Level`. The layout oracle compares that mode now (none differs); `qb-io-test-unit-debug-macro-consumer`
   defines `DEBUG` before `<qb/io.h>`, expands `QB_LOG_DEBUG` and asserts that the macro is still `1` past qb's headers,
-  under every compiler, and its build compiles `io.cpp` with qb-io's own flags and `DEBUG=1` beside it; none of them
-  compiled before the fix.
+  under every compiler; `qb-core-test-unit-debug-macro-sources` checks every unit of the three libraries -- the loop's
+  `ev.c`, qb-io's `cpu.cpp`, `slab.cpp`, `io.cpp` and `quic.cpp`, qb-core's `core.cpp`, as the build lists them -- for
+  syntax (`-fsyntax-only`, `-Zs` for MSVC) with its own target's flags of the configuration, every `-DNDEBUG` of them
+  taken off rather than relying on a compiler's order of `-D` and `-U`, then `-UNDEBUG -DDEBUG=1`, after a control that
+  the macro reaches the unit and that a unit refusing `DEBUG` is refused (`qb_add_debug_macro_build_test()`,
+  `cmake/qbAbiLayout.cmake`; 6 units in 4.4 s, no code generated). Neither compiled before the fix.
 
 - **What concerns one datagram no longer ends a UDP object, and a datagram is read whole or dropped, never truncated
   (Huly QB-1284).** A UDP object -- `udp::server`, `udp::client`, any component on `transport::udp` -- serves every peer
