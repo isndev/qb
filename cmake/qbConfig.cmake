@@ -668,37 +668,44 @@ set(QB_ABI_UNORDERED_MAP "ska" CACHE INTERNAL "qb::unordered_map/set implementat
 # and the one line that said why was wrong.
 #
 # `qb_failed_flag_check(<out> <switch> <cache entry> <asked>)` gives the words of ONE failed check, for every call
-# site: the switch, the compiler, whether THIS configure asked (`<asked>`) or found the entry set -- in the cache, or as
-# a variable of the calling scope (a parent project's) --, the log of the try-compile with the line to look for in it
-# -- CMakeConfigureLog.yaml under CMake 3.26 and later, CMakeError.log under an earlier one: named by the version of
-# the CMake that ASKED, which a failed check asked at a configure records in the cache (`<cache entry>_ASKED_BY`; the
-# running CMake where none is recorded: an answer given on the command line), never by a file found in the tree (a
-# tree an earlier CMake configured keeps its CMakeError.log after an upgrade, a later one its CMakeConfigureLog.yaml
-# after a downgrade); the two files name the check in different words --, and the ways on: `-D<cache entry>=ON` once
-# that log is read; `-U<cache entry>`, or `cmake --fresh`, to ask again.
+# site: the switch, the compiler, whether THIS configure asked (`<asked>`) or found the entry set -- in the cache (its
+# value read from the cache: `$CACHE{}`), or as a normal variable set before the check, by the project that includes
+# qb or by a toolchain file, which hides a cache entry of that name (CMake reads the variable first: `-D` and `-U`
+# then change what nothing reads) --, the log of the try-compile with the line to look for in it --
+# CMakeConfigureLog.yaml under CMake 3.26 and later, CMakeError.log under an earlier one: named by the version of the
+# CMake that ASKED, which a failed check asked at a configure records in the cache (`<cache entry>_ASKED_BY`), never
+# by a file found in the tree (a tree an earlier CMake configured keeps its CMakeError.log after an upgrade, a later one
+# its CMakeConfigureLog.yaml after a downgrade); where no record names it (a check asked by a qb that kept none, or an
+# answer no configure asked), both, each with its words --, and the ways on: `-D<cache entry>=ON` once that log is
+# read, `-U<cache entry>`, or `cmake --fresh`, to ask again -- or, where a variable holds the entry, or the including
+# project FORCEs it into the cache, where it is set.
 function(qb_failed_flag_check out flag accepted asked)
+    set(_ways "-D${accepted}=ON configures without asking; -U${accepted}, or a fresh configure (`cmake --fresh`), asks again")
     if (asked)
         set(_when "asked at this configure, the answer cached as ${accepted}")
+    elseif (DEFINED CACHE{${accepted}} AND "${${accepted}}" STREQUAL "$CACHE{${accepted}}")
+        set(_when "NOT asked at this configure: the cache holds ${accepted}=\"$CACHE{${accepted}}\" -- an earlier configure's answer, or a value given to the cache: -D, -C, or a set(... CACHE ...) of the project that includes qb")
+        string(APPEND _ways " -- unless the project that includes qb, or a toolchain file, sets the entry itself: a variable of that name hides the cache entry, a set(... CACHE ... FORCE) overwrites it at every configure; then where it is set")
     elseif (DEFINED CACHE{${accepted}})
-        set(_when "NOT asked at this configure: the cache holds ${accepted}=\"${${accepted}}\", an earlier configure's answer or the command line's")
+        set(_when "NOT asked at this configure: a variable ${accepted}=\"${${accepted}}\", set by the project that includes qb or by a toolchain file, hides the cache entry ${accepted}=\"$CACHE{${accepted}}\"")
+        set(_ways "set that variable to ON where it is set to configure without asking; -D and -U change the cache entry it hides, not it")
     else ()
-        set(_when "NOT asked at this configure: a variable of the calling scope holds ${accepted}=\"${${accepted}}\", a parent project's")
+        set(_when "NOT asked at this configure: a variable ${accepted}=\"${${accepted}}\" was set before the check, by the project that includes qb or by a toolchain file")
+        set(_ways "set that variable to ON where it is set to configure without asking, or unset it there to ask again")
     endif ()
     if (asked)
         set(${accepted}_ASKED_BY "${CMAKE_VERSION}" CACHE INTERNAL "the CMake that asked ${accepted}")
     endif ()
-    set(_asker "${CMAKE_VERSION}")
-    if (DEFINED CACHE{${accepted}_ASKED_BY})
-        set(_asker "$CACHE{${accepted}_ASKED_BY}")
-    endif ()
-    if (_asker VERSION_LESS 3.26) # the CMake that asked names the log, not a file found in the tree
-        set(_log "${CMAKE_BINARY_DIR}/CMakeFiles/CMakeError.log")
-        set(_entry "Performing C++ SOURCE FILE Test ${accepted} failed")
+    set(_error "${CMAKE_BINARY_DIR}/CMakeFiles/CMakeError.log, at \"Performing C++ SOURCE FILE Test ${accepted} failed\"")
+    set(_yaml "${CMAKE_BINARY_DIR}/CMakeFiles/CMakeConfigureLog.yaml, at \"Performing Test ${accepted}\"")
+    if (NOT DEFINED CACHE{${accepted}_ASKED_BY}) # no record of the CMake that asked: both logs
+        set(_log "${_yaml} (CMake 3.26 and later), or ${_error} (an earlier CMake) -- the one the CMake that asked wrote")
+    elseif ("$CACHE{${accepted}_ASKED_BY}" VERSION_LESS 3.26) # the CMake that asked names the log, not a file found
+        set(_log "${_error}")
     else ()
-        set(_log "${CMAKE_BINARY_DIR}/CMakeFiles/CMakeConfigureLog.yaml")
-        set(_entry "Performing Test ${accepted}")
+        set(_log "${_yaml}")
     endif ()
-    set(${out} "the check of `${flag}` failed for ${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION} (${_when}). `check_cxx_compiler_flag` answers no where its try-compile fails, or prints a line one of CMake's patterns matches -- the switch's line or not: where a configure of this tree asked, that output is in ${_log}, at \"${_entry}\". If it shows the compiler took the switch, -D${accepted}=ON configures without asking; -U${accepted}, or a fresh configure (`cmake --fresh`), asks again" PARENT_SCOPE)
+    set(${out} "the check of `${flag}` failed for ${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION} (${_when}). `check_cxx_compiler_flag` answers no where its try-compile fails, or prints a line one of CMake's patterns matches -- the switch's line or not: where a configure of this tree asked, that output is in ${_log}. If it shows the compiler took the switch, ${_ways}" PARENT_SCOPE)
 endfunction()
 
 # `qb_check_build_flag(<switch> <cache entry> <failed>)` asks whether a try-compile with the tree's flags takes a

@@ -1683,7 +1683,9 @@ policy.
   one of those compilers, or Apple clang, fails the configure, where a warning that no lane reads left the lane green
   without its witness -- and it says that the check failed, never that the compiler refuses, names the log of the
   try-compile with the line to look for in it, the way through once that log is read, `-D<the cache entry>=ON`, and
-  the ways to ask again, `-U<the cache entry>` or `cmake --fresh`; any other compiler is named at configure time);
+  the ways to ask again, `-U<the cache entry>` or `cmake --fresh` (or, where the project that includes qb or a
+  toolchain file sets the entry itself, that it is to be changed there); any other compiler is named at configure
+  time);
   one in
   `datagram-mixed-ndebug`, a
   binary two of whose units are
@@ -1820,16 +1822,17 @@ policy.
   supported by compiler". The warning now says what is known -- the check FAILED, asked at this configure or read
   from the cache --, names the log of the try-compile and the way through once that log is read
   (`-DQB_HAS_MARCH_NATIVE=ON`, `-DQB_HAS_MCPU_NATIVE=ON`, `-DQB_HAS_LTO_FLAG=ON` configure without asking; `-U<the
-  entry>` or `cmake --fresh` asks again), and says one thing more where it is so: the same check of NO switch at all,
-  asked at that
-  configure, fails too -- the case of a user's flag, where no check says anything of its switch. ONE function gives
-  those words to these three checks and to the dialect witnesses' two (`qb_failed_flag_check()`,
-  `cmake/qbConfig.cmake`). The checks themselves are unchanged -- asked with `CMAKE_CXX_FLAGS` and the flags of the
-  configuration `CMAKE_TRY_COMPILE_CONFIGURATION` names (none where it names none under Makefiles or Ninja, Debug's
-  under Xcode), and linked unless a toolchain file sets `CMAKE_TRY_COMPILE_TARGET_TYPE` to `STATIC_LIBRARY` --; the
-  log the warning names is the one the CMake that asked writes (`CMakeConfigureLog.yaml` from 3.26 on, `CMakeError.log`
-  before; a failed check records that version in the cache), never a file found in the tree, which an upgraded tree
-  keeps; and each
+  entry>` or `cmake --fresh` asks again -- and where the project that includes qb, or a toolchain file, sets the entry
+  itself, a normal variable that hides the cache entry or a `FORCE`d one, it says so, and that the way is where it is
+  set), and says one thing more where it is so: the same check of NO switch at all, asked at that configure, fails too
+  -- the case of a user's flag, where no check says anything of its switch. ONE function gives those words to these
+  three checks and to the dialect witnesses' two (`qb_failed_flag_check()`, `cmake/qbConfig.cmake`). The checks
+  themselves are unchanged -- asked with `CMAKE_CXX_FLAGS` and the flags of the configuration
+  `CMAKE_TRY_COMPILE_CONFIGURATION` names (none where it names none under Makefiles or Ninja, Debug's under Xcode),
+  and linked unless a toolchain file sets `CMAKE_TRY_COMPILE_TARGET_TYPE` to `STATIC_LIBRARY` --; the log the warning
+  names is the one the CMake that asked writes (`CMakeConfigureLog.yaml` from 3.26 on, `CMakeError.log` before; a
+  failed check records that version in the cache, and both are named, each with its line, where no record is: a tree
+  configured by a qb that kept none), never a file found in the tree, which an upgraded tree keeps; and each
   was weighed against the probe the dialect witnesses use (the switch alone, compiled and not linked): with `-arch
   x86_64` in `CMAKE_CXX_FLAGS` on an arm64 Mac the compiler refuses `-march=native` ("unknown target CPU") and that
   probe answers yes, for a build whose every unit would fail; and on a toolchain whose linker reads no LTO object the
