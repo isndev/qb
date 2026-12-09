@@ -601,17 +601,22 @@ private:
     }
 
     /// What a send refuses for ONE datagram, never for the socket: its size; its destination -- unreachable, down, an
-    /// address this socket cannot use or of another family, refused by a policy (broadcast, a firewall); the network it
-    /// goes through; an ICMP report of an earlier datagram. That datagram is dropped as a network drops one, and the queue
-    /// goes on (Huly QB-1284: one unreachable peer ended the object that serves every peer). A failure of the socket
-    /// itself -- closed (EBADF, WSAENOTSOCK), shut down (EPIPE, WSAESHUTDOWN), out of memory -- is none of them.
+    /// address this socket cannot use or of another family, refused by a policy (broadcast, a firewall), an AF_UNIX
+    /// peer that shut its receiving side --; the network it goes through; an ICMP report of an earlier datagram. That
+    /// datagram is dropped as a network drops one, and the queue goes on (Huly QB-1284: one unreachable peer ended the
+    /// object that serves every peer). So is a send on a socket the APPLICATION shut down for sending (EPIPE,
+    /// WSAESHUTDOWN): qb shuts no datagram socket down, and on Linux nothing tells that errno from the AF_UNIX peer's
+    /// -- each such send is dropped and counted. A failure of the socket itself -- closed (EBADF, WSAENOTSOCK), out of
+    /// memory -- is none.
     [[nodiscard]] static constexpr bool
     a_datagrams_own_send_error(int error) noexcept {
 #ifdef _WIN32
         // WSAEINVAL is not one: sendto() reports it for its flags. WSAEFAULT is: a destination shorter than this socket's
         // family (an IPv4 one on an IPv6 socket), the buffer being the queue's. No destination, on an unconnected socket:
         // WSAENOTCONN, WSAEDESTADDRREQ or WSAEFAULT (MSDN names all three; which one, unmeasured) -- each listed.
+        // WSAESHUTDOWN: the application shut the socket down for sending (MSDN; not run), as EPIPE on POSIX below.
         switch (error) {
+            case WSAESHUTDOWN:
             case WSAEMSGSIZE:
             case WSAEHOSTUNREACH:
             case WSAENETUNREACH:
@@ -637,11 +642,13 @@ private:
         // that bound nothing, a reply target never set). EISCONN: a destination other than its peer named to a
         // connected socket of macOS or a BSD (`udp::socket::write()` sends one named to that peer unnamed).
         // ENOPROTOOPT, EPROTO and ENONET: the hard ICMP reports of an earlier datagram that Linux delivers to a
-        // connected socket, met by its next send as its next read would meet them (review 4, m4). EPIPE is not one:
-        // this socket's own shutdown answers it as an AF_UNIX peer's does, told apart by nothing. A would-block and
-        // ENOBUFS are not either -- the socket's own buffer, or an allocation, retried -- but for an AF_UNIX destination
-        // whose queue is full: `refused_by_an_af_unix_destination()`.
+        // connected socket, met by its next send as its next read would meet them (review 4, m4). EPIPE: on Linux an
+        // AF_UNIX destination that shut its receiving side (unix_dgram_sendmsg(), read; macOS answers EINVAL there,
+        // measured), told apart by nothing from the application's own shutdown for sending -- qb shuts none since 3.4.
+        // A would-block and ENOBUFS are not one -- the socket's own buffer, or an allocation, retried -- but for an
+        // AF_UNIX destination whose queue is full: `refused_by_an_af_unix_destination()`.
         switch (error) {
+            case EPIPE:
             case EMSGSIZE:
             case EHOSTUNREACH:
             case ENETUNREACH:
@@ -1047,9 +1054,11 @@ public:
      *          layer, any other ends the object (`event::disconnected` with that system error).
      *
      *          A refusal of ONE datagram is not the socket's: its size, its destination -- unreachable, down, an address
-     *          this socket cannot use or of another family, refused by a policy --, the network it goes through, an ICMP
-     *          report of an earlier datagram. That datagram is retired and dropped, as a network drops one, and the
-     *          queue goes on (Huly QB-1284: one unreachable peer ended the object that serves every peer).
+     *          this socket cannot use or of another family, refused by a policy, an AF_UNIX peer that shut its receiving
+     *          side --, the network it goes through, an ICMP report of an earlier datagram. That datagram is retired and
+     *          dropped, as a network drops one, and the queue goes on (Huly QB-1284: one unreachable peer ended the
+     *          object that serves every peer). An application that shuts its own datagram socket down for sending sees
+     *          each send dropped and counted the same (EPIPE, WSAESHUTDOWN): no error tells it from that peer's on Linux.
      *
      *          So is, on POSIX, a datagram to an AF_UNIX destination whose queue is full -- a peer that does not read:
      *          the send came back at once, for ever, and every datagram queued behind it waited. Linux answers it with

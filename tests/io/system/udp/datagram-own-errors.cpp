@@ -65,8 +65,9 @@
  *     a put that delivers nothing is no touch);
  *   - and an object that ended ITSELF -- `disconnect()`, a queue past its cap -- and was started again on the socket it
  *     keeps sent nothing more on it on Linux, nor on a socket connected to its peer on macOS: its teardown shut that
- *     socket down for sending as it shuts a stream's (since 3.3), and its first write ended it a second time; and a
- *     datagram transport that cannot give its descriptor away was shut down so after the fix (review X-SEAMS-A, m1).
+ *     socket down for sending as it shuts a stream's (3.3, for every transport), and its first write ended it a second
+ *     time; and a send its socket refused with EPIPE ended the object -- on Linux an AF_UNIX peer that shut its
+ *     receiving side answers it, ONE peer of an object that serves every peer.
  *
  * Each case is red on the tree before the fix, at its own assertion, or held by a mutant of the fix -- on the platforms
  * its comment names: a connected socket's empty destination is Linux's and macOS's (both measured -- Winsock sent it
@@ -100,6 +101,7 @@
 #include <filesystem>
 #include <fstream>
 #include <memory>
+#include <ostream>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -110,9 +112,11 @@
 
 #ifndef _WIN32
 #include <fcntl.h>
+#include <netinet/in.h>
 #include <poll.h>
 #include <sys/ioctl.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/un.h>
 #include <unistd.h>
 #endif
@@ -2813,15 +2817,12 @@ drain(qb::io::udp::socket &s) {
 }
 #endif
 
-/// A DATAGRAM transport that cannot give its descriptor away (review X-SEAMS-A, m1): it declares what makes
-/// `detail::close_bound()` keep the descriptor -- `has_reset_on_pending_read`, which `transport::udp` declares and any
-/// transport may -- over a socket whose `release_handle()` it does not show, as a transport over a socket type of an
-/// application's own may not.
-class DatagramTransportWithoutRelease {
+/// A socket type that shows no `release_handle()` -- `native_handle()` and `close()` alone --, as the transport of an
+/// application's datagram object may (review X-SEAMS-A, m1): what `detail::end_transport()` is handed -- an object's
+/// `transport()` -- for such an object, whose class, not this type, declares the datagram trait.
+class SocketWithoutRelease {
 public:
-    static constexpr bool has_reset_on_pending_read = true;
-
-    explicit DatagramTransportWithoutRelease(qb::io::udp::socket &&socket) noexcept
+    explicit SocketWithoutRelease(qb::io::udp::socket &&socket) noexcept
         : _socket(std::move(socket)) {}
 
     [[nodiscard]] socket_type
@@ -2842,18 +2843,11 @@ template <typename Transport>
 concept gives_its_descriptor_away = requires(Transport &transport) { transport.release_handle(); };
 
 /// Where a socket is: its port for an IP family -- whatever address it is bound to, or a datagram it sent is read from
-/// --, its path for AF_UNIX. What tells the SAME socket from one opened anew, which takes again the lowest free
-/// descriptor: the number a socket closed just before had (review X-SEAMS-A, d1).
+/// --, its path for AF_UNIX. A socket opened anew and bound to the same port, or to the same path, is there too: what
+/// tells the SAME socket is `identity_of()`.
 [[nodiscard]] inline std::string
 where_is(qb::io::endpoint const &at) {
     return at.af() == AF_UNIX ? at.to_string() : std::to_string(at.port());
-}
-
-/// Where `object`'s socket is, as the system reads it (`where_is()`).
-template <typename Object>
-[[nodiscard]] std::string
-where_its_socket_is(Object &object) {
-    return where_is(object.transport().local_endpoint());
 }
 
 /// Where the last datagram `peer` read was sent from (`where_is()`).
@@ -2862,20 +2856,94 @@ where_it_came_from(qb::io::transport::udp &peer) {
     return where_is(peer.getSource());
 }
 
+/// The IP_TTL an IP socket is given before its object ends (`mark_as_kept()`): no system's default -- 64 on macOS
+/// (measured) and Linux, 128 on Windows --, so a socket opened anew reads another one.
+constexpr int kKeptTtl = 7;
+
+/// What tells the SAME socket from any other, however the other was made (review X-SEAMS-B, d5): where it is
+/// (`where_is()`), which a socket opened anew and bound again to that port or path shares; for an IP socket, the IP_TTL
+/// set on it before the end (`mark_as_kept()`), which one opened anew does not have; and on POSIX its inode (`fstat()`),
+/// which no other open socket shares, where the system gives one -- an AF_UNIX socket on macOS (an IP one's is 0 there,
+/// measured), every socket on Linux (read) --; none on Windows.
+struct socket_identity {
+    std::string        where;
+    int                ttl   = -1; ///< IP_TTL; -1 for AF_UNIX
+    unsigned long long inode = 0;  ///< 0 where the system gives none
+
+    friend bool operator==(socket_identity const &, socket_identity const &) = default;
+    friend std::ostream &
+    operator<<(std::ostream &os, socket_identity const &id) {
+        return os << "{at " << id.where << ", IP_TTL " << id.ttl << ", inode " << id.inode << "}";
+    }
+};
+
+/// The identity of the socket `handle`, bound at `local`.
+[[nodiscard]] inline socket_identity
+identity_of(socket_type handle, qb::io::endpoint const &local) {
+    socket_identity id;
+    id.where = where_is(local);
+    if (local.af() != AF_UNIX) {
+        int ttl = -1;
+        if (qb::io::socket::get_optval(handle, IPPROTO_IP, IP_TTL, ttl) == 0)
+            id.ttl = ttl;
+    }
+#ifndef _WIN32
+    struct stat st{};
+    if (::fstat(handle, &st) == 0)
+        id.inode = static_cast<unsigned long long>(st.st_ino);
+#endif
+    return id;
+}
+
+/// The identity of `object`'s socket.
+template <typename Object>
+[[nodiscard]] socket_identity
+identity_of(Object &object) {
+    return identity_of(object.transport().native_handle(), object.transport().local_endpoint());
+}
+
+/// Gives the IP socket `handle` the IP_TTL `identity_of()` reads back (`kKeptTtl`); nothing to an AF_UNIX one.
+inline void
+mark_as_kept(socket_type handle) {
+    if (qb::io::socket::local_endpoint(handle).af() != AF_UNIX) {
+        ASSERT_EQ(qb::io::socket::set_optval(handle, IPPROTO_IP, IP_TTL, kKeptTtl), 0) << "error " << qb::io::socket::get_last_errno();
+    }
+}
+
+/// What a read of `handle` would meet now, without waiting: `poll(POLLIN)`'s revents on POSIX, 0 for nothing; on Windows
+/// whether `select()` -- what qb's `handle_read_ready()` asks -- reports it readable. A socket shut for receiving
+/// reports a read with nothing sent to it, for ever: an end of file on macOS (POLLIN|POLLHUP on a connected one,
+/// measured), EPOLLIN|EPOLLRDHUP from `datagram_poll()` on Linux, connected or not (read) -- review X-SEAMS-B, m4.
+/// Windows: what select() reports for a socket shut for receiving is not measured.
+[[nodiscard]] inline int
+readable_now(socket_type handle) {
+#ifdef _WIN32
+    return qb::io::socket::handle_read_ready(handle, qb::duration::zero()) > 0 ? 1 : 0;
+#else
+    pollfd own{handle, POLLIN, 0};
+    return ::poll(&own, 1, 0) > 0 ? own.revents : 0;
+#endif
+}
+
 /// `peer` answers "back" to where the last datagram it read came from -- the socket `object` kept, started again on it
-/// -- and `object` reads that answer, and nothing else: the socket is kept for reading too (review X-SEAMS-A, d2).
+/// -- and `object` reads that answer, and nothing else, ending no more; then, nothing queued at it, its socket reports
+/// nothing to read: not shut for receiving (review X-SEAMS-A, d2; review X-SEAMS-B, m4 -- Linux reads a datagram on a
+/// UDP socket shut for receiving, read, and only `readable_now()` tells it there).
 template <typename Object>
 void
 reads_its_peers_answer(Object &object, qb::io::transport::udp &peer) {
+    const std::size_t        ends     = object.disconnected_events;
     std::vector<std::string> expected = object.received;
     expected.emplace_back("back");
     ASSERT_NE(peer.publish_to(peer.getSource(), "back", 4), nullptr);
     ASSERT_EQ(peer.write(), 4) << "error " << qb::io::socket::get_last_errno();
-    EXPECT_TRUE(pump_until([&] { return object.received.size() >= expected.size() || object.disconnected_events > 1; }, 1000ms))
+    EXPECT_TRUE(pump_until([&] { return object.received.size() >= expected.size() || object.disconnected_events > ends; }, 1000ms))
         << "the object read nothing on the socket it kept";
-    pump_for(50ms); // what a socket that reads an end it was never sent would deliver after it
+    pump_for(50ms); // what would follow the answer, had anything else come
     EXPECT_EQ(object.received, expected) << "the object did not read its peer's answer, alone, on the socket it kept";
-    EXPECT_EQ(object.disconnected_events, 1u) << "the object ended again as it read on the socket it kept";
+    EXPECT_EQ(object.disconnected_events, ends) << "the object ended as it read on the socket it kept";
+    EXPECT_EQ(readable_now(object.transport().native_handle()), 0)
+        << "nothing is queued at the socket the object kept, and it reports a read: shut for receiving";
 }
 
 } // namespace datagram_own_errors_test
@@ -7529,16 +7597,18 @@ TEST(UdpDatagramOwnErrors, AClientClosedWithADatagramBegunPublishesAWholeOneOnce
 }
 
 // A datagram object that ended ITSELF keeps its socket (`detail::keep_descriptor`), and keeps it AS IT IS: started
-// again on it, the object sends and reads. Its teardown shut that socket down for sending, as it shuts a stream's down
+// again on it, the object sends and reads. 3.3's teardown shut that socket down for sending, as it shuts a stream's down
 // to tell the peer the stream is over -- which tells nobody anything for a datagram socket, and leaves the socket the
 // object keeps unable to send: a socket CONNECTED to its peer takes the shutdown (the cases below), and Linux marks an
-// unconnected one shut down for sending while it answers ENOTCONN (inet_shutdown(), read: this case was red on the six
-// Linux rows of the lane, on the train composed before this lot's base, whose replaced lines are the same; macOS
-// refuses the call and leaves the socket as it was -- green there before; Winsock is not measured). So an object --
-// ended by `disconnect()`, or since this lot by a queue past its cap -- that was started again read what it was sent
-// and sent nothing, ending again at its first write; every case above opens the socket anew before it starts the object
-// again (`open_again()`). Here it is not: the same socket -- its descriptor, and the address it is bound to, which a
-// socket opened anew under the same number would not have (review X-SEAMS-A, d1) --, a client with a destination set.
+// unconnected one shut down for sending while the call answers ENOTCONN (inet_shutdown(), read: this case was red on
+// the six Linux rows of the lane, on this lot's base composed with QB-1283 state 65, whose replaced lines are the same).
+// macOS refuses the call on an unconnected socket (ENOTCONN, measured) and leaves it as it was: green there before.
+// Winsock takes it, by reading MSDN (not run). So an object -- ended by `disconnect()`, or by a queue past its cap --
+// that was started again read what it was sent and sent nothing, ending again at its first write; every case above
+// opens the socket anew before it starts the object again (`open_again()`). Here it is not: the SAME socket -- where it
+// is bound, its IP_TTL set before the end, its inode where the system gives one (`identity_of()`: a socket opened anew
+// under the same number, even bound again to the same port, has another; review X-SEAMS-A d1, review X-SEAMS-B d5)
+// --, a client with a destination set.
 TEST(UdpDatagramOwnErrors, AClientThatEndedItselfSendsAgainOnTheSocketItKept) {
     qb::io::async::init();
     {
@@ -7552,14 +7622,16 @@ TEST(UdpDatagramOwnErrors, AClientThatEndedItselfSendsAgainOnTheSocketItKept) {
         client << std::string_view("before");
         EXPECT_TRUE(pump_until([&] { return client.pendingWrite() == 0u || client.disconnected_events > 0; }));
         ASSERT_EQ(datagram_within(peer, 1000ms), "before");
-        const auto        kept = client.transport().native_handle();
-        const std::string here = where_its_socket_is(client);
-        ASSERT_EQ(where_it_came_from(peer), here) << "the datagram was read from another socket than the client's";
+        ASSERT_NO_FATAL_FAILURE(mark_as_kept(client.transport().native_handle()));
+        const auto            kept = client.transport().native_handle();
+        const socket_identity same = identity_of(client);
+        ASSERT_EQ(same.ttl, kKeptTtl) << "the socket was not marked: the case tests nothing";
+        ASSERT_EQ(where_it_came_from(peer), same.where) << "the datagram was read from another socket than the client's";
 
         client.disconnect();
         ASSERT_TRUE(pump_until([&] { return client.disconnected_events > 0; }, 1000ms)) << "the client never ended";
         ASSERT_EQ(client.transport().native_handle(), kept) << "the object did not keep its socket: the case tests nothing";
-        ASSERT_EQ(where_its_socket_is(client), here) << "the object's socket is another one, under the descriptor number it had";
+        ASSERT_EQ(identity_of(client), same) << "the object's socket is another one, under the descriptor number it had";
 
         client.start();
         client << std::string_view("again");
@@ -7567,15 +7639,15 @@ TEST(UdpDatagramOwnErrors, AClientThatEndedItselfSendsAgainOnTheSocketItKept) {
         EXPECT_EQ(client.disconnected_events, 1u) << "started again on the socket it kept, the object ended at its first write";
         EXPECT_EQ(client.dropped_writes(), 0u);
         EXPECT_EQ(datagram_within(peer, 1000ms), "again") << "the object sends nothing on the socket it kept";
-        EXPECT_EQ(where_it_came_from(peer), here) << "the datagram left from another socket than the one the object kept";
+        EXPECT_EQ(where_it_came_from(peer), same.where) << "the datagram left from another socket than the one the object kept";
         ASSERT_NO_FATAL_FAILURE(reads_its_peers_answer(client, peer));
     }
     qb::io::async::listener::current.clear();
 }
 
-// The same on a socket CONNECTED to its peer, whose shutdown every system measured takes: red on macOS on this tree
-// without the fix, and on Linux on the train composed before this lot's base (the client ended again at its first
-// write, nothing received).
+// The same on a socket CONNECTED to its peer, whose shutdown every system measured takes: red on macOS with the fix
+// undone, and on Linux on this lot's base composed with QB-1283 state 65 (the client ended again at its first write,
+// nothing received).
 TEST(UdpDatagramOwnErrors, AConnectedClientThatEndedItselfSendsAgainOnTheSocketItKept) {
     qb::io::async::init();
     {
@@ -7591,14 +7663,16 @@ TEST(UdpDatagramOwnErrors, AConnectedClientThatEndedItselfSendsAgainOnTheSocketI
         client << std::string_view("before"); // no destination set: the connected peer
         EXPECT_TRUE(pump_until([&] { return client.pendingWrite() == 0u || client.disconnected_events > 0; }));
         ASSERT_EQ(datagram_within(peer, 1000ms), "before");
-        const auto        kept = client.transport().native_handle();
-        const std::string here = where_its_socket_is(client);
-        ASSERT_EQ(where_it_came_from(peer), here) << "the datagram was read from another socket than the client's";
+        ASSERT_NO_FATAL_FAILURE(mark_as_kept(client.transport().native_handle()));
+        const auto            kept = client.transport().native_handle();
+        const socket_identity same = identity_of(client);
+        ASSERT_EQ(same.ttl, kKeptTtl) << "the socket was not marked: the case tests nothing";
+        ASSERT_EQ(where_it_came_from(peer), same.where) << "the datagram was read from another socket than the client's";
 
         client.disconnect();
         ASSERT_TRUE(pump_until([&] { return client.disconnected_events > 0; }, 1000ms)) << "the client never ended";
         ASSERT_EQ(client.transport().native_handle(), kept) << "the object did not keep its socket: the case tests nothing";
-        ASSERT_EQ(where_its_socket_is(client), here) << "the object's socket is another one, under the descriptor number it had";
+        ASSERT_EQ(identity_of(client), same) << "the object's socket is another one, under the descriptor number it had";
 
         client.start();
         client << std::string_view("again");
@@ -7606,17 +7680,17 @@ TEST(UdpDatagramOwnErrors, AConnectedClientThatEndedItselfSendsAgainOnTheSocketI
         EXPECT_EQ(client.disconnected_events, 1u) << "started again on the socket it kept, the object ended at its first write";
         EXPECT_EQ(client.dropped_writes(), 0u);
         EXPECT_EQ(datagram_within(peer, 1000ms), "again") << "the object sends nothing on the socket it kept";
-        EXPECT_EQ(where_it_came_from(peer), here) << "the datagram left from another socket than the one the object kept";
+        EXPECT_EQ(where_it_came_from(peer), same.where) << "the datagram left from another socket than the one the object kept";
         ASSERT_NO_FATAL_FAILURE(reads_its_peers_answer(client, peer));
     }
     qb::io::async::listener::current.clear();
 }
 
-// The other way a datagram object ends ITSELF: a publish its queue has no room for (`buffer_overflow`, since this lot;
-// what was queued before it is kept). Started again on the socket it kept, the object sends what it had queued: on the
-// code as it was the socket, connected to its peer, had taken the shutdown, and the first datagram's write ended the
-// object a second time, nothing sent (red on macOS on this tree without the fix). Every case above of a queue past its
-// cap opens the socket anew before it starts the object again.
+// The other way a datagram object ends ITSELF: a publish its queue has no room for (`buffer_overflow`, Huly QB-1284;
+// what was queued before it is kept). Started again on the socket it kept, the object sends what it had queued: with the
+// fix undone the socket, connected to its peer, had taken the shutdown, and the first datagram's write ended the object
+// a second time, nothing sent (red on macOS). Every case above of a queue past its cap opens the socket anew before it
+// starts the object again.
 TEST(UdpDatagramOwnErrors, AConnectedClientEndedByItsQueuesCapSendsWhatItQueuedOnTheSocketItKept) {
     qb::io::async::init();
     {
@@ -7629,9 +7703,11 @@ TEST(UdpDatagramOwnErrors, AConnectedClientEndedByItsQueuesCapSendsWhatItQueuedO
         Client client;
         client.transport() = qb::io::udp::socket(std::move(generic));
         client.start();
-        const auto        kept = client.transport().native_handle();
-        const std::string here = where_its_socket_is(client);
-        const std::size_t one  = queued_size_of(8);
+        ASSERT_NO_FATAL_FAILURE(mark_as_kept(client.transport().native_handle()));
+        const auto            kept = client.transport().native_handle();
+        const socket_identity same = identity_of(client);
+        ASSERT_EQ(same.ttl, kKeptTtl) << "the socket was not marked: the case tests nothing";
+        const std::size_t one = queued_size_of(8);
         ASSERT_NE(one, 0u);
         client.set_max_write_buffer_size(2 * one + 8); // two datagrams of eight octets and eight octets more: no third
         client << std::string_view("12345678");
@@ -7644,14 +7720,14 @@ TEST(UdpDatagramOwnErrors, AConnectedClientEndedByItsQueuesCapSendsWhatItQueuedO
         ASSERT_EQ(client.pendingWrite(), 2 * one) << "what was queued before the refusal is not kept";
         EXPECT_EQ(datagram_within(peer, 200ms), "<nothing>") << "a datagram left as the object ended";
         ASSERT_EQ(client.transport().native_handle(), kept) << "the object did not keep its socket: the case tests nothing";
-        ASSERT_EQ(where_its_socket_is(client), here) << "the object's socket is another one, under the descriptor number it had";
+        ASSERT_EQ(identity_of(client), same) << "the object's socket is another one, under the descriptor number it had";
 
         client.start();
         EXPECT_TRUE(pump_until([&] { return client.pendingWrite() == 0u || client.disconnected_events > 1; }));
         EXPECT_EQ(client.disconnected_events, 1u) << "started again on the socket it kept, the object ended at its first write";
         EXPECT_EQ(client.dropped_writes(), 0u);
         EXPECT_EQ(datagram_within(peer, 1000ms), "12345678") << "what the object had queued never left the socket it kept";
-        EXPECT_EQ(where_it_came_from(peer), here) << "the datagram left from another socket than the one the object kept";
+        EXPECT_EQ(where_it_came_from(peer), same.where) << "the datagram left from another socket than the one the object kept";
         EXPECT_EQ(datagram_within(peer, 1000ms), "87654321");
         EXPECT_EQ(datagram_within(peer, 200ms), "<nothing>") << "something of the refused publish left";
         ASSERT_NO_FATAL_FAILURE(reads_its_peers_answer(client, peer));
@@ -7660,8 +7736,9 @@ TEST(UdpDatagramOwnErrors, AConnectedClientEndedByItsQueuesCapSendsWhatItQueuedO
 }
 
 // A write-only object -- `output<>`, whose `dispose()` ends its transport by a path of its own --, over a socket
-// connected to its peer, ended by `disconnect()`: started again on the socket it kept, it sends from it (red on macOS on
-// this tree without the fix: the object ended again at its first write).
+// connected to its peer, ended by `disconnect()`: started again on the socket it kept, it sends from it (red on macOS
+// with the fix undone: the object ended again at its first write), and the socket, nothing sent to it, reports nothing
+// to read (a keep that shut it for receiving: macOS reports an end of file there).
 TEST(UdpDatagramOwnErrors, AConnectedWriteOnlyObjectThatEndedItselfSendsAgainOnTheSocketItKept) {
     qb::io::async::init();
     {
@@ -7677,13 +7754,15 @@ TEST(UdpDatagramOwnErrors, AConnectedWriteOnlyObjectThatEndedItselfSendsAgainOnT
         writer << std::string_view("before");
         EXPECT_TRUE(pump_until([&] { return writer.pendingWrite() == 0u || writer.disconnected_events > 0; }));
         ASSERT_EQ(datagram_within(peer, 1000ms), "before");
-        const auto        kept = writer.transport().native_handle();
-        const std::string here = where_its_socket_is(writer);
+        ASSERT_NO_FATAL_FAILURE(mark_as_kept(writer.transport().native_handle()));
+        const auto            kept = writer.transport().native_handle();
+        const socket_identity same = identity_of(writer);
+        ASSERT_EQ(same.ttl, kKeptTtl) << "the socket was not marked: the case tests nothing";
 
         writer.disconnect();
         ASSERT_TRUE(pump_until([&] { return writer.disconnected_events > 0; }, 1000ms)) << "the object never ended";
         ASSERT_EQ(writer.transport().native_handle(), kept) << "the object did not keep its socket: the case tests nothing";
-        ASSERT_EQ(where_its_socket_is(writer), here) << "the object's socket is another one, under the descriptor number it had";
+        ASSERT_EQ(identity_of(writer), same) << "the object's socket is another one, under the descriptor number it had";
 
         writer.start();
         writer << std::string_view("again");
@@ -7691,7 +7770,8 @@ TEST(UdpDatagramOwnErrors, AConnectedWriteOnlyObjectThatEndedItselfSendsAgainOnT
         EXPECT_EQ(writer.disconnected_events, 1u) << "started again on the socket it kept, the object ended at its first write";
         EXPECT_EQ(writer.dropped_writes(), 0u);
         EXPECT_EQ(datagram_within(peer, 1000ms), "again") << "the object sends nothing on the socket it kept";
-        EXPECT_EQ(where_it_came_from(peer), here) << "the datagram left from another socket than the one the object kept";
+        EXPECT_EQ(where_it_came_from(peer), same.where) << "the datagram left from another socket than the one the object kept";
+        EXPECT_EQ(readable_now(kept), 0) << "nothing was sent to the socket the object kept, and it reports a read: shut for receiving";
     }
     qb::io::async::listener::current.clear();
 }
@@ -7699,7 +7779,8 @@ TEST(UdpDatagramOwnErrors, AConnectedWriteOnlyObjectThatEndedItselfSendsAgainOnT
 // A read-only object -- `input<>`, whose `dispose()` ends its transport by a path of its own --, over a socket
 // connected to its peer, ended by `disconnect()`: started again on the socket it kept, it reads there; and the socket,
 // its own, sends -- what an application's read-only object writes through its transport. The object never writes
-// itself, so only that write tells: red on macOS on this tree without the fix, at the write (EPIPE).
+// itself, so only that write tells: red on macOS with the fix undone, at the write (EPIPE: an error that ended a
+// datagram object then, one datagram's own since -- that datagram dropped).
 TEST(UdpDatagramOwnErrors, AConnectedReadOnlyObjectThatEndedItselfKeepsItsSocketAsItIs) {
     qb::io::async::init();
     {
@@ -7716,20 +7797,22 @@ TEST(UdpDatagramOwnErrors, AConnectedReadOnlyObjectThatEndedItselfKeepsItsSocket
         ASSERT_NE(transport.publish("before", 6), nullptr); // no destination set: the connected peer
         ASSERT_EQ(transport.write(), 6) << "error " << qb::io::socket::get_last_errno();
         ASSERT_EQ(datagram_within(peer, 1000ms), "before");
-        const auto        kept = reader.transport().native_handle();
-        const std::string here = where_its_socket_is(reader);
-        ASSERT_EQ(where_it_came_from(peer), here) << "the datagram was read from another socket than the object's";
+        ASSERT_NO_FATAL_FAILURE(mark_as_kept(reader.transport().native_handle()));
+        const auto            kept = reader.transport().native_handle();
+        const socket_identity same = identity_of(reader);
+        ASSERT_EQ(same.ttl, kKeptTtl) << "the socket was not marked: the case tests nothing";
+        ASSERT_EQ(where_it_came_from(peer), same.where) << "the datagram was read from another socket than the object's";
 
         reader.disconnect();
         ASSERT_TRUE(pump_until([&] { return reader.disconnected_events > 0; }, 1000ms)) << "the object never ended";
         ASSERT_EQ(reader.transport().native_handle(), kept) << "the object did not keep its socket: the case tests nothing";
-        ASSERT_EQ(where_its_socket_is(reader), here) << "the object's socket is another one, under the descriptor number it had";
+        ASSERT_EQ(identity_of(reader), same) << "the object's socket is another one, under the descriptor number it had";
 
         reader.start();
         ASSERT_NE(transport.publish("again", 5), nullptr);
         EXPECT_EQ(transport.write(), 5) << "the socket the object kept refused a send, error " << qb::io::socket::get_last_errno();
         EXPECT_EQ(datagram_within(peer, 1000ms), "again") << "the socket the object kept sends nothing";
-        EXPECT_EQ(where_it_came_from(peer), here) << "the datagram left from another socket than the one the object kept";
+        EXPECT_EQ(where_it_came_from(peer), same.where) << "the datagram left from another socket than the one the object kept";
         ASSERT_NO_FATAL_FAILURE(reads_its_peers_answer(reader, peer));
     }
     qb::io::async::listener::current.clear();
@@ -7737,8 +7820,8 @@ TEST(UdpDatagramOwnErrors, AConnectedReadOnlyObjectThatEndedItselfKeepsItsSocket
 
 #if !defined(_WIN32) && defined(QB_ENABLE_UDS) && QB__HAS_UDS
 // The same defect over AF_UNIX: a `transport::udp` over a datagram socket of that family, bound to a path of its own and
-// connected to its peer's. XNU takes the shutdown of a connected one (red on macOS on this tree without the fix); Linux
-// takes it of any one and answers 0 (unix_shutdown(): read, not run).
+// connected to its peer's. XNU takes the shutdown of a connected one (red on macOS with the fix undone); Linux takes it
+// of any one and answers 0 (unix_shutdown(): read, not run).
 TEST(UdpDatagramOwnErrors, AnAfUnixClientThatEndedItselfSendsAgainOnTheSocketItKept) {
     const unix_path        peer_path{"kept-peer"};
     const unix_path        own_path{"kept-own"};
@@ -7758,15 +7841,16 @@ TEST(UdpDatagramOwnErrors, AnAfUnixClientThatEndedItselfSendsAgainOnTheSocketItK
         client << std::string_view("before"); // no destination set: the connected peer
         EXPECT_TRUE(pump_until([&] { return client.pendingWrite() == 0u || client.disconnected_events > 0; }));
         ASSERT_EQ(datagram_within(peer, 1000ms), "before");
-        const auto        kept = client.transport().native_handle();
-        const std::string here = where_its_socket_is(client);
-        ASSERT_EQ(here, own_path.path) << "the client's socket is not bound where the case bound it";
-        ASSERT_EQ(where_it_came_from(peer), here) << "the datagram was read from another socket than the client's";
+        const auto            kept = client.transport().native_handle();
+        const socket_identity same = identity_of(client);
+        ASSERT_EQ(same.where, own_path.path) << "the client's socket is not bound where the case bound it";
+        ASSERT_NE(same.inode, 0u) << "the system gives this socket no inode: the case tells it by its path alone";
+        ASSERT_EQ(where_it_came_from(peer), same.where) << "the datagram was read from another socket than the client's";
 
         client.disconnect();
         ASSERT_TRUE(pump_until([&] { return client.disconnected_events > 0; }, 1000ms)) << "the client never ended";
         ASSERT_EQ(client.transport().native_handle(), kept) << "the object did not keep its socket: the case tests nothing";
-        ASSERT_EQ(where_its_socket_is(client), here) << "the object's socket is another one, under the descriptor number it had";
+        ASSERT_EQ(identity_of(client), same) << "the object's socket is another one, under the descriptor number it had";
 
         client.start();
         client << std::string_view("again");
@@ -7774,21 +7858,22 @@ TEST(UdpDatagramOwnErrors, AnAfUnixClientThatEndedItselfSendsAgainOnTheSocketItK
         EXPECT_EQ(client.disconnected_events, 1u) << "started again on the socket it kept, the object ended at its first write";
         EXPECT_EQ(client.dropped_writes(), 0u);
         EXPECT_EQ(datagram_within(peer, 1000ms), "again") << "the object sends nothing on the socket it kept";
-        EXPECT_EQ(where_it_came_from(peer), here) << "the datagram left from another socket than the one the object kept";
+        EXPECT_EQ(where_it_came_from(peer), same.where) << "the datagram left from another socket than the one the object kept";
         ASSERT_NO_FATAL_FAILURE(reads_its_peers_answer(client, peer));
     }
 }
 #endif
 
-// A datagram transport is kept AS IT IS whether or not it can give its descriptor away (review X-SEAMS-A, m1). The keep
-// was tested inside the branch of a transport that can, and one that cannot -- a datagram transport over a socket type
-// that shows no `release_handle()` -- took the branch after it, a stream's that cannot: shut down for sending and kept.
-// Its socket, connected to its peer, then refused every send (red at the send on the tree before, on macOS: EPIPE).
-TEST(UdpDatagramOwnErrors, ADatagramTransportThatCannotGiveItsDescriptorAwayIsKeptAsItIs) {
+// `detail::end_transport()` keeps a datagram socket AS IT IS whether or not its type can give its descriptor away (review
+// X-SEAMS-A, m1). An object hands it its `transport()` -- the SOCKET -- with the bound `close_bound()` gives a datagram
+// object that ended itself (`keep_descriptor`); the keep was tested inside the branch of a socket that shows
+// `release_handle()`, and one that shows none took the branch after it, a stream's: shut down for sending and kept. What
+// this case holds is that call alone, on a socket connected to its peer: the socket is left as it was -- it reports
+// nothing to read, and it sends (red at the send before the keep was moved, on macOS: EPIPE). No object is started
+// again here: the cases above do that.
+TEST(UdpDatagramOwnErrors, ADatagramSocketThatCannotGiveItsDescriptorAwayIsKeptAsItIs) {
     namespace detail = qb::io::async::detail;
-    using transport  = DatagramTransportWithoutRelease;
-    static_assert(detail::resets_input_per_read<transport>, "a datagram transport, as close_bound() reads one");
-    static_assert(!gives_its_descriptor_away<transport>, "a transport that cannot give its descriptor away");
+    static_assert(!gives_its_descriptor_away<SocketWithoutRelease>, "a socket type that cannot give its descriptor away");
     static_assert(gives_its_descriptor_away<qb::io::udp::socket>, "the concept reads what udp::socket shows");
 
     qb::io::transport::udp peer;
@@ -7796,23 +7881,100 @@ TEST(UdpDatagramOwnErrors, ADatagramTransportThatCannotGiveItsDescriptorAwayIsKe
     qb::io::socket generic;
     ASSERT_TRUE(generic.open(AF_INET, SOCK_DGRAM, 0));
     ASSERT_EQ(generic.connect(loopback_of(peer)), 0);
-    transport  kept{qb::io::udp::socket(std::move(generic))};
-    const auto handle = kept.native_handle();
+    SocketWithoutRelease kept{qb::io::udp::socket(std::move(generic))};
+    const auto           handle = kept.native_handle();
     ASSERT_NE(handle, qb::io::invalid_socket);
 
-    // What the dispose() of an object over it does when the object ended the connection itself (io.h: every standalone
-    // dispose() passes `close_bound(resets_input_per_read<_Derived>, ...)`).
-    const qb::duration bound =
-        detail::close_bound(detail::resets_input_per_read<transport>, static_cast<int>(qb::io::async::event::disconnect_reason::user_initiated),
-                            detail::default_linger);
-    ASSERT_TRUE(bound == detail::keep_descriptor) << "close_bound() keeps no datagram transport's descriptor: the case tests nothing";
-    detail::end_transport(kept, false, true, bound);
-    ASSERT_EQ(kept.native_handle(), handle) << "the transport was closed: the case tests nothing";
-
+    detail::end_transport(kept, false, true, detail::keep_descriptor); // a datagram object's dispose(), when it ended itself
+    ASSERT_EQ(kept.native_handle(), handle) << "the socket was closed: the case tests nothing";
+    EXPECT_EQ(readable_now(handle), 0) << "nothing was sent to the socket kept, and it reports a read: shut for receiving";
     EXPECT_EQ(qb::io::socket::send(handle, "x", 1), 1)
         << "the socket kept refused a send -- shut down for sending --, error " << qb::io::socket::get_last_errno();
     EXPECT_EQ(datagram_within(peer, 1000ms), "x");
 }
+
+// A send its socket refuses with EPIPE is that datagram's, never the object's (review X-SEAMS-B, d8). qb shuts no
+// datagram socket down -- an object that ended itself keeps its socket as it is (above) --, so EPIPE comes from
+// elsewhere: on Linux, an AF_UNIX destination that shut its receiving side (`unix_dgram_sendmsg()`, read) -- ONE peer,
+// which ended an object that serves every peer (the case after this one) --, or the application's own shutdown, which
+// nothing tells apart from it. Here the application shuts its object's socket, connected to its peer, down for sending:
+// each send is dropped and counted, and the object goes on -- it reads (red on macOS before, measured: the object ended
+// at the first send, EPIPE). Winsock answers such a send WSAESHUTDOWN (MSDN, read; not run): dropped the same.
+TEST(UdpDatagramOwnErrors, AnObjectWhoseSocketTheApplicationShutForSendingDropsEachSendAndGoesOn) {
+    qb::io::async::init();
+    {
+        qb::io::transport::udp peer;
+        ASSERT_NO_FATAL_FAILURE(open_receiver(peer));
+        qb::io::socket generic;
+        ASSERT_TRUE(generic.open(AF_INET, SOCK_DGRAM, 0));
+        ASSERT_EQ(generic.connect(loopback_of(peer)), 0);
+
+        Client client;
+        client.transport() = qb::io::udp::socket(std::move(generic));
+        client.start();
+        client << std::string_view("before"); // no destination set: the connected peer
+        EXPECT_TRUE(pump_until([&] { return client.pendingWrite() == 0u || client.disconnected_events > 0; }));
+        ASSERT_EQ(datagram_within(peer, 1000ms), "before");
+
+        ASSERT_EQ(::shutdown(client.transport().native_handle(), QB_SD_SEND), 0) << "error " << qb::io::socket::get_last_errno();
+        client << std::string_view("refused");
+        client << std::string_view("refused too");
+        EXPECT_TRUE(pump_until([&] { return client.pendingWrite() == 0u || client.disconnected_events > 0; }));
+        EXPECT_EQ(client.disconnected_events, 0u) << "a send its socket refused ended the object, error " << client.system_error();
+        EXPECT_EQ(client.dropped_writes(), 2u) << "each send its socket refused is not dropped and counted";
+        EXPECT_EQ(datagram_within(peer, 200ms), "<nothing>") << "a datagram left a socket shut down for sending";
+        ASSERT_NO_FATAL_FAILURE(reads_its_peers_answer(client, peer));
+    }
+    qb::io::async::listener::current.clear();
+}
+
+#if !defined(_WIN32) && defined(QB_ENABLE_UDS) && QB__HAS_UDS
+// An AF_UNIX server answers a peer that shut its receiving side -- connected to the server, as XNU takes that shutdown
+// of a connected socket alone -- and goes on serving the other peers (review X-SEAMS-B, d8). Linux refuses the answer
+// with EPIPE (`unix_dgram_sendmsg()`, read, not run): the server ended there, every other peer unserved, while EPIPE was
+// no datagram's own error. macOS refuses it with EINVAL (measured), which was one already: a pin on macOS.
+TEST(UdpDatagramOwnErrors, AnAfUnixServerGoesOnWhenOnePeerShutItsReceivingSide) {
+    const unix_path server_path{"shut-server"};
+    const unix_path a_path{"shut-a"};
+    const unix_path b_path{"shut-b"};
+    qb::io::async::init();
+    const clears_the_listener when_the_case_ends;
+    {
+        Server server;
+        ASSERT_EQ(server.transport().bind_un(server_path.path), 0) << "errno " << errno;
+        server.start();
+        qb::io::socket a;
+        ASSERT_TRUE(a.open(AF_UNIX, SOCK_DGRAM, 0));
+        ASSERT_EQ(a.bind(a_path.endpoint()), 0) << "errno " << errno;
+        ASSERT_EQ(a.connect(server_path.endpoint()), 0) << "errno " << errno;
+        qb::io::udp::socket b;
+        ASSERT_EQ(b.bind_un(b_path.path), 0) << "errno " << errno;
+
+        ASSERT_EQ(qb::io::socket::send(a.native_handle(), "reply", 5), 5) << "errno " << errno;
+        ASSERT_EQ(::shutdown(a.native_handle(), SHUT_RD), 0) << "errno " << errno;
+        EXPECT_TRUE(pump_until([&] { return server.dropped_writes() > 0u || server.disconnected_events > 0; }, 2000ms))
+            << "the server never answered the peer that shut its receiving side";
+        EXPECT_EQ(server.disconnected_events, 0u) << "one peer's refusal ended the server, error " << server.system_error();
+        EXPECT_EQ(server.dropped_writes(), 1u) << "the answer the peer refused is not dropped and counted";
+
+        ASSERT_EQ(b.write("reply", 5, server_path.endpoint()), 5) << "errno " << errno;
+        std::vector<std::string> b_read;
+        EXPECT_TRUE(pump_until([&] {
+            char             buffer[64];
+            qb::io::endpoint from;
+            while (qb::io::socket::handle_read_ready(b.native_handle(), qb::duration::zero()) > 0) {
+                const int n = b.read(buffer, sizeof(buffer), from);
+                if (n < 0)
+                    break;
+                b_read.emplace_back(buffer, static_cast<std::size_t>(n));
+            }
+            return !b_read.empty() || server.disconnected_events > 0;
+        })) << "the other peer was not answered";
+        EXPECT_EQ(b_read, std::vector<std::string>{"pong"}) << "the server no longer serves its other peers";
+        EXPECT_EQ(server.disconnected_events, 0u);
+    }
+}
+#endif
 
 // A datagram transport is neither copied nor moved. Its output proxy refers to the transport it was made in, and the
 // write pass an async object asked of its loop refers to that object and to its watcher: a copy, or what a move left,
