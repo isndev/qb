@@ -4669,8 +4669,8 @@ public:
      *            peer reads it: on Windows it drops data received and not yet read, and everywhere the
      *            peer's next send fails. `set_linger(qb::duration::zero())` restores the immediate close.
      *          - any other object disposes at once, and its descriptor is closed after the peer all the same: by
-     *            its thread's loop, within linger() or 16 MiB read, whichever comes first
-     *            (`detail::end_transport`, Huly QB-1270).
+     *            its thread's loop, within linger() or 16 MiB read, whichever comes first (`detail::end_transport`,
+     *            Huly QB-1270) -- but a datagram object, which keeps its socket as it is, and an acceptor, its own.
      *
      *          On a server session this is the call that lets a peer that is STILL SENDING read your last bytes --
      *          an upload answered early, a request refused: the output is delivered first, then the peer is read
@@ -5456,10 +5456,10 @@ protected:
      *         a framing error, the end of `close_after_deliver()` -- the descriptor leaves the object for its
      *         thread's loop, which shuts the sending side down -- the peer reads EOF once everything queued has
      *         left, and nothing is reset -- reads and drops what the peer still sends, and closes on its EOF, a
-     *         socket error, linger() or 16 MiB dropped; a size guard, or a linger() of zero, closes at once.
-     *         Either way `transport().is_open()` is false from here on (a datagram object keeps its socket), and `on(event::dispose&&)`
-     *         reads no peer from it: read the peer in `on(event::disconnected&&)`. In 3.3 the half-closed descriptor stayed in
-     *         the object until its destruction or its next transport: a peer that kept writing blocked for ever,
+     *         socket error, linger() or 16 MiB dropped; a size guard, or a linger() of zero, closes a stream at once.
+     *         Either way `transport().is_open()` is false from here on (a datagram object that ended itself keeps its socket), and
+     *         `on(event::dispose&&)` reads no peer from it: read the peer in `on(event::disconnected&&)`. In 3.3 the half-closed descriptor
+     *         stayed in the object until its destruction or its next transport: a peer that kept writing blocked for ever,
      *         and that later close could reset away what the object had just sent (Huly QB-1270). Before 3.3 the
      *         transport was left as it was: the peer of a `disconnect()` never saw EOF, and a client whose peer
      *         hung up stayed in CLOSE_WAIT (Huly QB-1060). `on(event::disconnected&&)` still sees the transport

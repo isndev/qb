@@ -1065,8 +1065,8 @@ policy.
   read consumes: one peek that does not wait tells the two apart, and a read refused again is the socket's, which ends
   the object as before. A send the system refuses for its datagram -- its size, its destination (a port 0 on Linux, and
   on macOS from a socket bound to every address, a broadcast the socket may not send, an AF_UNIX peer unnamed or gone
-  among them), the network, an ICMP report -- retires that datagram, `write()` answering `ErrDatagramDropped`, and the
-  queue goes on; so does, on POSIX, a datagram to an AF_UNIX destination whose queue is full, named or the peer a
+  among them, or one that shut its receiving side -- `EPIPE` on Linux, read, `EINVAL` on macOS, measured --), the
+  network, an ICMP report -- retires that datagram, `write()` answering `ErrDatagramDropped`, and the queue goes on; so does, on POSIX, a datagram to an AF_UNIX destination whose queue is full, named or the peer a
   connected socket sends to with none (see Changed) -- on Linux the would-block that destination answers told from the
   socket's own buffer full and from the peer it is connected to, both waited for, by the system's answer to one more
   send (what is charged to the socket is read first, `SIOCOUTQ` against `SO_SNDBUF`; the peer is sent to unnamed;
@@ -1084,7 +1084,12 @@ policy.
   reports no writability and wakes nobody, and with more than a quarter held by a peer that does not read, the peers
   that had filled the rest could read all of it while the kept datagrams waited for ever. Nothing is asked of the
   loop by an object that is not started, and what was asked is dropped when the object stops or ends; a failure of
-  the socket itself still ends the object. `transport::udp::dropped_reads()` and
+  the socket itself still ends the object, but for its shutdown for sending, which qb never makes and which no error
+  tells from that AF_UNIX peer's on Linux: an application that shuts its datagram socket down for sending sees each
+  send dropped and counted (`EPIPE`; `WSAESHUTDOWN` on Windows, read in MSDN, not run) -- held by
+  `AnObjectWhoseSocketTheApplicationShutForSendingDropsEachSendAndGoesOn` (red on macOS before: the object ended at its
+  first send) and `AnAfUnixServerGoesOnWhenOnePeerShutItsReceivingSide` (a pin on macOS, whose refusal is `EINVAL`;
+  red on Linux before, by reading). `transport::udp::dropped_reads()` and
   `dropped_writes()` (new) count what was dropped each way. An empty destination names no address (`socket::sendto()`):
   a connected socket sends to its peer, where Linux and macOS refused the empty address (`EINVAL`, both measured;
   Winsock sent it). A connected socket answers what it read on every system: `udp::socket::write()` sends a datagram
@@ -1408,31 +1413,36 @@ policy.
 
 - **A datagram object that ended itself sends again on the socket it kept (Huly QB-1284).** A UDP object that ends
   itself -- `disconnect()`, a queue past its cap -- keeps its socket: there is no stream to end and no peer to close
-  after. Since 3.3 (read in 3.3.0's lines, not run there) its teardown shut that socket down for sending all the same,
-  as it shuts a stream's down so the peer reads its end -- which tells nobody anything for a datagram socket. What a
-  user meets: on Linux, a UDP client that `disconnect()`s and is started again on its socket never sends again -- its
-  first write fails and ends it a second time --; on macOS the same for an object whose socket is connected to its peer.
-  Measured on the code as it was -- on macOS, this lot's tree with the fix undone (kqueue): a socket CONNECTED to its
-  peer takes the shutdown, and the object started again on it ends at its first write, nothing sent (an `async::io<>`
-  client ended by `disconnect()` or by its queue's cap, an `async::output<>` object, an AF_UNIX client; an
-  `async::input<>` object's socket refuses a send, EPIPE); an unconnected socket is left as it was (the call answers
-  ENOTCONN) and its client sends again. On the six Linux rows of the `cmake` lane, on the train composed before this
-  lot's base (its `end_transport` lines the same), the connected client and the unconnected one both ended again at
-  their first write: Linux marks an unconnected UDP socket shut down for sending (that red) while its call answers
-  ENOTCONN (read in `inet_shutdown()`: the code never kept the answer), and an AF_UNIX datagram socket, connected or
-  not, while it answers 0 (`unix_shutdown()`, read, not run). Winsock is not measured. A datagram transport is now kept
-  as it is (`detail::end_transport`, `keep_descriptor`), whether or not it can give its descriptor away: the keep is
-  tested before the branch of a transport that can -- a datagram transport over a socket type that shows no
-  `release_handle()` took the branch after it and was still shut down; a stream transport ends as before.
-  `qb-io-test-system-datagram-own-errors` holds it with seven cases, each started again on the SAME socket -- its
-  descriptor and the address it is bound to, which a socket opened anew under the same number would not have --, sending
-  from it and, for an object that reads, reading there: a client with a destination set (green on macOS before; red on
-  those six Linux rows); a client connected to its peer ended by `disconnect()` and one ended by its queue's cap, a
-  write-only and a read-only object over a connected socket, an AF_UNIX client (POSIX), each red on macOS before
-  (`disconnected_events` 2, nothing received; the read-only object's send refused); and a datagram transport of the
-  test's own that shows no `release_handle()`, ended as an object's `dispose()` ends it, over a connected socket (red on
-  macOS before the keep was moved: EPIPE). Green with the fix on macOS: under kqueue, select and poll in Release (the
-  per-backend matrix), under ASan+UBSan and TSan with kqueue; not run with the fix on Linux, io_uring or Windows.
+  after. 3.3's teardown shut that socket down for sending all the same (read in 3.3.0's lines, not run there), as it
+  shuts a stream's down so the peer reads its end -- which tells nobody anything for a datagram socket. What a user
+  meets: on Linux, a UDP client that `disconnect()`s and is started again on its socket never sends again -- its first
+  write fails and ends it a second time --; on macOS the same for an object whose socket is connected to its peer; on
+  Windows, by reading MSDN (not run), as on Linux: Winsock takes the shutdown of an unconnected socket too, and the next
+  send answers `WSAESHUTDOWN`. Measured with the fix undone, on macOS (kqueue): a socket CONNECTED to its peer takes the
+  shutdown, and the object started again on it ends at its first write, nothing sent (an `async::io<>` client ended by
+  `disconnect()` or by its queue's cap, an `async::output<>` object, an AF_UNIX client; an `async::input<>` object's
+  socket refuses a send, `EPIPE`); an unconnected socket refuses the call (`ENOTCONN`, measured on the system call
+  itself) and its client sends again. On the six Linux rows of the `cmake` lane, on this lot's base composed with
+  QB-1283 state 65 (its `end_transport` lines the same), the connected client and the unconnected one both ended again
+  at their first write: Linux marks an unconnected UDP socket shut down for sending (that red) while its call answers
+  `ENOTCONN` (read in `inet_shutdown()`), and an AF_UNIX datagram socket, connected or not, while it answers 0
+  (`unix_shutdown()`, read, not run). A datagram transport is now kept AS IT IS (`detail::end_transport`,
+  `keep_descriptor`), whatever its socket type. What declares a datagram transport, `has_reset_on_pending_read`,
+  therefore means "kept as it is" too: a STREAM transport of an application's that declared it -- 3.2 documented it as a
+  generic hook -- was shut down for sending since 3.3, its peer reading EOF; it no longer is, and its descriptor stays
+  in the object, no FIN sent, until the object closes it or is destroyed: a stream transport must not declare it.
+  `qb-io-test-system-datagram-own-errors` holds the keep with six objects, each ended by itself and started again on the
+  SAME socket -- its descriptor, where it is bound, the IP_TTL set on it before the end and, where the system gives one,
+  its inode (an AF_UNIX socket's on macOS, every socket's on Linux, read): a socket opened anew and bound again to the
+  same port passes the first two and none of the others --, sending from it and, for an object that reads, reading
+  there, the socket then reporting nothing to read: a client with a destination set (green on macOS before; red on those
+  six Linux rows); a client connected to its peer ended by `disconnect()` and one ended by its queue's cap, a write-only
+  and a read-only object over a connected socket, an AF_UNIX client (POSIX), each red on macOS with the fix undone
+  (`disconnected_events` 2, nothing received; the read-only object's send refused). A seventh case holds
+  `detail::end_transport()` alone, given a socket type that shows no `release_handle()` and the bound of a datagram
+  object that ended itself: the socket reports nothing to read and sends after it (red on macOS with the fix undone:
+  `EPIPE`). Green with the fix on macOS: under kqueue, select and poll in Release (the per-backend matrix), under
+  ASan+UBSan and TSan with kqueue; not run with the fix on Linux, io_uring or Windows.
 
 - **An answer a stream session's handler builds through the raw `out()` leaves whole when the socket takes part of
   it (Huly QB-1284).** The write half that follows the dispatch of a message writes what its handler queued in ONE

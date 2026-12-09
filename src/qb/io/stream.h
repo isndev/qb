@@ -442,11 +442,11 @@ public:
     using output_buffer_type = qb::allocator::pipe<char>;
 
     /**
-     * @brief Whether the bytes a read leaves unconsumed are dropped after the read (a datagram transport).
+     * @brief Whether the transport is a DATAGRAM one: the bytes a read leaves unconsumed are dropped after the read.
      *
-     * False for a stream: an incomplete frame waits for the bytes that complete it. `transport::udp`
-     * declares it true, and the async components then drop a datagram's incomplete tail once it has been
-     * reported (`event::pending_read`) -- see `qb::io::async::detail::resets_input_per_read`.
+     * False for a stream: an incomplete frame waits for the bytes that complete it. `transport::udp` declares it true, and
+     * the async components then drop a datagram's incomplete tail once reported (`event::pending_read`), go on after a
+     * throw, and keep the socket AS IT IS when the object ends itself -- no shutdown, no FIN (Huly QB-1284): never a stream.
      */
     static constexpr bool has_reset_on_pending_read = false;
 
