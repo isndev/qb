@@ -120,8 +120,11 @@ qb_add_test(MODULE qb-io TIER system NAME datagram-spellings SOURCES udp/datagra
 # CMAKE_REQUIRED_FLAGS is one space, not nothing: CMake 4.5's module unsets an empty one and then reads a cache entry
 # of that name; CMAKE_REQUIRED_LINK_OPTIONS is empty: a probe that does not link hands it to its archiver. What no
 # scope of CMake empties still reaches the probe -- an option in the compiler's own command (`CXX="clang++
-# -falign-jumps=64"`) or in its environment (clang's CCC_OVERRIDE_OPTIONS) --, which is why a check that fails is
-# reported as a check that failed, never as the compiler's refusal.
+# -falign-jumps=64"`) or in its environment (clang's CCC_OVERRIDE_OPTIONS; cl's CL and _CL_), what a toolchain file
+# adds with `add_compile_options()` or `add_definitions()` (the file is run again inside the try-compile's own
+# project: measured), and, by CMake's documentation alone, the compile options of an imported target a parent
+# project left in CMAKE_REQUIRED_LIBRARIES --, which is why a check that fails is reported as a check that failed,
+# never as the compiler's refusal.
 function(_qb_io_compiler_takes flag accepted asked)
     if (DEFINED ${accepted})
         set(${asked} FALSE PARENT_SCOPE)
