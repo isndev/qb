@@ -9,6 +9,16 @@ policy.
 
 ### Added
 
+- **`timer_awaiter::wake()`: the owner of a `sleep()` ends it before its time (Huly QB-1283).** The awaiter that
+  `qb::io::async::sleep()` returns can be kept by what awaits it -- a local of the coroutine, a member of an awaiter of
+  its own -- and ended early from there: `wake()` stops the timer, then wakes the coroutine once, from the scheduler's
+  next drain as when the timer fires, never inline. Called after the timer fired, a second time, or on a `sleep(0)`, it
+  does nothing; called before the coroutine suspends, the sleep does not suspend; the frame may be destroyed after it.
+  Until now the only way was `awaiter_base::on_event_ready()`, libev's own entry, which leaves the timer armed: a timer
+  that falls before the frame runs wakes it a second time, which one scheduler's queue refuses and a thread with two
+  does not. `qb-io-test-unit-awaiter-protocol` holds it with three cases: a sleep woken by its owner before its timer
+  (resumed once, at the next drain, the timer stopped), the timer and the wake in either order, a frame destroyed after
+  the wake (never resumed, no frame left). qbm-pgsql's run uses it for its back-off.
 - **`protocol_pass()` on `qb::io::async::io`, `qb::io::async::input` and `qb::io::async::buffered_io`: a component
   that runs its protocol outside the read loop keeps it from being destroyed under its own member function (Huly
   QB-1278).** `clear_protocols()` retires the protocols when it is called from the read loop's dispatch, and destroys
@@ -969,18 +979,18 @@ policy.
   presenting such a certificate, accepts the binding of a client that hashes so (run with qbm-pgsql). The two sides of a
   binding disagreed -- a server that hashes with the signature's digest refuses the client's proof --, and qbm-pgsql has
   no way to turn binding off. The digest is now read with `X509_get_signature_info`. A signature that has no digest of
-  its own -- Ed25519, Ed448 -- and an algorithm OpenSSL does not know now give NO hash, where both were hashed with
-  SHA-256: RFC 5929 section 4.1 leaves the binding undefined there, and PostgreSQL and libpq refuse to compute it
-  ("could not find digest for NID UNDEF": libpq 18.7 and 14.25 against an Ed25519 certificate, and a PostgreSQL 18.7
-  server presenting one, run). That SHA-256 was a value no peer shares: a `p=` binding sent with it could only end in
-  the server's error. A caller that must bind treats an empty value as a refusal (qbm-pgsql does, naming the cause).
-  Unchanged: MD5 and SHA-1 are upgraded to SHA-256, and a signature algorithm naming a digest OpenSSL has no method
-  for (md2WithRSAEncryption) gives no hash, with a peer certificate present. `qb-io-test-system-ssl-socket-loopback`
-  holds it over TLS loopbacks whose server certificates are made in the test: RSA-PSS / SHA-384 (48 octets, the
-  SHA-384 of the DER, where it read 32), Ed25519 and a signature algorithm OpenSSL does not know (no hash, a peer
-  certificate present, where each read 32 octets), and, unchanged, RSA / SHA-256, ECDSA / SHA-384, a certificate
-  naming MD5 and one naming SHA-1 (SHA-256), a certificate naming a digest that cannot be computed and a session with
-  no peer certificate (no hash).
+  its own -- Ed25519 is the common case; Ed448, RSA-PSS without parameters and others end the same way -- and an
+  algorithm OpenSSL does not know now give NO hash, where both were hashed with SHA-256: RFC 5929 section 4.1 leaves the
+  binding undefined there, and PostgreSQL and libpq refuse to compute it ("could not find digest for NID UNDEF": libpq
+  18.7 and 14.25 against an Ed25519 certificate, and a PostgreSQL 18.7 server presenting one, run). That SHA-256 was a
+  value no peer shares: a `p=` binding sent with it could only end in the server's error. A caller that must bind treats
+  an empty value as a refusal (qbm-pgsql does, naming the cause). Unchanged: MD5 and SHA-1 are upgraded to SHA-256, and
+  a signature algorithm naming a digest OpenSSL has no method for (md2WithRSAEncryption) gives no hash, with a peer
+  certificate present. `qb-io-test-system-ssl-socket-loopback` holds it over TLS loopbacks whose server certificates are
+  made in the test: RSA-PSS / SHA-384 (48 octets, the SHA-384 of the DER, where it read 32), Ed25519 and a signature
+  algorithm OpenSSL does not know (no hash, a peer certificate present, where each read 32 octets), and, unchanged, RSA
+  / SHA-256, ECDSA / SHA-384, a certificate naming MD5 and one naming SHA-1 (SHA-256), a certificate naming a digest
+  that cannot be computed and a session with no peer certificate (no hash).
 
 - **A handler that throws no longer terminates the process: the connection it belongs to ends, with
   `disconnect_reason::handler_error`, and an object that serves many peers drops what the throw concerned and goes on
