@@ -156,8 +156,10 @@ classes and a lambda; an alias and an enumeration selected through a constant de
 compared, when a mode does not compile and when an exclusion excludes nothing; `qb-core-test-unit-abi-layout-modes-refusals`
 runs those refusals on planted headers (the script's `--self-test`). Several Apple architectures are compared one run
 each. `qb-io-test-unit-debug-macro-consumer` holds the `DEBUG` mode's compile of the headers under every compiler, the
-oracle's own skip included, and builds qb-io's own unit with `DEBUG=1` beside it. Under a compiler that is not clang or
-that targets the Microsoft ABI, or without Python 3.9, both oracle entries are registered and skip, saying why.
+oracle's own skip included, and `qb-core-test-unit-debug-macro-sources` every unit of the loop, of qb-io and of
+qb-core, checked for syntax with its own target's flags, `DEBUG=1` defined and every `-DNDEBUG` taken off, after a
+control that the macro reaches the unit (`qb_add_debug_macro_build_test()`). Under a compiler that is not clang or that
+targets the Microsoft ABI, or without Python 3.9, both oracle entries are registered and skip, saying why.
 `qb_add_abi_layout_test()` (`qb/cmake/qbAbiLayout.cmake`) registers them, and a qbm module calls it for its own headers
 with its own target and qb's namespaces (`NAMESPACES qb nanolog ska uuids`). What the oracle does not see -- a vtable,
 which is NOT compared (clang lays one out only for code generation, none under `-fsyntax-only`), a template no header

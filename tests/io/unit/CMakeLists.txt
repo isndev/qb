@@ -526,24 +526,9 @@ qb_add_test(MODULE qb-io TIER unit NAME reconnect-contract SOURCES core/reconnec
 # so under QB_TESTS_WERROR the warning g++ raised off ELF ("'retain' attribute ignored") fails a g++ build of it.
 qb_add_test(MODULE qb-io TIER unit NAME abi-header-alone SOURCES core/abi-header-alone.cpp DEPENDS ${PROJECT_NAME})
 # debug-macro-consumer (Huly QB-1284): a unit that defines DEBUG before <qb/io.h> compiles, QB_LOG_DEBUG included, and
-# keeps its macro -- under every compiler; the layout oracle (tests/core/unit) compares that mode where clang runs it.
+# keeps its macro -- under every compiler; the layout oracle (tests/core/unit) compares that mode where clang runs it, and
+# qb-core-test-unit-debug-macro-sources (there too) checks every unit of the three libraries with DEBUG defined.
 qb_add_test(MODULE qb-io TIER unit NAME debug-macro-consumer SOURCES core/debug-macro-consumer.cpp DEPENDS ${PROJECT_NAME})
-# And qb-io's own amalgamated unit, io.cpp -- nanolog.cpp and logger.cpp, which name the debug level, are in it --
-# compiled with qb-io's own flags and DEBUG=1, NDEBUG undone, as a parent that embeds qb with a directory-scope DEBUG
-# compiles it: built with the witness above, never linked.
-add_library(qb-io-test-unit-debug-macro-sources OBJECT ${QB_SOURCE_DIR}/io/io.cpp)
-set_target_properties(qb-io-test-unit-debug-macro-sources PROPERTIES CXX_STANDARD ${QB_CXX_STANDARD} CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
-target_include_directories(qb-io-test-unit-debug-macro-sources PRIVATE $<TARGET_PROPERTY:${PROJECT_NAME},INCLUDE_DIRECTORIES>)
-target_compile_definitions(qb-io-test-unit-debug-macro-sources PRIVATE $<TARGET_PROPERTY:${PROJECT_NAME},COMPILE_DEFINITIONS> DEBUG=1)
-target_compile_options(qb-io-test-unit-debug-macro-sources PRIVATE $<TARGET_PROPERTY:${PROJECT_NAME},COMPILE_OPTIONS> -UNDEBUG)
-if (QB_COVERAGE_COMPILE_OPTS AND QB_COVERAGE_KIND STREQUAL "gcov") # no code of the suite's: no report counts it
-    target_compile_options(qb-io-test-unit-debug-macro-sources PRIVATE -fno-profile-arcs -fno-test-coverage)
-elseif (QB_COVERAGE_COMPILE_OPTS AND QB_COVERAGE_KIND STREQUAL "llvm")
-    target_compile_options(qb-io-test-unit-debug-macro-sources PRIVATE -fno-profile-instr-generate -fno-coverage-mapping)
-endif ()
-if (TARGET qb-io-test-unit-debug-macro-consumer)
-    add_dependencies(qb-io-test-unit-debug-macro-consumer qb-io-test-unit-debug-macro-sources)
-endif ()
 # uri-alloc (Huly QB-1248): each allocation of a uri read or parse fails in turn -- the copy of the text, the query map,
 # decode() and encode(), normalize_path(): a failed read and an empty invalid uri, or what a std::string throws, never
 # std::terminate(). Alone in its binary: it replaces the global allocation functions, which clang's Thread-, Memory- and
