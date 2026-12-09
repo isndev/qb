@@ -8989,6 +8989,168 @@ TEST(UdpDatagramOwnErrors, ASocketOpenedAgainForgetsThePeerOfTheOneBefore) {
 }
 #endif
 
+#if !defined(_WIN32) && defined(QB_ENABLE_UDS) && QB__HAS_UDS && QB_DATAGRAM_CASES == 1
+/// PROBE (not for merge): a client that records what each of its writes answered, and shows its watcher.
+class RestartProbe : public qb::io::async::udp::client<RestartProbe> {
+public:
+    using Protocol = WholeDatagram<RestartProbe>;
+
+    std::vector<std::string> received;
+    std::size_t              disconnected_events = 0;
+    std::size_t              writes              = 0;
+    int                      last_ret            = 0;
+    int                      last_errno          = 0;
+    std::string              trace;
+
+    int
+    write() noexcept {
+        ++writes;
+        const int ret = qb::io::transport::udp::write();
+        last_ret      = ret;
+        last_errno    = qb::io::socket::get_last_errno();
+        trace += " w" + std::to_string(writes) + "=" + std::to_string(ret) + "/" + std::to_string(last_errno);
+        qb::io::socket::set_last_errno(last_errno);
+        return ret;
+    }
+    bool
+    watching() noexcept {
+        return this->_async_event.is_active();
+    }
+    int
+    watched_events() noexcept {
+        return this->_async_event.events;
+    }
+    void
+    on(Protocol::message &&msg) {
+        received.push_back(std::move(msg.payload));
+    }
+    void
+    on(qb::io::async::event::disconnected &&) {
+        ++disconnected_events;
+        trace += " END(" + std::to_string(this->system_error()) + ")";
+    }
+};
+
+void
+probe_state(const char *step, RestartProbe &c) {
+    const int fd = c.transport().native_handle();
+    pollfd    p{fd, POLLIN | POLLOUT, 0};
+    const int polled = ::poll(&p, 1, 0);
+    std::printf("[ PROBE    ] %s: fd %d, writes %zu (last %d errno %d), pendingWrite %zu, dropped %zu, ended %zu, "
+                "system_error %d, watcher %s events 0x%x, poll %d revents 0x%x, af %d; trace:%s\n",
+                step, fd, c.writes, c.last_ret, c.last_errno, c.pendingWrite(), c.dropped_writes(), c.disconnected_events, c.system_error(),
+                c.watching() ? "active" : "stopped", c.watched_events(), polled, p.revents, c.transport().address_family(), c.trace.c_str());
+    std::fflush(stdout);
+}
+
+void
+probe_raw_send(const char *step, int fd) {
+    const int fresh = ::dup(fd);
+    const int ret   = static_cast<int>(::send(fresh, "raw", 3, MSG_DONTWAIT));
+    const int error = errno;
+    ::close(fresh);
+    std::printf("[ PROBE    ] %s: raw send on a dup of fd %d -> %d errno %d (%s)\n", step, fd, ret, ret < 0 ? error : 0,
+                ret < 0 ? std::strerror(error) : "-");
+    std::fflush(stdout);
+}
+
+template <typename Done>
+void
+probe_pump(const char *step, RestartProbe &c, Done &&done, std::chrono::milliseconds budget) {
+    const auto until = steady::now() + budget;
+    int        pass  = 0;
+    while (!done() && steady::now() < until) {
+        qb::io::async::run(EVRUN_NOWAIT);
+        std::this_thread::sleep_for(1ms);
+        if (++pass % 100 == 1) {
+            const std::string at = std::string(step) + " pass " + std::to_string(pass);
+            probe_state(at.c_str(), c);
+        }
+    }
+    const std::string at = std::string(step) + (done() ? " (done)" : " (budget spent)");
+    probe_state(at.c_str(), c);
+}
+
+// PROBE: AnObjectStartedAgainOnTheSocketItKeptAfterItsPeerDiedEndsAtItsFirstSend, its sequence instrumented.
+TEST(ZzProbeP8b, TheRestartSequence) {
+    const unix_path server_path{"p8b-restart-server"};
+    const unix_path own_path{"p8b-restart-client"};
+    auto            server = std::make_unique<qb::io::transport::udp>();
+    ASSERT_TRUE(server->transport().init(AF_UNIX));
+    ASSERT_EQ(server->transport().bind(server_path.endpoint()), 0) << "errno " << errno;
+    qb::io::socket generic;
+    ASSERT_TRUE(generic.open(AF_UNIX, SOCK_DGRAM, 0));
+    ASSERT_EQ(generic.bind(own_path.endpoint()), 0) << "errno " << errno;
+    qb::io::async::init();
+    const clears_the_listener when_the_case_ends;
+    {
+        RestartProbe client;
+        client.transport() = qb::io::udp::socket(std::move(generic));
+        const auto to      = server_path.endpoint();
+        ASSERT_EQ(::connect(client.transport().native_handle(), &to.sa_, to.len()), 0) << "errno " << errno;
+        client.start();
+        probe_state("R1 started, connected behind", client);
+        server.reset();
+        probe_state("R2 server gone", client);
+        client << std::string_view("refused");
+        probe_state("R3 queued 'refused'", client);
+        probe_pump("R4 pump to the end", client, [&] { return client.disconnected_events > 0; }, 1000ms);
+        probe_raw_send("R5 after the end", client.transport().native_handle());
+        probe_state("R6 after the raw send", client);
+        client.start();
+        probe_state("R7 started again", client);
+        client << std::string_view("again");
+        probe_state("R8 queued 'again'", client);
+        probe_pump("R9 pump", client, [&] { return client.disconnected_events > 1u; }, 1000ms);
+        client.ready_to_write();
+        probe_state("R10 ready_to_write()", client);
+        probe_pump("R11 pump", client, [&] { return client.disconnected_events > 1u; }, 500ms);
+        probe_raw_send("R12 at the end", client.transport().native_handle());
+    }
+    ADD_FAILURE() << "the probe fails on purpose: its [ PROBE    ] lines are the result";
+}
+
+// PROBE: ASocketGivenUnderTheSameNumberIsNotTheOneWhosePeerExited, its sequence instrumented.
+TEST(ZzProbeP8b, TheSameNumberSequence) {
+    const unix_path server_path{"p8b-swap-server"};
+    const unix_path own_path{"p8b-swap-client"};
+    auto            server = std::make_unique<qb::io::transport::udp>();
+    ASSERT_TRUE(server->transport().init(AF_UNIX));
+    ASSERT_EQ(server->transport().bind(server_path.endpoint()), 0) << "errno " << errno;
+    qb::io::socket generic;
+    ASSERT_TRUE(generic.open(AF_UNIX, SOCK_DGRAM, 0));
+    ASSERT_EQ(generic.bind(own_path.endpoint()), 0) << "errno " << errno;
+    ASSERT_EQ(generic.connect(server_path.endpoint()), 0) << "errno " << errno;
+    qb::io::async::init();
+    const clears_the_listener when_the_case_ends;
+    {
+        RestartProbe client;
+        client.transport() = qb::io::udp::socket(std::move(generic));
+        client.start();
+        probe_state("S1 started, adopted connected", client);
+        server.reset();
+        client << std::string_view("refused");
+        probe_pump("S2 pump to the end", client, [&] { return client.disconnected_events > 0; }, 1000ms);
+        const socket_type number = client.transport().native_handle();
+        const int         fresh  = ::socket(AF_UNIX, SOCK_DGRAM, 0);
+        ASSERT_GE(fresh, 0) << "errno " << errno;
+        ASSERT_EQ(::dup2(fresh, number), number) << "errno " << errno;
+        ASSERT_EQ(::close(fresh), 0) << "errno " << errno;
+        probe_raw_send("S3 the new socket", number);
+        probe_state("S4 after dup2", client);
+        client.start();
+        probe_state("S5 started again", client);
+        client << std::string_view("nowhere");
+        probe_state("S6 queued 'nowhere'", client);
+        probe_pump("S7 pump", client, [&] { return client.pendingWrite() == 0u || client.disconnected_events > 1u; }, 1000ms);
+        client.ready_to_write();
+        probe_pump(
+            "S8 pump after ready_to_write()", client, [&] { return client.pendingWrite() == 0u || client.disconnected_events > 1u; }, 500ms);
+    }
+    ADD_FAILURE() << "the probe fails on purpose: its [ PROBE    ] lines are the result";
+}
+#endif
+
 // A documented limit, pinned (review X-SEAMS-E, m5-m7; the fifth pass's widening undone): qb never shuts down a datagram
 // socket it KEEPS -- an object that ended itself (above) --, but closing any socket shuts it down first, as in 3.3.0:
 // `qb::io::socket::close()` (and its destructor) and `udp::socket::disconnect()` -- which shuts it down and leaves it
