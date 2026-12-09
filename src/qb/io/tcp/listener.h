@@ -54,6 +54,12 @@ struct listen_options {
  * It inherits protectedly from the base `qb::io::socket` class and provides methods for
  * binding to a local address, listening for connections, and accepting them.
  * It supports IPv4, IPv6, and Unix Domain Sockets (if enabled).
+ *
+ * Closing it shuts the listening socket down first, as in 3.3.0 -- `close()` (QB_SD_BOTH by default), its destruction,
+ * and `disconnect()`, which is the shutdown alone. On Linux that shutdown wakes a thread blocked in `accept()`, and it
+ * stops the socket listening for every holder of a shared descriptor (`dup()`, `fork()`, SCM_RIGHTS, a
+ * socket-activation manager): new connections refused, queued ones reset (read; Huly QB-1284, review X-SEAMS-E m7).
+ * To leave a shared listening socket to its other holders, close it with `close(QB_SD_NONE)`.
  */
 class QB_API listener : private io::socket {
 public:
@@ -147,7 +153,8 @@ public:
     /**
      * @brief Disconnect the listener socket, stopping it from accepting new connections.
      * @return 0 on success, or a non-zero error code on failure.
-     * @details This typically calls `qb::io::socket::shutdown()` and `close()` on the underlying listener socket.
+     * @details Shuts the listening socket down (`qb::io::socket::shutdown()`, QB_SD_BOTH), as in 3.3.0 -- it does not
+     *          close it: `close()` does. The shutdown reaches every holder of a shared descriptor (the class's text).
      */
     int disconnect() const noexcept;
 };

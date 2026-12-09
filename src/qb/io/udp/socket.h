@@ -236,6 +236,10 @@ public:
      *          same, never the socket: another spelling of the same path -- relative, through a symbolic link -- is
      *          another name. A datagram named to another destination stays refused. An empty `to` names no address
      *          (Huly QB-1284).
+     *          Linux takes a name, and sends to whatever socket it designates now: a socket made from an `io::socket`
+     *          connected to a named AF_UNIX peer sends a datagram named to that peer unnamed too, through the
+     *          association -- the peer read once when it was made, compared in memory, no system call more: a server
+     *          gone answers there, never one bound at its path since (Huly QB-1284; review X-SEAMS-E, m4).
      * @see qb::io::socket::sendto(const void*, int, const endpoint&, int)
      */
     int write(const void *data, std::size_t len, qb::io::endpoint const &to) const noexcept;
@@ -394,6 +398,32 @@ protected:
      *          system calls.
      */
     [[nodiscard]] bool send_buffer_has_room() const noexcept;
+#endif
+
+#if defined(__linux__)
+
+protected:
+    friend class qb::io::transport::udp;
+
+    /// Whether this socket was adopted connected to an AF_UNIX peer it knows by name (`_peer`): every datagram to that
+    /// peer goes through the association, unnamed (`write()`).
+    [[nodiscard]] bool
+    knows_its_peer() const noexcept {
+        return _peer.len() != 0;
+    }
+
+    /// Whether `to` names the peer this socket knows (`knows_its_peer()`), compared in memory: no system call.
+    [[nodiscard]] bool is_its_peer(qb::io::endpoint const &to) const noexcept;
+
+private:
+    /// The AF_UNIX peer this socket was connected to when it was adopted (`socket(io::socket &&)`, `operator=`):
+    /// getpeername() read once there; empty for any other socket, and from `init()` on -- a socket closed or handed
+    /// away (`close()`, `release_handle()`) is live again only through one of those three. A datagram named to it is
+    /// sent UNNAMED, through the association (`write()`): a peer gone answers there -- ECONNREFUSED --, where a send
+    /// by name reached whatever socket its path designates now, a server bound there again whose answers the kernel
+    /// refused (EPERM), the client told nothing (Huly QB-1284; review X-SEAMS-E, m4). A socket the application
+    /// connects or disconnects itself, behind the object, is not seen.
+    qb::io::endpoint _peer;
 #endif
 };
 
