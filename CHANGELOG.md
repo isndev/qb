@@ -1551,8 +1551,14 @@ policy.
   pairs refused and accepted, as `static_assert`s --, whose pairs are compiled again with every build in the dialects
   that lack a character type (`tests/io/system/udp/dialects`: two units compile-only, an OBJECT library a dialect,
   under `-fno-char8_t` on g++ and clang, under `/Zc:char8_t-` and `/Zc:wchar_t-` on cl and clang-cl -- the switch asked
-  of the compiler first: a refusal by one of those compilers, or Apple clang, fails the configure, where a warning that
-  no lane reads left the lane green without its witness; any other compiler is named at configure time); one in
+  of the compiler first, and ALONE: `check_cxx_compiler_flag` answers no for any diagnostic of its try-compile, which
+  is given the tree's global flags, so that `-DCMAKE_CXX_FLAGS=-falign-jumps=64` under clang, the performance
+  protocol's flag, or `-Wstrict-prototypes` under g++ read as the switch refused and stopped the configure of a
+  healthy toolchain; the probe is given none of those flags and is compiled without linking. A check that fails on
+  one of those compilers, or Apple clang, fails the configure, where a warning that no lane reads left the lane green
+  without its witness -- and it says that the check failed, never that the compiler refuses, names the log of the
+  try-compile and the way through once that log is read, `-D<the cache entry>=ON`; any other compiler is named at
+  configure time); one in
   `datagram-mixed-ndebug`, a
   binary two of whose units are
   compiled in a mode of their own, one without NDEBUG and one with it, whatever the tree's (each says it in its
@@ -1561,8 +1567,10 @@ policy.
   and SKIPS, saying what it read, where that is not the program it names, a skip CTest reports as Skipped, never as a
   pass -- and a probe that fails, or whose child anything but the builder's own check stopped, is a failure, never a
   skip (g++ 14 gives the program, and MSVC in a Release tree, and clang 19 and clang-cl once their inliner is asked
-  for more on that one unit -- an option asked of the compiler first: a clang that refuses it builds the unit without
-  it, and the test skips; MSVC in a Debug tree, where nothing is inlined, does not: the test skips there) --; two
+  for more on that one unit -- an option asked of the compiler first, alone as the switches are (under the same
+  `-falign-jumps=64` the check answered no for the user's flag, and the unit lost its option): a clang whose check
+  fails builds the unit without it, and the test skips; MSVC in a Debug tree, where nothing is inlined, does not: the
+  test skips there) --; two
   cases of
   transport-datagram changed deliberately (QB-304's contract for an
   operand is the datagram's now), three in async-bases-framing (the stopped write-only object; a stream object's pipe
