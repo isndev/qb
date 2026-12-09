@@ -413,6 +413,26 @@ policy.
   through a derived macro, where it is expanded outside class scope --; an alias behind an attribute or a macro that
   takes no `;` (`[[maybe_unused]] typedef QB_ID_T id_type;`); and a conditional continued through a block comment
   (`#if defined(X) /* ...` / `... */ && !defined(NDEBUG)`: a comment is one space before a directive is read).
+  The reading of a parenthesised group asked for PROOF of a declarator, and a group it could not prove one was a
+  parameter list: six pointers to member that it had refused passed once the qualified name was tightened -- the
+  class named with `template` (`void (T::template rebind<int>::*pm)(int);`) or four template-ids deep, and, behind a
+  calling convention or a macro, any type the reader did not know (`decltype(x) (__cdecl Event::*pm)(int);`,
+  `std::vector<std::vector<int>> (WINAPI Event::*make)(int);`, `DEP_NODISCARD Result (__cdecl Event::*pm)(int);`,
+  `Event (DEP_UNUSED Event::*pm) = nullptr;`). A group is now read ON THE SAFE SIDE: a function's parameter list only
+  where one stands -- behind a declared name that stands behind a type, or behind the class's own name -- and where
+  no second group, no initializer and no type's word follows it; anywhere else it is a declarator, a declared name
+  in parentheses (`int (x);`, which passed) or a macro's arguments, and the declaration a data member's, refused.
+  The class of a pointer to member is read by a scan that counts its brackets, to any depth, with `template` and
+  `decltype(...)`; a type's word begins no class's name (`void visit(int ::Event::*field) const;` was refused as a
+  data member); an elaborated type before a parenthesised declarator declares (`struct tm (*clock_fn)(void);`, `enum
+  Color (*pick)(int);` and `enum ns::Color c;` passed as forward declarations); `= 0` behind a parameter list is a
+  pure-specifier, a virtual function's with the keyword or without (`void visit() = 0;` passed); and a class's name
+  is read from its head (behind `public:` it was read as `public`, and a constructor of that class whose one
+  parameter is a pointer was refused). What the reading of a group still takes wrongly, each way, is listed in the
+  script's head, and each case of that list is a form of the control, planted as it is read. And a line is read in a
+  time proportional to its length: of twenty-four hostile shapes timed, four were quadratic -- 20 000 template
+  brackets that nothing closes took 17 s, 20 000 groups in a row 4 to 6 s --, and each is now read in a fraction of
+  a second at that length (0.02 to 0.10 s on an idle host).
   qb's headers, and the three modules', are clean under it, each followed brace by brace.
 
 - **`qb_add_build_contract()` (`cmake/qbBuildContract.cmake`): a compile-time refusal held by a ctest entry (Huly
