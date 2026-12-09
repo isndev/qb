@@ -423,6 +423,20 @@ policy.
   round's first pass had made three quadratic and three were older (in the review's run: 8 000 attributes before a
   function took 2.1 s, 8 000 `X() ->` before a brace 13 s, and 2 000 nested `(*` ended in a traceback); they take
   0.02 s, 0.20 s and 0.01 s, and a declarator nested deeper than sixty-four groups declares no function.
+  A second independent review then found three things the third pass of this round had made worse, and they are undone
+  first. A name in parentheses followed by a macro's call in lower case was a function again (`int (x)
+  dep_guard(mu);`, refused by the round's first two passes): a group is a parameter list behind such a name only where
+  it stands directly behind it (`int (max)(int);`). `operator` was looked for before the template arguments were taken
+  out (`Bind<&Foo::operator()> (DEP_UNUSED *p);`, refused before the round): it is looked for on the text less them.
+  And time: the pattern of a class's head read `a::b::c` as one name or as `a` + `::b` + `::c`, and tried every split
+  where the head was no class's -- in the review's run, a function whose elaborated return type held 26 qualified
+  names took 16 s, twelve `a::b::c` in a row 9 s --; the names of a group were walked by slicing (640 000 names: 6 s);
+  and every brace of one declaration read the whole declaration again, older than the round (4 000 brace-initialized
+  declarators: 15 s, 6.4 s before the round). An item of a class's head begins with `::` only where no name and no `>`
+  stands directly before it, and `template` is no name behind a `::`; the qualifiers behind a function's parameter
+  list read a run of `&` one way (with `&&?` repeated, a run of 1 000 took more than 30 s, since before the round);
+  the names of a group are walked by index; and a brace directly behind the declaration's own `=`, or behind `, NAME`
+  where the declaration's last brace was an initializer's, is an initializer's without reading the declaration again.
   A declaration that declares a function AND something else passed whole: one parameter list made the declaration a
   function's, and the data member declared beside it was not read -- `int f(), x;`, `int x, f();`, `void f() const,
   (*g)(int);`, `int (*f(int))(double), x;`. A declaration read as a function's that holds a comma at its top level
