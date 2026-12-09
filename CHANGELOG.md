@@ -600,7 +600,8 @@ policy.
   compares the layouts between the modes record by record: a member's canonical type (an alias counts for the type it
   names), and, through a second compile that probes every member of a record of every mode whose type may be an
   enumeration -- its type taken from the member by `decltype`, so a const or volatile member, an enumeration a typedef
-  names and an unnamed one are probed alike --, that enumeration's underlying type, size and alignment: a width the next
+  names and an unnamed one are probed alike, and by its type's spelling too, the only probe of a closure's capture or a
+  local class's member --, that enumeration's underlying type, size and alignment: a width the next
   member's alignment absorbs, which a layout alone does not show, is seen, and a member that no probe reaches (an
   enumeration of a function held by a local class) fails the run. Every record present in every mode whose layout
   differs fails it, whoever owns it: qb's, the vendored `uuids` (the public `qb::uuid`), `nanolog` (`NanoLogLine`, built
@@ -617,7 +618,8 @@ policy.
   translation unit from stdin for the first one only. Before the headers, a planted fixture must come out named exactly,
   each record in the modes its conditional selects: for each of the three macros a member, a base, a virtual function,
   an alignment, an alias and an enumeration whose width the next member absorbs -- held by a member, a const member, a
-  volatile member, an enumeration a typedef names and an unnamed one --, an enumeration's underlying type and one
+  volatile member, an enumeration a typedef names, an unnamed one, one a local class holds and one held by a local class
+  named as a structure of the global namespace --, an enumeration's underlying type and one
   widened by an enumerator, a template, a record and a template specialization of one mode, the two specializations a
   static of the mode's type selects, records of another namespace held as a member, as a base, by nothing and
   instantiated with a fixture type, a local class, two local classes of one name of two layouts and two of one layout,
@@ -628,8 +630,9 @@ policy.
   holds those refusals, an enumeration no probe reaches, a header entered by two spellings, the control's failure under
   a compiler blind to the macros and, on macOS, two architectures, on planted headers. Measured on macOS arm64 with the
   script this entry ships: 156 headers in five modes, 18 683 records compared, 600 of `qb`, `nanolog`, `ska` and
-  `uuids`, 179 members probed and 48 enumerations among them, none differs, with AppleClang 21 (Release); 148 headers,
-  571 and 46 with SSL, compression and QUIC off -- the floor is 540, 571 less 5 %. Not seen, and said in the script: a
+  `uuids`, 226 probes of members (158 through `decltype`, 68 by a type's spelling) and 48 enumerations among them, none
+  differs, with AppleClang 21 (Release); 148 headers, 571 and 46 with SSL, compression and QUIC off -- the floor is 540,
+  571 less 5 %. Not seen, and said in the script: a
   vtable -- clang lays one out only for code generation, none under `-fsyntax-only`; for the five umbrella headers, 128
   vtables under `-emit-llvm -femit-all-decls`, not every one, in 2.7 times the time --, so a virtual function added
   under a conditional to a class that already has one stays the text reader's (its rule 5) for qb's headers, as does a

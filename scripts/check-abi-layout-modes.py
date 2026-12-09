@@ -46,11 +46,13 @@ underlying type, the enumeration and a `char` -- when the type is an enumeration
 nothing otherwise. A const or volatile member, an enumeration a typedef names and an unnamed one are probed
 alike; explicit instantiation names a private member too; the members of an anonymous union or structure are
 the record's own, and those of a member of an unnamed type are reached through its name (`state.kind`). A
-record C++ cannot name -- a closure, a local class -- has each such member probed by its type's spelling
-instead (`qb_abi_member_probe<8, enum qb::level>`). A probe that does not compile is dropped and the second
-compile runs again: a member's gives way to its type's spelling; a type's leaves its member NOT PROBED, and
-that fails the run (an enumeration of a function, an unnamed one in a record without a name). The probe is
-compared as any record: its underlying type, size and alignment, mode against mode. The probes need C++17.
+member whose type has a spelling is probed by it as well (`qb_abi_member_probe<8, enum qb::level>`) -- the
+only probe of a closure's capture or a local class's member, whose record C++ cannot name, and the one that
+reaches a local class's member when a structure of the global namespace has its name and a member of the
+same name (the two print alike, `struct Busy`). A probe that does not compile is dropped and the second
+compile runs again; a member none of whose probes compiles is NOT PROBED, and that fails the run (an
+enumeration of a function, an unnamed one in a record without a name). The probe is compared as any record:
+its underlying type, size and alignment, mode against mode. The probes need C++17.
 
 The flags are the caller's -- a target's include directories, definitions and options -- and each mode's
 own `-D`/`-U` of the three macros come after them: the `-DNDEBUG` of CMake's Release flags is undone in
@@ -127,7 +129,8 @@ Before the headers, every run compiles a planted fixture in the same five modes,
 flags, through the same two compiles and the same compare. For each of the three macros: a member, a base,
 a virtual function (the class's only one), an alignment, an alias whose width the next member's alignment
 absorbs, an enumeration's underlying type absorbed the same way -- held by a member, a const member and a
-volatile one, an enumeration a typedef names, an unnamed one and one in a member of unnamed type --, an
+volatile one, an enumeration a typedef names, an unnamed one, one in a member of unnamed type, one a local
+class holds and one a local class named as a structure of the global namespace holds --, an
 enumeration's underlying type and one widened by an enumerator (each with a member behind it), a class
 template instantiated by a member, a record that exists under the conditional only, a template that only
 that mode instantiates with a member under it,
@@ -236,7 +239,7 @@ PROBE_PRELUDE = ("#if __cplusplus < 201703L\n#error the layout oracle's probes n
                  "std::size_t %s() { if constexpr (std::is_enum_v<E>) return sizeof(%s<E>); else return 0; }\n"
                  % (ENUM_PROBE, RECORD_PROBE, MEMBER_PROBE, ENUM_PROBE))
 PROBE_OPTIONS = ("-ferror-limit=0",)  # every probe that does not compile is named at once
-PROBE_ATTEMPTS = 4  # a member's probe, then its type's, each dropped when it does not compile
+PROBE_ATTEMPTS = 4  # a probe that does not compile is dropped, and the second compile runs again
 
 
 class Failure(Exception):
@@ -385,6 +388,8 @@ UNSPELLABLE_RE = re.compile(r"\((?:lambda|unnamed|anonymous) at ")
 CLOSURE_RE = re.compile(r"\(lambda at [^()]*\)$")
 RECORD_TYPE_RE = re.compile(r"^(?:struct|class|union|__interface) ")
 MEMBER_NAME_RE = re.compile(r"^(?P<type>.*\S) (?P<name>[A-Za-z_]\w*)$")
+TYPE_WORDS = frozenset(("_Bool", "bool", "char", "wchar_t", "char8_t", "char16_t", "char32_t", "short", "int", "long",
+                        "signed", "unsigned", "__int128", "float", "double", "const", "volatile"))
 # What no enumeration is: a builtin type (a member of one is never probed).
 BUILTIN_TYPES = frozenset((
     "_Bool", "bool", "char", "signed char", "unsigned char", "wchar_t", "char8_t", "char16_t", "char32_t", "short",
@@ -457,6 +462,8 @@ def members(key: str, layout: str) -> tuple[list[tuple[str | None, str]], list[s
                 reached.append(bare[:place.end()].replace("(anonymous at ", "(unnamed at "))
                 continue
         name = MEMBER_NAME_RE.match(text) if not closure else None
+        if name and name.group("name") in TYPE_WORDS:
+            name = None  # an unnamed bit-field (`unsigned int`): its type's last word is no name
         if name:
             out.append((prefix + name.group("name"), name.group("type")))
         else:
@@ -659,14 +666,25 @@ class Layout:
 
 
 class Probe:
-    def __init__(self, kind: str, what: str, argument: str, holders: list[str], fallback: str | None = None) -> None:
-        self.kind, self.what, self.argument, self.holders, self.fallback = kind, what, argument, holders, fallback
+    def __init__(self, kind: str, what: str, argument: str) -> None:
+        self.kind, self.what, self.argument, self.dropped = kind, what, argument, False
 
 
-def member_probes(first: dict[str, dict[str, Layouts]], keys_all: set[str]) -> tuple[list[Probe], list[str]]:
-    """A probe for every member of a record of every mode whose type may be an enumeration: through decltype of the
-    member when the record can be named, of its type's spelling when not (a closure, a local class); and what neither
-    can reach, an enumeration of a function or an unnamed one in a record without a name."""
+class Member:
+    """A member of a record of every mode whose type may be an enumeration, and the probes that reach it: through
+    decltype of the member when the record can be named, through its type's spelling when the type has one -- both
+    when both are, so that a record named as another (a local class and a C structure print alike) is not probed
+    through the other's member alone. Probed when one of them compiles."""
+
+    def __init__(self, key: str, typ: str) -> None:
+        self.key, self.typ, self.probes = key, typ, []
+
+    def probed(self) -> bool:
+        return any(not p.dropped for p in self.probes)
+
+
+def member_probes(first: dict[str, dict[str, Layouts]], keys_all: set[str]) -> tuple[list[Probe], list[Member]]:
+    """The probes of every member of a record of every mode whose type may be an enumeration."""
     per_key: dict[str, set[tuple[str | None, str]]] = {}
     reached: set[str] = set()
     for key in keys_all:
@@ -682,27 +700,34 @@ def member_probes(first: dict[str, dict[str, Layouts]], keys_all: set[str]) -> t
         if common:
             per_key[key] = common
     probes: list[Probe] = []
-    by_type: dict[str, list[str]] = {}
+    by_type: dict[str, Probe] = {}
+    found: list[Member] = []
     for key in sorted(per_key):
         if key in reached:
             continue  # an unnamed record a member of a named one holds: probed through that one's members
         holder = spell(key)
-        # A key without a namespace is a C structure or a local class, printed alike: a local class of the name of
-        # another record would have that one's member probed -- its type's spelling is probed too, when it has one.
-        unqualified = "::" not in own_name(key)
         for path, t in sorted(per_key[key], key=lambda c: (c[0] or "", c[1])):
+            member = Member(key, t)
             if holder and path:
-                probes.append(Probe("member", "%s::%s" % (key, path), "decltype(%s::%s)" % (holder, path), [key], t))
-                if not unqualified or not spell(t):
-                    continue
-            by_type.setdefault(t, []).append(key)
-    unreachable: list[str] = []
-    for t, holders in sorted(by_type.items()):
-        if spell(t):
-            probes.append(Probe("type", t, spell(t), sorted(set(holders))))
-        else:
-            unreachable.append("%s (held by %s)" % (t, ", ".join(sorted(set(holders)))))
-    return probes, unreachable
+                probes.append(Probe("member", "%s::%s" % (key, path), "decltype(%s::%s)" % (holder, path)))
+                member.probes.append(probes[-1])
+            spelled = spell(t)
+            if spelled:
+                if spelled not in by_type:
+                    by_type[spelled] = Probe("type", t, spelled)
+                    probes.append(by_type[spelled])
+                member.probes.append(by_type[spelled])
+            found.append(member)
+    return probes, found
+
+
+def not_probed(found: list[Member]) -> list[str]:
+    """The types of the members no probe reaches, each with the records that hold such a member."""
+    holders: dict[str, set[str]] = {}
+    for m in found:
+        if not m.probed():
+            holders.setdefault(m.typ, set()).add(m.key)
+    return ["%s (held by %s)" % (t, ", ".join(sorted(k))) for t, k in sorted(holders.items())]
 
 
 def lay_out(compiler: str, flags: list[str], tu: str, ownership: Ownership, jobs: int, what: str) -> Layout:
@@ -715,7 +740,7 @@ def lay_out(compiler: str, flags: list[str], tu: str, ownership: Ownership, jobs
     keys_any = set.union(*(set(recs) for recs in first.values()))
     out = Layout()
     out.per_mode, out.runs = first, first_runs
-    probes, out.not_probed = member_probes(first, keys_all)
+    probes, found = member_probes(first, keys_all)
     # A template of a project namespace whose specializations two modes differ by BOTH ways: each mode instantiates one
     # the other does not -- a mode SELECTS which (a static, an inline variable of the type a mode chooses); one way only
     # -- an assert's instantiation -- is probed in every mode instead, and compared there.
@@ -731,10 +756,11 @@ def lay_out(compiler: str, flags: list[str], tu: str, ownership: Ownership, jobs
     out.selected = frozenset(selected)
     for key in sorted(keys_any - keys_all - selected):
         if ownership.owns(key) and "<" in key and spell(key):
-            probes.append(Probe("record", key, spell(key), []))
+            probes.append(Probe("record", key, spell(key)))
     header_lines = tu.rstrip("\n").split("\n")
     for attempt in range(1, PROBE_ATTEMPTS + 1):
         if not probes:
+            out.not_probed = not_probed(found)
             return out
         lines = header_lines + PROBE_PRELUDE.rstrip("\n").split("\n")
         first_probe_line = len(lines) + 1
@@ -751,6 +777,7 @@ def lay_out(compiler: str, flags: list[str], tu: str, ownership: Ownership, jobs
             out.types_probed = sum(1 for p in probes if p.kind == "type")
             out.records_probed = sum(1 for p in probes if p.kind == "record")
             out.enums_probed = sum(1 for k in out.per_mode[REFERENCE_MODE] if probe_target(k))
+            out.not_probed = not_probed(found)
             return out
         blamed: set[int] = set()
         for mode, r in failed.items():
@@ -763,20 +790,13 @@ def lay_out(compiler: str, flags: list[str], tu: str, ownership: Ownership, jobs
                 raise Failure("the %s mode does not compile %s with its probes (exit status %d):\n%s"
                               % (mode, what, r.rc, "\n".join("    " + line for line in first_errors(r.stderr))))
             blamed |= probed
-        # A probe that does not compile is dropped: a member's gives way to its type's spelling (a local class's
-        # member); a type's leaves its member not probed -- a failure; a record's leaves its record in some modes only
-        # -- a finding.
-        kept = [p for i, p in enumerate(probes) if i not in blamed]
-        spelled = {p.argument for p in kept if p.kind == "type"}
-        for i in sorted(blamed):
-            p = probes[i]
-            if p.kind == "member" and p.fallback and spell(p.fallback):
-                if spell(p.fallback) not in spelled:
-                    kept.append(Probe("type", p.fallback, spell(p.fallback), p.holders))
-                    spelled.add(spell(p.fallback))
-            elif p.kind != "record":
-                out.not_probed.append("%s (held by %s)" % (p.fallback or p.what, ", ".join(p.holders)))
-        probes = kept
+        # A probe that does not compile is dropped: a member that no other probe reaches is then NOT PROBED -- a
+        # failure (a local class's member is reached through its type's spelling); a record's leaves its record in some
+        # modes only -- a finding.
+        for i in blamed:
+            probes[i].dropped = True
+        probes = [p for p in probes if not p.dropped]
+    out.not_probed = not_probed(found)
     return out
 
 
@@ -1048,6 +1068,36 @@ inline int lambda_{t}(int x) {{
     ]() {{ return a; }};
     return fn_{t}();
 }}
+enum class local_level_{t} :
+{c}
+    std::uint16_t
+#else
+    std::uint8_t
+#endif
+{{ lo, hi }};
+inline int local_enum_{t}() {{
+    struct local_enum_holder_{t} {{
+        local_level_{t} l;
+        std::uint32_t next;
+    }};
+    static local_enum_holder_{t} h{{}};
+    return int(h.next);
+}}
+enum class collide_level_{t} :
+{c}
+    std::uint16_t
+#else
+    std::uint8_t
+#endif
+{{ lo, hi }};
+inline int collide_{t}() {{
+    struct qb_abi_collide_{t} {{ // named as a structure of the global namespace, a member of the same name
+        collide_level_{t} l;
+        std::uint32_t next;
+    }};
+    static qb_abi_collide_{t} c{{}};
+    return int(c.next);
+}}
 inline int same_a_{t}() {{
     struct same_local_{t} {{
         int a;
@@ -1079,6 +1129,9 @@ inline int copies_use_{t}() {{ // some modes instantiate more: a copy of a closu
 #endif
 }}
 }} // namespace {ns}
+struct qb_abi_collide_{t} {{
+    int l;
+}};
 namespace {other} {{
 struct noisy_{t} {{
     int a;
@@ -1173,7 +1226,11 @@ def control_expected(fixture: str) -> dict[str, tuple[str, str, tuple[str, ...],
                 ("enumeration named by a typedef", "struct %s<%s::tag_%s_t>" % (ENUM_PROBE, ns, t), ENUMERATION,
                  [own("typedef_enum_" + t)]),
                 ("selected specialization", own("select_%s<long long>" % t), SELECTED, None),
-                ("selected specialization", own("select_%s<int>" % t), SELECTED, None)):
+                ("selected specialization", own("select_%s<int>" % t), SELECTED, None),
+                ("local class's enumeration", enum_probe_key("%s::local_level_%s" % (ns, t)), ENUMERATION,
+                 ["struct local_enum_holder_" + t]),
+                ("enumeration of a local class named as a structure", enum_probe_key("%s::collide_level_%s" % (ns, t)),
+                 ENUMERATION, ["struct qb_abi_collide_" + t])):
             exp[key] = (plant, why, modes, holders)
         marker = "    static auto fn_%s = [" % t
         row = next(i for i, line in enumerate(lines) if line.startswith(marker))
