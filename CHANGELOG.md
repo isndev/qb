@@ -1321,7 +1321,11 @@ policy.
   syntax (`-fsyntax-only`, `-Zs` for MSVC) with its own target's flags of the configuration, every `-DNDEBUG` of them
   taken off rather than relying on a compiler's order of `-D` and `-U`, then `-UNDEBUG -DDEBUG=1`, after a control that
   the macro reaches the unit and that a unit refusing `DEBUG` is refused (`qb_add_debug_macro_build_test()`,
-  `cmake/qbAbiLayout.cmake`; 6 units in 4.4 s, no code generated). Neither compiled before the fix.
+  `cmake/qbAbiLayout.cmake`; 6 units in 4.4 s, no code generated). A unit's compiler, its kind and the variables its
+  flags are written from are read where its language is enabled -- C in `src/qb/ev` alone when qb is configured on its
+  own, where `cl` would otherwise have been handed `-fsyntax-only` and compiled and linked --, a compiler that says it
+  ignored an option fails the unit, and `qb-core-test-unit-debug-macro-scope` holds the scoping on a fixture whose C is
+  enabled in a subdirectory. Neither compiled before the fix.
 
 - **`tls_server_end_point()` hashes an RSA-PSS certificate with the digest of its signature, and gives no hash for a
   signature that has no digest (Huly QB-1283).** `qb::io::tcp::ssl::socket::tls_server_end_point()` -- the RFC 5929

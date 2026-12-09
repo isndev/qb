@@ -81,12 +81,14 @@ if(CMAKE_SCRIPT_MODE_FILE AND DEFINED QB_DEBUG_MACRO_UNITS)
         endforeach()
         set(${_out} "${_flags}" PARENT_SCOPE)
     endfunction()
-    function(_qb_dm_compile _lang _flags _source _rc _text)
-        string(REPLACE "|" ";" _tool "${QB_DEBUG_MACRO_${_lang}}")
-        list(GET _tool 0 _compiler)
-        list(GET _tool 1 _syntax)
+    # One unit checked for syntax. A compiler that says it ignored an option (cl's D9002 on a GNU option, a GNU
+    # driver's "unknown argument") did not do what was asked -- it may have compiled and linked: a failure.
+    function(_qb_dm_compile _compiler _syntax _flags _source _rc _text)
         execute_process(COMMAND "${_compiler}" ${_flags} -UNDEBUG -DDEBUG=1 -w ${_syntax} "${_source}"
                         RESULT_VARIABLE _result OUTPUT_VARIABLE _output ERROR_VARIABLE _output)
+        if(_output MATCHES "D9002|[Ii]gnoring unknown option|unknown argument|unrecognized command[- ]line option")
+            set(_result "an option ignored")
+        endif()
         set(${_rc} "${_result}" PARENT_SCOPE)
         set(${_text} "${_output}" PARENT_SCOPE)
     endfunction()
@@ -102,6 +104,8 @@ if(CMAKE_SCRIPT_MODE_FILE AND DEFINED QB_DEBUG_MACRO_UNITS)
         list(GET _dm_unit 0 _dm_lang)
         list(GET _dm_unit 1 _dm_target)
         list(GET _dm_unit 2 _dm_source)
+        list(GET _dm_unit 3 _dm_compiler) # where the unit's target is defined: its language enabled there
+        list(GET _dm_unit 4 _dm_syntax)
         set(_dm_flags_file "${QB_DEBUG_MACRO_DIR}/${_dm_target}/flags-${QB_DEBUG_MACRO_CONFIG}-${_dm_lang}.txt")
         _qb_dm_read_flags("${_dm_flags_file}" _dm_flags)
         if(NOT _dm_lang IN_LIST _dm_controlled)
@@ -119,20 +123,22 @@ if(CMAKE_SCRIPT_MODE_FILE AND DEFINED QB_DEBUG_MACRO_UNITS)
             file(WRITE "${QB_DEBUG_MACRO_DIR}/control/refuses.${_dm_ext}"
                  "#ifdef DEBUG\n#error planted: a unit that refuses DEBUG\n#endif\nint qb_debug_macro_control;\n")
             set(_dm_control "${QB_DEBUG_MACRO_DIR}/control")
-            _qb_dm_compile(${_dm_lang} "${_dm_flags}" "${_dm_control}/defines.${_dm_ext}" _dm_rc _dm_text)
+            _qb_dm_compile("${_dm_compiler}" ${_dm_syntax} "${_dm_flags}" "${_dm_control}/defines.${_dm_ext}" _dm_rc
+                           _dm_text)
             if(NOT _dm_rc EQUAL 0)
                 message(FATAL_ERROR "debug-macro build: the ${_dm_lang} control is not compiled with DEBUG=1 and "
                                     "NDEBUG undefined (exit ${_dm_rc}): the check cannot be trusted\n${_dm_text}")
             endif()
-            _qb_dm_compile(${_dm_lang} "${_dm_flags}" "${_dm_control}/refuses.${_dm_ext}" _dm_rc _dm_text)
+            _qb_dm_compile("${_dm_compiler}" ${_dm_syntax} "${_dm_flags}" "${_dm_control}/refuses.${_dm_ext}" _dm_rc
+                           _dm_text)
             if(_dm_rc EQUAL 0)
                 message(FATAL_ERROR "debug-macro build: the ${_dm_lang} unit planted to refuse DEBUG compiled: the "
                                     "check cannot be trusted")
             endif()
-            message("debug-macro build: ${_dm_lang} control -- DEBUG=1 reaches the unit, NDEBUG does not, a unit that "
-                    "refuses DEBUG is refused")
+            message("debug-macro build: ${_dm_lang} control (${_dm_compiler} ${_dm_syntax}) -- DEBUG=1 reaches the "
+                    "unit, NDEBUG does not, a unit that refuses DEBUG is refused")
         endif()
-        _qb_dm_compile(${_dm_lang} "${_dm_flags}" "${_dm_source}" _dm_rc _dm_text)
+        _qb_dm_compile("${_dm_compiler}" ${_dm_syntax} "${_dm_flags}" "${_dm_source}" _dm_rc _dm_text)
         if(_dm_rc EQUAL 0)
             message("debug-macro build: ${_dm_target}: ${_dm_source} -- compiles with DEBUG=1")
         else()
@@ -240,7 +246,38 @@ endfunction()
 # _qb_abi_compile_flags(<target> <C|CXX> <variable>): the content of a file of <target>'s flags for <language>, one
 # argument a line, for file(GENERATE ... TARGET <target>) -- its include directories, definitions and options, the
 # flags of each configuration (per $<CONFIG>), the standard and the toolchain's own flags.
+# _qb_abi_scope_language(<directory> <C|CXX>): in the caller's scope, every CMAKE_<LANG>_* variable this file reads, as
+# <directory> has it -- where the language is enabled: qb configured on its own enables C in src/qb/ev alone
+# (project(qev ... LANGUAGES C)), and a C variable read anywhere else is empty (Huly QB-1284, review A4-C).
+macro(_qb_abi_scope_language _sl_dir _sl_lang)
+    set(_sl_names COMPILER COMPILER_ID COMPILER_FRONTEND_VARIANT COMPILER_ARG1 FLAGS COMPILER_TARGET
+                  COMPILER_EXTERNAL_TOOLCHAIN IMPLICIT_INCLUDE_DIRECTORIES STANDARD_INCLUDE_DIRECTORIES
+                  OSX_DEPLOYMENT_TARGET_FLAG EXTENSIONS SOURCE_FILE_EXTENSIONS IGNORE_EXTENSIONS)
+    foreach(_sl_config IN ITEMS ${CMAKE_CONFIGURATION_TYPES} ${CMAKE_BUILD_TYPE}
+                                Debug Release RelWithDebInfo MinSizeRel)
+        string(TOUPPER "${_sl_config}" _sl_config)
+        list(APPEND _sl_names FLAGS_${_sl_config})
+    endforeach()
+    foreach(_sl_name IN LISTS _sl_names)
+        get_directory_property(_sl_value DIRECTORY "${_sl_dir}" DEFINITION CMAKE_${_sl_lang}_${_sl_name})
+        if(_sl_value STREQUAL "")
+            unset(CMAKE_${_sl_lang}_${_sl_name})
+        else()
+            set(CMAKE_${_sl_lang}_${_sl_name} "${_sl_value}")
+        endif()
+    endforeach()
+    foreach(_sl_std IN ITEMS 90 98 99 11 14 17 20 23 26)
+        foreach(_sl_kind IN ITEMS STANDARD EXTENSION)
+            get_directory_property(_sl_value DIRECTORY "${_sl_dir}"
+                                   DEFINITION CMAKE_${_sl_lang}${_sl_std}_${_sl_kind}_COMPILE_OPTION)
+            set(CMAKE_${_sl_lang}${_sl_std}_${_sl_kind}_COMPILE_OPTION "${_sl_value}")
+        endforeach()
+    endforeach()
+endmacro()
+
 function(_qb_abi_compile_flags _af_target _af_lang _af_out)
+    get_target_property(_af_scope ${_af_target} SOURCE_DIR)
+    _qb_abi_scope_language("${_af_scope}" ${_af_lang})
     set(_af_inc "$<TARGET_PROPERTY:${_af_target},INCLUDE_DIRECTORIES>")
     # Less the compiler's own directories, as CMake leaves them off a compile line: one written -I is searched before
     # the standard library's C++ headers, whose #include_next then finds nothing.
@@ -347,17 +384,28 @@ endfunction()
 #
 # The entry <module>-test-unit-<name>: every C and C++ unit of every library target the build defines under <dir>
 # (qb's call: src/qb -- the loop, qb-io, qb-core and any library added there later), checked for syntax --
-# -fsyntax-only, -Zs where the compiler is MSVC's or takes its options -- with its target's own flags of the
+# -fsyntax-only, -Zs where the unit's compiler is MSVC's or takes its options -- with its target's own flags of the
 # configuration tested, DEBUG=1 defined and NDEBUG undefined, as a parent that embeds the library with a
 # directory-scope DEBUG compiles it (Huly QB-1284: until 3.4, nanolog's LogLevel::DEBUG broke such a build). The
 # targets are DERIVED, not listed: at the end of the configure (cmake_language(DEFER) in the top-level directory, when
 # every target exists), every STATIC, SHARED, MODULE or OBJECT library whose SOURCE_DIR lies under <dir>, of every
-# directory of the build; none found, or one with no C or C++ unit, stops the configure. The flags are written with
-# qb's _qb_abi_compile_flags (above); every -DNDEBUG of them is taken off before the compiler is run, so that no
-# compiler's order of -D and -U is relied on (MSVC's is not documented), and -UNDEBUG -DDEBUG=1 -w follow them. A
-# control first, for each language: a planted unit that fails unless DEBUG is 1 and NDEBUG undefined must pass, one
-# that refuses DEBUG must fail -- the units are compiled, with the macro. Every compiler runs it; no code is
-# generated. In script mode (cmake -P this file, QB_DEBUG_MACRO_UNITS defined), the check itself.
+# directory of the build. A unit's language is its LANGUAGE property or its extension (the language's
+# CMAKE_<LANG>_SOURCE_FILE_EXTENSIONS); its compiler, the compiler's id and frontend variant -- hence -Zs or
+# -fsyntax-only -- and every CMAKE_<LANG>_* variable its flags are written from are read in its TARGET's directory,
+# where the language is enabled: qb configured on its own enables C in src/qb/ev alone, and a C variable read where
+# the check is registered is empty (review A4-C: cl was handed -fsyntax-only, compiled and linked). A unit with no
+# compiler id there stops the configure, naming it; a source given as a generator expression stops it too (the check
+# cannot evaluate one at configure); a HEADER_FILE_ONLY source is no unit; another language's source is named and
+# not checked; a library with no C or C++ unit of its own is named and skipped; none at all leaves the entry nothing to
+# check, and it fails saying so. The flags are written with qb's _qb_abi_compile_flags (above); every -DNDEBUG of them
+# is taken off before the compiler is run, so that no compiler's order of -D and -U is relied on (MSVC's is not
+# documented), and -UNDEBUG -DDEBUG=1 -w follow them. NOT carried: a source's own COMPILE_DEFINITIONS and
+# COMPILE_OPTIONS. A control first, for each language: a planted unit that fails unless DEBUG is 1 and NDEBUG
+# undefined must pass, one that refuses DEBUG must fail -- the units are compiled, with the macro --, and a compiler
+# that says it ignored an option (cl's D9002, a GNU driver's "unknown argument") fails a unit or a control. Every
+# compiler runs it; no code is generated. In script mode (cmake -P this file, QB_DEBUG_MACRO_UNITS defined), the
+# check itself. qb-core-test-unit-debug-macro-scope holds the scoping on a fixture: C enabled in a subdirectory, its
+# compiler of the Microsoft kind there (-Zs) and with no id (a stop).
 function(qb_add_debug_macro_build_test)
     cmake_parse_arguments(PARSE_ARGV 0 DM "" "MODULE;NAME;LIBRARIES_UNDER" "LABELS")
     if(DEFINED DM_UNPARSED_ARGUMENTS)
@@ -376,23 +424,9 @@ function(qb_add_debug_macro_build_test)
     endif()
     set(_dm_test ${DM_MODULE}-test-unit-${DM_NAME})
     set(_dm_dir "${CMAKE_CURRENT_BINARY_DIR}/${_dm_test}")
-    get_property(_dm_languages GLOBAL PROPERTY ENABLED_LANGUAGES)
-    set(_dm_args "")
-    foreach(_dm_lang IN ITEMS C CXX)
-        if(NOT _dm_lang IN_LIST _dm_languages)
-            continue()
-        endif()
-        if(CMAKE_${_dm_lang}_COMPILER_ID STREQUAL "MSVC" OR CMAKE_${_dm_lang}_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
-            set(_dm_syntax -Zs)
-        else()
-            set(_dm_syntax -fsyntax-only)
-        endif()
-        list(APPEND _dm_args "-DQB_DEBUG_MACRO_${_dm_lang}=${CMAKE_${_dm_lang}_COMPILER}|${_dm_syntax}")
-    endforeach()
     add_test(NAME ${_dm_test}
              COMMAND "${CMAKE_COMMAND}" "-DQB_DEBUG_MACRO_UNITS=${_dm_dir}/units.txt" "-DQB_DEBUG_MACRO_DIR=${_dm_dir}"
-                     "-DQB_DEBUG_MACRO_CONFIG=$<CONFIG>" ${_dm_args}
-                     -P "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/qbAbiLayout.cmake")
+                     "-DQB_DEBUG_MACRO_CONFIG=$<CONFIG>" -P "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/qbAbiLayout.cmake")
     set(_dm_labels tier:unit module:${DM_MODULE} ${DM_LABELS})
     set_tests_properties(${_dm_test} PROPERTIES LABELS "${_dm_labels}" TIMEOUT 300)
     # The units, once every target of the build exists.
@@ -431,9 +465,11 @@ function(_qb_debug_macro_build_units _du_dir _du_root _du_test)
         endforeach()
     endforeach()
     if(NOT _du_targets)
-        qb_error_message("${_du_test}: no library target is defined under ${_du_root}")
+        qb_status_message("${_du_test}: no library target is defined under ${_du_root}: the entry has nothing to "
+                          "check, and fails saying so")
     endif()
     set(_du_units "")
+    set(_du_checked "")
     foreach(_du_target IN LISTS _du_targets)
         get_target_property(_du_sources ${_du_target} SOURCES)
         get_target_property(_du_source_dir ${_du_target} SOURCE_DIR)
@@ -448,25 +484,67 @@ function(_qb_debug_macro_build_units _du_dir _du_root _du_test)
              TARGET ${_du_target})
         set(_du_count 0)
         foreach(_du_source IN LISTS _du_sources)
-            if(_du_source MATCHES "\\.c$")
-                set(_du_lang C)
-            elseif(_du_source MATCHES "\\.(cpp|cc|cxx)$")
-                set(_du_lang CXX)
-            else()
+            if(_du_source MATCHES "\\$<")
+                qb_error_message("${_du_test}: ${_du_target}'s source ${_du_source} is a generator expression, which "
+                                 "this check cannot evaluate at configure: list the unit plainly")
+            endif()
+            get_source_file_property(_du_header "${_du_source}" DIRECTORY "${_du_source_dir}" HEADER_FILE_ONLY)
+            if(_du_header)
+                continue() # not compiled by the build either
+            endif()
+            get_source_file_property(_du_lang "${_du_source}" DIRECTORY "${_du_source_dir}" LANGUAGE)
+            get_filename_component(_du_ext "${_du_source}" LAST_EXT)
+            string(REGEX REPLACE "^\\." "" _du_ext "${_du_ext}")
+            if(NOT _du_lang)
+                foreach(_du_candidate IN ITEMS C CXX)
+                    if(_du_candidate IN_LIST _du_languages)
+                        get_directory_property(_du_exts DIRECTORY "${_du_source_dir}"
+                                               DEFINITION CMAKE_${_du_candidate}_SOURCE_FILE_EXTENSIONS)
+                        if(_du_ext IN_LIST _du_exts)
+                            set(_du_lang ${_du_candidate})
+                        endif()
+                    endif()
+                endforeach()
+            endif()
+            if(NOT _du_lang MATCHES "^(C|CXX)$")
+                set(_du_ignored "")
+                foreach(_du_candidate IN LISTS _du_languages)
+                    get_directory_property(_du_ignore DIRECTORY "${_du_source_dir}"
+                                           DEFINITION CMAKE_${_du_candidate}_IGNORE_EXTENSIONS)
+                    list(APPEND _du_ignored ${_du_ignore})
+                endforeach()
+                if(NOT _du_ext IN_LIST _du_ignored) # a header: no unit
+                    qb_status_message("${_du_test}: not a C or C++ unit, not checked: ${_du_source} (${_du_target})")
+                endif()
                 continue()
             endif()
-            if(NOT _du_lang IN_LIST _du_languages)
-                qb_error_message("${_du_test}: ${_du_target} has a ${_du_lang} unit, ${_du_source}; no ${_du_lang}")
-            endif()
+            # The compiler of the unit's language, and its kind, as the target's directory has them: where it is
+            # enabled -- C in src/qb/ev alone when qb is configured on its own (review A4-C).
+            get_directory_property(_du_compiler DIRECTORY "${_du_source_dir}" DEFINITION CMAKE_${_du_lang}_COMPILER)
+            get_directory_property(_du_id DIRECTORY "${_du_source_dir}" DEFINITION CMAKE_${_du_lang}_COMPILER_ID)
+            get_directory_property(_du_variant DIRECTORY "${_du_source_dir}"
+                                   DEFINITION CMAKE_${_du_lang}_COMPILER_FRONTEND_VARIANT)
             cmake_path(ABSOLUTE_PATH _du_source BASE_DIRECTORY "${_du_source_dir}" NORMALIZE)
-            string(APPEND _du_units "${_du_lang}|${_du_target}|${_du_source}\n")
+            if(NOT _du_compiler OR NOT _du_id)
+                qb_error_message("${_du_test}: no ${_du_lang} compiler id known where ${_du_target} is defined "
+                                 "(${_du_source_dir}), for its unit ${_du_source}: the check cannot choose its options")
+            endif()
+            if(_du_id STREQUAL "MSVC" OR _du_variant STREQUAL "MSVC")
+                set(_du_syntax -Zs)
+            else()
+                set(_du_syntax -fsyntax-only)
+            endif()
+            string(APPEND _du_units "${_du_lang}|${_du_target}|${_du_source}|${_du_compiler}|${_du_syntax}\n")
             math(EXPR _du_count "${_du_count} + 1")
         endforeach()
         if(_du_count EQUAL 0)
-            qb_error_message("${_du_test}: the library ${_du_target} (under ${_du_root}) has no C or C++ unit")
+            qb_status_message("${_du_test}: ${_du_target} (under ${_du_root}) has no C or C++ unit of its own: "
+                              "nothing to check")
+        else()
+            list(APPEND _du_checked ${_du_target})
         endif()
     endforeach()
     file(WRITE "${_du_dir}/units.txt" "${_du_units}")
-    list(JOIN _du_targets ", " _du_named)
+    list(JOIN _du_checked ", " _du_named)
     qb_status_message("${_du_test}: the units of ${_du_named} (every library under ${_du_root})")
 endfunction()

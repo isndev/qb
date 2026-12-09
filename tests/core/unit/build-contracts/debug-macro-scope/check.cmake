@@ -1,0 +1,96 @@
+# qb-core-test-unit-debug-macro-scope (Huly QB-1284, review A4-C MAJOR 1): the DEBUG build check reads a unit's compiler
+# and its kind where the unit's language is enabled, never where the check is registered. The fixture beside this file
+# enables C in a subdirectory alone, as qb configured on its own does (src/qb/ev), and is configured three times:
+# - as it is: the C unit is listed with the subdirectory's C compiler and -fsyntax-only, the C++ unit with
+#   -fsyntax-only;
+# - the subdirectory's C compiler given the Microsoft kind, in its scope alone (cl's, which a GNU option would make
+#   compile and link): the C unit gets -Zs, the C++ unit keeps -fsyntax-only -- read from the top-level directory, where
+#   no C variable is set, it would get the GNU option;
+# - the subdirectory's C compiler given no id: the configure stops, naming the unit.
+#
+#   cmake -DQB_CMAKE_MODULE_DIR=<qb>/cmake -DWORK_DIR=<scratch> -DGENERATOR=<this build's> [-DMAKE_PROGRAM=..]
+#         [-DC_COMPILER=..] [-DCXX_COMPILER=..] -P check.cmake
+
+cmake_minimum_required(VERSION 3.24)
+foreach(_required QB_CMAKE_MODULE_DIR WORK_DIR GENERATOR)
+    if(NOT ${_required})
+        message(FATAL_ERROR "debug-macro-scope: ${_required} is required")
+    endif()
+endforeach()
+set(_fixture "${CMAKE_CURRENT_LIST_DIR}/fixture")
+set(_failures "")
+
+function(_configure plant out_rc out_text)
+    set(_build "${WORK_DIR}/${plant}")
+    set(_args -S "${_fixture}" -B "${_build}" --fresh -G "${GENERATOR}" "-DQB_CMAKE_MODULE_DIR=${QB_CMAKE_MODULE_DIR}"
+              "-DPLANT=${plant}")
+    if(MAKE_PROGRAM)
+        list(APPEND _args "-DCMAKE_MAKE_PROGRAM=${MAKE_PROGRAM}")
+    endif()
+    if(C_COMPILER)
+        list(APPEND _args "-DCMAKE_C_COMPILER=${C_COMPILER}")
+    endif()
+    if(CXX_COMPILER)
+        list(APPEND _args "-DCMAKE_CXX_COMPILER=${CXX_COMPILER}")
+    endif()
+    execute_process(COMMAND "${CMAKE_COMMAND}" ${_args} RESULT_VARIABLE _rc OUTPUT_VARIABLE _out ERROR_VARIABLE _out)
+    set(${out_rc} "${_rc}" PARENT_SCOPE)
+    set(${out_text} "${_out}" PARENT_SCOPE)
+endfunction()
+
+function(_unit plant lang out_compiler out_syntax)
+    set(${out_compiler} "" PARENT_SCOPE)
+    set(${out_syntax} "" PARENT_SCOPE)
+    set(_units "${WORK_DIR}/${plant}/scope-test-unit-dm/units.txt")
+    if(NOT EXISTS "${_units}")
+        return()
+    endif()
+    file(STRINGS "${_units}" _lines)
+    foreach(_line IN LISTS _lines)
+        string(REPLACE "|" ";" _fields "${_line}")
+        list(GET _fields 0 _lang)
+        if(_lang STREQUAL lang)
+            list(GET _fields 3 _compiler)
+            list(GET _fields 4 _syntax)
+            set(${out_compiler} "${_compiler}" PARENT_SCOPE)
+            set(${out_syntax} "${_syntax}" PARENT_SCOPE)
+        endif()
+    endforeach()
+endfunction()
+
+# 1. as it is
+_configure(plain _rc _text)
+_unit(plain C _c_compiler _c_syntax)
+_unit(plain CXX _cxx_compiler _cxx_syntax)
+if(NOT _rc EQUAL 0 OR NOT _c_compiler OR NOT _c_syntax STREQUAL "-fsyntax-only"
+   OR NOT _cxx_syntax STREQUAL "-fsyntax-only" OR _c_compiler STREQUAL _cxx_compiler)
+    list(APPEND _failures "as it is: configure exit ${_rc}, C unit '${_c_compiler}' '${_c_syntax}', C++ unit "
+                          "'${_cxx_compiler}' '${_cxx_syntax}' (want the subdirectory's C compiler, -fsyntax-only "
+                          "for both)")
+endif()
+message("debug-macro-scope: as it is -- C unit ${_c_compiler} ${_c_syntax}, C++ unit ${_cxx_compiler} ${_cxx_syntax}")
+
+# 2. the subdirectory's C compiler of the Microsoft kind
+_configure(msvc _rc _text)
+_unit(msvc C _c_compiler _c_syntax)
+_unit(msvc CXX _cxx_compiler _cxx_syntax)
+if(NOT _rc EQUAL 0 OR NOT _c_syntax STREQUAL "-Zs" OR NOT _cxx_syntax STREQUAL "-fsyntax-only")
+    list(APPEND _failures "C of the Microsoft kind in the subdirectory: configure exit ${_rc}, C unit "
+                          "'${_c_syntax}', C++ unit '${_cxx_syntax}' (want -Zs and -fsyntax-only)")
+endif()
+message("debug-macro-scope: C of the Microsoft kind in the subdirectory -- C unit ${_c_syntax}, "
+        "C++ unit ${_cxx_syntax}")
+
+# 3. no C compiler id where the C unit's target is defined
+_configure(no-id _rc _text)
+if(_rc EQUAL 0 OR NOT _text MATCHES "no C compiler id known where scope_c is defined")
+    list(APPEND _failures "no C compiler id in the subdirectory: configure exit ${_rc}, and not the refusal naming the "
+                          "unit")
+endif()
+message("debug-macro-scope: no C compiler id in the subdirectory -- configure exit ${_rc}")
+
+if(_failures)
+    list(JOIN _failures "\n  " _failures)
+    message(FATAL_ERROR "debug-macro-scope: FAIL\n  ${_failures}")
+endif()
+message("debug-macro-scope: OK -- the compiler and its option read where the unit's language is enabled")
