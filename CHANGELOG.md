@@ -1561,14 +1561,16 @@ policy.
   pairs refused and accepted, as `static_assert`s --, whose pairs are compiled again with every build in the dialects
   that lack a character type (`tests/io/system/udp/dialects`: two units compile-only, an OBJECT library a dialect,
   under `-fno-char8_t` on g++ and clang, under `/Zc:char8_t-` and `/Zc:wchar_t-` on cl and clang-cl -- the switch asked
-  of the compiler first, and ALONE: `check_cxx_compiler_flag` answers no for any diagnostic of its try-compile, which
-  is given the tree's global flags, so that `-DCMAKE_CXX_FLAGS=-falign-jumps=64` under clang, the performance
+  of the compiler first, and ALONE: `check_cxx_compiler_flag` answers no where its try-compile fails or prints a line
+  one of CMake's patterns matches, and that try-compile is given the tree's global flags, so that
+  `-DCMAKE_CXX_FLAGS=-falign-jumps=64` under clang, the performance
   protocol's flag, or `-Wstrict-prototypes` under g++ read as the switch refused and stopped the configure of a
   healthy toolchain; the probe is given none of those flags and is compiled without linking. A check that fails on
   one of those compilers, or Apple clang, fails the configure, where a warning that no lane reads left the lane green
   without its witness -- and it says that the check failed, never that the compiler refuses, names the log of the
-  try-compile and the way through once that log is read, `-D<the cache entry>=ON`; any other compiler is named at
-  configure time); one in
+  try-compile with the line to look for in it, the way through once that log is read, `-D<the cache entry>=ON`, and
+  the ways to ask again, `-U<the cache entry>` or `cmake --fresh`; any other compiler is named at configure time);
+  one in
   `datagram-mixed-ndebug`, a
   binary two of whose units are
   compiled in a mode of their own, one without NDEBUG and one with it, whatever the tree's (each says it in its
@@ -1695,15 +1697,17 @@ policy.
 
 - **`QB_ENABLE_NATIVE_ARCH` and `QB_ENABLE_LTO`: a switch whose check fails is said as a check that failed, never
   as a switch the compiler lacks (Huly QB-1284).** `cmake/qbCompiler.cmake` asks the compiler about `-march=native`,
-  `-mcpu=native` and `-flto` before it adds one, and `check_cxx_compiler_flag` answers no for ANY diagnostic in the
-  output of its try-compile -- the switch's, or one of a flag the user put in the tree's flags. Under
+  `-mcpu=native` and `-flto` before it adds one, and `check_cxx_compiler_flag` answers no where its try-compile
+  fails, or prints a line one of CMake's patterns matches -- the switch's line, or one of a flag the user put in the
+  tree's flags. Under
   `-DCMAKE_CXX_FLAGS=-falign-jumps=64` with clang (the performance protocol's flag), or `-Wstrict-prototypes` with
   g++, the three checks failed, the build was configured without what the option asked for, and the one line that
   said why blamed the compiler: "neither -march=native nor -mcpu=native is supported", "LTO requested but not
   supported by compiler". The warning now says what is known -- the check FAILED, asked at this configure or read
   from the cache --, names the log of the try-compile and the way through once that log is read
-  (`-DQB_HAS_MARCH_NATIVE=ON`, `-DQB_HAS_MCPU_NATIVE=ON`, `-DQB_HAS_LTO_FLAG=ON` configure without asking; `cmake
-  --fresh` asks again), and says one thing more where it is so: the same check of NO switch at all, asked at that
+  (`-DQB_HAS_MARCH_NATIVE=ON`, `-DQB_HAS_MCPU_NATIVE=ON`, `-DQB_HAS_LTO_FLAG=ON` configure without asking; `-U<the
+  entry>` or `cmake --fresh` asks again), and says one thing more where it is so: the same check of NO switch at all,
+  asked at that
   configure, fails too -- the case of a user's flag, where no check says anything of its switch. ONE function gives
   those words to these three checks and to the dialect witnesses' two (`qb_failed_flag_check()`,
   `cmake/qbConfig.cmake`). The checks themselves are unchanged -- asked with the tree's flags, and linked --, and each

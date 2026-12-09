@@ -657,8 +657,9 @@ set(QB_ABI_UNORDERED_MAP "ska" CACHE INTERNAL "qb::unordered_map/set implementat
 # -----------------------------------------------------------------------------
 # A compiler switch asked of the compiler: what a check that FAILED is said with
 # -----------------------------------------------------------------------------
-# `check_cxx_compiler_flag` answers no for ANY diagnostic its patterns find in the output of its try-compile: the
-# switch's own, or one of a flag the USER put in the tree's flags (`-DCMAKE_CXX_FLAGS=-falign-jumps=64` under clang:
+# `check_cxx_compiler_flag` answers no where its try-compile FAILS, or prints a line one of CMake's patterns matches
+# (CMakeCheckCompilerFlagCommonPatterns: "unrecognized option", "not supported", ...) -- the line of the switch, or
+# one of a flag the USER put in the tree's flags (`-DCMAKE_CXX_FLAGS=-falign-jumps=64` under clang:
 # "optimization flag '-falign-jumps=64' is not supported"; `-Wstrict-prototypes` under g++: "valid for C/ObjC but not
 # for C++"). So a no is a check that failed, and never "the compiler does not support the switch": that sentence blamed
 # the compiler for the user's flag -- in the dialect witnesses of tests/io/system (Huly QB-1284, rounds 19 and 20), and
@@ -668,8 +669,9 @@ set(QB_ABI_UNORDERED_MAP "ska" CACHE INTERNAL "qb::unordered_map/set implementat
 #
 # `qb_failed_flag_check(<out> <switch> <cache entry> <asked>)` gives the words of ONE failed check, for every call
 # site: the switch, the compiler, whether THIS configure asked (`<asked>`) or read the entry from the cache, the log of
-# the try-compile -- CMakeConfigureLog.yaml where the running CMake writes one, CMakeError.log before it did --, and
-# the two ways on: `-D<cache entry>=ON` once that log is read, `cmake --fresh` to ask again.
+# the try-compile with the line to look for in it -- CMakeConfigureLog.yaml where the running CMake writes one,
+# CMakeError.log before it did: the two files name the check in different words --, and the ways on: `-D<cache
+# entry>=ON` once that log is read; `-U<cache entry>`, or `cmake --fresh`, to ask again.
 function(qb_failed_flag_check out flag accepted asked)
     if (asked)
         set(_when "asked at this configure, the answer cached as ${accepted}")
@@ -677,10 +679,12 @@ function(qb_failed_flag_check out flag accepted asked)
         set(_when "NOT asked at this configure: the cache holds ${accepted}=\"${${accepted}}\", an earlier configure's answer or the command line's")
     endif ()
     set(_log "${CMAKE_BINARY_DIR}/CMakeFiles/CMakeConfigureLog.yaml")
+    set(_entry "Performing Test ${accepted}")
     if (NOT EXISTS "${_log}")
         set(_log "${CMAKE_BINARY_DIR}/CMakeFiles/CMakeError.log")
+        set(_entry "Performing C++ SOURCE FILE Test ${accepted} failed")
     endif ()
-    set(${out} "the check of `${flag}` failed for ${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION} (${_when}). `check_cxx_compiler_flag` answers no for any diagnostic in the output of its try-compile, the switch's or not: where a configure of this tree asked, that output is in ${_log}, at \"Performing Test ${accepted}\". If it shows the compiler took the switch, -D${accepted}=ON configures without asking; a fresh configure (`cmake --fresh`) asks again" PARENT_SCOPE)
+    set(${out} "the check of `${flag}` failed for ${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION} (${_when}). `check_cxx_compiler_flag` answers no where its try-compile fails, or prints a line one of CMake's patterns matches -- the switch's line or not: where a configure of this tree asked, that output is in ${_log}, at \"${_entry}\". If it shows the compiler took the switch, -D${accepted}=ON configures without asking; -U${accepted}, or a fresh configure (`cmake --fresh`), asks again" PARENT_SCOPE)
 endfunction()
 
 # `qb_check_build_flag(<switch> <cache entry> <failed>)` asks whether the BUILD of this tree takes a switch, as
