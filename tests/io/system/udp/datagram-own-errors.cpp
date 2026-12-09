@@ -8380,36 +8380,49 @@ TEST(UdpDatagramOwnErrors, AConnectedAfUnixObjectWhosePeerShutItsReceivingSideEn
 #endif
 
 #ifndef _WIN32
-// qb closes a datagram socket without a shutdown (review X-SEAMS-D, m4): a shutdown tells no datagram peer anything, and
-// it reaches every other holder of a shared descriptor -- dup(), fork(), SCM_RIGHTS, a socket-activation manager --,
-// whose sends it then refuses and whose reads Linux reports for good. A `qb::io::socket` destroyed, and a
-// `udp::socket`'s `disconnect()`, each over a descriptor another holder shares, leave that holder's socket as it was:
-// it sends, and reports nothing to read (red before: both shut it down both ways -- EPIPE; macOS takes that shutdown of
-// a connected socket alone, so the sockets are connected).
-TEST(UdpDatagramOwnErrors, ADatagramSocketQbClosesIsNotShutDownForItsOtherHolders) {
+// A documented limit, pinned (review X-SEAMS-E, m5-m7; the fifth pass's widening undone): qb never shuts down a datagram
+// socket it KEEPS -- an object that ended itself (above) --, but closing any socket shuts it down first, as in 3.3.0:
+// `qb::io::socket::close()` (and its destructor) and `udp::socket::disconnect()` -- which shuts it down and leaves it
+// open, as 3.3.0 did. A shutdown reaches every holder of a shared descriptor (dup(), fork(), SCM_RIGHTS, a
+// socket-activation manager), whose sends it then refuses. The way around: `close(QB_SD_NONE)`. Connected sockets:
+// macOS takes the shutdown of a connected one alone.
+TEST(UdpDatagramOwnErrors, ClosingASocketShutsItDownForEveryHolderOfItsDescriptorButWithQbSdNone) {
     qb::io::transport::udp peer;
     ASSERT_NO_FATAL_FAILURE(open_receiver(peer));
     auto const to = loopback_of(peer);
-    for (int how = 0; how < 2; ++how) {
+    for (int how = 0; how < 3; ++how) {
         const int fd = ::socket(AF_INET, SOCK_DGRAM, 0);
         ASSERT_GE(fd, 0) << "errno " << errno;
         ASSERT_EQ(::connect(fd, &to.sa_, to.len()), 0) << "errno " << errno;
         const int other = ::dup(fd);
         ASSERT_GE(other, 0) << "errno " << errno;
+        char const *what = "";
         if (how == 0) {
+            what = "a qb::io::socket destroyed";
             qb::io::socket generic;
-            generic = fd; // destroyed at the end of this block: closed
-        } else {
+            generic = fd;
+        } else if (how == 1) {
+            what = "a udp::socket's disconnect()";
             qb::io::socket generic;
             generic = fd;
             qb::io::udp::socket datagram(std::move(generic));
-            EXPECT_EQ(datagram.disconnect(), 0);
-            EXPECT_FALSE(datagram.is_open()) << "disconnect() did not close the socket";
+            EXPECT_EQ(datagram.disconnect(), 0) << "errno " << errno;
+            EXPECT_TRUE(datagram.is_open()) << "disconnect() closed the socket: 3.3.0 shut it down and left it open";
+            datagram.close(QB_SD_NONE);
+        } else {
+            what = "close(QB_SD_NONE)";
+            qb::io::socket generic;
+            generic = fd;
+            generic.close(QB_SD_NONE);
         }
-        const char *what = how == 0 ? "a qb::io::socket destroyed" : "a udp::socket's disconnect()";
-        EXPECT_EQ(::send(other, "x", 1, 0), 1) << what << " shut the socket down for its other holder, errno " << errno;
-        EXPECT_EQ(datagram_within(peer, 1000ms), "x") << what;
-        EXPECT_EQ(readable_now(other), 0) << what << " shut the socket down for receiving for its other holder";
+        if (how < 2) {
+            EXPECT_EQ(::send(other, "x", 1, 0), -1) << what << " left the other holder's socket unshut: the limit no longer holds";
+            EXPECT_EQ(errno, EPIPE) << what;
+        } else {
+            EXPECT_EQ(::send(other, "x", 1, 0), 1) << what << " shut the socket down for its other holder, errno " << errno;
+            EXPECT_EQ(datagram_within(peer, 1000ms), "x");
+            EXPECT_EQ(readable_now(other), 0) << what << " shut the socket down for receiving for its other holder";
+        }
         ::close(other);
     }
 }

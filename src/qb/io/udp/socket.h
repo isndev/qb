@@ -312,17 +312,17 @@ public:
     bool is_bound() const noexcept;
 
     /**
-     * @brief Disconnect a previously connected UDP socket or clear default remote endpoint: closes it.
-     * @return 0 on success, or a non-zero error code on failure (`-1`: the socket was not open).
-     * @details For UDP, `connect` can be used to set a default destination for `send()` and to filter
-     *          incoming packets to only those from that destination. This `disconnect` call removes
-     *          that association, as 3.3.0 documented: it closes this socket (`close()`), which ends the association
-     *          for this holder. Nothing else: no shutdown -- 3.3.0 shut the socket down both ways and left it open --
-     *          and no `connect()` to AF_UNSPEC: either would reach every other holder of a shared descriptor (`dup()`,
-     *          `fork()`, SCM_RIGHTS, a socket-activation manager), and neither tells a datagram peer anything
-     *          (Huly QB-1284; review X-SEAMS-D, m4).
+     * @brief Shut the socket down both ways (`shutdown()`, QB_SD_BOTH): what qb's teardown and the transport's
+     *        `close()` call before closing it.
+     * @return 0 on success, or a non-zero error code on failure (the system's, as `shutdown()` answers it).
+     * @details What it does, as in 3.3.0 -- whose text said it removed the association and closed the socket, which it
+     *          never did: it neither removes the association a `connect()` made (the base class's
+     *          `qb::io::socket::disconnect()` does, `connect()` to AF_UNSPEC) nor closes the socket. A shutdown
+     *          reaches every holder of a shared descriptor (`dup()`, `fork()`, SCM_RIGHTS, a socket-activation
+     *          manager), whose sends it then refuses: close with `close(QB_SD_NONE)` to leave them the socket as it is
+     *          (Huly QB-1284).
      */
-    int disconnect() noexcept;
+    int disconnect() const noexcept;
 
 #if !defined(_WIN32)
 
