@@ -55,6 +55,7 @@
 #include <cerrno> // errno — distinguishes a clean close_notify from a real read error
 #include <chrono>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <functional>
 #include <string>
@@ -68,8 +69,12 @@
 #endif
 
 #include <openssl/asn1.h>
+#include <openssl/crypto.h>
+#include <openssl/ec.h>
 #include <openssl/evp.h>
+#include <openssl/objects.h>
 #include <openssl/pem.h>
+#include <openssl/rsa.h>
 #include <openssl/ssl.h>
 #include <openssl/x509.h>
 #include <openssl/x509v3.h>
@@ -1180,6 +1185,290 @@ TEST(SSLSocketLoopback, PostHandshakeAccessorsAndChannelBinding) {
     EXPECT_TRUE(write_exactly(client, "x", 1));
     ASSERT_TRUE(rv.wait_server()) << "server never finished with the shared connection";
     client.disconnect();
+}
+
+// ===========================================================================
+// tls-server-end-point (RFC 5929 section 4.1): the certificate hashed with the digest of ITS signature (Huly QB-1283)
+// ===========================================================================
+
+namespace {
+
+// How the certificate of an end-point hash case is signed -- or, for the `names_` forms, what its signature algorithm
+// is rewritten to name.
+enum class signed_with { rsa_sha256, rsa_pss_sha384, ecdsa_sha384, ed25519, names_md5, names_sha1, names_md2 };
+
+// A self-signed certificate made in memory, and the server context that presents it. The `names_` forms are the RSA /
+// SHA-256 certificate with its two signatureAlgorithm OIDs -- the certificate's and its TBS's, sha256WithRSAEncryption
+// (1.2.840.113549.1.1.11) -- rewritten in the DER to md5, sha1 or md2 WithRSAEncryption (...1.1.4, ...1.1.5, ...1.1.2).
+// Such a certificate still parses and its signature no longer verifies, which a client that does not verify never asks:
+// its signature algorithm NAMES that digest, what the end-point hash reads. No MD5 or SHA-1 signature has to be made
+// for it, which a host's crypto policy may refuse.
+class end_point_identity {
+    EVP_PKEY                  *_key{nullptr};
+    X509                      *_certificate{nullptr};
+    std::vector<unsigned char> _der; // the octets the server presents
+
+    [[nodiscard]] static EVP_PKEY *
+    make_key(signed_with how) {
+        switch (how) {
+            case signed_with::ecdsa_sha384:
+                return EVP_EC_gen("P-384");
+            case signed_with::ed25519:
+                return EVP_PKEY_Q_keygen(nullptr, nullptr, "ED25519");
+            default:
+                return EVP_RSA_gen(2048);
+        }
+    }
+
+    [[nodiscard]] bool
+    sign(signed_with how) {
+        if (how == signed_with::ecdsa_sha384)
+            return X509_sign(_certificate, _key, EVP_sha384()) > 0;
+        if (how == signed_with::ed25519)
+            return X509_sign(_certificate, _key, nullptr) > 0; // the signature has no digest
+        if (how != signed_with::rsa_pss_sha384)
+            return X509_sign(_certificate, _key, EVP_sha256()) > 0;
+        EVP_MD_CTX   *md   = EVP_MD_CTX_new();
+        EVP_PKEY_CTX *pkey = nullptr;
+        const bool    ok   = md && EVP_DigestSignInit(md, &pkey, EVP_sha384(), nullptr, _key) == 1
+                             && EVP_PKEY_CTX_set_rsa_padding(pkey, RSA_PKCS1_PSS_PADDING) == 1
+                             && EVP_PKEY_CTX_set_rsa_pss_saltlen(pkey, RSA_PSS_SALTLEN_DIGEST) == 1 && X509_sign_ctx(_certificate, md) > 0;
+        EVP_MD_CTX_free(md);
+        return ok;
+    }
+
+    // The last arc of the PKCS #1 signature OID the `names_` forms are rewritten to; 0: not rewritten.
+    [[nodiscard]] static unsigned char
+    renamed_to(signed_with how) {
+        switch (how) {
+            case signed_with::names_md2:
+                return 0x02;
+            case signed_with::names_md5:
+                return 0x04;
+            case signed_with::names_sha1:
+                return 0x05;
+            default:
+                return 0;
+        }
+    }
+
+public:
+    explicit end_point_identity(signed_with how) {
+        _key            = make_key(how);
+        _certificate    = X509_new();
+        X509_NAME *name = X509_NAME_new();
+        bool ok = _key && _certificate && name && ASN1_INTEGER_set(X509_get_serialNumber(_certificate), 1) == 1
+                  && X509_gmtime_adj(X509_getm_notBefore(_certificate), -3600) != nullptr
+                  && X509_gmtime_adj(X509_getm_notAfter(_certificate), 3600) != nullptr && X509_set_pubkey(_certificate, _key) == 1
+                  && X509_NAME_add_entry_by_txt(name, "CN", MBSTRING_ASC, reinterpret_cast<const unsigned char *>("localhost"), -1, -1, 0) == 1
+                  && X509_set_subject_name(_certificate, name) == 1 && X509_set_issuer_name(_certificate, name) == 1 && sign(how);
+        X509_NAME_free(name);
+        unsigned char *der  = nullptr;
+        const int      size = ok ? i2d_X509(_certificate, &der) : 0;
+        if (size > 0)
+            _der.assign(der, der + size);
+        OPENSSL_free(der);
+        if (const unsigned char arc = renamed_to(how); arc != 0 && !_der.empty()) {
+            static const unsigned char sha256_with_rsa[] = {0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0b};
+            int                        rewritten         = 0;
+            for (std::size_t i = 0; i + sizeof sha256_with_rsa <= _der.size(); ++i) {
+                if (std::memcmp(_der.data() + i, sha256_with_rsa, sizeof sha256_with_rsa) == 0) {
+                    _der[i + sizeof sha256_with_rsa - 1] = arc;
+                    ++rewritten;
+                }
+            }
+            X509_free(_certificate);
+            const unsigned char *from = _der.data();
+            _certificate              = rewritten == 2 ? d2i_X509(nullptr, &from, static_cast<long>(_der.size())) : nullptr;
+        }
+        if (_certificate == nullptr)
+            _der.clear();
+    }
+
+    end_point_identity(const end_point_identity &)            = delete;
+    end_point_identity &operator=(const end_point_identity &) = delete;
+
+    ~end_point_identity() {
+        X509_free(_certificate);
+        EVP_PKEY_free(_key);
+    }
+
+    [[nodiscard]] bool
+    ok() const noexcept {
+        return !_der.empty();
+    }
+
+    // The digest OpenSSL reads in the certificate's signature (X509_get_signature_info): NID_undef for a signature
+    // that has none; -1 when OpenSSL cannot give the signature's information.
+    [[nodiscard]] int
+    signature_digest() const {
+        int digest = NID_undef;
+        return X509_get_signature_info(_certificate, &digest, nullptr, nullptr, nullptr) == 1 ? digest : -1;
+    }
+
+    // The presented certificate hashed with `md`: what the end-point hash is expected to be.
+    [[nodiscard]] std::vector<unsigned char>
+    hashed_with(const EVP_MD *md) const {
+        unsigned char out[EVP_MAX_MD_SIZE];
+        unsigned int  size = 0;
+        if (EVP_Digest(_der.data(), _der.size(), out, &size, md, nullptr) != 1)
+            return {};
+        return {out, out + size};
+    }
+
+    // A server context presenting it; falsy when this OpenSSL does not take it.
+    [[nodiscard]] qb::io::ssl::Context
+    server_context() const {
+        SSL_CTX *ctx = SSL_CTX_new(TLS_server_method());
+        if (ctx && SSL_CTX_use_certificate(ctx, _certificate) == 1 && SSL_CTX_use_PrivateKey(ctx, _key) == 1)
+            return qb::io::ssl::Context::adopt(ctx);
+        SSL_CTX_free(ctx);
+        return {};
+    }
+};
+
+// What a client that does not verify reads over a loopback TLS link whose server presents `identity`.
+struct end_point_reading {
+    bool                       connected{false};
+    bool                       peer_certificate{false};
+    std::vector<unsigned char> hash;
+};
+
+end_point_reading
+read_end_point_over_loopback(const end_point_identity &identity) {
+    end_point_reading          out;
+    auto                       server_context = identity.server_context();
+    qb::io::tcp::ssl::listener listener;
+    if (!server_context.ok()) {
+        ADD_FAILURE() << "this OpenSSL did not take the certificate the test made";
+        return out;
+    }
+    listener.init(std::move(server_context));
+    if (listener.listen_v4(0, "127.0.0.1") != 0) {
+        ADD_FAILURE() << "no loopback listener";
+        return out;
+    }
+    const auto                        port = listener.local_endpoint().port();
+    qb::io::test::teardown_rendezvous rv;
+    std::thread                       server_thread([&] {
+        qb::io::tcp::ssl::socket server_socket;
+        if (!qb::io::test::accept_within(listener, server_socket)) {
+            ADD_FAILURE() << "the server accepted no connection";
+            return;
+        }
+        drive_server_handshake(server_socket);
+        char marker = 0;
+        record_thread_failure(read_exactly(server_socket, &marker, sizeof(marker)));
+        rv.server_done(); // before this socket destructs: see PostHandshakeAccessorsAndChannelBinding
+    });
+    thread_join_guard                 server_join(server_thread, [&] {
+        rv.release_all();
+        listener.disconnect();
+    });
+
+    qb::io::tcp::ssl::socket client;
+    client.set_insecure(); // the certificate is self-signed, and for the `names_` forms its signature does not verify
+    if (client.connect_v4("127.0.0.1", port) != 0 || !client.handshake_complete()) {
+        ADD_FAILURE() << "the TLS handshake over the test's certificate failed: " << client.get_last_ssl_error_string();
+        return out;
+    }
+    out.connected        = true;
+    out.peer_certificate = SSL_get0_peer_certificate(client.ssl_handle()) != nullptr;
+    out.hash             = client.tls_server_end_point();
+    EXPECT_TRUE(write_exactly(client, "x", 1));
+    EXPECT_TRUE(rv.wait_server()) << "server never finished with the shared connection";
+    client.disconnect();
+    return out;
+}
+
+} // namespace
+
+// The defect: an RSA-PSS signature names its digest in its parameters, not in its OID, and the OID table the hash was
+// read from gives none for it -- an RSA-PSS / SHA-384 certificate was hashed with SHA-256, where the signature's digest
+// is SHA-384: what RFC 5929 names, and what a PostgreSQL server computes for the same certificate (the "p" binding of
+// SCRAM-SHA-256-PLUS then failed there).
+TEST(SSLSocketLoopback, TheEndPointHashOfAnRsaPssCertificateIsItsSignaturesDigest) {
+    const end_point_identity identity(signed_with::rsa_pss_sha384);
+    ASSERT_TRUE(identity.ok()) << "this OpenSSL did not make the RSA-PSS / SHA-384 certificate";
+    ASSERT_EQ(identity.signature_digest(), NID_sha384) << "the certificate's signature does not name SHA-384: the case tests nothing";
+    const auto reading = read_end_point_over_loopback(identity);
+    ASSERT_TRUE(reading.connected);
+    EXPECT_EQ(reading.hash.size(), 48u) << "not a SHA-384 hash";
+    EXPECT_EQ(reading.hash, identity.hashed_with(EVP_sha384()));
+}
+
+// Unchanged: a signature whose OID names its digest is hashed with that digest.
+TEST(SSLSocketLoopback, TheEndPointHashFollowsTheDigestOfTheCertificatesSignature) {
+    {
+        SCOPED_TRACE("RSA / SHA-256");
+        const end_point_identity identity(signed_with::rsa_sha256);
+        ASSERT_TRUE(identity.ok());
+        ASSERT_EQ(identity.signature_digest(), NID_sha256);
+        const auto reading = read_end_point_over_loopback(identity);
+        ASSERT_TRUE(reading.connected);
+        EXPECT_EQ(reading.hash.size(), 32u);
+        EXPECT_EQ(reading.hash, identity.hashed_with(EVP_sha256()));
+    }
+    {
+        SCOPED_TRACE("ECDSA / SHA-384");
+        const end_point_identity identity(signed_with::ecdsa_sha384);
+        ASSERT_TRUE(identity.ok());
+        ASSERT_EQ(identity.signature_digest(), NID_sha384);
+        const auto reading = read_end_point_over_loopback(identity);
+        ASSERT_TRUE(reading.connected);
+        EXPECT_EQ(reading.hash.size(), 48u);
+        EXPECT_EQ(reading.hash, identity.hashed_with(EVP_sha384()));
+    }
+}
+
+// Unchanged: MD5 and SHA-1 are upgraded to SHA-256 (RFC 5929 section 4.1).
+TEST(SSLSocketLoopback, TheEndPointHashOfACertificateNamingMd5OrSha1IsSha256) {
+    for (const auto how : {signed_with::names_md5, signed_with::names_sha1}) {
+        SCOPED_TRACE(how == signed_with::names_md5 ? "md5WithRSAEncryption" : "sha1WithRSAEncryption");
+        const end_point_identity identity(how);
+        ASSERT_TRUE(identity.ok()) << "this OpenSSL did not parse the rewritten certificate";
+        ASSERT_EQ(identity.signature_digest(), how == signed_with::names_md5 ? NID_md5 : NID_sha1);
+        const auto reading = read_end_point_over_loopback(identity);
+        ASSERT_TRUE(reading.connected);
+        EXPECT_EQ(reading.hash.size(), 32u);
+        EXPECT_EQ(reading.hash, identity.hashed_with(EVP_sha256()));
+    }
+}
+
+// Unchanged, and said in the header: a signature that has no digest of its own (Ed25519) -- the RFC leaves the binding
+// undefined for it -- is hashed with SHA-256.
+TEST(SSLSocketLoopback, TheEndPointHashOfACertificateWhoseSignatureHasNoDigestIsSha256) {
+    const end_point_identity identity(signed_with::ed25519);
+    ASSERT_TRUE(identity.ok()) << "this OpenSSL did not make the Ed25519 certificate";
+    ASSERT_EQ(identity.signature_digest(), NID_undef) << "the signature names a digest: the case tests nothing";
+    const auto reading = read_end_point_over_loopback(identity);
+    ASSERT_TRUE(reading.connected);
+    EXPECT_EQ(reading.hash.size(), 32u);
+    EXPECT_EQ(reading.hash, identity.hashed_with(EVP_sha256()));
+}
+
+// Unchanged: a signature algorithm naming a digest OpenSSL has no method for gives NO hash, with a peer certificate
+// present -- what a peer that answers the handshake of a client that does not verify can present, and what a client of
+// SCRAM-SHA-256-PLUS must then refuse (qbm-pgsql does: Huly QB-1283).
+TEST(SSLSocketLoopback, ACertificateWhoseSignatureDigestCannotBeComputedGivesNoEndPointHash) {
+    const end_point_identity identity(signed_with::names_md2);
+    ASSERT_TRUE(identity.ok()) << "this OpenSSL did not parse the rewritten certificate";
+    const auto reading = read_end_point_over_loopback(identity);
+    ASSERT_TRUE(reading.connected);
+    ASSERT_TRUE(reading.peer_certificate) << "the link has no peer certificate: the case tests another cause";
+    EXPECT_TRUE(reading.hash.empty()) << "a hash of " << reading.hash.size() << " octets";
+}
+
+// The other cause of an empty hash on a session: no peer certificate (here a session before its handshake).
+TEST(SSLSocketLoopback, ASessionWithNoPeerCertificateGivesNoEndPointHash) {
+    qb::io::tcp::ssl::socket session;
+    auto                    *ctx = qb::io::ssl::create_client_context(TLS_client_method());
+    ASSERT_NE(ctx, nullptr);
+    session.init(SSL_new(ctx)); // the socket owns the SSL; the caller owns the SSL_CTX
+    SSL_CTX_free(ctx);
+    ASSERT_NE(session.ssl_handle(), nullptr);
+    ASSERT_EQ(SSL_get0_peer_certificate(session.ssl_handle()), nullptr);
+    EXPECT_TRUE(session.tls_server_end_point().empty());
 }
 
 // ===========================================================================
