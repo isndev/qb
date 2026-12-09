@@ -1421,20 +1421,21 @@ policy.
   before it throws, and a json streamed into a class whose `operator<<` is its base's member), one in session-json
   (`*this << j` over TCP) and a qb-core suite, actor-udp-datagrams (an actor that is a UDP object publishes one
   datagram an event of one core pass); every change is held by a mutant or by a build that fails without it.
-  The per-backend matrix (`-DQB_IO_EV_TEST_BACKENDS`; epoll and io_uring on the Linux rows of the `cmake` lane) runs the
-  binaries whose cases run, on the loop, an object that moves its watcher to writability and back and keeps a later try
-  on a timer -- a datagram object or a QUIC endpoint --, and of the binaries of a datagram socket those alone:
+  The per-backend matrix (`-DQB_IO_EV_TEST_BACKENDS`: epoll and io_uring on the Linux rows of the `cmake` lane, and now
+  kqueue, select and poll on its macOS row) runs the binaries whose cases run, on the loop, an object that moves its
+  watcher to writability and back -- a datagram object or a QUIC endpoint --; of the binaries of a datagram socket:
   `datagram-own-errors`, `datagram-expression`, `datagram-loop`, `datagram-spellings`, `text-session-loopback` (its UDP
-  cases), `quic-endpoint-loop` and `quic-native-alloc-failure`, the last two gated by their REQUIRES as their base is
-  (`tests/io/system/CMakeLists.txt` says why each other is out; `quic-handshake` and `quic-endpoint-static-exit` run
-  endpoints on the loop and move no watcher of theirs to writability, measured on macOS by a select backend that tells
-  each move). Run on macOS: each passed 10 runs in 10 under kqueue, select and poll, with `event-loop-lifecycle`'s
-  backend guard green in the same runs; with the select backend's poll planted to abort, each aborted under select, and
-  `transport-datagram`, `udp-datagram` and `socket-options` passed -- they run no loop. On the six Linux rows of the
-  `cmake` lane, the variants of the four datagram binaries under epoll and io_uring, on the second pass of this change
-  composed with QB-1283 state 65: green, but one case of `datagram-own-errors` under io_uring, whose bound counted
-  epoll's writes alone (16 where 10 were allowed) -- the bound now counts io_uring's one write more each refused try
-  (see Changed); the other members' variants on Linux, and Windows: not run.
+  cases), `quic-endpoint-loop` and `quic-native-alloc-failure` -- the last two on the macOS row alone, the one that
+  builds QUIC, each gated by its REQUIRES as its base is (`tests/io/system/CMakeLists.txt` says why each other is out;
+  `quic-handshake` and `quic-endpoint-static-exit` run endpoints on the loop and move no watcher of theirs to
+  writability, measured on macOS by a select backend that tells each move; `close-after-peer`, in for another reason,
+  runs a datagram object too). Run on macOS by hand: each passed 10 runs in 10 under kqueue, select and poll, with
+  `event-loop-lifecycle`'s backend guard green in the same runs; with the select backend's poll planted to abort, each
+  aborted under select, and `transport-datagram`, `udp-datagram` and `socket-options` passed -- they run no loop. On the
+  six Linux rows of the `cmake` lane, the variants of the four datagram binaries under epoll and io_uring: green, but
+  one case of `datagram-own-errors` under io_uring, whose bound counted epoll's writes alone (16 where 10 were allowed,
+  on every row) -- the bound now counts io_uring's one write more each refused try (see Changed); the other members'
+  Linux variants and the macOS row's matrix: not yet run in CI; Windows: not run.
 
 - **A datagram object that ended itself sends again on the socket it kept (Huly QB-1284).** A UDP object that ends
   itself -- `disconnect()`, a queue past its cap -- keeps its socket: there is no stream to end and no peer to close
