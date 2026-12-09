@@ -26,8 +26,9 @@ WHAT IT FORBIDS
 Inside a `#if`/`#ifdef`/`#ifndef`/`#elif` conditional on a build-mode macro
 (`NDEBUG`, `_DEBUG`, `DEBUG`, or a macro derived from one: `#define`d inside such a
 conditional, or whose replacement names a build-mode macro or a derived one --
-`#define QB_CHECKED _DEBUG`, `#define QB_RELEASE defined(NDEBUG)` --: it governs as the
-macro it derives from does) in a scanned header, these are errors. The conditional is read
+`#define QB_CHECKED _DEBUG`, `#define QB_RELEASE defined(NDEBUG)`; a name behind `::`, `.`
+or `->` is a member's, no macro: `::lg::Level::DEBUG` --: it governs as the macro it
+derives from does) in a scanned header, these are errors. The conditional is read
 WHOLE: its continuation lines are spliced to it as the preprocessor splices them, with no
 space (`#if defined(X) \\` / `&& !defined(NDEBUG)`; `#ifndef NDE\\` / `BUG` is `#ifndef
 NDEBUG`), and so are the lines a block comment it opened runs over (`#if defined(X) /*
@@ -44,7 +45,8 @@ read).
      macros -- a name the scanned headers `#define` as one of those, or any `QB_*ALIGN*`
   2. a type alias           `using X = ...;`  /  `typedef ...;` -- with a macro or an
      attribute between its name and its `=` (`using X QB_DEPRECATED("...") = ...;`, `using
-     X __attribute__((deprecated)) = ...;`, `using X [[deprecated]] = ...;`), wherever it
+     X __attribute__((deprecated)) = ...;`, `using X [[deprecated]] = ...;`; an `=` behind
+     the KEYWORD `operator` is none: `using Base::operator=;`), wherever it
      stands on its line, or written over several (`using X` / `= ...;`): behind an attribute
      (`[[maybe_unused]] typedef ...;`) or a macro that takes no `;`, and in the
      REPLACEMENT of a `#define` the conditional governs (`#define QB_ID_DECL using
@@ -79,8 +81,11 @@ read).
      an ENUMERATOR in an enumeration whose underlying type is not fixed -- an unscoped
      `enum` with no `: type`, whose size the compiler chooses from its enumerators' values
      (from any of them under `-fshort-enums`): `debug_wide = 0x100000000,` under the
-     conditional. A scoped enumeration, or one with `: type`, has its type fixed: its
-     enumerators under the conditional change no layout
+     conditional -- at class or namespace scope (one in a function's body sizes no type a
+     header ships), and, unnamed, where its declaration declares something with it
+     (`typedef enum {...} T;`, `enum {...} e;`; constants alone, `enum { kCount = 4, ... };`,
+     have no object of its type). A scoped enumeration, or one with `: type`, has its type
+     fixed: its enumerators under the conditional change no layout
   9. an `#include` at class scope: the file it names declares members there, and the
      directive is no code this reads
 
@@ -101,7 +106,8 @@ And anywhere in a scanned header, conditional or not:
  10. a header whose braces this cannot follow (below), or that holds a template head it
      cannot read (`template <int N, bool Small = N < 8>`: nothing tells a class's body
      from a function's behind it), or a class head it cannot place (`class dep_export(1)
-     Box {`: a class key, ONE name and a group, then a name -- no function's head, and a
+     Box {`: a class key, ONE name -- no call in capitals, no attribute's keyword -- and a
+     group, then a name, and no `operator` before the key -- no function's head, and a
      call in lower case this does not read as a class's): the structural rules 4, 5, 6 and
      8 are off for it, so it is an error of its own unless a line of the header says why --
      `// abi-lint: unfollowed <reason>` --, and that line is an error where the braces
@@ -162,10 +168,12 @@ Behind a name whose type only a macro of the project, or a macro's call, can spe
 (`const EV_ATOMIC_T *addr() const;`), it is one where its inside begins as a parameter
 does FOR SURE or a function's own qualifier follows it (`const`, `noexcept`, `-> T`, `=
 delete`, `= default`); and behind a type and the keywords, attributes or macros before
-it, a group whose inside is ONE name and a bound or an attribute is a declarator (`const
-Foo (x[4]);`, `QB_API Foo (x[4]);`, `const Foo (x [[maybe_unused]]);`). Anywhere else the
-group is what its inside reads as, and never a parameter list: a declarator led by a
-calling convention, a macro or an attribute
+it, a group whose inside is WHOLLY one name -- no type's word -- and its bounds or
+attributes is a declarator (`const Foo (x[4]);`, `QB_API Foo (x[4]);`, `const Foo (x
+[[maybe_unused]]);`) where no function's qualifier follows it; a comma or a default
+argument in it makes it a parameter list (`QB_HANDLE_T open(Peer[4], int n);`). Anywhere
+else the group is what its inside reads as, and never a parameter list: a declarator led
+by a calling convention, a macro or an attribute
 (`void (__cdecl *hook)(int);`, `void (WINAPI *hook)(DWORD);`, `int (DEP_UNUSED *p);`,
 `decltype(x) (__cdecl Event::*pm)(int);`, `Event (DEP_UNUSED Event::*pm) = nullptr;`), a
 declared name in parentheses (`int (x);`, `int ((x));` -- and `int (max)(int a, int
@@ -202,9 +210,10 @@ A class's head is read as one whatever stands before its keyword: the template h
 taken off, their brackets counted (a `<` behind a group or a number is the operator),
 and the LAST `class` / `struct` / `union` behind which nothing stands but what a class's
 head holds makes the brace a class's -- behind a requires-clause with parentheses too
-(`template <class T> requires std::integral<T> && (sizeof(T) == 4) struct Box {`). An
-elaborated type before TWO names declares a member, braces behind it or not (`struct
-tag mark{};`, `enum kind what = {};`).
+(`template <class T> requires std::integral<T> && (sizeof(T) == 4) struct Box {`) --, and
+a class key behind a trailing return type's `->` is the return type's: `auto make() ->
+struct Foo {` is a function. An elaborated type before TWO names declares a member,
+braces behind it or not (`struct tag mark{};`, `enum kind what = {};`).
 
 A declaration read as a function's declares ONE thing. One that holds a comma at its top
 level -- outside every group and every template-id -- declares more: `int f(), x;`, `int
@@ -432,9 +441,16 @@ def is_alias(text: str) -> bool:
             elif c in ";{":
                 break
             elif c == "=" and depth == 0:
-                # no `==`, `<=`, `!=`; and `using Base::operator=;` declares no alias
-                operator = text[max(0, i - 32):i].rstrip().endswith("operator")
-                if text[i + 1:i + 2] != "=" and text[i - 1] not in "=!<>" and not operator:
+                # no `==`, `<=`, `!=`; and `using Base::operator=;` declares no alias: the KEYWORD `operator`
+                # ends the text before the `=` -- the identifier read backwards, whole: `using id_operator = T;`
+                # is an alias (review 1284-20-C, M1)
+                j = i
+                while j > 0 and text[j - 1].isspace():
+                    j -= 1
+                k = j
+                while k > 0 and (text[k - 1].isalnum() or text[k - 1] == "_"):
+                    k -= 1
+                if text[i + 1:i + 2] != "=" and text[i - 1] not in "=!<>" and text[k:j] != "operator":
                     return True
                 break
     return False
@@ -620,6 +636,25 @@ def closing(text: str, i: int) -> int:
             if depth == 0:
                 return j + 1
     return -1
+
+
+def one_name_bound(inner: str) -> bool:
+    """Whether a group's inside is WHOLLY one name -- no type's word -- and its bounds or attributes: `x[4]`, `x[2][3]`,
+    `x [[maybe_unused]]` (a declarator behind a type and the words before it: review 1284-20-B, m1). A comma or a
+    default argument at its top level makes it a parameter list: `Peer[4], int n` (review 1284-20-C, m2)."""
+    m = ONE_NAME_BOUND.match(inner)
+    if not m:
+        return False
+    i = m.end() - 1
+    while True:
+        i = blanks(inner, i)
+        if i >= len(inner):
+            return True
+        if inner[i] != "[":
+            return False
+        i = closing(inner, i)
+        if i < 0:
+            return False
 
 
 def wrapped(inner: str) -> bool:
@@ -1117,7 +1152,7 @@ def flatten(text: str, own: str | None = None, macros: frozenset[str] = frozense
                     parameters = behind != "refuses" and not certain and token != "(?)" and not wrapped(inner) and (
                         not named or token == named) and (
                         where == "parameters" or (where == "behind" and (
-                            (kind == "list" and not ONE_NAME_BOUND.match(inner)) or behind == "function")))
+                            (kind == "list" and not one_name_bound(inner)) or behind == "function")))
                     if kind == "unread" or where == "template":
                         out.append("(?)")
                     elif kind == "led" and not parameters:
@@ -1285,10 +1320,13 @@ INITIALIZES_A_FUNCTION = re.compile(r"\s*(?:0|default|delete(?:\s*\(\))?)\s*(?:\
 CLASS_KEY = re.compile(r"\b(?:class|struct|union)\b")
 # Behind a class key: attributes, then ONE name and a group, then a name -- `class dep_export(1) Box {`: no function's
 # head (no declarator between the elaborated type and the group, a name behind the group) and no class's the reading can
-# place (a call in lower case): the header is unfollowed (review 1284-20-B, m7 a)
+# place (a call in lower case): the header is unfollowed (review 1284-20-B, m7 a). The ONE name is no decoration -- a
+# call in capitals, an attribute's keyword --, and a class key behind `operator` is no head: `operator struct Foo()
+# const {`, `struct DEP_ATTR(x) Foo make() {` are functions (review 1284-20-C, m3)
 UNPLACED_TAIL = re.compile(
     r"(?:\s*(?:\[\[\]\]|\b(?:alignas|_Alignas|__attribute__|__attribute|__declspec|_declspec)\s*\(\)|\b[A-Z][A-Z0-9_]*\s*\(\)))*"
-    r"\s*\b[A-Za-z_]\w*\s*\(\)\s*[A-Za-z_]")
+    r"\s*(?!(?:alignas|_Alignas|__attribute__|__attribute|__declspec|_declspec)\b|[A-Z][A-Z0-9_]*\s*\(\))"
+    r"\b[A-Za-z_]\w*\s*\(\)\s*[A-Za-z_]")
 # What a class's head holds behind its keyword: attributes, an alignment or a macro's call (one in capitals), the
 # class's name -- behind macros, with what qualifies it, `final` behind it --, then a base clause. An item begins with
 # `::` only where neither a name nor a `>` stands directly before it, and `::template b` is read one way (`template` is
@@ -1326,6 +1364,8 @@ def class_head(flat: str) -> re.Match[str] | None:
     found = None
     for found in CLASS_KEY.finditer(flat):
         pass
+    if found and re.search(re.escape(ARROW) + r"\s*(?:(?:const|volatile|typename)\s+)*$", flat[:found.start()]):
+        return None  # `auto make() -> struct Foo {`: the return type, no class head (review 1284-20-C, m6)
     return found if found and CLASS_TAIL.fullmatch(flat, found.end()) else None
 
 
@@ -1449,6 +1489,10 @@ def decorations_off(text: str) -> str:
     return text[i:]
 
 
+# An enumeration's head with no name: `enum`, perhaps behind `typedef` or attributes, then nothing but attributes
+UNNAMED_ENUM = re.compile(r"\benum\s*(?:\[\[\]\]\s*|\b(?:alignas|_Alignas|__attribute__|__attribute|__declspec|_declspec)\s*\(\)\s*)*$")
+
+
 def fixed_enumeration(head: str) -> bool:
     """Whether the enumeration this head opens has a FIXED underlying type: scoped (`enum class`, `enum struct`: `int`
     when none is written), or with `: type` behind its name. An unscoped `enum` with none -- its size is the compiler's
@@ -1466,7 +1510,8 @@ def fixed_enumeration(head: str) -> bool:
 class Scope:
     """One level of braces: what it is, and the declaration being read in it."""
 
-    __slots__ = ("kind", "name", "buf", "lines", "paren", "pending_end", "init_brace", "closed_at", "fixed")
+    __slots__ = ("kind", "name", "buf", "lines", "paren", "pending_end", "init_brace", "closed_at", "fixed", "unnamed",
+                 "unnamed_enum")
 
     def __init__(self, kind: str, name: str = "", fixed: bool = True) -> None:
         self.kind = kind  # 'ns', 'class', 'enum', 'init' (a braced initializer) or 'other' (a function's body)
@@ -1478,10 +1523,13 @@ class Scope:
         self.init_brace = False  # a brace of the declaration was an initializer's (group_kind())
         self.closed_at = 0  # where in `buf` the declaration's last closed brace ends
         self.fixed = fixed  # an enumeration's: whether its underlying type is fixed (scoped, or `: type`)
+        self.unnamed = False  # an enumeration's: no name in its head
+        self.unnamed_enum: tuple[int, tuple[int, ...]] | None = None  # an unnamed enumeration's finding, held to the `;`
 
     def reset(self) -> None:
         self.buf, self.lines, self.paren, self.pending_end = [], {}, 0, False
         self.init_brace, self.closed_at = False, 0
+        self.unnamed_enum = None
 
 
 class Reader:
@@ -1531,7 +1579,7 @@ class Reader:
         last = None
         for last in CLASS_KEY.finditer(flat):
             pass
-        if last and UNPLACED_TAIL.match(flat, last.end()):
+        if last and UNPLACED_TAIL.match(flat, last.end()) and not re.search(r"\boperator\s*$", flat[:last.start()]):
             return "unread"  # `class dep_export(1) Box {`: a class's head the reading cannot place
         if before_initializer(flat) != flat:
             return "init"
@@ -1558,7 +1606,10 @@ class Reader:
 
     def end_declaration(self, scope: Scope) -> None:
         text, lines = "".join(scope.buf).strip(), scope.lines
+        held = scope.unnamed_enum
         scope.reset()
+        if held and re.search(r"[A-Za-z_]", text[text.rfind("{}") + 2:]):
+            self.found.append((held[0], RULE_ENUMERATOR, held[1]))  # the unnamed enumeration declares something
         if not text:
             return
         governed = tuple(sorted(n for n, g in lines.items() if g))
@@ -1626,11 +1677,18 @@ class Reader:
                 # when that namespace closes, so it is said here
                 head = sorted(top.lines)
                 self.found.append((head[0] if head else line, self.carries("".join(top.buf)), (head[0] if head else line,)))
-            # an enumeration whose head the conditional governs is another rule's whole (rule 3, rule 2): its
-            # enumerators are not said again
-            began = top.lines[min(top.lines)] if top.lines else False
-            self.stack.append(Scope(kind, class_name("".join(top.buf)) if kind == "class" else "",
-                                    kind != "enum" or began or fixed_enumeration("".join(top.buf))))
+            fixed, unnamed = True, False
+            if kind == "enum":
+                # an enumeration whose head the conditional governs is another rule's whole (rule 3, rule 2): its
+                # enumerators are not said again -- asked at an enumeration's brace alone (at every brace it cost a
+                # scan of the declaration's lines: review 1284-20-C, m1); and an enumeration in a function's body
+                # sizes no type a header ships (m9's rule reads class and namespace scope: review 1284-20-C, d1)
+                began = top.lines[min(top.lines)] if top.lines else False
+                fixed = began or top.kind not in ("class", "ns") or fixed_enumeration("".join(top.buf))
+                unnamed = UNNAMED_ENUM.search(flatten("".join(top.buf))) is not None
+            scope = Scope(kind, class_name("".join(top.buf)) if kind == "class" else "", fixed)
+            scope.unnamed = unnamed
+            self.stack.append(scope)
             return
         if ch == "}":
             if len(self.stack) == 1:
@@ -1641,9 +1699,14 @@ class Reader:
             closed = self.stack.pop()
             top = self.stack[-1]
             if closed.kind == "enum" and not closed.fixed:
-                # an enumerator under the conditional, the underlying type not fixed: the size may change (m9)
+                # an enumerator under the conditional, the underlying type not fixed: the size may change (m9). An
+                # unnamed enumeration's type is only had through its declaration: said where the declaration ends,
+                # if something is declared with it (`typedef enum {...} T;`, `enum {...} e;`), never for constants
+                # alone (`enum { kCount = 4, ... };`: review 1284-20-C, d1)
                 late = tuple(sorted(n for n, g in closed.lines.items() if g))
-                if late:
+                if late and closed.unnamed:
+                    top.unnamed_enum = (late[0], late)
+                elif late:
                     self.found.append((late[0], RULE_ENUMERATOR, late))
             top.buf.append("{}")
             top.closed_at = len(top.buf)
@@ -1722,6 +1785,11 @@ def carried_by(text: str) -> str:
     return "alias" if is_alias(text) else "type" if TYPE_RE.search(text) and "{" in text else ""
 
 
+# A build-mode macro's name behind `::`, `.` or `->`: a member's or an enumerator's, no macro (`::lg::Level::DEBUG`:
+# review 1284-20-C, m7)
+QUALIFIED_BUILD_MODE = re.compile(r"(?:::|\.|->)\s*(?:%s)\b" % "|".join(BUILD_MODE_MACROS))
+
+
 def defined_names(paths: list[str]) -> tuple[frozenset[str], frozenset[str], frozenset[str], dict[str, str]]:
     """The macros the headers derive from a build-mode macro, those they define as an alignment, every name they
     `#define`, and the derived macros that CARRY a declaration. Derived, to a fixpoint: a macro `#define`d inside a
@@ -1765,7 +1833,7 @@ def defined_names(paths: list[str]) -> tuple[frozenset[str], frozenset[str], fro
                 m = DEFINE.match(text)
                 if m:
                     defined.add(m.group(1))
-                    if any(stack) or (expands is not None and expands.search(m.group(2))):
+                    if any(stack) or (expands is not None and expands.search(QUALIFIED_BUILD_MODE.sub(" ", m.group(2)))):
                         derived.add(m.group(1))
                     if align.search(m.group(2)):
                         aligned.add(m.group(1))
@@ -1824,9 +1892,19 @@ def scan(path: str, derived: frozenset[str] = frozenset(), aligned: frozenset[st
         return k >= 0 and comments[k][0] <= at < comments[k][1]
 
     def marker(pattern: re.Pattern[str], n: int) -> re.Match[str] | None:
-        """The first match of a marker on line `n` that stands in a comment (review 1284-20-B, m8: one in a string
-        literal exempted its own member, and silenced rule 10)."""
-        return next((m for m in pattern.finditer(raw[n - 1]) if in_comment(n, m.start())), None)
+        """The marker on line `n`, looked for in each comment of the line -- never in a string literal (review
+        1284-20-B, m8) --, comment by comment: the first match of the line was one, and a marker in a string before a
+        real one hid it (review 1284-20-C, d2)."""
+        begin, end = starts[n - 1], starts[n - 1] + len(raw[n - 1])
+        k = max(0, bisect.bisect_right(comment_starts, begin) - 1)
+        while k < len(comments) and comments[k][0] < end:
+            a, b = comments[k]
+            if b > begin:
+                m = pattern.search(raw[n - 1][max(a, begin) - begin:min(b, end) - begin])
+                if m:
+                    return m
+            k += 1
+        return None
     macros = re.compile(r"\b(" + "|".join(BUILD_MODE_MACROS + tuple(sorted(derived))) + r")\b")
     alignment = re.compile(ALIGNMENT + r"|\bQB_\w*ALIGN\w*\b" + "".join(r"|\b%s\b" % re.escape(name) for name in sorted(aligned)))
 
