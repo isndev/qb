@@ -125,6 +125,12 @@
 #endif
 
 #include <gtest/gtest.h>
+#if defined(__linux__)
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/stat.h>
+#include <sys/utsname.h>
+#endif
 
 #include <qb/io/async.h>
 #include <qb/io/async/udp/server.h>
@@ -8429,5 +8435,244 @@ TEST(UdpDatagramOwnErrors, ADatagramTransportIsNeitherCopiedNorMoved) {
     EXPECT_FALSE(std::is_copy_assignable_v<transport>);
     EXPECT_FALSE(std::is_move_assignable_v<transport>);
 }
+
+#if defined(__linux__) && defined(QB_ENABLE_UDS) && QB__HAS_UDS
+// PROBE (not for merge, Huly QB-1284, the X seams' sixth pass): what Linux answers each send the round's Linux-only rules
+// rest on -- value and errno, raw system calls, no qb object. Prints its lines and fails, so CI shows them.
+namespace probe_x6 {
+std::string out;
+std::string dir;
+void
+line(char const *what) {
+    out += "[ PROBE    ] ";
+    out += what;
+    out += '\n';
+}
+void
+say(char const *what, long rc) {
+    const int e = errno;
+    char      b[400];
+    std::snprintf(b, sizeof b, "[ PROBE    ] %-78s rc %ld errno %d (%s)\n", what, rc, rc < 0 ? e : 0, rc < 0 ? std::strerror(e) : "-");
+    out += b;
+}
+sockaddr_un
+addr(char const *name) {
+    sockaddr_un a{};
+    a.sun_family = AF_UNIX;
+    std::snprintf(a.sun_path, sizeof a.sun_path, "%s/%s", dir.c_str(), name);
+    return a;
+}
+int
+bound(char const *name) {
+    sockaddr_un a = addr(name);
+    ::unlink(a.sun_path);
+    const int s = ::socket(AF_UNIX, SOCK_DGRAM | SOCK_NONBLOCK, 0);
+    if (::bind(s, reinterpret_cast<sockaddr *>(&a), sizeof a) != 0)
+        say("  bind failed", -1);
+    return s;
+}
+long
+connect_to(int s, char const *name) {
+    sockaddr_un a = addr(name);
+    return ::connect(s, reinterpret_cast<sockaddr *>(&a), sizeof a);
+}
+long
+send_to(int s, char const *name) {
+    sockaddr_un a = addr(name);
+    return ::sendto(s, "x", 1, MSG_NOSIGNAL | MSG_DONTWAIT, reinterpret_cast<sockaddr *>(&a), sizeof a);
+}
+long
+send_unnamed(int s) {
+    return ::send(s, "x", 1, MSG_NOSIGNAL | MSG_DONTWAIT);
+}
+long
+recv_one(int s) {
+    char b[16];
+    return ::recv(s, b, sizeof b, MSG_DONTWAIT);
+}
+int
+revents(int s, short events) {
+    pollfd p{s, events, 0};
+    return ::poll(&p, 1, 0) > 0 ? p.revents : 0;
+}
+void
+say_revents(char const *what, int s) {
+    char b[200];
+    std::snprintf(b, sizeof b, "%s: poll(POLLIN|POLLOUT) revents 0x%x", what, revents(s, POLLIN | POLLOUT));
+    line(b);
+}
+} // namespace probe_x6
+
+TEST(UdpDatagramOwnErrorsProbe, WhatLinuxAnswersTheSendsTheRulesRestOn) {
+    using namespace probe_x6;
+    out.clear();
+    dir = "/tmp/qb-probe6-" + std::to_string(::getpid());
+    ::mkdir(dir.c_str(), 0700);
+    utsname u{};
+    ::uname(&u);
+    {
+        char b[300];
+        std::snprintf(b, sizeof b, "kernel %s %s %s", u.sysname, u.release, u.machine);
+        line(b);
+    }
+    // S1: the failing case's order -- the peer shuts its receiving side, then the client connects to it.
+    {
+        line("S1 peer P shut SHUT_RD BEFORE client C connects to it (C bound)");
+        const int p = bound("s1p");
+        say("  shutdown(P, SHUT_RD)", ::shutdown(p, SHUT_RD));
+        const int c = bound("s1c");
+        say("  connect(C, P)", connect_to(c, "s1p"));
+        say_revents("  C", c);
+        say("  C send unnamed", send_unnamed(c));
+        say("  C sendto P's path (named to the peer)", send_to(c, "s1p"));
+        say("  P recv (what reached it)", recv_one(p));
+        say("  P recv again", recv_one(p));
+        say_revents("  C after", c);
+        ::close(c);
+        ::close(p);
+    }
+    // S2: the client connects, then the peer shuts its receiving side.
+    {
+        line("S2 client C connects to P, THEN P shuts SHUT_RD");
+        const int p = bound("s2p");
+        const int c = bound("s2c");
+        say("  connect(C, P)", connect_to(c, "s2p"));
+        say("  shutdown(P, SHUT_RD)", ::shutdown(p, SHUT_RD));
+        say_revents("  C", c);
+        say("  C send unnamed", send_unnamed(c));
+        say("  C sendto P's path (named to the peer)", send_to(c, "s2p"));
+        say("  P recv", recv_one(p));
+        ::close(c);
+        ::close(p);
+    }
+    // S3: a named send to another destination that shut its receiving side.
+    {
+        line("S3 D bound and shut SHUT_RD; C connected to P sends named to D; U unconnected sends named to D");
+        const int p = bound("s3p");
+        const int d = bound("s3d");
+        say("  shutdown(D, SHUT_RD)", ::shutdown(d, SHUT_RD));
+        const int c = bound("s3c");
+        say("  connect(C, P)", connect_to(c, "s3p"));
+        say("  C sendto D", send_to(c, "s3d"));
+        const int un = bound("s3u");
+        say("  U sendto D", send_to(un, "s3d"));
+        say("  D recv", recv_one(d));
+        ::close(un);
+        ::close(c);
+        ::close(d);
+        ::close(p);
+    }
+    // S4: a socket pair whose other end shut its receiving side.
+    {
+        line("S4 socketpair(A, B); B shut SHUT_RD");
+        int sv[2] = {-1, -1};
+        say("  socketpair", ::socketpair(AF_UNIX, SOCK_DGRAM | SOCK_NONBLOCK, 0, sv));
+        say("  shutdown(B, SHUT_RD)", ::shutdown(sv[1], SHUT_RD));
+        say_revents("  A", sv[0]);
+        say("  A send unnamed", send_unnamed(sv[0]));
+        say("  A send unnamed again", send_unnamed(sv[0]));
+        say("  B recv", recv_one(sv[1]));
+        ::close(sv[0]);
+        ::close(sv[1]);
+    }
+    // S5: the dead server, sends with no destination; then a server bound again at its path.
+    {
+        line("S5 C connected to S; S closed; C sends unnamed; S2 binds S's path again");
+        const int s = bound("s5s");
+        const int c = bound("s5c");
+        say("  connect(C, S)", connect_to(c, "s5s"));
+        say("  C send unnamed (S alive)", send_unnamed(c));
+        ::close(s);
+        say("  C send unnamed 1 (S closed)", send_unnamed(c));
+        say("  C send unnamed 2", send_unnamed(c));
+        say("  C send unnamed 3", send_unnamed(c));
+        say("  C recv", recv_one(c));
+        const int s2 = bound("s5s");
+        say("  C send unnamed (S2 bound at the path)", send_unnamed(c));
+        say("  C sendto S's path (named)", send_to(c, "s5s"));
+        say("  S2 recv", recv_one(s2));
+        say("  S2 sendto C's path", send_to(s2, "s5c"));
+        say("  C recv", recv_one(c));
+        ::close(s2);
+        ::close(c);
+    }
+    // S6: review E m4 -- the client read an answer, so it sends NAMED to the server's path; the server exits, restarts.
+    {
+        line("S6 C connected to S sends unnamed, reads S's answer (its source: S's path); S closed; C sends named");
+        const int s = bound("s6s");
+        const int c = bound("s6c");
+        say("  connect(C, S)", connect_to(c, "s6s"));
+        say("  C send unnamed 'ask'", send_unnamed(c));
+        say("  S recv", recv_one(s));
+        say("  S sendto C's path 'ans'", send_to(s, "s6c"));
+        sockaddr_un from{};
+        socklen_t   len = sizeof from;
+        char        b[16];
+        say("  C recvfrom", ::recvfrom(c, b, sizeof b, MSG_DONTWAIT, reinterpret_cast<sockaddr *>(&from), &len));
+        {
+            char t[300];
+            std::snprintf(t, sizeof t, "  C's source: length %u path '%s'", static_cast<unsigned>(len),
+                          len > sizeof(sa_family_t) ? from.sun_path : "");
+            line(t);
+        }
+        ::close(s);
+        say("  C sendto S's path 1 (S closed, its file left)", send_to(c, "s6s"));
+        say("  C sendto S's path 2", send_to(c, "s6s"));
+        sockaddr_un sa = addr("s6s");
+        say("  unlink S's path", ::unlink(sa.sun_path));
+        say("  C sendto S's path 3 (unlinked)", send_to(c, "s6s"));
+        const int s2 = bound("s6s");
+        say("  C sendto S's path 4 (S2 bound there)", send_to(c, "s6s"));
+        say("  S2 recv", recv_one(s2));
+        say("  S2 sendto C's path (an answer)", send_to(s2, "s6c"));
+        say("  C recv", recv_one(c));
+        say("  C send unnamed", send_unnamed(c));
+        say("  C send unnamed again", send_unnamed(c));
+        say("  C sendto S's path 5 (after the unnamed sends)", send_to(c, "s6s"));
+        say("  S2 sendto C's path again", send_to(s2, "s6c"));
+        ::close(s2);
+        ::close(c);
+    }
+    // S7: UDP shutdown shapes the inverted case and the receive case rest on.
+    {
+        line("S7 UDP");
+        const int   r = ::socket(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK, 0);
+        sockaddr_in ra{};
+        ra.sin_family      = AF_INET;
+        ra.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        ::bind(r, reinterpret_cast<sockaddr *>(&ra), sizeof ra);
+        socklen_t rl = sizeof ra;
+        ::getsockname(r, reinterpret_cast<sockaddr *>(&ra), &rl);
+        const int un = ::socket(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK, 0);
+        say("  unconnected: shutdown(SHUT_WR)", ::shutdown(un, SHUT_WR));
+        say("  unconnected: sendto", ::sendto(un, "x", 1, MSG_NOSIGNAL, reinterpret_cast<sockaddr *>(&ra), sizeof ra));
+        const int cn = ::socket(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK, 0);
+        say("  connected: connect", ::connect(cn, reinterpret_cast<sockaddr *>(&ra), sizeof ra));
+        say("  connected: shutdown(SHUT_WR)", ::shutdown(cn, SHUT_WR));
+        sockaddr unspec{};
+        unspec.sa_family = AF_UNSPEC;
+        say("  connect(AF_UNSPEC)", ::connect(cn, &unspec, sizeof unspec));
+        sockaddr_in peer{};
+        socklen_t   pl = sizeof peer;
+        say("  getpeername after", ::getpeername(cn, reinterpret_cast<sockaddr *>(&peer), &pl));
+        say("  sendto named after", ::sendto(cn, "x", 1, MSG_NOSIGNAL, reinterpret_cast<sockaddr *>(&ra), sizeof ra));
+        const int rd = ::socket(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK, 0);
+        ::connect(rd, reinterpret_cast<sockaddr *>(&ra), sizeof ra);
+        say("  connected: shutdown(SHUT_RD)", ::shutdown(rd, SHUT_RD));
+        say_revents("  after SHUT_RD", rd);
+        say("  recv after SHUT_RD", recv_one(rd));
+        say("  send after SHUT_RD", ::send(rd, "x", 1, MSG_NOSIGNAL));
+        ::close(rd);
+        ::close(cn);
+        ::close(un);
+        ::close(r);
+    }
+    std::error_code ec;
+    std::filesystem::remove_all(dir, ec);
+    std::printf("%s", out.c_str());
+    std::fflush(stdout);
+    ADD_FAILURE() << "PROBE, not a defect: the lines above are what was measured";
+}
+#endif
 
 #endif // QB_DATAGRAM_CASES == 1
