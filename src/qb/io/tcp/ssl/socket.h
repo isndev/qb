@@ -954,21 +954,13 @@ public:
 
     /**
      * @brief Compute the RFC 5929 `tls-server-end-point` channel-binding value.
-     * @return The hash of the peer's (server's) certificate, or an empty vector if there
-     *         is no peer certificate / no SSL handle, or if its signature algorithm names a
-     *         digest this OpenSSL cannot compute (the peer chooses its certificate: a caller
-     *         that must bind treats an empty value as a refusal, never as "no binding").
-     * @details The hash algorithm is the digest of the certificate's signature, read as
-     *          OpenSSL reads the signature (`X509_get_signature_info`) -- for RSA-PSS the
-     *          digest its parameters name, which the signature OID alone does not say:
-     *          an RSA-PSS / SHA-384 certificate used to be hashed with SHA-256, which the
-     *          other side of the binding does not compute (Huly QB-1283) --, except MD5 and SHA-1, upgraded
-     *          to SHA-256 per RFC 5929 §4.1. A signature that has no digest of its own
-     *          (Ed25519, Ed448: RFC 5929 leaves the binding undefined for it) and an
-     *          algorithm OpenSSL does not know are hashed with SHA-256. This is the
-     *          channel-binding data a client feeds into a
-     *          SCRAM-SHA-256-PLUS exchange (`p=tls-server-end-point`) to bind the
-     *          authentication to this specific TLS channel.
+     * @return The hash of the peer's (server's) certificate; empty with no SSL handle, with no peer certificate, and when
+     *         its signature names a digest this OpenSSL cannot compute (the peer chooses it: a caller that must bind refuses).
+     * @details The hash algorithm is the digest of the certificate's signature as OpenSSL reads it (`X509_get_signature_info`:
+     *          for RSA-PSS the digest its parameters name -- it was SHA-256 whatever they named, Huly QB-1283), MD5 and SHA-1
+     *          upgraded to SHA-256 per RFC 5929 §4.1; a signature with no digest of its own (Ed25519: the RFC leaves it
+     *          undefined) or of an algorithm OpenSSL does not know is hashed with SHA-256. This is the channel-binding data a
+     *          client feeds into a SCRAM-SHA-256-PLUS exchange (`p=tls-server-end-point`) to bind it to this TLS channel.
      */
     std::vector<unsigned char> tls_server_end_point() const noexcept;
 

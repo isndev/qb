@@ -975,8 +975,8 @@ policy.
   caller that must bind treats an empty value as a refusal (qbm-pgsql does). `qb-io-test-system-ssl-socket-loopback`
   holds it over TLS loopbacks whose server certificates are made in the test: RSA-PSS / SHA-384 (48 octets, the
   SHA-384 of the DER, where it read 32), and, unchanged, RSA / SHA-256, ECDSA / SHA-384, a certificate naming MD5 and
-  one naming SHA-1 (SHA-256), Ed25519 (SHA-256), a certificate naming a digest that cannot be computed and a session
-  with no peer certificate (no hash).
+  one naming SHA-1 (SHA-256), Ed25519 and a signature algorithm OpenSSL does not know (SHA-256), a certificate naming
+  a digest that cannot be computed and a session with no peer certificate (no hash).
 
 - **A handler that throws no longer terminates the process: the connection it belongs to ends, with
   `disconnect_reason::handler_error`, and an object that serves many peers drops what the throw concerned and goes on
