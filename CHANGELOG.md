@@ -1239,7 +1239,11 @@ policy.
   syntax (`-fsyntax-only`, `-Zs` for MSVC) with its own target's flags of the configuration, every `-DNDEBUG` of them
   taken off rather than relying on a compiler's order of `-D` and `-U`, then `-UNDEBUG -DDEBUG=1`, after a control that
   the macro reaches the unit and that a unit refusing `DEBUG` is refused (`qb_add_debug_macro_build_test()`,
-  `cmake/qbAbiLayout.cmake`; 6 units in 4.4 s, no code generated). Neither compiled before the fix.
+  `cmake/qbAbiLayout.cmake`; 6 units in 4.4 s, no code generated). A unit's compiler, its kind and the variables its
+  flags are written from are read where its language is enabled -- C in `src/qb/ev` alone when qb is configured on its
+  own, where `cl` would otherwise have been handed `-fsyntax-only` and compiled and linked --, a compiler that says it
+  ignored an option fails the unit, and `qb-core-test-unit-debug-macro-scope` holds the scoping on a fixture whose C is
+  enabled in a subdirectory. Neither compiled before the fix.
 
 - **What concerns one datagram no longer ends a UDP object, and a datagram is read whole or dropped, never truncated
   (Huly QB-1284).** A UDP object -- `udp::server`, `udp::client`, any component on `transport::udp` -- serves every peer
