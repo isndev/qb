@@ -138,21 +138,24 @@ compiled fact. It compiles one translation unit of every header of `qb/src/qb` -
 event loop's C headers nor the vendored libraries' headers, which qb's own reach all the same; not the headers of a
 capability the build lacks -- with `qb-core`'s own flags, in five modes (`-DNDEBUG`, none, `-D_DEBUG`, `-DDEBUG`,
 `-D_DEBUG -DDEBUG`), with clang's dump of every record's layout and canonical member types, and a second compile that
-probes, through `decltype`, every member of a record of every mode whose type may be an enumeration -- a const or
-volatile one, one a typedef names, an unnamed one -- for its underlying type (`qb/scripts/check-abi-layout-modes.py`).
+probes, through `decltype` and by its type's spelling, every member of a record of every mode whose type may be an
+enumeration -- a const or volatile one, one a typedef names, an unnamed one, one inside `std::atomic` -- for its
+underlying type, its signedness included (`qb/scripts/check-abi-layout-modes.py`); an enumeration whose name cannot be
+spelled (one of a class template's specialization keyed by a local class) is read from clang's AST of its declaration.
 Every record present in every mode whose layout differs fails it, whoever owns it -- a key that names several records
 (a local class's name, a closure's place) differs when two modes each hold a layout the other holds fewer of; so does a
 record of `qb`, `nanolog`, `ska` or `uuids` -- qb's call owns the vendored namespaces -- that exists in some modes only,
-unless it is a template specialization that only some modes instantiate and that, instantiated in every mode by the
-same second compile, has one layout in all; a specialization a mode selects (two modes each instantiate one of the
-template the other does not) fails it; and so does a member that may be an enumeration and that no probe reaches. A
+a template specialization too, whether a mode selects it or only those modes instantiate it (an `assert`: instantiate
+it in every mode, a `static_assert(sizeof(...) != 0)` outside the conditional, to clear it); and so does a member that
+may be an enumeration and that neither a probe nor its declaration reads. A
 record of another namespace that some modes only instantiate, and the copies some modes hold more of under a key of
 several records, are counted and listed. Before the headers, a planted fixture -- for each macro a member, a base, a
 virtual function, an alignment, an alias and an enumeration whose width the next member absorbs (held by a member, a
 const and a volatile member, an enumeration a typedef names, an unnamed one), two more enumerations, templates, records
 of one mode, two specializations a static selects, records of another namespace held, not held and instantiated, local
-classes and a lambda; an alias and an enumeration selected through a constant derived from `NDEBUG`; a member under
-`_DEBUG` and `DEBUG` together -- must come out named exactly, or the entry fails. It fails too under its floor of records
+classes and a lambda, an enumeration keyed by a local class and one through `std::atomic`; an alias and an enumeration
+selected through a constant derived from `NDEBUG`; a member under `_DEBUG` and `DEBUG` together -- must come out named
+exactly, or the entry fails. It fails too under its floor of records
 compared, when a mode does not compile and when an exclusion excludes nothing; `qb-core-test-unit-abi-layout-modes-refusals`
 runs those refusals on planted headers (the script's `--self-test`). Several Apple architectures are compared one run
 each. `qb-io-test-unit-debug-macro-consumer` holds the `DEBUG` mode's compile of the headers under every compiler, the
@@ -164,7 +167,7 @@ targets the Microsoft ABI, or without Python 3.9, both oracle entries are regist
 `qb_add_abi_layout_test()` (`qb/cmake/qbAbiLayout.cmake`) registers them, and a qbm module calls it for its own headers
 with its own target and qb's namespaces (`NAMESPACES qb nanolog ska uuids`). What the oracle does not see -- a vtable,
 which is NOT compared (clang lays one out only for code generation, none under `-fsyntax-only`), a template no header
-instantiates, an enumeration held only through a pointer or a container, an enumerator's value -- is listed in the
+instantiates, an enumeration held only through a pointer or a heap container, an enumerator's value -- is listed in the
 script's docstring; `qb/scripts/check-abi-macro-split.py` reads the text of qb's own headers for the first two (its rule
 5 for the vtable), not the vendored headers.
 
