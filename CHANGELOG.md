@@ -1264,33 +1264,39 @@ policy.
   11.8 s each with the opt-out). qb-io now also takes the process out of the throttling of its timer resolution: it
   reads the process's power-throttling state (`GetProcessInformation(ProcessPowerThrottling)`), sets
   `PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION` in its control mask, clears it in its state mask and writes the
-  state back (`SetProcessInformation`) -- a write replaces the whole state, so where the system answers the read
-  (Windows 11 22H2 and later) the rest stays as the process had it: the execution-speed throttling (EcoQoS: a
-  background process run slower) left to the system, or set by a launcher before the process ran (measured: kept);
-  where it does not (Windows 11 before 22H2), the bit is written alone and a launcher's EcoQoS is dropped. A control
-  mask that holds the bit already is a choice made explicitly -- a launcher's, its timer requests ignored on purpose
-  (the bit in both masks) -- and is kept: nothing is written (measured: control and state 0x4 kept). A process does
-  not start with the power-throttling state of the process that created it (measured on 10.0.26100: the children of
-  a process that opted out read control 0 and state 0, suspended at their creation and once running), so a qb
-  process's children are throttled as any process unless they opt out themselves. The request is honoured. What it
-  costs: the process holds the 1 ms resolution for its whole life, seen or not -- what Windows 11 meant to save; `timeBeginPeriod`'s documentation says a higher resolution makes the scheduler switch
-  tasks more often and can keep the processor's power management out of its power-saving modes. A program that sets
-  its own power throttling after qb-io's initialisation must carry the bit in its control mask: Microsoft's documented
-  EcoQoS / HighQoS call (`ControlMask = PROCESS_POWER_THROTTLING_EXECUTION_SPEED` alone) replaces qb-io's opt-out
-  (measured: the state then reads without the bit) and hands the timer back to the system, which may throttle it to
-  the tick again. One call gives the resolution back on purpose: `PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION` in
-  both masks (measured: `Sleep(1)` 15.6 ms at once). Whether Windows throttles a process no one sees at all varies:
-  the same machine, at another time, did not. A Windows that does not know the bit refuses the call and honoured the
-  request anyway (before Windows 11); both functions are resolved at run time and their names spelled in qb-io, so the
-  library loads where they are absent and builds with an SDK that lacks them. `qb-io-test-system-timer-resolution`
-  (Windows) holds the process's state where the system answers that class, and five children of its own: one with no
-  window and one whose console window is never shown -- past 4 s into their life, at most a quarter of the time of
-  their 1 ms `Sleep` calls and 1 ms loop timers spent in batches whose mean reaches 4 ms (2.0 ms with the opt-out, 16.0
-  ms without) --; a control that undoes the opt-out and measures the same, by which the test prints
-  `timing half: LIVE` (Windows throttles a process no one sees at that moment: the two verdicts test the opt-out) or
-  `timing half: VACUOUS` (it does not, and they test nothing of it -- never a failure); one whose EcoQoS was set
-  before it ran, whose state keeps it; and one whose timer requests were set to be ignored before it ran, whose state
-  keeps that choice. It prints the state each child had when it was created.
+  state back (`SetProcessInformation`): the request is honoured. A write replaces the whole state, so where the system
+  answers the read (Windows 11 22H2 and later) the rest stays as the process had it: the execution-speed throttling
+  (EcoQoS: a background process run slower) left to the system, or set by a launcher before the process ran (measured:
+  kept); and a control mask that holds the bit already is a choice made explicitly -- a launcher's, its timer requests
+  ignored on purpose (the bit in both masks) -- and is kept: nothing is written (measured: control and state 0x4 kept),
+  the request then ignored as that launcher chose. Where the system does not answer the read (Windows 11 before 22H2),
+  the bit is written alone and a launcher's choice -- its EcoQoS included -- is dropped. A process does not start with
+  the power-throttling state of the process that created it (measured on 10.0.26100: the children of a process that
+  opted out read control 0 and state 0, suspended at their creation and once running), so a qb process's children are
+  throttled as any process unless they opt out themselves. What it costs: the process holds the 1 ms resolution for its
+  whole life, seen or not -- what Windows 11 meant to save; `timeBeginPeriod`'s documentation says a higher resolution
+  makes the scheduler switch tasks more often and can keep the processor's power management out of its power-saving
+  modes. A program that sets its own power throttling after qb-io's initialisation must carry the bit in its control
+  mask: Microsoft's documented EcoQoS / HighQoS call (`ControlMask = PROCESS_POWER_THROTTLING_EXECUTION_SPEED` alone)
+  replaces qb-io's opt-out (measured: the state then reads without the bit) and hands the timer back to the system,
+  which may throttle it to the tick again. One call gives the resolution back on purpose:
+  `PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION` in both masks (measured: `Sleep(1)` 15.6 ms at once). Whether
+  Windows throttles a process no one sees at all varies: the same machine, at another time, did not. A Windows that does
+  not know the bit refuses the call and honoured the request anyway (before Windows 11); both functions are resolved at
+  run time and their names spelled in qb-io, so the library loads where they are absent and builds with an SDK that
+  lacks them. `qb-io-test-system-timer-resolution` (Windows) holds the process's state where the system answers that
+  class, and five children of its own: one with no window and one whose console window is never shown -- past 4 s into
+  their life, at most a quarter of the time of their 1 ms `Sleep` calls and 1 ms loop timers spent in batches whose mean
+  reaches 4 ms (2.0 ms with the opt-out, 16.0 ms without) --; a control that undoes the opt-out and measures the same,
+  by which the test prints `timing half: LIVE` (Windows throttles a process no one sees at that moment: the two verdicts
+  test the opt-out) or `timing half: VACUOUS` (it does not, and they test nothing of it -- never a failure); one whose
+  EcoQoS was set before it ran, whose state keeps it; and one whose timer requests were set to be ignored before it ran,
+  whose state keeps that choice. It prints the state each child had when it was created. Where the system answers the
+  class and knows the bit, a launcher's choice that could not be set, or a child whose state is not answered, fails the
+  case, never a printed skip; the test process's own state is held to the rule -- the bit in its control mask, and the
+  bit in its state mask too said as its launcher's choice, kept, never a failure. A second case feeds those judgements
+  states and lines no host gives on demand: the control's `timing half: LIVE`, `VACUOUS` and `NOT KNOWN` held under
+  ctest on any Windows host.
 
 - **A pass of the event loop on kqueue reports what is ready, and waits, after a watched descriptor was closed (Huly
   QB-1283).** A watcher stopped before its descriptor is closed leaves the loop the removal of the descriptor's filter

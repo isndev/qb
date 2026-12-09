@@ -12,8 +12,10 @@
  * default -- the request ignored; with the opt-out, 2 ms all along. Three spawn-on cases that sleep 150 us per event ran
  * into the engine's watchdog there, in every preset of the gate.
  *
- * One case. The opt-out is this process's state after qb-io's static initialisation, read back with
- * `GetProcessInformation` where the system answers that class (Windows 11 here), and the behaviour holds everywhere:
+ * Two cases. In the first, the opt-out is this process's state after qb-io's static initialisation, read back with
+ * `GetProcessInformation` where the system answers that class (Windows 11 here) -- the bit in its control mask, written
+ * by qb-io or set by its launcher before it ran and kept (the bit in its state mask too: a launcher's explicit choice,
+ * said, never a failure) --, and the behaviour holds everywhere:
  * two children of this binary -- one with a console window of its own that is never shown, one with no window
  * (`CREATE_NO_WINDOW`), started together -- each time 1 ms `Sleep` calls and 1 ms timers of their thread's loop in
  * batches of 25 for 8 s, and of the time spent in the batches begun past 4 s (the throttling came at about 3 s) at most
@@ -29,11 +31,15 @@
  * choice set on their handle before qb-io's initialisation runs in them: their execution-speed throttling (EcoQoS),
  * which qb-io's opt-out must keep -- a call replaces the process's whole power-throttling state --, and their timer
  * requests IGNORED (the timer bit in both masks), an explicit choice qb-io must leave as it is, where the system answers
- * the class. Every child is created suspended, and its state read through its handle before anything is set on it: what
- * a process this one creates starts with, printed. A child is this case itself, run again with
- * `QB_TIMER_RESOLUTION_CHILD` set (`measure`, `control` or `state`): it prints what it found and returns. Each child
- * inherits its pipe's write end alone, and a child that does not end within 60 s is terminated. Registered on Windows
- * alone (tests/io/system/CMakeLists.txt), `serial`: a measured wait.
+ * the class -- and where it also knows the bit (this process's control mask holds it), a choice that could not be set or
+ * a child whose state is not answered fails the case, never a printed skip. Every child is created suspended, and its
+ * state read through its handle before anything is set on it: what a process this one creates starts with, printed. A
+ * child is this case itself, run again with `QB_TIMER_RESOLUTION_CHILD` set (`measure`, `control` or `state`): it prints
+ * what it found and returns. Each child inherits its pipe's write end alone, and a child that does not end within 60 s
+ * is terminated. The second case feeds the first one's judgements -- the control's verdict, this process's state
+ * against the rule, a launcher's choice judged, skipped or failed -- states and lines no host gives on demand: LIVE,
+ * VACUOUS and NOT KNOWN held under ctest on any host. Registered on Windows alone (tests/io/system/CMakeLists.txt),
+ * `serial`: a measured wait.
  *
  * @author qb - C++ Actor Framework
  * @copyright Copyright (c) 2011-2026 qb - isndev (cpp.actor)
@@ -446,6 +452,35 @@ timing_half_of(Child const &control, ChildRun const &run) {
              "nothing of the opt-out (never a failure: the state half holds it where the class is answered)";
 }
 
+/// What is wrong with this process's state, read after qb-io's static initialisation, against the rule qb-io's opt-out
+/// keeps (sys__socket.cpp), or "" when it holds: where the system answers the class, the timer bit is in the control
+/// mask -- written there by qb-io, its state bit cleared, or set by a launcher before the process ran and kept as it
+/// was. The state bit is the launcher's choice then (set: its timer requests IGNORED on purpose) and this process
+/// cannot know its launcher's: the bit there is said by the caller, never judged (review 64-A d4 c) -- the children,
+/// whose launcher is this case, hold it.
+std::string
+opt_out_problem(Throttling const &self) {
+    if (!self.answered || (self.control & kIgnoreTimerResolution) != 0)
+        return {};
+    char text[128];
+    std::snprintf(text, sizeof(text), "qb-io did not take this process out of the timer-resolution throttling (control 0x%lx)",
+                  static_cast<unsigned long>(self.control));
+    return text;
+}
+
+/// Whether a child whose launcher's choice was set before it ran (eco_preset, ignore_preset) is judged: when its choice
+/// was set and its state is answered; else a failure where this process's state is answered and its control mask holds
+/// the timer bit -- the system answers the class and knows the bit, so the choice can be set and read back, and a case
+/// green without it would rest on a premise that does not hold (review 64-A d4 d) --; else skipped, said.
+enum class Premise { judged, skipped, failed };
+
+Premise
+premise_of(Throttling const &self, Child const &child, std::string const &line) {
+    if (child.preset && field_of(line, "answered") == 1)
+        return Premise::judged;
+    return self.answered && (self.control & kIgnoreTimerResolution) != 0 ? Premise::failed : Premise::skipped;
+}
+
 /// What a process this one creates starts with, read through its handle while it was suspended, nothing set on it yet.
 std::string
 inheritance_of(Throttling const &self, Child const *const children, std::size_t const count) {
@@ -479,14 +514,15 @@ TEST(TimerResolution, AProcessNoOneSeesWaitsTheMillisecondQbIoAsksFor) {
             measure_as_the_child();
         return;
     }
-    // This process, after qb-io's static initialisation: opted out of the timer-resolution throttling, where the
-    // system answers the class.
+    // This process, after qb-io's static initialisation: out of the timer-resolution throttling, where the system
+    // answers the class -- by qb-io's opt-out, or by its launcher's explicit choice, kept.
     const Throttling self = throttling_of_this_process();
     if (self.answered) {
-        EXPECT_NE(self.control & kIgnoreTimerResolution, 0u)
-            << "qb-io did not take this process out of the timer-resolution throttling (control 0x" << std::hex << self.control << ")";
-        EXPECT_EQ(self.state & kIgnoreTimerResolution, 0u)
-            << "this process asks for its timer resolution to be IGNORED (state 0x" << std::hex << self.state << ")";
+        EXPECT_EQ(opt_out_problem(self), "");
+        if ((self.state & kIgnoreTimerResolution) != 0)
+            std::printf("this process: its launcher set its timer requests to be IGNORED before it ran (control 0x%lx state "
+                        "0x%lx) -- an explicit choice, kept as qb-io keeps it; the children measure without it\n",
+                        static_cast<unsigned long>(self.control), static_cast<unsigned long>(self.state));
     } else {
         std::printf("GetProcessInformation(ProcessPowerThrottling): not answered here (error %lu) -- the behaviour "
                     "below holds the property\n",
@@ -526,16 +562,26 @@ TEST(TimerResolution, AProcessNoOneSeesWaitsTheMillisecondQbIoAsksFor) {
         const std::string line = line_of(child);
         ASSERT_FALSE(line.empty()) << "the child printed no line:\n" << child.output;
         std::printf("child with %s: %s\n", kind, line.c_str());
+        if (launches[i] == Launch::ignore_preset || launches[i] == Launch::eco_preset) {
+            // Judged when its launcher's choice was set and its state answered; else a failure where the system answers
+            // the class and knows the bit, a skip said where it does not.
+            const Premise premise = premise_of(self, children[i], line);
+            if (premise != Premise::judged) {
+                const std::string why = !children[i].preset
+                                            ? "its choice could not be set (error " + std::to_string(children[i].preset_error) + ")"
+                                            : std::string("its state is not answered");
+                if (premise == Premise::failed)
+                    ADD_FAILURE() << "child with " << kind << ": " << why << ", where this process's state is answered and holds the "
+                                  << "timer bit (" << described(self) << "): the case's premise does not hold";
+                else
+                    std::printf("child with %s: %s, and this process's state does not say the system knows the bit -- not judged\n", kind,
+                                why.c_str());
+                continue;
+            }
+        }
         if (launches[i] == Launch::ignore_preset) {
             // An explicit choice -- the timer bit in the control mask, here its requests ignored on purpose -- is kept:
             // qb-io's opt-out writes nothing over it.
-            if (!children[i].preset) {
-                std::printf("child with %s: its choice could not be set (error %lu) -- nothing to keep\n", kind,
-                            static_cast<unsigned long>(children[i].preset_error));
-                continue;
-            }
-            if (field_of(line, "answered") != 1)
-                continue; // the system does not answer the class: the state cannot be read back
             EXPECT_NE(field_of(line, "control") & static_cast<long long>(kIgnoreTimerResolution), 0)
                 << "qb-io's opt-out took the timer back from the choice its launcher made: " << line;
             EXPECT_NE(field_of(line, "state") & static_cast<long long>(kIgnoreTimerResolution), 0)
@@ -557,13 +603,6 @@ TEST(TimerResolution, AProcessNoOneSeesWaitsTheMillisecondQbIoAsksFor) {
         }
         if (launches[i] == Launch::eco_preset) {
             // qb-io's opt-out kept what was set before it -- a call replaces the whole state -- and added its own bit.
-            if (!children[i].preset) {
-                std::printf("child with %s: its EcoQoS could not be set (error %lu) -- nothing to keep\n", kind,
-                            static_cast<unsigned long>(children[i].preset_error));
-                continue;
-            }
-            if (field_of(line, "answered") != 1)
-                continue; // the system does not answer the class: the state cannot be read back
             const long long control = field_of(line, "control"), state = field_of(line, "state");
             EXPECT_NE(control & static_cast<long long>(kExecutionSpeed), 0)
                 << "qb-io's opt-out gave the execution-speed throttling its launcher set back to the system: " << line;
@@ -587,6 +626,93 @@ TEST(TimerResolution, AProcessNoOneSeesWaitsTheMillisecondQbIoAsksFor) {
             EXPECT_EQ(field_of(line, "state") & static_cast<long long>(kIgnoreTimerResolution), 0) << line;
         }
     }
+}
+
+bool
+starts_with(std::string const &text, char const *const prefix) {
+    return text.rfind(prefix, 0) == 0;
+}
+
+/// What the control prints, its line's fields `fields` after the marker, between two lines of gtest's.
+ChildRun
+control_run(std::string const &fields) {
+    ChildRun run;
+    run.ended  = true;
+    run.output = std::string("[ RUN      ] the control\n") + kMarker + " " + fields + "\n[       OK ]\n";
+    return run;
+}
+
+// The first case's judgements, fed what no host gives on demand (review 64-A d4 c, d, e): the control's verdict from a
+// line it could print -- LIVE, VACUOUS, NOT KNOWN --, this process's state against the rule, and whether a child whose
+// launcher's choice was set is judged, skipped or a failure. Pure functions: no child, no wait.
+TEST(TimerResolution, ItsJudgementsReadWhatTheyAreGiven) {
+    Child control;
+    control.started            = true;
+    const std::string stateful = "answered=1 error=0 control=0x0 state=0x0 sleep_us=2000 timer_us=2000 batches=40 ";
+    const auto        verdict  = [&](std::string const &timing, std::string const &tail = "undone=1 undo_error=0") {
+        return timing_half_of(control, control_run(stateful + timing + " first_sleep_us=2000 first_timer_us=2000 " + tail));
+    };
+    // throttled, both waits: LIVE
+    std::string v = verdict("sleep_ms=4000 sleep_slow_ms=4000 timer_ms=4000 timer_slow_ms=4000");
+    EXPECT_TRUE(starts_with(v, "timing half: LIVE -- ")) << v;
+    // the loop's timer alone, a quarter of its time at the tick -- the boundary, one rule with the children's: LIVE
+    v = verdict("sleep_ms=4000 sleep_slow_ms=0 timer_ms=4000 timer_slow_ms=1000");
+    EXPECT_TRUE(starts_with(v, "timing half: LIVE -- ")) << v;
+    // not throttled, or under a quarter: VACUOUS
+    v = verdict("sleep_ms=4000 sleep_slow_ms=0 timer_ms=4000 timer_slow_ms=0");
+    EXPECT_TRUE(starts_with(v, "timing half: VACUOUS -- ")) << v;
+    v = verdict("sleep_ms=4000 sleep_slow_ms=999 timer_ms=4000 timer_slow_ms=999");
+    EXPECT_TRUE(starts_with(v, "timing half: VACUOUS -- ")) << v;
+    // the undo failed, the control still out of the throttling, no batch judged, no line, not started: NOT KNOWN
+    v = verdict("sleep_ms=4000 sleep_slow_ms=4000 timer_ms=4000 timer_slow_ms=4000", "undone=0 undo_error=5");
+    EXPECT_TRUE(starts_with(v, "timing half: NOT KNOWN -- the control could not undo the opt-out")) << v;
+    v = timing_half_of(control, control_run("answered=1 error=0 control=0x4 state=0x0 sleep_ms=4000 sleep_slow_ms=4000 timer_ms=4000 "
+                                            "timer_slow_ms=4000 undone=1"));
+    EXPECT_TRUE(starts_with(v, "timing half: NOT KNOWN -- the control is still out of the timer's throttling")) << v;
+    v = verdict("sleep_ms=0 sleep_slow_ms=0 timer_ms=4000 timer_slow_ms=4000");
+    EXPECT_TRUE(starts_with(v, "timing half: NOT KNOWN -- the control judged no batch")) << v;
+    ChildRun silent;
+    silent.ended  = true;
+    silent.output = "[ RUN      ] the control\n";
+    v             = timing_half_of(control, silent);
+    EXPECT_TRUE(starts_with(v, "timing half: NOT KNOWN -- the control printed no line")) << v;
+    Child never;
+    v = timing_half_of(never, control_run(stateful + "sleep_ms=4000 sleep_slow_ms=4000 timer_ms=4000 timer_slow_ms=4000 undone=1"));
+    EXPECT_TRUE(starts_with(v, "timing half: NOT KNOWN -- the control printed no line")) << v;
+    // the class not answered (Windows 11 before 22H2): the state not read, the timing judged -- LIVE
+    v = timing_half_of(control, control_run("answered=0 error=87 control=0x0 state=0x0 sleep_ms=4000 sleep_slow_ms=4000 "
+                                            "timer_ms=4000 timer_slow_ms=4000 undone=1"));
+    EXPECT_TRUE(starts_with(v, "timing half: LIVE -- ")) << v;
+
+    // this process's state against the rule: the bit in the control mask, whoever wrote it
+    const auto with = [](bool answered, ULONG control_mask, ULONG state_mask) {
+        Throttling t;
+        t.answered = answered;
+        t.control  = control_mask;
+        t.state    = state_mask;
+        return t;
+    };
+    EXPECT_EQ(opt_out_problem(with(true, kIgnoreTimerResolution, 0)), "");                                 // qb-io's opt-out
+    EXPECT_EQ(opt_out_problem(with(true, kIgnoreTimerResolution, kIgnoreTimerResolution)), "");            // a launcher's "ignore", kept
+    EXPECT_EQ(opt_out_problem(with(true, kIgnoreTimerResolution | kExecutionSpeed, kExecutionSpeed)), ""); // EcoQoS kept
+    EXPECT_EQ(opt_out_problem(with(false, 0, 0)), "");                                                     // the class not answered
+    EXPECT_TRUE(starts_with(opt_out_problem(with(true, kExecutionSpeed, kExecutionSpeed)), "qb-io did not take this process out"));
+    EXPECT_TRUE(starts_with(opt_out_problem(with(true, 0, 0)), "qb-io did not take this process out"));
+
+    // a child whose launcher's choice was set: judged, a failure where the system answers the class and knows the bit,
+    // else skipped
+    Child set, unset;
+    set.preset                 = true;
+    unset.preset_error         = 87;
+    const std::string answered = std::string(kMarker) + " answered=1 error=0 control=0x5 state=0x1";
+    const std::string unread   = std::string(kMarker) + " answered=0 error=87 control=0x0 state=0x0";
+    const Throttling  knows    = with(true, kIgnoreTimerResolution, 0);
+    EXPECT_EQ(premise_of(knows, set, answered), Premise::judged);
+    EXPECT_EQ(premise_of(knows, unset, answered), Premise::failed);
+    EXPECT_EQ(premise_of(knows, set, unread), Premise::failed);
+    EXPECT_EQ(premise_of(with(false, 0, 0), unset, unread), Premise::skipped);
+    EXPECT_EQ(premise_of(with(false, 0, 0), set, unread), Premise::skipped);
+    EXPECT_EQ(premise_of(with(true, 0, 0), unset, answered), Premise::skipped); // the bit not known: the first check fails there
 }
 
 } // namespace timer_resolution_test
