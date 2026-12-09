@@ -464,8 +464,8 @@ policy.
   a header cannot tell apart -- a macro from outside the scanned roots that spells a declarator, a type or a specifier
   (`Event (DEP_UNUSED *next);`, `Flags DEP_FIELD(mask);`, `int *DEP_NONNULL (p);`, `void check() const DEP_OVERRIDE;`)
   --, and the rest are functions refused, one annotated line each (`DEP_NODISCARD Result RESET();`, `void f()
-  dep_cold;`). The control holds every rule of the reading: of 99 single replacements in the script, 91 turn a form of
-  it to MISSED; of the eight others, one changes a property of the template pass that a check of its own holds, and
+  dep_cold;`). The control holds every rule of the reading: of 100 single replacements in the script, 92 turn a form
+  of it to MISSED; of the eight others, one changes a property of the template pass that a check of its own holds, and
   seven change the reading of no declaration found among 152 854 (the forms, the fuzz's misread rows and three sweeps)
   nor in six trees.
   qb's headers, and the three modules', are clean under it, each followed brace by brace.
