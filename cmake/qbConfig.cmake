@@ -653,3 +653,90 @@ set(QB_CONFIG_LOADED TRUE CACHE INTERNAL "qb configuration loaded")
 # An empty token would have made the skew gate below fire on every module, which is how this
 # was caught: the positive control is not optional.
 set(QB_ABI_UNORDERED_MAP "ska" CACHE INTERNAL "qb::unordered_map/set implementation (public-type ABI token)")
+
+# -----------------------------------------------------------------------------
+# A compiler switch asked of the compiler: what a check that FAILED is said with
+# -----------------------------------------------------------------------------
+# `check_cxx_compiler_flag` answers no for ANY diagnostic its patterns find in the output of its try-compile: the
+# switch's own, or one of a flag the USER put in the tree's flags (`-DCMAKE_CXX_FLAGS=-falign-jumps=64` under clang:
+# "optimization flag '-falign-jumps=64' is not supported"; `-Wstrict-prototypes` under g++: "valid for C/ObjC but not
+# for C++"). So a no is a check that failed, and never "the compiler does not support the switch": that sentence blamed
+# the compiler for the user's flag -- in the dialect witnesses of tests/io/system (Huly QB-1284, rounds 19 and 20), and
+# in the warnings of QB_ENABLE_NATIVE_ARCH and QB_ENABLE_LTO ("neither -march=native nor -mcpu=native is supported",
+# "LTO requested but not supported by compiler": round 20, second pass), where the build then lacked what was asked
+# and the one line that said why was wrong.
+#
+# `qb_failed_flag_check(<out> <switch> <cache entry> <asked>)` gives the words of ONE failed check, for every call
+# site: the switch, the compiler, whether THIS configure asked (`<asked>`) or read the entry from the cache, the log of
+# the try-compile -- CMakeConfigureLog.yaml where the running CMake writes one, CMakeError.log before it did --, and
+# the two ways on: `-D<cache entry>=ON` once that log is read, `cmake --fresh` to ask again.
+function(qb_failed_flag_check out flag accepted asked)
+    if (asked)
+        set(_when "asked at this configure, the answer cached as ${accepted}")
+    else ()
+        set(_when "NOT asked at this configure: the cache holds ${accepted}=\"${${accepted}}\", an earlier configure's answer or the command line's")
+    endif ()
+    set(_log "${CMAKE_BINARY_DIR}/CMakeFiles/CMakeConfigureLog.yaml")
+    if (NOT EXISTS "${_log}")
+        set(_log "${CMAKE_BINARY_DIR}/CMakeFiles/CMakeError.log")
+    endif ()
+    set(${out} "the check of `${flag}` failed for ${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION} (${_when}). `check_cxx_compiler_flag` answers no for any diagnostic in the output of its try-compile, the switch's or not: where a configure of this tree asked, that output is in ${_log}, at \"Performing Test ${accepted}\". If it shows the compiler took the switch, -D${accepted}=ON configures without asking; a fresh configure (`cmake --fresh`) asks again" PARENT_SCOPE)
+endfunction()
+
+# `qb_check_build_flag(<switch> <cache entry> <failed>)` asks whether the BUILD of this tree takes a switch, as
+# cmake/qbCompiler.cmake always asked: with the tree's own flags, and LINKED. `<failed>` receives nothing where the
+# answer is yes, and `qb_failed_flag_check()`'s words where it is no. The switch is NOT asked alone, as the tests'
+# probe asks its dialect switches (`_qb_io_compiler_takes()`, tests/io/system): that was weighed for each of the three,
+# with runs, and is wrong for each. `-march=native` and `-mcpu=native` mean what the tree's flags make them mean: with
+# `-arch x86_64` in CMAKE_CXX_FLAGS on an arm64 Mac the compiler refuses `-march=native` ("unknown target CPU"), a
+# probe without the user's flags answered yes, and every unit of the build would then fail. And `-flto` is answered by
+# the LINK of the object it compiles, which a compiled-only probe does not make: on a toolchain whose linker reads no
+# LTO object the linked check answers no and the probe alone answered yes, for a build whose every link would fail.
+# (The switch itself stands on the try-compile's COMPILE line only -- CMake 3.22 and 4.5, measured -- : what the link
+# proves is that the toolchain links an object compiled with it.) So the answer stays the build's, and what changes is
+# what a no is said with.
+function(qb_check_build_flag flag accepted failed)
+    include(CheckCXXCompilerFlag)
+    if (DEFINED ${accepted})
+        set(_asked FALSE)
+    else ()
+        set(_asked TRUE)
+    endif ()
+    check_cxx_compiler_flag("${flag}" ${accepted})
+    set(_failed "")
+    if (NOT ${accepted})
+        qb_failed_flag_check(_failed "${flag}" ${accepted} ${_asked})
+    endif ()
+    set(${failed} "${_failed}" PARENT_SCOPE)
+endfunction()
+
+# `qb_warn_failed_build_checks(<what the build lacks> <failed>...)` is the warning of an opt-in option that was asked
+# and is not granted: what the build lacks, each failed check's words, and -- the BASELINE -- whether the same check
+# of NO switch at all fails too under the tree's flags. It is asked here, once a configure and at THIS configure (its
+# entry is dropped first: an earlier configure's flags are not this one's), only where a check failed: where it fails,
+# every check of a switch fails with it and none of them says anything of its switch -- the case of a user's flag the
+# compiler warns about, and one line of the message. A warning, not an error: the option is an optimization the build
+# is correct without, and no lane turns one on (the lanes configure with QB_ENABLE_NATIVE_ARCH=OFF and no LTO).
+function(qb_warn_failed_build_checks lacks)
+    include(CheckCXXCompilerFlag)
+    get_property(_baseline_asked GLOBAL PROPERTY QB_FLAG_CHECK_BASELINE_ASKED)
+    if (NOT _baseline_asked)
+        unset(QB_FLAG_CHECK_BASELINE CACHE)
+        check_cxx_compiler_flag("" QB_FLAG_CHECK_BASELINE)
+        set_property(GLOBAL PROPERTY QB_FLAG_CHECK_BASELINE_ASKED TRUE)
+    endif ()
+    set(_failed "")
+    math(EXPR _last "${ARGC} - 1")
+    foreach (_n RANGE ${_last}) # each argument WHOLE (0 is <lacks>): a failed check's words hold a `;`, ARGN is a list
+        if (_n GREATER 0 AND NOT "${ARGV${_n}}" STREQUAL "")
+            if (NOT _failed STREQUAL "")
+                string(APPEND _failed ". And ")
+            endif ()
+            string(APPEND _failed "${ARGV${_n}}")
+        endif ()
+    endforeach ()
+    if (NOT QB_FLAG_CHECK_BASELINE)
+        string(APPEND _failed ". The same check of NO switch at all fails too at this configure (\"Performing Test QB_FLAG_CHECK_BASELINE\"), under the flags this tree is configured with: such an answer says nothing of its switch")
+    endif ()
+    qb_warning_message("${lacks}: ${_failed}")
+endfunction()

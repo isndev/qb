@@ -1693,6 +1693,27 @@ policy.
   pipe by a non-template `operator<<`, which the free operator -- its stream deduced as the builder, as good a
   template as the builder's own -- cannot make ambiguous (g++ 14 read such a call so).
 
+- **`QB_ENABLE_NATIVE_ARCH` and `QB_ENABLE_LTO`: a switch whose check fails is said as a check that failed, never
+  as a switch the compiler lacks (Huly QB-1284).** `cmake/qbCompiler.cmake` asks the compiler about `-march=native`,
+  `-mcpu=native` and `-flto` before it adds one, and `check_cxx_compiler_flag` answers no for ANY diagnostic in the
+  output of its try-compile -- the switch's, or one of a flag the user put in the tree's flags. Under
+  `-DCMAKE_CXX_FLAGS=-falign-jumps=64` with clang (the performance protocol's flag), or `-Wstrict-prototypes` with
+  g++, the three checks failed, the build was configured without what the option asked for, and the one line that
+  said why blamed the compiler: "neither -march=native nor -mcpu=native is supported", "LTO requested but not
+  supported by compiler". The warning now says what is known -- the check FAILED, asked at this configure or read
+  from the cache --, names the log of the try-compile and the way through once that log is read
+  (`-DQB_HAS_MARCH_NATIVE=ON`, `-DQB_HAS_MCPU_NATIVE=ON`, `-DQB_HAS_LTO_FLAG=ON` configure without asking; `cmake
+  --fresh` asks again), and says one thing more where it is so: the same check of NO switch at all, asked at that
+  configure, fails too -- the case of a user's flag, where no check says anything of its switch. ONE function gives
+  those words to these three checks and to the dialect witnesses' two (`qb_failed_flag_check()`,
+  `cmake/qbConfig.cmake`). The checks themselves are unchanged -- asked with the tree's flags, and linked --, and each
+  was weighed against the probe the dialect witnesses use (the switch alone, compiled and not linked): with `-arch
+  x86_64` in `CMAKE_CXX_FLAGS` on an arm64 Mac the compiler refuses `-march=native` ("unknown target CPU") and that
+  probe answers yes, for a build whose every unit would fail; and on a toolchain whose linker reads no LTO object the
+  linked check answers no and that probe yes, for a build whose every link would fail. It stays a warning: the
+  options are optimizations the build is correct without. With nothing foreign in the flags both are granted as
+  before, on Apple clang 21 and g++ 16.
+
 - **A handler that throws no longer terminates the process: the connection it belongs to ends, with
   `disconnect_reason::handler_error`, and an object that serves many peers drops what the throw concerned and goes on
   (Huly QB-1283).** `IProtocol::onMessage()`, `AProtocol::onMessage()` and the shipped protocols' overrides were
