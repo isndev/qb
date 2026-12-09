@@ -28,9 +28,10 @@ size, alignment, every base and every member at its offset -- the layouts of the
 value printed inside it. A record is keyed by its name as clang prints it, template arguments included
 (`struct std::array<int, 5>`); two modes agree on it when the SETS of layouts printed under its name are
 equal (a local class's name repeats across functions; its layouts are compared as a set). The flags are the
-caller's -- a target's include directories, definitions and options -- less any definition or undefinition
-of the three macros (each mode sets its own), `-Werror*` and `-pedantic-errors` (a warning is no layout,
-and `-w` silences them).
+caller's -- a target's include directories, definitions and options -- and each mode's own `-D`/`-U` of the
+three macros come after them: the `-DNDEBUG` of CMake's Release flags is undone in every mode but release.
+`-w` comes after them too: a warning is no layout, and under it `-Werror`, `-Werror=...` and
+`-pedantic-errors` fail nothing (measured).
 
 WHAT IS THE PROJECT'S
 ---------------------
@@ -107,7 +108,8 @@ order, first; `--tree SUBDIR` adds every `.h` and `.hpp` under `--include-root`/
 `--exclude` (a regular expression searched in the path relative to the include root) matches. `--floor` is
 the number of records of a project namespace the compare must reach in every mode. `--dump-dir` keeps each
 mode's layouts. `--self-test` runs the refusals above on planted headers -- each must refuse, with its words,
-and the sound cases pass -- with the compiler and flags given; off Windows, three stand-in compilers too: one
+and the sound cases pass, a caller's `-DNDEBUG` and a warning made an error among them -- with the compiler and
+flags given; off Windows, three stand-in compilers too: one
 that refuses the dump option (a skip), one that prints nothing, and the real one blind to the three macros,
 under which the positive control must fail the run.
 
@@ -166,39 +168,6 @@ def say(msg: str = "") -> None:
 
 # --------------------------------------------------------------------------------------------------------------
 # Flags
-
-def _mode_macro_flag(args: list[str], i: int) -> int:
-    """How many arguments from args[i] define or undefine a build-mode macro (0: none)."""
-    a = args[i]
-    for opt in ("-D", "-U", "/D", "/U"):
-        if a == opt and i + 1 < len(args):
-            name = args[i + 1].split("=", 1)[0]
-            return 2 if name in BUILD_MODE_MACROS else 0
-        if a.startswith(opt) and len(a) > len(opt):
-            name = a[len(opt):].split("=", 1)[0]
-            return 1 if name in BUILD_MODE_MACROS else 0
-    return 0
-
-
-def clean_flags(raw: list[str]) -> tuple[list[str], list[str]]:
-    """The caller's flags less the build-mode macros and the warning promotions; and what was dropped."""
-    kept: list[str] = []
-    dropped: list[str] = []
-    i = 0
-    while i < len(raw):
-        n = _mode_macro_flag(raw, i)
-        if n:
-            dropped.append(" ".join(raw[i:i + n]))
-            i += n
-            continue
-        a = raw[i]
-        if a.startswith("-Werror") or a == "-pedantic-errors":
-            dropped.append(a)
-        else:
-            kept.append(a)
-        i += 1
-    return kept, dropped
-
 
 def read_flags_file(path: str) -> list[str]:
     try:
@@ -701,6 +670,8 @@ SELF_TEST_HEADERS = {
                          "};\n}\n"),
     "planted/refuse_udebug.h": "#ifdef _DEBUG\n#error planted: this header refuses _DEBUG\n#endif\nnamespace qb {\nstruct r {\n};\n}\n",
     "planted/refuse_debug.h": "#ifdef DEBUG\n#error planted: this header refuses DEBUG\n#endif\nnamespace qb {\nstruct s {\n};\n}\n",
+    "planted/warns.h": ("namespace qb {\nstruct warns {\n    int a;\n};\ninline int warns_f() {\n    int unused = 0;\n"
+                        "    return 0;\n}\n}\n"),
 }
 
 
@@ -733,6 +704,12 @@ def self_test(compiler: str, flags_file: str | None, jobs: int) -> int:
              "OK -- "),
             ("a member under NDEBUG is named", [compiler, "--header", "planted/layout.h", "--floor", "1"], 1,
              "struct qb::planted_layout -- its own; modes plain,_DEBUG,DEBUG | release"),
+            ("a caller's -DNDEBUG is undone in the other modes", [compiler, "--header", "planted/layout.h",
+                                                                   "--floor", "1", "--", "-DNDEBUG"], 1,
+             "struct qb::planted_layout -- its own; modes plain,_DEBUG,DEBUG | release"),
+            ("a warning made an error fails nothing", [compiler, "--header", "planted/warns.h", "--floor", "1", "--",
+                                                       "-Werror", "-Wunused-variable", "-pedantic-errors"], 0,
+             "OK -- "),
             ("a mode that does not compile fails the run", [compiler, "--header", "planted/refuse_udebug.h",
                                                             "--floor", "1"], 1,
              "the _DEBUG mode does not compile the headers"),
@@ -764,9 +741,11 @@ def self_test(compiler: str, flags_file: str | None, jobs: int) -> int:
             ]
         wrong = 0
         for name, (cxx, *rest), want_rc, want_text in cases:
+            own = rest[rest.index("--") + 1:] if "--" in rest else []
+            rest = rest[:rest.index("--")] if "--" in rest else rest
             out = io.StringIO()
             with contextlib.redirect_stdout(out):
-                rc = main(["--compiler", cxx, *rest, *common, *extra])
+                rc = main(["--compiler", cxx, *rest, *common, *extra, *own])
             text = out.getvalue()
             ok = rc == want_rc and want_text in text
             wrong += not ok
@@ -824,10 +803,8 @@ def main(argv: list[str]) -> int:
             ap.error("--namespace %r is no namespace name" % ns)
 
     try:
-        raw = read_flags_file(args.flags_file) if args.flags_file else []
-        flags, dropped = clean_flags(raw + list(args.flags))
-        say("%s: %s, %d flag(s)%s" % (PROG, args.compiler, len(flags),
-                                       (" -- dropped: " + " ".join(dropped)) if dropped else ""))
+        flags = (read_flags_file(args.flags_file) if args.flags_file else []) + list(args.flags)
+        say("%s: %s, %d flag(s)" % (PROG, args.compiler, len(flags)))
 
         # 1. The positive control, before the headers.
         control_runs = run_modes(args.compiler, flags, control_fixture(), args.jobs)
