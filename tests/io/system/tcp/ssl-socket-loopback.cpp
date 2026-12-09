@@ -1195,11 +1195,12 @@ namespace {
 
 // How the certificate of an end-point hash case is signed -- or, for the `names_` forms, what its signature algorithm
 // is rewritten to name.
-enum class signed_with { rsa_sha256, rsa_pss_sha384, ecdsa_sha384, ed25519, names_md5, names_sha1, names_md2 };
+enum class signed_with { rsa_sha256, rsa_pss_sha384, ecdsa_sha384, ed25519, names_md5, names_sha1, names_md2, names_none };
 
 // A self-signed certificate made in memory, and the server context that presents it. The `names_` forms are the RSA /
 // SHA-256 certificate with its two signatureAlgorithm OIDs -- the certificate's and its TBS's, sha256WithRSAEncryption
-// (1.2.840.113549.1.1.11) -- rewritten in the DER to md5, sha1 or md2 WithRSAEncryption (...1.1.4, ...1.1.5, ...1.1.2).
+// (1.2.840.113549.1.1.11) -- rewritten in the DER to md5, sha1 or md2 WithRSAEncryption (...1.1.4, ...1.1.5, ...1.1.2),
+// or to an arc that names no algorithm (...1.1.127).
 // Such a certificate still parses and its signature no longer verifies, which a client that does not verify never asks:
 // its signature algorithm NAMES that digest, what the end-point hash reads. No MD5 or SHA-1 signature has to be made
 // for it, which a host's crypto policy may refuse.
@@ -1247,6 +1248,8 @@ class end_point_identity {
                 return 0x04;
             case signed_with::names_sha1:
                 return 0x05;
+            case signed_with::names_none:
+                return 0x7f;
             default:
                 return 0;
         }
@@ -1441,6 +1444,18 @@ TEST(SSLSocketLoopback, TheEndPointHashOfACertificateWhoseSignatureHasNoDigestIs
     const end_point_identity identity(signed_with::ed25519);
     ASSERT_TRUE(identity.ok()) << "this OpenSSL did not make the Ed25519 certificate";
     ASSERT_EQ(identity.signature_digest(), NID_undef) << "the signature names a digest: the case tests nothing";
+    const auto reading = read_end_point_over_loopback(identity);
+    ASSERT_TRUE(reading.connected);
+    EXPECT_EQ(reading.hash.size(), 32u);
+    EXPECT_EQ(reading.hash, identity.hashed_with(EVP_sha256()));
+}
+
+// Unchanged: a signature algorithm OpenSSL does not know -- neither its reading of the signature nor the OID table says
+// a digest -- is hashed with SHA-256.
+TEST(SSLSocketLoopback, TheEndPointHashOfACertificateWhoseSignatureAlgorithmIsUnknownIsSha256) {
+    const end_point_identity identity(signed_with::names_none);
+    ASSERT_TRUE(identity.ok()) << "this OpenSSL did not parse the rewritten certificate";
+    ASSERT_EQ(identity.signature_digest(), -1) << "OpenSSL reads a digest in the signature: the case tests nothing";
     const auto reading = read_end_point_over_loopback(identity);
     ASSERT_TRUE(reading.connected);
     EXPECT_EQ(reading.hash.size(), 32u);

@@ -1332,18 +1332,12 @@ socket::tls_server_end_point() const noexcept {
     if (!cert)
         return {};
     std::vector<unsigned char> out;
-    // RFC 5929 §4.1: hash the DER certificate with the hash function of its signature algorithm; MD5 and SHA-1 are
-    // upgraded to SHA-256. That function is read as OpenSSL reads the signature (X509_get_signature_info), as the
-    // peers this value is compared with read it: an RSA-PSS signature names its digest in its parameters, not in its
-    // OID, and the OID table alone gave none -- an RSA-PSS / SHA-384 certificate was hashed with SHA-256 (QB-1283).
-    // A signature that has no digest (Ed25519: the RFC leaves it undefined) and an algorithm OpenSSL does not know
-    // keep SHA-256; where OpenSSL cannot give the signature's information the OID table is read, as before.
-    int md_nid = NID_undef;
-    if (X509_get_signature_info(cert, &md_nid, nullptr, nullptr, nullptr) != 1
-        && OBJ_find_sigid_algs(X509_get_signature_nid(cert), &md_nid, nullptr) != 1)
-        md_nid = NID_undef;
-    if (md_nid == NID_undef || md_nid == NID_md5 || md_nid == NID_sha1)
-        md_nid = NID_sha256;
+    // RFC 5929 §4.1: the digest of the signature as OpenSSL reads it (RSA-PSS names it in its parameters: QB-1283), else its OID's.
+    int        md_nid = NID_undef;
+    const bool read   = X509_get_signature_info(cert, &md_nid, nullptr, nullptr, nullptr) == 1
+                        || OBJ_find_sigid_algs(X509_get_signature_nid(cert), &md_nid, nullptr) == 1;
+    if (!read || md_nid == NID_undef || md_nid == NID_md5 || md_nid == NID_sha1)
+        md_nid = NID_sha256; // MD5 and SHA-1 upgraded; a signature with no digest of its own, an algorithm unknown: as before
     if (const EVP_MD *md = EVP_get_digestbynid(md_nid)) {
         unsigned char buf[EVP_MAX_MD_SIZE];
         unsigned int  len = 0;
