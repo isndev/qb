@@ -3721,75 +3721,76 @@ policy.
   408 or 429 the same --, a fetch nothing answered, apt's lock, a time-out. A package is installed only when its
   candidate is the suite's of the source -- under a URI apt keys as the script's: the access method and any user
   dropped and the port read as C's `atoi` reads it, so `http://` and `https://` of the suite, and a `:` or `:0` after
-  its host, are one source to apt, a host in capitals, an explicit port (`:0443` is `:443`) or a path spelled
-  `//<codename>/` or `/<codename>/./` another (the access method and the capitals measured on apt 2.8.4, the port and
-  the path on apt 3.0.3) --, never a higher version of it from elsewhere nor the suite under another source. A host that
-  lists the source already -- an entry of the suite whose URI apt keys as the script's -- is read BEFORE apt's general
-  update reads it, which would end any error of the suite in three generic attempts ("apt-get update failed three
-  times", no keyring named: the hosted ubuntu-24.04, measured): its entries are read as apt reads them, byte by byte
-  whatever the caller's locale (the awk models run under `LC_ALL=C`: macOS's awk under a UTF-8 `LC_CTYPE`, which Python
-  sets for its children, stopped the step on `deb http://ok.invalid/ x/<U+3000> main` with "towc: multibyte conversion
-  failure", exit 2: measured; a file the reader fails on refuses the step by name) -- the files of `sources.list.d`
-  whose names apt reads (ASCII letters, digits, `_`, `-`, `:` and `.`), a stanza disabled by any non-empty `Enabled:`
-  value apt's StringToBool reads as false (`no`, `false`, `off`, `0`, `0b0`, `disable`, `without`: measured; an empty
-  one keeps it), a one-line entry's words decoded as apt decodes them (`%XX`, and `"` dropped:
-  `https://apt.llvm.org/%6Eoble/` and `[tru%73ted=yes]` are the source and `trusted=yes` to apt; a `%00` kept as a NUL
-  in the word, which goes on: `[tru%00sted=yes]` is an option apt does not know, `[trusted=yes%00x]` is `trusted=yes`;
-  measured on apt 3.0.3; a word that decodes to a line feed, or to any octet below `!`, stays one field of the script's
-  own lines, where a decoded line feed once split a refused line in two and read the second as an entry of the host), a
-  one-line file apt refuses whole -- at the first line it refuses: a type it does not know or a type alone, an option it
-  refuses, no URI, no suite, a URI with no `:`, no component, a component after a flat suite, each measured -- holding
-  no entry the script reads, an error at once naming the file, that line and apt's words when it names no host (neither
-  apt-get nor apt-cache reads the host's sources until it is mended: before, a warning, then the general update's three
-  generic attempts ending on "The list of sources could not be read") --; an entry of the suite, in a spelling of its
-  URI or of its suite the script reads -- one apt keys as another source and whose index it requests at the URI,
-  `dists/` and the suite joined, as written, which a server that normalises the path serves as the suite's
-  (`//<codename>/`, `/<codename>/./`, a deb822 `%XX`, a path split across the URI and the suite such as
-  `https://apt.llvm.org/ ../<codename>/dists/<suite>`: measured on apt 3.0.3) included, and a flat one whose joined
-  Release URL is the source's own (`https://apt.llvm.org/ <codename>/dists/<suite>/`), whose notice says it may be the
-  source to apt or another, which was not measured --, that the host trusts unverified (`trusted=yes`, `Trusted: yes`:
-  with no lists of the suite there apt takes its index unverified -- with them it keeps the old index against a
-  re-signed one and refuses an unsigned Release --, and it refuses the script's entry beside it, "Conflicting values set
-  for option Trusted", measured), that weakens its verification (`allow-insecure`, `allow-weak`,
+  its host, are one source to apt, a host in capitals, an explicit port (`:0443` is `:443`, and so is a one-line
+  `:%20443`, its white space skipped as `atoi` skips it) or a path spelled `//<codename>/` or `/<codename>/./` another
+  (the access method and the capitals measured on apt 2.8.4, the port and the path on apt 3.0.3) --, never a higher
+  version of it from elsewhere nor the suite under another source. A host that lists the source already -- an entry of
+  the suite whose URI apt keys as the script's -- is read BEFORE apt's general update reads it, which would end any
+  error of the suite in three generic attempts ("apt-get update failed three times", no keyring named: the hosted
+  ubuntu-24.04, measured): its entries are read as apt reads them, byte by byte whatever the caller's locale (the awk
+  models run under `LC_ALL=C`: macOS's awk under a UTF-8 `LC_CTYPE`, which Python sets for its children, stopped the
+  step on `deb http://ok.invalid/ x/<U+3000> main` with "towc: multibyte conversion failure", exit 2: measured; a file
+  the reader fails on refuses the step by name) -- the files of `sources.list.d` whose names apt reads (ASCII letters,
+  digits, `_`, `-`, `:` and `.`), a stanza disabled by any non-empty `Enabled:` value apt's StringToBool reads as false
+  (`no`, `false`, `off`, `0`, `0b0`, `disable`, `without`: measured; an empty one keeps it), a one-line entry's words
+  decoded as apt decodes them (`%XX`, and `"` dropped: `https://apt.llvm.org/%6Eoble/` and `[tru%73ted=yes]` are the
+  source and `trusted=yes` to apt; a `%00` kept as a NUL in the word, which goes on: `[tru%00sted=yes]` is an option apt
+  does not know, `[trusted=yes%00x]` is `trusted=yes`; measured on apt 3.0.3; a word that decodes to a line feed, or to
+  any octet below `!`, stays one field of the script's own lines, where a decoded line feed once split a refused line in
+  two and read the second as an entry of the host), a one-line file apt refuses whole -- at the first line it refuses: a
+  type it does not know or a type alone, an option it refuses, no URI, no suite, a URI with no `:`, no component, a
+  component after a flat suite, each measured -- holding no entry the script reads, an error at once naming the file,
+  that line and apt's words when it names no host (neither apt-get nor apt-cache reads the host's sources until it is
+  mended: before, a warning, then the general update's three generic attempts ending on "The list of sources could not
+  be read") --; an entry of the suite, in a spelling of its URI or of its suite the script reads -- one apt keys as
+  another source and whose index it requests at the URI, `dists/` and the suite joined, as written, which a server that
+  normalises the path serves as the suite's (`//<codename>/`, `/<codename>/./`, a deb822 `%XX`, a path split across the
+  URI and the suite such as `https://apt.llvm.org/ ../<codename>/dists/<suite>`: measured on apt 3.0.3) included, and a
+  flat one whose joined Release URL is the source's own (`https://apt.llvm.org/ <codename>/dists/<suite>/`), whose
+  notice says it may be the source to apt or another, which was not measured --, that the host trusts unverified
+  (`trusted=yes`, `Trusted: yes`: with no lists of the suite there apt takes its index unverified -- with them it keeps
+  the old index against a re-signed one and refuses an unsigned Release --, and it refuses the script's entry beside it,
+  "Conflicting values set for option Trusted", measured), that weakens its verification (`allow-insecure`, `allow-weak`,
   `allow-downgrade-to-insecure`, either form -- apt 2.8.4 reads the one-line options and none of the deb822 fields,
   measured; the fields are refused all the same, the message saying so: an apt that reads them would take what the pin
   refuses), or, of the source, whose `Signed-By` is not one keyring path or an inline key (a fingerprint, a list) is
-  refused by name before any network; so is an entry, of any suite, whose URI holds the host's name while the script
-  reads another host in it -- the host in brackets (`deb [trusted=yes] https://[apt.llvm.org]//<codename>/ <suite> main`
-  passed unjudged beside the script's entry), a URI with no `//`, a `/` in brackets in the user part --, whatever its
-  options or its keyring: that rule closes the class, the script modelling no further spelling, and another repository
-  whose URI does not hold the name (a mirror, an address) stays outside it, verified by its own key; and so is the line
-  naming the host, of any suite, that apt refuses a one-line file at (an option it refuses -- unparsable, too short, not
-  assignment: `[trusted]`, which the script read as `trusted=no`; no key, no value --, no URI, no suite, a URI with no
-  `:`, no component, a component after a flat suite, a type it does not know or a type alone: each measured on apt
-  3.0.3); a `trusted=no` on the source's entries is carried by the script's own (apt reads one value of Trusted for a
-  source, and refuses two that differ), one beside an entry with none refused by name; each keyring its entries name is
-  read by gpg with no network -- where gpg comes only with the base packages, then, before anything of the suite is
-  installed -- and one of any other key, of none gpg reads or whose pinned key is no longer valid is refused at once,
-  the file, its line and the fingerprints named against the pin; then the suite's index is fetched through a copy of the
-  host's entries, every failure told by its class. The script's own list of an earlier run is set aside before the
-  general update reads it, whatever the profile asks: its bytes are dropped when the step writes the source anew; it is
-  dropped, said, when it is an entry of the source and the step reused a host's entry of that source, the reuse proven
-  (the suite fetched through it before the general update, and every package's candidate the suite's of the source after
-  it), whatever fails after that, the packages' own install -- a second entry of the source, which apt refuses at the
-  host's next update when the keyrings differ --; it is put back as it was on every other path (a failure before such a
-  reuse, a profile without clang, an earlier list of another suite). The script writes its list 0644 whatever the
-  caller's umask. A `deb` entry `signed-by` a keyring of the pinned key alone is reused, nothing written beside it and
-  the host's file never touched: the organisation's own runners ship one (`/etc/apt/sources.list.d/llvm-22.list`), apt
-  refuses a second entry of a source under another keyring -- it compares keyrings by path, across `deb` and `deb-src`
-  --, and every lane that installed clang there failed on it; an inline key is copied 0644 into a root-owned 0755
-  directory, for apt's verifier runs as `_apt` and reads no key in the step's own 0700 one (a NO_PUBKEY, measured). One
-  with no `signed-by` (`llvm.sh`'s own line, which the host's global keys verify) is named in a warning: beside the
-  script's entry, read after it, the source is verified by the pin -- apt 2.8.4 refuses the pair only when the entry
-  with no `signed-by` is read second (measured), apt 3.0 never --; a host listing the suite `deb-src` only gets the
-  script's entry under that entry's keyring; another suite of apt.llvm.org is no conflict. apt's general update is asked
-  three times at most, 15 s then 30 s apart, never a pause after the third, apt's last `E:` line in each warning and in
-  its error. A failure removes the script's source again, the earlier run's list put back unless it is an entry of the
-  source whose host entry the step had reused, the reuse proven. It installs what `llvm.sh` installed -- clang, lldb,
-  lld and clangd of `LLVM_VERSION` -- and clang-format when asked; the version is a released branch's (the snapshot's
-  suite carries no number). `scripts/test-ci-linux-dependencies.py` holds each of these against a stubbed apt, sudo and
-  network, in the `cmake` workflow. Every Linux lane of qb, the three modules, qb-examples and the superproject that
-  installs clang or clang-format goes through it.
+  refused by name before any network; so is an entry, of any suite, whose URI holds the host's name before its path (its
+  scheme, user and authority) while the script reads another host in it -- the host in brackets (`deb [trusted=yes]
+  https://[apt.llvm.org]//<codename>/ <suite> main` passed unjudged beside the script's entry), a URI with no `//`, a
+  `/` in brackets in the user part --, whatever its options or its keyring: that rule closes the class, the script
+  modelling no further spelling, and another repository whose URI does not hold the name there (a mirror, its path
+  holding the name or not; an address) stays outside it, verified by its own key; and so is the line naming the host, of
+  any suite, that apt refuses a one-line file at (an option it refuses -- unparsable, too short, not assignment:
+  `[trusted]`, which the script read as `trusted=no`; no key, no value --, no URI, no suite, a URI with no `:`, no
+  component, a component after a flat suite, a type it does not know or a type alone: each measured on apt 3.0.3); a
+  `trusted=no` on the source's entries is carried by the script's own (apt reads one value of Trusted for a source, and
+  refuses two that differ), one beside an entry with none refused by name; each keyring its entries name is read by gpg
+  with no network -- where gpg comes only with the base packages, then, before anything of the suite is installed -- and
+  one of any other key, of none gpg reads or whose pinned key is no longer valid is refused at once, the file, its line
+  and the fingerprints named against the pin; then the suite's index is fetched through a copy of the host's entries,
+  every failure told by its class. The script's own list of an earlier run is set aside before the general update reads
+  it, whatever the profile asks: its bytes are dropped when the step writes the source anew; it is dropped, said, when
+  it is an entry of the source and the step reused a host's entry of that source, the reuse proven (the suite fetched
+  through it before the general update, and every package's candidate the suite's of the source after it), whatever
+  fails after that, the packages' own install -- a second entry of the source, which apt refuses at the host's next
+  update when the keyrings differ --; it is put back as it was on every other path (a failure before such a reuse, a
+  profile without clang, an earlier list of another suite). The script writes its list 0644 whatever the caller's umask.
+  A `deb` entry `signed-by` a keyring of the pinned key alone is reused, nothing written beside it and the host's file
+  never touched: the organisation's own runners ship one (`/etc/apt/sources.list.d/llvm-22.list`), apt refuses a second
+  entry of a source under another keyring -- it compares keyrings by path, across `deb` and `deb-src` --, and every lane
+  that installed clang there failed on it; an inline key is copied 0644 into a root-owned 0755 directory, for apt's
+  verifier runs as `_apt` and reads no key in the step's own 0700 one (a NO_PUBKEY, measured). One with no `signed-by`
+  (`llvm.sh`'s own line, which the host's global keys verify) is named in a warning: beside the script's entry, read
+  after it, the source is verified by the pin -- apt 2.8.4 refuses the pair only when the entry with no `signed-by` is
+  read second (measured), apt 3.0 never --; a host listing the suite `deb-src` only gets the script's entry under that
+  entry's keyring; another suite of apt.llvm.org is no conflict. apt's general update is asked three times at most, 15 s
+  then 30 s apart, never a pause after the third, apt's last `E:` line in each warning and in its error. A failure
+  removes the script's source again, the earlier run's list put back unless it is an entry of the source whose host
+  entry the step had reused, the reuse proven. It installs what `llvm.sh` installed -- clang, lldb, lld and clangd of
+  `LLVM_VERSION` -- and clang-format when asked; the version is a released branch's (the snapshot's suite carries no
+  number). `scripts/test-ci-linux-dependencies.py` holds each of these against a stubbed apt, sudo and network, in the
+  `cmake` workflow. Every Linux lane of qb, the three modules, qb-examples and the superproject that installs clang or
+  clang-format goes through it.
 
 ### Documentation
 

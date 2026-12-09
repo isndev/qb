@@ -224,75 +224,72 @@ apt_has_package() {
 # one value of Trusted for a source); then the keyring each names is read by gpg as the vendored key is, with NO
 # network, and one of any other key, of none gpg reads, or whose pinned key is no longer valid refuses the step at once,
 # naming the file, its line, the keyring and the fingerprints against the pin. Any other spelling of the host -- an
-# entry, of any suite, whose URI holds the host's name (as apt holds it, its %XX decoded, in any case) while this script
-# reads another host in it (names_host: the host in brackets, a URI with no `//`, a `/` in brackets in the user part;
-# review 64-B m1) -- is refused by name before any network, whatever its suite, its options or its keyring: this script
-# cannot read what apt requests through it. That rule closes the class (QB-1283 round 66): no further spelling is
-# modelled. Outside it by construction: another repository -- a mirror, an address --, whose URI does not hold the name,
-# verified by its own key, and never the source of a candidate this script installs. Two spellings of the port no host
-# writes are read otherwise than apt reads them (round 65's lab), each failing closed: a port past 2^32 (`:4294967296`,
-# no port to apt's atoi, an int) is another source to this script -- judged as a spelling, its trusted=yes refused by
-# name, never judged or reused as the source -- and the source to apt, which then holds it beside this script's entry or
-# a reused one: apt-cache policy, the first reader of the pair (after the restricted fetch of this script's entry, or,
-# beside a reused one, before the general update), refuses another keyring path or a Trusted value at once with apt's
-# line, the same path or none leaving the source verified as its other entries are (review 64-B i1 a); a `: <port>`
-# whose space a one-line word decodes (`:%20443`, the port 443 to apt's atoi, which skips it; no port to this script's)
-# is the source to this script -- its keyring judged against the pin, reused when it holds the pin alone -- and another
-# source to apt (`:443`, https's own port: the same server), whose apt-cache policy then names the suite under `:443`:
-# the step fails, "the apt.llvm.org index ... arrived and names no clang", a sentence that misnames the cause (read,
-# review 64-B i1 b) -- nothing installed. This script's own list of an earlier run is set aside first, whatever
-# the profile asks (the general update would read it): its bytes are dropped when the step writes the source anew; it is
-# dropped, said, when it is an entry of the source and the step reused a host's entry of that source -- the reuse
-# proven (LLVM_REUSED): the suite's index fetched through it before the general update, and every package's candidate
-# the suite's of the source after it --, whatever fails after that (the packages' install); it is put back, byte for
-# byte, on every other path (any failure before the reuse is proven, a profile without clang, an earlier list of
-# another suite). Where gpg is not installed yet it comes with the base packages (gnupg), and the keyrings are read
-# then, before anything of the suite is installed. The suite's index is then fetched through a copy of those entries
-# -- apt's order kept, each with its keyring, an inline key written 0644 in a root-owned 0755 directory, for apt's
-# verifier runs as _apt -- BEFORE the general update: a refusal, a key error or anything else of the suite is told by
-# its class below (the key error naming the HOST's keyrings), never by the general update's three generic attempts,
-# which would read the same entries first. An entry `deb` signed-by a keyring of the pinned key alone is REUSED -- the
-# organisation's io runners ship one,
-# /etc/apt/sources.list.d/llvm-22.list, and apt refuses a second entry of the source under another keyring ("Conflicting
-# values set for option Signed-By", the keyring compared by its PATH): every root lane that installed clang there failed
-# on it with round 58's script --: no entry of this script's, the host's file never touched, the index the one fetched
-# before the general update. An entry with no signed-by (llvm.sh's own line, add-apt-repository's
-# archive_uri-https_apt_llvm_org_<codename>_-<codename>.list) is a warning: the host's global keys verify it alone, any
-# of them; beside this script's entry, read after it, the source is verified by the pin -- apt 2.8.4 (the hosted
-# ubuntu-24.04's and the io runners') refuses the pair only when the entry with no signed-by is read second, apt 3.0
-# never; any refusal of apt's is carried at once, never taken for an outage. apt compares a source's keyrings across
-# its `deb` and `deb-src` entries (measured on apt 2.8.4): a host that lists the suite deb-src only, signed-by a
-# keyring of the pin, gets this script's deb entry signed-by THAT keyring; with no signed-by, this script's own beside
-# it; with its key written in its Signed-By field, a refusal that says so.
-# The index of the source alone is fetched by apt, with its own retries, and what apt-get update printed decides (apt
-# is read in the C locale). A REFUSAL is told at once with apt's line, never asked again: the suite not published
-# ("does not have a Release file" -- apt 2.8.4 prints it once the InRelease was a 404, whatever the Release fallback
-# then answered, 404, 403 or a 5xx: measured --, and "no longer has a Release file" where the suite's lists of an
-# earlier fetch are there: measured), a 4xx other than 408 and 429 on dists/<suite>/InRelease or Release, apt
-# refusing the entries of the source together ("Conflicting values set for option Signed-By"). So is a KEY error -- a
-# `W:` line naming the host that says GPG error, signature verification, NO_PUBKEY, EXPKEYSIG, BADSIG or Missing key:
-# gpgv's (apt 2.8.4: `W: GPG error: ... NO_PUBKEY`, then `E: ... is not signed`) and sqv's (apt 3.0: `W: OpenPGP
-# signature verification failed`), and their form when the suite's lists of an earlier fetch are there -- `W:` lines
-# alone and exit 0, the old index kept ("An error occurred during the signature verification. The repository is not
-# updated and the previous index files will be used", apt 2.8.4, measured) -- whose error names the keyring that did
-# not verify: llvm-snapshot.gpg.key and the pin below, which move together, or the host's. A suite served with NO
-# signature -- "is not signed" for an InRelease or a Release the host answered with no fetch failed, "is no longer
-# signed" with the suite's lists there (before apt looks at a `trusted` option), a Release.gpg answered 404 or 5xx alike
-# (measured) -- is no key error: asked again, as a suite being published, its status naming it ("the suite was served
-# unsigned"). Every other `E:` or `W:` line naming the host is asked again,
-# apt's line its status: an index whose size or hash is not the one the InRelease gives ("Mirror sync in progress?" --
-# a suite being published again), a Release "not valid yet", a 5xx -- `E: Failed to fetch ... 503` when the host sent
-# no body, `W: Failed to fetch ...` and exit 0 when it sent one and apt retried it itself (the 408 and 429 the same) --,
-# a fetch nothing answered (`Err:` and `W: Failed to fetch`, exit 0); and so is a failure that names no host -- apt's
-# lists lock, which apt-get update does not wait for whatever DPkg::Lock::Timeout says (measured), or `timeout`'s 124
-# --, its status apt's last `E:` line or "timed out after 120 s". Asked again means three fetches at most, 10 s then
-# 20 s apart, the third failure naming the host, the URL and the last status. An index that arrived and names no clang
-# of the version is told at once. Then each package's candidate must be the suite's of THIS source -- apt-cache policy
-# lists the candidate version with the sources that hold it, and one must be the suite under a URI apt keys as this
-# script's -- so a higher version of the same package elsewhere (the distribution's archive) and the suite under
-# another source of apt.llvm.org are refused by name, never installed in its place. On any failure after this script's
-# source was written, it is removed again, and the earlier run's list put back: apt reads its sources as before (a
-# host's entry that was reused is left as it was, this script having written nothing; an earlier run's list of the
+# entry, of any suite, whose URI holds the host's name before its path (its scheme, user and authority, a `/` between
+# `[` and `]` not ending them; as apt holds it, its %XX decoded, in any case) while this script reads another host in it
+# (names_host: the host in brackets, a URI with no `//`, a `/` in brackets in the user part; review 64-B m1) -- is
+# refused by name before any network, whatever its suite, its options or its keyring: this script cannot read what apt
+# requests through it. That rule closes the class (QB-1283 round 66): no further spelling is modelled. Outside it by
+# construction: another repository -- a mirror, an address --, whose URI does not hold the name before its path (a
+# mirror whose path holds it included), verified by its own key, and never the source of a candidate this script
+# installs. One spelling of the port no host writes is read otherwise than apt reads it (round 65's lab), failing
+# closed: a port past 2^32 (`:4294967296`, no port to apt's atoi, an int) is another source to this script -- judged as
+# a spelling, its trusted=yes refused by name, never judged or reused as the source -- and the source to apt, which then
+# holds it beside this script's entry or a reused one: apt-cache policy, the first reader of the pair (after the
+# restricted fetch of this script's entry, or, beside a reused one, before the general update), refuses another keyring
+# path or a Trusted value at once with apt's line, the same path or none leaving the source verified as its other
+# entries are (review 64-B i1 a). A `: <port>` whose space a one-line word decodes (`:%20443`) is the port 443 to apt's
+# atoi and to this script's, which skips white space as atoi does: another source to both (`:443`, https's own port: the
+# same server), judged as a spelling, never reused (review 64-B i1 b). This script's own list of an earlier run is set
+# aside first, whatever the profile asks (the general update would read it): its bytes are dropped when the step writes
+# the source anew; it is dropped, said, when it is an entry of the source and the step reused a host's entry of that
+# source -- the reuse proven (LLVM_REUSED): the suite's index fetched through it before the general update, and every
+# package's candidate the suite's of the source after it --, whatever fails after that (the packages' install); it is
+# put back, byte for byte, on every other path (any failure before the reuse is proven, a profile without clang, an
+# earlier list of another suite). Where gpg is not installed yet it comes with the base packages (gnupg), and the
+# keyrings are read then, before anything of the suite is installed. The suite's index is then fetched through a copy of
+# those entries -- apt's order kept, each with its keyring, an inline key written 0644 in a root-owned 0755 directory,
+# for apt's verifier runs as _apt -- BEFORE the general update: a refusal, a key error or anything else of the suite is
+# told by its class below (the key error naming the HOST's keyrings), never by the general update's three generic
+# attempts, which would read the same entries first. An entry `deb` signed-by a keyring of the pinned key alone is
+# REUSED -- the organisation's io runners ship one, /etc/apt/sources.list.d/llvm-22.list, and apt refuses a second entry
+# of the source under another keyring ("Conflicting values set for option Signed-By", the keyring compared by its PATH):
+# every root lane that installed clang there failed on it with round 58's script --: no entry of this script's, the
+# host's file never touched, the index the one fetched before the general update. An entry with no signed-by (llvm.sh's
+# own line, add-apt-repository's archive_uri-https_apt_llvm_org_<codename>_-<codename>.list) is a warning: the host's
+# global keys verify it alone, any of them; beside this script's entry, read after it, the source is verified by the pin
+# -- apt 2.8.4 (the hosted ubuntu-24.04's and the io runners') refuses the pair only when the entry with no signed-by is
+# read second, apt 3.0 never; any refusal of apt's is carried at once, never taken for an outage. apt compares a
+# source's keyrings across its `deb` and `deb-src` entries (measured on apt 2.8.4): a host that lists the suite deb-src
+# only, signed-by a keyring of the pin, gets this script's deb entry signed-by THAT keyring; with no signed-by, this
+# script's own beside it; with its key written in its Signed-By field, a refusal that says so. The index of the source
+# alone is fetched by apt, with its own retries, and what apt-get update printed decides (apt is read in the C locale).
+# A REFUSAL is told at once with apt's line, never asked again: the suite not published ("does not have a Release file"
+# -- apt 2.8.4 prints it once the InRelease was a 404, whatever the Release fallback then answered, 404, 403 or a 5xx:
+# measured --, and "no longer has a Release file" where the suite's lists of an earlier fetch are there: measured), a
+# 4xx other than 408 and 429 on dists/<suite>/InRelease or Release, apt refusing the entries of the source together
+# ("Conflicting values set for option Signed-By"). So is a KEY error -- a `W:` line naming the host that says GPG error,
+# signature verification, NO_PUBKEY, EXPKEYSIG, BADSIG or Missing key: gpgv's (apt 2.8.4: `W: GPG error: ... NO_PUBKEY`,
+# then `E: ... is not signed`) and sqv's (apt 3.0: `W: OpenPGP signature verification failed`), and their form when the
+# suite's lists of an earlier fetch are there -- `W:` lines alone and exit 0, the old index kept ("An error occurred
+# during the signature verification. The repository is not updated and the previous index files will be used", apt
+# 2.8.4, measured) -- whose error names the keyring that did not verify: llvm-snapshot.gpg.key and the pin below, which
+# move together, or the host's. A suite served with NO signature -- "is not signed" for an InRelease or a Release the
+# host answered with no fetch failed, "is no longer signed" with the suite's lists there (before apt looks at a
+# `trusted` option), a Release.gpg answered 404 or 5xx alike (measured) -- is no key error: asked again, as a suite
+# being published, its status naming it ("the suite was served unsigned"). Every other `E:` or `W:` line naming the host
+# is asked again, apt's line its status: an index whose size or hash is not the one the InRelease gives ("Mirror sync in
+# progress?" -- a suite being published again), a Release "not valid yet", a 5xx -- `E: Failed to fetch ... 503` when
+# the host sent no body, `W: Failed to fetch ...` and exit 0 when it sent one and apt retried it itself (the 408 and 429
+# the same) --, a fetch nothing answered (`Err:` and `W: Failed to fetch`, exit 0); and so is a failure that names no
+# host -- apt's lists lock, which apt-get update does not wait for whatever DPkg::Lock::Timeout says (measured), or
+# `timeout`'s 124 --, its status apt's last `E:` line or "timed out after 120 s". Asked again means three fetches at
+# most, 10 s then 20 s apart, the third failure naming the host, the URL and the last status. An index that arrived and
+# names no clang of the version is told at once. Then each package's candidate must be the suite's of THIS source --
+# apt-cache policy lists the candidate version with the sources that hold it, and one must be the suite under a URI apt
+# keys as this script's -- so a higher version of the same package elsewhere (the distribution's archive) and the suite
+# under another source of apt.llvm.org are refused by name, never installed in its place. On any failure after this
+# script's source was written, it is removed again, and the earlier run's list put back: apt reads its sources as before
+# (a host's entry that was reused is left as it was, this script having written nothing; an earlier run's list of the
 # source beside it is dropped, said, once the reuse is proven -- LLVM_REUSED, set when the suite was fetched through the
 # host's entry before the general update AND every package's candidate was found to be the suite's of the source
 # after it --, whatever fails after that, the packages' install: a second entry of the source, refused beside it when
@@ -555,9 +552,10 @@ LLVM_AWK_BOOL='
   function hex(h) {
     return (index("0123456789abcdef", tolower(substr(h, 1, 1))) - 1) * 16 + index("0123456789abcdef", tolower(substr(h, 2, 1))) - 1
   }
-  # C atoi, as apt reads a port (URI::CopyFrom): a sign and the decimal digits that begin the text, 0 for none -- an
-  # unsigned int then (URI::Port)
+  # C atoi, as apt reads a port (URI::CopyFrom): its leading white space skipped, then a sign and the decimal digits
+  # that begin the text, 0 for none -- an unsigned int then (URI::Port): `:%20443` of a one-line word is the port 443
   function port_of(t,   d) {
+    sub(/^[[:space:]]+/, "", t)
     if (!match(t, /^[-+]?[0-9]+/)) return 0
     d = substr(t, RSTART, RLENGTH)
     if (substr(d, 1, 1) == "-") return (substr(d, 2) + 0 == 0 ? 0 : 4294967296 - substr(d, 2))
@@ -625,13 +623,33 @@ LLVM_AWK_BOOL='
     sub(/[.]$/, "", auth)
     return auth == host
   }
-  # whether the URI holds the name of the host anywhere -- as apt holds it, then its %XX decoded, in any case: the host
-  # in a spelling names_host does not read (the host in brackets, a URI with no `//`, a `/` in brackets in the user
-  # part) holds it too, and an entry whose URI holds it while names_host reads another host is refused by name
-  # (llvm_host_forms): this script reads no host of it, and apt may request apt.llvm.org through it (QB-1283 round 66,
-  # the rule that closes the class)
+  # the part of a URI before its path -- its scheme, its `//`, its user and its authority --: the URI up to the first
+  # `/` after the scheme that is not between `[` and `]` (where apt goes on looking for the end of the authority)
+  function before_path(v,   i, out, rest, c, depth) {
+    i = index(v, ":")
+    out = (i ? substr(v, 1, i) : "")
+    rest = (i ? substr(v, i + 1) : v)
+    if (substr(rest, 1, 2) == "//") {
+      out = out "//"
+      rest = substr(rest, 3)
+    }
+    depth = 0
+    for (i = 1; i <= length(rest); i++) {
+      c = substr(rest, i, 1)
+      if (c == "[") depth++
+      else if (c == "]" && depth > 0) depth--
+      else if (c == "/" && depth == 0) break
+      out = out c
+    }
+    return out
+  }
+  # whether the URI holds the name of the host before its path (before_path) -- as apt holds it, then its %XX decoded,
+  # in any case: the host in a spelling names_host does not read (the host in brackets, a URI with no `//`, a `/` in
+  # brackets in the user part) holds it there, a mirror whose path holds it does not; an entry whose URI holds it while
+  # names_host reads another host is refused by name (llvm_host_forms): this script reads no host of it, and apt may
+  # request apt.llvm.org through it (QB-1283 round 66, the rule that closes the class)
   function holds_host(v) {
-    return index(tolower(unescaped(v)), host) > 0
+    return index(tolower(unescaped(before_path(v))), host) > 0
   }
   # the path of the index an entry -- its URI v, its suite d -- has apt request, as a server that normalises the path
   # of a request reads it: apt joins the URI, `dists/` and the suite (the URI and the suite alone for a suite that ends
@@ -882,9 +900,9 @@ LLVM_AWK_LINE='
 # of the suite: LLVM_HOST_SPELLINGS (spelling `!<the URI>%20<the suite>`), judged for what takes verification away,
 # never copied or reused; so is a flat entry whose joined Release URL is the source's own (`https://apt.llvm.org/
 # <codename>/dists/<suite>/`), the source to apt or another -- not measured (review 64-B i5): spelling `^<the
-# URI>%20<the suite>` --; and an entry, of any suite, whose URI holds the host's name while names_host reads another
-# host in it (the host in brackets, a URI with no `//`, a `/` in brackets in the user part: review 64-B m1) is a
-# spelling of the host this script does not read -- spelling `?<the URI>%20<the suite>`, refused by name by
+# URI>%20<the suite>` --; and an entry, of any suite, whose URI holds the host's name before its path while names_host
+# reads another host in it (the host in brackets, a URI with no `//`, a `/` in brackets in the user part: review 64-B
+# m1) is a spelling of the host this script does not read -- spelling `?<the URI>%20<the suite>`, refused by name by
 # llvm_host_forms. trusted: `yes` when the entry says trusted=yes (deb822 `Trusted: yes`, any value apt reads as true),
 # `no` for a value apt reads as false (the empty one too), "?<the value>" for a value apt reads as neither (how apt
 # takes it is not this script's to guess), `-` with none. options: `-`, or the options that take verification away and
@@ -1017,11 +1035,11 @@ llvm_other_sources() {
 #    general update
 #    with it (each measured on apt 3.0.3): refused by name, apt's words given, whatever suite the entry names, never
 #    read as an option or as none;
-#  - a spelling of the host this script does not read (spelling `?`: the URI holds the host's name, names_host reads
-#    another host in it -- the host in brackets, a URI with no `//`, a `/` in brackets in the user part; review 64-B
-#    m1): refused by name, whatever its suite, its options or its keyring -- the rule that closes the class, no further
-#    spelling modelled; another repository whose URI does not hold the name (a mirror, an address) is outside by
-#    construction;
+#  - a spelling of the host this script does not read (spelling `?`: the URI holds the host's name before its path,
+#    names_host reads another host in it -- the host in brackets, a URI with no `//`, a `/` in brackets in the user
+#    part; review 64-B m1): refused by name, whatever its suite, its options or its keyring -- the rule that closes the
+#    class, no further spelling modelled; another repository whose URI does not hold the name before its path (a
+#    mirror, its path holding the name or not; an address) is outside by construction;
 #  - trusted=yes (deb822 `Trusted: yes`): the host trusts the suite unverified -- with no lists of the suite there apt
 #    takes its index unverified (with them, it keeps the old index against a re-signed one and refuses an unsigned
 #    Release: measured on apt 2.8.4), and refuses this script's entry beside it, of its URI ("Conflicting values set
@@ -1106,8 +1124,8 @@ llvm_host_forms() {
     fi
     if [[ "${spell}" == \?* ]]; then
       echo "::error::${where} lists ${uri} (${type}): a spelling of ${LLVM_APT_HOST} this script does not read -- the" \
-        "URI holds its name and this script reads another host in it, where apt may request ${LLVM_APT_HOST} (the" \
-        "host in brackets, a URI with no //, a / in the user part): refused, nothing written" >&2
+        "URI holds its name before its path and this script reads another host in it, where apt may request" \
+        "${LLVM_APT_HOST} (the host in brackets, a URI with no //, a / in the user part): refused, nothing written" >&2
       return 1
     fi
     if [[ "${trusted}" == yes ]]; then

@@ -17,8 +17,9 @@ that apt refuses a one-line file at (the whole file), an entry of the suite in a
 apt requests, the URI, dists/ and the suite joined (a path split across the two too; a flat one joined to the source's
 own URL named as not measured) -- trusted unverified, weakening its verification (allow-insecure, allow-weak,
 allow-downgrade-to-insecure), or, of the source, whose Signed-By is not one path or an inline key, refused by name, and
-so is an entry of any suite whose URI holds the host's name in a spelling the script does not read (the host in
-brackets, no `//`, a `/` in the user part); a trusted=no
+so is an entry of any suite whose URI holds the host's name before its path in a spelling the script does not read
+(the host in brackets, no `//`, a `/` in the user part; a mirror whose path holds it is another repository); a
+trusted=no
 on every entry carried by the script's own, beside an entry with none refused; the keyring each names judged with no
 network (of the pinned key alone and valid: a deb entry reused, nothing of the script's written; any other key, none
 gpg reads, a stale pin: refused, the fingerprints named; no signed-by: a warning; where gpg is not installed yet,
@@ -344,9 +345,10 @@ def host_files(but=None):
 
 
 def atoi(text):
-    """C's atoi, as apt's URI::CopyFrom reads a port: a sign and the decimal digits that begin the text, 0 for none --
-    an unsigned int then (URI::Port)"""
-    m = re.match(r"([-+]?)([0-9]+)", text)
+    """C's atoi, as apt's URI::CopyFrom reads a port: its leading white space skipped (C's isspace), then a sign and
+    the decimal digits that begin the text, 0 for none -- an unsigned int then (URI::Port): `:%20443` of a one-line
+    word is the port 443 (review 64-B i1 c)"""
+    m = re.match(r"[ \t\n\v\f\r]*([-+]?)([0-9]+)", text)
     return (int(m.group(2)) * (-1 if m.group(1) == "-" else 1)) % 2 ** 32 if m else 0
 
 
@@ -1685,11 +1687,11 @@ def main() -> int:
                      never=[r"^::error::"]))
 
     # a spelling of the host this script does not read (review 64-B m1; QB-1283 round 66, the rule that closes the
-    # class): an entry whose URI holds apt.llvm.org's name while the script reads another host in it -- the host in
-    # brackets, a URI with no `//`, a `/` in brackets in the user part -- is refused by name before any network, whatever
-    # its suite, its options or its keyring; what stays outside by construction is another repository (a mirror, an
-    # address), whose URI does not hold the name
-    unread = r": a spelling of apt\.llvm\.org this script does not read -- the URI holds its name"
+    # class): an entry whose URI holds apt.llvm.org's name before its path (scheme, user, authority) while the script
+    # reads another host in it -- the host in brackets, a URI with no `//`, a `/` in brackets in the user part -- is
+    # refused by name before any network, whatever its suite, its options or its keyring; what stays outside by
+    # construction is another repository (a mirror, an address), whose URI does not hold the name before its path
+    unread = r": a spelling of apt\.llvm\.org this script does not read -- the URI holds its name before its path"
     for written, shown in ((f"https://[apt.llvm.org]//{code}/", None), (f"https:apt.llvm.org//{code}/", None),
                            (f"https://[x/]@apt.llvm.org//{code}/", None), (f"https://[APT.LLVM.ORG]:443/{code}/", None),
                            (f"https://[apt%2Ellvm.org]/{code}/", f"https://[apt.llvm.org]/{code}/")):
@@ -1717,6 +1719,20 @@ def main() -> int:
           "suite: another repository, outside by construction (verified by its own key): not judged, the source added",
           run(script, write("mirror.list", f"deb [trusted=yes] https://mirror.invalid/llvm/{code}/ {suite} main\n")),
           **dict(ok, never=[r"^::error::", r"^::warning::", r"mirror\.list"]))
+    # the three refused spellings' twin (the pilot's decision on round 66): the name in the mirror's PATH, not before it
+    check("POSITIVE CONTROL: [trusted=yes] of a mirror whose PATH holds apt.llvm.org's name "
+          f"(https://mirror.invalid/apt.llvm.org/{code}/): the name is not before its path -- another repository, not "
+          "judged, the source added",
+          run(script, write("mirror.list", f"deb [trusted=yes] https://mirror.invalid/apt.llvm.org/{code}/ {suite} main\n")),
+          **dict(ok, never=[r"^::error::", r"^::warning::", r"a spelling of apt\.llvm\.org this script does not read"]))
+    # the port as C's atoi reads it, its white space skipped (review 64-B i1 b, c; the pilot's decision on round 66):
+    # `:%20443` of a one-line word is the port 443 to apt and to the script alike -- another source, never reused
+    check(f"the suite listed https://apt.llvm.org:%20443/{code}/ (a one-line word: the port 443, the space skipped as "
+          f"atoi skips it) signed-by a keyring of the pin: another source to apt -- said, never reused, the source added",
+          run(script, spelled_by(f"https://apt.llvm.org:%20443/{code}/", pinned_ring)),
+          **dict(ok, says=[rf"^::notice::.*other\.list:1 lists https://apt\.llvm\.org: 443/{code}/ {suite} \(deb\): another "
+                           r"source to apt \(its host, its port"],
+                 never=[r"reused", r"^::error::", r"^::warning::", r"names no clang"]))
     # the counter-form of round 65's lab (review 64-B i4 b): the host's URI whose joined path is NOT the suite's --
     # /x/<codename>/dists/<suite>, a 404 there -- trusted=yes: another path of the host, not judged
     check(f"POSITIVE CONTROL: [trusted=yes] https://apt.llvm.org/x/ ../{code}/dists/./{suite} (the joined path "
