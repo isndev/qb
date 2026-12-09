@@ -285,7 +285,9 @@ What that reading misses, by construction:
     parameter is a pointer or a reference to a type of one name, or that type alone,
     with none of a function's qualifiers behind it (`QB_HANDLE_T open(Peer *peer);`,
     `DEP_RESULT(int) open(Peer *peer);`, `QB_HANDLE_T open(Peer);` -- `QB_HANDLE_T
-    open(Peer *peer) const;` and `... = delete;` are read right); a function defined
+    open(Peer *peer) const;` and `... = delete;` are read right), or an array of it
+    unnamed (`QB_HANDLE_T open(Peer[4]);`: ONE name and a bound in a group behind a type
+    is a declarator, `const Foo (x[4]);`); a function defined
     under the conditional whose return type is written `struct S` or `enum E`, or
     declared so with a brace in it (`struct S f(Foo f = {});`) (rule 3 reads the line as
     a type's definition; behind a specifier or an attribute, its name in capitals or a
@@ -495,8 +497,9 @@ INIT_NEXT = re.compile(r"\s*,\s*[A-Za-z_]\w*\s*")
 FOLLOWER = re.compile(r"\s*([A-Za-z_]\w*)\s*\(")
 # The inside of a group that is ONE name and a bound or an attribute (`x[4]`, `x [[maybe_unused]]`): behind keywords, an
 # attribute or a macro and one type name (stands(): "behind") a declarator, never a parameter list -- `const Foo
-# (x[4]);` (review 1284-20-B, m1)
-ONE_NAME_BOUND = re.compile(r"\s*[A-Za-z_]\w*\s*\[")
+# (x[4]);` (review 1284-20-B, m1). A type's word and a bound -- `(int[4])` -- begins a parameter for sure: no
+# declarator.
+ONE_NAME_BOUND = re.compile(r"\s*(?!(?:%s)\b)[A-Za-z_]\w*\s*\[" % "|".join(sorted(TYPE_WORDS | NO_NAME)))
 # A call the project's prefix marks as a macro's, in any case (`QB_handle_t (x)`): never a function's own name.
 PREFIXED_CALL = re.compile(r"\b(?:%s)\w*\s*\(\)" % "|".join(PROJECT_PREFIXES))
 # What may follow the parameter list of a FUNCTION's declarator, in a flattened declaration: its qualifiers -- an
@@ -1113,8 +1116,8 @@ def flatten(text: str, own: str | None = None, macros: frozenset[str] = frozense
                     # qualifier follows
                     parameters = behind != "refuses" and not certain and token != "(?)" and not wrapped(inner) and (
                         not named or token == named) and (
-                        where == "parameters" or (where == "behind" and (kind == "list" or behind == "function")
-                                                  and not ONE_NAME_BOUND.match(inner)))
+                        where == "parameters" or (where == "behind" and (
+                            (kind == "list" and not ONE_NAME_BOUND.match(inner)) or behind == "function")))
                     if kind == "unread" or where == "template":
                         out.append("(?)")
                     elif kind == "led" and not parameters:
