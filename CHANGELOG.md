@@ -516,6 +516,17 @@ policy.
   spliced as the preprocessor splices it. And rule 3 at namespace scope read a definition behind an attribute, never
   behind a macro (`DEP_NODISCARD enum class Kind : T { A };`). Braces that macros supply on BOTH sides of a class are
   not in the header's text: the script's head states that limit, and the control plants it.
+  A third independent review found that the fourth pass's own readings had made things worse, and they are undone. An
+  alias whose name ends in `operator` (`using id_operator = const char *;`) was no alias: the text before the `=` was
+  tested for that SUFFIX, where `using Base::operator=;` meant the keyword. Every brace of a declaration scanned the
+  declaration's lines (a declaration of n lines read in n * n steps). A group with a comma or a default argument
+  behind a type was the one name and bound the rule meant (`QB_HANDLE_T open(Peer[4], int n);` was refused). A
+  conversion function to an elaborated type, or a function returning one behind an attribute or a macro, was a class
+  head the reading could not place (`operator struct Foo() const {`: the header "braces not followed"). A log level
+  `::lg::Level::DEBUG` in a macro's replacement made the macro a derived one. An enumeration in a function's body, or
+  an unnamed one that only names constants (`enum { kCount = 4, ... };`), had its enumerators refused. A marker in a
+  string before a real one on the same line hid it. And one regression of the third pass is undone: a function with a
+  trailing return type `-> struct Foo` had its body read as a class, and the member declared behind it passed.
   What is still read wrongly is, each way, in the script's head, with a form of the control for each sentence of it:
   misses where a macro from outside the scanned roots spells a declarator, a type or a specifier and the text reads as
   a function's declaration (`Event (DEP_UNUSED *next);`, `Flags DEP_FIELD(mask);`, `int *DEP_NONNULL (p);`, `void
