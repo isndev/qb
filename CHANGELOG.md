@@ -958,6 +958,26 @@ policy.
 
 ### Fixed
 
+- **`tls_server_end_point()` hashes an RSA-PSS certificate with the digest of its signature (Huly QB-1283).**
+  `qb::io::tcp::ssl::socket::tls_server_end_point()` -- the RFC 5929 channel-binding value a SCRAM-SHA-256-PLUS client
+  mixes into its proof -- read the hash function in the certificate's signature OID (`OBJ_find_sigid_algs`) and took
+  SHA-256 where the OID names none. An RSA-PSS signature names its digest in its parameters, not in its OID: a
+  certificate signed RSA-PSS with SHA-384 was hashed with SHA-256, 32 octets, where the digest of its signature is
+  SHA-384 -- what RFC 5929 section 4.1 names and what `X509_get_signature_info` gives (measured on OpenSSL 4.1.0:
+  `sig=RSASSA-PSS`, `digest=SHA384`), and what libpq sends for the same certificate (48 octets of hash in its
+  channel-binding data, measured with libpq 18.7 and 14.25). The two sides of a binding then disagree -- a server that
+  hashes with the signature's digest refuses the client's proof --, and qbm-pgsql has no way to turn binding off. The
+  digest is now read with `X509_get_signature_info`.
+  Unchanged: MD5 and SHA-1 are upgraded to SHA-256; a signature that has no digest of its own (Ed25519, Ed448: RFC
+  5929 leaves the binding undefined for it) and an algorithm OpenSSL does not know are hashed with SHA-256; where
+  OpenSSL cannot give the signature's information the OID table is read as before, so a signature algorithm naming a
+  digest OpenSSL has no method for (md2WithRSAEncryption) still gives no hash, with a peer certificate present -- a
+  caller that must bind treats an empty value as a refusal (qbm-pgsql does). `qb-io-test-system-ssl-socket-loopback`
+  holds it over TLS loopbacks whose server certificates are made in the test: RSA-PSS / SHA-384 (48 octets, the
+  SHA-384 of the DER, where it read 32), and, unchanged, RSA / SHA-256, ECDSA / SHA-384, a certificate naming MD5 and
+  one naming SHA-1 (SHA-256), Ed25519 (SHA-256), a certificate naming a digest that cannot be computed and a session
+  with no peer certificate (no hash).
+
 - **A handler that throws no longer terminates the process: the connection it belongs to ends, with
   `disconnect_reason::handler_error`, and an object that serves many peers drops what the throw concerned and goes on
   (Huly QB-1283).** `IProtocol::onMessage()`, `AProtocol::onMessage()` and the shipped protocols' overrides were
