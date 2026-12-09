@@ -1098,11 +1098,15 @@ policy.
   would block -- not for a TLS read that must write first, which waits for writability to read, nor after a read that
   fails, which ends the object --: a socket the application shut for receiving (Linux, every backend: readable for good,
   its read answering `EAGAIN`, read) or for sending (macOS, poll: `POLLHUP` alone, measured, handed as both) wrote
-  nothing of what was queued, the loop coming back at every pass (3.3.0 the same); and an error the loop reports with
-  such a read (libev's `fd_kill()`) ends the object, which it left untold. Held by
+  nothing of what was queued, the loop coming back at every pass (3.3.0 the same) -- it now writes. On Linux the loop
+  still reports a socket shut for receiving readable at every pass while the object reads, its read finding nothing
+  (read, not run: a core spun by the application's own shutdown, as in 3.3.0); macOS answers `POLLHUP` only while
+  writability is asked (measured), so nothing more once the queue is written; and an error the loop reports with such a
+  read (libev's `fd_kill()`) ends the object, which it left untold. Held by
   `AConnectedObjectWhoseSocketTheApplicationShutForSendingEnds` (red on macOS while EPIPE was one datagram's on every
   socket; under poll it reaches its send only since the dispatch serves the writability),
-  `AnUnconnectedObjectWhoseSocketTheApplicationShutForSendingDropsEachSendAndGoesOn` and
+  `AnUnconnectedObjectWhoseSocketTheApplicationShutForSendingDropsEachSendAndGoesOn` (POSIX: a socket connected, shut
+  down for sending, then disconnected, which macOS answers `EPIPE` (measured); red with `EPIPE` ending every object),
   `AnObjectWhoseSocketTheApplicationShutForReceivingStillSends` (Linux; red before by reading),
   `AnErrorTheLoopReportsWithAReadThatWouldBlockEndsTheObject` (red on macOS before) and
   `AnAfUnixServerGoesOnWhenOnePeerShutItsReceivingSide` (a pin on macOS, whose refusal is `EINVAL`; red on Linux before,
@@ -1390,11 +1394,11 @@ policy.
   transport's append, the cut and `watch_writability()` called out of line; clang-cl inlines the construction with its
   operand and calls the end out of line, for both bases. The end by unwinding, and the writability asked for what an
   expression's beginning completed, are out of line everywhere.
-  151 cases pin it in the datagram source -- 144 run on Linux and 107 on Windows, by count, 115 on macOS, measured
+  151 cases pin it in the datagram source -- 144 run on Linux and 107 on Windows, by count, 116 on macOS, measured
   (`--gtest_list_tests` of each part's binary, a Debug and a Release build alike), eight of them death tests in a build
   without NDEBUG; those that built one datagram across several statements changed deliberately (two statements are two
   datagrams) --, in THREE binaries of that one source, a part of its cases each (`datagram-own-errors`,
-  `datagram-expression`, `datagram-loop`: 79, 40 and 25 on Linux, 51, 40 and 24 on macOS, 43, 40 and 24 on Windows):
+  `datagram-expression`, `datagram-loop`: 79, 40 and 25 on Linux, 52, 40 and 24 on macOS, 43, 40 and 24 on Windows):
   the cases wait on purpose, and one binary ran them in about a minute, half the system tier's
   timeout; five in `datagram-spellings`, a build witness -- every spelling of `publish` the texts give, written in
   the members of a `udp::server`, of a `udp::client` and of an application's own class, a text and its protocol's end
