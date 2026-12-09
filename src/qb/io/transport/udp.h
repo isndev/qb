@@ -37,6 +37,7 @@
 #include <qb/utility/functional.h>
 #include "../stream.h"
 #include "../udp/socket.h"
+#include "../async/listener.h" // PROBE: detail::probe_mutant()
 
 namespace qb::io::async::detail {
 struct write_pass_access; // async/io.h: how the async layer reaches the request a datagram transport keeps for it
@@ -777,16 +778,20 @@ private:
         const bool through = msg.ident.len() == 0 || own.is_its_peer(msg.ident);
         bool       gone    = false;
         if (through) {
-            if (error != ENOENT && own.address_family() == AF_UNIX) {
+            if (error != ENOENT && (qb::io::async::detail::probe_mutant() == 6 || own.address_family() == AF_UNIX)) { // PROBE M-p8-2f
                 const socket_type handle = own.native_handle();
                 if (error == ECONNREFUSED) {
-                    _refused_by_its_peer        = handle;
-                    _refused_by_its_peer_cookie = cookie_of(handle);
-                    gone                        = true;
+                    if (qb::io::async::detail::probe_mutant() != 3) { // PROBE M-p8-2c
+                        _refused_by_its_peer        = handle;
+                        _refused_by_its_peer_cookie = cookie_of(handle);
+                    }
+                    gone = qb::io::async::detail::probe_mutant() == 1 ? msg.ident.len() != 0 : true; // PROBE M-p8-2a
                 } else
-                    gone = _refused_by_its_peer == handle && _refused_by_its_peer_cookie == cookie_of(handle);
+                    gone = qb::io::async::detail::probe_mutant() != 2 && _refused_by_its_peer == handle                         // PROBE M-p8-2b
+                           && (qb::io::async::detail::probe_mutant() == 4 || _refused_by_its_peer_cookie == cookie_of(handle)); // PROBE M-p8-2d
             }
-        } else if (error != ENOTCONN && msg.ident.af() == AF_UNIX && own.connected_to_an_unnamed_peer())
+        } else if (qb::io::async::detail::probe_mutant() != 5 && error != ENOTCONN && msg.ident.af() == AF_UNIX
+                   && own.connected_to_an_unnamed_peer()) // PROBE M-p8-2e
             gone = own.names_its_peer(msg.ident);
         qb::io::socket::set_last_errno(error);
         return gone;

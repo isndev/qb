@@ -91,6 +91,9 @@
  */
 
 #include <algorithm>
+#if defined(__linux__)
+#include <sys/wait.h> // PROBE
+#endif
 #include <atomic>
 #include <cerrno>
 #include <chrono>
@@ -8989,6 +8992,74 @@ TEST(UdpDatagramOwnErrors, ASocketOpenedAgainForgetsThePeerOfTheOneBefore) {
 }
 #endif
 
+#if defined(__linux__) && defined(QB_ENABLE_UDS) && QB__HAS_UDS && QB_DATAGRAM_CASES == 1
+// PROBE (not for merge): the eighth pass's mutants, each run ALONE in a process of its own -- this binary again,
+// QB_P8_MUTANT set, the whole of this part but this case --, the failed cases read from its output. Base binary only
+// (QB_EV_BACKEND unset); fails on purpose, its [ PROBE    ] lines are the result.
+TEST(UdpDatagramOwnErrors, ProbeP8MutantsEachRunAlone) {
+    if (std::getenv("QB_P8_MUTANT") != nullptr)
+        GTEST_SKIP() << "a mutant's own run";
+    if (std::getenv("QB_EV_BACKEND") != nullptr)
+        GTEST_SKIP() << "the base binary runs the probe";
+    char       self[4096] = {};
+    const auto n          = ::readlink("/proc/self/exe", self, sizeof(self) - 1);
+    ASSERT_GT(n, 0) << "errno " << errno;
+    struct mutant {
+        int         id;
+        const char *name;
+        const char *expected;
+    };
+    const mutant mutants[] = {
+        {0, "M-p8-0 control (no mutant)", "none"},
+        {1, "M-p8-2a an unnamed ECONNREFUSED through the association is one datagram's",
+         "AnObjectOnOneEndOfASocketPairEndsAtItsFirstSendOnceTheOtherEndIsGone, "
+         "AnObjectStartedAgainOnTheSocketItKeptAfterItsPeerDiedEndsAtItsFirstSend, ASocketGivenUnderTheSameNumberIsNotTheOneWhosePeerExited, "
+         "AClientConnectedToAnAfUnixServerThatExitedEnds"},
+        {2, "M-p8-2b the ENOTCONN of a remembered socket is one datagram's",
+         "AnObjectStartedAgainOnTheSocketItKeptAfterItsPeerDiedEndsAtItsFirstSend"},
+        {3, "M-p8-2c the ECONNREFUSED is never remembered", "AnObjectStartedAgainOnTheSocketItKeptAfterItsPeerDiedEndsAtItsFirstSend"},
+        {4, "M-p8-2d the memory is the descriptor number alone", "ASocketGivenUnderTheSameNumberIsNotTheOneWhosePeerExited"},
+        {5, "M-p8-2e a peer named after the adoption is never asked", "AnObjectWhoseSocketPairPeerTookANameEndsWhenThatPeerIsGone"},
+        {6, "M-p8-2f an IP socket's ECONNREFUSED ends the object", "AConnectedUdpObjectGoesOnPastThePortUnreachableItsSendsMeet"},
+        {7, "M-p8-2g an unnamed peer is not kept at the adoption", "AnObjectWhoseSocketPairPeerTookANameEndsWhenThatPeerIsGone"},
+        {8, "M-p8-3a set_killed_error() takes any failure for gone", "AKilledWatcherOfAValidPipeEndsWithEnomemNeverEnotsock"},
+        {9, "M-p8-1a the drain's exit does not set the killed error", "AKillUnderTheLastWriteOfADrainEndsWithTheKillsErrorNeverAStaleOne"},
+    };
+    for (const mutant &m : mutants) {
+        const std::string command = "QB_P8_MUTANT=" + std::to_string(m.id) + " '" + std::string(self, static_cast<std::size_t>(n))
+                                    + "' --gtest_filter='UdpDatagramOwnErrors.*:-UdpDatagramOwnErrors.ProbeP8MutantsEachRunAlone' 2>&1";
+        const auto        begun   = steady::now();
+        FILE             *pipe    = ::popen(command.c_str(), "r");
+        ASSERT_NE(pipe, nullptr) << "errno " << errno;
+        std::string output;
+        char        chunk[4096];
+        for (std::size_t got; (got = std::fread(chunk, 1, sizeof(chunk), pipe)) > 0;)
+            output.append(chunk, got);
+        const int   status = ::pclose(pipe);
+        std::string failed;
+        std::size_t passed = 0;
+        for (std::size_t at = 0; at < output.size();) {
+            const std::size_t end  = output.find('\n', at);
+            const std::string line = output.substr(at, end == std::string::npos ? std::string::npos : end - at);
+            at                     = end == std::string::npos ? output.size() : end + 1;
+            const std::string tag  = "[  FAILED  ] UdpDatagramOwnErrors.";
+            if (line.rfind(tag, 0) == 0 && line.find(" (") != std::string::npos)
+                failed += (failed.empty() ? "" : ", ") + line.substr(tag.size(), line.find(" (") - tag.size());
+            if (line.rfind("[  PASSED  ] ", 0) == 0)
+                passed = std::strtoul(line.c_str() + 13, nullptr, 10);
+        }
+        const bool control = m.id == 0;
+        std::printf("[ PROBE    ] %s: %s -- exit %d, %zu passed, %lld ms; failed: %s; expected: %s\n", m.name,
+                    control ? (failed.empty() && status == 0 ? "GREEN" : "RED") : (failed.empty() ? "MISSED" : "CAUGHT"),
+                    WIFEXITED(status) ? WEXITSTATUS(status) : -1, passed,
+                    static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(steady::now() - begun).count()),
+                    failed.empty() ? "(none)" : failed.c_str(), m.expected);
+        std::fflush(stdout);
+    }
+    ADD_FAILURE() << "the probe fails on purpose: its [ PROBE    ] lines are the result";
+}
+#endif
+
 // A documented limit, pinned (review X-SEAMS-E, m5-m7; the fifth pass's widening undone): qb never shuts down a datagram
 // socket it KEEPS -- an object that ended itself (above) --, but closing any socket shuts it down first, as in 3.3.0:
 // `qb::io::socket::close()` (and its destructor) and `udp::socket::disconnect()` -- which shuts it down and leaves it
@@ -9053,3 +9124,13 @@ TEST(UdpDatagramOwnErrors, ADatagramTransportIsNeitherCopiedNorMoved) {
 }
 
 #endif // QB_DATAGRAM_CASES == 1
+
+#ifndef _WIN32
+// PROBE (not for merge): fails on purpose in every part, on every row and backend, so that ctest prints the whole output
+// of each datagram binary -- every case's status (OK, SKIPPED, FAILED): the eighth pass's census of skips.
+TEST(ZzProbeP8, PrintsEveryCaseOfThisBinary) {
+    if (std::getenv("QB_P8_MUTANT") != nullptr)
+        GTEST_SKIP() << "a mutant's own run";
+    ADD_FAILURE() << "the probe fails on purpose: this binary's whole output is the census of its cases";
+}
+#endif

@@ -5447,7 +5447,8 @@ private:
             // loop killed under it, which reports what `set_killed_error()` sets: here too, for the drain's last write
             // goes to this label straight from handle_write(), past `dispatched:`, and no call of the dispatch set the
             // thread's last error -- a stale one was reported (review X-SEAMS-F, m1).
-            if (!this->_protocol->ok() && detail::killed_by_its_loop(event._revents)) [[unlikely]]
+            if (detail::probe_mutant() != 9 && !this->_protocol->ok() && detail::killed_by_its_loop(event._revents))
+                [[unlikely]] // PROBE M-p8-1a
                 detail::set_killed_error_of(Derived);
             _system_error = this->_protocol->ok() || detail::killed_by_its_loop(event._revents) ? qb::io::socket::get_last_errno() : 0;
         }
