@@ -93,3 +93,24 @@ qb_add_test(MODULE qb-core TIER unit NAME metrics-text SOURCES metrics/metrics-t
 # TestKit's watchdog: wait_for's contract (a predicate true on entry, a non-positive timeout, a timeout, a notify) and a
 # duration::max() timeout that waits rather than overflowing into an immediate timeout.
 qb_add_test(MODULE qb-core TIER unit NAME monotonic-wait SOURCES core/monotonic-wait.cpp DEPENDS ${PROJECT_NAME})
+# abi-layout-modes (Huly QB-1284): no build-mode macro (NDEBUG, _DEBUG, DEBUG) changes the layout of a record of qb's
+# headers -- one TU of every header of src/qb, the five umbrellas first, compiled in each mode with clang's dump of the
+# record layouts and compared record by record (scripts/check-abi-layout-modes.py, cmake/qbAbiLayout.cmake), the
+# compiled fact behind scripts/check-abi-macro-split.py. Not the loop's C headers nor the vendored libraries' (reached
+# through qb's own all the same, compared, and named where a record of qb holds one); not the headers of a capability
+# this build lacks, which refuse to compile without it. The DEBUG mode does not compile: nanolog's LogLevel::DEBUG and
+# QB_LOG_DEBUG's use of it are rewritten by a DEBUG macro -- the entry requires that, and says it at every run. FLOOR:
+# 528 records of qb:: compared in every mode on macOS (AppleClang 21 and clang 22), 499 with SSL, compression and QUIC
+# off.
+set(_qb_abi_layout_exclude "^qb/(ev|vendor)/")
+if(NOT QB_HAS_SSL)
+    list(APPEND _qb_abi_layout_exclude "^qb/io/(tcp/ssl/|transport/s(tcp|accept)\\.h$|crypto_jwt\\.h$)")
+endif()
+if(NOT QB_HAS_COMPRESSION)
+    list(APPEND _qb_abi_layout_exclude "^qb/io/compression\\.h$")
+endif()
+qb_add_abi_layout_test(MODULE qb-core NAME abi-layout-modes TARGET ${PROJECT_NAME} FLOOR 400
+                       HEADERS qb/main.h qb/io.h qb/patterns.h qb/testkit.h qb/json.h
+                       INCLUDE_ROOT "${QB_INCLUDE_DIR}" TREES qb EXCLUDE ${_qb_abi_layout_exclude}
+                       SELF_TEST KNOWN_FAILING "DEBUG=nanolog's LogLevel::DEBUG, and every QB_LOG_DEBUG that names it, are rewritten by a DEBUG macro: no TU that defines DEBUG compiles qb's logging headers")
+unset(_qb_abi_layout_exclude)

@@ -1,6 +1,12 @@
 #!/usr/bin/env python3
 """check-abi-macro-split.py — refuse a build-mode macro that changes qb's ABI.
 
+The completeness authority is a compiled fact, `check-abi-layout-modes.py` (ctest
+`qb-core-test-unit-abi-layout-modes`: qb's headers compiled in each build mode, the layout
+clang gives every record compared), and this reader of the text is the early warning,
+line-precise, and the only guard of what no layout shows -- a template no header
+instantiates, a virtual function added to a class that already has a vtable.
+
 WHY THIS EXISTS
 ---------------
 Twice in one day a *public type* was found to be selected by a build-mode macro:

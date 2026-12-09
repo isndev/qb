@@ -131,6 +131,25 @@ so, when none runs. The verdict's `--config` is held by a multi-config fixture (
 generator the tree's own Ninja, otherwise one found on the `PATH`); when there is none, or it does not run, or it is
 older than 1.10, the entry's last line says the configuration was not held.
 
+### The layout oracle of the build-mode macros
+
+`qb-core-test-unit-abi-layout-modes` (Huly QB-1284) holds qb's rule that no build-mode macro changes a layout as a
+compiled fact. It compiles one translation unit of every header of `qb/src/qb` -- the five umbrellas first; not the
+event loop's C headers nor the vendored libraries', which qb's own headers reach all the same; not the headers of a
+capability the build lacks -- with `qb-core`'s own flags, in four modes (`-DNDEBUG`, none, `-D_DEBUG`, `-DDEBUG`), with
+clang's `-Xclang -fdump-record-layouts-complete`, and compares every record's layout between the modes
+(`qb/scripts/check-abi-layout-modes.py`). A record of `qb::` that differs, or that exists in some modes only, fails it,
+and so does a record of another namespace that differs inside one of qb's. Before the headers, a planted fixture -- a
+member, a base, a virtual function, an alignment, two enumerations, a template, a record of one mode, for each macro
+-- must come out named exactly, or the entry fails. It fails too under its floor of records compared, when a mode does
+not compile and when an exclusion excludes nothing; `qb-core-test-unit-abi-layout-modes-refusals` runs those refusals
+on planted headers (the script's `--self-test`). The `DEBUG` mode is declared failing: nanolog's `LogLevel::DEBUG` is
+rewritten by the macro, and the entry fails the day that mode compiles. Under a compiler other than clang with the GNU
+driver, or without Python 3.9, both entries are registered and skip, saying why. `qb_add_abi_layout_test()`
+(`qb/cmake/qbAbiLayout.cmake`) registers them, and a qbm module calls it for its own headers with its own target. What
+the oracle does not see -- a vtable, a template no header instantiates -- stays with
+`qb/scripts/check-abi-macro-split.py`.
+
 ### Running under sanitizers
 
 To build and run the suite instrumented, configure with a sanitizer preset rather than a plain Debug build: `cmake --preset sanitize` for AddressSanitizer + UndefinedBehaviorSanitizer, or `cmake --preset sanitize-thread` for ThreadSanitizer. The `QB_SANITIZE` flag (default empty) applies its sanitizer list to every qb, qbm, and test target plus the link step, regardless of `CMAKE_BUILD_TYPE`. The GitHub Actions `sanitize` and `sanitize-thread` workflows run these presets on Ubuntu with Clang; `sanitize` keeps LeakSanitizer on (`ASAN_OPTIONS=detect_leaks=1`, Linux's default), so a test that leaks fails there, and so does a forked child that leaks and calls `exit()` (3.4, Huly QB-1246: the lane ran with it off until then). A sanitized configure never takes a system GoogleTest: the framework is built from the pinned tag so that it is instrumented like the code under test — a non-instrumented one produces `container-overflow` false positives at the library boundary (`qbFetchGoogleDeps.cmake:53-61`). See `QB_SANITIZE` in [CMake options](./cmake_options.md).

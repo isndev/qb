@@ -518,6 +518,34 @@ policy.
   form to MISSED.
   qb's headers, and the three modules', are clean under it, each followed brace by brace.
 
+- **`qb-core-test-unit-abi-layout-modes`: the compiler, not a reader of the text, is the authority on qb's build-mode
+  ABI rule (Huly QB-1284).** `scripts/check-abi-macro-split.py` reads the headers' text, and five review rounds each
+  found shapes it reads wrongly. `scripts/check-abi-layout-modes.py` compiles ONE translation unit of qb's headers --
+  every header of `src/qb`, the five umbrellas first, less the event loop's C headers, the vendored libraries' and those
+  of a capability the build lacks -- with `qb-core`'s own flags, read from CMake when the build is generated, in four
+  modes, `-DNDEBUG`, none, `-D_DEBUG` and `-DDEBUG`, with clang's `-Xclang -fdump-record-layouts-complete`, and
+  compares the layouts between the modes record by record. A record of `qb::` that differs or exists in some modes only
+  fails it, and so do a record instantiated with qb's types that differs and a record of another namespace that differs
+  inside one of qb's (named with its holder). Before the headers, a planted fixture -- for each of the three macros a
+  member, a base, a virtual function, an alignment, an enumeration's underlying type and one widened by an enumerator,
+  a template, a record of one mode, a record of another namespace held by one of the fixture's and one instantiated
+  with its type -- must come out named exactly, each in its macro's mode alone, and twins whose conditional changes no
+  layout must not; a run under its floor of records compared, with a mode that does not compile or with an exclusion
+  that excludes nothing fails, said, and `qb-core-test-unit-abi-layout-modes-refusals` (the script's `--self-test`)
+  holds those refusals, and the control's failure under a compiler blind to the macros, on planted headers. Measured on
+  macOS arm64, Release, AppleClang 21: 156 headers, 18 635 records compared in each mode, 528 of them of `qb::`, none
+  differs -- 15 standard-library traits that the modes without `NDEBUG` alone instantiate (assert's machinery) are
+  counted, not reported --, in 6 s for the entry, a mode taking 2.1 s alone; with SSL, compression and QUIC off, 148
+  headers and 499 records of `qb::`, none differs. The `DEBUG` mode does not compile: nanolog's `LogLevel::DEBUG`, and
+  `QB_LOG_DEBUG`'s use of it in `qb/io/async/tcp/connector.h`, are rewritten by the macro, so no translation unit that
+  defines `DEBUG` compiles `<qb/io.h>`. The entry declares that mode failing, says so at every run and fails the day
+  it compiles; with the enumeration and `QB_LOG_DEBUG` kept out of the macro's reach (measured on a copy of nanolog.h
+  outside the tree) the four modes compile and none differs. The oracle sees no vtable -- clang lays one out only for
+  code generation, none under `-fsyntax-only` --: a virtual function added to a class that already has one stays the
+  text reader's, as does a template no header instantiates. `qb_add_abi_layout_test()` (`cmake/qbAbiLayout.cmake`)
+  registers the entries, which skip, saying why, under a compiler that is not clang with the GNU driver or without
+  Python 3.9, and is the hook a qbm module calls for its own headers with its own target.
+
 - **`qb_add_build_contract()` (`cmake/qbBuildContract.cmake`): a compile-time refusal held by a ctest entry (Huly
   QB-1248).** The entry builds, on demand, a unit that must not compile, and passes when the build fails with one
   error, the `static_assert`'s message (`cmake/check_build_contract.cmake`, run with `cmake -P`): a unit that
