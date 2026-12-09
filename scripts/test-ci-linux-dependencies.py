@@ -34,9 +34,10 @@ under way, "not valid yet", a 429, nothing answering, apt's lock, a time-out). E
 candidate is the suite's of the source. The general update is asked three times at most, 15 s then 30 s apart, apt's
 last line in each warning and in its error.
 This runs the real script with the real gpg; apt-get and apt-cache (one Python stub, APT below), wget, sudo, lsb_release
-and sleep are stubbed first on PATH (and awk, the system's but for a file named awk-fails.*), and the apt directory is a
-temporary one (QB_CI_APT_ETC): nothing is fetched, installed or written outside it, and its directories and files take a
-host's modes (0755, 0644) whatever the umask. The stub reads the host's sources as apt 2.8.4 does, from apt's behaviour
+and sleep are stubbed first on PATH (and awk, the system's but for a file named awk-fails.* and for a file holding an
+octet past 0x7F read outside the C locale), and the apt directory is a temporary one (QB_CI_APT_ETC): nothing is
+fetched, installed or written outside it, and its directories and files take a host's modes (0755, 0644) whatever the
+umask. The stub reads the host's sources as apt 2.8.4 does, from apt's behaviour
 measured on the hosted ubuntu-24.04 (QB-1283 round 61, qb run 47636627390; round 62, qb run 47672926654) and apt 3.0.3
 on this project's Debian (round 64's labs), never from the installer's parser -- sources.list, then the files of
 sources.list.d apt reads (ASCII letters, digits, `_`, `-`, `:` and `.`, no leading dot, `.list` or `.sources`) in one
@@ -734,9 +735,15 @@ STUBS = {
     "wget": '#!/usr/bin/env bash\necho "wget $*" >> "$STUB_STATE/wget"\necho "wget: (stub) no network" >&2\nexit 4\n',
     "lsb_release": ('#!/usr/bin/env bash\n. /etc/os-release\n'
                     'case "$1" in -cs) echo "${UBUNTU_CODENAME:-$VERSION_CODENAME}" ;; *) echo "$NAME" ;; esac\n'),
-    # the system's awk, but for a host file named awk-fails.list or awk-fails.sources: one the reader fails on (exit 2)
+    # the system's awk, but for a host file named awk-fails.list or awk-fails.sources -- one the reader fails on (exit 2)
+    # -- and for a file that holds an octet past 0x7F read outside the C locale: refused as a locale-aware awk refuses
+    # it (macOS's awk under a UTF-8 LC_CTYPE, "towc: multibyte conversion failure", exit 2: measured, QB-1283 round 66),
+    # whatever awk this host has -- a byte-wise one (mawk) would read it either way (review 64-B i7)
     "awk": ('#!/usr/bin/env bash\nfor a; do case "$a" in */awk-fails.list | */awk-fails.sources) '
-            'echo "awk: (stub) cannot read $a" >&2; exit 2 ;; esac; done\nexec "$STUB_AWK" "$@"\n'),
+            'echo "awk: (stub) cannot read $a" >&2; exit 2 ;; esac\n'
+            '  if [ "${LC_ALL:-}" != C ] && [ -f "$a" ] && [ -n "$(LC_ALL=C tr -d \'\\000-\\177\' < "$a" | head -c 1)" ]; then\n'
+            '    echo "awk: (stub) $a holds an octet past 0x7F, read outside the C locale (LC_ALL=${LC_ALL:-unset})" >&2; exit 2\n'
+            '  fi\ndone\nexec "$STUB_AWK" "$@"\n'),
 }
 GPG = shutil.which("gpg") or "gpg"
 AWK = shutil.which("awk") or "/usr/bin/awk"
@@ -1818,7 +1825,8 @@ def main() -> int:
               **dict(told_before, says=[rf"^::error::.*/{re.escape(name)}: this script could not read it \(awk exit 2\)"],
                      never=[r"trusts the source unverified"]))
     # the awk read byte by byte whatever the caller's locale (review 64-B i7): a suite whose last bytes are a wide space
-    # in UTF-8 is no flat suite to apt -- an entry, read on
+    # in UTF-8 is no flat suite to apt -- an entry, read on; the awk stub refuses such a file read outside the C locale,
+    # as a locale-aware awk does, so the case holds on any awk (QB-1283 round 66's I4 probe)
     check("POSITIVE CONTROL: an entry `deb http://ok.invalid/ x/<U+3000> main` (no flat suite to apt, bytes after its /): "
           "read on byte by byte, never a refusal of its file",
           run(script, lambda etc, state: (etc / "sources.list.d" / "wide.list").write_bytes(
