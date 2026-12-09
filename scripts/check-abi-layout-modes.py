@@ -744,16 +744,16 @@ inline int local_{t}() {{
 inline int twin_a_{t}() {{
     struct twin_local_{t} {{
         int a;
-{c}
-        int extra;
-#endif
     }};
     static twin_local_{t} s{{}};
     return s.a;
 }}
-inline long twin_b_{t}() {{
+inline long twin_b_{t}() {{ // the one that differs sorts after the one that does not: a key holds both
     struct twin_local_{t} {{
         long b;
+{c}
+        long extra;
+#endif
     }};
     static twin_local_{t} s{{}};
     return s.b;
