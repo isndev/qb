@@ -52,11 +52,16 @@ are the lines a block comment it opened runs over (`#if defined(X) /* ...` / `..
      (`std::function<void()> f;`), a nested name (`typename T::type x;`), a pointer to
      function (`void (*fn)(int);`) or to member (`void (Event::*pm)(int);`) -- behind a
      calling convention or a macro too (`void (__cdecl *fn)(int);`, `void (WINAPI
-     *fn)(DWORD);`, `int (DEP_UNUSED *p);`, `void (__cdecl Event::*pm)(int);`) --, an
+     *fn)(DWORD);`, `int (DEP_UNUSED *p);`, `void (__cdecl Event::*pm)(int);`), behind
+     any type (`decltype(x) (__cdecl *fn)(int);`, `std::vector<std::vector<int>>
+     (WINAPI *make)(int);`, `struct tm (*clock_fn)(void);`), whatever names the
+     member's class (`void (T::template rebind<int>::*pm)(int);`, `void
+     (A<B<C<D<int>>>>::*pm)(int);`) --, a name in parentheses (`int (x);`), an
      attribute, and a declaration written over several lines, one of which the
      conditional governs
-  5. a VIRTUAL function declared at class scope (`virtual`, `override`, `final`): a
-     slot of the vtable, and the pointer to it, in one build mode alone
+  5. a VIRTUAL function declared at class scope (`virtual`, `override`, `final`, or a
+     pure-specifier, `= 0`): a slot of the vtable, and the pointer to it, in one build
+     mode alone
   6. a BASE CLASS: a line of a class head that the conditional governs when the head
      began outside it
   9. an `#include` at class scope: the file it names declares members there, and the
@@ -107,19 +112,41 @@ parenthesis makes it a macro, and the declaration a data member's (`int DEP_ATTR
 debug_x;`), and so do an array's bound, a bit-field's width or a second declarator. And
 `void (*get())(int);` is the function it declares only where a parenthesis stands
 directly behind the declared name: one inside an array's bound declares no function
-(`void (*hooks[sizeof(void *)])(int);` is an array of pointers, a data member). A
-parenthesised group that begins with a NAME before its pointer operator -- a calling
-convention, a macro, an attribute -- is a declarator too where it stands directly behind
-the declaration's type and before another group, an initializer or the declaration's end
-(`void (__cdecl *hook)(int);`, `void (WINAPI *hook)(DWORD);`, `int (DEP_UNUSED *p);`);
-behind a name it is a parameter list (`void RESET(Event *other);`), and behind the
-class's own name with nothing after it, its constructor's (`Event(Event *parent);`). A
-pointer to member's operator is its class's qualified NAME before the `*` -- names joined
-by `::`, a template-id among them (`Event::*`, `A::B::*`, `T<int, long>::*`), behind a
-calling convention or a macro too (`void (__cdecl Event::*pm)(int);`) --; a type's words
-before that name make the group a parameter list (`void visit(int Event::*field) const;`,
-`Event(int Event::*f);`: functions, which the first qualified prefix read as data
-members). What that reading misses, by construction:
+(`void (*hooks[sizeof(void *)])(int);` is an array of pointers, a data member).
+
+A parenthesised group is read ON THE SAFE SIDE. It is a function's parameter list only
+where one stands -- directly behind a declared name that stands behind a type (`void
+RESET(Event *other);`, `DEP_NODISCARD Result visit(Other Event::*f);`), or behind the
+class's own name with no type before it, its constructor's (`Event(Event *parent);`) --
+AND where nothing behind it says otherwise: another group (`(WINAPI *hook)(int)`,
+`(WINAPI *hooks)[4]`), an initializer (`= nullptr`; `= 0` too behind the class's own
+name: no constructor is pure), a type's word. Behind a name whose type only a macro of
+the project, or a macro's call, can spell (`const EV_ATOMIC_T *addr() const;`), it is
+one where its inside is a parameter list's or a function's own qualifier follows it.
+Anywhere else the group is what its inside reads as, and never a parameter list: a
+declarator led by a calling convention, a macro or an attribute (`void (__cdecl
+*hook)(int);`, `void (WINAPI *hook)(DWORD);`, `int (DEP_UNUSED *p);`, `decltype(x)
+(__cdecl Event::*pm)(int);`, `Event (DEP_UNUSED Event::*pm) = nullptr;`), a declared
+name in parentheses (`int (x);` -- and `int (max)(int a, int b);`, the function it
+is), or a group that is neither: a macro's arguments before the declaration
+(`dep_attr(8) int x;`), a bit-field's width (`unsigned bits : (4);`). What the reading
+cannot resolve is a data member's, refused -- never a function's. A group that a
+calling convention or `__attribute__` / `__declspec` leads is a declarator wherever it
+stands (`Event (__cdecl *next);`: no constructor). A type is its words, ONE name or
+`decltype(...)`, and a template-id counts for its name whatever its arguments hold
+(`std::vector<std::vector<int>>`).
+
+A pointer to member's operator is its class's NAME before the `*`: names joined by
+`::`, each with its template arguments to any depth, `template` before a name,
+`decltype(...)` for the first (`Event::*`, `A::B::*`, `::Event::*`, `T<int, long>::*`,
+`A<B<C<D<int>>>>::*`, `T::template rebind<int>::*`, `decltype(x)::*`), read by a scan
+that counts its brackets -- behind a calling convention or a macro too (`void (__cdecl
+Event::*pm)(int);`). A type's words before that name make the group a parameter list
+(`void visit(int Event::*field) const;`, `Event(int Event::*f);`), and a type's word
+begins no class's name (`void visit(int ::Event::*field) const;`). And `= 0` behind a
+parameter list is a pure-specifier -- rule 5, with the `virtual` keyword or without it
+--: a data member initialized with 0 that the reading took for a function is refused
+with it. What that reading misses, by construction:
 
   * a layout selected by `qb::debug` named WITHOUT its namespace (`debug` alone, inside
     `namespace qb`), or through a variable or a trait computed from it;
@@ -141,18 +168,35 @@ members). What that reading misses, by construction:
     `QB_TYPEDEF QB_ID_T id_type;`); and a carrying macro defined outside the scanned
     roots;
   * a function-like macro invoked at class scope with no `;` after it, which is read as
-    part of the declaration that follows; a member declared with a parenthesised
-    declarator-id (`int (x);`, `int (__cdecl x);`), read as a function; a pointer or a
-    reference to the class's OWN type declared in parentheses behind a macro, with
-    nothing after the group (`Event (DEP_UNUSED *next);`: spelled as the constructor
-    `Event(Event *parent);` is, and read as it); and a data member whose declarator
-    a macro from OUTSIDE the scanned roots produces directly behind its type with
-    nothing but a function's own qualifiers after it (`Flags DEP_FIELD(mask);`, `int
-    DEP_ATTR(8) DEP_FIELD(x);`): a name in capitals behind one type is read as a
-    function's own unless the scanned headers `#define` it or it carries the project's
-    prefix (`QB_`, `QBM_`, `QEV_`). The other way -- a false positive, one annotated
-    line --: a function named in capitals with a name behind its parameter list that is
-    none of a function's qualifiers (`void RESET() DEP_COLD;`) is read as a data member;
+    part of the declaration that follows; a declarator in parentheses SPELLED as a
+    function's parameter list is, where nothing around it tells the two apart -- a
+    pointer or a reference to the class's OWN type behind a macro, with nothing or a
+    brace behind the group (`Event (DEP_UNUSED *next);`: the constructor `Event(Event
+    *parent);`), and a pointer behind a macro, or a name in parentheses, where a macro
+    from OUTSIDE the scanned roots stands before the type, with nothing, a brace or a
+    comma behind the group (`DEP_NODISCARD Result (DEP_UNUSED *p);`, `DEP_NODISCARD
+    Result (x);`: the function `DEP_NODISCARD Result visit(Other *p);`) -- with a second
+    group or an initializer behind it, a calling convention in it, or a macro of the
+    project before the type, each is refused --; and a data member whose declarator a
+    macro produces directly behind its type -- one from OUTSIDE the scanned roots and
+    in capitals, with nothing but a function's own qualifiers after it (`Flags
+    DEP_FIELD(mask);`, `int DEP_ATTR(8) DEP_FIELD(x);`): a name in capitals behind one
+    type is read as a function's own unless the scanned headers `#define` it or it
+    carries the project's prefix (`QB_`, `QBM_`, `QEV_`); or one in lower case,
+    whatever follows it (`int dep_attr(8) x;`: the function `dep_attr`). The other way
+    -- a false positive, one annotated line --: a function named in capitals with a
+    name behind its parameter list that is none of a function's qualifiers (`void
+    RESET() DEP_COLD;`), or behind a return type written in capitals too (`DWORD
+    RESET();`); a function whose return type a macro of the project spells, or
+    a macro's call, and whose one parameter is a pointer or a reference to a type of
+    one name, or that type alone, with none of a function's qualifiers behind it
+    (`QB_HANDLE_T open(Peer *peer);`, `DEP_RESULT(int) open(Peer *peer);`, `QB_HANDLE_T
+    open(Peer);` -- `QB_HANDLE_T open(Peer *peer) const;` is read right); a function
+    defined under the conditional whose return type is written `struct S` or `enum E`
+    (rule 3 reads the line of its body as a type's definition); a macro invoked in
+    lower case as a declaration of its own (`dep_declare(int, x);`: as one in capitals
+    always was); and whatever stands in a declaration behind its sixty-fourth group
+    read so;
   * a directive spelled with a digraph or a trigraph (`%:ifndef NDEBUG`, `??=if`): it is
     read as code;
   * an alignment attribute written over several lines, its keyword on a line of its own
@@ -263,7 +307,19 @@ OPERATOR = re.compile(
 ACCESS = re.compile(r"^\s*(?:(?:public|private|protected)\s*:(?!:)\s*)+")
 NOT_A_MEMBER = ("using", "typedef", "friend", "static_assert", "template", "namespace", "concept", "requires")
 # What may stand before a parenthesis without making a function of the declaration.
-NO_CALL = r"\b(?:alignas|__attribute__|__declspec|decltype|__typeof__|typeof|noexcept|requires|sizeof)\s*\(\)"
+OPERAND_OF = ("alignas", "_Alignas", "__attribute__", "__declspec", "decltype", "__typeof__", "typeof", "noexcept",
+              "requires", "sizeof", "alignof", "_Alignof", "__alignof__")
+NO_CALL = r"\b(?:%s)\s*\(\)" % "|".join(OPERAND_OF)
+# What names a TYPE with an operand in parentheses: `decltype(x) (__cdecl *hook)(int);` declares behind a type.
+TYPE_OF = ("decltype", "__typeof__", "typeof")
+# A keyword whose parenthesis is neither an operand nor a declarator: `explicit(true)`, the handler of a
+# function-try-block (`catch (...)`, read as a declaration of its own behind the function's body).
+KEYWORD_GROUP = ("explicit", "catch")
+# The words of `NO_NAME` a constructor's declaration may begin with: behind any other -- `const Event (`, `struct
+# Event (`, `mutable Event (` -- the class's name is a TYPE, and what follows it a declarator.
+BEFORE_A_CONSTRUCTOR = frozenset(("explicit", "constexpr", "consteval", "inline", "friend"))
+# What follows a function's parameter list and no declarator of a data member (`follows()`).
+FUNCTION_ONLY = frozenset(("const", "volatile", "noexcept", "override", "final", "ARROW", "requires", "try", "throw"))
 MACRO_CALL = re.compile(r"\b([A-Z][A-Z0-9_]{2,})\s*\(\)")
 CAPITALS = re.compile(r"^[A-Z][A-Z0-9_]{2,}$")
 PROJECT_PREFIXES = ("QB_", "QBM_", "QEV_")  # a name in capitals that begins so is a macro of the project's, never a function
@@ -279,16 +335,22 @@ QUALIFIED = re.compile(r"[A-Za-z_]\w*(?:\s*<>)?(?:\s*::\s*[A-Za-z_]\w*(?:\s*<>)?
 # and its parenthesis -- a declarator's name, a bound, a bit-field's width, a comma -- makes that name a macro's.
 ENDS_A_FUNCTION = re.compile(
     r"\s*(?:(?:const\b|volatile\b|noexcept\b|override\b|final\b|&&?|\[\[\]\]|throw\s*\(\))\s*)*(?:$|;|\{\}|=|ARROW\b|requires\b|try\b)")
-# The class a pointer to member names before its `::*`: a qualified NAME and nothing else -- names joined by `::`, a
-# template-id among them (`Event::`, `A::B::`, `T<int, long>::`, `::Event::`), white space alone between them. A
-# parameter's type words stand BEFORE it (`int Event::*field`): the first prefix, `[\w:<>\s]*::`, took them for part of
-# the name, and a member function whose parameter is a pointer to member was read as a data member (review 17, d4).
-ANGLES = r"<(?:[^<>;{}]|<(?:[^<>;{}]|<[^<>;{}]*>)*>)*>"
-MEMBER_OF = rf"(?:::\s*)?(?:[A-Za-z_]\w*\s*(?:{ANGLES}\s*)?::\s*)+"
-MEMBER_OF_RE = re.compile(MEMBER_OF)
-# The pointer, reference and member-pointer operators a parenthesised declarator begins with, and their qualifiers.
-POINTER_OPS = re.compile(rf"(?:{MEMBER_OF})?[*&^]\s*(?:(?:[*&^]|const\b|volatile\b)\s*)*")
+# The pointer and reference operators a declarator begins with, and their qualifiers -- behind the class's name, for a
+# pointer to member (`member_of()`).
+POINTERS = re.compile(r"[*&^]\s*(?:(?:[*&^]|const\b|volatile\b)\s*)*")
 DECLARED_NAME = re.compile(r"[A-Za-z_]\w*(?:\s*::\s*~?[A-Za-z_]\w*)*\s*")
+# In a declaration whose earlier groups are collapsed: a call -- a macro's, `alignas`'s -- with its group, read (`()`)
+# or unresolved (`(?)`); and the call that IS a type.
+CALLED = re.compile(r"\b[A-Za-z_]\w*\s*\(\??\)")
+TYPE_CALLED = re.compile(r"\b(?:%s)\s*\(\)" % "|".join(TYPE_OF))
+# What stands before the pointer operator or the declared name of a parenthesised declarator and is NO type's name: a
+# calling convention, an attribute's keyword. A group that one of them leads is a declarator wherever it stands
+# (`Event (__cdecl *next);` is no constructor: no parameter's type begins so).
+NO_TYPE = frozenset(("__cdecl __stdcall __fastcall __thiscall __vectorcall __clrcall __regcall __pascal _cdecl _stdcall "
+                     "_fastcall _thiscall _vectorcall __attribute__ __declspec").split())
+# How many parenthesised groups of ONE declaration are read against what stands before them: past it a group is
+# unresolved -- the safe side --, and a line of any length is read in a time proportional to it.
+GROUPS_READ = 64
 
 
 def spaces(text: str) -> str:
@@ -360,6 +422,110 @@ def blank(text: str, open_lines: set[int] | None = None) -> str:
     return "".join(out)
 
 
+def closing(text: str, i: int) -> int:
+    """The index BEHIND the bracket that closes the one at `text[i]` -- `(`, `[` or `{` --, or -1 when none does."""
+    depth = 0
+    for j in range(i, len(text)):
+        if text[j] in "([{":
+            depth += 1
+        elif text[j] in ")]}":
+            depth -= 1
+            if depth == 0:
+                return j + 1
+    return -1
+
+
+def angles(text: str, i: int) -> int:
+    """The index BEHIND the `>` that closes the template arguments opened at `text[i]`, a `<`, or -1 when the text
+    ends first: the brackets are COUNTED, to any depth (the pattern this replaces stopped at three: review 18, m2), a
+    parenthesis, a bracket or a brace is skipped whole -- `T<(a > b)>`, `T<decltype(f())>`, `T<void(int)>` --, and
+    `<<`, `<=`, `>=` are operators, no brackets (`T<1 << 4>`)."""
+    depth, n = 1, len(text)
+    i += 1
+    while i < n:
+        ch = text[i]
+        if ch in "([{":
+            i = closing(text, i)
+            if i < 0:
+                return -1
+            continue
+        if ch in ")]}":
+            return -1
+        if text.startswith(("<=>", "<<=", ">>="), i):
+            i += 3
+            continue
+        if text.startswith(("<<", "<=", ">="), i):
+            i += 2
+            continue
+        if ch == "<":
+            depth += 1
+        elif ch == ">":
+            depth -= 1
+            if depth == 0:
+                return i + 1
+        i += 1
+    return -1
+
+
+def blanks(text: str, i: int) -> int:
+    """The index of the first character of `text` from `i` on that is no white space."""
+    while i < len(text) and text[i].isspace():
+        i += 1
+    return i
+
+
+def member_of(text: str, i: int = 0) -> int:
+    """Where the `*` of a pointer to member's operator stands when the operator's CLASS is named from `text[i]` on:
+    names joined by `::`, each with its template arguments (`angles()`), `template` before a name behind a `::`, a
+    leading `::`, a `decltype(...)` for the first -- `Event::*`, `A::B::*`, `::Event::*`, `T<int, long>::*`,
+    `A<B<C<D<int>>>>::*`, `T::template rebind<int>::*`, `decltype(x)::*`. -1 when no such operator begins there; -2
+    when template arguments opened there never close: what follows cannot be read. A type's WORD begins no class's
+    name: `int ::Event::*field` is a parameter of type `int`, where the pattern this replaces read the class
+    `int::Event` and a data member (review 18, d1)."""
+    n = len(text)
+    j = blanks(text, i)
+    if text.startswith("::", j):
+        j = blanks(text, j + 2)
+    first = True
+    while True:
+        name = IDENT.match(text, j)
+        if name and name.group() == "template" and not first:
+            name = IDENT.match(text, blanks(text, name.end()))
+        if not name:
+            return -1
+        if first and name.group() in TYPE_OF:
+            j = blanks(text, name.end())
+            if j >= n or text[j] != "(":
+                return -1
+            j = closing(text, j)
+            if j < 0:
+                return -1
+        elif name.group() in TYPE_WORDS or name.group() in NO_NAME:
+            return -1
+        else:
+            j = blanks(text, name.end())
+            if j < n and text[j] == "<":
+                j = angles(text, j)
+                if j < 0:
+                    return -2
+        j = blanks(text, j)
+        if not text.startswith("::", j):
+            return -1
+        j = blanks(text, j + 2)
+        first = False
+        if j < n and text[j] == "*":
+            return j
+
+
+def pointer_ops(text: str, i: int = 0) -> int:
+    """The index BEHIND the pointer operators a declarator begins with at `text[i]` -- `*`, `&`, `^`, or a pointer to
+    member's `Class::*` (`member_of()`), then more of them and their qualifiers --, or -1 when none begins there."""
+    j = blanks(text, i)
+    star = member_of(text, j)
+    ops = POINTERS.match(text, star if star >= 0 else j)
+    return ops.end() if ops else -1
+
+
 def declares_a_function(inner: str) -> bool:
     """Whether the inside of a parenthesised declarator -- `*get()` of `void (*get())(int);` -- declares a FUNCTION:
     a parenthesis stands DIRECTLY behind the declared name, which may itself lie in a group of its own (`*(*get())(int)`:
@@ -367,8 +533,8 @@ def declares_a_function(inner: str) -> bool:
     in an array's bound -- `*hooks[sizeof(void *)]`, `*hooks[std::size(names)]`, `*hooks[COUNT_OF(x)]` are arrays of
     pointers, data members (the round-16 reading took any `name(` in the group for a parameter list) -- or behind a
     group that holds a pointer (`*(*fn)(int)`: a pointer to function)."""
-    ops = POINTER_OPS.match(inner)
-    rest = inner[ops.end():] if ops else inner.lstrip()
+    ops = pointer_ops(inner)
+    rest = inner[ops:] if ops >= 0 else inner.lstrip()
     if rest.startswith("("):
         depth = 0
         for k, ch in enumerate(rest):
@@ -380,106 +546,197 @@ def declares_a_function(inner: str) -> bool:
     return bool(name) and rest[name.end():].startswith("(")
 
 
-def led_declarator(inner: str) -> str:
-    """The inside of a parenthesised group from its pointer operator on, when NAMES ALONE stand before that operator --
-    a calling convention, a macro, an attribute with the parenthesis of its own: `__cdecl *hook` gives `*hook`, `WINAPI
-    *hooks[4]` gives `*hooks[4]`, `__attribute__((cdecl)) *hook` gives `*hook`, and a pointer to member's operator from
-    its class's qualified name on, `__cdecl Event::*pm` gives `Event::*pm` -- and a declared name or a group stands
-    behind it; "" for anything else. A parameter list begins with a type's words (`int *p`, `const Event &e`, `int
-    Event::*field`) or its qualified name (`std::string *s`), holds a comma or a default argument, or names nothing
-    behind its operator (`Event *`). `Event *p` and `Other Event::*f` are read as led by a name too: what stands AROUND
-    the group tells a parameter of a constructor from a declarator (`stands_behind_a_type()`)."""
-    i, n, led = 0, len(inner), False
-    while i < n:
-        if inner[i].isspace():
-            i += 1
-            continue
-        if inner[i] in "*&^":
+def read_group(inner: str) -> tuple[str, str, bool]:
+    """What the inside of a parenthesised group is, read from its beginning -- (kind, text, certain):
+
+      "pointer"  it begins with a pointer operator (`*fn`, `&ref`, `Event::*pm`): a declarator;
+      "led"      NAMES ALONE stand before its pointer operator -- a calling convention, a macro, an attribute with the
+                 parenthesis of its own -- and a declared name or a group stands behind that operator, with no comma
+                 and no default argument after it: `__cdecl *hook`, `WINAPI *hooks[4]`, `__attribute__((cdecl))
+                 *hook`, `__cdecl Event::*pm` -- and `Other *p`, `Other Event::*f`, which a parameter list is written
+                 as too: what stands AROUND the group tells the two apart (`flatten()`). `text`: the group from its
+                 operator on;
+      "name"     names alone, the last one plain: a declarator's own name in parentheses (`x`, `__cdecl x`) -- and
+                 `Tag`, `value_type v`, a parameter list's too. `text`: the names;
+      "unread"   template arguments open in it and never close: nothing of it can be told;
+      "other"    anything else -- what a parameter list, a macro's arguments or an operand are made of: it begins with
+                 a type's word or a qualified name (`int *p`, `const Event &e`, `int Event::*field`, `std::string
+                 *s`, `decltype(x) *p`), holds a comma or a default argument behind its operator, names nothing behind
+                 it (`Event *`), or is empty.
+
+    `certain`: one of the leading names is no type's (`NO_TYPE`) -- a declarator, wherever the group stands."""
+    i, n, names, plain, certain = 0, len(inner), [], False, False
+    while True:
+        i = blanks(inner, i)
+        if i >= n or inner[i] in "*&^":
             break
-        member = MEMBER_OF_RE.match(inner, i)
-        if member and inner.startswith("*", member.end()):
-            break  # `Event::*`, `A::B::*`, `T<int, long>::*`: a pointer to member's operator, behind its leading names
+        star = member_of(inner, i)
+        if star == -2:
+            return "unread", "", False
+        if star >= 0:
+            break  # `Event::*`, `T<int, long>::*`: a pointer to member's operator, behind its leading names or none
         name = IDENT.match(inner, i)
-        if not name or name.group() in TYPE_WORDS or name.group() in NO_NAME:
-            return ""
-        i, led = name.end(), True
-        k = i
-        while k < n and inner[k].isspace():
-            k += 1
+        if not name or name.group() in TYPE_WORDS or name.group() in NO_NAME or name.group() in TYPE_OF:
+            return "other", "", False
+        k = blanks(inner, name.end())
         if inner.startswith("::", k) or inner.startswith("<", k):
-            return ""  # a qualified name or a template-id: a type, a parameter's
-        if k < n and inner[k] == "(":  # the parenthesis a leading name takes: `__attribute__((cdecl))`, `__declspec(x)`
-            depth = 0
-            for j in range(k, n):
-                depth += (inner[j] == "(") - (inner[j] == ")")
-                if depth == 0:
-                    break
-            if depth:
-                return ""
-            i = j + 1
-    if not led or i >= n:
-        return ""
+            return "other", "", False  # a qualified name or a template-id that is no class of a `::*`: a type
+        names.append(name.group())
+        plain, certain = True, certain or name.group() in NO_TYPE
+        i = name.end()
+        if k < n and inner[k] == "(":  # the parenthesis a leading name takes: `__attribute__((cdecl))`, `DEP_ATTR(8)`
+            i, plain = closing(inner, k), False
+            if i < 0:
+                return "other", "", False
+    if i >= n:
+        return ("name", " ".join(names), certain) if plain else ("other", "", False)
+    if not names:
+        return "pointer", inner, False
     part = inner[i:]
-    ops = POINTER_OPS.match(part)
-    if not ops or not re.match(r"[A-Za-z_(]", part[ops.end():]):
-        return ""
+    ops = pointer_ops(part)
+    if ops < 0 or not re.match(r"[A-Za-z_(]", part[ops:]):
+        return "other", "", False
     depth = 0
-    for ch in part[ops.end():]:  # behind the operator: a template-id's comma before it (`T<int, long>::*`) is none
+    for ch in part[ops:]:  # behind the operator: a template-id's comma before it (`T<int, long>::*`) is none
         depth += (ch in "([{") - (ch in ")]}")
         if depth == 0 and ch in ",=":
-            return ""
-    return part
+            return "other", "", False
+    return "led", part, certain
 
 
-def stands_behind_a_type(before: str, after: str, own: str, macros: frozenset[str]) -> bool:
-    """Whether a parenthesised group stands where a DECLARATOR does and a parameter list cannot: directly behind the
-    declaration's type -- `void (`, `unsigned long (`, `DWORD (`, `const char *(` -- or behind the comma of an earlier
-    declarator, AND before another group (`(WINAPI *hook)(int)`, `(WINAPI *hooks)[4]`) or the declaration's end, its
-    initializer or its next declarator. `before`: the declaration up to the group, its earlier groups collapsed;
-    `after`: what follows the group. A parameter list stands behind a NAME -- `void RESET(Event *other)`, `bool
-    equal(Event const *other)` -- or behind the class's own name, as its constructor's: `Event(Event *parent);` is one,
-    `Event (WINAPI *make)(int);` -- another group behind it -- a pointer to a function that returns an Event."""
-    tail = after.lstrip()
-    another_group = tail[:1] in ("(", "[")
-    if not (another_group or tail == "" or tail[:1] in ("=", ",", ";")):
-        return False
-    head = before.rstrip()
-    if head.endswith(","):
-        return True
-    # `alignas(8)`, a macro's call between the type and the group (`int DEP_ATTR(8) (WINAPI *p)(int);`): no part of the type
-    head = re.sub(r"\b[A-Za-z_]\w*\s*\(\)", " ", head).rstrip()
-    if not re.search(r"[\w>*&]$", head):
-        return False
-    while True:
-        plain = re.sub(r"<[^<>]*>", "<>", head)
-        if plain == head:
-            break
-        head = plain
-    words, named = 0, []
-    for token in QUALIFIED.findall(head):
-        if token in NO_NAME or token in macros or token.startswith(PROJECT_PREFIXES):
+def without_template_arguments(text: str) -> tuple[str, bool]:
+    """`text` less every pair of template brackets and what stands between them, to any depth and in one pass --
+    `std::vector<std::vector<int>>` gives `std::vector`: the reduction this replaces left `<>` behind, which its next
+    pass could not cross (review 18, m2) --, and whether a `<` is left that nothing closes: what follows it stands
+    INSIDE template arguments. `<<`, `<=` and `>=` are operators."""
+    out: list[str] = []
+    opened: list[int] = []
+    i, n = 0, len(text)
+    while i < n:
+        if text.startswith(("<<", "<=", ">="), i):
+            width = 3 if text.startswith(("<=>", "<<=", ">>="), i) else 2
+            out.append(text[i:i + width])
+            i += width
             continue
-        if token in TYPE_WORDS:
+        if text[i] == "<":
+            opened.append(len(out))
+            out.append("<")
+        elif text[i] == ">" and opened:
+            del out[opened.pop():]
+        else:
+            out.append(text[i])
+        i += 1
+    return "".join(out), bool(opened)
+
+
+def stands(before: str, own: str, macros: frozenset[str]) -> tuple[str, bool, str]:
+    """Where a parenthesised group of a declaration AT CLASS SCOPE stands, from what is written before it (`before`:
+    the declaration up to the group, its earlier groups collapsed) -- (where, constructor, the name it stands behind):
+
+      "parameters"  where a function's PARAMETER LIST stands: directly behind a declared name that stands behind a
+                    type -- `void visit (`, `unsigned long RESET (`, `Result *make (`, `DEP_NODISCARD Result visit (`
+                    --, behind the class's own name with no type before it (its constructor's: `constructor` is
+                    True), behind `~name`, or in an operator's or a conversion function's declaration;
+      "behind"      behind a name before which no type stands for sure -- a macro of the project or a macro's call,
+                    which may spell one or an attribute (`const EV_ATOMIC_T *wake_pending_addr (`, `QB_API make (`,
+                    `DEP_RESULT(int) get (`), or a word no constructor begins with (`const Event (`): a parameter
+                    list where the group's INSIDE is one, no evidence against a declarator;
+      "macro"       directly behind a name the scanned headers `#define`, or one of the project's prefix: a macro's
+                    arguments (`calls()` reads them);
+      "template"    inside template arguments that are still open (`std::function<void (`): no part of this
+                    declaration's declarator;
+      "none"        anywhere else -- behind the declaration's type and no name (`void (`, `const char *(`, `DWORD (`,
+                    `std::vector<std::vector<int>> (`, `decltype(x) (`, `struct Foo (`), behind the comma of an
+                    earlier declarator, behind a bit-field's colon, behind a macro's call (`int DEP_ATTR(8) (`), at
+                    the declaration's beginning: NO function's parameter list stands there.
+
+    A type is its words, ONE name or `decltype(...)`; a macro's call and `alignas(...)` are no part of it; a
+    template-id counts for its name, whatever its arguments hold."""
+    head = re.sub(r"(?:\s*\[\[\]\])+\s*$", "", before.rstrip())  # an attribute behind the declared name
+    if re.search(r"\boperator_?\b", head):
+        return "parameters", False, ""
+    head, inside = without_template_arguments(head)
+    if inside:
+        return "template", False, ""
+    head, called = CALLED.subn(" ", TYPE_CALLED.sub(" decltype_ ", head))
+    head = head.rstrip()
+    tokens = list(QUALIFIED.finditer(head))
+    if not tokens or tokens[-1].end() != len(head) or re.search(r"(?<!:):(?!:)", head):
+        return "none", False, ""
+    last = tokens[-1].group()
+    if head[:tokens[-1].start()].rstrip().endswith("~"):
+        return "parameters", False, last
+    if last in macros or last.startswith(PROJECT_PREFIXES):
+        return "macro", False, last
+    words, named, typed, spelled = 0, [], False, called > 0
+    for token in (found.group() for found in tokens):
+        if token in NO_NAME:
+            typed = typed or token not in BEFORE_A_CONSTRUCTOR
+        elif token in macros or token.startswith(PROJECT_PREFIXES):
+            spelled = True
+        elif token in TYPE_WORDS or token == "decltype_":
             words += 1
         else:
             named.append(token)
-    if not ((words > 0 and not named) or (words == 0 and len(named) == 1)):
-        return False  # a type AND a name stand before the group: a function's parameter list
-    return another_group or not (own and named and named[0] == own)
+    if not named or named[-1] != last:
+        return "none", False, ""  # the group stands behind the type's own words
+    if words or len(named) > 1:
+        return "parameters", False, last
+    if own and last == own and not typed:
+        return "parameters", True, last
+    return ("behind", False, last) if typed or spelled else ("none", False, "")
+
+
+def follows(after: str, constructor: bool) -> str:
+    """What the text behind a parenthesised group says of it:
+
+      "refuses"   it is NO function's parameter list: another group follows -- `(WINAPI *hook)(int)`, `(WINAPI
+                  *hooks)[4]`; an attribute's `[[` is none --, a type's word (`dep_attr(8) int x;`), or an initializer:
+                  `= nullptr`, and `= 0` behind what would be a constructor's (no constructor is pure; `= 0`, `=
+                  default` and `= delete` end a function's declaration);
+      "function"  only a function's parameter list is followed so: `const`, `volatile`, `noexcept`, `override`,
+                  `final`, a reference qualifier, a trailing return type, `requires`, `try`, `throw`;
+      ""          nothing either way: the declaration's end, a body or a brace-initializer, a comma, a name."""
+    tail = after.lstrip()
+    if tail[:1] == "(" or (tail[:1] == "[" and tail[:2] != "[["):
+        return "refuses"
+    word = IDENT.match(tail)
+    if word and word.group() in FUNCTION_ONLY or tail[:1] == "&":
+        return "function"
+    if word and (word.group() in TYPE_WORDS or word.group() in NO_NAME):
+        return "refuses"  # a type's word behind the group: the group was a macro's, before the declaration's type
+    init = re.match(r"=(?!=)\s*(\w*)", tail)
+    if init and init.group(1) not in (("default", "delete") if constructor else ("default", "delete", "0")):
+        return "refuses"
+    return ""
 
 
 def flatten(text: str, own: str | None = None, macros: frozenset[str] = frozenset()) -> str:
-    """A declaration with its groups collapsed: `()` -- `(*)` for a declarator, `(*name)` --, `[]` -- `[[]]` for an
-    attribute, which is no array's bound --, `{}` and `<>`; an operator's name made `operator_`. With `own` -- the
-    name of the class whose scope the declaration stands at, "" for none known: a declaration AT CLASS SCOPE -- a
-    group that begins with a name before its pointer operator is a declarator too where it stands behind the
-    declaration's type: `void (__cdecl *hook)(int);`, `void (WINAPI *hook)(DWORD);`, `int (DEP_UNUSED *p);` (the
-    round-17 reading took a group for a declarator only when it BEGAN with `*`, `&`, `^` or a qualified name before
-    one, and read those three as functions)."""
+    """A declaration with its groups collapsed: `()`, `[]` -- `[[]]` for an attribute, which is no array's bound --,
+    `{}` and `<>`; an operator's name made `operator_`. A parenthesised group that begins with a pointer operator is a
+    declarator, `(*)` -- and ` returns_declarator_ () ` where it declares a function that returns one (`void
+    (*get())(int);`).
+
+    With `own` -- the name of the class whose scope the declaration stands at, "" for none known: a declaration AT
+    CLASS SCOPE -- every other group before the declaration's `=` is read ON THE SAFE SIDE (round 20; review 18, m2):
+    it is a parameter list, `()`, only where a function's parameter list stands (`stands()`: behind a declared name
+    that stands behind a type, or behind the class's own name) AND nothing behind it says otherwise (`follows()`).
+    Anywhere else it is what its inside reads as (`read_group()`): a declarator led by a calling convention or a
+    macro, `(*)` -- `void (__cdecl *hook)(int);`, `int (DEP_UNUSED *p);`, `DEP_NODISCARD Result (__cdecl
+    Event::*pm)(int);`, `Event (DEP_UNUSED Event::*pm) = nullptr;` --; a declarator's own name in parentheses, written
+    without them -- `int (x);` reads `int x`, `int (max)(int a, int b);` reads `int max ()` --; or a group that is
+    neither, `(?)`: a macro's arguments before the declaration (`DEP_ATTR(8) int x;`), a bit-field's width (`unsigned
+    bits : (4);`), a group inside template arguments, one whose own template arguments never close. `(*)` and `(?)`
+    make no function of a declaration: what the reader cannot resolve is a data member's, never a function's. Rounds
+    18 and 19 asked the other way -- a declarator only where the reader could PROVE one -- and every type it did not
+    know (`decltype(x)`, a template-id inside a template-id, a macro before the type) made a function of a pointer to
+    member."""
     t = OPERATOR.sub(" operator_ ", text).replace("->", " ARROW ")
     out: list[str] = []
     i, n = 0, len(t)
     pairs = {"(": ")", "[": "]", "{": "}"}
+    function = initializer = False  # a parameter list was read; the declaration's `=` was passed
+    read = 0  # the groups read against what stands before them: GROUPS_READ at most
     while i < n:
         c = t[i]
         if c in pairs:
@@ -491,43 +748,80 @@ def flatten(text: str, own: str | None = None, macros: frozenset[str] = frozense
                     depth -= 1
                 j += 1
             inner = t[i + 1:j - 1].strip()
-            if c == "(" and re.match(rf"(?:{MEMBER_OF})?[*&^]", inner):
-                # `(*fn)` declares a pointer, `(Event::*pm)` a pointer to member -- the class's qualified name and
-                # nothing before it: `(int Event::*field)` is a parameter list --; `(*get())` -- a parameter list
-                # directly behind the declared name -- declares a function that returns one (`void (*get())(int);`):
-                # its own `()` is kept for the reader of the declaration
-                out.append(" returns_declarator_ () " if declares_a_function(inner) else "(*)")
-            elif c == "(" and own is not None and led_declarator(inner) and stands_behind_a_type("".join(out), t[j:], own, macros):
-                # `(__cdecl *hook)`, `(WINAPI *hook)`, `(DEP_UNUSED *p)` behind the declaration's type: a declarator
-                # whose pointer operator a calling convention or a macro precedes -- and `(__cdecl *get())` a function
-                out.append(" returns_declarator_ () " if declares_a_function(led_declarator(inner)) else "(*)")
+            if c == "(":
+                near = "".join(out[-48:]).rstrip()
+                word = re.search(r"[A-Za-z_]\w*$", near)
+                keyword = bool(word) and (word.group() in OPERAND_OF or word.group() in KEYWORD_GROUP)
+                kind, part, certain = ("operand", "", False) if keyword else read_group(inner)
+                if kind == "pointer":
+                    # `(*fn)` declares a pointer, `(Event::*pm)` a pointer to member; `(*get())` -- a parameter list
+                    # directly behind the declared name -- a function that returns one: its own `()` is kept
+                    returns = declares_a_function(inner)
+                    out.append(" returns_declarator_ () " if returns else "(*)")
+                    function = function or returns
+                elif kind == "operand" or own is None or function or initializer or near.endswith("(*)"):
+                    # an operand (`alignas(8)`, `decltype(*p)`) or a keyword's group, a group outside class scope, one
+                    # behind the declaration's parameter list or its `=`, or the suffix of a declarator (`(*fn)(int)`)
+                    out.append("()")
+                else:
+                    read += 1
+                    where, constructor, name = "template", False, ""  # past GROUPS_READ: unresolved
+                    if read <= GROUPS_READ:
+                        where, constructor, name = stands("".join(out), own, macros)
+                    behind = follows(t[j:j + 24], constructor)
+                    # a parameter list: where one stands and nothing behind the group refuses it -- or, behind a name
+                    # whose type a macro may spell, where the group's inside is one or a function's qualifier follows
+                    parameters = behind != "refuses" and not certain and (
+                        where == "parameters" or (where == "behind" and (kind == "other" or behind == "function")))
+                    if kind == "unread" or where == "template":
+                        out.append("(?)")
+                    elif kind == "led" and not parameters:
+                        returns = declares_a_function(part)
+                        out.append(" returns_declarator_ () " if returns else "(*)")
+                        function = function or returns
+                    elif kind == "name" and not parameters and (behind == "refuses" if where == "macro" else
+                                                                not re.match(r"\s*[A-Za-z_]", t[j:j + 24])):
+                        # a declarator's own name in parentheses, written without them: `int (x);`, `int (__cdecl
+                        # f)(int);` -- behind a macro's name only where the group is refused (`QB_HANDLE_T (max)(int);`)
+                        out.append(" %s " % part)
+                    elif parameters or where == "macro":
+                        out.append("()")
+                        # a name in capitals may be a macro's, whose call makes no function (`calls()` tells)
+                        function = parameters and (name == own or not CAPITALS.match(name))
+                    else:
+                        out.append("(?)")
             elif c == "[" and inner.startswith("[") and inner.endswith("]"):
                 out.append("[[]]")  # an attribute: what may follow a function's parameter list, where a bound may not
             else:
                 out.append(c + pairs[c])
             i = j
         else:
+            if c == "=" and (out[-1][-1:] if out else "") not in ("=", "!", "<", ">") and t[i + 1:i + 2] != "=":
+                initializer = True
             out.append(c)
             i += 1
     t = "".join(out)
-    # Template brackets: a `<` that follows a name, `template` or another closing bracket.
+    # Template brackets: a `<` that follows a name, `template` or another closing bracket, with the `>` that closes it,
+    # every bracket between the two counted. The pairs are found in ONE pass: the scan this replaces began again at
+    # each bracket that nothing closes, and read a line of n of them in n * n steps (round 20).
+    closes: dict[int, int] = {}
+    opened: list[int] = []
+    for k, c in enumerate(t):
+        if c == "<":
+            opened.append(k)
+        elif c == ">" and opened:
+            closes[opened.pop()] = k
     out = []
-    i, n = 0, len(t)
+    i, n, last = 0, len(t), ""  # `last`: the last character read that is no white space
     while i < n:
         c = t[i]
-        if c == "<" and re.search(r"(?:[\w>]|\btemplate)\s*$", t[:i]):
-            depth, j = 1, i + 1
-            while j < n and depth:
-                if t[j] == "<":
-                    depth += 1
-                elif t[j] == ">":
-                    depth -= 1
-                j += 1
-            if depth == 0:
-                out.append("<>")
-                i = j
-                continue
+        if c == "<" and i in closes and (last in (">", "_") or last.isalnum()):
+            out.append("<>")
+            i, last = closes[i] + 1, ">"
+            continue
         out.append(c)
+        if not c.isspace():
+            last = c
         i += 1
     return "".join(out)
 
@@ -573,7 +867,9 @@ def calls(flat: str, own: str = "", macros: frozenset[str] = frozenset()) -> str
     `decltype` and their like, a declarator -- `(*fn)(int)`, `(*table)[4]` --, and a macro's arguments: a name in
     capitals before a parenthesis, unless it stands where a function's own name does (`names_a_function()`: the first
     version read `void RESET();` as a data member)."""
-    flat = re.sub(NO_CALL, " ", re.sub(r"\(\*\)(?:\s*(?:\(\)|\[\]))*", " declarator_ ", flat))
+    flat = re.sub(r"\(\*\)(?:\s*(?:\(\)|\[\]))*", " declarator_ ", flat)
+    flat = TYPE_CALLED.sub(" decltype_ ", flat)  # a type, before a name in capitals too: `decltype(x) RESET();`
+    flat = re.sub(NO_CALL, " ", flat).replace("(?)", " ")
     out: list[str] = []
     last = 0
     for m in MACRO_CALL.finditer(flat):
@@ -587,8 +883,13 @@ def calls(flat: str, own: str = "", macros: frozenset[str] = frozenset()) -> str
 
 
 def class_name(head: str) -> str:
-    """The name a class head declares: its last name before the base clause, `final` aside."""
-    names = [name for name in IDENT.findall(re.split(r"(?<!:):(?!:)", flatten(head), maxsplit=1)[0]) if name != "final"]
+    """The name a class head declares: its last name before the base clause, `final` aside -- read from the head's own
+    keyword on: behind an access specifier (`public: struct Inner {`) the first reading split at that specifier's colon,
+    named the class `public`, and no constructor of such a class was its own (round 20)."""
+    flat = flatten(head)
+    key = re.search(r"\b(?:class|struct|union)\b", flat)  # what stands before it is no part of the head: `public:`
+    names = IDENT.findall(re.split(r"(?<!:):(?!:)", flat[key.start():] if key else flat, maxsplit=1)[0])
+    names = [name for name in names if name != "final"]
     return names[-1] if names else ""
 
 
@@ -607,7 +908,11 @@ def classify_member(text: str, own: str = "", macros: frozenset[str] = frozenset
         return "other"  # a static member: no part of an object
     function = "operator" in IDENT.findall(head) or "operator_" in head or "()" in calls(head, own, macros)
     if function:
-        if re.search(r"\bvirtual\b", head) or re.search(r"\(\)[\w\s&]*\b(?:override|final)\b", flat):
+        # `= 0` behind a parameter list is a pure-specifier, and only a virtual function has one -- with the keyword or
+        # without it (an overrider's): the same slot of the vtable. And what the reader took for a parameter list
+        # where a data member was initialized with 0 (`DEP_NODISCARD Result (DEP_UNUSED *p) = 0;`) is refused with it.
+        if (re.search(r"\bvirtual\b", head) or re.search(r"\(\)[\w\s&]*\b(?:override|final)\b", flat)
+                or re.fullmatch(r"\s*0\s*", flat[len(head) + 1:])):
             return "virtual"
         return "function"
     first = names[0]
@@ -615,9 +920,12 @@ def classify_member(text: str, own: str = "", macros: frozenset[str] = frozenset
         if "{}" in flat:
             return "data" if IDENT.search(flat.split("{}", 1)[1]) else "other"  # `struct S {...} s;` declares s
         rest = flat[len(first):]
-        if first == "enum":
-            rest = re.sub(r"^\s*(?:class|struct)\b", "", rest).split(":", 1)[0]
-        return "data" if len(re.findall(r"[A-Za-z_]\w*(?:\s*::\s*[A-Za-z_]\w*)*", rest)) >= 2 else "other"
+        if first == "enum":  # an enumeration's underlying type stands behind ONE colon: `enum ns::Color c;` has none
+            rest = re.split(r"(?<!:):(?!:)", re.sub(r"^\s*(?:class|struct)\b", "", rest), maxsplit=1)[0]
+        # behind the elaborated type, a second name or a declarator in parentheses declares: `struct S s;`, `struct tm
+        # (*clock_fn)(void);`, `enum Color (*pick)(int);` -- a forward declaration has neither (review 18, d3)
+        named = re.findall(r"[A-Za-z_]\w*(?:\s*::\s*[A-Za-z_]\w*)*", rest)
+        return "data" if "(*)" in rest or len(named) >= 2 else "other"
     return "data"
 
 
