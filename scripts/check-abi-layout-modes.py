@@ -783,8 +783,9 @@ def lay_out(compiler: str, flags: list[str], tu: str, ownership: Ownership, jobs
         for mode, r in failed.items():
             # A line of the headers cited, or none of a probe: the probes are not to blame. A line of the prelude is
             # a probe's instantiation, which the probe's own line is cited for too.
-            cited = {int(n) for line in r.stderr.splitlines() if not line.startswith("In file included from ")
-                     for n in STDIN_LINE_RE.findall(line)}  # an error's place, not the include stack above it
+            cited = {int(n) for line in ANSI_RE.sub("", r.stderr).splitlines()  # -fcolor-diagnostics, a build's
+                     if not line.startswith("In file included from ")  # an error's place, not the stack above it
+                     for n in STDIN_LINE_RE.findall(line)}
             probed = {n - first_probe_line for n in cited if n >= first_probe_line}
             if attempt == PROBE_ATTEMPTS or not probed or any(n <= len(header_lines) for n in cited):
                 raise Failure("the %s mode does not compile %s with its probes (exit status %d):\n%s"
