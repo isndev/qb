@@ -384,7 +384,9 @@ def holds(text: str, key: str) -> bool:
 # A layout's member line: its offset (`20:0-3` for a bit-field), then two spaces of indentation a level.
 FIELD_RE = re.compile(r"^\s*\d+(?::\d+-\d+)? \|(?P<indent> +)(?P<text>\S.*)$")
 NOT_A_MEMBER_RE = re.compile(r" \((?:primary |virtual )?base\)(?: \(empty\))?$|^\([^()]* pointer\)$")
-UNSPELLABLE_RE = re.compile(r"\((?:lambda|unnamed|anonymous) at ")
+# clang 22 names a record without a name, inside another one's name, by its kind alone: `(unnamed struct)`.
+UNNAMED_KIND_RE = re.compile(r"\((?:unnamed|anonymous) (?:struct|union|class|enum)\)")
+UNSPELLABLE_RE = re.compile(r"\((?:lambda|unnamed|anonymous) at |" + UNNAMED_KIND_RE.pattern)
 CLOSURE_RE = re.compile(r"\(lambda at [^()]*\)$")
 RECORD_TYPE_RE = re.compile(r"^(?:struct|class|union|__interface) ")
 MEMBER_NAME_RE = re.compile(r"^(?P<type>.*\S) (?P<name>[A-Za-z_]\w*)$")
@@ -407,7 +409,7 @@ def spell(name: str) -> str | None:
 
 def _outside_arguments(text: str) -> str:
     """The text less its template argument lists and the places of unnamed records."""
-    text = PLACE_RE.sub("", text)
+    text = UNNAMED_KIND_RE.sub("", PLACE_RE.sub("", text))
     out, depth = [], 0
     for ch in text:
         if ch == "<":
@@ -455,7 +457,8 @@ def members(key: str, layout: str) -> tuple[list[tuple[str | None, str]], list[s
         bare = CV_RE.sub("", text)
         if RECORD_TYPE_RE.match(bare) and UNSPELLABLE_RE.search(bare) and not closure:
             # A member of an unnamed type: its own members are reached through it, an anonymous one's as the record's.
-            place = PLACE_RE.search(bare)
+            places = list(PLACE_RE.finditer(bare))
+            place = places[-1] if places else None  # the member's own type: the last place of its name
             rest = bare[place.end():].strip() if place else ""
             if place and (not rest or re.fullmatch(r"[A-Za-z_]\w*", rest)):
                 reach[depth + 1] = prefix + (rest + "." if rest else "")
@@ -1262,10 +1265,21 @@ TWINS = ["struct {ns}::calm_{t}", "struct {ns}::once_same_{t}<int>"]
 COUNTED = ["struct {other}::trait_{t}<struct {ns}::member_{t}>"]
 
 
+def control_key(key: str, found: Compared) -> str:
+    """The key under which this compiler names a planted record: clang 22 names an unnamed enumeration declared in a
+    member of unnamed type through `(unnamed struct)`, AppleClang 21 without it."""
+    if key not in found.findings and "(unnamed at <stdin>" in key:
+        head, sep, tail = key.rpartition("::(unnamed at <stdin>")
+        other = head + "::(unnamed struct)" + sep + tail
+        if other in found.findings:
+            return other
+    return key
+
+
 def check_control(found: Compared, fixture: str) -> list[str]:
     """What the control's compare got wrong (empty: it came out exactly)."""
     wrong: list[str] = []
-    expected = control_expected(fixture)
+    expected = {control_key(k, found): v for k, v in control_expected(fixture).items()}
     for key, (plant, why, modes, holders) in sorted(expected.items()):
         finding = found.findings.get(key)
         if finding is None:
