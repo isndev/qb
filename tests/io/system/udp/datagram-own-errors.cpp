@@ -4399,14 +4399,15 @@ TEST(UdpDatagramOwnErrors, AnAfUnixObjectNeverWaitsForAThirdSocketAsItDoesForIts
 }
 
 // A datagram named to a peer that RESTARTED -- the socket the object is connected to closed, another bound at its path,
-// its queue full -- is dropped, never waited for. What the object is connected to is a socket, and its name designates
-// another one now: the datagram decided for "the peer" goes to that socket itself, unnamed, which answers that it is
-// gone (ECONNREFUSED: dropped, and the object is connected to nothing from there). Sent again by its name and kept on
-// that name's refusal, it was waited for on a socket the system reports writable -- a peer that is gone is no reason to
-// wait --: a write at every pass, for ever (review 6, m1: red at round 7c; mutants U50, the second send named, and
-// U72, that send's own refusal kept). From there the socket sends by name alone: dropped while that queue is full,
-// delivered once it has room.
-TEST(UdpDatagramOwnErrors, ADatagramNamedToAPeerThatRestartedIsDroppedNeverWaitedFor) {
+// its queue full -- ends the object, never waited for (review X-SEAMS-E, m4; the pilot's seventh-pass decision). What
+// the object is connected to is a socket, and its name designates another one now: a new socket bound at the path is
+// not the peer. The datagram named to the peer goes to that socket itself, unnamed -- the object's socket was adopted
+// connected to that name, which `udp::socket` knows --; it answers that it is gone (ECONNREFUSED), and the object ends
+// there, told. Sent by its name and kept on that name's refusal, it was waited for on a socket the system reports
+// writable: a write at every pass, for ever (review 6, m1: red at round 7c; mutants U50 and U72). The sixth pass dropped
+// it, and the socket sent by name from there: to the new socket -- a restarted server's client, its answers refused
+// (EPERM), never told.
+TEST(UdpDatagramOwnErrors, ADatagramNamedToAPeerThatRestartedEndsTheObjectNeverWaitedFor) {
     unix_path              peer_path{"restart-peer"};
     const qb::io::endpoint peer_at = peer_path.endpoint();
     auto                   first   = std::make_unique<qb::io::udp::socket>();
@@ -4434,39 +4435,17 @@ TEST(UdpDatagramOwnErrors, ADatagramNamedToAPeerThatRestartedIsDroppedNeverWaite
             << "the system no longer names the closed socket as the peer: the case's premise moved";
 
         ASSERT_NE(writer.publish_to(peer_at, "held", 4), nullptr);
-        const int ret   = writer.write();
-        const int error = qb::io::socket::get_last_errno();
-        EXPECT_EQ(ret, qb::io::ErrDatagramDropped) << "a datagram named to a peer that restarted was kept, error " << error;
-        EXPECT_EQ(error, ECONNREFUSED) << "the socket the object was connected to did not answer that it is gone";
-        EXPECT_EQ(writer.dropped_writes(), 1u);
-        ASSERT_EQ(writer.pendingWrite(), 0u) << "the datagram stayed at the head of the queue";
-
-        // Through the loop, named again, the queue at that name still full: dropped at once, no write to speak of.
-        ASSERT_NE(writer.publish_to(peer_at, "next", 4), nullptr);
         writer.start();
-        const std::size_t writes = writer.writes;
-        const auto        until  = steady::now() + 200ms;
-        while (steady::now() < until) {
-            qb::io::async::run(EVRUN_NOWAIT);
-            std::this_thread::sleep_for(1ms);
-        }
-        EXPECT_EQ(writer.pendingWrite(), 0u) << "a datagram named to a socket whose queue is full was kept";
-        EXPECT_LE(writer.writes - writes, 2u) << "the writer spun on a queue that is not its peer's";
-        EXPECT_EQ(writer.dropped_writes(), 2u);
-        EXPECT_EQ(writer.disconnected_events, 0u);
-
-        // The new socket reads one: the next datagram named to it is delivered.
-        char             octet = 0;
-        qb::io::endpoint from;
-        ASSERT_EQ(second.read(&octet, 1, from), 1) << "the new socket read none of what filled its queue";
-        ASSERT_NE(writer.publish_to(peer_at, "last", 4), nullptr);
         writer.ready_to_write();
-        EXPECT_TRUE(pump_until([&] { return writer.pendingWrite() == 0u || writer.disconnected_events > 0; }, 2000ms));
+        EXPECT_TRUE(pump_until([&] { return writer.disconnected_events > 0; }, 2000ms))
+            << "the writer was never told its peer is gone: writes " << writer.writes << ", dropped " << writer.dropped_writes();
+        EXPECT_EQ(writer.disconnected_events, 1u);
+        EXPECT_EQ(writer.system_error(), ECONNREFUSED) << "the socket the object was connected to did not answer that it is gone";
+        EXPECT_EQ(writer.dropped_writes(), 0u) << "the datagram to the peer gone was dropped: the object told late, or never";
+        EXPECT_LE(writer.writes, 2u) << "the writer spun on a queue that is not its peer's";
         const auto got = drain(second);
-        ASSERT_FALSE(got.empty());
-        EXPECT_EQ(got.back(), "last") << "the datagram named to the new socket never arrived";
-        EXPECT_EQ(writer.dropped_writes(), 2u);
-        EXPECT_EQ(writer.disconnected_events, 0u);
+        EXPECT_TRUE(std::find(got.begin(), got.end(), std::string("held")) == got.end())
+            << "the datagram left by name, to the new socket bound at the path";
     }
     qb::io::async::listener::current.clear();
 }
@@ -8562,6 +8541,46 @@ TEST(UdpDatagramOwnErrors, AConnectedAfUnixObjectGoesOnWhenADestinationItNamedSh
     }
 }
 
+#endif
+
+#if !defined(_WIN32) && defined(QB_ENABLE_UDS) && QB__HAS_UDS
+// A datagram a connected AF_UNIX object names to ANOTHER destination, gone -- its socket closed, its path left --, is
+// that destination's: dropped, the object going on and its peer served. Linux answers it ECONNREFUSED, as the peer's
+// own death (measured, Linux 7.0): only a refusal through the association -- the peer's -- ends the object, never one
+// of a destination named; macOS refuses any destination named on a connected socket (EISCONN), dropped the same.
+TEST(UdpDatagramOwnErrors, AConnectedAfUnixObjectGoesOnWhenADestinationItNamedIsGone) {
+    const unix_path        peer_path{"gone-other-peer"};
+    const unix_path        own_path{"gone-other-own"};
+    const unix_path        other_path{"gone-other"};
+    qb::io::transport::udp peer;
+    ASSERT_TRUE(peer.transport().init(AF_UNIX));
+    ASSERT_EQ(peer.transport().bind(peer_path.endpoint()), 0) << "errno " << errno;
+    {
+        qb::io::udp::socket other;
+        ASSERT_EQ(other.bind_un(other_path.path), 0) << "errno " << errno;
+    } // closed: its path is left, with no socket behind it
+    ASSERT_TRUE(std::filesystem::exists(other_path.path)) << "the closed socket's path is gone: the case's premise moved";
+    qb::io::socket generic;
+    ASSERT_TRUE(generic.open(AF_UNIX, SOCK_DGRAM, 0));
+    ASSERT_EQ(generic.bind(own_path.endpoint()), 0) << "errno " << errno;
+    ASSERT_EQ(generic.connect(peer_path.endpoint()), 0) << "errno " << errno;
+    qb::io::async::init();
+    const clears_the_listener when_the_case_ends;
+    {
+        Client client;
+        client.transport() = qb::io::udp::socket(std::move(generic));
+        client.start();
+        client.publish_to(qb::io::transport::udp::identity{other_path.endpoint()}, "x", 1);
+        client << std::string_view("y"); // no destination: the peer
+        EXPECT_TRUE(pump_until([&] { return client.pendingWrite() == 0u || client.disconnected_events > 0; }));
+        EXPECT_EQ(client.disconnected_events, 0u) << "a destination's refusal ended the object, error " << client.system_error();
+        EXPECT_EQ(client.dropped_writes(), 1u) << "the datagram its destination refused is not dropped and counted";
+        EXPECT_EQ(datagram_within(peer, 1000ms), "y") << "the object's peer was not served";
+    }
+}
+#endif
+
+#if defined(__linux__) && defined(QB_ENABLE_UDS) && QB__HAS_UDS
 // Its twin: the PEER the socket is connected to shut its receiving side -- every send to it is refused for good, unnamed
 // or named to it (EPIPE both, measured on Linux 7.0): the object ends, as in 3.3 (Linux-only by the shape above; macOS:
 // the socket pair cases). Red on the six Linux rows of the fifth pass's CI probe, and not for the kernel: the datagram
