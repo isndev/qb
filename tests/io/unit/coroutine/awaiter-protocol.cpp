@@ -1071,8 +1071,10 @@ TEST_F(CoroutineAwaiterTests, ASleepWokenThenDestroyedByItsTaskIsNeverResumed) {
     coro_scheduler().run_ready();
     ASSERT_NE(parked, nullptr);
     ASSERT_TRUE(parked->started_) << "the sleep is not parked on its timer: the case tests nothing";
-    parked->wake();                         // the inner frame is queued
+    parked->wake(); // the inner frame is queued
+    ASSERT_EQ(coro_scheduler().pending_count(), 1u) << "the woken sleep is not what waits to run: the case tests nothing";
     coro_scheduler().cancel_spawned(frame); // the outer frame; the inner one goes with its task
+    EXPECT_EQ(coro_scheduler().pending_count(), 0u) << "the resumption of the coroutine destroyed with its task is still queued";
     coro_scheduler().run_ready();
     qb::io::async::run_for(10ms);
     EXPECT_EQ(resumed, 0) << "a coroutine destroyed with its task was resumed";
