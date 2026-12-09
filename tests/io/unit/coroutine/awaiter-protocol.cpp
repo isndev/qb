@@ -1089,15 +1089,18 @@ TEST_F(CoroutineAwaiterTests, ASleepWokenThenDestroyedByItsTaskIsNeverResumed) {
 TEST_F(CoroutineAwaiterTests, ASleepWokenBeforeItIsAwaitedDoesNotSuspend) {
     timer_awaiter *exposed = nullptr;
     int            resumed = 0;
+    bool           armed   = true; // read in the frame, after the awaited sleep: the frame ends in the same step
 
     auto                                        exposed_ptr = &exposed;
     auto                                        resumed_ptr = &resumed;
+    auto                                        armed_ptr   = &armed;
     const qb::io::test::coroutine_scope_cleanup cleanup_wake5;
-    coro_scheduler().spawn([exposed_ptr, resumed_ptr]() -> task<void> {
+    coro_scheduler().spawn([exposed_ptr, resumed_ptr, armed_ptr]() -> task<void> {
         auto nap     = sleep(3000ms);
         *exposed_ptr = &nap;
         co_await sleep(0ms); // a yield: its owner wakes the sleep before it is awaited
         co_await nap;
+        *armed_ptr = nap.started_;
         ++*resumed_ptr;
         co_return;
     });
@@ -1108,7 +1111,7 @@ TEST_F(CoroutineAwaiterTests, ASleepWokenBeforeItIsAwaitedDoesNotSuspend) {
     EXPECT_EQ(coro_scheduler().pending_count(), 1u) << "wake() queued something: only the yield waits to run";
     coro_scheduler().run_ready(1); // the yield's step: it awaits the woken sleep
     EXPECT_EQ(resumed, 1) << "the sleep woken before it was awaited suspended";
-    EXPECT_FALSE(exposed->started_) << "a timer was armed for a sleep already woken";
+    EXPECT_FALSE(armed) << "a timer was armed for a sleep already woken";
 }
 
 /**
