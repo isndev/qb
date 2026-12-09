@@ -461,8 +461,9 @@ Inherit a CRTP helper to get a transport, in/out buffers, and protocol wiring. D
   3.4, Huly QB-1284). What the socket refuses for good ends it: its own shutdown for sending (`EPIPE`, `WSAESHUTDOWN`)
   -- but on Linux for a datagram an AF_UNIX socket NAMES to another destination, dropped, so an unconnected one shut
   for sending drops what it names for ever --, a peer it is connected to that shut its receiving side (Linux `EPIPE`,
-  macOS `EINVAL`) or exited (Linux `ENOTCONN` after one `ECONNREFUSED`, or `ECONNREFUSED` / `ENOENT` for a datagram
-  named to it; macOS `ECONNRESET`). A datagram an async object SENDS is what ONE publish expression appends -- `*this << a << b <<
+  macOS `EINVAL`) or exited (Linux: `ECONNREFUSED` at the next send of a socket adopted connected, which sends a
+  datagram named to its peer unnamed, through the association; `ENOTCONN` after one `ECONNREFUSED` for a socket
+  connected behind the object; macOS `ECONNRESET`). A datagram an async object SENDS is what ONE publish expression appends -- `*this << a << b <<
   end;`, `publish(a, b) << c;`, or one builder held by name, `auto &&d = publish(); d << a; d << b;`, during its scope
   while nothing else touches the object's datagram (another expression or builder, `publish_to()`, another destination
   or a `write()` seals it there, what it took before staying queued, complete; a raw `out()` append goes into it) --:

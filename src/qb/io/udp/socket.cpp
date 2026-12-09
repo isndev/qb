@@ -185,20 +185,47 @@ stop_icmp_reports([[maybe_unused]] socket_type handle) noexcept {
 }
 } // namespace
 
+#if defined(__linux__) && defined(QB_ENABLE_UDS) && QB__HAS_UDS
+namespace {
+// The AF_UNIX peer `s` is connected to, by name -- getpeername(), the last error left as it was --; empty when it is
+// connected to none, to an unnamed one, or to another family (Huly QB-1284; review X-SEAMS-E, m4).
+[[nodiscard]] qb::io::endpoint
+named_unix_peer_of(const udp::socket &s) noexcept {
+    const int              error = errno;
+    const qb::io::endpoint peer  = s.peer_endpoint();
+    errno                        = error;
+    return peer.af() == AF_UNIX && !unix_name(peer).empty() ? peer : qb::io::endpoint{};
+}
+} // namespace
+#endif
+
 socket::socket(io::socket &&sock) noexcept
     : io::socket(sock.release_handle()) {
     stop_icmp_reports(native_handle());
+#if defined(__linux__) && defined(QB_ENABLE_UDS) && QB__HAS_UDS
+    _peer = named_unix_peer_of(*this); // read once: what it is connected to when it is adopted
+#endif
 }
 
 socket &
 socket::operator=(io::socket &&sock) noexcept {
     static_cast<io::socket &>(*this) = sock.release_handle();
     stop_icmp_reports(native_handle());
+#if defined(__linux__)
+#if defined(QB_ENABLE_UDS) && QB__HAS_UDS
+    _peer = named_unix_peer_of(*this);
+#else
+    _peer = {};
+#endif
+#endif
     return *this;
 }
 
 bool
 socket::init(int af) noexcept {
+#if defined(__linux__)
+    _peer = {};
+#endif
     auto ret = open(af, SOCK_DGRAM, 0);
 
     // Enable broadcasting by default
@@ -273,6 +300,14 @@ socket::try_read(void *dest, std::size_t len, qb::io::endpoint &peer) const noex
 
 int
 socket::write(const void *data, std::size_t len, qb::io::endpoint const &to) const noexcept {
+#if defined(__linux__)
+    // A datagram named to the AF_UNIX peer this socket was adopted connected to goes through the association, unnamed
+    // (Huly QB-1284; review X-SEAMS-E, m4): sent by name, it reached whatever socket the path designates now -- a
+    // server bound there again, whose answers the kernel refused (EPERM: this socket still connected to the one that
+    // exited) --, the client told nothing; through the association, a peer gone answers ECONNREFUSED. In memory.
+    if (to.len() && is_its_peer(to))
+        return sendto(data, clamp_io_len(len), qb::io::endpoint{});
+#endif
     const int ret = sendto(data, clamp_io_len(len), to);
 #if !defined(_WIN32)
     // A CONNECTED socket of macOS or a BSD refuses any destination named, its own peer's too (EISCONN), where Linux and
@@ -286,6 +321,18 @@ socket::write(const void *data, std::size_t len, qb::io::endpoint const &to) con
 #endif
     return ret;
 }
+
+#if defined(__linux__)
+bool
+socket::is_its_peer(qb::io::endpoint const &to) const noexcept {
+#if defined(QB_ENABLE_UDS) && QB__HAS_UDS
+    return _peer.len() != 0 && to.af() == AF_UNIX && unix_name(to) == unix_name(_peer);
+#else
+    static_cast<void>(to);
+    return false;
+#endif
+}
+#endif
 
 #if defined(__linux__)
 namespace {

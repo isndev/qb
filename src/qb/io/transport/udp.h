@@ -712,19 +712,20 @@ private:
     ///   destination on an AF_UNIX socket, or one named to its peer (sent to it unnamed: `udp::socket::write()`),
     ///   ends the object, as Linux's EPIPE does. A named one stays the destination's -- an address this socket cannot
     ///   use answers EINVAL too.
-    /// - ENOTCONN, on Linux, for a send with no destination on a socket whose peer Linux found gone: its first send
+    /// - ENOTCONN, on Linux, for a send with no destination on a socket connected behind the object -- one adopted
+    ///   connected ends at the ECONNREFUSED itself (below) --, whose peer Linux found gone: its first send
     ///   after the peer exited answers ECONNREFUSED -- the kernel disconnects the socket there -- and every later one
     ///   ENOTCONN, for ever, the server's path bound again or not (3.3.0 ended at the ECONNREFUSED; macOS ends at its
     ///   ECONNRESET). ECONNREFUSED stays one datagram's -- an IP peer's ICMP report is transient --, and the socket it
     ///   came on is remembered: ENOTCONN there ends the object. A socket never connected answers ENOTCONN too, a
     ///   reply target never set: one datagram's.
-    /// - ECONNREFUSED or ENOENT, on Linux, for a datagram NAMED to the peer a connected AF_UNIX socket is connected to:
-    ///   the peer is gone -- no socket at its path, or the path unlinked --, and the association with it is dead: the
-    ///   object ends (review X-SEAMS-E, m4: a client that had read its server's answer sends to it by name, and each
-    ///   such send was dropped for ever, where 3.3.0 ended it). Measured on Linux 7.0: getpeername() still names the
-    ///   dead peer until a send with no destination clears it. Not caught: a server bound at the path again before
-    ///   the client sends -- its sends reach the new server, whose answers the kernel refuses (EPERM, the client still
-    ///   connected to the dead one): a limit, the client told nothing.
+    /// - ECONNREFUSED, on Linux, on a socket adopted connected to an AF_UNIX peer it knows (`udp::socket`: getpeername()
+    ///   read once there): every datagram to that peer -- with no destination, or named to it, which `write()` sends
+    ///   unnamed -- goes through the association, and ECONNREFUSED there is that peer gone, never a transient report
+    ///   (measured, Linux 7.0): the object ends at that send, as 3.3.0 did (review X-SEAMS-E, m4: a client that had
+    ///   read its server's answer sent to it by name -- each send dropped for ever, and once a server was bound at
+    ///   the path again its sends reached it while the kernel refused its answers, EPERM, the client told nothing).
+    ///   A socket connected behind the object keeps the rule above (ENOTCONN after the ECONNREFUSED).
     /// The socket is asked about its peer on those refusals alone, and the error is left as the refusing send set it.
     [[nodiscard]] bool
     a_datagrams_own_refusal(pushed_message const &msg, int const error) noexcept {
@@ -745,12 +746,8 @@ private:
         if (!a_datagrams_own_send_error(error))
             return false;
 #if defined(__linux__)
-        if ((error == ECONNREFUSED || error == ENOENT) && msg.ident.len() != 0 && msg.ident.af() == AF_UNIX) [[unlikely]] {
-            const bool its_peer = transport().names_its_peer(msg.ident);
-            qb::io::socket::set_last_errno(error);
-            if (its_peer)
-                return false; // the connected peer is gone: the association is dead
-        }
+        if (error == ECONNREFUSED && transport().knows_its_peer() && (msg.ident.len() == 0 || transport().is_its_peer(msg.ident))) [[unlikely]]
+            return false; // through the association of a known AF_UNIX peer: that peer is gone
 #endif
 #if defined(__APPLE__)
         if (error == EINVAL) [[unlikely]] {
@@ -1154,7 +1151,7 @@ public:
      *          object that serves every peer). A socket shut down for sending (EPIPE, WSAESHUTDOWN) ends the object, as
      *          in 3.3 -- but on Linux for a datagram named to an AF_UNIX destination other than the socket's peer, which
      *          answers EPIPE when it shut its receiving side: dropped --, and so do, on macOS, an AF_UNIX peer that shut
-     *          its receiving side (EINVAL) and, on Linux, a peer gone (ENOTCONN after ECONNREFUSED): see
+     *          its receiving side (EINVAL) and, on Linux, a peer gone (ECONNREFUSED through the association): see
      *          `a_datagrams_own_refusal()`.
      *
      *          So is, on POSIX, a datagram to an AF_UNIX destination whose queue is full -- a peer that does not read:
