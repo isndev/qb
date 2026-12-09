@@ -15,14 +15,15 @@ policy.
   next drain as when the timer fires, never inline. Called after the timer fired, a second time, or on a `sleep(0)` --
   a yield, not a timer, which yields when it is awaited, woken or not --, it does nothing; called before the coroutine
   suspends, a timed sleep does not suspend; the frame may be destroyed after it, and its destruction takes back what
-  was queued. On the thread that awaits only: from another, it would stop a timer of a loop that thread does not run and
-  queue the frame on the caller's scheduler. Until now the only way was `awaiter_base::on_event_ready()`, libev's own
+  was queued. On the thread that awaits only: a call from another thread is a data race on its loop and its scheduler,
+  forbidden and not checked. Until now the only way was `awaiter_base::on_event_ready()`, libev's own
   entry, which leaves the timer armed: a timer that falls before the frame runs wakes it a second time, which one
-  scheduler's queue refuses and a thread with two does not. `qb-io-test-unit-awaiter-protocol` holds it with four
+  scheduler's queue refuses and a thread with two does not. `qb-io-test-unit-awaiter-protocol` holds it with six
   cases: a sleep woken by its owner before its timer (resumed once, at the next drain, the timer stopped), the timer and
-  the wake in either order, a frame destroyed after the wake by `cancel_spawned()`, and one destroyed with the task that
-  held it while the coroutine that awaited that task is reclaimed (never resumed, no frame left). qbm-pgsql's run uses
-  it for its back-off.
+  the wake in either order, a frame destroyed after the wake by `cancel_spawned()`, one destroyed with the task that
+  held it while the coroutine that awaited that task is reclaimed (never resumed, no frame left, nothing left queued),
+  a sleep woken before it is awaited (it does not suspend, no timer armed) and a woken `sleep(0)` (it still yields
+  once). qbm-pgsql's run uses it for its back-off.
 - **`protocol_pass()` on `qb::io::async::io`, `qb::io::async::input` and `qb::io::async::buffered_io`: a component
   that runs its protocol outside the read loop keeps it from being destroyed under its own member function (Huly
   QB-1278).** `clear_protocols()` retires the protocols when it is called from the read loop's dispatch, and destroys

@@ -1081,6 +1081,67 @@ TEST_F(CoroutineAwaiterTests, ASleepWokenThenDestroyedByItsTaskIsNeverResumed) {
     EXPECT_EQ(detail::CoroutineFrameAllocator::live_frames, baseline) << "the woken, destroyed coroutines left a frame";
 }
 
+/**
+ * @test timer_awaiter::wake(): a sleep woken before its coroutine awaits it does not suspend
+ * @brief The coroutine hands its sleep to its owner and yields first; the owner wakes the sleep; when the coroutine
+ *        awaits it, it goes on in the same step -- no timer armed, nothing queued.
+ */
+TEST_F(CoroutineAwaiterTests, ASleepWokenBeforeItIsAwaitedDoesNotSuspend) {
+    timer_awaiter *exposed = nullptr;
+    int            resumed = 0;
+
+    auto                                        exposed_ptr = &exposed;
+    auto                                        resumed_ptr = &resumed;
+    const qb::io::test::coroutine_scope_cleanup cleanup_wake5;
+    coro_scheduler().spawn([exposed_ptr, resumed_ptr]() -> task<void> {
+        auto nap     = sleep(3000ms);
+        *exposed_ptr = &nap;
+        co_await sleep(0ms); // a yield: its owner wakes the sleep before it is awaited
+        co_await nap;
+        ++*resumed_ptr;
+        co_return;
+    });
+    coro_scheduler().run_ready(1); // up to the yield
+    ASSERT_NE(exposed, nullptr);
+    ASSERT_EQ(resumed, 0) << "the coroutine did not stop at its yield: the case tests nothing";
+    exposed->wake();
+    EXPECT_EQ(coro_scheduler().pending_count(), 1u) << "wake() queued something: only the yield waits to run";
+    coro_scheduler().run_ready(1); // the yield's step: it awaits the woken sleep
+    EXPECT_EQ(resumed, 1) << "the sleep woken before it was awaited suspended";
+    EXPECT_FALSE(exposed->started_) << "a timer was armed for a sleep already woken";
+}
+
+/**
+ * @test timer_awaiter::wake(): a sleep(0) is a yield, not a timer -- wake() does nothing to it, and it still yields once
+ * @brief The coroutine hands its sleep(0) to its owner and yields first; the owner wakes it; awaiting it still yields:
+ *        the coroutine goes on at the next step, not in this one.
+ */
+TEST_F(CoroutineAwaiterTests, AWokenSleepZeroStillYields) {
+    timer_awaiter *exposed = nullptr;
+    int            step    = 0;
+
+    auto                                        exposed_ptr = &exposed;
+    auto                                        step_ptr    = &step;
+    const qb::io::test::coroutine_scope_cleanup cleanup_wake6;
+    coro_scheduler().spawn([exposed_ptr, step_ptr]() -> task<void> {
+        auto yield   = sleep(0ms);
+        *exposed_ptr = &yield;
+        co_await sleep(0ms); // its owner wakes the sleep(0) before it is awaited
+        *step_ptr = 1;
+        co_await yield;
+        *step_ptr = 2;
+        co_return;
+    });
+    coro_scheduler().run_ready(1);
+    ASSERT_NE(exposed, nullptr);
+    ASSERT_EQ(step, 0) << "the coroutine did not stop at its first yield: the case tests nothing";
+    exposed->wake();
+    coro_scheduler().run_ready(1);
+    EXPECT_EQ(step, 1) << "the woken sleep(0) did not yield";
+    coro_scheduler().run_ready(1);
+    EXPECT_EQ(step, 2);
+}
+
 // =============================================================================
 // async_awaiter<T> — the callback → co_await bridge
 // =============================================================================
