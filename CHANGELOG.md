@@ -3745,12 +3745,14 @@ policy.
   be read") --; an entry of the suite, in a spelling of its URI or of its suite the script reads -- one apt keys as
   another source and whose index it requests at the URI, `dists/` and the suite joined, as written, which a server that
   normalises the path serves as the suite's (`//<codename>/`, `/<codename>/./`, a deb822 `%XX`, a path split across the
-  URI and the suite such as `https://apt.llvm.org/ ../<codename>/dists/<suite>`: measured on apt 3.0.3) included, and a
-  flat one whose joined Release URL is the source's own (`https://apt.llvm.org/ <codename>/dists/<suite>/`), whose
-  notice says it may be the source to apt or another, which was not measured --, that the host trusts unverified
-  (`trusted=yes`, `Trusted: yes`: with no lists of the suite there apt takes its index unverified -- with them it keeps
-  the old index against a re-signed one and refuses an unsigned Release --, and it refuses the script's entry beside it,
-  "Conflicting values set for option Trusted", measured), that weakens its verification (`allow-insecure`, `allow-weak`,
+  URI and the suite such as `https://apt.llvm.org/ ../<codename>/dists/<suite>`: measured on apt 3.0.3) included; a flat
+  one whose joined Release URL is the source's own (`https://apt.llvm.org/ <codename>/dists/<suite>/`,
+  `https://apt.llvm.org/<codename>/dists/ <suite>/`) is the source to apt -- measured on apt 2.8.4: two keyrings of it
+  refused together -- and is judged as the source, its keyring against the pin, never reused (it lists no
+  `<suite>/main`): the script's entry carries its keyring --, that the host trusts unverified (`trusted=yes`, `Trusted:
+  yes`: with no lists of the suite there apt takes its index unverified -- with them it keeps the old index against a
+  re-signed one and refuses an unsigned Release --, and it refuses the script's entry beside it, "Conflicting values set
+  for option Trusted", measured), that weakens its verification (`allow-insecure`, `allow-weak`,
   `allow-downgrade-to-insecure`, either form -- apt 2.8.4 reads the one-line options and none of the deb822 fields,
   measured; the fields are refused all the same, the message saying so: an apt that reads them would take what the pin
   refuses), or, of the source, whose `Signed-By` is not one keyring path or an inline key (a fingerprint, a list) is
