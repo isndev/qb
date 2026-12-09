@@ -431,13 +431,13 @@ policy.
   is read from its head (behind `public:` it was read as `public`, and a constructor of that class whose one
   parameter is a pointer was refused). What the reading of a group still takes wrongly, each way, is listed in the
   script's head, and each case of that list is a form of the control, planted as it is read. Time, as measured:
-  forty-six shapes of a hostile line at 2 000, 20 000 and 200 000 repeats are each read in a time that grows as the
-  line does -- ten times the repeats, 9.5 to 10.4 times the time for the 31 shapes that take 0.05 s or more at 20 000
-  --, the slowest in 3.0 s for 1.2 MB (attributes behind a name, then sixty groups) on a busy host; the twenty-eight
-  shapes an independent review timed at 500 to 32 000 repeats take 1.05 s at most. Of those, the round's first pass
-  had made three quadratic and three were older: 8 000 attributes before a function took 2.1 s, 8 000 `X() ->` before
-  a brace 13 s, and 2 000 nested `(*` ended in a Python traceback; they take 0.02 s, 0.12 s and 0.01 s, and a
-  declarator nested deeper than sixty-four groups declares no function.
+  in one run on a busy host, forty-six shapes of a hostile line at 2 000, 20 000 and 200 000 repeats are each read in
+  a time that grows as the line does -- ten times the repeats, 9.55 to 10.52 times the time for the 31 shapes that
+  take 0.05 s or more at 20 000 --, the slowest in 3.32 s for 1.2 MB (attributes behind a name, then sixty groups);
+  the twenty-eight shapes an independent review timed at 500 to 32 000 repeats take 1.03 s at most. Of those, the
+  round's first pass had made three quadratic and three were older (in the review's run: 8 000 attributes before a
+  function took 2.1 s, 8 000 `X() ->` before a brace 13 s, and 2 000 nested `(*` ended in a traceback); they take
+  0.02 s, 0.20 s and 0.01 s, and a declarator nested deeper than sixty-four groups declares no function.
   A declaration that declares a function AND something else passed whole: one parameter list made the declaration a
   function's, and the data member declared beside it was not read -- `int f(), x;`, `int x, f();`, `void f() const,
   (*g)(int);`, `int (*f(int))(double), x;`. A declaration read as a function's that holds a comma at its top level
@@ -481,7 +481,7 @@ policy.
   --, and the rest are functions refused, one annotated line each (`DEP_NODISCARD Result RESET();`, `void f()
   dep_cold;`). The control holds every rule of the reading: of 100 single replacements in the script, 92 turn a form
   of it to MISSED; of the eight others, one changes a property of the template pass that a check of its own holds, and
-  seven change the reading of no declaration found among 152 854 (the forms, the fuzz's misread rows and three sweeps)
+  seven change the reading of no declaration found among 152 867 (the forms, the fuzz's misread rows and three sweeps)
   nor in six trees.
   qb's headers, and the three modules', are clean under it, each followed brace by brace.
 
