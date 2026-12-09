@@ -50,16 +50,19 @@ member whose type has a spelling is probed by it as well (`qb_abi_member_probe<8
 only probe of a closure's capture or a local class's member, whose record C++ cannot name, and the one that
 reaches a local class's member when a structure of the global namespace has its name and a member of the
 same name (the two print alike, `struct Busy`). An enumeration held through `_Atomic(E)` (libc++'s
-`std::atomic<E>`) is probed by E's spelling; an unnamed bit-field holds nothing and is no member. A probe that
-does not compile is dropped and the second compile runs again. A member none of whose probes compiles -- an
-enumeration whose name C++ cannot spell at namespace scope: one a function declares, one of a class template's
-specialization keyed by a local class or a closure (`shared_task<reply>::state::status`) -- is read from clang's
-AST of the enumeration's DECLARATION instead, in every mode (`-Xclang -ast-dump=json -Xclang
--ast-dump-filter=<its qualified name, template arguments off>`): its fixed underlying type, or its enumerators'
-values, which decide it, compared mode against mode. One the AST does not tell once -- an unnamed one, a fixed
-type a template's argument decides, an enumerator value that depends on one -- is NOT PROBED, and that fails the
-run. The probe is compared as any record: its underlying type -- its size and its signedness (`signed char`
-against `unsigned char`) --, alignment, mode against mode. The probes need C++17.
+`std::atomic<E>`) is probed by E's spelling; an unnamed bit-field holds nothing and is no member. A type is read
+through the scopes clang prints it with: an anonymous namespace (`qb::(anonymous namespace)::e`) and, from clang 22,
+the function that declares a local class (`qb::f(int)::holder::e`, which Apple clang 21 prints `holder::e`) are
+scopes, not a function's type. A probe that does not compile is dropped and the second compile runs again. A
+member none of whose probes compiles -- an enumeration whose name C++ cannot spell at namespace scope: one a
+function declares, one of a class template's specialization keyed by a local class or a closure
+(`shared_task<reply>::state::status`) -- is read from clang's AST of the enumeration's DECLARATION instead, in
+every mode (`-Xclang -ast-dump=json -Xclang
+-ast-dump-filter=<its qualified name, template arguments and the functions it is declared in off>`): its fixed
+underlying type, or its enumerators' values, which decide it, compared mode against mode. One the AST does not
+tell once -- an unnamed one, a fixed type a template's argument decides, an enumerator value that depends on one --
+is NOT PROBED, and that fails the run. The probe is compared as any record: its underlying type -- its size and its
+signedness (`signed char` against `unsigned char`) --, alignment, mode against mode. The probes need C++17.
 
 The flags are the caller's -- a target's include directories, definitions and options -- and each mode's
 own `-D`/`-U` of the three macros come after them: the `-DNDEBUG` of CMake's Release flags is undone in
@@ -188,11 +191,13 @@ order, first; `--tree SUBDIR` adds every `.h` and `.hpp` under `--include-root`/
 names a project namespace (default `qb`). `--floor` is the number of records of a project namespace the
 compare must reach in every mode. `--dump-dir` keeps each mode's layouts. `--self-test` runs the refusals
 above on planted headers -- each must refuse, with its words, and the sound cases pass, a caller's `-DNDEBUG`
-and a warning made an error among them, a header entered by two spellings of its path must be one place, and an
-enumeration a function declares must be read from its declaration -- with the compiler and flags given (C++17 when no flags file gives a standard); off Windows, three stand-in
-compilers too: one that refuses the dump option (a skip), one that prints nothing, and the real one blind to
-the three macros, under which the positive control must fail the run; on macOS, two architectures, the
-second of which a planted header splits.
+and a warning made an error among them, a header entered by two spellings of its path must be one place, an
+enumeration a function declares and one of a local class whose values a mode changes must be read from their
+declarations, whichever scope the compiler prints the type with, and one of an anonymous namespace probed -- with
+the compiler and flags given (C++17 when no flags file gives a standard); off Windows, three stand-in compilers
+too: one that refuses the dump option (a skip), one that prints nothing, and the real one blind to the three
+macros, under which the positive control must fail the run; on macOS, two architectures, the second of which a
+planted header splits.
 
 Exit status: 0 -- the control came out exactly and no record differs between modes (what is counted is
 listed: not a difference, as above); 1 a finding or a failure; 2 a usage error; 77 skipped (the compiler
@@ -414,17 +419,62 @@ BUILTIN_TYPES = frozenset((
     "unsigned __int128", "float", "double", "long double", "_Float16", "__fp16", "__bf16", "std::nullptr_t"))
 
 
+# clang 22 prints a local class's member type through the function that declares the class, `qb::f(int)::holder::e`,
+# where Apple clang 21 prints `holder::e`: a parameter list right after a name and followed by `::` is a scope.
+SCOPE_TAIL_RE = re.compile(r"(?: ?(?:const|volatile|&&|&|noexcept))*::")
+
+
+def _function_scopes(text: str) -> list[tuple[int, int]]:
+    """The spans of the parameter lists of the functions a qualified name goes through: `(int)` in `qb::f(int)::e`.
+    A place, `(unnamed at ...)`, and `(anonymous namespace)` follow `::` or a space, never a name."""
+    spans: list[tuple[int, int]] = []
+    at = 0
+    while True:
+        start = text.find("(", at)
+        if start < 0:
+            return spans
+        depth, end = 0, len(text)
+        for i in range(start, len(text)):
+            depth += {"(": 1, ")": -1}.get(text[i], 0)
+            if not depth:
+                end = i + 1
+                break
+        if depth:
+            return spans  # unbalanced: no scope
+        if start and (text[start - 1].isalnum() or text[start - 1] in "_>)") and SCOPE_TAIL_RE.match(text, end):
+            spans.append((start, end))
+        at = end
+
+
+def _after_function_scopes(name: str) -> str:
+    """A qualified name from the last function scope it goes through on: `holder::e` for `qb::f(int)::holder::e`."""
+    spans = _function_scopes(name)
+    if not spans:
+        return name
+    tail = SCOPE_TAIL_RE.match(name, spans[-1][1])
+    return name[tail.end():] if tail else name
+
+
 def spell(name: str) -> str | None:
-    """A type or record as C++ spells it at namespace scope, or None: a closure and an unnamed record have no name."""
+    """A type or record as C++ spells it at namespace scope, or None: a closure, an unnamed record and a class a
+    function declares have no name there."""
     name = RECORD_TYPE_RE.sub("", name).replace("(anonymous namespace)::", "")
-    if UNSPELLABLE_RE.search(name):
+    if UNSPELLABLE_RE.search(name) or _function_scopes(name):
         return None
     return re.sub(r"\b_Bool\b", "bool", name)
 
 
+# A scope without a name in a qualified name: an anonymous namespace, clang 22's closure (`qb::(lambda)::operator()()`).
+NAMELESS_SCOPE_RE = re.compile(r"\((?:anonymous namespace|lambda)\)::")
+
+
 def _outside_arguments(text: str) -> str:
-    """The text less its template argument lists and the places of unnamed records."""
-    text = UNNAMED_KIND_RE.sub("", PLACE_RE.sub("", text))
+    """The text less its template argument lists, the places of unnamed records, its scopes without a name and the
+    parameter lists of the functions it is scoped by -- what is left of a parenthesis is a function's or a pointer's."""
+    text = NAMELESS_SCOPE_RE.sub("", UNNAMED_KIND_RE.sub("", PLACE_RE.sub("", text)))
+    text = re.sub(r"\boperator\(\)(?=\()", "operator", text)  # a call operator's name, before its parameter list
+    for start, end in reversed(_function_scopes(text)):
+        text = text[:start] + text[end:]
     out, depth = [], 0
     for ch in text:
         if ch == "<":
@@ -811,14 +861,18 @@ def declared_type(run: ModeRun, name: str) -> tuple | None:
             if fixed not in INTEGER_TYPES:
                 return None
         values = []
-        for constant in node.get("inner", []):
+        for constant in node.get("inner", []) if fixed is None else ():  # a fixed type is the underlying type
             if constant.get("kind") != "EnumConstantDecl":
                 continue
             init = constant.get("inner", [])
-            value = init[0].get("value") if init else ""
-            if value is None:
-                return None
-            values.append((constant.get("name"), value))
+            expr = init[0] if init else {"value": ""}  # no initializer: the previous enumerator's value plus one
+            # Its value once constant; clang adds the conversion to the type it chose (`unsigned int`) around it.
+            while "value" not in expr and expr.get("inner") and expr.get("kind") in ("ImplicitCastExpr",
+                                                                                      "ConstantExpr"):
+                expr = expr["inner"][0]
+            if expr.get("value") is None:
+                return None  # a value of the template's arguments
+            values.append((constant.get("name"), expr["value"]))
         seen.add((node.get("scopedEnumTag", ""), fixed, tuple(values) if fixed is None else ()))
     return seen.pop() if len(seen) == 1 else None
 
@@ -835,7 +889,9 @@ def read_declarations(compiler: str, flags: list[str], tu: str, jobs: int, found
             unread.setdefault(m.typ, set()).add(m.key)
     left: dict[str, set[str]] = {}
     for typ, holders in sorted(unread.items()):
-        name = _without_arguments(re.sub(r"^enum ", "", typ)).replace("(anonymous namespace)::", "")
+        # From the function a local class is declared in on, as Apple clang 21 prints it; the filter holds it.
+        name = _after_function_scopes(_without_arguments(re.sub(r"^enum ", "", typ))).replace("(anonymous namespace)::",
+                                                                                              "")
         if UNSPELLABLE_RE.search(name) or not re.fullmatch(r"[\w:]+", name):
             left[typ] = holders
             continue
@@ -1533,7 +1589,7 @@ SELF_TEST_HEADERS = {
     # <type_traits> first: a probe's instantiation error inside it is printed under an include stack that names a
     # header line of the TU, which blames no header. An enumeration of a function: read from its declaration.
     "planted/enum_local.h": ("#include <type_traits>\nnamespace qb {\nstruct anchor {\n    int a;\n};\n"
-                             "inline int enum_local() {\n    enum class local_kind : unsigned char { a, b };\n"
+                             "inline int enum_local() {\n    enum class local_kind : unsigned char { a = 1, b };\n"
                              "    struct holder {\n        local_kind k;\n    };\n    static holder h{};\n"
                              "    return int(h.k);\n}\n}\n"),
     # An unnamed enumeration of a local class: no probe names it, no declaration has its name.
@@ -1541,6 +1597,20 @@ SELF_TEST_HEADERS = {
                                      "inline int enum_unnamed_local() {\n    struct holder {\n"
                                      "        enum : unsigned char { a, b } k;\n    };\n    static holder h{};\n"
                                      "    return int(h.k);\n}\n}\n"),
+    # A named enumeration of a local class whose enumerators' values a mode changes, not its record's layout, in a
+    # function and in a lambda: clang 22 prints the type through the function, `qb::enum_local_sign()::holder::sign_e`,
+    # `qb::(lambda)::operator()()::holder_l::sign_l`, where Apple clang 21 prints `holder::sign_e`, `holder_l::sign_l`.
+    "planted/enum_local_sign.h": ("#include <type_traits>\nnamespace qb {\nstruct anchor {\n    int a;\n};\n"
+                                  "inline int enum_local_sign() {\n    struct holder {\n        enum sign_e {\n"
+                                  "#ifdef NDEBUG\n            lo = -1\n#else\n            lo = 1\n#endif\n"
+                                  "        } k;\n    };\n    static holder h{};\n    return int(h.k);\n}\n"
+                                  "inline auto enum_local_sign_lambda = [] {\n    struct holder_l {\n"
+                                  "        enum sign_l {\n#ifdef NDEBUG\n            lo = -1\n#else\n"
+                                  "            lo = 1\n#endif\n        } k;\n    };\n    static holder_l h{};\n"
+                                  "    return int(h.k);\n};\n}\n"),
+    # An enumeration of an anonymous namespace, whose type clang prints with that scope: `qb::(anonymous namespace)::e`.
+    "planted/enum_anon_ns.h": ("namespace qb {\nnamespace {\nenum anon_e {\n#ifdef NDEBUG\n    lo = -1\n#else\n"
+                               "    lo = 1\n#endif\n};\n}\nstruct holder_anon {\n    anon_e k;\n};\n}\n"),
     "planted/arch.h": ("namespace qb {\nstruct arch_split {\n    int a;\n#if defined(__x86_64__) && !defined(NDEBUG)\n"
                        "    int x86_debug_only;\n#endif\n};\n}\n"),
     # One header, entered first through another spelling of its path in the modes without NDEBUG.
@@ -1593,7 +1663,14 @@ def self_test(compiler: str, flags_file: str | None, jobs: int) -> int:
              "1 enumeration(s) no probe reached, read from their declaration"),
             ("an enumeration neither a probe nor its declaration reads fails the run", [
                 compiler, "--header", "planted/enum_unnamed_local.h", "--floor", "1"], 1,
-             "not probed: enum holder::(unnamed at "),
+             ("not probed: enum ", "holder::(unnamed at ")),
+            ("an enumeration of a local class is read from its declaration, however the compiler prints its scope", [
+                compiler, "--header", "planted/enum_local_sign.h", "--floor", "1"], 1,
+             ("enumeration enum ", "holder::sign_e -- " + DECLARED, "holder_l::sign_l -- " + DECLARED)),
+            ("an enumeration of an anonymous namespace is probed", [compiler, "--header", "planted/enum_anon_ns.h",
+                                                                    "--floor", "1"], 1,
+             ("enumeration enum qb::(anonymous namespace)::anon_e -- " + ENUMERATION,
+              "held in: struct qb::holder_anon")),
             ("a header entered by two spellings of its path is one place", [compiler, "--header",
                                                                             "planted/path_main.h", "--floor", "1"], 1,
              "planted/path/a.h:7:22) -- of another namespace"),
@@ -1605,7 +1682,8 @@ def self_test(compiler: str, flags_file: str | None, jobs: int) -> int:
             ("a missing compiler fails the run", [os.path.join(tmp, "no-such-compiler"), "--header", "planted/clean.h",
                                                   "--floor", "1"], 1, "cannot run the compiler"),
             ("a tree less its exclusions passes", [compiler, "--include-root", inc, "--tree", "planted", "--exclude",
-                                                   "/(refuse_|layout|arch|enum_unnamed_local|path)", "--floor", "2"],
+                                                   "/(refuse_|layout|arch|enum_unnamed_local|enum_local_sign|"
+                                                   "enum_anon_ns|path)", "--floor", "2"],
              0,
              "OK -- "),
             ("an exclusion that excludes nothing fails the run", [compiler, "--include-root", inc, "--tree", "planted",
@@ -1634,11 +1712,12 @@ def self_test(compiler: str, flags_file: str | None, jobs: int) -> int:
             with contextlib.redirect_stdout(out):
                 rc = main(["--compiler", cxx, *rest, *common, *extra, *own])
             text = out.getvalue()
-            ok = rc == want_rc and want_text in text
+            needles = want_text if isinstance(want_text, tuple) else (want_text,)  # every one, in any order
+            ok = rc == want_rc and all(n in text for n in needles)
             wrong += not ok
             say("%s: self-test: %s -- %s (exit %d)" % (PROG, name, "ok" if ok else "WRONG", rc))
             if not ok:
-                say("  wanted exit %d and %r; the run said:" % (want_rc, want_text))
+                say("  wanted exit %d and %s; the run said:" % (want_rc, " and ".join(repr(n) for n in needles)))
                 for line in text.splitlines()[-12:]:
                     say("    " + line)
         if not stubs:
