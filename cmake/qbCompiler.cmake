@@ -393,9 +393,9 @@ if(QB_ENABLE_OPTIMIZATIONS)
                 list(APPEND QB_CXX_FLAGS_RELEASE "SHELL:-Xarch_x86_64 -march=x86-64")
             endif()
         elseif(QB_ENABLE_NATIVE_ARCH)
-            # Tune for the build-host CPU. Ask before using it, as the build is built: older Apple Clang
-            # rejects -march=native on arm64, where -mcpu=native is the accepted spelling. A check that
-            # fails is SAID as one (qb_check_build_flag(), qbConfig.cmake) and the build never breaks.
+            # Tune for the build-host CPU. Ask before using it, with the tree's flags (qb_check_build_flag()):
+            # older Apple Clang rejects -march=native on arm64, where -mcpu=native is the accepted spelling.
+            # A check that fails is SAID as one (qbConfig.cmake) and the build never breaks.
             qb_check_build_flag("-march=native" QB_HAS_MARCH_NATIVE _qb_march_failed)
             if(QB_HAS_MARCH_NATIVE)
                 list(APPEND QB_CXX_FLAGS_RELEASE "-march=native")
