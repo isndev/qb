@@ -8667,10 +8667,76 @@ TEST(UdpDatagramOwnErrorsProbe, WhatLinuxAnswersTheSendsTheRulesRestOn) {
         ::close(un);
         ::close(r);
     }
+    // S8: what getpeername() answers along the dead-server sequence (a rule that asks whether a destination names the
+    // peer rests on it).
+    {
+        line("S8 getpeername() of C connected to S, as S exits and a server binds its path again");
+        auto peer_of = [](int sock, char const *when) {
+            sockaddr_un a{};
+            socklen_t   len = sizeof a;
+            const int   rc  = ::getpeername(sock, reinterpret_cast<sockaddr *>(&a), &len);
+            const int   e   = errno;
+            char        b[400];
+            std::snprintf(b, sizeof b, "  getpeername(C) %-50s rc %d errno %d (%s) length %u path '%s'", when, rc, rc < 0 ? e : 0,
+                          rc < 0 ? std::strerror(e) : "-", static_cast<unsigned>(len), rc == 0 && len > sizeof(sa_family_t) ? a.sun_path : "");
+            line(b);
+        };
+        const int s = bound("s8s");
+        const int c = bound("s8c");
+        say("  connect(C, S)", connect_to(c, "s8s"));
+        peer_of(c, "(S alive)");
+        ::close(s);
+        peer_of(c, "(S closed, nothing sent)");
+        say("  C sendto S's path (named)", send_to(c, "s8s"));
+        peer_of(c, "(after a named send)");
+        say("  C send unnamed", send_unnamed(c));
+        peer_of(c, "(after an unnamed send)");
+        say("  C send unnamed again", send_unnamed(c));
+        const int s2 = bound("s8s");
+        peer_of(c, "(S2 bound at the path)");
+        say("  C sendto S's path (named)", send_to(c, "s8s"));
+        ::close(s2);
+        ::close(c);
+    }
     std::error_code ec;
     std::filesystem::remove_all(dir, ec);
     std::printf("%s", out.c_str());
     std::fflush(stdout);
+    ADD_FAILURE() << "PROBE, not a defect: the lines above are what was measured";
+}
+
+// PROBE (not for merge): the fifth pass's failing case replayed with a qb object, what it did reported.
+TEST(UdpDatagramOwnErrorsProbe, WhatAConnectedObjectDoesWhenItsPeerShutItsReceivingSide) {
+    const unix_path        peer_path{"probe-shut-peer"};
+    const unix_path        own_path{"probe-shut-own"};
+    qb::io::transport::udp peer;
+    ASSERT_TRUE(peer.transport().init(AF_UNIX));
+    ASSERT_EQ(peer.transport().bind(peer_path.endpoint()), 0) << "errno " << errno;
+    std::printf("[ PROBE    ] shutdown(peer, SHUT_RD) rc %d\n", ::shutdown(peer.transport().native_handle(), SHUT_RD));
+    qb::io::socket generic;
+    ASSERT_TRUE(generic.open(AF_UNIX, SOCK_DGRAM, 0));
+    ASSERT_EQ(generic.bind(own_path.endpoint()), 0) << "errno " << errno;
+    ASSERT_EQ(generic.connect(peer_path.endpoint()), 0) << "errno " << errno;
+    qb::io::async::init();
+    const clears_the_listener when_the_case_ends;
+    {
+        Client client;
+        client.transport() = qb::io::udp::socket(std::move(generic));
+        client.start();
+        client.publish_to(qb::io::transport::udp::identity{peer_path.endpoint()}, "x", 1); // named to the peer
+        pump_for(500ms);
+        std::printf("[ PROBE    ] named to the peer, 500 ms: writes %zu queued %zu dropped %zu ended %zu error %d poll(POLLOUT) 0x%x\n",
+                    client.writes, client.pendingWrite(), client.dropped_writes(), client.disconnected_events, client.system_error(),
+                    probe_x6::revents(client.transport().native_handle(), POLLOUT));
+        char             b[16];
+        qb::io::endpoint from;
+        std::printf("[ PROBE    ] the peer's read: %d\n", peer.transport().read(b, sizeof b, from));
+        client << std::string_view("y"); // unnamed
+        pump_for(500ms);
+        std::printf("[ PROBE    ] then unnamed, 500 ms: writes %zu queued %zu dropped %zu ended %zu error %d\n", client.writes,
+                    client.pendingWrite(), client.dropped_writes(), client.disconnected_events, client.system_error());
+        std::fflush(stdout);
+    }
     ADD_FAILURE() << "PROBE, not a defect: the lines above are what was measured";
 }
 #endif
