@@ -1134,15 +1134,17 @@ policy.
   `EAGAIN`, the watcher left stopped on every other exit, the object deaf and never told. The error it ends with is a
   failed read's or write's own -- `EBADF` for a descriptor closed behind the object --, and otherwise `ENOMEM`
   (`WSAENOBUFS` on Windows) for a descriptor still valid, which the backend could not watch, or `EBADF` (`WSAENOTSOCK`)
-  when asking the descriptor its type says it is gone. A dispatch the object refused for that error -- one of its
-  handlers ran the loop under its read pass, or retired protocols ran it while they ended -- is kept, under a read pass
-  too, and handed back as itself when that is over; it came back as qb's `EV_UNDEF`, which carries the error bit too and
-  is none, or was dropped. A `disconnect()` still pending at a `start()` -- a contract a debug build asserts -- ended
-  the restarted object of a release build. Held by `AConnectedObjectWhoseSocketTheApplicationShutForSendingEnds` (red on
-  macOS while EPIPE was one datagram's on every socket; under poll it reaches its send only since the dispatch serves
-  the writability), `AnUnconnectedObjectWhoseSocketTheApplicationShutForSendingEnds` (POSIX: a socket connected, shut
-  down for sending, then disconnected, which macOS answers `EPIPE`, measured; red while EPIPE was one datagram's on an
-  unconnected socket), `AConnectedAfUnixObjectGoesOnWhenADestinationItNamedShutItsReceivingSide` and
+  when asking the descriptor its type says it is gone. A dispatch the object refused for that error while retired
+  protocols ended -- a destructor ran the loop -- is kept and handed back as itself once the ending is over; it came
+  back as qb's `EV_UNDEF`, which carries the error bit too and is none. One refused under the object's read pass needs
+  no keeping: the nested dispatch rewrites the event the object's own dispatch was handed -- its watcher's --, and the
+  test after the read meets it (measured), so that path's instructions are 3.3.0's. A `disconnect()` still pending at a
+  `start()` -- a contract a debug build asserts -- ended the restarted object of a release build. Held by
+  `AConnectedObjectWhoseSocketTheApplicationShutForSendingEnds` (red on macOS while EPIPE was one datagram's on every
+  socket; under poll it reaches its send only since the dispatch serves the writability),
+  `AnUnconnectedObjectWhoseSocketTheApplicationShutForSendingEnds` (POSIX: a socket connected, shut down for sending,
+  then disconnected, which macOS answers `EPIPE`, measured; red while EPIPE was one datagram's on an unconnected
+  socket), `AConnectedAfUnixObjectGoesOnWhenADestinationItNamedShutItsReceivingSide` and
   `AConnectedAfUnixObjectWhosePeerShutItsReceivingSideEnds` (Linux, the kernel's answers measured; the second asks its
   loop to write what `publish_to()` queued -- it never did, and never wrote it, the fifth pass's CI red),
   `AClientThatReadItsServersAnswerEndsWhenTheServerExits` and
@@ -1157,8 +1159,8 @@ policy.
   `AnErrorTheLoopReportsEndsAWriteOnlyObject`, `ADescriptorClosedBehindAReadOnlyObjectReportsEbadf`,
   `AnErrorTheLoopReportsUnderAReadOnlyObjectsReadPassEndsIt` and
   `AnObjectStartedAgainUnderAPendingDisconnectGoesOnInARelease` (each red on macOS before),
-  `AnErrorTheLoopReportsUnderTheObjectsReadPassEndsIt` (green before: the nested dispatch rewrote the event its own
-  dispatch then tested), the async bases' `WhatARefusedDispatchWasForIsKeptInFourBits` and
+  `AnErrorTheLoopReportsUnderTheObjectsReadPassEndsIt` (green before, and green whatever is kept: it pins the rewritten
+  event), the async bases' `WhatARefusedDispatchWasForIsKeptInFourBits` and
   `...AnErrorTheLoopReportedForALiveDescriptorWhileTheProtocolsEndedIsNotLost` (red before: the hand-back read, would
   block and returned), and `AnAfUnixServerGoesOnWhenOnePeerShutItsReceivingSide` (a pin on macOS, whose refusal is
   `EINVAL`; red on Linux before, by reading). `transport::udp::dropped_reads()` and

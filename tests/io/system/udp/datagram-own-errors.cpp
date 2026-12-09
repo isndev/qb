@@ -8208,10 +8208,10 @@ public:
     }
 };
 
-// A kill the object refused under its read pass is kept, and handed back when the pass is over (review X-SEAMS-E, m2):
-// the list dropped it, the slicing loop making good only what the object had asked. For `async::io` that was not lost
-// at 7909cef8 (measured): the event a dispatch is handed is its watcher's own, which the nested dispatch rewrote, and
-// io<>'s test after its write half met the error there. The read-only object's next case was red.
+// A kill the object refused under its read pass is not lost (review X-SEAMS-E, m2) -- and nothing keeps it: the event
+// a dispatch is handed is its watcher's own, which the nested dispatch rewrote, and io<>'s test after its write half
+// meets the error there (measured: green at 7909cef8, and with the sixth pass's keep of it, since dropped). The case
+// pins that mechanism: it goes red if a dispatch ever tests a copy of its event, or the refusal stops rewriting it.
 TEST(UdpDatagramOwnErrors, AnErrorTheLoopReportsUnderTheObjectsReadPassEndsIt) {
     qb::io::async::init();
     {
@@ -8268,8 +8268,9 @@ public:
     }
 };
 
-// The same for a read-only object: its test of the kill stood at its dispatch's head, before the read, and the kill
-// refused under the read pass was lost there -- the watcher stopped, the object deaf for good (red at 7909cef8: 0 ends).
+// The same for a read-only object, whose test of the kill now stands after its read: at its dispatch's head, before
+// the read, the kill refused under the read pass was lost -- the watcher stopped, the object deaf for good (red at
+// 7909cef8: 0 ends). It pins the same mechanism.
 TEST(UdpDatagramOwnErrors, AnErrorTheLoopReportsUnderAReadOnlyObjectsReadPassEndsIt) {
     qb::io::async::init();
     {

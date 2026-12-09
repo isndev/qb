@@ -423,7 +423,7 @@ class protocol_list {
     /// Beside it: what the component refused to be dispatched for (four bits of its own), kept for an ending's length.
     static constexpr std::uint32_t refused_mask  = 0x78000000u;
     static constexpr unsigned      refused_shift = 27u;
-    static constexpr std::uint32_t refused_error = 8u; /**< The fourth: the loop's error, kept under a read pass too. */
+
     QB_NOINLINE void
     destroy_ending() noexcept {
         while (_ending != 0u) {
@@ -444,7 +444,7 @@ class protocol_list {
         protocol_list &list = owner.*List;
         // A pass the component opened is alive -- this read pass ran under it, through a loop pass its code made --:
         // the protocols end when THAT pass returns, not under it.
-        if ((list._passes & ~refused_mask) != 0u)
+        if (list._passes != 0u)
             return;
         bool      &in_dispatch = owner.*Flag;
         const bool outer       = in_dispatch;
@@ -497,12 +497,12 @@ public:
     static constexpr bool told = requires(Owner &owner, std::uint32_t refused) { owner.protocols_ended(refused); };
 
     /// The component refused a dispatch under its raised flag. Under a read pass the slicing loop makes good, when
-    /// the handler returns, what the component itself had asked that dispatch for -- not the loop's error, which no
-    /// slicing loop sees; under an ending nothing does: `what` -- four bits of the component's own -- is kept, and
-    /// handed back once the ending or the read pass is over (`protocols_ended()`; review X-SEAMS-E, m2).
+    /// the handler returns, what the component itself had asked that dispatch for; under an ending nothing does:
+    /// `what` -- four bits of the component's own -- is kept, and handed back once the ending is over
+    /// (`protocols_ended()`).
     void
     dispatch_refused(std::uint32_t what) noexcept {
-        if (ending() || (what & refused_error) != 0u)
+        if (ending())
             _passes |= (what << refused_shift) & refused_mask;
     }
 
@@ -520,7 +520,7 @@ public:
     template <auto List, auto Flag, typename Owner>
     [[nodiscard]] bool
     end_dispatch(bool result, Owner &owner) noexcept {
-        if ((_ending | (_passes & refused_mask)) != 0u) [[unlikely]] // not qb::unlikely(): clang laid the cold call inline
+        if (_ending != 0u) [[unlikely]] // the attribute: through qb::unlikely(), clang laid the cold call out inline
             end_retired<List, Flag>(owner);
         return result;
     }
@@ -560,7 +560,7 @@ public:
         ~pass() noexcept {
             protocol_list &list = _owner.*List;
             // The outermost pass ends what was retired, unless a read pass is on the stack: that one does.
-            if ((--list._passes & ~refused_mask) == 0u && (list._ending | list._passes) != 0u && !(_owner.*Flag)) [[unlikely]]
+            if (--list._passes == 0u && list._ending != 0u && !(_owner.*Flag)) [[unlikely]]
                 end_retired<List, Flag>(_owner);
         }
     };
