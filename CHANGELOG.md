@@ -444,7 +444,11 @@ policy.
   tries a kept datagram again by itself, at a bounded rate: 1 ms after it was kept, the wait doubled each time it is
   kept again, 50 ms at most -- twenty tries a second for as long as it stays kept and nothing is published, each of
   them two system calls while the buffer is still full (what is charged to the socket is read before anything is
-  written), three when the datagram leaves, seven when the peer the socket is connected to refuses it again. It
+  written), three when the datagram leaves, seven when the peer the socket is connected to refuses it again -- and
+  under io_uring one try more at the next iteration, for the writability Linux wakes the socket with as the refused
+  send's buffer is freed, which io_uring's one-shot poll reports where epoll asks the socket again and does not (read;
+  sixteen writes in the 200 ms a case watches on the six Linux rows of the `cmake` lane, where the schedule makes
+  nine). It
   leaves within 50 ms of the room its peers make, however little they read, and the waits begin at 1 ms again for the
   datagram behind it. A publication is not held to that rate, by design: made outside the dispatch of a message, it
   has the kept datagram tried at the loop's next iteration -- three system calls while the buffer is still full, five
@@ -1413,8 +1417,11 @@ policy.
   endpoints on the loop and move no watcher of theirs to writability, measured on macOS by a select backend that tells
   each move). Run on macOS: each passed 10 runs in 10 under kqueue, select and poll, with `event-loop-lifecycle`'s
   backend guard green in the same runs; with the select backend's poll planted to abort, each aborted under select, and
-  `transport-datagram`, `udp-datagram` and `socket-options` passed -- they run no loop. Not run under epoll or io_uring,
-  on Linux, nor on Windows.
+  `transport-datagram`, `udp-datagram` and `socket-options` passed -- they run no loop. On the six Linux rows of the
+  `cmake` lane, the variants of the four datagram binaries under epoll and io_uring, on the second pass of this change
+  composed with QB-1283 state 65: green, but one case of `datagram-own-errors` under io_uring, whose bound counted
+  epoll's writes alone (16 where 10 were allowed) -- the bound now counts io_uring's one write more each refused try
+  (see Changed); the other members' variants on Linux, and Windows: not run.
 
 - **A datagram object that ended itself sends again on the socket it kept (Huly QB-1284).** A UDP object that ends
   itself -- `disconnect()`, a queue past its cap -- keeps its socket: there is no stream to end and no peer to close
@@ -1447,7 +1454,8 @@ policy.
   `detail::end_transport()` alone, given a socket type that shows no `release_handle()` and the bound of a datagram
   object that ended itself: the socket reports nothing to read and sends after it (red on macOS with the fix undone:
   `EPIPE`). Green with the fix on macOS: under kqueue, select and poll in Release (the per-backend matrix), under
-  ASan+UBSan and TSan with kqueue; not run with the fix on Linux, io_uring or Windows.
+  ASan+UBSan and TSan with kqueue; and, as the second pass of this change left them, on the six Linux rows of the
+  `cmake` lane under epoll and io_uring (composed with QB-1283 state 65); not run on Windows.
 
 - **An answer a stream session's handler builds through the raw `out()` leaves whole when the socket takes part of
   it (Huly QB-1284).** The write half that follows the dispatch of a message writes what its handler queued in ONE

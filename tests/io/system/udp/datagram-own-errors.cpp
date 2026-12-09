@@ -4182,7 +4182,15 @@ TEST(UdpDatagramOwnErrors, AnOutputOnlyAfUnixObjectWritesOnPastAQuarterOfItsBuff
 // datagram leaves once the peer has read. With no destination it makes a write or two in those 200 ms, the pass its
 // start() asked for among them, and is woken by the kernel's relay alone (review 6, m2: the peer read before the first
 // pass, and nothing ran while it was full); named, it is also tried again later, at a bounded rate (review 7, M1: the
-// case after this one) -- nine writes in 200 ms, the pass of start() and the tries 1, 2, 4 ... 50 ms apart.
+// case after this one) -- nine writes in 200 ms, the pass of start() and the tries 1, 2, 4 ... 50 ms apart. Under
+// io_uring one write more follows each refused try, at the loop's next iteration: the send the full peer refuses frees
+// its buffer, and Linux wakes the socket's writability for it (unix_write_space(): the socket's own buffer has room);
+// io_uring's one-shot poll reports that wake as it comes, where epoll asks the socket again and reports nothing
+// (unix_dgram_poll(): the peer is full) -- read in the kernel and in qb/src/qb/ev/ev_iouring.c. Sixteen writes,
+// measured on the six Linux rows of the lane: the pass, the 1 ms try with the report of the pass's refusal (one event,
+// fed to a watcher already pending), then seven tries and seven reports -- 1 + 1 + 7 x 2. One report a refused try at
+// most: the poll is armed again only at the iteration after the write it reported, past that write's own wake. The
+// bound is twice epoll's, on every backend: a spin makes ten times as many.
 // Held by the mutants of the peer's wait (U40), of the abstract name (U51), of a kept datagram's pass (U61) and of the
 // path's length (U73).
 TEST(UdpDatagramOwnErrors, AnAfUnixObjectConnectedToItsPeerWaitsForItAndIsWokenAsItReads) {
@@ -4245,14 +4253,15 @@ TEST(UdpDatagramOwnErrors, AnAfUnixObjectConnectedToItsPeerWaitsForItAndIsWokenA
             ASSERT_GT(writer.pendingWrite(), 0u);
             writer.start();
             // While its peer is full the object waits: the loop runs, and makes no write to speak of -- the pass of
-            // its start(), and for a destination named the later tries of the kept datagram, eight in 200 ms.
+            // its start(), and for a destination named the later tries of the kept datagram, eight in 200 ms (and
+            // under io_uring the one write more each refused try is reported for: above).
             const std::size_t writes = writer.writes;
             const auto        until  = steady::now() + 200ms;
             while (steady::now() < until) {
                 qb::io::async::run(EVRUN_NOWAIT);
                 std::this_thread::sleep_for(1ms);
             }
-            EXPECT_LE(writer.writes - writes, how == shape::no_destination ? 2u : 10u) << "the writer spun on its peer's full queue";
+            EXPECT_LE(writer.writes - writes, how == shape::no_destination ? 2u : 20u) << "the writer spun on its peer's full queue";
             EXPECT_GT(writer.pendingWrite(), 0u) << "the datagram left, or was dropped, while the peer was full";
             EXPECT_EQ(writer.dropped_writes(), 0u);
             char             octet = 0;
