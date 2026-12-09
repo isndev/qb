@@ -415,28 +415,32 @@ policy.
   pure-specifier, a virtual function's with the keyword or without (`void visit() = 0;` passed); and a class's name
   is read from its head (behind `public:` it was read as `public`, and a constructor of that class whose one
   parameter is a pointer was refused). What the reading of a group still takes wrongly, each way, is listed in the
-  script's head, and each case of that list is a form of the control, planted as it is read. Time, as measured:
-  in one run on a busy host, forty-six shapes of a hostile line at 2 000, 20 000 and 200 000 repeats are each read in
-  a time that grows as the line does -- ten times the repeats, 9.55 to 10.52 times the time for the 31 shapes that
-  take 0.05 s or more at 20 000 --, the slowest in 3.32 s for 1.2 MB (attributes behind a name, then sixty groups);
-  the twenty-eight shapes an independent review timed at 500 to 32 000 repeats take 1.03 s at most. Of those, the
-  round's first pass had made three quadratic and three were older (in the review's run: 8 000 attributes before a
-  function took 2.1 s, 8 000 `X() ->` before a brace 13 s, and 2 000 nested `(*` ended in a traceback); they take
-  0.02 s, 0.20 s and 0.01 s, and a declarator nested deeper than sixty-four groups declares no function.
+  script's head, and each case of that list is a form of the control, planted as it is read. Time, as measured in one
+  run of the script this entry ships, on a busy host (the round's last run): forty-six shapes of a hostile line at
+  2 000, 20 000 and 200 000 repeats are each read in a time that grows as the line does -- ten times the repeats, 9.75
+  to 10.42 times the time for the 31 shapes that take 0.05 s or more at 20 000 --, the slowest in 3.06 s for 1.2 MB
+  (attributes behind a name, then sixty groups); the twenty-eight shapes an independent review timed at 500 to 32 000
+  repeats take 1.78 s at most. Of those, the round's first pass had made three quadratic and three were older (in the
+  same run, 8 000 attributes before a function took 2.4 s with 43067fca's script, through its command line, and with
+  466d3d55's 8 000 `X() ->` before a brace took more than 20 s and 2 000 nested `(*` ended in a RecursionError); they
+  take 0.05 s, 0.22 s and 0.01 s, and a declarator nested deeper than sixty-four groups declares no function.
   A second independent review then found three things the third pass of this round had made worse, and they are undone
   first. A name in parentheses followed by a macro's call in lower case was a function again (`int (x)
   dep_guard(mu);`, refused by the round's first two passes): a group is a parameter list behind such a name only where
   it stands directly behind it (`int (max)(int);`). `operator` was looked for before the template arguments were taken
   out (`Bind<&Foo::operator()> (DEP_UNUSED *p);`, refused before the round): it is looked for on the text less them.
   And time: the pattern of a class's head read `a::b::c` as one name or as `a` + `::b` + `::c`, and tried every split
-  where the head was no class's -- in the review's run, a function whose elaborated return type held 26 qualified
-  names took 16 s, twelve `a::b::c` in a row 9 s --; the names of a group were walked by slicing (640 000 names: 6 s);
-  and every brace of one declaration read the whole declaration again, older than the round (4 000 brace-initialized
-  declarators: 15 s, 6.4 s before the round). An item of a class's head begins with `::` only where no name and no `>`
-  stands directly before it, and `template` is no name behind a `::`; the qualifiers behind a function's parameter
-  list read a run of `&` one way (with `&&?` repeated, a run of 1 000 took more than 30 s, since before the round);
-  the names of a group are walked by index; and a brace directly behind the declaration's own `=`, or behind `, NAME`
-  where the declaration's last brace was an initializer's, is an initializer's without reading the declaration again.
+  where the head was no class's; the names of a group were walked by slicing; and every brace of one declaration read
+  the whole declaration again, older than the round. In the round's last run, through the command line, bf105bbf's
+  script took 16.1 s for a function whose elaborated return type holds 26 qualified names, 12.1 s for twelve `a::b::c`
+  in a row, 10.6 s for a group of 640 000 names and 21.6 s for 4 000 brace-initialized declarators (466d3d55's: 0.0,
+  0.0, 0.6 and 8.5 s); the script this entry ships takes 0.0, 0.1, 1.3 and 0.1 s. An item of a class's head begins
+  with `::` only where no name and no `>` stands directly before it, and `template` is no name behind a `::`; the
+  qualifiers behind a function's parameter list read a run of `&` one way (with `&&?` repeated, 466d3d55's script was
+  stopped at 30 s on a run of 1 000); the names of a group are walked by index; and a brace directly behind the
+  declaration's own `=`, or behind `, NAME` where the declaration's last brace was an initializer's, is an
+  initializer's without reading the declaration again. Twenty-two shapes of the patterns and loops these changes
+  touched, at 1 000 to 16 000 repeats, are read in a time that grows as the repeats do, the slowest in 0.142 s.
   A declaration that declares a function AND something else passed whole: one parameter list made the declaration a
   function's, and the data member declared beside it was not read -- `int f(), x;`, `int x, f();`, `void f() const,
   (*g)(int);`, `int (*f(int))(double), x;`. A declaration read as a function's that holds a comma at its top level
@@ -509,8 +513,9 @@ policy.
   forms are refused and 171 accepted, none missed. Of the 120 single replacements in the script that the passes of
   this round and its first review wrote, and that still apply, 108 turn a form of it to MISSED, four are held by the
   time of the growth shapes and one by a check of the template pass's own; seven change the reading of no declaration
-  found among 152 870 (the forms and the fuzz's rows) nor in six trees. Each of the fourteen the second review wrote
-  turns a form to MISSED.
+  found among 152 870 (the forms and the fuzz's rows) nor in six trees. Applied alone to the tree as patches, with the
+  CMake files' own (137), each is held by the suite it names. Each of the fourteen the second review wrote turns a
+  form to MISSED.
   qb's headers, and the three modules', are clean under it, each followed brace by brace.
 
 - **`qb_add_build_contract()` (`cmake/qbBuildContract.cmake`): a compile-time refusal held by a ctest entry (Huly
