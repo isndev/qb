@@ -7989,8 +7989,8 @@ TEST(UdpDatagramOwnErrors, AConnectedObjectWhoseSocketTheApplicationShutForSendi
 // send and counted it, for ever, the object never told (red then: 0 ends, 2 dropped). The socket is connected, shut down
 // for sending, then disconnected (connect() to AF_UNSPEC): macOS answers that call EAFNOSUPPORT and disconnects all the
 // same, after which a send named to the peer answers EPIPE (measured); Linux keeps the shutdown through it
-// (__udp_disconnect(), read) -- and marks an unconnected socket shut down for sending too, while the call answers
-// ENOTCONN (inet_shutdown(), read), which macOS refuses.
+// (__udp_disconnect(); measured on Linux 7.0: 0, then getpeername() ENOTCONN, the send EPIPE) -- and marks an
+// unconnected socket shut down for sending too, while the call answers ENOTCONN (measured), which macOS refuses.
 TEST(UdpDatagramOwnErrors, AnUnconnectedObjectWhoseSocketTheApplicationShutForSendingEnds) {
     qb::io::async::init();
     {
@@ -8029,7 +8029,8 @@ TEST(UdpDatagramOwnErrors, AnUnconnectedObjectWhoseSocketTheApplicationShutForSe
 #if defined(__linux__)
 // A datagram object whose socket the application shut for RECEIVING still sends what it queues (review X-SEAMS-C, m1).
 // Linux reports such a socket readable and writable for good -- datagram_poll(): EPOLLIN|EPOLLRDHUP under RCV_SHUTDOWN,
-// EPOLLOUT from its own buffer --, and a read that does not wait answers EAGAIN (read): io<>'s dispatch returned at
+// EPOLLOUT from its own buffer --, and a read that does not wait answers EAGAIN (measured on Linux 7.0: POLLIN|POLLOUT,
+// recv EAGAIN): io<>'s dispatch returned at
 // that read, before its write half, at every pass, on every backend, epoll included (3.3.0 the same) -- what was queued
 // never left and the loop came back for ever. Red by reading until a read that would block served the writability its
 // event carries; Linux-only: macOS hands such a socket a read of 0 (measured), which serves the write half already.
@@ -8112,8 +8113,9 @@ TEST(UdpDatagramOwnErrors, AnErrorTheLoopReportsWithAReadThatDeliversEndsTheObje
     qb::io::async::listener::current.clear();
 }
 
-// The same for a read-only datagram object (`async::input`), its read finding nothing (review X-SEAMS-D, m3: its own
-// read that would block returned, the watcher left stopped -- red before: 0 ends).
+// The same for a read-only datagram object (`async::input`) (review X-SEAMS-D, m3: its own read that would block
+// returned, the watcher left stopped -- red before: 0 ends). The kill is tested after the read (review X-SEAMS-E, m3):
+// a datagram waiting is read and handed over before the object ends -- tested at the head, it was not.
 TEST(UdpDatagramOwnErrors, AnErrorTheLoopReportsEndsAReadOnlyObject) {
     qb::io::async::init();
     {
@@ -8121,9 +8123,15 @@ TEST(UdpDatagramOwnErrors, AnErrorTheLoopReportsEndsAReadOnlyObject) {
         ASSERT_TRUE(reader.transport().init(AF_INET));
         ASSERT_EQ(reader.transport().bind(qb::io::endpoint().as_in("127.0.0.1", 0)), 0) << "errno " << errno;
         reader.start();
+        qb::io::udp::socket sender;
+        ASSERT_TRUE(sender.init(AF_INET));
+        ASSERT_EQ(sender.write("x", 1, qb::io::endpoint().as_in("127.0.0.1", reader.transport().local_endpoint().port())), 1);
+        ASSERT_GT(qb::io::socket::handle_read_ready(reader.transport().native_handle(), qb::duration(std::chrono::seconds(1))), 0)
+            << "the datagram never reached the reader"; // waited for without the loop: the dispatch reads it
         reader.killed_as_fd_kill_does();
         EXPECT_TRUE(pump_until([&] { return reader.disconnected_events > 0; }, 1000ms))
             << "the read-only object was never told of an error its loop reported";
+        EXPECT_EQ(reader.received, std::vector<std::string>{"x"}) << "the datagram waiting was not read before the end";
         EXPECT_EQ(reader.disconnected_events, 1u);
         EXPECT_EQ(reader.system_error(), kKilledWatcherError);
     }
@@ -8365,7 +8373,7 @@ TEST(UdpDatagramOwnErrors, AnAfUnixServerGoesOnWhenOnePeerShutItsReceivingSide) 
 
 #if !defined(_WIN32) && defined(QB_ENABLE_UDS) && QB__HAS_UDS
 // A socket pair whose other end shut its receiving side refuses every send for good (review X-SEAMS-D, d2): Linux
-// answers EPIPE (unix_dgram_sendmsg(), read), macOS EINVAL (measured -- and nothing else measured gives a send that
+// answers EPIPE (measured, Linux 7.0), macOS EINVAL (measured -- and nothing else measured gives a send that
 // reaches the peer EINVAL there: a size answers EMSGSIZE, a full peer ENOBUFS, the socket's own shutdown EPIPE, a peer
 // gone ECONNRESET then EDESTADDRREQ). The object ends, as on Linux (red on macOS before: each such send dropped).
 // macOS also stops reporting the socket writable (measured: poll, select and kqueue alike): a datagram with no
@@ -8434,9 +8442,9 @@ TEST(UdpDatagramOwnErrors, AnObjectWhosePairShutItsReceivingSideEndsAtItsAnswer)
 }
 
 // A client connected to an AF_UNIX server that exited ends (review X-SEAMS-D, m5). Linux answers its next send with no
-// destination ECONNREFUSED -- disconnecting the socket there (unix_dgram_sendmsg(), read) -- and every later one
+// destination ECONNREFUSED -- disconnecting the socket there -- and every later one
 // ENOTCONN, for ever, the server's path bound again or not: each was dropped and counted, the client never told, where
-// 3.3.0 ended at the ECONNREFUSED (red before on Linux, by reading). Now the ECONNREFUSED is dropped -- an IP peer's
+// 3.3.0 ended at the ECONNREFUSED (measured on Linux 7.0; red before there, by reading). Now the ECONNREFUSED is dropped -- an IP peer's
 // is transient -- and the ENOTCONN that follows ends it. macOS answers ECONNRESET first, then EDESTADDRREQ (measured):
 // it ended there, and does.
 TEST(UdpDatagramOwnErrors, AClientConnectedToAnAfUnixServerThatExitedEnds) {
@@ -8515,7 +8523,8 @@ TEST(UdpDatagramOwnErrors, ASocketGivenUnderTheSameNumberIsNotTheOneWhosePeerExi
     }
 }
 
-// On Linux an AF_UNIX DESTINATION that shut its receiving side answers EPIPE too (unix_dgram_sendmsg(), read): a
+// On Linux an AF_UNIX DESTINATION that shut its receiving side answers EPIPE too (measured, Linux 7.0, from a connected
+// socket and from an unconnected one): a
 // datagram NAMED to it, from a socket connected to another peer, is that destination's -- dropped, the object going on
 // and its peer served (review X-SEAMS-D, m2: the fourth pass ended the object because one other socket refused one
 // datagram; red then by reading). Linux-only: a connected socket of macOS refuses any destination named (EISCONN).
@@ -8550,7 +8559,10 @@ TEST(UdpDatagramOwnErrors, AConnectedAfUnixObjectGoesOnWhenADestinationItNamedSh
 }
 
 // Its twin: the PEER the socket is connected to shut its receiving side -- every send to it is refused for good, unnamed
-// or named to it: the object ends, as in 3.3 (Linux-only by the shape above; macOS: the socket pair cases).
+// or named to it (EPIPE both, measured on Linux 7.0): the object ends, as in 3.3 (Linux-only by the shape above; macOS:
+// the socket pair cases). Red on the six Linux rows of the fifth pass's CI probe, and not for the kernel: the datagram
+// was queued by `publish_to()`, which asks nothing of the loop, and never written (the probe's replay: 0 writes in
+// 500 ms, then, once a publish asked, the end with EPIPE).
 TEST(UdpDatagramOwnErrors, AConnectedAfUnixObjectWhosePeerShutItsReceivingSideEnds) {
     const unix_path        peer_path{"shut-peer"};
     const unix_path        own_path{"shut-own"};
@@ -8569,11 +8581,96 @@ TEST(UdpDatagramOwnErrors, AConnectedAfUnixObjectWhosePeerShutItsReceivingSideEn
         client.transport() = qb::io::udp::socket(std::move(generic));
         client.start();
         client.publish_to(qb::io::transport::udp::identity{peer_path.endpoint()}, "x", 1); // named to the peer
+        client.ready_to_write(); // publish_to() asks nothing of the loop (the fifth pass's case: never written, below)
         EXPECT_TRUE(pump_until([&] { return client.disconnected_events > 0; }, 2000ms))
             << "the object never ended: a send its peer refused for good was dropped, dropped " << client.dropped_writes();
         EXPECT_EQ(client.disconnected_events, 1u);
         EXPECT_EQ(client.system_error(), EPIPE);
         EXPECT_EQ(client.dropped_writes(), 0u);
+    }
+}
+#endif
+
+#if defined(__linux__) && defined(QB_ENABLE_UDS) && QB__HAS_UDS
+// A client that READ its server's answer sends to it by name -- the source of what it read is its reply target -- and
+// ends when that server exits (review X-SEAMS-E, m4): Linux refuses a datagram named to a path no socket is bound at any
+// more ECONNREFUSED, ENOENT once the path is unlinked, while getpeername() still names the dead server (measured, Linux
+// 7.0): the connected peer is gone, the object ends. Each send was dropped for ever (red before, measured by the probe's
+// raw sends and read in the rule), where 3.3.0 ended at the first.
+TEST(UdpDatagramOwnErrors, AClientThatReadItsServersAnswerEndsWhenTheServerExits) {
+    const unix_path server_path{"answered-server"};
+    const unix_path own_path{"answered-client"};
+    auto            server = std::make_unique<qb::io::transport::udp>();
+    ASSERT_TRUE(server->transport().init(AF_UNIX));
+    ASSERT_EQ(server->transport().bind(server_path.endpoint()), 0) << "errno " << errno;
+    qb::io::socket generic;
+    ASSERT_TRUE(generic.open(AF_UNIX, SOCK_DGRAM, 0));
+    ASSERT_EQ(generic.bind(own_path.endpoint()), 0) << "errno " << errno;
+    ASSERT_EQ(generic.connect(server_path.endpoint()), 0) << "errno " << errno;
+    qb::io::async::init();
+    const clears_the_listener when_the_case_ends;
+    {
+        Client client;
+        client.transport() = qb::io::udp::socket(std::move(generic));
+        client.start();
+        client << std::string_view("ask"); // no destination: the server
+        EXPECT_TRUE(pump_until([&] { return client.pendingWrite() == 0u || client.disconnected_events > 0; }));
+        ASSERT_EQ(datagram_within(*server, 1000ms), "ask");
+        ASSERT_NE(server->publish_to(server->getSource(), "ans", 3), nullptr);
+        ASSERT_EQ(server->write(), 3) << "error " << qb::io::socket::get_last_errno();
+        ASSERT_TRUE(pump_until([&] { return !client.received.empty() || client.disconnected_events > 0; }, 1000ms));
+        server.reset();                      // the server exits, its path left
+        client << std::string_view("again"); // named: to the source of what it read
+        EXPECT_TRUE(pump_until([&] { return client.disconnected_events > 0; }, 2000ms))
+            << "the client never ended: each send to its server, gone, was dropped, dropped " << client.dropped_writes();
+        EXPECT_EQ(client.disconnected_events, 1u);
+        EXPECT_EQ(client.system_error(), ECONNREFUSED);
+        EXPECT_EQ(client.dropped_writes(), 0u);
+    }
+}
+
+// A limit, measured and pinned (Linux 7.0): a server bound at the path again BEFORE such a client sends receives what it
+// sends -- a named send finds it --, while the kernel refuses its answers with EPERM, the client still connected to the
+// dead server: the client is told nothing (review X-SEAMS-E, m4, after a restart). Only a send with no destination
+// would clear that connection (ECONNREFUSED, then ENOTCONN: the rule above).
+TEST(UdpDatagramOwnErrors, AClientWhoseServerRestartedBeforeItSentIsNotToldItsAnswersAreRefused) {
+    const unix_path server_path{"restarted-server"};
+    const unix_path own_path{"restarted-client"};
+    auto            server = std::make_unique<qb::io::transport::udp>();
+    ASSERT_TRUE(server->transport().init(AF_UNIX));
+    ASSERT_EQ(server->transport().bind(server_path.endpoint()), 0) << "errno " << errno;
+    qb::io::socket generic;
+    ASSERT_TRUE(generic.open(AF_UNIX, SOCK_DGRAM, 0));
+    ASSERT_EQ(generic.bind(own_path.endpoint()), 0) << "errno " << errno;
+    ASSERT_EQ(generic.connect(server_path.endpoint()), 0) << "errno " << errno;
+    qb::io::async::init();
+    const clears_the_listener when_the_case_ends;
+    {
+        Client client;
+        client.transport() = qb::io::udp::socket(std::move(generic));
+        client.start();
+        client << std::string_view("ask");
+        EXPECT_TRUE(pump_until([&] { return client.pendingWrite() == 0u || client.disconnected_events > 0; }));
+        ASSERT_EQ(datagram_within(*server, 1000ms), "ask");
+        ASSERT_NE(server->publish_to(server->getSource(), "ans", 3), nullptr);
+        ASSERT_EQ(server->write(), 3) << "error " << qb::io::socket::get_last_errno();
+        ASSERT_TRUE(pump_until([&] { return !client.received.empty() || client.disconnected_events > 0; }, 1000ms));
+        server.reset();
+        std::error_code ec;
+        std::filesystem::remove(server_path.path, ec);
+        qb::io::transport::udp again;
+        ASSERT_TRUE(again.transport().init(AF_UNIX));
+        ASSERT_EQ(again.transport().bind(server_path.endpoint()), 0) << "errno " << errno;
+        client << std::string_view("after"); // named: reaches the server bound again
+        EXPECT_EQ(datagram_within(again, 1000ms), "after");
+        ASSERT_NE(again.publish_to(again.getSource(), "ans", 3), nullptr);
+        EXPECT_LT(again.write(), 0) << "the new server's answer left: the limit no longer holds";
+        EXPECT_EQ(qb::io::socket::get_last_errno(), EPERM);
+        EXPECT_EQ(again.write(), 0) << "nothing left queued"; // the refused answer was dropped
+        EXPECT_EQ(again.dropped_writes(), 1u) << "the answer the kernel refused (EPERM) is not dropped and counted";
+        pump_for(100ms);
+        EXPECT_EQ(client.disconnected_events, 0u);
+        EXPECT_EQ(client.received.size(), 1u);
     }
 }
 #endif
