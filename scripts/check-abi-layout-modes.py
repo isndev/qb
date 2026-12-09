@@ -1343,9 +1343,12 @@ SELF_TEST_HEADERS = {
     "planted/refuse_udebug.h": "#ifdef _DEBUG\n#error planted: this header refuses _DEBUG\n#endif\nnamespace qb {\nstruct r {\n};\n}\n",
     "planted/warns.h": ("namespace qb {\nstruct warns {\n    int a;\n};\ninline int warns_f() {\n    int unused = 0;\n"
                         "    return 0;\n}\n}\n"),
-    "planted/enum_local.h": ("namespace qb {\nstruct anchor {\n    int a;\n};\ninline int enum_local() {\n"
-                             "    enum class local_kind : unsigned char { a, b };\n    struct holder {\n"
-                             "        local_kind k;\n    };\n    static holder h{};\n    return int(h.k);\n}\n}\n"),
+    # <type_traits> first: a probe's instantiation error inside it is printed under an include stack that names a
+    # header line of the TU, which blames no header.
+    "planted/enum_local.h": ("#include <type_traits>\nnamespace qb {\nstruct anchor {\n    int a;\n};\n"
+                             "inline int enum_local() {\n    enum class local_kind : unsigned char { a, b };\n"
+                             "    struct holder {\n        local_kind k;\n    };\n    static holder h{};\n"
+                             "    return int(h.k);\n}\n}\n"),
     "planted/arch.h": ("namespace qb {\nstruct arch_split {\n    int a;\n#if defined(__x86_64__) && !defined(NDEBUG)\n"
                        "    int x86_debug_only;\n#endif\n};\n}\n"),
     # One header, entered first through another spelling of its path in the modes without NDEBUG.
