@@ -321,10 +321,12 @@ public:
      * @return 0 on success, or a non-zero error code on failure (the system's, as `shutdown()` answers it).
      * @details What it does, as in 3.3.0 -- whose text said it removed the association and closed the socket, which it
      *          never did: it neither removes the association a `connect()` made (the base class's
-     *          `qb::io::socket::disconnect()` does, `connect()` to AF_UNSPEC) nor closes the socket. A shutdown
-     *          reaches every holder of a shared descriptor (`dup()`, `fork()`, SCM_RIGHTS, a socket-activation
+     *          `qb::io::socket::disconnect()` does, `connect()` to AF_UNSPEC) nor closes the socket. On Linux a
+     *          shutdown is taken on any socket -- an unconnected one's too, which answers ENOTCONN while taking it --
+     *          and reaches every holder of a shared descriptor (`dup()`, `fork()`, SCM_RIGHTS, a socket-activation
      *          manager), whose sends it then refuses: close with `close(QB_SD_NONE)` to leave them the socket as it is
-     *          (Huly QB-1284).
+     *          (Huly QB-1284). macOS and the BSDs take the shutdown of a connected socket alone: an unconnected one's
+     *          is refused (ENOTCONN, measured), and its holders send on (review X-SEAMS-F, d2).
      */
     int disconnect() const noexcept;
 
@@ -405,24 +407,27 @@ protected:
 protected:
     friend class qb::io::transport::udp;
 
-    /// Whether this socket was adopted connected to an AF_UNIX peer it knows by name (`_peer`): every datagram to that
-    /// peer goes through the association, unnamed (`write()`).
-    [[nodiscard]] bool
-    knows_its_peer() const noexcept {
-        return _peer.len() != 0;
-    }
-
-    /// Whether `to` names the peer this socket knows (`knows_its_peer()`), compared in memory: no system call.
+    /// Whether `to` names the AF_UNIX peer this socket was adopted connected to (`_peer`), compared in memory -- no
+    /// system call; never for a peer that had no name then: every datagram named to it goes through the association,
+    /// unnamed (`write()`).
     [[nodiscard]] bool is_its_peer(qb::io::endpoint const &to) const noexcept;
 
+    /// Whether this socket was adopted connected to an AF_UNIX peer that had no name then -- a socket pair's other end
+    /// --, which may take one later (a bind, an autobind): a datagram named to it then goes by that name, and only
+    /// the peer itself (getpeername()) tells it is the peer (`transport::udp`, on a refusal alone; review X-SEAMS-F,
+    /// m2).
+    [[nodiscard]] bool connected_to_an_unnamed_peer() const noexcept;
+
 private:
-    /// The AF_UNIX peer this socket was connected to when it was adopted (`socket(io::socket &&)`, `operator=`):
-    /// getpeername() read once there; empty for any other socket, and from `init()` on -- a socket closed or handed
-    /// away (`close()`, `release_handle()`) is live again only through one of those three. A datagram named to it is
-    /// sent UNNAMED, through the association (`write()`): a peer gone answers there -- ECONNREFUSED --, where a send
-    /// by name reached whatever socket its path designates now, a server bound there again whose answers the kernel
-    /// refused (EPERM), the client told nothing (Huly QB-1284; review X-SEAMS-E, m4). A socket the application
-    /// connects or disconnects itself, behind the object, is not seen.
+    /// The AF_UNIX peer this socket was connected to when it was adopted (`socket(io::socket &&)`, `operator=`), with
+    /// its name or with none: getpeername() read once there; empty for any other socket, and from `init()` on -- a
+    /// socket closed or handed away (`close()`, `release_handle()`) is live again only through one of those three. A
+    /// datagram named to it is sent UNNAMED, through the association (`write()`): a peer gone answers there --
+    /// ECONNREFUSED --, where a send by name reached whatever socket its path designates now, a server bound there
+    /// again whose answers the kernel refused (EPERM), the client told nothing (Huly QB-1284; review X-SEAMS-E, m4).
+    /// A socket the application connects or disconnects itself, behind the object, is not seen: connected to another
+    /// peer, a datagram named to the first goes to the new one, unnamed; disconnected, it answers ENOTCONN and is
+    /// dropped, for ever, where its name would have reached the first (review X-SEAMS-F, d6).
     qb::io::endpoint _peer;
 #endif
 };

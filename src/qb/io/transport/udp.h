@@ -387,10 +387,11 @@ private:
     std::size_t      _dropped_reads  = 0; /**< Datagrams a read took off the socket and dropped (`dropped_reads()`). */
     std::size_t      _dropped_writes = 0; /**< Datagrams a write retired, refused for themselves (`dropped_writes()`). */
 #if defined(__linux__)
-    /// The socket a send with no destination was refused ECONNREFUSED on: a connected socket -- an unconnected one
-    /// answers ENOTCONN or EDESTADDRREQ there --, whose peer Linux found gone (`a_datagrams_own_refusal()`). Its
+    /// The AF_UNIX socket a send through its association was refused ECONNREFUSED on: its peer gone, the kernel
+    /// disconnected it there, and every later send through it answers ENOTCONN (`refused_by_its_peer_gone()`). Its
     /// descriptor and its cookie (SO_COOKIE, unique to one socket): another socket under the same number -- swapped in,
-    /// opened again -- is not it (review X-SEAMS-E, d2).
+    /// opened again -- is not it (review X-SEAMS-E, d2). Where the kernel has no SO_COOKIE (Linux before 4.12) the
+    /// cookie is 0, and the descriptor number alone tells it (review X-SEAMS-F, d5).
     socket_type   _refused_by_its_peer        = qb::io::invalid_socket;
     std::uint64_t _refused_by_its_peer_cookie = 0;
 
@@ -609,7 +610,7 @@ private:
     /// whose sender no endpoint holds, taken off the socket (review 4, d1). Not IP_RECVERR's: its reports stay on the
     /// error queue, which only its owner drains (MSG_ERRQUEUE), and readiness would come back for ever. A connected
     /// AF_UNIX socket whose peer closed: macOS reads ECONNRESET -- its one peer gone, the object ends --; Linux reads
-    /// nothing, and the next sends answer ECONNREFUSED, then ENOTCONN: dropped.
+    /// nothing, and the next send to it answers ECONNREFUSED: the object ends there (`refused_by_its_peer_gone()`).
     [[nodiscard]] static constexpr bool
     a_datagrams_own_read_error(int error) noexcept {
 #ifdef _WIN32
@@ -712,20 +713,10 @@ private:
     ///   destination on an AF_UNIX socket, or one named to its peer (sent to it unnamed: `udp::socket::write()`),
     ///   ends the object, as Linux's EPIPE does. A named one stays the destination's -- an address this socket cannot
     ///   use answers EINVAL too.
-    /// - ENOTCONN, on Linux, for a send with no destination on a socket connected behind the object -- one adopted
-    ///   connected ends at the ECONNREFUSED itself (below) --, whose peer Linux found gone: its first send
-    ///   after the peer exited answers ECONNREFUSED -- the kernel disconnects the socket there -- and every later one
-    ///   ENOTCONN, for ever, the server's path bound again or not (3.3.0 ended at the ECONNREFUSED; macOS ends at its
-    ///   ECONNRESET). ECONNREFUSED stays one datagram's -- an IP peer's ICMP report is transient --, and the socket it
-    ///   came on is remembered: ENOTCONN there ends the object. A socket never connected answers ENOTCONN too, a
-    ///   reply target never set: one datagram's.
-    /// - ECONNREFUSED, on Linux, on a socket adopted connected to an AF_UNIX peer it knows (`udp::socket`: getpeername()
-    ///   read once there): every datagram to that peer -- with no destination, or named to it, which `write()` sends
-    ///   unnamed -- goes through the association, and ECONNREFUSED there is that peer gone, never a transient report
-    ///   (measured, Linux 7.0): the object ends at that send, as 3.3.0 did (review X-SEAMS-E, m4: a client that had
-    ///   read its server's answer sent to it by name -- each send dropped for ever, and once a server was bound at
-    ///   the path again its sends reached it while the kernel refused its answers, EPERM, the client told nothing).
-    ///   A socket connected behind the object keeps the rule above (ENOTCONN after the ECONNREFUSED).
+    /// - ECONNREFUSED, ENOTCONN and ENOENT, on Linux: the AF_UNIX peer the socket is connected to, gone, ends the object
+    ///   at its next send to it, named or not, as 3.3.0 did -- a new socket bound at its path is not the peer
+    ///   (`refused_by_its_peer_gone()`). Any other socket's is one datagram's: an IP peer's ICMP report, a destination
+    ///   named that is gone, a reply target never set.
     /// The socket is asked about its peer on those refusals alone, and the error is left as the refusing send set it.
     [[nodiscard]] bool
     a_datagrams_own_refusal(pushed_message const &msg, int const error) noexcept {
@@ -746,8 +737,8 @@ private:
         if (!a_datagrams_own_send_error(error))
             return false;
 #if defined(__linux__)
-        if (error == ECONNREFUSED && transport().knows_its_peer() && (msg.ident.len() == 0 || transport().is_its_peer(msg.ident))) [[unlikely]]
-            return false; // through the association of a known AF_UNIX peer: that peer is gone
+        if (error == ECONNREFUSED || error == ENOTCONN || error == ENOENT) [[unlikely]]
+            return !refused_by_its_peer_gone(msg, error);
 #endif
 #if defined(__APPLE__)
         if (error == EINVAL) [[unlikely]] {
@@ -757,19 +748,50 @@ private:
             return !its_peer;
         }
 #endif
-#if defined(__linux__)
-        if (msg.ident.len() == 0) [[unlikely]] {
-            const socket_type handle = transport().native_handle();
-            if (error == ECONNREFUSED) {
-                _refused_by_its_peer        = handle;
-                _refused_by_its_peer_cookie = cookie_of(handle);
-            } else if (error == ENOTCONN && _refused_by_its_peer == handle && _refused_by_its_peer_cookie == cookie_of(handle))
-                return false;
-        }
-#endif
         return true;
 #endif
     }
+
+#if defined(__linux__)
+    /// Whether a send refused ECONNREFUSED, ENOTCONN or ENOENT on Linux was refused by the AF_UNIX peer this socket is
+    /// connected to, gone -- the object ends, told -- and not for one datagram (Huly QB-1284; review X-SEAMS-E, m4;
+    /// review X-SEAMS-F, m2, m3). Out of line and cold: asked on those refusals alone; the last error left as the
+    /// refusing send set it.
+    /// - THROUGH THE ASSOCIATION -- a send with no destination, or one named to the peer the socket was adopted
+    ///   connected to, which `udp::socket::write()` sends unnamed --, an AF_UNIX socket's ECONNREFUSED comes from its
+    ///   connected peer alone, dead (measured, Linux 7.0: the kernel disconnects the socket there; an unconnected one
+    ///   answers ENOTCONN): the object ends at that send, whatever the peer -- named, a socket pair's unnamed end, one
+    ///   connected behind the object. Each send was dropped (3.3.0 ended there): a server's restart left its client
+    ///   sending to the new server by name, its answers refused (EPERM), and a socket pair's sender was never told.
+    ///   An IP socket's ECONNREFUSED is an ICMP report of an earlier datagram: one datagram's.
+    /// - The socket is remembered then: disconnected, every later send through it answers ENOTCONN, and an object
+    ///   started again on the socket it kept (a datagram object keeps its socket as it is) ends at its first. A socket
+    ///   never connected answers ENOTCONN too, for a reply target never set: one datagram's.
+    /// - NAMED to a peer the socket was adopted connected to before that peer had a name -- a socket pair's other end
+    ///   that bound one, or autobound one at its first send --: the lookup of that name answers ECONNREFUSED, or
+    ///   ENOENT, once the peer is gone, and disconnects nothing; getpeername() still names that peer then (by reading
+    ///   unix_getname()): asked here.
+    QB_NOINLINE QB_COLD bool
+    refused_by_its_peer_gone(pushed_message const &msg, int const error) noexcept {
+        auto      &own     = transport();
+        const bool through = msg.ident.len() == 0 || own.is_its_peer(msg.ident);
+        bool       gone    = false;
+        if (through) {
+            if (error != ENOENT && own.address_family() == AF_UNIX) {
+                const socket_type handle = own.native_handle();
+                if (error == ECONNREFUSED) {
+                    _refused_by_its_peer        = handle;
+                    _refused_by_its_peer_cookie = cookie_of(handle);
+                    gone                        = true;
+                } else
+                    gone = _refused_by_its_peer == handle && _refused_by_its_peer_cookie == cookie_of(handle);
+            }
+        } else if (error != ENOTCONN && msg.ident.af() == AF_UNIX && own.connected_to_an_unnamed_peer())
+            gone = own.names_its_peer(msg.ident);
+        qb::io::socket::set_last_errno(error);
+        return gone;
+    }
+#endif
 
     /// A datagram read whole, of `size` octets (already in the input buffer): its sender becomes the source and the reply
     /// target, and the datagram under construction is sealed -- the answer to this one begins a datagram of its own,

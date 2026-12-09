@@ -187,14 +187,15 @@ stop_icmp_reports([[maybe_unused]] socket_type handle) noexcept {
 
 #if defined(__linux__) && defined(QB_ENABLE_UDS) && QB__HAS_UDS
 namespace {
-// The AF_UNIX peer `s` is connected to, by name -- getpeername(), the last error left as it was --; empty when it is
-// connected to none, to an unnamed one, or to another family (Huly QB-1284; review X-SEAMS-E, m4).
+// The AF_UNIX peer `s` is connected to -- getpeername(), the last error left as it was --, with its name or with none
+// (a socket pair's other end, unbound: Linux answers the family alone); empty when it is connected to none or to
+// another family (Huly QB-1284; review X-SEAMS-E, m4; review X-SEAMS-F, m2).
 [[nodiscard]] qb::io::endpoint
-named_unix_peer_of(const udp::socket &s) noexcept {
+unix_peer_of(const udp::socket &s) noexcept {
     const int              error = errno;
     const qb::io::endpoint peer  = s.peer_endpoint();
     errno                        = error;
-    return peer.af() == AF_UNIX && !unix_name(peer).empty() ? peer : qb::io::endpoint{};
+    return peer.af() == AF_UNIX ? peer : qb::io::endpoint{};
 }
 } // namespace
 #endif
@@ -203,7 +204,7 @@ socket::socket(io::socket &&sock) noexcept
     : io::socket(sock.release_handle()) {
     stop_icmp_reports(native_handle());
 #if defined(__linux__) && defined(QB_ENABLE_UDS) && QB__HAS_UDS
-    _peer = named_unix_peer_of(*this); // read once: what it is connected to when it is adopted
+    _peer = unix_peer_of(*this); // read once: what it is connected to when it is adopted
 #endif
 }
 
@@ -213,7 +214,7 @@ socket::operator=(io::socket &&sock) noexcept {
     stop_icmp_reports(native_handle());
 #if defined(__linux__)
 #if defined(QB_ENABLE_UDS) && QB__HAS_UDS
-    _peer = named_unix_peer_of(*this);
+    _peer = unix_peer_of(*this);
 #else
     _peer = {};
 #endif
@@ -326,9 +327,21 @@ socket::write(const void *data, std::size_t len, qb::io::endpoint const &to) con
 bool
 socket::is_its_peer(qb::io::endpoint const &to) const noexcept {
 #if defined(QB_ENABLE_UDS) && QB__HAS_UDS
-    return _peer.len() != 0 && to.af() == AF_UNIX && unix_name(to) == unix_name(_peer);
+    if (_peer.len() == 0 || to.af() != AF_UNIX)
+        return false;
+    const std::string_view name = unix_name(_peer);
+    return !name.empty() && unix_name(to) == name;
 #else
     static_cast<void>(to);
+    return false;
+#endif
+}
+
+bool
+socket::connected_to_an_unnamed_peer() const noexcept {
+#if defined(QB_ENABLE_UDS) && QB__HAS_UDS
+    return _peer.len() != 0 && unix_name(_peer).empty();
+#else
     return false;
 #endif
 }

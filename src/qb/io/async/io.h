@@ -5276,9 +5276,9 @@ private:
             // Refused. Under a read pass, what the component itself asked this dispatch for is made good when the
             // handler returns: the slicing loop tests a disconnection, goes on after a resume, and the read's end
             // feeds held input again -- not a readiness the loop reported by itself, which a level-triggered
-            // backend reports again, nor an error it reported for a descriptor closed behind it. Under the end of
-            // retired protocols nothing follows: the list keeps what was refused and hands it back
-            // (protocols_ended()).
+            // backend reports again. Under the end of retired protocols nothing follows: the list keeps what was
+            // refused and hands it back (protocols_ended()). The loop's error under a read pass needs no keeping: the
+            // nested dispatch rewrote the event this one was handed, its watcher's own: the test after the read meets it.
             static_assert(detail::protocol_list::told<base_io_t>, "befriend detail::protocol_list: it calls protocols_ended()");
             _protocol_list.dispatch_refused(detail::refused_for(event._revents));
             return;
