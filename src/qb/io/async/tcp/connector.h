@@ -81,6 +81,13 @@
 #include "../io.h"
 #include "../listener.h"
 
+namespace qb::io::async::detail {
+/** The phase of a connector's connect -- the TCP connect, a STARTTLS negotiation, the TLS handshake --, declared out of
+ *  the class template: a member enumeration of a specialization keyed by a closure has no name a compiled probe can
+ *  spell, and the layout oracle could not compare it (Huly QB-1284). */
+enum class connector_phase { connecting, negotiating, handshaking };
+} // namespace qb::io::async::detail
+
 namespace qb::io::async::tcp {
 
 /**
@@ -181,7 +188,7 @@ class connector : public std::enable_shared_from_this<connector<Socket_, Func_, 
     std::shared_ptr<connector> self_hold_;
 
     // STARTTLS / opportunistic-TLS state (only used when Negotiator_::enabled).
-    enum class sphase { connecting, negotiating, handshaking };
+    using sphase = qb::io::async::detail::connector_phase;
     sphase      sphase_{sphase::connecting};
     Negotiator_ neg_{};
 

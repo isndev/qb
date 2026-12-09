@@ -643,7 +643,11 @@ policy.
   the ABI: clang-cl and clang++ on an MSVC target skip too. `qb_add_abi_layout_test()` (`cmake/qbAbiLayout.cmake`)
   registers the entries and is the hook a qbm module calls for its own headers with its own target; it carries the
   configuration's `CMAKE_CXX_FLAGS_<CONFIG>` and writes the standard as CMake does. Its first runs found that the
-  `DEBUG` mode did not compile at all (Fixed, below).
+  `DEBUG` mode did not compile at all (Fixed, below). `tcp::connector` declares the phase of its connect out of the class
+  template, `qb::io::async::detail::connector_phase` (its private `sphase` names it): the member enumeration of a
+  specialization keyed by a closure -- qbm-http's connector -- had no name a probe could spell, and the module's call
+  failed on it; measured with qbm-http's headers, 1117 records of `qb`/`nanolog`/`ska`/`uuids`, 87 enumerations, none
+  differs.
 
 - **`qb_add_build_contract()` (`cmake/qbBuildContract.cmake`): a compile-time refusal held by a ctest entry (Huly
   QB-1248).** The entry builds, on demand, a unit that must not compile, and passes when the build fails with one
