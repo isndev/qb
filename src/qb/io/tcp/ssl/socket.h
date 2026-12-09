@@ -954,13 +954,13 @@ public:
 
     /**
      * @brief Compute the RFC 5929 `tls-server-end-point` channel-binding value.
-     * @return The hash of the peer's (server's) certificate; empty with no SSL handle, with no peer certificate, and when
-     *         its signature names a digest this OpenSSL cannot compute (the peer chooses it: a caller that must bind refuses).
+     * @return The hash of the peer's (server's) certificate; empty with no SSL handle, with no peer certificate, and when its
+     *         signature has no digest of its own (Ed25519, Ed448), is of an algorithm OpenSSL does not know, or names a digest
+     *         this OpenSSL cannot compute -- the peer chooses its certificate: a caller that must bind refuses (Huly QB-1283).
      * @details The hash algorithm is the digest of the certificate's signature as OpenSSL reads it (`X509_get_signature_info`:
-     *          for RSA-PSS the digest its parameters name -- it was SHA-256 whatever they named, Huly QB-1283), MD5 and SHA-1
-     *          upgraded to SHA-256 per RFC 5929 §4.1; a signature with no digest of its own (Ed25519: the RFC leaves it
-     *          undefined) or of an algorithm OpenSSL does not know is hashed with SHA-256. This is the channel-binding data a
-     *          client feeds into a SCRAM-SHA-256-PLUS exchange (`p=tls-server-end-point`) to bind it to this TLS channel.
+     *          for RSA-PSS the digest its parameters name), MD5 and SHA-1 upgraded to SHA-256 per RFC 5929 §4.1. With no such
+     *          digest the RFC leaves the binding undefined, and PostgreSQL and libpq refuse it: no hash, never a SHA-256 no
+     *          peer shares. A client feeds it into a SCRAM-SHA-256-PLUS exchange (`p=tls-server-end-point`) to bind the channel.
      */
     std::vector<unsigned char> tls_server_end_point() const noexcept;
 

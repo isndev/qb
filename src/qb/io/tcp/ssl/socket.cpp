@@ -1336,9 +1336,9 @@ socket::tls_server_end_point() const noexcept {
     int        md_nid = NID_undef;
     const bool read   = X509_get_signature_info(cert, &md_nid, nullptr, nullptr, nullptr) == 1
                         || OBJ_find_sigid_algs(X509_get_signature_nid(cert), &md_nid, nullptr) == 1;
-    if (!read || md_nid == NID_undef || md_nid == NID_md5 || md_nid == NID_sha1)
-        md_nid = NID_sha256; // MD5 and SHA-1 upgraded; a signature with no digest of its own, an algorithm unknown: as before
-    if (const EVP_MD *md = EVP_get_digestbynid(md_nid)) {
+    if (md_nid == NID_md5 || md_nid == NID_sha1)
+        md_nid = NID_sha256; // upgraded. No digest of its own (Ed25519, Ed448), an algorithm neither reading knows: NO hash
+    if (const EVP_MD *md = read && md_nid != NID_undef ? EVP_get_digestbynid(md_nid) : nullptr) {
         unsigned char buf[EVP_MAX_MD_SIZE];
         unsigned int  len = 0;
         if (X509_digest(cert, md, buf, &len) == 1)

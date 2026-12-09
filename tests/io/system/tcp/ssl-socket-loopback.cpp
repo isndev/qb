@@ -1438,28 +1438,29 @@ TEST(SSLSocketLoopback, TheEndPointHashOfACertificateNamingMd5OrSha1IsSha256) {
     }
 }
 
-// Unchanged, and said in the header: a signature that has no digest of its own (Ed25519) -- the RFC leaves the binding
-// undefined for it -- is hashed with SHA-256.
-TEST(SSLSocketLoopback, TheEndPointHashOfACertificateWhoseSignatureHasNoDigestIsSha256) {
+// A signature that has no digest of its own (Ed25519) gives NO hash, with a peer certificate present: RFC 5929 section
+// 4.1 leaves the binding undefined there, and PostgreSQL and libpq refuse to compute it. It was hashed with SHA-256 -- a
+// value no peer shares, with which a "p=" binding could only end in the server's error.
+TEST(SSLSocketLoopback, ACertificateWhoseSignatureHasNoDigestOfItsOwnGivesNoEndPointHash) {
     const end_point_identity identity(signed_with::ed25519);
     ASSERT_TRUE(identity.ok()) << "this OpenSSL did not make the Ed25519 certificate";
     ASSERT_EQ(identity.signature_digest(), NID_undef) << "the signature names a digest: the case tests nothing";
     const auto reading = read_end_point_over_loopback(identity);
     ASSERT_TRUE(reading.connected);
-    EXPECT_EQ(reading.hash.size(), 32u);
-    EXPECT_EQ(reading.hash, identity.hashed_with(EVP_sha256()));
+    ASSERT_TRUE(reading.peer_certificate) << "the link has no peer certificate: the case tests another cause";
+    EXPECT_TRUE(reading.hash.empty()) << "a hash of " << reading.hash.size() << " octets";
 }
 
-// Unchanged: a signature algorithm OpenSSL does not know -- neither its reading of the signature nor the OID table says
-// a digest -- is hashed with SHA-256.
-TEST(SSLSocketLoopback, TheEndPointHashOfACertificateWhoseSignatureAlgorithmIsUnknownIsSha256) {
+// The same for a signature algorithm OpenSSL does not know -- neither its reading of the signature nor the OID table
+// says a digest: no hash, where it was SHA-256 too.
+TEST(SSLSocketLoopback, ACertificateWhoseSignatureAlgorithmIsUnknownGivesNoEndPointHash) {
     const end_point_identity identity(signed_with::names_none);
     ASSERT_TRUE(identity.ok()) << "this OpenSSL did not parse the rewritten certificate";
     ASSERT_EQ(identity.signature_digest(), -1) << "OpenSSL reads a digest in the signature: the case tests nothing";
     const auto reading = read_end_point_over_loopback(identity);
     ASSERT_TRUE(reading.connected);
-    EXPECT_EQ(reading.hash.size(), 32u);
-    EXPECT_EQ(reading.hash, identity.hashed_with(EVP_sha256()));
+    ASSERT_TRUE(reading.peer_certificate) << "the link has no peer certificate: the case tests another cause";
+    EXPECT_TRUE(reading.hash.empty()) << "a hash of " << reading.hash.size() << " octets";
 }
 
 // Unchanged: a signature algorithm naming a digest OpenSSL has no method for gives NO hash, with a peer certificate
