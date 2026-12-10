@@ -10,7 +10,8 @@
  * through `sizeof`. The templates it does not lay out are listed, each with its reason, in not-laid-out.txt beside it;
  * the oracle refuses a template neither laid out nor listed, a listed one that is laid out, and a listed one the tree
  * no longer defines (`--not-laid-out`), and counts the class templates laid out against its floor (`TEMPLATE_FLOOR`).
- * Never compiled into a program: the oracle's translation unit alone includes it.
+ * The specializations with virtual members are instantiated whole at the end (below). Never compiled into a program:
+ * the oracle's translation unit alone includes it.
  */
 #ifndef QB_TEST_ABI_LAYOUT_INSTANTIATIONS_H_
 #define QB_TEST_ABI_LAYOUT_INSTANTIATIONS_H_
@@ -85,6 +86,34 @@ class timeout_stub : public qb::io::use<timeout_stub>::timeout {};
 class input_stub : public qb::io::use<input_stub>::input<> {};
 class output_stub : public qb::io::use<output_stub>::output<> {};
 class io_stub : public qb::io::use<io_stub>::io<> {};
+// The component a protocol is laid out over: a complete one, a TCP client handling every message. A compiler may
+// instantiate a protocol specialization's virtual members with it -- clang 19 does, where 22 does not --, and those
+// call the component's in(), out(), transport() and on(message); over io_stub, which has none of them, the TU did not
+// compile there.
+class protocol_io_stub : public qb::io::use<protocol_io_stub>::tcp::client<> {
+public:
+    template <typename Message>
+    void
+    on(Message &&) {}
+};
+// handshake<> calls its component's transport().do_handshake(), a secure transport's, and on(event::handshake); its
+// base befriends the component's base_io_t.
+struct handshake_io_stub {
+    using base_io_t = handshake_io_stub;
+    struct transport_stub {
+        int
+        do_handshake() {
+            return 0;
+        }
+    };
+    transport_stub _transport;
+    transport_stub &
+    transport() {
+        return _transport;
+    }
+    void
+    on(qb::io::async::event::handshake &&) {}
+};
 
 // ---- one specialization of each class template, laid out by sizeof
 inline constexpr std::size_t laid_out[] = {
@@ -109,15 +138,15 @@ inline constexpr std::size_t laid_out[] = {
     sizeof(qb::io::async::ScopedTimeout<callable_stub>),
     sizeof(qb::io::async::buffered_io<io_stub>),
     // protocols
-    sizeof(qb::protocol::base::byte_terminated<io_stub, '\n'>),
-    sizeof(qb::protocol::base::size_as_header<io_stub>),
-    sizeof(qb::protocol::base::bytes_terminated<io_stub, crlf_stub>),
-    sizeof(qb::protocol::json<io_stub>),
-    sizeof(qb::protocol::json_packed<io_stub>),
-    sizeof(qb::protocol::text::basic_binary<io_stub>),
-    sizeof(qb::protocol::varint_binary<io_stub>),
-    sizeof(qb::protocol::varint_prefixed<io_stub>),
-    sizeof(qb::io::protocol::handshake<io_stub>),
+    sizeof(qb::protocol::base::byte_terminated<protocol_io_stub, '\n'>),
+    sizeof(qb::protocol::base::size_as_header<protocol_io_stub>),
+    sizeof(qb::protocol::base::bytes_terminated<protocol_io_stub, crlf_stub>),
+    sizeof(qb::protocol::json<protocol_io_stub>),
+    sizeof(qb::protocol::json_packed<protocol_io_stub>),
+    sizeof(qb::protocol::text::basic_binary<protocol_io_stub>),
+    sizeof(qb::protocol::varint_binary<protocol_io_stub>),
+    sizeof(qb::protocol::varint_prefixed<protocol_io_stub>),
+    sizeof(qb::io::protocol::handshake<handshake_io_stub>),
     sizeof(qb::io::ostream<io_stub>),
     // coroutines
     sizeof(qb::io::async::generator<int>),
@@ -198,5 +227,27 @@ inline constexpr std::size_t laid_out[] = {
 };
 
 } // namespace qb_abi_reach
+
+// Every class template specialization above with virtual members, instantiated whole: a compiler may instantiate a
+// virtual member with its class -- clang 19 does, 22 does not --, so a stub that cannot serve such a member's body fails
+// here, under every compiler, and not on one CI row (a protocol laid out over io_stub, Huly QB-1284 pass 9).
+template class qb::protocol::base::byte_terminated<qb_abi_reach::protocol_io_stub, '\n'>;
+template class qb::protocol::base::size_as_header<qb_abi_reach::protocol_io_stub>;
+template class qb::protocol::base::bytes_terminated<qb_abi_reach::protocol_io_stub, qb_abi_reach::crlf_stub>;
+template class qb::protocol::json<qb_abi_reach::protocol_io_stub>;
+template class qb::protocol::json_packed<qb_abi_reach::protocol_io_stub>;
+template class qb::protocol::text::basic_binary<qb_abi_reach::protocol_io_stub>;
+template class qb::protocol::varint_binary<qb_abi_reach::protocol_io_stub>;
+template class qb::protocol::varint_prefixed<qb_abi_reach::protocol_io_stub>;
+template class qb::io::protocol::handshake<qb_abi_reach::handshake_io_stub>;
+template struct qb::io::async::async_awaiter<int>;
+template class qb::io::async::offload_awaiter<int>;
+template struct qb::io::async::detail::offload_task<int, int (*)()>;
+template class qb::TActorFactory<qb_abi_reach::actor_stub>;
+template class qb::detail::spawn_factory<qb_abi_reach::actor_stub>;
+template class qb::PubSub<qb_abi_reach::event_stub>;
+template class qb::test::TestProbe<qb_abi_reach::event_stub>;
+template struct qb::test::detail::ScenarioRunnerOf<qb_abi_reach::scenario_stub>;
+template class qb::test::detail::ScenarioDriver<qb_abi_reach::scenario_stub>;
 
 #endif // QB_TEST_ABI_LAYOUT_INSTANTIATIONS_H_
