@@ -1534,16 +1534,19 @@ policy.
   a write-only object with nothing queued -- and the kill's end follows (review X-SEAMS-I, d4): one test of the error
   bit where `async::io<>` calls its write half and where `async::output<>` writes, before a write system call (measured,
   clang `-O2` arm64: one instruction on `io<>`'s path to its write half, two on `output<>`'s; `async::input<>` writes
-  nothing). A write call with an empty queue outside a kill tells `eos`, as 3.3.0 did. The dispatch whose write delivers
-  the last of a `close_after_deliver()` drain under such an error ends with it too: it went to its end straight from the
-  write and reported a last error no call of it had set (review X-SEAMS-F, m1) -- never over a failed write's own error,
-  which is the one told (review X-SEAMS-G, d2) --, and its socket is closed, the drain's object ended by itself or not
-  (d3). A dispatch the object refused for that error while retired protocols ended -- a destructor ran the loop -- is
-  kept and handed back as itself once the ending is over; it came back as qb's `EV_UNDEF`, which carries the error bit
-  too and is none. One refused under the object's read pass needs no keeping: the nested dispatch rewrites the event the
-  object's own dispatch was handed -- its watcher's --, and the test after the read meets it (measured), so the return
-  path's instructions (`protocol.h`) are the base's -- 3.3.0 had no protocol list. That test is one branch on the
-  watcher's own event, its handling out of line: two loads, a compare and a branch on the success path of
+  nothing). A write call with an empty queue outside a kill tells `eos`, as 3.3.0 did. On Windows, a read of a datagram
+  socket not bound yet is a would-block, as POSIX answers it: Winsock's `recvfrom()` answers WSAEINVAL there ("the
+  socket has not been bound", MSDN), and a client read before its first send -- a kill, a restart under a pending
+  `disconnect()` -- ended with 10022 (the Windows gate, run 48457700145; the fix by reading). The dispatch whose write
+  delivers the last of a `close_after_deliver()` drain under such an error ends with it too: it went to its end straight
+  from the write and reported a last error no call of it had set (review X-SEAMS-F, m1) -- never over a failed write's
+  own error, which is the one told (review X-SEAMS-G, d2) --, and its socket is closed, the drain's object ended by
+  itself or not (d3). A dispatch the object refused for that error while retired protocols ended -- a destructor ran the
+  loop -- is kept and handed back as itself once the ending is over; it came back as qb's `EV_UNDEF`, which carries the
+  error bit too and is none. One refused under the object's read pass needs no keeping: the nested dispatch rewrites the
+  event the object's own dispatch was handed -- its watcher's --, and the test after the read meets it (measured), so
+  the return path's instructions (`protocol.h`) are the base's -- 3.3.0 had no protocol list. That test is one branch on
+  the watcher's own event, its handling out of line: two loads, a compare and a branch on the success path of
   `async::input<>` and `async::output<>` against the base (clang 21 `-O2`, arm64, measured), nothing kept live across
   the read or the write (review X-SEAMS-F, d3). A `disconnect()` still pending at a `start()` -- a contract a debug
   build asserts -- ended the restarted object of a release build. Held by

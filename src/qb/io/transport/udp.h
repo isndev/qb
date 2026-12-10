@@ -800,6 +800,15 @@ private:
     /// with it. Neither the source nor the reply target moves.
     QB_NOINLINE QB_COLD int
     not_delivered(int ret) noexcept {
+#ifdef _WIN32
+        // An UNBOUND socket's recvfrom() answers WSAEINVAL ("the socket has not been bound", MSDN): nothing can have
+        // arrived where no address is, and its first send binds it. A would-block, as POSIX answers it: a client read
+        // before its first send -- a restart under a pending disconnect(), a kill -- ended with 10022 (by reading).
+        if (ret < 0 && qb::io::socket::get_last_errno() == WSAEINVAL) {
+            qb::io::socket::set_last_errno(WSAEWOULDBLOCK);
+            return ret;
+        }
+#endif
         if (ret >= 0)
             qb::io::socket::set_last_errno(EMSGSIZE);
         else if (!a_datagrams_own_read_error(qb::io::socket::get_last_errno()) || refused_for_every_read())
