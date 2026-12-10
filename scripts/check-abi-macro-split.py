@@ -1669,8 +1669,9 @@ def undecided_enum_key(flat: str) -> re.Match[str] | None:
 
 
 # A head that is one call and no name before it -- `name(...)`, attributes or what a brace left (`>`) before it, a
-# colon's clause behind it: no type, no qualifier, no template-id stands before the name
-LONE_CALL = re.compile(r"[^A-Za-z_~:<]*?(?:\[\[\]\]\s*)*(?P<name>[A-Za-z_]\w*)\s*\(\)\s*(?::.*)?$", re.S)
+# colon's clause behind it (one colon: `::` begins a qualified name, `DEP_ATTR(8) ::Foo make() {` is a function's head):
+# no type, no qualifier, no template-id stands before the name
+LONE_CALL = re.compile(r"[^A-Za-z_~:<]*?(?:\[\[\]\]\s*)*(?P<name>[A-Za-z_]\w*)\s*\(\)\s*(?::(?!:).*)?$", re.S)
 # A brace an initializer opens for SURE where no `=` stands before it: behind a declarator's name (and its array
 # bounds) whose type is one no class head can spell -- a template-id (`std::atomic<bool> stop{`), a qualified name
 # (`std::string text{`), a type's keyword (`int hits{`), a pointer or a reference (`Foo *p{`). `Foo x{` is not: a
