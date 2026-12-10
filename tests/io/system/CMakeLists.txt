@@ -250,7 +250,14 @@ qb_add_test(MODULE qb-io TIER system NAME varint-netstring-roundtrip SOURCES ses
 # --- io (blocking + async file ops, the logger at a fork's exit) / quic (native + loopback handshake) ---
 qb_add_test(MODULE qb-io TIER system NAME file-blocking-io SOURCES io/file-blocking-io.cpp DEPENDS ${PROJECT_NAME})
 qb_add_test(MODULE qb-io TIER system NAME logger-fork-exit SOURCES io/logger-fork-exit.cpp DEPENDS ${PROJECT_NAME})
-qb_add_test(MODULE qb-io TIER system NAME quic-handshake   SOURCES quic/quic-handshake.cpp DEPENDS ${PROJECT_NAME} REQUIRES network)
+# The quic label selects every entry that runs QUIC code (Huly QB-1284). An entry with cases for a build without QUIC
+# stays registered there and carries the label only where QUIC is built; one with none REQUIRES quic.
+set(_qb_quic_label "")
+if (QB_HAS_QUIC)
+    set(_qb_quic_label quic)
+endif ()
+# quic-handshake: without QUIC, its two availability cases (the build says no QUIC; connect() throws).
+qb_add_test(MODULE qb-io TIER system NAME quic-handshake   SOURCES quic/quic-handshake.cpp DEPENDS ${PROJECT_NAME} REQUIRES network LABELS ${_qb_quic_label})
 qb_add_test(MODULE qb-io TIER system NAME quic-endpoint-loop SOURCES quic/quic-endpoint-loop.cpp DEPENDS ${PROJECT_NAME} REQUIRES quic ssl network)
 # Huly QB-1246: close() no longer arms its timer, so an endpoint with static storage -- closed after its thread's loop -- ends cleanly at exit.
 qb_add_test(MODULE qb-io TIER system NAME quic-endpoint-static-exit SOURCES quic/quic-endpoint-static-exit.cpp DEPENDS ${PROJECT_NAME} REQUIRES quic ssl network LABELS coroutine)

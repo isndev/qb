@@ -39,12 +39,20 @@ qb_add_test(MODULE qb-io TIER unit NAME guaranteed-logger-buffer
             SOURCES core/guaranteed-logger-buffer.cpp ${QB_SOURCE_DIR}/io/abi.cpp
             INCLUDES ${QB_INCLUDE_DIR})
 
+# The quic label selects every entry that runs QUIC code (Huly QB-1284). An entry with cases for a build without QUIC
+# stays registered there and carries the label only where QUIC is built; one with none REQUIRES quic.
+set(_qb_quic_label "")
+set(_qb_quic_label_tail "")
+if (QB_HAS_QUIC)
+    set(_qb_quic_label quic)
+    set(_qb_quic_label_tail ";quic") # the build contracts' label lists
+endif ()
 # --- protocol (buffered-io / base framing / json depth / json-session-parse / quic state) ---
 qb_add_test(MODULE qb-io TIER unit NAME buffered-io-session      SOURCES protocol/buffered-io-session.cpp      DEPENDS ${PROJECT_NAME})
 qb_add_test(MODULE qb-io TIER unit NAME protocol-base-framing    SOURCES protocol/protocol-base-framing.cpp    DEPENDS ${PROJECT_NAME})
 qb_add_test(MODULE qb-io TIER unit NAME json-depth-guard         SOURCES protocol/json-depth-guard.cpp         DEPENDS ${PROJECT_NAME})
 qb_add_test(MODULE qb-io TIER unit NAME json-session-parse       SOURCES protocol/json-session-parse.cpp       DEPENDS ${PROJECT_NAME})
-qb_add_test(MODULE qb-io TIER unit NAME quic-protocol-statemachine SOURCES protocol/quic-protocol-statemachine.cpp DEPENDS ${PROJECT_NAME})
+qb_add_test(MODULE qb-io TIER unit NAME quic-protocol-statemachine SOURCES protocol/quic-protocol-statemachine.cpp DEPENDS ${PROJECT_NAME} LABELS ${_qb_quic_label})
 qb_add_test(MODULE qb-io TIER unit NAME varint-netstring-framing  SOURCES protocol/varint-netstring-framing.cpp  DEPENDS ${PROJECT_NAME}) # Huly QB-80
 qb_add_test(MODULE qb-io TIER unit NAME protocol-handler-throws   SOURCES protocol/protocol-handler-throws.cpp   DEPENDS ${PROJECT_NAME}) # Huly QB-1283
 
@@ -453,7 +461,7 @@ add_test(NAME qb-io-test-unit-quic-openssl-verdict
 # 30; not re-measured on Linux): 12 to 18 s by that ratio, five times which is 60 s or more, so 120 s there too (27
 # to 65 s measured on a macOS host under load). Not serial: they share no file, port or lock, and contend for the
 # processor only, which those two copies measure.
-set_tests_properties(qb-io-test-unit-quic-openssl-verdict PROPERTIES LABELS "tier:unit;module:qb-io" TIMEOUT 120)
+set_tests_properties(qb-io-test-unit-quic-openssl-verdict PROPERTIES LABELS "tier:unit;module:qb-io${_qb_quic_label_tail}" TIMEOUT 120)
 unset(_qb_quic_verdict_args)
 # found-libraries (Huly QB-1192): the searches qbDependencies.cmake runs for Argon2, zlib, zstd and brotli
 # (cmake/qbFoundLibraries.cmake) on libraries planted in a scratch root, through a languageless fixture: a library found
@@ -518,7 +526,7 @@ add_test(NAME qb-io-test-unit-installed-quic-openssl
          COMMAND "${CMAKE_COMMAND}" "-DQB_CMAKE_MODULE_DIR=${QB_ROOT_DIR}/cmake" "-DGENERATOR=${CMAKE_GENERATOR}"
                  "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/installed-quic-openssl" "-DMAKE_PROGRAM=${CMAKE_MAKE_PROGRAM}"
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/build-contracts/installed-quic-openssl/check.cmake")
-set_tests_properties(qb-io-test-unit-installed-quic-openssl PROPERTIES LABELS "tier:unit;module:qb-io" TIMEOUT 60)
+set_tests_properties(qb-io-test-unit-installed-quic-openssl PROPERTIES LABELS "tier:unit;module:qb-io${_qb_quic_label_tail}" TIMEOUT 60)
 # reconnect contract (Huly QB-126): the vocabulary every connection-keeping client shares, and the
 # backoff arithmetic of qb::io::reconnect_policy that qbm-redis and qbm-http alias.
 qb_add_test(MODULE qb-io TIER unit NAME reconnect-contract SOURCES core/reconnect-contract.cpp DEPENDS ${PROJECT_NAME})
