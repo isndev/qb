@@ -463,6 +463,19 @@ public:
     current_stats() const noexcept override {
         return stats;
     }
+
+    std::uint64_t                          streams_left_answer     = 0; ///< what local_streams_left() answers
+    mutable int                            streams_left_calls      = 0;
+    mutable std::uint64_t                  streams_left_connection = 0;
+    mutable qb::io::quic::stream_direction streams_left_direction  = qb::io::quic::stream_direction::bidirectional;
+
+    std::uint64_t
+    local_streams_left(std::uint64_t connection_id, qb::io::quic::stream_direction direction) const noexcept override {
+        ++streams_left_calls;
+        streams_left_connection = connection_id;
+        streams_left_direction  = direction;
+        return streams_left_answer;
+    }
 };
 
 // ---------------------------------------------------------------------------

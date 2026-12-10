@@ -104,7 +104,7 @@ Two things it does *not* do, both easy to attribute to it and both one layer dow
 
 The **backend** (`qb::io::quic::backend`) is the abstract engine contract: `configure`, `start_server`, `start_client`, `on_udp_datagram`, `on_timeout`, `next_timeout`, `wants_write`, `drain_packets`, `drain_events`, the stream and datagram mutators, and `current_stats`. Per-connection RTT and listener admission are optional capabilities with default implementations. The shipped implementation drives libngtcp2 plus OpenSSL and is obtained through `qb::io::quic::make_native_backend()`. Custom backends are possible by implementing the contract and passing the instance to the endpoint constructor or `set_backend(...)`.
 
-<!-- src: qb/src/qb/io/quic/backend.h:58-93 -->
+<!-- src: qb/src/qb/io/quic/backend.h:70-111 -->
 
 A direct driver of the native backend processes inbound datagrams, drains packets when
 `wants_write()` indicates work, and then samples `next_timeout()` for a fresh timer deadline.
@@ -137,7 +137,7 @@ flowchart TB
     IOH --> S1["stream session — own protocol + in/out pipes"]
     IOH --> S2["stream session"]
 ```
-<!-- src: qb/src/qb/io/async/quic/io_handler.h:31-36 (stream_key), :80 (session_map_t); qb/src/qb/io/async/quic/server.h:15-17 (server inherits io_handler), qb/src/qb/io/async/quic/client.h:86-88 (connector does too) -->
+<!-- src: qb/src/qb/io/async/quic/io_handler.h:31-36 (stream_key), :80 (session_map_t); qb/src/qb/io/async/quic/server.h:15-17 (server inherits io_handler), qb/src/qb/io/async/quic/client.h:92-94 (connector does too) -->
 
 All streams of a connection stay on the endpoint owner — a QUIC stream is not extracted to another listener the way a TCP session is.
 
@@ -254,8 +254,8 @@ This branch creates no retained native child connection or TLS session, though p
 may allocate transient storage. Passing `true` enables admission again.
 <!-- src: qb/src/qb/io/async/quic/endpoint.h:1124-1127 (set_accepting_connections); qb/src/qb/io/quic.cpp:902-907 (capability check), :991-1013 (stateless refusal), :1070-1094 (known-CID routing), :1096-1102 (cold admission/refusal) -->
 
-Both backend capabilities have non-pure defaults: `smoothed_rtt` returns `nullopt` and
-`set_accepting_connections` returns `false`. Existing custom backend source can keep those defaults;
+The backend capabilities have non-pure defaults: `smoothed_rtt` returns `nullopt`,
+`set_accepting_connections` returns `false` and `local_streams_left` returns 0. Existing custom backend source can keep those defaults;
 the caller must explicitly select its fallback when a capability is unavailable. An endpoint without a
 backend returns the same defaults and does not create one just for these calls. Rebuild custom backend
 implementations and consumers for the extended vtable under the existing
@@ -454,24 +454,25 @@ connection, exactly like one addressed to a connection that has closed.
 
 ## Lifecycle events
 
-The endpoint dispatches seven typed events to derived `on(event::...)` overloads. All live in `qb::io::async::quic::event`.
+The endpoint dispatches eight typed events to derived `on(event::...)` overloads. All live in `qb::io::async::quic::event`.
 
-| Event               | Key fields                                                        |
-| ------------------- | ---------------------------------------------------------------- |
-| `connected`         | `connection_id`, `negotiated_alpn`                               |
-| `connection_closed` | `connection_id`, `reason`, `error_code`, `reason_phrase`         |
-| `stream_started`    | `connection_id`, `id`, `direction`, `origin`                     |
-| `stream_data`       | `connection_id`, `id`, `payload`, `fin`                          |
-| `stream_data_acked` | `connection_id`, `id`, `bytes`                                   |
-| `stream_closed`     | `connection_id`, `id`, `reason`, `error_code`                    |
-| `datagram`          | `connection_id`, `payload`                                       |
+| Event                 | Key fields                                               |
+| --------------------- | -------------------------------------------------------- |
+| `connected`           | `connection_id`, `negotiated_alpn`                       |
+| `connection_closed`   | `connection_id`, `reason`, `error_code`, `reason_phrase` |
+| `stream_started`      | `connection_id`, `id`, `direction`, `origin`             |
+| `stream_data`         | `connection_id`, `id`, `payload`, `fin`                  |
+| `stream_data_acked`   | `connection_id`, `id`, `bytes`                           |
+| `stream_closed`       | `connection_id`, `id`, `reason`, `error_code`            |
+| `datagram`            | `connection_id`, `payload`                               |
+| `stream_limit_raised` | `connection_id`, `direction`, `limit`                    |
 
-<!-- src: qb/src/qb/io/async/quic/events.h:16-61 -->
+<!-- src: qb/src/qb/io/async/quic/events.h:16-71 -->
 
 `reason` on `connection_closed` is a `qb::io::quic::disconnect_reason` (`idle_timeout`, `handshake_failed`, `stateless_retry_failed`, `transport_error`, `application_close`, and others). `reason` on `stream_closed` is a `qb::io::quic::stream_close_reason` that distinguishes normal finish from `reset`, `stop_sending`, `flow_control_error`, and `connection_closed`. `reset_stream(...)` maps to an abrupt stream shutdown; `stop_stream(...)` maps to the QUIC read-side stop-sending path.
 
 A close the peer sent is told as it sent it (3.4, Huly QB-1284): `reason` is `application_close` for an application close, `handshake_failed` for a TLS alert (a transport close in CRYPTO_ERROR's range, RFC 9001 §4.8), `transport_error` for any other transport close; `error_code` is the code the peer sent -- its application error code, or the QUIC transport error code, CRYPTO_ERROR plus the alert for an alert --; and `reason_phrase` is its reason when that is text -- UTF-8 with no control character, at most the 1024 bytes ngtcp2 keeps, a character that bound cuts left out -- else "QUIC connection close received". A reason that is not text is not told. Until 3.4 every received close was told code 0 and that constant, and a transport close `application_close`.
-<!-- src: qb/src/qb/io/quic.cpp:453 (a read in DRAINING tells the received close), :2203 (received_close_reason), :2214 (text_length), :2244 (received_close_phrase) -->
+<!-- src: qb/src/qb/io/quic.cpp:453 (a read in DRAINING tells the received close), :2260 (received_close_reason), :2271 (text_length), :2301 (received_close_phrase) -->
 
 When ngtcp2 finally closes a stream, the close is `finished` only if no application error code was ever set on it: a stream reset or stopped by either side closes as `reset`, carrying that code, and `0` is a valid reset code like any other. Only a `finished` close whose read half never received a FIN delivers a synthesised one, as a last empty `stream_data` with `fin` set.
 <!-- src: qb/src/qb/io/quic.cpp:2016-2018 (the error-code flag), :2023-2032 (the FIN only a clean close synthesises), :2036-2037 (reset or finished) -->

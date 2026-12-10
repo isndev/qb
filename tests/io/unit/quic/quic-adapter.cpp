@@ -9300,6 +9300,126 @@ TEST(QuicAdapterConnector, ANewBackendsFailingTimerPassIsAFirst) {
     EXPECT_GE(replacement->timeout_calls, 3) << "the new backend's first failing pass waited the old streak's backoff";
 }
 
+// =============================================================================
+// THE STREAM LIMIT THIS SIDE OPENS TO (Huly QB-1284)
+// =============================================================================
+
+namespace quic_adapter_limit_test {
+
+using qb::io::async::quic::event::stream_limit_raised;
+
+/// Each facade, its `on(stream_limit_raised)` kept -- declared in the facade's own class: a handler a base of it
+/// declared would meet the facade's own `on()` overloads and be found by neither (an ambiguous name).
+struct LimitConnector : qb::io::async::quic::connector<LimitConnector> {
+    using connector::connector;
+    std::vector<stream_limit_raised> raised;
+    void
+    on(stream_limit_raised const &ev) {
+        raised.push_back(ev);
+    }
+};
+struct LimitSessionConnector : qb::io::async::quic::connector<LimitSessionConnector, qb::io::test::DummyQuicStreamSession> {
+    using connector::connector;
+    std::vector<stream_limit_raised> raised;
+    void
+    on(stream_limit_raised const &ev) {
+        raised.push_back(ev);
+    }
+};
+struct LimitServer : qb::io::async::quic::server<LimitServer, qb::io::test::DummyQuicStreamSession> {
+    using server::server;
+    std::vector<stream_limit_raised> raised;
+    void
+    on(stream_limit_raised const &ev) {
+        raised.push_back(ev);
+    }
+};
+
+/// The base endpoint, its raise kept; its transport failed on demand.
+struct LimitEndpoint : qb::io::async::quic::endpoint {
+    using endpoint::endpoint;
+    std::vector<stream_limit_raised> raised;
+    void
+    fail_transport_now() {
+        fail_transport(9, "failed by the test");
+    }
+
+protected:
+    void
+    dispatch(stream_limit_raised const &ev) override {
+        raised.push_back(ev);
+    }
+};
+
+qb::io::quic::backend_event
+raise_of(std::uint64_t connection_id, qb::io::quic::stream_direction direction, std::uint64_t limit) {
+    qb::io::quic::backend_event event{qb::io::quic::backend_event::kind::stream_limit_raised, connection_id, 0, limit, {}, {}};
+    event.direction = direction;
+    return event;
+}
+
+template <typename Facade>
+void
+expect_told_through(char const *facade) {
+    FakeQuicBackend *raw = nullptr;
+    Facade           endpoint{make_fake(raw)};
+    if constexpr (requires { endpoint.connect(qb::io::uri{"quic://127.0.0.1:4433"}); }) {
+        ASSERT_TRUE(endpoint.connect(qb::io::uri{"quic://127.0.0.1:4433"})) << facade;
+    }
+    raw->queued_events.push_back(raise_of(7, qb::io::quic::stream_direction::bidirectional, 3));
+    raw->queued_events.push_back(raise_of(7, qb::io::quic::stream_direction::unidirectional, 5));
+    endpoint.poll();
+    ASSERT_EQ(endpoint.raised.size(), 2u) << facade << ": a raise not told";
+    EXPECT_EQ(endpoint.raised[0].connection_id, 7u) << facade;
+    EXPECT_EQ(endpoint.raised[0].direction, qb::io::quic::stream_direction::bidirectional) << facade;
+    EXPECT_EQ(endpoint.raised[0].limit, 3u) << facade;
+    EXPECT_EQ(endpoint.raised[1].direction, qb::io::quic::stream_direction::unidirectional) << facade;
+    EXPECT_EQ(endpoint.raised[1].limit, 5u) << facade;
+}
+
+} // namespace quic_adapter_limit_test
+
+/**
+ * @test A backend's `stream_limit_raised` is told with its connection, its direction and its limit through the base
+ *       endpoint and every facade -- the connector with and without stream sessions, the server.
+ */
+TEST(QuicAdapterEndpoint, AStreamLimitRaiseIsToldThroughTheEndpointAndEveryFacade) {
+    namespace t = quic_adapter_limit_test;
+    t::expect_told_through<t::LimitEndpoint>("the base endpoint");
+    t::expect_told_through<t::LimitConnector>("the connector");
+    t::expect_told_through<t::LimitSessionConnector>("the connector with stream sessions");
+    t::expect_told_through<t::LimitServer>("the server");
+}
+
+/**
+ * @test The credit is the backend's answer for the connection the id names, in the direction asked; 0 before a start
+ *       returned and once the transport failed, the backend not asked.
+ */
+TEST(QuicAdapterEndpoint, TheStreamCreditIsTheBackendsOnlyWhileTheTransportIsUp) {
+    namespace t          = quic_adapter_limit_test;
+    FakeQuicBackend *raw = nullptr;
+    t::LimitEndpoint endpoint{make_fake(raw)};
+    raw->streams_left_answer = 5;
+    EXPECT_EQ(endpoint.bidirectional_streams_left(), 0u) << "a credit before a start returned";
+    EXPECT_EQ(raw->streams_left_calls, 0);
+    ASSERT_TRUE(endpoint.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+    EXPECT_EQ(endpoint.bidirectional_streams_left(9), 5u);
+    EXPECT_EQ(raw->streams_left_connection, 9u);
+    EXPECT_EQ(raw->streams_left_direction, qb::io::quic::stream_direction::bidirectional);
+    EXPECT_EQ(endpoint.unidirectional_streams_left(), 5u);
+    EXPECT_EQ(raw->streams_left_connection, 0u);
+    EXPECT_EQ(raw->streams_left_direction, qb::io::quic::stream_direction::unidirectional);
+    const int asked = raw->streams_left_calls;
+    endpoint.fail_transport_now();
+    EXPECT_EQ(endpoint.bidirectional_streams_left(), 0u) << "a credit once the transport failed";
+    EXPECT_EQ(raw->streams_left_calls, asked) << "the backend asked once the transport failed";
+
+    FakeQuicBackend *server_raw = nullptr;
+    t::LimitServer   server{make_fake(server_raw)};
+    server_raw->streams_left_answer = 4;
+    EXPECT_EQ(server.bidirectional_streams_left(), 0u) << "a server's credit before its listen";
+}
+
 /**
  * @test A credit whose backend failed after queueing a close lets the backend's refusal go on, at the top level
  * @brief Huly QB-1283, review 23 (m1): extend_stream_credit() ran its backend before opening its call's scope -- at the

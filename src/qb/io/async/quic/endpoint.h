@@ -1073,9 +1073,9 @@ protected:
                 event.error_code, event.one_half
             });
         } else if (event.type == qb::io::quic::backend_event::kind::datagram) {
-            dispatch(qb::io::async::quic::event::datagram{
-                event.connection_id, std::string_view{reinterpret_cast<const char *>(event.payload.data()), event.payload.size()}
-            });
+            dispatch(qb::io::async::quic::event::datagram{event.connection_id, payload_of(event)});
+        } else if (event.type == qb::io::quic::backend_event::kind::stream_limit_raised) {
+            dispatch(qb::io::async::quic::event::stream_limit_raised{event.connection_id, event.direction, event.error_code});
         }
     }
 
@@ -1270,6 +1270,11 @@ public:
         return started;
     }
 
+    /// Opens a stream on the connection (id zero: a client's, or a server's sole connected peer). QUIC's stream limit is
+    /// cumulative, raised by the peer's MAX_STREAMS as streams end (RFC 9000 section 4.6): a caller that may open past
+    /// it reads `bidirectional_streams_left()` / `unidirectional_streams_left()` first, and waits for
+    /// `event::stream_limit_raised` when it reads 0. An open past the limit throws `std::runtime_error` ("ngtcp2 stream
+    /// open failed with -206", NGTCP2_ERR_STREAM_ID_BLOCKED) and opens nothing; the connection goes on (Huly QB-1284).
     stream
     open_bidirectional_stream() {
         return open_bidirectional_stream(0);
@@ -1792,6 +1797,43 @@ private:
         const auto id = _backend->open_stream(target, direction);
         sample_stats();
         return {target, id, direction, qb::io::quic::stream_origin::local};
+    }
+
+    /// An event's payload, as the event types carry it.
+    [[nodiscard]] static std::string_view
+    payload_of(qb::io::quic::backend_event const &event) noexcept {
+        return {reinterpret_cast<const char *>(event.payload.data()), event.payload.size()};
+    }
+
+    // The stream limit this side opens to (Huly QB-1284). At the end of the class: the lines other repositories cite
+    // above it do not move.
+
+protected:
+    virtual void
+    dispatch(event::stream_limit_raised const &) {}
+
+public:
+    /// How many bidirectional streams this side may still open on the connection -- the limit its peer set, cumulative
+    /// and raised by MAX_STREAMS as streams end (RFC 9000 section 4.6; `event::stream_limit_raised`), less the streams
+    /// this side opened --: an `open_bidirectional_stream()` past it throws. 0 for a connection that is not up -- before
+    /// a start, after its transport failed, closing or draining. Id zero names a client's connection or a server's sole
+    /// connected peer.
+    [[nodiscard]] std::uint64_t
+    bidirectional_streams_left(std::uint64_t connection_id = 0) const noexcept {
+        return streams_left(connection_id, qb::io::quic::stream_direction::bidirectional);
+    }
+    /// The same for unidirectional streams (`open_unidirectional_stream()`).
+    [[nodiscard]] std::uint64_t
+    unidirectional_streams_left(std::uint64_t connection_id = 0) const noexcept {
+        return streams_left(connection_id, qb::io::quic::stream_direction::unidirectional);
+    }
+
+private:
+    [[nodiscard]] std::uint64_t
+    streams_left(std::uint64_t connection_id, qb::io::quic::stream_direction direction) const noexcept {
+        if (!_backend || !_backend_started || _transport_failed)
+            return 0;
+        return _backend->local_streams_left(connection_for(connection_id), direction);
     }
 
     bool _native_backend_owned = false;

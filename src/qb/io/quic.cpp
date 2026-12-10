@@ -1352,7 +1352,7 @@ private:
         callbacks.ack_datagram             = &guarded<ack_datagram_cb>::call;
         callbacks.lost_datagram            = &guarded<lost_datagram_cb>::call;
         callbacks.handshake_completed      = &guarded<handshake_completed_cb>::call;
-        return callbacks;
+        return with_stream_limit_callbacks(callbacks); // the stream limit's two, at the end of the class (Huly QB-1284)
     }
 
     void
@@ -2105,6 +2105,58 @@ private:
         return 0;
     }
 
+    // The stream limit this side opens to (Huly QB-1284). At the end of the class: the lines other repositories cite
+    // above it do not move.
+
+public:
+    std::uint64_t
+    local_streams_left(std::uint64_t connection_id, stream_direction direction) const noexcept override {
+        if (_server_parent) {
+            const auto *child = server_connection(connection_id);
+            return child ? child->local_streams_left(connection_id, direction) : 0;
+        }
+        // Not up: none, closing -- this side wrote its close --, or draining -- the peer's close was read, and ngtcp2
+        // still answers the credit it had.
+        if (!_conn || _closing || connection_id != _connection_id || ngtcp2_conn_in_draining_period(_conn) != 0)
+            return 0;
+#if NGTCP2_VERSION_NUM >= 0x011700 // 1.23.0 adds the readers of a const connection and deprecates the others
+        return direction == stream_direction::bidirectional ? ngtcp2_conn_get_streams_bidi_left2(_conn)
+                                                            : ngtcp2_conn_get_streams_uni_left2(_conn);
+#else
+        return direction == stream_direction::bidirectional ? ngtcp2_conn_get_streams_bidi_left(_conn)
+                                                            : ngtcp2_conn_get_streams_uni_left(_conn);
+#endif
+    }
+
+private:
+    /// `callbacks` with the two that tell a raise of the stream limit this side opens to.
+    static ngtcp2_callbacks
+    with_stream_limit_callbacks(ngtcp2_callbacks callbacks) noexcept {
+        callbacks.extend_max_local_streams_bidi = &guarded<extend_max_local_streams_bidi_cb>::call;
+        callbacks.extend_max_local_streams_uni  = &guarded<extend_max_local_streams_uni_cb>::call;
+        return callbacks;
+    }
+
+    static int
+    extend_max_local_streams_bidi_cb(ngtcp2_conn *, uint64_t max_streams, void *user_data) {
+        static_cast<native_backend *>(user_data)->queue_stream_limit_raised(stream_direction::bidirectional, max_streams);
+        return 0;
+    }
+
+    static int
+    extend_max_local_streams_uni_cb(ngtcp2_conn *, uint64_t max_streams, void *user_data) {
+        static_cast<native_backend *>(user_data)->queue_stream_limit_raised(stream_direction::unidirectional, max_streams);
+        return 0;
+    }
+
+    /// A raise of the limit queued, told with the other events (`drain_events()`): never from inside ngtcp2's call.
+    void
+    queue_stream_limit_raised(stream_direction direction, std::uint64_t limit) {
+        backend_event event{backend_event::kind::stream_limit_raised, _connection_id, 0, limit, {}, {}};
+        event.direction = direction;
+        _events.push_back(std::move(event));
+    }
+
 #ifdef QB_IO_QUIC_TEST_HOOKS
 
 public:
@@ -2138,6 +2190,11 @@ backend::smoothed_rtt(std::uint64_t) const noexcept {
 bool
 backend::set_accepting_connections(bool) noexcept {
     return false;
+}
+
+std::uint64_t
+backend::local_streams_left(std::uint64_t, stream_direction) const noexcept {
+    return 0;
 }
 
 backend_info
