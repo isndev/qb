@@ -2344,8 +2344,8 @@ feed_own_watcher(_Watcher &watcher, int const revents) noexcept {
 /// feeds EV_ERROR, a readability and a writability. Never qb's EV_UNDEF, every bit of a fed `disconnect()` (review
 /// X-SEAMS-D, Q2); a dispatch refused for it comes back as those three bits (`detail::refused_error`; X-SEAMS-E, m2).
 /// The limit (review X-SEAMS-H, d2, measured): a kill pending when a `disconnect()` is fed merges into its EV_UNDEF,
-/// and the three bases keep the socket, telling the reason alone; the loop cannot make the other order (`ev_run()`
-/// invokes what is pending before it polls). Pure: `set_killed_error()` sets the error the object ends with (QB-1284).
+/// and the three bases keep the socket, telling the reason alone. In the other order, which qb's loop does not make,
+/// the three close it (X-SEAMS-I, d5). Pure: `set_killed_error()` sets the error the object ends with (QB-1284).
 [[nodiscard]] constexpr bool
 killed_by_its_loop(int const revents) noexcept {
     return revents != EV_UNDEF && (revents & EV_ERROR) != 0;

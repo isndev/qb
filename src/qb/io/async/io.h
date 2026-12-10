@@ -3481,8 +3481,8 @@ private:
         // not_send_error(), against the same last error; a write that failed reports its own error, a watcher its
         // loop killed what set_killed_error() set, every other path a reason -- a WSAEWOULDBLOCK seen here could only
         // be a stale one, and honouring it left the component undisposed.
-        if (!_reason)
-            _system_error = qb::io::socket::get_last_errno();
+        if (!_reason || detail::killed_by_its_loop(this->_async_event._revents)) // a kill under a reason: its error too
+            _system_error = _reason && _system_error == 0 ? detail::set_killed_error_of(Derived) : qb::io::socket::get_last_errno();
         dispose();
     }
 
@@ -5208,7 +5208,7 @@ private:
                 // told about final delivery — close_after_deliver() — the one case that never
                 // reported it. Deliberately scoped to `!_reason`: an aborting disconnect() has
                 // not delivered anything, so it must stay silent.
-                if (!_reason) {
+                if (!_reason && !_lingering) { // one eos a drain: a lingering session was told it (review X-SEAMS-I, d4)
                     if constexpr (qb::has_on<_Derived, event::eos>) {
                         // A throw ends a connection (`handler_error`, Huly QB-1283): begin_linger() below answers false
                         // to the reason, as to a disconnect() the hook made.
@@ -5354,8 +5354,13 @@ private:
                     // for receiving (Linux, every backend: readable for good, its read would block) or for sending
                     // (macOS, poll: POLLHUP alone, handed as both) wrote nothing, the loop coming back for ever (Huly
                     // QB-1284; 3.3.0 the same). A stream object there now writes, meets EPIPE and ends.
-                    if (event._revents & EV_WRITE)
+                    if (event._revents & EV_WRITE) {
+                        // The loop's kill carries a writability too: with nothing queued it writes nothing, and tells no
+                        // `eos` for it -- the kill's end follows (review X-SEAMS-I, d4). Off the read's success path.
+                        if (detail::killed_by_its_loop(event._revents) && !Derived.pendingWrite()) [[unlikely]]
+                            goto dispatched;
                         goto read_served;
+                    }
                     goto dispatched;
                 }
                 goto error;

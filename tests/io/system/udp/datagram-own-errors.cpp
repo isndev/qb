@@ -8172,6 +8172,30 @@ TEST(UdpDatagramOwnErrors, AKillUnderAWriteOnlyObjectThatEndsItselfAtItsLastWrit
     qb::io::async::listener::current.clear();
 }
 
+// A write-only object told to `disconnect()` whose watcher the loop then kills -- the EV_UNDEF the disconnect() fed is
+// cleared by the kill (fd_kill() stops the watcher first), and the dispatch meets the kill under the reason --: the
+// socket its loop killed the watcher of is closed and the kill's error told beside the reason, as `async::io<>` and
+// `async::input<>` do (review X-SEAMS-H, d2; review X-SEAMS-I, d5: it kept the socket, told the reason alone).
+TEST(UdpDatagramOwnErrors, AWriteOnlyObjectToldToDisconnectThenKilledClosesItsSocket) {
+    qb::io::async::init();
+    {
+        qb::io::transport::udp peer;
+        ASSERT_NO_FATAL_FAILURE(open_receiver(peer));
+        OutputOnly writer;
+        ASSERT_TRUE(writer.transport().init(AF_INET));
+        writer.setDestination(loopback_of(peer));
+        writer.start();
+        writer.disconnect();
+        writer.killed_as_fd_kill_does();
+        EXPECT_TRUE(pump_until([&] { return writer.disconnected_events > 0; }, 1000ms)) << "the write-only object never ended";
+        EXPECT_EQ(writer.disconnected_events, 1u);
+        EXPECT_EQ(writer.told_reason, 1) << "its own reason was not the one told";
+        EXPECT_EQ(writer.system_error(), kKilledWatcherError) << "the kill under the reason was not read";
+        EXPECT_EQ(writer.transport().native_handle(), qb::io::invalid_socket) << "the socket its loop killed the watcher of was kept";
+    }
+    qb::io::async::listener::current.clear();
+}
+
 // A descriptor closed behind a read-only object reports its own error, EBADF, as 3.3.0 did -- the kill is tested after
 // the read, whose error wins (review X-SEAMS-E, m3: tested before it, the object ended with ENOMEM, "out of memory").
 TEST(UdpDatagramOwnErrors, ADescriptorClosedBehindAReadOnlyObjectReportsEbadf) {
@@ -9019,12 +9043,17 @@ public:
 
     std::size_t received            = 0;
     std::size_t disconnected_events = 0;
+    std::size_t eos_events          = 0;
     int         told_reason         = -99;
     int         told_error          = -1;
     bool        answer_and_end      = false;
 
     StreamEndingClient() {
         this->template switch_protocol<Protocol>(*this);
+    }
+    void
+    on(qb::io::async::event::eos &&) {
+        ++eos_events;
     }
     void
     on(Protocol::message &&) {
@@ -9108,6 +9137,58 @@ TEST(UdpDatagramOwnErrors, AStreamReadThatFailsUnderTheLoopsKillIsToldTheReadsOw
     qb::io::async::listener::current.clear();
 }
 
+// A stream's end -- the peer's FIN, a read of 0 -- in the dispatch where the loop killed the watcher is the stream's end:
+// told clean, reason 0 and no error, as with no kill, as 3.3.0 and e8a62bf7 told it, the socket closed; and a stale
+// error some earlier call left is never told (review X-SEAMS-I, d3: kept and held -- 1284665f told the kill's ENOMEM).
+TEST(UdpDatagramOwnErrors, AStreamsEndUnderTheLoopsKillIsToldACleanEnd) {
+    qb::io::async::init();
+    {
+        LoopbackListener listener;
+        ASSERT_NE(listener.port, 0) << "errno " << errno;
+        for (const bool killed : {false, true}) {
+            StreamEndingClient client;
+            const int          accepted = listener.connected(client);
+            ASSERT_GE(accepted, 0) << "errno " << errno;
+            client.start();
+            pump_for(20ms);
+            ASSERT_EQ(::close(accepted), 0) << "errno " << errno; // a clean end: the peer's FIN
+            ASSERT_GT(qb::io::socket::handle_read_ready(client.transport().native_handle(), qb::duration(std::chrono::seconds(1))), 0);
+            errno = EXDEV; // what an earlier, unrelated call left: never told
+            if (killed)
+                client.killed_as_fd_kill_does();
+            EXPECT_TRUE(pump_until([&] { return client.disconnected_events > 0; }, 1000ms)) << "never ended, killed " << killed;
+            EXPECT_EQ(client.told_reason, 0);
+            EXPECT_EQ(client.told_error, 0) << (killed ? "the stream's end under the kill was told an error"
+                                                       : "the stream's end was told an error");
+            EXPECT_FALSE(client.transport().is_open());
+        }
+    }
+    qb::io::async::listener::current.clear();
+}
+
+// An idle stream object -- nothing to read, nothing queued -- whose watcher its loop kills is told the kill's error and
+// NO `event::eos`: nothing was written (review X-SEAMS-I, d4: the kill's writability ran the write half, which told
+// `eos` for an empty queue, then the end; at 466d3d55 the object was never told anything).
+TEST(UdpDatagramOwnErrors, AnIdleStreamObjectTheLoopKillsIsToldNoEos) {
+    qb::io::async::init();
+    {
+        LoopbackListener   listener;
+        StreamEndingClient client;
+        const int          accepted = listener.connected(client);
+        ASSERT_GE(accepted, 0) << "errno " << errno;
+        client.start();
+        pump_for(20ms);
+        client.killed_as_fd_kill_does();
+        EXPECT_TRUE(pump_until([&] { return client.disconnected_events > 0; }, 1000ms)) << "the object never ended";
+        EXPECT_EQ(client.eos_events, 0u) << "an eos was told for a queue that held nothing";
+        EXPECT_EQ(client.told_reason, 0);
+        EXPECT_EQ(client.told_error, kKilledWatcherError);
+        EXPECT_FALSE(client.transport().is_open());
+        ::close(accepted);
+    }
+    qb::io::async::listener::current.clear();
+}
+
 // A stream drain whose write the socket refuses (shut for sending: EPIPE) is told that error, never a clean end: it did
 // not deliver (review X-SEAMS-H, m2: the rule lives in the async base and holds on every transport; 3.3.0 and
 // e8a62bf7 told reason 0 and no error, the line still queued).
@@ -9162,8 +9243,9 @@ TEST(UdpDatagramOwnErrors, AStreamObjectThatAnswersAndEndsItselfIsToldTheRefusal
 // The same for a datagram read: a client connected to an AF_UNIX server that exited reads ECONNRESET on macOS -- the
 // read fails for the socket --, and the loop's kill in that dispatch does not replace it (review X-SEAMS-H, m1: it was
 // told ENOMEM). Linux's read meets no error -- the server's end is told at the next send, ECONNREFUSED --: the dispatch
-// would block, and ends with the kill's own error (by reading; the CI rows measure it).
-TEST(UdpDatagramOwnErrors, ADatagramReadThatFailsUnderTheLoopsKillIsToldTheReadsOwnError) {
+// would block, and ends with the kill's own error (measured on the CI rows). Named for what it holds on both (review
+// X-SEAMS-I, d7): the read's error where the read fails, else the kill's.
+TEST(UdpDatagramOwnErrors, AKilledClientOfAnExitedAfUnixServerIsToldItsReadsErrorElseTheKills) {
     const unix_path server_path{"killed-read-server"};
     const unix_path own_path{"killed-read-client"};
     auto            server = std::make_unique<qb::io::transport::udp>();

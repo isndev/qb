@@ -76,7 +76,8 @@ public:
      * `on(event::disconnected ...)` (detected via `qb::has_own_on`, which
      * distinguishes a true user override from the handler inherited from this
      * server through CRTP). Otherwise the event is logged at `QB_LOG_CRIT`
-     * severity as a terminal notice — the plain `qb::has_on` was causing
+     * severity as a terminal notice, with its error when one is set (a listening socket its loop killed: review X-SEAMS-I, d6) —
+     * the plain `qb::has_on` was causing
      * infinite recursion because the inherited overload was always visible.
      *
      * @param e Disconnected event
@@ -86,7 +87,8 @@ public:
         if constexpr (qb::has_own_on<_Derived, server, event::disconnected>)
             static_cast<_Derived &>(*this).on(std::move(e));
         else
-            QB_LOG_CRIT("Server acceptor disconnected (reason=" << e.reason << ")");
+            QB_LOG_CRIT("Server acceptor disconnected (reason=" << e.reason << (e.error_code ? ", " + e.error_code.message() : std::string())
+                                                                << ")");
     }
 };
 
