@@ -125,8 +125,11 @@ its kind, what it holds and what to add. A body that declares none in any mode n
 decide, never a reason someone wrote -- and is counted; so is an explicit specialization, a class laid out as any. The
 bodies laid out in every mode they are defined in are held to `--body-floor`: a census that reads nothing fails. The
 same AST says which specializations the instantiation header's stubs key -- a record it declares, named in a template
-argument -- and which of them have a virtual function: each must be instantiated whole in the header (`template class
-...;`). A compiler may instantiate a virtual member with its class (clang 19 does, 22 does not): a stub that cannot
+argument, by its qualified name -- and which of them have a virtual function: each must be instantiated whole in the
+header (`template class ...;`). A name is read past what clang prints around it: clang 23 prints a namespace the TU
+names `referenced` before its name and every declaration's linkage after it; read as a name, the first made every
+qualified name wrong -- the lines to add, and the stubs: a specialization not instantiated whole passed.
+A compiler may instantiate a virtual member with its class (clang 19 does, 22 does not): a stub that cannot
 serve one then fails on every compiler, not on one CI row. The TU failing in a mode where the headers alone compile is
 said as the instantiation header's failure. A compiler whose AST dumper crashes where its layouts alone compile
 (Apple clang 21 printing an unsatisfied requirement with a return-type constraint, which qbm-http instantiates in
@@ -304,10 +307,12 @@ printed member types must read as it says (a type printed `enum ...` through a s
 an enumeration), an instantiation
 header must lay out a template whose width a derived constant selects, and with a flags file qb's own class
 templates keyed by types a function declares -- the QUIC handler's among them -- must pass -- with the compiler
-and flags given (C++17 when no flags file gives a standard); off Windows, six stand-in compilers too, each the
+and flags given (C++17 when no flags file gives a standard); off Windows, seven stand-in compilers too, each the
 real one but where said: one that refuses the dump option (a skip), one that prints no layout, one deaf to the three
 macros even when it preprocesses (a failure before any compare), one whose AST dump crashes (a clean compare skipped,
-the census said not run, and a planted difference still a failure), and one blind to the three macros and one blind to the optimization level where they dump the
+the census said not run, and a planted difference still a failure), one whose AST reads as clang 23 prints it
+(every body and stub named as ever), and one blind to the three macros and one blind to the optimization level where
+they dump the
 layouts, under which the positive control must fail the run; a member
 under `__OPTIMIZE__` and one under `__OPTIMIZE_SIZE__` must be named in the modes their level selects, one under
 `NDEBUG` and `__OPTIMIZE__` together in the modes with both, and `-fno-inline` must leave `__NO_INLINE__` said not
@@ -1135,6 +1140,9 @@ AST_RECORDS = frozenset(("CXXRecordDecl", "ClassTemplatePartialSpecializationDec
 AST_METHODS = frozenset(("CXXMethodDecl", "CXXDestructorDecl", "CXXConversionDecl"))
 AST_BASES = frozenset(("public", "protected", "private", "virtual"))
 AST_TAGS = frozenset(("struct", "class", "union", "__interface"))
+# What clang prints about a declaration around its name: before it, whether it is imported, hidden, implicit, used or
+# referenced, or invalid (clang 23 prints a namespace the TU names `referenced`); after it, from clang 23, its linkage.
+AST_FLAGS = frozenset(("imported", "hidden", "implicit", "used", "referenced", "invalid"))
 AST_INSTANTIATED = frozenset(("implicit_instantiation", "explicit_instantiation_definition",
                               "explicit_instantiation_declaration"))
 BODY_KINDS = ("class template", "partial specialization", "member template", "member class")
@@ -1357,10 +1365,12 @@ def read_ast(lines, mode: str, census: Census) -> None:
             continue
         words = rest[pos:].split()
         name = ""
-        if kind == "ClassTemplateDecl":
-            name = words[-1] if words else ""
-        elif kind == "NamespaceDecl":
-            name = words[0] if words and words[0] not in ("inline", "nested") else ""
+        if kind in ("ClassTemplateDecl", "NamespaceDecl"):
+            named = [w for w in words if w not in AST_FLAGS and not w.endswith("-linkage")]
+            if kind == "ClassTemplateDecl":
+                name = named[-1] if named else ""
+            else:
+                name = named[0] if named and named[0] not in ("inline", "nested") else ""
         else:
             for k, w in enumerate(words):
                 if w in AST_TAGS:
@@ -2339,6 +2349,13 @@ SELF_TEST_HEADERS = {
     "planted/b3_inst.h": ("#include <cstddef>\n#include <planted/b3/t.h>\nnamespace qb_planted_b3 {\nstruct stub {};\n"
                           "inline constexpr std::size_t laid = sizeof(qb::b3::dyn<stub>);\n}\n"),
     "planted/b3_inst_whole.h": ('#include "b3_inst.h"\ntemplate struct qb::b3::dyn<qb_planted_b3::stub>;\n'),
+    # a body in an anonymous namespace: clang 23 prints the namespace's linkage where a name would be
+    "planted/b5/t.h": ("#pragma once\nnamespace qb::b5 {\nnamespace {\ntemplate <typename T>\nstruct hidden {\n"
+                       "    T t;\n};\n}\n}\n"),
+    # the stub's namespace named from outside it: clang 23 prints it `referenced`
+    "planted/b3_inst_named.h": ("#include <cstddef>\n#include <planted/b3/t.h>\nnamespace qb_planted_b3 {\n"
+                                "struct stub {};\n}\ninline constexpr std::size_t qb_planted_b3_laid = "
+                                "sizeof(qb::b3::dyn<qb_planted_b3::stub>);\n"),
     "planted/b3_inst_broken.h": ('#include "b3_inst.h"\nnamespace qb_planted_b3 {\ninline int broken = no_such_name;\n}\n'),
     "planted/m1b/handler.h": ("#pragma once\n#include <type_traits>\nnamespace qb::m1b {\n"
                               "struct anchor {\n    int a;\n};\n"
@@ -2388,7 +2405,7 @@ READ_CASES = (
 
 
 # The stand-in compilers of the self-test, one case each (POSIX shell scripts).
-STAND_INS = ("refuses", "silent", "deaf", "blind", "blind_opt", "ast_crash")
+STAND_INS = ("refuses", "silent", "deaf", "blind", "blind_opt", "ast_crash", "ast_flags")
 # A stand-in compiler's first lines: whether it is asked for the layouts (and not for its predefines).
 DUMP_ONLY = "dump=0\nfor a do\n    [ \"$a\" = -fdump-record-layouts-complete ] && dump=1\ndone\n"
 
@@ -2428,6 +2445,17 @@ def self_test(compiler: str, flags_file: str | None, jobs: int) -> int:
                                ("ast_crash", "for a do\n    [ \"$a\" = -ast-dump ] && { echo \"clang++: error: clang "
                                              "frontend command failed due to signal (use -v to see invocation)\" >&2; "
                                              "exit 1; }\ndone\nexec %s \"$@\"\n" % shlex.quote(compiler)),
+                               # The real compiler, its AST printed as clang 23 prints it: `referenced` between a
+                               # namespace's place and its name once the TU names it, a linkage after every name.
+                               ("ast_flags", "ast=\nfor a do\n    [ \"$a\" = -ast-dump ] && ast=1\ndone\n"
+                                             "[ -z \"$ast\" ] && exec %s \"$@\"\nout=$(mktemp) || exit 1\n"
+                                             "%s \"$@\" > \"$out\"\nrc=$?\n"
+                                             "sed -e '/NamespaceDecl /s/\\(<[^>]*> [^ ]*\\)/\\1 referenced/' "
+                                             "-e '/NamespaceDecl /s/$/ external-linkage/' "
+                                             "-e '/ClassTemplateDecl /s/$/ external-linkage/' "
+                                             "-e '/CXXRecordDecl /s/$/ external-linkage/' \"$out\"\n"
+                                             "rm -f \"$out\"\nexit $rc\n"
+                                             % (shlex.quote(compiler), shlex.quote(compiler))),
                                # The real compiler, blind to the optimization level where it dumps the layouts.
                                ("blind_opt", DUMP_ONLY + "for a do\n    shift\n    case \"$a\" in -O0|-O2|-Os) "
                                              "[ $dump = 1 ] || set -- \"$@\" \"$a\" ;; *) set -- \"$@\" \"$a\" ;; "
@@ -2643,6 +2671,21 @@ def self_test(compiler: str, flags_file: str | None, jobs: int) -> int:
                                         "clang frontend command failed due to signal",
                                         "SKIPPED -- the compare found no difference",
                                         "The census runs with LLVM clang 22 or later")),
+                ("an AST printed as clang 23 prints it: every body named as ever, its line to add too", [
+                    stubs["ast_flags"], "--include-root", inc, "--tree", "planted/b1", "--floor", "1", "--body-floor",
+                    "1"], 1, ("planted/b1/t.h:7: class template qb::b1::prim holds a data member",
+                              "`template struct qb::b1::prim<...>::inner;`",
+                              "planted/b1/t.h:28: class template qb::b1::v2::versioned holds a data member",
+                              "`sizeof(qb::b1::v2::versioned<...>)`")),
+                ("an AST printed as clang 23 prints it: a body of an anonymous namespace named as ever", [
+                    stubs["ast_flags"], "--include-root", inc, "--tree", "planted/b5", "--floor", "1", "--body-floor",
+                    "1"], 1, ("planted/b5/t.h:5: class template qb::b5::hidden holds a data member",
+                              "`sizeof(qb::b5::hidden<...>)`")),
+                ("an AST printed as clang 23 prints it: a stub's polymorphic specialization not whole still fails", [
+                    stubs["ast_flags"], "--include-root", inc, "--tree", "planted/b3", "--floor", "1", "--body-floor",
+                    "1", "--instantiations", os.path.join(inc, "planted/b3_inst_named.h")], 1,
+                 ("qb::b3::dyn<qb_planted_b3::stub> (planted/b3/t.h:7): a specialization keyed by a stub of the "
+                  "instantiation header has a virtual function and is not instantiated whole",)),
                 ("a compiler whose AST dump crashes: a layout that differs still fails", [
                     stubs["ast_crash"], "--include-root", inc, "--tree", "planted/b2", "--floor", "1", "--body-floor",
                     "1", "--instantiations", os.path.join(inc, "planted/b2_inst.h")], 1,
