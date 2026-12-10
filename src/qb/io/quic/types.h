@@ -17,9 +17,9 @@ namespace qb::io::quic {
 
 enum class disconnect_reason : std::int32_t {
     none                   = 0,
-    application_close      = 1,
-    transport_error        = -1,
-    handshake_failed       = -2,
+    application_close      = 1,  ///< received: the peer's application close (0x1d), with the application's code
+    transport_error        = -1, ///< received: a transport close (0x1c), no alert; code 0, NO_ERROR: closed abruptly, no error (RFC 9000 20.1)
+    handshake_failed       = -2, ///< received: a TLS alert, a transport close coded CRYPTO_ERROR + the alert (its low byte)
     idle_timeout           = -3,
     stateless_retry_failed = -4,
     path_validation_failed = -5,
