@@ -894,10 +894,10 @@ socket::finish_client_connect_(int ret, int err, const std::string &hostname) no
         return ret;
     const int handshake = handCheck();
     if (handshake == 0 && _handshake_retry) {
-        // A socket error handCheck() kept for a step made again when the socket can take a write (Huly QB-1270): a
-        // blocking connect has no loop to make it again, and it answered 0 with the handshake unfinished. It fails, as
-        // it did before 3.4.
+        // A socket error handCheck() kept for a step made again (Huly QB-1270): a blocking connect fails, as before 3.4.
+        const int kept = qb::io::socket::get_last_errno(); // over the close: a shutdown() that succeeds clears it on Windows
         disconnect();
+        qb::io::socket::set_last_errno(kept);
         return -1;
     }
     return handshake < 0 ? -1 : 0;
@@ -1255,10 +1255,10 @@ socket::read(void *data, std::size_t size) noexcept {
                     qb::io::socket::set_last_errno(qb::io::ssl::failure_marker);
                     return -1;
                 }
-                // OpenSSL refuses a read without a system call once it has ended the session -- with OpenSSL 4 after
-                // an error met elsewhere, as by the alert of a lingering close --, queuing nothing, and leaves an earlier
-                // call's error: a "try again" there would be read again on every pass, a 0 a clean end. Reported as
-                // the session aborted.
+                // OpenSSL 4 refuses a read of a session it ended -- after an error met elsewhere, as by a lingering close's alert --
+                // with no system call and nothing queued (4.1.0, measured), leaving an earlier call's error: a "try again" would be
+                // read again on every pass, a 0 a clean end. Reported as the session aborted. OpenSSL 3 answers SSL_ERROR_SYSCALL
+                // there (3.0.13, 3.5.9: the arm above): dead on 3.x, held on 4 by AReadOfASessionOpenSslEndedIsToldAnErrorNeverACleanEnd.
                 if (const int e = qb::io::socket::get_last_errno(); e == 0 || qb::io::socket::not_recv_error(e))
                     qb::io::socket::set_last_errno(tls_session_aborted);
                 return -1;

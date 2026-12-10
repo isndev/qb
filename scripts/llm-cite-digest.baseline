@@ -396,7 +396,7 @@ llm/qb.llm.md	ssl/socket.cpp:1156-1160	2d52e403e97d	socket::disconnect() noexcep
 llm/qb.llm.md	ssl/socket.cpp:1272-1283	ca5297345bc3	} else if (ret != 0 || !handshake_wants_write()) {
 llm/qb.llm.md	ssl/socket.cpp:1308-1312	058d1b21221c	case SSL_ERROR_WANT_READ:
 llm/qb.llm.md	ssl/socket.cpp:792-803	3518c9d2deba	case SSL_ERROR_SYSCALL:
-llm/qb.llm.md	ssl/socket.cpp:896-903	775d7a774364	if (handshake == 0 && _handshake_retry) {
+llm/qb.llm.md	ssl/socket.cpp:896-903	e606aad92456	if (handshake == 0 && _handshake_retry) {
 llm/qb.llm.md	ssl/socket.h:1196-1196	0e2c7a135bf8	void set_insecure() noexcept;
 llm/qb.llm.md	ssl/socket.h:546-580	206b0d649699	/**
 llm/qb.llm.md	ssl/socket.h:735-735	cec73508a982	[[nodiscard]] bool handshake_wants_write() const noexcept;
