@@ -20,9 +20,13 @@ skips the vendored headers (`/vendor/`), which only this script reads, through t
 
 HOW IT READS
 ------------
-Five modes: release (`-DNDEBUG`), plain (none), `_DEBUG` (`-D_DEBUG`), `DEBUG` (`-DDEBUG`) and `_DEBUG+DEBUG`
+Seven modes: release (`-DNDEBUG`), plain (none), `_DEBUG` (`-D_DEBUG`), `DEBUG` (`-DDEBUG`) and `_DEBUG+DEBUG`
 (both, as Windows and Xcode Debug builds often have them), each with the other build-mode macros undefined
--- the macros `check-abi-macro-split.py` names. Each mode runs
+-- the macros `check-abi-macro-split.py` names -- and compiled at `-O0`; and O2 and Os, no macro, compiled at
+`-O2` and `-Os`. The optimizer's level is a build mode too (round 20, review F, d7): GCC and Clang define
+`__OPTIMIZE__` from `-O1` on, `__OPTIMIZE_SIZE__` at `-Os` and `__NO_INLINE__` at `-O0`, from the consumer's `-O`
+-- its `CMAKE_BUILD_TYPE` --, and a member under `#ifndef __OPTIMIZE__` is one more in a Debug consumer than in a
+Release one. No mode defines one of them by hand: the level is given, after the caller's flags. Each mode runs
 
     <compiler> <flags> -D.../-U... -fsyntax-only -w -Xclang -fdump-record-layouts-complete
                -Xclang -fdump-record-layouts-canonical -x c++ -
@@ -95,9 +99,9 @@ configurations only (qb's own `expected`, where the standard library has none), 
 census is a reader of the text, not a compiler: a class template a macro declares is not seen.
 
 The flags are the caller's -- a target's include directories, definitions and options -- and each mode's
-own `-D`/`-U` of the three macros come after them: the `-DNDEBUG` of CMake's Release flags is undone in
-every mode but release. `-w` comes after them too: a warning is no layout, and under it `-Werror`,
-`-Werror=...` and `-pedantic-errors` fail nothing (measured). Several `-arch` (an Apple universal build):
+own `-D`/`-U` of the three macros and its `-O` come after them: the `-DNDEBUG` of CMake's Release flags is undone
+in every mode but release, its `-O3` in every mode. `-w` comes after them too: a warning is no layout, and under it
+`-Werror`, `-Werror=...` and `-pedantic-errors` fail nothing (measured). Several `-arch` (an Apple universal build):
 the driver reads the TU from stdin for the first architecture only, so the run is made once per
 architecture, each with its own control, and fails when one does.
 
@@ -171,16 +175,19 @@ WHAT IT DOES NOT SEE
   * per contra, a specialization of a project template that only a function body or an `assert` of some modes
     instantiates is named, though no object of it crosses a build (the price above): the finding says what it
     saw, "exists in some modes only", and that a selection and an instantiation look alike;
-  * a header that is not in the TU, a combination of macros that is none of the five modes (`NDEBUG` with
-    `DEBUG`), and a layout chosen by anything but the three macros -- the configuration's capabilities
+  * a header that is not in the TU, a combination of macros that is none of the seven modes (`NDEBUG` with
+    `DEBUG`, `NDEBUG` at `-O2`), and a layout chosen by anything but the three macros and the optimizer's level
+    (`-O1` and `-O3` define what `-O2` does; `-Og`, `-Oz` and `-ffast-math`'s macros are not compiled) -- the
+    configuration's capabilities
     (`QB_HAS_SSL`, ...) are the ABI fingerprint's axes;
   * what is no layout: a function's signature or body (`assert`), a static member, an inline variable of a
     type that is the same in every mode.
 
 THE POSITIVE CONTROL
 --------------------
-Before the headers, every run compiles a planted fixture in the same five modes, with the same compiler and
-flags, through the same two compiles and the same compare. For each of the three macros: a member, a base,
+Before the headers, every run compiles a planted fixture in the same seven modes, with the same compiler and
+flags, through the same two compiles and the same compare. For each of the three macros and of three conditionals on
+the optimizer's macros (`#ifndef __OPTIMIZE__`, `#ifdef __OPTIMIZE_SIZE__`, `#ifdef __NO_INLINE__`): a member, a base,
 a virtual function (the class's only one), an alignment, an alias whose width the next member's alignment
 absorbs, an enumeration's underlying type absorbed the same way -- held by a member, a const member and a
 volatile one, an enumeration a typedef names, an unnamed one, one in a member of unnamed type, one a local
@@ -245,8 +252,10 @@ template floor, the template floor must hold, a member not probed must be said w
 header must lay out a template whose width a derived constant selects, and with a flags file qb's own class
 templates keyed by types a function declares -- the QUIC handler's among them -- must pass -- with the compiler
 and flags given (C++17 when no flags file gives a standard); off Windows, three stand-in compilers too: one that
-refuses the dump option (a skip), one that prints nothing, and the real one blind to the three macros, under which
-the positive control must fail the run; on macOS, two architectures, the second of which a planted header splits.
+refuses the dump option (a skip), one that prints nothing, and the real one blind to the three macros and one
+blind to the optimization level, under which the positive control must fail the run; a member under `__OPTIMIZE__`
+and one under `__OPTIMIZE_SIZE__` must be named in the modes their level selects; on macOS, two architectures, the
+second of which a planted header splits.
 
 Exit status: 0 -- the control came out exactly and no record differs between modes (what is counted is
 listed: not a difference, as above); 1 a finding or a failure; 2 a usage error; 77 skipped (the compiler
@@ -271,12 +280,18 @@ import time
 
 PROG = "check-abi-layout-modes"
 
-# (mode, the build-mode macros it defines); every mode undefines the others.
+# (mode, the build-mode macros it defines, its optimization level); every mode undefines the other macros. The level is
+# a build mode too (round 20, review F, d7): GCC and Clang define __OPTIMIZE__ from -O1 on, __OPTIMIZE_SIZE__ at -Os and
+# __NO_INLINE__ at -O0, from the consumer's -O -- its CMAKE_BUILD_TYPE. The macro modes are compiled at -O0, O2 and Os
+# at theirs, each after the caller's flags: no optimizer macro is defined by hand.
 BUILD_MODE_MACROS = ("NDEBUG", "_DEBUG", "DEBUG")
-MODES = (("release", ("NDEBUG",)), ("plain", ()), ("_DEBUG", ("_DEBUG",)), ("DEBUG", ("DEBUG",)),
-         ("_DEBUG+DEBUG", ("_DEBUG", "DEBUG")))
-MODE_NAMES = tuple(m for m, _ in MODES)
-MODE_MACROS = dict(MODES)
+OPTIMIZER_MACROS = ("__OPTIMIZE__", "__OPTIMIZE_SIZE__", "__NO_INLINE__")
+MODES = (("release", ("NDEBUG",), "-O0"), ("plain", (), "-O0"), ("_DEBUG", ("_DEBUG",), "-O0"),
+         ("DEBUG", ("DEBUG",), "-O0"), ("_DEBUG+DEBUG", ("_DEBUG", "DEBUG"), "-O0"), ("O2", (), "-O2"),
+         ("Os", (), "-Os"))
+MODE_NAMES = tuple(m for m, _, _ in MODES)
+MODE_MACROS = {m: d for m, d, _ in MODES}
+MODE_LEVEL = {m: o for m, _, o in MODES}
 REFERENCE_MODE = "release"
 
 DUMP_OPTIONS = ("-fsyntax-only", "-w", "-Xclang", "-fdump-record-layouts-complete", "-Xclang",
@@ -344,7 +359,7 @@ def read_flags_file(path: str) -> list[str]:
 
 def mode_flags(mode: str) -> list[str]:
     defined = MODE_MACROS[mode]
-    return [("-D" if m in defined else "-U") + m for m in BUILD_MODE_MACROS]
+    return [("-D" if m in defined else "-U") + m for m in BUILD_MODE_MACROS] + [MODE_LEVEL[mode]]
 
 
 def split_architectures(flags: list[str]) -> list[list[str]]:
@@ -996,7 +1011,11 @@ OTHER_NS = "qb_abi_layout_other"
 # (the macro's tag, the conditional of its plants, the modes in which it holds)
 CONTROL_MACROS = (("ndebug", "#ifndef NDEBUG", tuple(m for m in MODE_NAMES if "NDEBUG" not in MODE_MACROS[m])),
                   ("udebug", "#ifdef _DEBUG", tuple(m for m in MODE_NAMES if "_DEBUG" in MODE_MACROS[m])),
-                  ("debug", "#ifdef DEBUG", tuple(m for m in MODE_NAMES if "DEBUG" in MODE_MACROS[m])))
+                  ("debug", "#ifdef DEBUG", tuple(m for m in MODE_NAMES if "DEBUG" in MODE_MACROS[m])),
+                  ("optimize", "#ifndef __OPTIMIZE__", tuple(m for m in MODE_NAMES if MODE_LEVEL[m] == "-O0")),
+                  ("optimize_size", "#ifdef __OPTIMIZE_SIZE__",
+                   tuple(m for m in MODE_NAMES if MODE_LEVEL[m] == "-Os")),
+                  ("no_inline", "#ifdef __NO_INLINE__", tuple(m for m in MODE_NAMES if MODE_LEVEL[m] == "-O0")))
 NDEBUG_MODES = CONTROL_MACROS[0][2]
 BOTH_MODES = tuple(m for m in MODE_NAMES if {"_DEBUG", "DEBUG"} <= set(MODE_MACROS[m]))
 
@@ -1811,6 +1830,10 @@ SELF_TEST_HEADERS = {
                                      "    struct d_busy {\n        enum sign_e {\n#ifdef NDEBUG\n"
                                      "            lo = -1\n#else\n            lo = 1\n#endif\n        } k;\n    };\n"
                                      "    static d_busy b{};\n    return int(b.k);\n}\n}\n"),
+    # Round 20, review F, d7: a member the optimizer's level selects (its OPT-min.h), and one -Os selects.
+    "planted/optimize.h": ("namespace qb {\nstruct planted_optimize {\n    int v;\n#ifndef __OPTIMIZE__\n"
+                           "    int debug_x = 0;\n#endif\n};\nstruct planted_optimize_size {\n    int v;\n"
+                           "#ifdef __OPTIMIZE_SIZE__\n    int small_x = 0;\n#endif\n};\n}\n"),
     "planted/op_local.h": ("namespace qb {\nstruct ord {\n    int v;\n    int operator[](int i) const {\n"
                            "        struct holder_i {\n            enum pick_i {\n#ifdef NDEBUG\n"
                            "                lo = -1\n#else\n                lo = 1\n#endif\n            } k;\n"
@@ -1870,7 +1893,11 @@ def self_test(compiler: str, flags_file: str | None, jobs: int) -> int:
                                # The real compiler, blind to the build-mode macros: every mode compiles the same.
                                ("blind", "for a do\n    shift\n    case \"$a\" in -DNDEBUG|-D_DEBUG|-DDEBUG) ;; "
                                          "*) set -- \"$@\" \"$a\" ;; esac\ndone\nexec %s \"$@\"\n"
-                                         % shlex.quote(compiler))):
+                                         % shlex.quote(compiler)),
+                               # The real compiler, blind to the optimization level: every mode at the caller's.
+                               ("blind_opt", "for a do\n    shift\n    case \"$a\" in -O0|-O2|-Os) ;; "
+                                             "*) set -- \"$@\" \"$a\" ;; esac\ndone\nexec %s \"$@\"\n"
+                                             % shlex.quote(compiler))):
                 path = os.path.join(tmp, name + "-compiler")
                 with open(path, "w", encoding="utf-8") as f:
                     f.write("#!/bin/sh\n" + body)
@@ -1879,6 +1906,10 @@ def self_test(compiler: str, flags_file: str | None, jobs: int) -> int:
         common = ["--jobs", str(jobs)] + (["--flags-file", flags_file] if flags_file else [])
         extra = ["--", "-I" + inc] + ([] if flags_file else ["-std=c++17"])  # the probes' standard
         not_release = ",".join(m for m in MODE_NAMES if m != REFERENCE_MODE)
+        at_o0 = [m for m in MODE_NAMES if MODE_LEVEL[m] == "-O0"]
+        at_opt = [m for m in MODE_NAMES if MODE_LEVEL[m] != "-O0"]
+        at_os = [m for m in MODE_NAMES if MODE_LEVEL[m] == "-Os"]
+        not_os = [m for m in MODE_NAMES if MODE_LEVEL[m] != "-Os"]
         cases = [
             ("a sound header passes", [compiler, "--header", "planted/clean.h", "--floor", "2"], 0,
              "OK -- "),
@@ -1913,6 +1944,10 @@ def self_test(compiler: str, flags_file: str | None, jobs: int) -> int:
               "held in: struct qb::holder_anon")),
             ("a builtin type no probe can spell is no enumeration", [compiler, "--header", "planted/builtin_np.h",
                                                                      "--floor", "1"], 0, "OK -- "),
+            ("a member the optimizer's level selects is named, in the modes compiled at that level", [
+                compiler, "--header", "planted/optimize.h", "--floor", "1"], 1,
+             ("struct qb::planted_optimize -- %s; modes %s | %s" % (OWN, ",".join(at_opt), ",".join(at_o0)),
+              "struct qb::planted_optimize_size -- %s; modes %s | %s" % (OWN, ",".join(at_os), ",".join(not_os)))),
             ("a stand-in specialization a probe's spelling declares is not taken for the local key's", [
                 compiler, "--header", "planted/standin.h", "--floor", "1"], 1,
              ("not probed: enum qb::slot<", "::kind (held by struct qb::slot<")),
@@ -1996,7 +2031,7 @@ def self_test(compiler: str, flags_file: str | None, jobs: int) -> int:
             ("a tree less its exclusions passes", [compiler, "--include-root", inc, "--tree", "planted", "--exclude",
                                                    "/(refuse_|layout|arch|enum_|path|typedef_half|collide_|"
                                                    "price_nested_one|price_closure_type|qb_keyed|standin|op_local|"
-                                                   "typedef_char8|m1)", "--floor", "2"],
+                                                   "typedef_char8|m1|optimize)", "--floor", "2"],
              0,
              "OK -- "),
             ("an exclusion that excludes nothing fails the run", [compiler, "--include-root", inc, "--tree", "planted",
@@ -2018,6 +2053,9 @@ def self_test(compiler: str, flags_file: str | None, jobs: int) -> int:
                                                                     "--floor", "1"], 1, "printed no layout"),
                 ("a compare blind to the modes fails the control", [stubs["blind"], "--header", "planted/layout.h",
                                                                      "--floor", "1"], 1,
+                 "the positive control did not come out exactly"),
+                ("a compare blind to the optimization level fails the control", [
+                    stubs["blind_opt"], "--header", "planted/optimize.h", "--floor", "1"], 1,
                  "the positive control did not come out exactly"),
             ]
         wrong = 0
