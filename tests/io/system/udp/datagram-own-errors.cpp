@@ -8547,85 +8547,6 @@ TEST(UdpDatagramOwnErrors, AClientConnectedToAnAfUnixServerThatExitedEnds) {
 #endif
 
 #if defined(__linux__) && defined(QB_ENABLE_UDS) && QB__HAS_UDS
-// An object started again on the socket it kept after its peer died ends at its first send there (review X-SEAMS-F, m3):
-// the ECONNREFUSED that ended it disconnected the socket (Linux), and every later send through it answers ENOTCONN --
-// what a socket never connected answers too, for a reply target never set: one datagram's. The socket the ECONNREFUSED
-// came on is remembered, and this ENOTCONN ends the object again, told; forgotten, each send was dropped for ever. The
-// peer is connected behind the object here, unknown to it: the ECONNREFUSED ends the object all the same (review
-// X-SEAMS-F, m2: it was one datagram's, and the object ended only at the ENOTCONN of a second send).
-TEST(UdpDatagramOwnErrors, AnObjectStartedAgainOnTheSocketItKeptAfterItsPeerDiedEndsAtItsFirstSend) {
-    const unix_path server_path{"again-dead-server"};
-    const unix_path own_path{"again-dead-client"};
-    auto            server = std::make_unique<qb::io::transport::udp>();
-    ASSERT_TRUE(server->transport().init(AF_UNIX));
-    ASSERT_EQ(server->transport().bind(server_path.endpoint()), 0) << "errno " << errno;
-    qb::io::socket generic;
-    ASSERT_TRUE(generic.open(AF_UNIX, SOCK_DGRAM, 0));
-    ASSERT_EQ(generic.bind(own_path.endpoint()), 0) << "errno " << errno;
-    qb::io::async::init();
-    const clears_the_listener when_the_case_ends;
-    {
-        Client client;
-        client.transport() = qb::io::udp::socket(std::move(generic)); // adopted unconnected: no peer known
-        const auto to      = server_path.endpoint();
-        ASSERT_EQ(::connect(client.transport().native_handle(), &to.sa_, to.len()), 0) << "errno " << errno; // behind it
-        client.start();
-        server.reset();                        // the server exits
-        client << std::string_view("refused"); // ECONNREFUSED: its peer gone
-        EXPECT_TRUE(pump_until([&] { return client.disconnected_events > 0; }));
-        ASSERT_EQ(client.disconnected_events, 1u) << "the peer's refusal was dropped, dropped " << client.dropped_writes();
-        EXPECT_EQ(client.system_error(), ECONNREFUSED);
-        EXPECT_EQ(client.dropped_writes(), 0u);
-        client.start(); // on the socket it kept, disconnected by the kernel
-        client << std::string_view("again");
-        EXPECT_TRUE(pump_until([&] { return client.disconnected_events > 1u; }))
-            << "started again on the socket whose peer died, the object was never told, dropped " << client.dropped_writes();
-        EXPECT_EQ(client.disconnected_events, 2u);
-        EXPECT_EQ(client.system_error(), ENOTCONN);
-        EXPECT_EQ(client.dropped_writes(), 0u);
-    }
-}
-
-// The memory of a socket whose peer died is that socket's, not its descriptor number's (review X-SEAMS-E, d2): it is
-// kept with the socket's cookie (SO_COOKIE). Another socket put under the same number -- `dup2()`, behind the object
-// --, never connected, answers ENOTCONN to a send with no destination too: a reply target never set, one datagram's,
-// dropped, the object going on (red with the number alone: it ended the object again). The number is forced, never
-// left to the system: the sixth pass's case opened a socket again and skipped when the system gave it another number,
-// on every CI row (review X-SEAMS-F, m3).
-TEST(UdpDatagramOwnErrors, ASocketGivenUnderTheSameNumberIsNotTheOneWhosePeerExited) {
-    const unix_path server_path{"swap-server"};
-    const unix_path own_path{"swap-client"};
-    auto            server = std::make_unique<qb::io::transport::udp>();
-    ASSERT_TRUE(server->transport().init(AF_UNIX));
-    ASSERT_EQ(server->transport().bind(server_path.endpoint()), 0) << "errno " << errno;
-    qb::io::socket generic;
-    ASSERT_TRUE(generic.open(AF_UNIX, SOCK_DGRAM, 0));
-    ASSERT_EQ(generic.bind(own_path.endpoint()), 0) << "errno " << errno;
-    ASSERT_EQ(generic.connect(server_path.endpoint()), 0) << "errno " << errno;
-    qb::io::async::init();
-    const clears_the_listener when_the_case_ends;
-    {
-        Client client;
-        client.transport() = qb::io::udp::socket(std::move(generic));
-        client.start();
-        server.reset();                        // the server exits
-        client << std::string_view("refused"); // ECONNREFUSED: the object ends, the socket remembered
-        EXPECT_TRUE(pump_until([&] { return client.disconnected_events > 0; }));
-        ASSERT_EQ(client.disconnected_events, 1u) << "error " << client.system_error();
-        const socket_type number = client.transport().native_handle();
-        const int         fresh  = ::socket(AF_UNIX, SOCK_DGRAM, 0);
-        ASSERT_GE(fresh, 0) << "errno " << errno;
-        ASSERT_EQ(::dup2(fresh, number), number) << "errno " << errno; // another socket, under the same number
-        ASSERT_EQ(::close(fresh), 0) << "errno " << errno;
-        client.start();
-        client << std::string_view("nowhere"); // no destination, never connected: ENOTCONN
-        EXPECT_TRUE(pump_until([&] { return client.pendingWrite() == 0u || client.disconnected_events > 1u; }));
-        EXPECT_EQ(client.disconnected_events, 1u) << "the new socket was taken for the one whose peer exited, error " << client.system_error();
-        EXPECT_GE(client.dropped_writes(), 1u) << "what the new socket refused for itself was not dropped";
-        EXPECT_EQ(client.pendingWrite(), 0u);
-    }
-}
-
 // A socket pair's other end that took a name AFTER the object adopted its socket -- bound to a path -- is still its
 // peer: the object answers what it read from that end by that name, and once the end is gone the lookup of the name
 // answers ECONNREFUSED, which disconnects nothing: each answer was dropped for ever, the object never told (review
@@ -8686,6 +8607,46 @@ TEST(UdpDatagramOwnErrors, AnObjectOnOneEndOfASocketPairEndsAtItsFirstSendOnceTh
 #else
         EXPECT_EQ(client.system_error(), ECONNRESET);
 #endif
+    }
+}
+#endif
+
+#if !defined(_WIN32) && defined(QB_ENABLE_UDS) && QB__HAS_UDS
+// A socket connected behind the object -- its peer unknown to it -- ends the object at its first send once that peer
+// is gone (review X-SEAMS-F, m2: Linux answers that send ECONNREFUSED through the association, and it was one
+// datagram's: the object ended only at the ENOTCONN of a second send). And an object whose peer ended it closes its
+// socket, as in 3.3.0: a datagram socket is kept only by an object that ended ITSELF. An object started again there has
+// no socket to send on: the sixth pass's memory of the ECONNREFUSED, for such a restart, was unreachable (review
+// X-SEAMS-F, m3: measured, its two cases red on every CI row). macOS answers ECONNRESET (measured).
+TEST(UdpDatagramOwnErrors, AnObjectConnectedBehindItsBackEndsAtItsFirstSendOnceItsPeerIsGoneAndClosesItsSocket) {
+    const unix_path server_path{"behind-server"};
+    const unix_path own_path{"behind-client"};
+    auto            server = std::make_unique<qb::io::transport::udp>();
+    ASSERT_TRUE(server->transport().init(AF_UNIX));
+    ASSERT_EQ(server->transport().bind(server_path.endpoint()), 0) << "errno " << errno;
+    qb::io::socket generic;
+    ASSERT_TRUE(generic.open(AF_UNIX, SOCK_DGRAM, 0));
+    ASSERT_EQ(generic.bind(own_path.endpoint()), 0) << "errno " << errno;
+    qb::io::async::init();
+    const clears_the_listener when_the_case_ends;
+    {
+        Client client;
+        client.transport() = qb::io::udp::socket(std::move(generic)); // adopted unconnected: no peer known
+        const auto to      = server_path.endpoint();
+        ASSERT_EQ(::connect(client.transport().native_handle(), &to.sa_, to.len()), 0) << "errno " << errno; // behind it
+        client.start();
+        server.reset();                     // the server exits
+        client << std::string_view("gone"); // no destination: the peer, gone
+        EXPECT_TRUE(pump_until([&] { return client.disconnected_events > 0; }))
+            << "the object was never told its peer is gone, dropped " << client.dropped_writes();
+        EXPECT_EQ(client.disconnected_events, 1u);
+        EXPECT_EQ(client.dropped_writes(), 0u);
+#if defined(__linux__)
+        EXPECT_EQ(client.system_error(), ECONNREFUSED);
+#else
+        EXPECT_EQ(client.system_error(), ECONNRESET);
+#endif
+        EXPECT_EQ(client.transport().native_handle(), qb::io::invalid_socket) << "the socket its peer ended was kept";
     }
 }
 #endif
