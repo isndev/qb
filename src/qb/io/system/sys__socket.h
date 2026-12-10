@@ -1510,7 +1510,7 @@ public:
      * @param af Address family (AF_INET, AF_INET6)
      * @param flags Flags for getaddrinfo
      * @param socktype Socket type (SOCK_STREAM, SOCK_DGRAM)
-     * @return Number of resolved endpoints
+     * @return getaddrinfo()'s answer: 0, or an EAI_* code (EAI_NONAME for an empty name) -- not a count (3.4)
      */
     template <typename _Fty>
     inline static int

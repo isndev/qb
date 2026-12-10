@@ -9,6 +9,28 @@ policy.
 
 ### Added
 
+- **The connect's own error, typed (Huly QB-1284, review X-SEAMS-L, d6).** A connect told its failure in the thread's
+  last error, a slot every call of the thread writes, and a name the resolver refused could only be told EADDRNOTAVAIL.
+  `qb::io::tcp::resolve_endpoints(af, host, port, std::error_code &ec)` keeps the resolver's answer -- empty when an
+  address of the family came back; POSIX `EAI_SYSTEM` the thread's error in `std::system_category()`; any other
+  `getaddrinfo()` answer an `EAI_*` code in `qb::io::resolver_category()` ("qb.resolver", `gai_strerror()`'s sentence,
+  never destroyed and exported as the TLS categories are: Asio's addrinfo category, the same split); on Windows the
+  answer, a system code, in `std::system_category()`; resolved with no address of the family, EADDRNOTAVAIL. The
+  three-argument form is unchanged and calls it; `resolve_i()`'s comment said it returned a count -- it returns
+  `getaddrinfo()`'s answer. The connector keeps that answer for "no address to try", and a completion may take the
+  error: a `func` invocable with `(Socket &&, std::error_code const &)` is called so by every callback form (`connect`
+  x4, `starttls_connect` x2), preferred where it accepts both shapes, the code empty for a connected socket, else
+  EXACTLY what a coroutine awaiter's `error()` answers for the same failure -- one function composes both. It reads no
+  slot another call can write: the form the modules will take. The one-argument form and the thread's error are
+  unchanged (EADDRNOTAVAIL on POSIX for a name the resolver refuses: an `EAI_*` code cannot travel in `errno`, on macOS
+  `EAI_NONAME` is 8, ENOEXEC). A callable that takes neither shape is refused by a `static_assert` that names the two;
+  the callback forms are constrained to anything but a duration, so `co_await connect<transport::stcp>(uri, 5s)` still
+  selects the coroutine form. Witnessed in `qb-io-test-system-tls-close-notify`:
+  `ATypedCompletionIsToldWhatTheAwaiterTellsForEveryFailure` (a refused connect, no address to try, a name the resolver
+  refuses, a certificate refused, a context that is not ok, a deadline, a STARTTLS refusal: the completion's code equals
+  the awaiter's `error()` on each) and `TheResolversAnswerIsTypedAndTheOneArgumentFormIsUnchanged`; the two accepted
+  shapes compile at namespace scope.
+
 - **The QUIC stream limit this side opens to is readable, and its raise is told (Huly QB-1284).** QUIC's stream limit is
   cumulative -- the peer raises it with MAX_STREAMS as streams end (RFC 9000 section 4.6) -- and nothing in qb-io said
   how much of it was left or when it rose: an HTTP/3 client that pushed a third request at a server whose
