@@ -408,15 +408,18 @@ protected:
     friend class qb::io::transport::udp;
 
     /// Whether `to` names the AF_UNIX peer this socket was adopted connected to (`_peer`), compared in memory -- no
-    /// system call; never for a peer that had no name then: every datagram named to it goes through the association,
+    /// system call; never for a peer that has no name: every datagram named to it goes through the association,
     /// unnamed (`write()`).
     [[nodiscard]] bool is_its_peer(qb::io::endpoint const &to) const noexcept;
 
     /// Whether this socket was adopted connected to an AF_UNIX peer that had no name then -- a socket pair's other end
-    /// --, which may take one later (a bind, an autobind): a datagram named to it then goes by that name, and only
-    /// the peer itself (getpeername()) tells it is the peer (`transport::udp`, on a refusal alone; review X-SEAMS-F,
-    /// m2).
+    /// -- and has learned none since (`learn_peer_name()`).
     [[nodiscard]] bool connected_to_an_unnamed_peer() const noexcept;
+
+    /// The name the peer of `connected_to_an_unnamed_peer()` took since -- a bind, a SO_PASSCRED autobind -- asked of
+    /// the peer itself (getpeername()), and kept as the peer's when there is one: a datagram named to it then goes
+    /// through the association (review X-SEAMS-G, m2, d6). The last error left as it was.
+    void learn_peer_name() const noexcept;
 
 private:
     /// The AF_UNIX peer this socket was connected to when it was adopted (`socket(io::socket &&)`, `operator=`), with
@@ -427,8 +430,10 @@ private:
     /// again whose answers the kernel refused (EPERM), the client told nothing (Huly QB-1284; review X-SEAMS-E, m4).
     /// A socket the application connects or disconnects itself, behind the object, is not seen: connected to another
     /// peer, a datagram named to the first goes to the new one, unnamed; disconnected, it answers ENOTCONN and is
-    /// dropped, for ever, where its name would have reached the first (review X-SEAMS-F, d6).
-    qb::io::endpoint _peer;
+    /// dropped, for ever, where its name would have reached the first (review X-SEAMS-F, d6). A peer with no name at
+    /// the adoption is kept nameless, and its name learned at the first datagram named to an AF_UNIX destination
+    /// (`learn_peer_name()`, from a const `write()`: the cache is mutable).
+    mutable qb::io::endpoint _peer;
 #endif
 };
 

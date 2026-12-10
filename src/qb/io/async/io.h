@@ -2607,7 +2607,7 @@ private:
     dispatched:
         if (!detail::killed_by_its_loop(this->_async_event._revents)) [[likely]] // the watcher's own: nothing kept live
             return;
-        detail::set_killed_error_of(Derived); // every exit, after the read (review X-SEAMS-E m3); out of line, cold
+        _system_error = detail::set_killed_error_of(Derived); // every exit, after the read: the socket refused for good
     error:
         // No Windows would-block exemption (Huly QB-294): a genuine would-block goes to `dispatched:` on not_recv_error();
         // a read that failed reports its own error (EBADF for a descriptor closed behind the object), a watcher its
@@ -2800,9 +2800,9 @@ protected:
         if (_is_disposed)
             return;
         _is_disposed = true;
-        // Who ended the connection, read before the hooks run: no reason of this object's and a protocol
-        // still ok mean the peer's EOF or a read error did (Huly QB-1060).
-        [[maybe_unused]] const bool ended_by_peer = !_reason && this->_protocol->ok();
+        // Who ended the connection, read before the hooks run: a socket refused for good (an error: its loop's kill), or
+        // no reason of this object's and a protocol still ok -- the peer's EOF or a read error (review X-SEAMS-G, m1).
+        [[maybe_unused]] const bool ended_by_peer = _system_error != 0 || (!_reason && this->_protocol->ok());
 
         if constexpr (qb::has_on<_Derived, event::disconnected>) {
             detail::run_teardown_hook("on(event::disconnected)", [this] {
@@ -3471,7 +3471,7 @@ private:
     dispatched:
         if (!detail::killed_by_its_loop(this->_async_event._revents)) [[likely]] // the watcher's own: nothing kept live
             return;
-        detail::set_killed_error_of(Derived); // every exit, after the write (review X-SEAMS-E m1); out of line, cold
+        _system_error = detail::set_killed_error_of(Derived); // every exit, after the write: the socket refused for good
     error:
         // No Windows would-block exemption (Huly QB-294): a genuine would-block goes to `dispatched:` on
         // not_send_error(), against the same last error; a write that failed reports its own error, a watcher its
@@ -3545,9 +3545,9 @@ protected:
         _is_disposed = true;
         if constexpr (detail::answers_what_it_took<_Derived>)
             detail::output_access::seal(Derived); // what was built before the end is never glued to what follows it
-        // Who ended the connection (no reason of this object's means a write error did, Huly QB-1060) and whether all
-        // that was queued is written (what a TLS close_notify asserts): read before a hook can empty the queue.
-        [[maybe_unused]] const bool ended_by_peer = !_reason, complete = Derived.pendingWrite() == 0;
+        // Who ended the connection (no reason of this object's means a write error did, Huly QB-1060; a kill, its socket
+        // refused for good, whoever ended it) and whether all that was queued is written: read before a hook empties it.
+        [[maybe_unused]] const bool ended_by_peer = _system_error != 0 || !_reason, complete = Derived.pendingWrite() == 0;
         detail::end_cut_stream(Derived.transport(), complete); // judged before a hook can close the transport itself
         if constexpr (qb::has_on<_Derived, event::disconnected>) {
             detail::run_teardown_hook("on(event::disconnected)", [this] {
@@ -5115,6 +5115,25 @@ private:
     }
 
     /**
+     * @brief The dispatch's write failed for the SOCKET -- not one datagram's refusal --: its error is what the object
+     *        ends with, and the socket is shut down and closed at its end whoever ended the object (`dispose()`), as at
+     *        every end a socket error makes. An object that also ended ITSELF in that dispatch -- a handler that answers,
+     *        then calls `disconnect()`; a `close_after_deliver()` drain -- kept a socket the system had refused or
+     *        disconnected: told its own reason alone, or a clean end with the datagram still queued, and, started again
+     *        on that socket, every send failed or was dropped for ever, never told (Huly QB-1284; review X-SEAMS-G, m1).
+     *        A datagram socket is kept only by an object that ended itself on a socket nothing refused. The loop's kill
+     *        sets the same (`error:`); a read that fails needs nothing more: it runs with no reason and a protocol ok,
+     *        whose end closes the socket already. The error set is the mark: no other path sets `_system_error` before
+     *        the end. Out of line and cold: on failure paths alone.
+     * @return false, what the failing dispatch answers.
+     */
+    QB_NOINLINE QB_COLD bool
+    refused_for_good() noexcept {
+        _system_error = qb::io::socket::get_last_errno();
+        return false;
+    }
+
+    /**
      * @brief Handles write operations and post-write events.
      * @return true if write succeeded, false if an error occurred.
      */
@@ -5158,7 +5177,7 @@ private:
                     }
                     return true;
                 }
-                return false;
+                return refused_for_good(); // the socket's own refusal, whatever ended the object (review X-SEAMS-G, m1)
             }
         }
         auto ret = static_cast<std::size_t>(raw_ret);
@@ -5293,7 +5312,7 @@ private:
             _self_guard = Derived.shared();
         }
 
-        if (_reason)
+        if (_reason) [[unlikely]]
             goto error;
 
         if (event._revents & EV_READ && _protocol->ok()) { // sentinel ok()==false → skip read when unset
@@ -5403,7 +5422,7 @@ private:
         // would block ended it, and only here: the watcher stayed stopped on every other exit, the object deaf for
         // good and never told (Huly QB-1284; review X-SEAMS-D, m3).
         if (detail::killed_by_its_loop(event._revents)) [[unlikely]] {
-            detail::set_killed_error_of(Derived);
+            _system_error = detail::set_killed_error_of(Derived); // the socket refused for good
             goto error;
         }
         if (ok || returns)
@@ -5432,19 +5451,18 @@ private:
         // so the only path that arrived here with no reason and a WSAEWOULDBLOCK
         // in the thread's last error was the graceful close of close_after_deliver(), reading a STALE
         // error some earlier call left: it returned without disposing and the session never closed.
-        if (!_reason) {
-            // io-defect-3: a protocol-initiated graceful close (close_after_deliver() marked the
-            // protocol not-ok, all output flushed — handle_write returned false with no _reason) is
-            // NOT a socket failure, so do not surface a stale errno left by an earlier non-fatal
-            // write. A genuine read/write error leaves the protocol ok() (it is the socket, not the
-            // protocol, that failed), so its real errno is still reported. The only path that reaches
-            // here with !_reason && !ok() is that graceful close (protocol errors set _reason = -1) -- but a watcher its
-            // loop killed under it, which reports what `set_killed_error()` sets: here too, for the drain's last write
-            // goes to this label straight from handle_write(), past `dispatched:`, and no call of the dispatch set the
-            // thread's last error -- a stale one was reported (review X-SEAMS-F, m1).
-            if (!this->_protocol->ok() && detail::killed_by_its_loop(event._revents)) [[unlikely]]
-                detail::set_killed_error_of(Derived);
-            _system_error = this->_protocol->ok() || detail::killed_by_its_loop(event._revents) ? qb::io::socket::get_last_errno() : 0;
+        if (_system_error == 0) {
+            // A write the socket refused set its own error (`refused_for_good()`), whatever else ended the object -- a
+            // reason, a drain. Else the loop's kill does, on every exit that reaches here -- `dispatched:`, a
+            // drain's last write past it (review X-SEAMS-F, m1), a reason pending --, never over a failed read's or
+            // write's own error (review X-SEAMS-G, d2), and its socket is refused for good too, under a drain as
+            // anywhere (d3). Else, io-defect-3: a protocol-initiated graceful close (close_after_deliver() marked the
+            // protocol not-ok, all output flushed) is NOT a socket failure, so a stale errno some earlier call left is
+            // never told; a genuine read error leaves the protocol ok(), and its errno is reported.
+            if (detail::killed_by_its_loop(event._revents)) [[unlikely]]
+                _system_error = detail::set_killed_error_of(Derived);
+            else if (!_reason)
+                _system_error = this->_protocol->ok() ? qb::io::socket::get_last_errno() : 0;
         }
         dispose();
     }
@@ -5521,8 +5539,9 @@ protected:
             detail::output_access::seal(Derived); // what was built before the end is never glued to what follows it
         // Who ended the connection, read before the hooks run: no reason of this object's and a protocol
         // still ok mean the peer's EOF or a socket error did -- close_after_deliver() ends with a protocol
-        // that is not ok (Huly QB-1060).
-        [[maybe_unused]] const bool ended_by_peer = !_reason && this->_protocol->ok();
+        // that is not ok (Huly QB-1060) --, and a socket refused for good, whoever ended the object, is closed as
+        // at those ends: never kept for a restart that could send nothing (`refused_for_good()`).
+        [[maybe_unused]] const bool ended_by_peer = _system_error != 0 || (!_reason && this->_protocol->ok());
         // A lingering close_after_deliver() was under way (it has had its wait); all that was queued is written (TLS, below).
         [[maybe_unused]] const bool lingered = _lingering, complete = Derived.pendingWrite() == 0;
         end_linger(); // its bound, whatever ended it: the peer, the bound, a disconnect() (Huly QB-1089)

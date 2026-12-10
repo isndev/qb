@@ -2350,9 +2350,10 @@ killed_by_its_loop(int const revents) noexcept {
 /// or a write that failed reported its own error first): EBADF (WSAENOTSOCK on Windows) -- what asking the descriptor
 /// its type answers -- for one closed behind the object; for a descriptor still valid, one the backend could not watch
 /// (out of memory, or past a watch limit -- the backend's own errno is gone by the dispatch): ENOMEM (WSAENOBUFS on
-/// Windows), never the would-block a read left (review X-SEAMS-E, m3). Only that answer means "gone": a valid
+/// Windows), never the would-block a read left (review X-SEAMS-E, m3). Only that answer means "gone", on POSIX: a valid
 /// descriptor that is no socket -- a pipe, a pty, a device under a file transport -- answers ENOTSOCK, and is still
-/// valid (review X-SEAMS-F, d1). Out of line and cold: a kill is rare, the dispatch's success path tests it alone.
+/// valid (review X-SEAMS-F, d1). Winsock answers WSAENOTSOCK for every handle that is no socket, closed or not: such a
+/// handle ends with it (read, not run; review X-SEAMS-G, d5). Out of line and cold: a kill is rare.
 QB_NOINLINE QB_COLD inline void
 set_killed_error(socket_type const handle) noexcept {
     int       type = 0;
@@ -2369,11 +2370,17 @@ set_killed_error(socket_type const handle) noexcept {
 }
 
 /// `set_killed_error()` for a component's own descriptor, out of line and cold: the dispatch that tests the kill keeps
-/// nothing live for it -- its success path is one test of the event (review X-SEAMS-F, d3).
+/// nothing live for it -- its success path is one test of the event (review X-SEAMS-F, d3). Answers the error set,
+/// which the component ends with: its socket refused for good, whatever else ended it (review X-SEAMS-G, m1, d3).
 template <typename Component>
-QB_NOINLINE QB_COLD void
+QB_NOINLINE QB_COLD int
 set_killed_error_of(Component &component) noexcept {
     set_killed_error(component.transport().native_handle());
+#ifdef _WIN32
+    return ::WSAGetLastError();
+#else
+    return errno;
+#endif
 }
 } // namespace detail
 

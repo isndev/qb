@@ -688,7 +688,7 @@ private:
     ///   destination on an AF_UNIX socket, or one named to its peer (sent to it unnamed: `udp::socket::write()`),
     ///   ends the object, as Linux's EPIPE does. A named one stays the destination's -- an address this socket cannot
     ///   use answers EINVAL too.
-    /// - ECONNREFUSED and ENOENT, on Linux: the AF_UNIX peer the socket is connected to, gone, ends the object
+    /// - ECONNREFUSED, on Linux: the AF_UNIX peer the socket is connected to, gone, ends the object
     ///   at its next send to it, named or not, as 3.3.0 did -- a new socket bound at its path is not the peer
     ///   (`refused_by_its_peer_gone()`). Any other socket's is one datagram's: an IP peer's ICMP report, a destination
     ///   named that is gone, a reply target never set.
@@ -712,8 +712,8 @@ private:
         if (!a_datagrams_own_send_error(error))
             return false;
 #if defined(__linux__)
-        if (error == ECONNREFUSED || error == ENOENT) [[unlikely]]
-            return !refused_by_its_peer_gone(msg, error);
+        if (error == ECONNREFUSED) [[unlikely]]
+            return !refused_by_its_peer_gone(msg);
 #endif
 #if defined(__APPLE__)
         if (error == EINVAL) [[unlikely]] {
@@ -728,36 +728,24 @@ private:
     }
 
 #if defined(__linux__)
-    /// Whether a send refused ECONNREFUSED or ENOENT on Linux was refused by the AF_UNIX peer this socket is connected
-    /// to, gone -- the object ends, told -- and not for one datagram (Huly QB-1284; review X-SEAMS-E, m4; review
-    /// X-SEAMS-F, m2, m3). Out of line and cold: asked on those refusals alone; the last error left as the refusing
-    /// send set it.
-    /// - THROUGH THE ASSOCIATION -- a send with no destination, or one named to the peer the socket was adopted
-    ///   connected to, which `udp::socket::write()` sends unnamed --, an AF_UNIX socket's ECONNREFUSED comes from its
-    ///   connected peer alone, dead (measured, Linux 7.0: the kernel disconnects the socket there; an unconnected one
-    ///   answers ENOTCONN): the object ends at that send, whatever the peer -- named, a socket pair's unnamed end, one
-    ///   connected behind the object. Each send was dropped (3.3.0 ended there): a server's restart left its client
-    ///   sending to the new server by name, its answers refused (EPERM), and a socket pair's sender was never told.
-    ///   An IP socket's ECONNREFUSED is an ICMP report of an earlier datagram: one datagram's.
-    /// - The ENOTCONN that every later send through that socket answers is never met: the object ended at the
-    ///   ECONNREFUSED, and an object its peer or its socket ended closes its socket (`detail::end_transport()`; a
-    ///   datagram socket is kept only by an object that ended itself). An ENOTCONN through the association is a
-    ///   socket never connected -- a reply target never set -- or one whose ECONNREFUSED another holder of its
-    ///   descriptor met: one datagram's (review X-SEAMS-F, m3: the memory of the sixth pass, measured unreachable).
-    /// - NAMED to a peer the socket was adopted connected to before that peer had a name -- a socket pair's other end
-    ///   that bound one, or autobound one at its first send --: the lookup of that name answers ECONNREFUSED, or
-    ///   ENOENT, once the peer is gone, and disconnects nothing; getpeername() still names that peer then (by reading
-    ///   unix_getname()): asked here.
+    /// Whether a send refused ECONNREFUSED on Linux was refused by the AF_UNIX peer this socket is connected to, gone --
+    /// the object ends, told -- and not for one datagram (Huly QB-1284; review X-SEAMS-E, m4; review X-SEAMS-F, m2;
+    /// review X-SEAMS-G, m2). Out of line and cold: asked on that refusal alone; the last error left as it was.
+    /// THROUGH THE ASSOCIATION -- a send with no destination, or one named to the peer, which `udp::socket::write()`
+    /// sends unnamed, the name of a peer that took one after the adoption learned there --, an AF_UNIX socket's
+    /// ECONNREFUSED comes from its connected peer alone, dead (measured, Linux 7.0: the kernel disconnects the socket
+    /// there; an unconnected one answers ENOTCONN): the object ends at that send, whatever the peer -- named, a socket
+    /// pair's end, one connected behind the object. A datagram named to another destination is that destination's:
+    /// a failed lookup of a name, ECONNREFUSED or ENOENT, is no peer's end (review X-SEAMS-G, m2: it was taken for its
+    /// peer's, and a live peer whose path was unlinked ended the object). An IP socket's ECONNREFUSED is an ICMP
+    /// report of an earlier datagram: one datagram's. Every later send through a socket the kernel disconnected would
+    /// answer ENOTCONN -- one datagram's, for a reply target never set --: the object's end closes that socket
+    /// (`async::io`'s teardown: a socket refused for good is closed whoever ended the object).
     QB_NOINLINE QB_COLD bool
-    refused_by_its_peer_gone(pushed_message const &msg, int const error) noexcept {
-        auto      &own     = transport();
-        const bool through = msg.ident.len() == 0 || own.is_its_peer(msg.ident);
-        bool       gone    = false;
-        if (through)
-            gone = error == ECONNREFUSED && own.address_family() == AF_UNIX;
-        else if (msg.ident.af() == AF_UNIX && own.connected_to_an_unnamed_peer())
-            gone = own.names_its_peer(msg.ident);
-        qb::io::socket::set_last_errno(error);
+    refused_by_its_peer_gone(pushed_message const &msg) noexcept {
+        auto      &own  = transport();
+        const bool gone = (msg.ident.len() == 0 || own.is_its_peer(msg.ident)) && own.address_family() == AF_UNIX;
+        qb::io::socket::set_last_errno(ECONNREFUSED);
         return gone;
     }
 #endif
