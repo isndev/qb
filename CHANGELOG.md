@@ -568,8 +568,8 @@ policy.
   compile or with an exclusion that excludes nothing fails, said, and `qb-core-test-unit-abi-layout-modes-refusals`
   (the script's `--self-test`) holds those refusals, an enumeration no probe names -- a function's, a local class's
   however the compiler prints its scope, a local class's named as a global structure --, one of an anonymous
-  namespace and one a typedef names `half` probed, a builtin type no probe can spell, each price's way out, a header
-  entered by two spellings, the control's failure under a compiler blind to the macros and, on macOS, two
+  namespace and one a typedef names `half` probed, a builtin type no probe can spell, each price's way out, qb's own
+  `shared_task` and `ask_awaiter` keyed by a function's types, a header entered by two spellings, the control's failure under a compiler blind to the macros and, on macOS, two
   architectures, on planted headers. Measured on macOS arm64 with the script this entry ships: 156 headers in five
   modes, 18 684 records compared, 600 of `qb`, `nanolog`, `ska` and `uuids`, 227 probes of members (158 through
   `decltype`, 69 by a type's spelling) and 49 enumerations among them, none differs, no specialization of some modes

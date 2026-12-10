@@ -201,11 +201,11 @@ and a warning made an error among them, a header entered by two spellings of its
 enumeration a function declares, one of a local class whose values a mode changes -- whichever scope the compiler
 prints its type with -- and one of a local class named as a structure of the global namespace must fail the run as
 not probed, saying the way out, one of an anonymous namespace and one a typedef names `half` must be probed, a
-builtin type no probe can spell must not fail it, and each price's way out must pass -- with the compiler and flags
-given (C++17 when no flags file gives a standard); off Windows, three stand-in compilers
-too: one that refuses the dump option (a skip), one that prints nothing, and the real one blind to the three
-macros, under which the positive control must fail the run; on macOS, two architectures, the second of which a
-planted header splits.
+builtin type no probe can spell must not fail it, each price's way out must pass, and with a flags file qb's own
+class templates keyed by types a function declares must pass -- with the compiler and flags given (C++17 when no
+flags file gives a standard); off Windows, three stand-in compilers too: one that refuses the dump option (a skip),
+one that prints nothing, and the real one blind to the three macros, under which the positive control must fail the
+run; on macOS, two architectures, the second of which a planted header splits.
 
 Exit status: 0 -- the control came out exactly and no record differs between modes (what is counted is
 listed: not a difference, as above); 1 a finding or a failure; 2 a usage error; 77 skipped (the compiler
@@ -1544,6 +1544,18 @@ SELF_TEST_HEADERS = {
                              "sizeof(width<std::uint64_t>) != 0, \"the way out\");\nstruct anchor_width {\n    int a;\n};\n"
                              "inline std::size_t record_width() {\n#ifdef NDEBUG\n    return sizeof(width<std::uint32_t>);\n"
                              "#else\n    return sizeof(width<std::uint64_t>);\n#endif\n}\n}\n"),
+    # qb's own class templates keyed by types a function declares: their enumerations are declared out of them (Huly
+    # QB-1284, review A4-D), so a probe names each; nothing changes with a macro. Needs qb's headers (the flags file).
+    "planted/qb_keyed_local.h": ("#include <qb/io/async/coroutine/shared_task.h>\n#include <qb/core/Actor.h>\n"
+                                 "namespace qb::planted_keyed {\nstruct anchor {\n    int a;\n};\n"
+                                 "inline qb::io::async::task<int> local_shared() {\n    struct reply {\n"
+                                 "        int v;\n    };\n"
+                                 "    auto inner = []() -> qb::io::async::task<reply> { co_return reply{1}; };\n"
+                                 "    auto s     = qb::io::async::make_shared_task(inner());\n"
+                                 "    reply r    = co_await s;\n    co_return r.v;\n}\n"
+                                 "inline std::size_t local_ask() {\n"
+                                 "    struct local_reply : qb::Event {\n        int v;\n    };\n"
+                                 "    return sizeof(qb::detail::ask_awaiter<local_reply>);\n}\n}\n"),
     "planted/arch.h": ("namespace qb {\nstruct arch_split {\n    int a;\n#if defined(__x86_64__) && !defined(NDEBUG)\n"
                        "    int x86_debug_only;\n#endif\n};\n}\n"),
     # One header, entered first through another spelling of its path in the modes without NDEBUG.
@@ -1639,13 +1651,16 @@ def self_test(compiler: str, flags_file: str | None, jobs: int) -> int:
                                                   "--floor", "1"], 1, "cannot run the compiler"),
             ("a tree less its exclusions passes", [compiler, "--include-root", inc, "--tree", "planted", "--exclude",
                                                    "/(refuse_|layout|arch|enum_|path|typedef_half|collide_local|"
-                                                   "price_nested_one|price_closure_type)", "--floor", "2"],
+                                                   "price_nested_one|price_closure_type|qb_keyed)", "--floor", "2"],
              0,
              "OK -- "),
             ("an exclusion that excludes nothing fails the run", [compiler, "--include-root", inc, "--tree", "planted",
                                                                   "--exclude", "/no_such_header", "--floor", "1"], 1,
              "an exclusion that excludes nothing"),
         ]
+        if flags_file:  # qb's headers: the flags file's include directories and standard
+            cases.append(("qb's own templates keyed by types a function declares hold enumerations a probe names", [
+                compiler, "--header", "planted/qb_keyed_local.h", "--floor", "1"], 0, "OK -- "))
         if sys.platform == "darwin":  # two architectures: Apple's driver only
             cases.append(("each architecture is compared, the second one too", [
                 compiler, "--header", "planted/arch.h", "--floor", "1", "--", "-arch", "arm64", "-arch", "x86_64"], 1,
@@ -1678,6 +1693,8 @@ def self_test(compiler: str, flags_file: str | None, jobs: int) -> int:
                     say("    " + line)
         if not stubs:
             say("%s: self-test: the three cases of a stub compiler are not run on Windows (a shell script)" % PROG)
+        if not flags_file:
+            say("%s: self-test: the case of qb's own templates needs a flags file (qb's headers): not run" % PROG)
         if sys.platform != "darwin":
             say("%s: self-test: the case of two architectures is run on macOS only (Apple's -arch)" % PROG)
         say("%s: self-test: %s -- %d case(s), %d wrong" % (PROG, "OK" if not wrong else "FAIL", len(cases), wrong))
