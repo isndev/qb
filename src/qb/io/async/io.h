@@ -3410,7 +3410,7 @@ private:
             goto error;
 
         if (likely(event._revents & EV_WRITE)) {
-            if ((event._revents & EV_ERROR) && detail::killed_by_its_loop(event._revents) && !Derived.pendingWrite()) [[unlikely]]
+            if ((event._revents & EV_ERROR) && detail::killed_with_nothing_queued(event._revents, Derived.pendingWrite())) [[unlikely]]
                 goto dispatched; // the loop's kill, nothing queued: no write, no `eos` for it (review X-SEAMS-I, d4)
             {
                 auto ret = Derived.write();
@@ -5322,7 +5322,7 @@ private:
         if (_reason) [[unlikely]]
             goto error;
 
-        if (event._revents & EV_READ && _protocol->ok()) { // sentinel ok()==false → skip read when unset
+        if (event._revents & EV_READ && _protocol->ok()) [[likely]] { // sentinel ok()==false → skip read when unset
             constexpr const std::size_t invalid_ret = static_cast<std::size_t>(-1);
 
             // Reading suspended, or resumed with input the suspension retained: off this path (`suspended_read()`).
@@ -5411,7 +5411,7 @@ private:
             // The loop's kill carries a writability: with nothing queued it writes nothing and tells no `eos` for it -- the
             // kill's own exit (review X-SEAMS-I, d4). A write call with an empty queue outside a kill tells `eos`, as 3.3.0.
             if (event._revents & EV_ERROR) [[unlikely]] {
-                if (detail::killed_by_its_loop(event._revents) && !Derived.pendingWrite())
+                if (detail::killed_with_nothing_queued(event._revents, Derived.pendingWrite())) // out of line (d3)
                     goto dispatched;
             }
             if constexpr (detail::tls_io<_Derived>) {
