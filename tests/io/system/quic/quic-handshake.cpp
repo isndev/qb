@@ -3305,6 +3305,153 @@ TEST(QuicHandshakeCloseCode, ASharedAlpnNegotiatesAndTheConnectedEventsCarryIt) 
     EXPECT_EQ(qb::io::quic::test::received_close(*client), (std::pair<int, std::uint64_t>{t::kTransportClose, 0}))
         << "a close was received on a negotiated connection";
 }
+
+// A peer's CONNECTION_CLOSE is told as the peer sent it (Huly QB-1284, the pilot's decision 2, fourteenth pass): an
+// application close `application_close`, a TLS alert `handshake_failed`, any other transport close `transport_error`,
+// each with the code the peer sent and its reason when it is text. Before, every received close was told code 0 and
+// "QUIC connection close received", and a transport close `application_close`.
+namespace quic_handshake_close_code_test {
+constexpr std::string_view kNoPhrase = "QUIC connection close received";
+
+/// The close the client sends after a complete handshake -- `code`, `phrase` --, as the server's connection tells it.
+std::optional<qb::io::quic::backend_event>
+told_to_the_server(std::uint64_t code, std::string_view phrase) {
+    auto server = qb::io::quic::make_native_backend();
+    auto client = qb::io::quic::make_native_backend();
+    server->start_server(qb::io::endpoint{"127.0.0.1", kServerPort}, {"h3"}, server_tls());
+    client->start_client(qb::io::endpoint{"127.0.0.1", kClientPort}, qb::io::endpoint{"127.0.0.1", kServerPort}, {"h3"}, client_tls());
+    bool          client_connected     = false;
+    std::uint64_t server_connection_id = 0;
+    drive_two_backend_handshake(*client, *server, client_connected, server_connection_id);
+    EXPECT_TRUE(client_connected && server_connection_id != 0) << "the handshake did not complete";
+    client->close(code, phrase);
+    sides seen;
+    static_cast<void>(pump_until_close_received(*client, *server, *server, seen));
+    return seen.server_closed;
+}
+
+std::string
+spelled(std::optional<qb::io::quic::backend_event> const &closed) {
+    if (!closed)
+        return "no close told";
+    std::ostringstream out;
+    out << "reason " << static_cast<int>(closed->connection_reason) << ", code 0x" << std::hex << closed->error_code << ", \"" << closed->text
+        << "\" (" << std::dec << closed->text.size() << " bytes)";
+    return out.str();
+}
+} // namespace quic_handshake_close_code_test
+
+/// @test An application close is told `application_close` with the peer's application code and its reason phrase.
+TEST(QuicHandshakeCloseCode, APeersApplicationCloseIsToldWithItsCodeAndItsPhrase) {
+    namespace t = quic_handshake_close_code_test;
+    ASSERT_TRUE(require_ssl_files());
+    auto const closed = t::told_to_the_server(0x10c, "going away");
+    ASSERT_TRUE(closed) << "the server reported no close";
+    EXPECT_EQ(closed->connection_reason, qb::io::quic::disconnect_reason::application_close) << t::spelled(closed);
+    EXPECT_EQ(closed->error_code, 0x10cu) << t::spelled(closed);
+    EXPECT_EQ(closed->text, "going away") << t::spelled(closed);
+}
+
+/// @test An application close with no reason phrase is told with its code and the constant phrase.
+TEST(QuicHandshakeCloseCode, APeersCloseWithNoReasonIsToldItsCodeAndTheConstantPhrase) {
+    namespace t = quic_handshake_close_code_test;
+    ASSERT_TRUE(require_ssl_files());
+    auto const closed = t::told_to_the_server(7, "");
+    ASSERT_TRUE(closed) << "the server reported no close";
+    EXPECT_EQ(closed->connection_reason, qb::io::quic::disconnect_reason::application_close) << t::spelled(closed);
+    EXPECT_EQ(closed->error_code, 7u) << t::spelled(closed);
+    EXPECT_EQ(closed->text, t::kNoPhrase) << t::spelled(closed);
+}
+
+/// @test A transport close that is no TLS alert -- the client's stream queue overrun, INTERNAL_ERROR (0x1) -- is told
+///       `transport_error` with the QUIC transport error code and the peer's phrase; it was told `application_close`.
+TEST(QuicHandshakeCloseCode, APeersTransportCloseIsToldATransportErrorWithItsCode) {
+    namespace t = quic_handshake_close_code_test;
+    ASSERT_TRUE(require_ssl_files());
+    auto                   server = qb::io::quic::make_native_backend();
+    auto                   client = qb::io::quic::make_native_backend();
+    qb::io::quic::settings client_settings;
+    client_settings.max_pending_stream_frames = 1;
+    client->configure(client_settings);
+    server->start_server(qb::io::endpoint{"127.0.0.1", t::kServerPort}, {"h3"}, t::server_tls());
+    client->start_client(qb::io::endpoint{"127.0.0.1", t::kClientPort}, qb::io::endpoint{"127.0.0.1", t::kServerPort}, {"h3"}, t::client_tls());
+    bool          client_connected     = false;
+    std::uint64_t server_connection_id = 0;
+    drive_two_backend_handshake(*client, *server, client_connected, server_connection_id);
+    ASSERT_TRUE(client_connected && server_connection_id != 0);
+    std::array<std::byte, 8> payload{};
+    auto const               stream = client->open_stream(qb::io::quic::stream_direction::bidirectional);
+    client->send_stream_data(0, stream, payload, false); // queued: the queue's one frame
+    client->send_stream_data(0, stream, payload, false); // overflows it: the client closes
+    t::sides seen;
+    static_cast<void>(t::pump_until_close_received(*client, *server, *server, seen));
+    ASSERT_TRUE(seen.server_closed) << "the server reported no close";
+    EXPECT_EQ(seen.server_closed->connection_reason, qb::io::quic::disconnect_reason::transport_error) << t::spelled(seen.server_closed);
+    EXPECT_EQ(seen.server_closed->error_code, t::kInternalError) << t::spelled(seen.server_closed);
+    EXPECT_EQ(seen.server_closed->text, "QUIC stream TX frame queue limit exceeded") << t::spelled(seen.server_closed);
+}
+
+/// @test A TLS alert -- a server sharing no ALPN, no_application_protocol -- stays `handshake_failed` and carries the
+///       code the peer sent, CRYPTO_ERROR + the alert (0x178), and its phrase.
+TEST(QuicHandshakeCloseCode, APeersTlsAlertIsToldAHandshakeFailureWithTheAlertsCode) {
+    namespace t = quic_handshake_close_code_test;
+    ASSERT_TRUE(require_ssl_files());
+    auto server = qb::io::quic::make_native_backend();
+    auto client = qb::io::quic::make_native_backend();
+    server->start_server(qb::io::endpoint{"127.0.0.1", t::kServerPort}, {"custom-quic"}, t::server_tls());
+    client->start_client(qb::io::endpoint{"127.0.0.1", t::kClientPort}, qb::io::endpoint{"127.0.0.1", t::kServerPort}, {"h3"}, t::client_tls());
+    t::sides seen;
+    static_cast<void>(t::pump_until_close_received(*client, *server, *client, seen));
+    ASSERT_TRUE(seen.client_closed) << "the client reported no close";
+    EXPECT_EQ(seen.client_closed->connection_reason, qb::io::quic::disconnect_reason::handshake_failed) << t::spelled(seen.client_closed);
+    EXPECT_EQ(seen.client_closed->error_code, t::kNoApplicationProtocol) << t::spelled(seen.client_closed);
+    EXPECT_EQ(seen.client_closed->text, "QUIC packet read failed") << t::spelled(seen.client_closed);
+}
+
+/// @test A reason phrase is told when it is text -- UTF-8 with no control character --, else the constant: a control
+///       character, a byte no UTF-8 character takes, an overlong form, a surrogate. A last character cut is dropped.
+TEST(QuicHandshakeCloseCode, APeersReasonIsToldWhenItIsTextElseTheConstantPhrase) {
+    namespace t = quic_handshake_close_code_test;
+    ASSERT_TRUE(require_ssl_files());
+    struct row {
+        std::string_view sent;
+        std::string_view told;
+    };
+    using namespace std::string_view_literals;
+    for (auto const &[sent, told] :
+         {row{"caf\xc3\xa9 \xe2\x98\x95"sv, "caf\xc3\xa9 \xe2\x98\x95"sv}, // UTF-8 text, kept
+          row{"line\nbreak"sv, t::kNoPhrase},                              // a control character
+          row{"esc\x1b[2J"sv, t::kNoPhrase},                               // ESC: a terminal's sequence
+          row{"del\x7f"sv, t::kNoPhrase},                                  // DEL
+          row{"c1\xc2\x9b"sv, t::kNoPhrase},                               // a C1 control, U+009B
+          row{"nul\0x"sv, t::kNoPhrase},                                   // NUL
+          row{"bad\xff"sv, t::kNoPhrase},                                  // no UTF-8 character takes 0xff
+          row{"lone\x80"sv, t::kNoPhrase},                                 // a continuation byte alone
+          row{"broken\xc3\x41"sv, t::kNoPhrase},                           // a lead byte, then no continuation
+          row{"overlong\xc0\xaf"sv, t::kNoPhrase},                         // '/' overlong
+          row{"overlong\xe0\x80\xaf"sv, t::kNoPhrase},                     // '/' overlong, three bytes
+          row{"surrogate\xed\xa0\x80"sv, t::kNoPhrase},                    // U+D800
+          row{"past\xf4\x90\x80\x80"sv, t::kNoPhrase},                     // U+110000
+          row{"cut\xe2\x82"sv, "cut"sv}}) {                                // its last character cut
+        auto const closed = t::told_to_the_server(1, sent);
+        ASSERT_TRUE(closed) << "the server reported no close";
+        EXPECT_EQ(closed->text, told) << t::spelled(closed);
+        EXPECT_EQ(closed->error_code, 1u) << t::spelled(closed);
+    }
+}
+
+/// @test The bound: ngtcp2 keeps 1024 bytes of a longer reason; a character it cut is dropped, the text before it told.
+TEST(QuicHandshakeCloseCode, APeersLongReasonIsToldUpToTheBoundAtACharacter) {
+    namespace t = quic_handshake_close_code_test;
+    ASSERT_TRUE(require_ssl_files());
+    std::string sent;
+    while (sent.size() < 1100)
+        sent += "\xe2\x82\xac"; // EURO SIGN, three bytes: 1024 is no multiple of three
+    auto const closed = t::told_to_the_server(1, sent);
+    ASSERT_TRUE(closed) << "the server reported no close";
+    std::cout << "[  BOUND   ] sent " << sent.size() << " bytes, told " << closed->text.size() << '\n';
+    EXPECT_EQ(closed->text, sent.substr(0, 1023)) << t::spelled(closed);
+}
 #endif // QB_HAS_QUIC && QB_IO_QUIC_TEST_HOOKS
 
 namespace quic_handshake_idle_test {

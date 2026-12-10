@@ -2034,7 +2034,7 @@ Non-copyable **and non-movable**. `enum class state { idle, listening, connectin
 #### Events (`<qb/io/async/quic/events.h>`, namespace `qb::io::async::quic::event`)
 Handle by declaring `void on(qb::io::async::quic::event::X const&)` on your `Derived`. Every one carries `connection_id`.
 *   `connected { connection_id; std::string negotiated_alpn; }`
-*   `connection_closed { connection_id; disconnect_reason reason; std::uint64_t error_code; std::string reason_phrase; }`
+*   `connection_closed { connection_id; disconnect_reason reason; std::uint64_t error_code; std::string reason_phrase; }` — a close the PEER sent is told as it sent it (since 3.4, Huly QB-1284): `application_close` with its application error code, `handshake_failed` for a TLS alert with CRYPTO_ERROR + the alert (`0x178`: `no_application_protocol`), `transport_error` for any other transport close with its QUIC transport error code; `reason_phrase` its reason when it is UTF-8 text with no control character (at most 1024 bytes, a cut character left out), else "QUIC connection close received". Until 3.4: code 0, that constant, and a transport close told `application_close`.
 *   `stream_started { connection_id; id; stream_direction direction; stream_origin origin; }`
 *   `stream_data { connection_id; id; std::string_view payload; bool fin; }` — **`payload` is a view into the receive buffer; copy it to keep it.**
 *   `stream_data_acked { connection_id; id; std::uint64_t bytes; }`
