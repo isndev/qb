@@ -94,14 +94,33 @@ socket::bind(io::uri const &u) noexcept {
 
 std::vector<qb::io::endpoint>
 resolve_endpoints(int const af, std::string const &host, uint16_t const port) {
+    std::error_code ignored;
+    return resolve_endpoints(af, host, port, ignored);
+}
+
+std::vector<qb::io::endpoint>
+resolve_endpoints(int const af, std::string const &host, uint16_t const port, std::error_code &ec) {
     std::vector<qb::io::endpoint> endpoints;
-    qb::io::socket::resolve_i(
+    const int                     answer = qb::io::socket::resolve_i(
         [&](const auto &ep) {
             if (ep.af() == af)
                 endpoints.push_back(ep);
             return false; // every address of the family, in the resolver's order
         },
         host.c_str(), port, af, SOCK_STREAM);
+    ec.clear();
+    if (!endpoints.empty())
+        return endpoints;
+#ifdef _WIN32
+    ec = std::error_code(answer != 0 ? answer : EADDRNOTAVAIL, std::system_category()); // the answer is a system code there
+#else
+    if (answer == EAI_SYSTEM)
+        ec = std::error_code(errno, std::system_category());
+    else if (answer != 0)
+        ec = std::error_code(answer, qb::io::resolver_category());
+    else
+        ec = std::error_code(EADDRNOTAVAIL, std::system_category()); // resolved, no address of the family
+#endif
     return endpoints;
 }
 
@@ -339,3 +358,44 @@ socket::disconnect() const noexcept {
 }
 
 } // namespace qb::io::tcp
+
+namespace qb::io {
+
+namespace {
+
+/// The resolver's category: `gai_strerror()`'s sentence for an `EAI_*` code.
+class resolver_category_t final : public std::error_category {
+public:
+    [[nodiscard]] const char *
+    name() const noexcept override {
+        return "qb.resolver";
+    }
+
+    [[nodiscard]] std::string
+    message(int value) const override {
+#ifdef _WIN32
+        return "resolver error " + std::to_string(value); // unused there: gai_strerror() is not thread-safe on Windows
+#else
+        return ::gai_strerror(value);
+#endif
+    }
+};
+
+/// Never destroyed, as the TLS categories' storage (`ssl/error.cpp`): usable from any static's constructor or destructor.
+union immortal_resolver_category {
+    resolver_category_t category;
+
+    constexpr immortal_resolver_category() noexcept
+        : category() {}
+    ~immortal_resolver_category() {}
+};
+
+} // namespace
+
+std::error_category const &
+resolver_category() noexcept {
+    static immortal_resolver_category instance;
+    return instance.category;
+}
+
+} // namespace qb::io

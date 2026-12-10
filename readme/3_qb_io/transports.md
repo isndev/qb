@@ -245,7 +245,7 @@ The Unix-domain-socket entry points (`connect_un`, `n_connect_un`, and `tcp::lis
 
 The timed `connect(endpoint, qb::duration)` overload performs a non-blocking connect and waits up to `wtimeout` for completion. Non-positive durations are clamped to zero, meaning a single poll. On expiry the call fails and the underlying error is read through the static base accessor `qb::io::socket::get_last_errno()` (it is not re-exported as a typed-socket member).
 
-Only a descriptor the `connect` over a list opens itself is replaced between two attempts: a socket already open before the call -- its descriptor may carry options -- gets the first address only (`src/qb/io/tcp/socket.cpp:125-138`). The by-name connects build their list with `qb::io::tcp::resolve_endpoints(af, host, port)`, every address of the family in the resolver's order (`src/qb/io/tcp/socket.cpp:96-106`); resolve on the [offload pool](./coroutines.md#offloading-blocking-work) and pass the list yourself when the lookup must stay off the loop.
+Only a descriptor the `connect` over a list opens itself is replaced between two attempts: a socket already open before the call -- its descriptor may carry options -- gets the first address only (`src/qb/io/tcp/socket.cpp:144-157`). The by-name connects build their list with `qb::io::tcp::resolve_endpoints(af, host, port)`, every address of the family in the resolver's order (`src/qb/io/tcp/socket.cpp:96-125`); resolve on the [offload pool](./coroutines.md#offloading-blocking-work) and pass the list yourself when the lookup must stay off the loop.
 
 <!-- src: qb/src/qb/io/tcp/socket.h -->
 

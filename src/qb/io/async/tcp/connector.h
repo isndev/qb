@@ -159,6 +159,14 @@ concept StarttlsNegotiator = requires(N n, qb::io::tcp::socket &s, int revents) 
  * run -- the last's, when each failed. Never the error of the connector's own teardown, nor one an earlier call of the
  * thread left: it is read only right after a call that documents its error (review X-SEAMS-L, m1).
  *
+ * **A completion may take the error, typed (3.4, review X-SEAMS-L, d6).** A `func` invocable with `(Socket_ &&,
+ * std::error_code const &)` is called so -- by every callback form, and preferred where a callable accepts both shapes
+ * (a generic lambda) --: the code is empty for a connected socket, else EXACTLY what a coroutine awaiter's `error()`
+ * answers for the same failure (one function composes both): what TLS recorded, the resolver's answer for a name that
+ * resolved to no address (`qb::io::resolver_category()`, or a system code), the system's error of the attempt that ended
+ * the run. It reads no slot another call can write. The one-argument form and the thread's error stay as they were; a
+ * callable of neither shape is refused at compile time.
+ *
  * @note **Completion ordering:** `on(event::io const &)` always unregisters the I/O
  *       watcher using `event._interface` *before* checking whether another path
  *       (e.g. deadline) already completed. Returning early *without* unregistering
@@ -167,9 +175,28 @@ concept StarttlsNegotiator = requires(N n, qb::io::tcp::socket &s, int revents) 
  * @tparam Socket_ The socket class type to use for the connection
  * @tparam Func_ The callback function type that will be called on connection completion
  */
+namespace detail {
+template <typename T>
+inline constexpr bool is_a_duration = false;
+template <typename Rep, typename Period>
+inline constexpr bool is_a_duration<std::chrono::duration<Rep, Period>> = true;
+} // namespace detail
+
+/**
+ * @brief What a callback form of `connect()` / `starttls_connect()` takes as its completion: anything but a duration
+ *        (since 3.4, review X-SEAMS-L, d6). A duration is the coroutine form's timeout -- `co_await
+ *        connect<transport::stcp>(uri, 5s)` -- and must not make the callback form viable; anything else is a
+ *        completion, and the connector refuses at compile time, naming the two shapes, one that takes neither
+ *        `(Socket &&)` nor `(Socket &&, std::error_code const &)`.
+ */
+template <typename Func_>
+concept completion_candidate = !detail::is_a_duration<std::remove_cvref_t<Func_>>;
+
 template <typename Socket_, typename Func_, typename Negotiator_ = no_negotiation>
 class connector : public std::enable_shared_from_this<connector<Socket_, Func_, Negotiator_>> {
-    Func_   func_;   /**< Callback function to call when connection completes */
+    Func_ func_; /**< Callback function to call when connection completes */
+    static_assert(std::is_invocable_v<Func_ &, Socket_ &&, std::error_code const &> || std::is_invocable_v<Func_ &, Socket_ &&>,
+                  "a connect's completion takes (Socket &&) or (Socket &&, std::error_code const &)");
     Socket_ socket_; /**< Socket for the connection */
     uri     remote_; /**< URI of the remote endpoint */
     /** `qb::mono_now() + timeout` (`qb::detail::mono_deadline_after`); `qb::mono_time::max()`: none (not positive, or past the end). */
@@ -189,7 +216,8 @@ class connector : public std::enable_shared_from_this<connector<Socket_, Func_, 
     /// The connect's own error, of the attempt that ended the run: kept where the failure is met -- before the connector's
     /// own teardown, which may leave another (`disconnect()` is a `shutdown()`) -- and set as the thread's last error just
     /// before a failed completion is called (review X-SEAMS-K, m2).
-    int error_{0};
+    int             error_{0};
+    std::error_code resolve_error_; ///< the resolver's answer when it gave no address to try (review X-SEAMS-L, d6)
 
     /// A socket the connector can point at one address: `n_connect(endpoint)`. One without it (a custom
     /// socket type) resolves its URI itself and gets the single `n_connect(uri)` attempt it always had.
@@ -224,7 +252,30 @@ class connector : public std::enable_shared_from_this<connector<Socket_, Func_, 
     void
     deliver(Socket_ &&s) {
         auto guard = std::exchange(self_hold_, nullptr);
-        func_(std::move(s));
+        // A completion that takes the error is handed it -- preferred where a callable accepts both shapes --: the code
+        // `failure_code()` composes, the awaiters' `error()` the same (review X-SEAMS-L, d6). The one-argument form reads
+        // the thread's error, set as it always was.
+        if constexpr (std::is_invocable_v<Func_ &, Socket_ &&, std::error_code const &>) {
+            const std::error_code code = s.is_open() ? std::error_code{} : failure_code(s);
+            func_(std::move(s), code);
+        } else
+            func_(std::move(s));
+    }
+
+    /// The connect's own error, typed -- the ONE function both a two-argument completion and the awaiters read: what TLS
+    /// recorded for a handshake or a setup that failed; else the resolver's answer for no address to try; else the
+    /// system's error of the attempt that ended the run (review X-SEAMS-L, d6).
+    [[nodiscard]] std::error_code
+    failure_code(Socket_ const &failed) const noexcept {
+        if constexpr (requires {
+                          { failed.tls_failure() } -> std::convertible_to<std::error_code>;
+                      }) {
+            if (std::error_code const recorded = failed.tls_failure())
+                return recorded;
+        }
+        if (resolve_error_)
+            return resolve_error_;
+        return {error_, std::system_category()};
     }
 
     /**
@@ -596,10 +647,13 @@ public:
         own_fd_                 = !socket_.is_open();
         const bool by_endpoints = listed_ || ((endpoint_capable || Negotiator_::enabled) && remote_.af() != AF_UNIX);
         if (by_endpoints && !listed_)
-            endpoints_ = qb::io::tcp::resolve_endpoints(remote_.af(), host_, remote_.u_port());
+            endpoints_ = qb::io::tcp::resolve_endpoints(remote_.af(), host_, remote_.u_port(), resolve_error_);
         if (by_endpoints && endpoints_.empty()) {
             QB_LOG_DEBUG("No address to connect to for " << host_);
-            error_ = EADDRNOTAVAIL; // no address to try: the name resolved to none, or the list given was empty
+            // No address to try: the resolver's answer kept, typed (review X-SEAMS-L, d6); the thread's error a system
+            // value -- an `EAI_*` code cannot travel in errno (on macOS EAI_NONAME is 8, ENOEXEC): EAI_SYSTEM's error, or
+            // on Windows the resolver's own, else EADDRNOTAVAIL as 3.3.0 told; for a list given empty, EADDRNOTAVAIL.
+            error_ = resolve_error_ && resolve_error_.category() == std::system_category() ? resolve_error_.value() : EADDRNOTAVAIL;
             deliver_failure_deferred();
             return;
         }
@@ -837,19 +891,20 @@ public:
  *                    certificate chain + hostname (default `true`, secure).
  *                    Pass `false` only for trusted/self-signed channels.
  */
-// `requires std::invocable<...>` is LOAD-BEARING, not decoration (it mirrors the guard the
-// starttls_connect overloads already carry). `Socket_` is not deducible, so the moment a caller
+// `requires completion_candidate<Func_>` is LOAD-BEARING, not decoration (the starttls_connect
+// overloads carry it too). `Socket_` is not deducible, so the moment a caller
 // writes the documented coroutine form WITH an explicit transport and a timeout —
 // `co_await connect<qb::io::transport::stcp>(uri, 5s)` — this overload also becomes viable:
 // `Func_` deduces to `std::chrono::seconds` (an EXACT match), beating the coroutine overload's
 // `qb::duration` parameter (a chrono conversion). It then wins overload resolution and the build
 // dies deep inside `connector<transport::stcp, std::chrono::seconds>`. Constraining `Func_` to
-// things actually callable with a socket removes this overload from that contest, so the
+// anything but a duration removes this overload from that contest (since 3.4: a callable of the
+// wrong shape then meets the connector's static_assert, which names the two shapes), so the
 // coroutine factory is selected as documented. No test caught it because the tests only ever call
 // `connect(uri, timeout)` without an explicit template argument (where `Socket_` is non-deducible
 // and this overload is already excluded).
 template <typename Socket_, typename Func_>
-requires std::invocable<std::remove_reference_t<Func_> &, Socket_ &&>
+requires completion_candidate<Func_>
 void
 connect(uri const &remote, Func_ &&func, qb::duration timeout = qb::duration::zero(), bool verify_peer = true) {
     auto op = std::make_shared<connector<Socket_, Func_>>(std::forward<Func_>(func), remote, qb::detail::to_ev_seconds(timeout), verify_peer);
@@ -873,7 +928,7 @@ connect(uri const &remote, Func_ &&func, qb::duration timeout = qb::duration::ze
 // Same constraint as the uri-first overload above — see its note. Keeping BOTH callback
 // overloads constrained is what stops the family from drifting apart again.
 template <typename Socket_, typename Func_>
-requires std::invocable<std::remove_reference_t<Func_> &, Socket_ &&>
+requires completion_candidate<Func_>
 void
 connect(Socket_ &&existing_socket, uri const &remote, Func_ &&func, qb::duration timeout = qb::duration::zero(), bool verify_peer = true) {
     auto op = std::make_shared<connector<Socket_, Func_>>(std::forward<Func_>(func), std::move(existing_socket), remote,
@@ -901,7 +956,7 @@ connect(Socket_ &&existing_socket, uri const &remote, Func_ &&func, qb::duration
  */
 // Constrained like the uri overloads, for the same reason (see the note on the first one).
 template <typename Socket_, typename Func_>
-requires std::invocable<std::remove_reference_t<Func_> &, Socket_ &&>
+requires completion_candidate<Func_>
 void
 connect(std::vector<qb::io::endpoint> endpoints, std::string host, Func_ &&func, qb::duration timeout = qb::duration::zero(),
         bool verify_peer = true) {
@@ -920,7 +975,7 @@ connect(std::vector<qb::io::endpoint> endpoints, std::string host, Func_ &&func,
  * descriptor may carry options a fresh one would not.
  */
 template <typename Socket_, typename Func_>
-requires std::invocable<std::remove_reference_t<Func_> &, Socket_ &&>
+requires completion_candidate<Func_>
 void
 connect(Socket_ &&existing_socket, std::vector<qb::io::endpoint> endpoints, std::string host, Func_ &&func,
         qb::duration timeout = qb::duration::zero(), bool verify_peer = true) {
@@ -945,7 +1000,7 @@ connect(Socket_ &&existing_socket, std::vector<qb::io::endpoint> endpoints, std:
  * @tparam Func_ Callback type, invoked once with `Socket_&&`.
  */
 template <typename Socket_, typename Negotiator_, typename Func_>
-requires StarttlsNegotiator<Negotiator_> && std::invocable<std::remove_reference_t<Func_> &, Socket_ &&>
+requires StarttlsNegotiator<Negotiator_> && completion_candidate<Func_>
 void
 starttls_connect(uri const &remote, Func_ &&func, qb::duration timeout = qb::duration::zero(), bool verify_peer = true) {
     auto op = std::make_shared<connector<Socket_, Func_, Negotiator_>>(std::forward<Func_>(func), remote, qb::detail::to_ev_seconds(timeout),
@@ -966,7 +1021,7 @@ starttls_connect(uri const &remote, Func_ &&func, qb::duration timeout = qb::dur
  * @tparam Negotiator_ A @ref StarttlsNegotiator policy.
  */
 template <typename Socket_, typename Negotiator_, typename Func_>
-requires StarttlsNegotiator<Negotiator_> && std::invocable<std::remove_reference_t<Func_> &, Socket_ &&>
+requires StarttlsNegotiator<Negotiator_> && completion_candidate<Func_>
 void
 starttls_connect(Socket_ &&existing, uri const &remote, Func_ &&func, qb::duration timeout = qb::duration::zero()) {
     auto op = std::make_shared<connector<Socket_, Func_, Negotiator_>>(std::forward<Func_>(func), std::move(existing), remote,
@@ -1010,28 +1065,30 @@ namespace detail {
  */
 struct connect_failure {
     std::error_code error;   ///< Empty: it connected, or was not awaited yet.
-    std::string     message; ///< OpenSSL's reason for `error`; empty when none.
+    std::string     message; ///< OpenSSL's reason for `error`, or the resolver's sentence; empty when none.
 
-    /// Read in the completion, the thread's error first: what the never-open socket recorded of a handshake that
-    /// failed, else the system's error the connector set for it.
+    /// Read in the completion: the connect's own error, typed (`connector::failure_code()`, the code a two-argument
+    /// completion is handed), and its reason -- OpenSSL's, read from the never-open socket for a TLS failure it recorded;
+    /// the resolver's sentence for a name it did not resolve (review X-SEAMS-L, d6) --, else none.
     template <typename Socket_>
     void
-    take(Socket_ const &socket, int const system_error) noexcept {
-        if constexpr (requires {
-                          { socket.tls_failure() } -> std::convertible_to<std::error_code>;
-                          { socket.tls_failure_message() } -> std::convertible_to<std::string>;
-                      }) {
-            if (std::error_code const failure = socket.tls_failure()) {
-                error = failure;
-                try {
+    take(Socket_ const &socket, std::error_code const &code) noexcept {
+        error = code;
+        try {
+            if constexpr (requires {
+                              { socket.tls_failure() } -> std::convertible_to<std::error_code>;
+                              { socket.tls_failure_message() } -> std::convertible_to<std::string>;
+                          }) {
+                if (socket.tls_failure() && socket.tls_failure() == code) {
                     message = socket.tls_failure_message();
-                } catch (...) {
-                    // the reason could not be kept: the error alone
+                    return;
                 }
-                return;
             }
+            if (&code.category() == &qb::io::resolver_category())
+                message = code.message();
+        } catch (...) {
+            // the reason could not be kept: the error alone
         }
-        error = std::error_code(system_error, std::system_category());
     }
 };
 
@@ -1122,8 +1179,7 @@ public:
         (void) ::qb::io::async::CoroutineScheduler::current();
 
         auto state      = _state;
-        auto on_connect = [state](Socket_ &&socket) {
-            const int error = qb::io::socket::get_last_errno(); // the connect's own, set just before this call
+        auto on_connect = [state](Socket_ &&socket, std::error_code const &error) { // the connect's own, typed
             if (!state->active)
                 return;
             if (socket.is_open()) {
@@ -1176,7 +1232,8 @@ public:
         return _state->failure.error;
     }
 
-    /// OpenSSL's reason for `error()` ("certificate verify failed: self-signed certificate"); empty when none.
+    /// OpenSSL's reason for `error()` ("certificate verify failed: self-signed certificate"), or the resolver's sentence for a
+    /// name it did not resolve; empty when none.
     [[nodiscard]] std::string const &
     message() const noexcept {
         return _state->failure.message;
@@ -1273,8 +1330,7 @@ public:
         auto state = _state;
         ::qb::io::async::tcp::connect<Socket_>(
             std::move(_socket), _remote,
-            [state](Socket_ &&socket) {
-                const int error = qb::io::socket::get_last_errno(); // the connect's own, set just before this call
+            [state](Socket_ &&socket, std::error_code const &error) { // the connect's own, typed
                 if (!state->active)
                     return;
                 if (socket.is_open()) {
@@ -1324,7 +1380,8 @@ public:
         return _state->failure.error;
     }
 
-    /// OpenSSL's reason for `error()` ("certificate verify failed: self-signed certificate"); empty when none.
+    /// OpenSSL's reason for `error()` ("certificate verify failed: self-signed certificate"), or the resolver's sentence for a
+    /// name it did not resolve; empty when none.
     [[nodiscard]] std::string const &
     message() const noexcept {
         return _state->failure.message;
@@ -1401,8 +1458,7 @@ public:
         auto state = _state;
         ::qb::io::async::tcp::starttls_connect<Socket_, Negotiator_>(
             _remote,
-            [state](Socket_ &&socket) {
-                const int error = qb::io::socket::get_last_errno(); // the connect's own, set just before this call
+            [state](Socket_ &&socket, std::error_code const &error) { // the connect's own, typed
                 if (!state->active)
                     return;
                 if (socket.is_open())
@@ -1451,7 +1507,8 @@ public:
         return _state->failure.error;
     }
 
-    /// OpenSSL's reason for `error()` ("certificate verify failed: self-signed certificate"); empty when none.
+    /// OpenSSL's reason for `error()` ("certificate verify failed: self-signed certificate"), or the resolver's sentence for a
+    /// name it did not resolve; empty when none.
     [[nodiscard]] std::string const &
     message() const noexcept {
         return _state->failure.message;

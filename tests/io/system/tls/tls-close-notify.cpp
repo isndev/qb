@@ -5513,3 +5513,246 @@ TEST_F(TlsCloseNotify, AnAcceptedConnectionWhoseTlsSessionIsRefusedIsAbortedAndT
     served.close();
     server.close();
 }
+
+// Review X-SEAMS-L, d6, second (the pilot's L10): the connect's own error, typed. A completion that takes
+// `(Socket &&, std::error_code const &)` is handed EXACTLY what a coroutine awaiter's `error()` answers for the same
+// failure -- one function composes both --, empty for a connected socket; a name the resolver refuses is the resolver's
+// answer, typed, where the thread's error can only say EADDRNOTAVAIL.
+namespace tls_close_notify_l10_test {
+
+/// Accepted at namespace scope -- instantiated, never called: each shape of completion compiles, the typed one too.
+[[maybe_unused]] void
+the_one_argument_completion_compiles() {
+    qb::io::async::tcp::connect<qb::io::tcp::ssl::socket>(qb::io::uri{"tcp://127.0.0.1:1"}, [](qb::io::tcp::ssl::socket &&) {});
+}
+[[maybe_unused]] void
+the_typed_completion_compiles() {
+    qb::io::async::tcp::connect<qb::io::tcp::ssl::socket>(qb::io::uri{"tcp://127.0.0.1:1"},
+                                                          [](qb::io::tcp::ssl::socket &&, std::error_code const &) {});
+    qb::io::async::tcp::starttls_connect<qb::io::tcp::ssl::socket, tls_close_notify_test::declining_negotiator>(
+        qb::io::uri{"tcp://127.0.0.1:1"}, [](qb::io::tcp::ssl::socket &&, std::error_code const &) {});
+}
+
+/// A name the resolver refuses without a query: a label of 70 octets, past RFC 1035's 63 (measured on macOS: 0.13 ms
+/// and EAI_NONAME, where a name sent to the resolver takes 60 to 135 ms).
+std::string
+a_name_the_resolver_refuses() {
+    return std::string(70, 'b') + ".com";
+}
+
+struct typed_seen {
+    bool            called = false;
+    bool            open   = false;
+    std::error_code code;
+};
+struct awaited_seen {
+    bool            done    = false;
+    bool            engaged = false;
+    std::error_code error;
+    std::string     message;
+};
+
+auto
+typed_into(typed_seen &seen) {
+    return [&seen](qb::io::tcp::ssl::socket &&socket, std::error_code const &code) {
+        seen.called = true;
+        seen.open   = socket.is_open();
+        seen.code   = code;
+        if (socket.is_open())
+            socket.close();
+    };
+}
+
+} // namespace tls_close_notify_l10_test
+
+TEST_F(TlsCloseNotify, ATypedCompletionIsToldWhatTheAwaiterTellsForEveryFailure) {
+    namespace t = tls_close_notify_l10_test;
+    // The system's resolver keeps a descriptor of its own from its first use (macOS: its connection to mDNSResponder):
+    // made first, and counted in the case's start, so that the census at its end reads what the case left.
+    const int before_the_resolver = qb::io::test::close_after_peer::open_descriptors();
+    static_cast<void>(qb::io::tcp::resolve_endpoints(AF_INET, t::a_name_the_resolver_refuses(), 443));
+    descriptors_at_start += qb::io::test::close_after_peer::open_descriptors() - before_the_resolver;
+    const qb::io::test::coroutine_scope_cleanup cleanup;
+    ASSERT_EQ(listener.set_nonblocking(true), 0);
+    std::uint16_t refused_port = 0;
+    {
+        qb::io::tcp::listener gone;
+        ASSERT_EQ(gone.listen_v4(0, "127.0.0.1"), 0);
+        refused_port = gone.local_endpoint().port();
+        gone.close();
+    }
+    const auto                          bad_context = tls_close_notify_l1_test::a_context_that_is_not_ok();
+    const qb::io::uri                   here{"tcp://127.0.0.1:" + std::to_string(port)};
+    const qb::io::uri                   unresolved{"tcp://" + t::a_name_the_resolver_refuses() + ":443"};
+    const std::vector<qb::io::endpoint> to_here{qb::io::endpoint{"127.0.0.1", port}};
+    const std::vector<qb::io::endpoint> to_refused{qb::io::endpoint{"127.0.0.1", refused_port}};
+    enum class serve { nothing, the_backlog, a_refused_certificate };
+    struct row {
+        char const                                                 *what;
+        serve                                                       peer;
+        std::function<void(t::typed_seen &)>                        typed;
+        std::function<qb::io::async::task<void>(t::awaited_seen &)> awaited;
+    };
+    using stcp       = qb::io::transport::stcp;
+    using tls        = qb::io::tcp::ssl::socket;
+    const row rows[] = {
+        {"a refused connect", serve::nothing,
+         [&](t::typed_seen &s) { qb::io::async::tcp::connect<tls>(to_refused, "localhost", t::typed_into(s), 3s, false); },
+         [&](t::awaited_seen &s) -> qb::io::async::task<void> {
+             auto op   = qb::io::async::tcp::connect<stcp>(to_refused, "localhost", 3s, false);
+             auto so   = co_await op;
+             s.engaged = so.has_value(), s.error = op.error(), s.message = op.message(), s.done = true;
+         }},
+        {"no address to try", serve::nothing,
+         [&](t::typed_seen &s) { qb::io::async::tcp::connect<tls>(std::vector<qb::io::endpoint>{}, "localhost", t::typed_into(s), 3s, false); },
+         [&](t::awaited_seen &s) -> qb::io::async::task<void> {
+             auto op   = qb::io::async::tcp::connect<stcp>(std::vector<qb::io::endpoint>{}, "localhost", 3s, false);
+             auto so   = co_await op;
+             s.engaged = so.has_value(), s.error = op.error(), s.message = op.message(), s.done = true;
+         }},
+        {"a name the resolver refuses", serve::nothing,
+         [&](t::typed_seen &s) { qb::io::async::tcp::connect<tls>(unresolved, t::typed_into(s), 3s, false); },
+         [&](t::awaited_seen &s) -> qb::io::async::task<void> {
+             auto op   = qb::io::async::tcp::connect<stcp>(unresolved, 3s, false);
+             auto so   = co_await op;
+             s.engaged = so.has_value(), s.error = op.error(), s.message = op.message(), s.done = true;
+         }},
+        {"a certificate refused", serve::a_refused_certificate,
+         [&](t::typed_seen &s) { qb::io::async::tcp::connect<tls>(to_here, "localhost", t::typed_into(s), 3s, true); },
+         [&](t::awaited_seen &s) -> qb::io::async::task<void> {
+             auto op   = qb::io::async::tcp::connect<stcp>(to_here, "localhost", 3s, true);
+             auto so   = co_await op;
+             s.engaged = so.has_value(), s.error = op.error(), s.message = op.message(), s.done = true;
+         }},
+        {"a context that is not ok", serve::the_backlog,
+         [&](t::typed_seen &s) { qb::io::async::tcp::connect(tls{bad_context}, here, t::typed_into(s), 3s, true); },
+         [&](t::awaited_seen &s) -> qb::io::async::task<void> {
+             auto op   = qb::io::async::tcp::connect_with_socket<stcp>(tls{bad_context}, here, 3s);
+             auto so   = co_await op;
+             s.engaged = so.has_value(), s.error = op.error(), s.message = op.message(), s.done = true;
+         }},
+        {"a deadline", serve::the_backlog,
+         [&](t::typed_seen &s) { qb::io::async::tcp::connect<tls>(to_here, "localhost", t::typed_into(s), 300ms, false); },
+         [&](t::awaited_seen &s) -> qb::io::async::task<void> {
+             auto op   = qb::io::async::tcp::connect<stcp>(to_here, "localhost", 300ms, false);
+             auto so   = co_await op;
+             s.engaged = so.has_value(), s.error = op.error(), s.message = op.message(), s.done = true;
+         }},
+        {"a STARTTLS refusal by decision", serve::the_backlog,
+         [&](t::typed_seen &s) {
+             qb::io::async::tcp::starttls_connect<tls, tls_close_notify_test::declining_negotiator>(here, t::typed_into(s), 3s, false);
+         },
+         [&](t::awaited_seen &s) -> qb::io::async::task<void> {
+             auto op   = qb::io::async::tcp::starttls_connect<stcp, tls_close_notify_test::declining_negotiator>(here, 3s, false);
+             auto so   = co_await op;
+             s.engaged = so.has_value(), s.error = op.error(), s.message = op.message(), s.done = true;
+         }},
+    };
+    auto drain = [&] {
+        qb::io::tcp::socket raw;
+        while (listener.accept(raw) == qb::io::SocketStatus::Done)
+            raw.close();
+    };
+    for (auto const &r : rows) {
+        SCOPED_TRACE(r.what);
+        t::typed_seen   typed;
+        t::awaited_seen awaited;
+        for (const bool by_awaiter : {false, true}) {
+            if (by_awaiter)
+                qb::io::async::coro_scheduler().spawn([&]() -> qb::io::async::task<void> { co_await r.awaited(awaited); });
+            else
+                r.typed(typed);
+            auto finished = [&] {
+                return by_awaiter ? awaited.done : typed.called;
+            };
+            if (r.peer == serve::a_refused_certificate) {
+                RawContext context{RawContext::role::server};
+                RawPeer    peer{context, RawContext::role::server};
+                ASSERT_NO_FATAL_FAILURE(serve_the_handshake(listener, peer, finished));
+            } else {
+                ASSERT_TRUE(pump_while_not(finished, 5000ms)) << (by_awaiter ? "the awaiter" : "the typed completion") << " never completed";
+            }
+            drain();
+        }
+        std::cout << "[  TYPED   ] " << r.what << ": the completion " << typed.code.category().name() << " " << typed.code.value() << " \""
+                  << typed.code.message() << "\"; the awaiter " << awaited.error.category().name() << " " << awaited.error.value() << " \""
+                  << awaited.message << "\"\n";
+        EXPECT_FALSE(typed.open);
+        EXPECT_FALSE(awaited.engaged);
+        EXPECT_TRUE(typed.code) << "a failure handed no error";
+        EXPECT_EQ(typed.code, awaited.error) << "the completion and the awaiter told two errors for one failure";
+        if (std::string(r.what) == "a name the resolver refuses") {
+            EXPECT_EQ(&typed.code.category(), &qb::io::resolver_category()) << typed.code.category().name();
+            EXPECT_NE(typed.code, std::errc::address_not_available);
+            EXPECT_EQ(awaited.message, typed.code.message()) << "the awaiter's message is not the resolver's sentence";
+        }
+    }
+}
+
+// A name the resolver refuses, through the one-argument completion: the thread's error is EADDRNOTAVAIL on POSIX, as
+// 3.3.0 told -- an EAI_* code cannot travel in errno --; a typed completion is handed the resolver's own. A generic
+// lambda, which accepts both shapes, is handed the typed one. A connect that succeeds hands an empty code. The
+// three-argument resolve_endpoints() is unchanged and drops what the four-argument one keeps.
+TEST_F(TlsCloseNotify, TheResolversAnswerIsTypedAndTheOneArgumentFormIsUnchanged) {
+    namespace t = tls_close_notify_l10_test;
+    // The system's resolver keeps a descriptor of its own from its first use (macOS: its connection to mDNSResponder):
+    // made first, and counted in the case's start, so that the census at its end reads what the case left.
+    const int before_the_resolver = qb::io::test::close_after_peer::open_descriptors();
+    static_cast<void>(qb::io::tcp::resolve_endpoints(AF_INET, t::a_name_the_resolver_refuses(), 443));
+    descriptors_at_start += qb::io::test::close_after_peer::open_descriptors() - before_the_resolver;
+    const qb::io::uri unresolved{"tcp://" + t::a_name_the_resolver_refuses() + ":443"};
+    {
+        bool called = false;
+        int  error  = -1;
+        qb::io::async::tcp::connect<qb::io::tcp::ssl::socket>(
+            unresolved,
+            [&](qb::io::tcp::ssl::socket &&) {
+                called = true;
+                error  = qb::io::socket::get_last_errno();
+            },
+            3s, false);
+        ASSERT_TRUE(pump_while_not([&] { return called; }, 3000ms));
+#if !defined(_WIN32)
+        EXPECT_EQ(error, EADDRNOTAVAIL) << spelled(error);
+#endif
+    }
+    {
+        std::size_t shape = 0;
+        qb::io::async::tcp::connect<qb::io::tcp::ssl::socket>(
+            unresolved, [&](auto &&, auto const &...code) { shape = 1 + sizeof...(code); }, 3s, false);
+        ASSERT_TRUE(pump_while_not([&] { return shape != 0; }, 3000ms));
+        EXPECT_EQ(shape, 2u) << "a callable that accepts both shapes was not handed the error";
+    }
+    {
+        bool            called = false, open = false;
+        std::error_code code = std::make_error_code(std::errc::io_error);
+        qb::io::async::tcp::connect<qb::io::tcp::socket>(qb::io::uri{"tcp://127.0.0.1:" + std::to_string(port)},
+                                                         [&](qb::io::tcp::socket &&socket, std::error_code const &ec) {
+                                                             called = true;
+                                                             open   = socket.is_open();
+                                                             code   = ec;
+                                                             socket.close();
+                                                         });
+        ASSERT_TRUE(pump_while_not([&] { return called; }, 3000ms));
+        EXPECT_TRUE(open);
+        EXPECT_FALSE(code) << "a connect that succeeded handed " << code.message();
+        qb::io::tcp::socket raw;
+        static_cast<void>(listener.accept(raw));
+        raw.close();
+    }
+    std::error_code ec    = std::make_error_code(std::errc::io_error);
+    const auto      four  = qb::io::tcp::resolve_endpoints(AF_INET, "127.0.0.1", 443, ec);
+    const auto      three = qb::io::tcp::resolve_endpoints(AF_INET, "127.0.0.1", 443);
+    EXPECT_FALSE(ec);
+    ASSERT_EQ(four.size(), three.size());
+    ASSERT_FALSE(three.empty());
+    const auto none = qb::io::tcp::resolve_endpoints(AF_INET, t::a_name_the_resolver_refuses(), 443, ec);
+    EXPECT_TRUE(none.empty());
+    EXPECT_TRUE(qb::io::tcp::resolve_endpoints(AF_INET, t::a_name_the_resolver_refuses(), 443).empty());
+#if !defined(_WIN32)
+    EXPECT_EQ(&ec.category(), &qb::io::resolver_category()) << ec.category().name();
+    EXPECT_EQ(ec.value(), EAI_NONAME);
+    EXPECT_EQ(ec.message(), ::gai_strerror(EAI_NONAME));
+    EXPECT_STREQ(qb::io::resolver_category().name(), "qb.resolver");
+#endif
+}

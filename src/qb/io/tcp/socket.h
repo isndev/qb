@@ -29,6 +29,7 @@
 #include <cstddef>
 #include <filesystem>
 #include <string>
+#include <system_error>
 #include <vector>
 #include <qb/system/time.h>
 
@@ -312,6 +313,15 @@ public:
 std::vector<qb::io::endpoint> resolve_endpoints(int af, std::string const &host, uint16_t port);
 
 /**
+ * @brief The same, the resolver's answer kept in `ec` (since 3.4, review X-SEAMS-L): empty when an address of the family
+ *        came back. Else, on POSIX, `EAI_SYSTEM` is the thread's error in `std::system_category()` and any other answer of
+ *        `getaddrinfo()` is that `EAI_*` code in `qb::io::resolver_category()`; on Windows the answer, a system code, in
+ *        `std::system_category()`; a resolver that answered with no address of the family, EADDRNOTAVAIL in
+ *        `std::system_category()`. The three-argument form calls this one and drops `ec`.
+ */
+std::vector<qb::io::endpoint> resolve_endpoints(int af, std::string const &host, uint16_t port, std::error_code &ec);
+
+/**
  * @brief How long one connect attempt may take when `left` endpoints remain to try within `remaining`.
  * @return `remaining` shared equally between the `left` attempts, but never less than two seconds unless
  *         `remaining` itself is shorter; all of `remaining` when `left` is 1 or 0.
@@ -322,5 +332,17 @@ std::vector<qb::io::endpoint> resolve_endpoints(int af, std::string const &host,
 qb::duration connect_attempt_budget(qb::duration remaining, std::size_t left) noexcept;
 
 } // namespace qb::io::tcp
+
+namespace qb::io {
+
+/**
+ * @brief The category of a resolver's answer (since 3.4, review X-SEAMS-L): name "qb.resolver", the value an `EAI_*`
+ *        code of `getaddrinfo()`, the message `gai_strerror()`'s -- Asio's addrinfo category, the same split
+ *        (`tcp::resolve_endpoints()`). Never destroyed and allocates nothing, as the TLS categories (`ssl/error.h`).
+ *        On Windows the resolver answers system codes, told in `std::system_category()`: this one is not used there.
+ */
+[[nodiscard]] QB_API std::error_category const &resolver_category() noexcept;
+
+} // namespace qb::io
 
 #endif // QB_IO_TCP_SOCKET_H_
