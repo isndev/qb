@@ -104,10 +104,16 @@ qb_add_test(MODULE qb-core TIER unit NAME actor-header-closure SOURCES core/acto
 # scripts/check-abi-macro-split.py. Not the loop's C headers nor the vendored libraries' headers, which qb's own reach
 # all the same: their records are compared, and the vendored namespaces are qb's -- uuids::uuid is the public qb::uuid,
 # nanolog's NanoLogLine is built in the consumer. Not the headers of a capability this build lacks, which refuse to
-# compile without it. FLOOR: 600 records of qb, nanolog, ska and uuids compared in every mode on macOS (AppleClang 21 and
-# clang 22), 571 with SSL, compression and QUIC off; 540 is 571 less 5 % for another platform's headers and library. It
-# cannot hold one header that compiles to nothing under a macro -- a header's records are a few of the 571 -- and
-# nothing checks that each header contributes one.
+# compile without it. A class template has no layout until a specialization of it is laid out, and qb's headers name
+# few of theirs (38 of the 145 their text defines): build-contracts/abi-layout/instantiations.h, included after them,
+# lays out one specialization of each class template it can with stub arguments, and not-laid-out.txt beside it names
+# the others with their reasons -- the script refuses a template neither laid out nor listed, a listed one laid out and
+# a listed one no header defines (review A4-E MINOR 1). Measured on macOS by the script as shipped: 822 records of qb,
+# nanolog, ska and uuids compared in every mode and 191 class templates laid out (AppleClang 21), 824 and 191 (clang
+# 22), 822 and 189 (clang 22 over libstdc++), 793 and 191 with SSL, compression and QUIC off. FLOOR 753 is 793 less 5 %,
+# TEMPLATE_FLOOR 179 is 189 less 5 %, for another platform's headers and library: floors, not counts. Neither holds one
+# header that compiles to nothing under a macro -- a header's records are a few of the 793 -- and nothing checks that
+# each header contributes one.
 set(_qb_abi_layout_exclude "^qb/(ev|vendor)/")
 if(NOT QB_HAS_SSL)
     list(APPEND _qb_abi_layout_exclude "^qb/io/(tcp/ssl/|transport/s(tcp|accept)\\.h$|crypto_jwt\\.h$)")
@@ -115,10 +121,13 @@ endif()
 if(NOT QB_HAS_COMPRESSION)
     list(APPEND _qb_abi_layout_exclude "^qb/io/compression\\.h$")
 endif()
-qb_add_abi_layout_test(MODULE qb-core NAME abi-layout-modes TARGET ${PROJECT_NAME} FLOOR 540
+qb_add_abi_layout_test(MODULE qb-core NAME abi-layout-modes TARGET ${PROJECT_NAME} FLOOR 753
                        HEADERS qb/main.h qb/io.h qb/patterns.h qb/testkit.h qb/json.h
                        INCLUDE_ROOT "${QB_INCLUDE_DIR}" TREES qb EXCLUDE ${_qb_abi_layout_exclude}
-                       NAMESPACES qb nanolog ska uuids SELF_TEST)
+                       NAMESPACES qb nanolog ska uuids SELF_TEST
+                       INSTANTIATIONS "${CMAKE_CURRENT_SOURCE_DIR}/build-contracts/abi-layout/instantiations.h"
+                       NOT_LAID_OUT "${CMAKE_CURRENT_SOURCE_DIR}/build-contracts/abi-layout/not-laid-out.txt"
+                       TEMPLATE_FLOOR 179)
 unset(_qb_abi_layout_exclude)
 # debug-macro-sources (Huly QB-1284): every unit of every library target defined under src/qb -- the loop, qb-io,
 # qb-core, and one added later, found at the end of the configure, never listed -- checked for syntax with its own
@@ -128,18 +137,27 @@ qb_add_debug_macro_build_test(MODULE qb-core NAME debug-macro-sources LIBRARIES_
 # debug-macro-scope (Huly QB-1284, reviews A4-C and A4-D): that check reads a unit's compiler and its kind where the
 # unit's language is enabled -- C in src/qb/ev alone when qb is configured on its own -- never where it is registered: a
 # fixture with C in a subdirectory, configured as it is, with that C compiler of the other kind than the C++ compiler's
-# and with no id (a stop); each unit's option is the one its kind takes, -Zs under cl and clang-cl. Its C compiler is
-# read where C is enabled too (the qev target's directory): here, on qb alone, C is the cache's bare name. Three
-# configures and two checks: TIMEOUT 300 (28 s with the Xcode generator, measured by review A4-D).
+# and with no id (a stop); each unit's option is the one its kind takes, -Zs under cl and clang-cl; the derivation's
+# shapes (objects through an ALIAS, a generated unit, a SHARED library's export symbol, an IMPORTED library's objects, a
+# compiler behind a launcher) and a compiler that refuses any definition of NDEBUG (review A4-E). Its C compiler is
+# read where C is enabled too (the qev target's directory): here, on qb alone, C is the cache's bare name. Each
+# configure of the fixture gets what this build has: the compilers with their argument (`ccache clang++`), the
+# toolchain file, sysroot, generator platform and toolset. Six configures and five checks: TIMEOUT 300 (4.3 s with
+# Ninja on macOS; 28 s with the Xcode generator for three configures, measured by review A4-D).
 if(QB_BUILD_TESTS)
     get_target_property(_qb_scope_c_dir qev SOURCE_DIR)
     get_directory_property(_qb_scope_c_compiler DIRECTORY "${_qb_scope_c_dir}" DEFINITION CMAKE_C_COMPILER)
+    get_directory_property(_qb_scope_c_arg1 DIRECTORY "${_qb_scope_c_dir}" DEFINITION CMAKE_C_COMPILER_ARG1)
     add_test(NAME qb-core-test-unit-debug-macro-scope
              COMMAND "${CMAKE_COMMAND}" "-DQB_CMAKE_MODULE_DIR=${QB_ROOT_DIR}/cmake" "-DGENERATOR=${CMAKE_GENERATOR}"
                      "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/debug-macro-scope" "-DMAKE_PROGRAM=${CMAKE_MAKE_PROGRAM}"
-                     "-DC_COMPILER=${_qb_scope_c_compiler}" "-DCXX_COMPILER=${CMAKE_CXX_COMPILER}"
+                     "-DC_COMPILER=${_qb_scope_c_compiler}" "-DC_COMPILER_ARG1=${_qb_scope_c_arg1}"
+                     "-DCXX_COMPILER=${CMAKE_CXX_COMPILER}" "-DCXX_COMPILER_ARG1=${CMAKE_CXX_COMPILER_ARG1}"
+                     "-DTOOLCHAIN_FILE=${CMAKE_TOOLCHAIN_FILE}" "-DSYSROOT=${CMAKE_SYSROOT}"
+                     "-DPLATFORM=${CMAKE_GENERATOR_PLATFORM}" "-DTOOLSET=${CMAKE_GENERATOR_TOOLSET}"
                      -P "${CMAKE_CURRENT_SOURCE_DIR}/build-contracts/debug-macro-scope/check.cmake")
     set_tests_properties(qb-core-test-unit-debug-macro-scope PROPERTIES LABELS "tier:unit;module:qb-core" TIMEOUT 300)
     unset(_qb_scope_c_dir)
     unset(_qb_scope_c_compiler)
+    unset(_qb_scope_c_arg1)
 endif()
