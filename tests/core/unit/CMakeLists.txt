@@ -93,11 +93,11 @@ qb_add_test(MODULE qb-core TIER unit NAME metrics-text SOURCES metrics/metrics-t
 # TestKit's watchdog: wait_for's contract (a predicate true on entry, a non-positive timeout, a timeout, a notify) and a
 # duration::max() timeout that waits rather than overflowing into an immediate timeout.
 qb_add_test(MODULE qb-core TIER unit NAME monotonic-wait SOURCES core/monotonic-wait.cpp DEPENDS ${PROJECT_NAME})
-# abi-layout-modes (Huly QB-1284): no build-mode macro (NDEBUG, _DEBUG, DEBUG) changes the layout of a record of qb's
-# headers -- one TU of every header of src/qb, the five umbrellas first, compiled in five modes with clang's dump of the
-# record layouts (canonical types, the enumerations probed) and compared record by record
-# (scripts/check-abi-layout-modes.py, cmake/qbAbiLayout.cmake), the compiled fact behind
-# scripts/check-abi-macro-split.py. Not the loop's C headers nor the vendored libraries' headers, which qb's own reach
+# abi-layout-modes (Huly QB-1284): no build-mode macro (NDEBUG, _DEBUG, DEBUG, the optimizer's level) changes the layout
+# of a record of qb's headers -- one TU of every header of src/qb, the five umbrellas first, compiled in seven modes
+# (the three macros at -O0; -O2; -Os) with clang's dump of the record layouts (canonical types, the enumerations
+# probed) and compared record by record (scripts/check-abi-layout-modes.py, cmake/qbAbiLayout.cmake), the compiled fact
+# behind scripts/check-abi-macro-split.py. Not the loop's C headers nor the vendored libraries' headers, which qb's own reach
 # all the same: their records are compared, and the vendored namespaces are qb's -- uuids::uuid is the public qb::uuid,
 # nanolog's NanoLogLine is built in the consumer. Not the headers of a capability this build lacks, which refuse to
 # compile without it. A class template has no layout until a specialization of it is laid out, and qb's headers name
