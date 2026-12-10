@@ -41,7 +41,7 @@ The patterns also use two timing tools from `qb-io`:
   `scoped_callback` held as an actor member when you want a cancellable handle.
 - `Actor::time()` returns a per-iteration cached nanosecond timestamp — uniform within one handler.
   For a fresh reading use `qb::unix_nanos(qb::wall_now())` (`qb/system/time.h`).
-<!-- src: qb/src/qb/core/Actor.h:1532,2339-2341, qb/src/qb/core/Actor.h:870-873, qb/src/qb/core/Actor.cpp:823-834, qb/src/qb/io/async/io.h:470-478,503 -->
+<!-- src: qb/src/qb/core/Actor.h:1532,2344-2346, qb/src/qb/core/Actor.h:870-873, qb/src/qb/core/Actor.cpp:823-834, qb/src/qb/io/async/io.h:470-478,503 -->
 
 ## The patterns library (`<qb/core/patterns.h>`)
 
@@ -448,7 +448,7 @@ own the child — the child manages its own lifecycle and must `kill()` itself. 
 dangles: it caches the `ActorId`, and `get()` resolves the live pointer on demand, returning
 `nullptr` while the child is still *Activating* (async `onInit` in flight), after a failed
 init, or once it died. `operator->` requires `ready()` and asserts in debug when unavailable
-(`Actor.h:2576-2581`). The child has its own `ActorId` and receives events normally.
+(`Actor.h:2581-2586`). The child has its own `ActorId` and receives events normally.
 
 ```cpp
 // src: derived from qb/tests/core/system/actor/actor-add.cpp
@@ -588,7 +588,7 @@ Supervision techniques:
   each worker before killing itself. There is no automatic parent/child teardown; the cooperative
   `kill()` model means you choose the order.
 - **Prefer `RefActorHandle` for same-core workers** so `get()` after a worker has died yields
-  `nullptr` rather than a stale pointer; only dereference after `ready()` (`Actor.h:2576-2590`). For workers on other cores, hold their `ActorId`s and
+  `nullptr` rather than a stale pointer; only dereference after `ready()` (`Actor.h:2581-2595`). For workers on other cores, hold their `ActorId`s and
   rely on the router dropping events to dead ids.
 
 ## Dependency resolution with require
@@ -744,7 +744,7 @@ context.
   std::chrono_literals`), not a raw `double`.
 - **Calling `handle->method()` on a non-active child.** `addRefActor<T>()` returns a phase-aware
   `qb::ActorHandle<T>` whose `get()` yields `nullptr` while the child is Activating, after a failed
-  init, or once it died. `operator->` asserts in debug when unavailable (`Actor.h:2576-2581`).
+  init, or once it died. `operator->` asserts in debug when unavailable (`Actor.h:2581-2586`).
   Gate direct calls on `handle.ready()` (or
   `co_await handle.ready_async(context())`); prefer sending to `handle.id()` after checking `handle.valid()`.
 - **Cross-core `ActorHandle` use.** Handles are same-core only. Reach actors on other cores by

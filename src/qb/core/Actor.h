@@ -1972,6 +1972,10 @@ enum class activation_state : std::uint8_t {
 /// entry -- or the core -- is gone.
 void activation_unwait(qb::ActorId id, activation_waiter &w) noexcept;
 
+/// The outcome of an `ask_awaiter` (`ask_awaiter<E>::kind`), declared out of the class template so that a
+/// specialization keyed by an event type a function declares holds an enumeration a probe can name (Huly QB-1284).
+enum class ask_outcome { pending, ok, timed_out, cancelled, refused };
+
 /**
  * @brief Single awaiter backing `qb::ask` — three wake sources
  *        (response / timeout / actor-scope cancel) guarded by one `done` flag.
@@ -2000,9 +2004,10 @@ struct ask_awaiter {
     const qb::io::async::cancellation_token &token;
     std::optional<E>                         result;
     std::coroutine_handle<>                  cont;
-    request_deadline                         deadline{};                            ///< the timeout, in the core's own clock (no `ev_timer`)
-    bool                                     finished                      = false; ///< `finish()` ran (await_resume, else the dtor)
-    enum class kind { pending, ok, timed_out, cancelled, refused } outcome = kind::pending;
+    request_deadline                         deadline{};            ///< the timeout, in the core's own clock (no `ev_timer`)
+    bool                                     finished      = false; ///< `finish()` ran (await_resume, else the dtor)
+    using kind                                             = ask_outcome;
+    kind                                           outcome = kind::pending;
     qb::io::async::cancellation_token::cancel_hook hook{}; ///< scope cancel hook; unlinked in finish().
 
     ask_awaiter(qb::ActorId owner, qb::duration t, const qb::io::async::cancellation_token &tok)

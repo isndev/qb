@@ -44,6 +44,18 @@ struct stream_key_hash {
     }
 };
 
+namespace detail {
+/// How the stream of a session that ended ended (Huly QB-1283, review 4): what its later data does, and which close
+/// of the stream forgets it (`io_handler::is_ended_stream()`). Declared out of the class template so that a
+/// specialization keyed by a type a function declares holds an enumeration a probe can name (Huly QB-1284).
+enum class ended_stream : std::uint8_t {
+    reset,    ///< Reset by this side: both halves shut. What still comes is dropped, and given back, until it closes.
+    finished, ///< Ended by its own protocol: our half finished (FIN), or it has none. The peer's half may still send:
+              ///< its first data dropped -- given back -- stops it (STOP_SENDING, code 0).
+    stopped,  ///< Finished, then stopped: what still comes is dropped, and given back, until it closes.
+};
+} // namespace detail
+
 /**
  * QUIC stream sessions are logical sessions, not movable kernel transports.
  *
@@ -67,14 +79,8 @@ public:
     using IOSession     = StreamSession;
     using session_map_t = qb::unordered_map<stream_key, std::shared_ptr<StreamSession>, stream_key_hash>;
 
-    /// How the stream of a session that ended ended (Huly QB-1283, review 4): what its later data does, and which close
-    /// of the stream forgets it (`is_ended_stream()`).
-    enum class ended_stream : std::uint8_t {
-        reset,    ///< Reset by this side: both halves shut. What still comes is dropped, and given back, until it closes.
-        finished, ///< Ended by its own protocol: our half finished (FIN), or it has none. The peer's half may still send:
-                  ///< its first data dropped -- given back -- stops it (STOP_SENDING, code 0).
-        stopped,  ///< Finished, then stopped: what still comes is dropped, and given back, until it closes.
-    };
+    /// How the stream of a session that ended ended: `detail::ended_stream`, out of the class template.
+    using ended_stream = detail::ended_stream;
 
 private:
     using ended_map_t = qb::unordered_map<stream_key, ended_stream, stream_key_hash>;

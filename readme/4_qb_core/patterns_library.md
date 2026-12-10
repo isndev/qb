@@ -55,10 +55,10 @@ this page only states what the patterns depend on.
 - **`ScopedCoroContext` carries the actor's id and cancellation scope.** A coroutine launched with
   `Actor::spawn(...)` receives a `qb::ScopedCoroContext` (`qb/src/qb/core/Actor.h:1508-1510`);
   inside `onInit()` or any handler you obtain the same context from `Actor::context()`
-  (`qb/src/qb/core/Actor.h:1564`, `:2417-2421`). The context exposes the safe send surface
+  (`qb/src/qb/core/Actor.h:1564`, `:2422-2426`). The context exposes the safe send surface
   (`push`, `push_to`, `broadcast`, `id`, `time` from `CoroContext`,
   `qb/src/qb/core/Actor.h:1713,1733,1745,1754,1761,1769`) plus the scope token and cancellation-aware `sleep`
-  (`qb/src/qb/core/Actor.h:2298-2299,2311-2315,2339-2341`). **Never capture `this` past a `co_await`** — capture by
+  (`qb/src/qb/core/Actor.h:2303-2304,2316-2320,2344-2346`). **Never capture `this` past a `co_await`** — capture by
   value (`qb/src/qb/core/Actor.h:1512-1514`).
 - **Correlation via `CorrelatedEvent`.** A reply is routed back to its waiting coroutine by a
   `correlation_id` carried at a fixed base-class offset. `qb::CorrelatedEvent` holds that id

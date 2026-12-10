@@ -47,6 +47,12 @@ class shared_task;
 template <typename T>
 shared_task<T> make_shared_task(task<T> &&t);
 
+namespace detail {
+/// The state of a `shared_task` (`shared_task<T>::state::status`), declared out of the class template so that a
+/// specialization keyed by a type a function declares holds an enumeration a probe can name (Huly QB-1284).
+enum class shared_task_status { pending, ready, failed };
+} // namespace detail
+
 /**
  * @brief shared_task<T> — copyable, multi-awaiter coroutine handle
  * @tparam T Result type (non-void)
@@ -57,7 +63,7 @@ class shared_task {
     // Shared state (heap-allocated, reference-counted)
     // -----------------------------------------------------------------------
     struct state {
-        enum class status { pending, ready, failed };
+        using status = detail::shared_task_status;
 
         status                               _status{status::pending};
         std::optional<T>                     _value;
@@ -229,7 +235,7 @@ public:
 template <>
 class shared_task<void> {
     struct state {
-        enum class status { pending, ready, failed };
+        using status = detail::shared_task_status;
         status                               _status{status::pending};
         std::exception_ptr                   _error;
         std::vector<std::coroutine_handle<>> _waiters;
