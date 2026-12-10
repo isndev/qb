@@ -7,6 +7,9 @@
 #   compile and link): the C unit gets -Zs, the C++ unit keeps -fsyntax-only -- read from the top-level directory, where
 #   no C variable is set, it would get the GNU option;
 # - the subdirectory's C compiler given no id: the configure stops, naming the unit;
+# on a host whose own compilers are of the Microsoft kind (cl, clang-cl: host-kind.txt, written by the fixture's top
+# level) the same with the kinds exchanged -- -Zs for both units as it is, from ONE driver, whose path tells no scope
+# there, and the subdirectory's C compiler given the GNU kind: its unit gets -fsyntax-only, the C++ unit keeps -Zs;
 # and the check itself (cmake -P qbAbiLayout.cmake) on the C unit with a compiler that says it ignored an option (cl's
 # D9002) while it checks the unit all the same: the check fails -- the control's macro passes, but "ignored" is no
 # syntax check one can trust (POSIX: the stand-in compiler is a shell script).
@@ -65,10 +68,28 @@ endfunction()
 _configure(plain _rc _text)
 _unit(plain C _c_compiler _c_syntax)
 _unit(plain CXX _cxx_compiler _cxx_syntax)
-if(NOT _rc EQUAL 0 OR NOT _c_compiler OR NOT _c_syntax STREQUAL "-fsyntax-only"
-   OR NOT _cxx_syntax STREQUAL "-fsyntax-only" OR _c_compiler STREQUAL _cxx_compiler)
+# The kind of the host's own compilers, and with it what a unit gets as it is, the kind to plant in the subdirectory
+# -- the other one -- and whether the C unit's compiler must differ from the C++ unit's: not where one driver compiles
+# both languages (cl, clang-cl).
+set(_host_syntax "-fsyntax-only")
+set(_plant msvc)
+set(_plant_kind "the Microsoft kind")
+set(_plant_syntax "-Zs")
+set(_two_drivers TRUE)
+if(EXISTS "${WORK_DIR}/plain/host-kind.txt")
+    file(STRINGS "${WORK_DIR}/plain/host-kind.txt" _host_kind LIMIT_COUNT 1)
+    if(_host_kind STREQUAL "msvc")
+        set(_host_syntax "-Zs")
+        set(_plant gnu)
+        set(_plant_kind "the GNU kind")
+        set(_plant_syntax "-fsyntax-only")
+        set(_two_drivers FALSE)
+    endif()
+endif()
+if(NOT _rc EQUAL 0 OR NOT _c_compiler OR NOT _c_syntax STREQUAL _host_syntax
+   OR NOT _cxx_syntax STREQUAL _host_syntax OR (_two_drivers AND _c_compiler STREQUAL _cxx_compiler))
     list(APPEND _failures "as it is: configure exit ${_rc}, C unit '${_c_compiler}' '${_c_syntax}', C++ unit "
-                          "'${_cxx_compiler}' '${_cxx_syntax}' (want the subdirectory's C compiler, -fsyntax-only "
+                          "'${_cxx_compiler}' '${_cxx_syntax}' (want the subdirectory's C compiler, ${_host_syntax} "
                           "for both)")
 endif()
 message("debug-macro-scope: as it is -- C unit ${_c_compiler} ${_c_syntax}, C++ unit ${_cxx_compiler} ${_cxx_syntax}")
@@ -79,15 +100,15 @@ if(NOT _plain_units MATCHES "CXX\\|scope_cxx\\|[^|;]*/lang_cxx\\.c\\|" OR _plain
 endif()
 message("debug-macro-scope: as it is -- a .c given LANGUAGE CXX checked as C++, a HEADER_FILE_ONLY part not checked")
 
-# 2. the subdirectory's C compiler of the Microsoft kind
-_configure(msvc _rc _text)
-_unit(msvc C _c_compiler _c_syntax)
-_unit(msvc CXX _cxx_compiler _cxx_syntax)
-if(NOT _rc EQUAL 0 OR NOT _c_syntax STREQUAL "-Zs" OR NOT _cxx_syntax STREQUAL "-fsyntax-only")
-    list(APPEND _failures "C of the Microsoft kind in the subdirectory: configure exit ${_rc}, C unit "
-                          "'${_c_syntax}', C++ unit '${_cxx_syntax}' (want -Zs and -fsyntax-only)")
+# 2. the subdirectory's C compiler of the kind the host's is not (the Microsoft kind, but on a host of that kind)
+_configure(${_plant} _rc _text)
+_unit(${_plant} C _c_compiler _c_syntax)
+_unit(${_plant} CXX _cxx_compiler _cxx_syntax)
+if(NOT _rc EQUAL 0 OR NOT _c_syntax STREQUAL _plant_syntax OR NOT _cxx_syntax STREQUAL _host_syntax)
+    list(APPEND _failures "C of ${_plant_kind} in the subdirectory: configure exit ${_rc}, C unit "
+                          "'${_c_syntax}', C++ unit '${_cxx_syntax}' (want ${_plant_syntax} and ${_host_syntax})")
 endif()
-message("debug-macro-scope: C of the Microsoft kind in the subdirectory -- C unit ${_c_syntax}, "
+message("debug-macro-scope: C of ${_plant_kind} in the subdirectory -- C unit ${_c_syntax}, "
         "C++ unit ${_cxx_syntax}")
 
 # 3. no C compiler id where the C unit's target is defined

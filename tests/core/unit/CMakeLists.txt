@@ -123,7 +123,7 @@ unset(_qb_abi_layout_exclude)
 qb_add_debug_macro_build_test(MODULE qb-core NAME debug-macro-sources LIBRARIES_UNDER "${QB_SOURCE_DIR}")
 # debug-macro-scope (Huly QB-1284, review A4-C): that check reads a unit's compiler and its kind where the unit's language
 # is enabled -- C in src/qb/ev alone when qb is configured on its own -- never where it is registered: a fixture with C in
-# a subdirectory, configured as it is, with that C compiler of the Microsoft kind (-Zs) and with no id (a stop).
+# a subdirectory, configured as it is, with that C compiler of the kind the host's is not, and with no id (a stop).
 if(QB_BUILD_TESTS)
     add_test(NAME qb-core-test-unit-debug-macro-scope
              COMMAND "${CMAKE_COMMAND}" "-DQB_CMAKE_MODULE_DIR=${QB_ROOT_DIR}/cmake" "-DGENERATOR=${CMAKE_GENERATOR}"
