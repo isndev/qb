@@ -36,6 +36,8 @@
  * @ingroup IO
  */
 
+#include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstddef>
@@ -43,9 +45,11 @@
 #include <cstdint>
 #include <functional>
 #include <iostream>
+#include <iterator>
 #include <memory>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <thread>
 #include <utility>
 #if !defined(_WIN32)
@@ -62,6 +66,7 @@
 #include <qb/io/protocol/text.h>
 #include <qb/io/tcp/listener.h>
 #include <qb/io/tcp/socket.h>
+#include <qb/io/tcp/ssl/error.h>
 #include <qb/io/tcp/ssl/listener.h>
 #include <qb/io/tcp/ssl/socket.h>
 #include <qb/io/transport/stcp.h>
@@ -387,11 +392,13 @@ class TlsClient : public qb::io::use<TlsClient>::tcp::ssl::client<> {
 public:
     using Protocol = qb::protocol::text::command<TlsClient>;
 
-    std::size_t disconnected_events = 0;
-    std::size_t messages            = 0;
-    int         reason              = -99;
-    int         system_error        = -99;
-    std::string last;
+    std::size_t     disconnected_events = 0;
+    std::size_t     messages            = 0;
+    int             reason              = -99;
+    int             system_error        = -99;
+    std::error_code code;    ///< What the end told as its error, whole: its value and its category.
+    std::string     message; ///< What the end told in `message`.
+    std::string     last;
 
     std::function<void(TlsClient &)> disconnected_hook; ///< Runs at the end of on(event::disconnected&&).
 
@@ -406,6 +413,8 @@ public:
         ++disconnected_events;
         reason       = event.reason;
         system_error = event.error_code.value();
+        code         = event.error_code;
+        message      = event.message;
         if (disconnected_hook)
             disconnected_hook(*this);
     }
@@ -438,6 +447,7 @@ struct State {
     std::size_t        max_message_size = 0;
     int                told_reason      = -99; ///< What the session's end told: its reason...
     int                told_error       = -1;  ///< ...and its error.
+    int                eos              = 0;   ///< `event::eos` told to the session.
 };
 State *g_state = nullptr;
 
@@ -491,6 +501,11 @@ public:
             this->out().reset();
         if (g_state->queue_in_hook)
             this->out() << LAST;
+    }
+
+    void
+    on(qb::io::async::event::eos &&) {
+        ++g_state->eos;
     }
 
     void
@@ -804,9 +819,12 @@ count_write_attempts(SSL *ssl) {
  *        never chained onto it: OpenSSL before 3.5.6 leaks the socket BIO of a chain (`shared/tls_wrapping_bio.h`).
  */
 namespace inject_once {
-int  fail_write    = 0;     ///< The system error the next write fails with, once; 0: none.
-int  fail_read     = 0;     ///< The same for the next read.
-bool refuse_writes = false; ///< Every write would block, until cleared.
+int  fail_write          = 0;     ///< The system error the next write fails with, once; 0: none.
+int  fail_read           = 0;     ///< The same for the next read.
+bool refuse_writes       = false; ///< Every write would block, until cleared.
+bool fail_write_silently = false; ///< The next write fails, once, with no system error set (review X-SEAMS-J).
+bool fail_read_silently  = false; ///< The same for the next read.
+bool fail_write_in_tls   = false; ///< The next write fails, once, with an error on OpenSSL's queue: SSL_ERROR_SSL.
 
 int
 write(BIO *self, BIO *inner, const char *in, int size) {
@@ -818,12 +836,24 @@ write(BIO *self, BIO *inner, const char *in, int size) {
         qb::io::socket::set_last_errno(error);
         return -1;
     }
+    if (std::exchange(fail_write_silently, false)) {
+        qb::io::socket::set_last_errno(0);
+        return -1;
+    }
+    if (std::exchange(fail_write_in_tls, false)) {
+        ERR_raise(ERR_LIB_SSL, SSL_R_RECORD_LAYER_FAILURE);
+        return -1;
+    }
     return qb::io::test::tls_wrapping_bio::forward_write(self, inner, in, size);
 }
 int
 read(BIO *self, BIO *inner, char *out, int size) {
     if (const int error = std::exchange(fail_read, 0)) {
         qb::io::socket::set_last_errno(error);
+        return -1;
+    }
+    if (std::exchange(fail_read_silently, false)) {
+        qb::io::socket::set_last_errno(0);
         return -1;
     }
     return qb::io::test::tls_wrapping_bio::forward_read(self, inner, out, size);
@@ -938,10 +968,13 @@ protected:
     void
     SetUp() override {
         CleanLoop::SetUp();
-        g_state                    = &state;
-        inject_once::fail_write    = 0;
-        inject_once::fail_read     = 0;
-        inject_once::refuse_writes = false;
+        g_state                          = &state;
+        inject_once::fail_write          = 0;
+        inject_once::fail_read           = 0;
+        inject_once::refuse_writes       = false;
+        inject_once::fail_write_silently = false;
+        inject_once::fail_read_silently  = false;
+        inject_once::fail_write_in_tls   = false;
         ASSERT_TRUE(qb::io::test::require_ssl_files());
         ASSERT_EQ(listener.listen_v4(0, "127.0.0.1"), qb::io::SocketStatus::Done);
         port = listener.local_endpoint().port();
@@ -3559,4 +3592,389 @@ TEST_F(TlsCloseNotify, AQbClientReadsAQbServersCloseAsThePeersEnd) {
     EXPECT_FALSE(client.transport().is_open());
     EXPECT_EQ(closing(), 0u) << "a connection its peer ended is closed outright";
     EXPECT_TRUE(pump_while_not([&] { return state.destroyed == 1; }, 2000ms)) << "the lingering session outlived its peer's close";
+}
+
+// ─────────────────────────────── a TLS failure is told (review X-SEAMS-J) ───────────────────────────────
+
+namespace tls_close_notify_test {
+
+/// What a client's end told, for a failure message.
+std::string
+told(TlsClient const &client) {
+    return std::string("told reason ") + std::to_string(client.reason) + ", " + client.code.category().name() + " "
+           + std::to_string(client.code.value()) + " \"" + client.message + "\"";
+}
+
+/// The reason of an OpenSSL error told in `qb::io::ssl::error::get_ssl_category()`: its packed code, widened back.
+int
+openssl_reason(std::error_code const &code) {
+    return ERR_GET_REASON(static_cast<unsigned long>(static_cast<unsigned int>(code.value())));
+}
+
+/// How the raw server ends a stream qb's client reads (review X-SEAMS-J; the table of review XH-A, F1).
+enum class PeerEnd {
+    close_notify,  ///< its close_notify, then its FIN: the one clean end
+    fin,           ///< its FIN alone, no close_notify: the stream cut
+    reset,         ///< a reset (a linger of zero): a socket error
+    fatal_alert,   ///< a FATAL alert of the session -- its OpenSSL refused a record --, then its FIN
+    refused_record ///< octets no key of the session wrote, then its FIN: the client refuses the record
+};
+
+const char *
+name(PeerEnd how) {
+    switch (how) {
+        case PeerEnd::close_notify:
+            return "close_notify + FIN";
+        case PeerEnd::fin:
+            return "FIN, no close_notify";
+        case PeerEnd::reset:
+            return "reset";
+        case PeerEnd::fatal_alert:
+            return "fatal alert + FIN";
+        case PeerEnd::refused_record:
+            return "a record the client refuses + FIN";
+    }
+    return "?";
+}
+
+/// The raw server ends the stream `how`; what its own OpenSSL said for a fatal alert is returned.
+std::string
+end_the_stream(RawPeer &peer, PeerEnd how) {
+    std::string note;
+    switch (how) {
+        case PeerEnd::close_notify:
+            EXPECT_GE(peer.close_notify(), 0) << "the peer's close_notify was not sent";
+            static_cast<void>(::shutdown(peer.tcp.native_handle(), QB_SD_SEND));
+            break;
+        case PeerEnd::fin:
+            static_cast<void>(::shutdown(peer.tcp.native_handle(), QB_SD_SEND));
+            break;
+        case PeerEnd::reset: {
+            ::linger hard{};
+            hard.l_onoff  = 1;
+            hard.l_linger = 0;
+            static_cast<void>(peer.tcp.set_optval(SOL_SOCKET, SO_LINGER, hard));
+            peer.tcp.close(QB_SD_NONE); // no shutdown first: its FIN would come before the reset, and be read
+            break;
+        }
+        case PeerEnd::fatal_alert: {
+            // A record no key of this session wrote, read from memory in place of the socket: the peer's OpenSSL refuses
+            // it and writes to the socket the FATAL alert the refusal calls for -- a genuine alert of the session, as a
+            // TLS server sends when it aborts a connection (review XH-A's witness). No close_notify follows.
+            static unsigned char junk[5 + 32];
+            std::fill(std::begin(junk), std::end(junk), static_cast<unsigned char>(0xAA));
+            junk[0] = 0x17;
+            junk[1] = 0x03;
+            junk[2] = 0x03;
+            junk[3] = 0x00;
+            junk[4] = 0x20;
+            SSL_set0_rbio(peer.ssl, BIO_new_mem_buf(junk, static_cast<int>(sizeof(junk))));
+            char c = 0;
+            ERR_clear_error();
+            const int           n     = SSL_read(peer.ssl, &c, 1);
+            const unsigned long first = ERR_peek_error();
+            const char *const   text  = first ? ERR_reason_error_string(first) : nullptr;
+            note                      = std::string("the peer's SSL_read ") + std::to_string(n) + ", " + (text ? text : "?");
+            static_cast<void>(::shutdown(peer.tcp.native_handle(), QB_SD_SEND));
+            break;
+        }
+        case PeerEnd::refused_record: {
+            std::array<char, 5 + 32> record{};
+            record.fill(static_cast<char>(0x55));
+            record[0] = 0x17; // application data, TLS 1.2 on the wire, 32 octets that decrypt to nothing
+            record[1] = 0x03;
+            record[2] = 0x03;
+            record[3] = 0x00;
+            record[4] = 0x20;
+            EXPECT_EQ(qb::io::socket::send(peer.tcp.native_handle(), record.data(), static_cast<int>(record.size())),
+                      static_cast<int>(record.size()));
+            static_cast<void>(::shutdown(peer.tcp.native_handle(), QB_SD_SEND));
+            break;
+        }
+    }
+    return note;
+}
+
+/// A handshake that FAILS -- the client verifies, the raw server's certificate is self-signed --: what the client is
+/// told. `planted` is what an earlier call of the thread left before each pass (-1: nothing); `queued`, the handshake
+/// driven from the write half too.
+void
+handshake_that_fails_is_told_what_failed_it(std::uint16_t port, qb::io::tcp::listener &listener, int planted, bool queued) {
+    SCOPED_TRACE(std::string("planted ") + std::to_string(planted) + (queued ? ", output queued" : ", nothing queued"));
+    RawContext context{RawContext::role::server};
+    RawPeer    peer{context, RawContext::role::server};
+    TlsClient  client; // verifies: the secure default
+    const int  ret = client.transport().n_connect(qb::io::endpoint{"127.0.0.1", port}, "localhost");
+    ASSERT_TRUE(ret == 0 || qb::io::socket_no_error(qb::io::socket::get_last_errno()));
+    ASSERT_EQ(listener.accept(peer.tcp), qb::io::SocketStatus::Done);
+    ASSERT_NO_FATAL_FAILURE(peer.attach());
+    ASSERT_GE(client.transport().handshake_status(), 0) << "the first step of the client's handshake failed";
+    client.start();
+    if (queued)
+        client.publish(LAST);
+    const auto deadline    = steady::now() + 3s;
+    bool       theirs_done = false;
+    while (client.disconnected_events == 0u && steady::now() < deadline) {
+        if (planted >= 0)
+            qb::io::socket::set_last_errno(planted);
+        qb::io::async::run(EVRUN_NOWAIT);
+        if (!theirs_done)
+            theirs_done = peer.handshake_step() != 0;
+        std::this_thread::sleep_for(1ms);
+    }
+    ASSERT_EQ(client.disconnected_events, 1u) << "the client whose handshake failed was never told";
+    EXPECT_EQ(client.reason, 0) << told(client);
+    EXPECT_EQ(&client.code.category(), &qb::io::ssl::error::get_ssl_category()) << told(client);
+    EXPECT_EQ(openssl_reason(client.code), SSL_R_CERTIFICATE_VERIFY_FAILED) << told(client);
+    EXPECT_EQ(client.message.rfind("certificate verify failed", 0), 0u) << told(client);
+    EXPECT_NE(client.message.find("self-signed"), std::string::npos) << "the verification's own reason: " << told(client);
+    EXPECT_EQ(client.messages, 0u);
+}
+
+} // namespace tls_close_notify_test
+
+// A handshake that FAILS is told what failed it: OpenSSL's error in `qb::io::ssl::error::get_ssl_category()`, its reason
+// in `message` with the verification's own -- never a clean end, never an earlier call's error. It was told reason 0
+// and no error, as by 3.3.0, in these eight shapes (review X-SEAMS-J, d1).
+TEST_F(TlsCloseNotify, AHandshakeThatFailsIsToldWhatFailedItNeverACleanEnd) {
+    for (const bool queued : {false, true})
+        for (const int planted : {-1, 0, EXDEV, EAGAIN})
+            ASSERT_NO_FATAL_FAILURE(handshake_that_fails_is_told_what_failed_it(port, listener, planted, queued));
+}
+
+// How a stream the raw server ends is told to qb's client, each end at the READ that meets it -- where the answer is
+// fresh: `SSL_get_error()` says SSL_ERROR_ZERO_RETURN for the peer's close_notify alone, the one clean end; a FIN with
+// no close_notify is a truncation, `qb::io::ssl::error::stream_truncated`; a reset its system error; a FATAL alert the
+// peer sent, and a record the client refuses, OpenSSL's error in `qb::io::ssl::error::get_ssl_category()`, its reason
+// in `message` (review X-SEAMS-J; review XH-A, F1: every `SSL_read()` of 0 was taken for the peer's close_notify, and a
+// fatal alert, a refused record and a bare FIN were each told reason 0, no error -- `SSL_RECEIVED_SHUTDOWN` does not
+// tell a fatal alert from a close_notify). Over TLS 1.3 and TLS 1.2; `mid_stream`, a message read first.
+TEST_F(TlsCloseNotify, APeersCloseNotifyThenItsFinIsTheOneCleanEnd) {
+    for (const int version : {0, TLS1_2_VERSION}) {
+        SCOPED_TRACE(version ? "TLS 1.2" : "TLS 1.3");
+        RawContext context{RawContext::role::server, version};
+        RawPeer    peer{context, RawContext::role::server};
+        TlsClient  client;
+        ASSERT_NO_FATAL_FAILURE(connect_to(peer, client.transport()));
+        client.start();
+        ASSERT_TRUE(peer.write("hello\n"));
+        ASSERT_TRUE(pump_while_not([&] { return client.messages == 1u; }, 2000ms)) << "the client read nothing";
+        end_the_stream(peer, PeerEnd::close_notify);
+        ASSERT_TRUE(pump_while_not([&] { return client.disconnected_events == 1u; }, 2000ms)) << "the client was never told";
+        EXPECT_EQ(client.reason, 0) << told(client);
+        EXPECT_FALSE(client.code) << told(client);
+        EXPECT_TRUE(client.message.empty()) << told(client);
+    }
+}
+
+// A stream that ends WITHOUT the peer's close_notify -- its TCP FIN alone, mid-stream or before its first octet -- is
+// told a truncation: `qb::io::ssl::error::stream_truncated`, OpenSSL's "unexpected eof while reading" in `message`,
+// what came before it delivered. It was a clean end. qb-io tells it; a protocol may tolerate it -- curl and nginx do
+// (`SSL_OP_IGNORE_UNEXPECTED_EOF`) --, and RFC 9112 section 9.8 makes a close-delimited response complete only after a
+// closure alert (review X-SEAMS-J).
+TEST_F(TlsCloseNotify, AStreamCutWithoutThePeersCloseNotifyIsToldATruncation) {
+    for (const int version : {0, TLS1_2_VERSION})
+        for (const bool mid_stream : {true, false}) {
+            SCOPED_TRACE(std::string(version ? "TLS 1.2, " : "TLS 1.3, ") + (mid_stream ? "mid-stream" : "before its first octet"));
+            RawContext context{RawContext::role::server, version};
+            RawPeer    peer{context, RawContext::role::server};
+            TlsClient  client;
+            ASSERT_NO_FATAL_FAILURE(connect_to(peer, client.transport()));
+            client.start();
+            if (mid_stream) {
+                ASSERT_TRUE(peer.write("hello\n"));
+                ASSERT_TRUE(pump_while_not([&] { return client.messages == 1u; }, 2000ms)) << "the client read nothing";
+            }
+            end_the_stream(peer, PeerEnd::fin);
+            ASSERT_TRUE(pump_while_not([&] { return client.disconnected_events == 1u; }, 2000ms)) << "the client was never told";
+            EXPECT_EQ(client.reason, 0) << told(client);
+            EXPECT_EQ(client.code, qb::io::ssl::error::stream_truncated) << told(client);
+            EXPECT_EQ(client.message, "unexpected eof while reading") << told(client);
+            EXPECT_EQ(client.messages, mid_stream ? 1u : 0u);
+        }
+}
+
+// A reset tells its system error, as before.
+TEST_F(TlsCloseNotify, APeersResetIsToldItsSystemError) {
+    for (const int version : {0, TLS1_2_VERSION}) {
+        SCOPED_TRACE(version ? "TLS 1.2" : "TLS 1.3");
+        RawContext context{RawContext::role::server, version};
+        RawPeer    peer{context, RawContext::role::server};
+        TlsClient  client;
+        ASSERT_NO_FATAL_FAILURE(connect_to(peer, client.transport()));
+        client.start();
+        ASSERT_TRUE(peer.write("hello\n"));
+        ASSERT_TRUE(pump_while_not([&] { return client.messages == 1u; }, 2000ms)) << "the client read nothing";
+        end_the_stream(peer, PeerEnd::reset);
+        ASSERT_TRUE(pump_while_not([&] { return client.disconnected_events == 1u; }, 2000ms)) << "the client was never told";
+        EXPECT_EQ(client.reason, 0) << told(client);
+        EXPECT_EQ(client.code, std::error_code(ECONNRESET, std::system_category())) << told(client);
+    }
+}
+
+// A FATAL alert the peer sent -- its OpenSSL refused a record of the session -- is told OpenSSL's error, the alert named
+// in `message`; never the clean end it was told, which `SSL_RECEIVED_SHUTDOWN` would not tell apart from a close_notify.
+TEST_F(TlsCloseNotify, APeersFatalAlertIsToldTheAlertNeverACleanEnd) {
+    for (const int version : {0, TLS1_2_VERSION}) {
+        SCOPED_TRACE(version ? "TLS 1.2" : "TLS 1.3");
+        RawContext context{RawContext::role::server, version};
+        RawPeer    peer{context, RawContext::role::server};
+        TlsClient  client;
+        ASSERT_NO_FATAL_FAILURE(connect_to(peer, client.transport()));
+        client.start();
+        ASSERT_TRUE(peer.write("hello\n"));
+        ASSERT_TRUE(pump_while_not([&] { return client.messages == 1u; }, 2000ms)) << "the client read nothing";
+        const std::string note = end_the_stream(peer, PeerEnd::fatal_alert);
+        ASSERT_TRUE(pump_while_not([&] { return client.disconnected_events == 1u; }, 2000ms)) << "the client was never told";
+        std::cout << "[  OPENSSL ] " << name(PeerEnd::fatal_alert) << " (" << note << "): " << told(client) << '\n';
+        EXPECT_EQ(client.reason, 0) << told(client);
+        EXPECT_EQ(&client.code.category(), &qb::io::ssl::error::get_ssl_category()) << told(client);
+        EXPECT_EQ(openssl_reason(client.code), SSL_R_SSLV3_ALERT_BAD_RECORD_MAC) << told(client);
+        EXPECT_NE(client.message.find("alert bad record mac"), std::string::npos) << told(client);
+    }
+}
+
+// A record the client cannot decrypt -- octets the peer wrote outside TLS, then its FIN -- is told OpenSSL's error, never
+// a clean end (review X-SEAMS-J): its first, the cause -- OpenSSL 4.1 queues its provider's "bad decrypt" before the
+// record layer's "decryption failed or bad record mac" (measured) --, whichever a version queues first.
+TEST_F(TlsCloseNotify, ARecordTheClientCannotDecryptIsToldOpenSslsError) {
+    for (const int version : {0, TLS1_2_VERSION}) {
+        SCOPED_TRACE(version ? "TLS 1.2" : "TLS 1.3");
+        RawContext context{RawContext::role::server, version};
+        RawPeer    peer{context, RawContext::role::server};
+        TlsClient  client;
+        ASSERT_NO_FATAL_FAILURE(connect_to(peer, client.transport()));
+        client.start();
+        ASSERT_TRUE(peer.write("hello\n"));
+        ASSERT_TRUE(pump_while_not([&] { return client.messages == 1u; }, 2000ms)) << "the client read nothing";
+        end_the_stream(peer, PeerEnd::refused_record);
+        ASSERT_TRUE(pump_while_not([&] { return client.disconnected_events == 1u; }, 2000ms)) << "the client was never told";
+        std::cout << "[  OPENSSL ] " << name(PeerEnd::refused_record) << ": " << told(client) << '\n';
+        EXPECT_EQ(client.reason, 0) << told(client);
+        EXPECT_EQ(&client.code.category(), &qb::io::ssl::error::get_ssl_category()) << told(client);
+        EXPECT_NE(client.code, qb::io::ssl::error::stream_truncated) << told(client);
+        EXPECT_FALSE(client.message.empty()) << told(client);
+        EXPECT_NE(client.message, "qb.ssl error") << "a code OpenSSL has no reason for: " << told(client);
+    }
+}
+
+// An application that sets `SSL_OP_IGNORE_UNEXPECTED_EOF` -- curl's and nginx's choice -- reads a FIN without the peer's
+// close_notify as the clean end it asked for: OpenSSL answers it SSL_ERROR_ZERO_RETURN.
+TEST_F(TlsCloseNotify, AStreamCutWithIgnoreUnexpectedEofSetIsTheCleanEndItAskedFor) {
+    for (const int version : {0, TLS1_2_VERSION}) {
+        SCOPED_TRACE(version ? "TLS 1.2" : "TLS 1.3");
+        RawContext context{RawContext::role::server, version};
+        RawPeer    peer{context, RawContext::role::server};
+        TlsClient  client;
+        ASSERT_NO_FATAL_FAILURE(connect_to(peer, client.transport()));
+        SSL_set_options(client.transport().ssl_handle(), SSL_OP_IGNORE_UNEXPECTED_EOF);
+        client.start();
+        ASSERT_TRUE(peer.write("hello\n"));
+        ASSERT_TRUE(pump_while_not([&] { return client.messages == 1u; }, 2000ms)) << "the client read nothing";
+        end_the_stream(peer, PeerEnd::fin);
+        ASSERT_TRUE(pump_while_not([&] { return client.disconnected_events == 1u; }, 2000ms)) << "the client was never told";
+        EXPECT_EQ(client.reason, 0) << told(client);
+        EXPECT_FALSE(client.code) << told(client);
+    }
+}
+
+// A write OpenSSL fails with an error of its own on its queue (SSL_ERROR_SSL; this side's close_notify not sent) is told
+// that error (review X-SEAMS-J). Raised here by the socket's BIO, as a TLS layer under OpenSSL's would.
+TEST_F(TlsCloseNotify, AWriteThatFailsWithAnErrorOfOpenSslsOwnIsToldThatError) {
+    RawContext context{RawContext::role::server};
+    RawPeer    peer{context, RawContext::role::server};
+    TlsClient  client;
+    ASSERT_NO_FATAL_FAILURE(connect_to(peer, client.transport()));
+    client.start();
+    pump(20ms);
+    ASSERT_NO_FATAL_FAILURE(inject_once::install(client.transport().ssl_handle(), true));
+    inject_once::fail_write_in_tls = true;
+    client.publish(LAST);
+    ASSERT_TRUE(pump_while_not([&] { return client.disconnected_events == 1u; }, 2000ms)) << "the client was never told";
+    EXPECT_FALSE(inject_once::fail_write_in_tls) << "the case proves nothing: no write met the error";
+    EXPECT_EQ(client.reason, 0) << told(client);
+    EXPECT_EQ(&client.code.category(), &qb::io::ssl::error::get_ssl_category()) << told(client);
+    EXPECT_EQ(openssl_reason(client.code), SSL_R_RECORD_LAYER_FAILURE) << told(client);
+    EXPECT_EQ(client.message, "record layer failure") << told(client);
+}
+
+// A write -- or a read -- OpenSSL fails with no system error set (SSL_ERROR_SYSCALL, errno 0) is told an error, never a
+// clean end (review X-SEAMS-J): what OpenSSL queued for it, else `qb::io::ssl::error::unspecified_system_error`.
+TEST_F(TlsCloseNotify, AWriteOrAReadThatFailsWithNoSystemErrorIsToldAnErrorNeverACleanEnd) {
+    for (const bool writes : {true, false}) {
+        SCOPED_TRACE(writes ? "a write" : "a read");
+        RawContext context{RawContext::role::server};
+        RawPeer    peer{context, RawContext::role::server};
+        TlsClient  client;
+        ASSERT_NO_FATAL_FAILURE(connect_to(peer, client.transport()));
+        client.start();
+        pump(20ms);
+        ASSERT_NO_FATAL_FAILURE(inject_once::install(client.transport().ssl_handle(), writes));
+        if (writes) {
+            inject_once::fail_write_silently = true;
+            client.publish(LAST);
+        } else {
+            inject_once::fail_read_silently = true;
+            ASSERT_TRUE(peer.write("hello\n"));
+        }
+        ASSERT_TRUE(pump_while_not([&] { return client.disconnected_events == 1u; }, 2000ms)) << "the client was never told";
+        EXPECT_FALSE(writes ? inject_once::fail_write_silently : inject_once::fail_read_silently)
+            << "the case proves nothing: no call met the failure";
+        std::cout << "[  OPENSSL ] " << (writes ? "write" : "read") << " failed with no system error: " << told(client) << '\n';
+        EXPECT_EQ(client.reason, 0) << told(client);
+        EXPECT_TRUE(client.code) << "told a clean end: " << told(client);
+        EXPECT_TRUE(&client.code.category() == &qb::io::ssl::error::get_ssl_category()
+                    || client.code == qb::io::ssl::error::unspecified_system_error)
+            << told(client);
+        EXPECT_FALSE(client.message.empty()) << told(client);
+        EXPECT_NE(client.message, "qb.ssl error") << "a code OpenSSL has no reason for: " << told(client);
+    }
+}
+
+// A TLS failure is told only where a call's own error is: a lingering session whose peer read its reply and close_notify,
+// then cut the stream with its FIN alone, meets that truncation in its linger -- which tells no call's error -- and is
+// told the clean end it told before (review X-SEAMS-J; the pilot's rejection of a transport asked unconditionally).
+TEST_F(TlsCloseNotify, ALingeringSessionWhosePeerCutTheStreamIsToldNoFailure) {
+    RawContext context{RawContext::role::client};
+    RawPeer    peer{context, RawContext::role::client};
+    ASSERT_NO_FATAL_FAILURE(connect_to_server(peer));
+    ASSERT_TRUE(peer.write("cad\n"));
+    const TlsEnd end = peer.read_to_end(2000ms, LAST.size());
+    ASSERT_EQ(end.received, LAST);
+    pump(50ms);
+    ASSERT_EQ(state.destroyed, 0) << "the case proves nothing: the session did not linger";
+    peer.tcp.close(); // the peer's FIN, and no close_notify of its own
+    ASSERT_TRUE(pump_while_not([&] { return state.destroyed == 1; }, 3000ms)) << "the lingering session outlived its peer";
+    EXPECT_EQ(state.disconnected, 1);
+    EXPECT_EQ(state.told_reason, 0);
+    EXPECT_EQ(state.told_error, 0) << "a truncation met in a linger was told: a call's error is told nowhere there";
+}
+
+// A lingering TLS session asked for a write pass with nothing queued -- `ready_to_write()`, a `publish()` with no
+// operand -- is told no second `eos` (review X-SEAMS-J, m1; 3.3.0 told one at every pass of its loop).
+TEST_F(TlsCloseNotify, ALingeringSessionAskedForAWritePassWithNothingQueuedIsToldNoSecondEos) {
+    RawContext context{RawContext::role::client};
+    RawPeer    peer{context, RawContext::role::client};
+    ASSERT_NO_FATAL_FAILURE(connect_to_server(peer));
+    ASSERT_TRUE(peer.write("cad\n"));
+    const TlsEnd end = peer.read_to_end(2000ms, LAST.size());
+    ASSERT_EQ(end.received, LAST);
+    pump(50ms);
+    ASSERT_EQ(state.destroyed, 0) << "the case proves nothing: the session did not linger";
+    ASSERT_EQ(state.eos, 1) << "the delivery's own eos was not told: the case proves nothing";
+    for (const bool empty_publish : {false, true}) {
+        for (auto &[id, session] : server->sessions()) {
+            if (empty_publish)
+                session->publish();
+            else
+                session->ready_to_write();
+        }
+        const auto until = steady::now() + 100ms;
+        while (steady::now() < until) {
+            qb::io::async::run(EVRUN_NOWAIT);
+            std::this_thread::sleep_for(1ms);
+        }
+    }
+    EXPECT_EQ(state.eos, 1) << "a lingering session was told eos at every pass of its loop";
+    EXPECT_EQ(state.destroyed, 0) << "the session stopped lingering";
 }

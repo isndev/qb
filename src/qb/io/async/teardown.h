@@ -370,6 +370,31 @@ end_transport(Transport &transport, bool ended_by_peer, [[maybe_unused]] bool co
     }
 }
 
+/**
+ * @brief The event that tells a connection's end: its reason, and the error of the call that ended it -- the system's,
+ *        or, over TLS, what TLS recorded (Huly QB-1284, review X-SEAMS-J).
+ * @details A TLS transport that recorded a failure -- a handshake that failed, a TLS error, a stream cut without the
+ *          peer's `close_notify` (`ssl::error::stream_truncated`) -- left the thread's error at its marker in the call
+ *          that met it (`ssl::error::failure_marker`), and the io object kept that as the call's own error where it
+ *          keeps one: a read that failed with no reason and its protocol ok, a write the socket refused. There, and
+ *          only there (`tells_failure()`), the event carries the transport's `error_code` and OpenSSL's reason in
+ *          `message`: never for a lingering close or an end a reason made, which tell no call's error. Any other
+ *          transport, and any other error: `with_error()`, as before -- no reason and no error, the peer's clean end.
+ */
+template <typename Transport>
+[[nodiscard]] event::disconnected
+disconnected_of([[maybe_unused]] Transport const &transport, int reason, int system_error) {
+    if constexpr (requires {
+                      { transport.tells_failure(system_error) } -> std::same_as<bool>;
+                      { transport.tls_failure() } -> std::convertible_to<std::error_code>;
+                      { transport.tls_failure_message() } -> std::convertible_to<std::string>;
+                  }) {
+        if (transport.tells_failure(system_error)) [[unlikely]]
+            return {reason, transport.tls_failure(), transport.tls_failure_message()};
+    }
+    return event::disconnected::with_error(reason, system_error);
+}
+
 } // namespace qb::io::async::detail
 
 #endif // QB_IO_ASYNC_TEARDOWN_H

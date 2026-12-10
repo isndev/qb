@@ -1,0 +1,79 @@
+/**
+ * @file qb/io/tcp/ssl/error.h
+ * @brief The errors a TLS connection ends with: its stream cut, and OpenSSL's own.
+ *
+ * A TLS failure is TOLD in `event::disconnected` -- `error_code` and `message` --, never a clean end (Huly QB-1284,
+ * review X-SEAMS-J): a handshake that fails (certificate verification, an alert), a TLS error after it, and a stream
+ * that ended without the peer's `close_notify`. Boost.Asio's precedent, its names kept: `stream_truncated` in a
+ * category of its own (`boost::asio::ssl::error`), OpenSSL's errors in another whose value is OpenSSL's packed error
+ * code. qb-io tells; the protocol above decides: a truncation is an error OpenSSL 3 reports itself unless an
+ * application sets `SSL_OP_IGNORE_UNEXPECTED_EOF` -- what curl and nginx set, tolerating it --, and RFC 9112 section
+ * 9.8 makes a close-delimited HTTP response complete only after a valid closure alert.
+ *
+ * No OpenSSL here, and nothing of qb's configuration: a protocol compares `event.error_code` with
+ * `qb::io::ssl::error::stream_truncated` in a build without TLS too. The two categories are qb-io's own objects (a
+ * category is compared by address).
+ *
+ * @author qb - C++ Actor Framework
+ * @copyright Copyright (c) 2011-2026 qb - isndev (cpp.actor)
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *         http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ * @ingroup SSL
+ */
+
+#ifndef QB_IO_TCP_SSL_ERROR_H_
+#define QB_IO_TCP_SSL_ERROR_H_
+
+#include <system_error>
+#include <type_traits>
+#include <qb/utility/build_macros.h>
+
+namespace qb::io::ssl::error {
+
+/**
+ * @brief The errors of a TLS stream that are not OpenSSL's own (`boost::asio::ssl::error::stream_errors`, its values).
+ * @ingroup SSL
+ */
+enum stream_errors {
+    /// The stream ended without the peer's `close_notify`: a TCP end that cut it, which OpenSSL reports as "unexpected eof
+    /// while reading" (`SSL_R_UNEXPECTED_EOF_WHILE_READING`). The octets before it are whole; whether what they carried
+    /// is complete is the protocol's to decide -- a length it framed, or, for a close-delimited message, an error.
+    stream_truncated = 1,
+    /// OpenSSL reported a system error (`SSL_ERROR_SYSCALL`) with no system error set and nothing on its error queue.
+    unspecified_system_error = 2
+};
+
+/// The thread's last socket error a TLS call leaves when it records the failure it met (`tcp::ssl::socket::tls_failure()`):
+/// `std::errc::protocol_error` -- EPROTO; on Windows the C runtime's 134, a value no Winsock call answers (its codes
+/// begin at 10000) --, never 0 and never one the io layer reads as "try again". Where the io object keeps a call's own
+/// error, this one is told as the transport's failure (`async::detail::disconnected_of`).
+inline constexpr int failure_marker = static_cast<int>(std::errc::protocol_error);
+
+/// The category of `stream_errors`, named "qb.ssl.stream".
+[[nodiscard]] QB_API std::error_category const &get_stream_category() noexcept;
+
+/// OpenSSL's errors: the value is OpenSSL's packed error code (`ERR_get_error()`, as an `int`), the message its reason
+/// ("certificate verify failed"). Named "qb.ssl".
+[[nodiscard]] QB_API std::error_category const &get_ssl_category() noexcept;
+
+/// `std::error_code` from a `stream_errors` value: what `event.error_code == stream_truncated` compares with.
+[[nodiscard]] inline std::error_code
+make_error_code(stream_errors e) noexcept {
+    return {static_cast<int>(e), get_stream_category()};
+}
+
+} // namespace qb::io::ssl::error
+
+template <>
+struct std::is_error_code_enum<qb::io::ssl::error::stream_errors> : std::true_type {};
+
+#endif // QB_IO_TCP_SSL_ERROR_H_

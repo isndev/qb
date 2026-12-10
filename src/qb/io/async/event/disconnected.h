@@ -109,12 +109,12 @@ struct disconnected {
                      * Non-zero positive values often correspond to application-specific or system error codes (errno)
                      * if the disconnection was due to an error detected by the underlying transport or OS. */
 
-    std::error_code error_code{}; /**< Optional system error code providing detailed error information.
-                                   * Set when a system-level error occurs (e.g., from errno or socket errors).
-                                   * Empty (default-constructed) if no system error code is available. */
+    std::error_code error_code{}; /**< The error of the call that ended the connection: a system error (errno, a socket
+                                   * error), or over TLS a failure TLS recorded -- `qb::io::ssl::error::stream_truncated`
+                                   * or OpenSSL's code (`tcp/ssl/error.h`). Empty for a clean end (Huly QB-1284). */
 
-    std::string message{}; /**< Optional human-readable error message providing additional context
-                            * about the disconnection. Empty if no message is available. */
+    std::string message{}; /**< OpenSSL's reason for a TLS failure ("certificate verify failed: ..."), or a context
+                            * the code gave. Empty if no message is available. */
 
     /**
      * @brief Creates a disconnected event with system error information.

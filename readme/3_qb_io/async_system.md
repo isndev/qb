@@ -384,7 +384,10 @@ The read inside `read_all()` is a **blocking** `sys::file::read`, and a size *de
 void on(qb::io::async::event::disconnected &&ev) {
     using R = qb::io::async::event::disconnect_reason;
     switch (static_cast<R>(ev.reason)) {
-        case R::peer_closed:       /* normal */    break;
+        case R::peer_closed: // the peer's end: clean with no error_code; a reset or a TLS failure with one
+            if (ev.error_code)
+                std::cerr << "ended: " << ev.error_code.message() << '\n';
+            break;
         case R::protocol_error:    /* bad frame */ break;
         case R::message_too_large: /* DoS guard */ break;
         case R::handler_error:     /* a handler threw: logged with its what() */ break;

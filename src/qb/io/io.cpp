@@ -58,6 +58,9 @@ generate_random_uuid() {
 // the HPACK tests use the hex helpers, and they must link in a QB_WITH_SSL=OFF
 // build. Everything else in qb::crypto stays behind the guard below.
 #include "crypto_core.cpp"
+// The categories a TLS connection's end is told in (`tcp/ssl/error.h`): with or without TLS, so that a protocol
+// compares with them in every build.
+#include "tcp/ssl/error.cpp"
 
 #ifdef QB_HAS_SSL
 #include "crypto.cpp"
