@@ -448,6 +448,7 @@ struct State {
     int                told_reason      = -99; ///< What the session's end told: its reason...
     int                told_error       = -1;  ///< ...and its error.
     int                eos              = 0;   ///< `event::eos` told to the session.
+    int                recorded         = 0;   ///< What its transport recorded as a TLS failure: `tls_failure().value()`.
 };
 State *g_state = nullptr;
 
@@ -497,6 +498,7 @@ public:
         ++g_state->disconnected;
         g_state->told_reason = event.reason;
         g_state->told_error  = event.error_code.value();
+        g_state->recorded    = this->transport().tls_failure().value();
         if (g_state->clear_in_hook) // what a reconnecting client does with a dead connection's bytes
             this->out().reset();
         if (g_state->queue_in_hook)
@@ -819,12 +821,13 @@ count_write_attempts(SSL *ssl) {
  *        never chained onto it: OpenSSL before 3.5.6 leaks the socket BIO of a chain (`shared/tls_wrapping_bio.h`).
  */
 namespace inject_once {
-int  fail_write          = 0;     ///< The system error the next write fails with, once; 0: none.
-int  fail_read           = 0;     ///< The same for the next read.
-bool refuse_writes       = false; ///< Every write would block, until cleared.
-bool fail_write_silently = false; ///< The next write fails, once, with no system error set (review X-SEAMS-J).
-bool fail_read_silently  = false; ///< The same for the next read.
-bool fail_write_in_tls   = false; ///< The next write fails, once, with an error on OpenSSL's queue: SSL_ERROR_SSL.
+int  fail_write           = 0;     ///< The system error the next write fails with, once; 0: none.
+int  fail_read            = 0;     ///< The same for the next read.
+bool refuse_writes        = false; ///< Every write would block, until cleared.
+bool fail_write_silently  = false; ///< The next write fails, once, with no system error set (review X-SEAMS-J).
+bool fail_read_silently   = false; ///< The same for the next read.
+bool fail_write_in_tls    = false; ///< The next write fails, once, with an error on OpenSSL's queue: SSL_ERROR_SSL.
+bool fail_write_with_sys0 = false; ///< The next write fails, once, a system error of 0 on OpenSSL's queue: SSL_ERROR_SYSCALL.
 
 int
 write(BIO *self, BIO *inner, const char *in, int size) {
@@ -837,6 +840,13 @@ write(BIO *self, BIO *inner, const char *in, int size) {
         return -1;
     }
     if (std::exchange(fail_write_silently, false)) {
+        qb::io::socket::set_last_errno(0);
+        return -1;
+    }
+    if (std::exchange(fail_write_with_sys0, false)) {
+        // What OpenSSL 3.2's record layer queues for a write that failed with no system error set (OpenSSL 4.1,
+        // measured); 3.0 queues nothing there -- raised here, every version reaches the arm that reads it.
+        ERR_raise(ERR_LIB_SYS, 0);
         qb::io::socket::set_last_errno(0);
         return -1;
     }
@@ -968,13 +978,14 @@ protected:
     void
     SetUp() override {
         CleanLoop::SetUp();
-        g_state                          = &state;
-        inject_once::fail_write          = 0;
-        inject_once::fail_read           = 0;
-        inject_once::refuse_writes       = false;
-        inject_once::fail_write_silently = false;
-        inject_once::fail_read_silently  = false;
-        inject_once::fail_write_in_tls   = false;
+        g_state                           = &state;
+        inject_once::fail_write           = 0;
+        inject_once::fail_read            = 0;
+        inject_once::refuse_writes        = false;
+        inject_once::fail_write_silently  = false;
+        inject_once::fail_read_silently   = false;
+        inject_once::fail_write_in_tls    = false;
+        inject_once::fail_write_with_sys0 = false;
         ASSERT_TRUE(qb::io::test::require_ssl_files());
         ASSERT_EQ(listener.listen_v4(0, "127.0.0.1"), qb::io::SocketStatus::Done);
         port = listener.local_endpoint().port();
@@ -3899,10 +3910,13 @@ TEST_F(TlsCloseNotify, AWriteThatFailsWithAnErrorOfOpenSslsOwnIsToldThatError) {
 }
 
 // A write -- or a read -- OpenSSL fails with no system error set (SSL_ERROR_SYSCALL, errno 0) is told an error, never a
-// clean end (review X-SEAMS-J): what OpenSSL queued for it, else `qb::io::ssl::error::unspecified_system_error`.
+// clean end (review X-SEAMS-J): what OpenSSL queued for it, else `qb::io::ssl::error::unspecified_system_error` -- and
+// `unspecified_system_error` too for a system error of 0 on its queue, which OpenSSL 3.2's record layer queues for a
+// write (4.1, measured) and 3.0's does not: the third shape queues it itself, so that every version holds that arm.
 TEST_F(TlsCloseNotify, AWriteOrAReadThatFailsWithNoSystemErrorIsToldAnErrorNeverACleanEnd) {
-    for (const bool writes : {true, false}) {
-        SCOPED_TRACE(writes ? "a write" : "a read");
+    for (const int shape : {0, 1, 2}) {
+        const bool writes = shape != 1;
+        SCOPED_TRACE(shape == 0 ? "a write" : shape == 1 ? "a read" : "a write, a system error of 0 queued");
         RawContext context{RawContext::role::server};
         RawPeer    peer{context, RawContext::role::server};
         TlsClient  client;
@@ -3910,7 +3924,10 @@ TEST_F(TlsCloseNotify, AWriteOrAReadThatFailsWithNoSystemErrorIsToldAnErrorNever
         client.start();
         pump(20ms);
         ASSERT_NO_FATAL_FAILURE(inject_once::install(client.transport().ssl_handle(), writes));
-        if (writes) {
+        if (shape == 2) {
+            inject_once::fail_write_with_sys0 = true;
+            client.publish(LAST);
+        } else if (writes) {
             inject_once::fail_write_silently = true;
             client.publish(LAST);
         } else {
@@ -3918,8 +3935,13 @@ TEST_F(TlsCloseNotify, AWriteOrAReadThatFailsWithNoSystemErrorIsToldAnErrorNever
             ASSERT_TRUE(peer.write("hello\n"));
         }
         ASSERT_TRUE(pump_while_not([&] { return client.disconnected_events == 1u; }, 2000ms)) << "the client was never told";
-        EXPECT_FALSE(writes ? inject_once::fail_write_silently : inject_once::fail_read_silently)
+        EXPECT_FALSE(shape == 2 ? inject_once::fail_write_with_sys0
+                     : writes   ? inject_once::fail_write_silently
+                                : inject_once::fail_read_silently)
             << "the case proves nothing: no call met the failure";
+        if (shape == 2) {
+            EXPECT_EQ(client.code, qb::io::ssl::error::unspecified_system_error) << "a system error of 0 queued: " << told(client);
+        }
         std::cout << "[  OPENSSL ] " << (writes ? "write" : "read") << " failed with no system error: " << told(client) << '\n';
         EXPECT_EQ(client.reason, 0) << told(client);
         EXPECT_TRUE(client.code) << "told a clean end: " << told(client);
@@ -3931,23 +3953,33 @@ TEST_F(TlsCloseNotify, AWriteOrAReadThatFailsWithNoSystemErrorIsToldAnErrorNever
     }
 }
 
-// A TLS failure is told only where a call's own error is: a lingering session whose peer read its reply and close_notify,
-// then cut the stream with its FIN alone, meets that truncation in its linger -- which tells no call's error -- and is
-// told the clean end it told before (review X-SEAMS-J; the pilot's rejection of a transport asked unconditionally).
-TEST_F(TlsCloseNotify, ALingeringSessionWhosePeerCutTheStreamIsToldNoFailure) {
-    RawContext context{RawContext::role::client};
-    RawPeer    peer{context, RawContext::role::client};
-    ASSERT_NO_FATAL_FAILURE(connect_to_server(peer));
-    ASSERT_TRUE(peer.write("cad\n"));
-    const TlsEnd end = peer.read_to_end(2000ms, LAST.size());
-    ASSERT_EQ(end.received, LAST);
-    pump(50ms);
-    ASSERT_EQ(state.destroyed, 0) << "the case proves nothing: the session did not linger";
-    peer.tcp.close(); // the peer's FIN, and no close_notify of its own
-    ASSERT_TRUE(pump_while_not([&] { return state.destroyed == 1; }, 3000ms)) << "the lingering session outlived its peer";
-    EXPECT_EQ(state.disconnected, 1);
-    EXPECT_EQ(state.told_reason, 0);
-    EXPECT_EQ(state.told_error, 0) << "a truncation met in a linger was told: a call's error is told nowhere there";
+// A TLS failure is told only where a call's own error is. A lingering session whose peer read its reply and its
+// close_notify -- nothing left unread, so no reset -- then cut the stream with its FIN alone, or sent a record the
+// session refuses, meets that failure in its linger: its transport RECORDS it (asserted: the case proves something),
+// and the session is told the clean end it told before -- a linger tells no call's error (review X-SEAMS-J; the pilot's
+// rejection of a transport asked unconditionally, mutant 2h). The first form of this case closed the peer with the
+// close_notify unread: a reset, a socket error, nothing recorded -- it held nothing.
+TEST_F(TlsCloseNotify, ALingeringSessionThatMeetsATlsFailureIsToldNoFailure) {
+    for (const PeerEnd how : {PeerEnd::fin, PeerEnd::refused_record}) {
+        SCOPED_TRACE(name(how));
+        state = State{};
+        RawContext context{RawContext::role::client};
+        RawPeer    peer{context, RawContext::role::client};
+        ASSERT_NO_FATAL_FAILURE(connect_to_server(peer));
+        ASSERT_TRUE(peer.write("cad\n"));
+        const TlsEnd end = peer.read_to_end(2000ms); // the reply, the session's close_notify and its FIN: nothing unread
+        ASSERT_EQ(end.received, LAST);
+        ASSERT_TRUE(end.clean()) << "the case proves nothing: the session sent no close_notify -- " << end.text();
+        pump(50ms);
+        ASSERT_EQ(state.destroyed, 0) << "the case proves nothing: the session did not linger";
+        end_the_stream(peer, how);
+        ASSERT_TRUE(pump_while_not([&] { return state.destroyed == 1; }, 3000ms)) << "the lingering session outlived its peer";
+        EXPECT_NE(state.recorded, 0) << "the case proves nothing: the transport recorded no TLS failure in the linger";
+        EXPECT_EQ(state.disconnected, 1);
+        EXPECT_EQ(state.told_reason, 0);
+        EXPECT_EQ(state.told_error, 0) << "a TLS failure met in a linger was told: a call's error is told nowhere there";
+        server.reset();
+    }
 }
 
 // A lingering TLS session asked for a write pass with nothing queued -- `ready_to_write()`, a `publish()` with no
