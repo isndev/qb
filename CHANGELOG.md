@@ -640,9 +640,14 @@ policy.
   `decltype`, 71 by a type's spelling) and 50 enumerations among them, 261 bodies of the headers' templates (148
   class templates, 31 partial specializations, 12 member templates, 70 member classes) of which 232 declare storage,
   all 232 laid out, none differs, no specialization of some modes only, with AppleClang 21 (Release); 148 headers,
-  1026 records of theirs and 232 of 260 bodies with SSL, compression and QUIC off, 1055 and 232 with clang 22 and with
-  clang 22 over libstdc++ -- the floors are 974, 1026 less 5 %, and 220, 232 less 5 %. As many compilers run at once
-  as the modes, never more than the machine's logical cores, and ctest reserves as many slots. Apple clang 21's AST
+  1026 records of theirs and 232 of 260 bodies with SSL, compression and QUIC off, 1055 and 232 with clang 22, clang
+  23 and clang 22 over libstdc++ -- the floors are 974, 1026 less 5 %, and 220, 232 less 5 %. As many compilers run at
+  once as the modes, never more than the machine's logical cores, and ctest reserves as many slots. A name is read past
+  what clang prints around it: clang 23 prints a namespace the TU names `referenced` before its name and every
+  declaration's linkage after it, and read as a name, the first made every qualified name wrong -- the lines to add,
+  and the stubs, so that a stub's specialization not instantiated whole passed (qb's tree under clang 23, one taken out
+  of the header: exit 0 before, named now); a self-test case holds it on every host, through a stand-in that prints the
+  AST so. Apple clang 21's AST
   dumper crashes printing an unsatisfied requirement with a return-type constraint (`tcp::connector`'s
   `finalize_transport_connect`, which qbm-http instantiates; clang 22 and 23 do not): the layouts are then compiled
   without the dump and compared as ever -- a difference fails the run --, and a clean compare ends SKIPPED (exit 77,

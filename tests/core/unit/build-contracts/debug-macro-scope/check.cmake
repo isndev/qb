@@ -358,7 +358,9 @@ else()
         math(EXPR _wording_index "${_wording_index} + 1")
         set(_case "${WORK_DIR}/ignoring-${_wording_index}")
         file(WRITE "${_case}/says-ignored.cmake" [==[
-# A compiler that says it ignored an option, and runs the real one (the first argument after --).
+# A compiler that says it ignored an option, and runs the real one (the first argument after --). `cmake -P` sets no
+# policy, and under CMake 3.x a script without its own floor takes each one's OLD behaviour: the project's, first.
+cmake_minimum_required(VERSION 3.24)
 math(EXPR _last "${CMAKE_ARGC} - 1")
 set(_command "")
 set(_after FALSE)
