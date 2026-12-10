@@ -2616,8 +2616,8 @@ private:
         // No Windows would-block exemption (Huly QB-294): a genuine would-block goes to `dispatched:` on not_recv_error();
         // a read that failed reports its own error (EBADF for a descriptor closed behind the object), a watcher its
         // loop killed what set_killed_error() set, every other path a reason -- a WSAEWOULDBLOCK here is a stale one.
-        if (!_reason)
-            _system_error = qb::io::socket::get_last_errno();
+        if (!_reason || detail::killed_by_its_loop(this->_async_event._revents)) // a kill under a reason: refused all the same
+            _system_error = _reason && _system_error == 0 ? detail::set_killed_error_of(Derived) : qb::io::socket::get_last_errno();
         dispose();
     }
 
