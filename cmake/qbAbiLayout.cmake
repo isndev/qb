@@ -47,6 +47,9 @@
 
 # Script mode: the check of qb_add_debug_macro_build_test (below), every unit the entry lists.
 if(CMAKE_SCRIPT_MODE_FILE AND DEFINED QB_DEBUG_MACRO_UNITS)
+    # `cmake -P` sets no policy: CMake 3.x then takes each one's OLD behaviour (`IN_LIST` is no operator, CMP0057),
+    # CMake 4 has none older than 3.5 -- so a check green on CMake 4 failed on every 3.x runner. The project's floor.
+    cmake_minimum_required(VERSION 3.24)
     # One file's flags, one argument a line (`SHELL:a b` split as a shell would), less every definition of NDEBUG.
     function(_qb_dm_read_flags _file _out)
         if(NOT EXISTS "${_file}")
