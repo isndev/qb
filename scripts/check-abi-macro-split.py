@@ -269,12 +269,13 @@ has its body read as a class's, so a statement under a build-mode conditional in
 refused as a member (a call there is a macro's, which may declare one) and a derived macro
 expanded in it by rule 8 -- each answered by
 `// abi-lint: allow <reason>` on the line it reports. Measured when this reading was
-written (the eighth pass of round 20): in qb's src and tests, the three modules and the
-examples, 13 such heads -- libev's C and the tests, which return `struct ev_loop *` -- and
-no line refused; in review 1284-20-E's third-party corpus, 90 heads (protobuf 54, upb 36)
-and 28 lines refused, all in upb (its `UPB_ASSERT` and `UPB_ASSUME`, derived from
-`NDEBUG`, and two declarations under `#ifndef NDEBUG`, in inline functions that return a
-`struct upb_*` pointer).
+written (the eighth pass of round 20), every header and source read: in qb's src and
+tests, the three modules and the examples, 13 such heads -- libev's C and the tests, which
+return `struct ev_loop *` -- and no line refused; in review 1284-20-E's third-party corpus,
+90 heads (protobuf 54, upb 36) and, all in upb, 3 lines this script refuses over its
+headers (statements under `#ifndef NDEBUG` in inline functions that return a `struct
+upb_*` pointer) -- 28 with its `.inc` files read too, whose `port/def.inc` derives
+`UPB_ASSERT` and `UPB_ASSUME` from `NDEBUG`.
 
 A declaration read as a function's declares ONE thing. One that holds a comma at its top
 level -- outside every group and every template-id -- declares more: `int f(), x;`, `int

@@ -602,33 +602,36 @@ policy.
   clang 21); of the review's 31 920 class heads the seventh pass's script accepted 29 268. Every head that holds a
   class key and that the reading does not place for sure is now read as a class's, its body with the class rules, and
   no evidence of a function is weighed: the 31 920 are refused. Only what no class head holds says it is none
-  (`operator` or a trailing return type's `->` before the key, an `=` behind it). The price is
-  on the visible side, measured first: a function that returns an elaborated type has its body read as a class's, a
-  statement under a build-mode conditional in it, or a derived macro, refused and answered by
-  `// abi-lint: allow <reason>` on that line -- 13 such functions in qb's sources and tests, the three modules and the
-  examples, no line refused; 90 in the review's third-party corpus and 28 lines refused, all in upb (its `UPB_ASSERT`
-  and `UPB_ASSUME`, in inline functions that return a `struct upb_*` pointer). The annotation exempts the findings of
-  the line it stands on and nothing else; a bare marker is an error on any line; every run lists each annotation and
-  whether it exempted a finding, and counts them in its last line; and the closing lines tell a refused line (annotate
-  it) from braces not followed (no `allow` answers it). A line is the compiler's: a header is split at a line feed
-  alone, after `\r\n` and `\r` -- `#ifndef<FF>NDEBUG` was read as `#ifndef` with no name, and a comment's tail behind
-  U+2028 as `#endif` (4 / 8 bytes each). A `#pragma` continued by a backslash is read whole (`#pragma \` / `pack(push,
-  1)`: 8 / 5 bytes). Every line inside an enumeration's braces is its body's -- a value under the conditional inside
-  the value's own braces (`a = int{` / the conditional / `},`), an X-macro in the `#else` of a platform conditional were
-  unread --, and an annotation on an enumeration's keyword's line exempts the enumerators under its conditional, never
-  one under another. A derived macro written last in a class's body with no `;` behind it (`QB_DBG_FIELD` then `};`)
-  was dropped at every commit of the round, for a sure class too: it is read as the `;` would have it. `__OPTIMIZE__`
-  and `__NO_INLINE__`, which GCC and Clang define from the -O level a consumer's CMAKE_BUILD_TYPE gives, are build-mode
+  (`operator` or a trailing return type's `->` before the key, an `=` behind it). The price is on the visible side,
+  measured first: a function that returns an elaborated type has its body read as a class's, a statement under a
+  build-mode conditional in it, or a derived macro, refused and answered by `// abi-lint: allow <reason>` on that line
+  -- 13 such functions in qb's sources and tests, the three modules and the examples (headers and sources read alike),
+  no line refused; 90 in the review's third-party corpus, and 3 lines this script refuses over upb's headers -- 28
+  with upb's `.inc` files read too, whose `port/def.inc` derives `UPB_ASSERT` and `UPB_ASSUME` from NDEBUG --, in
+  inline functions that return a `struct upb_*` pointer. The annotation exempts the findings of the line it stands on
+  and nothing else; a bare marker is an error on any line; every run lists each annotation and whether it exempted a
+  finding, and counts them in its last line; and the closing lines tell a refused line (annotate it) from braces not
+  followed (no `allow` answers it). A line is the compiler's: a header is split at a line feed alone, after `\r\n` and
+  `\r` -- `#ifndef<FF>NDEBUG` was read as `#ifndef` with no name, and a comment's tail behind U+2028 as `#endif` (4 /
+  8 bytes each). A `#pragma` continued by a backslash is read whole (`#pragma \` / `pack(push, 1)`: 8 / 5 bytes).
+  Every line inside an enumeration's braces is its body's -- a value under the conditional inside the value's own
+  braces (`a = int{` / the conditional / `},`), an X-macro in the `#else` of a platform conditional were unread --,
+  and an annotation on an enumeration's keyword's line exempts the enumerators under its conditional, never one under
+  another. A derived macro written last in a class's body with no `;` behind it (`QB_DBG_FIELD` then `};`) was dropped
+  at every commit of the round, for a sure class too: it is read as the `;` would have it. `__OPTIMIZE__` and
+  `__NO_INLINE__`, which GCC and Clang define from the -O level a consumer's CMAKE_BUILD_TYPE gives, are build-mode
   macros (`#ifndef __OPTIMIZE__` / a member: 8 bytes at -O0, 4 at -O2); qb's headers, the modules' and the examples'
-  hold none under them. `__OPTIMIZE_SIZE__` is listed, not read: libev's fallback in qb's ev.h derives EV_FEATURES from
-  it under `#ifndef EV_FEATURES`, which the generated ev_config.h always defines first, and read as one it refuses 68
-  lines of qb's src that no build compiles so. The control copies the tree's content, a symbolic link followed (it
-  wrote its first plant into a tree given through a link), and its last line says its own time -- under fifteen minutes
-  on the round's host, at least a tenth less than the same bytes take without the rewrites for speed. And time: this
-  pass's eight growth shapes grow as the repeats do, but the two of an enumeration across n conditionals, as the
-  square (as at e4ab6114: the head's listed shape); the script reads qb's src in about three quarters of the time the
-  same reading took -- a run of blanks fed to the reader as one, the text between comments and literals copied whole,
-  every brace of the trees and of the corpus read as before --, and the control's time with it.
+  hold none under them (in the corpus, fmt's base.h has one line refused anew: a pragma macro's call with no `;` under
+  `!defined(__OPTIMIZE__)`, read with the alias behind it). `__OPTIMIZE_SIZE__` is listed, not read: libev's fallback
+  in qb's ev.h derives EV_FEATURES from it under `#ifndef EV_FEATURES`, which the generated ev_config.h always defines
+  first, and read as one it refuses 68 lines of qb's src that no build compiles so. The control copies the tree's
+  content, a symbolic link followed (it wrote its first plant into a tree given through a link), and its last line
+  says its own time -- under fifteen minutes on the round's host, at least a tenth less than the same bytes take
+  without the rewrites for speed. And time: this pass's eight growth shapes grow as the repeats do, but the two of an
+  enumeration across n conditionals, as the square (as at e4ab6114: the head's listed shape); the script reads qb's
+  src in about three quarters of the time the same reading took -- a run of blanks fed to the reader as one, the text
+  between comments and literals copied whole, every brace of the trees and of the corpus read as before --, and the
+  control's time with it.
   What is still read wrongly is, each way, in the script's head, with a form of the control for each sentence of it:
   misses where a macro from outside the scanned roots spells a declarator, a type or a specifier and the text reads as
   a function's declaration (`Event (DEP_UNUSED *next);`, `Flags DEP_FIELD(mask);`, `int *DEP_NONNULL (p);`, `void
