@@ -1177,6 +1177,30 @@ policy.
 
 ### Fixed
 
+- **A failure met with no failing call is told an error of qb's own, set where it is met (Huly QB-1284, review
+  X-SEAMS-L, m1).** The connect's error travelled in the thread's last error, a slot every call of the thread writes,
+  and four failures made no call of their own: a TLS setup refused before any handshake (a client `ssl::Context` that is
+  not ok, where the socket fails closed; OpenSSL refusing the session object or a pending setting) returned -1 with the
+  thread's error as it was, the socket left open where `socket.h` said closed; a STARTTLS negotiation that answered
+  `fail`; and the TLS socket's public calls with no session, no address to try or a family it does not connect. Measured
+  by the review on macOS: a blocking connect told 0, or an earlier ECONNRESET; the connector EOPNOTSUPP on AF_UNIX (what
+  `TCP_NODELAY` left), ECONNABORTED on TCP; a negotiation the peer declined ETIMEDOUT (on macOS a `nanosleep()` that
+  succeeds leaves it), EPIPE, or another connection's ECONNRESET. Now: `qb::io::ssl::error::setup_failed` (appended, 5:
+  1 to 4 keep their numbers) is recorded where a setup is refused -- OpenSSL's reason when it queued one, in "qb.ssl" as
+  a handshake's is --, the socket is ended as a failed handshake ends it (shut down, its descriptor kept; `socket.h` now
+  says so) and THEN the thread's error is the TLS marker, so a teardown's answer (Windows' `shutdown()`) is never what
+  the caller reads; `tls_failure_message()` names the context's own `error()` where the socket holds it, or that
+  `Context::error()` holds it. Every -1 of the TLS socket's public calls leaves an error of its own: ENOTCONN with no
+  TLS session (`handshake_status()`, `connected()`, `read()`, `write()`), EADDRNOTAVAIL with no address to try (an empty
+  list; a name that resolved to none, where a non-blocking connect told nothing of its own), ENOMEM when the endpoints'
+  list cannot be built. A STARTTLS negotiator makes its own calls: the connector clears the thread's error before each
+  `advance()`, and a `fail` is told what the negotiator's own failing call left, else -- a refusal by decision --
+  ECONNABORTED (the concept's contract says so). Every site that reads the thread's error now reads it right after a
+  call that documents its error. Witnessed in `qb-io-test-system-tls-close-notify`, red before on OpenSSL 4.1.0 and
+  3.5.9: `ATlsSetupTheContextRefusesIsToldItsOwnError`, `ATlsSetupASettingRefusesIsRecordedWithItsReason`,
+  `EveryFailureOfTheTlsSocketWithNoFailingCallTellsAValueOfItsOwn`,
+  `AStarttlsNegotiationThatFailsIsToldItsOwnCallsErrorElseARefusal`.
+
 - **A named connect awaiter awaited twice hands nothing the second time (Huly QB-1284, review X-SEAMS-L, d6).**
   `connect_awaiter`, `connect_with_socket_awaiter` and `starttls_connect_awaiter` returned `std::move()` of their result
   on every `await_resume()`: awaited again after a connect that succeeded, the awaiter answered ready and handed back an

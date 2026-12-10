@@ -61,7 +61,12 @@ enum class error : int {
     unexpected_result = 3,
     /// The peer ended the stream properly -- its `close_notify`, or its FIN where the application set
     /// `SSL_OP_IGNORE_UNEXPECTED_EOF` -- before the handshake completed: never a clean end. The message says which.
-    handshake_not_completed = 4
+    handshake_not_completed = 4,
+    /// The TLS setup was refused before any handshake (since 3.4, review X-SEAMS-L): the socket's `ssl::Context` is not
+    /// usable -- a configuration step failed, and the socket fails closed --, or OpenSSL refused the session object or a
+    /// pending setting with no reason queued (one queued is the record itself, in "qb.ssl"). The message says which.
+    /// Appended: 1 to 4 keep their numbers.
+    setup_failed = 5
 };
 
 /// The thread's last socket error a TLS call leaves when it records the failure it met (`tcp::ssl::socket::tls_failure()`):

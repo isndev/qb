@@ -5146,3 +5146,312 @@ TEST_F(TlsCloseNotify, EveryConnectEntryClearsTheRecordOfAnEarlierConnection) {
         kept.close();
     }
 }
+
+// Review X-SEAMS-L, m1 (the pilot's L1): a failure met with no failing call is told an error of qb's own, set where it
+// is met -- never the error an earlier call of the thread left, another connection's, a sleep's.
+namespace tls_close_notify_l1_test {
+
+/// A client context that is not ok: trust() of a CA file that does not exist -- the socket fails closed.
+qb::io::ssl::Context
+a_context_that_is_not_ok() {
+    auto context = qb::io::ssl::Context::client();
+    context.trust("/nonexistent/qb-l1-no-such-ca.pem");
+    return context;
+}
+
+/// A negotiator that agrees the upgrade before a byte is exchanged: the STARTTLS connect reaches the TLS setup at once.
+struct upgrading_negotiator {
+    static constexpr bool enabled = true;
+    qb::io::async::tcp::starttls_action
+    advance(qb::io::tcp::socket &, int) {
+        return qb::io::async::tcp::starttls_action::upgrade;
+    }
+};
+
+/// What a negotiator's own failing call left, seen by the negotiator itself right after the call.
+inline int g_left_by_its_call = -1;
+
+/// A negotiator that reads its peer's verdict: a would-block waits, anything else -- a reset, the peer's end of
+/// stream -- fails, leaving the read's error (none for an end of stream: `tcp::socket::read()` clears it).
+struct reading_negotiator {
+    static constexpr bool enabled = true;
+    qb::io::async::tcp::starttls_action
+    advance(qb::io::tcp::socket &s, int) {
+        char      verdict = 0;
+        const int n       = s.read(&verdict, 1);
+        if (n < 0 && qb::io::socket::not_recv_error(qb::io::socket::get_last_errno()))
+            return qb::io::async::tcp::starttls_action::want_read;
+        g_left_by_its_call = qb::io::socket::get_last_errno();
+        return qb::io::async::tcp::starttls_action::fail;
+    }
+};
+
+/// A negotiator that writes on a sending direction it shut itself: its write fails (EPIPE on POSIX).
+struct shut_writer_negotiator {
+    static constexpr bool enabled = true;
+    qb::io::async::tcp::starttls_action
+    advance(qb::io::tcp::socket &s, int) {
+        static_cast<void>(::shutdown(s.native_handle(), QB_SD_SEND));
+        const int n        = s.write("STLS", 4);
+        g_left_by_its_call = qb::io::socket::get_last_errno();
+        return n > 0 ? qb::io::async::tcp::starttls_action::want_write : qb::io::async::tcp::starttls_action::fail;
+    }
+};
+
+/// A negotiator that gives up on a would-block: its read found nothing yet, and it decides to fail.
+struct impatient_negotiator {
+    static constexpr bool enabled = true;
+    qb::io::async::tcp::starttls_action
+    advance(qb::io::tcp::socket &s, int) {
+        char octet = 0;
+        static_cast<void>(s.read(&octet, 1));
+        g_left_by_its_call = qb::io::socket::get_last_errno();
+        return qb::io::async::tcp::starttls_action::fail;
+    }
+};
+
+} // namespace tls_close_notify_l1_test
+
+// The TLS setup refused before any handshake -- a client context that is not ok -- under a blocking connect, the
+// connector (two TCP addresses; AF_UNIX) and a STARTTLS upgrade: -1 and the marker, never the error the thread held
+// before; the record `ssl::error::setup_failed`, its message naming the context's reason where the socket holds it.
+TEST_F(TlsCloseNotify, ATlsSetupTheContextRefusesIsToldItsOwnError) {
+    namespace t        = tls_close_notify_l1_test;
+    const auto context = t::a_context_that_is_not_ok();
+    ASSERT_FALSE(context.ok()) << "the case proves nothing: the context is ok";
+    ASSERT_EQ(listener.set_nonblocking(true), 0);
+    for (const int before : {0, ECONNRESET, ETIMEDOUT}) {
+        SCOPED_TRACE("the thread's error before: " + spelled(before));
+        qb::io::tcp::ssl::socket client{context};
+        qb::io::socket::set_last_errno(before);
+        const int ret   = client.connect(qb::io::endpoint{"127.0.0.1", port}, "localhost");
+        const int error = qb::io::socket::get_last_errno();
+        EXPECT_EQ(ret, -1);
+        EXPECT_EQ(error, qb::io::ssl::failure_marker) << spelled(error);
+        EXPECT_EQ(client.tls_failure(), qb::io::ssl::error::setup_failed) << recorded(client);
+        EXPECT_NE(client.tls_failure_message().find(context.error()), std::string::npos) << recorded(client);
+        EXPECT_TRUE(client.is_open()) << "left as a failed handshake leaves it: shut down, its descriptor kept";
+        client.close();
+        qb::io::tcp::socket raw;
+        while (listener.accept(raw) == qb::io::SocketStatus::Done)
+            raw.close();
+    }
+    {
+        Completion completion;
+        qb::io::socket::set_last_errno(ECONNRESET);
+        qb::io::async::tcp::connect(qb::io::tcp::ssl::socket{context},
+                                    std::vector<qb::io::endpoint>{qb::io::endpoint{"127.0.0.1", port}, qb::io::endpoint{"127.0.0.1", port}},
+                                    std::string("localhost"), complete_into(completion), 3s, true);
+        ASSERT_TRUE(pump_while_not([&] { return completion.called; }, 5000ms)) << "the connector never completed";
+        EXPECT_EQ(completion.error, qb::io::ssl::failure_marker) << completion.text();
+        EXPECT_EQ(completion.failure, qb::io::ssl::error::setup_failed) << completion.text();
+        EXPECT_FALSE(completion.message.empty()) << completion.text();
+        std::cout << "[  SETUP   ] the connector, TCP: " << completion.text() << '\n';
+    }
+#if !defined(_WIN32)
+    {
+        const std::string unix_path = "/tmp/qb-l1-ctx-" + std::to_string(::getpid()) + ".sock";
+        std::error_code   ignored;
+        std::filesystem::remove(unix_path, ignored);
+        qb::io::tcp::listener unix_listener;
+        ASSERT_EQ(unix_listener.listen_un(unix_path), qb::io::SocketStatus::Done);
+        for (const int before : {0, ECONNRESET}) {
+            Completion completion;
+            qb::io::socket::set_last_errno(before);
+            qb::io::async::tcp::connect(qb::io::tcp::ssl::socket{context},
+                                        std::vector<qb::io::endpoint>{qb::io::endpoint().as_un(unix_path.c_str())}, std::string("localhost"),
+                                        complete_into(completion), 3s, true);
+            ASSERT_TRUE(pump_while_not([&] { return completion.called; }, 5000ms)) << "the connector never completed";
+            EXPECT_EQ(completion.error, qb::io::ssl::failure_marker) << "AF_UNIX, before " << spelled(before) << ": " << completion.text();
+            EXPECT_EQ(completion.failure, qb::io::ssl::error::setup_failed) << completion.text();
+        }
+        unix_listener.close();
+        std::filesystem::remove(unix_path, ignored);
+    }
+#endif
+    for (const int before : {0, ECONNRESET}) {
+        Completion completion;
+        qb::io::async::tcp::starttls_connect<qb::io::tcp::ssl::socket, t::upgrading_negotiator>(
+            qb::io::tcp::ssl::socket{context}, qb::io::uri{"tcp://127.0.0.1:" + std::to_string(port)}, complete_into(completion), 3s);
+        qb::io::socket::set_last_errno(before);
+        ASSERT_TRUE(pump_while_not([&] { return completion.called; }, 5000ms)) << "the connector never completed";
+        EXPECT_EQ(completion.error, qb::io::ssl::failure_marker) << "STARTTLS upgrade, before " << spelled(before) << ": " << completion.text();
+        EXPECT_EQ(completion.failure, qb::io::ssl::error::setup_failed) << completion.text();
+        qb::io::tcp::socket raw;
+        while (listener.accept(raw) == qb::io::SocketStatus::Done)
+            raw.close();
+    }
+}
+
+// A setting OpenSSL refuses at the setup: an SNI name past its bound is OpenSSL's reason, recorded in "qb.ssl" as a
+// handshake's is; an ALPN list qb cannot encode queues none: `ssl::error::setup_failed`, the message naming the setting.
+TEST_F(TlsCloseNotify, ATlsSetupASettingRefusesIsRecordedWithItsReason) {
+    ASSERT_EQ(listener.set_nonblocking(true), 0); // the backlog is drained below, then nothing waits
+    {
+        qb::io::tcp::ssl::socket client;
+        client.set_insecure();
+        qb::io::socket::set_last_errno(ECONNRESET);
+        const int ret   = client.connect(qb::io::endpoint{"127.0.0.1", port}, std::string(300, 'a'));
+        const int error = qb::io::socket::get_last_errno();
+        EXPECT_EQ(ret, -1);
+        EXPECT_EQ(error, qb::io::ssl::failure_marker) << spelled(error);
+        EXPECT_EQ(&client.tls_failure().category(), &qb::io::ssl::openssl_category()) << recorded(client);
+        std::cout << "[  SETUP   ] an SNI name of 300 octets: " << recorded(client) << '\n';
+        client.close();
+    }
+    {
+        qb::io::tcp::ssl::socket client;
+        client.set_insecure();
+        ASSERT_TRUE(client.set_alpn_protocols({std::string(300, 'p')})) << "the setting is applied at the setup";
+        const int ret   = client.connect(qb::io::endpoint{"127.0.0.1", port}, "localhost");
+        const int error = qb::io::socket::get_last_errno();
+        EXPECT_EQ(ret, -1);
+        EXPECT_EQ(error, qb::io::ssl::failure_marker) << spelled(error);
+        EXPECT_EQ(client.tls_failure(), qb::io::ssl::error::setup_failed) << recorded(client);
+        EXPECT_NE(client.tls_failure_message().find("pending setting"), std::string::npos) << recorded(client);
+        client.close();
+    }
+    qb::io::tcp::socket raw;
+    while (listener.accept(raw) == qb::io::SocketStatus::Done)
+        raw.close();
+}
+
+// Every -1 of the TLS socket's public calls with no failing call of its own tells a value of qb's, never what the thread
+// held: no TLS session (ENOTCONN), no address to try (EADDRNOTAVAIL) -- an empty list, a name that resolved to none.
+TEST_F(TlsCloseNotify, EveryFailureOfTheTlsSocketWithNoFailingCallTellsAValueOfItsOwn) {
+    char octet = 0;
+    struct row {
+        char const                                            *what;
+        std::function<int(qb::io::tcp::ssl::socket &, char &)> call;
+        int                                                    told;
+    };
+    const row rows[] = {
+        {"handshake_status(), no session", [](qb::io::tcp::ssl::socket &s, char &) { return s.handshake_status(); }, ENOTCONN},
+        {"connected(), no session", [](qb::io::tcp::ssl::socket &s, char &) { return s.connected(); }, ENOTCONN},
+        {"read(), no session", [](qb::io::tcp::ssl::socket &s, char &o) { return s.read(&o, 1); }, ENOTCONN},
+        {"write(), no session", [](qb::io::tcp::ssl::socket &s, char &o) { return s.write(&o, 1); }, ENOTCONN},
+        {"connect(no endpoint)", [](qb::io::tcp::ssl::socket &s, char &) { return s.connect(std::vector<qb::io::endpoint>{}, "h"); },
+         EADDRNOTAVAIL},
+        {"connect(no endpoint, deadline)",
+         [](qb::io::tcp::ssl::socket &s, char &) { return s.connect(std::vector<qb::io::endpoint>{}, "h", 1s); }, EADDRNOTAVAIL},
+        {"connect(uri, an empty host)", [](qb::io::tcp::ssl::socket &s, char &) { return s.connect(qb::io::uri{"tcp://:443"}); },
+         EADDRNOTAVAIL},
+        {"connect(uri, an empty host, deadline)", [](qb::io::tcp::ssl::socket &s, char &) { return s.connect(qb::io::uri{"tcp://:443"}, 1s); },
+         EADDRNOTAVAIL},
+        {"n_connect(uri, an empty host)", [](qb::io::tcp::ssl::socket &s, char &) { return s.n_connect(qb::io::uri{"tcp://:443"}); },
+         EADDRNOTAVAIL},
+    };
+    for (auto const &[what, call, told] : rows) {
+        for (const int before : {0, ECONNRESET}) {
+            qb::io::tcp::ssl::socket fresh;
+            qb::io::socket::set_last_errno(before);
+            const int ret   = call(fresh, octet);
+            const int error = qb::io::socket::get_last_errno();
+            EXPECT_EQ(ret, -1) << what;
+            EXPECT_EQ(error, told) << what << ", the thread's error before " << spelled(before) << ": told " << spelled(error);
+        }
+    }
+}
+
+// A STARTTLS negotiation that answers `fail` is told its own failing call's error, else -- a refusal by decision --
+// ECONNABORTED (the pilot's rule on L1.6): the connector clears the thread's error before each step, so what an earlier
+// call left -- ETIMEDOUT, EPIPE, another connection's read of a reset, a sleep -- is never read.
+TEST_F(TlsCloseNotify, AStarttlsNegotiationThatFailsIsToldItsOwnCallsErrorElseARefusal) {
+    namespace t = tls_close_notify_l1_test;
+    ASSERT_EQ(listener.set_nonblocking(true), 0);
+    const qb::io::uri remote{"tcp://127.0.0.1:" + std::to_string(port)};
+    enum class plant { none, timedout, pipe, another_connections_reset, a_sleep };
+    for (const plant planted : {plant::none, plant::timedout, plant::pipe, plant::another_connections_reset, plant::a_sleep}) {
+        SCOPED_TRACE("a decision to fail, after " + std::to_string(static_cast<int>(planted)));
+        Completion completion;
+        qb::io::async::tcp::starttls_connect<qb::io::tcp::ssl::socket, declining_negotiator>(remote, complete_into(completion), 3s, false);
+        std::this_thread::sleep_for(20ms);
+        qb::io::tcp::socket its_peer, other, others_peer;
+        ASSERT_EQ(listener.accept(its_peer), qb::io::SocketStatus::Done);
+        int left = 0;
+        switch (planted) {
+            case plant::none:
+                break;
+            case plant::timedout:
+                left = ETIMEDOUT;
+                break;
+            case plant::pipe:
+                left = EPIPE;
+                break;
+            case plant::another_connections_reset: {
+                ASSERT_EQ(other.connect_v4("127.0.0.1", port), qb::io::SocketStatus::Done);
+                std::this_thread::sleep_for(20ms);
+                ASSERT_EQ(listener.accept(others_peer), qb::io::SocketStatus::Done);
+                reset_connection(others_peer);
+                std::this_thread::sleep_for(20ms);
+                char octet = 0;
+                ASSERT_EQ(other.read(&octet, 1), -1);
+                left = qb::io::socket::get_last_errno();
+                ASSERT_EQ(left, ECONNRESET) << "the plant: another connection's read of a reset";
+                break;
+            }
+            case plant::a_sleep:
+                std::this_thread::sleep_for(2ms); // macOS: a nanosleep() that succeeds leaves ETIMEDOUT
+                left = qb::io::socket::get_last_errno();
+                break;
+        }
+        if (planted == plant::timedout || planted == plant::pipe)
+            qb::io::socket::set_last_errno(left);
+        ASSERT_TRUE(pump_while_not([&] { return completion.called; }, 3000ms)) << "the connector never completed";
+        EXPECT_EQ(completion.error, ECONNABORTED)
+            << "a refusal by decision, the thread having held " << spelled(left) << ": " << completion.text();
+        EXPECT_FALSE(completion.open);
+        other.close();
+        its_peer.close();
+    }
+    struct own_call {
+        char const                                *what;
+        std::function<void(Completion &)>          connect;
+        std::function<void(qb::io::tcp::socket &)> peer;
+        int                                        expected; ///< what the connect is told; -1: what the negotiator's call left
+    };
+    const own_call rows[] = {
+        {"its read reset by the peer",
+         [&](Completion &c) {
+             qb::io::async::tcp::starttls_connect<qb::io::tcp::ssl::socket, t::reading_negotiator>(remote, complete_into(c), 3s, false);
+         },
+         [](qb::io::tcp::socket &peer) { reset_connection(peer); }, ECONNRESET},
+        {"the peer's end of stream inside the negotiation",
+         [&](Completion &c) {
+             qb::io::async::tcp::starttls_connect<qb::io::tcp::ssl::socket, t::reading_negotiator>(remote, complete_into(c), 3s, false);
+         },
+         [](qb::io::tcp::socket &peer) { static_cast<void>(::shutdown(peer.native_handle(), QB_SD_SEND)); }, ECONNABORTED},
+        {"its write on a direction it shut",
+         [&](Completion &c) {
+             qb::io::async::tcp::starttls_connect<qb::io::tcp::ssl::socket, t::shut_writer_negotiator>(remote, complete_into(c), 3s, false);
+         },
+         [](qb::io::tcp::socket &) {}, -1},
+        {"a would-block it gives up on",
+         [&](Completion &c) {
+             qb::io::async::tcp::starttls_connect<qb::io::tcp::ssl::socket, t::impatient_negotiator>(remote, complete_into(c), 3s, false);
+         },
+         [](qb::io::tcp::socket &) {}, ECONNABORTED},
+    };
+    for (auto const &r : rows) {
+        SCOPED_TRACE(r.what);
+        t::g_left_by_its_call = -1;
+        Completion completion;
+        r.connect(completion);
+        std::this_thread::sleep_for(20ms);
+        qb::io::tcp::socket its_peer;
+        ASSERT_EQ(listener.accept(its_peer), qb::io::SocketStatus::Done);
+        r.peer(its_peer);
+        ASSERT_TRUE(pump_while_not([&] { return completion.called; }, 3000ms)) << "the connector never completed";
+        const int expected = r.expected == -1 ? t::g_left_by_its_call : r.expected;
+        std::cout << "[STARTTLS  ] " << r.what << ": its call left " << spelled(t::g_left_by_its_call) << "; told " << completion.text()
+                  << '\n';
+        EXPECT_EQ(completion.error, expected) << completion.text();
+        if (r.expected == -1) {
+            EXPECT_NE(expected, 0) << "the case proves nothing: the negotiator's write did not fail";
+#if !defined(_WIN32)
+            EXPECT_EQ(expected, EPIPE) << spelled(expected);
+#endif
+        }
+        its_peer.close();
+    }
+}

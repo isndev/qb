@@ -96,7 +96,7 @@ grep -rn "set_insecure" your_service/ qbm/
 
 Adopting an externally-created `SSL` handle via `init(SSL*)` transfers ownership but does not freeze its verification policy. On a fresh qb socket, the later client setup still applies qb's secure default: `SSL_VERIFY_PEER` plus hostname verification. qb passes a null callback while setting that mode; by the OpenSSL `SSL_set_verify` contract, this retains any callback already installed on the handle. A socket already bound to a qb `Context` keeps that context's policy.
 
-<!-- src: qb/src/qb/io/tcp/ssl/socket.cpp:678-692 (adoption), :751-769 (policy branches), :1019-1023 (connect-time application), :599-602 (null callback) -->
+<!-- src: qb/src/qb/io/tcp/ssl/socket.cpp:678-692 (adoption), :751-769 (policy branches), :1016-1020 (connect-time application), :599-602 (null callback) -->
 
 ### Server contexts
 
@@ -108,7 +108,7 @@ Server-side TLS is built explicitly. `qb::io::ssl::create_server_context(method,
 
 Since 3.4 a TLS connection's end is told with the error of the call that failed — never as the clean end it was not, never with a teardown call's error (see the SSL transport page). A server sees it first, at the ends a public TLS port meets every day, each told reason 0 and no error by 3.3.0: plain HTTP sent to the TLS port, `error_code` in "qb.ssl" ("http request"); a connect and a FIN with no octet — a load balancer's health check — and a client that leaves without `close_notify`, `qb::io::ssl::error::stream_truncated`; a client that resets, ECONNRESET; a client that ends the handshake with its `close_notify`, `handshake_not_completed`. Log them at the level that suits the port: a server has nothing to recover from a truncation — its peer left. Compare `error_code` with the named values, never its text: an alert's text differs by OpenSSL version. A client that connects through the async connector reads why a connect failed in the never-open socket its callback is handed (`tls_failure()`), or in its awaiter's `error()`; the thread's last error there is the connect's own.
 
-<!-- src: qb/src/qb/io/tcp/ssl/error.h:51-65 (error), qb/src/qb/io/tcp/ssl/socket.cpp:1753-1766 (handshake_failed_), qb/src/qb/io/async/tcp/connector.h:257 (deliver_failed), :1164 (error) -->
+<!-- src: qb/src/qb/io/tcp/ssl/error.h:51-70 (error), qb/src/qb/io/tcp/ssl/socket.cpp:1750-1763 (handshake_failed_), qb/src/qb/io/async/tcp/connector.h:264 (deliver_failed), :1175 (error) -->
 
 These functions take `std::filesystem::path` arguments (certificate, key, CA file, CA directory, DH parameters, client certificate). Each filesystem path is resolved through `qb::io::sys::resolve_resource()`: an absolute path is used unchanged, while a relative path is looked up first against the current working directory and then against the running executable's own directory. A binary shipped with its certificates next to it therefore finds them from any working directory, while an absolute deploy path is honoured verbatim. (URL/URI and wire paths are unaffected — those remain `std::string`.)
 
