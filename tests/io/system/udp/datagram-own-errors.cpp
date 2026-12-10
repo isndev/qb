@@ -8547,30 +8547,70 @@ TEST(UdpDatagramOwnErrors, AClientConnectedToAnAfUnixServerThatExitedEnds) {
 #endif
 
 #if defined(__linux__) && defined(QB_ENABLE_UDS) && QB__HAS_UDS
-// A socket pair's other end that took a name AFTER the object adopted its socket -- bound to a path -- is still its
+// A socket pair's other end that took a name AFTER the object adopted its socket -- bound to a path here -- is still its
 // peer: the object answers what it read from that end by that name, and once the end is gone the lookup of the name
 // answers ECONNREFUSED, which disconnects nothing: each answer was dropped for ever, the object never told (review
-// X-SEAMS-F, m2). The socket's own peer (getpeername()) is that name: the object ends at its first answer.
+// X-SEAMS-F, m2). The object's socket was adopted connected to a peer with no name (`udp::socket` keeps it, unnamed),
+// and its own peer (getpeername()) is that name now: the object ends at its first answer. The eighth pass's first case
+// bound the name BEFORE the adoption -- a named peer, sent to through the association -- and reached none of this:
+// its two mutants were MISSED on every CI row.
 TEST(UdpDatagramOwnErrors, AnObjectWhoseSocketPairPeerTookANameEndsWhenThatPeerIsGone) {
     const unix_path other_path{"pair-named"};
     int             pair[2] = {-1, -1};
     ASSERT_EQ(::socketpair(AF_UNIX, SOCK_DGRAM, 0, pair), 0) << "errno " << errno;
     qb::io::socket generic(pair[0]);
-    const auto     name = other_path.endpoint();
-    ASSERT_EQ(::bind(pair[1], &name.sa_, name.len()), 0) << "errno " << errno; // the name, taken after the adoption below
     qb::io::async::init();
     const clears_the_listener when_the_case_ends;
     {
         Client client;
-        client.transport() = qb::io::udp::socket(std::move(generic));
+        client.transport() = qb::io::udp::socket(std::move(generic)); // adopted: its peer has no name yet
+        const auto name    = other_path.endpoint();
+        ASSERT_EQ(::bind(pair[1], &name.sa_, name.len()), 0) << "errno " << errno; // the name, taken after the adoption
         client.start();
         ASSERT_EQ(::send(pair[1], "ask", 3, 0), 3) << "errno " << errno;
         ASSERT_TRUE(pump_until([&] { return !client.received.empty() || client.disconnected_events > 0; }));
+        ASSERT_EQ(client.getSource().af(), AF_UNIX);
+        ASSERT_GT(client.getSource().len(), offsetof(sockaddr_un, sun_path)) << "the other end's name was not read";
         client << std::string_view("ans"); // named: to the source of what it read
         EXPECT_TRUE(pump_until([&] { return client.pendingWrite() == 0u || client.disconnected_events > 0; }));
         char answer[8] = {};
         ASSERT_EQ(::recv(pair[1], answer, sizeof(answer), MSG_DONTWAIT), 3) << "the answer did not reach the other end";
         ASSERT_EQ(::close(pair[1]), 0) << "errno " << errno; // the other end is gone, its path left
+        client << std::string_view("again");
+        EXPECT_TRUE(pump_until([&] { return client.disconnected_events > 0; }))
+            << "the object was never told its peer is gone, dropped " << client.dropped_writes();
+        EXPECT_EQ(client.disconnected_events, 1u);
+        EXPECT_EQ(client.system_error(), ECONNREFUSED);
+        EXPECT_EQ(client.dropped_writes(), 0u);
+    }
+}
+
+// The same peer named by Linux itself: a socket pair's other end that passes credentials (SO_PASSCRED) is bound to an
+// abstract name at its first send -- an autobind --, which the object reads as the source and answers by. Once that
+// end is gone, the name has no socket: ECONNREFUSED, disconnecting nothing -- each answer dropped for ever, the object
+// never told (review X-SEAMS-F, m2). It ends at its first answer.
+TEST(UdpDatagramOwnErrors, AnObjectWhoseSocketPairPeerWasAutoboundEndsWhenThatPeerIsGone) {
+    int pair[2] = {-1, -1};
+    ASSERT_EQ(::socketpair(AF_UNIX, SOCK_DGRAM, 0, pair), 0) << "errno " << errno;
+    const int passes = 1;
+    ASSERT_EQ(::setsockopt(pair[1], SOL_SOCKET, SO_PASSCRED, &passes, sizeof(passes)), 0) << "errno " << errno;
+    qb::io::socket generic(pair[0]);
+    qb::io::async::init();
+    const clears_the_listener when_the_case_ends;
+    {
+        Client client;
+        client.transport() = qb::io::udp::socket(std::move(generic)); // adopted: its peer has no name
+        client.start();
+        ASSERT_EQ(::send(pair[1], "ask", 3, 0), 3) << "errno " << errno; // autobinds the other end
+        ASSERT_TRUE(pump_until([&] { return !client.received.empty() || client.disconnected_events > 0; }));
+        ASSERT_EQ(client.getSource().af(), AF_UNIX);
+        ASSERT_GT(client.getSource().len(), offsetof(sockaddr_un, sun_path) + 1u) << "the other end was not autobound";
+        ASSERT_EQ(client.getSource().un_.sun_path[0], '\0') << "the autobound name is not an abstract one";
+        client << std::string_view("ans"); // named: to the abstract name it read
+        EXPECT_TRUE(pump_until([&] { return client.pendingWrite() == 0u || client.disconnected_events > 0; }));
+        char answer[8] = {};
+        ASSERT_EQ(::recv(pair[1], answer, sizeof(answer), MSG_DONTWAIT), 3) << "the answer did not reach the other end";
+        ASSERT_EQ(::close(pair[1]), 0) << "errno " << errno; // the other end is gone, and its abstract name with it
         client << std::string_view("again");
         EXPECT_TRUE(pump_until([&] { return client.disconnected_events > 0; }))
             << "the object was never told its peer is gone, dropped " << client.dropped_writes();

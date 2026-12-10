@@ -1179,7 +1179,9 @@ policy.
   before), `AClientConnectedToAnAfUnixServerThatExitedEnds` (Linux: at its first send now; macOS ended before),
   `ADatagramNamedToAPeerThatRestartedEndsTheObjectNeverWaitedFor` (Linux; review 6 m1's case, which dropped it),
   `AConnectedAfUnixObjectGoesOnWhenADestinationItNamedIsGone` (only the peer's own refusal ends the object),
-  `AnObjectWhoseSocketPairPeerTookANameEndsWhenThatPeerIsGone` (Linux),
+  `AnObjectWhoseSocketPairPeerTookANameEndsWhenThatPeerIsGone` and
+  `AnObjectWhoseSocketPairPeerWasAutoboundEndsWhenThatPeerIsGone` (Linux: a name bound after the adoption, and the
+  abstract one a SO_PASSCRED sender is given at its first send),
   `AnObjectConnectedBehindItsBackEndsAtItsFirstSendOnceItsPeerIsGoneAndClosesItsSocket` (POSIX; macOS `ECONNRESET`),
   `AnObjectOnOneEndOfASocketPairEndsAtItsFirstSendOnceTheOtherEndIsGone` (POSIX; macOS `ECONNRESET`),
   `AConnectedUdpObjectGoesOnPastThePortUnreachableItsSendsMeet` (POSIX),
@@ -1480,11 +1482,11 @@ policy.
   transport's append, the cut and `watch_writability()` called out of line; clang-cl inlines the construction with its
   operand and calls the end out of line, for both bases. The end by unwinding, and the writability asked for what an
   expression's beginning completed, are out of line everywhere.
-  175 cases pin it in the datagram source -- 168 run on Linux and 115 on Windows, by count, 137 on macOS, measured
+  176 cases pin it in the datagram source -- 169 run on Linux and 115 on Windows, by count, 137 on macOS, measured
   (`--gtest_list_tests` of each part's binary, a Debug and a Release build alike), nine of them death tests in a build
   without NDEBUG; those that built one datagram across several statements changed deliberately (two statements are two
   datagrams) --, in THREE binaries of that one source, a part of its cases each (`datagram-own-errors`,
-  `datagram-expression`, `datagram-loop`: 103, 40 and 25 on Linux, 73, 40 and 24 on macOS, 51, 40 and 24 on Windows):
+  `datagram-expression`, `datagram-loop`: 104, 40 and 25 on Linux, 73, 40 and 24 on macOS, 51, 40 and 24 on Windows):
   the cases wait on purpose, and one binary ran them in about a minute, half the system tier's
   timeout; five in `datagram-spellings`, a build witness -- every spelling of `publish` the texts give, written in
   the members of a `udp::server`, of a `udp::client` and of an application's own class, a text and its protocol's end
