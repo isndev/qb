@@ -283,40 +283,47 @@ says it is none: `operator` or a trailing return type's `->` before the key, an 
 behind it. (b) Not layout-bearing by a SURE test, each named in the head: a namespace or
 a linkage specification (`extern "C" {`); a function's body -- a head that holds a
 parameter list behind a declared name (a call with no name, type or qualifier before it,
-`dep_struct(debug_box) {`, is none); a brace inside a parenthesis (a lambda's body, a
-braced argument); an initializer behind `=`, or behind `, name` after an initializer's
-brace, or behind a declarator whose type no class head spells (a template-id, a qualified
-name, a type's keyword, a pointer or a reference: `std::atomic<bool> stop{false}`); a
-statement's or a value's brace inside a body none of the class rules read. (c)
-Everything else is UNPLACED, and read with the class rules (4, 5, 8, 9, rule 6's base) as
-(a) is: `template <> struct debug_traits<int{1}> {` -- the argument's brace ended the
-declaration, the body's brace behind `>` is unplaced and read (review 1284-20-G, M1: at
-the eighth pass it was skipped, a member under the conditional passed) --, `DEP_STRUCT(
-debug_box) {`, `DEP_CLASS debug_box {` (a key a macro supplies), `Foo x{`, `TEST(a, b) {`.
-A body read so ends its declaration at its closing brace (a declarator behind it is a
-declaration of its own, a member's at class scope). No evidence of a function is weighed
-for a head that is not proven one: eight passes of deciding from its text each opened a
-silent pass. This can only ADD refusals to the eighth pass's reading: no header of the
-trees below and no row of the round's table or sweeps goes from refused to accepted.
+`dep_struct(debug_box) {`, is none -- unless a type's keyword names it, `int (__cdecl
+*make(int n)) {`: no macro is so named --; and a group led by a word behind a type of one
+name or a name in capitals is a call's or a macro's arguments, `Foo (__cdecl *make(int n))
+{`, `DWORD (WINAPI *get(void)) {`: no parameter list of its own is proven there); a brace
+inside a parenthesis (a lambda's body, a braced argument); an initializer behind `=`, or
+behind `, name` after an initializer's brace, or behind a declarator whose type no class
+head spells (a template-id, a qualified name, a type's keyword, a pointer or a reference:
+`std::atomic<bool> stop{false}`); a statement's or a value's brace inside a body none of the
+class rules read. (c) Everything else is UNPLACED, and read with the class rules (4, 5, 8,
+9, rule 6's base) as (a) is: `template <> struct debug_traits<int{1}> {` -- the argument's
+brace ended the declaration, the body's brace behind `>` is unplaced and read (review
+1284-20-G, M1: at the eighth pass it was skipped, a member under the conditional passed) --,
+`DEP_STRUCT(debug_box) {`, `DEP_CLASS debug_box {` (a key a macro supplies), `Foo x{`,
+`TEST(a, b) {`. A body read so ends its declaration at its closing brace (a declarator
+behind it is a declaration of its own, a member's at class scope). No evidence of a function
+is weighed for a head that is not proven one: eight passes of deciding from its text each
+opened a silent pass. This can only ADD refusals to the eighth pass's reading: no header of
+the trees below and no row of the round's table or sweeps goes from refused to accepted.
 
 The price is on the visible side, each line answered by `// abi-lint: allow <reason>` on
 the line it reports: a statement under a build-mode conditional, or a derived macro, in a
-body read as a class's -- a FUNCTION that returns an elaborated type or `enum E`, or a
-body behind a macro's call alone -- is refused as a member (a call there is a macro's,
-which may declare one). Measured when this reading was written (the ninth pass of round
-20), on the headers the script reads -- qb's src and tests, the three modules, the
-examples: 0 unplaced braces holding a governed line, 0 lines refused anew; 13 heads that
-return an elaborated type -- `struct ev_loop *`, `struct io_uring_sqe *`, `struct
-event_base *`, in libev's C, ev.h and the tests -- and no line of them refused. On what
-the script does NOT read, for whoever points it at sources: qb's test sources hold 89
-lines that the default refuses, in 26 bodies of gtest's `TEST(suite, name) {` / `TEST_F`
-(a call in capitals of a macro defined in gtest.h -- the same text as `DEP_STRUCT(
-debug_box) {` -- with statements under `#ifndef NDEBUG` in death tests). In review
-1284-20-E's third-party corpus, in what the script reads: 3 lines -- upb 2, statements in
-the `#else` branches of an NDEBUG conditional in a function that returns a `struct upb_*`
-pointer (a group directly behind a name in capitals is that macro's arguments now: the
-V08 reading above), absl 1, in a gtest `TYPED_TEST_P` body; with the `.inc` files read
-too, upb 4 and absl 18.
+body read as a class's -- a FUNCTION that returns an elaborated type or `enum E`, or
+whose declarator sits in a group led by a word behind a type of one name or a name in
+capitals (`Foo (__cdecl *make(int n)) {`, `DWORD (WINAPI *get(void)) {`), or a body behind a
+macro's call alone -- is refused as a member (a call there is a macro's, which may declare
+one). Measured when this reading was written (the ninth pass of round 20), on the headers
+the script reads -- qb's src and tests, the three modules, the examples: 0 unplaced braces
+holding a governed line, 0 lines refused anew; 13 heads that return an elaborated type --
+`struct ev_loop *`, `struct io_uring_sqe *`, `struct event_base *`, in libev's C, ev.h and
+the tests -- and no line of them refused. In review 1284-20-A's sweeps of the declarator
+grammar it refuses, of the functions the eighth pass accepted, 15 132 of 7 859 676 -- each
+named in capitals, its call read as a macro's (a false positive listed below) -- and 102 of
+the fuzz's 548 508, each of the shape above: a group led by a word. On what the script does
+NOT read, for whoever points it at sources: qb's test sources hold 89 lines that the default
+refuses, in 26 bodies of gtest's `TEST(suite, name) {` / `TEST_F` (a call in capitals of a
+macro defined in gtest.h -- the same text as `DEP_STRUCT(debug_box) {` -- with statements
+under `#ifndef NDEBUG` in death tests). In review 1284-20-E's third-party corpus, in what
+the script reads: 3 lines -- upb 2, statements in the `#else` branches of an NDEBUG
+conditional in a function that returns a `struct upb_*` pointer (a group directly behind a
+name in capitals is that macro's arguments now: the V08 reading above), absl 1, in a gtest
+`TYPED_TEST_P` body; with the `.inc` files read too, upb 4 and absl 18.
 
 A declaration read as a function's declares ONE thing. One that holds a comma at its top
 level -- outside every group and every template-id -- declares more: `int f(), x;`, `int
@@ -434,20 +441,23 @@ What that reading misses, by construction:
     under the conditional, or a derived macro, in the body of a function that returns an
     elaborated type -- decorated or not, behind a specifier or not (`struct tm make() {`,
     `static struct ev_loop *loop() {`, `struct DEP_ATTR(1) Foo make(int n) {`) -- or in a
-    body behind a macro's call alone (`TEST(suite, name) {`, a test macro's in a header):
-    its body is read as a class's (above), and one annotated line answers each line it
-    reports; a name under the conditional in the braces that initialize a variable of an
-    elaborated type (`struct Foo foo{` / the conditional / `debug_b` / ... `};`: the braces
-    are read as a class's body, `struct Foo foo` a class's head, and what a class's closing
-    brace ends with no `;` is read as a declaration -- and so in the braces of `Foo x{` /
-    the conditional / `debug_b` / `};`, whose type a macro may spell: unplaced); a line
-    under the conditional in the body of a function that returns `enum E` (`enum Kind
-    make(int n) {`, `enum Kind MAKE(int n) DEP_COLD {`: a head that holds `enum` outside its
-    groups is an enumeration's, as one that holds a class key is a class's -- every line of
-    an enumeration's body is read); an enumerator under the conditional at the END of an
-    enumeration, or followed only by enumerators with values of their own (rule 6: no value
-    shifts, the set of values does; annotated, it passes); and whatever stands in a
-    declaration behind its sixty-fourth group read so;
+    body behind a macro's call alone (`TEST(suite, name) {`, a test macro's in a header) or
+    in that of a function whose declarator sits in a group led by a word behind a type of
+    one name or a name in capitals (`Foo (__cdecl *make(int n)) {`, `DWORD (WINAPI
+    *get(void)) {`: the group reads as a call's or a macro's arguments; `int (__cdecl
+    *make(int n)) {` is read right): its body is read as a class's (above), and one
+    annotated line answers each line it reports; a name under the conditional in the braces
+    that initialize a variable of an elaborated type (`struct Foo foo{` / the conditional /
+    `debug_b` / ... `};`: the braces are read as a class's body, `struct Foo foo` a class's
+    head, and what a class's closing brace ends with no `;` is read as a declaration -- and
+    so in the braces of `Foo x{` / the conditional / `debug_b` / `};`, whose type a macro
+    may spell: unplaced); a line under the conditional in the body of a function that
+    returns `enum E` (`enum Kind make(int n) {`, `enum Kind MAKE(int n) DEP_COLD {`: a head
+    that holds `enum` outside its groups is an enumeration's, as one that holds a class key
+    is a class's -- every line of an enumeration's body is read); an enumerator under the
+    conditional at the END of an enumeration, or followed only by enumerators with values of
+    their own (rule 6: no value shifts, the set of values does; annotated, it passes); and
+    whatever stands in a declaration behind its sixty-fourth group read so;
   * a directive spelled with a digraph or a trigraph (`%:ifndef NDEBUG`, `??=if`): it is
     read as code;
   * an alignment attribute written over several lines, its keyword on a line of its own
@@ -1907,9 +1917,10 @@ class Reader:
         names = IDENT.findall(flat)
         function = "()" in calls(flat, top.name, self.macros) or "operator" in names
         lone = LONE_CALL.match(flat)
-        if function and lone and lone.group("name") != top.name:
+        if function and lone and lone.group("name") != top.name and lone.group("name") not in TYPE_WORDS:
             # `dep_struct(debug_box) {`: a call and nothing before it -- no function's declarator (a definition has
-            # its type, or is the class's own constructor): a macro's, which may supply a class head (d1)
+            # its type, or is the class's own constructor): a macro's, which may supply a class head (d1). A type's
+            # keyword names no macro: `int (__cdecl *make(int n)) {` is a function's head, its group a declarator's
             function = False
         if not function:
             if "namespace" in names or re.match(r'^\s*extern\s*"\s*"\s*$', head):

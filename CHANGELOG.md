@@ -706,32 +706,37 @@ policy.
   heads and the review's 93 are refused, its trial fix not applied, and so is a key or a head a macro supplies
   (`DEP_STRUCT(debug_box) {`, `DEP_CLASS debug_box {`). Its price was measured first, on what the script reads: in the
   headers of qb's src and tests, the three modules and the examples no unplaced brace holds a governed line and no
-  line is refused anew; in review E's third-party corpus, 3 lines (upb 2, absl 1). qb's test SOURCES, which the script
-  never opens, hold 89 lines the default would refuse, in 26 bodies of gtest's `TEST(suite, name) {` (a macro's call
-  alone, the same text as `DEP_STRUCT(debug_box) {`) -- said in the script's head for whoever points it at sources. It
-  can only add refusals: no header the script reads, in those trees or the corpus, and no row of the round's table (1
-  321, review G's among them) or of the two sweeps goes from refused to accepted against any earlier commit, 466d3d55
-  included. A finding is printed on the line of what it refuses -- a declaration's on its declarator's line, never on
-  `private:`, an attribute's or a macro call's line that only precedes it -- and an annotation exempts the findings
-  printed for its own line: on an enumeration's keyword's line, that line's alone, each enumerator's line being its
-  own (an X-macro under no conditional was exempted by the keyword's annotation, and the run counted none). Every run
-  counts and lists the lines exempted; a reason is words (`*/`, punctuation, a marker inside a block comment: bare).
-  `__OPTIMIZE_SIZE__` is read as a conditional's macro (`#ifndef __OPTIMIZE_SIZE__` / a member: 8 bytes at -O2, 4 at
-  -Os), its derivation not followed: libev's fallback in ev.h derives EV_FEATURES from it in a unit that reaches ev.h
-  with no configuration header, and of what that changes no header reads but EV_FEATURE_CODE and EV_FEATURE_DATA,
-  which are build-mode macros by name now; so are MSVC's `__MSVC_RUNTIME_CHECKS` (/RTC1) and `_ITERATOR_DEBUG_LEVEL`,
-  from its documentation, not run here. qb's headers, the modules' and the examples' hold none of them around a
-  declaration. The other silent passes are closed: a parenthesis or a bracket the header leaves open is rule 10's twin
-  (`#if 0` / `(see the note` / `#endif`, then a class); a byte order mark is no character of line 1; a `//` comment a
-  backslash and a blank continue is continued, as GCC and Clang splice it; and `Flags DEP_FIELD(mask) (DEP_CC *p);` --
-  a refusal lost against 466d3d55 -- declares a data member again. Bodies one behind another behind a macro's call
-  with no `;` between them, quadratic since 466d3d55 (2 000 in over 10 s with the eighth pass's script), are read in
-  linear time: each unplaced body ends its declaration at its brace. Of the eight mutants the eighth pass called
-  equivalent, four (R16, P11, R10, R11) are told from the script by an input the control now plants; for P08, R17, R18
-  and P15 no input was found (what was tried is in the round's account), and none is called equivalent. After this
-  pass the reading of a brace does not change in this release: what a later review finds that loses no refusal against
-  an earlier commit and has no instance in qb, the modules or the examples is listed, with a form of the control, and
-  the compiled layout check holds a layout there.
+  line is refused anew; in review E's third-party corpus, 3 lines (upb 2, absl 1). In review A's sweeps of the
+  declarator grammar the default refuses, of the functions the eighth pass accepted, 15 132 of 7 859 676 (each named
+  in capitals: its call is read as a macro's, a false positive the script's head lists) and 102 of 548 508 in the
+  fuzz, each one whose declarator sits in a group led by a word behind a type of one name or a name in capitals (`Foo
+  (__cdecl *make(int n)) {`, `DWORD (WINAPI *get(void)) {`: no parameter list of its own is proven) -- each a visible
+  refusal one annotation answers; a call a type's keyword names is a function's (`int (__cdecl *make(int n)) {`). qb's
+  test SOURCES, which the script never opens, hold 89 lines the default would refuse, in 26 bodies of gtest's
+  `TEST(suite, name) {` (a macro's call alone, the same text as `DEP_STRUCT(debug_box) {`) -- said in the script's
+  head for whoever points it at sources. It can only add refusals: no header the script reads, in those trees or the
+  corpus, and no row of the round's table (1 321, review G's among them) or of the two sweeps goes from refused to
+  accepted against any earlier commit, 466d3d55 included. A finding is printed on the line of what it refuses -- a
+  declaration's on its declarator's line, never on `private:`, an attribute's or a macro call's line that only
+  precedes it -- and an annotation exempts the findings printed for its own line: on an enumeration's keyword's line,
+  that line's alone, each enumerator's line being its own (an X-macro under no conditional was exempted by the
+  keyword's annotation, and the run counted none). Every run counts and lists the lines exempted; a reason is words
+  (`*/`, punctuation, a marker inside a block comment: bare). `__OPTIMIZE_SIZE__` is read as a conditional's macro
+  (`#ifndef __OPTIMIZE_SIZE__` / a member: 8 bytes at -O2, 4 at -Os), its derivation not followed: libev's fallback in
+  ev.h derives EV_FEATURES from it in a unit that reaches ev.h with no configuration header, and of what that changes
+  no header reads but EV_FEATURE_CODE and EV_FEATURE_DATA, which are build-mode macros by name now; so are MSVC's
+  `__MSVC_RUNTIME_CHECKS` (/RTC1) and `_ITERATOR_DEBUG_LEVEL`, from its documentation, not run here. qb's headers, the
+  modules' and the examples' hold none of them around a declaration. The other silent passes are closed: a parenthesis
+  or a bracket the header leaves open is rule 10's twin (`#if 0` / `(see the note` / `#endif`, then a class); a byte
+  order mark is no character of line 1; a `//` comment a backslash and a blank continue is continued, as GCC and Clang
+  splice it; and `Flags DEP_FIELD(mask) (DEP_CC *p);` -- a refusal lost against 466d3d55 -- declares a data member
+  again. Bodies one behind another behind a macro's call with no `;` between them, quadratic since 466d3d55 (2 000 in
+  over 10 s with the eighth pass's script), are read in linear time: each unplaced body ends its declaration at its
+  brace. Of the eight mutants the eighth pass called equivalent, four (R16, P11, R10, R11) are told from the script by
+  an input the control now plants; for P08, R17, R18 and P15 no input was found (what was tried is in the round's
+  account), and none is called equivalent. After this pass the reading of a brace does not change in this release:
+  what a later review finds that loses no refusal against an earlier commit and has no instance in qb, the modules or
+  the examples is listed, with a form of the control, and the compiled layout check holds a layout there.
   What is still read wrongly is, each way, in the script's head, with a form of the control for each sentence of it:
   misses where a macro from outside the scanned roots spells a declarator, a type or a specifier and the text reads as
   a function's declaration (`Event (DEP_UNUSED *next);`, `Flags DEP_FIELD(mask);`, `int *DEP_NONNULL (p);`, `void
@@ -754,12 +759,12 @@ policy.
   `__OPTIMIZE_SIZE__` (read, its derivation not followed). The control plants each shape this entry names beside the
   form it must still accept, and a form for each sentence of the script head's lists of what it misses and refuses
   (its costs in time are the growth shapes', not the control's), with `_DEBUG` and `DEBUG` among the conditions: on
-  this script 428 forms are refused and 256 accepted, none missed. Of the 236 single replacements in the script that
-  the passes of this round and its first review wrote, 33 undid code that is no more; of the 203 that apply, 190 turn
+  this script 430 forms are refused and 259 accepted, none missed. Of the 237 single replacements in the script that
+  the passes of this round and its first review wrote, 33 undid code that is no more; of the 204 that apply, 191 turn
   a form of it to MISSED, eight are held by the time of the growth shapes and one by a check of the template pass's
   own, and for four (P08, R17, R18 and P15) no input was found that tells them from the script -- what was tried is in
   the round's account; none is called equivalent. Applied alone to the tree as patches, with the CMake files' own
-  (223), each is held by the suite it names. Each of the fourteen the second review wrote turns a form to MISSED.
+  (224), each is held by the suite it names. Each of the fourteen the second review wrote turns a form to MISSED.
   qb's headers, and the three modules', are clean under it, each followed brace by brace.
 
 - **`qb-core-test-unit-abi-layout-modes`: the compiler, not a reader of the text, is the authority on qb's build-mode
