@@ -20,15 +20,21 @@ skips the vendored headers (`/vendor/`), which only this script reads, through t
 
 HOW IT READS
 ------------
-Seven modes: release (`-DNDEBUG`), plain (none), `_DEBUG` (`-D_DEBUG`), `DEBUG` (`-DDEBUG`) and `_DEBUG+DEBUG`
-(both, as Windows and Xcode Debug builds often have them), each with the other build-mode macros undefined
--- the macros `check-abi-macro-split.py` names -- and compiled at `-O0`; and O2 and Os, no macro, compiled at
-`-O2` and `-Os`. The optimizer's level is a build mode too (round 20, review F, d7): GCC and Clang define
-`__OPTIMIZE__` from `-O1` on, `__OPTIMIZE_SIZE__` at `-Os` and `__NO_INLINE__` at `-O0`, from the consumer's `-O`
--- its `CMAKE_BUILD_TYPE` --, and a member under `#ifndef __OPTIMIZE__` is one more in a Debug consumer than in a
-Release one. No mode defines one of them by hand: the level is given, after the caller's flags. Each mode runs
+Seven modes, each a build (review A4-F MINOR 2): release (`-DNDEBUG -O2`: CMake's Release and RelWithDebInfo --
+`-O3` defines the macros `-O2` does), plain (none, `-O0`: CMake's Debug), Os (`-DNDEBUG -Os`: MinSizeRel), `_DEBUG`,
+`DEBUG` and `_DEBUG+DEBUG` (`-D_DEBUG`, `-DDEBUG`, both -- a consumer's own, as Windows and Xcode Debug builds often
+have them -- at `-O0`), and O2 (none, `-O2`: an optimized build without `NDEBUG`), each with the other build-mode
+macros undefined -- the macros `check-abi-macro-split.py` names. The optimizer's level is a build mode too (round 20,
+review F, d7): GCC and Clang define `__OPTIMIZE__` from `-O1` on, `__OPTIMIZE_SIZE__` at `-Os` and `__NO_INLINE__` at
+`-O0`, from the consumer's `-O` -- its `CMAKE_BUILD_TYPE` --, and CMake's optimized configurations define `NDEBUG` with
+them: `NDEBUG` alone shows between release and O2, the level alone between plain and O2, `__OPTIMIZE_SIZE__` alone
+between release and Os, and a width the two select together between release and plain. No mode defines an optimizer's
+macro by hand: the level is given, after the caller's flags, and what the compiler then predefines in each mode is
+read first (`-dM -E` of an empty unit, the caller's flags and the mode's): the control expects that (THE POSITIVE
+CONTROL), and a mode whose build-mode macros are not the mode's fails the run. With `--body-floor` the first compile
+dumps the AST too (THE REACH). Each mode runs
 
-    <compiler> <flags> -D.../-U... -fsyntax-only -w -Xclang -fdump-record-layouts-complete
+    <compiler> <flags> -D.../-U... -O... -fsyntax-only -w -Xclang -fdump-record-layouts-complete
                -Xclang -fdump-record-layouts-canonical -x c++ -
 
 on a TU of `#include <header>` lines, and clang prints the layout of every complete record of the TU: its
@@ -54,7 +60,7 @@ the record's own, and those of a member of an unnamed type are reached through i
 member whose type has a spelling is probed by it as well (`qb_abi_member_probe<8, enum qb::level>`) -- the
 only probe of a closure's capture or a local class's member, whose record C++ cannot name, and the one that
 reaches a local class's member when a structure of the global namespace has its name and a member of the
-same name (the two print alike, `struct Busy`). A probe is trusted only for the record it names, and three rules
+same name (the two print alike, `struct Busy`). A probe is trusted only for the record it names, and four rules
 say what that covers. (1) A SPELLING that names several records in some mode -- a key of several layouts, or keys
 of one spelling (`struct`, `class`, `union` of one name: a local class named as a structure, a class or a union of
 the global namespace) -- makes no probe: neither through it nor of a type spelled in its scope. (2) A probe whose
@@ -63,13 +69,20 @@ second compile ADDS a layout under a key the first compile has named a stand-in 
 specialization --: every probe through that spelling is dropped. (3) A member printed `enum ...` is probed only
 when the second compile holds that enumeration's probe, `qb_abi_enum_probe<enum ...>`, in every mode: an alias or
 a namespace of a local class's name compiles the spelling for another entity, which is no enumeration of that
-name. A member no probe then reaches is NOT PROBED. An enumeration held through `_Atomic(E)` (libc++'s
+name. (4) Every probe lays out `qb_abi_member_seen<N, T>` too, keyed by its index and the type T it measured (cv and
+extents off), and counts for a member only when T prints, in every mode, as the member's type does: a typedef-named
+enumeration of a local class, printed without `enum`, behind an alias, a namespace or an enumeration of the local
+class's name is measured as the other entity's type, and that probe does not count (review A4-F MINOR 4); the
+`qb_abi_member_seen` records are instruments, out of the compare. A member no probe then reaches is NOT PROBED. An
+enumeration held through `_Atomic(E)` (libc++'s
 `std::atomic<E>`) is probed by E's spelling; an unnamed bit-field holds nothing and is no member. A type is read
 through the scopes clang prints it with: an anonymous namespace (`qb::(anonymous namespace)::e`) and, from clang 22,
 the function that declares a local class (`qb::f(int)::holder::e`, which Apple clang 21 prints `holder::e`) --
-`operator==`, `operator[]` and a conversion function among them -- are scopes, not a function's type; a type clang
-prints `enum ...` IS an enumeration, whatever scopes it is printed through, and only what follows its last `::` is
-read for a declarator (a pointer, a reference). A builtin type whose name is a keyword (`int`, `__int128`,
+`operator==`, `operator[]` and a conversion function among them -- are scopes, not a function's type; whatever
+scopes a type is printed through, printed `enum ...` or by a typedef's name, an operator's own name is a scope's
+(`operator*`, `&`, `&&`, `->*`, `*=`, `&=`, a conversion to a pointer, a reference or a function pointer: its `*`,
+`&` and parentheses are no declarator) and only what follows its last `::` is read for a declarator (a pointer, a
+reference, a function). A builtin type whose name is a keyword (`int`, `__int128`,
 `_Float16`) is no enumeration and is never probed; one that clang prints by a name a program may declare too --
 `nullptr_t`, which libstdc++ declares in `std` alone, `__mfp8`, and `char8_t`, a keyword from C++20 only (under
 C++17 or `-fno-char8_t` a program may name a type so) -- is probed by its spelling first, and taken for the builtin
@@ -89,8 +102,8 @@ A template's body has no layout until a record made from it is laid out, and a p
 `--instantiations HEADER` is included after the tree's headers and lays the others out with stub arguments declared at
 namespace scope: a `sizeof` of a specialization, of one whose arguments select a partial specialization, an explicit
 instantiation of a member class or of a member template's specialization (`template struct qb::batcher<int>::state;`,
-private ones too) -- qb's is `tests/core/unit/build-contracts/abi-layout/instantiations.h`. `--body-floor N` turns the
-CENSUS on, and it is the compiler's: the first compile of every mode dumps, after the layouts, clang's AST of the
+private ones too) -- qb's is `tests/core/unit/build-contracts/abi-layout/instantiations.h`; it needs the census (a
+usage error without it). `--body-floor N` turns the CENSUS on, and it is the compiler's: the first compile of every mode dumps, after the layouts, clang's AST of the
 declarations whose qualified name holds the first `--namespace` (`-Xclang -ast-dump -Xclang -ast-dump-filter=qb`), and
 the census reads in it every BODY of the tree's headers -- the headers the TU includes from `--include-root` -- that
 becomes a record only by instantiation: a class template's definition, a partial specialization, a member template, a
@@ -148,8 +161,9 @@ WHAT IS A FINDING
   * A member of a record of every mode that may be an enumeration and that no probe reaches (above): an
     enumeration not compared is not passed.
   * Counted, not reported: a record of another namespace that exists in some modes only -- the standard
-    library instantiates its traits in the modes without `NDEBUG` alone (assert's machinery: 15 on qb's tree,
-    `std::__is_val_expr<class std::shared_ptr<class qb::CircuitBreaker> >` among them); a record one mode
+    library instantiates traits in some modes alone (assert's machinery, the optimizer's: 21 on qb's tree, 19 traits
+    and sequences and two closures of the library, `std::__is_val_expr<class std::shared_ptr<class
+    qb::CircuitBreaker> >` among them); a record one mode
     never has holds no object of the other mode's -- and a key some modes hold more records under (above).
 
 WHAT IT DOES NOT SEE
@@ -191,18 +205,20 @@ WHAT IT DOES NOT SEE
     instantiates is named, though no object of it crosses a build (the price above): the finding says what it
     saw, "exists in some modes only", and that a selection and an instantiation look alike;
   * a header that is not in the TU, a combination of macros that is none of the seven modes (`NDEBUG` with
-    `DEBUG`, `NDEBUG` at `-O2`), and a layout chosen by anything but the three macros and the optimizer's level
-    (`-O1` and `-O3` define what `-O2` does; `-Og`, `-Oz` and `-ffast-math`'s macros are not compiled) -- the
-    configuration's capabilities
-    (`QB_HAS_SSL`, ...) are the ABI fingerprint's axes;
+    `DEBUG`, `NDEBUG` at `-O0`, `_DEBUG` or `DEBUG` optimized, `-Os` without `NDEBUG`: none is one of CMake's four
+    configurations), and a layout chosen by anything but the three macros and the optimizer's level (`-O1` and
+    `-O3` define what `-O2` does; `-Og`, `-Oz` and `-ffast-math`'s macros are not compiled) -- the configuration's
+    capabilities (`QB_HAS_SSL`, ...) are the ABI fingerprint's axes; and, on a build whose flags define an
+    optimizer's macro at every level (`-fno-inline`), a layout that macro alone selects (said not testable);
   * what is no layout: a function's signature or body (`assert`), a static member, an inline variable of a
     type that is the same in every mode.
 
 THE POSITIVE CONTROL
 --------------------
 Before the headers, every run compiles a planted fixture in the same seven modes, with the same compiler and
-flags, through the same two compiles and the same compare. For each of the three macros and of three conditionals on
-the optimizer's macros (`#ifndef __OPTIMIZE__`, `#ifdef __OPTIMIZE_SIZE__`, `#ifdef __NO_INLINE__`): a member, a base,
+flags, through the same two compiles and the same compare. For each of the three macros, of three conditionals on
+the optimizer's macros (`#ifndef __OPTIMIZE__`, `#ifdef __OPTIMIZE_SIZE__`, `#ifdef __NO_INLINE__`) and of one on
+`NDEBUG` and `__OPTIMIZE__` together (CMake's optimized configurations against Debug): a member, a base,
 a virtual function (the class's only one), an alignment, an alias whose width the next member's alignment
 absorbs, an enumeration's underlying type absorbed the same way -- held by a member, a const member and a
 volatile one, an enumeration a typedef names, an unnamed one, one in a member of unnamed type, one a local
@@ -216,7 +232,10 @@ base, one held by nothing, one instantiated with a project type, a local class, 
 two layouts and two of one layout, and a lambda's capture -- each under a conditional on that macro; an alias and
 an enumeration selected through a constant derived from `NDEBUG` (as `qb::debug` is); and a member under `_DEBUG`
 and `DEBUG` together. Every planted record must be named, for the reason planted, as differing in exactly the
-modes its conditional selects, and every probed one with the records that hold it; a twin whose conditional
+modes its conditional holds in by what the compiler predefines there -- a flag of the caller's defines an optimizer's
+macro too (`-fno-inline` defines `__NO_INLINE__` at every level): a conditional that then holds in every mode or in
+none plants nothing that can differ, and is said NOT TESTABLE on this build, by name, its plants expected nowhere,
+never a broken compare --, and every probed one with the records that hold it; a twin whose conditional
 changes no layout (static members, member functions, an alias, a function body) must not be seen differing, a
 specialization instantiated in every mode by a `static_assert` outside the conditional (the way out) must not be
 named, nor an unnamed bit-field of an enumeration type; an instantiation of another namespace's template in some modes only must be
@@ -234,7 +253,8 @@ mode prints no layout; fewer records of a project namespace than `--floor` were 
 finds a body that can hold storage and is laid out in no mode it is defined in, or a specialization of a stub with a
 virtual function the instantiation header does not instantiate whole; fewer bodies than `--body-floor` were laid out
 in every mode; the instantiation header does not compile where the headers alone do (said as its failure); an
-`--exclude` matches no header of the trees (an exclusion that outlives its file). Every failure is printed before the floors': the run says all it saw.
+`--exclude` matches no header of the trees (an exclusion that outlives its file). Every failure is printed before
+the floors': the run says all it saw.
 A compiler that does not take
 `-Xclang -fdump-record-layouts-complete` (not clang, or a clang without it) ends the run SKIPPED, exit status 77,
 with what the compiler said.
@@ -271,11 +291,14 @@ printed member types must read as it says (a type printed `enum ...` through a s
 an enumeration), an instantiation
 header must lay out a template whose width a derived constant selects, and with a flags file qb's own class
 templates keyed by types a function declares -- the QUIC handler's among them -- must pass -- with the compiler
-and flags given (C++17 when no flags file gives a standard); off Windows, three stand-in compilers too: one that
-refuses the dump option (a skip), one that prints nothing, and the real one blind to the three macros and one
-blind to the optimization level, under which the positive control must fail the run; a member under `__OPTIMIZE__`
-and one under `__OPTIMIZE_SIZE__` must be named in the modes their level selects; on macOS, two architectures, the
-second of which a planted header splits.
+and flags given (C++17 when no flags file gives a standard); off Windows, six stand-in compilers too, each the
+real one but where said: one that refuses the dump option (a skip), one that prints no layout, one deaf to the three
+macros even when it preprocesses (a failure before any compare), one whose AST dump crashes (the census's failure, said
+as the compiler's), and one blind to the three macros and one blind to the optimization level where they dump the
+layouts, under which the positive control must fail the run; a member
+under `__OPTIMIZE__` and one under `__OPTIMIZE_SIZE__` must be named in the modes their level selects, one under
+`NDEBUG` and `__OPTIMIZE__` together in the modes with both, and `-fno-inline` must leave `__NO_INLINE__` said not
+testable and the run passing; on macOS, two architectures, the second of which a planted header splits.
 
 Exit status: 0 -- the control came out exactly and no record differs between modes (what is counted is
 listed: not a difference, as above); 1 a finding or a failure; 2 a usage error; 77 skipped (the compiler
@@ -300,15 +323,19 @@ import time
 
 PROG = "check-abi-layout-modes"
 
-# (mode, the build-mode macros it defines, its optimization level); every mode undefines the other macros. The level is
-# a build mode too (round 20, review F, d7): GCC and Clang define __OPTIMIZE__ from -O1 on, __OPTIMIZE_SIZE__ at -Os and
-# __NO_INLINE__ at -O0, from the consumer's -O -- its CMAKE_BUILD_TYPE. The macro modes are compiled at -O0, O2 and Os
-# at theirs, each after the caller's flags: no optimizer macro is defined by hand.
+# (mode, the build-mode macros it defines, its optimization level); every mode undefines the other macros. A mode is a
+# build, not a macro (review A4-F MINOR 2): GCC and Clang define __OPTIMIZE__ from -O1 on, __OPTIMIZE_SIZE__ at -Os and
+# __NO_INLINE__ at -O0, from the consumer's -O -- its CMAKE_BUILD_TYPE --, and CMake's optimized configurations define
+# NDEBUG with them. release is Release and RelWithDebInfo (-O3 and -O2 define the same macros), plain is Debug, Os is
+# MinSizeRel; the three debug macros are a consumer's own, at -O0; O2 is an optimized build without NDEBUG. NDEBUG alone
+# shows between release and O2, the level alone between plain and O2, __OPTIMIZE_SIZE__ alone between release and Os.
+# Each mode's -D/-U and -O come after the caller's flags: no optimizer macro is defined by hand, and the control expects
+# in each mode what the compiler predefines there (predefined()).
 BUILD_MODE_MACROS = ("NDEBUG", "_DEBUG", "DEBUG")
 OPTIMIZER_MACROS = ("__OPTIMIZE__", "__OPTIMIZE_SIZE__", "__NO_INLINE__")
-MODES = (("release", ("NDEBUG",), "-O0"), ("plain", (), "-O0"), ("_DEBUG", ("_DEBUG",), "-O0"),
+MODES = (("release", ("NDEBUG",), "-O2"), ("plain", (), "-O0"), ("_DEBUG", ("_DEBUG",), "-O0"),
          ("DEBUG", ("DEBUG",), "-O0"), ("_DEBUG+DEBUG", ("_DEBUG", "DEBUG"), "-O0"), ("O2", (), "-O2"),
-         ("Os", (), "-Os"))
+         ("Os", ("NDEBUG",), "-Os"))
 MODE_NAMES = tuple(m for m, _, _ in MODES)
 MODE_MACROS = {m: d for m, d, _ in MODES}
 MODE_LEVEL = {m: o for m, _, o in MODES}
@@ -332,14 +359,18 @@ SHOWN_RECORDS = 25    # records shown in full
 
 ENUM_PROBE = "qb_abi_enum_probe"
 MEMBER_PROBE = "qb_abi_member_probe"
+MEMBER_SEEN = "qb_abi_member_seen"  # a record keyed by a probe's index and the type it measured
+SEEN_RE = re.compile(r"struct %s<(\d+), (.*)>" % MEMBER_SEEN)
 # A member's probe takes its type from the member itself (decltype), cv-qualifiers and array extents off: an enumeration
 # -- named, typedef-named or unnamed, const or volatile -- instantiates the enumeration's probe, anything else nothing.
 PROBE_PRELUDE = ("#if __cplusplus < 201703L\n#error the layout oracle's probes need C++17 or later\n#endif\n"
                  "#include <cstddef>\n#include <type_traits>\n"
                  "template <class E> struct %s { std::underlying_type_t<E> underlying; E value; char after; };\n"
+                 "template <std::size_t N, class M> struct %s { char seen; };\n"
                  "template <std::size_t N, class M, class E = std::remove_cv_t<std::remove_all_extents_t<M>>>\n"
-                 "std::size_t %s() { if constexpr (std::is_enum_v<E>) return sizeof(%s<E>); else return 0; }\n"
-                 % (ENUM_PROBE, MEMBER_PROBE, ENUM_PROBE))
+                 "std::size_t %s() {\n"
+                 "    if constexpr (std::is_enum_v<E>) return sizeof(%s<N, E>) + sizeof(%s<E>); else return sizeof(%s<N, E>);\n"
+                 "}\n" % (ENUM_PROBE, MEMBER_SEEN, MEMBER_PROBE, MEMBER_SEEN, ENUM_PROBE, MEMBER_SEEN))
 PROBE_OPTIONS = ("-ferror-limit=0",)  # every probe that does not compile is named at once
 PROBE_ATTEMPTS = 6  # a probe that does not compile, or that names another record, is dropped and the second
                     # compile runs again
@@ -520,36 +551,6 @@ BUILTIN_NAMES = frozenset(("nullptr_t", "std::nullptr_t", "__mfp8", "char8_t"))
 SCOPE_TAIL_RE = re.compile(r"(?: ?(?:const|volatile|&&|&|noexcept))*::")
 
 
-# An operator function's name, before its parameter list: `operator==`, `operator[]`, `operator const char *`.
-OPERATOR_NAME_RE = re.compile(r"\boperator\s*(?:\(\)|\[\]|new\[\]|delete\[\]|->\*?|[-+*/%^&|~!=<>,]+|\"\"\s*\w+"
-                              r"|[A-Za-z_][\w:<>*& ]*)$")
-
-
-def _function_scopes(text: str) -> list[tuple[int, int]]:
-    """The spans of the parameter lists of the functions a qualified name goes through: `(int)` in `qb::f(int)::e`,
-    an operator's too (`qb::t::operator[](int)::holder::e`). A place, `(unnamed at ...)`, and `(anonymous namespace)`
-    follow `::` or a space, never a name."""
-    spans: list[tuple[int, int]] = []
-    at = 0
-    while True:
-        start = text.find("(", at)
-        if start < 0:
-            return spans
-        depth, end = 0, len(text)
-        for i in range(start, len(text)):
-            depth += {"(": 1, ")": -1}.get(text[i], 0)
-            if not depth:
-                end = i + 1
-                break
-        if depth:
-            return spans  # unbalanced: no scope
-        named = start and (text[start - 1].isalnum() or text[start - 1] in "_>)" or OPERATOR_NAME_RE.search(text, 0,
-                                                                                                         start))
-        if named and SCOPE_TAIL_RE.match(text, end):
-            spans.append((start, end))
-        at = end
-
-
 def spell(name: str) -> str | None:
     """A type or record as C++ spells it at namespace scope, or None: a closure and an unnamed record have no name.
     (A class a function declares prints, on clang 22, through the function: a probe of that spelling does not
@@ -564,24 +565,6 @@ def spell(name: str) -> str | None:
 NAMELESS_SCOPE_RE = re.compile(r"\((?:anonymous namespace|lambda)\)::")
 
 
-def _outside_arguments(text: str) -> str:
-    """The text less its template argument lists, the places of unnamed records, its scopes without a name and the
-    parameter lists of the functions it is scoped by -- what is left of a parenthesis is a function's or a pointer's."""
-    text = NAMELESS_SCOPE_RE.sub("", UNNAMED_KIND_RE.sub("", PLACE_RE.sub("", text)))
-    text = re.sub(r"\boperator\(\)(?=\()", "operator", text)  # a call operator's name, before its parameter list
-    for start, end in reversed(_function_scopes(text)):
-        text = text[:start] + text[end:]
-    out, depth = [], 0
-    for ch in text:
-        if ch == "<":
-            depth += 1
-        elif ch == ">" and depth:
-            depth -= 1
-        elif not depth:
-            out.append(ch)
-    return "".join(out)
-
-
 ATOMIC_RE = re.compile(r"_Atomic\((.*)\)")
 
 
@@ -590,7 +573,9 @@ OPERATOR_ANGLE_RE = re.compile(r"\boperator\s*(?:<=>|<<=?|>>=?|<=|>=|->\*?|[<>])
 
 
 def _last_name(text: str) -> str:
-    """What follows a qualified name's last `::` outside template argument lists and parentheses -- its declarator."""
+    """What follows a qualified name's last `::` outside template argument lists and parentheses -- its declarator. An
+    operator's own name is in a scope, before that `::`: its `*`, `&` and parentheses are never read, and one whose
+    characters would open or close a list is taken off first."""
     text = OPERATOR_ANGLE_RE.sub("operator_", text)
     depth, cut = 0, 0
     for i, ch in enumerate(text):
@@ -617,7 +602,10 @@ def may_be_enumeration(typ: str) -> str | None:
     if t.startswith("enum "):
         tail = _last_name(PLACE_RE.sub("", t[5:]))
         return None if any(c in tail for c in "*&()") else t
-    if any(c in _outside_arguments(t) for c in "*&()"):
+    # A type not printed `enum` -- one a typedef names -- is read the same way: through whatever scopes it is printed
+    # with (a function's parameter list, an operator's name), only what follows its last `::` is its declarator.
+    tail = _last_name(PLACE_RE.sub("", NAMELESS_SCOPE_RE.sub("", UNNAMED_KIND_RE.sub("", t))))
+    if any(c in tail for c in "*&()"):
         return None
     return t
 
@@ -908,6 +896,12 @@ class Layout:
 class Probe:
     def __init__(self, kind: str, what: str, argument: str) -> None:
         self.kind, self.what, self.argument, self.dropped = kind, what, argument, False
+        self.measured: dict[str, str] = {}  # mode -> the type it measured there, as printed (qb_abi_member_seen)
+
+    def measures(self, typ: str) -> bool:
+        """Whether it measured, in every mode, the type a member prints: its spelling named that member's type, not
+        another entity's -- an alias or a namespace of a local class's name, a namesake (review A4-F MINOR 4)."""
+        return all(self.measured.get(mode) == typ for mode in MODE_NAMES)
 
 
 class Member:
@@ -925,7 +919,7 @@ class Member:
         self.unheld = False  # an `enum ...` member whose enumeration's probe the second compile does not hold
 
     def probed(self) -> bool:
-        return not self.unheld and any(not p.dropped for p in self.probes)
+        return not self.unheld and any(not p.dropped and p.measures(self.typ) for p in self.probes)
 
 
 def member_probes(first: dict[str, dict[str, Layouts]], keys_all: set[str]) -> tuple[list[Probe], list[Member]]:
@@ -1001,7 +995,7 @@ def _names(probe: Probe, key: str) -> bool:
 
 
 def lay_out(compiler: str, flags: list[str], tu: str, jobs: int, what: str, census: Census | None = None,
-            ast_namespace: str = "", alone: str | None = None) -> Layout:
+            ast_namespace: str = "", alone: str | None = None, attempts: int = PROBE_ATTEMPTS) -> Layout:
     """Compile `tu` in every mode, then again with a probe for every member of a record of every mode that may be an
     enumeration; a probe that does not compile is dropped, and the second compile runs again. With a census, the
     first compile dumps the AST of the declarations of `ast_namespace` too, read into it. `alone`: the TU less its
@@ -1011,6 +1005,21 @@ def lay_out(compiler: str, flags: list[str], tu: str, jobs: int, what: str, cens
     else:
         with tempfile.TemporaryDirectory(prefix="abi-layout-ast-") as ast_dir:
             first_runs = run_modes(compiler, flags, tu, jobs, (), ast_dir, ast_namespace)
+            # A compiler whose AST dumper crashes where its layout dump alone compiles: the census cannot be read with
+            # it -- said so, with the node it was printing, never taken for the headers' failure.
+            crashed = [m for m in MODE_NAMES if first_runs[m].rc != 0 and AST_CRASH_RE.search(first_runs[m].stderr)]
+            if crashed and run_mode(compiler, flags, crashed[0], tu).rc == 0:
+                last = ""
+                if first_runs[crashed[0]].ast and os.path.exists(first_runs[crashed[0]].ast):
+                    with open(first_runs[crashed[0]].ast, encoding="utf-8", errors="replace") as f:
+                        tail = collections.deque(f, maxlen=3)
+                    last = " ".join(line.strip()[:160] for line in tail)
+                raise Failure("the %s mode's AST dump crashed the compiler, and its layouts alone compile: the census "
+                              "cannot be read with this compiler -- a defect of its AST dumper (Apple clang 21 crashes "
+                              "printing an unsatisfied requirement with a return-type constraint; clang 22 and 23 do "
+                              "not). Run the census with a compiler whose dump does not crash, or register without "
+                              "BODY_FLOOR. The compiler said: %s; the last nodes it printed: %s"
+                              % (crashed[0], " ".join(first_errors(first_runs[crashed[0]].stderr, 2)), last or "none"))
             if alone is not None:
                 failed = [m for m in MODE_NAMES if first_runs[m].rc != 0]
                 if failed and run_mode(compiler, flags, failed[0], alone).rc == 0:
@@ -1030,7 +1039,7 @@ def lay_out(compiler: str, flags: list[str], tu: str, jobs: int, what: str, cens
     out.per_mode, out.runs = first, first_runs
     probes, found = member_probes(first, keys_all)
     header_lines = tu.rstrip("\n").split("\n")
-    for attempt in range(1, PROBE_ATTEMPTS + 1):
+    for attempt in range(1, attempts + 1):
         if not probes:
             out.not_probed = not_probed(found)
             return out
@@ -1047,11 +1056,22 @@ def lay_out(compiler: str, flags: list[str], tu: str, jobs: int, what: str, cens
             grown = {key for key in keys_all
                      if any(len(second[mode].get(key, ())) > len(first[mode][key]) for mode in MODE_NAMES)}
             stand_ins = [p for p in probes if any(_names(p, key) for key in grown)]
-            if stand_ins and attempt < PROBE_ATTEMPTS:
+            if stand_ins and attempt == attempts:
+                raise Failure("%s: probes still name a stand-in of a record of the first compile after %d attempt(s): "
+                              "%s" % (what, attempts, ", ".join(p.argument for p in stand_ins[:SHOWN_RECORDS])))
+            if stand_ins:
                 for p in stand_ins:
                     p.dropped = True
                 probes = [p for p in probes if not p.dropped]
                 continue
+            # The type each probe measured, read off the record it laid out, then taken out of the compare: an
+            # instrument, not a record of the TU.
+            for mode in MODE_NAMES:
+                for key in [k for k in second[mode] if k.startswith("struct %s<" % MEMBER_SEEN)]:
+                    seen = SEEN_RE.fullmatch(key)
+                    if seen and int(seen.group(1)) < len(probes):
+                        probes[int(seen.group(1))].measured[mode] = seen.group(2).strip()
+                    del second[mode][key]
             out.per_mode, out.runs = second, runs
             out.members_probed = sum(1 for p in probes if p.kind == "member")
             out.types_probed = sum(1 for p in probes if p.kind == "type")
@@ -1068,7 +1088,7 @@ def lay_out(compiler: str, flags: list[str], tu: str, jobs: int, what: str, cens
             # the note that requested it. None of a probe cited: no probe to blame.
             cited = {int(n) for n in STDIN_LINE_RE.findall(r.stderr)}
             probed = {n - first_probe_line for n in cited if n >= first_probe_line}
-            if attempt == PROBE_ATTEMPTS or not probed:
+            if attempt == attempts or not probed:
                 raise Failure("the %s mode does not compile %s with its probes (exit status %d):\n%s"
                               % (mode, what, r.rc, "\n".join("    " + line for line in first_errors(r.stderr))))
             blamed |= probed
@@ -1091,6 +1111,7 @@ AST_POINTERS_RE = re.compile(r"(?: (?:(?:prev|parent) )?0x[0-9a-fA-F]+)*")
 # when the line did, `col:C` otherwise; `<invalid sloc>` for none. A file may be `<scratch space>` or `<built-in>`.
 AST_LOC_RE = re.compile(r"line:(\d+):(\d+)|col:(\d+)|<invalid sloc>|(<[^<>]*>|[^\s<>,=][^<>,=]*?):(\d+):(\d+)")
 AST_VIRTUAL_RE = re.compile(r" virtual(?: |$)")
+AST_CRASH_RE = re.compile(r"failed due to signal|Segmentation fault|Stack dump:|PLEASE submit a bug report")
 AST_POLYMORPHIC_RE = re.compile(r" polymorphic(?: |$)")
 AST_QUOTED_RE = re.compile(r"'([^']*)'")
 AST_SCOPES = frozenset(("TranslationUnitDecl", "NamespaceDecl", "LinkageSpecDecl", "ExportDecl", "ClassTemplateDecl",
@@ -1112,8 +1133,10 @@ class Body:
     column of its name): a class template's definition, a partial specialization, a member template, a member class
     of one of these, at any depth."""
 
-    def __init__(self, place: tuple[str, int, int], kind: str, name: str) -> None:
+    def __init__(self, place: tuple[str, int, int], kind: str, name: str, spelling: str = "", tag: str = "struct") -> None:
         self.place, self.kind, self.name = place, kind, name
+        self.spelling = spelling or name  # as C++ names it, `<...>` where a template's arguments go
+        self.tag = tag  # its class key: an explicit instantiation of it spells it
         self.facts: dict[str, set[str]] = {}  # mode -> what it holds there; a mode is a key where the body is defined
         self.laid: set[str] = set()  # modes whose TU holds a complete record made from it
 
@@ -1136,7 +1159,7 @@ class Made:
 
 
 class _Frame:
-    __slots__ = ("depth", "kind", "name", "role", "body", "inst", "local", "pending", "made", "argument_of")
+    __slots__ = ("depth", "kind", "name", "role", "body", "inst", "local", "pending", "made", "argument_of", "tmpl")
 
     def __init__(self, depth: int, kind: str, name: str, role: str, body: Body | None, inst: bool, local: bool,
                  pending: tuple[str, int, int] | None = None, made: Made | None = None,
@@ -1144,6 +1167,7 @@ class _Frame:
         self.depth, self.kind, self.name, self.role, self.body, self.inst, self.local = (
             depth, kind, name, role, body, inst, local)
         self.pending, self.made, self.argument_of = pending, made, argument_of
+        self.tmpl = False  # a template's body: its name takes arguments
 
 
 def _path_key(path: str) -> str:
@@ -1364,15 +1388,22 @@ def read_ast(lines, mode: str, census: Census) -> None:
                     if p:
                         body = census.bodies.get(p)
                         if body is None:
-                            scope = "::".join(f.name for f in stack if f.name and f.kind != "ClassTemplateDecl")
-                            own = name or "(anonymous %s)" % next((w for w in words if w in AST_TAGS), "record")
-                            body = census.bodies[p] = Body(p, body_kind, (scope + "::" if scope else "") + own)
+                            named = [f for f in stack if f.name and f.kind != "ClassTemplateDecl"]
+                            scope = "::".join(f.name for f in named)
+                            spelled = "::".join(f.name + ("<...>" if f.tmpl else "") for f in named)
+                            tag = next((w for w in words if w in AST_TAGS), "struct")
+                            own = name or "(anonymous %s)" % tag
+                            args = "<...>" if body_kind != BODY_KINDS[3] else ""
+                            body = census.bodies[p] = Body(p, body_kind, (scope + "::" if scope else "") + own,
+                                                           (spelled + "::" if spelled else "") + own + args, tag)
                         body.facts.setdefault(mode, set())
                 elif census.stub_header and kind == "CXXRecordDecl" and name and loc and loc[0] \
                         and census.is_stub_header(loc[0]):
                     scope = "::".join(f.name for f in stack if f.name and f.kind != "ClassTemplateDecl")
                     census.stubs.add((scope + "::" if scope else "") + name)
-        stack.append(_Frame(depth, kind, name, role, body, inst, local, pending, spec, argument_of))
+        frame = _Frame(depth, kind, name, role, body, inst, local, pending, spec, argument_of)
+        frame.tmpl = role == "pattern" and body is not None and body.kind != BODY_KINDS[3]
+        stack.append(frame)
     pop_to(0)
 
 
@@ -1403,13 +1434,15 @@ def census_wrong(census: Census) -> list[str]:
         missing = [m for m in MODE_NAMES if m in body.facts and m not in body.laid]
         if not missing:
             continue
-        add = {BODY_KINDS[0]: "a sizeof of one of its specializations",
-               BODY_KINDS[1]: "a sizeof of a specialization whose arguments select it",
-               BODY_KINDS[2]: "an explicit instantiation of one of its specializations",
-               BODY_KINDS[3]: "an explicit instantiation of it in a specialization of what encloses it "
-                              "(`template struct Outer<int>::Member;`), or a sizeof of it"}[body.kind]
-        wrong.append("%s: %s %s holds %s and no record is made from it%s -- add to the instantiation header %s"
-                     % (body.where(), body.kind, body.name, ", ".join(f for f in FACTS if f in needs),
+        add = {BODY_KINDS[0]: "`sizeof(%s)`, the arguments of one of its specializations for `...`",
+               BODY_KINDS[1]: "`sizeof(%s)`, for `...` arguments that select this partial specialization",
+               BODY_KINDS[2]: "`template " + body.tag + " %s;`, for each `...` the arguments of a specialization",
+               BODY_KINDS[3]: "`template " + body.tag + " %s;`, for each `...` the arguments of a specialization of "
+                              "what encloses it (it names a private one too)"}[body.kind] % body.spelling
+        held = [f for f in FACTS if f in needs]
+        wrong.append("%s: %s %s holds %s; no record is made from it%s -- add to the instantiation header %s"
+                     % (body.where(), body.kind, body.name, " and ".join([", ".join(held[:-1]), held[-1]] if len(held) > 1
+                                                                       else held),
                         "" if len(missing) == len(body.facts) else " in the %s mode(s)" % ",".join(missing), add))
     return wrong
 
@@ -1419,16 +1452,65 @@ def census_wrong(census: Census) -> list[str]:
 
 CONTROL_NS = "qb_abi_layout_control"
 OTHER_NS = "qb_abi_layout_other"
-# (the macro's tag, the conditional of its plants, the modes in which it holds)
-CONTROL_MACROS = (("ndebug", "#ifndef NDEBUG", tuple(m for m in MODE_NAMES if "NDEBUG" not in MODE_MACROS[m])),
-                  ("udebug", "#ifdef _DEBUG", tuple(m for m in MODE_NAMES if "_DEBUG" in MODE_MACROS[m])),
-                  ("debug", "#ifdef DEBUG", tuple(m for m in MODE_NAMES if "DEBUG" in MODE_MACROS[m])),
-                  ("optimize", "#ifndef __OPTIMIZE__", tuple(m for m in MODE_NAMES if MODE_LEVEL[m] == "-O0")),
-                  ("optimize_size", "#ifdef __OPTIMIZE_SIZE__",
-                   tuple(m for m in MODE_NAMES if MODE_LEVEL[m] == "-Os")),
-                  ("no_inline", "#ifdef __NO_INLINE__", tuple(m for m in MODE_NAMES if MODE_LEVEL[m] == "-O0")))
-NDEBUG_MODES = CONTROL_MACROS[0][2]
-BOTH_MODES = tuple(m for m in MODE_NAMES if {"_DEBUG", "DEBUG"} <= set(MODE_MACROS[m]))
+# (the macro's tag, the conditional of its plants, the macros whose definition in a mode makes it hold -- each
+# (name, defined?)). The modes in which it holds come from what the compiler predefines in each (predefined()).
+CONTROL_MACROS = (("ndebug", "#ifndef NDEBUG", (("NDEBUG", False),)),
+                  ("udebug", "#ifdef _DEBUG", (("_DEBUG", True),)),
+                  ("debug", "#ifdef DEBUG", (("DEBUG", True),)),
+                  ("optimize", "#ifndef __OPTIMIZE__", (("__OPTIMIZE__", False),)),
+                  ("optimize_size", "#ifdef __OPTIMIZE_SIZE__", (("__OPTIMIZE_SIZE__", True),)),
+                  ("no_inline", "#ifdef __NO_INLINE__", (("__NO_INLINE__", True),)),
+                  # CMake's optimized configurations against Debug: the two together (review A4-F MINOR 2)
+                  ("release", "#if defined(NDEBUG) && defined(__OPTIMIZE__)", (("NDEBUG", True), ("__OPTIMIZE__", True))))
+PREDEFINE_RE = re.compile(r"^#define (\w+)(?:[ (]|$)", re.M)
+
+
+def predefined(compiler: str, flags: list[str], jobs: int) -> dict[str, frozenset[str]]:
+    """{mode: the build-mode and optimizer macros the compiler defines there}: `-dM -E` of an empty unit, with the
+    caller's flags and the mode's -- a flag of the caller's (-fno-inline) defines __NO_INLINE__ at every level."""
+    def one(mode: str) -> frozenset[str]:
+        cmd = [compiler, *flags, *mode_flags(mode), "-dM", "-E", "-x", "c++", "-"]
+        try:
+            proc = subprocess.run(cmd, input="", capture_output=True, text=True, encoding="utf-8", errors="replace",
+                                  timeout=300)
+        except (FileNotFoundError, PermissionError) as exc:
+            raise Failure("cannot run the compiler %s: %s" % (compiler, exc)) from exc
+        if proc.returncode != 0:
+            raise Failure("the %s mode does not preprocess an empty unit (exit status %d):\n%s" % (
+                mode, proc.returncode, "\n".join("    " + line for line in first_errors(proc.stderr))))
+        names = set(PREDEFINE_RE.findall(proc.stdout))
+        return frozenset(names & set(BUILD_MODE_MACROS + OPTIMIZER_MACROS))
+    with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, jobs)) as pool:
+        futures = {mode: pool.submit(one, mode) for mode in MODE_NAMES}
+        defined = {mode: f.result() for mode, f in futures.items()}
+    # The build-mode macros are the modes' own (-D/-U after the caller's flags): a compiler that does not define them so
+    # compiles no mode it is asked for -- a failure, never "not testable".
+    wrong = ["%s: %s" % (mode, ", ".join("%s %s" % (m, "not defined" if m in MODE_MACROS[mode] else "defined")
+                                          for m in BUILD_MODE_MACROS if (m in defined[mode]) != (m in MODE_MACROS[mode])))
+             for mode in MODE_NAMES if any((m in defined[mode]) != (m in MODE_MACROS[mode]) for m in BUILD_MODE_MACROS)]
+    if wrong:
+        raise Failure("the compiler does not define the build-mode macros each mode asks for (-dM -E): %s"
+                      % "; ".join(wrong))
+    return defined
+
+
+def holding(defined: dict[str, frozenset[str]], when: tuple[tuple[str, bool], ...]) -> tuple[str, ...]:
+    """The modes in which a conditional holds."""
+    return tuple(m for m in MODE_NAMES if all((name in defined[m]) == want for name, want in when))
+
+
+def control_modes(defined: dict[str, frozenset[str]]) -> tuple[dict[str, tuple[str, ...]], list[str]]:
+    """{tag: the modes its plants hold in} for the macros this build tells apart, and the words for those it does not:
+    a conditional that holds in every mode or in none plants nothing that can differ -- not testable on this build,
+    said by name, never a broken compare."""
+    modes, untestable = {}, []
+    for tag, cond, when in CONTROL_MACROS:
+        held = holding(defined, when)
+        if 0 < len(held) < len(MODE_NAMES):
+            modes[tag] = held
+        else:
+            untestable.append("%s (`%s` holds in %s mode)" % (tag, cond, "every" if held else "no"))
+    return modes, untestable
 
 
 def enum_probe_key(enum: str) -> str:
@@ -1460,7 +1542,7 @@ struct both {{
 #endif
 }};
 }} // namespace {ns}""".format(ns=CONTROL_NS)]
-    for t, c, _modes in CONTROL_MACROS:
+    for t, c, _when in CONTROL_MACROS:
         parts.append("""
 namespace {ns} {{
 struct member_{t} {{
@@ -1840,17 +1922,22 @@ inline std::size_t trait_size_{t}() {{
     return "\n".join(parts) + "\n"
 
 
-def control_expected(fixture: str) -> dict[str, tuple[str, str, tuple[str, ...], list[str] | None]]:
-    """{key: (plant, why, the modes in which it differs from the others, its holders or None)}."""
+def control_expected(fixture: str, defined: dict[str, frozenset[str]]) -> dict[str, tuple[str, str, tuple[str, ...],
+                                                                                       list[str] | None]]:
+    """{key: (plant, why, the modes in which it differs from the others, its holders or None)}, for the plants this
+    build tells apart."""
     ns, other = CONTROL_NS, OTHER_NS
+    testable, _ = control_modes(defined)
+    ndebug_modes = holding(defined, (("NDEBUG", False),))
+    both_modes = holding(defined, (("_DEBUG", True), ("DEBUG", True)))
     exp: dict[str, tuple[str, str, tuple[str, ...], list[str] | None]] = {
-        "struct %s::const_alias" % ns: ("an alias through a constant", OWN, NDEBUG_MODES, None),
-        enum_probe_key("%s::probe_kind" % ns): ("an enumeration through a constant", ENUMERATION, NDEBUG_MODES,
+        "struct %s::const_alias" % ns: ("an alias through a constant", OWN, ndebug_modes, None),
+        enum_probe_key("%s::probe_kind" % ns): ("an enumeration through a constant", ENUMERATION, ndebug_modes,
                                                  ["struct %s::const_enum" % ns]),
-        "struct %s::both" % ns: ("a member under _DEBUG and DEBUG", OWN, BOTH_MODES, None),
+        "struct %s::both" % ns: ("a member under _DEBUG and DEBUG", OWN, both_modes, None),
     }
     lines = fixture.split("\n")
-    for t, _c, modes in CONTROL_MACROS:
+    for t, modes in testable.items():
         own = lambda name: "struct %s::%s" % (ns, name)  # noqa: E731
         for plant, key, why, holders in (
                 ("member", own("member_" + t), OWN, None),
@@ -1907,12 +1994,12 @@ def control_expected(fixture: str) -> dict[str, tuple[str, str, tuple[str, ...],
     return exp
 
 
-def control_grown(fixture: str) -> list[str]:
+def control_grown(fixture: str, testable: dict[str, tuple[str, ...]]) -> list[str]:
     """The closures some modes instantiate more of -- an identical copy, and one of another layout -- each record of
     the other modes among them: counted, never named."""
     lines = fixture.split("\n")
     out = []
-    for t, _c, _modes in CONTROL_MACROS:
+    for t in testable:
         for marker in ("    auto empty_%s = [" % t, "    auto capture_%s = [" % t):
             row = next(i for i, line in enumerate(lines) if line.startswith(marker))
             out.append("class (lambda at <stdin>:%d:%d)" % (row + 1, len(marker)))
@@ -1934,10 +2021,11 @@ def control_key(key: str, found: Compared) -> str:
     return key
 
 
-def check_control(found: Compared, fixture: str) -> list[str]:
+def check_control(found: Compared, fixture: str, defined: dict[str, frozenset[str]]) -> list[str]:
     """What the control's compare got wrong (empty: it came out exactly)."""
     wrong: list[str] = []
-    expected = {control_key(k, found): v for k, v in control_expected(fixture).items()}
+    testable, _ = control_modes(defined)
+    expected = {control_key(k, found): v for k, v in control_expected(fixture, defined).items()}
     for key, (plant, why, modes, holders) in sorted(expected.items()):
         finding = found.findings.get(key)
         if finding is None:
@@ -1951,16 +2039,18 @@ def check_control(found: Compared, fixture: str) -> list[str]:
             wrong.append("the planted %s `%s` is named as %r, not %r" % (plant, key, finding.why, why))
         if holders is not None and finding.holders != holders:
             wrong.append("the planted %s `%s` is named as held by %s, not %s" % (plant, key, finding.holders, holders))
-    for t, _c, _modes in CONTROL_MACROS:
+    for t, _c, _when in CONTROL_MACROS:
         for twin in TWINS:
             twin = twin.format(ns=CONTROL_NS, other=OTHER_NS, t=t)
             if twin in found.findings or twin in found.counted:
                 wrong.append("the twin `%s` is seen differing: it changes no layout" % twin)
+        if t not in testable:
+            continue
         for name in COUNTED:
             key = name.format(ns=CONTROL_NS, other=OTHER_NS, t=t)
             if key not in found.counted:
                 wrong.append("`%s` exists in some modes only and is not counted" % key)
-    for key in control_grown(fixture):
+    for key in control_grown(fixture, testable):
         if key not in found.grown:
             wrong.append("`%s` is held more in some modes, every record of the others among them, and is not counted so"
                          % key)
@@ -2018,7 +2108,35 @@ _PRICE_CLOSURE = ("#include <cassert>\nnamespace qb {\ntemplate <class T>\nstruc
                   "    int (*hash)(T) = [](T v) { return static_cast<int>(v); };\n};\n%s\nstruct anchor_keyed {\n"
                   "    keyed<int> k;\n};\ninline int check(int x) {\n    assert(keyed<long>{}.hash(x) == x);\n"
                   "    return x;\n}\n}\n")
+def _op_typedef() -> str:
+    """A typedef-named enumeration -- printed without `enum` -- of a local class of each operator whose own name holds
+    `*` or `&`, and of conversions to a pointer, a reference and a function pointer: never probed, whichever scope the
+    compiler prints its type through (review A4-F MINOR 4)."""
+    holder = ("        struct holder_{k} {{\n            typedef enum {{\n#ifdef NDEBUG\n                lo = -1\n#else\n"
+              "                lo = 1\n#endif\n            }} pick_{k};\n            pick_{k} k;\n        }};\n"
+              "        static holder_{k} h{{}};\n        (void)h;\n")
+    ops = (("star", "int operator*(const op_t &) const", "v"), ("amp", "int operator&(const op_t &) const", "v"),
+           ("and", "bool operator&&(const op_t &) const", "true"), ("arrow_star", "int operator->*(int) const", "v"),
+           ("star_assign", "op_t &operator*=(int)", "*this"), ("amp_assign", "op_t &operator&=(int)", "*this"),
+           ("conv_ptr", "operator const char *() const", "nullptr"), ("conv_ref", "operator const int &() const", "v"),
+           ("conv_fptr", "operator fptr() const", "nullptr"))
+    body = "".join("    %s {\n%s        return %s;\n    }\n" % (sig, holder.format(k=k), ret) for k, sig, ret in ops)
+    return ("namespace qb {\nstruct op_anchor {\n    int a;\n};\nstruct op_t {\n    using fptr = int (*)(int);\n"
+            "    int v = 0;\n" + body + "};\n}\n")
+
+
+OP_TYPEDEF_KINDS = ("star", "amp", "and", "arrow_star", "star_assign", "amp_assign", "conv_ptr", "conv_ref", "conv_fptr")
+
+
 SELF_TEST_HEADERS = {
+    "planted/op_typedef.h": _op_typedef(),
+    # An alias of the local class's name: decltype(g_busy::k) names the alias's int, not the local class's
+    # typedef-named enumeration -- the probe measures `int`, and is not taken for it (review A4-F MINOR 4).
+    "planted/collide_alias_typedef.h": ("struct g_other {\n    int k;\n};\nusing g_busy = g_other;\nnamespace qb {\n"
+                                        "struct g_anchor {\n    int a;\n};\ninline int g_state() {\n"
+                                        "    struct g_busy {\n        typedef enum {\n#ifdef NDEBUG\n            lo = -1\n"
+                                        "#else\n            lo = 1\n#endif\n        } sign_t;\n        sign_t k;\n"
+                                        "    };\n    static g_busy b{};\n    return int(b.k);\n}\n}\n"),
     "planted/clean.h": "namespace qb {\nstruct clean_a {\n    int a;\n};\nstruct clean_b {\n    long b;\n};\n}\n",
     "planted/layout.h": ("namespace qb {\nstruct planted_layout {\n    int a;\n#ifndef NDEBUG\n    int debug_only;\n#endif\n"
                          "};\n}\n"),
@@ -2130,6 +2248,14 @@ SELF_TEST_HEADERS = {
                                      "            lo = -1\n#else\n            lo = 1\n#endif\n        } k;\n    };\n"
                                      "    static d_busy b{};\n    return int(b.k);\n}\n}\n"),
     # Round 20, review F, d7: a member the optimizer's level selects (its OPT-min.h), and one -Os selects.
+    # CMake's Release, RelWithDebInfo and MinSizeRel define NDEBUG and __OPTIMIZE__ both, Debug neither: a member under
+    # the two, and one whose width a constant derived from the two selects (review A4-F MINOR 2).
+    "planted/release_conj.h": ("#include <cstdint>\n#include <type_traits>\nnamespace qb {\n"
+                               "#if defined(NDEBUG) && defined(__OPTIMIZE__)\ninline constexpr bool released = true;\n"
+                               "#else\ninline constexpr bool released = false;\n#endif\nstruct planted_release {\n"
+                               "    int v;\n#if defined(NDEBUG) && defined(__OPTIMIZE__)\n    int fast;\n#endif\n};\n"
+                               "struct planted_release_const {\n"
+                               "    std::conditional_t<released, std::uint32_t, std::uint64_t> width;\n};\n}\n"),
     "planted/optimize.h": ("namespace qb {\nstruct planted_optimize {\n    int v;\n#ifndef __OPTIMIZE__\n"
                            "    int debug_x = 0;\n#endif\n};\nstruct planted_optimize_size {\n    int v;\n"
                            "#ifdef __OPTIMIZE_SIZE__\n    int small_x = 0;\n#endif\n};\n}\n"),
@@ -2174,10 +2300,13 @@ SELF_TEST_HEADERS = {
                        "    struct inner {\n        T w;\n    };\n    template <class U>\n    struct mt {\n        U u;\n"
                        "    };\n};\ntemplate <class T>\nstruct prim<T, true> {\n    T s;\n};\n"
                        "template <class T>\nstruct trait {\n    using type = T;\n    static constexpr bool value = true;\n};\n"
-                       "inline namespace v2 {\ntemplate <class T>\nstruct versioned {\n    T v;\n};\n}\n}\n"),
+                       "inline namespace v2 {\ntemplate <class T>\nstruct versioned {\n    T v;\n};\n}\n"
+                       "template <class T>\nstruct tagged : anchor {};\ntemplate <class T>\nstruct dynamic_only {\n"
+                       "    virtual ~dynamic_only() = default;\n};\ntemplate <class T>\nstruct alignas(16) aligned_only {};\n}\n"),
     "planted/b1_inst.h": ("#include <cstddef>\n#include <planted/b1/t.h>\nnamespace qb_planted_b1 {\n"
                           "inline constexpr std::size_t laid[] = {sizeof(qb::b1::prim<long>), sizeof(qb::b1::prim<char>),\n"
-                          "    sizeof(qb::b1::prim<long>::mt<int>), sizeof(qb::b1::versioned<int>)};\n}\n"
+                          "    sizeof(qb::b1::prim<long>::mt<int>), sizeof(qb::b1::versioned<int>), sizeof(qb::b1::tagged<int>),\n"
+                          "    sizeof(qb::b1::dynamic_only<int>), sizeof(qb::b1::aligned_only<int>)};\n}\n"
                           "template struct qb::b1::prim<long>::inner;\n"),
     # A body whose storage a mode alone declares: it needs a layout, and laid out, it differs.
     "planted/b2/t.h": ("#pragma once\nnamespace qb::b2 {\nstruct anchor {\n    int a;\n};\ntemplate <class T>\n"
@@ -2185,6 +2314,11 @@ SELF_TEST_HEADERS = {
     "planted/b2_inst.h": ("#include <cstddef>\n#include <planted/b2/t.h>\nnamespace qb_planted_b2 {\n"
                           "inline constexpr std::size_t laid = sizeof(qb::b2::debug_only<int>);\n}\n"),
     # A specialization keyed by a stub of the instantiation header, with a virtual function, instantiated whole or not.
+    # A body laid out in some modes only: named for the others.
+    "planted/b4/t.h": ("#pragma once\nnamespace qb::b4 {\nstruct anchor {\n    int a;\n};\ntemplate <class T>\n"
+                       "struct some {\n    T v;\n};\n}\n"),
+    "planted/b4_inst.h": ("#include <cstddef>\n#include <planted/b4/t.h>\nnamespace qb_planted_b4 {\n#ifndef NDEBUG\n"
+                          "inline constexpr std::size_t laid = sizeof(qb::b4::some<int>);\n#endif\n}\n"),
     "planted/b3/t.h": ("#pragma once\nnamespace qb::b3 {\nstruct anchor {\n    int a;\n};\ntemplate <class T>\n"
                        "struct dyn {\n    virtual ~dyn() = default;\n    T v{};\n};\n}\n"),
     "planted/b3_inst.h": ("#include <cstddef>\n#include <planted/b3/t.h>\nnamespace qb_planted_b3 {\nstruct stub {};\n"
@@ -2210,20 +2344,44 @@ SELF_TEST_HEADERS = {
 }
 
 
-# Printed member types and how they read (None: no enumeration held by value). The first two hold the `enum ` rule
-# alone: a scope the reader of function scopes does not take (a parameter list followed by `noexcept(true)`), through
-# which a type printed `enum ...` is still an enumeration, and one that is not printed `enum` is not read.
+# Printed member types and how they read (None: no enumeration held by value). Through any scopes it is printed with --
+# a function's parameter list, `noexcept(true)` included, which the reader of function scopes does not take; an
+# operator's own name, symbols or a conversion to a pointer, a reference or a function pointer (review A4-F MINOR 4) --,
+# a type is read for its declarator after its last `::` alone, printed `enum ...` or by a typedef's name.
 READ_CASES = (
     ("enum qb::f(int) noexcept(true)::holder::e", "enum qb::f(int) noexcept(true)::holder::e"),
-    ("qb::f(int) noexcept(true)::holder::e", None),
+    ("qb::f(int) noexcept(true)::holder::e", "qb::f(int) noexcept(true)::holder::e"),
     ("enum qb::table::operator[](int)::holder::e", "enum qb::table::operator[](int)::holder::e"),
     ("enum qb::operator<(const qb::ord &, const qb::ord &)::holder::e",
      "enum qb::operator<(const qb::ord &, const qb::ord &)::holder::e"),
     ("qb::operator==(int)::holder::pick_t", "qb::operator==(int)::holder::pick_t"),
+    ("qb::t::operator*(const qb::t &)::holder::pick_t", "qb::t::operator*(const qb::t &)::holder::pick_t"),
+    ("qb::t::operator&(const qb::t &)::holder::pick_t", "qb::t::operator&(const qb::t &)::holder::pick_t"),
+    ("qb::t::operator&&(const qb::t &)::holder::pick_t", "qb::t::operator&&(const qb::t &)::holder::pick_t"),
+    ("qb::t::operator->*(int)::holder::pick_t", "qb::t::operator->*(int)::holder::pick_t"),
+    ("qb::t::operator*=(int)::holder::pick_t", "qb::t::operator*=(int)::holder::pick_t"),
+    ("qb::t::operator&=(int)::holder::pick_t", "qb::t::operator&=(int)::holder::pick_t"),
+    ("qb::t::operator const char *()::holder::pick_t", "qb::t::operator const char *()::holder::pick_t"),
+    ("qb::t::operator const int &()::holder::pick_t", "qb::t::operator const int &()::holder::pick_t"),
+    ("qb::t::operator int (*)(int)()::holder::pick_t", "qb::t::operator int (*)(int)()::holder::pick_t"),
+    ("qb::t::operator*(const qb::t &)::holder::pick_t *", None),
     ("enum qb::level *", None),
     ("enum qb::level &", None),
     ("int (*)(int)", None),
+    ("int qb::t::*", None),
 )
+
+
+# The stand-in compilers of the self-test, one case each (POSIX shell scripts).
+STAND_INS = ("refuses", "silent", "deaf", "blind", "blind_opt", "ast_crash")
+# A stand-in compiler's first lines: whether it is asked for the layouts (and not for its predefines).
+DUMP_ONLY = "dump=0\nfor a do\n    [ \"$a\" = -fdump-record-layouts-complete ] && dump=1\ndone\n"
+
+
+def _modes_text(held: list[str]) -> str:
+    """The modes a finding names, as partition() prints them: the two groups, sorted."""
+    rest = tuple(m for m in MODE_NAMES if m not in held)
+    return " | ".join(",".join(g) for g in sorted([tuple(m for m in MODE_NAMES if m in held), rest]))
 
 
 def self_test(compiler: str, flags_file: str | None, jobs: int) -> int:
@@ -2236,17 +2394,29 @@ def self_test(compiler: str, flags_file: str | None, jobs: int) -> int:
                 f.write(text)
         stubs = {}
         if os.name != "nt":  # a compiler that is a shell script: POSIX only
-            for name, body in (("refuses", "echo \"clang: error: unknown argument: '-fdump-record-layouts-complete'\" "
-                                           ">&2\nexit 1\n"),
-                               ("silent", "cat >/dev/null\nexit 0\n"),
-                               # The real compiler, blind to the build-mode macros: every mode compiles the same.
-                               ("blind", "for a do\n    shift\n    case \"$a\" in -DNDEBUG|-D_DEBUG|-DDEBUG) ;; "
-                                         "*) set -- \"$@\" \"$a\" ;; esac\ndone\nexec %s \"$@\"\n"
-                                         % shlex.quote(compiler)),
-                               # The real compiler, blind to the optimization level: every mode at the caller's.
-                               ("blind_opt", "for a do\n    shift\n    case \"$a\" in -O0|-O2|-Os) ;; "
-                                             "*) set -- \"$@\" \"$a\" ;; esac\ndone\nexec %s \"$@\"\n"
-                                             % shlex.quote(compiler))):
+            for name, body in (("refuses", DUMP_ONLY + "if [ $dump = 1 ]; then\n    echo \"clang: error: unknown argument: "
+                                           "'-fdump-record-layouts-complete'\" >&2\n    exit 1\nfi\nexec %s \"$@\"\n"
+                                           % shlex.quote(compiler)),
+                               ("silent", DUMP_ONLY + "if [ $dump = 1 ]; then\n    cat >/dev/null\n    exit 0\nfi\n"
+                                          "exec %s \"$@\"\n" % shlex.quote(compiler)),
+                               # The real compiler, deaf to the build-mode macros everywhere, its predefines too.
+                               ("deaf", "for a do\n    shift\n    case \"$a\" in -DNDEBUG|-D_DEBUG|-DDEBUG) ;; "
+                                        "*) set -- \"$@\" \"$a\" ;; esac\ndone\nexec %s \"$@\"\n"
+                                        % shlex.quote(compiler)),
+                               # The real compiler, blind to the build-mode macros where it dumps the layouts: every
+                               # mode compiles the same, its predefines (-dM -E) told apart all the same.
+                               ("blind", DUMP_ONLY + "for a do\n    shift\n    case \"$a\" in -DNDEBUG|-D_DEBUG|-DDEBUG) "
+                                         "[ $dump = 1 ] || set -- \"$@\" \"$a\" ;; *) set -- \"$@\" \"$a\" ;; esac\n"
+                                         "done\nexec %s \"$@\"\n" % shlex.quote(compiler)),
+                               # The real compiler, crashing where it is asked for the AST as well (Apple clang 21's
+                               # dumper on an unsatisfied requirement with a return-type constraint).
+                               ("ast_crash", "for a do\n    [ \"$a\" = -ast-dump ] && { echo \"clang++: error: clang "
+                                             "frontend command failed due to signal (use -v to see invocation)\" >&2; "
+                                             "exit 1; }\ndone\nexec %s \"$@\"\n" % shlex.quote(compiler)),
+                               # The real compiler, blind to the optimization level where it dumps the layouts.
+                               ("blind_opt", DUMP_ONLY + "for a do\n    shift\n    case \"$a\" in -O0|-O2|-Os) "
+                                             "[ $dump = 1 ] || set -- \"$@\" \"$a\" ;; *) set -- \"$@\" \"$a\" ;; "
+                                             "esac\ndone\nexec %s \"$@\"\n" % shlex.quote(compiler))):
                 path = os.path.join(tmp, name + "-compiler")
                 with open(path, "w", encoding="utf-8") as f:
                     f.write("#!/bin/sh\n" + body)
@@ -2254,19 +2424,29 @@ def self_test(compiler: str, flags_file: str | None, jobs: int) -> int:
                 stubs[name] = path
         common = ["--jobs", str(jobs)] + (["--flags-file", flags_file] if flags_file else [])
         extra = ["--", "-I" + inc] + ([] if flags_file else ["-std=c++17"])  # the probes' standard
-        not_release = ",".join(m for m in MODE_NAMES if m != REFERENCE_MODE)
-        at_o0 = [m for m in MODE_NAMES if MODE_LEVEL[m] == "-O0"]
+        with_ndebug = [m for m in MODE_NAMES if "NDEBUG" in MODE_MACROS[m]]
         at_opt = [m for m in MODE_NAMES if MODE_LEVEL[m] != "-O0"]
         at_os = [m for m in MODE_NAMES if MODE_LEVEL[m] == "-Os"]
-        not_os = [m for m in MODE_NAMES if MODE_LEVEL[m] != "-Os"]
         cases = [
-            ("a sound header passes", [compiler, "--header", "planted/clean.h", "--floor", "2"], 0,
-             "OK -- "),
+            ("a sound header passes, the control telling apart every conditional, the conjunction among them", [
+                compiler, "--header", "planted/clean.h", "--floor", "2"], 0,
+             ("OK -- ", "alone (ndebug, udebug, debug, optimize, optimize_size, no_inline, release)")),
+            ("never more compilers at once than the modes", [compiler, "--header", "planted/clean.h", "--floor", "2",
+                                                              "--jobs", "99"], 0,
+             "%d compiler(s) at once" % min(len(MODES), os.cpu_count() or 1)),
             ("a member under NDEBUG is named", [compiler, "--header", "planted/layout.h", "--floor", "1"], 1,
-             "struct qb::planted_layout -- %s; modes %s | release" % (OWN, not_release)),
+             "struct qb::planted_layout -- %s; modes %s" % (OWN, _modes_text(with_ndebug))),
             ("a caller's -DNDEBUG is undone in the other modes", [compiler, "--header", "planted/layout.h",
                                                                    "--floor", "1", "--", "-DNDEBUG"], 1,
-             "struct qb::planted_layout -- %s; modes %s | release" % (OWN, not_release)),
+             "struct qb::planted_layout -- %s; modes %s" % (OWN, _modes_text(with_ndebug))),
+            ("a width NDEBUG and the optimizer select together is named in the optimized modes with NDEBUG", [
+                compiler, "--header", "planted/release_conj.h", "--floor", "1"], 1,
+             # literal: release is NDEBUG at -O2, Os MinSizeRel's NDEBUG at -Os (review A4-F MINOR 2)
+             ("struct qb::planted_release -- %s; modes plain,_DEBUG,DEBUG,_DEBUG+DEBUG,O2 | release,Os" % OWN,
+              "struct qb::planted_release_const -- %s; modes plain,_DEBUG,DEBUG,_DEBUG+DEBUG,O2 | release,Os" % OWN)),
+            ("-fno-inline defines __NO_INLINE__ in every mode: said not testable, never a broken compare", [
+                compiler, "--header", "planted/clean.h", "--floor", "2", "--", "-fno-inline"], 0,
+             ("OK -- ", "not testable on this build", "no_inline (`#ifdef __NO_INLINE__` holds in every mode)")),
             ("a warning made an error fails nothing", [compiler, "--header", "planted/warns.h", "--floor", "1", "--",
                                                        "-Werror", "-Wunused-variable", "-pedantic-errors"], 0,
              "OK -- "),
@@ -2295,11 +2475,14 @@ def self_test(compiler: str, flags_file: str | None, jobs: int) -> int:
                                                                      "--floor", "1"], 0, "OK -- "),
             ("a member the optimizer's level selects is named, in the modes compiled at that level", [
                 compiler, "--header", "planted/optimize.h", "--floor", "1"], 1,
-             ("struct qb::planted_optimize -- %s; modes %s | %s" % (OWN, ",".join(at_opt), ",".join(at_o0)),
-              "struct qb::planted_optimize_size -- %s; modes %s | %s" % (OWN, ",".join(at_os), ",".join(not_os)))),
+             ("struct qb::planted_optimize -- %s; modes %s" % (OWN, _modes_text(at_opt)),
+              "struct qb::planted_optimize_size -- %s; modes %s" % (OWN, _modes_text(at_os)))),
             ("a stand-in specialization a probe's spelling declares is not taken for the local key's", [
                 compiler, "--header", "planted/standin.h", "--floor", "1"], 1,
              ("not probed: enum qb::slot<", "::kind (held by struct qb::slot<")),
+            ("a stand-in a probe still names at the last attempt fails the run", [
+                compiler, "--header", "planted/standin.h", "--floor", "1", "--probe-attempts", "1"], 1,
+             "probes still name a stand-in of a record of the first compile after 1 attempt(s)"),
             ("a class of the local class's name is no probe of its member", [
                 compiler, "--header", "planted/collide_class.h", "--floor", "1"], 1,
              ("not probed: enum ", "d_busy::sign_e (held by struct d_busy)")),
@@ -2312,6 +2495,12 @@ def self_test(compiler: str, flags_file: str | None, jobs: int) -> int:
             ("a class of the local class's name that declares a namesake enumeration is no probe either", [
                 compiler, "--header", "planted/collide_class_enum.h", "--floor", "1"], 1,
              ("d_busy::sign_e (held by ", "struct d_busy)")),
+            ("a probe that measured another entity's type is not taken: an alias of the local class's name", [
+                compiler, "--header", "planted/collide_alias_typedef.h", "--floor", "1"], 1,
+             ("not probed: ", "g_busy::sign_t (held by struct g_busy)")),
+            ("a typedef-named enumeration of a local class of an operator of * or &, or of a conversion, is not "
+             "probed", [compiler, "--header", "planted/op_typedef.h", "--floor", "1"], 1,
+             tuple("holder_%s::pick_%s (held by struct holder_%s)" % (k, k, k) for k in OP_TYPEDEF_KINDS)),
             ("an enumeration of a local class of operator==, operator< and operator[] fails the run", [
                 compiler, "--header", "planted/op_local.h", "--floor", "1"], 1,
              ("not probed: enum ", "holder_e::pick_e (held by struct holder_e)",
@@ -2327,26 +2516,38 @@ def self_test(compiler: str, flags_file: str | None, jobs: int) -> int:
              ("enumeration char8_t -- " + ENUMERATION, "held in: struct qb::holder_c8")),
             ("the census names every body that can hold storage and is laid out in no mode, by its place", [
                 compiler, "--include-root", inc, "--tree", "planted/b1", "--floor", "1", "--body-floor", "1"], 1,
-             ("planted/b1/t.h:7: class template qb::b1::prim holds a data member and no record is made from it -- add "
-              "to the instantiation header a sizeof of one of its specializations",
-              "planted/b1/t.h:9: member class qb::b1::prim::inner holds a data member",
-              "planted/b1/t.h:13: member template qb::b1::prim::mt holds a data member",
-              "planted/b1/t.h:18: partial specialization qb::b1::prim holds a data member",
-              "planted/b1/t.h:28: class template qb::b1::v2::versioned holds a data member",
-              "6 bodies of the tree's headers become a record only by instantiation -- class templates: 3, partial "
+             ("planted/b1/t.h:7: class template qb::b1::prim holds a data member; no record is made from it -- add "
+              "to the instantiation header `sizeof(qb::b1::prim<...>)`, the arguments of one of its specializations",
+              "planted/b1/t.h:9: member class qb::b1::prim::inner holds a data member; no record is made from it -- "
+              "add to the instantiation header `template struct qb::b1::prim<...>::inner;`",
+              "planted/b1/t.h:13: member template qb::b1::prim::mt holds a data member; no record is made from it "
+              "-- add to the instantiation header `template struct qb::b1::prim<...>::mt<...>;`",
+              "planted/b1/t.h:18: partial specialization qb::b1::prim holds a data member; no record is made from "
+              "it -- add to the instantiation header `sizeof(qb::b1::prim<...>)`, for `...` arguments that select",
+              "planted/b1/t.h:28: class template qb::b1::v2::versioned holds a data member; no record is made from "
+              "it -- add to the instantiation header `sizeof(qb::b1::v2::versioned<...>)`",
+              "planted/b1/t.h:33: class template qb::b1::tagged holds a base; no record",
+              "planted/b1/t.h:35: class template qb::b1::dynamic_only holds a virtual function; no record",
+              "planted/b1/t.h:39: class template qb::b1::aligned_only holds an alignment; no record",
+              "9 bodies of the tree's headers become a record only by instantiation -- class templates: 6, partial "
               "specializations: 1, member templates: 1, member classes: 1", "1 hold none in any mode")),
             ("laid out by the instantiation header, every body passes, and the bodies are counted", [
                 compiler, "--include-root", inc, "--tree", "planted/b1", "--floor", "1", "--body-floor", "5",
                 "--instantiations", os.path.join(inc, "planted/b1_inst.h")], 0,
-             ("OK -- ", "5 bodies of the tree's templates laid out", "5 hold storage in some mode",
-              "5 laid out in every mode they are defined in (floor 5)")),
+             ("OK -- ", "8 bodies of the tree's templates laid out", "8 hold storage in some mode",
+              "8 laid out in every mode they are defined in (floor 5)")),
             ("a body floor not met fails the run", [
-                compiler, "--include-root", inc, "--tree", "planted/b1", "--floor", "1", "--body-floor", "6",
+                compiler, "--include-root", inc, "--tree", "planted/b1", "--floor", "1", "--body-floor", "9",
                 "--instantiations", os.path.join(inc, "planted/b1_inst.h")], 1,
-             ("5 body(ies) of the tree's templates laid out in every mode, under the body floor of 6",)),
+             ("8 body(ies) of the tree's templates laid out in every mode, under the body floor of 9",)),
+            ("a body laid out in some modes only is named for the others", [
+                compiler, "--include-root", inc, "--tree", "planted/b4", "--floor", "1", "--body-floor", "1",
+                "--instantiations", os.path.join(inc, "planted/b4_inst.h")], 1,
+             ("planted/b4/t.h:7: class template qb::b4::some holds a data member; no record is made from it in the "
+              "%s mode(s)" % ",".join(with_ndebug),)),
             ("a body whose storage a mode alone declares needs a layout", [
                 compiler, "--include-root", inc, "--tree", "planted/b2", "--floor", "1", "--body-floor", "1"], 1,
-             ("planted/b2/t.h:7: class template qb::b2::debug_only holds a data member and no record is made from it",)),
+             ("planted/b2/t.h:7: class template qb::b2::debug_only holds a data member; no record is made from it",)),
             ("laid out, it is named as differing", [
                 compiler, "--include-root", inc, "--tree", "planted/b2", "--floor", "1", "--body-floor", "1",
                 "--instantiations", os.path.join(inc, "planted/b2_inst.h")], 1,
@@ -2397,7 +2598,7 @@ def self_test(compiler: str, flags_file: str | None, jobs: int) -> int:
             ("a tree less its exclusions passes", [compiler, "--include-root", inc, "--tree", "planted", "--exclude",
                                                    "/(refuse_|layout|arch|enum_|path|typedef_half|collide_|"
                                                    "price_nested_one|price_closure_type|qb_keyed|standin|op_local|"
-                                                   "typedef_char8|typedef_scopes|m1|b[123]|optimize)", "--floor", "2"],
+                                                   "typedef_char8|typedef_scopes|m1|b[1234]|optimize|release_conj|op_typedef)", "--floor", "2"],
              0,
              "OK -- "),
             ("an exclusion that excludes nothing fails the run", [compiler, "--include-root", inc, "--tree", "planted",
@@ -2417,6 +2618,13 @@ def self_test(compiler: str, flags_file: str | None, jobs: int) -> int:
                  SKIP_STATUS, "SKIPPED -- the compiler does not take -Xclang -fdump-record-layouts-complete"),
                 ("a compiler that prints no layout fails the run", [stubs["silent"], "--header", "planted/clean.h",
                                                                     "--floor", "1"], 1, "printed no layout"),
+                ("a compiler that does not define a mode's macros fails the run, before any compare", [
+                    stubs["deaf"], "--header", "planted/clean.h", "--floor", "1"], 1,
+                 "the compiler does not define the build-mode macros each mode asks for (-dM -E): release: NDEBUG "
+                 "not defined"),
+                ("a compiler whose AST dump crashes where its layouts compile fails the census, saying so", [
+                    stubs["ast_crash"], "--include-root", inc, "--tree", "planted/b1", "--floor", "1", "--body-floor",
+                    "1"], 1, "AST dump crashed the compiler, and its layouts alone compile: the census cannot be read"),
                 ("a compare blind to the modes fails the control", [stubs["blind"], "--header", "planted/layout.h",
                                                                      "--floor", "1"], 1,
                  "the positive control did not come out exactly"),
@@ -2434,7 +2642,7 @@ def self_test(compiler: str, flags_file: str | None, jobs: int) -> int:
             rest = rest[:rest.index("--")] if "--" in rest else rest
             out = io.StringIO()
             with contextlib.redirect_stdout(out):
-                rc = main(["--compiler", cxx, *rest, *common, *extra, *own])
+                rc = main(["--compiler", cxx, *common, *rest, *extra, *own])  # a case's own --jobs wins
             text = out.getvalue()
             needles = want_text if isinstance(want_text, tuple) else (want_text,)  # every one, in any order
             ok = rc == want_rc and all(n in text for n in needles)
@@ -2445,7 +2653,8 @@ def self_test(compiler: str, flags_file: str | None, jobs: int) -> int:
                 for line in text.splitlines()[-12:]:
                     say("    " + line)
         if not stubs:
-            say("%s: self-test: the three cases of a stub compiler are not run on Windows (a shell script)" % PROG)
+            say("%s: self-test: the %d cases of a stand-in compiler are not run on Windows (a shell script)"
+                % (PROG, len(STAND_INS)))
         if not flags_file:
             say("%s: self-test: the case of qb's own templates needs a flags file (qb's headers): not run" % PROG)
         if sys.platform != "darwin":
@@ -2462,20 +2671,26 @@ def check_one(compiler: str, flags: list[str], args: argparse.Namespace, namespa
     def note(msg: str) -> None:
         say("%s:%s %s" % (PROG, label, msg))
 
-    # 1. The positive control, before the headers.
+    # 1. The positive control, before the headers, against what the compiler predefines in each mode.
+    defined = predefined(compiler, flags, args.jobs)
+    _testable, untestable = control_modes(defined)
     fixture = control_fixture()
     control_layout = lay_out(compiler, flags, fixture, args.jobs, "the control's fixture")
     control = compare(control_layout.per_mode, Ownership([CONTROL_NS]))
-    wrong = check_control(control, fixture)
+    wrong = check_control(control, fixture, defined)
     wrong += ["a member of the control could not be probed: %s" % n for n in control_layout.not_probed]
     if wrong:
         note("FAIL -- the positive control did not come out exactly; the compare cannot be trusted:")
         for w in wrong:
             say("  " + w)
         return 1
-    note("control -- %d planted records named, each in its conditional's modes alone; %d twins not named, %d "
-         "counted, %d held more in some modes" % (len(control.findings), len(TWINS) * len(CONTROL_MACROS),
-                                                  len(control.counted), len(control.grown)))
+    note("control -- %d planted records named, each in its conditional's modes alone (%s); %d twins not named, %d "
+         "counted, %d held more in some modes" % (len(control.findings), ", ".join(_testable),
+                                                  len(TWINS) * len(CONTROL_MACROS), len(control.counted),
+                                                  len(control.grown)))
+    for u in untestable:
+        say("  not testable on this build, the same in every mode -- its plants cannot differ, and a record that "
+            "depends on it alone cannot either here: %s" % u)
 
     # 2. The headers.
     headers, taken = collect_headers(args.include_root, args.tree, args.header, args.exclude)
@@ -2495,7 +2710,8 @@ def check_one(compiler: str, flags: list[str], args: argparse.Namespace, namespa
     census = None
     if args.body_floor:
         census = Census({_path_key(os.path.join(args.include_root, h)): h for h in headers}, args.instantiations)
-    layout = lay_out(compiler, flags, tu, args.jobs, "the headers", census, namespaces[0], alone)
+    layout = lay_out(compiler, flags, tu, args.jobs, "the headers", census, namespaces[0], alone,
+                     args.probe_attempts)
     for mode in MODE_NAMES:
         recs = layout.per_mode[mode]
         own = sum(1 for k in recs if ownership.owns(k))
@@ -2579,7 +2795,8 @@ def check_one(compiler: str, flags: list[str], args: argparse.Namespace, namespa
 
 def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(prog=PROG, description="Compare the record layouts of a TU of headers across "
-                                 "the build modes (NDEBUG, plain, _DEBUG, DEBUG, both); see the module's docstring.")
+                                 "seven build modes (CMake's four configurations, the debug macros, -O2 without NDEBUG);"
+                                 " see the module's docstring.")
     ap.add_argument("--compiler", required=True)
     ap.add_argument("--floor", type=int,
                     help="records of the project's namespaces the compare must reach in every mode")
@@ -2595,9 +2812,14 @@ def main(argv: list[str]) -> int:
                     "bodies of its templates")
     ap.add_argument("--body-floor", type=int, default=0,
                     help="the census: bodies of the tree's templates that hold storage, laid out in every mode")
-    ap.add_argument("--jobs", type=int, default=len(MODES))
+    ap.add_argument("--jobs", type=int, default=0,
+                    help="compilers at once: never more than the modes nor the machine's cores (default: both bound)")
+    ap.add_argument("--probe-attempts", type=int, default=PROBE_ATTEMPTS,
+                    help="the headers' second compile, run again at most so many times (the self-test lowers it)")
     ap.add_argument("flags", nargs="*", help="more compiler flags, after --")
     args = ap.parse_args(argv)
+    cores = os.cpu_count() or 1
+    args.jobs = max(1, min(args.jobs or len(MODES), len(MODES), cores))
 
     if args.self_test:
         return self_test(args.compiler, args.flags_file, args.jobs)
@@ -2609,8 +2831,12 @@ def main(argv: list[str]) -> int:
         ap.error("nothing to compile: give --header or --tree")
     if args.floor < 1:
         ap.error("--floor must be at least 1: a floor of 0 lets an empty compare pass")
+    if args.probe_attempts < 1:
+        ap.error("--probe-attempts must be at least 1")
     if args.body_floor and not args.include_root:
         ap.error("--body-floor needs --include-root: the census places a body in the tree's headers there")
+    if args.instantiations and not args.body_floor:
+        ap.error("--instantiations needs --body-floor: the census is what says the header lays out what it must")
     if args.body_floor < 0:
         ap.error("--body-floor must be at least 1 (0: no census)")
     namespaces = args.namespace or ["qb"]
@@ -2621,8 +2847,9 @@ def main(argv: list[str]) -> int:
     try:
         flags = (read_flags_file(args.flags_file) if args.flags_file else []) + list(args.flags)
         per_arch = split_architectures(flags)
-        say("%s: %s, %d flag(s)%s" % (PROG, args.compiler, len(flags), (", %d architectures: one run each"
-                                                                        % len(per_arch)) if len(per_arch) > 1 else ""))
+        say("%s: %s, %d flag(s), %d compiler(s) at once%s" % (
+            PROG, args.compiler, len(flags), args.jobs,
+            (", %d architectures: one run each" % len(per_arch)) if len(per_arch) > 1 else ""))
         rc = 0
         for arch_flags in per_arch:
             label = (" -arch %s:" % arch_flags[-1]) if len(per_arch) > 1 else ""

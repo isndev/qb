@@ -523,9 +523,11 @@ policy.
   found shapes it reads wrongly. `scripts/check-abi-layout-modes.py` compiles ONE translation unit of qb's headers --
   every header of `src/qb`, the five umbrellas first, less the event loop's C headers, the vendored libraries' headers
   (their records are reached through qb's own) and those of a capability the build lacks -- with `qb-core`'s own
-  flags, read from CMake when the build is generated, in seven modes, `-DNDEBUG`, none, `-D_DEBUG`, `-DDEBUG` and
-  `-D_DEBUG -DDEBUG` at `-O0`, none at `-O2` and none at `-Os` -- the optimizer's level is a build mode too: GCC and
-  Clang define `__OPTIMIZE__`, `__OPTIMIZE_SIZE__` and `__NO_INLINE__` from a consumer's `-O`, its build type --, with
+  flags, read from CMake when the build is generated, in seven modes, each a build: `-DNDEBUG -O2` (CMake's Release
+  and RelWithDebInfo), `-O0` (Debug), `-DNDEBUG -Os` (MinSizeRel), `-D_DEBUG`, `-DDEBUG` and `-D_DEBUG -DDEBUG` at
+  `-O0`, and `-O2` without `NDEBUG` -- the optimizer's level is a build mode too: GCC and Clang define `__OPTIMIZE__`,
+  `__OPTIMIZE_SIZE__` and `__NO_INLINE__` from a consumer's `-O`, its build type, and a width `NDEBUG` and
+  `__OPTIMIZE__` select together differs between Release and Debug alone (review A4-F MINOR 2) --, with
   clang's `-Xclang -fdump-record-layouts-complete -Xclang -fdump-record-layouts-canonical`, and compares the layouts
   between the modes record by record: a member's canonical type (an alias counts for the type it names), and, through
   a second compile that probes every member of a record of every mode whose type may be an enumeration -- its type
@@ -533,16 +535,23 @@ policy.
   one are probed alike, and by its type's spelling too, the only probe of a closure's capture, a local class's member
   or an enumeration held through `std::atomic` --, that enumeration's underlying type, its size and its signedness: a
   width the next member's alignment absorbs, which a layout alone does not show, is seen. A probe is trusted only for
-  the record it names, and that covers three shapes: no probe goes through a spelling that names several records (a
+  the record it names, and that covers four shapes: no probe goes through a spelling that names several records (a
   local class named as a structure, a class or a union of the global namespace), nor names a type in such a scope; a
   probe whose second compile adds a layout under a key of the first named a stand-in its own spelling declared
   (`slot<struct key>` at namespace scope declares `::key`), and is dropped; and a member printed `enum ...` counts its
   probe only when the second compile holds that enumeration's probe in every mode (an alias or a namespace of the
-  local class's name compiles the spelling for another entity). A namesake enumeration of the global namespace, of one
-  printed name, is not told apart, and the script says so. A type printed `enum ...` is an enumeration through
-  whatever scopes clang prints it -- clang 22 prints a local class of `operator==` or `operator[]` through the
-  operator. A member no probe reaches fails the run -- an enumeration whose name C++ cannot spell at namespace scope:
-  one a function or its local class declares, one of a class template's specialization keyed by a local class or a
+  local class's name compiles the spelling for another entity); and every probe lays out a record keyed by the type it
+  measured, `qb_abi_member_seen<N, T>`, and counts for a member only when T prints as the member's type in every mode
+  -- a typedef-named enumeration, printed without `enum`, behind an alias, a namespace or an enumeration of its local
+  class's name is measured as the other entity's type, and its probe does not count (review A4-F MINOR 4). A
+  namesake enumeration of the global namespace, of one printed name, is not told apart, and the script says so. A type
+  is read for its declarator after its last `::`, printed `enum ...` or by a typedef's name, through whatever scopes
+  clang prints it -- clang 22 prints a local class of `operator==`, `operator*`, `operator&&`, `operator->*` or of a
+  conversion to a pointer, a reference or a function pointer through the operator, whose `*`, `&` and parentheses are
+  no declarator: review F's 54 kinds of function are each not probed on AppleClang 21, clang 22 and 23, where clang 22
+  skipped five in silence. A member no probe reaches fails the run -- an enumeration whose name C++ cannot spell at
+  namespace scope: one a function or its local class declares, one of a class template's specialization keyed by a local
+  class or a
   closure --, and the failure says the way out: declare it where C++ can name it, out of the class template, an alias
   left in place, as qb's own are -- or, for an enumeration whose definition reads the template's parameter, the key
   out of the function. qb's own three are declared so now: `ask_awaiter`'s outcome is `qb::detail::ask_outcome`,
@@ -585,11 +594,16 @@ policy.
   (`qb::string`, `qb::protocol::netstring`, `qb::internal::best_size`) were not read at all. The places
   in a key are normalised (`qb/io/async/../system/sys__socket.h`), so a header entered by another spelling in some
   modes is one place. Counted and listed, not compared: a record of another namespace that some modes only instantiate
-  (15 standard-library traits of assert's machinery on qb's tree). Several Apple architectures are compared one run
-  each: the driver read the translation unit from stdin for the first one only. Before the headers, a planted fixture
-  must come out named exactly, each record in the modes its conditional selects: for each of the three macros and of
-  three conditionals on the optimizer's macros a member, a base, a virtual function, an alignment, an alias and an
-  enumeration whose width the next member absorbs -- held by a member, a const member, a volatile member, an
+  (21 on qb's tree: 19 of the standard library's traits and sequences, two of its closures). Several Apple architectures
+  are compared one run each: the driver read the translation unit from stdin for the first one only. Before the headers,
+  a planted fixture must come out named exactly, each record in the modes its conditional holds in by what the compiler
+  predefines there (`-dM -E` of an empty unit, with the caller's flags and the mode's: a `-fno-inline` in a target's
+  flags defines `__NO_INLINE__` at every level, and the conditional is then said not testable on this build, by name,
+  never a broken
+  compare -- review A4-F MINOR 3; a mode whose build-mode macros are not its own fails the run): for each of the three
+  macros, of three conditionals on the optimizer's macros and of `NDEBUG` and `__OPTIMIZE__` together a member, a base,
+  a virtual function, an alignment, an alias and an enumeration whose width the next member absorbs -- held by a member,
+  a const member, a volatile member, an
   enumeration a typedef names, an unnamed one, one a local class holds and one held by a local class named as a
   structure of the global namespace --, one held through `std::atomic` whose signedness alone changes, an
   enumeration's underlying type and one widened by an enumerator, a template, a record and template specializations of
@@ -602,15 +616,21 @@ policy.
   closures one mode instantiates more of must be counted. A run under its floor, with a mode that does not compile or
   with an exclusion that excludes nothing fails, said, and `qb-core-test-unit-abi-layout-modes-refusals` (the script's
   `--self-test`) holds those refusals, an enumeration no probe names -- a function's, a local class's however the
-  compiler prints its scope (`operator==` and `operator[]` among the functions), a local class's named as a global
-  structure, class or alias, or beside a structure that declares a namesake enumeration, a specialization a probe's
-  spelling stands in for --, one of an anonymous namespace and ones a typedef names `half` or `char8_t` probed, a
-  builtin type no probe can spell, each price's way out, the census -- a body of each kind no record is made from,
+  compiler prints its scope (`operator==`, `operator[]`, an operator of `*` or `&` and the conversions among the
+  functions), a local class's named as a global structure, class or alias, or beside a structure that declares a
+  namesake enumeration, a typedef-named one behind an alias of its local class's name, a specialization a probe's
+  spelling stands in for, a stand-in still named at the last attempt --, one of an anonymous namespace and ones a
+  typedef names `half` or `char8_t` probed, a builtin type no probe can spell, each price's way out, the census -- a
+  body of each kind no record is made from,
   named by its place (one behind a comparison in a default argument, one of an inline namespace), passing laid out, a
   body whose storage one mode declares, a stub's polymorphic specialization not instantiated whole, an instantiation
-  header that does not compile said as its own failure, the body floor --, an instantiation header that lays out a
-  width a derived constant selects, a member the optimizer's level selects (named
-  in the modes of that level) and the control's failure under a compiler blind to the `-O` level, typedef-named
+  header that does not compile said as its own failure, a body of each storage fact (a data member, a base, a virtual
+  function, an alignment), a body laid out in some modes only, a compiler whose AST dump crashes (said as the
+  compiler's), the body floor --, an instantiation header that lays out a width a derived constant selects, a member
+  the optimizer's level selects (named in the modes of that level), one `NDEBUG` and `__OPTIMIZE__` select together
+  (named in release and Os), `-fno-inline` said not testable and the run passing, a compiler deaf to a mode's
+  macros, never more compilers at once than the modes, and the control's failure under a compiler blind to the `-O`
+  level, typedef-named
   enumerations, which print without `enum`, through an anonymous namespace, a lambda's call operator and an unnamed
   structure, a table of printed member types (a type printed `enum ...` through a scope no reader takes is one), qb's
   own `shared_task`, `ask_awaiter` and QUIC `io_handler` keyed by a function's types, a header entered by two
@@ -621,8 +641,12 @@ policy.
   class templates, 31 partial specializations, 12 member templates, 70 member classes) of which 232 declare storage,
   all 232 laid out, none differs, no specialization of some modes only, with AppleClang 21 (Release); 148 headers,
   1026 records of theirs and 232 of 260 bodies with SSL, compression and QUIC off, 1055 and 232 with clang 22 and with
-  clang 22 over libstdc++ -- the floors are 974, 1026 less 5 %, and 220, 232 less 5 %. Not seen, and said in the script: a vtable -- clang lays
-  one out only for code generation, none under `-fsyntax-only`; for the five umbrella headers, 128 vtables under
+  clang 22 over libstdc++ -- the floors are 974, 1026 less 5 %, and 220, 232 less 5 %. As many compilers run at once
+  as the modes, never more than the machine's logical cores, and ctest reserves as many slots. Apple clang 21's AST
+  dumper crashes printing an unsatisfied requirement with a return-type constraint (`tcp::connector`'s
+  `finalize_transport_connect`, which qbm-http instantiates; clang 22 and 23 do not): the census then fails saying the
+  compiler's defect, never the headers'. Not seen, and said in the script: a vtable -- clang lays one out only for
+  code generation, none under `-fsyntax-only`; for the five umbrella headers, 128 vtables under
   `-emit-llvm -femit-all-decls`, not every one, in 2.7 times the time --, so a virtual function added under a
   conditional to a class that already has one stays the text reader's (its rule 5) for qb's headers; a width a
   template's argument selects in a specialization that is not laid out; an enumeration held through a pointer, a
@@ -636,7 +660,8 @@ policy.
   `tcp::connector` declares the phase of its connect out of the class template,
   `qb::io::async::detail::connector_phase` (its private `sphase` names it): the member enumeration of a specialization
   keyed by a closure -- qbm-http's connector -- had no name a probe could spell; measured with qbm-http's headers,
-  1117 records of `qb`/`nanolog`/`ska`/`uuids`, 87 enumerations, none differs.
+  1126 records of `qb`/`nanolog`/`ska`/`uuids`, 88 enumerations, none differs (AppleClang 21, without the census; its
+  census, under clang 22, lists the 55 of its 107 bodies holding storage that no record lays out yet).
 
 - **`qb_add_build_contract()` (`cmake/qbBuildContract.cmake`): a compile-time refusal held by a ctest entry (Huly
   QB-1248).** The entry builds, on demand, a unit that must not compile, and passes when the build fails with one
@@ -1311,9 +1336,16 @@ policy.
   given its source after `--` (a path beginning `/U...` is no `/U` option). The scope test's fixture holds those
   shapes and the check passes on its units, a compiler behind a launcher (`cmake -E env`; not under the Microsoft
   kind, which CMake reads from the driver's name), and two stand-ins run by `cmake -P`, on every host, Windows
-  included: a compiler that says it ignored an option is refused, and one that refuses any definition of `NDEBUG`
-  holds that the definitions are taken off; each of its configures gets what the build has, the compilers' argument,
-  the toolchain file, the sysroot, the generator's platform and toolset. Neither compiled before the fix.
+  included: a compiler that says it ignored an option is refused, in each of the four wordings the check reads (a
+  localized `cl`'s D9002, "ignoring unknown option", clang's "unknown argument", GCC's "unrecognized command-line
+  option"), the refusal asserted for that reason, one that accepts every unit fails the check (the unit planted to
+  refuse `DEBUG` compiled), and one that refuses any definition of `NDEBUG` holds that the definitions are taken off;
+  the fixture holds a MODULE library's export symbol, a target's own `DEFINE_SYMBOL` and a target name that is no C
+  identifier, a library under the root given the objects of one outside it (the configure stops), and the oracle's
+  registration given `BODY_FLOOR` without `INCLUDE_ROOT` (the configure refuses it wherever the oracle would run) --
+  review A4-F DETAIL 8, the five mutants of the check that passed it; each of its configures gets what the build has,
+  the compilers' argument, the toolchain file, the sysroot, the generator's platform and toolset. Neither compiled
+  before the fix.
 
 - **What concerns one datagram no longer ends a UDP object, and a datagram is read whole or dropped, never truncated
   (Huly QB-1284).** A UDP object -- `udp::server`, `udp::client`, any component on `transport::udp` -- serves every peer

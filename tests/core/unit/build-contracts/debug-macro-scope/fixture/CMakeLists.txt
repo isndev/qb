@@ -2,13 +2,15 @@
 # subdirectory alone (qb configured on its own enables C in src/qb/ev only), C++ at the top. PLANT=msvc gives the
 # subdirectory's C compiler the Microsoft kind -- what cl is --, PLANT=gnu the GNU kind, in that directory's scope
 # alone; PLANT=no-id leaves it no id; PLANT=imported gives a library there the objects of an IMPORTED object library.
-# Beside the C++ unit, a part of an amalgamation listed HEADER_FILE_ONLY and a .c given LANGUAGE CXX (beside the C
-# unit, a .cpp given LANGUAGE C, whose code is no C++); and the shapes the
-# check derives units from (review A4-E MINOR 4): a library of an OBJECT library's objects named through its ALIAS,
-# with a header listed through $<BUILD_INTERFACE:..> and $<INSTALL_INTERFACE:..>; a unit the build generates, listed by
-# its relative name; a SHARED library, whose unit needs its export symbol. Each language's compiler and kind, as the
-# directory that enables it has them, are written to kind-<LANG>.txt: what check.cmake (beside this directory) expects
-# the check to read.
+# Beside the C++ unit, a part of an amalgamation listed HEADER_FILE_ONLY and a .c given LANGUAGE CXX (beside the C unit,
+# a .cpp given LANGUAGE C, whose code is no C++); and the shapes the check derives units from (review A4-E MINOR 4): a
+# library of an OBJECT library's objects named through its ALIAS, with a header listed through $<BUILD_INTERFACE:..> and
+# $<INSTALL_INTERFACE:..>; a unit the build generates, listed by its relative name; a SHARED library, whose unit needs
+# its export symbol, a MODULE library's, one whose DEFINE_SYMBOL names it and one whose name is no C identifier (review
+# A4-F DETAIL 8). PLANT=outside gives a library under the root the objects of an OBJECT library defined outside it;
+# PLANT=abi-refusal calls qb_add_abi_layout_test() with BODY_FLOOR and no INCLUDE_ROOT, which the configure refuses
+# wherever the oracle runs or not. Each language's compiler and kind, as the directory that enables it has them, are
+# written to kind-<LANG>.txt: what check.cmake (beside this directory) expects the check to read.
 cmake_minimum_required(VERSION 3.24)
 project(qb_debug_macro_scope LANGUAGES CXX)
 set(QB_BUILD_TESTS ON)
@@ -33,6 +35,16 @@ add_custom_command(OUTPUT gen_unit.cpp COMMAND "${CMAKE_COMMAND}" -E copy "${CMA
                                                 gen_unit.cpp DEPENDS gen_unit.in)
 add_library(scope_gen STATIC gen_unit.cpp) # in the binary directory, once built
 add_library(scope_shared SHARED shared_unit.cpp)
+add_library(scope_module MODULE module_unit.cpp)
+add_library(scope_custom SHARED custom_symbol_unit.cpp)
+set_target_properties(scope_custom PROPERTIES DEFINE_SYMBOL scope_custom_api)
+add_library(scope-dashed SHARED dashed_unit.cpp)
+if(PLANT STREQUAL "outside")
+    add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../outside" outside) # its target's directory is no subdirectory
+    add_library(scope_takes_outside STATIC $<TARGET_OBJECTS:scope_outside_objs>)
+elseif(PLANT STREQUAL "abi-refusal")
+    qb_add_abi_layout_test(MODULE scope NAME al TARGET scope_cxx FLOOR 1 HEADERS agg.h BODY_FLOOR 1)
+endif()
 qb_add_debug_macro_build_test(MODULE scope NAME dm LIBRARIES_UNDER "${CMAKE_CURRENT_SOURCE_DIR}")
 file(WRITE "${CMAKE_BINARY_DIR}/kind-CXX.txt"
      "${CMAKE_CXX_COMPILER}|${CMAKE_CXX_COMPILER_ID}|${CMAKE_CXX_COMPILER_FRONTEND_VARIANT}")
