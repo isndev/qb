@@ -754,12 +754,12 @@ TEST(ActorId, AskBoundServiceEntryReturnsToItsTagsQueue) {
 TEST(ActorId, AskRecordedQueueOutlivesTheRegistryGrowing) {
     constexpr std::uint64_t    mask = (std::uint64_t{1} << 22) - 1;
     const NormalId             owner(260, 219), far_slot(0x100000, 219), neighbour(261, 219), elsewhere(260, 220);
-    probe_slot                 mine{owner}, far{far_slot}, next_door{neighbour}, away{elsewhere};
+    probe_slot                 mine{owner}, distant{far_slot}, next_door{neighbour}, away{elsewhere};
     qb::Event                  response{};
     const auto                 id = qb::detail::ask_take(owner, &mine.slot);
     std::vector<std::uint64_t> live;
-    live.push_back(qb::detail::ask_take(far_slot, &far.slot)); // core 219's directory: 4 pages -> 8192
-    for (int k = 0; k < 4096; ++k)                             // the entry table grows (doubles at least once)
+    live.push_back(qb::detail::ask_take(far_slot, &distant.slot)); // core 219's directory: 4 pages -> 8192
+    for (int k = 0; k < 4096; ++k)                                 // the entry table grows (doubles at least once)
         live.push_back(qb::detail::ask_take(neighbour, &next_door.slot));
     live.push_back(qb::detail::ask_take(elsewhere, &away.slot)); // a core this thread had not served
     qb::detail::ask_unregister(id);
