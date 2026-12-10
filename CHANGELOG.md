@@ -871,6 +871,40 @@ policy.
 
 ### Changed
 
+- **The code a QUIC close tells is the code its CONNECTION_CLOSE carried: one number at both ends (Huly QB-1284).**
+  `event::connection_closed::error_code` is the QUIC error code of the CONNECTION_CLOSE that ended the connection -- the
+  one the peer sent, or the one this side wrote -- and 0 when none was exchanged. A library's number never stands for
+  it: ngtcp2's own error is said in `reason_phrase`, after the reason (`ngtcp2_strerror()`: "QUIC packet write failed:
+  ERR_NOMEM"). A close of this side takes the code it tells from the CONNECTION_CLOSE it writes, in one place
+  (`close_writing()`, `code_written()`, `local_failure_error()`): told and written are one value, not two literals that
+  agree. What an application of 3.3.0 reads differently, on both sides of one close: the side that closed read 0 where
+  its close carried INTERNAL_ERROR or an alert, and ngtcp2's error number where a library error closed it -- it now
+  reads the code its close wrote; the peer read `application_close`, code 0 and "QUIC connection close received" for
+  every close -- it now reads the close as it was sent (the entry on received closes, under Fixed): the reason the
+  closing side wrote as its phrase, its type, its code. Both ends read the same `error_code`; their `reason` differs
+  where the closing side names its own failure (`buffer_overflow`, `protocol_error`) and the peer the close it received
+  (`transport_error`). Site by site:
+
+  | A close of this side                                                           | 3.3.0 told                     | The wire carries (3.3.0)                                                                                          | Told now                      |
+  | ------------------------------------------------------------------------------ | ------------------------------ | ----------------------------------------------------------------------------------------------------------------- | ----------------------------- |
+  | a stream queue overrun (2 sites)                                               | 0                              | INTERNAL_ERROR 0x1 (an application close, 0)                                                                      | 0x1                           |
+  | a DATAGRAM the configuration refuses (4 sites)                                 | 0                              | INTERNAL_ERROR 0x1 (nothing: closed locally)                                                                      | 0x1                           |
+  | the client's ALPN check                                                        | 0                              | CRYPTO_ERROR + no_application_protocol, 0x178 (an application close, 0)                                           | 0x178                         |
+  | a library error: a read, a timeout's handling, a credit update, a packet write | ngtcp2's error, negated        | what ngtcp2 writes for it -- CRYPTO_ERROR + the alert, or INTERNAL_ERROR (its inference; a packet write: nothing) | that code                     |
+  | an Initial refused, a connection not allocated                                 | ngtcp2's error cast to 64 bits | nothing                                                                                                           | 0                             |
+  | an application close                                                           | the code passed                | the code, 0 past 2^62                                                                                             | the code written: 0 past 2^62 |
+  | a close before any connection                                                  | the code passed                | nothing                                                                                                           | 0                             |
+  | the idle timeout                                                               | 0                              | nothing                                                                                                           | 0                             |
+
+  Witnessed in `qb-io-test-system-quic-handshake` on a loopback pair, each red over 9aa19616:
+  `ALocalFailureTellsTheCodeItWrote` (both stream queues, the four DATAGRAM refusals),
+  `AWritersFailureTellsTheCodeItWrote`, `TheAlpnChecksCloseTellsTheCodeItWrote`, `AnApplicationCloseTellsTheCodeItWrote`
+  and `APeersTlsAlertIsToldAHandshakeFailureWithTheAlertsCode` (a library error in the server's read) assert the code
+  each end tells equals the code that travelled; `TheIdleTimeoutTellsZeroOnBothEnds` 0 at both. Cases that pinned the
+  old values read the new ones: `PreConnectionOperationsAreStableAndReportFailures` (a close before any connection: 0,
+  not the code passed); in `qb-io-test-system-quic-native-alloc-failure`, the timeout's and both packet writes' phrases
+  (ngtcp2's words after the reason) and `ADatagramTheConfigurationRefusesClosesTheConnectionOnTheWire` (the closing side
+  tells 0x1; the peer `transport_error`, 0x1 and the row's own text, where it pinned the constant).
 - **A TLS failure is told in `event::disconnected`, never a clean end; a connect that fails tells why (Huly QB-1284,
   reviews X-SEAMS-J and K).** Ends of a TLS connection read as the peer's clean close -- reason 0, no error --, or with
   the error a teardown call left, as in 3.3.0: a handshake that FAILED (a certificate the client refused, measured in

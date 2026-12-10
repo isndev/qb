@@ -257,7 +257,7 @@ TEST(QuicHandshakeNativeBackend, PreConnectionOperationsAreStableAndReportFailur
     events = backend->drain_events();
     ASSERT_EQ(events.size(), 1u);
     EXPECT_EQ(events.front().type, qb::io::quic::backend_event::kind::connection_closed);
-    EXPECT_EQ(events.front().error_code, 99u);
+    EXPECT_EQ(events.front().error_code, 0u) << "no connection wrote a CONNECTION_CLOSE: none was exchanged (QB-1284)";
     EXPECT_EQ(events.front().connection_reason, qb::io::quic::disconnect_reason::application_close);
 }
 
@@ -281,6 +281,7 @@ TEST(QuicHandshakeNativeBackend, EnforcesPreConnectionSendQueueLimits) {
         auto events = backend->drain_events();
         ASSERT_EQ(events.size(), 1u);
         EXPECT_EQ(events.front().connection_reason, qb::io::quic::disconnect_reason::buffer_overflow);
+        EXPECT_EQ(events.front().error_code, 0u) << "no connection wrote a close: no code was exchanged (Huly QB-1284)";
         EXPECT_NE(events.front().text.find("byte queue"), std::string::npos);
     }
 
@@ -301,6 +302,7 @@ TEST(QuicHandshakeNativeBackend, EnforcesPreConnectionSendQueueLimits) {
         auto events = backend->drain_events();
         ASSERT_EQ(events.size(), 1u);
         EXPECT_EQ(events.front().connection_reason, qb::io::quic::disconnect_reason::buffer_overflow);
+        EXPECT_EQ(events.front().error_code, 0u) << "no connection wrote a close: no code was exchanged (Huly QB-1284)";
         EXPECT_NE(events.front().text.find("frame queue"), std::string::npos);
     }
 
@@ -313,6 +315,7 @@ TEST(QuicHandshakeNativeBackend, EnforcesPreConnectionSendQueueLimits) {
         auto events = backend->drain_events();
         ASSERT_EQ(events.size(), 1u);
         EXPECT_EQ(events.front().connection_reason, qb::io::quic::disconnect_reason::protocol_error);
+        EXPECT_EQ(events.front().error_code, 0u) << "no connection wrote a close: no code was exchanged (Huly QB-1284)";
     }
 
     {
@@ -326,6 +329,7 @@ TEST(QuicHandshakeNativeBackend, EnforcesPreConnectionSendQueueLimits) {
         auto events = backend->drain_events();
         ASSERT_EQ(events.size(), 1u);
         EXPECT_EQ(events.front().connection_reason, qb::io::quic::disconnect_reason::buffer_overflow);
+        EXPECT_EQ(events.front().error_code, 0u) << "no connection wrote a close: no code was exchanged (Huly QB-1284)";
         EXPECT_NE(events.front().text.find("configured maximum"), std::string::npos);
     }
 
@@ -342,6 +346,7 @@ TEST(QuicHandshakeNativeBackend, EnforcesPreConnectionSendQueueLimits) {
         auto events = backend->drain_events();
         ASSERT_EQ(events.size(), 1u);
         EXPECT_EQ(events.front().connection_reason, qb::io::quic::disconnect_reason::buffer_overflow);
+        EXPECT_EQ(events.front().error_code, 0u) << "no connection wrote a close: no code was exchanged (Huly QB-1284)";
         EXPECT_NE(events.front().text.find("frame queue"), std::string::npos);
     }
 
@@ -358,6 +363,7 @@ TEST(QuicHandshakeNativeBackend, EnforcesPreConnectionSendQueueLimits) {
         auto events = backend->drain_events();
         ASSERT_EQ(events.size(), 1u);
         EXPECT_EQ(events.front().connection_reason, qb::io::quic::disconnect_reason::buffer_overflow);
+        EXPECT_EQ(events.front().error_code, 0u) << "no connection wrote a close: no code was exchanged (Huly QB-1284)";
         EXPECT_NE(events.front().text.find("byte queue"), std::string::npos);
     }
 }
@@ -3405,7 +3411,13 @@ TEST(QuicHandshakeCloseCode, APeersTlsAlertIsToldAHandshakeFailureWithTheAlertsC
     ASSERT_TRUE(seen.client_closed) << "the client reported no close";
     EXPECT_EQ(seen.client_closed->connection_reason, qb::io::quic::disconnect_reason::handshake_failed) << t::spelled(seen.client_closed);
     EXPECT_EQ(seen.client_closed->error_code, t::kNoApplicationProtocol) << t::spelled(seen.client_closed);
-    EXPECT_EQ(seen.client_closed->text, "QUIC packet read failed") << t::spelled(seen.client_closed);
+    EXPECT_EQ(seen.client_closed->text, std::string("QUIC packet read failed: ") + ngtcp2_strerror(NGTCP2_ERR_CRYPTO))
+        << t::spelled(seen.client_closed); // the server's phrase: its read's words, ngtcp2's error said there
+    // The other end: the library error in the server's read is told with the code its close wrote, the one the client
+    // read -- never ngtcp2's number (Huly QB-1284: it was -liberr).
+    ASSERT_TRUE(seen.server_closed) << "the server reported no close";
+    EXPECT_EQ(seen.server_closed->connection_reason, qb::io::quic::disconnect_reason::handshake_failed) << t::spelled(seen.server_closed);
+    EXPECT_EQ(seen.server_closed->error_code, t::kNoApplicationProtocol) << t::spelled(seen.server_closed);
 }
 
 /// @test A reason phrase is told when it is text -- UTF-8 with no control character --, else the constant: a control
@@ -3451,6 +3463,179 @@ TEST(QuicHandshakeCloseCode, APeersLongReasonIsToldUpToTheBoundAtACharacter) {
     ASSERT_TRUE(closed) << "the server reported no close";
     std::cout << "[  BOUND   ] sent " << sent.size() << " bytes, told " << closed->text.size() << '\n';
     EXPECT_EQ(closed->text, sent.substr(0, 1023)) << t::spelled(closed);
+}
+
+// The code a LOCAL close tells is the one its CONNECTION_CLOSE carries, the one the peer reads (the pilot's rule on
+// QB-1284: `error_code` is the QUIC code of the CONNECTION_CLOSE that ended the connection, the peer's or this side's,
+// 0 when none was exchanged; ngtcp2's own error is said in the phrase). Both ends of one close tell one number. Before,
+// a local failure told 0 where the wire carried INTERNAL_ERROR (0x1) or the alert (0x178), and a library error its
+// negative number cast to 64 bits.
+namespace quic_handshake_close_code_test {
+
+/// Two native backends connected over the in-memory loopback, the client configured with `client_settings`.
+struct connected_pair {
+    std::unique_ptr<qb::io::quic::backend> server = qb::io::quic::make_native_backend();
+    std::unique_ptr<qb::io::quic::backend> client = qb::io::quic::make_native_backend();
+
+    explicit connected_pair(qb::io::quic::settings const &client_settings = {}, qb::io::quic::settings const &server_settings = {}) {
+        client->configure(client_settings);
+        server->configure(server_settings);
+        server->start_server(qb::io::endpoint{"127.0.0.1", kServerPort}, {"h3"}, server_tls());
+        client->start_client(qb::io::endpoint{"127.0.0.1", kClientPort}, qb::io::endpoint{"127.0.0.1", kServerPort}, {"h3"}, client_tls());
+        bool          client_connected     = false;
+        std::uint64_t server_connection_id = 0;
+        drive_two_backend_handshake(*client, *server, client_connected, server_connection_id);
+        EXPECT_TRUE(client_connected && server_connection_id != 0) << "the handshake did not complete";
+    }
+};
+
+/// Both ends told the close, with one code -- `expected`, what the wire carried.
+void
+expect_one_code(sides const &seen, std::uint64_t expected, char const *what) {
+    ASSERT_TRUE(seen.client_closed && seen.server_closed) << what << ": a side reported no close";
+    EXPECT_EQ(seen.client_closed->error_code, expected) << what << ": the client's " << spelled(seen.client_closed);
+    EXPECT_EQ(seen.server_closed->error_code, expected) << what << ": the server's " << spelled(seen.server_closed);
+}
+
+} // namespace quic_handshake_close_code_test
+
+/// @test The client's local failures -- each stream queue overrun, each DATAGRAM refusal -- write INTERNAL_ERROR, and the
+///       client tells 0x1 as its peer does.
+TEST(QuicHandshakeCloseCode, ALocalFailureTellsTheCodeItWrote) {
+    namespace t = quic_handshake_close_code_test;
+    ASSERT_TRUE(require_ssl_files());
+    std::array<std::byte, 8> payload{};
+    struct row {
+        char const *what;
+        void (*configure)(qb::io::quic::settings &);
+        void (*provoke)(qb::io::quic::backend &, std::span<const std::byte>);
+    };
+    const row rows[] = {
+        {"the stream frame queue", [](qb::io::quic::settings &s) { s.max_pending_stream_frames = 1; },
+         [](qb::io::quic::backend &c, std::span<const std::byte> p) {
+             auto const id = c.open_stream(qb::io::quic::stream_direction::bidirectional);
+             c.send_stream_data(0, id, p, false);
+             c.send_stream_data(0, id, p, false);
+         }},
+        {"the stream byte queue", [](qb::io::quic::settings &s) { s.max_pending_stream_bytes = 8; },
+         [](qb::io::quic::backend &c, std::span<const std::byte> p) {
+             auto const id = c.open_stream(qb::io::quic::stream_direction::bidirectional);
+             c.send_stream_data(0, id, p, false);
+             c.send_stream_data(0, id, p, false);
+         }},
+        {"a DATAGRAM not enabled", [](qb::io::quic::settings &) {},
+         [](qb::io::quic::backend &c, std::span<const std::byte> p) { c.send_datagram(0, p); }},
+        {"a DATAGRAM past its maximum",
+         [](qb::io::quic::settings &s) {
+             s.enable_datagrams        = true;
+             s.max_datagram_frame_size = 3;
+         },
+         [](qb::io::quic::backend &c, std::span<const std::byte> p) { c.send_datagram(0, p); }},
+        {"the DATAGRAM frame queue",
+         [](qb::io::quic::settings &s) {
+             s.enable_datagrams            = true;
+             s.max_datagram_frame_size     = 64;
+             s.max_pending_datagram_frames = 1;
+         },
+         [](qb::io::quic::backend &c, std::span<const std::byte> p) {
+             c.send_datagram(0, p);
+             c.send_datagram(0, p);
+         }},
+        {"the DATAGRAM byte queue",
+         [](qb::io::quic::settings &s) {
+             s.enable_datagrams            = true;
+             s.max_datagram_frame_size     = 64;
+             s.max_pending_datagram_frames = 0;
+             s.max_pending_datagram_bytes  = 3;
+         },
+         [](qb::io::quic::backend &c, std::span<const std::byte> p) { c.send_datagram(0, p); }},
+    };
+    for (auto const &[what, configure, provoke] : rows) {
+        qb::io::quic::settings client_settings, server_settings;
+        configure(client_settings);
+        server_settings.enable_datagrams        = client_settings.enable_datagrams;
+        server_settings.max_datagram_frame_size = client_settings.enable_datagrams ? 64 : server_settings.max_datagram_frame_size;
+        t::connected_pair pair{client_settings, server_settings};
+        provoke(*pair.client, payload);
+        t::sides seen;
+        static_cast<void>(t::pump_until_close_received(*pair.client, *pair.server, *pair.server, seen));
+        t::expect_one_code(seen, t::kInternalError, what);
+    }
+}
+
+/// @test The writer's failure -- a packet write ngtcp2 fails, NGTCP2_ERR_NOMEM -- is told with the code its
+///       CONNECTION_CLOSE carries, by both ends; ngtcp2's words are in the phrase, never its number in the code.
+TEST(QuicHandshakeCloseCode, AWritersFailureTellsTheCodeItWrote) {
+    namespace t = quic_handshake_close_code_test;
+    ASSERT_TRUE(require_ssl_files());
+    t::connected_pair        pair;
+    std::array<std::byte, 8> payload{};
+    auto const               stream = pair.client->open_stream(qb::io::quic::stream_direction::bidirectional);
+    qb::io::quic::test::fail_next_connection_writes(1);
+    pair.client->send_stream_data(0, stream, payload, false);
+    t::sides seen;
+    static_cast<void>(t::pump_until_close_received(*pair.client, *pair.server, *pair.server, seen));
+    ASSERT_TRUE(seen.client_closed && seen.server_closed) << "a side reported no close";
+    EXPECT_EQ(seen.client_closed->error_code, seen.server_closed->error_code)
+        << t::spelled(seen.client_closed) << " / " << t::spelled(seen.server_closed);
+    EXPECT_LT(seen.client_closed->error_code, std::uint64_t{1} << 62) << "a library's number told as a QUIC code";
+    EXPECT_NE(seen.client_closed->text.find(ngtcp2_strerror(NGTCP2_ERR_NOMEM)), std::string::npos) << t::spelled(seen.client_closed);
+}
+
+/// @test The ALPN check's close -- the client's, whose server selected no ALPN -- is told 0x178 by both ends, the code
+///       the read that fails writes.
+TEST(QuicHandshakeCloseCode, TheAlpnChecksCloseTellsTheCodeItWrote) {
+    namespace t = quic_handshake_close_code_test;
+    ASSERT_TRUE(require_ssl_files());
+    struct restore_alpn_answer {
+        ~restore_alpn_answer() {
+            qb::io::quic::test::answer_alpn_with_noack_for_server(false);
+        }
+    } const restore;
+    qb::io::quic::test::answer_alpn_with_noack_for_server(true);
+    auto server = qb::io::quic::make_native_backend();
+    auto client = qb::io::quic::make_native_backend();
+    server->start_server(qb::io::endpoint{"127.0.0.1", t::kServerPort}, {"custom-quic"}, t::server_tls());
+    client->start_client(qb::io::endpoint{"127.0.0.1", t::kClientPort}, qb::io::endpoint{"127.0.0.1", t::kServerPort}, {"h3"}, t::client_tls());
+    t::sides seen;
+    static_cast<void>(t::pump_until_close_received(*client, *server, *server, seen));
+    t::expect_one_code(seen, t::kNoApplicationProtocol, "the ALPN check");
+}
+
+/// @test An application close's code as written: one past the varint's range goes as 0 on the wire, and is told 0 by
+///       both ends.
+TEST(QuicHandshakeCloseCode, AnApplicationCloseTellsTheCodeItWrote) {
+    namespace t = quic_handshake_close_code_test;
+    ASSERT_TRUE(require_ssl_files());
+    t::connected_pair pair;
+    pair.client->close((std::uint64_t{1} << 62) + 5, "too large a code");
+    t::sides seen;
+    static_cast<void>(t::pump_until_close_received(*pair.client, *pair.server, *pair.server, seen));
+    // The peer received NO_ERROR's 0: pump_until_close_received() waits for both sides' closes.
+    t::expect_one_code(seen, 0, "an application close past the varint");
+}
+
+/// @test The idle timeout writes nothing: both ends tell 0.
+TEST(QuicHandshakeCloseCode, TheIdleTimeoutTellsZeroOnBothEnds) {
+    namespace t = quic_handshake_close_code_test;
+    ASSERT_TRUE(require_ssl_files());
+    qb::io::quic::settings settings;
+    settings.idle_timeout = std::chrono::milliseconds(200);
+    t::connected_pair                          pair{settings, settings};
+    std::optional<qb::io::quic::backend_event> client_closed, server_closed;
+    bool                                       client_connected = false, server_connected = false;
+    const auto                                 deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    while ((!client_closed || !server_closed) && std::chrono::steady_clock::now() < deadline) {
+        pair.client->on_timeout(std::chrono::steady_clock::now());
+        pair.server->on_timeout(std::chrono::steady_clock::now());
+        t::record(pair.client->drain_events(), client_connected, client_closed);
+        t::record(pair.server->drain_events(), server_connected, server_closed);
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    ASSERT_TRUE(client_closed && server_closed) << "an idle side reported no close";
+    EXPECT_EQ(client_closed->connection_reason, qb::io::quic::disconnect_reason::idle_timeout);
+    EXPECT_EQ(client_closed->error_code, 0u);
+    EXPECT_EQ(server_closed->error_code, 0u);
 }
 #endif // QB_HAS_QUIC && QB_IO_QUIC_TEST_HOOKS
 
