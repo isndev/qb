@@ -46,13 +46,13 @@
 # tree's, that lays them out with stub arguments (qb's call: tests/core/unit/build-contracts/abi-layout/
 # instantiations.h) and instantiates whole every specialization keyed by its stubs that has a virtual function (the
 # census checks that too). It needs INCLUDE_ROOT, where a body's place is read. A module's call gives its own two.
-# SELF_TEST registers
-# <module>-test-unit-<name>-refusals beside it: the script's --self-test, its refusals on planted cases (a missing
-# compiler, a mode that does not compile, a floor not met, an exclusion that excludes nothing, an enumeration no probe
-# reaches, a probe that names another entity, the census and the body floor, a header entered by two spellings of
-# its path, a compiler that dumps nothing, one blind to the macros, under which the control must fail; the flags a
-# target may carry, a -DNDEBUG and a warning made an error; on macOS two architectures) with the same compiler and
-# flags -- qb's call has it.
+# SELF_TEST registers <module>-test-unit-<name>-refusals-<i>-of-6 beside it, six entries: the script's --self-test
+# --shard i/6, the self-test dealt to six (each a third of its TIMEOUT at most on CI's slowest row), its refusals on
+# planted cases (a missing compiler, a mode that does not compile, a floor not met, an exclusion that excludes nothing,
+# an enumeration no probe reaches, a probe that names another entity, the census and the body floor, a header entered by
+# two spellings of its path, a compiler that dumps nothing, one blind to the macros, under which the control must fail;
+# the flags a target may carry, a -DNDEBUG and a warning made an error; on macOS two architectures) with the same
+# compiler and flags -- qb's call has it.
 #
 # Where it cannot run, the entry is registered all the same and SKIPS, saying why: a compiler that is not clang (GCC,
 # MSVC), a compiler on the Microsoft ABI -- clang-cl, or clang++ on an MSVC target, by CMAKE_CXX_SIMULATE_ID: their
@@ -70,10 +70,28 @@ if(CMAKE_SCRIPT_MODE_FILE AND DEFINED QB_DEBUG_MACRO_UNITS)
     # `cmake -P` sets no policy: CMake 3.x then takes each one's OLD behaviour (`IN_LIST` is no operator, CMP0057),
     # CMake 4 has none older than 3.5 -- so a check green on CMake 4 failed on every 3.x runner. The project's floor.
     cmake_minimum_required(VERSION 3.24)
+    # Every exit of the check leaves nothing: its working directory (_qb_dm_cwd, below) and that directory's lock are
+    # removed, then the failure said -- one way out (_qb_dm_fail), used by every failure of this mode.
+    function(_qb_dm_leave)
+        if(_qb_dm_cwd)
+            file(REMOVE_RECURSE "${_qb_dm_cwd}")
+            file(LOCK "${_qb_dm_cwd}.lock" RELEASE)
+            file(REMOVE "${_qb_dm_cwd}.lock")
+        endif()
+    endfunction()
+    function(_qb_dm_fail)
+        _qb_dm_leave()
+        set(_said "")
+        math(EXPR _last "${ARGC} - 1")
+        foreach(_i RANGE 0 ${_last})
+            string(APPEND _said "${ARGV${_i}}")
+        endforeach()
+        message(FATAL_ERROR "${_said}")
+    endfunction()
     # One file's flags, one argument a line (`SHELL:a b` split as a shell would), less every definition of NDEBUG.
     function(_qb_dm_read_flags _file _out)
         if(NOT EXISTS "${_file}")
-            message(FATAL_ERROR "debug-macro build: no flags file ${_file} (the configuration tested is not one built)")
+            _qb_dm_fail("debug-macro build: no flags file ${_file} (the configuration tested is not one built)")
         endif()
         file(STRINGS "${_file}" _lines ENCODING UTF-8) # a path may hold any character: read whole, not cut at one
         set(_flags "")
@@ -138,12 +156,35 @@ if(CMAKE_SCRIPT_MODE_FILE AND DEFINED QB_DEBUG_MACRO_UNITS)
 
     file(STRINGS "${QB_DEBUG_MACRO_UNITS}" _dm_units ENCODING UTF-8)
     if(NOT _dm_units)
-        message(FATAL_ERROR "debug-macro build: no unit listed in ${QB_DEBUG_MACRO_UNITS}")
+        _qb_dm_fail("debug-macro build: no unit listed in ${QB_DEBUG_MACRO_UNITS}")
     endif()
     set(_dm_failed "")
     set(_dm_controlled "")
+    # The check's working directory, cwd-<random> under its own directory, locked BEFORE it exists (cwd-<random>.lock,
+    # held while this process lives, released by the system when it dies). What a killed check left -- a cwd-* whose
+    # lock this check takes at once -- is removed first; one whose lock a live check holds (two entries run at once) is
+    # never touched.
     string(RANDOM LENGTH 12 _qb_dm_random)
-    set(_qb_dm_cwd "${QB_DEBUG_MACRO_DIR}/cwd-${_qb_dm_random}")
+    set(_dm_cwd "${QB_DEBUG_MACRO_DIR}/cwd-${_qb_dm_random}")
+    file(MAKE_DIRECTORY "${QB_DEBUG_MACRO_DIR}")
+    file(LOCK "${_dm_cwd}.lock" GUARD PROCESS TIMEOUT 0 RESULT_VARIABLE _dm_locked)
+    if(NOT _dm_locked EQUAL 0)
+        _qb_dm_fail("debug-macro build: the check cannot lock its working directory ${_dm_cwd}: ${_dm_locked}")
+    endif()
+    set(_qb_dm_cwd "${_dm_cwd}")
+    file(GLOB _dm_left LIST_DIRECTORIES true "${QB_DEBUG_MACRO_DIR}/cwd-*")
+    foreach(_dm_one IN LISTS _dm_left)
+        string(REGEX REPLACE "\\.lock$" "" _dm_one "${_dm_one}")
+        if(_dm_one STREQUAL _qb_dm_cwd OR NOT EXISTS "${_dm_one}.lock" AND NOT IS_DIRECTORY "${_dm_one}")
+            continue()
+        endif()
+        file(LOCK "${_dm_one}.lock" GUARD PROCESS TIMEOUT 0 RESULT_VARIABLE _dm_free)
+        if(_dm_free EQUAL 0)  # no live check holds it
+            file(REMOVE_RECURSE "${_dm_one}")
+            file(LOCK "${_dm_one}.lock" RELEASE)
+            file(REMOVE "${_dm_one}.lock")
+        endif()
+    endforeach()
     file(MAKE_DIRECTORY "${_qb_dm_cwd}")
     foreach(_dm_unit IN LISTS _dm_units)
         string(REPLACE "|" ";" _dm_unit "${_dm_unit}")
@@ -179,26 +220,26 @@ if(CMAKE_SCRIPT_MODE_FILE AND DEFINED QB_DEBUG_MACRO_UNITS)
             _qb_dm_compile("${_dm_compiler}" "${_dm_syntax}" "${_dm_flags}" "${_dm_control}/defines.${_dm_ext}" _dm_rc
                            _dm_text)
             if(_dm_rc STREQUAL "an option ignored")
-                message(FATAL_ERROR "debug-macro build: the ${_dm_lang} control's compile says it ignored an option: "
-                                    "its syntax check cannot be trusted (exit ${_dm_rc})\n${_dm_text}")
+                _qb_dm_fail("debug-macro build: the ${_dm_lang} control's compile says it ignored an option: "
+                            "its syntax check cannot be trusted (exit ${_dm_rc})\n${_dm_text}")
             elseif(NOT _dm_rc EQUAL 0
                    AND _dm_text MATCHES "the unit is (not compiled with DEBUG=1|compiled with NDEBUG)")
-                message(FATAL_ERROR "debug-macro build: the ${_dm_lang} control is not compiled with DEBUG=1 and "
-                                    "NDEBUG undefined (exit ${_dm_rc}): the check cannot be trusted\n${_dm_text}")
+                _qb_dm_fail("debug-macro build: the ${_dm_lang} control is not compiled with DEBUG=1 and "
+                            "NDEBUG undefined (exit ${_dm_rc}): the check cannot be trusted\n${_dm_text}")
             elseif(NOT _dm_rc EQUAL 0)
-                message(FATAL_ERROR "debug-macro build: the compiler could not compile the ${_dm_lang} control (exit "
-                                    "${_dm_rc}), for another reason than the macros: the check cannot be trusted"
-                                    "\n${_dm_text}")
+                _qb_dm_fail("debug-macro build: the compiler could not compile the ${_dm_lang} control (exit "
+                            "${_dm_rc}), for another reason than the macros: the check cannot be trusted"
+                            "\n${_dm_text}")
             endif()
             _qb_dm_compile("${_dm_compiler}" "${_dm_syntax}" "${_dm_flags}" "${_dm_control}/refuses.${_dm_ext}" _dm_rc
                            _dm_text)
             if(_dm_rc EQUAL 0)
-                message(FATAL_ERROR "debug-macro build: the ${_dm_lang} unit planted to refuse DEBUG compiled: the "
-                                    "check cannot be trusted")
+                _qb_dm_fail("debug-macro build: the ${_dm_lang} unit planted to refuse DEBUG compiled: the "
+                            "check cannot be trusted")
             elseif(NOT _dm_text MATCHES "planted: a unit that refuses DEBUG")
-                message(FATAL_ERROR "debug-macro build: the ${_dm_lang} unit planted to refuse DEBUG failed for "
-                                    "another reason than its #error (exit ${_dm_rc}): the check cannot be trusted\n"
-                                    "${_dm_text}")
+                _qb_dm_fail("debug-macro build: the ${_dm_lang} unit planted to refuse DEBUG failed for "
+                            "another reason than its #error (exit ${_dm_rc}): the check cannot be trusted\n"
+                            "${_dm_text}")
             endif()
             list(JOIN _dm_syntax " " _dm_said)
             message("debug-macro build: ${_dm_lang} control (${_dm_compiler} ${_dm_said}) -- DEBUG=1 reaches the "
@@ -214,11 +255,11 @@ if(CMAKE_SCRIPT_MODE_FILE AND DEFINED QB_DEBUG_MACRO_UNITS)
         endif()
     endforeach()
     list(LENGTH _dm_units _dm_count)
-    file(REMOVE_RECURSE "${_qb_dm_cwd}")
+    _qb_dm_leave()
     if(_dm_failed)
         list(LENGTH _dm_failed _dm_failures)
-        message(FATAL_ERROR "debug-macro build: FAIL -- ${_dm_failures} of ${_dm_count} unit(s) do not compile with "
-                            "DEBUG defined")
+        _qb_dm_fail("debug-macro build: FAIL -- ${_dm_failures} of ${_dm_count} unit(s) do not compile with "
+                    "DEBUG defined")
     endif()
     message("debug-macro build: OK -- ${_dm_count} unit(s) compile with DEBUG=1 and NDEBUG undefined")
     return()
@@ -277,9 +318,20 @@ function(qb_add_abi_layout_test)
             set(_al_skip "no Python 3.9 or later was found to run scripts/check-abi-layout-modes.py")
         endif()
     endif()
+    # No entry of this file runs above a third of its TIMEOUT on the slowest row CI measured (CI run 48574571372, at
+    # ff5c4f05). The self-test ran 297.7 s on macOS with 82 cases (244.7 s on clang C++23, 199.0 s on clang 19,
+    # 184.9 s on clang C++20), against 300: it is dealt to _al_shards entries, <name>-refusals-<i>-of-<n> (the script's
+    # --shard i/n: every shard checking the whole deal first) -- six: the case that compiles qb's own headers, a third
+    # of the whole by itself (34.7 of 218.5 s at --jobs 2 here), takes the last shard alone, the others are dealt in
+    # turn to the five left; the slowest shard near 20 % of the whole, near 60 s on CI's macOS (round-robin over six:
+    # 32 %, and 25 % still over ten). The compare itself is one run: 96.1 s on clang C++23 (80.8 s on
+    # macOS, 79.3 s on clang 19, 78.4 s on clang C++20) -- its TIMEOUT 360, a third of which is 120 s.
+    set(_al_shards 6)
     set(_al_tests ${_al_test})
     if(AL_SELF_TEST)
-        list(APPEND _al_tests ${_al_test}-refusals)
+        foreach(_al_i RANGE 1 ${_al_shards})
+            list(APPEND _al_tests ${_al_test}-refusals-${_al_i}-of-${_al_shards})
+        endforeach()
     endif()
     if(_al_skip)
         qb_status_message("${_al_test} skips: ${_al_skip}")
@@ -328,12 +380,21 @@ function(qb_add_abi_layout_test)
     set(_al_script "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../scripts/check-abi-layout-modes.py")
     add_test(NAME ${_al_test} COMMAND "${Python3_EXECUTABLE}" -I "${_al_script}" ${_al_args})
     if(AL_SELF_TEST)
-        add_test(NAME ${_al_test}-refusals
-                 COMMAND "${Python3_EXECUTABLE}" -I "${_al_script}" --self-test --compiler "${CMAKE_CXX_COMPILER}"
-                         --flags-file "${_al_flags_file}" --jobs ${_al_jobs})
+        foreach(_al_i RANGE 1 ${_al_shards})
+            add_test(NAME ${_al_test}-refusals-${_al_i}-of-${_al_shards}
+                     COMMAND "${Python3_EXECUTABLE}" -I "${_al_script}" --self-test --shard ${_al_i}/${_al_shards}
+                             --compiler "${CMAKE_CXX_COMPILER}" --flags-file "${_al_flags_file}" --jobs ${_al_jobs})
+        endforeach()
     endif()
+    foreach(_al_each IN LISTS _al_tests)  # every shard registered: one left out would run its cases nowhere
+        if(NOT TEST ${_al_each})
+            qb_error_message("qb_add_abi_layout_test: ${_al_each} is not registered: the self-test's cases dealt to it "
+                             "would run nowhere")
+        endif()
+    endforeach()
     set_tests_properties(${_al_tests} PROPERTIES LABELS "${_al_labels}" TIMEOUT 300 PROCESSORS ${_al_jobs}
                                                  SKIP_RETURN_CODE 77)
+    set_tests_properties(${_al_test} PROPERTIES TIMEOUT 360)  # the compare: 96.1 s on CI's slowest row (above)
 endfunction()
 
 # _qb_abi_compile_flags(<target> <C|CXX> <variable>): the content of a file of <target>'s flags for <language>, one
@@ -515,17 +576,17 @@ endfunction()
 # checked; a library with no C or C++ unit of its own is named and skipped; none at all leaves the entry nothing to
 # check, and it fails saying so. A shared or module library's unit has its export symbol defined (DEFINE_SYMBOL).
 # The units and flags files are read as UTF-8: a path may hold any character. The flags are written with qb's
-# _qb_abi_compile_flags (above); every -DNDEBUG of them
-# is taken off before the compiler is run, so that no compiler's order of -D and -U is relied on (MSVC's is not
-# documented), and -UNDEBUG -DDEBUG=1 -w follow them. NOT carried: a source's own COMPILE_DEFINITIONS and
-# COMPILE_OPTIONS. A control first, for each language: a planted unit that fails unless DEBUG is 1 and NDEBUG
-# undefined must pass, one that refuses DEBUG must fail -- the units are compiled, with the macro --, and a compiler
-# that says it ignored an option (cl's D9002, a GNU driver's "unknown argument") fails a unit or a control; a control
-# that fails for another reason is said as the compiler's failure. A compile of the Microsoft kind is given no
-# debug-information option (/Zi, /ZI, /Z7, /FS, /Fd..., exact tokens), and every compile runs in a working directory
-# of the check's own: /Zi opened one vc140.pdb in the directory two entries shared (C1041). Every compiler runs it;
-# no code is generated. In script mode (cmake -P this file, QB_DEBUG_MACRO_UNITS defined), the
-# check itself; clang-cl is given `-Zs --` (what follows `--` is a source: `/Users/...` is no option).
+# _qb_abi_compile_flags (above); every -DNDEBUG of them is taken off before the compiler is run, so that no compiler's
+# order of -D and -U is relied on (MSVC's is not documented), and -UNDEBUG -DDEBUG=1 -w follow them. NOT carried: a
+# source's own COMPILE_DEFINITIONS and COMPILE_OPTIONS. A control first, for each language: a planted unit that fails
+# unless DEBUG is 1 and NDEBUG undefined must pass, one that refuses DEBUG must fail -- the units are compiled, with the
+# macro --, and a compiler that says it ignored an option (cl's D9002, a GNU driver's "unknown argument") fails a unit
+# or a control; a control that fails for another reason is said as the compiler's failure. A compile of the Microsoft
+# kind is given no debug-information option (/Zi, /ZI, /Z7, /FS, /Fd..., exact tokens), and every compile runs in a
+# working directory of the check's own: /Zi opened one vc140.pdb in the directory two entries shared (C1041). That
+# directory is locked while its check lives and removed at every exit, failures included; a check sweeps what a killed
+# one left. Every compiler runs it; no code is generated. In script mode (cmake -P this file, QB_DEBUG_MACRO_UNITS
+# defined), the check itself; clang-cl is given `-Zs --` (what follows `--` is a source: `/Users/...` is no option).
 # qb-core-test-unit-debug-macro-scope holds it on a fixture: C enabled in a subdirectory, its compiler of the other kind
 # than the C++ compiler's there and with no id (a stop); an object library's objects through an ALIAS, a generated
 # unit, a shared library's export symbol, a compiler given with an argument; an IMPORTED library's objects (a stop);

@@ -534,6 +534,54 @@ endif()
     endforeach()
 endif()
 
+# 4c. the check's working directories: what a killed check left (a cwd-* and a lock no process holds) is swept by the
+# next check under the same directory, and what a live check holds is not -- a holder run by cmake -P locks its
+# cwd-*.lock and makes the directory, as a check does, and keeps it six seconds; the check, two seconds later, under the
+# same directory, must pass, sweep the stale one and leave the holder's (the holder fails if its directory goes).
+if(NOT _plain_c)
+    list(APPEND _failures "the sweep of the working directories: no C unit in the fixture as it is")
+else()
+    _msvc_case(sweep lock "/Zc:wchar_t")
+    set(_swd "${WORK_DIR}/msvc-sweep")
+    file(MAKE_DIRECTORY "${_swd}/cwd-stale0000000")
+    file(WRITE "${_swd}/cwd-stale0000000/left-by-a-killed-check.txt" "")
+    file(WRITE "${_swd}/cwd-stale0000000.lock" "")
+    file(WRITE "${_swd}/holder.cmake" [==[
+cmake_minimum_required(VERSION 3.24)
+file(LOCK "${DIR}/cwd-live00000000.lock" GUARD PROCESS TIMEOUT 0 RESULT_VARIABLE _r)
+if(NOT _r EQUAL 0)
+    message(FATAL_ERROR "holder: cannot lock: ${_r}")
+endif()
+file(MAKE_DIRECTORY "${DIR}/cwd-live00000000")
+execute_process(COMMAND "${CMAKE_COMMAND}" -E sleep 6)
+if(NOT IS_DIRECTORY "${DIR}/cwd-live00000000")
+    message(FATAL_ERROR "holder: the directory a live check holds was removed under it")
+endif()
+file(REMOVE_RECURSE "${DIR}/cwd-live00000000")
+file(LOCK "${DIR}/cwd-live00000000.lock" RELEASE)
+file(REMOVE "${DIR}/cwd-live00000000.lock")
+]==])
+    file(WRITE "${_swd}/late-check.cmake" [==[
+cmake_minimum_required(VERSION 3.24)
+execute_process(COMMAND "${CMAKE_COMMAND}" -E sleep 2)
+execute_process(COMMAND "${CMAKE_COMMAND}" "-DQB_DEBUG_MACRO_UNITS=${DIR}/units.txt" "-DQB_DEBUG_MACRO_DIR=${DIR}"
+                        "-DQB_DEBUG_MACRO_CONFIG=" -P "${MODULE}" RESULT_VARIABLE _rc)
+if(NOT _rc EQUAL 0)
+    message(FATAL_ERROR "late check: exit ${_rc}")
+endif()
+]==])
+    execute_process(COMMAND "${CMAKE_COMMAND}" "-DDIR=${_swd}" -P "${_swd}/holder.cmake"
+                    COMMAND "${CMAKE_COMMAND}" "-DDIR=${_swd}" "-DMODULE=${QB_CMAKE_MODULE_DIR}/qbAbiLayout.cmake"
+                            -P "${_swd}/late-check.cmake"
+                    RESULTS_VARIABLE _results OUTPUT_VARIABLE _text ERROR_VARIABLE _text)
+    file(GLOB _left LIST_DIRECTORIES true "${_swd}/cwd-*")
+    if(NOT _results STREQUAL "0;0" OR _left)
+        list(APPEND _failures "the sweep of the working directories: exit ${_results} (the holder's, the check's), "
+                              "left: ${_left}\n${_text}")
+    endif()
+    message("debug-macro-scope: a killed check's directory swept, a live check's kept -- exit ${_results}")
+endif()
+
 # 5. paths beyond ASCII: a C unit and an include directory under a directory whose name holds an e acute and a u
 # umlaut (written by their UTF-8 bytes, so that this file stays ASCII)
 string(ASCII 195 169 _e_acute)
@@ -597,6 +645,16 @@ endif()
     endif()
     message("debug-macro-scope: a compiler that refuses any definition of NDEBUG -- the check exit ${_rc}")
 endif()
+
+# After every case, the failing ones too: no working directory of a check is left anywhere under the cases.
+file(GLOB_RECURSE _left LIST_DIRECTORIES true "${WORK_DIR}/*")
+list(FILTER _left INCLUDE REGEX "/cwd-[^/]*$")
+if(_left)
+    list(APPEND _failures "working directories of the check left after its runs, failing ones included: ${_left}")
+endif()
+list(LENGTH _left _left_count)
+message("debug-macro-scope: after every case, the failing ones too, ${_left_count} working directory(ies) of a check "
+        "left")
 
 if(_failures)
     list(JOIN _failures "\n  " _failures)

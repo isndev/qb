@@ -774,8 +774,9 @@ policy.
   `qb::debug` is; and a member under `_DEBUG` and `DEBUG` together -- and the twins must not be named (a
   specialization a `static_assert` instantiates in every mode, an unnamed bit-field of an enumeration type), two
   closures one mode instantiates more of must be counted. A run under its floor, with a mode that does not compile or
-  with an exclusion that excludes nothing fails, said, and `qb-core-test-unit-abi-layout-modes-refusals` (the script's
-  `--self-test`) holds those refusals, an enumeration no probe names -- a function's, a local class's however the
+  with an exclusion that excludes nothing fails, said, and `qb-core-test-unit-abi-layout-modes-refusals-1-of-6` to
+  `-6-of-6` (the script's `--self-test`, dealt to six entries by `--shard i/6`) hold those refusals,
+  an enumeration no probe names -- a function's, a local class's however the
   compiler prints its scope (`operator==`, `operator[]`, an operator of `*` or `&` and the conversions among the
   functions), a local class's named as a global structure, class or alias, or beside a structure that declares a
   namesake enumeration, a typedef-named one behind an alias of its local class's name, a specialization a probe's
@@ -802,7 +803,12 @@ policy.
   all 232 laid out, none differs, no specialization of some modes only, with AppleClang 21 (Release); 148 headers,
   1026 records of theirs and 232 of 260 bodies with SSL, compression and QUIC off, 1055 and 232 with clang 22, clang
   23 and clang 22 over libstdc++ -- the floors are 974, 1026 less 5 %, and 220, 232 less 5 %. As many compilers run at
-  once as the modes, never more than the machine's logical cores, and ctest reserves as many slots. A name is read past
+  once as the modes, never more than the machine's logical cores, and ctest reserves as many slots. No entry of the
+  oracle runs above a third of its TIMEOUT on CI's slowest row: the self-test, 297.7 s of its 300 on macOS with 82
+  cases, is dealt to six entries (`--shard i/6`: the case that compiles qb's headers alone in the last, the others in
+  turn to the five left; each shard checks the whole deal -- every case in one shard, none empty -- and that it ran
+  its own; the slowest near 67 s there); the compare, one run of 96.1 s at most (clang C++23), has a TIMEOUT of 360. A
+  name is read past
   what clang prints around it: clang 23 prints a namespace the TU names `referenced` before its name and every
   declaration's linkage after it, and read as a name, the first made every qualified name wrong -- the lines to add,
   and the stubs, so that a stub's specialization not instantiated whole passed (qb's tree under clang 23, one taken out
@@ -1633,7 +1639,13 @@ policy.
   there as `cl` does and writes a listing beside it: both pass, nothing is left), and the two failures told apart, on
   every host. CMake 3.25's `CMAKE_MSVC_DEBUG_INFORMATION_FORMAT` (CMP0141, NEW from a 3.25 floor) gives the format
   outside the flags variables the check reads; under qb's 3.24 floor `/Zi` comes in `CMAKE_<LANG>_FLAGS_DEBUG`, which
-  the check now drops.
+  the check now drops. Every exit of the check removes its working directory: a failure goes one way out, the
+  directory and its lock removed before the failure is said (Windows measured seven left by each run of the scope
+  test, its failing cases'); the directory is locked before it exists, for as long as its check lives, and a check
+  first sweeps every `cwd-*` under its own directory whose lock it takes at once -- what a killed check left -- never
+  one a live check holds (two entries at once). The scope test holds both on every host: after all its cases, the
+  failing ones included, no `cwd-*` remains; and a stale directory is swept by the next check while a live one, held
+  by a `cmake -P` stand-in that locks it as a check does, is kept.
 
 - **`tls_server_end_point()` hashes an RSA-PSS certificate with the digest of its signature, and gives no hash for a
   signature that has no digest (Huly QB-1283).** `qb::io::tcp::ssl::socket::tls_server_end_point()` -- the RFC 5929
