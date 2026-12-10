@@ -1,15 +1,19 @@
 # qb-core-test-unit-debug-macro-scope (Huly QB-1284, review A4-C MAJOR 1): the DEBUG build check reads a unit's compiler
 # and its kind where the unit's language is enabled, never where the check is registered. The fixture beside this file
-# enables C in a subdirectory alone, as qb configured on its own does (src/qb/ev), and is configured three times:
-# - as it is: the C unit is listed with the subdirectory's C compiler and -fsyntax-only, the C++ unit with
-#   -fsyntax-only, the .c given LANGUAGE CXX as a C++ unit, and the HEADER_FILE_ONLY part not at all;
-# - the subdirectory's C compiler given the Microsoft kind, in its scope alone (cl's, which a GNU option would make
-#   compile and link): the C unit gets -Zs, the C++ unit keeps -fsyntax-only -- read from the top-level directory, where
-#   no C variable is set, it would get the GNU option;
+# enables C in a subdirectory alone, as qb configured on its own does (src/qb/ev), and writes each language's compiler
+# and kind as the directory that enables it has them (kind-<LANG>.txt): a unit's option follows from its kind, -Zs for
+# the Microsoft kind (cl, clang-cl), -fsyntax-only otherwise -- what this test asserts is the scoping, not one
+# compiler's answer (review A4-D MAJOR 1: under cl both units are cl's, -Zs). The fixture is configured three times:
+# - as it is: each unit is listed with its own language's compiler and the option of its kind, the .c given LANGUAGE
+#   CXX as a C++ unit, the HEADER_FILE_ONLY part not at all;
+# - the subdirectory's C compiler given, in its scope alone, the OTHER kind than the C++ compiler's -- the Microsoft
+#   kind under GNU compilers, the GNU kind under cl --: the C unit gets that kind's option, the C++ unit its own. Read
+#   from the top-level directory, where no C variable is set, the C unit's would not follow the plant;
 # - the subdirectory's C compiler given no id: the configure stops, naming the unit;
-# and the check itself (cmake -P qbAbiLayout.cmake) on the C unit with a compiler that says it ignored an option (cl's
+# then the check itself (cmake -P qbAbiLayout.cmake) on the C unit with a compiler that says it ignored an option (cl's
 # D9002) while it checks the unit all the same: the check fails -- the control's macro passes, but "ignored" is no
-# syntax check one can trust (POSIX: the stand-in compiler is a shell script).
+# syntax check one can trust (POSIX: the stand-in compiler is a shell script); and on a C unit and an include directory
+# whose paths hold characters beyond ASCII (a Windows profile, a macOS home): the check passes, its lists read whole.
 #
 #   cmake -DQB_CMAKE_MODULE_DIR=<qb>/cmake -DWORK_DIR=<scratch> -DGENERATOR=<this build's> [-DMAKE_PROGRAM=..]
 #         [-DC_COMPILER=..] [-DCXX_COMPILER=..] -P check.cmake
@@ -48,7 +52,7 @@ function(_unit plant lang out_compiler out_syntax)
     if(NOT EXISTS "${_units}")
         return()
     endif()
-    file(STRINGS "${_units}" _lines)
+    file(STRINGS "${_units}" _lines ENCODING UTF-8)
     foreach(_line IN LISTS _lines)
         string(REPLACE "|" ";" _fields "${_line}")
         list(GET _fields 0 _lang)
@@ -61,33 +65,63 @@ function(_unit plant lang out_compiler out_syntax)
     endforeach()
 endfunction()
 
+# A language's compiler as the fixture's directory that enables it has it, and the option its kind takes.
+function(_kind plant lang out_compiler out_syntax)
+    set(${out_compiler} "" PARENT_SCOPE)
+    set(${out_syntax} "" PARENT_SCOPE)
+    if(NOT EXISTS "${WORK_DIR}/${plant}/kind-${lang}.txt")
+        return()
+    endif()
+    file(READ "${WORK_DIR}/${plant}/kind-${lang}.txt" _kind)
+    if(NOT _kind MATCHES "^([^|]*)\\|([^|]*)\\|(.*)$")
+        return()
+    endif()
+    set(${out_compiler} "${CMAKE_MATCH_1}" PARENT_SCOPE)
+    if(CMAKE_MATCH_2 STREQUAL "MSVC" OR CMAKE_MATCH_3 STREQUAL "MSVC")
+        set(${out_syntax} "-Zs" PARENT_SCOPE)
+    else()
+        set(${out_syntax} "-fsyntax-only" PARENT_SCOPE)
+    endif()
+endfunction()
+
 # 1. as it is
 _configure(plain _rc _text)
 _unit(plain C _c_compiler _c_syntax)
 _unit(plain CXX _cxx_compiler _cxx_syntax)
-if(NOT _rc EQUAL 0 OR NOT _c_compiler OR NOT _c_syntax STREQUAL "-fsyntax-only"
-   OR NOT _cxx_syntax STREQUAL "-fsyntax-only" OR _c_compiler STREQUAL _cxx_compiler)
+_kind(plain C _want_c_compiler _want_c_syntax)
+_kind(plain CXX _want_cxx_compiler _want_cxx_syntax)
+if(NOT _rc EQUAL 0 OR NOT _want_c_compiler OR NOT _c_compiler STREQUAL _want_c_compiler
+   OR NOT _c_syntax STREQUAL _want_c_syntax OR NOT _cxx_compiler STREQUAL _want_cxx_compiler
+   OR NOT _cxx_syntax STREQUAL _want_cxx_syntax)
     list(APPEND _failures "as it is: configure exit ${_rc}, C unit '${_c_compiler}' '${_c_syntax}', C++ unit "
-                          "'${_cxx_compiler}' '${_cxx_syntax}' (want the subdirectory's C compiler, -fsyntax-only "
-                          "for both)")
+                          "'${_cxx_compiler}' '${_cxx_syntax}' (want, as each language's directory has it: C unit "
+                          "'${_want_c_compiler}' '${_want_c_syntax}', C++ unit '${_want_cxx_compiler}' "
+                          "'${_want_cxx_syntax}')")
 endif()
 message("debug-macro-scope: as it is -- C unit ${_c_compiler} ${_c_syntax}, C++ unit ${_cxx_compiler} ${_cxx_syntax}")
-file(STRINGS "${WORK_DIR}/plain/scope-test-unit-dm/units.txt" _plain_units)
+file(STRINGS "${WORK_DIR}/plain/scope-test-unit-dm/units.txt" _plain_units ENCODING UTF-8)
 if(NOT _plain_units MATCHES "CXX\\|scope_cxx\\|[^|;]*/lang_cxx\\.c\\|" OR _plain_units MATCHES "parts\\.cpp")
     list(APPEND _failures "as it is: the .c given LANGUAGE CXX is not a C++ unit, or the HEADER_FILE_ONLY part is a "
                           "unit: ${_plain_units}")
 endif()
 message("debug-macro-scope: as it is -- a .c given LANGUAGE CXX checked as C++, a HEADER_FILE_ONLY part not checked")
 
-# 2. the subdirectory's C compiler of the Microsoft kind
-_configure(msvc _rc _text)
-_unit(msvc C _c_compiler _c_syntax)
-_unit(msvc CXX _cxx_compiler _cxx_syntax)
-if(NOT _rc EQUAL 0 OR NOT _c_syntax STREQUAL "-Zs" OR NOT _cxx_syntax STREQUAL "-fsyntax-only")
-    list(APPEND _failures "C of the Microsoft kind in the subdirectory: configure exit ${_rc}, C unit "
-                          "'${_c_syntax}', C++ unit '${_cxx_syntax}' (want -Zs and -fsyntax-only)")
+# 2. the subdirectory's C compiler of the other kind than the C++ compiler's
+if(_want_cxx_syntax STREQUAL "-Zs")
+    set(_other gnu)
+    set(_other_syntax "-fsyntax-only")
+else()
+    set(_other msvc)
+    set(_other_syntax "-Zs")
 endif()
-message("debug-macro-scope: C of the Microsoft kind in the subdirectory -- C unit ${_c_syntax}, "
+_configure(${_other} _rc _text)
+_unit(${_other} C _c_compiler _c_syntax)
+_unit(${_other} CXX _cxx_compiler _cxx_syntax)
+if(NOT _rc EQUAL 0 OR NOT _c_syntax STREQUAL _other_syntax OR NOT _cxx_syntax STREQUAL _want_cxx_syntax)
+    list(APPEND _failures "C of the ${_other} kind in the subdirectory: configure exit ${_rc}, C unit '${_c_syntax}', "
+                          "C++ unit '${_cxx_syntax}' (want ${_other_syntax} and ${_want_cxx_syntax})")
+endif()
+message("debug-macro-scope: C of the ${_other} kind in the subdirectory -- C unit ${_c_syntax}, "
         "C++ unit ${_cxx_syntax}")
 
 # 3. no C compiler id where the C unit's target is defined
@@ -119,6 +153,27 @@ elseif(_c_compiler)
                               "refusal")
     endif()
     message("debug-macro-scope: a compiler that says it ignored an option -- the check exit ${_rc}")
+endif()
+
+# 5. paths beyond ASCII: a C unit and an include directory under a directory whose name holds an e acute and a u
+# umlaut (written by their UTF-8 bytes, so that this file stays ASCII)
+string(ASCII 195 169 _e_acute)
+string(ASCII 195 188 _u_umlaut)
+set(_accent "${WORK_DIR}/accent-${_e_acute}")
+if(_want_c_compiler)
+    file(MAKE_DIRECTORY "${_accent}/scope_c" "${_accent}/inclus-${_u_umlaut}")
+    configure_file("${_fixture}/c/c_unit.c" "${_accent}/unit${_e_acute}.c" COPYONLY)
+    file(WRITE "${_accent}/scope_c/flags--C.txt" "-I${_accent}/inclus-${_u_umlaut}\n")
+    file(WRITE "${_accent}/units.txt"
+         "C|scope_c|${_accent}/unit${_e_acute}.c|${_want_c_compiler}|${_want_c_syntax}\n")
+    execute_process(COMMAND "${CMAKE_COMMAND}" "-DQB_DEBUG_MACRO_UNITS=${_accent}/units.txt"
+                            "-DQB_DEBUG_MACRO_DIR=${_accent}" "-DQB_DEBUG_MACRO_CONFIG="
+                            -P "${QB_CMAKE_MODULE_DIR}/qbAbiLayout.cmake"
+                    RESULT_VARIABLE _rc OUTPUT_VARIABLE _text ERROR_VARIABLE _text)
+    if(NOT _rc EQUAL 0 OR NOT _text MATCHES "OK -- 1 unit\\(s\\)")
+        list(APPEND _failures "paths beyond ASCII: the check exit ${_rc}:\n${_text}")
+    endif()
+    message("debug-macro-scope: paths beyond ASCII -- the check exit ${_rc}")
 endif()
 
 if(_failures)
