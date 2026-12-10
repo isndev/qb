@@ -104,12 +104,12 @@ qb_add_test(MODULE qb-core TIER unit NAME monotonic-wait SOURCES core/monotonic-
 # few of theirs (38 of the 145 their text defines): build-contracts/abi-layout/instantiations.h, included after them,
 # lays out one specialization of each class template it can with stub arguments, and not-laid-out.txt beside it names
 # the others with their reasons -- the script refuses a template neither laid out nor listed, a listed one laid out and
-# a listed one no header defines (review A4-E MINOR 1). Measured on macOS by the script as shipped: 822 records of qb,
-# nanolog, ska and uuids compared in every mode and 191 class templates laid out (AppleClang 21), 824 and 191 (clang
-# 22), 822 and 189 (clang 22 over libstdc++), 793 and 191 with SSL, compression and QUIC off. FLOOR 753 is 793 less 5 %,
-# TEMPLATE_FLOOR 179 is 189 less 5 %, for another platform's headers and library: floors, not counts. Neither holds one
-# header that compiles to nothing under a macro -- a header's records are a few of the 793 -- and nothing checks that
-# each header contributes one.
+# a listed one no header defines (review A4-E MINOR 1). Measured on macOS by the script as shipped, seven modes: 893
+# records of qb, nanolog, ska and uuids compared in every mode and 196 class templates laid out (AppleClang 21), 895
+# and 196 (clang 22, and clang 22 over libstdc++), 864 and 196 with SSL, compression and QUIC off. FLOOR 820 is 864 less
+# 5 %, TEMPLATE_FLOOR 186 is 196 less 5 %, for another platform's headers and library: floors, not counts. Neither holds
+# one header that compiles to nothing under a macro -- a header's records are a few of the 864 -- and nothing checks
+# that each header contributes one.
 set(_qb_abi_layout_exclude "^qb/(ev|vendor)/")
 if(NOT QB_HAS_SSL)
     list(APPEND _qb_abi_layout_exclude "^qb/io/(tcp/ssl/|transport/s(tcp|accept)\\.h$|crypto_jwt\\.h$)")
@@ -117,13 +117,13 @@ endif()
 if(NOT QB_HAS_COMPRESSION)
     list(APPEND _qb_abi_layout_exclude "^qb/io/compression\\.h$")
 endif()
-qb_add_abi_layout_test(MODULE qb-core NAME abi-layout-modes TARGET ${PROJECT_NAME} FLOOR 753
+qb_add_abi_layout_test(MODULE qb-core NAME abi-layout-modes TARGET ${PROJECT_NAME} FLOOR 820
                        HEADERS qb/main.h qb/io.h qb/patterns.h qb/testkit.h qb/json.h
                        INCLUDE_ROOT "${QB_INCLUDE_DIR}" TREES qb EXCLUDE ${_qb_abi_layout_exclude}
                        NAMESPACES qb nanolog ska uuids SELF_TEST
                        INSTANTIATIONS "${CMAKE_CURRENT_SOURCE_DIR}/build-contracts/abi-layout/instantiations.h"
                        NOT_LAID_OUT "${CMAKE_CURRENT_SOURCE_DIR}/build-contracts/abi-layout/not-laid-out.txt"
-                       TEMPLATE_FLOOR 179)
+                       TEMPLATE_FLOOR 186)
 unset(_qb_abi_layout_exclude)
 # debug-macro-sources (Huly QB-1284): every unit of every library target defined under src/qb -- the loop, qb-io,
 # qb-core, and one added later, found at the end of the configure, never listed -- checked for syntax with its own

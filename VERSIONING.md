@@ -210,10 +210,16 @@ compares qb's configuration against qb's configuration. It cannot see, and does 
   defines none; a Debug consumer against a Release qb is a supported and CI-tested configuration, so
   fingerprinting `NDEBUG` would turn the default consumer configuration into a hard link failure.
   What qb owes in exchange is that no public type, member declaration or alignment in a shipped
-  header is selected by `NDEBUG` (or `_DEBUG`/`DEBUG`) — the disagreement would be invisible to the
+  header is selected by `NDEBUG` (or `_DEBUG`/`DEBUG`, or the optimizer's level: `__OPTIMIZE__`,
+  `__OPTIMIZE_SIZE__`, `__NO_INLINE__`) — the disagreement would be invisible to the
   linker *and* to `find_package`, surfacing as silent memory corruption. Two such splits existed and
-  were removed in 3.0 (`qb::unordered_map`/`unordered_set`, and `qb::Event::id_type`). Since 3.4 the
-  test `qb-core-test-unit-abi-layout-modes` compiles qb's headers with clang in five modes and fails
+  were removed in 3.0 (`qb::unordered_map`/`unordered_set`, and `qb::Event::id_type`). Two guards hold
+  it, each for what it reads. [`scripts/check-abi-macro-split.py`](./scripts/check-abi-macro-split.py)
+  reads the text of qb's own headers in CI -- what they write under a conditional on those macros, a
+  virtual function added under one, not the vendored headers, nor a width a constant derived from them
+  selects in a template, which it does not follow. Since 3.4 the
+  test `qb-core-test-unit-abi-layout-modes` compiles qb's headers with clang in seven modes (the
+  three macros at `-O0`, `-O2`, `-Os`) and fails
   when a record they lay out differs between two of them -- its members' canonical types, the
   underlying type of every enumeration a member holds, its signedness too --, and when a record of qb's
   or of a library it vendors exists in some modes only -- a template specialization too, which a mode
@@ -222,21 +228,20 @@ compares qb's configuration against qb's configuration. It cannot see, and does 
   an enumeration a record holds is reached by no probe (one C++ cannot name at namespace scope)
   ([`scripts/check-abi-layout-modes.py`](./scripts/check-abi-layout-modes.py)); it counts, without
   comparing, another library's record that some modes only instantiate. A class template is laid
-  out through an instantiation header of the test, one specialization of each, the others listed with
-  their reasons and held against a census of the headers' text. It cannot see a vtable, a width a
-  template's argument selects in a specialization that is not laid out, an enumeration held only
-  through a pointer, a reference or a heap
+  out through an instantiation header of the test, one specialization of each (196 class templates
+  laid out on macOS), the others listed with their reasons and held against a census of the headers'
+  text. It cannot see a vtable, an enumeration held only through a pointer, a reference or a heap
   container (`std::vector<E>`), an enumerator's value, or a closure or local class a mode picks
   between two places of a function (the script's docstring lists what it does not see), and GCC and
-  MSVC builds skip it.
-  [`scripts/check-abi-macro-split.py`](./scripts/check-abi-macro-split.py) reads the text of qb's own
-  headers in CI -- not the vendored ones, which the compiled test alone reads.
+  MSVC builds skip it. Neither guard holds a width a template's argument selects in a specialization
+  that no translation unit lays out.
   One residual is **open and stated rather than papered over**: `assert()` sites inside `inline` and
   template bodies in shipped headers mean two translation units that disagree about `NDEBUG` emit two
   bodies under one vague-linkage symbol, and object order alone decides which survives — so a
   mismatched consumer can silently lose an assertion. Do not mix `NDEBUG` across translation units;
   [the building guide](./readme/7_reference/building.md) says so where a user will hit it.
-- **Optimization, LTO, `-march`, or sanitizers.** Matching those is your build system's job.
+- **Optimization, LTO, `-march`, or sanitizers.** Matching those is your build system's job; no
+  layout of qb's headers is selected by the optimizer's level (the two guards above).
 - **Feature switches** (`QB_HAS_SSL`, `QB_HAS_QUIC`, `QB_HAS_COMPRESSION`, `QB_WITH_LOGGING`). These
   gate whole types rather than members of a type that exists either way, so a mismatch is a *compile*
   error, not silent corruption — and the genuinely silent case, a hand-written `-I`/`-l` consumer,
