@@ -3798,6 +3798,7 @@ TEST_F(TlsCloseNotify, AStreamCutWithoutThePeersCloseNotifyIsToldATruncation) {
             }
             end_the_stream(peer, PeerEnd::fin);
             ASSERT_TRUE(pump_while_not([&] { return client.disconnected_events == 1u; }, 2000ms)) << "the client was never told";
+            std::cout << "[  OPENSSL ] " << OpenSSL_version(OPENSSL_VERSION) << ", FIN with no close_notify: " << told(client) << '\n'; // PROBE
             EXPECT_EQ(client.reason, 0) << told(client);
             EXPECT_EQ(client.code, qb::io::ssl::error::stream_truncated) << told(client);
             EXPECT_EQ(client.message, "unexpected eof while reading") << told(client);
@@ -3837,7 +3838,8 @@ TEST_F(TlsCloseNotify, APeersFatalAlertIsToldTheAlertNeverACleanEnd) {
         ASSERT_TRUE(pump_while_not([&] { return client.messages == 1u; }, 2000ms)) << "the client read nothing";
         const std::string note = end_the_stream(peer, PeerEnd::fatal_alert);
         ASSERT_TRUE(pump_while_not([&] { return client.disconnected_events == 1u; }, 2000ms)) << "the client was never told";
-        std::cout << "[  OPENSSL ] " << name(PeerEnd::fatal_alert) << " (" << note << "): " << told(client) << '\n';
+        std::cout << "[  OPENSSL ] " << OpenSSL_version(OPENSSL_VERSION) << ", " << name(PeerEnd::fatal_alert) << " (" << note
+                  << "): " << told(client) << '\n'; // PROBE
         EXPECT_EQ(client.reason, 0) << told(client);
         EXPECT_EQ(&client.code.category(), &qb::io::ssl::error::get_ssl_category()) << told(client);
         EXPECT_EQ(openssl_reason(client.code), SSL_R_SSLV3_ALERT_BAD_RECORD_MAC) << told(client);
@@ -3860,7 +3862,8 @@ TEST_F(TlsCloseNotify, ARecordTheClientCannotDecryptIsToldOpenSslsError) {
         ASSERT_TRUE(pump_while_not([&] { return client.messages == 1u; }, 2000ms)) << "the client read nothing";
         end_the_stream(peer, PeerEnd::refused_record);
         ASSERT_TRUE(pump_while_not([&] { return client.disconnected_events == 1u; }, 2000ms)) << "the client was never told";
-        std::cout << "[  OPENSSL ] " << name(PeerEnd::refused_record) << ": " << told(client) << '\n';
+        std::cout << "[  OPENSSL ] " << OpenSSL_version(OPENSSL_VERSION) << ", " << name(PeerEnd::refused_record) << ": " << told(client)
+                  << '\n'; // PROBE
         EXPECT_EQ(client.reason, 0) << told(client);
         EXPECT_EQ(&client.code.category(), &qb::io::ssl::error::get_ssl_category()) << told(client);
         EXPECT_NE(client.code, qb::io::ssl::error::stream_truncated) << told(client);
@@ -4010,3 +4013,13 @@ TEST_F(TlsCloseNotify, ALingeringSessionAskedForAWritePassWithNothingQueuedIsTol
     EXPECT_EQ(state.eos, 1) << "a lingering session was told eos at every pass of its loop";
     EXPECT_EQ(state.destroyed, 0) << "the session stopped lingering";
 }
+
+#ifndef _WIN32
+// PROBE (not for merge): fails on purpose on every row and backend, so that ctest prints this binary's whole output --
+// every case's status (RUN, OK, SKIPPED, FAILED): the twelfth pass's census of skips.
+TEST(ZzProbeP12Tls, PrintsEveryCaseOfThisBinary) {
+    if (std::getenv("QB_P12_MUTANT") != nullptr)
+        GTEST_SKIP() << "a mutant's own run";
+    ADD_FAILURE() << "the probe fails on purpose: this binary's whole output is the census of its cases";
+}
+#endif

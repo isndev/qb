@@ -389,7 +389,7 @@ disconnected_of([[maybe_unused]] Transport const &transport, int reason, int sys
                       { transport.tls_failure() } -> std::convertible_to<std::error_code>;
                       { transport.tls_failure_message() } -> std::convertible_to<std::string>;
                   }) {
-        if (transport.tells_failure(system_error)) [[unlikely]]
+        if (detail::probe_mutant() == 9 ? static_cast<bool>(transport.tls_failure()) : transport.tells_failure(system_error)) // PROBE M-p12-2h
             return {reason, transport.tls_failure(), transport.tls_failure_message()};
     }
     return event::disconnected::with_error(reason, system_error);

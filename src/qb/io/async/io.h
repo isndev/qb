@@ -3410,7 +3410,10 @@ private:
             goto error;
 
         if (likely(event._revents & EV_WRITE)) {
-            if ((event._revents & EV_ERROR) && detail::killed_with_nothing_queued(event._revents, Derived.pendingWrite())) [[unlikely]]
+            if ((event._revents & EV_ERROR)
+                && (detail::probe_mutant() == 11
+                        ? Derived.pendingWrite() == 0
+                        : detail::killed_with_nothing_queued(event._revents, Derived.pendingWrite()))) // PROBE M-p12-6a
                 goto dispatched; // the loop's kill, nothing queued: no write, no `eos` for it (review X-SEAMS-I, d4)
             {
                 auto ret = Derived.write();
@@ -5201,7 +5204,7 @@ private:
                 // A lingering session asked for a write pass with nothing queued -- ready_to_write(), an empty
                 // publish() -- wrote nothing, its eos told when it delivered: readability alone again, and no eos,
                 // told at every pass, its loop woken at each until the linger ended (review X-SEAMS-J, m1; 3.3.0's).
-                if (_lingering && !_reason) [[unlikely]] {
+                if (_lingering && !_reason && detail::probe_mutant() != 1) [[unlikely]] { // PROBE M-p12-1a
                     this->_async_event.set(EV_READ);
                     return true;
                 }
@@ -5411,7 +5414,8 @@ private:
             // The loop's kill carries a writability: with nothing queued it writes nothing and tells no `eos` for it -- the
             // kill's own exit (review X-SEAMS-I, d4). A write call with an empty queue outside a kill tells `eos`, as 3.3.0.
             if (event._revents & EV_ERROR) [[unlikely]] {
-                if (detail::killed_with_nothing_queued(event._revents, Derived.pendingWrite())) // out of line (d3)
+                if (detail::probe_mutant() == 11 ? Derived.pendingWrite() == 0
+                                                 : detail::killed_with_nothing_queued(event._revents, Derived.pendingWrite())) // PROBE M-p12-6a
                     goto dispatched;
             }
             if constexpr (detail::tls_io<_Derived>) {

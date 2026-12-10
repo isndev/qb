@@ -26,8 +26,21 @@
 #define QB_IO_ASYNC_EVENT_DISCONNECTED_H
 
 #include <cerrno>
+#include <cstdlib> // PROBE
 #include <string>
 #include <system_error>
+
+namespace qb::io::async::detail {
+/// PROBE (not for merge): the mutant this process runs, from QB_P12_MUTANT (0: none).
+[[nodiscard]] inline int
+probe_mutant() noexcept {
+    static const int which = [] {
+        const char *value = std::getenv("QB_P12_MUTANT");
+        return value != nullptr ? std::atoi(value) : 0;
+    }();
+    return which;
+}
+} // namespace qb::io::async::detail
 
 namespace qb::io::async::event {
 
