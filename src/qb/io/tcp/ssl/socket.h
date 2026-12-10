@@ -446,7 +446,7 @@ class QB_API socket : public tcp::socket {
     /**
      * @brief Set up the client-side TLS state on this socket without connecting TCP.
      * @param hostname Optional SNI hostname.
-     * @return 0 on success, a non-zero error code on failure (the TCP socket is closed on failure).
+     * @return 0, or -1 with the marker and the record (`ssl::error::setup_failed`), the socket shut down, as a failed handshake.
      * @details Creates the client `SSL_CTX`/`SSL` (unless one was supplied via init()),
      *          applies SNI/ALPN + peer-verification policy, and calls `SSL_set_connect_state`.
      *          Shared by the blocking `connect()` overloads (via `finish_client_connect_()`),
@@ -1251,6 +1251,21 @@ private:
     /// Where a connect begins: the record of an earlier connection cleared (review X-SEAMS-L, m2). The connector calls
     /// it for a STARTTLS connect, which reaches this socket only at its upgrade.
     void begin_connect_() noexcept;
+
+    /// Which part of the TLS setup was refused: the record's detail for `ssl::error::setup_failed` (review X-SEAMS-L, m1).
+    enum setup_refusal : int { setup_context_not_ok = 1, setup_session_refused = 2, setup_setting_refused = 3 };
+
+    /// The TLS setup refused before any handshake (`how`): recorded -- OpenSSL's reason when it queued one, in "qb.ssl" as
+    /// a handshake's is, else `ssl::error::setup_failed` --, the socket ended as a failed handshake ends it
+    /// (`disconnect()`: shut down, its descriptor kept), THEN the thread's error set to the marker, so the teardown's
+    /// answer is never what the caller reads. Returns -1.
+    int setup_refused_(setup_refusal how) noexcept;
+
+    /// -1 with `error` as the thread's last error: a public call that fails with no call of its own failing tells a value
+    /// of qb's (review X-SEAMS-L, m1) -- ENOTCONN with no TLS session, EADDRNOTAVAIL with no address, EAFNOSUPPORT, ENOMEM.
+    static int fail_with_(int error) noexcept;
+    /// The answer to `ssl::attach_socket()` refusing: EBADF for a descriptor this socket does not hold, else ENOMEM.
+    int not_attached_() noexcept;
 };
 
 } // namespace qb::io::tcp::ssl

@@ -1095,7 +1095,7 @@ Introspection: `has_active_coroutines()`, `active_coroutine_count()`, `has_coro_
   the refused connection: its error is returned). A TLS socket detaches its `SSL` object from the
   descriptor it gives away: a `write()` on the transport afterwards fails. To let a peer that is STILL SENDING read
   your last bytes, a session calls `close_after_deliver()` (time-bounded only); `disconnect()` is the abort.
-  _(lingering_close.h:59, :68; lingering_close.cpp:46, :58; socket.cpp:1193-1200)_
+  _(lingering_close.h:59, :68; lingering_close.cpp:46, :58; socket.cpp:1190-1197)_
 - **A TLS failure is told in `event::disconnected`, never a clean end** (3.4, Huly QB-1284), with the error of the call
   that failed -- never a teardown call's: a handshake that failed (a certificate refused, an alert), a fatal alert the
   peer sent, a record refused, an `SSL_ERROR_SYSCALL` with no system error set -- `error_code` OpenSSL's first queued
@@ -1103,7 +1103,8 @@ Introspection: `has_active_coroutines()`, `active_coroutine_count()`, `has_coro_
   verify failed: self-signed certificate") --; a stream ended WITHOUT the peer's `close_notify`:
   `qb::io::ssl::error::stream_truncated`, "unexpected eof while reading"; a handshake the peer ended properly before it
   completed (its `close_notify`, or its FIN under `SSL_OP_IGNORE_UNEXPECTED_EOF`): `handshake_not_completed`; a
-  handshake, read or write OpenSSL suspended for a callback qb never resumes: `unexpected_result`. A reset tells
+  handshake, read or write OpenSSL suspended for a callback qb never resumes: `unexpected_result`; a TLS setup refused
+  before any handshake (a Context not ok, a setting OpenSSL refused with no reason queued): `setup_failed`. A reset tells
   ECONNRESET, inside the handshake too. 3.3 told each reason 0, no error, or a teardown's ENOTCONN. The peer's
   `close_notify` (`SSL_ERROR_ZERO_RETURN`) is the one clean end of an established stream. `qb::io::ssl::error` is a
   SCOPED enumeration: compare `event.error_code == qb::io::ssl::error::stream_truncated`, never `event.reason` with it.

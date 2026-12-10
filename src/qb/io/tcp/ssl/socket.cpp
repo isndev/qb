@@ -821,7 +821,7 @@ int
 socket::connect(std::vector<qb::io::endpoint> const &endpoints, std::string const &hostname) noexcept {
     begin_connect_(); // a record speaks of the connect that carries it (review X-SEAMS-L, m2)
     if (endpoints.empty())
-        return -1;
+        return fail_with_(EADDRNOTAVAIL); // no address to try (review X-SEAMS-L, m1)
     const bool own_fd = !is_open();
     auto       ret    = -1;
     auto       err    = 0;
@@ -843,7 +843,7 @@ int
 socket::connect(std::vector<qb::io::endpoint> const &endpoints, std::string const &hostname, qb::duration wtimeout) noexcept {
     begin_connect_(); // a record speaks of the connect that carries it (review X-SEAMS-L, m2)
     if (endpoints.empty())
-        return -1;
+        return fail_with_(EADDRNOTAVAIL); // no address to try (review X-SEAMS-L, m1)
     const bool own_fd   = !is_open();
     auto const deadline = qb::mono_now() + wtimeout;
     auto       ret      = -1;
@@ -868,7 +868,7 @@ socket::connect_in(int af, std::string const &host, uint16_t port) noexcept {
     try {
         return connect(tcp::resolve_endpoints(af, host, port), host);
     } catch (...) {
-        return -1;
+        return fail_with_(ENOMEM); // the endpoints' list could not be built: an allocation
     }
 }
 
@@ -878,7 +878,7 @@ socket::connect_in(int af, std::string const &host, uint16_t port, qb::duration 
     try {
         return connect(tcp::resolve_endpoints(af, host, port), host, wtimeout);
     } catch (...) {
-        return -1;
+        return fail_with_(ENOMEM); // the endpoints' list could not be built: an allocation
     }
 }
 
@@ -890,10 +890,10 @@ int
 socket::finish_client_connect_(int ret, int err, const std::string &hostname) noexcept {
     if (ret != 0 && !socket_no_error(err) && err != EISCONN)
         return ret;
-    if (setup_client_ssl(hostname) != 0) // mints the SSL + applies SNI/ALPN/session/verify; disconnects on failure
-        return SocketStatus::Error;      // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+    if (setup_client_ssl(hostname) != 0) // mints the SSL + applies SNI/ALPN/session/verify; records a refusal
+        return SocketStatus::Error;      // the marker, the record, the socket shut down as a failed handshake leaves it
     if (!qb::io::ssl::attach_socket(ssl_handle(), native_handle()))
-        return SocketStatus::Error; // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+        return not_attached_(); // LCOV_EXCL_LINE GCOVR_EXCL_LINE
     if (ret != 0 && socket_no_error(err))
         return ret;
     const int handshake = handCheck();
@@ -939,7 +939,7 @@ socket::connect(uri const &u) noexcept {
             const auto path = std::string(u.path()) + std::string(u.host());
             return connect_un(path);
     }
-    return -1;
+    return fail_with_(EAFNOSUPPORT); // a family the URI names that this socket does not connect
 }
 
 int
@@ -953,7 +953,7 @@ socket::connect(uri const &u, qb::duration wtimeout) noexcept {
             const auto path = std::string(u.path()) + std::string(u.host());
             return connect(endpoint().as_un(path.c_str()), "", wtimeout);
     }
-    return -1;
+    return fail_with_(EAFNOSUPPORT);
 }
 
 int
@@ -980,7 +980,7 @@ socket::n_connect_in(int af, std::string const &host, uint16_t port) noexcept {
     try {
         const bool own_fd    = !is_open();
         auto const endpoints = tcp::resolve_endpoints(af, host, port);
-        auto       ret       = -1;
+        auto       ret       = endpoints.empty() ? fail_with_(EADDRNOTAVAIL) : -1; // no address to try (review X-SEAMS-L, m1)
         for (std::size_t i = 0; i < endpoints.size(); ++i) {
             if (i > 0) {
                 if (!own_fd)
@@ -993,16 +993,15 @@ socket::n_connect_in(int af, std::string const &host, uint16_t port) noexcept {
         }
         return ret;
     } catch (...) {
-        return -1;
+        return fail_with_(ENOMEM); // the endpoints' list could not be built: an allocation
     }
 }
 
 int
 socket::setup_client_ssl(std::string const &hostname) noexcept {
-    if (!ensure_client_ssl_()) {
-        tcp::socket::disconnect();
-        return SocketStatus::Error; // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-    }
+    ERR_clear_error(); // what OpenSSL queues from here is this setup's reason
+    if (!ensure_client_ssl_())
+        return setup_refused_(_ctx.native() != nullptr && !_ctx.ok() ? setup_context_not_ok : setup_session_refused);
     const auto h_ssl = ssl_handle();
     // A socket BIO is one connection's: it keeps that connection's end of stream and kernel TLS state. A reconnect
     // that kept this SSL object may get the descriptor number just closed, which attach_socket() would take for
@@ -1012,10 +1011,8 @@ socket::setup_client_ssl(std::string const &hostname) noexcept {
     _failure_kind = failure_none; // and its own failure
     if (!hostname.empty())
         _pending_sni_hostname = hostname;
-    if (!apply_pending_client_settings()) {
-        tcp::socket::disconnect();
-        return SocketStatus::Error; // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-    }
+    if (!apply_pending_client_settings())
+        return setup_refused_(setup_setting_refused);
     // Secure-by-default certificate-chain + hostname verification. For the auto-created context this
     // socket owns the policy; for a bound ssl::Context it respects the context's verify mode. A prior
     // set_insecure() disables verification either way.
@@ -1058,20 +1055,20 @@ socket::n_connect(endpoint const &ep, std::string const &hostname) noexcept {
 int
 socket::connected() noexcept {
     if (!_ssl_handle)
-        return -1;
+        return fail_with_(ENOTCONN); // no TLS session to complete
     const auto h_ssl = ssl_handle();
     if (!qb::io::ssl::attach_socket(h_ssl, native_handle()))
-        return SocketStatus::Error;
+        return not_attached_();
     return handCheck() < 0 ? -1 : 0;
 }
 
 int
 socket::handshake_status() noexcept {
     if (!_ssl_handle)
-        return -1;
+        return fail_with_(ENOTCONN); // no TLS session to step
     const auto h_ssl = ssl_handle();
     if (!qb::io::ssl::attach_socket(h_ssl, native_handle()))
-        return -1;
+        return not_attached_();
     return handCheck();
 }
 
@@ -1099,7 +1096,7 @@ socket::n_connect(uri const &u) noexcept {
             const auto path = std::string(u.path()) + std::string(u.host());
             return n_connect_un(path);
     }
-    return -1;
+    return fail_with_(EAFNOSUPPORT);
 }
 
 int
@@ -1203,7 +1200,7 @@ socket::release_handle() noexcept {
 int
 socket::read(void *data, std::size_t size) noexcept {
     if (!_ssl_handle)
-        return -1;
+        return fail_with_(ENOTCONN);
     if (size > static_cast<std::size_t>(std::numeric_limits<int>::max()))
         size = static_cast<std::size_t>(std::numeric_limits<int>::max());
     auto ret = handCheck();
@@ -1301,7 +1298,7 @@ socket::read(void *data, std::size_t size) noexcept {
 int
 socket::write(const void *data, std::size_t size) noexcept {
     if (!_ssl_handle)
-        return -1;
+        return fail_with_(ENOTCONN);
     if (size > static_cast<std::size_t>(std::numeric_limits<int>::max()))
         size = static_cast<std::size_t>(std::numeric_limits<int>::max());
     auto ret = handCheck();
@@ -1843,6 +1840,17 @@ socket::tls_failure_message() const noexcept try {
                            : _failure_detail == 1 ? "handshake not completed: the peer's end of stream (SSL_OP_IGNORE_UNEXPECTED_EOF)"
                                                   : "handshake not completed: the peer's close_notify or its end of stream "
                                                     "(SSL_OP_IGNORE_UNEXPECTED_EOF)";
+                case qb::io::ssl::error::setup_failed: // built when asked: no string enters the record (review X-SEAMS-L, m1)
+                    if (_failure_detail == setup_session_refused)
+                        return "the TLS setup was refused before any handshake: OpenSSL refused the session object";
+                    if (_failure_detail == setup_setting_refused)
+                        return "the TLS setup was refused before any handshake: OpenSSL refused a pending setting (SNI or ALPN)";
+                    // The context is not usable: its own reason, where this socket still holds it; the socket a connector
+                    // hands back holds none.
+                    if (_ctx.native() != nullptr)
+                        return "the TLS setup was refused before any handshake: its context is not usable: " + _ctx.error();
+                    return "the TLS setup was refused before any handshake: its context is not usable (Context::error() holds "
+                           "the reason)";
                 default:
                     break;
             }
@@ -1869,6 +1877,33 @@ socket::begin_connect_() noexcept {
     _failure_kind   = failure_none;
     _failure_value  = 0;
     _failure_detail = 0;
+}
+
+int
+socket::setup_refused_(setup_refusal const how) noexcept {
+    if (_failure_kind == failure_none) { // the first failure is the cause (review X-SEAMS-L, d5)
+        // A refused session object or setting: OpenSSL's reason when it queued one, as a handshake's record is.
+        const unsigned long queued = how == setup_context_not_ok ? 0 : ERR_peek_last_error();
+        _failure_kind              = queued != 0 ? failure_openssl : failure_stream;
+        _failure_value = queued != 0 ? static_cast<int>(static_cast<unsigned int>(queued)) : static_cast<int>(qb::io::ssl::error::setup_failed);
+        _failure_detail = how;
+    }
+    ERR_clear_error();
+    disconnect();                                                // as a failed handshake ends it: shut down, the descriptor kept
+    qb::io::socket::set_last_errno(qb::io::ssl::failure_marker); // after the teardown, whose answer is never read
+    return -1;
+}
+
+int
+socket::fail_with_(int const error) noexcept {
+    qb::io::socket::set_last_errno(error);
+    return -1;
+}
+
+int
+socket::not_attached_() noexcept {
+    // attach_socket() refused: a descriptor this socket does not hold (EBADF), else the BIO it could not make (ENOMEM).
+    return fail_with_(is_open() ? ENOMEM : EBADF);
 }
 
 } // namespace qb::io::tcp::ssl

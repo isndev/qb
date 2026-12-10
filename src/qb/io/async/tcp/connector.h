@@ -124,6 +124,10 @@ struct no_negotiation {
  * each I/O readiness event; the negotiator performs its own non-blocking plaintext
  * I/O (it owns the wire format — PostgreSQL SSLRequest, SMTP/IMAP STARTTLS lines,
  * …) and returns a @ref starttls_action. `enabled` must be `true`.
+ *
+ * The connector clears the thread's last error before each `advance()`; a negotiator that answers `fail` because a
+ * call of its own failed leaves that call's error there, and the connect is told it; one that refuses by decision (the
+ * peer declined) leaves none, and the connect is told ECONNABORTED (since 3.4, review X-SEAMS-L).
  */
 template <typename N>
 concept StarttlsNegotiator = requires(N n, qb::io::tcp::socket &s, int revents) {
@@ -156,8 +160,11 @@ concept StarttlsNegotiator = requires(N n, qb::io::tcp::socket &s, int revents) 
  * handshake recorded: `tls_failure()` and `tls_failure_message()`. The thread's last error in the callback is the
  * connect's own, kept where the failure is met and set just before the call: the handshake's (the TLS marker,
  * `qb::io::ssl::failure_marker`, for a failure recorded; ECONNRESET for a reset), the refusal, ETIMEDOUT for the
- * deadline and for an address's share of it, EADDRNOTAVAIL for no address to try; over several addresses, that of the
- * attempt that ended the run -- the last's, when each failed. Never the error of the connector's own teardown.
+ * deadline and for an address's share of it, EADDRNOTAVAIL for no address to try; the marker for a TLS setup refused
+ * before any handshake, its record `ssl::error::setup_failed` or OpenSSL's reason; for a STARTTLS negotiation that
+ * answered `fail`, its own call's error, else ECONNABORTED; over several addresses, that of the attempt that ended the
+ * run -- the last's, when each failed. Never the error of the connector's own teardown, nor one an earlier call of the
+ * thread left: it is read only right after a call that documents its error (review X-SEAMS-L, m1).
  *
  * @note **Completion ordering:** `on(event::io const &)` always unregisters the I/O
  *       watcher using `event._interface` *before* checking whether another path
@@ -276,8 +283,8 @@ class connector : public std::enable_shared_from_this<connector<Socket_, Func_, 
         return ::qb::io::async::detail::set_killed_error(static_cast<unsigned long long>(socket_.native_handle()));
     }
 
-    /// The connect's own error from the thread's, right after the call that failed: an error -- the TLS marker, a socket
-    /// error --, or `fallback` when the call left none (0, or a would-block an earlier call left).
+    /// The connect's own error from the thread's, right after a call that documents its error (every site: review
+    /// X-SEAMS-L, m1) -- the TLS marker, a socket error --, or `fallback` when it left none (a negotiation's refusal).
     void
     failed_with_the_last_error(int fallback = ECONNABORTED) noexcept {
         const int error = qb::io::socket::get_last_errno();
@@ -774,6 +781,10 @@ public:
         ++attempt_;                        // past the TCP connect: final, an attempt timer must not move on
 
         if (sphase_ == sphase::negotiating) {
+            // The negotiator makes its own calls: the thread's error is cleared before each step, so that what a `fail`
+            // leaves there is its own failing call's -- never an earlier call's, another connection's, a sleep's
+            // (review X-SEAMS-L, m1; the concept's contract says it).
+            qb::io::socket::set_last_errno(0);
             switch (neg_.advance(static_cast<qb::io::tcp::socket &>(socket_), event._revents)) {
                 case starttls_action::want_write:
                     mutable_event.set(EV_WRITE);
@@ -785,12 +796,12 @@ public:
                     finish_starttls(event, true); // deliver the cleartext socket as-is
                     return;
                 case starttls_action::fail:
-                    failed_with_the_last_error(ECONNABORTED); // the negotiation refused: its read's error, if one
+                    failed_with_the_last_error(ECONNABORTED); // its own call's error, else a refusal by decision
                     finish_starttls(event, false);
                     return;
                 case starttls_action::upgrade:
                     if (socket_.init_client(starttls_host()) != 0) {
-                        failed_with_the_last_error(ECONNABORTED);
+                        failed_with_the_last_error(ECONNABORTED); // the refused setup's marker (its record says why)
                         finish_starttls(event, false);
                         return;
                     }
@@ -957,7 +968,7 @@ starttls_connect(uri const &remote, Func_ &&func, qb::duration timeout = qb::dur
  *          via `identity()`, verify mode, ALPN, …). There is no `verify_peer` bool — the socket's Context
  *          governs verification, so the connector never forces `set_insecure()`. This is the escape from the
  *          bool-only limitation of the other overload: custom-CA / client-cert / mTLS over STARTTLS
- *          (PostgreSQL `SSLRequest`, SMTP/IMAP `STARTTLS`, …). The socket fails CLOSED on a broken Context.
+ *          (PostgreSQL `SSLRequest`, SMTP/IMAP `STARTTLS`, …). A broken Context fails the connect: `ssl::error::setup_failed`.
  * @tparam Socket_ The (secure) socket type to deliver, e.g. `qb::io::tcp::ssl::socket`.
  * @tparam Negotiator_ A @ref StarttlsNegotiator policy.
  */

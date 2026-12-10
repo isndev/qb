@@ -47,6 +47,8 @@ public:
                 return "unexpected result";
             case error::handshake_not_completed:
                 return "handshake not completed";
+            case error::setup_failed:
+                return "the TLS setup was refused before any handshake";
         }
         return "qb.ssl.stream error";
     }
