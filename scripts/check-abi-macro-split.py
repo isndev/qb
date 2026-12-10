@@ -497,31 +497,33 @@ What that reading misses, by construction:
     at namespace scope, where the shape rule alone looks;
   * anything in a file the scan excludes (vendored code) or that is not a header.
 
-What it costs in time: on the shapes the round measured, a time that grows as the
-header does, but for those below, all older than the round, where it grows as the square
-of a count. Every brace of one declaration reads the declaration again, but one directly
-behind the declaration's `=`, or behind `, NAME` where the last brace was an
-initializer's: a brace behind a type (`inline int a0 = int{0}, a1 = int{1}, ...;`),
-behind a pointer's name (`*p0{nullptr}, *p1{nullptr}`), behind a bound, an attribute or
-a bit-field's width (`a0[1]{0}`, `a0 [[maybe_unused]]{0}`, `a0 : 1 {0}`), a lambda's body
-(`[]{ return 0; }() + []{ return 0; }()`), and any brace of a declaration whose first 64
-characters hold `template` anywhere (`inline int template_a0 = {0}, ...`); a declaration,
-an enumeration's body or an initializer across many conditionals (each `#if` keeps a
-copy of the scope it began in, what was read so far with it); a chain of macros each
-defined from the next, in reverse order (`#define M0 M1`, `#define M1 M2`, ...: the
-derivation is asked again until nothing changes). Bodies one behind another, each behind a
-macro's call with no `;` between them (`DEP_HANDLER(x) { ... }`, a test macro's shape),
-were one declaration to the reader until the ninth pass, each brace reading it again --
-2 000 in over 10 s with a009c08a's script, 466d3d55's stopped at 30 s on 1 000 --; each such
-body is unplaced now, and ends its declaration at its brace: 2 000 in under a tenth of a
-second. Measured on the round's host through the command line,
-by the run of these bytes as committed, under the load average the round's account gives
-beside each figure (its log's first line names the commit): 2 000 declarators of each
-brace shape in 5 to 10 s (466d3d55's script: 2 to 5 s), 4 000 entries under conditionals
-in 2 to 5 s, 800 macros in reverse in 1 to 3 s; every other shape the round measured, at
-up to 16 000 of its unit (32 000 to 128 000 for some), in under 3 s. A busier host takes
-longer (9.69 s for a brace shape, review 1284-20-F); what checks these bounds is the
-round's own tool, in no repository, and no run of the script holds them.
+What it costs in time: on the shapes the round measured, a time that grows as the header
+does, but for those below, all older than the round, where it grows as the square of a
+count. Every brace of one declaration reads the declaration again, but one directly behind
+the declaration's `=`, or behind `, NAME` where the last brace was an initializer's: a brace
+behind a type (`inline int a0 = int{0}, a1 = int{1}, ...;`), behind a pointer's name
+(`*p0{nullptr}, *p1{nullptr}`), a lambda's body (`[]{ return 0; }() + []{ return 0; }()`),
+and any brace of a declaration whose first 64 characters hold `template` anywhere (`inline
+int template_a0 = {0}, ...`); a declaration, an enumeration's body or an initializer across
+many conditionals (each `#if` keeps a copy of the scope it began in, what was read so far
+with it); a chain of macros each defined from the next, in reverse order (`#define M0 M1`,
+`#define M1 M2`, ...: the derivation is asked again until nothing changes). Bodies one
+behind another, each behind a macro's call with no `;` between them (`DEP_HANDLER(x) { ...
+}`, a test macro's shape), were one declaration to the reader until the ninth pass, each
+brace reading it again -- 2 000 in over 10 s with a009c08a's script, 466d3d55's stopped at
+30 s on 1 000 --; each such body is unplaced now, and ends its declaration at its brace:
+2 000 in under a tenth of a second. Braces behind a bound, an attribute or a bit-field's
+width (`a0[1]{0}`, `a0 [[maybe_unused]]{0}`, `a0 : 1 {0}`), each of which read its whole
+declaration again until the ninth pass, are no longer among them (2 000 in 5 to 10 s with
+a009c08a's script, under a tenth of a second now). Measured on the round's host through the
+command line, by the run of these bytes as committed, under the load average the round's
+account gives beside each figure (its log's first line names the commit): 2 000 declarators
+of the pointer's brace shape in 5 to 10 s (466d3d55's script: 2 to 5 s for it and for each
+of the three above), 4 000 entries under conditionals in 2 to 5 s, 800 macros in reverse in
+1 to 3 s; every other shape the round measured, at up to 16 000 of its unit (32 000 to
+128 000 for some), in under 3 s. A busier host takes longer (9.69 s for a brace shape,
+review 1284-20-F); what checks these bounds is the round's own tool, in no repository, and
+no run of the script holds them.
 
 What changes the layout of a record that a compiled header defines is measured beyond
 this reading by the compiled layout check (a record-layout dump of the headers in each
