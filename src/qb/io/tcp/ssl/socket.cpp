@@ -1226,8 +1226,8 @@ socket::read(void *data, std::size_t size) noexcept {
             // tcp::socket::read() reports an EOF: once the peer's close_notify is read OpenSSL answers every read
             // at once, with no system call, and a would-block an earlier call left would read as "nothing yet" to
             // the io layer, for ever on a descriptor that stays readable (Huly QB-1270).
-            if (qb::io::socket::not_recv_error(qb::io::socket::get_last_errno()))
-                qb::io::socket::set_last_errno(0);
+            // A clean end reads no slot: no call of this read failed, whatever an earlier one left (review X-SEAMS-L, Q1).
+            qb::io::socket::set_last_errno(0);
             return -1;
         }
         switch (err) {

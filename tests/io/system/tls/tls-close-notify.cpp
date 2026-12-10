@@ -834,6 +834,7 @@ bool fail_read_silently   = false; ///< The same for the next read.
 bool fail_write_in_tls    = false; ///< The next write fails, once, with an error on OpenSSL's queue: SSL_ERROR_SSL.
 bool fail_write_with_sys0 = false; ///< The next write fails, once, a system error of 0 on OpenSSL's queue: SSL_ERROR_SYSCALL.
 int  fail_write_queuing   = 0;     ///< The next write fails, once, this system error on OpenSSL's queue and none set.
+int  leave_after_read     = 0;     ///< Every read that brought octets leaves this system error, as an earlier call would.
 
 int
 write(BIO *self, BIO *inner, const char *in, int size) {
@@ -879,7 +880,10 @@ read(BIO *self, BIO *inner, char *out, int size) {
         qb::io::socket::set_last_errno(0);
         return -1;
     }
-    return qb::io::test::tls_wrapping_bio::forward_read(self, inner, out, size);
+    const int ret = qb::io::test::tls_wrapping_bio::forward_read(self, inner, out, size);
+    if (ret > 0 && leave_after_read != 0)
+        qb::io::socket::set_last_errno(leave_after_read);
+    return ret;
 }
 
 /// The BIO in front of the socket BIO `ssl` writes through (`writes`) or reads through: the descriptor it reports is
@@ -999,6 +1003,7 @@ protected:
         inject_once::fail_write_in_tls    = false;
         inject_once::fail_write_with_sys0 = false;
         inject_once::fail_write_queuing   = 0;
+        inject_once::leave_after_read     = 0;
         ASSERT_TRUE(qb::io::test::require_ssl_files());
         ASSERT_EQ(listener.listen_v4(0, "127.0.0.1"), qb::io::SocketStatus::Done);
         port = listener.local_endpoint().port();
@@ -4632,6 +4637,32 @@ expect_moved_from(qb::io::tcp::ssl::socket const &source, char const *how) {
 }
 
 } // namespace tls_close_notify_test
+
+// The peer's close_notify is the one clean end of a read, whatever error an earlier call of the thread left: the read
+// that meets it reads no slot (review X-SEAMS-L, Q1). The read BIO here leaves ECONNRESET after the read that brought the
+// alert -- as a call that failed before it would; the socket BIO's own read clears the thread's error before its recv,
+// which is why the review's plant under read-ahead stayed clean (measured on OpenSSL 4.1.0 and 3.5.9). At a1b1e60c the
+// arm kept an error that was not a would-block: the clean end read as a reset.
+TEST_F(TlsCloseNotify, ACleanEndIsCleanWhateverErrorAnEarlierCallLeft) {
+    RawContext               context{RawContext::role::server};
+    RawPeer                  peer{context, RawContext::role::server};
+    qb::io::tcp::ssl::socket client;
+    ASSERT_NO_FATAL_FAILURE(connect_to(peer, client));
+    inject_once::install(client.ssl_handle(), false);
+    inject_once::leave_after_read = ECONNRESET;
+    EXPECT_GE(peer.close_notify(), 0) << "the peer's close_notify was not sent";
+    char       octet    = 0;
+    int        ret      = 0;
+    const auto deadline = steady::now() + 2s;
+    while ((ret = client.read(&octet, 1)) == 0 && steady::now() < deadline)
+        std::this_thread::sleep_for(1ms);
+    const int error               = qb::io::socket::get_last_errno();
+    inject_once::leave_after_read = 0;
+    EXPECT_EQ(ret, -1) << "the close_notify was not read";
+    EXPECT_EQ(error, 0) << "the clean end read as " << spelled(error);
+    EXPECT_FALSE(client.tls_failure()) << recorded(client);
+    client.close();
+}
 
 // K-k. The move constructor and the move assignment carry the record, one owner (the pilot's decision 1, fourteenth
 // pass): the destination answers the failure, the moved-from socket none -- as it holds no descriptor and no SSL
