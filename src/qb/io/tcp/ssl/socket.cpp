@@ -819,6 +819,7 @@ socket::handCheck() noexcept {
 
 int
 socket::connect(std::vector<qb::io::endpoint> const &endpoints, std::string const &hostname) noexcept {
+    begin_connect_(); // a record speaks of the connect that carries it (review X-SEAMS-L, m2)
     if (endpoints.empty())
         return -1;
     const bool own_fd = !is_open();
@@ -840,6 +841,7 @@ socket::connect(std::vector<qb::io::endpoint> const &endpoints, std::string cons
 
 int
 socket::connect(std::vector<qb::io::endpoint> const &endpoints, std::string const &hostname, qb::duration wtimeout) noexcept {
+    begin_connect_(); // a record speaks of the connect that carries it (review X-SEAMS-L, m2)
     if (endpoints.empty())
         return -1;
     const bool own_fd   = !is_open();
@@ -862,6 +864,7 @@ socket::connect(std::vector<qb::io::endpoint> const &endpoints, std::string cons
 
 int
 socket::connect_in(int af, std::string const &host, uint16_t port) noexcept {
+    begin_connect_(); // a record speaks of the connect that carries it (review X-SEAMS-L, m2)
     try {
         return connect(tcp::resolve_endpoints(af, host, port), host);
     } catch (...) {
@@ -871,6 +874,7 @@ socket::connect_in(int af, std::string const &host, uint16_t port) noexcept {
 
 int
 socket::connect_in(int af, std::string const &host, uint16_t port, qb::duration wtimeout) noexcept {
+    begin_connect_(); // a record speaks of the connect that carries it (review X-SEAMS-L, m2)
     try {
         return connect(tcp::resolve_endpoints(af, host, port), host, wtimeout);
     } catch (...) {
@@ -909,6 +913,7 @@ socket::finish_client_connect_(int ret, int err, const std::string &hostname) no
 
 int
 socket::connect(endpoint const &ep, std::string const &hostname) noexcept {
+    begin_connect_(); // a record speaks of the connect that carries it (review X-SEAMS-L, m2)
     const auto ret = tcp::socket::connect(ep);
     const int  err = qb::io::socket::get_last_errno();
     return finish_client_connect_(ret, err, hostname);
@@ -916,6 +921,7 @@ socket::connect(endpoint const &ep, std::string const &hostname) noexcept {
 
 int
 socket::connect(endpoint const &ep, std::string const &hostname, qb::duration wtimeout) noexcept {
+    begin_connect_(); // a record speaks of the connect that carries it (review X-SEAMS-L, m2)
     const auto ret = tcp::socket::connect(ep, wtimeout);
     const int  err = qb::io::socket::get_last_errno();
     return finish_client_connect_(ret, err, hostname);
@@ -923,6 +929,7 @@ socket::connect(endpoint const &ep, std::string const &hostname, qb::duration wt
 
 int
 socket::connect(uri const &u) noexcept {
+    begin_connect_(); // a record speaks of the connect that carries it (review X-SEAMS-L, m2)
     switch (u.af()) {
         case AF_INET:
         case AF_INET6:
@@ -937,6 +944,7 @@ socket::connect(uri const &u) noexcept {
 
 int
 socket::connect(uri const &u, qb::duration wtimeout) noexcept {
+    begin_connect_(); // a record speaks of the connect that carries it (review X-SEAMS-L, m2)
     switch (u.af()) {
         case AF_INET:
         case AF_INET6:
@@ -968,6 +976,7 @@ socket::connect_un(std::filesystem::path const &path) noexcept {
 // one in progress, or connected, gets the client TLS state here and is the caller's to complete.
 int
 socket::n_connect_in(int af, std::string const &host, uint16_t port) noexcept {
+    begin_connect_(); // a record speaks of the connect that carries it (review X-SEAMS-L, m2)
     try {
         const bool own_fd    = !is_open();
         auto const endpoints = tcp::resolve_endpoints(af, host, port);
@@ -1025,6 +1034,7 @@ socket::init_client(std::string const &hostname) noexcept {
 
 int
 socket::n_connect(endpoint const &ep, std::string const &hostname) noexcept {
+    begin_connect_(); // a record speaks of the connect that carries it (review X-SEAMS-L, m2)
     const auto ret = tcp::socket::n_connect(ep);
     // Read the connect's errno BEFORE minting the SSL state, and hand it back AFTER. On Windows the
     // thread's last-error (WSAGetLastError) is the same slot every successful Win32 call may clear,
@@ -1079,6 +1089,7 @@ socket::handshake_complete() const noexcept {
 
 int
 socket::n_connect(uri const &u) noexcept {
+    begin_connect_(); // a record speaks of the connect that carries it (review X-SEAMS-L, m2)
     switch (u.af()) {
         case AF_INET:
         case AF_INET6:
@@ -1846,6 +1857,16 @@ socket::tls_failure_message() const noexcept try {
 socket::socket(socket &&rhs)
     : socket() {
     *this = std::move(rhs);
+}
+
+// Where a connect begins -- every connect entry above, and the async connector's run() for a STARTTLS connect, which
+// reaches this socket only at its upgrade: the record of an earlier connection, kept after its end, is cleared, so that
+// a failure told with the connect's socket is that connect's own (review X-SEAMS-L, m2).
+void
+socket::begin_connect_() noexcept {
+    _failure_kind   = failure_none;
+    _failure_value  = 0;
+    _failure_detail = 0;
 }
 
 } // namespace qb::io::tcp::ssl

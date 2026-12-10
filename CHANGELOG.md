@@ -953,16 +953,18 @@ policy.
   `detail::disconnected_of()` tells the transport's failure there alone, never for a lingering close or an end a reason
   made. The record is the first failure met -- a call made again keeps it, where OpenSSL 3 answers it
   `SSL_ERROR_SYSCALL` with nothing queued (review X-SEAMS-L, d5) --; it is kept after the end and travels with a move,
-  one owner -- the moved-from socket answers none --; another connection begun on the socket clears it. A transport
-  tells its record through two members, `tls_failure()` and `tls_failure_message()`; one of the application's own that
-  wraps the TLS socket and forwards neither is told `std::errc::protocol_error` in `std::generic_category()`, a protocol
-  error by name on every platform. An end whose message cannot be built -- an allocation that fails -- is told with its
-  `error_code` and an empty `message`, never dropped. After a TLS failure an object's `system_error()` answers the
-  marker; its event's `error_code` is the failure. A plain transport records nothing, and its event is built as before.
-  `tls-close-notify` holds it under kqueue, select and poll, each case red over 0db509e7's library or 7168fecb's where
-  it was: the handshake's ends on both sides (`AHandshakeThePeerEndsIsToldWhyNeverACleanEnd`,
-  `AHandshakeTheClientEndsIsToldToTheSessionWhyNeverACleanEnd`), the answers qb does not resume in the handshake, a read
-  and a write (`A...SuspendedForACallbackQbDoesNotResumeIsToldAnUnexpectedResult`), the connector's four cases
+  one owner -- the moved-from socket answers none --; a connect begun on the socket clears it -- each connect entry, and
+  the async connector for a STARTTLS one (review X-SEAMS-L, m2: a connect that failed before TLS began told an earlier
+  connection's failure). A transport tells its record through two members, `tls_failure()` and `tls_failure_message()`;
+  one of the application's own that wraps the TLS socket and forwards neither is told `std::errc::protocol_error` in
+  `std::generic_category()`, a protocol error by name on every platform. An end whose message cannot be built -- an
+  allocation that fails -- is told with its `error_code` and an empty `message`, never dropped. After a TLS failure an
+  object's `system_error()` answers the marker; its event's `error_code` is the failure. A plain transport records
+  nothing, and its event is built as before. `tls-close-notify` holds it under kqueue, select and poll, each case red
+  over 0db509e7's library or 7168fecb's where it was: the handshake's ends on both sides
+  (`AHandshakeThePeerEndsIsToldWhyNeverACleanEnd`, `AHandshakeTheClientEndsIsToldToTheSessionWhyNeverACleanEnd`), the
+  answers qb does not resume in the handshake, a read and a write
+  (`A...SuspendedForACallbackQbDoesNotResumeIsToldAnUnexpectedResult`), the connector's four cases
   (`AHandshakeThatFailsUnderTheConnectorHandsBackASocketNeverOpenThatSaysWhy` and three), the transport of one's own
   (`AnEndATransportOfOnesOwnCannotNameIsToldAProtocolErrorByName`,
   `AnEndWhoseMessageCannotBeBuiltIsToldWithItsCodeAlone`), the categories

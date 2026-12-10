@@ -1045,7 +1045,7 @@ public:
      *          the never-open socket of a failed connect. The value is OpenSSL's packed error code in
      *          `qb::io::ssl::openssl_category()`, a `qb::io::ssl::error`, or a system error OpenSSL queued with none set.
      *          Kept after the end -- after `close()` -- and carried by a move, the moved-from socket answering none;
-     *          cleared when another connection begins on this socket.
+     *          cleared where a connect begins -- each connect entry, and the async connector's for a STARTTLS one.
      */
     [[nodiscard]] std::error_code tls_failure() const noexcept;
 
@@ -1247,6 +1247,10 @@ private:
      *          torn out from under its other users.
      */
     void release_ssl_() noexcept;
+
+    /// Where a connect begins: the record of an earlier connection cleared (review X-SEAMS-L, m2). The connector calls
+    /// it for a STARTTLS connect, which reaches this socket only at its upgrade.
+    void begin_connect_() noexcept;
 };
 
 } // namespace qb::io::tcp::ssl

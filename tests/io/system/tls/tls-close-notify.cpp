@@ -5035,3 +5035,113 @@ TEST_F(TlsCloseNotify, AnEndWhoseMessageCannotBeBuiltIsToldWithItsCodeAlone) {
     EXPECT_EQ(client.code, qb::io::ssl::error::stream_truncated) << client.code.category().name() << " " << client.code.value();
     EXPECT_TRUE(client.message.empty()) << client.message;
 }
+
+// ─────────── a record speaks of the connect that carries it (review X-SEAMS-L, m2) ───────────
+
+namespace tls_close_notify_test {
+
+/// A STARTTLS negotiator whose peer declines TLS: its one step makes no system call and refuses.
+struct declining_negotiator {
+    static constexpr bool enabled = true;
+    qb::io::async::tcp::starttls_action
+    advance(qb::io::tcp::socket &, int) {
+        return qb::io::async::tcp::starttls_action::fail;
+    }
+};
+
+/// An AF_UNIX path nobody listens on: a connect to it is refused at once, ENOENT, before any TLS.
+std::string
+a_path_nobody_listens_on() {
+    std::string     path = "/tmp/qb-tls-nowhere-" + std::to_string(::getpid()) + ".sock";
+    std::error_code ignored;
+    std::filesystem::remove(path, ignored);
+    return path;
+}
+
+} // namespace tls_close_notify_test
+
+namespace {
+
+/// A socket that carries a record, as one kept after a failed connect does: a first connect whose certificate the client
+/// refused (the raw peer's is self-signed, the connect verifies).
+void
+a_refused_first_life(qb::io::tcp::listener &listener, std::uint16_t port, qb::io::tcp::ssl::socket &kept) {
+    RawContext context{RawContext::role::server};
+    RawPeer    peer{context, RawContext::role::server};
+    bool       called = false;
+    qb::io::async::tcp::connect<qb::io::tcp::ssl::socket>(
+        std::vector<qb::io::endpoint>{qb::io::endpoint{"127.0.0.1", port}}, std::string("localhost"),
+        [&](qb::io::tcp::ssl::socket &&socket) {
+            kept   = std::move(socket);
+            called = true;
+        },
+        3s, true);
+    ASSERT_NO_FATAL_FAILURE(serve_the_handshake(listener, peer, [&] { return called; }));
+    ASSERT_TRUE(called);
+    ASSERT_EQ(&kept.tls_failure().category(), &qb::io::ssl::openssl_category()) << "the case proves nothing: " << recorded(kept);
+}
+
+} // namespace
+
+// A connect that fails before TLS began -- refused at once on a path nobody listens on -- tells its own failure, never the
+// record of an earlier connection the socket carried: the callback's socket answers no TLS failure, the awaiter's error()
+// is ENOENT. The record is cleared where a connect BEGINS. At a1b1e60c both told the earlier certificate refusal.
+TEST_F(TlsCloseNotify, AConnectThatFailsBeforeTlsTellsNoEarlierLifesFailure) {
+    const qb::io::test::coroutine_scope_cleanup cleanup;
+    const std::string                           nowhere = a_path_nobody_listens_on();
+    qb::io::tcp::ssl::socket                    kept;
+    ASSERT_NO_FATAL_FAILURE(a_refused_first_life(listener, port, kept));
+    Completion second;
+    qb::io::async::tcp::connect(std::move(kept), std::vector<qb::io::endpoint>{qb::io::endpoint().as_un(nowhere.c_str())},
+                                std::string("localhost"), complete_into(second), 3s, false);
+    ASSERT_TRUE(pump_while_not([&] { return second.called; }, 3000ms)) << "the connector never completed";
+    EXPECT_EQ(second.error, ENOENT) << second.text();
+    EXPECT_FALSE(second.failure) << "an earlier connection's TLS failure told for a connect TLS never began: " << second.text();
+
+    qb::io::tcp::ssl::socket another;
+    ASSERT_NO_FATAL_FAILURE(a_refused_first_life(listener, port, another));
+    bool            done = false, engaged = true;
+    std::error_code error;
+    qb::io::async::coro_scheduler().spawn([&]() -> qb::io::async::task<void> {
+        auto op = qb::io::async::tcp::connect_with_socket<qb::io::transport::stcp>(std::move(another), qb::io::uri{"unix://" + nowhere}, 3s);
+        auto socket = co_await op;
+        engaged     = socket.has_value();
+        error       = op.error();
+        done        = true;
+    });
+    ASSERT_TRUE(pump_while_not([&] { return done; }, 3000ms)) << "the awaited connect never resumed";
+    EXPECT_FALSE(engaged);
+    EXPECT_EQ(error, std::error_code(ENOENT, std::system_category())) << "told " << error.category().name() << " " << error.value();
+}
+
+// The same through a STARTTLS connect the peer declined: the connector clears the record in its run() -- that connect
+// reaches the TLS socket only at its upgrade, never made here.
+TEST_F(TlsCloseNotify, AStarttlsConnectThePeerDeclinedTellsNoEarlierLifesFailure) {
+    qb::io::tcp::ssl::socket kept;
+    ASSERT_NO_FATAL_FAILURE(a_refused_first_life(listener, port, kept));
+    Completion completion;
+    qb::io::async::tcp::starttls_connect<qb::io::tcp::ssl::socket, declining_negotiator>(
+        std::move(kept), qb::io::uri{"tcp://127.0.0.1:" + std::to_string(port)}, complete_into(completion), 3s);
+    ASSERT_TRUE(pump_while_not([&] { return completion.called; }, 3000ms)) << "the connector never completed";
+    EXPECT_FALSE(completion.failure) << "an earlier connection's TLS failure told for a negotiation the peer declined: " << completion.text();
+    qb::io::tcp::socket raw;
+    static_cast<void>(listener.accept(raw));
+    raw.close();
+}
+
+// Its twin: a second connect whose OWN handshake fails -- the peer ends the stream inside it -- records its own failure,
+// never the first's (two causes, so that the case tells them apart: a certificate refused, then a stream cut).
+TEST_F(TlsCloseNotify, ASecondConnectsOwnHandshakeFailureIsItsRecord) {
+    qb::io::tcp::ssl::socket kept;
+    ASSERT_NO_FATAL_FAILURE(a_refused_first_life(listener, port, kept));
+    Completion second;
+    qb::io::async::tcp::connect(std::move(kept), std::vector<qb::io::endpoint>{qb::io::endpoint{"127.0.0.1", port}}, std::string("localhost"),
+                                complete_into(second), 3s, false);
+    pump(20ms);
+    qb::io::tcp::socket raw;
+    ASSERT_EQ(listener.accept(raw), qb::io::SocketStatus::Done);
+    raw.close(); // its FIN inside the handshake: the client's first read meets the end of the stream
+    ASSERT_TRUE(pump_while_not([&] { return second.called; }, 3000ms)) << "the connector never completed";
+    EXPECT_TRUE(second.failure) << second.text();
+    EXPECT_NE(&second.failure.category(), &qb::io::ssl::openssl_category()) << "the first connection's failure told: " << second.text();
+}
