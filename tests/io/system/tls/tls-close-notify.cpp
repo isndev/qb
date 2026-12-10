@@ -3560,3 +3560,13 @@ TEST_F(TlsCloseNotify, AQbClientReadsAQbServersCloseAsThePeersEnd) {
     EXPECT_EQ(closing(), 0u) << "a connection its peer ended is closed outright";
     EXPECT_TRUE(pump_while_not([&] { return state.destroyed == 1; }, 2000ms)) << "the lingering session outlived its peer's close";
 }
+
+#ifndef _WIN32
+// PROBE (not for merge): fails on purpose on every row and backend, so that ctest prints this binary's whole output --
+// every case's status (RUN, OK, SKIPPED, FAILED): the eleventh pass's census of skips.
+TEST(ZzProbeP11Tls, PrintsEveryCaseOfThisBinary) {
+    if (std::getenv("QB_P11_MUTANT") != nullptr)
+        GTEST_SKIP() << "a mutant's own run";
+    ADD_FAILURE() << "the probe fails on purpose: this binary's whole output is the census of its cases";
+}
+#endif

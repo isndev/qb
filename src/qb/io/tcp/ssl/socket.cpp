@@ -23,6 +23,7 @@
  * @ingroup IO
  */
 
+#include <qb/io/async/listener.h> // PROBE: detail::probe_mutant()
 #include <limits>
 #include <qb/io/system/file.h> // qb::io::sys::resolve_resource (working-dir-independent paths)
 #include <qb/io/tcp/ssl/socket.h>
@@ -1264,8 +1265,9 @@ socket::write(const void *data, std::size_t size) noexcept {
         size = static_cast<std::size_t>(std::numeric_limits<int>::max());
     auto ret = handCheck();
     if (ret == 1) {
-        ERR_clear_error(); // empty the thread error queue so SSL_get_error is reliable (see handCheck)
-        qb::io::socket::set_last_errno(0);
+        ERR_clear_error();                              // empty the thread error queue so SSL_get_error is reliable (see handCheck)
+        if (qb::io::async::detail::probe_mutant() != 2) // PROBE M-p11-2a
+            qb::io::socket::set_last_errno(0);
         ret = SSL_write(ssl_handle(), data, static_cast<int>(size));
         // The system error cleared before it: what is read after the write is its own, or none (review X-SEAMS-I, m1).
         // Consult SSL_get_error for ret <= 0, not just ret < 0. The io layer writes only when size > 0 --
@@ -1298,7 +1300,9 @@ socket::write(const void *data, std::size_t size) noexcept {
                     // one cleared before it (review X-SEAMS-I, m1: an earlier call's was told, or a clean end). It, and
                     // a "try again" that would be written again for ever on a socket that stays writable, are replaced
                     // by the error of a write after a shutdown, what the socket answered before 3.4 (Huly QB-1270).
-                    if (const int e = qb::io::socket::get_last_errno(); err == SSL_ERROR_SSL && (e == 0 || qb::io::socket::not_send_error(e)))
+                    if (const int e = qb::io::socket::get_last_errno();
+                        err == SSL_ERROR_SSL
+                        && ((e == 0 && qb::io::async::detail::probe_mutant() != 3) || qb::io::socket::not_send_error(e))) // PROBE M-p11-2b
                         qb::io::socket::set_last_errno(tls_write_after_shutdown);
                     return -1;
             }

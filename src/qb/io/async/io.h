@@ -3410,8 +3410,9 @@ private:
             goto error;
 
         if (likely(event._revents & EV_WRITE)) {
-            if ((event._revents & EV_ERROR) && detail::killed_by_its_loop(event._revents) && !Derived.pendingWrite()) [[unlikely]]
-                goto dispatched; // the loop's kill, nothing queued: no write, no `eos` for it (review X-SEAMS-I, d4)
+            if (detail::probe_mutant() != 6 && (event._revents & EV_ERROR) && detail::killed_by_its_loop(event._revents)
+                && !Derived.pendingWrite()) // PROBE M-p11-4d
+                goto dispatched;            // the loop's kill, nothing queued: no write, no `eos` for it (review X-SEAMS-I, d4)
             {
                 auto ret = Derived.write();
                 if constexpr (detail::resets_input_per_read<_Derived>) {
@@ -3481,7 +3482,7 @@ private:
         // not_send_error(), against the same last error; a write that failed reports its own error, a watcher its
         // loop killed what set_killed_error() set, every other path a reason -- a WSAEWOULDBLOCK seen here could only
         // be a stale one, and honouring it left the component undisposed.
-        if (!_reason || detail::killed_by_its_loop(this->_async_event._revents)) // a kill under a reason: its error too
+        if (!_reason || (detail::probe_mutant() != 7 && detail::killed_by_its_loop(this->_async_event._revents))) // PROBE M-p11-5a
             _system_error = _reason && _system_error == 0 ? detail::set_killed_error_of(Derived) : qb::io::socket::get_last_errno();
         dispose();
     }
@@ -5410,7 +5411,7 @@ private:
         if ((event._revents & EV_WRITE) || (ok && Derived.pendingWrite() > 0)) {
             // The loop's kill carries a writability: with nothing queued it writes nothing and tells no `eos` for it -- the
             // kill's own exit (review X-SEAMS-I, d4). A write call with an empty queue outside a kill tells `eos`, as 3.3.0.
-            if (event._revents & EV_ERROR) [[unlikely]] {
+            if ((event._revents & EV_ERROR) && detail::probe_mutant() != 5) [[unlikely]] { // PROBE M-p11-4c
                 if (detail::killed_by_its_loop(event._revents) && !Derived.pendingWrite())
                     goto dispatched;
             }
@@ -5473,7 +5474,7 @@ private:
             // X-SEAMS-G, d2), its socket refused for good too, under a drain as anywhere (d3). Else, io-defect-3: a
             // protocol-initiated graceful close (close_after_deliver() marked the protocol not-ok, all output flushed)
             // is NOT a socket failure: a stale errno some earlier call left is never told.
-            if (!_reason && this->_protocol->ok())
+            if (!_reason && this->_protocol->ok() && (detail::probe_mutant() != 4 || qb::io::socket::get_last_errno() != 0)) // PROBE M-p11-3a
                 _system_error = qb::io::socket::get_last_errno();
             else if (detail::killed_by_its_loop(event._revents)) [[unlikely]]
                 _system_error = detail::set_killed_error_of(Derived);
