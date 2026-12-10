@@ -1629,6 +1629,19 @@ policy.
 
 ### Fixed
 
+- **A named connect awaiter awaited twice hands nothing the second time (Huly QB-1284, review X-SEAMS-L, d6).**
+  `connect_awaiter`, `connect_with_socket_awaiter` and `starttls_connect_awaiter` returned `std::move()` of their result
+  on every `await_resume()`: awaited again after a connect that succeeded, the awaiter answered ready and handed back an
+  ENGAGED optional holding a moved-from socket -- `if (!socket)` did not catch it -- with `error()` empty. The result is
+  now taken once (`detail::take_once()`): the first `await_resume()` leaves the optional disengaged, so an awaiter
+  awaited again resumes at once with an empty optional -- a socket is never handed back that is not connected -- and its
+  `error()` keeps the first await's failure, else answers `std::errc::invalid_argument`, a result taken once, as
+  `pthread_join()` on a thread already joined answers. No house rule existed for an awaiter awaited twice in qb-io
+  (checked: the other result awaiters answer a moved-from value, the combinators park, the sync primitives run again).
+  Witnessed in `qb-io-test-system-tls-starttls-upgrade`
+  (`TlsStarttlsUpgrade.ANamedConnectAwaiterAwaitedTwiceHandsNothing`: the three awaiters, connected and failed, on
+  OpenSSL 4.1.0 and 3.5.9; the three connected rows red before).
+
 - **An authority with an empty host and a port has an empty host, and an empty host is never looked up (Huly QB-1284).**
   RFC 3986 section 3.2: authority = [ userinfo "@" ] host [ ":" port ], and a reg-name may be empty. `qb::io::uri`
   looked for the port's colon after the host's first byte only, so `https://:443/f` read the host ":443" -- an IPv6

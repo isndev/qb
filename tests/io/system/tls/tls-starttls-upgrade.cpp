@@ -46,7 +46,9 @@
 #include <atomic>
 #include <chrono>
 #include <cstddef>
+#include <cstdint>
 #include <cstring>
+#include <functional>
 #include <memory>
 #include <string>
 #include <thread>
@@ -60,6 +62,7 @@
 #include <qb/io/async/coroutine.h>
 #include <qb/io/async/coroutine/utils.h>
 #include <qb/io/async/tcp/connector.h>
+#include <qb/io/tcp/listener.h>
 #include <qb/io/tcp/ssl/listener.h>
 #include <qb/io/tcp/ssl/socket.h>
 #include <qb/io/transport/stcp.h>
@@ -365,5 +368,124 @@ TEST(TlsStarttlsUpgrade, AHandDrivenStarttlsConnectKeptAcrossTheResetResumesWith
     }
     EXPECT_TRUE(secure) << "the STARTTLS connect kept across the reset did not reach a completed TLS handshake";
     server.shutdown();
+    qb::io::async::listener::current.clear();
+}
+
+// A named connect awaiter awaited twice hands nothing the second time (review X-SEAMS-L, d6): its result is taken once.
+// Awaited again it resumes at once with an empty optional -- a socket is never handed back that is not connected -- and
+// its `error()` answers the first await's failure if it failed, else `std::errc::invalid_argument`. The three awaiters.
+namespace tls_starttls_upgrade_test {
+
+/// What a named awaiter answered, awaited once and then again.
+struct awaited_twice {
+    bool            done           = false;
+    bool            first_open     = false;
+    bool            second_engaged = false;
+    std::error_code first_error;
+    std::error_code second_error;
+};
+
+/// Awaits `make()`'s awaiter twice, in a coroutine run to its end.
+template <typename Make>
+void
+await_twice(Make make, awaited_twice &seen) {
+    qb::io::async::run_sync([](Make make, awaited_twice *seen) -> qb::io::async::task<void> {
+        auto op              = make();
+        auto first           = co_await op;
+        seen->first_open     = first.has_value() && first->is_open();
+        seen->first_error    = op.error();
+        auto second          = co_await op;
+        seen->second_engaged = second.has_value();
+        seen->second_error   = op.error();
+        if (seen->first_open)
+            first->close();
+        seen->done = true;
+    }(std::move(make), &seen));
+}
+
+/// A loopback port nobody listens on any more: one a listener had, closed -- a connect to it is refused at once.
+std::uint16_t
+a_port_nobody_listens_on() {
+    qb::io::tcp::listener gone;
+    if (gone.listen_v4(0) != qb::io::SocketStatus::Done)
+        return 0;
+    const auto port = gone.local_endpoint().port();
+    gone.disconnect();
+    return port;
+}
+
+} // namespace tls_starttls_upgrade_test
+
+TEST(TlsStarttlsUpgrade, ANamedConnectAwaiterAwaitedTwiceHandsNothing) {
+    namespace t = tls_starttls_upgrade_test;
+    ASSERT_TRUE(require_ssl_files()) << "shipped SSL cert/key not found at " << ssl_resource_path("cert.pem");
+    qb::io::async::init();
+
+    qb::io::tcp::listener plain; // the kernel completes a TCP connect from its backlog: nothing is accepted
+    ASSERT_EQ(plain.listen_v4(0), qb::io::SocketStatus::Done);
+    const qb::io::uri   tcp_remote{"tcp://127.0.0.1:" + std::to_string(plain.local_endpoint().port())};
+    const std::uint16_t refused = t::a_port_nobody_listens_on();
+    ASSERT_NE(refused, 0);
+    const qb::io::uri    nowhere{"tcp://127.0.0.1:" + std::to_string(refused)};
+    std::atomic<bool>    stop{false};
+    starttls_mock_server server('S', stop);
+    ASSERT_NE(server.port(), 0);
+    const qb::io::uri starttls_remote{"tcp://127.0.0.1:" + std::to_string(server.port())};
+
+    struct row {
+        char const                             *what;
+        bool                                    connects;
+        std::function<void(t::awaited_twice &)> run;
+    };
+    const row rows[] = {
+        {"connect(), connected", true,
+         [&](t::awaited_twice &seen) {
+             t::await_twice([&] { return qb::io::async::tcp::connect<qb::io::transport::tcp>(tcp_remote, 5s); }, seen);
+         }},
+        {"connect(), failed", false,
+         [&](t::awaited_twice &seen) {
+             t::await_twice([&] { return qb::io::async::tcp::connect<qb::io::transport::tcp>(nowhere, 5s); }, seen);
+         }},
+        {"connect_with_socket(), connected", true,
+         [&](t::awaited_twice &seen) {
+             t::await_twice(
+                 [&] { return qb::io::async::tcp::connect_with_socket<qb::io::transport::tcp>(qb::io::tcp::socket{}, tcp_remote, 5s); }, seen);
+         }},
+        {"connect_with_socket(), failed", false,
+         [&](t::awaited_twice &seen) {
+             t::await_twice([&] { return qb::io::async::tcp::connect_with_socket<qb::io::transport::tcp>(qb::io::tcp::socket{}, nowhere, 5s); },
+                            seen);
+         }},
+        {"starttls_connect(), connected", true,
+         [&](t::awaited_twice &seen) {
+             t::await_twice(
+                 [&] {
+                     return qb::io::async::tcp::starttls_connect<qb::io::transport::stcp, test_starttls_negotiator>(starttls_remote, 5s, false);
+                 },
+                 seen);
+         }},
+        {"starttls_connect(), failed", false, [&](t::awaited_twice &seen) {
+             t::await_twice(
+                 [&] { return qb::io::async::tcp::starttls_connect<qb::io::transport::stcp, test_starttls_negotiator>(nowhere, 5s, false); },
+                 seen);
+         }},
+    };
+    for (auto const &r : rows) {
+        SCOPED_TRACE(r.what);
+        t::awaited_twice seen;
+        r.run(seen);
+        ASSERT_TRUE(seen.done) << "the coroutine did not end";
+        EXPECT_EQ(seen.first_open, r.connects) << "the case proves nothing: the first await " << (r.connects ? "failed" : "connected");
+        EXPECT_FALSE(seen.second_engaged) << "awaited again, the awaiter handed back a socket";
+        if (r.connects) {
+            EXPECT_FALSE(seen.first_error) << seen.first_error.message();
+            EXPECT_EQ(seen.second_error, std::errc::invalid_argument) << seen.second_error.message();
+        } else {
+            EXPECT_TRUE(seen.first_error) << "a failed connect told no error";
+            EXPECT_EQ(seen.second_error, seen.first_error) << "awaited again, the first await's failure was not kept";
+        }
+    }
+    server.shutdown();
+    plain.disconnect();
     qb::io::async::listener::current.clear();
 }
