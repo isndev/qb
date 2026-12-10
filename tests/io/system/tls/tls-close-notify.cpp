@@ -841,7 +841,7 @@ write(BIO *self, BIO *inner, const char *in, int size) {
         return -1;
     }
     if (std::exchange(fail_write_in_tls, false)) {
-        ERR_raise(ERR_LIB_SSL, SSL_R_RECORD_LAYER_FAILURE);
+        ERR_raise(ERR_LIB_SSL, SSL_R_BAD_LENGTH); // a reason OpenSSL 3.0 to 4.x all define (3.0 has no RECORD_LAYER_FAILURE)
         return -1;
     }
     return qb::io::test::tls_wrapping_bio::forward_write(self, inner, in, size);
@@ -3894,8 +3894,8 @@ TEST_F(TlsCloseNotify, AWriteThatFailsWithAnErrorOfOpenSslsOwnIsToldThatError) {
     EXPECT_FALSE(inject_once::fail_write_in_tls) << "the case proves nothing: no write met the error";
     EXPECT_EQ(client.reason, 0) << told(client);
     EXPECT_EQ(&client.code.category(), &qb::io::ssl::error::get_ssl_category()) << told(client);
-    EXPECT_EQ(openssl_reason(client.code), SSL_R_RECORD_LAYER_FAILURE) << told(client);
-    EXPECT_EQ(client.message, "record layer failure") << told(client);
+    EXPECT_EQ(openssl_reason(client.code), SSL_R_BAD_LENGTH) << "not the error the BIO raised: " << told(client);
+    EXPECT_EQ(client.message, "bad length") << told(client);
 }
 
 // A write -- or a read -- OpenSSL fails with no system error set (SSL_ERROR_SYSCALL, errno 0) is told an error, never a
