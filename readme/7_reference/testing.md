@@ -140,20 +140,22 @@ capability the build lacks -- with `qb-core`'s own flags, in five modes (`-DNDEB
 `-D_DEBUG -DDEBUG`), with clang's dump of every record's layout and canonical member types, and a second compile that
 probes, through `decltype` and by its type's spelling, every member of a record of every mode whose type may be an
 enumeration -- a const or volatile one, one a typedef names, an unnamed one, one inside `std::atomic` -- for its
-underlying type, its signedness included (`qb/scripts/check-abi-layout-modes.py`); an enumeration whose name cannot be
-spelled (one of a class template's specialization keyed by a local class) is read from clang's AST of its declaration.
+underlying type, its signedness included (`qb/scripts/check-abi-layout-modes.py`); a probe is trusted only for the
+record it names.
 Every record present in every mode whose layout differs fails it, whoever owns it -- a key that names several records
 (a local class's name, a closure's place) differs when two modes each hold a layout the other holds fewer of; so does a
 record of `qb`, `nanolog`, `ska` or `uuids` -- qb's call owns the vendored namespaces -- that exists in some modes only,
 a template specialization too, whether a mode selects it or only those modes instantiate it (an `assert`: instantiate
-it in every mode, a `static_assert(sizeof(...) != 0)` outside the conditional, to clear it); and so does a member that
-may be an enumeration and that neither a probe nor its declaration reads. A
+in every mode, outside the conditional, each record the finding names -- `static_assert(sizeof(T) != 0)`, the object
+`sizeof(T{})` for a closure a member initializer declares -- to clear it); and so does a member that may be an
+enumeration and that no probe reaches -- one whose name C++ cannot spell at namespace scope: declare it out of the
+function or the class template, an alias left in place, as qb's own are. A
 record of another namespace that some modes only instantiate, and the copies some modes hold more of under a key of
 several records, are counted and listed. Before the headers, a planted fixture -- for each macro a member, a base, a
 virtual function, an alignment, an alias and an enumeration whose width the next member absorbs (held by a member, a
 const and a volatile member, an enumeration a typedef names, an unnamed one), two more enumerations, templates, records
 of one mode, two specializations a static selects, records of another namespace held, not held and instantiated, local
-classes and a lambda, an enumeration keyed by a local class and one through `std::atomic`; an alias and an enumeration
+classes and a lambda, an enumeration through `std::atomic`; an alias and an enumeration
 selected through a constant derived from `NDEBUG`; a member under `_DEBUG` and `DEBUG` together -- must come out named
 exactly, or the entry fails. It fails too under its floor of records
 compared, when a mode does not compile and when an exclusion excludes nothing; `qb-core-test-unit-abi-layout-modes-refusals`

@@ -530,12 +530,15 @@ policy.
   enumeration -- its type taken from the member by `decltype`, so a const or volatile member, an enumeration a typedef
   names and an unnamed one are probed alike, and by its type's spelling too, the only probe of a closure's capture, a
   local class's member or an enumeration held through `std::atomic` --, that enumeration's underlying type, its size
-  and its signedness: a width the next member's alignment absorbs, which a layout alone does not show, is seen. An
-  enumeration whose name C++ cannot spell at namespace scope -- one a function declares, one of a class template's
-  specialization keyed by a local class or a closure (`shared_task<reply>::state::status`) -- is read from clang's AST
-  of its declaration in every mode (`-ast-dump=json` filtered to its name): its fixed underlying type or its
-  enumerators' values; one neither reads (an unnamed one there, one whose underlying type a template's argument
-  decides) fails the run. Every record present in every mode whose layout differs fails it, whoever owns it: qb's, the
+  and its signedness: a width the next member's alignment absorbs, which a layout alone does not show, is seen. A probe
+  is trusted only for the record it names: a local class named as a structure of the global namespace is not probed
+  through the structure. A member no probe reaches fails the run -- an enumeration whose name C++ cannot spell at
+  namespace scope: one a function or its local class declares, one of a class template's specialization keyed by a
+  local class or a closure --, and the failure says the way out: declare it where C++ can name it, out of the class
+  template, an alias left in place, as qb's own are (`tcp::connector`'s phase, `ask_awaiter`'s outcome,
+  `shared_task`'s state and the QUIC `io_handler`'s ended streams, each in its `detail` namespace). A builtin type
+  clang prints by a name a program may declare too (`nullptr_t`, which libstdc++ declares in `std` alone) is taken for
+  the builtin only when no probe of it compiles. Every record present in every mode whose layout differs fails it, whoever owns it: qb's, the
   vendored `uuids` (the public `qb::uuid`), `nanolog` (`NanoLogLine`, built in the consumer by `QB_LOG_*`) and `ska`,
   the standard library's, a local class or a lambda's closure -- a key that names several records (a local class's
   name, a closure's place in a template) differs when two modes each hold a layout the other holds fewer of, not when
@@ -543,8 +546,9 @@ policy.
   `nanolog`, `ska` or `uuids` that some modes only declare, and a specialization of one of their templates that exists
   in some modes only: a mode may select it (a static or an inline variable of the type a mode chooses), or only those
   modes instantiate it (an `assert`, a function body); the run cannot tell them apart and takes the safe side -- the
-  second is cleared by instantiating the specialization in every mode (a `static_assert(sizeof(...) != 0)` outside the
-  conditional), and the finding says so. The places in a key are normalised (`qb/io/async/../system/sys__socket.h`), so
+  second is cleared by instantiating in every mode, outside the conditional, each record the finding names (a
+  `static_assert(sizeof(T) != 0)`; for a closure a specialization's member initializer declares, the object,
+  `sizeof(T{})`), and the finding says so. The places in a key are normalised (`qb/io/async/../system/sys__socket.h`), so
   a header entered by another spelling in some modes is one place. Counted and listed, not compared: a record of
   another namespace that some modes only instantiate (15 standard-library traits of assert's machinery on qb's tree).
   Several Apple architectures are compared one run each: the driver read the translation unit from stdin for the first
@@ -552,8 +556,8 @@ policy.
   conditional selects: for each of the three macros a member, a base, a virtual function, an alignment, an alias and
   an enumeration whose width the next member absorbs -- held by a member, a const member, a volatile member, an
   enumeration a typedef names, an unnamed one, one a local class holds and one held by a local class named as a
-  structure of the global namespace --, one held through `std::atomic` whose signedness alone changes, one of a
-  specialization keyed by a local class, an enumeration's underlying type and one widened by an enumerator, a template,
+  structure of the global namespace --, one held through `std::atomic` whose signedness alone changes, an enumeration's
+  underlying type and one widened by an enumerator, a template,
   a record and template specializations of one mode -- two a static selects, one whose other side every mode holds
   anyway, one with a member under the conditional and one with none --, records of another namespace held as a
   member, as a base, by nothing and instantiated with a fixture type, a local class, two local classes of one name of
@@ -562,8 +566,10 @@ policy.
   be named (a specialization a `static_assert` instantiates in every mode, an unnamed bit-field of an enumeration
   type), two closures one mode instantiates more of must be counted. A run under its floor, with a mode that does not
   compile or with an exclusion that excludes nothing fails, said, and `qb-core-test-unit-abi-layout-modes-refusals`
-  (the script's `--self-test`) holds those refusals, an enumeration read from its declaration and one nothing reads,
-  a header entered by two spellings, the control's failure under a compiler blind to the macros and, on macOS, two
+  (the script's `--self-test`) holds those refusals, an enumeration no probe names -- a function's, a local class's
+  however the compiler prints its scope, a local class's named as a global structure --, one of an anonymous
+  namespace and one a typedef names `half` probed, a builtin type no probe can spell, each price's way out, a header
+  entered by two spellings, the control's failure under a compiler blind to the macros and, on macOS, two
   architectures, on planted headers. Measured on macOS arm64 with the script this entry ships: 156 headers in five
   modes, 18 684 records compared, 600 of `qb`, `nanolog`, `ska` and `uuids`, 227 probes of members (158 through
   `decltype`, 69 by a type's spelling) and 49 enumerations among them, none differs, no specialization of some modes

@@ -218,7 +218,8 @@ compares qb's configuration against qb's configuration. It cannot see, and does 
   underlying type of every enumeration a member holds, its signedness too --, and when a record of qb's
   or of a library it vendors exists in some modes only -- a template specialization too, which a mode
   may select or which only those modes instantiate (an `assert`): the run cannot tell the two apart,
-  and the second is cleared by instantiating the specialization in every mode
+  and the second is cleared by instantiating in every mode each record the finding names --, and when
+  an enumeration a record holds is reached by no probe (one C++ cannot name at namespace scope)
   ([`scripts/check-abi-layout-modes.py`](./scripts/check-abi-layout-modes.py)); it counts, without
   comparing, another library's record that some modes only instantiate. It cannot see a vtable, a
   template no header instantiates, an enumeration held only through a pointer, a reference or a heap

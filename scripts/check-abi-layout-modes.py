@@ -49,20 +49,24 @@ the record's own, and those of a member of an unnamed type are reached through i
 member whose type has a spelling is probed by it as well (`qb_abi_member_probe<8, enum qb::level>`) -- the
 only probe of a closure's capture or a local class's member, whose record C++ cannot name, and the one that
 reaches a local class's member when a structure of the global namespace has its name and a member of the
-same name (the two print alike, `struct Busy`). An enumeration held through `_Atomic(E)` (libc++'s
-`std::atomic<E>`) is probed by E's spelling; an unnamed bit-field holds nothing and is no member. A type is read
-through the scopes clang prints it with: an anonymous namespace (`qb::(anonymous namespace)::e`) and, from clang 22,
-the function that declares a local class (`qb::f(int)::holder::e`, which Apple clang 21 prints `holder::e`) are
-scopes, not a function's type. A probe that does not compile is dropped and the second compile runs again. A
-member none of whose probes compiles -- an enumeration whose name C++ cannot spell at namespace scope: one a
-function declares, one of a class template's specialization keyed by a local class or a closure
-(`shared_task<reply>::state::status`) -- is read from clang's AST of the enumeration's DECLARATION instead, in
-every mode (`-Xclang -ast-dump=json -Xclang
--ast-dump-filter=<its qualified name, template arguments and the functions it is declared in off>`): its fixed
-underlying type, or its enumerators' values, which decide it, compared mode against mode. One the AST does not
-tell once -- an unnamed one, a fixed type a template's argument decides, an enumerator value that depends on one --
-is NOT PROBED, and that fails the run. The probe is compared as any record: its underlying type -- its size and its
-signedness (`signed char` against `unsigned char`) --, alignment, mode against mode. The probes need C++17.
+same name (the two print alike, `struct Busy`). A probe is trusted only for the record it names: under a key that
+names several records -- a local class named as a structure of the global namespace, two records of one spelling --
+neither the probe through the key's spelling nor one of a type spelled in that record's scope is taken for the
+member's, which no probe then reaches. An enumeration held through `_Atomic(E)` (libc++'s `std::atomic<E>`) is
+probed by E's spelling; an unnamed bit-field holds nothing and is no member. A type is read through the scopes clang
+prints it with: an anonymous namespace (`qb::(anonymous namespace)::e`) and, from clang 22, the function that
+declares a local class (`qb::f(int)::holder::e`, which Apple clang 21 prints `holder::e`) are scopes, not a
+function's type. A builtin type whose name is a keyword (`int`, `__int128`, `_Float16`) is no enumeration and is
+never probed; one that clang prints by a name a program may declare too -- `nullptr_t`, which libstdc++ declares in
+`std` alone, `__mfp8` -- is probed by its spelling first, and taken for the builtin only when that probe does not
+compile. A probe that does not compile is dropped and the second compile runs again. A member none of whose
+probes compiles is NOT PROBED, and that fails the run -- the safe side: an enumeration whose name C++ cannot spell
+at namespace scope, one a function or its local class declares, one of a class template's specialization keyed by
+a local class or a closure. Its way out, which the failure says: declare the enumeration where C++ can name it --
+out of the function, out of the class template, an alias left in the class (as `tcp::connector`'s phase is,
+`qb::io::async::detail::connector_phase`). The probe is compared as any record: its underlying type -- its size
+and its signedness (`signed char` against `unsigned char`) --, alignment, mode against mode. The probes need
+C++17.
 
 The flags are the caller's -- a target's include directories, definitions and options -- and each mode's
 own `-D`/`-U` of the three macros come after them: the `-DNDEBUG` of CMake's Release flags is undone in
@@ -91,12 +95,16 @@ WHAT IS A FINDING
     other modes hold: a mode may SELECT it (a static or an inline variable of the type a mode chooses, one
     object per program of two layouts -- whether or not the other mode's choice exists anyway), or only those
     modes instantiate it (an `assert`, a function body that names it): the run cannot tell the two apart, and
-    takes the safe side. That is the price of the second: instantiate the specialization in every mode --
-    `static_assert(sizeof(qb::checked<long>) != 0, "...");` outside the conditional -- and it is compared like
-    any record. The finding says so. Closures and local classes, which have no name of their own, are not
-    under this rule (counted, above).
-  * A member of a record of every mode that may be an enumeration and that neither a probe nor its
-    declaration reads (above): an enumeration not compared is not passed.
+    takes the safe side. That is the price of the second, and the finding says its way out: instantiate in
+    every mode, outside the conditional, each record it names -- `static_assert(sizeof(qb::checked<long>) != 0,
+    "...");`, one a record (a nested `promise_type` is a record of its own) -- and it is compared like any
+    record. A closure or a local class that a specialization's member initializer declares
+    (`qb::keyed<long>::(lambda at ...)`) is a record of a project namespace by its name too: its way out is the
+    object, `static_assert(sizeof(qb::keyed<long>{}) != 0, "...")`, which instantiates the initializers. The
+    self-test runs the four. Closures and local classes of a function, which have no name of a project
+    namespace, are not under this rule (counted, above).
+  * A member of a record of every mode that may be an enumeration and that no probe reaches (above): an
+    enumeration not compared is not passed.
   * Counted, not reported: a record of another namespace that exists in some modes only -- the standard
     library instantiates its traits in the modes without `NDEBUG` alone (assert's machinery: 15 on qb's tree,
     `std::__is_val_expr<class std::shared_ptr<class qb::CircuitBreaker> >` among them); a record one mode
@@ -149,9 +157,8 @@ class holds and one a local class named as a structure of the global namespace h
 enumeration's underlying type and one widened by an enumerator (each with a member behind it), a class
 template instantiated by a member, a record that exists under the conditional only, a template that only
 that mode instantiates with a member under it and one with none, the two specializations a static of the
-mode's type selects and a selection whose other side is held in every mode anyway, an enumeration of a
-specialization keyed by a local class (read from its declaration), one held through `std::atomic` whose
-underlying type changes its signedness alone, a record of another namespace held as a member and one held as a
+mode's type selects and a selection whose other side is held in every mode anyway, an enumeration held through
+`std::atomic` whose underlying type changes its signedness alone, a record of another namespace held as a member and one held as a
 base, one held by nothing, one instantiated with a project type, a local class, two local classes of one name of
 two layouts and two of one layout, and a lambda's capture -- each under a conditional on that macro; an alias and
 an enumeration selected through a constant derived from `NDEBUG` (as `qb::debug` is); and a member under `_DEBUG`
@@ -159,8 +166,7 @@ and `DEBUG` together. Every planted record must be named, for the reason planted
 modes its conditional selects, and every probed one with the records that hold it; a twin whose conditional
 changes no layout (static members, member functions, an alias, a function body) must not be seen differing, a
 specialization instantiated in every mode by a `static_assert` outside the conditional (the way out) must not be
-named, nor an enumeration of a specialization keyed by a local class that no mode changes, nor an unnamed
-bit-field of an enumeration type; an instantiation of another namespace's template in some modes only must be
+named, nor an unnamed bit-field of an enumeration type; an instantiation of another namespace's template in some modes only must be
 counted, and two closures of a function template that one mode instantiates more -- a copy, and one of another
 layout -- must be counted as held more, not named. No member of the fixture may be left not probed. A
 control that does not come out exactly so fails the run: a broken oracle is never green.
@@ -170,8 +176,8 @@ REFUSING TO PASS VACUOUSLY
 The run FAILS, saying why, when: the compiler cannot be run; a mode does not compile (its errors are
 printed) -- a build-mode macro that breaks the headers is a finding too: until 3.4, a `DEBUG` macro rewrote
 nanolog's `LogLevel::DEBUG` and no translation unit that defined it compiled `<qb/io.h>` (Huly QB-1284); the
-second compile fails where no probe is to blame; a member that may be an enumeration is read neither by a
-probe nor from its declaration; a mode prints no layout; fewer records of a project namespace than `--floor` were
+second compile fails where no probe is to blame; a member that may be an enumeration is reached by no probe; a
+mode prints no layout; fewer records of a project namespace than `--floor` were
 compared in every mode; an `--exclude` matches no header of the trees (an exclusion that outlives its file). A compiler that does not take
 `-Xclang -fdump-record-layouts-complete` (not clang, or a clang without it) ends the run SKIPPED, exit status 77,
 with what the compiler said.
@@ -192,9 +198,11 @@ names a project namespace (default `qb`). `--floor` is the number of records of 
 compare must reach in every mode. `--dump-dir` keeps each mode's layouts. `--self-test` runs the refusals
 above on planted headers -- each must refuse, with its words, and the sound cases pass, a caller's `-DNDEBUG`
 and a warning made an error among them, a header entered by two spellings of its path must be one place, an
-enumeration a function declares and one of a local class whose values a mode changes must be read from their
-declarations, whichever scope the compiler prints the type with, and one of an anonymous namespace probed -- with
-the compiler and flags given (C++17 when no flags file gives a standard); off Windows, three stand-in compilers
+enumeration a function declares, one of a local class whose values a mode changes -- whichever scope the compiler
+prints its type with -- and one of a local class named as a structure of the global namespace must fail the run as
+not probed, saying the way out, one of an anonymous namespace and one a typedef names `half` must be probed, a
+builtin type no probe can spell must not fail it, and each price's way out must pass -- with the compiler and flags
+given (C++17 when no flags file gives a standard); off Windows, three stand-in compilers
 too: one that refuses the dump option (a skip), one that prints nothing, and the real one blind to the three
 macros, under which the positive control must fail the run; on macOS, two architectures, the second of which a
 planted header splits.
@@ -412,16 +420,21 @@ MEMBER_NAME_RE = re.compile(r"^(?P<type>.*\S) (?P<name>[A-Za-z_]\w*)$")
 TAG_WORDS = frozenset(("enum ", "struct ", "class ", "union "))
 TYPE_WORDS = frozenset(("_Bool", "bool", "char", "wchar_t", "char8_t", "char16_t", "char32_t", "short", "int", "long",
                         "signed", "unsigned", "__int128", "float", "double", "const", "volatile"))
-# What no enumeration is: a builtin type (a member of one is never probed), as clang prints it in a layout -- measured
-# with clang 22 on x86_64, aarch64 and powerpc64le Linux and on macOS: `nullptr_t` for decltype(nullptr), which names
-# nothing at namespace scope under libstdc++ (std::nullptr_t alone), so no probe of it compiles there; `__float128`
-# (x86_64), `__ibm128` (powerpc), `__mfp8` (aarch64 FP8). `_BitInt(N)`, `_Complex T` and vector types are no
-# enumeration either: a parenthesis or a keyword rules out the first and the last, a probe of `_Complex T` compiles.
+# What no enumeration is: a builtin type, as clang prints it in a layout -- measured with clang 22 on x86_64, aarch64
+# and powerpc64le Linux and on macOS. Its name is a KEYWORD, which no program declares: a member of one is never
+# probed. `_BitInt(N)`, `_Complex T` and vector types are no enumeration either: a parenthesis rules out the first and
+# the last, a probe of `_Complex T` compiles.
 BUILTIN_TYPES = frozenset((
     "_Bool", "bool", "char", "signed char", "unsigned char", "wchar_t", "char8_t", "char16_t", "char32_t", "short",
     "unsigned short", "int", "unsigned int", "long", "unsigned long", "long long", "unsigned long long", "__int128",
     "unsigned __int128", "float", "double", "long double", "_Float16", "__fp16", "__bf16", "__float128", "__ibm128",
-    "__mfp8", "half", "nullptr_t", "std::nullptr_t", "decltype(nullptr)"))
+    "decltype(nullptr)"))
+# A builtin type clang prints by a name that is no keyword, which a program may declare too (a typedef of an unnamed
+# enumeration in the global namespace prints by its name alone): probed by its spelling like any type, and taken for
+# the builtin only when no probe of it compiles. `nullptr_t` is decltype(nullptr): libc++'s <cstddef> declares
+# ::nullptr_t, libstdc++ declares std::nullptr_t alone (no probe of `nullptr_t` compiles there); `__mfp8` is AArch64's
+# FP8 type. (`half` is OpenCL's and HLSL's: clang prints it for no C++ type.)
+BUILTIN_NAMES = frozenset(("nullptr_t", "std::nullptr_t", "__mfp8"))
 
 
 # clang 22 prints a local class's member type through the function that declares the class, `qb::f(int)::holder::e`,
@@ -451,20 +464,12 @@ def _function_scopes(text: str) -> list[tuple[int, int]]:
         at = end
 
 
-def _after_function_scopes(name: str) -> str:
-    """A qualified name from the last function scope it goes through on: `holder::e` for `qb::f(int)::holder::e`."""
-    spans = _function_scopes(name)
-    if not spans:
-        return name
-    tail = SCOPE_TAIL_RE.match(name, spans[-1][1])
-    return name[tail.end():] if tail else name
-
-
 def spell(name: str) -> str | None:
-    """A type or record as C++ spells it at namespace scope, or None: a closure, an unnamed record and a class a
-    function declares have no name there."""
+    """A type or record as C++ spells it at namespace scope, or None: a closure and an unnamed record have no name.
+    (A class a function declares prints, on clang 22, through the function: a probe of that spelling does not
+    compile, and is dropped.)"""
     name = RECORD_TYPE_RE.sub("", name).replace("(anonymous namespace)::", "")
-    if UNSPELLABLE_RE.search(name) or _function_scopes(name):
+    if UNSPELLABLE_RE.search(name):
         return None
     return re.sub(r"\b_Bool\b", "bool", name)
 
@@ -560,11 +565,19 @@ class Finding:
         self.why, self.layouts, self.holders = why, layouts, holders
 
 
-OWN, FOREIGN, ENUMERATION, DECLARED, ONE_MODE, ONE_MODE_SPEC = (
-    "of a project namespace", "of another namespace", "an enumeration's underlying type",
-    "an enumeration's underlying type, read from its declaration", "exists in some modes only",
+OWN, FOREIGN, ENUMERATION, ONE_MODE, ONE_MODE_SPEC = (
+    "of a project namespace", "of another namespace", "an enumeration's underlying type", "exists in some modes only",
     "exists in some modes only -- a specialization a mode selects, or one only those modes instantiate (an assert, a "
-    "function body): the run cannot tell them apart; instantiated in every mode, it is compared")
+    "function body): the run cannot tell them apart. Its way out: instantiate it in every mode, outside the "
+    "conditional -- static_assert(sizeof(T) != 0) for each record named; for a closure or a local class a "
+    "specialization's member initializer declares, the object: static_assert(sizeof(T{}) != 0) -- and it is compared")
+# The way out of an enumeration no probe reaches, in the failure.
+NOT_PROBED_WAY_OUT = (
+    "an enumeration whose name C++ cannot spell at namespace scope -- one a function or its local class declares, one "
+    "of a class template's specialization keyed by a local class or a closure, an unnamed one in a record without a "
+    "name -- or one of a local class named as another record (a structure of the global namespace). Declare it where "
+    "C++ can name it: out of the function, out of the class template, an alias left in the class -- as "
+    "tcp::connector's phase is, qb::io::async::detail::connector_phase")
 
 
 class Compared:
@@ -742,8 +755,6 @@ class Layout:
         self.members_probed = 0  # members of a record of every mode probed through decltype
         self.types_probed = 0  # member types probed by their spelling (a closure's, a local class's)
         self.enums_probed = 0  # enumerations among them
-        self.declarations_read = 0  # enumerations no probe reached, read from clang's AST of their declaration
-        self.declared: dict[str, Finding] = {}  # those whose declaration differs between modes
         self.not_probed: list[str] = []  # a member type that may be an enumeration, and that no probe compiled for
 
 
@@ -755,8 +766,9 @@ class Probe:
 class Member:
     """A member of a record of every mode whose type may be an enumeration, and the probes that reach it: through
     decltype of the member when the record can be named, through its type's spelling when the type has one -- both
-    when both are, so that a record named as another (a local class and a C structure print alike) is not probed
-    through the other's member alone. Probed when one of them compiles."""
+    when both are. A probe is made only where it names THIS record: never through a key that names several records
+    (a local class named as a structure of the global namespace, two records of one spelling), nor through a type
+    spelled in such a record's scope. Probed when one of them compiles."""
 
     def __init__(self, key: str, typ: str) -> None:
         self.key, self.typ, self.probes = key, typ, []
@@ -784,19 +796,24 @@ def member_probes(first: dict[str, dict[str, Layouts]], keys_all: set[str]) -> t
             common = here if common is None else common & here
         if common:
             per_key[key] = common
+    # A key that names several records in some mode (a multiset of layouts): a probe through its spelling would name
+    # whichever C++ finds -- the global structure, not the local class it prints alike --, so none is trusted there.
+    several = {key for key in keys_all if any(len(recs[key]) > 1 for recs in first.values())}
+    several_scopes = {own_name(key) for key in several}
     probes: list[Probe] = []
     by_type: dict[str, Probe] = {}
     found: list[Member] = []
     for key in sorted(per_key):
         if key in reached:
             continue  # an unnamed record a member of a named one holds: probed through that one's members
-        holder = spell(key)
+        holder = spell(key) if key not in several else None
         for path, t in sorted(per_key[key], key=lambda c: (c[0] or "", c[1])):
             member = Member(key, t)
             if holder and path and path not in atomic_paths.get(key, ()):
                 probes.append(Probe("member", "%s::%s" % (key, path), "decltype(%s::%s)" % (holder, path)))
                 member.probes.append(probes[-1])
-            spelled = spell(t)
+            bare = re.sub(r"^enum ", "", t)
+            spelled = spell(t) if bare.rpartition("::")[0] not in several_scopes else None
             if spelled:
                 if spelled not in by_type:
                     by_type[spelled] = Probe("type", t, spelled)
@@ -806,128 +823,29 @@ def member_probes(first: dict[str, dict[str, Layouts]], keys_all: set[str]) -> t
     return probes, found
 
 
-# The integer types an enumeration's declared underlying type may be (canonical spellings, as clang's AST prints them).
-INTEGER_TYPES = frozenset((
-    "bool", "_Bool", "char", "signed char", "unsigned char", "wchar_t", "char8_t", "char16_t", "char32_t", "short",
-    "unsigned short", "int", "unsigned int", "long", "unsigned long", "long long", "unsigned long long", "__int128",
-    "unsigned __int128"))
-
-
-def _without_arguments(name: str) -> str:
-    """A qualified name less every template argument list: `qb::a<T>::b::c` -> `qb::a::b::c`."""
-    out, depth = [], 0
-    for ch in name:
-        if ch == "<":
-            depth += 1
-        elif ch == ">" and depth:
-            depth -= 1
-        elif not depth:
-            out.append(ch)
-    return "".join(out)
-
-
-def run_ast(compiler: str, flags: list[str], mode: str, tu: str, name: str) -> ModeRun:
-    """The mode's AST, as JSON, of the declarations whose qualified name holds `name`."""
-    cmd = [compiler, *flags, *mode_flags(mode), "-fsyntax-only", "-w", "-Xclang", "-ast-dump=json", "-Xclang",
-           "-ast-dump-filter=" + name, "-x", "c++", "-"]
-    start = time.monotonic()
-    try:
-        proc = subprocess.run(cmd, input=tu, capture_output=True, text=True, encoding="utf-8", errors="replace",
-                              timeout=900)
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        raise Failure("the %s mode's AST of %s cannot be read: %s" % (mode, name, exc)) from exc
-    return ModeRun(mode, proc.returncode, proc.stdout, proc.stderr, time.monotonic() - start)
-
-
-def declared_type(run: ModeRun, name: str) -> tuple | None:
-    """An enumeration's declaration as its AST prints it: scoped or not, its fixed underlying type and its
-    enumerators' explicit values -- what decides its underlying type --, or None when the AST does not tell it once: no
-    declaration of that name, two that differ, a fixed type that is no integer type (a template's parameter), an
-    enumerator whose value depends on the template's arguments."""
-    if run.rc != 0:
-        return None
-    last = name.rsplit("::", 1)[-1]
-    seen: set[tuple] = set()
-    text, decoder, at = run.stdout, json.JSONDecoder(), 0
-    while True:
-        rest = text[at:].lstrip()
-        if not rest:
-            break
-        try:
-            node, used = decoder.raw_decode(rest)
-        except ValueError:
-            return None
-        at = len(text) - len(rest) + used
-        if not isinstance(node, dict) or node.get("kind") != "EnumDecl" or node.get("name") != last:
-            continue
-        fixed = node.get("fixedUnderlyingType")
-        if fixed is not None:
-            fixed = fixed.get("desugaredQualType", fixed.get("qualType"))
-            if fixed not in INTEGER_TYPES:
-                return None
-        values = []
-        for constant in node.get("inner", []) if fixed is None else ():  # a fixed type is the underlying type
-            if constant.get("kind") != "EnumConstantDecl":
-                continue
-            init = constant.get("inner", [])
-            expr = init[0] if init else {"value": ""}  # no initializer: the previous enumerator's value plus one
-            # Its value once constant; clang adds the conversion to the type it chose (`unsigned int`) around it.
-            while "value" not in expr and expr.get("inner") and expr.get("kind") in ("ImplicitCastExpr",
-                                                                                      "ConstantExpr"):
-                expr = expr["inner"][0]
-            if expr.get("value") is None:
-                return None  # a value of the template's arguments
-            values.append((constant.get("name"), expr["value"]))
-        seen.add((node.get("scopedEnumTag", ""), fixed, tuple(values) if fixed is None else ()))
-    return seen.pop() if len(seen) == 1 else None
-
-
-def read_declarations(compiler: str, flags: list[str], tu: str, jobs: int, found: list[Member], out: Layout) -> None:
-    """The members no probe reached -- an enumeration whose name cannot be spelled at namespace scope: one of a class
-    template's specializations keyed by a local class or a closure (`shared_task<T>::state::status`), one a function
-    declares -- read from clang's AST of the enumeration's declaration, in every mode: its fixed underlying type, or its
-    enumerators' values, which decide it. One the AST does not tell (an unnamed one, a type of the template's
-    arguments) stays NOT PROBED."""
-    unread: dict[str, set[str]] = {}
+def not_probed(found: list[Member]) -> list[str]:
+    """The types of the members no probe reaches, each with the records that hold such a member -- less a builtin
+    type that clang prints by a name a program may declare too, whose probe did not compile (BUILTIN_NAMES)."""
+    holders: dict[str, set[str]] = {}
     for m in found:
-        if not m.probed():
-            unread.setdefault(m.typ, set()).add(m.key)
-    left: dict[str, set[str]] = {}
-    for typ, holders in sorted(unread.items()):
-        # From the function a local class is declared in on, as Apple clang 21 prints it; the filter holds it.
-        name = _after_function_scopes(_without_arguments(re.sub(r"^enum ", "", typ))).replace("(anonymous namespace)::",
-                                                                                              "")
-        if UNSPELLABLE_RE.search(name) or not re.fullmatch(r"[\w:]+", name):
-            left[typ] = holders
-            continue
-        with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, jobs)) as pool:
-            futures = {mode: pool.submit(run_ast, compiler, flags, mode, tu, name) for mode in MODE_NAMES}
-            declared = {mode: declared_type(f.result(), name) for mode, f in futures.items()}
-        if any(d is None for d in declared.values()):
-            left[typ] = holders
-            continue
-        out.declarations_read += 1
-        if len(set(declared.values())) > 1:
-            layouts = {mode: ("%s: %s" % (typ, d),) for mode, d in declared.items()}
-            out.declared["enumeration " + typ] = Finding(DECLARED, layouts, sorted(holders))
-    out.not_probed = ["%s (held by %s)" % (t, ", ".join(sorted(k))) for t, k in sorted(left.items())]
+        if not m.probed() and m.typ not in BUILTIN_NAMES:
+            holders.setdefault(m.typ, set()).add(m.key)
+    return ["%s (held by %s)" % (t, ", ".join(sorted(k))) for t, k in sorted(holders.items())]
 
 
-def lay_out(compiler: str, flags: list[str], tu: str, ownership: Ownership, jobs: int, what: str) -> Layout:
+def lay_out(compiler: str, flags: list[str], tu: str, jobs: int, what: str) -> Layout:
     """Compile `tu` in every mode, then again with a probe for every member of a record of every mode that may be an
-    enumeration, and for every template specialization of a project namespace that some modes only instantiate, when no
-    mode selects it."""
+    enumeration; a probe that does not compile is dropped, and the second compile runs again."""
     first_runs = run_modes(compiler, flags, tu, jobs)
     first = parse_modes(first_runs, what)
     keys_all = set.intersection(*(set(recs) for recs in first.values()))
-    keys_any = set.union(*(set(recs) for recs in first.values()))
     out = Layout()
     out.per_mode, out.runs = first, first_runs
     probes, found = member_probes(first, keys_all)
     header_lines = tu.rstrip("\n").split("\n")
     for attempt in range(1, PROBE_ATTEMPTS + 1):
         if not probes:
-            read_declarations(compiler, flags, tu, jobs, found, out)
+            out.not_probed = not_probed(found)
             return out
         lines = header_lines + PROBE_PRELUDE.rstrip("\n").split("\n")
         first_probe_line = len(lines) + 1
@@ -940,7 +858,7 @@ def lay_out(compiler: str, flags: list[str], tu: str, ownership: Ownership, jobs
             out.members_probed = sum(1 for p in probes if p.kind == "member")
             out.types_probed = sum(1 for p in probes if p.kind == "type")
             out.enums_probed = sum(1 for k in out.per_mode[REFERENCE_MODE] if probe_target(k))
-            read_declarations(compiler, flags, tu, jobs, found, out)
+            out.not_probed = not_probed(found)
             return out
         blamed: set[int] = set()
         for mode, r in failed.items():
@@ -953,12 +871,11 @@ def lay_out(compiler: str, flags: list[str], tu: str, ownership: Ownership, jobs
                 raise Failure("the %s mode does not compile %s with its probes (exit status %d):\n%s"
                               % (mode, what, r.rc, "\n".join("    " + line for line in first_errors(r.stderr))))
             blamed |= probed
-        # A probe that does not compile is dropped: a member that no other probe reaches is then read from its
-        # enumeration's declaration, or NOT PROBED -- a failure.
+        # A probe that does not compile is dropped: a member that no other probe reaches is NOT PROBED -- a failure.
         for i in blamed:
             probes[i].dropped = True
         probes = [p for p in probes if not p.dropped]
-    read_declarations(compiler, flags, tu, jobs, found, out)
+    out.not_probed = not_probed(found)
     return out
 
 
@@ -1201,33 +1118,6 @@ inline std::size_t out_use_{t}() {{
     return 0;
 #endif
 }}
-template <class T>
-struct keyed_enum_{t} {{
-    enum class kind :
-{c}
-        std::uint16_t
-#else
-        std::uint8_t
-#endif
-    {{ lo, hi }};
-    kind k;
-    std::uint32_t next;
-    T payload;
-}};
-template <class T>
-struct keyed_calm_{t} {{
-    enum class kind {{ lo, hi }};
-    kind k;
-    T payload;
-}};
-inline int keyed_use_{t}() {{ // keyed by a local class: no probe can name the enumerations, their declarations can
-    struct local_key_{t} {{
-        int v;
-    }};
-    static keyed_enum_{t}<local_key_{t}> e{{}};
-    static keyed_calm_{t}<local_key_{t}> c{{}};
-    return int(e.next) + int(c.payload.v);
-}}
 enum class sign_{t} :
 {c}
     std::uint8_t
@@ -1441,9 +1331,6 @@ def control_expected(fixture: str) -> dict[str, tuple[str, str, tuple[str, ...],
                 ("one-mode template, split", own("once_split_%s<int>" % t), ONE_MODE_SPEC, None),
                 ("one-mode template, alike (the price)", own("once_same_%s<int>" % t), ONE_MODE_SPEC, None),
                 ("one-way selected specialization", own("also_%s<long long>" % t), ONE_MODE_SPEC, None),
-                ("enumeration of a specialization keyed by a local class",
-                 "enumeration enum %s::keyed_enum_%s<struct local_key_%s>::kind" % (ns, t, t), DECLARED,
-                 [own("keyed_enum_%s<struct local_key_%s>" % (t, t))]),
                 ("enumeration held through std::atomic, another signedness", enum_probe_key("%s::sign_%s" % (ns, t)),
                  ENUMERATION, None),
                 ("held member", "struct %s::contained_%s" % (other, t), FOREIGN, [own("holds_" + t)]),
@@ -1493,8 +1380,7 @@ def control_grown(fixture: str) -> list[str]:
     return out
 
 
-TWINS = ["struct {ns}::calm_{t}", "struct {ns}::out_{t}<int>", "struct {ns}::keyed_calm_{t}<struct local_key_{t}>",
-         "struct qb_abi_unnamed_bits_{t}"]
+TWINS = ["struct {ns}::calm_{t}", "struct {ns}::out_{t}<int>", "struct qb_abi_unnamed_bits_{t}"]
 COUNTED = ["struct {other}::trait_{t}<struct {ns}::member_{t}>"]
 
 
@@ -1584,6 +1470,15 @@ def collect_headers(include_root: str | None, trees: list[str], named: list[str]
 # --------------------------------------------------------------------------------------------------------------
 # The self-test: the refusals, each on a planted case
 
+# Two of the prices, each with a way out to fill in: a record nested in a specialization, a closure a specialization's
+# member initializer declares.
+_PRICE_NESTED = ("namespace qb {\ntemplate <class T>\nstruct task_like {\n    struct promise_type {\n        T v;\n"
+                 "    };\n    T value;\n};\n%s#ifndef NDEBUG\ninline task_like<short>::promise_type debug_only_promise() {\n"
+                 "    return {};\n}\n#endif\n}\n")
+_PRICE_CLOSURE = ("#include <cassert>\nnamespace qb {\ntemplate <class T>\nstruct keyed {\n    T key{};\n"
+                  "    int (*hash)(T) = [](T v) { return static_cast<int>(v); };\n};\n%s\nstruct anchor_keyed {\n"
+                  "    keyed<int> k;\n};\ninline int check(int x) {\n    assert(keyed<long>{}.hash(x) == x);\n"
+                  "    return x;\n}\n}\n")
 SELF_TEST_HEADERS = {
     "planted/clean.h": "namespace qb {\nstruct clean_a {\n    int a;\n};\nstruct clean_b {\n    long b;\n};\n}\n",
     "planted/layout.h": ("namespace qb {\nstruct planted_layout {\n    int a;\n#ifndef NDEBUG\n    int debug_only;\n#endif\n"
@@ -1592,19 +1487,20 @@ SELF_TEST_HEADERS = {
     "planted/warns.h": ("namespace qb {\nstruct warns {\n    int a;\n};\ninline int warns_f() {\n    int unused = 0;\n"
                         "    return 0;\n}\n}\n"),
     # <type_traits> first: a probe's instantiation error inside it is printed under an include stack that names a
-    # header line of the TU, which blames no header. An enumeration of a function: read from its declaration.
+    # header line of the TU, which blames no header. An enumeration of a function: no probe names it.
     "planted/enum_local.h": ("#include <type_traits>\nnamespace qb {\nstruct anchor {\n    int a;\n};\n"
                              "inline int enum_local() {\n    enum class local_kind : unsigned char { a = 1, b };\n"
                              "    struct holder {\n        local_kind k;\n    };\n    static holder h{};\n"
                              "    return int(h.k);\n}\n}\n"),
-    # An unnamed enumeration of a local class: no probe names it, no declaration has its name.
+    # An unnamed enumeration of a local class: no probe names it.
     "planted/enum_unnamed_local.h": ("#include <type_traits>\nnamespace qb {\nstruct anchor {\n    int a;\n};\n"
                                      "inline int enum_unnamed_local() {\n    struct holder {\n"
                                      "        enum : unsigned char { a, b } k;\n    };\n    static holder h{};\n"
                                      "    return int(h.k);\n}\n}\n"),
     # A named enumeration of a local class whose enumerators' values a mode changes, not its record's layout, in a
     # function and in a lambda: clang 22 prints the type through the function, `qb::enum_local_sign()::holder::sign_e`,
-    # `qb::(lambda)::operator()()::holder_l::sign_l`, where Apple clang 21 prints `holder::sign_e`, `holder_l::sign_l`.
+    # `qb::(lambda)::operator()()::holder_l::sign_l`, where Apple clang 21 prints `holder::sign_e`, `holder_l::sign_l`
+    # -- a type, not a function's, which no probe names.
     "planted/enum_local_sign.h": ("#include <type_traits>\nnamespace qb {\nstruct anchor {\n    int a;\n};\n"
                                   "inline int enum_local_sign() {\n    struct holder {\n        enum sign_e {\n"
                                   "#ifdef NDEBUG\n            lo = -1\n#else\n            lo = 1\n#endif\n"
@@ -1616,10 +1512,38 @@ SELF_TEST_HEADERS = {
     # An enumeration of an anonymous namespace, whose type clang prints with that scope: `qb::(anonymous namespace)::e`.
     "planted/enum_anon_ns.h": ("namespace qb {\nnamespace {\nenum anon_e {\n#ifdef NDEBUG\n    lo = -1\n#else\n"
                                "    lo = 1\n#endif\n};\n}\nstruct holder_anon {\n    anon_e k;\n};\n}\n"),
-    # A builtin type no probe can spell: clang prints decltype(nullptr) `nullptr_t`, which names nothing at namespace
-    # scope (libc++ and libstdc++ declare std::nullptr_t alone), and the holder's name holds it too.
+    # A builtin type no probe may spell: clang prints decltype(nullptr) `nullptr_t`, which names nothing at namespace
+    # scope under libstdc++ (std::nullptr_t alone; libc++'s <cstddef> declares ::nullptr_t), and the holder's name
+    # holds it too.
     "planted/builtin_np.h": ("namespace qb {\ntemplate <class T>\nstruct holder_np {\n    T p;\n    int a;\n};\n"
                              "inline holder_np<decltype(nullptr)> np_instance{};\n}\n"),
+    # An unnamed enumeration of the global namespace a typedef names `half` -- a builtin's name in OpenCL, none in C++:
+    # probed by its spelling like any type.
+    "planted/typedef_half.h": ("typedef enum {\n#ifdef NDEBUG\n    half_lo = -1\n#else\n    half_lo = 1\n#endif\n"
+                               "} half;\nnamespace qb {\nstruct holder_half {\n    half h;\n};\n}\n"),
+    # A local class named as a structure of the global namespace, with a member of the same name: its own enumeration,
+    # whose values a mode changes, is no probe's -- decltype(d_busy::k) names the global structure's int.
+    "planted/collide_local.h": ("#include <type_traits>\nstruct d_busy {\n    int k;\n};\nnamespace qb {\n"
+                                "struct anchor_collide {\n    int a;\n};\ninline int busy_state() {\n"
+                                "    struct d_busy {\n        enum sign_e {\n#ifdef NDEBUG\n            lo = -1\n#else\n"
+                                "            lo = 1\n#endif\n        } k;\n    };\n    static d_busy b{};\n"
+                                "    return int(b.k);\n}\n}\n"),
+    # The four prices of the safe side and their ways out (a specialization that only the modes without NDEBUG
+    # instantiate): an assert, a nested record, a closure a member initializer declares, a function body.
+    "planted/price_assert.h": ("#include <cassert>\nnamespace qb {\ntemplate <class T>\nstruct checked {\n    T v;\n};\n"
+                               "static_assert(sizeof(checked<long>) != 0, \"the way out\");\ninline int f(int x) {\n"
+                               "    assert(sizeof(checked<long>) == sizeof(long));\n    return x;\n}\n}\n"),
+    "planted/price_nested.h": _PRICE_NESTED % ("static_assert(sizeof(task_like<short>) != 0, \"the way out\");\n"
+                                               "static_assert(sizeof(task_like<short>::promise_type) != 0, \"the way "
+                                               "out\");\n"),
+    "planted/price_nested_one.h": _PRICE_NESTED % "static_assert(sizeof(task_like<short>) != 0, \"one record\");\n",
+    "planted/price_closure.h": _PRICE_CLOSURE % "static_assert(sizeof(keyed<long>{}) != 0, \"the way out\");",
+    "planted/price_closure_type.h": _PRICE_CLOSURE % "static_assert(sizeof(keyed<long>) != 0, \"the class alone\");",
+    "planted/price_body.h": ("#include <cstddef>\n#include <cstdint>\nnamespace qb {\ntemplate <class T>\n"
+                             "struct width {\n    T probe;\n};\nstatic_assert(sizeof(width<std::uint32_t>) != 0 && "
+                             "sizeof(width<std::uint64_t>) != 0, \"the way out\");\nstruct anchor_width {\n    int a;\n};\n"
+                             "inline std::size_t record_width() {\n#ifdef NDEBUG\n    return sizeof(width<std::uint32_t>);\n"
+                             "#else\n    return sizeof(width<std::uint64_t>);\n#endif\n}\n}\n"),
     "planted/arch.h": ("namespace qb {\nstruct arch_split {\n    int a;\n#if defined(__x86_64__) && !defined(NDEBUG)\n"
                        "    int x86_debug_only;\n#endif\n};\n}\n"),
     # One header, entered first through another spelling of its path in the modes without NDEBUG.
@@ -1667,21 +1591,42 @@ def self_test(compiler: str, flags_file: str | None, jobs: int) -> int:
             ("a warning made an error fails nothing", [compiler, "--header", "planted/warns.h", "--floor", "1", "--",
                                                        "-Werror", "-Wunused-variable", "-pedantic-errors"], 0,
              "OK -- "),
-            ("an enumeration of a function is read from its declaration", [compiler, "--header",
-                                                                            "planted/enum_local.h", "--floor", "1"], 0,
-             "1 enumeration(s) no probe reached, read from their declaration"),
-            ("an enumeration neither a probe nor its declaration reads fails the run", [
+            ("an enumeration of a function no probe names fails the run, saying the way out", [
+                compiler, "--header", "planted/enum_local.h", "--floor", "1"], 1,
+             ("not probed: enum ", "local_kind (held by struct holder)", "Declare it where C++ can name it")),
+            ("an unnamed enumeration of a local class fails the run", [
                 compiler, "--header", "planted/enum_unnamed_local.h", "--floor", "1"], 1,
              ("not probed: enum ", "holder::(unnamed at ")),
-            ("an enumeration of a local class is read from its declaration, however the compiler prints its scope", [
+            ("an enumeration of a local class fails the run, however the compiler prints its scope", [
                 compiler, "--header", "planted/enum_local_sign.h", "--floor", "1"], 1,
-             ("enumeration enum ", "holder::sign_e -- " + DECLARED, "holder_l::sign_l -- " + DECLARED)),
+             ("not probed: enum ", "holder::sign_e (held by struct holder)",
+              "holder_l::sign_l (held by struct holder_l)")),
+            ("a probe of a global structure is not taken for the local class it prints as", [
+                compiler, "--header", "planted/collide_local.h", "--floor", "1"], 1,
+             ("not probed: enum ", "d_busy::sign_e (held by struct d_busy)")),
+            ("an enumeration a typedef names half is probed", [compiler, "--header", "planted/typedef_half.h",
+                                                               "--floor", "1"], 1,
+             ("enumeration half -- " + ENUMERATION, "held in: struct qb::holder_half")),
             ("an enumeration of an anonymous namespace is probed", [compiler, "--header", "planted/enum_anon_ns.h",
                                                                     "--floor", "1"], 1,
              ("enumeration enum qb::(anonymous namespace)::anon_e -- " + ENUMERATION,
               "held in: struct qb::holder_anon")),
             ("a builtin type no probe can spell is no enumeration", [compiler, "--header", "planted/builtin_np.h",
                                                                      "--floor", "1"], 0, "OK -- "),
+            ("the way out of an assert's instantiation passes", [compiler, "--header", "planted/price_assert.h",
+                                                                 "--floor", "1"], 0, "OK -- "),
+            ("one assert for the class, a nested record still named", [
+                compiler, "--header", "planted/price_nested_one.h", "--floor", "1"], 1,
+             ("struct qb::task_like<short>::promise_type -- " + ONE_MODE_SPEC,)),
+            ("one assert a record named: the way out of a nested record", [
+                compiler, "--header", "planted/price_nested.h", "--floor", "1"], 0, "OK -- "),
+            ("sizeof of the class leaves its member initializer's closure named", [
+                compiler, "--header", "planted/price_closure_type.h", "--floor", "1"], 1,
+             ("qb::keyed<long>::(lambda at ", ONE_MODE_SPEC)),
+            ("sizeof of the object: the way out of a closure a member initializer declares", [
+                compiler, "--header", "planted/price_closure.h", "--floor", "1"], 0, "OK -- "),
+            ("the way out of a function body's instantiation passes", [compiler, "--header", "planted/price_body.h",
+                                                                       "--floor", "1"], 0, "OK -- "),
             ("a header entered by two spellings of its path is one place", [compiler, "--header",
                                                                             "planted/path_main.h", "--floor", "1"], 1,
              "planted/path/a.h:7:22) -- of another namespace"),
@@ -1693,8 +1638,8 @@ def self_test(compiler: str, flags_file: str | None, jobs: int) -> int:
             ("a missing compiler fails the run", [os.path.join(tmp, "no-such-compiler"), "--header", "planted/clean.h",
                                                   "--floor", "1"], 1, "cannot run the compiler"),
             ("a tree less its exclusions passes", [compiler, "--include-root", inc, "--tree", "planted", "--exclude",
-                                                   "/(refuse_|layout|arch|enum_unnamed_local|enum_local_sign|"
-                                                   "enum_anon_ns|path)", "--floor", "2"],
+                                                   "/(refuse_|layout|arch|enum_|path|typedef_half|collide_local|"
+                                                   "price_nested_one|price_closure_type)", "--floor", "2"],
              0,
              "OK -- "),
             ("an exclusion that excludes nothing fails the run", [compiler, "--include-root", inc, "--tree", "planted",
@@ -1748,9 +1693,8 @@ def check_one(compiler: str, flags: list[str], args: argparse.Namespace, namespa
 
     # 1. The positive control, before the headers.
     fixture = control_fixture()
-    control_layout = lay_out(compiler, flags, fixture, Ownership([CONTROL_NS]), args.jobs, "the control's fixture")
+    control_layout = lay_out(compiler, flags, fixture, args.jobs, "the control's fixture")
     control = compare(control_layout.per_mode, Ownership([CONTROL_NS]))
-    control.findings.update(control_layout.declared)
     wrong = check_control(control, fixture)
     wrong += ["a member of the control could not be probed: %s" % n for n in control_layout.not_probed]
     if wrong:
@@ -1773,16 +1717,14 @@ def check_one(compiler: str, flags: list[str], args: argparse.Namespace, namespa
         say("  excluded by %s: %s" % (rx, " ".join(hit)))
     ownership = Ownership(namespaces)
     tu = "".join("#include <%s>\n" % h for h in headers)
-    layout = lay_out(compiler, flags, tu, ownership, args.jobs, "the headers")
+    layout = lay_out(compiler, flags, tu, args.jobs, "the headers")
     for mode in MODE_NAMES:
         recs = layout.per_mode[mode]
         own = sum(1 for k in recs if ownership.owns(k))
         say("  %-13s %6d records (%d of a project namespace) in %.1f s" % (mode, len(recs), own,
                                                                          layout.runs[mode].seconds))
-    say("  probes: %d members (%d by decltype, %d by their type's spelling), %d enumerations among them; %d "
-        "enumeration(s) no probe reached, read from their declaration" % (
-            layout.members_probed + layout.types_probed, layout.members_probed, layout.types_probed,
-            layout.enums_probed, layout.declarations_read))
+    say("  probes: %d members (%d by decltype, %d by their type's spelling), %d enumerations among them" % (
+        layout.members_probed + layout.types_probed, layout.members_probed, layout.types_probed, layout.enums_probed))
     if args.dump_dir:
         os.makedirs(args.dump_dir, exist_ok=True)
         for mode in MODE_NAMES:
@@ -1790,7 +1732,6 @@ def check_one(compiler: str, flags: list[str], args: argparse.Namespace, namespa
                       encoding="utf-8") as f:
                 f.write(layout.runs[mode].stdout)
     found = compare(layout.per_mode, ownership)
-    found.findings.update(layout.declared)
     if found.own_compared < args.floor:
         raise Failure("%d records of a project namespace compared in every mode, under the floor of %d: the TU "
                       "does not reach what it must" % (found.own_compared, args.floor))
@@ -1803,10 +1744,8 @@ def check_one(compiler: str, flags: list[str], args: argparse.Namespace, namespa
             for line in show_finding(key, found.findings[key]):
                 say(line)
     if layout.not_probed:
-        note("FAIL -- %d member type(s) of a record of every mode may be an enumeration that neither a probe nor its "
-             "declaration in clang's AST can read (an unnamed one of a record without a name C++ can spell, of a class "
-             "template's specialization keyed by a local class or a closure; one whose underlying type a template's "
-             "argument decides):" % len(layout.not_probed))
+        note("FAIL -- %d member type(s) of a record of every mode may be an enumeration and no probe reaches them: %s:"
+             % (len(layout.not_probed), NOT_PROBED_WAY_OUT))
         for n in layout.not_probed:
             say("  not probed: %s" % n)
     if found.findings or layout.not_probed:
