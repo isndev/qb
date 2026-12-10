@@ -208,6 +208,31 @@ protected:
         state.command_at = steady::now();
     }
 
+    /// The session lingers, then is asked for a write pass with nothing queued: `ready_to_write()`, or a `publish()`
+    /// with no operand; 100 passes of its loop a millisecond apart follow.
+    void
+    lingering_session_asked_for_a_write_pass(bool empty_publish) {
+        state.linger = 5s;
+        ASSERT_NO_FATAL_FAILURE(open());
+        ASSERT_EQ(peer.write("cad\n", 4), 4);
+        ASSERT_TRUE(qb::io::test::pump_until([&] { return session_lingering(); })) << "the session never lingered";
+        ASSERT_EQ(state.eos, 1) << "the delivery's own eos was not told: the case proves nothing";
+        for (auto &[id, session] : server->sessions()) {
+            if (empty_publish)
+                session->publish();
+            else
+                session->ready_to_write();
+        }
+        const auto until = steady::now() + 100ms;
+        while (steady::now() < until) {
+            qb::io::async::run(EVRUN_NOWAIT);
+            std::this_thread::sleep_for(1ms);
+        }
+        EXPECT_EQ(state.eos, 1) << "a lingering session was told eos at every pass of its loop";
+        EXPECT_TRUE(session_lingering()) << "the session stopped lingering";
+        EXPECT_EQ(state.disconnected, 0);
+    }
+
     /// Whether the session under test is lingering through close_after_deliver().
     bool
     session_lingering() {
@@ -439,6 +464,18 @@ TEST_F(SessionCloseAfterPeer, ALingeringSessionTheLoopKillsIsToldOneEosAndTheKil
 #else
     EXPECT_EQ(state.error, ENOMEM);
 #endif
+}
+
+// A lingering session asked for a write pass with nothing queued -- `ready_to_write()`, the documented call after a raw
+// `out()` build, or a `publish()` with no operand -- writes nothing and is told no second `eos`: it was told one when it
+// delivered. It was told one at EVERY pass of its loop, which it woke at every pass, until its linger ended: 84 in
+// 100 ms, as 3.3.0 did (review X-SEAMS-J, m1). Not timed: the passes are counted -- a pass a millisecond.
+TEST_F(SessionCloseAfterPeer, ALingeringSessionAskedForAWritePassWithNothingQueuedIsToldNoSecondEos) {
+    ASSERT_NO_FATAL_FAILURE(lingering_session_asked_for_a_write_pass(false));
+}
+
+TEST_F(SessionCloseAfterPeer, ALingeringSessionPublishedNothingIsToldNoSecondEos) {
+    ASSERT_NO_FATAL_FAILURE(lingering_session_asked_for_a_write_pass(true));
 }
 
 // The same linger ended by the peer's close: nothing is left to wait for.

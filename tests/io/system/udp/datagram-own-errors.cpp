@@ -465,6 +465,7 @@ public:
     std::vector<std::string> received;
     std::size_t              disconnected_events = 0;
     std::size_t              writes              = 0;
+    std::size_t              eos_events          = 0;
 
     int
     write() noexcept {
@@ -486,6 +487,10 @@ public:
     void
     on(Protocol::message &&msg) {
         received.push_back(std::move(msg.payload));
+    }
+    void
+    on(qb::io::async::event::eos &&) {
+        ++eos_events;
     }
     void
     on(qb::io::async::event::disconnected &&) {
@@ -8524,6 +8529,34 @@ TEST(UdpDatagramOwnErrorsDeathTest, AnObjectStartedAgainUnderAPendingDisconnectG
         pump_for(50ms);
         EXPECT_EQ(client.disconnected_events, 0u) << "the restarted object ended on its own EV_UNDEF, error " << client.system_error();
         EXPECT_EQ(datagram_within(peer, 1000ms), "x");
+#else
+        EXPECT_DEATH(client.start(), "while a disconnect\\(\\) is pending");
+#endif
+    }
+    qb::io::async::listener::current.clear();
+}
+
+// The same restart with NOTHING queued: qb's own EV_UNDEF is no kill, so its write half runs and tells `eos` for the
+// empty queue, as 3.3.0 did -- kept: the CHANGELOG's "a write call with an empty queue outside a kill tells `eos`"
+// (review X-SEAMS-J, d6). Under the loop's kill the same empty queue tells none (`AnIdleStreamObjectTheLoopKillsIsToldNoEos`).
+TEST(UdpDatagramOwnErrorsDeathTest, AnObjectStartedAgainUnderAPendingDisconnectWithNothingQueuedIsToldEosInARelease) {
+    GTEST_FLAG_SET(death_test_style, "threadsafe");
+    qb::io::async::init();
+    {
+        qb::io::transport::udp peer;
+        ASSERT_NO_FATAL_FAILURE(open_receiver(peer));
+        Client client;
+        ASSERT_TRUE(client.transport().init(AF_INET));
+        client.setDestination(loopback_of(peer));
+        client.start();
+        client.stop();
+        client.disconnect(); // fed to a stopped watcher: pending until the loop runs
+#ifdef NDEBUG
+        client.start();
+        pump_for(50ms);
+        EXPECT_EQ(client.disconnected_events, 0u) << "the restarted object ended on its own EV_UNDEF";
+        EXPECT_EQ(client.eos_events, 1u) << "qb's own EV_UNDEF with nothing queued told no eos: it is no kill";
+        EXPECT_EQ(datagram_within(peer, 200ms), "<nothing>");
 #else
         EXPECT_DEATH(client.start(), "while a disconnect\\(\\) is pending");
 #endif

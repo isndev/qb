@@ -2305,10 +2305,10 @@ public:
      *   }
      *
      *   void on(qb::io::async::event::disconnected const& event) {
-     *     if (event.reason == 0) {
+     *     if (event.reason == 0 && !event.error_code) { // a reset, a TLS failure: reason 0 and their error
      *       QB_LOG_INFO("Disconnected normally");
      *     } else {
-     *       QB_LOG_WARN("Disconnected with reason: " << event.reason);
+     *       QB_LOG_WARN("Disconnected: reason " << event.reason << ", " << event.error_code.message());
      *     }
      *     // Optionally attempt reconnection or call kill()
      *   }
@@ -2806,13 +2806,13 @@ protected:
 
         if constexpr (qb::has_on<_Derived, event::disconnected>) {
             detail::run_teardown_hook("on(event::disconnected)", [this] {
-                if (_system_error != 0) {
-                    auto evt = event::disconnected::with_error(_reason, _system_error);
-                    Derived.on(std::move(evt));
-                } else {
-                    auto evt = event::disconnected{_reason};
-                    Derived.on(std::move(evt));
-                }
+                // Its reason and the error of the call that ended the connection: the system's, or over TLS what TLS
+                // recorded -- a handshake that failed, a TLS error, a stream cut without the peer's close_notify,
+                // where a call's error is told and only there (`detail::disconnected_of`, Huly QB-1284, review
+                // X-SEAMS-J). No reason and no error: the peer's clean end, as before.
+                // A plain transport records nothing: the event is built as it was.
+                auto evt = detail::disconnected_of(Derived.transport(), _reason, _system_error);
+                Derived.on(std::move(evt));
             });
         }
         // The connection has ended, and the suspension of its reading with it -- once the hook that is told so has
@@ -3551,13 +3551,13 @@ protected:
         detail::end_cut_stream(Derived.transport(), complete); // judged before a hook can close the transport itself
         if constexpr (qb::has_on<_Derived, event::disconnected>) {
             detail::run_teardown_hook("on(event::disconnected)", [this] {
-                if (_system_error != 0) {
-                    auto evt = event::disconnected::with_error(_reason, _system_error);
-                    Derived.on(std::move(evt));
-                } else {
-                    auto evt = event::disconnected{_reason};
-                    Derived.on(std::move(evt));
-                }
+                // Its reason and the error of the call that ended the connection: the system's, or over TLS what TLS
+                // recorded -- a handshake that failed, a TLS error, a stream cut without the peer's close_notify,
+                // where a call's error is told and only there (`detail::disconnected_of`, Huly QB-1284, review
+                // X-SEAMS-J). No reason and no error: the peer's clean end, as before.
+                // A plain transport records nothing: the event is built as it was.
+                auto evt = detail::disconnected_of(Derived.transport(), _reason, _system_error);
+                Derived.on(std::move(evt));
             });
         }
 
@@ -5191,18 +5191,18 @@ private:
             if constexpr (detail::tls_io<_Derived>)
                 _tls_arm = false;
             if (unlikely(_reason || !_protocol->ok())) { // ok()==false also covers the NoProtocol sentinel
-                // All output flushed and either a reason is pending or the protocol was marked
-                // not-ok by close_after_deliver(): dispose. The disconnected event's _system_error
-                // is finalized at the `error:` label in on(event::io) (io-defect-3 handled there —
-                // a protocol-initiated graceful close reports no system error).
-                //
-                // A graceful close-after-deliver still earns its `eos` first. `event::eos` is
-                // documented as "all buffered data has been written and sent" and the write-only
-                // sibling `output::on(event::io)` emits it on every drain with no protocol test,
-                // so suppressing it here made the ONE case where the user explicitly asked to be
-                // told about final delivery — close_after_deliver() — the one case that never
-                // reported it. Deliberately scoped to `!_reason`: an aborting disconnect() has
-                // not delivered anything, so it must stay silent.
+                // All output flushed and a reason pending, or the protocol marked not-ok by close_after_deliver():
+                // dispose, its _system_error finalized at `error:` (io-defect-3: a graceful close reports none).
+                // A lingering session asked for a write pass with nothing queued -- ready_to_write(), an empty
+                // publish() -- wrote nothing, its eos told when it delivered: readability alone again, and no eos,
+                // told at every pass, its loop woken at each until the linger ended (review X-SEAMS-J, m1; 3.3.0's).
+                if (_lingering && !_reason) [[unlikely]] {
+                    this->_async_event.set(EV_READ);
+                    return true;
+                }
+                // A graceful close-after-deliver earns its `eos` (all buffered data written and sent), as the write-only
+                // sibling's every drain does: close_after_deliver() is the one case the user asked to be told of final
+                // delivery. Scoped to `!_reason`: an aborting disconnect() delivered nothing and stays silent.
                 if (!_reason) {
                     if constexpr (qb::has_on<_Derived, event::eos>) {
                         // A throw ends a connection (`handler_error`, Huly QB-1283): begin_linger() below answers false
@@ -5557,13 +5557,13 @@ protected:
         detail::end_cut_stream(Derived.transport(), complete); // judged before a hook can close the transport itself
         if constexpr (qb::has_on<_Derived, event::disconnected>) {
             detail::run_teardown_hook("on(event::disconnected)", [this] {
-                if (_system_error != 0) {
-                    auto evt = event::disconnected::with_error(_reason, _system_error);
-                    Derived.on(std::move(evt));
-                } else {
-                    auto evt = event::disconnected{_reason};
-                    Derived.on(std::move(evt));
-                }
+                // Its reason and the error of the call that ended the connection: the system's, or over TLS what TLS
+                // recorded -- a handshake that failed, a TLS error, a stream cut without the peer's close_notify,
+                // where a call's error is told and only there (`detail::disconnected_of`, Huly QB-1284, review
+                // X-SEAMS-J). No reason and no error: the peer's clean end, as before.
+                // A plain transport records nothing: the event is built as it was.
+                auto evt = detail::disconnected_of(Derived.transport(), _reason, _system_error);
+                Derived.on(std::move(evt));
             });
         }
         // The connection has ended, and the suspension of its reading with it -- once the hook that is told so has

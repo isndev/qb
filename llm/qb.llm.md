@@ -376,7 +376,7 @@ auto s = co_await qb::io::async::tcp::connect<qb::io::transport::stcp>(std::move
   `ssl::socket::handshake_wants_write()` reports -- write when OpenSSL's output did not fit, read otherwise;
   a hand-driven handshake does the same, never both: a connected socket is always writable, so a write watch
   on a handshake that waits to read spins a level-triggered loop until the peer answers (Huly QB-301).
-  _(ssl/socket.h:697; tcp/connector.h:328)_
+  _(ssl/socket.h:708; tcp/connector.h:328)_
 - **A TLS read that must write first, a TLS write that waits for the peer: the io objects wait for what OpenSSL waits
   for (3.4, Huly QB-1270).** A handshake met mid-connection -- a renegotiation (a TLS 1.2 client answering its
   server's HelloRequest, a server answering a client's ClientHello its context allows), a client certificate asked for
@@ -401,7 +401,7 @@ auto s = co_await qb::io::async::tcp::connect<qb::io::transport::stcp>(std::move
   readability: the peer, waiting for that message, sent nothing more and the connection stalled until a timeout (an
   `ENOBUFS` there ended it); a write waiting for the peer kept writability watched and the loop dispatched it on every
   pass. A TLS 1.3 KeyUpdate the peer requests is answered by the next `write()`, never by a read.
-  _(ssl/socket.h:721-724, :735-738, :751-754; ssl/socket.cpp:1245-1256, :1281-1285, :787-798, :889-896; io.h:4220-4221, :2806-2813, :3045-3069, :3402-3403, :4266-4269, :2873-2877, :3264-3265, :3281-3287)_
+  _(ssl/socket.h:732-735, :746-749, :762-765; ssl/socket.cpp:1274-1285, :1310-1314, :791-802, :903-910; io.h:4220-4221, :2806-2813, :3045-3069, :3402-3403, :4266-4269, :2873-2877, :3264-3265, :3281-3287)_
 
 ### What a parked coroutine waits on — `dump()` (3.3)
 
@@ -1012,8 +1012,8 @@ Introspection: `has_active_coroutines()`, `active_coroutine_count()`, `has_coro_
   fail-closed (`ok()`/`error()`). Hand it to `ssl::socket{ctx}` / `ssl::listener{ctx}` (or `connect()`
   auto-creates a secure client one). The auto/Context client verifies the chain + hostname; `set_insecure()`
   (before connect) disables MITM protection. Raw `create_client_context`/`create_server_context` (caller-owned,
-  free with `SSL_CTX_free`) stay as an advanced escape hatch. _(ssl/context.h:157; ssl/socket.h:508-542, :84, :96)_
-  `socket::set_insecure()` is declared at `ssl/socket.h:1137`.
+  free with `SSL_CTX_free`) stay as an advanced escape hatch. _(ssl/context.h:157; ssl/socket.h:519-553, :85, :97)_
+  `socket::set_insecure()` is declared at `ssl/socket.h:1177`.
   A certificate file is a CHAIN -- the leaf, then the intermediates a peer needs: since 3.3 every loader
   (`Context::server` / `identity`, `create_server_context`, `configure_client_certificate`) presents all it
   holds (Huly QB-611). _(ssl/context.cpp:463)_
@@ -1042,7 +1042,7 @@ Introspection: `has_active_coroutines()`, `active_coroutine_count()`, `has_coro_
   paths and http static roots resolve through `qb::io::sys::resolve_resource` — a relative path is found from the cwd **or
   the running executable's own dir** (`self_path()`/`self_dir()`), so a binary shipped next to its assets/certs runs from any
   cwd; absolute paths pass through unchanged. URL/route paths, actor event path fields, and remote/wire paths (redis
-  module-load, pgsql server-side COPY) deliberately stay `std::string`. _(file.h:115, :139, :368; ssl/socket.h:96)_
+  module-load, pgsql server-side COPY) deliberately stay `std::string`. _(file.h:115, :139, :368; ssl/socket.h:97)_
 - **`file_watcher`/`directory_watcher` own their watched path string.** qev's `ev_stat` stores the path
   **pointer** without copying, so the watcher keeps a `std::string _watched_path` alive for its lifetime — never
   hand `ev::stat` a temporary's `c_str()`. _(io.h:764-767; ev++.h:785)_
@@ -1095,7 +1095,18 @@ Introspection: `has_active_coroutines()`, `active_coroutine_count()`, `has_coro_
   the refused connection: its error is returned). A TLS socket detaches its `SSL` object from the
   descriptor it gives away: a `write()` on the transport afterwards fails. To let a peer that is STILL SENDING read
   your last bytes, a session calls `close_after_deliver()` (time-bounded only); `disconnect()` is the abort.
-  _(lingering_close.h:56, :65; lingering_close.cpp:46, :58; socket.cpp:1170-1177)_
+  _(lingering_close.h:56, :65; lingering_close.cpp:46, :58; socket.cpp:1186-1193)_
+- **A TLS failure is told in `event::disconnected`, never a clean end** (3.4, Huly QB-1284): a handshake that failed
+  (a certificate refused, an alert), a fatal alert the peer sent, a record refused, an `SSL_ERROR_SYSCALL` with no
+  system error set -- `error_code` OpenSSL's first queued error in `qb::io::ssl::error::get_ssl_category()` (else
+  `unspecified_system_error`), its reason in `message` ("certificate verify failed: self-signed certificate") -- and a
+  stream ended WITHOUT the peer's `close_notify`: `qb::io::ssl::error::stream_truncated`, "unexpected eof while
+  reading". 3.3 told each reason 0, no error. The peer's `close_notify` (`SSL_ERROR_ZERO_RETURN`) is the one clean end;
+  a reset tells its errno. qb-io tells, the protocol decides: tolerate a truncation where your framing says the message
+  is whole (a length you read), refuse it for a close-delimited one (RFC 9112 9.8); an `SSL_OP_IGNORE_UNEXPECTED_EOF`
+  set on your context makes it the clean end you asked for. Told where a call's own error is told -- never for a
+  lingering `close_after_deliver()` or an end a reason made. Names: Boost.Asio's (`boost::asio::ssl::error`).
+  _(ssl/error.h, the enum `stream_errors`; teardown.h, `disconnected_of`; ssl/socket.h, `tls_failure`)_
 - **A TLS connection this side ends sends `close_notify` before the FIN and never waits for the peer's** (3.4,
   Huly QB-1270): one alert, one write on a non-blocking socket, on every own-ended close whose output was written --
   a standalone object's `dispose()` (before the descriptor goes to the loop), a session's `disconnect()`, its
@@ -1122,7 +1133,7 @@ Introspection: `has_active_coroutines()`, `active_coroutine_count()`, `has_coro_
   session without it; a session saved with `get_session()` resumes after either side closed (it did not once its
   connection was closed, through 3.3). Kernel TLS: never enabled by qb; with it the loop would not read the
   descriptor raw -- close at once (`set_linger(qb::duration::zero())`).
-  _(teardown.h:220-223, :365-370, :273-277, :241-246; io.h:2740, :4386; ssl/socket.cpp:1111-1145, :1148-1152)_
+  _(teardown.h:220-223, :365-370, :273-277, :241-246; io.h:2740, :4386; ssl/socket.cpp:1127-1161, :1164-1168)_
 - **A server's session that ends its own connection (`disconnect()`, a framing error) is released at once and closed
   after its peer too** (Huly QB-1270): disposed at the next dispatch, its watcher stopped (a disposed session somebody still holds — `server.session(id)`
   — is no longer dispatched on every pass), and, when everything it had queued was written, its descriptor given to

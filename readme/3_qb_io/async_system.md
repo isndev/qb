@@ -384,7 +384,10 @@ The read inside `read_all()` is a **blocking** `sys::file::read`, and a size *de
 void on(qb::io::async::event::disconnected &&ev) {
     using R = qb::io::async::event::disconnect_reason;
     switch (static_cast<R>(ev.reason)) {
-        case R::peer_closed:       /* normal */    break;
+        case R::peer_closed: // the peer's end: clean with no error_code; a reset or a TLS failure with one
+            if (ev.error_code)
+                std::cerr << "ended: " << ev.error_code.message() << '\n';
+            break;
         case R::protocol_error:    /* bad frame */ break;
         case R::message_too_large: /* DoS guard */ break;
         case R::handler_error:     /* a handler threw: logged with its what() */ break;
@@ -395,7 +398,7 @@ void on(qb::io::async::event::disconnected &&ev) {
 }
 ```
 
-`error_code` is populated only when a real system error was captured — `disconnected::with_error(reason, errno)` builds it from `std::system_category()` (`src/qb/io/async/event/disconnected.h:124`). A protocol-initiated graceful close that DELIVERED reports **no** system error, deliberately, so a stale `errno` from an earlier non-fatal write is not surfaced as a failure (`src/qb/io/async/io.h:5462-5475`). One whose write the socket refused did not deliver: it reports that write's error (`EPIPE`...), on every transport, as does a `disconnect()` from a handler whose answer was refused, beside its reason (since 3.4; 3.3 reported a clean end).
+`error_code` is populated only when the call that ended the connection failed — `disconnected::with_error(reason, errno)` builds a system error from `std::system_category()` (`src/qb/io/async/event/disconnected.h:124`) — or, over TLS, with what TLS recorded (since 3.4): a handshake that failed and a TLS error after it in `qb::io::ssl::error::get_ssl_category()`, OpenSSL's packed code with its reason in `message` ("certificate verify failed: self-signed certificate"); a stream ended without the peer's `close_notify` as `qb::io::ssl::error::stream_truncated` ("unexpected eof while reading"), which a protocol may tolerate where its own framing says the message is whole (`src/qb/io/tcp/ssl/error.h`). 3.3 told each as a clean end. A protocol-initiated graceful close that DELIVERED reports **no** system error, deliberately, so a stale `errno` from an earlier non-fatal write is not surfaced as a failure (`src/qb/io/async/io.h:5462-5475`). One whose write the socket refused did not deliver: it reports that write's error (`EPIPE`...), on every transport, as does a `disconnect()` from a handler whose answer was refused, beside its reason (since 3.4; 3.3 reported a clean end).
 
 ### Handler signatures, and the one that fails silently
 
