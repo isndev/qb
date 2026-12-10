@@ -125,14 +125,21 @@ unset(_qb_abi_layout_exclude)
 # flags, DEBUG=1 defined and NDEBUG taken off, as a parent that embeds qb with a directory-scope DEBUG compiles them
 # (cmake/qbAbiLayout.cmake, qb_add_debug_macro_build_test). Under every compiler; no code is generated.
 qb_add_debug_macro_build_test(MODULE qb-core NAME debug-macro-sources LIBRARIES_UNDER "${QB_SOURCE_DIR}")
-# debug-macro-scope (Huly QB-1284, review A4-C): that check reads a unit's compiler and its kind where the unit's language
-# is enabled -- C in src/qb/ev alone when qb is configured on its own -- never where it is registered: a fixture with C in
-# a subdirectory, configured as it is, with that C compiler of the Microsoft kind (-Zs) and with no id (a stop).
+# debug-macro-scope (Huly QB-1284, reviews A4-C and A4-D): that check reads a unit's compiler and its kind where the
+# unit's language is enabled -- C in src/qb/ev alone when qb is configured on its own -- never where it is registered: a
+# fixture with C in a subdirectory, configured as it is, with that C compiler of the other kind than the C++ compiler's
+# and with no id (a stop); each unit's option is the one its kind takes, -Zs under cl and clang-cl. Its C compiler is
+# read where C is enabled too (the qev target's directory): here, on qb alone, C is the cache's bare name. Three
+# configures and two checks: TIMEOUT 300 (28 s with the Xcode generator, measured by review A4-D).
 if(QB_BUILD_TESTS)
+    get_target_property(_qb_scope_c_dir qev SOURCE_DIR)
+    get_directory_property(_qb_scope_c_compiler DIRECTORY "${_qb_scope_c_dir}" DEFINITION CMAKE_C_COMPILER)
     add_test(NAME qb-core-test-unit-debug-macro-scope
              COMMAND "${CMAKE_COMMAND}" "-DQB_CMAKE_MODULE_DIR=${QB_ROOT_DIR}/cmake" "-DGENERATOR=${CMAKE_GENERATOR}"
                      "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/debug-macro-scope" "-DMAKE_PROGRAM=${CMAKE_MAKE_PROGRAM}"
-                     "-DC_COMPILER=${CMAKE_C_COMPILER}" "-DCXX_COMPILER=${CMAKE_CXX_COMPILER}"
+                     "-DC_COMPILER=${_qb_scope_c_compiler}" "-DCXX_COMPILER=${CMAKE_CXX_COMPILER}"
                      -P "${CMAKE_CURRENT_SOURCE_DIR}/build-contracts/debug-macro-scope/check.cmake")
-    set_tests_properties(qb-core-test-unit-debug-macro-scope PROPERTIES LABELS "tier:unit;module:qb-core" TIMEOUT 120)
+    set_tests_properties(qb-core-test-unit-debug-macro-scope PROPERTIES LABELS "tier:unit;module:qb-core" TIMEOUT 300)
+    unset(_qb_scope_c_dir)
+    unset(_qb_scope_c_compiler)
 endif()

@@ -1331,7 +1331,12 @@ policy.
   flags are written from are read where its language is enabled -- C in `src/qb/ev` alone when qb is configured on its
   own, where `cl` would otherwise have been handed `-fsyntax-only` and compiled and linked --, a compiler that says it
   ignored an option fails the unit, and `qb-core-test-unit-debug-macro-scope` holds the scoping on a fixture whose C is
-  enabled in a subdirectory. Neither compiled before the fix.
+  enabled in a subdirectory: each unit's option is the one its own language's kind takes, as that directory has it
+  (`-Zs` for both under `cl` and clang-cl), and a C compiler planted of the other kind than the C++ one is followed;
+  and a unit and an include directory under a path beyond ASCII. The units and flags are read as UTF-8; a library of
+  `$<TARGET_OBJECTS:...>` takes its units from that library, a unit the build generates is read where CMake writes it,
+  a shared library's unit gets its export symbol (`DEFINE_SYMBOL`), and a compiler given with an argument
+  (`CXX="ccache clang++"`) is run with it right after the compiler. Neither compiled before the fix.
 
 - **`tls_server_end_point()` hashes an RSA-PSS certificate with the digest of its signature, and gives no hash for a
   signature that has no digest (Huly QB-1283).** `qb::io::tcp::ssl::socket::tls_server_end_point()` -- the RFC 5929

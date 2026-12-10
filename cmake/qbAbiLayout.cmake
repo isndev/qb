@@ -8,9 +8,10 @@
 # ONE translation unit of a library's headers in five modes (-DNDEBUG, none, -D_DEBUG, -DDEBUG, -D_DEBUG -DDEBUG) with
 # clang's dump of every complete record's layout, canonical types, and probes of the enumerations the records' members
 # hold (through decltype of the member), and compares the layouts record by record -- after a planted positive control
-# that must come out exactly. Every record present in every mode that differs is a finding, whoever owns it; a record
-# of a project namespace that exists in some modes only is one too, but for a template specialization only some modes
-# instantiate with one layout in all -- not one a mode selects. It is the completeness authority for record layouts;
+# that must come out exactly. Every record present in every mode that differs is a finding, whoever owns it; so is a
+# record of a project namespace that exists in some modes only -- a template specialization too, whether a mode
+# selects it or only those modes instantiate it (the safe side: the finding says the way out) --, and a member that
+# may be an enumeration and that no probe reaches. It is the completeness authority for record layouts;
 # scripts/check-abi-macro-split.py, the reader of qb's own headers' text (not the vendored ones), is the early warning.
 # A vtable is NOT compared: clang lays one out only for code generation, none under -fsyntax-only, and a virtual
 # function added to a class that already has a vtable moves no byte of its record -- the text reader's rule 5 guards it
@@ -55,7 +56,7 @@ if(CMAKE_SCRIPT_MODE_FILE AND DEFINED QB_DEBUG_MACRO_UNITS)
         if(NOT EXISTS "${_file}")
             message(FATAL_ERROR "debug-macro build: no flags file ${_file} (the configuration tested is not one built)")
         endif()
-        file(STRINGS "${_file}" _lines)
+        file(STRINGS "${_file}" _lines ENCODING UTF-8) # a path may hold any character: read whole, not cut at one
         set(_flags "")
         set(_drop_next FALSE)
         foreach(_line IN LISTS _lines)
@@ -96,7 +97,7 @@ if(CMAKE_SCRIPT_MODE_FILE AND DEFINED QB_DEBUG_MACRO_UNITS)
         set(${_text} "${_output}" PARENT_SCOPE)
     endfunction()
 
-    file(STRINGS "${QB_DEBUG_MACRO_UNITS}" _dm_units)
+    file(STRINGS "${QB_DEBUG_MACRO_UNITS}" _dm_units ENCODING UTF-8)
     if(NOT _dm_units)
         message(FATAL_ERROR "debug-macro build: no unit listed in ${QB_DEBUG_MACRO_UNITS}")
     endif()
@@ -294,6 +295,19 @@ function(_qb_abi_compile_flags _af_target _af_lang _af_out)
         set(_af_inc "$<FILTER:${_af_inc},EXCLUDE,^(${_af_implicit})/?$>")
     endif()
     set(_af_def "$<TARGET_PROPERTY:${_af_target},COMPILE_DEFINITIONS>")
+    # A shared or module library's own unit is compiled with its export symbol (DEFINE_SYMBOL, <target>_EXPORTS by
+    # default), which an export macro keys on.
+    set(_af_export "")
+    get_target_property(_af_type ${_af_target} TYPE)
+    if(_af_type MATCHES "^(SHARED|MODULE)_LIBRARY$")
+        get_target_property(_af_symbol ${_af_target} DEFINE_SYMBOL)
+        if(_af_symbol STREQUAL "_af_symbol-NOTFOUND")
+            string(MAKE_C_IDENTIFIER "${_af_target}_EXPORTS" _af_symbol)
+        endif()
+        if(_af_symbol)
+            set(_af_export "-D${_af_symbol}\n")
+        endif()
+    endif()
     set(_af_opt "$<TARGET_PROPERTY:${_af_target},COMPILE_OPTIONS>")
     # The standard as CMake writes it for this compiler (c++2b on a clang older than 17), the target's extensions as
     # CMake defaults them (on, unless CMAKE_<LANG>_EXTENSIONS or the property says otherwise). C++ always has one (qb's
@@ -321,20 +335,28 @@ function(_qb_abi_compile_flags _af_target _af_lang _af_out)
             set(_af_std_option "-std=$<IF:$<BOOL:${_af_ext}>,gnu++,c++>${_af_std}")
         endif()
     endif()
-    # What the compiler is given on every line of this build: CMAKE_<LANG>_COMPILER_ARG1, CMAKE_<LANG>_FLAGS, the flags
-    # of the configuration (per $<CONFIG>), the toolchain's target, its GCC toolchain, sysroot, standard include
-    # directories, and on Apple the deployment target, the SDK and every architecture (the layout oracle runs once per
-    # architecture). NOT carried: the SYSTEM-ness of an include directory (each is written -I, in the target's order),
-    # an SDK given by its name that CMake has not resolved to a path, CMAKE_<LANG>_COMPILER_LAUNCHER, the runtime
-    # library CMake adds of its own for MSVC (MSVC_RUNTIME_LIBRARY), and anything a generator adds of its own. A flag
-    # has its `,` `>` and `;` escaped for the expression.
+    # What the compiler is given on every line of this build: first CMAKE_<LANG>_COMPILER_ARG1 -- the rest of a
+    # compiler given with an argument (`CXX="ccache clang++"`: the compiler is ccache, its first argument clang++),
+    # which belongs right after it --, then CMAKE_<LANG>_FLAGS, the flags of the configuration (per $<CONFIG>), the
+    # toolchain's target, its GCC toolchain, sysroot, standard include directories, and on Apple the deployment target,
+    # the SDK and every architecture (the layout oracle runs once per architecture). NOT carried: the SYSTEM-ness of an
+    # include directory (each is written -I, in the target's order), an SDK given by its name that CMake has not
+    # resolved to a path, CMAKE_<LANG>_COMPILER_LAUNCHER, the runtime library CMake adds of its own for MSVC
+    # (MSVC_RUNTIME_LIBRARY), and anything a generator adds of its own. A flag has its `,` `>` and `;` escaped for the
+    # expression.
+    set(_af_arg1 "")
+    if(CMAKE_${_af_lang}_COMPILER_ARG1)
+        separate_arguments(_af_split NATIVE_COMMAND "${CMAKE_${_af_lang}_COMPILER_ARG1}")
+        list(JOIN _af_split "\n" _af_arg1)
+        string(REPLACE ">" "$<ANGLE-R>" _af_arg1 "${_af_arg1}")
+        string(REPLACE "," "$<COMMA>" _af_arg1 "${_af_arg1}")
+        string(APPEND _af_arg1 "\n")
+    endif()
     set(_af_toolchain "")
-    foreach(_af_flags IN ITEMS CMAKE_${_af_lang}_COMPILER_ARG1 CMAKE_${_af_lang}_FLAGS)
-        if(${_af_flags})
-            separate_arguments(_af_split NATIVE_COMMAND "${${_af_flags}}")
-            list(APPEND _af_toolchain ${_af_split})
-        endif()
-    endforeach()
+    if(CMAKE_${_af_lang}_FLAGS)
+        separate_arguments(_af_split NATIVE_COMMAND "${CMAKE_${_af_lang}_FLAGS}")
+        list(APPEND _af_toolchain ${_af_split})
+    endif()
     if(CMAKE_${_af_lang}_COMPILER_TARGET)
         list(APPEND _af_toolchain "--target=${CMAKE_${_af_lang}_COMPILER_TARGET}")
     endif()
@@ -380,7 +402,7 @@ function(_qb_abi_compile_flags _af_target _af_lang _af_out)
     if(_af_std_option)
         string(APPEND _af_std_option "\n")
     endif()
-    set(${_af_out} "$<$<BOOL:${_af_inc}>:-I$<JOIN:${_af_inc},\n-I>\n>$<$<BOOL:${_af_def}>:-D$<JOIN:${_af_def},\n-D>\n>${_af_config_flags}$<$<BOOL:${_af_opt}>:$<JOIN:${_af_opt},\n>\n>${_af_std_option}${_af_toolchain}\n" PARENT_SCOPE)
+    set(${_af_out} "${_af_arg1}$<$<BOOL:${_af_inc}>:-I$<JOIN:${_af_inc},\n-I>\n>$<$<BOOL:${_af_def}>:-D$<JOIN:${_af_def},\n-D>\n>${_af_export}${_af_config_flags}$<$<BOOL:${_af_opt}>:$<JOIN:${_af_opt},\n>\n>${_af_std_option}${_af_toolchain}\n" PARENT_SCOPE)
 endfunction()
 
 #   qb_add_debug_macro_build_test(MODULE <module> NAME <name> LIBRARIES_UNDER <dir> [LABELS <label>...])
@@ -398,9 +420,13 @@ endfunction()
 # where the language is enabled: qb configured on its own enables C in src/qb/ev alone, and a C variable read where
 # the check is registered is empty (review A4-C: cl was handed -fsyntax-only, compiled and linked). A unit with no
 # compiler id there stops the configure, naming it; a source given as a generator expression stops it too (the check
-# cannot evaluate one at configure); a HEADER_FILE_ONLY source is no unit; another language's source is named and
-# not checked; a library with no C or C++ unit of its own is named and skipped; none at all leaves the entry nothing to
-# check, and it fails saying so. The flags are written with qb's _qb_abi_compile_flags (above); every -DNDEBUG of them
+# cannot evaluate one at configure), but for `$<TARGET_OBJECTS:lib>` of a library under <dir>, whose units are that
+# library's, checked as its own; a relative source the build generates (GENERATED) is read in the target's binary
+# directory, as CMake reads it; a HEADER_FILE_ONLY source is no unit; another language's source is named and not
+# checked; a library with no C or C++ unit of its own is named and skipped; none at all leaves the entry nothing to
+# check, and it fails saying so. A shared or module library's unit has its export symbol defined (DEFINE_SYMBOL).
+# The units and flags files are read as UTF-8: a path may hold any character. The flags are written with qb's
+# _qb_abi_compile_flags (above); every -DNDEBUG of them
 # is taken off before the compiler is run, so that no compiler's order of -D and -U is relied on (MSVC's is not
 # documented), and -UNDEBUG -DDEBUG=1 -w follow them. NOT carried: a source's own COMPILE_DEFINITIONS and
 # COMPILE_OPTIONS. A control first, for each language: a planted unit that fails unless DEBUG is 1 and NDEBUG
@@ -468,8 +494,9 @@ function(_qb_debug_macro_build_units _du_dir _du_root _du_test)
         endforeach()
     endforeach()
     if(NOT _du_targets)
-        qb_status_message("${_du_test}: no library target is defined under ${_du_root}: the entry has nothing to "
-                          "check, and fails saying so")
+        string(CONCAT _du_message "${_du_test}: no library target is defined under ${_du_root}: the entry has nothing "
+                      "to check, and fails saying so")
+        qb_status_message("${_du_message}")
     endif()
     set(_du_units "")
     set(_du_checked "")
@@ -486,14 +513,35 @@ function(_qb_debug_macro_build_units _du_dir _du_root _du_test)
         file(GENERATE OUTPUT "${_du_dir}/${_du_target}/flags-$<CONFIG>-$<COMPILE_LANGUAGE>.txt" CONTENT "${_du_content}"
              TARGET ${_du_target})
         set(_du_count 0)
+        get_target_property(_du_binary_dir ${_du_target} BINARY_DIR)
         foreach(_du_source IN LISTS _du_sources)
-            if(_du_source MATCHES "\\$<")
-                qb_error_message("${_du_test}: ${_du_target}'s source ${_du_source} is a generator expression, which "
-                                 "this check cannot evaluate at configure: list the unit plainly")
+            if(_du_source MATCHES "^\\$<TARGET_OBJECTS:([^>]+)>$")
+                # Another library's objects: its units are that library's, checked as its own when it is under the root.
+                if(NOT CMAKE_MATCH_1 IN_LIST _du_targets)
+                    string(CONCAT _du_message "${_du_test}: ${_du_target} takes the objects of ${CMAKE_MATCH_1}, "
+                                  "which is no library under ${_du_root}: its units would go unchecked")
+                    qb_error_message("${_du_message}")
+                endif()
+                qb_status_message("${_du_test}: ${_du_target} takes the objects of ${CMAKE_MATCH_1}, checked there")
+                continue()
+            elseif(_du_source MATCHES "\\$<")
+                string(CONCAT _du_message "${_du_test}: ${_du_target}'s source ${_du_source} is a generator "
+                              "expression, which this check cannot evaluate at configure: list the unit plainly")
+                qb_error_message("${_du_message}")
             endif()
             # A source's properties are found by its full path: a relative one is read against the CURRENT directory
-            # -- the top-level one, here --, not the one DIRECTORY names.
+            # -- the top-level one, here --, not the one DIRECTORY names. A relative name CMake finds in the target's
+            # BINARY directory, a unit the build generates (GENERATED), is that one.
+            set(_du_relative "${_du_source}")
             cmake_path(ABSOLUTE_PATH _du_source BASE_DIRECTORY "${_du_source_dir}" NORMALIZE)
+            if(NOT IS_ABSOLUTE "${_du_relative}" AND NOT EXISTS "${_du_source}")
+                cmake_path(ABSOLUTE_PATH _du_relative BASE_DIRECTORY "${_du_binary_dir}" NORMALIZE OUTPUT_VARIABLE
+                           _du_generated)
+                get_source_file_property(_du_is_generated "${_du_generated}" DIRECTORY "${_du_source_dir}" GENERATED)
+                if(_du_is_generated)
+                    set(_du_source "${_du_generated}")
+                endif()
+            endif()
             get_source_file_property(_du_header "${_du_source}" DIRECTORY "${_du_source_dir}" HEADER_FILE_ONLY)
             if(_du_header)
                 continue() # not compiled by the build either
@@ -531,8 +579,10 @@ function(_qb_debug_macro_build_units _du_dir _du_root _du_test)
             get_directory_property(_du_variant DIRECTORY "${_du_source_dir}"
                                    DEFINITION CMAKE_${_du_lang}_COMPILER_FRONTEND_VARIANT)
             if(NOT _du_compiler OR NOT _du_id)
-                qb_error_message("${_du_test}: no ${_du_lang} compiler id known where ${_du_target} is defined "
-                                 "(${_du_source_dir}), for its unit ${_du_source}: the check cannot choose its options")
+                string(CONCAT _du_message "${_du_test}: no ${_du_lang} compiler id known where ${_du_target} is "
+                              "defined (${_du_source_dir}), for its unit ${_du_source}: the check cannot choose its "
+                              "options")
+                qb_error_message("${_du_message}")
             endif()
             if(_du_id STREQUAL "MSVC" OR _du_variant STREQUAL "MSVC")
                 set(_du_syntax -Zs)
@@ -543,8 +593,7 @@ function(_qb_debug_macro_build_units _du_dir _du_root _du_test)
             math(EXPR _du_count "${_du_count} + 1")
         endforeach()
         if(_du_count EQUAL 0)
-            qb_status_message("${_du_test}: ${_du_target} (under ${_du_root}) has no C or C++ unit of its own: "
-                              "nothing to check")
+            qb_status_message("${_du_test}: ${_du_target} (under ${_du_root}) has no C or C++ unit of its own")
         else()
             list(APPEND _du_checked ${_du_target})
         endif()
