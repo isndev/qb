@@ -3536,12 +3536,28 @@ policy.
   closes with the same alert, its check setting it and failing the callback so the read that returns writes the close. A
   failure of the TLS stack, or of a qb callback, closes with the alert raised, else with INTERNAL_ERROR -- never the
   PROTOCOL_VIOLATION ngtcp2 infers. Each side of a refusal reports `handshake_failed`: a received close that carries a
-  TLS alert reads so, any other received close as `application_close`, as before. The datagram path's and the writer's
-  failures still close locally only. Witnessed in `qb-io-test-system-quic-handshake`, each red on the code before it, by
-  the CONNECTION_CLOSE the peer received and the reason each side reported: a stream queue overrun by
-  `max_pending_stream_frames = 1` and by `max_pending_stream_bytes = 8`, a server sharing no ALPN, a server that
-  selected none; and a positive control, a shared ALPN negotiated and carried by both connected events, no close
-  received.
+  TLS alert reads so, with the code the peer sent; an application close as `application_close`, any other transport
+  close as `transport_error` (QB-1284, below). The datagram path's and the writer's failures still close locally only.
+  Witnessed in `qb-io-test-system-quic-handshake`, each red on the code before it, by the CONNECTION_CLOSE the peer
+  received and the reason each side reported: a stream queue overrun by `max_pending_stream_frames = 1` and by
+  `max_pending_stream_bytes = 8`, a server sharing no ALPN, a server that selected none; and a positive control, a
+  shared ALPN negotiated and carried by both connected events, no close received.
+- **A QUIC peer's CONNECTION_CLOSE is told as the peer sent it (Huly QB-1284).** A connection its peer closed was told
+  error code 0 and "QUIC connection close received", whatever the peer sent, and a TRANSPORT close -- a violation the
+  peer found, its own INTERNAL_ERROR -- as `application_close`, an application's close; ngtcp2 holds the close as it was
+  received, its type, its code and its reason. `event::connection_closed` now tells an application close
+  `application_close` with the peer's application error code; a TLS alert -- a transport close in CRYPTO_ERROR's range,
+  RFC 9001 section 4.8 -- `handshake_failed` with the code the peer sent, CRYPTO_ERROR plus the alert (0x178 for
+  `no_application_protocol`); any other transport close `transport_error` with its QUIC transport error code --
+  NO_ERROR, 0, included --; and `reason_phrase` the reason the peer sent when it is text, else "QUIC connection close
+  received" as before: text is UTF-8 (RFC 9000 section 19.19) with no control character -- C0, DEL, C1 --, at most the
+  1024 bytes ngtcp2 keeps of a longer reason, a character that bound cuts left out. A reason that is not text -- a
+  control character, a byte no UTF-8 character takes, an overlong form, a surrogate -- is not told: a log line or a JSON
+  encoder takes the phrase as it is. Read with ngtcp2 1.26.0. qbm-http's HTTP/3 client builds the message of a closed
+  connection from `reason_phrase` and a non-zero `error_code`: it now reads the server's own reason and code where it
+  read the constant. Witnessed in `qb-io-test-system-quic-handshake`, each red on the code before it: an application
+  close with its code and phrase, and with no phrase; a transport close, a stream queue overrun's INTERNAL_ERROR; a TLS
+  alert, a server sharing no ALPN; the reasons that are not text; the bound.
 - **qb-core measures an async `onInit()`'s activation deadline and a `Supervisor`'s restart window on the monotonic
   clock (Huly QB-1199).** The activation deadline read the wall clock (`qb::wall_now()`) and the window `Actor::time()`,
   the core's sample of it, so a step of the time of day -- an NTP step, a `settimeofday`, a manual change -- moved them

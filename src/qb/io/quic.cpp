@@ -228,8 +228,8 @@ const auto conn_get_tls_alert = &ngtcp2_conn_get_tls_alert; // not constexpr: a 
 const auto conn_get_ccerr     = &ngtcp2_conn_get_ccerr;
 #endif
 using enum disconnect_reason;                                        // the close paths below name the reasons unqualified
-disconnect_reason received_close_reason(ngtcp2_conn *conn) noexcept; // the end of the file (Huly QB-1275)
-
+disconnect_reason received_close_reason(ngtcp2_conn *conn) noexcept; // the end of the file (Huly QB-1275, QB-1284)
+std::string_view  received_close_phrase(ngtcp2_conn *conn) noexcept; // the peer's reason when it is text: the end of the file
 std::chrono::steady_clock::time_point
 to_time_point(ngtcp2_tstamp ts, std::chrono::steady_clock::time_point base) {
     if (ts == UINT64_MAX)
@@ -450,7 +450,7 @@ public:
             ++_stats.packets_received;
             _stats.bytes_received += datagram.payload.size();
         } else if (rv == NGTCP2_ERR_CLOSING || rv == NGTCP2_ERR_DRAINING) {
-            queue_close_event(received_close_reason(_conn), 0, "QUIC connection close received"); // a TLS refusal: handshake_failed
+            queue_close_event(received_close_reason(_conn), conn_get_ccerr(_conn)->error_code, received_close_phrase(_conn)); // as sent
         } else {
             write_connection_close(rv, "QUIC packet read failed"); // a literal: a text built first could fail before the close (review 22, R4)
         }
@@ -2194,14 +2194,58 @@ fail_next_connection_writes(std::size_t count) {
 
 #ifdef QB_HAS_QUIC
 namespace {
-// The reason this side reports for the close its peer sent: a TLS alert -- CRYPTO_ERROR, RFC 9001 §4.8; a server sharing
-// no ALPN sends no_application_protocol -- refused the handshake; any other close ended the connection (Huly QB-1275).
+// The reason this side reports for the close its peer sent, as the peer sent it -- told with the code it sent, which a
+// read in DRAINING takes from the same record (Huly QB-1275; QB-1284, the pilot's decision 2 of the fourteenth pass):
+// an application close, `application_close`; a TLS alert -- CRYPTO_ERROR, RFC 9001 §4.8; a server sharing no ALPN sends
+// no_application_protocol --, `handshake_failed`; any other transport close, `transport_error`. ngtcp2 records a
+// received CONNECTION_CLOSE as one of the first two types; its other types are special cases of a transport error.
 disconnect_reason
 received_close_reason(ngtcp2_conn *conn) noexcept {
     ngtcp2_ccerr const *received = conn_get_ccerr(conn);
-    bool const          tls_alert =
-        received->type == NGTCP2_CCERR_TYPE_TRANSPORT && (received->error_code & ~std::uint64_t{0xff}) == NGTCP2_CRYPTO_ERROR;
-    return tls_alert ? handshake_failed : application_close;
+    if (received->type == NGTCP2_CCERR_TYPE_APPLICATION)
+        return application_close;
+    return (received->error_code & ~std::uint64_t{0xff}) == NGTCP2_CRYPTO_ERROR ? handshake_failed : transport_error;
+}
+
+// How many leading bytes of `bytes` are text: whole UTF-8 characters (RFC 3629), none a control -- C0, DEL, C1 --, a
+// character its end cuts left out; npos when they are not text -- a byte no character takes, an overlong form, a
+// surrogate, a code point past U+10FFFF, a control.
+std::size_t
+text_length(std::string_view bytes) noexcept {
+    constexpr char32_t least[] = {0, 0, 0x80, 0x800, 0x10000}; // the smallest code point of each length: below, overlong
+    auto const *const  octets  = reinterpret_cast<unsigned char const *>(bytes.data());
+    std::size_t        at      = 0;
+    while (at < bytes.size()) {
+        unsigned const    lead   = octets[at];
+        std::size_t const length = lead < 0x80 ? 1 : lead < 0xc2 ? 0 : lead < 0xe0 ? 2 : lead < 0xf0 ? 3 : lead < 0xf5 ? 4 : 0;
+        if (length == 0)
+            return std::string_view::npos;
+        char32_t point = length == 1 ? lead : lead & (0x7fu >> length);
+        for (std::size_t k = 1; k < length; ++k) {
+            if (at + k == bytes.size())
+                return at; // its last character cut
+            unsigned const next = octets[at + k];
+            if ((next & 0xc0u) != 0x80u)
+                return std::string_view::npos;
+            point = (point << 6) | (next & 0x3fu);
+        }
+        if (point < least[length] || (point >= 0xd800 && point <= 0xdfff) || point > 0x10ffff || point < 0x20
+            || (point >= 0x7f && point < 0xa0))
+            return std::string_view::npos;
+        at += length;
+    }
+    return at;
+}
+
+// The reason phrase the peer sent when it is text (RFC 9000 §19.19: UTF-8) -- what a log line or a JSON encoder takes
+// as it is --, else the constant: none sent, or bytes that are not text. Bounded by ngtcp2, which keeps 1024 bytes of a
+// longer one (its 1.26.0 header): a character that bound cuts is left out. A view of the record: copied by the event.
+std::string_view
+received_close_phrase(ngtcp2_conn *conn) noexcept {
+    ngtcp2_ccerr const    *received = conn_get_ccerr(conn);
+    std::string_view const sent{reinterpret_cast<char const *>(received->reason), received->reason ? received->reasonlen : 0};
+    std::size_t const      text = text_length(sent);
+    return text == 0 || text == std::string_view::npos ? std::string_view{"QUIC connection close received"} : sent.substr(0, text);
 }
 } // namespace
 #endif
