@@ -415,15 +415,16 @@ policy.
   pure-specifier, a virtual function's with the keyword or without (`void visit() = 0;` passed); and a class's name
   is read from its head (behind `public:` it was read as `public`, and a constructor of that class whose one
   parameter is a pointer was refused). What the reading of a group still takes wrongly, each way, is listed in the
-  script's head, and each case of that list is a form of the control, planted as it is read. Time, as measured in one
-  run of the script this entry ships, on a busy host (the round's last pass): forty-six shapes of a hostile line at
-  2 000, 20 000 and 200 000 repeats are each read in a time that grows as the line does -- ten times the repeats, 9.61
-  to 10.35 times the time for the 31 shapes that take 0.05 s or more at 20 000 --, the slowest in 3.02 s for 1.2 MB
-  (attributes behind a name, then sixty groups); the twenty-eight shapes an independent review timed at 500 to 32 000
-  repeats take 0.97 s at most. Of those, the round's first pass had made three quadratic and three were older (in the
-  same run, 8 000 attributes before a function took 2.1 s with 43067fca's script, through its command line, and with
-  466d3d55's 8 000 `X() ->` before a brace took more than 20 s and 2 000 nested `(*` ended in a RecursionError); they
-  take 0.03 s, 0.12 s and 0.01 s, and a declarator nested deeper than sixty-four groups declares no function.
+  script's head, and each case of that list is a form of the control, planted as it is read. Time, as the final run of
+  the script this entry ships reads it on a busy host (every figure of this entry is a bound that run checks, beside
+  the value it measured): forty-six shapes of a hostile line at 2 000, 20 000 and 200 000 repeats are each read in a
+  time that grows as the line does -- ten times the repeats, eight to twelve times the time for every shape that takes
+  0.05 s or more at 20 000 --, each in under 6 s, the largest line 1.2 MB; the twenty-eight shapes an independent
+  review timed at 500 to 32 000 repeats take under 2 s each. Of those, the round's first pass had made three quadratic
+  and three were older (8 000 attributes before a function take over a second with 43067fca's script, through its
+  command line, and with 466d3d55's 8 000 `X() ->` before a brace take more than 20 s and 2 000 nested `(*` end in a
+  RecursionError); they take under half a second each, and a declarator nested deeper than sixty-four groups declares
+  no function.
   A second independent review then found three things the third pass of this round had made worse, and they are undone
   first. A name in parentheses followed by a macro's call in lower case was a function again (`int (x)
   dep_guard(mu);`, refused by the round's first two passes): a group is a parameter list behind such a name only where
@@ -431,19 +432,20 @@ policy.
   out (`Bind<&Foo::operator()> (DEP_UNUSED *p);`, refused before the round): it is looked for on the text less them.
   And time: the pattern of a class's head read `a::b::c` as one name or as `a` + `::b` + `::c`, and tried every split
   where the head was no class's; the names of a group were walked by slicing; and every brace of one declaration read
-  the whole declaration again, older than the round. In the same run, through the command line, bf105bbf's script took
-  16.9 s, 9.3 s, 6.5 s and 15.6 s for a function whose elaborated return type holds 26 qualified names, twelve
-  `a::b::c` in a row, a group of 640 000 names and 4 000 brace-initialized declarators (466d3d55's: 0.0, 0.0, 0.4 and
-  6.5 s); the script this entry ships takes 0.0, 0.0, 0.9 and 0.0 s. An item of a class's head begins with `::` only
+  the whole declaration again, older than the round. In the same run, through the command line, bf105bbf's script
+  takes over 4 s for each of a function whose elaborated return type holds 26 qualified names, twelve `a::b::c` in a
+  row, a group of 640 000 names and 4 000 brace-initialized declarators (466d3d55's: under a second for each of the
+  first three, over 3 s for the last); the script this entry ships takes under 2 s for each. An item of a class's head
+  begins with `::` only
   where no name and no `>` stands directly before it, and `template` is no name behind a `::`; the qualifiers behind a
-  function's parameter list read a run of `&` one way (with `&&?` repeated, 466d3d55's script was stopped at 30 s on a
+  function's parameter list read a run of `&` one way (with `&&?` repeated, 466d3d55's script is stopped at 30 s on a
   run of 1 000); the names of a group are walked by index; and a brace directly behind the declaration's own `=`, or
   behind `, NAME` where the declaration's last brace was an initializer's, is an initializer's without reading the
   declaration again -- a brace elsewhere, behind a type (`= int{0}`), a lambda's body, or in a declaration whose first
   64 characters hold `template`, still reads it again: a cost the script's head lists, with the two other quadratics
   older than the round (a declaration across many conditionals, a chain of macros defined in reverse order).
   Twenty-two shapes of the patterns and loops these changes touched, at 1 000 to 16 000 repeats, are read in a time
-  that grows as the repeats do, the slowest in 0.147 s.
+  that grows as the repeats do, each in under half a second.
   A declaration that declares a function AND something else passed whole: one parameter list made the declaration a
   function's, and the data member declared beside it was not read -- `int f(), x;`, `int x, f();`, `void f() const,
   (*g)(int);`, `int (*f(int))(double), x;`. A declaration read as a function's that holds a comma at its top level
@@ -510,9 +512,10 @@ policy.
   tested for that SUFFIX, where `using Base::operator=;` meant the keyword -- the name before the `=` is now read
   whole, and `using Base::operator+=;`, which the same test took for an alias, declares none again. Every brace of a
   declaration scanned the declaration's lines, n * n steps for a declaration of n lines: 64 000 lines of one brace
-  each take 0.43 s (11.97 s with the fourth pass's script), and the thirty-two growth shapes -- the fourth pass's
-  twenty-two, review C's two of one brace a line, eight of the patterns this pass touched, at up to 128 000 repeats --
-  grow as the repeats do, the slowest in 0.79 s. A group with a comma or a default argument at its top level behind a
+  each take under a second (over 5 s with the fourth pass's script), and the thirty-two growth shapes -- the fourth
+  pass's twenty-two, review C's two of one brace a line, eight of the patterns this pass touched, at up to 128 000
+  repeats -- grow as the repeats do, each in under 2 s. A group with a comma or a default argument at its top level
+  behind a
   type was the one name and bound the rule meant (`QB_HANDLE_T open(Peer[4], int n);` was refused); a macro or an
   attribute behind the bound still makes it a declarator. A conversion function to an elaborated type, or a function
   returning one behind an attribute or a macro, was a class head the reading could not place (`operator struct Foo()
@@ -540,11 +543,13 @@ policy.
   as a function's head, and a member under the conditional in its body passed, where the round's fourth pass refused
   it: such a head is a function's only where the group behind its second name reads as a parameter list or a
   function's qualifier follows it, and is "braces not followed" otherwise -- `struct DEP_ATTR(1) Foo make(int n) {`
-  stays a function's, `make(Peer *p)` is unfollowed and a class head with an EMPTY call behind its name is read as a
-  function's, both listed. One annotated enumerator exempted every enumerator of its enumeration: an annotation
+  stays a function's, `make(Peer *p)` is unfollowed and a class head with an EMPTY call behind its name was read as a
+  function's, both listed (the next pass refuses that class head, and the functions so written: below). One annotated
+  enumerator exempted every enumerator of its enumeration: an annotation
   exempts the line it stands on. An enumerator the conditional supplies without writing it -- an X-macro the
   conditional derives, an `#include` under it in the body -- was not read, nor an enumeration whose underlying type a
-  call spells (`enum kind : DEP_UNDERLYING(std::uint8_t) {`, read as a function's head); each is. An enumeration in a
+  call spells (`enum kind : DEP_UNDERLYING(std::uint8_t) {`, read as a function's head); each is (an attribute's
+  keyword or a qualified name in that head since the next pass: below). An enumeration in a
   function's body is read again: one whose enumerators only renumber those behind it, its type carried into a record
   by a deduced return type, was seen by no guard. A macro the headers `#define` as a pack or `ms_struct` pragma
   (`#define QB_PACK_BEGIN _Pragma("pack(push, 1)")`, `__pragma(pack(...))`, `DO_PRAGMA(pack(...))`), expanded under
@@ -553,8 +558,38 @@ policy.
   followed only by enumerators with values of their own, shifts nothing and is refused all the same -- the set of
   values a consumer may pass differs --, listed with the annotation as the way through. And time: the line of each
   `qb::debug` hit was found by a scan of every line, and what stands before its bracket by a slice of the whole text
-  before it -- 8 000 annotated hits took 22.57 s with the fifth pass's script and take 0.21 s --; the head now lists
-  every quadratic shape the round measured, all older than the round, with their times.
+  before it -- 8 000 annotated hits take over 10 s with the fifth pass's script and under a second with this one --;
+  the head lists every quadratic shape older than the round, with its time (two the pass itself added, which the next
+  review measured, are linear since: below).
+  A fifth independent review then found what the sixth pass's readings had left, and each is answered as decided. The
+  decorated class head was read as a function's wherever the group behind its second name read as a parameter list
+  (`struct DEP_EXPORT(1) Box dep_final(int) {`, `(a, b)`, `(tag<1>)`), `final` followed that group, or the class's
+  name was qualified or a template-id (`ns::Box`, `Box<int>`), and a member under the conditional in its body passed
+  -- 4 bytes with NDEBUG, 8 without, for each of the review's eight shapes (compiled with Apple clang 21) --: such a
+  head is a function's only where nothing else can be meant, a parameter written with a type's keyword or as two names
+  in a row (`make(int n)`, `make(Peer p)`) or a function's qualifier but `final` behind the group, and is "braces not
+  followed" otherwise, a class head with an EMPTY call behind its name included. A function so written (`struct
+  DEP_ATTR(1) Foo make() {`, `make(Peer *p)`) is refused with it, listed, and read as the function it is where `//
+  abi-lint: allow <reason>` stands on its head's line. The X-macro test read the whole of each line an enumeration
+  touches: an enumeration beside a logging macro on its line (`enum class st : std::uint8_t { a, b }; QB_TRACE("f");`)
+  was refused; it reads the enumeration's own text. Apple clang's `#pragma options align=packed` and `#pragma
+  align=packed` under the conditional passed -- a record of 5 bytes without NDEBUG and 8 with it (compiled with Apple
+  clang 21) --: they are alignments, in their `_Pragma`, `__pragma` and macro spellings. A macro is a pragma's where
+  `_Pragma`'s string or `__pragma(...)` stands in its replacement, or a macro's call that begins as the pragma BEGINS
+  it: a call of `pack` inside a string of a replacement made one (`#define QB_HELP "call run(pack(x)) first"`), and so
+  did the word `ms_struct` as a call's argument. An enumeration's head with an attribute's keyword or a qualified name
+  before its underlying type's colon (`enum __attribute__((deprecated)) kind : dep_underlying(std::uint8_t) {`, `enum
+  outer::kind : dep_underlying(int) {`) was read as a function's; an enumeration whose declaration began on a governed
+  line -- a `case` label, a macro's call with no `;` -- or whose keyword stood behind a macro in capitals in a
+  function's body had its enumerators unread (the value behind the enumerator is 1 with NDEBUG and 2 without, in
+  each): the enumerator rule asks the line of the enumeration's keyword, and says the enumerators unless the rule that
+  refuses that line, or an annotation on it, takes the definition whole; and `#include_next` and `#import` are
+  inclusions. And time: two of the sixth pass's own readings grew as the square of a count -- 16 000 enumerations on
+  one line beside a derived macro, 16 000 macros defined as pack pragmas: over 20 s each with the sixth pass's script
+  --, and an older loop with them (16 000 alignment macros beside as many plain ones: over 10 s with 466d3d55's script
+  and with the sixth pass's): a name is looked for among the macros by the words of a text, and each of the three
+  reads in under a second; the forty-six growth shapes of the round, this pass's thirteen among them, grow as the
+  repeats do, each in under 3 s.
   What is still read wrongly is, each way, in the script's head, with a form of the control for each sentence of it:
   misses where a macro from outside the scanned roots spells a declarator, a type or a specifier and the text reads as
   a function's declaration (`Event (DEP_UNUSED *next);`, `Flags DEP_FIELD(mask);`, `int *DEP_NONNULL (p);`, `void
@@ -562,17 +597,20 @@ policy.
   type, an alias or an enumeration's underlying type, a build-mode macro in an expression, a macro defined outside the
   roots, a directive spelled with a digraph, an alignment attribute over several lines, braces a macro supplies, an
   excluded file, a base, an underlying type or an enumerator in a branch other than the conditional's first, a bound
-  in digraphs, a decorated class head with an empty call behind its name), and functions refused, one annotated line
-  each (`DEP_NODISCARD Result RESET();`, `void f() dep_cold;`, `void visit(Foo (x[4]));`, `QB_HANDLE_T
-  open(Peer[4]);`, `struct DEP_ATTR(1) Foo make(Peer *p) {`), as a type defined in a function's body and an enumerator
-  that shifts no value are. The control plants each shape this entry names beside the form it must still accept, and a
-  form for each sentence of the script head's lists of what it misses and refuses (its costs in time are the growth
-  shapes', not the control's), with `_DEBUG` and `DEBUG` among the conditions: on this script 308 forms are refused
-  and 201 accepted, none missed. Of the 141 single replacements in the script that the passes of this round and its
-  first review wrote, and that still apply, 126 turn a form of it to MISSED, seven are held by the time of the growth
-  shapes and one by a check of the template pass's own; seven change the reading of no declaration found among 152 870
-  (the forms and the fuzz's rows) nor in six trees. Applied alone to the tree as patches, with the CMake files' own
-  (158), each is held by the suite it names. Each of the fourteen the second review wrote turns a form to MISSED.
+  in digraphs, a class head with NO decoration and a call behind its name that reads as a parameter list (`struct Box
+  dep_final(int) {`), an `#include` in an enumeration's body of a header that holds the conditional, a pack pragma's
+  call behind other tokens of a macro's replacement), and functions refused, one annotated line each (`DEP_NODISCARD
+  Result RESET();`, `void f() dep_cold;`, `void visit(Foo (x[4]));`, `QB_HANDLE_T open(Peer[4]);`, `struct DEP_ATTR(1)
+  Foo make(Peer *p) {`, `struct DEP_ATTR(1) Foo make() {`, `#define QB_SEND(x) send(pack(x))` expanded under the
+  conditional), as a type defined in a function's body and an enumerator that shifts no value are. The control plants
+  each shape this entry names beside the form it must still accept, and a form for each sentence of the script head's
+  lists of what it misses and refuses (its costs in time are the growth shapes', not the control's), with `_DEBUG` and
+  `DEBUG` among the conditions: on this script 338 forms are refused and 218 accepted, none missed. Of the 167 single
+  replacements in the script that the passes of this round and its first review wrote, and that still apply, 149 turn
+  a form of it to MISSED, ten are held by the time of the growth shapes and one by a check of the template pass's own;
+  seven change the reading of no declaration found among 152 870 (the forms and the fuzz's rows) nor in six trees.
+  Applied alone to the tree as patches, with the CMake files' own (184), each is held by the suite it names. Each of
+  the fourteen the second review wrote turns a form to MISSED.
   qb's headers, and the three modules', are clean under it, each followed brace by brace.
 
 - **`qb_add_build_contract()` (`cmake/qbBuildContract.cmake`): a compile-time refusal held by a ctest entry (Huly
