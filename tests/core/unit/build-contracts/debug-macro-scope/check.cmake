@@ -19,11 +19,11 @@
 # - the subdirectory's C compiler given no id: the configure stops, naming the unit;
 # - a library there given the objects of an IMPORTED object library: the configure stops, saying prebuilt objects
 #   cannot be checked;
-# - the C++ compiler given behind a launcher, `/usr/bin/env <compiler>` (POSIX): the check passes on its unit, the
-#   compiler's argument before its flags;
+# - the C++ compiler given behind a launcher, `cmake -E env <compiler>`: the check passes on its unit, the compiler's
+#   arguments before its flags (not under a compiler of the Microsoft kind, which CMake reads from the driver's name);
 # then the check itself (cmake -P qbAbiLayout.cmake) on the C unit with a compiler that says it ignored an option (cl's
 # D9002) while it checks the unit all the same: the check fails -- the control's macro passes, but "ignored" is no
-# syntax check one can trust (POSIX: the stand-in compiler is a shell script); on a C unit and an include directory
+# syntax check one can trust (a stand-in run by cmake -P, every host); on a C unit and an include directory
 # whose paths hold characters beyond ASCII (a Windows profile, a macOS home): the check passes, its lists read whole;
 # and on the C unit, its flags defining NDEBUG every way a flag can, through a compiler that refuses any definition of
 # NDEBUG (a stand-in run by cmake -P, every host): the check passes -- it takes the definitions off, which no compiler
@@ -229,9 +229,9 @@ set(_c_flags "")
 foreach(_line IN LISTS _plain_units)
     if(NOT _plain_c AND _line MATCHES "^C\\|scope_c\\|([^|]*)\\|([^|]*)\\|(.*)$")
         set(_plain_c "${_line}")
-        set(_c_source "${CMAKE_MATCH_1}")
-        set(_c_real "${CMAKE_MATCH_2}")
-        set(_c_syntax "${CMAKE_MATCH_3}")
+        set(_pc_source "${CMAKE_MATCH_1}")
+        set(_pc_real "${CMAKE_MATCH_2}")
+        set(_pc_syntax "${CMAKE_MATCH_3}")
     endif()
 endforeach()
 file(GLOB _c_flags_files "${WORK_DIR}/plain/scope-test-unit-dm/scope_c/flags-*-C.txt")
@@ -275,13 +275,13 @@ if(_rc EQUAL 0 OR NOT _flat MATCHES "IMPORTED library: prebuilt objects have no 
 endif()
 message("debug-macro-scope: the objects of an IMPORTED library -- configure exit ${_rc}")
 
-# 3c. the C++ compiler behind a launcher: the compiler's argument before the unit's flags
-if(CMAKE_HOST_WIN32 OR NOT EXISTS "/usr/bin/env" OR NOT _CXX_command OR _want_cxx_syntax MATCHES "^-Zs")
+# 3c. the C++ compiler behind a launcher, cmake -E env (on every host): the compiler's arguments before the unit's flags
+if(NOT _CXX_command OR _want_cxx_syntax MATCHES "^-Zs")
     # (CMake reads a compiler's kind from its name: behind a launcher, clang-cl is taken for a GNU driver.)
-    message("debug-macro-scope: SKIPPED the launcher case (no /usr/bin/env on this host, no C++ compiler given, or "
-            "one of the Microsoft kind, which CMake reads from the driver's name)")
+    message("debug-macro-scope: SKIPPED the launcher case (no C++ compiler given, or one of the Microsoft kind, which "
+            "CMake reads from the driver's name)")
 else()
-    _configure(launcher _rc _text "/usr/bin/env;${_CXX_command}")
+    _configure(launcher _rc _text "${CMAKE_COMMAND};-E;env;${_CXX_command}")
     _units(launcher _launcher_units)
     set(_launcher_cxx "")
     foreach(_line IN LISTS _launcher_units)
@@ -289,7 +289,7 @@ else()
             list(APPEND _launcher_cxx "${_line}")
         endif()
     endforeach()
-    if(NOT _rc EQUAL 0 OR NOT _launcher_cxx MATCHES "^CXX\\|scope_cxx\\|[^|]*\\|/usr/bin/env\\|")
+    if(NOT _rc EQUAL 0 OR NOT _launcher_cxx MATCHES "^CXX\\|scope_cxx\\|[^|]*\\|${CMAKE_COMMAND}\\|")
         list(APPEND _failures "the C++ compiler behind a launcher: configure exit ${_rc}, units ${_launcher_cxx}:\n"
                               "${_text}")
     else()
@@ -302,18 +302,34 @@ else()
     message("debug-macro-scope: the C++ compiler behind a launcher -- the check exit ${_rc}")
 endif()
 
-# 4. a compiler that says it ignored an option, and checks the unit all the same
-_unit(plain C _c_compiler _c_syntax)
-if(CMAKE_HOST_WIN32)
-    message("debug-macro-scope: SKIPPED the ignored-option case (cannot plant on this platform: the stand-in compiler "
-            "is a shell script)")
-elseif(_c_compiler)
-    set(_fake "${WORK_DIR}/ignoring/cl-ignoring")
-    file(WRITE "${_fake}" "#!/bin/sh\necho \"cl : Command line warning D9002 : ignoring unknown option '-fsyntax-only'\" >&2\n"
-                         "exec \"${_c_compiler}\" \"$@\"\n")
-    file(CHMOD "${_fake}" PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE)
-    file(WRITE "${WORK_DIR}/ignoring/scope_c/flags--C.txt" "${_c_flags}")
-    file(WRITE "${WORK_DIR}/ignoring/units.txt" "C|scope_c|${_fixture}/c/c_unit.c|${_fake}|-fsyntax-only\n")
+# 4. a compiler that says it ignored an option, and checks the unit all the same: a stand-in run by cmake -P, on every
+# host, that says what cl says of an option it ignores (D9002) and runs the real compiler (the first argument after --)
+if(NOT _plain_c OR NOT _c_flags_files)
+    list(APPEND _failures "a compiler that says it ignored an option: no C unit or flags file in the fixture as it is")
+else()
+    set(_saying "${WORK_DIR}/ignoring/says-ignored.cmake")
+    file(WRITE "${_saying}" [==[
+# A compiler that says it ignored an option, and runs the real one (the first argument after --).
+math(EXPR _last "${CMAKE_ARGC} - 1")
+set(_command "")
+set(_after FALSE)
+foreach(_i RANGE 0 ${_last})
+    set(_arg "${CMAKE_ARGV${_i}}")
+    if(_after)
+        list(APPEND _command "${_arg}")
+    elseif(_arg STREQUAL "--")
+        set(_after TRUE)
+    endif()
+endforeach()
+message(NOTICE "cl : Command line warning D9002 : ignoring unknown option '-fsyntax-only'")
+execute_process(COMMAND ${_command} RESULT_VARIABLE _rc OUTPUT_VARIABLE _out ERROR_VARIABLE _out)
+message(NOTICE "${_out}")
+if(NOT _rc EQUAL 0)
+    message(FATAL_ERROR "says-ignored: the compiler exit ${_rc}")
+endif()
+]==])
+    file(WRITE "${WORK_DIR}/ignoring/scope_c/flags--C.txt" "-P\n${_saying}\n--\n${_pc_real}\n${_c_flags}")
+    file(WRITE "${WORK_DIR}/ignoring/units.txt" "C|scope_c|${_pc_source}|${CMAKE_COMMAND}|${_pc_syntax}\n")
     execute_process(COMMAND "${CMAKE_COMMAND}" "-DQB_DEBUG_MACRO_UNITS=${WORK_DIR}/ignoring/units.txt"
                             "-DQB_DEBUG_MACRO_DIR=${WORK_DIR}/ignoring" "-DQB_DEBUG_MACRO_CONFIG="
                             -P "${QB_CMAKE_MODULE_DIR}/qbAbiLayout.cmake"
@@ -376,9 +392,9 @@ if(NOT _rc EQUAL 0)
     message(FATAL_ERROR "refuses-ndebug: the compiler exit ${_rc}")
 endif()
 ]==])
-    file(WRITE "${WORK_DIR}/ndebug/scope_c/flags--C.txt" "-P\n${_standin}\n--\n${_c_real}\n${_c_flags}"
+    file(WRITE "${WORK_DIR}/ndebug/scope_c/flags--C.txt" "-P\n${_standin}\n--\n${_pc_real}\n${_c_flags}"
                                                          "-DNDEBUG\n-DNDEBUG=1\n-D\nNDEBUG\n/DNDEBUG\n")
-    file(WRITE "${WORK_DIR}/ndebug/units.txt" "C|scope_c|${_c_source}|${CMAKE_COMMAND}|${_c_syntax}\n")
+    file(WRITE "${WORK_DIR}/ndebug/units.txt" "C|scope_c|${_pc_source}|${CMAKE_COMMAND}|${_pc_syntax}\n")
     execute_process(COMMAND "${CMAKE_COMMAND}" "-DQB_DEBUG_MACRO_UNITS=${WORK_DIR}/ndebug/units.txt"
                             "-DQB_DEBUG_MACRO_DIR=${WORK_DIR}/ndebug" "-DQB_DEBUG_MACRO_CONFIG="
                             -P "${QB_CMAKE_MODULE_DIR}/qbAbiLayout.cmake"

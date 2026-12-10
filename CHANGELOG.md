@@ -1415,10 +1415,11 @@ policy.
   as the build gives it (`-TP` for every C++ unit under `cl` and clang-cl, the explicit option for a source given
   another LANGUAGE than its extension's: under `cl` a `.c` given LANGUAGE CXX had been checked as C), and clang-cl is
   given its source after `--` (a path beginning `/U...` is no `/U` option). The scope test's fixture holds those
-  shapes and the check passes on its units, a compiler behind a launcher (`/usr/bin/env`) on POSIX hosts, and a
-  compiler that refuses any definition of `NDEBUG` -- a stand-in run by `cmake -P`, on every host -- holds that the
-  definitions are taken off; each of its configures gets what the build has, the compilers' argument, the toolchain
-  file, the sysroot, the generator's platform and toolset. Neither compiled before the fix.
+  shapes and the check passes on its units, a compiler behind a launcher (`cmake -E env`; not under the Microsoft
+  kind, which CMake reads from the driver's name), and two stand-ins run by `cmake -P`, on every host, Windows
+  included: a compiler that says it ignored an option is refused, and one that refuses any definition of `NDEBUG`
+  holds that the definitions are taken off; each of its configures gets what the build has, the compilers' argument,
+  the toolchain file, the sysroot, the generator's platform and toolset. Neither compiled before the fix.
 
 - **`tls_server_end_point()` hashes an RSA-PSS certificate with the digest of its signature, and gives no hash for a
   signature that has no digest (Huly QB-1283).** `qb::io::tcp::ssl::socket::tls_server_end_point()` -- the RFC 5929
