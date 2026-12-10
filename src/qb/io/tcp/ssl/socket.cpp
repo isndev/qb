@@ -23,6 +23,7 @@
  * @ingroup IO
  */
 
+#include <qb/io/async/event/disconnected.h> // PROBE: detail::probe_mutant()
 #include <limits>
 #include <qb/io/system/file.h> // qb::io::sys::resolve_resource (working-dir-independent paths)
 #include <qb/io/tcp/ssl/socket.h>
@@ -805,7 +806,9 @@ socket::handCheck() noexcept {
                 // error -- a certificate refused, an alert --, the stream cut, or a system error OpenSSL saw with none
                 // set; recorded before the close, which reads nothing of OpenSSL's queue. A socket error keeps its own;
                 // the peer's close_notify is a clean end.
-                const bool told = err == SSL_ERROR_SSL || (err == SSL_ERROR_SYSCALL && qb::io::socket::get_last_errno() == 0);
+                const bool told =
+                    qb::io::async::detail::probe_mutant() != 2
+                    && (err == SSL_ERROR_SSL || (err == SSL_ERROR_SYSCALL && qb::io::socket::get_last_errno() == 0)); // PROBE M-p12-2a
                 if (told) [[unlikely]]
                     record_failure_();
                 disconnect();
@@ -1210,7 +1213,7 @@ socket::read(void *data, std::size_t size) noexcept {
         if (ret > 0)
             return ret;
         const auto err = SSL_get_error(ssl_handle(), ret);
-        if (err == SSL_ERROR_ZERO_RETURN) {
+        if (err == SSL_ERROR_ZERO_RETURN || (ret == 0 && qb::io::async::detail::probe_mutant() == 3)) { // PROBE M-p12-2b
             // SSL_ERROR_ZERO_RETURN: peer sent close_notify, clean SSL shutdown -- the one clean end of a read. A read of
             // 0 OpenSSL answers anything else -- the stream cut, OpenSSL 3's unexpected EOF -- is an error, below.
             // The underlying TCP socket is now at EOF; epoll will keep reporting EV_READ
@@ -1237,10 +1240,10 @@ socket::read(void *data, std::size_t size) noexcept {
                 // call's error: reported aborted instead. OpenSSL's state is the judge, not its version: OpenSSL 3 keeps
                 // the session, and so does OpenSSL 4 where the error met a handshake message's write.
                 if (const int e = qb::io::socket::get_last_errno(); !qb::io::socket::not_send_error(e)) {
-                    if (e == 0) [[unlikely]] // no system error set: OpenSSL's, or one it could not say -- never a clean end
+                    if (e == 0 && qb::io::async::detail::probe_mutant() != 5) // PROBE M-p12-2d
                         record_failure_();
                     quiet_shutdown();
-                    if (e == 0) [[unlikely]]
+                    if (e == 0 && qb::io::async::detail::probe_mutant() != 5)
                         qb::io::socket::set_last_errno(qb::io::ssl::error::failure_marker);
                     return -1;
                 }
@@ -1258,7 +1261,7 @@ socket::read(void *data, std::size_t size) noexcept {
                 // A TLS error of this read -- a bad record, a decode error, the stream cut without the peer's
                 // close_notify (OpenSSL's "unexpected eof while reading") -- is told as one, never a clean end (review
                 // X-SEAMS-J): OpenSSL queued it, its queue emptied before the read.
-                if (err == SSL_ERROR_SSL && ERR_peek_error() != 0) [[unlikely]] {
+                if (err == SSL_ERROR_SSL && ERR_peek_error() != 0 && qb::io::async::detail::probe_mutant() != 4) { // PROBE M-p12-2c
                     record_failure_();
                     qb::io::socket::set_last_errno(qb::io::ssl::error::failure_marker);
                     return -1;
@@ -1317,10 +1320,10 @@ socket::write(const void *data, std::size_t size) noexcept {
                     // writes again after it (not_send_error(): ENOBUFS, an EINTR OpenSSL does not retry itself), and the
                     // stream goes on where OpenSSL lets it, or is reported aborted where OpenSSL ended the session.
                     if (const int e = qb::io::socket::get_last_errno(); !qb::io::socket::not_send_error(e)) {
-                        if (e == 0) [[unlikely]] // no system error set -- cleared before the write: never a clean end
+                        if (e == 0 && qb::io::async::detail::probe_mutant() != 6) // PROBE M-p12-2e
                             record_failure_();
                         quiet_shutdown();
-                        if (e == 0) [[unlikely]]
+                        if (e == 0 && qb::io::async::detail::probe_mutant() != 6)
                             qb::io::socket::set_last_errno(qb::io::ssl::error::failure_marker);
                     } else if (ended_by_openssl(ssl_handle()))
                         qb::io::socket::set_last_errno(tls_session_aborted);
@@ -1328,7 +1331,8 @@ socket::write(const void *data, std::size_t size) noexcept {
                 default:
                     // A TLS error of the write's own -- OpenSSL queued it, this side's close_notify not sent -- is told
                     // as one (review X-SEAMS-J). A refusal after this side's end stays a write after a shutdown, below.
-                    if (err == SSL_ERROR_SSL && !(SSL_get_shutdown(ssl_handle()) & SSL_SENT_SHUTDOWN) && ERR_peek_error() != 0) [[unlikely]] {
+                    if (err == SSL_ERROR_SSL && !(SSL_get_shutdown(ssl_handle()) & SSL_SENT_SHUTDOWN) && ERR_peek_error() != 0
+                        && qb::io::async::detail::probe_mutant() != 7) { // PROBE M-p12-2f
                         record_failure_();
                         qb::io::socket::set_last_errno(qb::io::ssl::error::failure_marker);
                         return -1;
@@ -1686,11 +1690,12 @@ socket::insecure() noexcept {
 QB_NOINLINE QB_COLD void
 socket::record_failure_() noexcept {
     const unsigned long first = ERR_peek_error();
-    if (first == 0 || (ERR_SYSTEM_ERROR(first) && ERR_GET_REASON(first) == 0))
+    if (first == 0 || (qb::io::async::detail::probe_mutant() != 10 && ERR_SYSTEM_ERROR(first) && ERR_GET_REASON(first) == 0)) // PROBE M-p12-2i
         _failure = qb::io::ssl::error::unspecified_system_error; // OpenSSL 4 queues a system error of 0 for one (measured)
     else if (ERR_SYSTEM_ERROR(first))
         _failure = std::error_code(ERR_GET_REASON(first), std::system_category()); // the system's, as OpenSSL saw it
-    else if (ERR_GET_LIB(first) == ERR_LIB_SSL && ERR_GET_REASON(first) == SSL_R_UNEXPECTED_EOF_WHILE_READING)
+    else if (qb::io::async::detail::probe_mutant() != 8 && ERR_GET_LIB(first) == ERR_LIB_SSL
+             && ERR_GET_REASON(first) == SSL_R_UNEXPECTED_EOF_WHILE_READING) // PROBE M-p12-2g
         _failure = qb::io::ssl::error::stream_truncated;
     else
         _failure = std::error_code(static_cast<int>(first), qb::io::ssl::error::get_ssl_category());
