@@ -11,15 +11,18 @@
 # that must come out exactly. Every record present in every mode that differs is a finding, whoever owns it; so is a
 # record of a project namespace that exists in some modes only -- a template specialization too, whether a mode
 # selects it or only those modes instantiate it (the safe side: the finding says the way out) --, and a member that
-# may be an enumeration and that no probe reaches. It is the completeness authority for record layouts;
-# scripts/check-abi-macro-split.py, the reader of qb's own headers' text (not the vendored ones), is the early warning.
+# may be an enumeration and that no probe reaches. It is the authority for the layouts the TU lays out, and its reach
+# is measured: the class templates laid out are counted against TEMPLATE_FLOOR, and a census of the headers' text
+# refuses one neither laid out nor listed (below); scripts/check-abi-macro-split.py, the reader of qb's own headers'
+# text (not the vendored ones), is the early warning.
 # A vtable is NOT compared: clang lays one out only for code generation, none under -fsyntax-only, and a virtual
 # function added to a class that already has a vtable moves no byte of its record -- the text reader's rule 5 guards it
 # in qb's own headers (the script's docstring says what it does not see).
 #
 #   qb_add_abi_layout_test(MODULE <module> NAME <name> TARGET <target> FLOOR <n>
 #                          [HEADERS <header>...] [INCLUDE_ROOT <dir> TREES <subdirectory>...] [EXCLUDE <regex>...]
-#                          [NAMESPACES <namespace>...] [LABELS <label>...] [SELF_TEST])
+#                          [NAMESPACES <namespace>...] [LABELS <label>...] [SELF_TEST]
+#                          [INSTANTIATIONS <header>] [NOT_LAID_OUT <file>] [TEMPLATE_FLOOR <n>])
 #
 # The entry is <module>-test-unit-<name>. The TU includes HEADERS (as `#include <header>`, in order), then every .h and
 # .hpp under INCLUDE_ROOT/<subdirectory> of each of TREES, sorted, less those an EXCLUDE regex matches in the path
@@ -30,12 +33,20 @@
 # entry fails, and so does a mode the headers do not compile in. A qbm module calls it for its own headers with its own
 # target and qb's namespaces, whose vendored records its headers reach too -- qb_add_abi_layout_test(MODULE qbm-http
 # NAME abi-layout-modes TARGET qbm-http INCLUDE_ROOT <its src> TREES qbm/http NAMESPACES qb nanolog ska uuids FLOOR
-# <n>) -- once qb is configured (this file is qb's source tree's, never installed). SELF_TEST registers
+# <n>) -- once qb is configured (this file is qb's source tree's, never installed). A class template has no layout until a
+# specialization of it is laid out: INSTANTIATIONS names a header, of the test tree, included after the tree's, that
+# lays out one specialization of each class template the headers define with stub arguments (qb's call:
+# tests/core/unit/build-contracts/abi-layout/instantiations.h); NOT_LAID_OUT a file of the templates it does not lay
+# out, one `name  reason` a line, against which the script's census by text of the tree's class templates refuses a
+# template neither laid out nor listed, a listed one laid out and a listed one no header defines; TEMPLATE_FLOOR the
+# number of class templates of the project's namespaces with a specialization laid out in every mode. A module's call
+# gives its own three. SELF_TEST registers
 # <module>-test-unit-<name>-refusals beside it: the script's --self-test, its refusals on planted cases (a missing
 # compiler, a mode that does not compile, a floor not met, an exclusion that excludes nothing, an enumeration no probe
-# reaches, a header entered by two spellings of its path, a compiler that dumps nothing, one blind to the macros, under
-# which the control must fail; the flags a target may carry, a -DNDEBUG and a warning made an error; on macOS two
-# architectures) with the same compiler and flags -- qb's call has it.
+# reaches, a probe that names another entity, the census and the template floor, a header entered by two spellings of
+# its path, a compiler that dumps nothing, one blind to the macros, under which the control must fail; the flags a
+# target may carry, a -DNDEBUG and a warning made an error; on macOS two architectures) with the same compiler and
+# flags -- qb's call has it.
 #
 # Where it cannot run, the entry is registered all the same and SKIPS, saying why: a compiler that is not clang (GCC,
 # MSVC), a compiler on the Microsoft ABI -- clang-cl, or clang++ on an MSVC target, by CMAKE_CXX_SIMULATE_ID: their
@@ -110,6 +121,7 @@ if(CMAKE_SCRIPT_MODE_FILE AND DEFINED QB_DEBUG_MACRO_UNITS)
         list(GET _dm_unit 2 _dm_source)
         list(GET _dm_unit 3 _dm_compiler) # where the unit's target is defined: its language enabled there
         list(GET _dm_unit 4 _dm_syntax)
+        separate_arguments(_dm_syntax UNIX_COMMAND "${_dm_syntax}") # `-Zs -TP --` for clang-cl
         set(_dm_flags_file "${QB_DEBUG_MACRO_DIR}/${_dm_target}/flags-${QB_DEBUG_MACRO_CONFIG}-${_dm_lang}.txt")
         _qb_dm_read_flags("${_dm_flags_file}" _dm_flags)
         if(NOT _dm_lang IN_LIST _dm_controlled)
@@ -127,13 +139,13 @@ if(CMAKE_SCRIPT_MODE_FILE AND DEFINED QB_DEBUG_MACRO_UNITS)
             file(WRITE "${QB_DEBUG_MACRO_DIR}/control/refuses.${_dm_ext}"
                  "#ifdef DEBUG\n#error planted: a unit that refuses DEBUG\n#endif\nint qb_debug_macro_control;\n")
             set(_dm_control "${QB_DEBUG_MACRO_DIR}/control")
-            _qb_dm_compile("${_dm_compiler}" ${_dm_syntax} "${_dm_flags}" "${_dm_control}/defines.${_dm_ext}" _dm_rc
+            _qb_dm_compile("${_dm_compiler}" "${_dm_syntax}" "${_dm_flags}" "${_dm_control}/defines.${_dm_ext}" _dm_rc
                            _dm_text)
             if(NOT _dm_rc EQUAL 0)
                 message(FATAL_ERROR "debug-macro build: the ${_dm_lang} control is not compiled with DEBUG=1 and "
                                     "NDEBUG undefined (exit ${_dm_rc}): the check cannot be trusted\n${_dm_text}")
             endif()
-            _qb_dm_compile("${_dm_compiler}" ${_dm_syntax} "${_dm_flags}" "${_dm_control}/refuses.${_dm_ext}" _dm_rc
+            _qb_dm_compile("${_dm_compiler}" "${_dm_syntax}" "${_dm_flags}" "${_dm_control}/refuses.${_dm_ext}" _dm_rc
                            _dm_text)
             if(_dm_rc EQUAL 0)
                 message(FATAL_ERROR "debug-macro build: the ${_dm_lang} unit planted to refuse DEBUG compiled: the "
@@ -142,7 +154,7 @@ if(CMAKE_SCRIPT_MODE_FILE AND DEFINED QB_DEBUG_MACRO_UNITS)
             message("debug-macro build: ${_dm_lang} control (${_dm_compiler} ${_dm_syntax}) -- DEBUG=1 reaches the "
                     "unit, NDEBUG does not, a unit that refuses DEBUG is refused")
         endif()
-        _qb_dm_compile("${_dm_compiler}" ${_dm_syntax} "${_dm_flags}" "${_dm_source}" _dm_rc _dm_text)
+        _qb_dm_compile("${_dm_compiler}" "${_dm_syntax}" "${_dm_flags}" "${_dm_source}" _dm_rc _dm_text)
         if(_dm_rc EQUAL 0)
             message("debug-macro build: ${_dm_target}: ${_dm_source} -- compiles with DEBUG=1")
         else()
@@ -162,7 +174,8 @@ if(CMAKE_SCRIPT_MODE_FILE AND DEFINED QB_DEBUG_MACRO_UNITS)
 endif()
 
 function(qb_add_abi_layout_test)
-    cmake_parse_arguments(PARSE_ARGV 0 AL "SELF_TEST" "MODULE;NAME;TARGET;FLOOR;INCLUDE_ROOT"
+    cmake_parse_arguments(PARSE_ARGV 0 AL "SELF_TEST"
+                          "MODULE;NAME;TARGET;FLOOR;INCLUDE_ROOT;INSTANTIATIONS;NOT_LAID_OUT;TEMPLATE_FLOOR"
                           "HEADERS;TREES;EXCLUDE;NAMESPACES;LABELS")
     if(DEFINED AL_UNPARSED_ARGUMENTS)
         qb_error_message("qb_add_abi_layout_test: arguments that follow no keyword: '${AL_UNPARSED_ARGUMENTS}'")
@@ -180,6 +193,17 @@ function(qb_add_abi_layout_test)
     endif()
     if(NOT AL_FLOOR MATCHES "^[1-9][0-9]*$")
         qb_error_message("qb_add_abi_layout_test: FLOOR must be a positive number, not '${AL_FLOOR}'")
+    endif()
+    if(DEFINED AL_TEMPLATE_FLOOR AND NOT AL_TEMPLATE_FLOOR MATCHES "^[1-9][0-9]*$")
+        qb_error_message("qb_add_abi_layout_test: TEMPLATE_FLOOR must be a positive number, not '${AL_TEMPLATE_FLOOR}'")
+    endif()
+    foreach(_al_file IN ITEMS INSTANTIATIONS NOT_LAID_OUT)
+        if(DEFINED AL_${_al_file} AND NOT EXISTS "${AL_${_al_file}}")
+            qb_error_message("qb_add_abi_layout_test: ${_al_file} '${AL_${_al_file}}' does not exist")
+        endif()
+    endforeach()
+    if(AL_NOT_LAID_OUT AND NOT AL_INCLUDE_ROOT)
+        qb_error_message("qb_add_abi_layout_test: NOT_LAID_OUT needs INCLUDE_ROOT: the census reads the tree's headers")
     endif()
     if(NOT TARGET ${AL_TARGET})
         qb_error_message("qb_add_abi_layout_test: no target '${AL_TARGET}'")
@@ -228,6 +252,15 @@ function(qb_add_abi_layout_test)
     set(_al_args --compiler "${CMAKE_CXX_COMPILER}" --flags-file "${_al_flags_file}" --floor ${AL_FLOOR})
     if(AL_INCLUDE_ROOT)
         list(APPEND _al_args --include-root "${AL_INCLUDE_ROOT}")
+    endif()
+    if(AL_INSTANTIATIONS)
+        list(APPEND _al_args --instantiations "${AL_INSTANTIATIONS}")
+    endif()
+    if(AL_NOT_LAID_OUT)
+        list(APPEND _al_args --not-laid-out "${AL_NOT_LAID_OUT}")
+    endif()
+    if(AL_TEMPLATE_FLOOR)
+        list(APPEND _al_args --template-floor ${AL_TEMPLATE_FLOOR})
     endif()
     foreach(_al_kind HEADERS:header TREES:tree EXCLUDE:exclude NAMESPACES:namespace)
         string(REPLACE ":" ";" _al_kind "${_al_kind}")
@@ -433,8 +466,11 @@ endfunction()
 # undefined must pass, one that refuses DEBUG must fail -- the units are compiled, with the macro --, and a compiler
 # that says it ignored an option (cl's D9002, a GNU driver's "unknown argument") fails a unit or a control. Every
 # compiler runs it; no code is generated. In script mode (cmake -P this file, QB_DEBUG_MACRO_UNITS defined), the
-# check itself. qb-core-test-unit-debug-macro-scope holds the scoping on a fixture: C enabled in a subdirectory, its
-# compiler of the Microsoft kind there (-Zs) and with no id (a stop).
+# check itself; clang-cl is given `-Zs --` (what follows `--` is a source: `/Users/...` is no option).
+# qb-core-test-unit-debug-macro-scope holds it on a fixture: C enabled in a subdirectory, its compiler of the other kind
+# than the C++ compiler's there and with no id (a stop); an object library's objects through an ALIAS, a generated
+# unit, a shared library's export symbol, a compiler given with an argument; an IMPORTED library's objects (a stop);
+# a path beyond ASCII; a compiler that refuses any definition of NDEBUG, which the check takes off.
 function(qb_add_debug_macro_build_test)
     cmake_parse_arguments(PARSE_ARGV 0 DM "" "MODULE;NAME;LIBRARIES_UNDER" "LABELS")
     if(DEFINED DM_UNPARSED_ARGUMENTS)
@@ -515,8 +551,42 @@ function(_qb_debug_macro_build_units _du_dir _du_root _du_test)
         set(_du_count 0)
         get_target_property(_du_binary_dir ${_du_target} BINARY_DIR)
         foreach(_du_source IN LISTS _du_sources)
+            # $<BUILD_INTERFACE:x> is x in the build tree; $<INSTALL_INTERFACE:x> is nothing there.
+            if(_du_source MATCHES "^\\$<BUILD_INTERFACE:(.*)>$")
+                set(_du_source "${CMAKE_MATCH_1}")
+            elseif(_du_source MATCHES "^\\$<INSTALL_INTERFACE:.*>$")
+                continue()
+            endif()
             if(_du_source MATCHES "^\\$<TARGET_OBJECTS:([^>]+)>$")
-                # Another library's objects: its units are that library's, checked as its own when it is under the root.
+                # Another library's objects: its units are that library's, checked as its own when it is under the root
+                # (an ALIAS is its target's). An IMPORTED library's objects are prebuilt: no unit of them can be checked.
+                set(_du_objects "${CMAKE_MATCH_1}")
+                set(_du_imported FALSE)
+                if(TARGET ${_du_objects})
+                    get_target_property(_du_aliased ${_du_objects} ALIASED_TARGET)
+                    if(_du_aliased)
+                        set(_du_objects "${_du_aliased}")
+                    endif()
+                    get_target_property(_du_imported ${_du_objects} IMPORTED)
+                else()
+                    # An IMPORTED library is seen in the directory that makes it and below it, and this call runs in
+                    # the top-level one: it is looked for where the target's directory sees it.
+                    set(_du_scope "${_du_source_dir}")
+                    while(NOT _du_imported AND NOT _du_scope STREQUAL "")
+                        get_directory_property(_du_imports DIRECTORY "${_du_scope}" IMPORTED_TARGETS)
+                        if(_du_objects IN_LIST _du_imports)
+                            set(_du_imported TRUE)
+                        endif()
+                        get_directory_property(_du_scope DIRECTORY "${_du_scope}" PARENT_DIRECTORY)
+                    endwhile()
+                endif()
+                if(_du_imported)
+                    string(CONCAT _du_message "${_du_test}: ${_du_target} takes the objects of ${_du_objects}, an "
+                                  "IMPORTED library: prebuilt objects have no unit this check can compile -- list "
+                                  "${_du_target} out of the root, or the units its objects are built from")
+                    qb_error_message("${_du_message}")
+                endif()
+                set(CMAKE_MATCH_1 "${_du_objects}")
                 if(NOT CMAKE_MATCH_1 IN_LIST _du_targets)
                     string(CONCAT _du_message "${_du_test}: ${_du_target} takes the objects of ${CMAKE_MATCH_1}, "
                                   "which is no library under ${_du_root}: its units would go unchecked")
@@ -546,19 +616,27 @@ function(_qb_debug_macro_build_units _du_dir _du_root _du_test)
             if(_du_header)
                 continue() # not compiled by the build either
             endif()
+            # The unit's language (its LANGUAGE property, computed from the extension when none is given), and the
+            # language its extension alone says: a unit whose two differ is compiled with its language's option.
             get_source_file_property(_du_lang "${_du_source}" DIRECTORY "${_du_source_dir}" LANGUAGE)
             get_filename_component(_du_ext "${_du_source}" LAST_EXT)
             string(REGEX REPLACE "^\\." "" _du_ext "${_du_ext}")
-            if(NOT _du_lang)
-                foreach(_du_candidate IN ITEMS C CXX)
-                    if(_du_candidate IN_LIST _du_languages)
-                        get_directory_property(_du_exts DIRECTORY "${_du_source_dir}"
-                                               DEFINITION CMAKE_${_du_candidate}_SOURCE_FILE_EXTENSIONS)
-                        if(_du_ext IN_LIST _du_exts)
-                            set(_du_lang ${_du_candidate})
-                        endif()
+            set(_du_ext_lang "")
+            foreach(_du_candidate IN ITEMS C CXX)
+                if(_du_candidate IN_LIST _du_languages)
+                    get_directory_property(_du_exts DIRECTORY "${_du_source_dir}"
+                                           DEFINITION CMAKE_${_du_candidate}_SOURCE_FILE_EXTENSIONS)
+                    if(_du_ext IN_LIST _du_exts)
+                        set(_du_ext_lang ${_du_candidate})
                     endif()
-                endforeach()
+                endif()
+            endforeach()
+            if(NOT _du_lang)
+                set(_du_lang "${_du_ext_lang}")
+            endif()
+            set(_du_explicit FALSE)
+            if(NOT _du_lang STREQUAL _du_ext_lang)
+                set(_du_explicit TRUE)
             endif()
             if(NOT _du_lang MATCHES "^(C|CXX)$")
                 set(_du_ignored "")
@@ -584,10 +662,24 @@ function(_qb_debug_macro_build_units _du_dir _du_root _du_test)
                               "options")
                 qb_error_message("${_du_message}")
             endif()
+            # The syntax check of the kind, then the unit's language as the build gives it -- cl's and clang-cl's
+            # compile rule passes -TP to every C++ unit; a source given a LANGUAGE gets the language's explicit option
+            # (`-x c++`, -TC) --, and for clang-cl `--`: what follows it is a source, never an option (`/Users/...`).
             if(_du_id STREQUAL "MSVC" OR _du_variant STREQUAL "MSVC")
                 set(_du_syntax -Zs)
             else()
                 set(_du_syntax -fsyntax-only)
+            endif()
+            get_directory_property(_du_explicit_option DIRECTORY "${_du_source_dir}"
+                                   DEFINITION CMAKE_${_du_lang}_COMPILE_OPTIONS_EXPLICIT_LANGUAGE)
+            if(_du_syntax STREQUAL "-Zs" AND _du_lang STREQUAL "CXX")
+                string(APPEND _du_syntax " -TP")
+            elseif(_du_explicit AND _du_explicit_option)
+                list(JOIN _du_explicit_option " " _du_explicit_option)
+                string(APPEND _du_syntax " ${_du_explicit_option}")
+            endif()
+            if(_du_variant STREQUAL "MSVC" AND NOT _du_id STREQUAL "MSVC")
+                string(APPEND _du_syntax " --")
             endif()
             string(APPEND _du_units "${_du_lang}|${_du_target}|${_du_source}|${_du_compiler}|${_du_syntax}\n")
             math(EXPR _du_count "${_du_count} + 1")

@@ -1,0 +1,2 @@
+// The source of a unit the build generates (gen_unit.cpp in the binary directory, copied from this file).
+int qb_debug_macro_scope_gen = 0;

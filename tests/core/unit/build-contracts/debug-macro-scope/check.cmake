@@ -3,20 +3,35 @@
 # enables C in a subdirectory alone, as qb configured on its own does (src/qb/ev), and writes each language's compiler
 # and kind as the directory that enables it has them (kind-<LANG>.txt): a unit's option follows from its kind, -Zs for
 # the Microsoft kind (cl, clang-cl), -fsyntax-only otherwise -- what this test asserts is the scoping, not one
-# compiler's answer (review A4-D MAJOR 1: under cl both units are cl's, -Zs). The fixture is configured three times:
+# compiler's answer (review A4-D MAJOR 1: under cl both units are cl's, -Zs). Every configure of the fixture gets what
+# this build has: each language's compiler with its argument (CMAKE_<LANG>_COMPILER_ARG1: `ccache clang++`), and when
+# set its toolchain file, sysroot, generator platform and toolset; a configure that fails prints its output. The
+# fixture is configured:
 # - as it is: each unit is listed with its own language's compiler and the option of its kind, the .c given LANGUAGE
-#   CXX as a C++ unit, the HEADER_FILE_ONLY part not at all;
+#   CXX as a C++ unit and the .cpp given LANGUAGE C as a C unit -- each with its language's option, as the build
+#   gives it --, the HEADER_FILE_ONLY part not at all; an OBJECT library's objects named through its ALIAS are
+#   that library's units, a header listed through $<BUILD_INTERFACE:..> no unit, a generated unit the one in the binary
+#   directory; and the check passes on those units (all but the generated one: the fixture is not built), a SHARED
+#   library's needing its export symbol (review A4-E MINOR 4);
 # - the subdirectory's C compiler given, in its scope alone, the OTHER kind than the C++ compiler's -- the Microsoft
 #   kind under GNU compilers, the GNU kind under cl --: the C unit gets that kind's option, the C++ unit its own. Read
 #   from the top-level directory, where no C variable is set, the C unit's would not follow the plant;
 # - the subdirectory's C compiler given no id: the configure stops, naming the unit;
+# - a library there given the objects of an IMPORTED object library: the configure stops, saying prebuilt objects
+#   cannot be checked;
+# - the C++ compiler given behind a launcher, `/usr/bin/env <compiler>` (POSIX): the check passes on its unit, the
+#   compiler's argument before its flags;
 # then the check itself (cmake -P qbAbiLayout.cmake) on the C unit with a compiler that says it ignored an option (cl's
 # D9002) while it checks the unit all the same: the check fails -- the control's macro passes, but "ignored" is no
-# syntax check one can trust (POSIX: the stand-in compiler is a shell script); and on a C unit and an include directory
-# whose paths hold characters beyond ASCII (a Windows profile, a macOS home): the check passes, its lists read whole.
+# syntax check one can trust (POSIX: the stand-in compiler is a shell script); on a C unit and an include directory
+# whose paths hold characters beyond ASCII (a Windows profile, a macOS home): the check passes, its lists read whole;
+# and on the C unit, its flags defining NDEBUG every way a flag can, through a compiler that refuses any definition of
+# NDEBUG (a stand-in run by cmake -P, every host): the check passes -- it takes the definitions off, which no compiler
+# whose -U after -D wins would show (review A4-E, P4M16).
 #
 #   cmake -DQB_CMAKE_MODULE_DIR=<qb>/cmake -DWORK_DIR=<scratch> -DGENERATOR=<this build's> [-DMAKE_PROGRAM=..]
-#         [-DC_COMPILER=..] [-DCXX_COMPILER=..] -P check.cmake
+#         [-DC_COMPILER=.. [-DC_COMPILER_ARG1=..]] [-DCXX_COMPILER=.. [-DCXX_COMPILER_ARG1=..]] [-DTOOLCHAIN_FILE=..]
+#         [-DSYSROOT=..] [-DPLATFORM=..] [-DTOOLSET=..] -P check.cmake
 
 cmake_minimum_required(VERSION 3.24)
 foreach(_required QB_CMAKE_MODULE_DIR WORK_DIR GENERATOR)
@@ -27,22 +42,88 @@ endforeach()
 set(_fixture "${CMAKE_CURRENT_LIST_DIR}/fixture")
 set(_failures "")
 
+# A language's compiler as this build has it, its argument split off (CMAKE_<LANG>_COMPILER_ARG1), as a list: what a
+# configure takes as CMAKE_<LANG>_COMPILER.
+foreach(_lang IN ITEMS C CXX)
+    set(_${_lang}_command "")
+    if(${_lang}_COMPILER)
+        set(_${_lang}_command "${${_lang}_COMPILER}")
+        if(NOT "${${_lang}_COMPILER_ARG1}" STREQUAL "")
+            separate_arguments(_arg1 NATIVE_COMMAND "${${_lang}_COMPILER_ARG1}")
+            list(APPEND _${_lang}_command ${_arg1})
+        endif()
+    endif()
+endforeach()
+
+# Configure the fixture with PLANT=<plant>, given what this build has; <cxx> replaces the C++ compiler when not empty.
+# The compilers go through an initial cache: a list is one -D argument nowhere else.
 function(_configure plant out_rc out_text)
     set(_build "${WORK_DIR}/${plant}")
-    set(_args -S "${_fixture}" -B "${_build}" --fresh -G "${GENERATOR}" "-DQB_CMAKE_MODULE_DIR=${QB_CMAKE_MODULE_DIR}"
-              "-DPLANT=${plant}")
+    set(_cxx "${_CXX_command}")
+    if(ARGC GREATER 3)
+        set(_cxx "${ARGV3}")
+    endif()
+    set(_init "")
+    foreach(_lang IN ITEMS C CXX)
+        if(_lang STREQUAL "CXX")
+            set(_command "${_cxx}")
+        else()
+            set(_command "${_C_command}")
+        endif()
+        if(_command)
+            string(APPEND _init "set(CMAKE_${_lang}_COMPILER [==[${_command}]==] CACHE STRING \"\")\n")
+        endif()
+    endforeach()
+    file(WRITE "${WORK_DIR}/${plant}-init.cmake" "${_init}")
+    set(_args -S "${_fixture}" -B "${_build}" --fresh -G "${GENERATOR}" -C "${WORK_DIR}/${plant}-init.cmake"
+              "-DQB_CMAKE_MODULE_DIR=${QB_CMAKE_MODULE_DIR}" "-DPLANT=${plant}")
     if(MAKE_PROGRAM)
         list(APPEND _args "-DCMAKE_MAKE_PROGRAM=${MAKE_PROGRAM}")
     endif()
-    if(C_COMPILER)
-        list(APPEND _args "-DCMAKE_C_COMPILER=${C_COMPILER}")
+    if(TOOLCHAIN_FILE)
+        list(APPEND _args "-DCMAKE_TOOLCHAIN_FILE=${TOOLCHAIN_FILE}")
     endif()
-    if(CXX_COMPILER)
-        list(APPEND _args "-DCMAKE_CXX_COMPILER=${CXX_COMPILER}")
+    if(SYSROOT)
+        list(APPEND _args "-DCMAKE_SYSROOT=${SYSROOT}")
+    endif()
+    if(PLATFORM)
+        list(APPEND _args -A "${PLATFORM}")
+    endif()
+    if(TOOLSET)
+        list(APPEND _args -T "${TOOLSET}")
     endif()
     execute_process(COMMAND "${CMAKE_COMMAND}" ${_args} RESULT_VARIABLE _rc OUTPUT_VARIABLE _out ERROR_VARIABLE _out)
     set(${out_rc} "${_rc}" PARENT_SCOPE)
     set(${out_text} "${_out}" PARENT_SCOPE)
+endfunction()
+
+# The check itself (cmake -P qbAbiLayout.cmake) on the units of <units> (lines of a units.txt) with the flags of the
+# configure <plant>, in its first configuration.
+function(_check plant units out_rc out_text)
+    file(GLOB _flags_files "${WORK_DIR}/${plant}/scope-test-unit-dm/*/flags-*.txt")
+    set(_config "")
+    if(_flags_files)
+        list(GET _flags_files 0 _first)
+        get_filename_component(_first "${_first}" NAME)
+        string(REGEX REPLACE "^flags-(.*)-(C|CXX)\\.txt$" "\\1" _config "${_first}")
+    endif()
+    list(JOIN units "\n" _units)
+    file(WRITE "${WORK_DIR}/${plant}-check/units.txt" "${_units}\n")
+    execute_process(COMMAND "${CMAKE_COMMAND}" "-DQB_DEBUG_MACRO_UNITS=${WORK_DIR}/${plant}-check/units.txt"
+                            "-DQB_DEBUG_MACRO_DIR=${WORK_DIR}/${plant}/scope-test-unit-dm"
+                            "-DQB_DEBUG_MACRO_CONFIG=${_config}" -P "${QB_CMAKE_MODULE_DIR}/qbAbiLayout.cmake"
+                    RESULT_VARIABLE _rc OUTPUT_VARIABLE _out ERROR_VARIABLE _out)
+    set(${out_rc} "${_rc}" PARENT_SCOPE)
+    set(${out_text} "${_out}" PARENT_SCOPE)
+endfunction()
+
+# The lines of a configure's units.txt, or none.
+function(_units plant out)
+    set(${out} "" PARENT_SCOPE)
+    if(EXISTS "${WORK_DIR}/${plant}/scope-test-unit-dm/units.txt")
+        file(STRINGS "${WORK_DIR}/${plant}/scope-test-unit-dm/units.txt" _lines ENCODING UTF-8)
+        set(${out} "${_lines}" PARENT_SCOPE)
+    endif()
 endfunction()
 
 function(_unit plant lang out_compiler out_syntax)
@@ -61,11 +142,14 @@ function(_unit plant lang out_compiler out_syntax)
             list(GET _fields 4 _syntax)
             set(${out_compiler} "${_compiler}" PARENT_SCOPE)
             set(${out_syntax} "${_syntax}" PARENT_SCOPE)
+            break() # the first: the language's own extension
         endif()
     endforeach()
 endfunction()
 
-# A language's compiler as the fixture's directory that enables it has it, and the option its kind takes.
+# A language's compiler as the fixture's directory that enables it has it, and the options its kind takes for a unit of
+# the language's own extension: -Zs for the Microsoft kind, -TP after it for C++ (cl's and clang-cl's compile rule), and
+# for clang-cl `--` last; -fsyntax-only otherwise.
 function(_kind plant lang out_compiler out_syntax)
     set(${out_compiler} "" PARENT_SCOPE)
     set(${out_syntax} "" PARENT_SCOPE)
@@ -78,7 +162,14 @@ function(_kind plant lang out_compiler out_syntax)
     endif()
     set(${out_compiler} "${CMAKE_MATCH_1}" PARENT_SCOPE)
     if(CMAKE_MATCH_2 STREQUAL "MSVC" OR CMAKE_MATCH_3 STREQUAL "MSVC")
-        set(${out_syntax} "-Zs" PARENT_SCOPE)
+        set(_syntax "-Zs")
+        if(lang STREQUAL "CXX")
+            string(APPEND _syntax " -TP")
+        endif()
+        if(NOT CMAKE_MATCH_2 STREQUAL "MSVC")
+            string(APPEND _syntax " --")
+        endif()
+        set(${out_syntax} "${_syntax}" PARENT_SCOPE)
     else()
         set(${out_syntax} "-fsyntax-only" PARENT_SCOPE)
     endif()
@@ -90,6 +181,9 @@ _unit(plain C _c_compiler _c_syntax)
 _unit(plain CXX _cxx_compiler _cxx_syntax)
 _kind(plain C _want_c_compiler _want_c_syntax)
 _kind(plain CXX _want_cxx_compiler _want_cxx_syntax)
+if(NOT _rc EQUAL 0)
+    message("debug-macro-scope: the fixture's configure, as it is, failed (exit ${_rc}):\n${_text}")
+endif()
 if(NOT _rc EQUAL 0 OR NOT _want_c_compiler OR NOT _c_compiler STREQUAL _want_c_compiler
    OR NOT _c_syntax STREQUAL _want_c_syntax OR NOT _cxx_compiler STREQUAL _want_cxx_compiler
    OR NOT _cxx_syntax STREQUAL _want_cxx_syntax)
@@ -99,15 +193,55 @@ if(NOT _rc EQUAL 0 OR NOT _want_c_compiler OR NOT _c_compiler STREQUAL _want_c_c
                           "'${_want_cxx_syntax}')")
 endif()
 message("debug-macro-scope: as it is -- C unit ${_c_compiler} ${_c_syntax}, C++ unit ${_cxx_compiler} ${_cxx_syntax}")
-file(STRINGS "${WORK_DIR}/plain/scope-test-unit-dm/units.txt" _plain_units ENCODING UTF-8)
-if(NOT _plain_units MATCHES "CXX\\|scope_cxx\\|[^|;]*/lang_cxx\\.c\\|" OR _plain_units MATCHES "parts\\.cpp")
-    list(APPEND _failures "as it is: the .c given LANGUAGE CXX is not a C++ unit, or the HEADER_FILE_ONLY part is a "
-                          "unit: ${_plain_units}")
+_units(plain _plain_units)
+if(NOT _plain_units MATCHES "CXX\\|scope_cxx\\|[^|;]*/lang_cxx\\.c\\|" OR _plain_units MATCHES "parts\\.cpp"
+   OR NOT _plain_units MATCHES "C\\|scope_c\\|[^|;]*/lang_c\\.cpp\\|")
+    list(APPEND _failures "as it is: the .c given LANGUAGE CXX is not a C++ unit, the .cpp given LANGUAGE C not a C "
+                          "unit, or the HEADER_FILE_ONLY part is a unit: ${_plain_units}")
 endif()
-message("debug-macro-scope: as it is -- a .c given LANGUAGE CXX checked as C++, a HEADER_FILE_ONLY part not checked")
+message("debug-macro-scope: as it is -- a .c given LANGUAGE CXX checked as C++ and a .cpp given LANGUAGE C as C, a "
+        "HEADER_FILE_ONLY part not checked")
+# The derivation's shapes: the objects through an ALIAS are scope_objs' unit (scope_agg has none, its header none), the
+# generated unit is the binary directory's, the SHARED library's unit is listed.
+if(_plain_units MATCHES "scope_agg|agg\\.h"
+   OR NOT _plain_units MATCHES "CXX\\|scope_objs\\|[^|;]*/objs_unit\\.cpp\\|"
+   OR NOT _plain_units MATCHES "CXX\\|scope_gen\\|[^|;]*/plain/gen_unit\\.cpp\\|"
+   OR NOT _plain_units MATCHES "CXX\\|scope_shared\\|[^|;]*/shared_unit\\.cpp\\|")
+    list(APPEND _failures "as it is: an OBJECT library's unit named through its ALIAS, the generated unit in the "
+                          "binary directory or the SHARED library's unit not listed as such: ${_plain_units}")
+endif()
+set(_checked "")
+foreach(_line IN LISTS _plain_units)
+    if(NOT _line MATCHES "gen_unit\\.cpp")
+        list(APPEND _checked "${_line}")
+    endif()
+endforeach()
+list(LENGTH _checked _checked_count)
+_check(plain "${_checked}" _rc _text)
+if(NOT _rc EQUAL 0 OR NOT _text MATCHES "OK -- ${_checked_count} unit\\(s\\)")
+    list(APPEND _failures "as it is: the check on the fixture's ${_checked_count} units exit ${_rc}:\n${_text}")
+endif()
+message("debug-macro-scope: as it is -- objects through an ALIAS, a generated unit, a SHARED library's export symbol; "
+        "the check on ${_checked_count} units exit ${_rc}")
+# The C unit as it is, and its flags -- the compiler's argument first, when it has one --, for the cases below.
+set(_plain_c "")
+set(_c_flags "")
+foreach(_line IN LISTS _plain_units)
+    if(NOT _plain_c AND _line MATCHES "^C\\|scope_c\\|([^|]*)\\|([^|]*)\\|(.*)$")
+        set(_plain_c "${_line}")
+        set(_c_source "${CMAKE_MATCH_1}")
+        set(_c_real "${CMAKE_MATCH_2}")
+        set(_c_syntax "${CMAKE_MATCH_3}")
+    endif()
+endforeach()
+file(GLOB _c_flags_files "${WORK_DIR}/plain/scope-test-unit-dm/scope_c/flags-*-C.txt")
+if(_c_flags_files)
+    list(GET _c_flags_files 0 _c_flags_file)
+    file(READ "${_c_flags_file}" _c_flags)
+endif()
 
 # 2. the subdirectory's C compiler of the other kind than the C++ compiler's
-if(_want_cxx_syntax STREQUAL "-Zs")
+if(_want_cxx_syntax MATCHES "^-Zs")
     set(_other gnu)
     set(_other_syntax "-fsyntax-only")
 else()
@@ -132,6 +266,42 @@ if(_rc EQUAL 0 OR NOT _text MATCHES "no C compiler id known where scope_c is def
 endif()
 message("debug-macro-scope: no C compiler id in the subdirectory -- configure exit ${_rc}")
 
+# 3b. the objects of an IMPORTED object library, made where the check is not derived
+_configure(imported _rc _text)
+string(REGEX REPLACE "[ \t\r\n]+" " " _flat "${_text}") # CMake wraps a message's lines
+if(_rc EQUAL 0 OR NOT _flat MATCHES "IMPORTED library: prebuilt objects have no unit this check can compile")
+    list(APPEND _failures "the objects of an IMPORTED library: configure exit ${_rc}, and not the refusal saying "
+                          "prebuilt objects cannot be checked:\n${_text}")
+endif()
+message("debug-macro-scope: the objects of an IMPORTED library -- configure exit ${_rc}")
+
+# 3c. the C++ compiler behind a launcher: the compiler's argument before the unit's flags
+if(CMAKE_HOST_WIN32 OR NOT EXISTS "/usr/bin/env" OR NOT _CXX_command OR _want_cxx_syntax MATCHES "^-Zs")
+    # (CMake reads a compiler's kind from its name: behind a launcher, clang-cl is taken for a GNU driver.)
+    message("debug-macro-scope: SKIPPED the launcher case (no /usr/bin/env on this host, no C++ compiler given, or "
+            "one of the Microsoft kind, which CMake reads from the driver's name)")
+else()
+    _configure(launcher _rc _text "/usr/bin/env;${_CXX_command}")
+    _units(launcher _launcher_units)
+    set(_launcher_cxx "")
+    foreach(_line IN LISTS _launcher_units)
+        if(_line MATCHES "^CXX\\|scope_cxx\\|")
+            list(APPEND _launcher_cxx "${_line}")
+        endif()
+    endforeach()
+    if(NOT _rc EQUAL 0 OR NOT _launcher_cxx MATCHES "^CXX\\|scope_cxx\\|[^|]*\\|/usr/bin/env\\|")
+        list(APPEND _failures "the C++ compiler behind a launcher: configure exit ${_rc}, units ${_launcher_cxx}:\n"
+                              "${_text}")
+    else()
+        list(LENGTH _launcher_cxx _launcher_count)
+        _check(launcher "${_launcher_cxx}" _rc _text)
+        if(NOT _rc EQUAL 0 OR NOT _text MATCHES "OK -- ${_launcher_count} unit\\(s\\)")
+            list(APPEND _failures "the C++ compiler behind a launcher: the check exit ${_rc}:\n${_text}")
+        endif()
+    endif()
+    message("debug-macro-scope: the C++ compiler behind a launcher -- the check exit ${_rc}")
+endif()
+
 # 4. a compiler that says it ignored an option, and checks the unit all the same
 _unit(plain C _c_compiler _c_syntax)
 if(CMAKE_HOST_WIN32)
@@ -142,7 +312,7 @@ elseif(_c_compiler)
     file(WRITE "${_fake}" "#!/bin/sh\necho \"cl : Command line warning D9002 : ignoring unknown option '-fsyntax-only'\" >&2\n"
                          "exec \"${_c_compiler}\" \"$@\"\n")
     file(CHMOD "${_fake}" PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE)
-    file(WRITE "${WORK_DIR}/ignoring/scope_c/flags--C.txt" "")
+    file(WRITE "${WORK_DIR}/ignoring/scope_c/flags--C.txt" "${_c_flags}")
     file(WRITE "${WORK_DIR}/ignoring/units.txt" "C|scope_c|${_fixture}/c/c_unit.c|${_fake}|-fsyntax-only\n")
     execute_process(COMMAND "${CMAKE_COMMAND}" "-DQB_DEBUG_MACRO_UNITS=${WORK_DIR}/ignoring/units.txt"
                             "-DQB_DEBUG_MACRO_DIR=${WORK_DIR}/ignoring" "-DQB_DEBUG_MACRO_CONFIG="
@@ -163,7 +333,7 @@ set(_accent "${WORK_DIR}/accent-${_e_acute}")
 if(_want_c_compiler)
     file(MAKE_DIRECTORY "${_accent}/scope_c" "${_accent}/inclus-${_u_umlaut}")
     configure_file("${_fixture}/c/c_unit.c" "${_accent}/unit${_e_acute}.c" COPYONLY)
-    file(WRITE "${_accent}/scope_c/flags--C.txt" "-I${_accent}/inclus-${_u_umlaut}\n")
+    file(WRITE "${_accent}/scope_c/flags--C.txt" "${_c_flags}-I${_accent}/inclus-${_u_umlaut}\n")
     file(WRITE "${_accent}/units.txt"
          "C|scope_c|${_accent}/unit${_e_acute}.c|${_want_c_compiler}|${_want_c_syntax}\n")
     execute_process(COMMAND "${CMAKE_COMMAND}" "-DQB_DEBUG_MACRO_UNITS=${_accent}/units.txt"
@@ -174,6 +344,49 @@ if(_want_c_compiler)
         list(APPEND _failures "paths beyond ASCII: the check exit ${_rc}:\n${_text}")
     endif()
     message("debug-macro-scope: paths beyond ASCII -- the check exit ${_rc}")
+endif()
+
+# 6. a compiler that refuses any definition of NDEBUG: the C unit's flags, NDEBUG defined every way a flag can after
+# them, through a stand-in run by cmake -P that refuses such a flag and runs the real compiler otherwise
+if(NOT _plain_c OR NOT _c_flags_files)
+    list(APPEND _failures "a compiler that refuses NDEBUG: no C unit or flags file in the fixture as it is")
+else()
+    set(_standin "${WORK_DIR}/ndebug/refuses-ndebug.cmake")
+    file(WRITE "${_standin}" [==[
+# A compiler that refuses any definition of NDEBUG, and runs the real one (the first argument after --) otherwise.
+math(EXPR _last "${CMAKE_ARGC} - 1")
+set(_command "")
+set(_after FALSE)
+set(_held "")
+foreach(_i RANGE 0 ${_last})
+    set(_arg "${CMAKE_ARGV${_i}}")
+    if(_after)
+        if(_arg MATCHES "^[-/]DNDEBUG(=.*)?$" OR (_held MATCHES "^[-/]D$" AND _arg MATCHES "^NDEBUG(=.*)?$"))
+            message(FATAL_ERROR "refuses-ndebug: NDEBUG defined: ${_held} ${_arg}")
+        endif()
+        set(_held "${_arg}")
+        list(APPEND _command "${_arg}")
+    elseif(_arg STREQUAL "--")
+        set(_after TRUE)
+    endif()
+endforeach()
+execute_process(COMMAND ${_command} RESULT_VARIABLE _rc OUTPUT_VARIABLE _out ERROR_VARIABLE _out)
+message("${_out}")
+if(NOT _rc EQUAL 0)
+    message(FATAL_ERROR "refuses-ndebug: the compiler exit ${_rc}")
+endif()
+]==])
+    file(WRITE "${WORK_DIR}/ndebug/scope_c/flags--C.txt" "-P\n${_standin}\n--\n${_c_real}\n${_c_flags}"
+                                                         "-DNDEBUG\n-DNDEBUG=1\n-D\nNDEBUG\n/DNDEBUG\n")
+    file(WRITE "${WORK_DIR}/ndebug/units.txt" "C|scope_c|${_c_source}|${CMAKE_COMMAND}|${_c_syntax}\n")
+    execute_process(COMMAND "${CMAKE_COMMAND}" "-DQB_DEBUG_MACRO_UNITS=${WORK_DIR}/ndebug/units.txt"
+                            "-DQB_DEBUG_MACRO_DIR=${WORK_DIR}/ndebug" "-DQB_DEBUG_MACRO_CONFIG="
+                            -P "${QB_CMAKE_MODULE_DIR}/qbAbiLayout.cmake"
+                    RESULT_VARIABLE _rc OUTPUT_VARIABLE _text ERROR_VARIABLE _text)
+    if(NOT _rc EQUAL 0 OR NOT _text MATCHES "OK -- 1 unit\\(s\\)")
+        list(APPEND _failures "a compiler that refuses NDEBUG: the check exit ${_rc}:\n${_text}")
+    endif()
+    message("debug-macro-scope: a compiler that refuses any definition of NDEBUG -- the check exit ${_rc}")
 endif()
 
 if(_failures)
