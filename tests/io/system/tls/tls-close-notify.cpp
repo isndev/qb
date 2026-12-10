@@ -5756,3 +5756,55 @@ TEST_F(TlsCloseNotify, TheResolversAnswerIsTypedAndTheOneArgumentFormIsUnchanged
     EXPECT_STREQ(qb::io::resolver_category().name(), "qb.resolver");
 #endif
 }
+
+// Review X-SEAMS-L, d1 (the pilot's L4): a BLOCKING connect whose handshake meets a socket error handCheck() keeps for a
+// step made again (ENOBUFS) makes no step again: its -1 is final, and it tells the error of the call that failed --
+// never the would-block handCheck() answers the io layer. The error is set again over the close, which FAILS on POSIX
+// once the peer has reset the connection (ENOTCONN): a POSIX row tells the two lines from their absence. The plant goes
+// through OpenSSL's info callback, on a context of the test's: at the handshake's start the peer resets, and the first
+// write fails ENOBUFS (the review's witness, renamed).
+namespace tls_close_notify_l4_test {
+
+struct blocking_plant {
+    qb::io::tcp::listener *listener = nullptr;
+    qb::io::tcp::socket    accepted;
+    bool                   planted = false;
+};
+inline blocking_plant *g_plant = nullptr;
+
+void
+plant_at_the_handshakes_start(const SSL *ssl, int where, int) {
+    if (!(where & SSL_CB_HANDSHAKE_START) || g_plant == nullptr || g_plant->planted)
+        return;
+    g_plant->planted = true;
+    if (g_plant->listener->accept(g_plant->accepted) == qb::io::SocketStatus::Done)
+        tls_close_notify_test::reset_connection(g_plant->accepted);
+    std::this_thread::sleep_for(50ms); // the reset arrives
+    tls_close_notify_test::inject_once::install(const_cast<SSL *>(ssl), true);
+    tls_close_notify_test::inject_once::fail_write = ENOBUFS;
+}
+
+} // namespace tls_close_notify_l4_test
+
+TEST_F(TlsCloseNotify, ABlockingConnectWhoseHandshakeMeetsAKeptErrorTellsThatError) {
+    namespace t  = tls_close_notify_l4_test;
+    auto context = qb::io::ssl::Context::client();
+    ASSERT_TRUE(context.ok()) << context.error();
+    SSL_CTX_set_info_callback(context.native(), t::plant_at_the_handshakes_start);
+    t::blocking_plant planted;
+    planted.listener = &listener;
+    t::g_plant       = &planted;
+    qb::io::tcp::ssl::socket client{context};
+    client.set_insecure();
+    qb::io::socket::set_last_errno(0);
+    const int ret   = client.connect(qb::io::endpoint{"127.0.0.1", port}, "localhost");
+    const int error = qb::io::socket::get_last_errno();
+    t::g_plant      = nullptr;
+    std::cout << "[ BLOCKING ] ENOBUFS in its handshake, the peer's reset before the close: " << ret << ", the thread's error "
+              << spelled(error) << ", " << recorded(client) << '\n';
+    ASSERT_TRUE(planted.planted) << "the case proves nothing: the info callback never ran";
+    EXPECT_EQ(ret, -1);
+    EXPECT_EQ(error, ENOBUFS) << "not the error of the call that failed: " << spelled(error);
+    client.close();
+    planted.accepted.close();
+}
