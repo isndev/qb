@@ -135,7 +135,8 @@ And anywhere in a scanned header, conditional or not:
      qualified, or a template-id -- and a second name with its group, a decoration (an
      attribute, an alignment, a call in capitals) before either name, where nothing says a
      function's head: no parameter of the group is written with a type's keyword or as
-     two names in a row, and no function's qualifier but `final` follows it (`struct
+     two names in a row (or is C's `...`), and no function's qualifier but `final`, nor an
+     attribute, follows it, nothing but what a class head holds standing behind it (`struct
      DEP_EXPORT(1) Box dep_final(int) {`, `... dep_final() {`, `... dep_attr(2) final {`,
      `struct DEP_EXPORT(1) ns::Box<int> dep_final(2) {`) -- a function so written is read
      as the function it is where its head's line says `// abi-lint: allow <reason>` --;
@@ -1466,11 +1467,19 @@ UNPLACED_TAIL = re.compile(
 # name not plain, as a function's, and the class's body as a function's body)
 DECORATION_RE = (r"(?:\[\[\]\]|\b(?:alignas|_Alignas|__attribute__|__attribute|__declspec|_declspec)\s*\(\)"
                  r"|\b[A-Z][A-Z0-9_]*\s*\(\))")
+# Behind the second name's group stands what a class head holds there and nothing else -- `final`, decorations, a base
+# clause --, to the head's end: `struct Foo dep_attr(8) *get(int) {` and `struct Foo make() const {` are functions'
+# heads, read as they were. The second name is a name of the source -- no marker flatten() wrote (`returns_declarator`:
+# `struct Foo (*get(int)) {`),
+# ASCII alone -- and no keyword that takes a group behind a function's list (`noexcept(true)`, `requires (N > 1)`: `inline
+# struct Foo RESET() noexcept(true) {}`, where RESET() reads as a call in capitals)
+NO_SECOND_NAME = r"(?:operator|noexcept|requires|throw|decltype|typeof|__typeof__|sizeof|alignof|_Alignof|__alignof__|alignas|_Alignas|explicit|static_assert|typeid)"
 DECORATED_TAIL = re.compile(
     r"(?P<before>(?:\s*%s)*)\s*"
     r"(?:(?<![\w>])::\s*)?\b(?!(?:alignas|_Alignas|__attribute__|__attribute|__declspec|_declspec)\b)[A-Za-z_]\w*\b(?:\s*<>)?"
     r"(?:\s*::\s*(?:template\s+)?(?!template\b)[A-Za-z_]\w*\b(?:\s*<>)?)*"
-    r"(?P<between>(?:\s*%s)*)\s*\b(?P<name>(?![A-Z][A-Z0-9_]*\s*\(|operator\b)[A-Za-z_]\w*)\s*\(\)" % (DECORATION_RE, DECORATION_RE))
+    r"(?P<between>(?:\s*%s)*)\s*\b(?P<name>(?![A-Z][A-Z0-9_]*\s*\(|%s\b)[A-Za-z_][A-Za-z0-9_]*\b)\s*\(\)"
+    r"(?:\s*(?:final\b|%s))*\s*(?::(?!:).*)?$" % (DECORATION_RE, DECORATION_RE, NO_SECOND_NAME, DECORATION_RE), re.S)
 # A parameter that no expression is: one written with a type's keyword before a name (`int n`, `const Peer &p`, `struct
 # Peer *p`), or two names in a row (`Peer p`, `std::size_t n`). `Peer *p`, `Tag`, `int`, `a, b`, `tag<1>` may be a
 # macro's arguments as well as a parameter list (`evidences_a_function()`).
@@ -1502,9 +1511,10 @@ def template_heads_off(text: str) -> str | None:
         t = t[end:].lstrip()
 
 
-# What follows a function's parameter list and no class head: a function's qualifier, `final` aside (`struct
-# DEP_EXPORT(1) Box dep_attr(2) final {` is a class's head: review 1284-20-E, m1)
-QUALIFIED_AS_A_FUNCTION = re.compile(r"\s*(?:const|volatile|noexcept|override|requires|try|throw)\b|\s*(?:&&?(?!&)|->)")
+# What follows a function's parameter list and no class head: a function's qualifier, or an attribute, which a class
+# head writes before its name, `final` aside (`struct DEP_EXPORT(1) Box dep_attr(2) final {` is a class's head: review
+# 1284-20-E, m1)
+QUALIFIED_AS_A_FUNCTION = re.compile(r"\s*(?:const|volatile|noexcept|override|requires|try|throw)\b|\s*(?:&&?(?!&)|->|\[\[)")
 
 
 def certain_parameter(part: str) -> bool:
@@ -1531,7 +1541,9 @@ def certain_parameter(part: str) -> bool:
 
 def certain_parameters(inner: str) -> bool:
     """Whether a group holds a parameter no expression is (`certain_parameter()`), its parts split at the commas of its
-    top level."""
+    top level, or ends with C's `...`."""
+    if inner.strip() == "..." or inner.rstrip().endswith(", ..."):
+        return True  # a C variadic list: `make(...)`, `make(int n, ...)`
     depth, start = 0, 0
     for k, ch in enumerate(inner + ","):
         if ch in "([{<":

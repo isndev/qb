@@ -605,11 +605,11 @@ policy.
   conditional), as a type defined in a function's body and an enumerator that shifts no value are. The control plants
   each shape this entry names beside the form it must still accept, and a form for each sentence of the script head's
   lists of what it misses and refuses (its costs in time are the growth shapes', not the control's), with `_DEBUG` and
-  `DEBUG` among the conditions: on this script 338 forms are refused and 218 accepted, none missed. Of the 167 single
-  replacements in the script that the passes of this round and its first review wrote, and that still apply, 149 turn
+  `DEBUG` among the conditions: on this script 338 forms are refused and 224 accepted, none missed. Of the 172 single
+  replacements in the script that the passes of this round and its first review wrote, and that still apply, 154 turn
   a form of it to MISSED, ten are held by the time of the growth shapes and one by a check of the template pass's own;
   seven change the reading of no declaration found among 152 870 (the forms and the fuzz's rows) nor in six trees.
-  Applied alone to the tree as patches, with the CMake files' own (184), each is held by the suite it names. Each of
+  Applied alone to the tree as patches, with the CMake files' own (189), each is held by the suite it names. Each of
   the fourteen the second review wrote turns a form to MISSED.
   qb's headers, and the three modules', are clean under it, each followed brace by brace.
 
