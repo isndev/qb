@@ -1260,9 +1260,17 @@ socket::shutdown(int how) const {
     // XNU shuts the receiving side first, and refuses SHUT_RDWR with ENOTCONN when it is shut already -- once the
     // peer's FIN has arrived, read or not -- without shutting the sending side: no FIN leaves, and a peer that waits
     // for one waits until the descriptor is closed (measured on macOS 26, Huly QB-1270). Linux and Windows send it.
-    // The sending side alone then; XNU's own call stays the call wherever it is taken.
-    if (how == SHUT_RDWR)
-        return ::shutdown(this->fd, SHUT_RDWR) == 0 ? 0 : ::shutdown(this->fd, SHUT_WR);
+    // The sending side alone then; XNU's own call stays the call wherever it is taken. A fallback that succeeds leaves
+    // the thread's error as it found it: the call it replaced is no error of this one (review X-SEAMS-K, m3).
+    if (how == SHUT_RDWR) {
+        const int before = errno;
+        if (::shutdown(this->fd, SHUT_RDWR) == 0)
+            return 0;
+        if (::shutdown(this->fd, SHUT_WR) != 0)
+            return -1;
+        errno = before;
+        return 0;
+    }
 #endif
     return ::shutdown(this->fd, how);
 }

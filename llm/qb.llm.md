@@ -351,7 +351,7 @@ auto h = co_await ctx.offload([](std::uint64_t x) { return x * 63641362238467930
   its coroutine form run `getaddrinfo` before the first `connect` syscall, then try the addresses in order,
   each within its share of the deadline (`tcp::connect_attempt_budget`); a TLS failure on an address that
   answered is final. For a name whose lookup may be slow, resolve on the pool and connect over the list —
-  `host` is the name TLS presents and verifies. _(tcp/connector.h:138-144, :1063; tcp/socket.cpp:109-116)_
+  `host` is the name TLS presents and verifies. _(tcp/connector.h:139-145, :1188; tcp/socket.cpp:109-116)_
 - **`qb::io::uri` retains scheme case, but default ports do not depend on it.** `hTtP://host/`
   and `HtTpS://host/` resolve to 80 and 443 when no port is written; a written port wins, and an
   unregistered scheme has no implicit port (`u_port() == 0`). _(uri.cpp:1140-1179; uri.h:599-609)_
@@ -371,12 +371,14 @@ auto s = co_await qb::io::async::tcp::connect<qb::io::transport::stcp>(std::move
   (`tcp::connect`, `connect_with_socket`, `starttls_connect`), `select`'s and `when_all` / `when_any`'s are
   neither copyable nor movable: each destructor deactivates, or reclaims through, a state a copy shared, so the
   copy destroyed first left the live awaiter never resuming (Huly QB-302). Await the prvalue, or name it once
-  (`auto op = tcp::connect(u); co_await op;`). _(tcp/connector.h:974; combinators.h:193; channel.h:1526)_
+  (`auto op = tcp::connect(u); co_await op;`). A connect that failed resumes EMPTY, every time; the named awaiter
+  says why (3.4): `op.error()` -- what TLS recorded for a handshake that failed, else the system's error of the attempt
+  that ended the run -- and `op.message()`, OpenSSL's reason. _(tcp/connector.h:1076; combinators.h:193; channel.h:1526)_
 - **A pending TLS handshake is watched in ONE direction (3.3).** The connectors arm what
   `ssl::socket::handshake_wants_write()` reports -- write when OpenSSL's output did not fit, read otherwise;
   a hand-driven handshake does the same, never both: a connected socket is always writable, so a write watch
   on a handshake that waits to read spins a level-triggered loop until the peer answers (Huly QB-301).
-  _(ssl/socket.h:708; tcp/connector.h:328)_
+  _(ssl/socket.h:735; tcp/connector.h:372)_
 - **A TLS read that must write first, a TLS write that waits for the peer: the io objects wait for what OpenSSL waits
   for (3.4, Huly QB-1270).** A handshake met mid-connection -- a renegotiation (a TLS 1.2 client answering its
   server's HelloRequest, a server answering a client's ClientHello its context allows), a client certificate asked for
@@ -401,7 +403,7 @@ auto s = co_await qb::io::async::tcp::connect<qb::io::transport::stcp>(std::move
   readability: the peer, waiting for that message, sent nothing more and the connection stalled until a timeout (an
   `ENOBUFS` there ended it); a write waiting for the peer kept writability watched and the loop dispatched it on every
   pass. A TLS 1.3 KeyUpdate the peer requests is answered by the next `write()`, never by a read.
-  _(ssl/socket.h:732-735, :746-749, :762-765; ssl/socket.cpp:1274-1285, :1310-1314, :791-802, :903-910; io.h:4220-4221, :2806-2813, :3045-3069, :3402-3403, :4266-4269, :2873-2877, :3264-3265, :3281-3287)_
+  _(ssl/socket.h:759-762, :773-776, :789-792; ssl/socket.cpp:1272-1283, :1308-1312, :792-803, :896-903; io.h:4263-4264, :2806-2813, :3045-3069, :3402-3403, :4309-4312, :2873-2877, :3264-3265, :3281-3287)_
 
 ### What a parked coroutine waits on — `dump()` (3.3)
 
@@ -1012,8 +1014,8 @@ Introspection: `has_active_coroutines()`, `active_coroutine_count()`, `has_coro_
   fail-closed (`ok()`/`error()`). Hand it to `ssl::socket{ctx}` / `ssl::listener{ctx}` (or `connect()`
   auto-creates a secure client one). The auto/Context client verifies the chain + hostname; `set_insecure()`
   (before connect) disables MITM protection. Raw `create_client_context`/`create_server_context` (caller-owned,
-  free with `SSL_CTX_free`) stay as an advanced escape hatch. _(ssl/context.h:157; ssl/socket.h:519-553, :85, :97)_
-  `socket::set_insecure()` is declared at `ssl/socket.h:1177`.
+  free with `SSL_CTX_free`) stay as an advanced escape hatch. _(ssl/context.h:157; ssl/socket.h:546-580, :85, :97)_
+  `socket::set_insecure()` is declared at `ssl/socket.h:1196`.
   A certificate file is a CHAIN -- the leaf, then the intermediates a peer needs: since 3.3 every loader
   (`Context::server` / `identity`, `create_server_context`, `configure_client_certificate`) presents all it
   holds (Huly QB-611). _(ssl/context.cpp:463)_
@@ -1051,7 +1053,7 @@ Introspection: `has_active_coroutines()`, `active_coroutine_count()`, `has_coro_
   before it loses the disconnection, and so does a `start()` from inside `on(event::disconnected&&)` (debug
   assertions). A standalone client that needs the teardown done when it returns calls the protected
   `disconnect_now()`; `reset_for_reconnect()` clears both buffers and the protocols before the next transport is
-  installed; `start()` arms writing at once when `out()` already holds data. _(io.h:3231-3271, :2827-2833, :3890-3897, :4499-4504)_
+  installed; `start()` arms writing at once when `out()` already holds data. _(io.h:3231-3271, :2827-2833, :3933-3940, :4542-4547)_
 - **`clear_protocols()` from the read loop's dispatch** (a protocol's `onMessage()`, the handler it hands the message
   to, anything they call) detaches every protocol at once — `protocol()` is the `NoProtocol` sentinel, a protocol
   switched in afterwards is the active one — and destroys them once that dispatch has returned, not under the
@@ -1071,7 +1073,7 @@ Introspection: `has_active_coroutines()`, `active_coroutine_count()`, `has_coro_
   dispatch refused during the ending (the destructor ran the loop itself) is asked again once it is over.
   _(protocol.h:547-566, :485-491, :509-515; io.h:3164-3166, :1127-1129; buffered_io.h:92-94)_
   `reset_for_reconnect()`
-  stays out of handlers: it empties `in()` under the dispatch. _(io.h:3144-3146, :4238, :4490-4491; protocol.h:427-463)_
+  stays out of handlers: it empties `in()` under the dispatch. _(io.h:3144-3146, :4281, :4533-4534; protocol.h:427-463)_
 - **A standalone io's `dispose()` ends its transport** (Huly QB-1060, QB-1270): once the watcher is stopped, after
   `on(event::disconnected&&)` — which still sees it as the connection left it — and before `on(event::dispose&&)`.
   When the peer's EOF or a socket error ended the connection it is closed (`disconnect()` if any, then `close()`):
@@ -1085,7 +1087,7 @@ Introspection: `has_active_coroutines()`, `active_coroutine_count()`, `has_coro_
   socket. Closing the
   transport again in `on(event::dispose&&)` is harmless. Install the next connection's transport once `dispose()` has
   returned. In 3.3 the half-closed descriptor stayed in the object: a peer that kept writing blocked for ever.
-  _(io.h:4384, :4430-4435; teardown.h:339-384, :201-207)_
+  _(io.h:4427, :4473-4478; teardown.h:342-387, :204-210)_
 - **A socket the loop is closing after its peer is that thread's** (Huly QB-1270): a blocking `async::run()` returns
   when the last one is gone — up to `linger()` later against a silent peer, at once when the peer closes or
   `linger()` is zero; an engine never waits (its cores stop, the sockets close with them). The bound runs on the
@@ -1095,18 +1097,30 @@ Introspection: `has_active_coroutines()`, `active_coroutine_count()`, `has_coro_
   the refused connection: its error is returned). A TLS socket detaches its `SSL` object from the
   descriptor it gives away: a `write()` on the transport afterwards fails. To let a peer that is STILL SENDING read
   your last bytes, a session calls `close_after_deliver()` (time-bounded only); `disconnect()` is the abort.
-  _(lingering_close.h:56, :65; lingering_close.cpp:46, :58; socket.cpp:1186-1193)_
-- **A TLS failure is told in `event::disconnected`, never a clean end** (3.4, Huly QB-1284): a handshake that failed
-  (a certificate refused, an alert), a fatal alert the peer sent, a record refused, an `SSL_ERROR_SYSCALL` with no
-  system error set -- `error_code` OpenSSL's first queued error in `qb::io::ssl::error::get_ssl_category()` (else
-  `unspecified_system_error`), its reason in `message` ("certificate verify failed: self-signed certificate") -- and a
-  stream ended WITHOUT the peer's `close_notify`: `qb::io::ssl::error::stream_truncated`, "unexpected eof while
-  reading". 3.3 told each reason 0, no error. The peer's `close_notify` (`SSL_ERROR_ZERO_RETURN`) is the one clean end;
-  a reset tells its errno. qb-io tells, the protocol decides: tolerate a truncation where your framing says the message
-  is whole (a length you read), refuse it for a close-delimited one (RFC 9112 9.8); an `SSL_OP_IGNORE_UNEXPECTED_EOF`
-  set on your context makes it the clean end you asked for. Told where a call's own error is told -- never for a
-  lingering `close_after_deliver()` or an end a reason made. Names: Boost.Asio's (`boost::asio::ssl::error`).
-  _(ssl/error.h, the enum `stream_errors`; teardown.h, `disconnected_of`; ssl/socket.h, `tls_failure`)_
+  _(lingering_close.h:56, :65; lingering_close.cpp:46, :58; socket.cpp:1178-1185)_
+- **A TLS failure is told in `event::disconnected`, never a clean end** (3.4, Huly QB-1284), with the error of the call
+  that failed -- never a teardown call's: a handshake that failed (a certificate refused, an alert), a fatal alert the
+  peer sent, a record refused, an `SSL_ERROR_SYSCALL` with no system error set -- `error_code` OpenSSL's first queued
+  error in `qb::io::ssl::openssl_category()` (else `unspecified_system_error`), its reason in `message` ("certificate
+  verify failed: self-signed certificate") --; a stream ended WITHOUT the peer's `close_notify`:
+  `qb::io::ssl::error::stream_truncated`, "unexpected eof while reading"; a handshake the peer ended properly before it
+  completed (its `close_notify`, or its FIN under `SSL_OP_IGNORE_UNEXPECTED_EOF`): `handshake_not_completed`; a
+  handshake, read or write OpenSSL suspended for a callback qb never resumes: `unexpected_result`. A reset tells
+  ECONNRESET, inside the handshake too. 3.3 told each reason 0, no error, or a teardown's ENOTCONN. The peer's
+  `close_notify` (`SSL_ERROR_ZERO_RETURN`) is the one clean end of an established stream. `qb::io::ssl::error` is a
+  SCOPED enumeration: compare `event.error_code == qb::io::ssl::error::stream_truncated`, never `event.reason` with it.
+  A server sees it first: plain HTTP on its TLS port ("qb.ssl" "http request"), a health check that connects and sends a
+  FIN, a client gone without `close_notify` (`stream_truncated`) -- nothing to recover, the peer left. An alert's text
+  differs by OpenSSL version: compare the code. qb-io tells, the protocol decides: tolerate a truncation where your
+  framing says the message is whole (a length you read), refuse it for a close-delimited one (RFC 9112 9.8); an
+  `SSL_OP_IGNORE_UNEXPECTED_EOF` set on your context makes it the clean end you asked for. Told where a call's own error
+  is told -- never for a lingering `close_after_deliver()` or an end a reason made. A transport of your own over the TLS
+  socket forwards `tls_failure()` and `tls_failure_message()`, or is told `std::errc::protocol_error` (generic). After a
+  TLS failure `system_error()` answers the marker `qb::io::ssl::failure_marker`: read the event's `error_code`. A
+  connect that fails hands its callback a socket never open that carries the record, the thread's error the connect's
+  own; `co_await tcp::connect()` resumes empty, its awaiter's `error()` / `message()` saying why. Names: Boost.Asio's
+  (`boost::asio::ssl::error`), `handshake_not_completed` qb's. _(ssl/error.h, the enum `error`; teardown.h,
+  `disconnected_of`; ssl/socket.h, `tls_failure`; tcp/connector.h, `deliver_failed`)_
 - **A TLS connection this side ends sends `close_notify` before the FIN and never waits for the peer's** (3.4,
   Huly QB-1270): one alert, one write on a non-blocking socket, on every own-ended close whose output was written --
   a standalone object's `dispose()` (before the descriptor goes to the loop), a session's `disconnect()`, its
@@ -1133,7 +1147,7 @@ Introspection: `has_active_coroutines()`, `active_coroutine_count()`, `has_coro_
   session without it; a session saved with `get_session()` resumes after either side closed (it did not once its
   connection was closed, through 3.3). Kernel TLS: never enabled by qb; with it the loop would not read the
   descriptor raw -- close at once (`set_linger(qb::duration::zero())`).
-  _(teardown.h:220-223, :365-370, :273-277, :241-246; io.h:2740, :4386; ssl/socket.cpp:1127-1161, :1164-1168)_
+  _(teardown.h:223-226, :368-373, :276-280, :244-249; io.h:2740, :4429; ssl/socket.cpp:1119-1153, :1156-1160)_
 - **A server's session that ends its own connection (`disconnect()`, a framing error) is released at once and closed
   after its peer too** (Huly QB-1270): disposed at the next dispatch, its watcher stopped (a disposed session somebody still holds — `server.session(id)`
   — is no longer dispatched on every pass), and, when everything it had queued was written, its descriptor given to
@@ -1141,10 +1155,10 @@ Introspection: `has_active_coroutines()`, `active_coroutine_count()`, `has_coro_
   closes with the session and what was queued is dropped (resources win over delivery; `close_after_deliver()` is the
   path that waits); so does a session a size guard ended, one that lingered, one with `linger()` zero. The server's
   `disconnected(id)` override finds a handed-over session's transport closed: read the peer in `on(event::disconnected&&)`.
-  _(io.h:4406-4425)_
+  _(io.h:4449-4468)_
 - **A server's session closes after its peer** (Huly QB-1089): once its `close_after_deliver()` output is
-  delivered and `event::eos` reported, it shuts its sending side down (`begin_linger()`, io.h:2731-2755, from :4121),
-  then reads and drops what the peer still sends (`linger_read()`, io.h:2768-2778, from :4280-4284) until the peer
+  delivered and `event::eos` reported, it shuts its sending side down (`begin_linger()`, io.h:2731-2755, from :4164),
+  then reads and drops what the peer still sends (`linger_read()`, io.h:2768-2778, from :4323-4327) until the peer
   closes, the socket fails, or `linger()` elapses (2 s; `set_linger(qb::duration)`, zero closes at once); only then
   does `dispose()` run. A session whose read cap is 0 drains nothing: its linger ends at the peer's next octet. Closing at once reset a peer still sending — its send failed, and on Windows the reset
   dropped the answer it had not read. `lingering()` says a session is closing (never open work); `disconnect()`
@@ -1165,7 +1179,7 @@ Introspection: `has_active_coroutines()`, `active_coroutine_count()`, `has_coro_
   application's is retained up to the read cap. `async::io` and `async::input`, stream transports only: the calls do
   not compile on a datagram transport. A server is an `input<>` whose read accepts: suspended, it accepts nothing
   and the connections wait in the listen backlog. `stop()` is another thing -- it stops the watcher whole.
-  _(io.h:3334-3339, :3351-3358, :3977-3982, :4203-4214, :2995-3028, :2941-2955, :3279-3280, :4400-4403, :2901-2903)_
+  _(io.h:3334-3339, :3351-3358, :4020-4025, :4246-4257, :2995-3028, :2941-2955, :3279-3280, :4443-4446, :2901-2903)_
 - **An optional I/O handler the detection cannot see is never called — silently.** `disconnected`, `eos`,
   `pending_read`, `dispose`, ... are dispatched under `if constexpr (qb::has_on<D, Evt>)`: it probes an RVALUE, so
   take `on(Evt&&)` or `on(Evt const&)`, never `on(Evt&)`; and it is access-checked inside the `has_method_on` struct,
@@ -1174,7 +1188,7 @@ Introspection: `has_active_coroutines()`, `active_coroutine_count()`, `has_coro_
 - **A teardown hook that throws is contained, and the teardown still completes.** `dispose()` runs
   `on(event::disconnected&&)` and `on(event::dispose&&)` through `detail::run_teardown_hook`: the exception is logged
   (WARN, with `what()`), then the watcher is stopped or the session handed back to its server. Throwing from them
-  signals nothing; an acceptor without its own `on(event::disconnected&&)` logs a CRIT line (Huly QB-256). _(teardown.h:61)_
+  signals nothing; an acceptor without its own `on(event::disconnected&&)` logs a CRIT line (Huly QB-256). _(teardown.h:64)_
 - **A handler that throws never terminates the process: a connection ends with `disconnect_reason::handler_error`
   (`-4`), an object that serves many peers drops what the throw concerned and goes on (Huly QB-1283).** The frame
   that calls the handler contains what it throws (`detail::run_session_handler`, `detail::end_on_handler_exception`)
@@ -1200,7 +1214,7 @@ Introspection: `has_active_coroutines()`, `active_coroutine_count()`, `has_coro_
   stream), and the peer's next data stops it (`STOP_SENDING`). A server's `on(Session&)` hook that throws ends that
   session and `registerSession()` returns `nullptr`. A protocol you write: declare its `onMessage()`
   without `noexcept`, or a throw in it still terminates. A JSON handler's exception is no longer reported as a protocol
-  error. _(teardown.h:124-138, :168-181; io.h:1644-1657, :90-94, :318-338; protocol/accept.h:103-110;
+  error. _(teardown.h:127-141, :171-184; io.h:1644-1657, :90-94, :318-338; protocol/accept.h:103-110;
   event/disconnected.h:51-56; quic/endpoint.h:138-207; quic/io_handler.h:669-851)_
 - **Server bind is exclusive on Windows.** `socket::pserve` sets `SO_EXCLUSIVEADDRUSE` on Windows (`#ifdef _WIN32`)
   so an in-use bind fails fast with `WSAEADDRINUSE` and no other process can hijack/shadow the port; POSIX keeps

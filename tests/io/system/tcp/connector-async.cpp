@@ -38,8 +38,16 @@
 
 #include <atomic>
 #include <chrono>
+#include <filesystem>
+#include <iostream>
 #include <string>
+#include <system_error>
 #include <thread>
+#include <type_traits>
+#include <vector>
+#if !defined(_WIN32)
+#include <unistd.h>
+#endif
 
 #include <gtest/gtest.h>
 #include <qb/io/async.h>
@@ -417,3 +425,107 @@ TEST_F(ConnectorAsyncTest, AcceptTransportAcceptsClientAndClosesListener) {
     static_cast<qb::io::transport::accept &>(server).close();
     EXPECT_FALSE(server.transport().is_open()) << "accept transport close() must shut the listening socket";
 }
+
+// ─────────── a connect that fails tells its own error (review X-SEAMS-K, m2; the pilot's decision 3) ───────────
+
+namespace {
+
+/// What a plain connect's completion read: the thread's error before anything else, and whether the socket is open.
+struct Told {
+    bool called = false;
+    bool open   = true;
+    int  error  = -1;
+};
+
+auto
+complete_into(Told &told) {
+    return [&told](qb::io::tcp::socket &&socket) {
+        told.error  = qb::io::socket::get_last_errno();
+        told.called = true;
+        told.open   = socket.is_open();
+    };
+}
+
+std::string
+spelled(int error) {
+    return std::to_string(error) + " (" + std::error_code(error, std::system_category()).message() + ")";
+}
+
+// The awaiter is still neither copied nor moved (Huly QB-302): its two new members change nothing of that.
+static_assert(!std::is_copy_constructible_v<qb::io::async::tcp::connect_awaiter<qb::io::tcp::socket>>
+              && !std::is_move_constructible_v<qb::io::async::tcp::connect_awaiter<qb::io::tcp::socket>>);
+
+} // namespace
+
+// A connect that is refused hands its callback the refusal as the thread's error -- the connect's own, never what the
+// connector's teardown or a deferred delivery left (the pilot's decision 3). No deadline: on Windows a refusal can take
+// two seconds to come, and a deadline would answer first.
+TEST_F(ConnectorAsyncTest, ARefusedConnectTellsItsCallbackTheRefusal) {
+    const auto port = reserve_free_tcp_port();
+    ASSERT_NE(port, 0);
+    Told told;
+    async::tcp::connect<qb::io::tcp::socket>(uri{"tcp://127.0.0.1:" + std::to_string(port)}, complete_into(told));
+    ASSERT_TRUE(pump_until([&] { return told.called; }, 10s)) << "the refused connect never completed";
+    std::cout << "[ CONNECT  ] refused: the thread's error " << spelled(told.error) << '\n';
+    EXPECT_FALSE(told.open);
+    EXPECT_EQ(told.error, ECONNREFUSED) << spelled(told.error);
+}
+
+// The coroutine form: a refused connect resumes the `co_await` with an EMPTY optional, as documented, and the awaiter
+// tells why -- `error()`, the system's refusal, `message()` empty (no TLS reason). Unnamed, the form compiles and is
+// empty on failure as before.
+TEST_F(ConnectorAsyncTest, ARefusedConnectIsToldByItsAwaiter) {
+    const qb::io::test::coroutine_scope_cleanup cleanup;
+    const auto                                  port = reserve_free_tcp_port();
+    ASSERT_NE(port, 0);
+    for (const bool named : {true, false}) {
+        SCOPED_TRACE(named ? "a named awaiter" : "unnamed");
+        bool            done = false, engaged = true;
+        std::error_code error;
+        std::string     message = "untouched";
+        async::coro_scheduler().spawn([&]() -> async::task<void> {
+            const uri remote{"tcp://127.0.0.1:" + std::to_string(port)};
+            if (named) {
+                auto op     = async::tcp::connect(remote);
+                auto socket = co_await op;
+                engaged     = socket.has_value();
+                error       = op.error();
+                message     = op.message();
+            } else {
+                auto socket = co_await async::tcp::connect(remote);
+                engaged     = socket.has_value();
+            }
+            done = true;
+        });
+        ASSERT_TRUE(pump_until([&] { return done; }, 10s)) << "the awaited connect never resumed";
+        EXPECT_FALSE(engaged) << "a refused connect resumed with a socket";
+        if (named) {
+            EXPECT_EQ(error, std::error_code(ECONNREFUSED, std::system_category())) << error.message();
+            EXPECT_TRUE(message.empty()) << message;
+        }
+    }
+}
+
+#if !defined(_WIN32)
+// Over several addresses, the error told is that of the attempt that ended the run: the last address's, when every
+// address failed -- an AF_UNIX path nobody listens on (ENOENT) and a refused TCP port (ECONNREFUSED), in both orders.
+TEST_F(ConnectorAsyncTest, AConnectOverSeveralAddressesIsToldTheErrorOfTheAttemptThatEndedIt) {
+    const auto port = reserve_free_tcp_port();
+    ASSERT_NE(port, 0);
+    const std::string nobody = "/tmp/qb-cas-" + std::to_string(::getpid()) + ".sock";
+    std::error_code   ignored;
+    std::filesystem::remove(nobody, ignored);
+    const qb::io::endpoint refused{"127.0.0.1", port};
+    const qb::io::endpoint unix_path = qb::io::endpoint().as_un(nobody.c_str());
+    for (const bool refused_last : {true, false}) {
+        SCOPED_TRACE(refused_last ? "the AF_UNIX path, then the refused port" : "the refused port, then the AF_UNIX path");
+        Told told;
+        async::tcp::connect<qb::io::tcp::socket>(refused_last ? std::vector{unix_path, refused} : std::vector{refused, unix_path},
+                                                 std::string{}, complete_into(told));
+        ASSERT_TRUE(pump_until([&] { return told.called; }, 10s)) << "the connect never completed";
+        std::cout << "[ CONNECT  ] " << (refused_last ? "path, refused: " : "refused, path: ") << spelled(told.error) << '\n';
+        EXPECT_FALSE(told.open);
+        EXPECT_EQ(told.error, refused_last ? ECONNREFUSED : ENOENT) << spelled(told.error);
+    }
+}
+#endif

@@ -40,7 +40,7 @@ qb adds owners for the resources it introduces. The key invariant for every one 
 <!-- src: src/qb/io/system/file.h:78-79 (copy deleted), :85 (move ctor), :91 (move assign), :99 (~file) -->
 <!-- src: src/qb/io/system/sys__socket.h:884,892,906,912 (copy deleted / move kept), :927 (~socket) -->
 <!-- src: src/qb/io/tcp/socket.h:99 (copy deleted), :104 (move ctor), :110 (move assign) -->
-<!-- src: src/qb/io/tcp/ssl/socket.h:363 (_ssl_handle unique_ptr); src/qb/io/tcp/ssl/listener.h:45 (listener _ctx is a value-semantic qb::io::ssl::Context, NOT a unique_ptr) -->
+<!-- src: src/qb/io/tcp/ssl/socket.h:365 (_ssl_handle unique_ptr); src/qb/io/tcp/ssl/listener.h:45 (listener _ctx is a value-semantic qb::io::ssl::Context, NOT a unique_ptr) -->
 
 ### The actor destruction guarantee
 
@@ -196,12 +196,12 @@ client.transport().set_insecure();
 
 Two further facts shape correct TLS lifetime management:
 
-- **TLS is secure by default.** When qb-io builds the client `SSL_CTX` itself, it loads the system trust store, enables `SSL_VERIFY_PEER`, and verifies the server certificate against the hostname or IP. `set_insecure()` must be called *before* `connect()`/`n_connect()` to opt out, and disables MITM protection. `init(SSL*)` adopts the handle; on a fresh socket, later client setup still applies peer mode and hostname verification. qb passes a null callback while changing the mode; the statement that an installed callback is retained is an inference from OpenSSL's `SSL_set_verify` contract. (`src/qb/io/tcp/ssl/socket.cpp:676-691,750-768,1014-1018,598-601`)
-- **A TLS session you extract is yours to free.** A `qb::io::ssl::Session` obtained from `socket::get_session()` must be released with `qb::io::ssl::free_session()` when no longer needed. (`src/qb/io/tcp/ssl/socket.h:1084-1085`)
+- **TLS is secure by default.** When qb-io builds the client `SSL_CTX` itself, it loads the system trust store, enables `SSL_VERIFY_PEER`, and verifies the server certificate against the hostname or IP. `set_insecure()` must be called *before* `connect()`/`n_connect()` to opt out, and disables MITM protection. `init(SSL*)` adopts the handle; on a fresh socket, later client setup still applies peer mode and hostname verification. qb passes a null callback while changing the mode; the statement that an installed callback is retained is an inference from OpenSSL's `SSL_set_verify` contract. (`src/qb/io/tcp/ssl/socket.cpp:678-692,751-769,1006-1010,599-602`)
+- **A TLS session you extract is yours to free.** A `qb::io::ssl::Session` obtained from `socket::get_session()` must be released with `qb::io::ssl::free_session()` when no longer needed. (`src/qb/io/tcp/ssl/socket.h:1103-1104`)
 
 ### `qb::io::use<>` ties transport lifetime to the actor
 
-When an actor inherits from a `qb::io::use<>` base (for example `qb::io::use<MyClient>::tcp::client<>`), the networking transport — which owns the socket — is a subobject of that base. Its lifetime is therefore the actor's lifetime: when the actor is destroyed, the base subobject is destroyed, the transport's socket destructor runs, and the descriptor is closed. You do not manage the socket directly. `disconnect()` aborts pending I/O and schedules disposal; it does not flush an application-level goodbye. For a drain, request `close_after_deliver()`, keep the actor and loop alive until delivery completes, then terminate. A peer acknowledgement, when the protocol requires one, is a separate handshake. (`src/qb/io/async.h:77`, `src/qb/io/async/io.h:1578-1579,3684-3726,4090-4121`)
+When an actor inherits from a `qb::io::use<>` base (for example `qb::io::use<MyClient>::tcp::client<>`), the networking transport — which owns the socket — is a subobject of that base. Its lifetime is therefore the actor's lifetime: when the actor is destroyed, the base subobject is destroyed, the transport's socket destructor runs, and the descriptor is closed. You do not manage the socket directly. `disconnect()` aborts pending I/O and schedules disposal; it does not flush an application-level goodbye. For a drain, request `close_after_deliver()`, keep the actor and loop alive until delivery completes, then terminate. A peer acknowledgement, when the protocol requires one, is a separate handshake. (`src/qb/io/async.h:77`, `src/qb/io/async/io.h:1578-1579,3684-3769,4133-4164`)
 
 See [Networking with qb-io](../3_qb_io/README.md) for the transport hierarchy.
 

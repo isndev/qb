@@ -345,9 +345,11 @@ void free_session(Session &session);
 bool enable_post_handshake_auth_server(SSL_CTX *ctx);
 
 } // namespace qb::io::ssl
+namespace qb::io::async::tcp {
+template <typename Socket_, typename Func_, typename Negotiator_>
+class connector; // hands a failed connect's record over: `socket::carry_failure_()`
+} // namespace qb::io::async::tcp
 namespace qb::io::tcp::ssl {
-
-// class listener;
 
 /*!
  * @class socket
@@ -363,6 +365,8 @@ class QB_API socket : public tcp::socket {
     std::unique_ptr<SSL, void (*)(SSL *)> _ssl_handle;             /**< Unique pointer managing the OpenSSL `SSL` object. */
     bool                                  _connected;              /**< Flag indicating if the SSL handshake has successfully completed. */
     bool                                  _stream_cut = false;     /**< `mark_cut()`: this session's stream ends without a `close_notify`. */
+    std::uint8_t                          _failure_kind  = 0;         /**< `tls_failure()`'s category, a `failure_kind`: 0, none recorded. */
+    int                                   _failure_value = 0;         /**< `tls_failure()`'s value. */
     std::string                           _pending_sni_hostname;   /**< Desired SNI hostname to apply to the next/client SSL handle. */
     std::vector<std::string>              _pending_alpn_protocols; /**< Desired ALPN offers to apply before handshake starts. */
     std::unique_ptr<SSL_SESSION, void (*)(SSL_SESSION *)> _pending_session{
@@ -373,10 +377,10 @@ class QB_API socket : public tcp::socket {
     bool _read_wants_write           = false; /**< `read_wants_write()`: the read that answered -1 must write first. */
     bool _write_wants_read           = false; /**< `write_wants_read()`: the write that answered 0 waits for the peer. */
     bool _handshake_retry            = false; /**< handCheck() kept a socket error: `handshake_wants_write()`. */
-    std::error_code _failure;                 /**< `tls_failure()`: what ended the stream, when TLS did. */
-    std::string     _failure_message;         /**< `tls_failure_message()`: OpenSSL's reason for it. */
     bool _verify_peer = true; /**< Secure-by-default: verify the server certificate chain + hostname on the auto-created client context. Cleared
                                  by set_insecure(). */
+    /// `tls_failure_message()`'s detail: the verification's result, an `SSL_get_error()` answer.
+    std::int16_t _failure_detail = 0;
     qb::io::ssl::Context
         _ctx; /**< Optional value-semantic context to mint the client SSL from; empty => auto-create a secure client context. */
 
@@ -486,13 +490,36 @@ class QB_API socket : public tcp::socket {
      */
     bool end_session_(session_end how) noexcept;
 
+    /// What `tls_failure()` holds: three integers, no string (review X-SEAMS-K, d3), in the record's own fields.
+    enum failure_kind : std::uint8_t { failure_none, failure_system, failure_stream, failure_openssl };
+
     /**
-     * @brief Records what the call that met `SSL_get_error()`'s answer ended the stream with (`tls_failure()`): OpenSSL's
-     *        first error of the call -- its queue is emptied before each --, a truncation for its "unexpected eof while
-     *        reading", or, nothing queued, a system error it saw with none set. Cold: failure paths alone.
+     * @brief Records what the call that met `SSL_get_error()`'s `answer` ended the stream with (`tls_failure()`): for
+     *        `SSL_ERROR_SSL` and `SSL_ERROR_SYSCALL`, OpenSSL's first error of the call -- its queue is emptied before
+     *        each --, a truncation for its "unexpected eof while reading", or, nothing queued, a system error it saw
+     *        with none set; for the peer's proper end inside the handshake, `handshake_not_completed`; for any other
+     *        answer, `unexpected_result`. Cold: failure paths alone.
      * @private
      */
-    void record_failure_() noexcept;
+    void record_failure_(int answer) noexcept;
+
+    /**
+     * @brief A handshake that did not complete: what failed it recorded or kept -- the error of the call that failed,
+     *        read before the close and set again after it (review X-SEAMS-K, m3) --, the socket disconnected. Cold.
+     * @return -1.
+     * @private
+     */
+    int handshake_failed_(int answer) noexcept;
+
+    /// The record of `from`, a socket whose connect failed, taken by the socket a connector hands back (never open).
+    void
+    carry_failure_(socket const &from) noexcept {
+        _failure_kind   = from._failure_kind;
+        _failure_value  = from._failure_value;
+        _failure_detail = from._failure_detail;
+    }
+    template <typename Socket_, typename Func_, typename Negotiator_>
+    friend class qb::io::async::tcp::connector;
 
 public:
     /** @brief Indicates that this socket implementation is secure */
@@ -1007,33 +1034,25 @@ public:
     std::string get_last_ssl_error_string() const noexcept;
 
     /**
-     * @brief What ended this connection's TLS stream, when TLS did (Huly QB-1284, review X-SEAMS-J): a handshake that
-     *        failed -- a certificate refused, an alert --, a TLS error after it, or the stream cut without the peer's
-     *        `close_notify` (`qb::io::ssl::error::stream_truncated`). Empty for a clean end and for a socket error,
+     * @brief What ended this connection's TLS stream, when TLS did (Huly QB-1284, reviews X-SEAMS-J and K): a handshake
+     *        that did not complete -- a certificate refused, an alert, the peer's end before it completed --, a TLS error
+     *        after it, the stream cut without the peer's `close_notify` (`qb::io::ssl::error::stream_truncated`), or a
+     *        call OpenSSL suspended for a callback qb does not resume. Empty for a clean end and for a socket error,
      *        which the socket's own error tells.
      * @details Recorded by the call that met it -- `read()`, `write()`, a handshake step --, which then leaves the
-     *          thread's last socket error at `qb::io::ssl::error::failure_marker`, never 0 nor a would-block: an io
-     *          object tells it in `event::disconnected` where it tells a call's own error. The value is OpenSSL's
-     *          packed error code in `qb::io::ssl::error::get_ssl_category()`, or a `stream_errors` value. Cleared when
-     *          another connection begins on this socket.
+     *          thread's last socket error at `qb::io::ssl::failure_marker`, never 0 nor a would-block: an io object tells
+     *          it in `event::disconnected` where it tells a call's own error, and the async connector hands it over in
+     *          the never-open socket of a failed connect. The value is OpenSSL's packed error code in
+     *          `qb::io::ssl::openssl_category()`, a `qb::io::ssl::error`, or a system error OpenSSL queued with none set.
+     *          Kept after the end -- after `close()` -- and carried by a move, the moved-from socket answering it still;
+     *          cleared when another connection begins on this socket.
      */
-    [[nodiscard]] std::error_code const &
-    tls_failure() const noexcept {
-        return _failure;
-    }
+    [[nodiscard]] std::error_code tls_failure() const noexcept;
 
-    /// OpenSSL's reason for `tls_failure()` ("certificate verify failed: self-signed certificate"); empty when none.
-    [[nodiscard]] std::string const &
-    tls_failure_message() const noexcept {
-        return _failure_message;
-    }
-
-    /// Whether `system_error`, the error an io object kept as a call's own, is this socket's marker for a failure it
-    /// recorded (`qb::io::ssl::error::failure_marker`): what `event::disconnected` then tells is `tls_failure()`.
-    [[nodiscard]] bool
-    tells_failure(int system_error) const noexcept {
-        return system_error == qb::io::ssl::error::failure_marker && static_cast<bool>(_failure);
-    }
+    /// OpenSSL's reason for `tls_failure()` ("certificate verify failed: self-signed certificate"), or qb's words for a
+    /// `qb::io::ssl::error`; empty when none, and when it cannot be built (an allocation that fails). Built when asked
+    /// from the record: the socket keeps no string.
+    [[nodiscard]] std::string tls_failure_message() const noexcept;
 
     /**
      * @brief Disable SSL/TLS session resumption for this specific connection (client-side).

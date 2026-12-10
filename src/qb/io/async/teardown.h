@@ -24,12 +24,15 @@
 
 #include <concepts>
 #include <exception>
+#include <string>
+#include <system_error>
 #include <type_traits>
 #include <utility>
 #include <qb/io.h>                          /* QB_LOG_WARN */
 #include <qb/io/async/event/disconnected.h> /* event::disconnect_reason */
 #include <qb/io/async/lingering_close.h>    /* detail::close_after_peer, detail::default_linger */
 #include <qb/io/system/sys__socket.h>       /* qb::io::invalid_socket, QB_SD_SEND, ::shutdown */
+#include <qb/io/tcp/ssl/error.h>            /* qb::io::ssl::failure_marker: no OpenSSL */
 #include <qb/system/time.h>                 /* qb::duration */
 #include <qb/utility/branch_hints.h>        /* QB_NOINLINE, QB_COLD */
 #include <qb/utility/type_traits.h>         /* qb::has_disconnect */
@@ -384,27 +387,50 @@ end_transport(Transport &transport, bool ended_by_peer, [[maybe_unused]] bool co
 }
 
 /**
+ * @brief The event of an end whose call left the TLS marker (`ssl::failure_marker`): the transport's record --
+ *        `tls_failure()` and OpenSSL's reason, `tls_failure_message()` -- where it gives one; else
+ *        `std::errc::protocol_error` in `std::generic_category()`, a protocol error by name on every platform -- a
+ *        transport of the application's own that wraps the TLS socket and forwards neither member, a system's EPROTO
+ *        (review X-SEAMS-K, d4). Never throws: a message that cannot be built leaves the event with its `error_code`
+ *        and an empty `message`, and the end is told all the same (d7). Out of line: failure paths alone.
+ */
+template <typename Transport>
+QB_NOINLINE QB_COLD auto
+failure_told([[maybe_unused]] Transport const &transport, int reason) noexcept -> event::disconnected {
+    event::disconnected told{reason, std::make_error_code(std::errc::protocol_error)};
+    if constexpr (requires {
+                      { transport.tls_failure() } -> std::convertible_to<std::error_code>;
+                      { transport.tls_failure_message() } -> std::convertible_to<std::string>;
+                  }) {
+        try {
+            if (std::error_code const failure = transport.tls_failure()) {
+                told.error_code = failure;
+                told.message    = transport.tls_failure_message();
+            }
+        } catch (...) {
+            // the record's text could not be built: the end is told with its code alone
+        }
+    }
+    return told;
+}
+
+/**
  * @brief The event that tells a connection's end: its reason, and the error of the call that ended it -- the system's,
- *        or, over TLS, what TLS recorded (Huly QB-1284, review X-SEAMS-J).
- * @details A TLS transport that recorded a failure -- a handshake that failed, a TLS error, a stream cut without the
- *          peer's `close_notify` (`ssl::error::stream_truncated`) -- left the thread's error at its marker in the call
- *          that met it (`ssl::error::failure_marker`), and the io object kept that as the call's own error where it
+ *        or, over TLS, what TLS recorded (Huly QB-1284, reviews X-SEAMS-J and K).
+ * @details A TLS transport that recorded a failure -- a handshake that did not complete, a TLS error, a stream cut
+ *          without the peer's `close_notify` (`ssl::error::stream_truncated`) -- left the thread's error at its marker in
+ *          the call that met it (`ssl::failure_marker`), and the io object kept that as the call's own error where it
  *          keeps one: a read that failed with no reason and its protocol ok, a write the socket refused. There, and
- *          only there (`tells_failure()`), the event carries the transport's `error_code` and OpenSSL's reason in
- *          `message`: never for a lingering close or an end a reason made, which tell no call's error. Any other
- *          transport, and any other error: `with_error()`, as before -- no reason and no error, the peer's clean end.
+ *          only there, the event carries the transport's `error_code` and OpenSSL's reason in `message`
+ *          (`failure_told()`): never for a lingering close or an end a reason made, which tell no call's error. A
+ *          transport tells its record through two members, `tls_failure()` and `tls_failure_message()`. Any other
+ *          error: `with_error()`, as before -- no reason and no error, the peer's clean end.
  */
 template <typename Transport>
 [[nodiscard]] event::disconnected
 disconnected_of([[maybe_unused]] Transport const &transport, int reason, int system_error) {
-    if constexpr (requires {
-                      { transport.tells_failure(system_error) } -> std::same_as<bool>;
-                      { transport.tls_failure() } -> std::convertible_to<std::error_code>;
-                      { transport.tls_failure_message() } -> std::convertible_to<std::string>;
-                  }) {
-        if (transport.tells_failure(system_error)) [[unlikely]]
-            return {reason, transport.tls_failure(), transport.tls_failure_message()};
-    }
+    if (system_error == qb::io::ssl::failure_marker) [[unlikely]]
+        return failure_told(transport, reason);
     return event::disconnected::with_error(reason, system_error);
 }
 

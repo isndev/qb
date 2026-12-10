@@ -287,17 +287,17 @@ registry, or as a member — never relocate them.
   watcher and notifies `server().disconnected(id())`, otherwise it stops the
   watcher, ends the transport and fires `on(event::dispose)`.
 - A standalone object's `dispose()` **ends its transport** once the watcher is
-  stopped (`src/qb/io/async/io.h:4430-4435`), after `on(event::disconnected)`
+  stopped (`src/qb/io/async/io.h:4473-4478`), after `on(event::disconnected)`
   — which still sees it as the connection left it — and before
   `on(event::dispose)`, the one hook that may free the object
-  (`src/qb/io/async/teardown.h:339-384`). Who ended the connection is read
-  before the hooks run (`src/qb/io/async/io.h:4384`): no reason of the
+  (`src/qb/io/async/teardown.h:342-387`). Who ended the connection is read
+  before the hooks run (`src/qb/io/async/io.h:4427`): no reason of the
   object's and a protocol still ok mean the peer's EOF or a socket error did,
   and the transport is closed — `disconnect()` when it has one, then
   `close()` — so a client whose peer hung up keeps no CLOSE_WAIT socket.
   When the object ended it (`disconnect()`, a framing error, the end of
   `close_after_deliver()`), the descriptor **leaves the object for its
-  thread's loop** (`src/qb/io/async/teardown.h:339-384`): the loop
+  thread's loop** (`src/qb/io/async/teardown.h:342-387`): the loop
   shuts the sending side down — the peer reads EOF once everything queued
   has left, and nothing is reset — reads and drops what the peer still
   sends, and closes on the first of the peer's EOF, a socket error,
@@ -309,9 +309,9 @@ registry, or as a member — never relocate them.
   `transport().is_open()` is false in `on(event::dispose)`, which reads no
   peer from it — so the object is destroyed or connected again at once; a
   TLS socket detaches its `SSL` object from the descriptor it gives away
-  (`src/qb/io/tcp/ssl/socket.cpp:1186-1193`). A size guard of the io
+  (`src/qb/io/tcp/ssl/socket.cpp:1178-1185`). A size guard of the io
   (`message_too_large`, `buffer_overflow`) and a `linger()` of zero close at
-  once (`src/qb/io/async/teardown.h:201-207`); a listening socket has no
+  once (`src/qb/io/async/teardown.h:204-210`); a listening socket has no
   sending side, so an acceptor keeps its socket and its port, and a
   datagram object keeps its socket. In 3.3 the half-closed descriptor
   stayed in the object until its destruction or its next transport: a peer
@@ -339,29 +339,29 @@ registry, or as a member — never relocate them.
   before the FIN, never waiting for the peer's (Huly QB-1270). A peer that
   reads the FIN without it cannot tell a stream its sender ended from one
   something cut, and OpenSSL 3 reports an unexpected EOF. The io object
-  decides (`src/qb/io/async/teardown.h:220-223`): the alert when it
+  decides (`src/qb/io/async/teardown.h:223-226`): the alert when it
   ended the connection and wrote everything it had queued — before the
   descriptor goes to the loop
-  (`src/qb/io/async/teardown.h:365-370`), before the half-close of
+  (`src/qb/io/async/teardown.h:368-373`), before the half-close of
   a lingering `close_after_deliver()`
-  (`src/qb/io/async/teardown.h:273-277`), or from the socket's
+  (`src/qb/io/async/teardown.h:276-280`), or from the socket's
   `disconnect()` when a session, or a stream with nothing left to write,
   closes with its destructor; none
   when output is still queued, which is dropped — that stream is cut,
   whoever ended the connection; a peer that ended the TLS session with its
   own `close_notify` and finds nothing dropped is answered with this side's,
   and nothing is written after a reset
-  (`src/qb/io/async/teardown.h:241-246`). What is queued is
+  (`src/qb/io/async/teardown.h:244-249`). What is queued is
   read before `on(event::disconnected&&)` runs and again after it
-  (`src/qb/io/async/io.h:4386`), and the stream is judged
+  (`src/qb/io/async/io.h:4429`), and the stream is judged
   before it: a hook that empties the queue, or closes the transport itself,
   does not make a cut stream whole. One write on a non-blocking
   socket, never retried: a socket that cannot take it is closed without it.
   OpenSSL is told the session ended on every close, so a saved session
-  resumes (`src/qb/io/tcp/ssl/socket.cpp:1127-1161`).
+  resumes (`src/qb/io/tcp/ssl/socket.cpp:1119-1153`).
 - A **server session** is released by its server whoever ended the
   connection, its watcher stopped first
-  (`src/qb/io/async/io.h:4406-4425`): a disposed session somebody
+  (`src/qb/io/async/io.h:4449-4468`): a disposed session somebody
   still holds — `server.session(id)` is a `shared_ptr` — was dispatched on
   every loop pass until it was let go. One that ended its own connection
   (`disconnect()`, a framing error) with everything it had queued written
@@ -377,24 +377,24 @@ registry, or as a member — never relocate them.
 - A session a server accepted **closes after its peer** when its
   `close_after_deliver()` has delivered everything (Huly QB-1089): after
   `event::eos` the write path begins a lingering close
-  (`src/qb/io/async/io.h:4121`) instead of disposing — the sending side is shut
+  (`src/qb/io/async/io.h:4164`) instead of disposing — the sending side is shut
   down, the input is reset and only reads are watched
   (`src/qb/io/async/io.h:2731-2755`); every later dispatch that reads or
-  writes nothing drops what arrived (`src/qb/io/async/io.h:4280-4284`,
+  writes nothing drops what arrived (`src/qb/io/async/io.h:4323-4327`,
   `:2768-2778`) until the peer's EOF, a socket error or the bound —
   `linger()`, 2 s by default, `set_linger()` — ends it at the error label,
   which disposes as for any graceful close. A session whose read cap is 0
   can drain nothing: its linger ends at the first octet that arrives. The bound's timer only flags the
   expiry and feeds the watcher (`src/qb/io/async/io.h:2782-2785`): the
   session, which owns the timer, is never disposed from under it. `dispose()`
-  releases the timer whatever ended the linger (`src/qb/io/async/io.h:4387`),
+  releases the timer whatever ended the linger (`src/qb/io/async/io.h:4430`),
   `disconnect()` still aborts at once, a server's teardown destroys a lingering
   session with no wait, and `extractSession()` takes one out of it
   (`src/qb/io/async/io_handler.h:375-376`). Closing at once closed a socket
   with unread input: the reset failed the peer's send, and on Windows dropped
   the answer it had received and not read.
 - `dispose()` **completes even when a hook throws.** Both hooks run inside
-  `detail::run_teardown_hook` (`src/qb/io/async/teardown.h:61`), which
+  `detail::run_teardown_hook` (`src/qb/io/async/teardown.h:64`), which
   contains what they throw and logs it (WARN, with `what()`), so the steps
   after them always run: the watcher is stopped, or the session handed back to
   its server. A throw used to skip them. The listener contained it, so nothing
@@ -504,9 +504,9 @@ relies on:
 
 - **No message reaches the protocol under a suspension.** The message whose
   handler suspends is the last of its read pass
-  (`src/qb/io/async/io.h:3977-3982`); a dispatch that comes while suspended
+  (`src/qb/io/async/io.h:4020-4025`); a dispatch that comes while suspended
   reads nothing for the application and is served, never an error
-  (`src/qb/io/async/io.h:4203-4214`, `:2995-3028`).
+  (`src/qb/io/async/io.h:4246-4257`, `:2995-3028`).
 - **`resume_reading()` never calls a handler.** What the suspension retained is
   sliced by a dispatch the resume asks of the loop
   (`src/qb/io/async/io.h:2941-2955`), before anything is read again, so the
@@ -522,7 +522,7 @@ relies on:
 - **The state is the connection's.** One byte
   (`src/qb/io/async/io.h:154`) that lasts until the resume or until
   `dispose()` has told `on(event::disconnected&&)`, which still reads it
-  (`reading_paused()`, `src/qb/io/async/io.h:4400-4403`), and that
+  (`reading_paused()`, `src/qb/io/async/io.h:4443-4446`), and that
   `reset_io_state()` and `reset_for_reconnect()` clear. `start()` neither sets
   nor clears it, and it does not follow an extracted transport.
 - **A suspended component is not told that its peer closed** until it writes or
@@ -589,7 +589,7 @@ with I/O lifetime are:
 - A default-constructed socket is **uninitialized**; call `init()` before any
   connect/accept/read/write. The success conventions differ and cannot be
   treated uniformly (`src/qb/io/tcp/socket.h:132`,
-  `src/qb/io/udp/socket.h:118`, `src/qb/io/tcp/ssl/socket.h:567`):
+  `src/qb/io/udp/socket.h:118`, `src/qb/io/tcp/ssl/socket.h:594`):
   - `tcp::socket::init(int af)` returns `int` (`0` = success).
   - `udp::socket::init(int af)` returns `bool` (`true` = success).
   - `ssl::socket::init(SSL*)` returns `void` and adopts the supplied handle.
@@ -606,7 +606,7 @@ with I/O lifetime are:
   Timeout semantics are deliberately asymmetric: `ssl` timed connect bounds only
   the TCP phase (the TLS handshake is unbounded), and `udp::socket::read_timeout`
   returns `-ETIMEDOUT` on expiry, whereas a generic non-blocking "no data" read
-  returns `0` (`src/qb/io/tcp/ssl/socket.h:589-591,615-617`,
+  returns `0` (`src/qb/io/tcp/ssl/socket.h:616-618,642-644`,
   `src/qb/io/udp/socket.cpp:133`).
 - The `file_watcher<>` / `directory_watcher<>` **own the watched path string for
   the watcher's lifetime**. Their `start()` takes a `std::filesystem::path`, but

@@ -60,6 +60,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <system_error>
 #include <type_traits>
 #include <vector>
 
@@ -143,6 +144,14 @@ concept StarttlsNegotiator = requires(N n, qb::io::tcp::socket &s, int revents) 
  * next address would present the same server. Only a descriptor the connector opens itself is replaced:
  * a socket handed over already open keeps its one attempt.
  *
+ * **What a failed connect tells (3.4, Huly QB-1284, review X-SEAMS-K, m2).** The completion is handed a socket that
+ * is NEVER open -- the empty one it always was -- and that carries, for a TLS handshake that failed, what the
+ * handshake recorded: `tls_failure()` and `tls_failure_message()`. The thread's last error in the callback is the
+ * connect's own, kept where the failure is met and set just before the call: the handshake's (the TLS marker,
+ * `qb::io::ssl::failure_marker`, for a failure recorded; ECONNRESET for a reset), the refusal, ETIMEDOUT for the
+ * deadline and for an address's share of it, EADDRNOTAVAIL for no address to try; over several addresses, that of the
+ * attempt that ended the run -- the last's, when each failed. Never the error of the connector's own teardown.
+ *
  * @note **Completion ordering:** `on(event::io const &)` always unregisters the I/O
  *       watcher using `event._interface` *before* checking whether another path
  *       (e.g. deadline) already completed. Returning early *without* unregistering
@@ -170,6 +179,10 @@ class connector : public std::enable_shared_from_this<connector<Socket_, Func_, 
     bool                          own_fd_{true};  ///< the descriptor is the connector's to replace between attempts
     std::uint32_t                 attempt_{0};    ///< generation of the running attempt: a stale attempt timer finds another
     bool                          tcp_up_{false}; ///< the running attempt's TCP connect is up: what fails from here is final
+    /// The connect's own error, of the attempt that ended the run: kept where the failure is met -- before the connector's
+    /// own teardown, which may leave another (`disconnect()` is a `shutdown()`) -- and set as the thread's last error just
+    /// before a failed completion is called (review X-SEAMS-K, m2).
+    int error_{0};
 
     /// A socket the connector can point at one address: `n_connect(endpoint)`. One without it (a custom
     /// socket type) resolves its URI itself and gets the single `n_connect(uri)` attempt it always had.
@@ -231,7 +244,37 @@ class connector : public std::enable_shared_from_this<connector<Socket_, Func_, 
     deliver_failure() {
         socket_.disconnect();
         if (mark_completed_once())
-            deliver(Socket_{});
+            deliver_failed();
+    }
+
+    /**
+     * @brief Invokes the user callback with a failed connect: a socket that is NEVER open -- as the empty one it always
+     *        was -- and carries what TLS recorded of a handshake that failed (`tls_failure()`, `tls_failure_message()`),
+     *        the connect's own error the thread's last error (review X-SEAMS-K, m2; the pilot's decision 3).
+     * @private
+     */
+    void
+    deliver_failed() {
+        Socket_ failed{};
+        if constexpr (requires(Socket_ &to, Socket_ const &from) { to.carry_failure_(from); })
+            failed.carry_failure_(socket_);
+        qb::io::socket::set_last_errno(error_);
+        deliver(std::move(failed));
+    }
+
+    /// The error of a descriptor the connector cannot watch, or its loop refused: what asking it answers -- EBADF
+    /// (WSAENOTSOCK on Windows), or ENOMEM for one the backend could not watch --, as the io layer tells such an end.
+    [[nodiscard]] int
+    refused_descriptor_error() noexcept {
+        return ::qb::io::async::detail::set_killed_error(static_cast<unsigned long long>(socket_.native_handle()));
+    }
+
+    /// The connect's own error from the thread's, right after the call that failed: an error -- the TLS marker, a socket
+    /// error --, or `fallback` when the call left none (0, or a would-block an earlier call left).
+    void
+    failed_with_the_last_error(int fallback = ECONNABORTED) noexcept {
+        const int error = qb::io::socket::get_last_errno();
+        error_          = error != 0 && !socket_no_error(error) ? error : fallback;
     }
 
     // Deliver a connect failure known at once -- a synchronous one, or a deadline already past when an attempt arms it
@@ -292,6 +335,7 @@ class connector : public std::enable_shared_from_this<connector<Socket_, Func_, 
         const qb::duration remain = deadline_ - qb::mono_now();
         if (remain <= qb::duration::zero()) { // past already when the attempt arms it (Huly QB-1200): it fails now, from the loop
             listener::release(std::exchange(io_iface_, nullptr)); // no completion can follow the deadline's
+            error_ = ETIMEDOUT;
             return deliver_failure_deferred();
         }
         qb::io::async::callback(
@@ -409,6 +453,7 @@ class connector : public std::enable_shared_from_this<connector<Socket_, Func_, 
             if constexpr (Negotiator_::enabled) {
                 if (ret && !socket_no_error(err)) {
                     QB_LOG_DEBUG("STARTTLS connect to " << host_ << " refused at once err=" << err);
+                    error_ = err;
                     continue;
                 }
                 sphase_ = ret ? sphase::connecting : sphase::negotiating;
@@ -417,6 +462,7 @@ class connector : public std::enable_shared_from_this<connector<Socket_, Func_, 
                     arm_attempt_deadline();
                     return;
                 }
+                error_ = socket_no_error(err) ? refused_descriptor_error() : err; // no watcher for its descriptor
                 continue;
             } else {
                 if (!ret) {
@@ -433,8 +479,10 @@ class connector : public std::enable_shared_from_this<connector<Socket_, Func_, 
                                 arm_deadline();
                                 return; // the TCP part is done: no attempt timer, what follows is final
                             }
+                            error_ = refused_descriptor_error(); // a handshake under way with no watcher for its descriptor
                             break;
                         case finalize_result::failed:
+                            failed_with_the_last_error(); // the handshake's own, before any teardown
                             QB_LOG_DEBUG("Failed to finalize direct connect to " << host_);
                             break;
                     }
@@ -447,6 +495,7 @@ class connector : public std::enable_shared_from_this<connector<Socket_, Func_, 
                     arm_attempt_deadline();
                     return;
                 }
+                error_ = socket_no_error(err) ? refused_descriptor_error() : err; // refused at once, or no watcher for its descriptor
                 QB_LOG_DEBUG("Failed to connect to " << host_ << " err=" << err);
             }
         }
@@ -457,7 +506,7 @@ class connector : public std::enable_shared_from_this<connector<Socket_, Func_, 
 public:
     /**
      * @brief Constructs a connector and stores parameters (does not connect yet).
-     * @param func Callback invoked exactly once with the connected socket or an empty socket
+     * @param func Callback invoked exactly once with the connected socket, or a socket never open (see the class note)
      * @param remote Remote URI
      * @param timeout_sec Connection deadline in seconds from construction, on the monotonic clock (`qb::mono_now()`);
      *                    `0` -- or less, or past the clock's end -- means no deadline timer (wait indefinitely for writability).
@@ -541,6 +590,7 @@ public:
             endpoints_ = qb::io::tcp::resolve_endpoints(remote_.af(), host_, remote_.u_port());
         if (by_endpoints && endpoints_.empty()) {
             QB_LOG_DEBUG("No address to connect to for " << host_);
+            error_ = EADDRNOTAVAIL; // no address to try: the name resolved to none, or the list given was empty
             deliver_failure_deferred();
             return;
         }
@@ -574,8 +624,10 @@ public:
         // the connect only. Read again, a reset the peer sends during the handshake took the attempt for a failed TCP
         // connect and moved on to the next address (Huly QB-164).
         int err = 0;
-        if (!tcp_up_ && (!(event._revents & (EV_READ | EV_WRITE)) || socket_.template get_optval<int>(SOL_SOCKET, SO_ERROR, err)))
-            err = 1;
+        if (!tcp_up_ && !(event._revents & (EV_READ | EV_WRITE)))
+            err = refused_descriptor_error(); // the loop's kill (EV_ERROR alone): it refused the descriptor
+        else if (!tcp_up_ && socket_.template get_optval<int>(SOL_SOCKET, SO_ERROR, err))
+            err = refused_descriptor_error(); // its error unreadable
 
         if (tcp_up_ || !err || err == EISCONN) {
             if (!tcp_up_) {
@@ -595,6 +647,7 @@ public:
                     static_cast<event::io &>(const_cast<event::io &>(event)).set(pending_handshake_events());
                     return;
                 case finalize_result::failed:
+                    failed_with_the_last_error(); // the handshake's own, before the teardown below
                     break;
             }
             // Past the TCP connect (the TLS handshake): final -- the next address would present the same server.
@@ -604,11 +657,12 @@ public:
             if (!mark_completed_once())
                 return;
             QB_LOG_DEBUG("Failed to finalize the connect to " << host_);
-            deliver(Socket_{});
+            deliver_failed();
             return;
         }
 
         // The TCP connect failed: the next address, if there is one.
+        error_ = err;
         listener::release(event._interface);
         io_iface_ = nullptr;
         QB_LOG_DEBUG("Async connect to " << host_ << " (address " << next_ << "/" << endpoints_.size() << ") failed err=" << err);
@@ -626,13 +680,14 @@ public:
             listener::release(io_iface_);
             io_iface_ = nullptr;
         }
+        error_ = ETIMEDOUT; // the connect's own: its deadline, whatever the attempt met
         socket_.disconnect();
 
         if (!mark_completed_once())
             return;
 
         QB_LOG_DEBUG("Async connect deadline for " << host_);
-        deliver(Socket_{});
+        deliver_failed();
     }
 
     /**
@@ -649,6 +704,7 @@ public:
         }
         QB_LOG_DEBUG("Async connect to " << host_ << " (address " << next_ << "/" << endpoints_.size()
                                          << ") did not answer within its share of the deadline");
+        error_ = ETIMEDOUT; // its attempt's, told if no address after it answers otherwise
         start_next();
     }
 
@@ -671,7 +727,7 @@ public:
     }
 
     /// Unregister the watcher and deliver exactly once (success -> the socket,
-    /// failure -> an empty/closed socket). Mirrors the classic on()/on_deadline().
+    /// failure -> a socket never open, `deliver_failed()`). Mirrors the classic on()/on_deadline().
     void
     finish_starttls(event::io const &event, bool ok) {
         listener::release(event._interface);
@@ -680,7 +736,10 @@ public:
             socket_.disconnect();
         if (!mark_completed_once())
             return;
-        deliver(ok ? std::move(socket_) : Socket_{});
+        if (ok)
+            deliver(std::move(socket_));
+        else
+            deliver_failed();
     }
 
     void
@@ -689,6 +748,7 @@ public:
         int   err           = 0;
         if (!(event._revents & (EV_READ | EV_WRITE)) || socket_.template get_optval<int>(SOL_SOCKET, SO_ERROR, err)
             || (err && err != EISCONN)) {
+            error_ = err != 0 ? err : refused_descriptor_error(); // the loop's kill, or its error unreadable
             if (sphase_ == sphase::connecting) { // the TCP connect itself failed: the next address, if any
                 listener::release(event._interface);
                 io_iface_ = nullptr;
@@ -716,10 +776,12 @@ public:
                     finish_starttls(event, true); // deliver the cleartext socket as-is
                     return;
                 case starttls_action::fail:
+                    failed_with_the_last_error(ECONNABORTED); // the negotiation refused: its read's error, if one
                     finish_starttls(event, false);
                     return;
                 case starttls_action::upgrade:
                     if (socket_.init_client(starttls_host()) != 0) {
+                        failed_with_the_last_error(ECONNABORTED);
                         finish_starttls(event, false);
                         return;
                     }
@@ -737,6 +799,7 @@ public:
                     mutable_event.set(pending_handshake_events());
                     return;
                 case finalize_result::failed:
+                    failed_with_the_last_error(); // the handshake's own, before the teardown
                     finish_starttls(event, false);
                     return;
             }
@@ -753,7 +816,9 @@ public:
  * @tparam Socket_ The socket class type to use for the connection
  * @tparam Func_ The callback function type that will be called on connection completion
  * @param remote URI of the remote endpoint to connect to
- * @param func Callback function to call when connection completes
+ * @param func Callback function to call when connection completes: with the connected socket, or with a socket never
+ *             open whose failure the thread's last error -- and, for a TLS handshake, the socket's `tls_failure()` --
+ *             tells (see `connector`)
  * @param timeout Connection timeout in seconds (`0` = no deadline, same as before)
  * @param verify_peer For secure transports, whether to verify the server
  *                    certificate chain + hostname (default `true`, secure).
@@ -814,7 +879,7 @@ connect(Socket_ &&existing_socket, uri const &remote, Func_ &&func, qb::duration
  * cache, from service discovery.
  *
  * @tparam Socket_ The socket class type to use for the connection
- * @tparam Func_ The callback function type, invoked once with the connected socket or an empty one
+ * @tparam Func_ The callback function type, invoked once with the connected socket or one never open (`connector`)
  * @param endpoints Addresses to try, in order; an empty list completes with a failure
  * @param host Name for TLS -- SNI and certificate verification; ignored by a plain socket
  * @param func Callback function to call when connection completes
@@ -860,7 +925,7 @@ connect(Socket_ &&existing_socket, std::vector<qb::io::endpoint> endpoints, std:
  * if the peer agrees, completes a TLS client handshake — all asynchronously on the
  * event loop, reusing the same watcher/deadline/lifetime machinery as `connect()`.
  * The callback receives a ready @p Socket_ (secure when the upgrade happened) or an
- * empty/closed socket on failure, exactly like `connect()`.
+ * socket never open on failure, exactly like `connect()`.
  *
  * @tparam Socket_ The (secure) socket type to deliver, e.g. `qb::io::tcp::ssl::socket`.
  * @tparam Negotiator_ A @ref StarttlsNegotiator policy.
@@ -923,6 +988,42 @@ starttls_connect(Socket_ &&existing, uri const &remote, Func_ &&func, qb::durati
  * @endcode
  */
 
+namespace detail {
+
+/**
+ * @brief What an awaited connect that failed tells its awaiter (the pilot's decision 3 on review X-SEAMS-K, m2): the
+ *        connect's failure, not TLS's alone. After a suspension the thread's last error is no one's to rely on -- other
+ *        work ran --: the awaiter keeps it.
+ */
+struct connect_failure {
+    std::error_code error;   ///< Empty: it connected, or was not awaited yet.
+    std::string     message; ///< OpenSSL's reason for `error`; empty when none.
+
+    /// Read in the completion, the thread's error first: what the never-open socket recorded of a handshake that
+    /// failed, else the system's error the connector set for it.
+    template <typename Socket_>
+    void
+    take(Socket_ const &socket, int const system_error) noexcept {
+        if constexpr (requires {
+                          { socket.tls_failure() } -> std::convertible_to<std::error_code>;
+                          { socket.tls_failure_message() } -> std::convertible_to<std::string>;
+                      }) {
+            if (std::error_code const failure = socket.tls_failure()) {
+                error = failure;
+                try {
+                    message = socket.tls_failure_message();
+                } catch (...) {
+                    // the reason could not be kept: the error alone
+                }
+                return;
+            }
+        }
+        error = std::error_code(system_error, std::system_category());
+    }
+};
+
+} // namespace detail
+
 /**
  * @brief Coroutine awaiter for TCP connection establishment
  * @ingroup CoroutineTCP
@@ -930,7 +1031,7 @@ starttls_connect(Socket_ &&existing, uri const &remote, Func_ &&func, qb::durati
  *
  * This awaiter wraps the callback-based tcp::connect with a C++20 coroutine
  * interface. It suspends the coroutine until connection completes and resumes
- * with std::optional<Socket_>.
+ * with std::optional<Socket_>: empty on every failure, whose cause `error()` and `message()` tell.
  */
 template <typename Socket_>
 class connect_awaiter {
@@ -938,6 +1039,7 @@ class connect_awaiter {
 
     struct state_t {
         std::optional<Socket_>  result;
+        detail::connect_failure failure; ///< `error()`, `message()`: the connect's failure, when it failed
         std::coroutine_handle<> handle{};
         // (no scheduler cached for the resume: Huly QB-1234)
         bool ready{false};
@@ -991,10 +1093,13 @@ public:
 
         auto state      = _state;
         auto on_connect = [state](Socket_ &&socket) {
+            const int error = qb::io::socket::get_last_errno(); // the connect's own, set just before this call
             if (!state->active)
                 return;
             if (socket.is_open()) {
                 state->result = std::move(socket);
+            } else {
+                state->failure.take(socket, error);
             }
             state->ready = true;
             // Resume through the scheduler current NOW, binding the loop's if none is (Huly QB-1234). The
@@ -1024,6 +1129,26 @@ public:
     ~connect_awaiter() {
         _state->active = false;
         _state->handle = {};
+    }
+
+    /**
+     * @brief The connect's failure, once the `co_await` resumed with an empty optional -- which it does on every failure,
+     *        as documented: a socket is never handed back that is not connected (the pilot's decision 3).
+     * @return For a TLS handshake that failed, what the socket recorded ("qb.ssl", "qb.ssl.stream": `tls_failure()`);
+     *         else the system's error of the attempt that ended the run -- a refusal, an unreachable network, ETIMEDOUT
+     *         for a deadline, ECONNRESET for a reset inside the handshake. Empty when it connected, or before it was
+     *         awaited. Read on a named awaiter: `auto op = connect<transport::stcp>(remote, 5s); auto socket = co_await
+     *         op; if (!socket) log(op.error().message());`.
+     */
+    [[nodiscard]] std::error_code
+    error() const noexcept {
+        return _state->failure.error;
+    }
+
+    /// OpenSSL's reason for `error()` ("certificate verify failed: self-signed certificate"); empty when none.
+    [[nodiscard]] std::string const &
+    message() const noexcept {
+        return _state->failure.message;
     }
 };
 
@@ -1076,6 +1201,7 @@ class connect_with_socket_awaiter {
 
     struct state_t {
         std::optional<Socket_>  result;
+        detail::connect_failure failure; ///< `error()`, `message()`: the connect's failure, when it failed
         std::coroutine_handle<> handle{};
         // (no scheduler cached for the resume: Huly QB-1234)
         bool ready{false};
@@ -1116,10 +1242,13 @@ public:
         ::qb::io::async::tcp::connect<Socket_>(
             std::move(_socket), _remote,
             [state](Socket_ &&socket) {
+                const int error = qb::io::socket::get_last_errno(); // the connect's own, set just before this call
                 if (!state->active)
                     return;
                 if (socket.is_open()) {
                     state->result = std::move(socket);
+                } else {
+                    state->failure.take(socket, error);
                 }
                 state->ready = true;
                 // Resume through the scheduler current NOW, binding the loop's if none is (Huly QB-1234). The
@@ -1147,6 +1276,26 @@ public:
         _state->active = false;
         _state->handle = {};
     }
+
+    /**
+     * @brief The connect's failure, once the `co_await` resumed with an empty optional -- which it does on every failure,
+     *        as documented: a socket is never handed back that is not connected (the pilot's decision 3).
+     * @return For a TLS handshake that failed, what the socket recorded ("qb.ssl", "qb.ssl.stream": `tls_failure()`);
+     *         else the system's error of the attempt that ended the run -- a refusal, an unreachable network, ETIMEDOUT
+     *         for a deadline, ECONNRESET for a reset inside the handshake. Empty when it connected, or before it was
+     *         awaited. Read on a named awaiter: `auto op = connect<transport::stcp>(remote, 5s); auto socket = co_await
+     *         op; if (!socket) log(op.error().message());`.
+     */
+    [[nodiscard]] std::error_code
+    error() const noexcept {
+        return _state->failure.error;
+    }
+
+    /// OpenSSL's reason for `error()` ("certificate verify failed: self-signed certificate"); empty when none.
+    [[nodiscard]] std::string const &
+    message() const noexcept {
+        return _state->failure.message;
+    }
 };
 
 /**
@@ -1170,7 +1319,7 @@ connect_with_socket(typename Transport::transport_io_type &&existing_socket, uri
  *
  * The `co_await` counterpart of `starttls_connect()`: suspends until the cleartext
  * connect + negotiation + (optional) TLS handshake complete, then resumes with
- * `std::optional<Socket_>` (empty on failure). Same machinery as @ref connect_awaiter.
+ * `std::optional<Socket_>` (empty on failure; `error()` and `message()` tell why). Same machinery as @ref connect_awaiter.
  */
 template <typename Socket_, typename Negotiator_>
 class starttls_connect_awaiter {
@@ -1178,6 +1327,7 @@ class starttls_connect_awaiter {
 
     struct state_t {
         std::optional<Socket_>  result;
+        detail::connect_failure failure; ///< `error()`, `message()`: the connect's failure, when it failed
         std::coroutine_handle<> handle{};
         // (no scheduler cached for the resume: Huly QB-1234)
         bool ready{false};
@@ -1218,10 +1368,13 @@ public:
         ::qb::io::async::tcp::starttls_connect<Socket_, Negotiator_>(
             _remote,
             [state](Socket_ &&socket) {
+                const int error = qb::io::socket::get_last_errno(); // the connect's own, set just before this call
                 if (!state->active)
                     return;
                 if (socket.is_open())
                     state->result = std::move(socket);
+                else
+                    state->failure.take(socket, error);
                 state->ready = true;
                 // Resume through the scheduler current NOW, binding the loop's if none is (Huly QB-1234). The
                 // awaiter cached the one current at its suspension and resumed through it when none was current
@@ -1247,6 +1400,26 @@ public:
     ~starttls_connect_awaiter() {
         _state->active = false;
         _state->handle = {};
+    }
+
+    /**
+     * @brief The connect's failure, once the `co_await` resumed with an empty optional -- which it does on every failure,
+     *        as documented: a socket is never handed back that is not connected (the pilot's decision 3).
+     * @return For a TLS handshake that failed, what the socket recorded ("qb.ssl", "qb.ssl.stream": `tls_failure()`);
+     *         else the system's error of the attempt that ended the run -- a refusal, an unreachable network, ETIMEDOUT
+     *         for a deadline, ECONNRESET for a reset inside the handshake. Empty when it connected, or before it was
+     *         awaited. Read on a named awaiter: `auto op = connect<transport::stcp>(remote, 5s); auto socket = co_await
+     *         op; if (!socket) log(op.error().message());`.
+     */
+    [[nodiscard]] std::error_code
+    error() const noexcept {
+        return _state->failure.error;
+    }
+
+    /// OpenSSL's reason for `error()` ("certificate verify failed: self-signed certificate"); empty when none.
+    [[nodiscard]] std::string const &
+    message() const noexcept {
+        return _state->failure.message;
     }
 };
 

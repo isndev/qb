@@ -18,13 +18,14 @@
  * @ingroup SSL
  */
 
+#include <concepts>
 #include <string>
 #include "error.h"
 #ifdef QB_HAS_SSL
 #include <openssl/err.h>
 #endif
 
-namespace qb::io::ssl::error {
+namespace qb::io::ssl {
 
 namespace {
 
@@ -37,18 +38,21 @@ public:
 
     [[nodiscard]] std::string
     message(int value) const override {
-        switch (value) {
-            case stream_truncated:
+        switch (static_cast<error>(value)) {
+            case error::stream_truncated:
                 return "stream truncated";
-            case unspecified_system_error:
+            case error::unspecified_system_error:
                 return "unspecified system error";
-            default:
-                return "qb.ssl.stream error";
+            case error::unexpected_result:
+                return "unexpected result";
+            case error::handshake_not_completed:
+                return "handshake not completed";
         }
+        return "qb.ssl.stream error";
     }
 };
 
-class ssl_category_t final : public std::error_category {
+class openssl_category_t final : public std::error_category {
 public:
     [[nodiscard]] const char *
     name() const noexcept override {
@@ -68,18 +72,41 @@ public:
     }
 };
 
+/// A category that is never destroyed, as the standard libraries hold theirs (libc++'s `system_category()` and
+/// libstdc++'s are a union around the category whose destructor does nothing): usable from any static's constructor
+/// or destructor, at any time before or after `main()`, and it allocates nothing (review X-SEAMS-K, d5). Constant-
+/// initialized where `std::error_category`'s constructor is `constexpr` (libstdc++, libc++); MSVC's records the
+/// object's address in it, and builds it at the first call, once.
+template <typename Category>
+union immortal {
+    Category category;
+
+    constexpr immortal() noexcept
+        : category() {}
+    ~immortal() {}
+};
+
+// The enumeration is scoped: an `int` -- `event.reason` -- does not compare with one of its values, where an unscoped
+// one compared a reason code with 1, silently; an `std::error_code` does (the pilot's decision 9).
+template <typename A, typename B>
+concept compares = requires(A const &a, B const &b) {
+    { a == b } -> std::convertible_to<bool>;
+};
+static_assert(!compares<int, decltype(error::stream_truncated)>, "qb::io::ssl::error must be a scoped enumeration");
+static_assert(compares<std::error_code, decltype(error::stream_truncated)>, "an std::error_code must compare with its values");
+
 } // namespace
 
 std::error_category const &
-get_stream_category() noexcept {
-    static const stream_category_t instance;
-    return instance;
+stream_category() noexcept {
+    static immortal<stream_category_t> instance;
+    return instance.category;
 }
 
 std::error_category const &
-get_ssl_category() noexcept {
-    static const ssl_category_t instance;
-    return instance;
+openssl_category() noexcept {
+    static immortal<openssl_category_t> instance;
+    return instance.category;
 }
 
-} // namespace qb::io::ssl::error
+} // namespace qb::io::ssl

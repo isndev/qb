@@ -424,45 +424,91 @@ policy.
 
 ### Changed
 
-- **A TLS failure is told in `event::disconnected`, never a clean end (Huly QB-1284, review X-SEAMS-J).** Five ends of a
-  TLS connection read as the peer's clean close -- reason 0, no error --, as in 3.3.0: a handshake that FAILED (a
-  certificate the client refused, measured in eight shapes: output queued or not, any error an earlier call left); a
-  FATAL alert the peer sent; a record the client refuses; a stream that ended WITHOUT the peer's `close_notify` -- its
-  FIN alone, mid-stream or before its first octet --; and a read or a write OpenSSL failed with no system error set. The
-  TLS socket took every `SSL_read()` of 0 for the peer's `close_notify` without asking `SSL_get_error()`, and its other
-  arms returned with the error a successful system call left, 0 (review XH-A, F1: `SSL_RECEIVED_SHUTDOWN` does not tell
-  a fatal alert from a `close_notify`). Each is now told, at the read or the write that meets it: `error_code` in a
+- **A TLS failure is told in `event::disconnected`, never a clean end; a connect that fails tells why (Huly QB-1284,
+  reviews X-SEAMS-J and K).** Ends of a TLS connection read as the peer's clean close -- reason 0, no error --, or with
+  the error a teardown call left, as in 3.3.0: a handshake that FAILED (a certificate the client refused, measured in
+  eight shapes: output queued or not, any error an earlier call left); a handshake the peer ENDED before it completed,
+  on both sides -- its `close_notify` read as a clean end, or with its FIN as ENOTCONN, a reset as ENOTCONN, the FIN of
+  a peer whose application set `SSL_OP_IGNORE_UNEXPECTED_EOF` as ENOTCONN (macOS, measured) --; a FATAL alert the peer
+  sent; a record the client refuses; a stream that ended WITHOUT the peer's `close_notify` -- its FIN alone, mid-stream
+  or before its first octet --; a read or a write OpenSSL failed with no system error set; and a handshake, a read or a
+  write OpenSSL suspended for a callback qb never resumes (a certificate callback that asks to be called again:
+  `SSL_ERROR_WANT_X509_LOOKUP`), told with whatever the thread's error held. The TLS socket took every `SSL_read()` of 0
+  for the peer's `close_notify` without asking `SSL_get_error()`, its other arms returned with the error a successful
+  system call left, 0, and a handshake that did not complete was told the error of the teardown's `shutdown()` (review
+  XH-A, F1: `SSL_RECEIVED_SHUTDOWN` does not tell a fatal alert from a `close_notify`; review X-SEAMS-K, m3). Each is
+  now told with the error of the call that failed -- never a teardown call's, never nothing --: `error_code` in a
   category of its own and OpenSSL's reason in `message`, on Boost.Asio's precedent, its names kept
-  (`boost::asio::ssl::error`). OpenSSL's first queued error -- the cause -- in `qb::io::ssl::error::get_ssl_category()`,
+  (`boost::asio::ssl::error`). OpenSSL's first queued error -- the cause -- in `qb::io::ssl::openssl_category()`,
   "qb.ssl": "certificate verify failed: self-signed certificate", "tls alert bad record mac", "bad decrypt" (OpenSSL
-  4.1.0). A stream cut: `qb::io::ssl::error::stream_truncated` in "qb.ssl.stream", "unexpected eof while reading"
-  (`SSL_R_UNEXPECTED_EOF_WHILE_READING`). An `SSL_ERROR_SYSCALL` with no system error set: what OpenSSL queued, a system
-  error as itself, else `qb::io::ssl::error::unspecified_system_error`. The header is `<qb/io/tcp/ssl/error.h>`, with no
-  OpenSSL in it: the two categories are qb-io's own objects, defined in every build. What an application sees that it
-  did not: an ERROR at the end of a connection whose peer closed without `close_notify` -- a server that cuts its
-  stream, or closes "at once" --, a truncation it may tolerate where its own framing says the message is whole. qb-io
-  tells it; the protocol decides: OpenSSL 3 reports it an error unless the application sets
-  `SSL_OP_IGNORE_UNEXPECTED_EOF`, as curl and nginx do, and RFC 9112 section 9.8 makes a close-delimited HTTP response
-  complete only after a closure alert. An application that sets that option on its context gets the clean end it asked
-  for. Unchanged: the peer's `close_notify` is the one clean end (`SSL_ERROR_ZERO_RETURN`), a reset tells its system
-  error, and a write refused after this side's `close_notify` tells EPIPE (WSAESHUTDOWN on Windows). How: the TLS socket
-  records the failure in the call that met it (`tcp::ssl::socket::tls_failure()`, `tls_failure_message()`; failure paths
-  alone) and leaves the system error at `qb::io::ssl::error::failure_marker` -- EPROTO; on Windows the C runtime's 134,
-  which no Winsock call answers --, never 0 nor a would-block. The three async bases keep it where they keep a call's
-  own error -- a read that failed with no reason and its protocol ok, a write the socket refused --, and
-  `detail::disconnected_of()` tells the transport's failure there alone: never for a lingering close or an end a reason
-  made. A plain transport records nothing, and its event is built as before. `tls-close-notify` holds it under kqueue,
-  select and poll, over TLS 1.3 and TLS 1.2 where the peer ends the stream:
+  4.1.0; an alert's text differs by version -- 3.5.9 says "ssl/tls alert bad record mac", 3.0.13 "sslv3 alert bad record
+  mac" --: a protocol compares the code, never the text). In "qb.ssl.stream", `qb::io::ssl::error`: a stream cut,
+  `stream_truncated`, "unexpected eof while reading" (`SSL_R_UNEXPECTED_EOF_WHILE_READING`); an `SSL_ERROR_SYSCALL` with
+  no system error set, what OpenSSL queued -- a system error as itself --, else `unspecified_system_error`; an answer of
+  `SSL_get_error()` qb does not handle, `unexpected_result`, Boost.Asio's third, the answer named in `message`; and qb's
+  own `handshake_not_completed`: the peer ended the stream properly -- its `close_notify`, or its FIN where the
+  application set `SSL_OP_IGNORE_UNEXPECTED_EOF` -- before the handshake completed, never a clean end whoever ended it,
+  `message` saying which. A reset tells its system error, ECONNRESET, inside the handshake too, on both sides.
+  `qb::io::ssl::error` is a scoped enumeration, as `std::errc` is: compared with an `std::error_code` --
+  `event.error_code == qb::io::ssl::error::stream_truncated` --, never with an `int`, where `event.reason ==
+  ...::stream_truncated` compiled and compared a reason with 1. The header is `<qb/io/tcp/ssl/error.h>`, with no OpenSSL
+  in it: the two categories are qb-io's own objects, defined in every build, never destroyed -- usable from a static's
+  destructor -- and compared by address: a process links qb-io once. What an application sees that it did not: an ERROR
+  at an end it read as clean. A SERVER first, at the ends a public TLS port meets every day, each read reason 0 and no
+  error in 3.3.0 (measured): plain HTTP sent to the TLS port, "qb.ssl" "http request"; a connect and a FIN with no octet
+  -- a health check --, and a client that leaves without `close_notify`, `stream_truncated`; a client that resets,
+  ECONNRESET. A server has nothing to recover from a truncation -- its peer left -- and logs it at the level it chooses.
+  A CLIENT, where its peer closed without `close_notify` -- a server that cuts its stream, or closes "at once" --: a
+  truncation it may tolerate where its own framing says the message is whole. qb-io tells it; the protocol decides:
+  OpenSSL 3 reports it an error unless the application sets `SSL_OP_IGNORE_UNEXPECTED_EOF`, as curl and nginx do, and
+  RFC 9112 section 9.8 makes a close-delimited HTTP response complete only after a closure alert. An application that
+  sets that option gets the clean end it asked for, once the handshake has completed. Unchanged: the peer's
+  `close_notify` is the one clean end of an established stream (`SSL_ERROR_ZERO_RETURN`), and a write refused after this
+  side's `close_notify` tells EPIPE (WSAESHUTDOWN on Windows). The async connector tells what failed a connect (review
+  X-SEAMS-K, m2): for a handshake that failed, its callback is handed a socket that is NEVER open -- as the empty one it
+  always was -- and carries the failure, `tls_failure()` and `tls_failure_message()`, on the loop's path, the direct one
+  and STARTTLS's; it was handed an empty socket, the record destroyed with the connector's own. The thread's last error
+  in the callback is the connect's own, kept where the failure is met and set just before the call: the handshake's --
+  the TLS marker for a failure recorded, ECONNRESET for a reset --, the refusal, ETIMEDOUT for the deadline and for an
+  address's share of it, EADDRNOTAVAIL for no address to try; over several addresses, that of the attempt that ended the
+  run, the last's when each failed. It was ENOTCONN, the connector's own `shutdown()`'s, for a handshake that failed, a
+  refusal and a reset (macOS, measured); 3.3.0 documented an empty socket, and nothing of the thread's error. A
+  `co_await tcp::connect()` resumes with an empty optional on every failure, as documented, and its awaiter tells why:
+  `error()` -- the socket's record for a handshake that failed, else the system's error above -- and `message()`,
+  OpenSSL's reason, read on a named awaiter (`auto op = connect<transport::stcp>(remote, 5s); auto socket = co_await op;
+  if (!socket) log(op.error().message());`). No overload or parameter is added. How: the TLS socket records the failure
+  in the call that met it -- three integers in its own padding, no string: `sizeof(tcp::ssl::socket)` is 152 octets and
+  `transport::stcp` 272, as in 3.3.0, where the twelfth pass's record took 200 and 320 (arm64 and x86-64, measured); the
+  message is built when asked, from OpenSSL's static reason for the code and the verification's own -- and leaves the
+  thread's error at `qb::io::ssl::failure_marker` -- `std::errc::protocol_error`, EPROTO; on Windows the C runtime's
+  134, which no Winsock call answers --, never 0 nor a would-block. The three async bases keep it where they keep a
+  call's own error -- a read that failed with no reason and its protocol ok, a write the socket refused --, and
+  `detail::disconnected_of()` tells the transport's failure there alone, never for a lingering close or an end a reason
+  made. A transport tells its record through two members, `tls_failure()` and `tls_failure_message()`; one of the
+  application's own that wraps the TLS socket and forwards neither is told `std::errc::protocol_error` in
+  `std::generic_category()`, a protocol error by name on every platform. An end whose message cannot be built -- an
+  allocation that fails -- is told with its `error_code` and an empty `message`, never dropped. After a TLS failure an
+  object's `system_error()` answers the marker; its event's `error_code` is the failure. A plain transport records
+  nothing, and its event is built as before. `tls-close-notify` holds it under kqueue, select and poll, each case red
+  over 0db509e7's library or 7168fecb's where it was: the handshake's ends on both sides
+  (`AHandshakeThePeerEndsIsToldWhyNeverACleanEnd`, `AHandshakeTheClientEndsIsToldToTheSessionWhyNeverACleanEnd`), the
+  answers qb does not resume in the handshake, a read and a write
+  (`A...SuspendedForACallbackQbDoesNotResumeIsToldAnUnexpectedResult`), the connector's four cases
+  (`AHandshakeThatFailsUnderTheConnectorHandsBackASocketNeverOpenThatSaysWhy` and three), the transport of one's own
+  (`AnEndATransportOfOnesOwnCannotNameIsToldAProtocolErrorByName`,
+  `AnEndWhoseMessageCannotBeBuiltIsToldWithItsCodeAlone`), the categories
+  (`TlsErrorCategories.NameAndMessageOfEveryValueAndOfAnOpenSslCode`),
   `AHandshakeThatFailsIsToldWhatFailedItNeverACleanEnd`, `AStreamCutWithoutThePeersCloseNotifyIsToldATruncation`,
   `APeersFatalAlertIsToldTheAlertNeverACleanEnd`, `ARecordTheClientCannotDecryptIsToldOpenSslsError`,
   `AWriteThatFailsWithAnErrorOfOpenSslsOwnIsToldThatError` and
-  `AWriteOrAReadThatFailsWithNoSystemErrorIsToldAnErrorNeverACleanEnd`, each red over 7168fecb's library (a clean end;
-  EPIPE for the write); and, green there as here, `APeersCloseNotifyThenItsFinIsTheOneCleanEnd`,
-  `APeersResetIsToldItsSystemError`, `AStreamCutWithIgnoreUnexpectedEofSetIsTheCleanEndItAskedFor` and
-  `ALingeringSessionThatMeetsATlsFailureIsToldNoFailure` (a FIN alone, or a refused record, met in a linger: the failure
-  recorded, told nowhere). Of the modules, read and not changed: qbm-http's HTTP/1.1 client completes a close-delimited
-  response on reason 0 alone, and its sessions forward the reason alone; qbm-redis
-  takes its cause from the reason.
+  `AWriteOrAReadThatFailsWithNoSystemErrorIsToldAnErrorNeverACleanEnd`; `connector-async` the refusal and several
+  addresses, by callback and by awaiter; and, green there as here, `APeersCloseNotifyThenItsFinIsTheOneCleanEnd`,
+  `APeersResetIsToldItsSystemError`, `AStreamCutWithIgnoreUnexpectedEofSetIsTheCleanEndItAskedFor`,
+  `AServerSessionIsToldThePlainTextAndTheCutStreamOfItsClients`, `ALingeringSessionThatMeetsATlsFailureIsToldNoFailure`
+  (a FIN alone, or a refused record, met in a linger: the failure recorded, told nowhere), and one case for each other
+  arm of the record, each red under its mutant. Of the modules, read and not changed: qbm-http's HTTP/1.1 client
+  completes a close-delimited  response on reason 0 alone, and its sessions forward the reason alone; qbm-redis  takes
+  its cause from the reason.
 
 - **A datagram to an AF_UNIX destination whose queue is full is dropped at that refusal, and counted (Huly
   QB-1284).** Before, the send was retried until the destination read -- at a full core, ahead of every other datagram
@@ -1665,10 +1711,17 @@ policy.
   `ALingeringSessionPublishedTo...` cases) --; and a standalone object's connection is closed at once, where 3.3.0 kept
   it half-closed in the object (review X-SEAMS-I, d2). A lingering session asked for a write pass with nothing queued --
   `ready_to_write()`, a `publish()` with no operand -- writes nothing, watches readability alone and is told no second
-  `eos`, where 3.3.0 told one at every pass of its loop and woke the loop at every pass until the linger ended (review
-  X-SEAMS-J, m1: 84 in 100 ms, measured over TCP; `session-close-after-peer`'s two `ALingeringSession...NoSecondEos`
-  cases and `tls-close-notify`'s, red over 7168fecb's library). An application that reconnects on a disconnect's
-  `error_code` now reconnects after a drain its peer cut short; no source of qbm-http, qbm-pgsql or qbm-redis reads a
+  `eos`, where 3.3.0 told one at every pass of its loop, woke the loop at every pass and never ended -- neither at its
+  bound nor at its peer's close (review X-SEAMS-J, m1: 84 in 100 ms; review X-SEAMS-K, m1: 1738 `eos` in 2 s, measured
+  over TCP; `session-close-after-peer`'s two `ALingeringSession...NoSecondEos` cases and `tls-close-notify`'s, red over
+  7168fecb's library). It ends at its bound or at its peer's close, as one not asked does, and tells the same end: its
+  bound is consulted by the write pass that serves the ask, where the bound's one event, merged into that pass, was lost
+  with it and the session never ended (review X-SEAMS-K, m1: an application that asks at every pass of its loop, 5 of 5;
+  `ALingeringSessionWhoseBoundElapsesWhileItsLoopIsAwayEndsAskedOrNot` and
+  `ALingeringSessionAskedAtEveryPassEndsAtItsBound` in both binaries, red over 0db509e7's library;
+  `ALingeringSessionAskedOnceIsDispatchedNoMoreUntilItsPeerOrItsBound`, which counts its dispatches). An application
+  that reconnects on a disconnect's `error_code` now reconnects after a drain its peer cut short; no source of qbm-http,
+  qbm-pgsql or qbm-redis reads a
   disconnect's `error_code` or `system_error()`. What declares a datagram transport, `has_reset_on_pending_read`,
   therefore means
   "kept as it is" too: a STREAM transport of an application's that declared it -- 3.2 documented it as a generic hook --
