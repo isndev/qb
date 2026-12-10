@@ -235,13 +235,13 @@ compare must reach in every mode. `--dump-dir` keeps each mode's layouts. `--sel
 above on planted headers -- each must refuse, with its words, and the sound cases pass, a caller's `-DNDEBUG`
 and a warning made an error among them, a header entered by two spellings of its path must be one place, an
 enumeration a function declares, one of a local class whose values a mode changes -- whichever scope the compiler
-prints its type with, `operator==` and `operator[]` among the functions -- and one of a local class named as a
-structure, a class or an alias of the global namespace, or by a structure that declares a namesake enumeration,
-and one of a specialization a probe's spelling stands in for, must fail the run as not probed, saying the way out,
-one of an anonymous namespace and ones a typedef names `half` or `char8_t` must be probed, a builtin type no probe
-can spell must not fail it, each price's way out must pass, the census must refuse a template neither laid out nor
-listed, a listed one laid out, a listed one no header defines and a run without a template floor, the template floor
-must hold, a member not probed must be said with a floor not met, an instantiation
+prints its type with, `operator==`, `operator<` and `operator[]` among the functions, a typedef-named one too -- and
+one of a local class named as a structure, a class or an alias of the global namespace, or by a structure that
+declares a namesake enumeration, and one of a specialization a probe's spelling stands in for, must fail the run as
+not probed, saying the way out, one of an anonymous namespace and ones a typedef names `half` or `char8_t` must be
+probed, a builtin type no probe can spell must not fail it, each price's way out must pass, the census must refuse a
+template neither laid out nor listed, a listed one laid out, a listed one no header defines and a run without a
+template floor, the template floor must hold, a member not probed must be said with a floor not met, an instantiation
 header must lay out a template whose width a derived constant selects, and with a flags file qb's own class
 templates keyed by types a function declares -- the QUIC handler's among them -- must pass -- with the compiler
 and flags given (C++17 when no flags file gives a standard); off Windows, three stand-in compilers too: one that
@@ -1815,7 +1815,11 @@ SELF_TEST_HEADERS = {
                            "#endif\n        } k;\n        typedef enum {\n#ifdef NDEBUG\n            t_lo = -1\n"
                            "#else\n            t_lo = 1\n#endif\n        } pick_t;\n        pick_t t;\n"
                            "    };\n    static holder_e h{};\n"
-                           "    return a.v == b.v + int(h.k);\n}\n}\n"),
+                           "    return a.v == b.v + int(h.k);\n}\n"
+                           "inline bool operator<(const ord &a, const ord &b) {\n    struct holder_l {\n"
+                           "        enum pick_l {\n#ifdef NDEBUG\n            lo = -1\n#else\n            lo = 1\n"
+                           "#endif\n        } k;\n    };\n    static holder_l h{};\n"
+                           "    return a.v < b.v + int(h.k);\n}\n}\n"),
     "planted/typedef_char8.h": ("typedef enum {\n#ifdef NDEBUG\n    c8_lo = -1\n#else\n    c8_lo = 1\n#endif\n"
                                 "} char8_t;\nnamespace qb {\nstruct holder_c8 {\n    char8_t h;\n};\n}\n"),
     "planted/m1/tmpl.h": ("namespace qb::m1 {\nstruct anchor {\n    int a;\n};\ntemplate <class T>\nstruct unlaid {\n"
@@ -1916,10 +1920,11 @@ def self_test(compiler: str, flags_file: str | None, jobs: int) -> int:
             ("a structure that declares a namesake enumeration is no probe of the local class's", [
                 compiler, "--header", "planted/collide_struct_enum.h", "--floor", "1"], 1,
              ("not probed: enum ", "d_busy::sign_e (held by struct d_busy)")),
-            ("an enumeration of a local class of operator== and of operator[] fails the run", [
+            ("an enumeration of a local class of operator==, operator< and operator[] fails the run", [
                 compiler, "--header", "planted/op_local.h", "--floor", "1"], 1,
              ("not probed: enum ", "holder_e::pick_e (held by struct holder_e)",
-              "holder_i::pick_i (held by struct holder_i)", "holder_e::pick_t (held by struct holder_e)")),
+              "holder_i::pick_i (held by struct holder_i)", "holder_e::pick_t (held by struct holder_e)",
+              "holder_l::pick_l (held by struct holder_l)")),
             ("an enumeration a typedef names char8_t is probed (-fno-char8_t)", [
                 compiler, "--header", "planted/typedef_char8.h", "--floor", "1", "--", "-fno-char8_t"], 1,
              ("enumeration char8_t -- " + ENUMERATION, "held in: struct qb::holder_c8")),
