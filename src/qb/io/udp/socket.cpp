@@ -23,6 +23,7 @@
  * @ingroup IO
  */
 
+#include <qb/io/async/listener.h> // PROBE: detail::probe_mutant()
 #include <qb/io/udp/socket.h>
 #include <algorithm>
 #include <cerrno>
@@ -308,7 +309,7 @@ socket::write(const void *data, std::size_t len, qb::io::endpoint const &to) con
     // exited) --, the client told nothing; through the association, a peer gone answers ECONNREFUSED. In memory: this
     // const member reads `_peer` and writes nothing -- a name the peer took after the adoption is learned by the
     // object's transport, on its thread, before it sends (`learn_peer_name()`; review X-SEAMS-H, d3).
-    if (to.len() && is_its_peer(to))
+    if (qb::io::async::detail::probe_mutant() != 4 && to.len() && is_its_peer(to)) // PROBE M-p10-3b
         return sendto(data, clamp_io_len(len), qb::io::endpoint{});
 #endif
     const int ret = sendto(data, clamp_io_len(len), to);

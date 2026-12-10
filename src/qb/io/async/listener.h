@@ -2339,6 +2339,16 @@ feed_own_watcher(_Watcher &watcher, int const revents) noexcept {
         watcher.feed_event(revents);
 }
 
+/// PROBE (not for merge): the mutant this process runs, from QB_P10_MUTANT (0: none).
+[[nodiscard]] inline int
+probe_mutant() noexcept {
+    static const int which = [] {
+        const char *value = std::getenv("QB_P10_MUTANT");
+        return value != nullptr ? std::atoi(value) : 0;
+    }();
+    return which;
+}
+
 /// Whether the loop reported an error for a watcher it stopped: libev's fd_kill() -- a backend that could not watch the
 /// descriptor (epoll_ctl's ENOMEM or ENOSPC, kqueue's errors, select and poll out of memory) or found it closed --
 /// feeds EV_ERROR, a readability and a writability. Never qb's EV_UNDEF, every bit of a fed `disconnect()` (review

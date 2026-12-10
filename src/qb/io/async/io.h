@@ -5184,6 +5184,8 @@ private:
                     }
                     return true;
                 }
+                if (detail::probe_mutant() == 2 && !detail::resets_input_per_read<_Derived>) // PROBE M-p10-2a: datagrams alone
+                    return false;
                 return refused_for_good(); // the socket's own refusal, whatever ended the object (review X-SEAMS-G, m1)
             }
         }
@@ -5467,9 +5469,11 @@ private:
             // X-SEAMS-G, d2), its socket refused for good too, under a drain as anywhere (d3). Else, io-defect-3: a
             // protocol-initiated graceful close (close_after_deliver() marked the protocol not-ok, all output flushed)
             // is NOT a socket failure: a stale errno some earlier call left is never told.
-            if (!_reason && this->_protocol->ok())
+            if (detail::probe_mutant() == 1 && detail::killed_by_its_loop(event._revents)) // PROBE M-p10-1a: the kill first
+                _system_error = detail::set_killed_error_of(Derived);
+            else if (!_reason && this->_protocol->ok())
                 _system_error = qb::io::socket::get_last_errno();
-            else if (detail::killed_by_its_loop(event._revents)) [[unlikely]]
+            else if (detail::killed_by_its_loop(event._revents) && (detail::probe_mutant() != 5 || !_reason)) [[unlikely]] // PROBE M-p10-4a
                 _system_error = detail::set_killed_error_of(Derived);
         }
         dispose();

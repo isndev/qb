@@ -25,6 +25,7 @@
 
 #ifndef QB_IO_TRANSPORT_UDP_H_
 #define QB_IO_TRANSPORT_UDP_H_
+#include <qb/io/async/listener.h> // PROBE: detail::probe_mutant()
 #include <array>
 #include <cassert>
 #include <cerrno>
@@ -1199,7 +1200,8 @@ public:
         // A name the AF_UNIX peer took after the adoption, learned here -- the object's, on its thread -- and not in the
         // socket's const `write()`, which reads it alone (review X-SEAMS-H, d3): a datagram named to it then goes
         // through the association (`udp::socket::write()`; review X-SEAMS-G, m2, d6). Nothing for any other socket.
-        if (transport().connected_to_an_unnamed_peer() && msg.ident.af() == AF_UNIX) [[unlikely]]
+        if (qb::io::async::detail::probe_mutant() != 3 && transport().connected_to_an_unnamed_peer() && msg.ident.af() == AF_UNIX)
+            [[unlikely]] // PROBE M-p10-3a
             transport().learn_peer_name();
 #endif
         const auto ret = transport().write(begin, msg.size, msg.ident);
