@@ -24,21 +24,28 @@ That is this script.
 WHAT IT FORBIDS
 ---------------
 Inside a `#if`/`#ifdef`/`#ifndef`/`#elif` conditional on a build-mode macro (`NDEBUG`,
-`_DEBUG`, `DEBUG`; the optimizer's `__OPTIMIZE__` and `__NO_INLINE__`, which GCC and Clang
-define from the -O level a consumer's CMAKE_BUILD_TYPE gives -- `__OPTIMIZE_SIZE__` is not
-one: below --; or a macro derived from one: `#define`d inside such a conditional, or whose
-replacement names a build-mode macro or a derived one -- `#define QB_CHECKED _DEBUG`,
-`#define QB_RELEASE defined(NDEBUG)`; a name behind `::`, `.` or `->` is a member's, no
-macro: `::lg::Level::DEBUG` --: it governs as the macro it derives from does) in a scanned
-header, these are errors. The conditional is read WHOLE: its continuation lines are spliced
-to it as the preprocessor splices them, with no space (`#if defined(X) \\` / `&&
-!defined(NDEBUG)`; `#ifndef NDE\\` / `BUG` is `#ifndef NDEBUG`), and so are the lines a
-block comment it opened runs over (`#if defined(X) /* ...` / `... */ && !defined(NDEBUG)`: a
-comment is one space before any directive is read). Every other directive is read whole the
-same way (`#pragma \\` / `pack(push, 1)` is the pragma, rule 1). And a line is the
-compiler's: a header is split at a line feed alone, after `\\r\\n` and `\\r` -- a form feed,
-a vertical tab, U+0085, U+2028, U+2029 or FS / GS / RS ends no line (`#ifndef<FF>NDEBUG` is
-`#ifndef NDEBUG`).
+`_DEBUG`, `DEBUG`; the optimizer's `__OPTIMIZE__`, `__NO_INLINE__` and `__OPTIMIZE_SIZE__`,
+which GCC and Clang define from the -O level a consumer's CMAKE_BUILD_TYPE gives -- what
+`__OPTIMIZE_SIZE__` derives is not followed: libev's fallback derives EV_FEATURES from it,
+and of what that changes no header reads more than EV_FEATURE_CODE and EV_FEATURE_DATA,
+which are build-mode macros by name --; MSVC's `__MSVC_RUNTIME_CHECKS` (/RTC1, CMake's Debug
+flags) and `_ITERATOR_DEBUG_LEVEL` (its library's, following `_DEBUG`), from MSVC's
+documentation, not run here; or a macro derived from one: `#define`d inside such a
+conditional, or whose replacement names a build-mode macro or a derived one -- `#define
+QB_CHECKED _DEBUG`, `#define QB_RELEASE defined(NDEBUG)`; a name behind `::`, `.` or `->` is
+a member's, no macro: `::lg::Level::DEBUG` --: it governs as the macro it derives from does)
+in a scanned HEADER, these are errors -- the reading applies to the headers the script scans
+(`.h`, `.hh`, `.hpp`, `.hxx`, `.tpp`, `.ipp`, `.inl`), and nothing else is read. The
+conditional is read WHOLE: its continuation lines are spliced to it as the preprocessor
+splices them, with no space (`#if defined(X) \\` / `&& !defined(NDEBUG)`; `#ifndef NDE\\` /
+`BUG` is `#ifndef NDEBUG`), and so are the lines a block comment it opened runs over (`#if
+defined(X) /* ...` / `... */ && !defined(NDEBUG)`: a comment is one space before any
+directive is read). Every other directive is read whole the same way (`#pragma \\` /
+`pack(push, 1)` is the pragma, rule 1). And a line is the compiler's: a header is split at a
+line feed alone, after `\\r\\n` and `\\r` -- a form feed, a vertical tab, U+0085, U+2028,
+U+2029 or FS / GS / RS ends no line (`#ifndef<FF>NDEBUG` is `#ifndef NDEBUG`); a byte order
+mark is no character of line 1; and a `//` comment ends at its line feed unless a backslash
+ends the line -- blanks between the two included, as GCC and Clang splice them.
 
   1. an alignment: `alignas(...)`, `#pragma pack` -- and its operator spellings,
      `_Pragma("pack(...)")`, `__pragma(pack(...))`, a call whose argument begins with
@@ -107,17 +114,16 @@ a vertical tab, U+0085, U+2028, U+2029 or FS / GS / RS ends no line (`#ifndef<FF
      the ENUMERATION'S text names a macro the conditional derives
      (`QB_DEBUG_STATES(QB_ENUMERATOR)`, in the `#else` of a platform conditional too; what
      stands beside the enumeration on that line is none of it: `enum class st { a, b };
-     QB_TRACE("f");`). An enumeration whose KEYWORD stands on a line the conditional governs
-     is said by the rule that refuses that line (3 or 2: the definition) -- or exempted by
-     the annotation on that line -- with its enumerators under the same conditional(s); an
-     enumerator under ANOTHER conditional is said on its own line; where no rule reads the
-     keyword's line -- a keyword behind a macro in capitals in a function's body --, its
-     enumerators are said one by one. One at the END of an enumeration, or followed only by
+     QB_TRACE("f");`). Each enumerator's line is its own: an enumeration whose KEYWORD
+     stands on a line the conditional governs is refused on that line by the rule that reads
+     it (3 or 2: the definition), and each of its enumerators' lines under a conditional is
+     refused on its own line too. One at the END of an enumeration, or followed only by
      enumerators with values of their own, shifts nothing and is refused all the same: the
      SET of values a consumer may pass differs by build mode. `// abi-lint: allow <reason>`
-     exempts the line it stands on -- one enumerator; on the keyword's line, the definition
-     that line holds and the enumerators under its conditional(s), never one under another
-     --; one written over several lines is annotated on each
+     exempts the line it stands on: one enumerator's line under a conditional, or the
+     keyword's line's own finding -- never another line of the enumeration --; one written
+     over several lines is annotated on each; and an enumerator's line under NO conditional
+     (one that names a derived macro) by nothing but the annotation on that line
   9. an `#include` -- `#include_next`, `#import` -- at class scope: the file it names
      declares members there, and the directive is no code this reads
 
@@ -135,15 +141,19 @@ And anywhere in a scanned header, conditional or not:
      definition in its replacement, or in the replacement of a macro it expands --,
      expanded outside class scope (`#define QB_ID_DECL using id_type = QB_ID_T`, then
      `QB_ID_DECL;`)
- 10. a header whose braces this cannot follow (below), or that holds a template head it
+ 10. a header whose braces this cannot follow (below) -- or that it ends with a parenthesis
+     or a bracket still open, rule 10's twin: every later brace was read as an argument's
+     (`#if 0` / `(see the note` / `#endif`); what a scope leaves open goes on with its
+     parent (`EV_CPP(` / `})`) --, or that holds a template head it
      cannot read (`template <int N, bool Small = N < 8>`: nothing tells a class's body
      from a function's behind it): the structural rules 4, 5, 6 and 8 are off for it, so
      it is an error of its own -- no line's finding: no `allow` answers it -- unless a line
      of the header says why, `// abi-lint: unfollowed <reason>`; and that line is an error
-     where the braces ARE followed, or with no reason. A class head this cannot place is
-     no longer one of them (`class dep_export(1) Box {`, `struct DEP_EXPORT(1) Box
-     dep_final(2) {`: rounds 16 to 20 left such a head unfollowed, or read it as a
-     function's where its text seemed to say so): it is read as a class's (below)
+     where the braces ARE followed, or with no reason. A head this cannot place is no
+     longer one of them (`class dep_export(1) Box {`, `struct DEP_EXPORT(1) Box
+     dep_final(2) {`, `DEP_STRUCT(debug_box) {`: rounds 16 to 20 left such a head
+     unfollowed, or read it as a function's where its text seemed to say so): its brace is
+     read with the class rules (below)
 
 Outside class scope -- at namespace scope, in the body of a function read as one -- rule 4
 is the first version's SHAPE match (`Type name;` with no initialiser and no `(`), unchanged.
@@ -152,12 +162,13 @@ WHAT IT ALLOWS
 --------------
 Everything that changes behaviour but not layout, in what this reader reads: `assert`,
 `static_assert`, logging, `fprintf` diagnostics, statements, the bodies of the functions it
-reads as functions (an enumerator under the conditional in one is refused, rule 6; a type
-defined in one, below; the body of one that returns an elaborated type is read as a class's,
-below), member functions declared under the conditional, and `#define`s that do not name a
-type. A `constexpr bool` flag, or a static member declared under the conditional, changes no
-layout UNTIL a type reads it -- a template argument, an array bound or a member's type that
-names such a constant (review A4-E's EP3: `std::conditional_t<detail::marks_checked, ...>
+PROVES functions (an enumerator under the conditional in one is refused, rule 6; a type
+defined in one, below; a body it does not prove a function's -- one behind a head that holds
+a class key or `enum`, or behind a macro's call alone -- is read as a class's, below),
+member functions declared under the conditional, and `#define`s that do not name a type. A
+`constexpr bool` flag, or a static member declared under the conditional, changes no layout
+UNTIL a type reads it -- a template argument, an array bound or a member's type that names
+such a constant (review A4-E's EP3: `std::conditional_t<detail::marks_checked, ...>
 _marks;`; EP4: `char _marks[detail::marks_width::n];`) is the listed limit below, the
 compiled layout check's, and nothing's in a class template no header instantiates. Those are
 why the conditionals qb has today pass. (They still leave a formal ODR difference on inline
@@ -187,7 +198,10 @@ stands directly behind the DECLARED name, the last one of its group: one inside 
 array's bound declares no function (`void (*hooks[sizeof(void *)])(int);` is an array
 of pointers, a data member), nor does one behind an attribute or a macro's call that
 stands between the pointer operator and the name (`void (*__attribute__((unused))
-fn)(int);`, `int (*DEP_ATTR(8) p);`).
+fn)(int);`, `int (*DEP_ATTR(8) p);`). A group DIRECTLY behind a name in capitals -- no blank
+between them -- is that macro's arguments, never a declarator's own name in parentheses:
+`Flags DEP_FIELD(mask) (DEP_CC *p);` declares a data member (review 1284-20-G, V08: read
+as a function `mask` at every commit since 43067fca).
 
 A parenthesised group is read ON THE SAFE SIDE. It is a function's parameter list only
 where THREE things hold. One stands there: directly behind a declared name that stands
@@ -254,28 +268,49 @@ a class key behind a trailing return type's `->` is the return type's: `auto mak
 struct Foo {` is a function. An elaborated type before TWO names declares a member,
 braces behind it or not (`struct tag mark{};`, `enum kind what = {};`).
 
-A head that holds a class key outside its groups and that this does not read as surely a
-class's -- `struct DEP_EXPORT(1) Box dep_final(2) {`, `class QB_API socket dep_final(2) :
-base {`, `typedef struct DEP_EXPORT(1) Box dep_final(2) {`, `struct Foo make() {`, `static
-struct ev_loop *loop() {` -- is read as a class's ALL THE SAME: its body with the class
-rules (4, 5, 8, 9, rule 6's base), and the declaration ends with its closing brace (a
-declarator behind it is a declaration of its own, a member's at class scope). No evidence
-of a function is weighed for such a head: seven passes of deciding function-or-class from
-its text each opened a silent pass -- a class whose member under the conditional passed
-(review 1284-20-F) --, and the text cannot tell. Only what no class head holds outside its
-groups says it is none: `operator` or a trailing return type's `->` before the key, an `=`
-behind it. The price is on the visible side: a FUNCTION that returns an elaborated type
-has its body read as a class's, so a statement under a build-mode conditional in it is
-refused as a member (a call there is a macro's, which may declare one) and a derived macro
-expanded in it by rule 8 -- each answered by
-`// abi-lint: allow <reason>` on the line it reports. Measured when this reading was
-written (the eighth pass of round 20), every header and source read: in qb's src and
-tests, the three modules and the examples, 13 such heads -- libev's C and the tests, which
-return `struct ev_loop *` -- and no line refused; in review 1284-20-E's third-party corpus,
-90 heads (protobuf 54, upb 36) and, all in upb, 3 lines this script refuses over its
-headers (statements under `#ifndef NDEBUG` in inline functions that return a `struct
-upb_*` pointer) -- 28 with its `.inc` files read too, whose `port/def.inc` derives
-`UPB_ASSERT` and `UPB_ASSUME` from `NDEBUG`.
+A brace is one of three things (round 20, ninth pass: the DEFAULT, not a grammar). (a)
+Layout-bearing by its head: a head that holds a class key or `enum` outside its groups is
+a class's or an enumeration's -- `struct DEP_EXPORT(1) Box dep_final(2) {`, `typedef
+struct DEP_EXPORT(1) Box dep_final(2) {`, `enum dep_export(1) Kind {`, `struct Foo make()
+{`, `static struct ev_loop *loop() {` -- unless what no such head holds outside its groups
+says it is none: `operator` or a trailing return type's `->` before the key, an `=`
+behind it. (b) Not layout-bearing by a SURE test, each named in the head: a namespace or
+a linkage specification (`extern "C" {`); a function's body -- a head that holds a
+parameter list behind a declared name (a call with no name, type or qualifier before it,
+`dep_struct(debug_box) {`, is none); a brace inside a parenthesis (a lambda's body, a
+braced argument); an initializer behind `=`, or behind `, name` after an initializer's
+brace, or behind a declarator whose type no class head spells (a template-id, a qualified
+name, a type's keyword, a pointer or a reference: `std::atomic<bool> stop{false}`); a
+statement's or a value's brace inside a body none of the class rules read. (c)
+Everything else is UNPLACED, and read with the class rules (4, 5, 8, 9, rule 6's base) as
+(a) is: `template <> struct debug_traits<int{1}> {` -- the argument's brace ended the
+declaration, the body's brace behind `>` is unplaced and read (review 1284-20-G, M1: at
+the eighth pass it was skipped, a member under the conditional passed) --, `DEP_STRUCT(
+debug_box) {`, `DEP_CLASS debug_box {` (a key a macro supplies), `Foo x{`, `TEST(a, b) {`.
+A body read so ends its declaration at its closing brace (a declarator behind it is a
+declaration of its own, a member's at class scope). No evidence of a function is weighed
+for a head that is not proven one: eight passes of deciding from its text each opened a
+silent pass. This can only ADD refusals to the eighth pass's reading: no header of the
+trees below and no row of the round's table or sweeps goes from refused to accepted.
+
+The price is on the visible side, each line answered by `// abi-lint: allow <reason>` on
+the line it reports: a statement under a build-mode conditional, or a derived macro, in a
+body read as a class's -- a FUNCTION that returns an elaborated type or `enum E`, or a
+body behind a macro's call alone -- is refused as a member (a call there is a macro's,
+which may declare one). Measured when this reading was written (the ninth pass of round
+20), on the headers the script reads -- qb's src and tests, the three modules, the
+examples: 0 unplaced braces holding a governed line, 0 lines refused anew; 13 heads that
+return an elaborated type -- `struct ev_loop *`, `struct io_uring_sqe *`, `struct
+event_base *`, in libev's C, ev.h and the tests -- and no line of them refused. On what
+the script does NOT read, for whoever points it at sources: qb's test sources hold 89
+lines that the default refuses, in 26 bodies of gtest's `TEST(suite, name) {` / `TEST_F`
+(a call in capitals of a macro defined in gtest.h -- the same text as `DEP_STRUCT(
+debug_box) {` -- with statements under `#ifndef NDEBUG` in death tests). In review
+1284-20-E's third-party corpus, in what the script reads: 3 lines -- upb 2, statements in
+the `#else` branches of an NDEBUG conditional in a function that returns a `struct upb_*`
+pointer (a group directly behind a name in capitals is that macro's arguments now: the
+V08 reading above), absl 1, in a gtest `TYPED_TEST_P` body; with the `.inc` files read
+too, upb 4 and absl 18.
 
 A declaration read as a function's declares ONE thing. One that holds a comma at its top
 level -- outside every group and every template-id -- declares more: `int f(), x;`, `int
@@ -288,6 +323,12 @@ colon that follows its parameter list (`Event() : a(0), b(1) {}`; `int x : 3, f(
 a bit-field's colon there, and is refused). A template-id is taken out whatever its
 arguments hold: `<<`, `<=` and `>=` between them are operators, no brackets
 (`std::array<char, 1 << 10> buf() const;`, `std::enable_if_t<N >= 2, int> f();`).
+
+THE READING OF A BRACE IS FROZEN for this release (round 20, ninth pass): what a later
+review finds that is NOT a refusal lost against an earlier commit and has no instance in
+qb, the modules or the examples is LISTED below with a LIMIT form of the control -- the
+reading does not change for it -- and the compiled layout check is what holds a layout
+there (a record-layout dump of the headers in each build mode, compared record by record).
 
 What that reading misses, by construction:
 
@@ -302,10 +343,11 @@ What that reading misses, by construction:
   * a build-mode macro tested in an expression (`#if` aside): `sizeof`, a template
     argument, an array bound or an enumerator's value that names `NDEBUG`-derived
     constants other than `qb::debug` (`enum class st { a = debug_base };`, `debug_base` a
-    constant `#ifndef NDEBUG` defines); and `__OPTIMIZE_SIZE__` (-Os, MinSizeRel's), no
-    build-mode macro here: libev's fallback in qb's ev.h derives EV_FEATURES from it
-    under `#ifndef EV_FEATURES`, which the generated ev_config.h always defines first --
-    read as one, 68 lines of qb's src no build compiles so would be refused;
+    constant `#ifndef NDEBUG` defines); and what `__OPTIMIZE_SIZE__` derives (a macro
+    defined under it is not derived: libev's fallback taints EV_FEATURES whole, and of its
+    bits no header reads more than EV_FEATURE_CODE and EV_FEATURE_DATA, build-mode macros
+    by name -- followed, the derivation refused 68 lines of qb's src the two bits do not
+    reach);
   * a macro defined OUTSIDE the scanned roots from a build-mode macro (a compiler's, a
     dependency's), and a macro that derives from one through `#if defined(X)` in a file
     the scan does not read;
@@ -345,61 +387,61 @@ What that reading misses, by construction:
     follows (`DEP_FIELD(int, x)` on a line, then a member function). A macro the
     scanned headers define, or one of the project's prefix (`QB_`, `QBM_`, `QEV_`), is
     known for one: a name in capitals so defined or so prefixed is never a function's;
-  * the other way -- a function refused, a false positive, one annotated line --: a
-    function named in capitals with a name behind its parameter list that is none of a
-    function's qualifiers (`void RESET() DEP_COLD;`), behind a return type in capitals
-    with nothing between (`DWORD RESET();`), behind a macro in capitals and a type
-    (`DEP_NODISCARD Result RESET();`), behind a macro's call whose argument is a name
-    (`dep_attr(reason) void RESET();`) or behind `decltype(...)` alone (`decltype(x)
-    RESET();`); a function named in lower case with a name in lower case behind its
-    parameter list (`void f() dep_cold;`); a function that returns a pointer to function
-    or to member and whose own name stands in parentheses behind a calling convention or
-    a macro in capitals, or is written in capitals before a parameter that begins with
-    no type's word (`void (*(__stdcall get)(int))(int);`, `void (*__cdecl
-    (get)(int))(int);`, `void (*DEP_NONNULL (get)(int))(int);`, `void
-    (*RESET(Tag))(int);`); a function that returns a pointer, a reference or a pointer
-    to member, declared in a group behind a macro that stands behind its type -- a macro
-    of the project, or one from outside behind `decltype(...)`, a type in capitals or
-    another macro (`std::size_t QB_ATTR (WINAPI *get(int));`, `decltype(x) DEP_ATTR
-    (WINAPI *get(int));`: the group is read as the macro's arguments); a function whose
-    return type a macro of the project spells, or a macro's call, and whose one
-    parameter is a pointer or a reference to a type of one name, or that type alone,
-    with none of a function's qualifiers behind it (`QB_HANDLE_T open(Peer *peer);`,
-    `DEP_RESULT(int) open(Peer *peer);`, `QB_HANDLE_T open(Peer);` -- `QB_HANDLE_T
-    open(Peer *peer) const;` and `... = delete;` are read right), or an array of it
-    unnamed (`QB_HANDLE_T open(Peer[4]);`: ONE name and a bound in a group behind a type
-    is a declarator, `const Foo (x[4]);`); a function defined
-    under the conditional whose return type is written `struct S` or `enum E`, or
-    declared so with a brace in it (`struct S f(Foo f = {});`) (rule 3 reads the line as a
-    type's definition where the line begins with the keyword; and a function that returns
-    `struct S` has its body read as a class's wherever it stands: `inline struct S RESET()
-    { return x; }`, `constexpr struct S DEP_ATTR (DEP_CC *make(int)) { return x; }`); two
-    functions declared in ONE declaration (`void f(), g();`: what a function's
-    declaration declares besides it is not read); a macro invoked in lower case as a
-    declaration of its own (`dep_declare(int, x);`: as one in capitals always was); a
-    parameter that is ONE name and a bound in parentheses behind a type of one name (`void
-    visit(Foo (x[4]));`: the group is read as a declarator); a call whose argument begins
-    with a call of `pack`, on a line the conditional governs (`run(pack(x));`: read as a
-    pragma's operator spelling), or a macro whose replacement begins with such a call,
-    expanded on one (`#define QB_SEND(x) send(pack(x))`: read as `DO_PRAGMA(pack(push, 1))`
-    is); a type defined under the conditional in a
-    function's body (`inline int f() { struct L { int v; }; ... }`: rule 3 reads the
-    line); a statement under the conditional, or a derived macro, in the body of a
-    function that returns an elaborated type -- decorated or not, behind a specifier or
-    not (`struct tm make() {`, `static struct ev_loop *loop() {`, `struct DEP_ATTR(1) Foo
-    make(int n) {`): its body is read as a class's (above), and one annotated line answers
-    each line it reports; a name under the conditional in the braces that initialize a
-    variable of an elaborated type (`struct Foo foo{` / the conditional / `debug_b` / ...
-    `};`: the braces are read as a class's body, `struct Foo foo` a class's head, and
-    what a class's closing brace ends with no `;` is read as a declaration); a line under
-    the conditional in the body of a function that returns `enum E` where the head reads
-    as an enumeration's (`enum Kind MAKE(int n) DEP_COLD {`, `enum DEP_ATTR(1) Kind
-    *MAKE(int n) const {`: a name in capitals before a group is a macro's, and the head no
-    function's -- every line of an enumeration's body is read since the eighth pass); an
-    enumerator under the conditional at the END of an enumeration, or followed only by
-    enumerators with values of their own (rule 6: no value shifts, the set of values does;
-    annotated, it passes); and whatever stands in a declaration behind its sixty-fourth
-    group read so;
+  * the other way -- a function refused, a false positive, one annotated line --: a function
+    named in capitals with a name behind its parameter list that is none of a function's
+    qualifiers (`void RESET() DEP_COLD;`), behind a return type in capitals with nothing
+    between (`DWORD RESET();`), behind a macro in capitals and a type (`DEP_NODISCARD Result
+    RESET();`), behind a macro's call whose argument is a name (`dep_attr(reason) void
+    RESET();`) or behind `decltype(...)` alone (`decltype(x) RESET();`); a function named in
+    lower case with a name in lower case behind its parameter list (`void f() dep_cold;`),
+    or with a call in lower case behind it whose argument is an expression (`void f()
+    dep_noexcept_if(sizeof(int) > 2);`); a function that returns a pointer to function or to
+    member and whose own name stands in parentheses behind a calling convention or a macro
+    in capitals, or is written in capitals before a parameter that begins with no type's
+    word (`void (*(__stdcall get)(int))(int);`, `void (*__cdecl (get)(int))(int);`, `void
+    (*DEP_NONNULL (get)(int))(int);`, `void (*RESET(Tag))(int);`); a function that returns a
+    pointer, a reference or a pointer to member, declared in a group behind a macro that
+    stands behind its type -- a macro of the project, or one from outside behind
+    `decltype(...)`, a type in capitals or another macro (`std::size_t QB_ATTR (WINAPI
+    *get(int));`, `decltype(x) DEP_ATTR (WINAPI *get(int));`: the group is read as the
+    macro's arguments); a function whose return type a macro of the project spells, or a
+    macro's call, and whose one parameter is a pointer or a reference to a type of one name,
+    or that type alone, with none of a function's qualifiers behind it (`QB_HANDLE_T
+    open(Peer *peer);`, `DEP_RESULT(int) open(Peer *peer);`, `QB_HANDLE_T open(Peer);` --
+    `QB_HANDLE_T open(Peer *peer) const;` and `... = delete;` are read right), or an array
+    of it unnamed (`QB_HANDLE_T open(Peer[4]);`: ONE name and a bound in a group behind a
+    type is a declarator, `const Foo (x[4]);`); a function defined under the conditional
+    whose return type is written `struct S` or `enum E`, or declared so with a brace in it
+    (`struct S f(Foo f = {});`) (rule 3 reads the line as a type's definition where the line
+    begins with the keyword; and a function that returns `struct S` has its body read as a
+    class's wherever it stands: `inline struct S RESET() { return x; }`, `constexpr struct S
+    DEP_ATTR (DEP_CC *make(int)) { return x; }`); two functions declared in ONE declaration
+    (`void f(), g();`: what a function's declaration declares besides it is not read); a
+    macro invoked in lower case as a declaration of its own (`dep_declare(int, x);`: as one
+    in capitals always was); a parameter that is ONE name and a bound in parentheses behind
+    a type of one name (`void visit(Foo (x[4]));`: the group is read as a declarator); a
+    call whose argument begins with a call of `pack`, on a line the conditional governs
+    (`run(pack(x));`: read as a pragma's operator spelling), or a macro whose replacement
+    begins with such a call, expanded on one (`#define QB_SEND(x) send(pack(x))`: read as
+    `DO_PRAGMA(pack(push, 1))` is); a type defined under the conditional in a function's
+    body (`inline int f() { struct L { int v; }; ... }`: rule 3 reads the line); a statement
+    under the conditional, or a derived macro, in the body of a function that returns an
+    elaborated type -- decorated or not, behind a specifier or not (`struct tm make() {`,
+    `static struct ev_loop *loop() {`, `struct DEP_ATTR(1) Foo make(int n) {`) -- or in a
+    body behind a macro's call alone (`TEST(suite, name) {`, a test macro's in a header):
+    its body is read as a class's (above), and one annotated line answers each line it
+    reports; a name under the conditional in the braces that initialize a variable of an
+    elaborated type (`struct Foo foo{` / the conditional / `debug_b` / ... `};`: the braces
+    are read as a class's body, `struct Foo foo` a class's head, and what a class's closing
+    brace ends with no `;` is read as a declaration -- and so in the braces of `Foo x{` /
+    the conditional / `debug_b` / `};`, whose type a macro may spell: unplaced); a line
+    under the conditional in the body of a function that returns `enum E` (`enum Kind
+    make(int n) {`, `enum Kind MAKE(int n) DEP_COLD {`: a head that holds `enum` outside its
+    groups is an enumeration's, as one that holds a class key is a class's -- every line of
+    an enumeration's body is read); an enumerator under the conditional at the END of an
+    enumeration, or followed only by enumerators with values of their own (rule 6: no value
+    shifts, the set of values does; annotated, it passes); and whatever stands in a
+    declaration behind its sixty-fourth group read so;
   * a directive spelled with a digraph or a trigraph (`%:ifndef NDEBUG`, `??=if`): it is
     read as code;
   * an alignment attribute written over several lines, its keyword on a line of its own
@@ -433,10 +475,10 @@ What that reading misses, by construction:
     snapshot of the scope cannot follow: rule 10 refuses it, and with its `abi-lint:
     unfollowed <reason>` line the shape rule ALONE reads its declarations: a member with an
     initializer, a base, a virtual function or an enumerator under a build-mode conditional
-    are not seen in that header (the note the run prints says so); and BOTH braces of a
-    class that macros supply (`#define QB_BEGIN struct Event {`, `#define QB_END };`): they
-    balance, nothing of them is in the header's text, and the class's members are read at
-    namespace scope, where the shape rule alone looks;
+    are not seen in that header (the note every run prints names the four); and BOTH braces
+    of a class that macros supply (`#define QB_BEGIN struct Event {`, `#define QB_END };`):
+    they balance, nothing of them is in the header's text, and the class's members are read
+    at namespace scope, where the shape rule alone looks;
   * anything in a file the scan excludes (vendored code) or that is not a header.
 
 What it costs in time: on the shapes the round measured, a time that grows as the
@@ -449,16 +491,21 @@ a bit-field's width (`a0[1]{0}`, `a0 [[maybe_unused]]{0}`, `a0 : 1 {0}`), a lamb
 (`[]{ return 0; }() + []{ return 0; }()`), and any brace of a declaration whose first 64
 characters hold `template` anywhere (`inline int template_a0 = {0}, ...`); a declaration,
 an enumeration's body or an initializer across many conditionals (each `#if` keeps a
-copy of the scope it began in, what was read so far with it); and a chain of macros each
+copy of the scope it began in, what was read so far with it); a chain of macros each
 defined from the next, in reverse order (`#define M0 M1`, `#define M1 M2`, ...: the
-derivation is asked again until nothing changes). Measured on the round's host, quiet,
-through the command line, by the run of these bytes as committed (the round's account
-names its log, whose first line names the commit): 2 000 declarators of each brace shape
-in 5 to 10 s (466d3d55's script: 2 to 5 s), 4 000 entries under conditionals in 2 to 5 s,
-800 macros in reverse in 1 to 3 s -- each under 15 s; every other shape the round
-measured, at up to 16 000 of its unit (32 000 to 128 000 for some), in under 3 s. Under
-load the same reads take longer (9.69 s for a brace shape, review 1284-20-F): these are
-a quiet host's figures, and no run of the script holds them.
+derivation is asked again until nothing changes). Bodies one behind another, each behind a
+macro's call with no `;` between them (`DEP_HANDLER(x) { ... }`, a test macro's shape),
+were one declaration to the reader until the ninth pass, each brace reading it again --
+2 000 in over 10 s with a009c08a's script, 466d3d55's stopped at 30 s on 1 000 --; each such
+body is unplaced now, and ends its declaration at its brace: 2 000 in under a tenth of a
+second. Measured on the round's host through the command line,
+by the run of these bytes as committed, under the load average the round's account gives
+beside each figure (its log's first line names the commit): 2 000 declarators of each
+brace shape in 5 to 10 s (466d3d55's script: 2 to 5 s), 4 000 entries under conditionals
+in 2 to 5 s, 800 macros in reverse in 1 to 3 s; every other shape the round measured, at
+up to 16 000 of its unit (32 000 to 128 000 for some), in under 3 s. A busier host takes
+longer (9.69 s for a brace shape, review 1284-20-F); what checks these bounds is the
+round's own tool, in no repository, and no run of the script holds them.
 
 What changes the layout of a record that a compiled header defines is measured beyond
 this reading by the compiled layout check (a record-layout dump of the headers in each
@@ -477,18 +524,23 @@ A line may be exempted with a trailing comment:
 
     // abi-lint: allow <reason>
 
-It exempts the findings OF THE LINE IT STANDS ON, and nothing else: it changes nothing of
-how a brace is read -- a class head so annotated is read as the class it is, its body with
-it (review 1284-20-F, m1: on a decorated head's line it took a whole class body off) --; a
-declaration written over several lines is exempted by the comment on any of the lines the
-conditional governs; on an enumeration's keyword's line it exempts the definition that line
-holds and the enumerators under its conditional(s), never one under another. The reason is
-mandatory; a bare `abi-lint: allow` is itself an error on ANY line, so an exemption always
-carries an argument someone had to write down. Every run lists each annotation as a note --
-whether it exempted a finding of its line, or nothing -- and counts them in its last line,
-OK or not. The marker -- and `abi-lint: unfollowed` -- counts in a comment only: the same
-words in a string literal exempt nothing and say nothing. `braces not followed` (rule 10)
-is no line's finding, and no `allow` answers it: `// abi-lint: unfollowed <reason>` on a
+It exempts the findings PRINTED FOR THE LINE IT STANDS ON, and nothing else: it changes
+nothing of how a brace is read -- a class head so annotated is read as the class it is, its
+body with it (review 1284-20-F, m1) --. A finding is printed on the line of what it refuses:
+a declaration written over several lines on its declarator's line, never on an access
+specifier's, an attribute's or a macro call's line that only precedes it (`private:` / `int
+debug_x = 0;` is printed on the member's line, and a comment on `private:` exempts nothing:
+review 1284-20-G, m2). On an enumeration's keyword's line it exempts that line's own
+finding; each enumerator's line is its own, annotated or refused -- one under no conditional
+(a derived macro's) too: the keyword's annotation never reaches it. The reason is mandatory
+and is words: a bare `abi-lint: allow` -- nothing behind it but punctuation, or the marker
+written inside a block comment (`/* // abi-lint: allow */` keeps `*/`) -- is itself an error
+on ANY line, so an exemption always carries an argument someone had to write down. Every run
+lists each LINE an annotation exempted, and each annotation that exempted nothing, as a
+note, and counts both in its last line, OK or not: no run exits 0 by an exemption the count
+does not show. The marker -- and `abi-lint: unfollowed` -- counts in a comment only: the
+same words in a string literal exempt nothing and say nothing. `braces not followed` (rule
+10) is no line's finding, and no `allow` answers it: `// abi-lint: unfollowed <reason>` on a
 line of the header does, and every run says that header's structural rules were off.
 
 USAGE
@@ -507,13 +559,22 @@ import os
 import re
 import sys
 
-# NDEBUG, MSVC's _DEBUG, DEBUG; and the optimizer's, which GCC and Clang define from the -O level a consumer's
+# NDEBUG, MSVC's _DEBUG, DEBUG; the optimizer's, which GCC and Clang define from the -O level a consumer's
 # CMAKE_BUILD_TYPE gives: `__OPTIMIZE__` from -O1 on, `__NO_INLINE__` at -O0 (review 1284-20-F, d7: `#ifndef
-# __OPTIMIZE__` / `int debug_x = 0;` passed; sizeof 8 at -O0, 4 at -O2). Not `__OPTIMIZE_SIZE__` (-Os, MinSizeRel):
-# libev's fallback in qb's ev.h derives EV_FEATURES from it under `#ifndef EV_FEATURES`, which the generated
-# ev_config.h always defines first -- read as one, 68 lines of qb's src no build compiles so are refused (the head's
-# list of what it misses)
-BUILD_MODE_MACROS = ("NDEBUG", "_DEBUG", "DEBUG", "__OPTIMIZE__", "__NO_INLINE__")
+# __OPTIMIZE__` / `int debug_x = 0;` passed; sizeof 8 at -O0, 4 at -O2), `__OPTIMIZE_SIZE__` at -Os (MinSizeRel: 8 at
+# -O2, 4 at -Os; review 1284-20-G, m4); MSVC's `__MSVC_RUNTIME_CHECKS` (/RTC1, which CMake's Debug flags for MSVC hold)
+# and `_ITERATOR_DEBUG_LEVEL` (its library's, following `_DEBUG`) -- from MSVC's documentation, not run here (d1); and
+# libev's EV_FEATURE_CODE and EV_FEATURE_DATA, by NAME: see GOVERNS_ONLY
+BUILD_MODE_MACROS = ("NDEBUG", "_DEBUG", "DEBUG", "__OPTIMIZE__", "__NO_INLINE__", "__OPTIMIZE_SIZE__",
+                     "__MSVC_RUNTIME_CHECKS", "_ITERATOR_DEBUG_LEVEL", "EV_FEATURE_CODE", "EV_FEATURE_DATA")
+# A build-mode macro whose DERIVATION is not followed: a line under it is governed, a macro defined under it is not
+# derived. libev's fallback in qb's ev.h (`#ifndef EV_FEATURES` / `#if defined __OPTIMIZE_SIZE__` / `#define EV_FEATURES
+# 0x7c`) is compiled by a unit that reaches ev.h with no configuration header (src/qb/ev/CMakeLists.txt: "a miss is
+# SILENT"), and of the bits it changes, -Os against -O2, only two differ -- EV_FEATURE_CODE and EV_FEATURE_DATA, which
+# no header reads (ev.c does): what makes the fallback harmless is held by those two names above, not assumed. Followed,
+# the derivation tainted EV_FEATURES whole, and refused 68 lines of qb's src that the two bits do not reach (ev.h 43,
+# ev++.h 24, io/async/listener.h 1)
+GOVERNS_ONLY = ("__OPTIMIZE_SIZE__",)
 
 HEADER_SUFFIXES = (".h", ".hh", ".hpp", ".hxx", ".tpp", ".ipp", ".inl")
 
@@ -528,6 +589,13 @@ DEFINE = re.compile(r"^\s*#\s*define\s+([A-Za-z_]\w*)(.*)$")
 INCLUDE = re.compile(r"^\s*#\s*(?:include(?:_next)?|import)\b")  # `#include_next`, `#import` too (review 1284-20-E, d1)
 
 ALLOW = re.compile(r"//\s*abi-lint:\s*allow\b(?P<reason>.*)$")
+# a reason holds a word: `*/` -- what a marker written inside a block comment keeps -- is none (review 1284-20-G, m2)
+A_REASON = re.compile(r"[A-Za-z0-9]")
+# A line of a declaration holds its declarator when a name stands on it OUTSIDE every group -- the groups the lines
+# before it opened included --, and outside what only precedes a declarator: an access specifier, an attribute, a word
+# in capitals and a macro's call (review 1284-20-G, m2: `private:` / `int debug_x = 0;` was printed on the specifier's
+# line). One token at a time: a name, a bracket, `::`, `:`, or any other character.
+DECLARATOR_TOKEN = re.compile(r"[A-Za-z_]\w*|::|[()\[\]:]|\S")
 UNFOLLOWED = re.compile(r"//\s*abi-lint:\s*unfollowed\b(?P<reason>.*)$")
 
 # An alignment, wherever it stands in its list: `[[nodiscard, gnu::aligned(8)]]`, `__attribute__((unused,
@@ -758,7 +826,9 @@ def blank(text: str, open_lines: set[int] | None = None, comments: list[tuple[in
         if c == "/" and nxt == "/":
             j = text.find("\n", i)
             j = n if j < 0 else j
-            while j < n and text[j - 1] == "\\":  # a comment continued by a backslash
+            # a comment continued by a backslash -- blanks between it and the line feed too, as GCC and Clang splice
+            # them (with a warning: review 1284-20-G, d1)
+            while j < n and text[i:j].rstrip(" \t").endswith("\\"):
                 k = text.find("\n", j + 1)
                 j = n if k < 0 else k
             if comments is not None:
@@ -1343,7 +1413,10 @@ def flatten(text: str, own: str | None = None, macros: frozenset[str] = frozense
                         not named or token == named) and (
                         where == "parameters" or (where == "behind" and (
                             (kind == "list" and not one_name_bound(inner)) or behind == "function")))
-                    if kind == "unread" or where == "template":
+                    if kind == "unread" or where == "template" or (
+                            kind == "name" and not parameters and CAPITALS.match(token) and IDENT_END.match(t, i - 1)):
+                        # a group directly behind a name in capitals is that macro's arguments: `DEP_FIELD(mask)`
+                        # declares no `mask` in parentheses (review 1284-20-G, V08; 466d3d55 refused it)
                         out.append("(?)")
                     elif kind == "led" and not parameters:
                         returns = declares_a_function(part)
@@ -1505,6 +1578,7 @@ def calls(flat: str, own: str = "", macros: frozenset[str] = frozenset()) -> str
 
 
 POINTER_BEHIND = re.compile(r"\s*[*&]")
+IDENT_END = re.compile(r"\w")  # the character before a group is an identifier's: no blank between the name and it
 OVERRIDES = re.compile(r"\b(?:override|final)\b")
 INITIALIZES_A_FUNCTION = re.compile(r"\s*(?:0|default|delete(?:\s*\(\))?)\s*(?:\{\}\s*)?")
 CLASS_KEY = re.compile(r"\b(?:class|struct|union)\b")
@@ -1569,6 +1643,35 @@ def undecided_class_key(flat: str) -> re.Match[str] | None:
     if re.search(r"(?<![=!<>])=(?!=)", flat[found.end():]):
         return None  # an initializer
     return found
+
+
+def undecided_enum_key(flat: str) -> re.Match[str] | None:
+    """`enum` outside the groups of a flattened head that holds no class key, unless a sure test says the head is
+    none (`undecided_class_key()`'s three): `enum dep_export(1) Kind {`, `enum Kind dep_flags(1) {` -- the call in lower
+    case made a function's head of it, and its enumerators under the conditional passed (review 1284-20-G, m3)."""
+    found = None
+    for found in re.finditer(r"\benum\b", flat):
+        pass
+    if found is None:
+        return None
+    before = flat[:found.start()]
+    if re.search(r"\boperator\b", before) or ARROW in before:
+        return None
+    if re.search(r"(?<![=!<>])=(?!=)", flat[found.end():]):
+        return None  # an initializer
+    return found
+
+
+# A head that is one call and no name before it -- `name(...)`, attributes or what a brace left (`>`) before it, a
+# colon's clause behind it: no type, no qualifier, no template-id stands before the name
+LONE_CALL = re.compile(r"[^A-Za-z_~:<]*?(?:\[\[\]\]\s*)*(?P<name>[A-Za-z_]\w*)\s*\(\)\s*(?::.*)?$", re.S)
+# A brace an initializer opens for SURE where no `=` stands before it: behind a declarator's name (and its array
+# bounds) whose type is one no class head can spell -- a template-id (`std::atomic<bool> stop{`), a qualified name
+# (`std::string text{`), a type's keyword (`int hits{`), a pointer or a reference (`Foo *p{`). `Foo x{` is not: a
+# macro may supply a class key there (`DEP_CLASS debug_box {`, review 1284-20-G, d1) -- it is unplaced, read as a class.
+SURE_INITIALIZED = re.compile(
+    r"(?:<>|[*&]|::\s*[A-Za-z_]\w*|\b(?:bool|char|char8_t|char16_t|char32_t|wchar_t|short|int|long|float|double|signed"
+    r"|unsigned|auto))\s*(?:(?:const|volatile|constexpr|constinit)\s+)*[A-Za-z_]\w*\s*(?:\[\]\s*)*$")
 
 
 def declares_another(flat: str, own: str) -> bool:
@@ -1691,26 +1794,15 @@ def decorations_off(text: str) -> str:
     return text[i:]
 
 
-# An enumeration's head with an underlying type: `enum`, `enum class` or `enum struct`, decorations -- an attribute, an
-# alignment, a name in capitals with its call or without --, perhaps a name, qualified or not, then ONE colon --
-# whatever spells the type behind it, a call too: `enum kind : DEP_UNDERLYING(std::uint8_t) {`, `enum kind :
-# dep_underlying(T) {` (review 1284-20-D, d1: the call made the head a function's, and the body a function's body),
-# `enum __attribute__((deprecated)) kind : dep_underlying(T) {`, `enum outer::kind : dep_underlying(int) {` (review
-# 1284-20-E, d1: an attribute's keyword or a qualified name stopped the reading)
-ENUM_BASE_HEAD = re.compile(
-    r"\s*(?:typedef\s+)?enum\b(?:\s+(?:class|struct)\b)?"
-    r"(?:\s*(?:\[\[\]\]|\b(?:alignas|_Alignas|__attribute__|__attribute|__declspec|_declspec)\s*\(\)|\b[A-Z][A-Z0-9_]*\b(?:\s*\(\))?))*"
-    r"\s*(?:(?:::\s*)?[A-Za-z_]\w*(?:\s*::\s*[A-Za-z_]\w*)*\s*)?:(?!:)")
-ENUM_KEYWORD = re.compile(r"\benum\b")  # the keyword whose line an enumeration's head is read from (`Reader.keyword_line()`)
 
 
 class Scope:
     """One level of braces: what it is, and the declaration being read in it."""
 
-    __slots__ = ("kind", "name", "buf", "lines", "paren", "pending_end", "init_brace", "closed_at", "keyword", "named",
-                 "at", "start", "undecided", "opened")
+    __slots__ = ("kind", "name", "buf", "lines", "paren", "pending_end", "init_brace", "closed_at", "named",
+                 "at", "start", "undecided", "opened", "debt")
 
-    def __init__(self, kind: str, name: str = "", keyword: int = 0) -> None:
+    def __init__(self, kind: str, name: str = "") -> None:
         self.kind = kind  # 'ns', 'class', 'enum', 'init' (a braced initializer) or 'other' (a function's body)
         self.name = name  # a class's own name: what its constructors and its destructor are written with
         self.buf: list[str] = []
@@ -1721,12 +1813,12 @@ class Scope:
         self.pending_end = False  # a function's braces just closed: the declaration ends unless `,` or `{` follows
         self.init_brace = False  # a brace of the declaration was an initializer's (group_kind())
         self.closed_at = 0  # where in `buf` the declaration's last closed brace ends
-        self.keyword = keyword  # an enumeration's: the line its keyword stands on (`Reader.keyword_line()`)
         # an enumeration's, where a macro derives from a build-mode one: the lines on which its OWN text names one
         # (review 1284-20-E, m2: the whole line was read)
         self.named: set[int] | None = None
         self.undecided = False  # a body read as a class's whose head is not surely one (`undecided_class_key()`)
         self.opened = 0  # an enumeration's: the line its brace opened on
+        self.debt = 0  # the `)` and `]` read in this scope that closed nothing of it: its parent's, at its `}`
 
     def reset(self) -> None:
         self.buf, self.lines, self.paren, self.pending_end, self.at, self.start = [], {}, 0, False, 0, 0
@@ -1744,31 +1836,23 @@ class Reader:
         self.found: list[tuple[int, str, tuple[int, ...]]] = []  # (line, rule, the governed lines of the declaration)
         self.underflow = False
         self.unread = False  # a brace opened behind a head this could not read: the header's braces are not followed
+        # the header ends with a parenthesis or a bracket still open -- what a scope leaves open goes on with its
+        # parent: every later brace of it was read as an argument's, and nothing said so (review 1284-20-G, d1: `#if 0`
+        # / `(see the note` / `#endif`, then a class: its members passed) -- rule 10's twin, the header's braces are
+        # not followed
+        self.unclosed = False
         self.lost_at = 0  # the line of the first closing brace that matched no opening one, or of such a head
-        self.code: list[str] = []  # the header's lines as read (scan()): where an enumeration's keyword stands
-        # the enumerator rule's lines, each with the line of its enumeration's keyword: said last (scan())
-        self.enumerators: list[tuple[int, int]] = []
-        # each enumeration's braces: (the line its brace opened on, the line it closed on, the line of its keyword) --
-        # every line between is its body's, whichever branch of a conditional read it (scan())
-        self.enum_spans: list[tuple[int, int, int]] = []
+        # the enumerator rule's lines: said last (scan()), each on its own (review 1284-20-G, m1)
+        self.enumerators: list[int] = []
+        # each enumeration's braces: (the line its brace opened on, the line it closed on) -- every line between is its
+        # body's, whichever branch of a conditional read it (scan())
+        self.enum_spans: list[tuple[int, int]] = []
 
     def names_derived(self, scope: Scope) -> None:
         """An enumeration's current line, read as the reading leaves it: where the enumeration's own text on it --
         from where that line begins in its buffer -- names a derived macro, the line is kept (`Scope.named`)."""
         if scope.named is not None and scope.at and self.derived.intersection(IDENT.findall("".join(scope.buf[scope.start:]))):
             scope.named.add(scope.at)
-
-    def keyword_line(self, scope: Scope, line: int) -> int:
-        """The line an enumeration's KEYWORD stands on, its brace about to open on `line`: that line where the
-        declaration's own text on it -- from where that line begins in its buffer -- holds `enum`, else the last line of
-        the declaration before it whose text holds one (an earlier line of a declaration ends with the declaration's
-        own text); `line` where none does. Asked at an enumeration's brace alone: a pass over its lines."""
-        if scope.at == line and ENUM_KEYWORD.search("".join(scope.buf[scope.start:])):
-            return line
-        for n in sorted(scope.lines, reverse=True):
-            if n != line and 0 < n <= len(self.code) and ENUM_KEYWORD.search(self.code[n - 1]):
-                return n
-        return line
 
     def snapshot(self) -> list[Scope]:
         return copy.deepcopy(self.stack)
@@ -1806,21 +1890,37 @@ class Reader:
             # a head with a class key that is not surely a class's: its body is read as a CLASS's, always -- no
             # evidence of a function is weighed (review 1284-20-F, m1 and m2; the pilot's decision)
             return "enum" if re.search(r"\benum\s*$", flat[:key.start()]) else "undecided"
-        if ENUM_BASE_HEAD.match(decorations_off(flat)):
-            return "enum"  # `enum kind : DEP_UNDERLYING(std::uint8_t) {`: an enumeration's head, the call its type's
+        if undecided_enum_key(flat):
+            # `enum` outside the head's groups: an enumeration's, as a class key's head is a class's (m3) --
+            # whatever its name, its decorations or the type behind its colon (ENUM_BASE_HEAD read those: review
+            # 1284-20-D d1, review 1284-20-E d1; this reads them before it could, and the pattern is gone)
+            return "enum"
         if before_initializer(flat) != flat:
             return "init"
         names = IDENT.findall(flat)
         function = "()" in calls(flat, top.name, self.macros) or "operator" in names
+        lone = LONE_CALL.match(flat)
+        if function and lone and lone.group("name") != top.name:
+            # `dep_struct(debug_box) {`: a call and nothing before it -- no function's declarator (a definition has
+            # its type, or is the class's own constructor): a macro's, which may supply a class head (d1)
+            function = False
         if not function:
             if "namespace" in names or re.match(r'^\s*extern\s*"\s*"\s*$', head):
                 return "ns"
-            if "enum" in names:
-                return "enum"
             if any(key in names for key in ("class", "struct", "union")):
                 return "class"
-            return "init" if top.kind in ("class", "ns") and names else "other"
-        return "other"
+            if SURE_INITIALIZED.search(flat):
+                return "init"  # `std::atomic<bool> stop{false}`: a declarator behind a type no class head spells
+        if top.kind in ("other", "init", "enum"):
+            # inside a body no class rule reads -- a function's, a statement's, an initializer's, an enumeration's --
+            # a brace with no key is a statement's or a value's: a local class or enumeration has its key (above)
+            return "other"
+        if function:
+            return "other"  # a function's body: its head holds a declarator's parameter list
+        # UNPLACED: no sure test placed the brace -- read with the class rules, as an undecided class head's body
+        # (review 1284-20-G, M1: `struct debug_traits<int{1}> {`, the brace behind `>` once the argument's brace had
+        # ended the declaration; d1: a key a macro supplies, `DEP_STRUCT(debug_box) {`)
+        return "unplaced"
 
     def carries(self, text: str) -> str:
         """The rule a declaration breaks by expanding a macro that carries an alias or a type's definition; "" for none."""
@@ -1880,7 +1980,7 @@ class Reader:
                 self.end_declaration(top)
         if ch == "{":
             kind = self.group_kind(top)
-            undecided = kind == "undecided"
+            undecided = kind in ("undecided", "unplaced")
             if undecided:
                 kind = "class"
             top.init_brace = top.init_brace or kind == "init"
@@ -1904,15 +2004,10 @@ class Reader:
                 # when that namespace closes, so it is said here
                 head = sorted(top.lines)
                 self.found.append((head[0] if head else line, self.carries("".join(top.buf)), (head[0] if head else line,)))
-            keyword = 0
-            if kind == "enum":
-                # every enumeration is read, wherever it stands and whatever its underlying type: an enumerator under
-                # the conditional shifts the values of those behind it, which no layout shows (review A4-B, MINOR 5)
-                # -- in a function's body too, whose enumeration a deduced return type carries into a record (round
-                # A4) --; one whose keyword's line the conditional governs is said by the rule that reads that line,
-                # where one does (scan()): the line of its KEYWORD, asked at the brace alone
-                keyword = self.keyword_line(top, line)
-            self.stack.append(Scope(kind, class_name("".join(top.buf)) if kind == "class" else "", keyword))
+            # every enumeration is read, wherever it stands and whatever its underlying type: an enumerator under the
+            # conditional shifts the values of those behind it, which no layout shows (review A4-B, MINOR 5) -- in a
+            # function's body too, whose enumeration a deduced return type carries into a record (round A4)
+            self.stack.append(Scope(kind, class_name("".join(top.buf)) if kind == "class" else ""))
             self.stack[-1].undecided = undecided
             self.stack[-1].opened = line
             if kind == "enum" and self.derived:
@@ -1926,6 +2021,16 @@ class Reader:
                 return
             closed = self.stack.pop()
             top = self.stack[-1]
+            # what the scope leaves open, less what it closed of its parent's, goes on with its parent: `EV_CPP(` / `})`
+            # opens a parenthesis inside libev's `extern "C"` body that the parent's `)` closes. What the header's
+            # end leaves open is rule 10's twin (scan())
+            net = closed.paren - closed.debt
+            if net > 0:
+                top.paren += net
+            elif net < 0:
+                take = min(top.paren, -net)
+                top.paren -= take
+                top.debt += -net - take
             self.names_derived(closed)  # the enumeration's last line, up to its brace
             if closed.kind in ("class", "ns") and closed.buf:
                 # a declaration the brace ends with no `;` -- a macro that supplies its own (`QB_DBG_FIELD` / `};`) --
@@ -1941,8 +2046,8 @@ class Reader:
                 late = {n for n, g in closed.lines.items() if g}
                 if closed.named:
                     late.update(closed.named)
-                self.enumerators.extend((n, closed.keyword) for n in sorted(late))
-                self.enum_spans.append((closed.opened, line, closed.keyword))
+                self.enumerators.extend(sorted(late))
+                self.enum_spans.append((closed.opened, line))
             top.buf.append("{}")
             top.closed_at = len(top.buf)
             if top.paren == 0:
@@ -1962,7 +2067,10 @@ class Reader:
         if ch in "([":
             top.paren += 1
         elif ch in ")]":
-            top.paren = max(0, top.paren - 1)
+            if top.paren:
+                top.paren -= 1
+            else:
+                top.debt += 1
         if top.at != line:
             self.names_derived(top)  # the line the reading leaves
             top.at, top.start = line, len(top.buf)
@@ -1975,6 +2083,9 @@ def split_lines(text: str) -> list[str]:
     and `\\r` are line feeds) -- never at a form feed, a vertical tab, U+0085, U+2028, U+2029 or FS / GS / RS, where
     `str.splitlines()` breaks too: a white space, or an ordinary character, to a compiler (review 1284-20-F, d3:
     `#ifndef<FF>NDEBUG` was read as `#ifndef` and a line of its own, and a comment's tail behind U+2028 as `#endif`)."""
+    if text.startswith("\ufeff"):
+        # a byte order mark: no character of line 1 to a compiler (`#ifndef NDEBUG` there was read as none)
+        text = text[1:]
     lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
     if lines and lines[-1] == "":
         lines.pop()  # the line feed that ends the last line begins none
@@ -2086,7 +2197,7 @@ def defined_names(paths: list[str]) -> tuple[frozenset[str], frozenset[str], fro
     while True:
         # a conditional, or a replacement, that names a build-mode macro or a derived one (`#define QB_CHECKED _DEBUG`:
         # review 1284-20-B, m5); a replacement that names an alignment macro -- each by its words, as a pass began
-        macros = frozenset(BUILD_MODE_MACROS) | frozenset(derived)
+        macros = (frozenset(BUILD_MODE_MACROS) - frozenset(GOVERNS_ONLY)) | frozenset(derived)
         aligning = frozenset(aligned)
         before = (len(derived), len(aligned), len(carried))
         for texts, literals in zip(directives, literal):
@@ -2160,7 +2271,8 @@ def scan(path: str, derived: frozenset[str] = frozenset(), aligned: frozenset[st
     raw = read_lines(path)
     opened: set[int] = set()  # the lines that end inside a block comment: a directive begun there goes on
     comments: list[tuple[int, int]] = []  # where the comments are: a marker counts in one, never in a string
-    text = blank("\n".join(raw), opened, comments)
+    joined = "\n".join(raw)
+    text = blank(joined, opened, comments)
     # digraph braces are braces (`struct Event <% ... %>;` was read at namespace scope: review 1284-20-B, m8)
     code = text.replace("<%", "{ ").replace("%>", " }").split("\n")
     starts = [0]
@@ -2188,6 +2300,18 @@ def scan(path: str, derived: frozenset[str] = frozenset(), aligned: frozenset[st
                     return m
             k += 1
         return None
+
+    def reason_of(pattern: re.Pattern[str], n: int) -> str | None:
+        """The reason a marker on line `n` gives: None for no marker, "" for a bare one -- no word behind it, or one
+        written inside a block comment (`/* // abi-lint: allow */` kept `*/` for its reason: review 1284-20-G, m2)."""
+        m = marker(pattern, n)
+        if not m:
+            return None
+        begin = starts[n - 1] + raw[n - 1].find(m.group(0))
+        k = bisect.bisect_right(comment_starts, begin) - 1
+        block = k >= 0 and joined.startswith("/*", comments[k][0])
+        reason = m.group("reason").strip()
+        return "" if block or not A_REASON.search(reason) else reason
     macros = frozenset(BUILD_MODE_MACROS) | derived
 
     def alignment(line: str) -> bool:
@@ -2199,13 +2323,10 @@ def scan(path: str, derived: frozenset[str] = frozenset(), aligned: frozenset[st
     class_scope = [False] * (len(code) + 1)
     conditional = [False] * (len(code) + 1)
     included: set[int] = set()  # the `#include` lines a build-mode conditional governs at class scope
-    enumerated: list[tuple[int, int]] = []  # ... and in an enumeration's body (the line, the keyword's line)
+    enumerated: list[int] = []  # ... and in an enumeration's body
     carrying: dict[int, str] = {}  # the `#define` lines it governs whose replacement is a declaration: which
     reader = Reader(derived, defined, carried)
-    reader.code = code
     stack: list[bool] = []  # is this conditional nesting level governed by a build-mode macro?
-    ids: list[int] = []  # ... and which conditional it is: each `#if` counted
-    under: list[tuple[int, ...]] = [()] * (len(code) + 1)  # the build-mode conditionals that govern each line
     branches: list[tuple[list[Scope], list[Scope] | None]] = []  # the scope each #if began in; what its first branch left
     of_a_conditional = False  # the directive being read, and its continuation lines, is a conditional's
     spliced = directive_texts(code, opened)  # each directive whole, at the line that begins it
@@ -2219,7 +2340,6 @@ def scan(path: str, derived: frozenset[str] = frozenset(), aligned: frozenset[st
             m = COND_OPEN.match(directive)
             if m:
                 stack.append(names_in(macros, m.group(2)))
-                ids.append(n)
                 branches.append((reader.snapshot(), None))
                 conditional[n] = True
                 continue
@@ -2238,7 +2358,6 @@ def scan(path: str, derived: frozenset[str] = frozenset(), aligned: frozenset[st
             if COND_CLOSE.match(directive):
                 if stack:
                     stack.pop()
-                    ids.pop()
                     began, first = branches.pop()
                     if first is not None:
                         reader.restore(first)  # ... and what follows from what the first branch left
@@ -2246,13 +2365,12 @@ def scan(path: str, derived: frozenset[str] = frozenset(), aligned: frozenset[st
                 continue
             of_a_conditional = False
             governed[n] = any(stack)
-            under[n] = tuple(i for i, g in zip(ids, stack) if g)
             # A file included at class scope declares members there: the directive is no code the reader follows
             if governed[n] and INCLUDE.match(directive) and reader.stack[-1].kind == "class":
                 included.add(n)
             # ... and one in an enumeration's body supplies enumerators (review 1284-20-D, m4)
             if governed[n] and INCLUDE.match(directive) and reader.stack[-1].kind == "enum":
-                enumerated.append((n, reader.stack[-1].keyword))
+                enumerated.append(n)
             # A macro the conditional defines may CARRY the declaration rules 2 and 3 refuse: its replacement is
             # read as the line it will be (`#define QB_ID_DECL using id_type = std::uint16_t`, whole: a replacement
             # written over several lines is one text here)
@@ -2261,7 +2379,6 @@ def scan(path: str, derived: frozenset[str] = frozenset(), aligned: frozenset[st
                 carrying[n] = carried_by(replacement(m.group(2)))
             continue
         governed[n] = any(stack)
-        under[n] = tuple(i for i, g in zip(ids, stack) if g)
         class_scope[n] = reader.stack[-1].kind == "class"
         # a run of blanks is fed as one, and none at the line's start: a blank behind a blank, or behind the line feed
         # that ended the line before, adds nothing to what the reader holds (Reader.feed())
@@ -2269,14 +2386,17 @@ def scan(path: str, derived: frozenset[str] = frozenset(), aligned: frozenset[st
             reader.feed(ch, n, governed[n])
         reader.feed("\n", n, governed[n])
     if len(reader.stack) == 1:
+        if reader.stack[0].paren and not reader.unclosed:
+            reader.unclosed = True  # the header ends with a parenthesis or a bracket open (rule 10's twin)
+            reader.lost_at = reader.lost_at or len(code)
         reader.end_declaration(reader.stack[0])  # what the header's end leaves with no `;`
-    followed = len(reader.stack) == 1 and not reader.underflow and not reader.unread
+    followed = len(reader.stack) == 1 and not reader.underflow and not reader.unread and not reader.unclosed
 
     # `// abi-lint: allow <reason>`: the lines it stands on, each exempting the findings OF THAT LINE alone -- it changes
     # nothing of how a brace is read (review 1284-20-F, m1: on a decorated class head's line it read the class as a
     # function, and a whole body went unread) --; `exempting`: those it exempted a finding of
-    allows = {n: m.group("reason").strip() for n in range(1, len(raw) + 1)
-              if "abi-lint" in raw[n - 1] for m in (marker(ALLOW, n),) if m}
+    allows = {n: r for n in range(1, len(raw) + 1) if "abi-lint" in raw[n - 1] for r in (reason_of(ALLOW, n),)
+              if r is not None}
     exempting: set[int] = set()
 
     def allowed(n: int) -> bool:
@@ -2313,17 +2433,56 @@ def scan(path: str, derived: frozenset[str] = frozenset(), aligned: frozenset[st
         if n in findings and allowed(n):
             del findings[n]
             exempting.add(n)
+    def printed(at: int, lines: tuple[int, ...]) -> int:
+        """The line a declaration's finding is printed on: of the lines the conditional governs, up to the one that
+        holds its `=`, the last that holds a name outside every group, an access specifier, an attribute, a word in
+        capitals and a macro's call -- the declarator's; failing one, the last that holds a macro's call
+        (`DEP_FIELD(int, debug_x)`). Never a line that only precedes it (`private:`, `[[maybe_unused]]`,
+        `DEP_DISALLOW_COPY(debug_box)`: review 1284-20-G, m2), nor one that holds only a group's arguments."""
+        own = [n for n in lines if 0 < n <= len(code)]
+        if len(own) < 2:
+            return at
+        named: list[int] = []
+        called: list[int] = []
+        depth = 0
+        for n in own:
+            line = code[n - 1]
+            toks = DECLARATOR_TOKEN.findall(line)
+            holds = False
+            for k, tok in enumerate(toks):
+                if tok in "([":
+                    depth += 1
+                elif tok in ")]":
+                    depth = max(0, depth - 1)
+                elif depth == 0 and IDENT.fullmatch(tok):
+                    after = toks[k + 1] if k + 1 < len(toks) else ""
+                    if tok in ("public", "private", "protected") and after == ":":
+                        continue
+                    if re.fullmatch(r"[A-Z][A-Z0-9_]*", tok) or tok in (
+                            "__attribute__", "__attribute", "__declspec", "_declspec", "alignas", "_Alignas"):
+                        if after == "(":
+                            called.append(n)
+                        continue
+                    holds = True
+            if holds:
+                named.append(n)
+            if re.search(r"(?<![=!<>])=(?!=)", line):
+                break
+        return named[-1] if named else called[-1] if called else at
+
     if followed:
         for at, rule, lines in reader.found:
             if any(n in findings for n in lines):
                 continue
-            # a declaration written over several lines: the annotation on one of the lines the conditional governs
-            said = [n for n in lines if 0 < n <= len(raw) and allowed(n)]
-            if said:
-                exempting.update(said)
+            # printed on its declarator's line, and exempted by the annotation on THAT line alone: one on a line that
+            # only precedes it, or on another of its lines, answers for nothing it does not show (review 1284-20-G, m2)
+            at = printed(at, lines)
+            if not 0 < at <= len(raw):
                 continue
-            if 0 < at <= len(raw):
-                findings[at] = rule
+            if allowed(at):
+                exempting.add(at)
+                continue
+            findings[at] = rule
     # The enumerator rule, LAST: one finding a line, the annotation on it exempting it -- and an enumeration whose
     # keyword's line the conditional governs is the whole of the rule that refuses that line (rule 3, rule 2: the
     # definition), or of the annotation that exempts it: its enumerators are not said again. Where no rule reads that
@@ -2336,17 +2495,18 @@ def scan(path: str, derived: frozenset[str] = frozenset(), aligned: frozenset[st
     # so is one that names a derived macro (an X-macro in the `#else` of a platform conditional): review 1284-20-F, d4.
     # A directive is none (an `#include` is `enumerated`'s); the lines of the two braces are read as the reader read
     # them (the enumeration's own text alone: review 1284-20-E, m2)
-    body: list[tuple[int, int]] = []
-    for first, last, head in (reader.enum_spans if followed else []):
+    body: list[int] = []
+    for first, last in (reader.enum_spans if followed else []):
         for k in range(first + 1, last):
             if spliced[k - 1] is None and code[k - 1].strip() and (governed[k] or (derived and names_in(derived, code[k - 1]))):
-                body.append((k, head))
-    for n, head in sorted(set((reader.enumerators if followed else []) + enumerated + body)):
+                body.append(k)
+    # Each enumerator's line is its own: it is exempted by the annotation on IT, never by one on the keyword's line
+    # (that exempts the keyword line's own finding) -- a line under NO conditional that names a derived macro least of
+    # all (review 1284-20-G, m1: the keyword's annotation exempted enumerators under its conditional and under none,
+    # and the run counted none of them)
+    for n in sorted(set((reader.enumerators if followed else []) + enumerated + body)):
         if not 0 < n <= len(raw) or n in findings:
             continue
-        if (0 < head <= len(raw) and governed[head] and (head in findings or allowed(head))
-                and set(under[n]) <= set(under[head])):
-            continue  # under the conditional(s) of its keyword's line: that line's finding, or its exemption
         if allowed(n):
             exempting.add(n)
             continue
@@ -2354,8 +2514,8 @@ def scan(path: str, derived: frozenset[str] = frozenset(), aligned: frozenset[st
     # A header whose braces the reader lost is read by the first version's shape rule alone -- the blind spot the
     # structural rules closed, back for one file: an error, unless a line of the header says why
     # (`// abi-lint: unfollowed <reason>`); and that line is an error on a header that IS followed.
-    said = [(n, marker(UNFOLLOWED, n)) for n in range(1, len(raw) + 1) if "abi-lint" in raw[n - 1]]
-    marks = [(n, m.group("reason").strip()) for n, m in said if m]
+    said = [(n, reason_of(UNFOLLOWED, n)) for n in range(1, len(raw) + 1) if "abi-lint" in raw[n - 1]]
+    marks = [(n, r) for n, r in said if r is not None]
     for n, reason in marks:
         if not reason:
             findings[n] = RULE_UNFOLLOWED_NO_REASON
@@ -2431,11 +2591,13 @@ def main(argv: list[str]) -> int:
         for lineno, reason, used in notes:
             exempted += used
             idle += not used
-            print("%s:%d: note: %s by `// abi-lint: allow %s`" % (
-                path, lineno, "a finding of this line is exempted" if used else "nothing of this line is exempted", reason))
+            said = ("the findings printed for this line are exempted" if used
+                    else "nothing printed for this line is exempted")
+            print("%s:%d: note: %s by `// abi-lint: allow %s`" % (path, lineno, said, reason))
     for path in unfollowed:
         print("%s: note: its braces were not followed -- the shape rule alone read its declarations: a member with an "
-              "initializer, a base, a virtual function under a build-mode conditional are NOT seen in it" % path)
+              "initializer, a base, a virtual function, an enumerator under a build-mode conditional are NOT seen in "
+              "it" % path)
     counted = ("%d line(s) exempted by `// abi-lint: allow <reason>`, %d annotation(s) exempting nothing (each a note "
                "above)" % (exempted, idle))
 
@@ -2448,13 +2610,13 @@ def main(argv: list[str]) -> int:
         print("not required to match the one qb was compiled with, so the two disagree about")
         print("memory layout with no diagnostic. Pick one representation for all build modes.")
         if rules - {RULE_UNFOLLOWED, RULE_NO_REASON, RULE_UNFOLLOWED_NO_REASON, RULE_FOLLOWED}:
-            print("A refused LINE that provably changes no layout: annotate that line, `// abi-lint: allow")
-            print("<reason>` -- it exempts the findings of the line it stands on, nothing else, and every")
-            print("run lists it.")
+            print("A refused LINE that provably changes no layout: annotate the line the finding is printed")
+            print("on, `// abi-lint: allow <reason>` -- it exempts the findings printed for that line,")
+            print("nothing else, and every run lists it.")
         if RULE_UNFOLLOWED in rules:
-            print("`braces not followed` is no line's finding, and no `allow` answers it: balance the")
-            print("braces, or say why on a line of the header, `// abi-lint: unfollowed <reason>` -- the")
-            print("structural rules are then off for that whole header, and every run says so.")
+            print("`braces not followed` is no line's finding, and no `allow` answers it: balance the braces,")
+            print("parentheses and brackets, or say why on a line of the header, `// abi-lint: unfollowed")
+            print("<reason>` -- the structural rules are then off for that whole header, and every run says so.")
         if rules & {RULE_NO_REASON, RULE_UNFOLLOWED_NO_REASON}:
             print("A marker with no reason exempts nothing and is an error of its own: write the reason.")
         return 1

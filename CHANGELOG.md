@@ -600,38 +600,77 @@ policy.
   `// abi-lint: allow <reason>` on its line, which read a whole class body as a function's and said nothing of it at
   any later run -- left a member under the conditional passing: 4 bytes with NDEBUG, 8 without (compiled with Apple
   clang 21); of the review's 31 920 class heads the seventh pass's script accepted 29 268. Every head that holds a
-  class key and that the reading does not place for sure is now read as a class's, its body with the class rules, and
-  no evidence of a function is weighed: the 31 920 are refused. Only what no class head holds says it is none
-  (`operator` or a trailing return type's `->` before the key, an `=` behind it). The price is on the visible side,
-  measured first: a function that returns an elaborated type has its body read as a class's, a statement under a
-  build-mode conditional in it, or a derived macro, refused and answered by `// abi-lint: allow <reason>` on that line
-  -- 13 such functions in qb's sources and tests, the three modules and the examples (headers and sources read alike),
-  no line refused; 90 in the review's third-party corpus, and 3 lines this script refuses over upb's headers -- 28
-  with upb's `.inc` files read too, whose `port/def.inc` derives `UPB_ASSERT` and `UPB_ASSUME` from NDEBUG --, in
-  inline functions that return a `struct upb_*` pointer. The annotation exempts the findings of the line it stands on
-  and nothing else; a bare marker is an error on any line; every run lists each annotation and whether it exempted a
-  finding, and counts them in its last line; and the closing lines tell a refused line (annotate it) from braces not
-  followed (no `allow` answers it). A line is the compiler's: a header is split at a line feed alone, after `\r\n` and
-  `\r` -- `#ifndef<FF>NDEBUG` was read as `#ifndef` with no name, and a comment's tail behind U+2028 as `#endif` (4 /
-  8 bytes each). A `#pragma` continued by a backslash is read whole (`#pragma \` / `pack(push, 1)`: 8 / 5 bytes).
-  Every line inside an enumeration's braces is its body's -- a value under the conditional inside the value's own
-  braces (`a = int{` / the conditional / `},`), an X-macro in the `#else` of a platform conditional were unread --,
-  and an annotation on an enumeration's keyword's line exempts the enumerators under its conditional, never one under
-  another. A derived macro written last in a class's body with no `;` behind it (`QB_DBG_FIELD` then `};`) was dropped
-  at every commit of the round, for a sure class too: it is read as the `;` would have it. `__OPTIMIZE__` and
-  `__NO_INLINE__`, which GCC and Clang define from the -O level a consumer's CMAKE_BUILD_TYPE gives, are build-mode
-  macros (`#ifndef __OPTIMIZE__` / a member: 8 bytes at -O0, 4 at -O2); qb's headers, the modules' and the examples'
-  hold none under them (in the corpus, fmt's base.h has one line refused anew: a pragma macro's call with no `;` under
-  `!defined(__OPTIMIZE__)`, read with the alias behind it). `__OPTIMIZE_SIZE__` is listed, not read: libev's fallback
-  in qb's ev.h derives EV_FEATURES from it under `#ifndef EV_FEATURES`, which the generated ev_config.h always defines
-  first, and read as one it refuses 68 lines of qb's src that no build compiles so. The control copies the tree's
-  content, a symbolic link followed (it wrote its first plant into a tree given through a link), and its last line
-  says its own time -- under fifteen minutes on the round's host, at least a tenth less than the same bytes take
-  without the rewrites for speed. And time: this pass's eight growth shapes grow as the repeats do, but the two of an
-  enumeration across n conditionals, as the square (as at e4ab6114: the head's listed shape); the script reads qb's
-  src in about three quarters of the time the same reading took -- a run of blanks fed to the reader as one, the text
-  between comments and literals copied whole, every brace of the trees and of the corpus read as before --, and the
-  control's time with it.
+  class key and that the reading does not place for sure is now read as a class's -- the brace that is its body too,
+  where the head holds a brace before it: the ninth pass, below --, and no evidence of a function is weighed: the 31
+  920 are refused. Only what no class head holds says it is none (`operator` or a trailing return type's `->` before
+  the key, an `=` behind it). The price is on the visible side, measured first: a function that returns an elaborated
+  type has its body read as a class's, a statement under a build-mode conditional in it, or a derived macro, refused
+  and answered by `// abi-lint: allow <reason>` on that line -- 13 such functions in qb's sources and tests, the three
+  modules and the examples (headers and sources read alike), no line refused; 90 in the review's third-party corpus,
+  and 3 lines this script refuses over upb's headers -- 28 with upb's `.inc` files read too, whose `port/def.inc`
+  derives `UPB_ASSERT` and `UPB_ASSUME` from NDEBUG --, in inline functions that return a `struct upb_*` pointer. The
+  annotation exempts the findings printed for the line it stands on and nothing else (the ninth pass: the line a
+  finding is printed on); a bare marker is an error on any line; every run lists each annotation and whether it
+  exempted a finding, and counts them in its last line; and the closing lines tell a refused line (annotate it) from
+  braces not followed (no `allow` answers it). A line is the compiler's: a header is split at a line feed alone, after
+  `\r\n` and `\r` -- `#ifndef<FF>NDEBUG` was read as `#ifndef` with no name, and a comment's tail behind U+2028 as
+  `#endif` (4 / 8 bytes each). A `#pragma` continued by a backslash is read whole (`#pragma \` / `pack(push, 1)`: 8 /
+  5 bytes). Every line inside an enumeration's braces is its body's -- a value under the conditional inside the
+  value's own braces (`a = int{` / the conditional / `},`), an X-macro in the `#else` of a platform conditional were
+  unread --, and an annotation on an enumeration's keyword's line exempts that line's own finding (each enumerator's
+  line is its own: the ninth pass). A derived macro written last in a class's body with no `;` behind it
+  (`QB_DBG_FIELD` then `};`) was dropped at every commit of the round, for a sure class too: it is read as the `;`
+  would have it. `__OPTIMIZE__` and `__NO_INLINE__`, which GCC and Clang define from the -O level a consumer's
+  CMAKE_BUILD_TYPE gives, are build-mode macros (`#ifndef __OPTIMIZE__` / a member: 8 bytes at -O0, 4 at -O2); qb's
+  headers, the modules' and the examples' hold none under them (in the corpus, fmt's base.h has one line refused anew:
+  a pragma macro's call with no `;` under `!defined(__OPTIMIZE__)`, read with the alias behind it);
+  `__OPTIMIZE_SIZE__`: the ninth pass, below. The control copies the tree's content, a symbolic link followed (it
+  wrote its first plant into a tree given through a link), and its last line says its own time -- under fifteen
+  minutes on the round's host (at the eighth pass, 485 s against 741 s for the same bytes without the rewrites for
+  speed). And time: this pass's eight growth shapes grow as the repeats do, but the two of an enumeration across n
+  conditionals, as the square (as at e4ab6114: the head's listed shape); the eighth pass's script reads qb's src in
+  about three quarters of the time the same reading took -- a run of blanks fed to the reader as one, the text between
+  comments and literals copied whole, every brace of the trees and of the corpus read as before --, and the control's
+  time with it.
+  A seventh independent review found that the eighth pass's class reading had opened a silent pass of its own, and the
+  reading of a brace is now settled by its DEFAULT -- for the last time in this release. `template <> struct
+  debug_traits<int{1}> { ... };`, a class head with a brace before its body, had that brace taken for the body and the
+  real body read as a function's: a member under the conditional passed (8 / 4 bytes, compiled), where every earlier
+  commit of the round, the base included, refused it; of the review's 11 088 such heads the eighth pass's script
+  accepted 7 812. A brace is now one of three things: layout-bearing by its head (a class key, or `enum` -- `enum
+  dep_export(1) Kind {` passed at every commit -- outside the head's groups); not layout-bearing by a sure test named
+  in the head (a namespace, a linkage specification, a function's head that holds a declarator's parameter list, a
+  brace inside a parenthesis, an initializer behind `=` or behind a declarator whose type no class head spells, a
+  statement's brace in a body none of the class rules read); or unplaced, and read with the class rules. The 11 088
+  heads and the review's 93 are refused, its trial fix not applied, and so is a key or a head a macro supplies
+  (`DEP_STRUCT(debug_box) {`, `DEP_CLASS debug_box {`). Its price was measured first, on what the script reads: in the
+  headers of qb's src and tests, the three modules and the examples no unplaced brace holds a governed line and no
+  line is refused anew; in review E's third-party corpus, 3 lines (upb 2, absl 1). qb's test SOURCES, which the script
+  never opens, hold 89 lines the default would refuse, in 26 bodies of gtest's `TEST(suite, name) {` (a macro's call
+  alone, the same text as `DEP_STRUCT(debug_box) {`) -- said in the script's head for whoever points it at sources. It
+  can only add refusals: no header the script reads, in those trees or the corpus, and no row of the round's table (1
+  321, review G's among them) or of the two sweeps goes from refused to accepted against any earlier commit, 466d3d55
+  included. A finding is printed on the line of what it refuses -- a declaration's on its declarator's line, never on
+  `private:`, an attribute's or a macro call's line that only precedes it -- and an annotation exempts the findings
+  printed for its own line: on an enumeration's keyword's line, that line's alone, each enumerator's line being its
+  own (an X-macro under no conditional was exempted by the keyword's annotation, and the run counted none). Every run
+  counts and lists the lines exempted; a reason is words (`*/`, punctuation, a marker inside a block comment: bare).
+  `__OPTIMIZE_SIZE__` is read as a conditional's macro (`#ifndef __OPTIMIZE_SIZE__` / a member: 8 bytes at -O2, 4 at
+  -Os), its derivation not followed: libev's fallback in ev.h derives EV_FEATURES from it in a unit that reaches ev.h
+  with no configuration header, and of what that changes no header reads but EV_FEATURE_CODE and EV_FEATURE_DATA,
+  which are build-mode macros by name now; so are MSVC's `__MSVC_RUNTIME_CHECKS` (/RTC1) and `_ITERATOR_DEBUG_LEVEL`,
+  from its documentation, not run here. qb's headers, the modules' and the examples' hold none of them around a
+  declaration. The other silent passes are closed: a parenthesis or a bracket the header leaves open is rule 10's twin
+  (`#if 0` / `(see the note` / `#endif`, then a class); a byte order mark is no character of line 1; a `//` comment a
+  backslash and a blank continue is continued, as GCC and Clang splice it; and `Flags DEP_FIELD(mask) (DEP_CC *p);` --
+  a refusal lost against 466d3d55 -- declares a data member again. Bodies one behind another behind a macro's call
+  with no `;` between them, quadratic since 466d3d55 (2 000 in over 10 s with the eighth pass's script), are read in
+  linear time: each unplaced body ends its declaration at its brace. Of the eight mutants the eighth pass called
+  equivalent, four (R16, P11, R10, R11) are told from the script by an input the control now plants; for P08, R17, R18
+  and P15 no input was found (what was tried is in the round's account), and none is called equivalent. After this
+  pass the reading of a brace does not change in this release: what a later review finds that loses no refusal against
+  an earlier commit and has no instance in qb, the modules or the examples is listed, with a form of the control, and
+  the compiled layout check holds a layout there.
   What is still read wrongly is, each way, in the script's head, with a form of the control for each sentence of it:
   misses where a macro from outside the scanned roots spells a declarator, a type or a specifier and the text reads as
   a function's declaration (`Event (DEP_UNUSED *next);`, `Flags DEP_FIELD(mask);`, `int *DEP_NONNULL (p);`, `void
@@ -640,27 +679,26 @@ policy.
   roots, a directive spelled with a digraph, an alignment attribute over several lines, braces a macro supplies, an
   excluded file, a base or an underlying type in a branch other than the conditional's first, a bound in digraphs, a
   class or an enumeration defined inside a macro's arguments, an `#include` in an enumeration's body of a header that
-  holds the conditional, a pragma's call behind other tokens of a macro's replacement, `__OPTIMIZE_SIZE__`, a width a
-  constant derived from a build-mode macro selects -- the compiled layout check's, and nothing's in a class template
-  no header instantiates), and functions refused, one annotated line each (`DEP_NODISCARD Result RESET();`, `void f()
-  dep_cold;`, `void visit(Foo (x[4]));`, `QB_HANDLE_T open(Peer[4]);`, a statement under the conditional in a function
-  that returns an elaborated type -- or an `enum E` where the head reads as an enumeration's --, a name under the
-  conditional in the braces that initialize a variable of an elaborated type, `#define QB_SEND(x) send(pack(x))`
-  expanded under the conditional), as a type defined in a function's body and an enumerator that shifts no value
-  are. What left those lists with the eighth
-  pass: a class head with no decoration and a call behind its name (read as a class's), the functions behind a
-  decoration that were not followed (read as functions where no line of their body is governed), and an enumerator in
-  a later branch of a conditional (every line of the body is read). The control plants
-  each shape this entry names beside the form it must still accept, and a form for each sentence of the script head's
-  lists of what it misses and refuses (its costs in time are the growth shapes', not the control's), with `_DEBUG` and
-  `DEBUG` among the conditions: on this script 381 forms are refused and 233 accepted, none missed. Of the 202 single
-  replacements in the script that the passes of this round and its first review wrote, 24 undid code that is no more;
-  of the 178 that apply, 159 turn a form of it to MISSED, ten are held by the time of the growth shapes and one by a
-  check of the template pass's own; seven change the reading of no declaration found among the forms and the fuzz's
-  rows (over 150 000) nor in six trees, and one -- the class head's sure test, which the eighth pass's class reading
-  now doubles -- only where a declaration ends, no finding with it. Applied alone to the tree as patches, with the
-  CMake files' own (194), each is held by the suite it names. Each of the fourteen the second review wrote turns a
-  form to MISSED.
+  holds the conditional, a pragma's call behind other tokens of a macro's replacement, what `__OPTIMIZE_SIZE__`
+  derives, a width a constant derived from a build-mode macro selects -- the compiled layout check's, and nothing's in
+  a class template no header instantiates), and functions refused, one annotated line each (`DEP_NODISCARD Result
+  RESET();`, `void f() dep_cold;`, `void f() dep_noexcept_if(sizeof(int) > 2);`, `void visit(Foo (x[4]));`,
+  `QB_HANDLE_T open(Peer[4]);`, a statement under the conditional in a function that returns an elaborated type or
+  `enum E`, or in a body behind a macro's call alone (`TEST(suite, name) {`), a name under the conditional in the
+  braces that initialize a variable of an elaborated type or behind `Foo x{`, `#define QB_SEND(x) send(pack(x))`
+  expanded under the conditional), as a type defined in a function's body and an enumerator that shifts no value are.
+  What left those lists with the eighth pass: a class head with no decoration and a call behind its name (read as a
+  class's), the functions behind a decoration that were not followed (read as functions where no line of their body is
+  governed), and an enumerator in a later branch of a conditional (every line of the body is read); with the ninth:
+  `__OPTIMIZE_SIZE__` (read, its derivation not followed). The control plants each shape this entry names beside the
+  form it must still accept, and a form for each sentence of the script head's lists of what it misses and refuses
+  (its costs in time are the growth shapes', not the control's), with `_DEBUG` and `DEBUG` among the conditions: on
+  this script 428 forms are refused and 254 accepted, none missed. Of the 235 single replacements in the script that
+  the passes of this round and its first review wrote, 33 undid code that is no more; of the 202 that apply, 188 turn
+  a form of it to MISSED, nine are held by the time of the growth shapes and one by a check of the template pass's
+  own, and for four (P08, R17, R18 and P15) no input was found that tells them from the script -- what was tried is in
+  the round's account; none is called equivalent. Applied alone to the tree as patches, with the CMake files' own
+  (222), each is held by the suite it names. Each of the fourteen the second review wrote turns a form to MISSED.
   qb's headers, and the three modules', are clean under it, each followed brace by brace.
 
 - **`qb_add_build_contract()` (`cmake/qbBuildContract.cmake`): a compile-time refusal held by a ctest entry (Huly
@@ -1755,7 +1793,8 @@ policy.
   Xcode and Ninja Multi-Config, measured; Visual Studio was not), and linked unless a toolchain file sets
   `CMAKE_TRY_COMPILE_TARGET_TYPE` to `STATIC_LIBRARY` --; the log the warning names is the one the CMake that asked
   writes (`CMakeConfigureLog.yaml` from 3.26 on, `CMakeError.log` before -- measured with CMake 4.5.1 and 3.22.1,
-  which is below qb's floor: 3.24 and 3.25 were not run here, the superproject's cmake-floor lane runs them --; a
+  which is below qb's floor: 3.24 and 3.25 were not run here; the superproject's cmake-floor lane configures on 3.24.4
+  and 3.28.3, where no check fails, so it prints none of these words --; a
   failed check records that version in the cache, and both are named, each with its line, where no record is: a tree
   configured by a qb that kept none), never a file found in the tree, which an upgraded tree keeps; and each
   was weighed against the probe the dialect witnesses use (the switch alone, compiled and not linked): with `-arch
