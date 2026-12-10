@@ -16,8 +16,8 @@ The complete list, and it is short. Everything else in `qb-io` reaches coroutine
 |---|---|---|
 | `co_await sleep(qb::duration)` | a `ev_timer`; a non-positive duration is a cooperative yield with no timer at all | `coroutine/utils.h:101` |
 | `co_await wait_readable(fd)` / `wait_writable(fd)` / `wait_for_io(fd, events)` | a `ev_io` watcher on a **raw descriptor** | `coroutine/utils.h:126`, `:157`, `:180` |
-| `co_await tcp::connect<Transport>(uri, timeout, verify_peer)` | the callback connector's completion | `async/tcp/connector.h:1167` |
-| `co_await tcp::starttls_connect<Transport, Negotiator>(uri, timeout, verify_peer)` | the same, plus an in-band TLS upgrade | `async/tcp/connector.h:1441` |
+| `co_await tcp::connect<Transport>(uri, timeout, verify_peer)` | the callback connector's completion | `async/tcp/connector.h:1185` |
+| `co_await tcp::starttls_connect<Transport, Negotiator>(uri, timeout, verify_peer)` | the same, plus an in-band TLS upgrade | `async/tcp/connector.h:1463` |
 | `co_await async_awaiter<T>(start_op)` | whatever callback you hand it | `coroutine/awaiter.h:627` |
 | `co_await offload(fn, args...)` | a pool thread running the call; the coroutine resumes on its own loop | `coroutine/offload.h:302` |
 
@@ -100,7 +100,7 @@ There is no asynchronous resolver in the tree, so the honest options are:
 - Resolve on the offload pool, then connect to the addresses it returns, with the same fallback -- the lookup blocks a pool thread, not the loop:
 
   ```cpp
-  // src: derived from qb/src/qb/io/async/coroutine/offload.h:302 (offload), qb/src/qb/io/system/sys__socket.h:1449 (resolve_v4), qb/src/qb/io/async/tcp/connector.h:1190 (connect over a list)
+  // src: derived from qb/src/qb/io/async/coroutine/offload.h:302 (offload), qb/src/qb/io/system/sys__socket.h:1449 (resolve_v4), qb/src/qb/io/async/tcp/connector.h:1208 (connect over a list)
   auto endpoints = co_await qb::io::async::offload(
       [](std::string host, unsigned short port) {
           std::vector<qb::io::endpoint> out;

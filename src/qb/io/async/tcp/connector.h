@@ -1024,6 +1024,22 @@ struct connect_failure {
     }
 };
 
+/**
+ * @brief A connect awaiter's result, handed back once (review X-SEAMS-L, d6): the first `await_resume()` takes it and
+ *        leaves the optional disengaged. Awaited again, the awaiter resumes at once with an EMPTY optional -- a socket is
+ *        never handed back that is not connected -- and its `error()` answers the first await's failure if it failed,
+ *        else `std::errc::invalid_argument`: a result taken once, as `pthread_join()` on a thread already joined answers.
+ */
+template <typename Socket_>
+[[nodiscard]] std::optional<Socket_>
+take_once(std::optional<Socket_> &result, connect_failure &failure, bool &taken) noexcept(std::is_nothrow_move_constructible_v<Socket_>) {
+    if (std::exchange(taken, true) && !failure.error)
+        failure.error = std::make_error_code(std::errc::invalid_argument);
+    std::optional<Socket_> out = std::move(result);
+    result.reset();
+    return out;
+}
+
 } // namespace detail
 
 /**
@@ -1046,6 +1062,7 @@ class connect_awaiter {
         // (no scheduler cached for the resume: Huly QB-1234)
         bool ready{false};
         bool active{true};
+        bool taken{false}; ///< the result was handed back once: awaited again, nothing is (review X-SEAMS-L, d6)
     };
 
     uri                           _remote;
@@ -1125,7 +1142,7 @@ public:
     await_resume() {
         _state->active = false;
         _state->handle = {};
-        return std::move(_state->result);
+        return detail::take_once(_state->result, _state->failure, _state->taken);
     }
 
     ~connect_awaiter() {
@@ -1139,8 +1156,9 @@ public:
      * @return For a TLS handshake that failed, what the socket recorded ("qb.ssl", "qb.ssl.stream": `tls_failure()`);
      *         else the system's error of the attempt that ended the run -- a refusal, an unreachable network, ETIMEDOUT
      *         for a deadline, ECONNRESET for a reset inside the handshake. Empty when it connected, or before it was
-     *         awaited. Read on a named awaiter: `auto op = connect<transport::stcp>(remote, 5s); auto socket = co_await
-     *         op; if (!socket) log(op.error().message());`.
+     *         awaited; awaited again after it connected, `std::errc::invalid_argument` (`detail::take_once()`). Read on a
+     *         named awaiter: `auto op = connect<transport::stcp>(remote, 5s); auto socket = co_await op; if (!socket)
+     *         log(op.error().message());`.
      */
     [[nodiscard]] std::error_code
     error() const noexcept {
@@ -1208,6 +1226,7 @@ class connect_with_socket_awaiter {
         // (no scheduler cached for the resume: Huly QB-1234)
         bool ready{false};
         bool active{true};
+        bool taken{false}; ///< the result was handed back once: awaited again, nothing is (review X-SEAMS-L, d6)
     };
 
     Socket_                  _socket;
@@ -1271,7 +1290,7 @@ public:
     await_resume() {
         _state->active = false;
         _state->handle = {};
-        return std::move(_state->result);
+        return detail::take_once(_state->result, _state->failure, _state->taken);
     }
 
     ~connect_with_socket_awaiter() {
@@ -1285,8 +1304,9 @@ public:
      * @return For a TLS handshake that failed, what the socket recorded ("qb.ssl", "qb.ssl.stream": `tls_failure()`);
      *         else the system's error of the attempt that ended the run -- a refusal, an unreachable network, ETIMEDOUT
      *         for a deadline, ECONNRESET for a reset inside the handshake. Empty when it connected, or before it was
-     *         awaited. Read on a named awaiter: `auto op = connect<transport::stcp>(remote, 5s); auto socket = co_await
-     *         op; if (!socket) log(op.error().message());`.
+     *         awaited; awaited again after it connected, `std::errc::invalid_argument` (`detail::take_once()`). Read on a
+     *         named awaiter: `auto op = connect<transport::stcp>(remote, 5s); auto socket = co_await op; if (!socket)
+     *         log(op.error().message());`.
      */
     [[nodiscard]] std::error_code
     error() const noexcept {
@@ -1334,6 +1354,7 @@ class starttls_connect_awaiter {
         // (no scheduler cached for the resume: Huly QB-1234)
         bool ready{false};
         bool active{true};
+        bool taken{false}; ///< the result was handed back once: awaited again, nothing is (review X-SEAMS-L, d6)
     };
 
     uri                      _remote;
@@ -1396,7 +1417,7 @@ public:
     await_resume() {
         _state->active = false;
         _state->handle = {};
-        return std::move(_state->result);
+        return detail::take_once(_state->result, _state->failure, _state->taken);
     }
 
     ~starttls_connect_awaiter() {
@@ -1410,8 +1431,9 @@ public:
      * @return For a TLS handshake that failed, what the socket recorded ("qb.ssl", "qb.ssl.stream": `tls_failure()`);
      *         else the system's error of the attempt that ended the run -- a refusal, an unreachable network, ETIMEDOUT
      *         for a deadline, ECONNRESET for a reset inside the handshake. Empty when it connected, or before it was
-     *         awaited. Read on a named awaiter: `auto op = connect<transport::stcp>(remote, 5s); auto socket = co_await
-     *         op; if (!socket) log(op.error().message());`.
+     *         awaited; awaited again after it connected, `std::errc::invalid_argument` (`detail::take_once()`). Read on a
+     *         named awaiter: `auto op = connect<transport::stcp>(remote, 5s); auto socket = co_await op; if (!socket)
+     *         log(op.error().message());`.
      */
     [[nodiscard]] std::error_code
     error() const noexcept {
