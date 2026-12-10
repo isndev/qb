@@ -185,7 +185,7 @@ qb_add_test(MODULE qb-io TIER unit NAME listener-lazy-loop      SOURCES async/li
 qb_add_test(MODULE qb-io TIER unit NAME listener-teardown-drain SOURCES async/listener-teardown-drain.cpp DEPENDS ${PROJECT_NAME} LABELS coroutine)
 qb_add_test(MODULE qb-io TIER unit NAME listener-after-loop     SOURCES async/listener-after-loop.cpp     DEPENDS ${PROJECT_NAME} LABELS coroutine)
 qb_add_test(MODULE qb-io TIER unit NAME loop-destroy-detaches   SOURCES async/loop-destroy-detaches.cpp   DEPENDS ${PROJECT_NAME})
-qb_add_test(MODULE qb-io TIER unit NAME quic-adapter           SOURCES quic/quic-adapter.cpp          DEPENDS ${PROJECT_NAME} LABELS quic)
+qb_add_test(MODULE qb-io TIER unit NAME quic-adapter           SOURCES quic/quic-adapter.cpp          DEPENDS ${PROJECT_NAME} LABELS ${_qb_quic_label})
 
 # --- coroutine (pure: scheduler/awaiter/generator/channel/sync/combinator/scope/etc.) ---
 qb_add_test(MODULE qb-io TIER unit NAME scheduler-lifecycle         SOURCES coroutine/scheduler-lifecycle.cpp         DEPENDS ${PROJECT_NAME} LABELS coroutine)
