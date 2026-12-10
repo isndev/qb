@@ -1713,10 +1713,12 @@ socket::record_failure_(int const answer) noexcept {
     _failure_detail = 0;
     if (answer == SSL_ERROR_ZERO_RETURN) {
         // Which proper end: the peer's close_notify, or -- the application having set SSL_OP_IGNORE_UNEXPECTED_EOF -- its
-        // end of stream, which OpenSSL answers the same; the socket BIO says it met the end of its stream (BIO_eof()).
+        // end of stream, which OpenSSL answers the same; the socket BIO says whether it met the end of its stream
+        // (BIO_eof()), 0 as surely as 1 (review X-SEAMS-L, d6). A read BIO that is not a socket's says neither surely.
         _failure_value = static_cast<int>(qb::io::ssl::error::handshake_not_completed);
-        if (_ssl_handle && (SSL_get_options(_ssl_handle.get()) & SSL_OP_IGNORE_UNEXPECTED_EOF) != 0)
-            _failure_detail = SSL_get_rbio(_ssl_handle.get()) && BIO_eof(SSL_get_rbio(_ssl_handle.get())) == 1 ? 1 : 2;
+        if (BIO *const rbio = _ssl_handle ? SSL_get_rbio(_ssl_handle.get()) : nullptr;
+            rbio && (SSL_get_options(_ssl_handle.get()) & SSL_OP_IGNORE_UNEXPECTED_EOF) != 0)
+            _failure_detail = BIO_eof(rbio) == 1 ? 1 : BIO_method_type(rbio) == BIO_TYPE_SOCKET ? 0 : 2;
         return;
     }
     if (answer != SSL_ERROR_SSL && answer != SSL_ERROR_SYSCALL) {
