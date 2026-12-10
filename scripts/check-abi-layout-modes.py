@@ -412,11 +412,16 @@ MEMBER_NAME_RE = re.compile(r"^(?P<type>.*\S) (?P<name>[A-Za-z_]\w*)$")
 TAG_WORDS = frozenset(("enum ", "struct ", "class ", "union "))
 TYPE_WORDS = frozenset(("_Bool", "bool", "char", "wchar_t", "char8_t", "char16_t", "char32_t", "short", "int", "long",
                         "signed", "unsigned", "__int128", "float", "double", "const", "volatile"))
-# What no enumeration is: a builtin type (a member of one is never probed).
+# What no enumeration is: a builtin type (a member of one is never probed), as clang prints it in a layout -- measured
+# with clang 22 on x86_64, aarch64 and powerpc64le Linux and on macOS: `nullptr_t` for decltype(nullptr), which names
+# nothing at namespace scope under libstdc++ (std::nullptr_t alone), so no probe of it compiles there; `__float128`
+# (x86_64), `__ibm128` (powerpc), `__mfp8` (aarch64 FP8). `_BitInt(N)`, `_Complex T` and vector types are no
+# enumeration either: a parenthesis or a keyword rules out the first and the last, a probe of `_Complex T` compiles.
 BUILTIN_TYPES = frozenset((
     "_Bool", "bool", "char", "signed char", "unsigned char", "wchar_t", "char8_t", "char16_t", "char32_t", "short",
     "unsigned short", "int", "unsigned int", "long", "unsigned long", "long long", "unsigned long long", "__int128",
-    "unsigned __int128", "float", "double", "long double", "_Float16", "__fp16", "__bf16", "std::nullptr_t"))
+    "unsigned __int128", "float", "double", "long double", "_Float16", "__fp16", "__bf16", "__float128", "__ibm128",
+    "__mfp8", "half", "nullptr_t", "std::nullptr_t", "decltype(nullptr)"))
 
 
 # clang 22 prints a local class's member type through the function that declares the class, `qb::f(int)::holder::e`,
@@ -1611,6 +1616,10 @@ SELF_TEST_HEADERS = {
     # An enumeration of an anonymous namespace, whose type clang prints with that scope: `qb::(anonymous namespace)::e`.
     "planted/enum_anon_ns.h": ("namespace qb {\nnamespace {\nenum anon_e {\n#ifdef NDEBUG\n    lo = -1\n#else\n"
                                "    lo = 1\n#endif\n};\n}\nstruct holder_anon {\n    anon_e k;\n};\n}\n"),
+    # A builtin type no probe can spell: clang prints decltype(nullptr) `nullptr_t`, which names nothing at namespace
+    # scope (libc++ and libstdc++ declare std::nullptr_t alone), and the holder's name holds it too.
+    "planted/builtin_np.h": ("namespace qb {\ntemplate <class T>\nstruct holder_np {\n    T p;\n    int a;\n};\n"
+                             "inline holder_np<decltype(nullptr)> np_instance{};\n}\n"),
     "planted/arch.h": ("namespace qb {\nstruct arch_split {\n    int a;\n#if defined(__x86_64__) && !defined(NDEBUG)\n"
                        "    int x86_debug_only;\n#endif\n};\n}\n"),
     # One header, entered first through another spelling of its path in the modes without NDEBUG.
@@ -1671,6 +1680,8 @@ def self_test(compiler: str, flags_file: str | None, jobs: int) -> int:
                                                                     "--floor", "1"], 1,
              ("enumeration enum qb::(anonymous namespace)::anon_e -- " + ENUMERATION,
               "held in: struct qb::holder_anon")),
+            ("a builtin type no probe can spell is no enumeration", [compiler, "--header", "planted/builtin_np.h",
+                                                                     "--floor", "1"], 0, "OK -- "),
             ("a header entered by two spellings of its path is one place", [compiler, "--header",
                                                                             "planted/path_main.h", "--floor", "1"], 1,
              "planted/path/a.h:7:22) -- of another namespace"),
