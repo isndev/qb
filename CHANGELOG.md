@@ -754,9 +754,9 @@ policy.
   `__OPTIMIZE_SIZE__` (read, its derivation not followed). The control plants each shape this entry names beside the
   form it must still accept, and a form for each sentence of the script head's lists of what it misses and refuses
   (its costs in time are the growth shapes', not the control's), with `_DEBUG` and `DEBUG` among the conditions: on
-  this script 428 forms are refused and 254 accepted, none missed. Of the 235 single replacements in the script that
-  the passes of this round and its first review wrote, 33 undid code that is no more; of the 202 that apply, 188 turn
-  a form of it to MISSED, nine are held by the time of the growth shapes and one by a check of the template pass's
+  this script 428 forms are refused and 255 accepted, none missed. Of the 235 single replacements in the script that
+  the passes of this round and its first review wrote, 33 undid code that is no more; of the 202 that apply, 189 turn
+  a form of it to MISSED, eight are held by the time of the growth shapes and one by a check of the template pass's
   own, and for four (P08, R17, R18 and P15) no input was found that tells them from the script -- what was tried is in
   the round's account; none is called equivalent. Applied alone to the tree as patches, with the CMake files' own
   (222), each is held by the suite it names. Each of the fourteen the second review wrote turns a form to MISSED.
