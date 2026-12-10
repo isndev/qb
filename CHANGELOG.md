@@ -488,13 +488,14 @@ policy.
   134, which no Winsock call answers --, never 0 nor a would-block. The three async bases keep it where they keep a
   call's own error -- a read that failed with no reason and its protocol ok, a write the socket refused --, and
   `detail::disconnected_of()` tells the transport's failure there alone, never for a lingering close or an end a reason
-  made. A transport tells its record through two members, `tls_failure()` and `tls_failure_message()`; one of the
-  application's own that wraps the TLS socket and forwards neither is told `std::errc::protocol_error` in
-  `std::generic_category()`, a protocol error by name on every platform. An end whose message cannot be built -- an
-  allocation that fails -- is told with its `error_code` and an empty `message`, never dropped. After a TLS failure an
-  object's `system_error()` answers the marker; its event's `error_code` is the failure. A plain transport records
-  nothing, and its event is built as before. `tls-close-notify` holds it under kqueue, select and poll, each case red
-  over 0db509e7's library or 7168fecb's where it was: the handshake's ends on both sides
+  made. The record is kept after the end and travels with a move, one owner -- the moved-from socket answers none --;
+  another connection begun on the socket clears it. A transport tells its record through two members, `tls_failure()`
+  and `tls_failure_message()`; one of the application's own that wraps the TLS socket and forwards neither is told
+  `std::errc::protocol_error` in `std::generic_category()`, a protocol error by name on every platform. An end whose
+  message cannot be built -- an allocation that fails -- is told with its `error_code` and an empty `message`, never
+  dropped. After a TLS failure an object's `system_error()` answers the marker; its event's `error_code` is the failure.
+  A plain transport records nothing, and its event is built as before. `tls-close-notify` holds it under kqueue, select
+  and poll, each case red over 0db509e7's library or 7168fecb's where it was: the handshake's ends on both sides
   (`AHandshakeThePeerEndsIsToldWhyNeverACleanEnd`, `AHandshakeTheClientEndsIsToldToTheSessionWhyNeverACleanEnd`), the
   answers qb does not resume in the handshake, a read and a write
   (`A...SuspendedForACallbackQbDoesNotResumeIsToldAnUnexpectedResult`), the connector's four cases

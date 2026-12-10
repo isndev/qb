@@ -203,10 +203,11 @@ auto client_ctx = qb::io::ssl::Context::client().on_ocsp_response([](qb::io::ssl
 
 Declared in `qb/io/tcp/ssl/socket.h`. Inherits `qb::io::tcp::socket` and owns the OpenSSL
 `SSL*` through a `std::unique_ptr<SSL, …>`, plus an optional `ssl::Context` it was built from.
-It is move-only (the copy constructor is deleted, move construction is defaulted, and move
-assignment is user-provided — it releases the existing `SSL` before taking over the source; the
+It is move-only (the copy constructor is deleted; move assignment releases the existing `SSL`
+before taking over the source, and move construction is that assignment into an empty socket; the
 `SSL`'s reference to its reference-counted `SSL_CTX` is dropped by `SSL_free`, never by a direct
-`SSL_CTX_free`), so ownership of the native handle, the `SSL`, and the context transfers on move.
+`SSL_CTX_free`), so ownership of the native handle, the `SSL`, the context and the recorded
+failure (`tls_failure()`) transfers on move: the moved-from socket answers none (3.4).
 
 ```cpp
 class QB_API socket : public tcp::socket {
