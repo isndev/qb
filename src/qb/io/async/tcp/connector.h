@@ -756,7 +756,7 @@ public:
         if (!(event._revents & (EV_READ | EV_WRITE)) || socket_.template get_optval<int>(SOL_SOCKET, SO_ERROR, err)
             || (err && err != EISCONN)) {
             error_ = err != 0 ? err : refused_descriptor_error(); // the loop's kill, or its error unreadable
-            if (sphase_ == sphase::connecting) { // the TCP connect itself failed: the next address, if any
+            if (sphase_ == sphase::connecting) {                  // the TCP connect itself failed: the next address, if any
                 listener::release(event._interface);
                 io_iface_ = nullptr;
                 QB_LOG_DEBUG("STARTTLS connect to " << host_ << " failed err=" << err);

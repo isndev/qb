@@ -364,9 +364,9 @@ namespace qb::io::tcp::ssl {
 class QB_API socket : public tcp::socket {
     std::unique_ptr<SSL, void (*)(SSL *)> _ssl_handle;             /**< Unique pointer managing the OpenSSL `SSL` object. */
     bool                                  _connected;              /**< Flag indicating if the SSL handshake has successfully completed. */
-    bool                                  _stream_cut = false;     /**< `mark_cut()`: this session's stream ends without a `close_notify`. */
-    std::uint8_t                          _failure_kind  = 0;         /**< `tls_failure()`'s category, a `failure_kind`: 0, none recorded. */
-    int                                   _failure_value = 0;         /**< `tls_failure()`'s value. */
+    bool                                  _stream_cut    = false;  /**< `mark_cut()`: this session's stream ends without a `close_notify`. */
+    std::uint8_t                          _failure_kind  = 0;      /**< `tls_failure()`'s category, a `failure_kind`: 0, none recorded. */
+    int                                   _failure_value = 0;      /**< `tls_failure()`'s value. */
     std::string                           _pending_sni_hostname;   /**< Desired SNI hostname to apply to the next/client SSL handle. */
     std::vector<std::string>              _pending_alpn_protocols; /**< Desired ALPN offers to apply before handshake starts. */
     std::unique_ptr<SSL_SESSION, void (*)(SSL_SESSION *)> _pending_session{

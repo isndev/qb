@@ -467,12 +467,12 @@ struct State {
     bool               queue_on_extract = false; ///< ...or queues output the session will never write.
     int                extracted        = 0;
     std::size_t        max_message_size = 0;
-    int                told_reason      = -99; ///< What the session's end told: its reason...
-    int                told_error       = -1;  ///< ...and its error.
-    int                eos              = 0;   ///< `event::eos` told to the session.
-    int                recorded         = 0;   ///< What its transport recorded as a TLS failure: `tls_failure().value()`.
-    std::error_code    told_code;              ///< What its end told as its error, whole.
-    std::string        told_message;           ///< ...and as its `message`.
+    int                told_reason      = -99;        ///< What the session's end told: its reason...
+    int                told_error       = -1;         ///< ...and its error.
+    int                eos              = 0;          ///< `event::eos` told to the session.
+    int                recorded         = 0;          ///< What its transport recorded as a TLS failure: `tls_failure().value()`.
+    std::error_code    told_code;                     ///< What its end told as its error, whole.
+    std::string        told_message;                  ///< ...and as its `message`.
     bool               ignore_unexpected_eof = false; ///< The session's SSL object sets SSL_OP_IGNORE_UNEXPECTED_EOF.
     bool               suspend_certificate   = false; ///< The session's certificate callback suspends its handshake.
     bool               hooked                = false; ///< The server's hook found the session's SSL object.
@@ -523,9 +523,9 @@ public:
     void
     on(qb::io::async::event::disconnected &&event) {
         ++g_state->disconnected;
-        g_state->told_reason = event.reason;
-        g_state->told_error  = event.error_code.value();
-        g_state->recorded    = this->transport().tls_failure().value();
+        g_state->told_reason  = event.reason;
+        g_state->told_error   = event.error_code.value();
+        g_state->recorded     = this->transport().tls_failure().value();
         g_state->told_code    = event.error_code;
         g_state->told_message = event.message;
         if (g_state->clear_in_hook) // what a reconnecting client does with a dead connection's bytes

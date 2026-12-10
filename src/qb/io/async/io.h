@@ -5240,7 +5240,7 @@ private:
                 _tls_arm = false;
             if (unlikely(_reason || !_protocol->ok())) // ok()==false also covers the NoProtocol sentinel
                 return drained_to_an_end();            // out of line: the drain's success path falls through (review X-SEAMS-K, d3)
-            this->_async_event.set(read_interest()); // readability alone again -- none under a suspension
+            this->_async_event.set(read_interest());   // readability alone again -- none under a suspension
             if constexpr (qb::has_on<_Derived, event::eos>) {
                 // A throw ends a connection, a datagram object goes on (Huly QB-1283).
                 detail::run_session_handler<detail::after_throw_of<_Derived>>(*this, "on(event::eos)", [this] {
