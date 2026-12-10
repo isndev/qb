@@ -424,6 +424,22 @@ policy.
 
 ### Changed
 
+- **`socket::set_nonblocking()` is one system call on POSIX, and the close after the peer sets no mode its object's
+  start set (Huly QB-1284).** The close after the peer of 3.4 (QB-1270) made the descriptor non-blocking again --
+  `fcntl()` twice -- for an object whose `start()` had made it so: two `fcntl()` a connection, counted against 3.3.0 on
+  the HTTP/1.1 one-shot lifecycle. An object now tells the end of its transport what its start did, and neither the TLS
+  alert nor the loop's closer sets the mode again; a transport never started is still set, the object cannot know its
+  mode. A mode the application changed after the start, which the object cannot know either, holds nothing: the closer
+  reads with `MSG_DONTWAIT` on POSIX (Windows keeps its call: its reads take no such flag). And `set_nonblocking()` sets
+  the mode with one `ioctl(FIONBIO)` where `fcntl()` took two (`F_GETFL`, `F_SETFL`), as libuv and nginx set it;
+  `fcntl()` stays for a descriptor that answers ENOTTY -- none of the sockets that alone reach it --,
+  `test_nonblocking()` reads the mode as before, and Windows is unchanged. Expected per connection, a server's one-shot
+  exchange: the accept's and the start's calls, one `ioctl()` each, no `fcntl()` (3.3.0: four `fcntl()`; 3.4 before
+  this: six); a client: its connect's and its start's. The three io bases keep their size: the knowledge takes a byte of
+  their padding. Witnessed in `close-after-peer` (a started object's descriptor, made blocking by the application, is
+  held by the loop still blocking -- no call made -- and a peer that never ends holds no pass; a transport never started
+  is made non-blocking), `close-after-peer-tls` (the same two for a TLS end), and `socket-error-paths` (the mode set and
+  cleared, read back, on a TCP, a UDP and a UNIX socket).
 - **A TLS failure is told in `event::disconnected`, never a clean end; a connect that fails tells why (Huly QB-1284,
   reviews X-SEAMS-J and K).** Ends of a TLS connection read as the peer's clean close -- reason 0, no error --, or with
   the error a teardown call left, as in 3.3.0: a handshake that FAILED (a certificate the client refused, measured in

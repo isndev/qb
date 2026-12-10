@@ -1770,6 +1770,7 @@ class input : public base<input<_Derived>, event::io> {
     bool                  _on_message  = false; /**< Internal flag to prevent re-entrant calls to `on(event::io&)` during message processing. */
     bool                  _is_disposed = false; /**< Internal flag to ensure `dispose()` is called only once. */
     std::uint8_t          _read_paused = 0;     /**< Where reading stands, a `detail::read_state` (`pause_reading()`). */
+    bool                  _nonblocking = false; /**< start() made the descriptor non-blocking: its end sets no mode (Huly QB-1284). */
     int                   _reason      = 0;     /**< Stores the reason for disconnection if initiated by `disconnect()`. */
     int                   _system_error = 0;    /**< Stores the system error code (errno) if an I/O error occurred. */
     std::size_t _max_message_size       = QB_MAX_MESSAGE_SIZE; /**< Maximum allowed message size for DoS protection. Configurable at runtime. */
@@ -1943,6 +1944,7 @@ public:
         _reason       = 0;
         _system_error = 0;
         Derived.transport().set_nonblocking(true);
+        _nonblocking = true; // what the end of its transport knows (detail::end_transport): no second call
         this->_async_event.start(Derived.transport().native_handle(), read_events());
         feed_held_input(); // what the transport already holds is read from here: a restart, a transport taken over
         if (_read_paused == detail::read_resumed) [[unlikely]] {
@@ -2827,7 +2829,8 @@ protected:
         } else {
             this->_async_event.stop();
             detail::end_transport(Derived.transport(), ended_by_peer, true,
-                                  detail::close_bound(detail::resets_input_per_read<_Derived>, _reason, detail::default_linger));
+                                  detail::close_bound(detail::resets_input_per_read<_Derived>, _reason, detail::default_linger),
+                                  std::exchange(_nonblocking, false));
             if constexpr (qb::has_on<_Derived, event::dispose>) {
                 detail::run_teardown_hook("on(event::dispose)", [this] {
                     auto evt__dispose = event::dispose{};
@@ -2882,6 +2885,7 @@ class output : public base<output<_Derived>, event::io> {
     using base_t               = base<output<_Derived>, event::io>;
     bool        _is_disposed   = false; /**< Internal flag to ensure `dispose()` is called only once. */
     bool        _stopped       = false; /**< `stop()` called and no `start()` since: a publish starts nothing. */
+    bool        _nonblocking   = false; /**< start() made the descriptor non-blocking: its end sets no mode (Huly QB-1284). */
     int         _reason        = 0;     /**< Stores the reason for disconnection if initiated by `disconnect()`. */
     int         _system_error  = 0;     /**< Stores the system error code (errno) if an I/O error occurred. */
     std::size_t _bytes_written = 0;     /**< Total number of bytes written to the transport. */
@@ -2956,6 +2960,7 @@ public:
         if constexpr (detail::answers_what_it_took<_Derived>)
             detail::output_access::seal(Derived); // what was built before this start leaves alone (Huly QB-1284, round 11)
         Derived.transport().set_nonblocking(true);
+        _nonblocking = true; // what the end of its transport knows (detail::end_transport): no second call
         this->_async_event.start(Derived.transport().native_handle(), EV_WRITE);
         if constexpr (detail::asks_write_passes<_Derived>) {
             if (Derived.head_writes_on()) // queued before this start: no writability may come for it
@@ -3571,7 +3576,8 @@ protected:
         } else {
             this->_async_event.stop();
             detail::end_transport(Derived.transport(), ended_by_peer, complete && Derived.pendingWrite() == 0,
-                                  detail::close_bound(detail::resets_input_per_read<_Derived>, _reason, detail::default_linger));
+                                  detail::close_bound(detail::resets_input_per_read<_Derived>, _reason, detail::default_linger),
+                                  std::exchange(_nonblocking, false));
             if constexpr (qb::has_on<_Derived, event::dispose>) {
                 detail::run_teardown_hook("on(event::dispose)", [this] {
                     auto evt__dispose = event::dispose{};
@@ -3615,6 +3621,7 @@ class io : public base<io<_Derived>, event::io> {
     bool                  _tls_arm      = false;     /**< TLS: an empty arm made while a read waits to write -- its eos (Huly QB-1270). */
     bool                  _tls_held     = false;     /**< TLS: OpenSSL holds a record the socket did not take (Huly QB-1270). */
     std::uint8_t          _read_paused  = 0;         /**< Where reading stands, a `detail::read_state` (`pause_reading()`). */
+    bool                  _nonblocking  = false;     /**< start() made the descriptor non-blocking: its end sets no mode (Huly QB-1284). */
     std::size_t _max_message_size       = QB_MAX_MESSAGE_SIZE; /**< Maximum allowed message size for DoS protection. Configurable at runtime. */
     std::size_t _bytes_read             = 0;                   /**< Total number of bytes read from the transport. */
     std::size_t _bytes_written          = 0;                   /**< Total number of bytes written to the transport. */
@@ -4233,6 +4240,7 @@ public:
         if constexpr (detail::answers_what_it_took<_Derived>)
             detail::output_access::seal(Derived); // what was built before this start leaves alone (Huly QB-1284, round 11)
         Derived.transport().set_nonblocking(true);
+        _nonblocking = true; // what the end of its transport knows (detail::end_transport): no second call
         // What was published before start() leaves now (Huly QB-202): publish() asked for EV_WRITE on
         // a stopped watcher, and arming EV_READ alone overwrote it -- a command a reconnecting client
         // re-issued during the disconnect, or a session constructor's greeting, then waited for the
@@ -5606,7 +5614,7 @@ protected:
                 if (!ended_by_peer && !lingered && Derived.pendingWrite() == 0) {
                     const qb::duration bound = detail::close_bound(false, _reason, _linger);
                     if (bound > qb::duration::zero())
-                        detail::end_transport(Derived.transport(), false, complete, bound);
+                        detail::end_transport(Derived.transport(), false, complete, bound, std::exchange(_nonblocking, false));
                 }
             }
             // Server-associated client: server manages lifecycle, just notify it
@@ -5619,7 +5627,8 @@ protected:
             // connects again or dies, and the peer would never see EOF (Huly QB-1060). A connection this object
             // ended leaves it for the loop, which closes it after the peer within linger() (Huly QB-1270).
             detail::end_transport(Derived.transport(), ended_by_peer, complete && Derived.pendingWrite() == 0,
-                                  detail::close_bound(detail::resets_input_per_read<_Derived>, _reason, _linger));
+                                  detail::close_bound(detail::resets_input_per_read<_Derived>, _reason, _linger),
+                                  std::exchange(_nonblocking, false));
             if constexpr (qb::has_on<_Derived, event::dispose>) {
                 detail::run_teardown_hook("on(event::dispose)", [this] {
                     auto evt__dispose = event::dispose{};

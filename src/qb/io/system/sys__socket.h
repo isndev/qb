@@ -993,7 +993,7 @@ public:
     /**
      * @brief Sets the socket to blocking or non-blocking mode
      *
-     * Controls whether socket operations block until completion.
+     * Controls whether socket operations block until completion: one `ioctl(FIONBIO)` on POSIX (3.4, Huly QB-1284).
      *
      * @param nonblocking true for non-blocking, false for blocking
      * @return 0 on success, SOCKET_ERROR on failure

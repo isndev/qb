@@ -314,6 +314,37 @@ TEST(SocketErrorPaths, ShutdownAndNonblockingFailOnClosedDescriptor) {
     EXPECT_EQ(closed.test_nonblocking(), -1) << "test_nonblocking on a closed socket must fail";
 }
 
+// set_nonblocking() is one system call where fcntl() takes two (Huly QB-1284, the pilot's decision 3b, fourteenth
+// pass): FIONBIO, as libuv and nginx set it. It sets the descriptor's O_NONBLOCK, which test_nonblocking() reads back
+// with F_GETFL, as before: set, then cleared, on a TCP, a UDP and a UNIX socket, through the member and the static.
+TEST(SocketErrorPaths, TheModeSetAndClearedIsReadBackOnATcpAUdpAndAUnixSocket) {
+    struct kind {
+        int         af;
+        int         type;
+        char const *name;
+    };
+#if defined(_WIN32)
+    std::initializer_list<kind> const kinds{{AF_INET, SOCK_STREAM, "TCP"}, {AF_INET, SOCK_DGRAM, "UDP"}}; // no AF_UNIX row
+#else
+    std::initializer_list<kind> const kinds{{AF_INET, SOCK_STREAM, "TCP"}, {AF_INET, SOCK_DGRAM, "UDP"}, {AF_UNIX, SOCK_STREAM, "UNIX"}};
+#endif
+    for (auto const &[af, type, name] : kinds) {
+        qb::io::socket socket;
+        ASSERT_TRUE(socket.open(af, type, 0)) << name;
+        EXPECT_EQ(socket.test_nonblocking(), 0) << name << ": a new socket blocks";
+        EXPECT_EQ(socket.set_nonblocking(true), 0) << name;
+        EXPECT_EQ(socket.test_nonblocking(), 1) << name;
+        EXPECT_EQ(socket.set_nonblocking(false), 0) << name;
+        EXPECT_EQ(socket.test_nonblocking(), 0) << name;
+#if !defined(_WIN32)
+        EXPECT_EQ(qb::io::socket::set_nonblocking(socket.native_handle(), true), 0) << name;
+        EXPECT_EQ(qb::io::socket::test_nonblocking(socket.native_handle()), 1) << name;
+        EXPECT_EQ(qb::io::socket::set_nonblocking(socket.native_handle(), false), 0) << name;
+        EXPECT_EQ(qb::io::socket::test_nonblocking(socket.native_handle()), 0) << name;
+#endif
+    }
+}
+
 TEST(SocketErrorPaths, DisconnectOnAFreshDatagramSocketIsWellDefined) {
     // disconnect() issues connect(AF_UNSPEC); on a never-connected datagram socket
     // it is a well-defined dissolve that the platform may accept (0) or reject (-1),

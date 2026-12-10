@@ -687,7 +687,16 @@ socket::set_nonblocking(socket_type s, bool nonblocking) {
     u_long argp = nonblocking;
     return ::QB_IOCTLSOCKET(s, FIONBIO, &argp);
 #else
-    int flags = ::fcntl(s, F_GETFL, 0);
+    // One call, FIONBIO, where fcntl() takes two (F_GETFL, F_SETFL), as libuv and nginx's ngx_nonblocking() set it:
+    // the descriptor's O_NONBLOCK, which test_nonblocking() reads back. fcntl() for a descriptor that answers ENOTTY
+    // (Huly QB-1284): none of the sockets that alone reach this function does; on macOS a kqueue, which does, refuses
+    // F_SETFL alike (measured).
+    int on = nonblocking ? 1 : 0;
+    if (::ioctl(s, FIONBIO, &on) == 0)
+        return 0;
+    if (errno != ENOTTY)
+        return -1;
+    const int flags = ::fcntl(s, F_GETFL, 0);
     if (flags < 0)
         return -1;
     return ::fcntl(s, F_SETFL, nonblocking ? (flags | O_NONBLOCK) : (flags & ~O_NONBLOCK));
