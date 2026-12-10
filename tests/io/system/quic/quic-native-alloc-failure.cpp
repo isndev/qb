@@ -700,6 +700,43 @@ TEST(QuicNativeAllocFailure, ACloseThatFailedTellsItsCloseOnceAtOnceWhenItCan) {
     }
 }
 
+// An application close whose code is past QUIC's varint goes as 0 on the wire, and is told 0 -- also when its event
+// could not be made before the write and is made again after it (`queue_close_after()`'s own code): told == written,
+// whichever path makes the event (Huly QB-1284, the seam).
+TEST(QuicNativeAllocFailure, AnApplicationCloseWhoseEventIsMadeAfterItsWriteTellsTheCodeWritten) {
+    if (kStlAllocatesInNoexcept)
+        GTEST_SKIP() << "MSVC's debug STL allocates a container proxy in noexcept moves: an injected failure there terminates in the library";
+    ASSERT_TRUE(qb::io::test::require_ssl_files()) << "QUIC build ships its TLS certs; their absence is a packaging regression";
+    constexpr std::uint64_t past_the_varint = (std::uint64_t{1} << 62) + 5;
+    for (const bool server : {false, true}) {
+        SCOPED_TRACE(server ? "a server's close" : "a client's close");
+        std::size_t told = 0;
+        std::size_t n    = 1;
+        for (; n < kBound; ++n) {
+            quic_native_alloc_failure_test::Pair pair;
+            ASSERT_TRUE(pair.connect()) << "the in-memory handshake did not complete";
+            auto &side = server ? *pair.server : *pair.client;
+            static_cast<void>(side.drain_events());
+            arm(n);
+            try {
+                side.close(past_the_varint, {});
+            } catch (std::bad_alloc const &) {
+            }
+            if (!disarm())
+                break; // the close made no n-th allocation
+            for (auto const &event : side.drain_events()) {
+                if (event.type != qb::io::quic::backend_event::kind::connection_closed
+                    || event.connection_id != (server ? 0u : event.connection_id))
+                    continue;
+                ++told;
+                EXPECT_EQ(event.error_code, 0u) << "allocation " << n << ": a code past the varint told as passed";
+            }
+        }
+        ASSERT_LT(n, kBound) << "the sweep never reached the close's last allocation";
+        EXPECT_GE(told, 1u) << "no close was told: the sweep proves nothing";
+    }
+}
+
 namespace quic_native_alloc_failure_test {
 
 /// How many closes the events tell for `why`.
