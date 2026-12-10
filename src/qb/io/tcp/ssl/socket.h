@@ -573,7 +573,7 @@ public:
     socket(socket &&rhs);
 
     /**
-     * @brief Move assignment operator.
+     * @brief Move assignment: @p rhs holds this socket's former descriptor afterwards (a swap), and no failure record.
      * @return Reference to this socket.
      * @details Releases this socket's current `SSL` before taking over @p rhs. Under the
      *          reference-counted `SSL_CTX` model (`SSL_free` drops the `SSL`'s own context reference;
