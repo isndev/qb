@@ -19,20 +19,20 @@ llm/qb.llm.api.md	Actor.h:1542-1542	b86d140aa14a	void spawn(std::string_view nam
 llm/qb.llm.api.md	Actor.h:1546-1546	f39703789923	void spawn_detached(std::string_view name, Func &&func) const;
 llm/qb.llm.api.md	Actor.h:1548-1564	fdcc13b19f97	/**
 llm/qb.llm.api.md	Actor.h:1713-1722	dadd4620b634	class CoroContext {
-llm/qb.llm.api.md	Actor.h:2172-2279	bb1e47a5f85b	struct activation_awaiter {
-llm/qb.llm.api.md	Actor.h:2298-2409	4b7f179a5d2d	class ScopedCoroContext : public CoroContext {
-llm/qb.llm.api.md	Actor.h:2329-2333	1ad81f0d146b	[[nodiscard]] qb::io::async::cancellation_token
-llm/qb.llm.api.md	Actor.h:2405-2408	4ce144bc7795	offload(F &&fn, Args &&...args) const {
-llm/qb.llm.api.md	Actor.h:2417-2420	d1b41f340749	inline ScopedCoroContext
-llm/qb.llm.api.md	Actor.h:2494-2503	5522188c5d2b	static qb::io::async::task<bool>
-llm/qb.llm.api.md	Actor.h:2522-2542	512fb3c0c4ce	[[nodiscard]] ActorId
-llm/qb.llm.api.md	Actor.h:2533-2539	fa70d7763fca	/**
-llm/qb.llm.api.md	Actor.h:2541-2545	c554c7d881fd	/** @brief True iff the actor is resolved and active (== `get() != nu...
-llm/qb.llm.api.md	Actor.h:2571-2575	3581b76cd645	ready_async(ScopedCoroContext ctx, qb::duration timeout = std::chrono...
-llm/qb.llm.api.md	Actor.h:2576-2581	c49cb9aa9d68	/** @brief `get()` asserted ready in debug builds (deref-when-ready). */
-llm/qb.llm.api.md	Actor.h:2605-2606	7a029450b670	template <typename _Actor>
-llm/qb.llm.api.md	Actor.h:2926-2926	a0e051d59cc7	using coro_context = CoroContext;
-llm/qb.llm.api.md	Actor.h:2934-2934	bd93422ca84b	using scoped_coro_context = ScopedCoroContext;
+llm/qb.llm.api.md	Actor.h:2177-2284	bb1e47a5f85b	struct activation_awaiter {
+llm/qb.llm.api.md	Actor.h:2303-2414	4b7f179a5d2d	class ScopedCoroContext : public CoroContext {
+llm/qb.llm.api.md	Actor.h:2334-2338	1ad81f0d146b	[[nodiscard]] qb::io::async::cancellation_token
+llm/qb.llm.api.md	Actor.h:2410-2413	4ce144bc7795	offload(F &&fn, Args &&...args) const {
+llm/qb.llm.api.md	Actor.h:2422-2425	d1b41f340749	inline ScopedCoroContext
+llm/qb.llm.api.md	Actor.h:2499-2508	5522188c5d2b	static qb::io::async::task<bool>
+llm/qb.llm.api.md	Actor.h:2527-2547	512fb3c0c4ce	[[nodiscard]] ActorId
+llm/qb.llm.api.md	Actor.h:2538-2544	fa70d7763fca	/**
+llm/qb.llm.api.md	Actor.h:2546-2550	c554c7d881fd	/** @brief True iff the actor is resolved and active (== `get() != nu...
+llm/qb.llm.api.md	Actor.h:2576-2580	3581b76cd645	ready_async(ScopedCoroContext ctx, qb::duration timeout = std::chrono...
+llm/qb.llm.api.md	Actor.h:2581-2586	c49cb9aa9d68	/** @brief `get()` asserted ready in debug builds (deref-when-ready). */
+llm/qb.llm.api.md	Actor.h:2610-2611	7a029450b670	template <typename _Actor>
+llm/qb.llm.api.md	Actor.h:2931-2931	a0e051d59cc7	using coro_context = CoroContext;
+llm/qb.llm.api.md	Actor.h:2939-2939	bd93422ca84b	using scoped_coro_context = ScopedCoroContext;
 llm/qb.llm.api.md	Actor.h:517-533	3a24e13e66c4	/**
 llm/qb.llm.api.md	Actor.h:563-584	c0770292de14	static void *
 llm/qb.llm.api.md	Actor.h:782-802	6d433ed7aa37	/**
@@ -214,12 +214,12 @@ llm/qb.llm.md	Actor.h:1532-1532	f9f0e3c13c7d	void spawn(Func &&func) const;
 llm/qb.llm.md	Actor.h:1542-1542	b86d140aa14a	void spawn(std::string_view name, Func &&func) const;
 llm/qb.llm.md	Actor.h:1548-1564	fdcc13b19f97	/**
 llm/qb.llm.md	Actor.h:1708-1714	7df8f4e2778e	* Provides a restricted interface for coroutines to interact with
-llm/qb.llm.md	Actor.h:2298-2409	4b7f179a5d2d	class ScopedCoroContext : public CoroContext {
-llm/qb.llm.md	Actor.h:2378-2408	b58dae224f2c	* @brief `qb::io::async::offload(fn, args...)` scoped to the actor: r...
-llm/qb.llm.md	Actor.h:2405-2408	4ce144bc7795	offload(F &&fn, Args &&...args) const {
-llm/qb.llm.md	Actor.h:2417-2420	d1b41f340749	inline ScopedCoroContext
-llm/qb.llm.md	Actor.h:2522-2542	512fb3c0c4ce	[[nodiscard]] ActorId
-llm/qb.llm.md	Actor.h:2576-2581	c49cb9aa9d68	/** @brief `get()` asserted ready in debug builds (deref-when-ready). */
+llm/qb.llm.md	Actor.h:2303-2414	4b7f179a5d2d	class ScopedCoroContext : public CoroContext {
+llm/qb.llm.md	Actor.h:2383-2413	b58dae224f2c	* @brief `qb::io::async::offload(fn, args...)` scoped to the actor: r...
+llm/qb.llm.md	Actor.h:2410-2413	4ce144bc7795	offload(F &&fn, Args &&...args) const {
+llm/qb.llm.md	Actor.h:2422-2425	d1b41f340749	inline ScopedCoroContext
+llm/qb.llm.md	Actor.h:2527-2547	512fb3c0c4ce	[[nodiscard]] ActorId
+llm/qb.llm.md	Actor.h:2581-2586	c49cb9aa9d68	/** @brief `get()` asserted ready in debug builds (deref-when-ready). */
 llm/qb.llm.md	Actor.h:517-540	36939744466b	/**
 llm/qb.llm.md	Actor.h:563-584	c0770292de14	static void *
 llm/qb.llm.md	Actor.h:782-802	6d433ed7aa37	/**
@@ -352,7 +352,7 @@ llm/qb.llm.md	protocol.h:509-515	b3a177659c8c	/// Whether retired protocols are 
 llm/qb.llm.md	protocol.h:547-566	a779e4f246bf	class [[nodiscard]] pass {
 llm/qb.llm.md	protocol/accept.h:103-110	9ec4df1fb536	try {
 llm/qb.llm.md	quic/endpoint.h:142-211	5d11beb613b3	/**
-llm/qb.llm.md	quic/io_handler.h:669-851	475cacd78085	/**
+llm/qb.llm.md	quic/io_handler.h:675-857	475cacd78085	/**
 llm/qb.llm.md	request.h:110-110	34270c98a08c	class ask_operation {
 llm/qb.llm.md	request.h:192-192	54e40aa6bc8d	class ask_emplace_operation {
 llm/qb.llm.md	request.h:267-267	caff73e28888	qb::io::async::pin_frame_copy(req); // QB-213: the copy stays at its ...

@@ -137,7 +137,7 @@ flowchart TB
     IOH --> S1["stream session — own protocol + in/out pipes"]
     IOH --> S2["stream session"]
 ```
-<!-- src: qb/src/qb/io/async/quic/io_handler.h:31-36 (stream_key), :68 (session_map_t); qb/src/qb/io/async/quic/server.h:15-17 (server inherits io_handler), qb/src/qb/io/async/quic/client.h:86-88 (connector does too) -->
+<!-- src: qb/src/qb/io/async/quic/io_handler.h:31-36 (stream_key), :80 (session_map_t); qb/src/qb/io/async/quic/server.h:15-17 (server inherits io_handler), qb/src/qb/io/async/quic/client.h:86-88 (connector does too) -->
 
 All streams of a connection stay on the endpoint owner — a QUIC stream is not extracted to another listener the way a TCP session is.
 
@@ -527,7 +527,7 @@ Two precisions on that paragraph, both worth knowing before you debug a datagram
 A stream-session read-buffer overflow is fatal to the stream. Appending past `max_read_buffer_size` ends the session (`buffer_overflow`): it is disposed of -- told `on(event::disconnected)` -- and the `server` / `connector` facade resets its stream with error code `1`, giving back what the session's input held and what the data carried. Publishing past `max_write_buffer_size` returns `nullptr` and ends the session with the same reason; it is not on the read path, and its stream is reset at the session's next hand-over -- the dispatch it published in, a flush, a finish. Both limits are per session and settable with `set_max_read_buffer_size` / `set_max_write_buffer_size`.
 
 <!-- src: qb/src/qb/io/async/quic/stream.h:233-236 (append overflow), :253-257 (publish overflow), :194-202 (the setters) -->
-<!-- src: qb/src/qb/io/async/quic/io_handler.h:952-957 (the read bound ends it, its input given back), :777-779 (the facade resets the stream, the data given back) -->
+<!-- src: qb/src/qb/io/async/quic/io_handler.h:958-963 (the read bound ends it, its input given back), :783-785 (the facade resets the stream, the data given back) -->
 
 ## Pitfalls
 
@@ -541,7 +541,7 @@ A stream-session read-buffer overflow is fatal to the stream. Appending past `ma
 - **A mutator called from inside a handler does not deliver its events before that handler returns.** The event drain refuses to re-enter and re-runs afterwards. Sends and other mutators drain packets synchronously; credit-only calls share the final drain after the current batch of handlers unwinds.
 - **There is no `co_await` anywhere in the QUIC surface.** If you want coroutine ergonomics, park on your own `async_awaiter<T>` completed by a `dispatch(...)` handler — after copying the payload. See [what has no coroutine form](./gaps.md#quic-has-no-coroutine-surface-at-all).
 - **Do not move a stream across threads.** Keep the `io_handler` on the core that owns the endpoint and delegate work through `qb` events that carry the connection and stream ids.
-  <!-- src: qb/src/qb/io/async/quic/io_handler.h:47-63 -->
+  <!-- src: qb/src/qb/io/async/quic/io_handler.h:59-75 -->
 - **HTTP/3 semantics are not here.** Server push, request/response framing, and QPACK belong to `qbm/http`. The `qb-io` layer carries opaque stream bytes under the `h3` ALPN.
 
 ## V1 limits
