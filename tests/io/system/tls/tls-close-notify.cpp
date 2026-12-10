@@ -5019,6 +5019,25 @@ TEST_F(TlsCloseNotify, AnEndATransportOfOnesOwnCannotNameIsToldAProtocolErrorByN
     EXPECT_TRUE(client.message.empty()) << client.message;
 }
 
+// A plain transport's EPROTO is the system's (review X-SEAMS-L, d2): the marker is read only for a transport that tells
+// TLS failures with it -- a TLS one, `is_secure()`, a transport of one's own over the TLS socket included (above). The
+// thirteenth pass read it for every transport, and a plain TCP, UDP or pipe object's EPROTO -- Linux reports one for an
+// ICMP parameter problem -- changed category. ECONNRESET is as it was; a TLS socket that tells the marker with no record is
+// a protocol error by name, and one with a record its record, as before.
+TEST(TlsMarker, APlainTransportsEprotoIsToldInTheSystemsCategory) {
+    qb::io::tcp::socket plain;
+    const auto          eproto = qb::io::async::detail::disconnected_of(plain, 0, EPROTO);
+    EXPECT_EQ(&eproto.error_code.category(), &std::system_category()) << eproto.error_code.category().name();
+    EXPECT_EQ(eproto.error_code, std::error_code(EPROTO, std::system_category()));
+    const auto reset = qb::io::async::detail::disconnected_of(plain, 0, ECONNRESET);
+    EXPECT_EQ(reset.error_code, std::error_code(ECONNRESET, std::system_category()));
+
+    qb::io::tcp::ssl::socket tls;
+    const auto               no_record = qb::io::async::detail::disconnected_of(tls, 0, qb::io::ssl::failure_marker);
+    EXPECT_EQ(&no_record.error_code.category(), &std::generic_category()) << no_record.error_code.category().name();
+    EXPECT_EQ(no_record.error_code, std::errc::protocol_error);
+}
+
 // d7. An end whose message cannot be built -- an allocation that fails while the event is made, planted in a transport
 // of one's own -- is told all the same, with its `error_code` and an empty `message`: the hook that built it inside
 // `on(event::disconnected&&)`'s teardown threw, and the end was never told.

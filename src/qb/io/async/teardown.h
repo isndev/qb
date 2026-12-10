@@ -379,12 +379,19 @@ end_transport(Transport &transport, bool ended_by_peer, [[maybe_unused]] bool co
     }
 }
 
+/// Whether a transport is a TLS one, which tells its failures with the marker: its `is_secure()` -- a transport of the
+/// application's own that wraps the TLS socket says so too, whether it forwards the record or not (review X-SEAMS-K, d4).
+template <typename Transport>
+concept tells_tls_failures = requires {
+    { Transport::is_secure() } -> std::convertible_to<bool>;
+} && Transport::is_secure();
+
 /**
  * @brief The event of an end whose call left the TLS marker (`ssl::failure_marker`): the transport's record --
  *        `tls_failure()` and OpenSSL's reason, `tls_failure_message()` -- where it gives one; else
  *        `std::errc::protocol_error` in `std::generic_category()`, a protocol error by name on every platform -- a
- *        transport of the application's own that wraps the TLS socket and forwards neither member, a system's EPROTO
- *        (review X-SEAMS-K, d4). Never throws: a message that cannot be built leaves the event with its `error_code`
+ *        transport of the application's own that wraps the TLS socket and forwards neither member, a TLS socket with no
+ *        record (review X-SEAMS-K, d4). Never throws: a message that cannot be built leaves the event with its `error_code`
  *        and an empty `message`, and the end is told all the same (d7). Out of line: failure paths alone.
  */
 template <typename Transport>
@@ -416,14 +423,17 @@ failure_told([[maybe_unused]] Transport const &transport, int reason) noexcept -
  *          keeps one: a read that failed with no reason and its protocol ok, a write the socket refused. There, and
  *          only there, the event carries the transport's `error_code` and OpenSSL's reason in `message`
  *          (`failure_told()`): never for a lingering close or an end a reason made, which tell no call's error. A
- *          transport tells its record through two members, `tls_failure()` and `tls_failure_message()`. Any other
- *          error: `with_error()`, as before -- no reason and no error, the peer's clean end.
+ *          transport tells its record through two members, `tls_failure()` and `tls_failure_message()`; only a TLS one
+ *          (`tells_tls_failures`) is asked: any other error, and any of a plain transport -- its EPROTO the system's
+ *          (review X-SEAMS-L, d2) --: `with_error()`, as before -- no reason and no error, the peer's clean end.
  */
 template <typename Transport>
 [[nodiscard]] event::disconnected
 disconnected_of([[maybe_unused]] Transport const &transport, int reason, int system_error) {
-    if (system_error == qb::io::ssl::failure_marker) [[unlikely]]
-        return failure_told(transport, reason);
+    if constexpr (detail::tells_tls_failures<Transport>) { // a plain transport's EPROTO is the system's (review X-SEAMS-L, d2)
+        if (system_error == qb::io::ssl::failure_marker) [[unlikely]]
+            return failure_told(transport, reason);
+    }
     return event::disconnected::with_error(reason, system_error);
 }
 

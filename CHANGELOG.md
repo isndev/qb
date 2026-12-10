@@ -960,11 +960,12 @@ policy.
   `std::generic_category()`, a protocol error by name on every platform. An end whose message cannot be built -- an
   allocation that fails -- is told with its `error_code` and an empty `message`, never dropped. After a TLS failure an
   object's `system_error()` answers the marker; its event's `error_code` is the failure. A plain transport records
-  nothing, and its event is built as before. `tls-close-notify` holds it under kqueue, select and poll, each case red
-  over 0db509e7's library or 7168fecb's where it was: the handshake's ends on both sides
-  (`AHandshakeThePeerEndsIsToldWhyNeverACleanEnd`, `AHandshakeTheClientEndsIsToldToTheSessionWhyNeverACleanEnd`), the
-  answers qb does not resume in the handshake, a read and a write
-  (`A...SuspendedForACallbackQbDoesNotResumeIsToldAnUnexpectedResult`), the connector's four cases
+  nothing, and its event is built as before: the marker is read only for a TLS transport (`is_secure()`), so a plain
+  one's EPROTO stays the system's (review X-SEAMS-L, d2; the thirteenth pass read it for every transport).
+  `tls-close-notify` holds it under kqueue, select and poll, each case red over 0db509e7's library or 7168fecb's where
+  it was: the handshake's ends on both sides (`AHandshakeThePeerEndsIsToldWhyNeverACleanEnd`,
+  `AHandshakeTheClientEndsIsToldToTheSessionWhyNeverACleanEnd`), the answers qb does not resume in the handshake, a read
+  and a write (`A...SuspendedForACallbackQbDoesNotResumeIsToldAnUnexpectedResult`), the connector's four cases
   (`AHandshakeThatFailsUnderTheConnectorHandsBackASocketNeverOpenThatSaysWhy` and three), the transport of one's own
   (`AnEndATransportOfOnesOwnCannotNameIsToldAProtocolErrorByName`,
   `AnEndWhoseMessageCannotBeBuiltIsToldWithItsCodeAlone`), the categories
