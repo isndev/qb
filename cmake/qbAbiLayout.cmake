@@ -163,7 +163,9 @@ if(CMAKE_SCRIPT_MODE_FILE AND DEFINED QB_DEBUG_MACRO_UNITS)
     # The check's working directory, cwd-<random> under its own directory, locked BEFORE it exists (cwd-<random>.lock,
     # held while this process lives, released by the system when it dies). What a killed check left -- a cwd-* whose
     # lock this check takes at once -- is removed first; one whose lock a live check holds (two entries run at once) is
-    # never touched.
+    # never touched. Why that never removes a live check's directory: a check takes its lock before it makes its
+    # directory and keeps it to its end, so a live directory's lock is never free; the system frees a dead check's
+    # lock, so what a killed check left is always swept.
     string(RANDOM LENGTH 12 _qb_dm_random)
     set(_dm_cwd "${QB_DEBUG_MACRO_DIR}/cwd-${_qb_dm_random}")
     file(MAKE_DIRECTORY "${QB_DEBUG_MACRO_DIR}")
@@ -324,7 +326,9 @@ function(qb_add_abi_layout_test)
     # --shard i/n: every shard checking the whole deal first) -- six: the case that compiles qb's own headers, a third
     # of the whole by itself (34.7 of 218.5 s at --jobs 2 here), takes the last shard alone, the others are dealt in
     # turn to the five left; the slowest shard near 20 % of the whole, near 60 s on CI's macOS (round-robin over six:
-    # 32 %, and 25 % still over ten). The compare itself is one run: 96.1 s on clang C++23 (80.8 s on
+    # 32 %, and 25 % still over ten). That case is placed by name (the script's SHARD_ALONE) for what it compiles, not
+    # for a timing; a second case that compiles qb's headers must be listed the same way -- every shard refuses a deal
+    # where such a case shares its shard. The compare itself is one run: 96.1 s on clang C++23 (80.8 s on
     # macOS, 79.3 s on clang 19, 78.4 s on clang C++20) -- its TIMEOUT 360, a third of which is 120 s.
     set(_al_shards 6)
     set(_al_tests ${_al_test})

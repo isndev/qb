@@ -2578,16 +2578,24 @@ def _modes_text(held: list[str]) -> str:
     return " | ".join(",".join(g) for g in sorted([tuple(m for m in MODE_NAMES if m in held), rest]))
 
 
-# The self-test's case that compiles qb's own headers in every mode (its flags file's): a third of the whole on its own
-# (34.7 of 110 s here at --jobs 2), it takes the last shard alone.
+# The self-test's case that compiles qb's own headers in every mode (its flags file's), listed by name: placed by what
+# it compiles, not by a timing -- a third of the whole by itself (34.7 of 218.5 s at --jobs 2 here) -- it takes the
+# last shard alone. A second case that compiles qb's headers must be listed the same way: the deal check refuses one
+# that shares its shard (deal_wrong(), heavy).
 SHARD_ALONE = ("qb's own templates keyed by types a function declares hold enumerations a probe names",)
+
+
+def compiles_qb(case: tuple) -> bool:
+    """A case of the self-test whose planted headers include qb's own: what makes a case heavy."""
+    argv = case[1]
+    return any(a == "--header" and "#include <qb/" in SELF_TEST_HEADERS.get(b, "") for a, b in zip(argv, argv[1:]))
 
 
 def deal(total: int, shards: int, plant: str | None = None, alone: tuple[int, ...] = ()) -> list[list[int]]:
     """The cases 0..total-1 dealt to `shards` shards in a fixed order: each case of `alone` takes a shard of its own,
     from the last down, and the others are dealt in turn to the shards left -- case k to the k-th of them, modulo
     their number (0-based). `plant` (the self-test's): a deal made wrong -- `drop:K` leaves case K out, `twice:K`
-    gives it to the next shard too."""
+    gives it to the next shard too, `join:K` moves it into the last shard (the first case dealt alone's)."""
     out: list[list[int]] = [[] for _ in range(shards)]
     alone = tuple(k for k in alone if k < total)[:shards - 1]
     for j, k in enumerate(alone):
@@ -2601,13 +2609,17 @@ def deal(total: int, shards: int, plant: str | None = None, alone: tuple[int, ..
         holder = next(j for j, cases in enumerate(out) if k in cases)
         if how == "drop":
             out[holder].remove(k)
+        elif how == "join":
+            out[holder].remove(k)
+            out[shards - 1].append(k)
         else:
             out[(holder + 1) % shards].append(k)
     return out
 
 
-def deal_wrong(dealt: list[list[int]], total: int) -> list[str]:
-    """Every case in exactly one shard, and no shard empty: else what is wrong."""
+def deal_wrong(dealt: list[list[int]], total: int, heavy: tuple[int, ...] = ()) -> list[str]:
+    """Every case in exactly one shard, no shard empty, and a case that compiles qb's own headers (`heavy`) alone in
+    its shard: else what is wrong."""
     seen: dict[int, list[int]] = {}
     for i, cases in enumerate(dealt, 1):
         for k in cases:
@@ -2616,6 +2628,9 @@ def deal_wrong(dealt: list[list[int]], total: int) -> list[str]:
     wrong += ["case %d is in the shards %s" % (k + 1, " and ".join(map(str, v))) for k, v in sorted(seen.items())
               if len(v) > 1]
     wrong += ["shard %d/%d runs no case" % (i, len(dealt)) for i, cases in enumerate(dealt, 1) if not cases]
+    wrong += ["case %d compiles qb's own headers and shares shard %d/%d with %d other case(s): such a case takes a "
+              "shard alone (SHARD_ALONE)" % (k + 1, i, len(dealt), len(cases) - 1)
+              for i, cases in enumerate(dealt, 1) for k in cases if k in heavy and len(cases) > 1]
     return wrong
 
 
@@ -2877,6 +2892,10 @@ def self_test(compiler: str, flags_file: str | None, jobs: int, shard: tuple[int
         if flags_file:  # qb's headers: the flags file's include directories and standard
             cases.append(("qb's own templates keyed by types a function declares hold enumerations a probe names", [
                 compiler, "--header", "planted/qb_keyed_local.h", "--floor", "1"], 0, "OK -- "))
+            cases.append(("a deal that gives the case compiling qb's headers a shard with another fails each shard", [
+                compiler, "--self-test", "--shard", "1/4", "--shard-plant", "join:5"], 1,
+                ("compiles qb's own headers and shares shard 4/4 with 1 other case(s): such a case takes a shard "
+                 "alone",)))
         if sys.platform == "darwin":  # two architectures: Apple's driver only
             cases.append(("each architecture is compared, the second one too", [
                 compiler, "--header", "planted/arch.h", "--floor", "1", "--", "-arch", "arm64", "-arch", "x86_64"], 1,
@@ -2945,8 +2964,9 @@ def self_test(compiler: str, flags_file: str | None, jobs: int, shard: tuple[int
                 say("%s: self-test: FAIL -- %d shards for %d case(s): a shard would run no case" % (PROG, n, total))
                 return 1
             alone = tuple(k for k, (kind, c) in enumerate(items) if kind == "run" and c[0] in SHARD_ALONE)
+            heavy = tuple(k for k, (kind, c) in enumerate(items) if kind == "run" and compiles_qb(c))
             dealt = deal(total, n, plant, alone)
-            wrong_deal = deal_wrong(dealt, total)
+            wrong_deal = deal_wrong(dealt, total, heavy)
             if wrong_deal:
                 say("%s: self-test: FAIL -- the %d case(s) are not dealt to the %d shards one each: %s"
                     % (PROG, total, n, "; ".join(wrong_deal)))
@@ -3196,8 +3216,9 @@ def main(argv: list[str]) -> int:
         if not args.self_test or not m or int(m.group(1)) > int(m.group(2)):
             ap.error("--shard I/N goes with --self-test, 1 <= I <= N: %r" % args.shard)
         shard = (int(m.group(1)), int(m.group(2)))
-    if args.shard_plant is not None and (shard is None or not re.fullmatch(r"(drop|twice):\d+", args.shard_plant)):
-        ap.error("--shard-plant goes with --shard: drop:K or twice:K")
+    if args.shard_plant is not None and (shard is None or not re.fullmatch(r"(drop|twice|join):\d+",
+                                                                           args.shard_plant)):
+        ap.error("--shard-plant goes with --shard: drop:K, twice:K or join:K")
     if args.self_test:
         return self_test(args.compiler, args.flags_file, args.jobs, shard, args.shard_plant)
     if args.floor is None:
