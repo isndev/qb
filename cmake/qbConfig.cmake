@@ -670,11 +670,15 @@ set(QB_ABI_UNORDERED_MAP "ska" CACHE INTERNAL "qb::unordered_map/set implementat
 # `qb_failed_flag_check(<out> <switch> <cache entry> <asked>)` gives the words of ONE failed check, for every call
 # site: the switch, the compiler, whether THIS configure asked (`<asked>`) or found the entry set -- in the cache (its
 # value read from the cache: `$CACHE{}`), or as a normal variable set before the check -- by a toolchain file, a file
-# CMake includes around project() (CMAKE_PROJECT_INCLUDE, CMAKE_PROJECT_INCLUDE_BEFORE,
-# CMAKE_PROJECT_<NAME>_INCLUDE(_BEFORE), CMAKE_PROJECT_TOP_LEVEL_INCLUDES: each measured, the last read by CMake 3.24
-# and later), or a project that includes qb where qb is not the top-level project --, which hides a cache entry of that
+# CMake includes around project() (among them CMAKE_PROJECT_INCLUDE, CMAKE_PROJECT_INCLUDE_BEFORE,
+# CMAKE_PROJECT_<NAME>_INCLUDE(_BEFORE), CMAKE_PROJECT_TOP_LEVEL_INCLUDES -- read by CMake 3.24 and later --, and the
+# CMAKE_USER_MAKE_RULES_OVERRIDE file and its _<LANG> twin, included while project() enables a language: each measured
+# setting a normal variable the check then reads, with CMake 4.5.1 and 3.22.1), or a project that includes qb where qb
+# is not the top-level project --, which hides a cache entry of that
 # name (CMake reads the variable first: `-D` and `-U` then change what nothing reads) --, the log of the try-compile with the line to look for in it --
-# CMakeConfigureLog.yaml under CMake 3.26 and later, CMakeError.log under an earlier one: named by the version of the
+# CMakeConfigureLog.yaml under CMake 3.26 and later, CMakeError.log under an earlier one (measured with 3.22.1, below
+# qb's floor: 3.24 and 3.25, the floor's own, were not run here -- the superproject's cmake-floor lane runs them):
+# named by the version of the
 # CMake that ASKED, which a failed check asked at a configure records in the cache (`<cache entry>_ASKED_BY`), never
 # by a file found in the tree (a tree an earlier CMake configured keeps its CMakeError.log after an upgrade, a later one
 # its CMakeConfigureLog.yaml after a downgrade); where no record names it (a check asked by a qb that kept none, or an
@@ -682,7 +686,7 @@ set(QB_ABI_UNORDERED_MAP "ska" CACHE INTERNAL "qb::unordered_map/set implementat
 # read, `-U<cache entry>`, or `cmake --fresh`, to ask again -- or, where a variable holds the entry, or the including
 # project FORCEs it into the cache, where it is set.
 function(qb_failed_flag_check out flag accepted asked)
-    set(_setters "a toolchain file, a file CMake includes around project() (CMAKE_PROJECT_INCLUDE, CMAKE_PROJECT_INCLUDE_BEFORE, CMAKE_PROJECT_<NAME>_INCLUDE(_BEFORE), CMAKE_PROJECT_TOP_LEVEL_INCLUDES) or a project that includes qb")
+    set(_setters "a toolchain file, a file CMake includes around project() (among them CMAKE_PROJECT_INCLUDE, CMAKE_PROJECT_INCLUDE_BEFORE, CMAKE_PROJECT_<NAME>_INCLUDE(_BEFORE), CMAKE_PROJECT_TOP_LEVEL_INCLUDES, CMAKE_USER_MAKE_RULES_OVERRIDE(_<LANG>)) or a project that includes qb")
     set(_ways "-D${accepted}=ON configures without asking; -U${accepted}, or a fresh configure (`cmake --fresh`), asks again")
     if (asked)
         set(_when "asked at this configure, the answer cached as ${accepted}")
@@ -715,7 +719,8 @@ endfunction()
 # switch, as cmake/qbCompiler.cmake always asked: CMAKE_CXX_FLAGS and the flags of the configuration
 # CMAKE_TRY_COMPILE_CONFIGURATION names -- none where it names none under a single-configuration generator (Unix
 # Makefiles, Ninja), Debug's under a multi-configuration one (Xcode, Ninja Multi-Config): measured with CMake 4.5.1, and
-# 3.22.1 for all but Xcode; Visual Studio, a multi-configuration generator too, was not measured --,
+# 3.22.1 -- below qb's floor of 3.24; 3.24 and 3.25 were not run here -- for all but Xcode; Visual Studio, a
+# multi-configuration generator too, was not measured --,
 # so NOT the Release flags the build adds (`-flto`, `-march=native`); and LINKED, unless CMAKE_TRY_COMPILE_TARGET_TYPE
 # is STATIC_LIBRARY (a toolchain file may set it: an object that does not link is then accepted, measured).
 # `<failed>` receives nothing where the answer is yes, and `qb_failed_flag_check()`'s words where it is no. The switch
