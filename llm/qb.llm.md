@@ -463,7 +463,7 @@ Inherit a CRTP helper to get a transport, in/out buffers, and protocol wiring. D
   for sending drops what it names for ever --, a peer it is connected to that shut its receiving side (Linux `EPIPE`,
   macOS `EINVAL`) or exited (Linux: `ECONNREFUSED` at its next send to that peer, named or not, whatever the peer --
   a datagram named to the peer it was adopted connected to goes unnamed, through the association; the socket is
-  closed then, as at every end its peer makes; macOS `ECONNRESET`). A datagram an async object SENDS is what ONE publish expression appends -- `*this << a << b <<
+  closed then, as at every end a socket error makes, whoever ended the object; macOS `ECONNRESET`). A datagram an async object SENDS is what ONE publish expression appends -- `*this << a << b <<
   end;`, `publish(a, b) << c;`, or one builder held by name, `auto &&d = publish(); d << a; d << b;`, during its scope
   while nothing else touches the object's datagram (another expression or builder, `publish_to()`, another destination
   or a `write()` seals it there, what it took before staying queued, complete; a raw `out()` append goes into it) --:
