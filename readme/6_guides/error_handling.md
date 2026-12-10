@@ -318,9 +318,10 @@ This is the I/O error notification. It fires for graceful peer shutdown, transpo
 // src: derived from qb/src/qb/io/async/event/disconnected.h
 void on(qb::io::async::event::disconnected &&event) {
     if (event.reason == 0 && !event.error_code) {
-        // Clean shutdown by peer or self.
+        // Clean shutdown: the peer's end, or your close_after_deliver() that delivered.
     } else if (event.error_code) {
-        // Transport error: event.error_code.message() has the detail.
+        // Transport error: event.error_code.message() has the detail. Whoever ended the connection: your own
+        // disconnect() or close_after_deliver() whose last write the socket refused reports it too (since 3.4).
     }
     // Clean up per-connection state. Reset protocol parsing state if you keep a protocol:
     //   if (this->protocol()) this->protocol()->reset();

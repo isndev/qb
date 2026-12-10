@@ -5126,10 +5126,12 @@ private:
      *        then calls `disconnect()`; a `close_after_deliver()` drain -- kept a socket the system had refused or
      *        disconnected: told its own reason alone, or a clean end with the datagram still queued, and, started again
      *        on that socket, every send failed or was dropped for ever, never told (Huly QB-1284; review X-SEAMS-G, m1).
-     *        A datagram socket is kept only by an object that ended itself on a socket nothing refused. The loop's kill
-     *        sets the same (`error:`); a read that fails needs nothing more: it runs with no reason and a protocol ok,
-     *        whose end closes the socket already. The error set is the mark: no other path sets `_system_error` before
-     *        the end. Out of line and cold: on failure paths alone.
+     *        A datagram socket is kept only by an object that ended itself on a socket nothing refused. The rule is the
+     *        async base's, on every transport: a STREAM object's drain whose write was refused did not deliver, and is
+     *        told the write's error, where 3.3.0 told a clean end (review X-SEAMS-H, m2). The loop's kill sets the same
+     *        (`error:`); a read that fails needs nothing more: it runs with no reason and a protocol ok, its end closes
+     *        the socket, and `error:` tells its own error, a kill or not (review X-SEAMS-H, m1). The error set is the
+     *        mark: no other path sets `_system_error` before the end. Out of line and cold: on failure paths alone.
      * @return false, what the failing dispatch answers.
      */
     QB_NOINLINE QB_COLD bool
@@ -5458,16 +5460,17 @@ private:
         // error some earlier call left: it returned without disposing and the session never closed.
         if (_system_error == 0) {
             // A write the socket refused set its own error (`refused_for_good()`), whatever else ended the object -- a
-            // reason, a drain. Else the loop's kill does, on every exit that reaches here -- `dispatched:`, a
-            // drain's last write past it (review X-SEAMS-F, m1), a reason pending --, never over a failed read's or
-            // write's own error (review X-SEAMS-G, d2), and its socket is refused for good too, under a drain as
-            // anywhere (d3). Else, io-defect-3: a protocol-initiated graceful close (close_after_deliver() marked the
-            // protocol not-ok, all output flushed) is NOT a socket failure, so a stale errno some earlier call left is
-            // never told; a genuine read error leaves the protocol ok(), and its errno is reported.
-            if (detail::killed_by_its_loop(event._revents)) [[unlikely]]
+            // reason, a drain. A read that failed comes here with no reason and its protocol ok: its own error, a kill
+            // or not, as e8a62bf7 and 3.3.0 told it (review X-SEAMS-H, m1: tested after the kill, a reset was told
+            // ENOMEM). Else the loop's kill, on every other exit that reaches here -- a drain's last write past
+            // `dispatched:` (review X-SEAMS-F, m1), a reason --, never over a failed read's or write's own error (review
+            // X-SEAMS-G, d2), its socket refused for good too, under a drain as anywhere (d3). Else, io-defect-3: a
+            // protocol-initiated graceful close (close_after_deliver() marked the protocol not-ok, all output flushed)
+            // is NOT a socket failure: a stale errno some earlier call left is never told.
+            if (!_reason && this->_protocol->ok())
+                _system_error = qb::io::socket::get_last_errno();
+            else if (detail::killed_by_its_loop(event._revents)) [[unlikely]]
                 _system_error = detail::set_killed_error_of(Derived);
-            else if (!_reason)
-                _system_error = this->_protocol->ok() ? qb::io::socket::get_last_errno() : 0;
         }
         dispose();
     }
