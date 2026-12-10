@@ -647,7 +647,15 @@ policy.
   declaration's linkage after it, and read as a name, the first made every qualified name wrong -- the lines to add,
   and the stubs, so that a stub's specialization not instantiated whole passed (qb's tree under clang 23, one taken out
   of the header: exit 0 before, named now); a self-test case holds it on every host, through a stand-in that prints the
-  AST so. Apple clang 21's AST
+  AST so. And the census proves its reader on every run, on the compiler that runs it: the script appends a canary of
+  its own to every unit whose census runs -- a nested, an inline and an anonymous namespace, each fact alone, a
+  partial specialization, a member class and a member template, two stubs and a polymorphic specialization keyed by
+  each, one instantiated whole -- whose places, names, spellings, kinds, facts and layouts it knows; a census that
+  reads any of them otherwise fails the run, "the AST dump of <compiler> is not read as expected (...): the census
+  cannot be trusted", never a pass nor a skip. Its first run found a namespace named `nested` read as unnamed
+  (clang's `nested` keyword after an inner namespace's name); a stand-in that prints a word no clang prints before a
+  namespace's name makes the run fail by the canary where, without it, a stub's specialization not instantiated whole
+  passed. Apple clang 21's AST
   dumper crashes printing an unsatisfied requirement with a return-type constraint (`tcp::connector`'s
   `finalize_transport_connect`, which qbm-http instantiates; clang 22 and 23 do not): the layouts are then compiled
   without the dump and compared as ever -- a difference fails the run --, and a clean compare ends SKIPPED (exit 77,
