@@ -108,14 +108,17 @@ qb_add_test(MODULE qb-core TIER unit NAME actor-header-closure SOURCES core/acto
 # compile without it. A template's body has no layout until a record made from it is laid out, and qb's headers make
 # few: build-contracts/abi-layout/instantiations.h, included after them, lays out the others with stub arguments -- a
 # class template, a partial specialization by arguments that select it, a member template, a member class through its
-# own explicit instantiation --, and the census (BODY_FLOOR) reads the compiler's AST of the same compile: a body that
-# can hold storage and is laid out in no mode it is defined in fails the entry, by its place (review A4-F MAJOR 1).
-# Measured on macOS by the script as shipped: 261 bodies (148 class templates, 31 partial specializations, 12 member
-# templates, 70 member classes), 232 of which hold storage, all laid out; 1055 records of qb, nanolog, ska and uuids
-# compared in every mode (AppleClang 21, clang 22, clang 22 over libstdc++); 260 bodies, 232 laid out, and 1026 records
-# with SSL, compression and QUIC off. FLOOR 974 is 1026 less 5 %, BODY_FLOOR 220 is 232 less 5 %, for another platform's
-# headers and library: floors, not counts. Neither holds one header that compiles to nothing under a macro -- a header's
-# records are a few of the 1026 -- and nothing checks that each header contributes one.
+# own explicit instantiation, a local class of a templated function through a call of its function --, and the census
+# (BODY_FLOOR) reads the compiler's AST of the same compile: a body that can hold storage and is laid out in no mode it
+# is defined in fails the entry, by its place (reviews A4-F MAJOR 1, A4-G MAJOR 1), unless build-contracts/abi-layout/
+# not-laid-out.txt lists it with the reason no record can be made from it (NOT_LAID_OUT; one: a local class in a
+# branch every type its template accepts discards). Measured on macOS by the script as shipped: 280 bodies (148 class
+# templates, 31 partial specializations, 12 member templates, 70 member classes, 19 local classes), 251 of which hold
+# storage, 250 laid out and the listed one; 1076 records of qb, nanolog, ska and uuids compared in every mode
+# (AppleClang 21, clang 22); 279 bodies, 250 laid out, and 1047 records with SSL, compression and QUIC off. FLOOR 994
+# is 1047 less 5 %, BODY_FLOOR 237 is 250 less 5 %, for another platform's headers and library: floors, not counts.
+# Neither holds one header that compiles to nothing under a macro -- a header's records are a few of the 1047 -- and
+# nothing checks that each header contributes one.
 set(_qb_abi_layout_exclude "^qb/(ev|vendor)/")
 if(NOT QB_HAS_SSL)
     list(APPEND _qb_abi_layout_exclude "^qb/io/(tcp/ssl/|transport/s(tcp|accept)\\.h$|crypto_jwt\\.h$)")
@@ -123,12 +126,13 @@ endif()
 if(NOT QB_HAS_COMPRESSION)
     list(APPEND _qb_abi_layout_exclude "^qb/io/compression\\.h$")
 endif()
-qb_add_abi_layout_test(MODULE qb-core NAME abi-layout-modes TARGET ${PROJECT_NAME} FLOOR 974
+qb_add_abi_layout_test(MODULE qb-core NAME abi-layout-modes TARGET ${PROJECT_NAME} FLOOR 994
                        HEADERS qb/main.h qb/io.h qb/patterns.h qb/testkit.h qb/json.h
                        INCLUDE_ROOT "${QB_INCLUDE_DIR}" TREES qb EXCLUDE ${_qb_abi_layout_exclude}
                        NAMESPACES qb nanolog ska uuids SELF_TEST
                        INSTANTIATIONS "${CMAKE_CURRENT_SOURCE_DIR}/build-contracts/abi-layout/instantiations.h"
-                       BODY_FLOOR 220)
+                       NOT_LAID_OUT "${CMAKE_CURRENT_SOURCE_DIR}/build-contracts/abi-layout/not-laid-out.txt"
+                       BODY_FLOOR 237)
 unset(_qb_abi_layout_exclude)
 # debug-macro-sources (Huly QB-1284): every unit of every library target defined under src/qb -- the loop, qb-io,
 # qb-core, and one added later, found at the end of the configure, never listed -- checked for syntax with its own
