@@ -210,7 +210,8 @@ nanolog's `LogLevel::DEBUG` and no translation unit that defined it compiled `<q
 second compile fails where no probe is to blame; a member that may be an enumeration is reached by no probe; a
 mode prints no layout; fewer records of a project namespace than `--floor` were compared in every mode; fewer class
 templates of a project namespace than `--template-floor` were laid out; the census finds a template neither laid
-out nor listed, or a list that names one laid out or one no header defines; an `--exclude` matches no header of the
+out nor listed, or a list that names one laid out or one no header defines; `--not-laid-out` is given without a
+`--template-floor` (a census of a TU that lays out no template would pass); an `--exclude` matches no header of the
 trees (an exclusion that outlives its file). Every failure is printed before the floors': the run says all it saw.
 A compiler that does not take
 `-Xclang -fdump-record-layouts-complete` (not clang, or a clang without it) ends the run SKIPPED, exit status 77,
@@ -239,7 +240,8 @@ structure, a class or an alias of the global namespace, or by a structure that d
 and one of a specialization a probe's spelling stands in for, must fail the run as not probed, saying the way out,
 one of an anonymous namespace and ones a typedef names `half` or `char8_t` must be probed, a builtin type no probe
 can spell must not fail it, each price's way out must pass, the census must refuse a template neither laid out nor
-listed, a listed one laid out and a listed one no header defines, the template floor must hold, an instantiation
+listed, a listed one laid out, a listed one no header defines and a run without a template floor, the template floor
+must hold, a member not probed must be said with a floor not met, an instantiation
 header must lay out a template whose width a derived constant selects, and with a flags file qb's own class
 templates keyed by types a function declares -- the QUIC handler's among them -- must pass -- with the compiler
 and flags given (C++17 when no flags file gives a standard); off Windows, three stand-in compilers too: one that
@@ -1810,7 +1812,9 @@ SELF_TEST_HEADERS = {
                            "        };\n        static holder_i h{};\n        return v + i + int(h.k);\n    }\n};\n"
                            "inline bool operator==(const ord &a, const ord &b) {\n    struct holder_e {\n"
                            "        enum pick_e {\n#ifdef NDEBUG\n            lo = -1\n#else\n            lo = 1\n"
-                           "#endif\n        } k;\n    };\n    static holder_e h{};\n"
+                           "#endif\n        } k;\n        typedef enum {\n#ifdef NDEBUG\n            t_lo = -1\n"
+                           "#else\n            t_lo = 1\n#endif\n        } pick_t;\n        pick_t t;\n"
+                           "    };\n    static holder_e h{};\n"
                            "    return a.v == b.v + int(h.k);\n}\n}\n"),
     "planted/typedef_char8.h": ("typedef enum {\n#ifdef NDEBUG\n    c8_lo = -1\n#else\n    c8_lo = 1\n#endif\n"
                                 "} char8_t;\nnamespace qb {\nstruct holder_c8 {\n    char8_t h;\n};\n}\n"),
@@ -1879,7 +1883,8 @@ def self_test(compiler: str, flags_file: str | None, jobs: int) -> int:
              "OK -- "),
             ("an enumeration of a function no probe names fails the run, saying the way out", [
                 compiler, "--header", "planted/enum_local.h", "--floor", "1"], 1,
-             ("not probed: enum ", "local_kind (held by struct holder)", "Declare it where C++ can name it")),
+             ("not probed: enum ", "local_kind (held by struct holder)", "Declare it where C++ can name it",
+              "the KEY out of the function")),
             ("an unnamed enumeration of a local class fails the run", [
                 compiler, "--header", "planted/enum_unnamed_local.h", "--floor", "1"], 1,
              ("not probed: enum ", "holder::(unnamed at ")),
@@ -1914,34 +1919,41 @@ def self_test(compiler: str, flags_file: str | None, jobs: int) -> int:
             ("an enumeration of a local class of operator== and of operator[] fails the run", [
                 compiler, "--header", "planted/op_local.h", "--floor", "1"], 1,
              ("not probed: enum ", "holder_e::pick_e (held by struct holder_e)",
-              "holder_i::pick_i (held by struct holder_i)")),
+              "holder_i::pick_i (held by struct holder_i)", "holder_e::pick_t (held by struct holder_e)")),
             ("an enumeration a typedef names char8_t is probed (-fno-char8_t)", [
                 compiler, "--header", "planted/typedef_char8.h", "--floor", "1", "--", "-fno-char8_t"], 1,
              ("enumeration char8_t -- " + ENUMERATION, "held in: struct qb::holder_c8")),
             ("a class template no specialization lays out, listed nowhere, fails the run", [
-                compiler, "--include-root", inc, "--tree", "planted/m1", "--floor", "1", "--not-laid-out",
-                os.path.join(inc, "planted/m1b/listed.txt")], 1,
+                compiler, "--include-root", inc, "--tree", "planted/m1", "--floor", "1", "--template-floor", "1",
+                "--not-laid-out", os.path.join(inc, "planted/m1b/listed.txt")], 1,
              ("listed nowhere and laid out by no specialization: qb::m1::unlaid",)),
             ("listed with its reason, it passes, and the class templates laid out are counted", [
                 compiler, "--include-root", inc, "--tree", "planted/m1", "--floor", "1", "--template-floor", "1",
                 "--not-laid-out", os.path.join(inc, "planted/m1/listed.txt")], 0,
              ("OK -- ", "1 class templates laid out")),
             ("a template listed as not laid out that is laid out fails the run", [
-                compiler, "--include-root", inc, "--tree", "planted/m1", "--floor", "1", "--not-laid-out",
-                os.path.join(inc, "planted/m1/laid.txt")], 1,
+                compiler, "--include-root", inc, "--tree", "planted/m1", "--floor", "1", "--template-floor", "1",
+                "--not-laid-out", os.path.join(inc, "planted/m1/laid.txt")], 1,
              ("listed as not laid out, and laid out: qb::m1::laid",)),
             ("a template listed that the tree does not define fails the run", [
-                compiler, "--include-root", inc, "--tree", "planted/m1", "--floor", "1", "--not-laid-out",
-                os.path.join(inc, "planted/m1/gone.txt")], 1,
+                compiler, "--include-root", inc, "--tree", "planted/m1", "--floor", "1", "--template-floor", "1",
+                "--not-laid-out", os.path.join(inc, "planted/m1/gone.txt")], 1,
              ("listed, and no header of the tree defines it: qb::m1::gone",)),
+            ("a census without a template floor is refused: it would pass a TU that lays out none", [
+                compiler, "--include-root", inc, "--tree", "planted/m1", "--floor", "1", "--not-laid-out",
+                os.path.join(inc, "planted/m1/listed.txt")], 1,
+             ("--not-laid-out needs a --template-floor of at least 1",)),
+            ("a member no probe reaches and a floor not met are both said, the member first", [
+                compiler, "--header", "planted/enum_local.h", "--floor", "1000"], 1,
+             ("not probed: enum ", "under the floor of 1000")),
             ("a template floor not met fails the run", [
                 compiler, "--include-root", inc, "--tree", "planted/m1", "--floor", "1", "--template-floor", "2",
                 "--not-laid-out", os.path.join(inc, "planted/m1/listed.txt")], 1,
              ("1 class template(s) of a project namespace with a specialization laid out, under the template floor "
               "of 2",)),
             ("the instantiation header lays a template out, and a width a derived constant selects there is found", [
-                compiler, "--include-root", inc, "--tree", "planted/m1b", "--floor", "1", "--instantiations",
-                os.path.join(inc, "planted/m1b_inst.h"), "--not-laid-out",
+                compiler, "--include-root", inc, "--tree", "planted/m1b", "--floor", "1", "--template-floor", "1",
+                "--instantiations", os.path.join(inc, "planted/m1b_inst.h"), "--not-laid-out",
                 os.path.join(inc, "planted/m1b/listed.txt")], 1,
              ("struct qb::m1b::handler<struct qb_abi_reach_planted::derived_stub> -- " + OWN,)),
             ("the way out of an assert's instantiation passes", [compiler, "--header", "planted/price_assert.h",
@@ -2172,6 +2184,9 @@ def main(argv: list[str]) -> int:
             ap.error("--namespace %r is no namespace name" % ns)
 
     try:
+        if args.not_laid_out and args.template_floor < 1:
+            raise Failure("--not-laid-out needs a --template-floor of at least 1: a census of a TU that lays out no "
+                          "class template passes vacuously")
         flags = (read_flags_file(args.flags_file) if args.flags_file else []) + list(args.flags)
         per_arch = split_architectures(flags)
         say("%s: %s, %d flag(s)%s" % (PROG, args.compiler, len(flags), (", %d architectures: one run each"
