@@ -1696,6 +1696,8 @@ socket::insecure() noexcept {
 // error at the marker once nothing else can change it.
 QB_NOINLINE QB_COLD void
 socket::record_failure_(int const answer) noexcept {
+    if (_failure_kind != failure_none)
+        return; // the first is the cause: OpenSSL 3 answers a call made again SSL_ERROR_SYSCALL, nothing queued (review L, d5)
     _failure_kind   = failure_stream;
     _failure_detail = 0;
     if (answer == SSL_ERROR_ZERO_RETURN) {
