@@ -21,15 +21,19 @@
  * `<qb/core/Actor.h>` comes FIRST, under every arm: no `config.h`, no `<winsock2.h>` or `<windows.h>` on Windows
  * (`actor-id.cpp` built there before), no `<sys/socket.h>` on macOS. Then EVERY other header whose inclusion alone
  * reached neither `config.h` nor `<sys/socket.h>` at 466d3d55, under the `config.h` arm and the macOS one: that
- * include reached 32 of the 156 headers under `src/qb`, 21 of them outside `<qb/core/Actor.h>`'s closure --
+ * include reached 32 of the 156 headers under `src/qb`, 20 of them outside `<qb/core/Actor.h>`'s closure --
  * `qb/main.h`, `VirtualCore.h`, `TestKit.h`, the patterns -- which this file's first version did not hold (review
  * X-SEAMS-H, d4). The list is derived, not chosen: 112 headers (vendor and ev apart) whose inclusion alone, at
- * 466d3d55, defined neither `QB_IO_CONFIG_HPP` nor `_SYS_SOCKET_H_` -- guards, not paths: six protocol headers reach
- * `config.h` as `qb/io/protocol/../config.h` --, measured on macOS (`clang -E -dM` per header), the same 112 at the
- * tenth pass of QB-1284. No qb header in their closure includes another under a platform's condition (measured: every
- * qb include of the 124 files of that closure is taken on macOS), so the `config.h` arm holds on Linux and Windows
- * too. The Windows arms stay `<qb/core/Actor.h>`'s alone: `VirtualCore.h` includes `<windows.h>` on Windows, as 3.3.0
- * did. A header added since is not in the list.
+ * 466d3d55 with every feature on, defined neither `QB_IO_CONFIG_HPP` nor `_SYS_SOCKET_H_` -- guards, not paths: six
+ * protocol headers reach `config.h` as `qb/io/protocol/../config.h` --, measured on macOS (`clang -E -dM` per header).
+ * A header that is an `#error` without its feature stands under that feature's macro, as the census ran it with every
+ * feature off, with SSL alone and with compression alone: 4 of them (review X-SEAMS-I, M1: listed bare, the
+ * unit stopped every build with OpenSSL or zlib off, the `feature-gates` preset's). The generator refuses a header
+ * that, in a configuration it is listed for, does not preprocess or reaches either header, at 466d3d55 or now. No qb
+ * header in their closure includes another under a platform's condition (measured: every qb include of the 124 files
+ * of that closure is taken on macOS), so the `config.h` arm holds on Linux and Windows too. The Windows arms stay
+ * `<qb/core/Actor.h>`'s alone: `VirtualCore.h` includes `<windows.h>` on Windows, as 3.3.0 did. A header added since
+ * is not in the list.
  */
 
 #include <qb/core/Actor.h>
@@ -114,17 +118,25 @@
 #include <qb/io/async/listener.h>
 #include <qb/io/async/protocol.h>
 #include <qb/io/async/quic/events.h>
+#ifdef QB_HAS_COMPRESSION // needs its feature: an #error without it
 #include <qb/io/compression.h>
+#endif
 #include <qb/io/crypto.h>
+#ifdef QB_HAS_SSL // needs its feature: an #error without it
 #include <qb/io/crypto_jwt.h>
+#endif
 #include <qb/io/protocol/handshake.h>
 #include <qb/io/quic/types.h>
 #include <qb/io/reconnect.h>
 #include <qb/io/system/ev_config.h>
 #include <qb/io/system/file.h>
 #include <qb/io/system/sys__utils.h>
+#ifdef QB_HAS_SSL // needs its feature: an #error without it
 #include <qb/io/tcp/ssl/context.h>
+#endif
+#ifdef QB_HAS_SSL // needs its feature: an #error without it
 #include <qb/io/tcp/ssl/openssl_required.h>
+#endif
 #include <qb/main.h>
 #include <qb/patterns.h>
 #include <qb/string.h>
