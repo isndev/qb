@@ -115,11 +115,19 @@ usage error without it). `--body-floor N` turns the CENSUS on, and it is the com
 declarations whose qualified name holds the first `--namespace` (`-Xclang -ast-dump -Xclang -ast-dump-filter=qb`), and
 the census reads in it every BODY of the tree's headers -- the headers the TU includes from `--include-root` -- that
 becomes a record only by instantiation: a class template's definition, a partial specialization, a member template, a
-member class of one of these at any depth, each by the place of its name (header, line, column: one body, whichever
-spelling of its path a mode printed); what the body declares in that mode -- a non-static data member (a bit-field is
-one), a base, a virtual function (written so, or an override), an alignment of its own --; and the complete records the
-TU made from it: an instantiated record carries the place of the body it was made from -- a specialization through its
-injected class name, which an explicit instantiation's own place does not. A body that declares one of the four in some
+member class of one of these at any depth, defined in its class or out of it (`template <class T> struct
+outer<T>::inner {...};`, its `parent 0x..` a body); what the body declares in that mode -- a non-static data member (a
+bit-field is one), a base, a virtual function (written so, or an override), an alignment of its own --; and the complete
+records the TU made from it. A place is not an identity (review A4-G MAJOR 1): within a mode a body is the compiler's
+NODE -- a record made from it names that node (`instantiated_from 0x..`, clang 22 and later, and a member class's on
+every clang) or carries its place and qualified name (a specialization's injected class name, which an explicit
+instantiation's own place does not) --, and across the modes it is its PLACE and its QUALIFIED NAME together: the place
+of its name (header, line, column: one body whichever spelling of its path a mode printed), or the first place of its
+declaration where the name has none of the tree's (a name a macro pastes is spelled in clang's `<scratch space>`) --
+two bodies one macro writes share a place and are two bodies. A word is read where clang prints that kind of word: a
+flag before a record's class key, its name after it (`struct implicit definition` is a record named `implicit`), and a
+namespace's name is the identifier its source holds at its place (`used`, `hidden` are names a header may give, and
+flags of the dump). A body that declares one of the four in some
 mode can hold or order storage: it must be laid out in every mode it is defined in, or the run fails naming its place,
 its kind, what it holds and what to add. A body that declares none in any mode needs no layout -- the compiler's facts
 decide, never a reason someone wrote -- and is counted; so is an explicit specialization, a class laid out as any. The
@@ -132,13 +140,16 @@ qualified name wrong -- the lines to add, and the stubs: a specialization not in
 proves its reader on every run, on the compiler that runs it: the script appends its own CANARY to every unit whose
 census runs (`<first --namespace>::abi_layout_canary`, the instantiation header or none) -- a class template in a
 nested, an inline and an anonymous namespace, each of the four facts alone in a body of its own, a partial
-specialization, a member class and a member template, two stubs and a polymorphic specialization keyed by each, one
+specialization, a member class and a member template, each of those two defined in its class and out of it, a name a
+macro pastes, one macro writing two bodies in two namespaces (one laid out, one not), class templates named `implicit`
+and `definition` and a namespace named `used`, two stubs and a polymorphic specialization keyed by each, one
 instantiated whole -- and the census must read every body exactly (place, name, spelling, kind, facts in every mode,
-laid out in every mode), the stubs by their qualified names, and the stub check must name the one specialization not
-whole; anything else fails the run, "the AST dump of <compiler> is not read as expected (<what was read in place of
-what>): the census cannot be trusted" -- never a pass, never the skip. The canary then leaves the figures and the
-compare. The reader was RUN on Apple clang 21, LLVM clang 19, 22 and 23 (glibc's libstdc++ and libc++), and the NDK's
-clang 18 for the AST alone; any other compiler is held by the canary, not by a list.
+the modes it is laid out in) and no other of the canary's header, the stubs by their qualified names, and the stub
+check must name the one specialization not whole; anything else fails the run, "the AST dump of <compiler> is not
+read as expected (<what was read in place of what>): the census cannot be trusted" -- never a pass, never the skip.
+The canary then leaves the figures and the compare. The reader was RUN on Apple clang 21, LLVM clang 19, 22 and 23
+(glibc's libstdc++ and libc++), and the NDK's clang 18 for the AST alone; any other compiler is held by the canary, not
+by a list.
 A compiler may instantiate a virtual member with its class (clang 19 does, 22 does not): a stub that cannot
 serve one then fails on every compiler, not on one CI row. The TU failing in a mode where the headers alone compile is
 said as the instantiation header's failure. A compiler whose AST dumper crashes where its layouts alone compile
@@ -1058,7 +1069,6 @@ def lay_out(compiler: str, flags: list[str], tu: str, jobs: int, what: str, cens
                 if census_crash is None and r.rc == 0 and r.ast:
                     with open(r.ast, encoding="utf-8", errors="replace") as f:
                         read_ast(f, mode, census)
-            census.settle()
     first = parse_modes(first_runs, what)
     for recs in first.values():  # the census's canary: read, never compared
         for key in [k for k in recs if canary_record(k)]:
@@ -1139,6 +1149,8 @@ def lay_out(compiler: str, flags: list[str], tu: str, jobs: int, what: str, cens
 # A node of the dump: its prefix (two characters a level of the tree), its kind, the rest of its line.
 AST_NODE_RE = re.compile(r"([| `-]*)([A-Za-z_]\w*)(.*)")
 AST_POINTERS_RE = re.compile(r"(?: (?:(?:prev|parent) )?0x[0-9a-fA-F]+)*")
+# A node's own address, its semantic parent's (a definition out of its scope), its prior declaration's.
+AST_ADDR_RE = re.compile(r"(?:(prev|parent) )?(0x[0-9a-fA-F]+)")
 # A place as clang prints it, each relative to the last one it printed: `<file>:L:C` when the file changed, `line:L:C`
 # when the line did, `col:C` otherwise; `<invalid sloc>` for none. A file may be `<scratch space>` or `<built-in>`.
 AST_LOC_RE = re.compile(r"line:(\d+):(\d+)|col:(\d+)|<invalid sloc>|(<[^<>]*>|[^\s<>,=][^<>,=]*?):(\d+):(\d+)")
@@ -1174,9 +1186,12 @@ FACTS = ("a data member", "a base", "a virtual function", "an alignment")
 
 
 class Body:
-    """A body of the tree's headers that becomes a record only by instantiation, keyed by its place (header, line,
-    column of its name): a class template's definition, a partial specialization, a member template, a member class
-    of one of these, at any depth."""
+    """A body of the tree's headers that becomes a record only by instantiation: a class template's definition, a
+    partial specialization, a member template, a member class of one of these, at any depth, wherever it is defined
+    (a member class or template defined out of its class is its class's). Within a mode it is the compiler's node (its
+    address); across the modes it is its PLACE and its qualified name together -- two bodies one macro writes share a
+    place and are two bodies. The place is its name's, or, where the name has none of the tree's (a name a macro pastes
+    is spelled in clang's `<scratch space>`), the first place of its declaration's range."""
 
     def __init__(self, place: tuple[str, int, int], kind: str, name: str, spelling: str = "", tag: str = "struct") -> None:
         self.place, self.kind, self.name = place, kind, name
@@ -1193,30 +1208,43 @@ class Body:
 
 
 class Made:
-    """A specialization the TU instantiates, for the explicit instantiations' rule: whether it is polymorphic,
-    instantiated whole, and what its template arguments print."""
+    """A specialization the TU instantiates, for the explicit instantiations' rule: the body it was made from
+    (resolved at the end of its mode), whether it is polymorphic, instantiated whole, and what its template arguments
+    print."""
 
-    def __init__(self, place: tuple[str, int, int] | None, explicit: bool) -> None:
-        self.place, self.explicit = place, explicit
+    def __init__(self, explicit: bool) -> None:
+        self.explicit = explicit
+        self.body: Body | None = None
+        self.target: str | None = None  # `instantiated_from 0x..`: the pattern's address (clang 22 and later)
+        self.key: tuple | None = None  # its injected class name's place and qualified name (every clang)
         self.polymorphic = False
         self.arguments: list[str] = []  # the direct template arguments, as printed
         self.text: list[str] = []  # every line of its template arguments, the types they name
 
 
 class _Frame:
-    __slots__ = ("depth", "kind", "name", "role", "body", "inst", "local", "pending", "made", "argument_of", "tmpl")
+    __slots__ = ("depth", "kind", "name", "role", "body", "inst", "local", "made", "argument_of", "tmpl", "qual",
+                 "spell", "in_record", "pending_key", "addr")
 
     def __init__(self, depth: int, kind: str, name: str, role: str, body: Body | None, inst: bool, local: bool,
-                 pending: tuple[str, int, int] | None = None, made: Made | None = None,
-                 argument_of: Made | None = None) -> None:
+                 made: Made | None = None, argument_of: Made | None = None, qual: str = "", spell: str = "",
+                 in_record: bool = False) -> None:
         self.depth, self.kind, self.name, self.role, self.body, self.inst, self.local = (
             depth, kind, name, role, body, inst, local)
-        self.pending, self.made, self.argument_of = pending, made, argument_of
+        self.made, self.argument_of = made, argument_of
         self.tmpl = False  # a template's body: its name takes arguments
+        self.qual, self.spell = qual, spell  # the scope this node opens: its qualified name, and as C++ spells it
+        self.in_record = in_record  # a ClassTemplateDecl whose scope is a record: its body is a member template
+        self.pending_key = None  # a specialization's injected class name, until read
+        self.addr: str | None = None  # the node's own address in this mode's dump
 
 
 def _path_key(path: str) -> str:
     return os.path.normcase(os.path.realpath(path))
+
+
+def _join(scope: str, name: str) -> str:
+    return scope + "::" + name if scope and name else (name or scope)
 
 
 class Census:
@@ -1225,15 +1253,15 @@ class Census:
     def __init__(self, tree: dict[str, str], stub_headers: list[str]) -> None:
         self.tree = tree  # a header's normalised path -> its name in the tree
         self.stub_headers = {_path_key(h) for h in stub_headers}  # the instantiation header's and the canary's
-        self.bodies: dict[tuple[str, int, int], Body] = {}
-        self.made: dict[str, set[tuple[str, int, int]]] = {}  # mode -> the places complete records were made from
+        self.bodies: dict[tuple, Body] = {}  # (place, qualified name) -> the body
         self.specializations: dict[str, list[Made]] = {}  # mode -> the specializations instantiated
         self.stubs: set[str] = set()  # the qualified names of the records the instantiation header declares
-        self.explicit_specializations: set[tuple[str, int, int]] = set()
-        self.local_classes: set[tuple[str, int, int]] = set()  # of a templated function: not bodies (a limit)
+        self.explicit_specializations: set[tuple] = set()
+        self.local_classes: set[tuple] = set()  # of a templated function: not bodies (a limit)
         self.lines = 0
         self._rel: dict[str, str | None] = {}
         self._stub: dict[str, bool] = {}
+        self._source: dict[str, list[str] | None] = {}
 
     def rel(self, path: str) -> str | None:
         """A printed path's header name in the tree, or None: one place whichever spelling of its path a mode printed,
@@ -1247,18 +1275,31 @@ class Census:
             self._stub[path] = _path_key(path) in self.stub_headers
         return self._stub[path]
 
-    def settle(self) -> None:
-        """Each body's modes with a record made from it, once every mode is read."""
-        for mode, places in self.made.items():
-            for p in places:
-                if p in self.bodies:
-                    self.bodies[p].laid.add(mode)
-
     def place(self, loc: tuple[str, int, int] | None) -> tuple[str, int, int] | None:
         if loc is None or not loc[0]:
             return None
         rel = self.rel(loc[0])
         return (rel, loc[1], loc[2]) if rel else None
+
+    def identifier_at(self, loc: tuple[str, int, int] | None) -> str | None:
+        """The identifier the source holds at a place clang printed, or "" where it holds none (a brace: an unnamed
+        namespace), or None where the source cannot be read (`<scratch space>`)."""
+        if loc is None or not loc[0] or loc[0].startswith("<"):
+            return None
+        if loc[0] not in self._source:
+            try:
+                with open(loc[0], encoding="utf-8", errors="replace") as f:
+                    self._source[loc[0]] = f.read().split("\n")
+            except OSError:
+                self._source[loc[0]] = None
+        text = self._source[loc[0]]
+        if text is None or not 0 < loc[1] <= len(text):
+            return None
+        m = IDENTIFIER_RE.match(text[loc[1] - 1], loc[2] - 1)
+        return m.group(0) if m else ""
+
+
+IDENTIFIER_RE = re.compile(r"[A-Za-z_]\w*")
 
 
 def _balanced(text: str, start: int) -> int:
@@ -1275,53 +1316,132 @@ def _balanced(text: str, start: int) -> int:
     return len(text)
 
 
+def _record_words(words: list[str], ident: str | None = None) -> tuple[bool, str, str, list[str]] | None:
+    """A record's words after its place, as clang prints them: the flags (`implicit`, `used`, `referenced`, ...) BEFORE
+    its class key, then its name, then what it is (`definition`, `instantiated_from 0x..`, how it was instantiated, a
+    linkage). Returns (implicit, tag, name, the words after the name), or None without a class key. A name is never
+    read as a flag nor a flag as a name: `struct implicit definition` is a record named `implicit`. Whether it has a
+    name is the source's to say where it can be read (`ident`, the identifier at its place: an unnamed record's place
+    is its class key): `struct definition` is an unnamed record's definition or the declaration of one named
+    `definition`, and only the source tells them apart; where it cannot be read, the words decide."""
+    k = next((i for i, w in enumerate(words) if w in AST_TAGS), None)
+    if k is None:
+        return None
+    implicit = "implicit" in words[:k]
+    after = words[k + 1:]
+    if ident is not None:
+        unnamed = ident in AST_TAGS or not ident or not after
+    else:
+        unnamed = not after or after[0].startswith("0x") or after[0].endswith("-linkage") \
+            or (after[0] == "instantiated_from" and len(after) > 1 and after[1].startswith("0x")) \
+            or (after[0] == "definition" and "definition" not in after[1:])
+    if unnamed:
+        return implicit, words[k], "", after
+    return implicit, words[k], after[0], after[1:]
+
+
+def _scopes(qualified: str) -> list[str]:
+    """A qualified name's parts, each without its template arguments (`qb::outer<int>::member` -> qb, outer, member)."""
+    parts, level, cur = [], 0, ""
+    i = 0
+    while i < len(qualified):
+        c = qualified[i]
+        if c in "<(":
+            level += 1
+        elif c in ">)" and level:
+            level -= 1
+        elif c == ":" and not level and qualified.startswith("::", i):
+            parts.append(cur)
+            cur = ""
+            i += 2
+            continue
+        if not level and c not in ">)":
+            cur += c
+        i += 1
+    parts.append(cur)
+    return [p for p in parts if p]
+
+
+def _namespace_name(words: list[str], loc: tuple[str, int, int] | None, census: Census) -> str:
+    """A namespace's name: the identifier its source holds at its place (an unnamed namespace's place is its brace),
+    whatever words the dump prints around it (`used`, `hidden`, `nested` are names a header may give); where the source
+    cannot be read, the last word that is no flag of the dump's after a namespace's name."""
+    ident = census.identifier_at(loc)
+    if ident is not None:
+        return ident if ident not in ("namespace", "inline") else ""
+    rest = [w for w in words if not w.endswith("-linkage")]
+    while rest and rest[-1] in ("inline", "nested"):
+        rest.pop()
+    return rest[-1] if rest and rest[-1] not in AST_FLAGS else ""
+
+
 def read_ast(lines, mode: str, census: Census) -> None:
-    """Read clang's `-ast-dump` text into the census: the bodies of the tree (by place), what each holds in this mode,
-    the complete records the TU made from each (an instantiated record carries the place of the body it was made from
-    -- a specialization through its injected class name, which an explicit instantiation's own place does not), and
-    the specializations it instantiated, polymorphic or not."""
+    """Read clang's `-ast-dump` text into the census: the bodies of the tree, what each holds in this mode, the
+    complete records the TU made from each, and the specializations it instantiated, polymorphic or not. A body is
+    its node: a record made from it names that node (`instantiated_from 0x..`, clang 22 and later; a member class's
+    on every clang) or carries its place and qualified name (a specialization's injected class name); both are
+    resolved once the mode is read, whatever the order the dump prints them in. The filtered dump (`Dumping <name>:`
+    blocks) and the whole dump (one `TranslationUnitDecl`) give the same bodies: a block's root is given the scope its
+    header names, so a body is named the same in both."""
     cur_file, cur_line = None, 0
     stack: list[_Frame] = []
-    made = census.made.setdefault(mode, set())
     specs = census.specializations.setdefault(mode, [])
+    addr_body: dict[str, Body] = {}  # this mode's nodes of a body: its pattern, its template, its prior declaration
+    addr_scope: dict[str, tuple[str, str, bool]] = {}  # a scope's node -> (qualified name, spelling, a record?)
+    qual_spell: dict[str, str] = {}  # a record's qualified name -> its spelling, for a block's root
+    made_addrs: list[str] = []
+    made_keys: list[tuple] = []
+    root = ("", "")  # the scope a `Dumping` block's root sits in
 
-    def count(loc: tuple[str, int, int] | None) -> None:
-        p = census.place(loc)
-        if p:
-            made.add(p)
+    def where(loc, begin) -> tuple[str, int, int] | None:
+        return census.place(loc) or census.place(begin)
 
     def pop_to(depth: int) -> None:
         while stack and stack[-1].depth >= depth:
-            f = stack.pop()
-            if f.pending is not None:
-                count(f.pending)
-                if f.made is not None and f.made.place is None:
-                    f.made.place = census.place(f.pending)
+            stack.pop()
 
-    def track(text: str, start: int, end: int) -> None:
+    def track(text: str, start: int, end: int):
         nonlocal cur_file, cur_line
+        first = None
         for t in AST_LOC_RE.finditer(text, start, end):
             if t.group(4) is not None:
                 cur_file, cur_line = t.group(4), int(t.group(5))
+                here = (cur_file, cur_line, int(t.group(6)))
             elif t.group(1) is not None:
                 cur_line = int(t.group(1))
+                here = (cur_file, cur_line, int(t.group(2)))
+            elif t.group(3) is not None:
+                here = (cur_file, cur_line, int(t.group(3)))
+            else:
+                here = None
+            if first is None:
+                first = here
+        return first
 
     for raw in lines:
         census.lines += 1
         if raw.startswith("Dumping "):
             pop_to(0)
             cur_file, cur_line = None, 0  # every dump of the filter's restarts the relative places
+            parts = [p for p in _scopes(raw[8:].rstrip().rstrip(":")) if not p.startswith("(anonymous")]
+            scope = "::".join(parts[:-1])
+            root = (scope, qual_spell.get(scope, scope))
             continue
         m = AST_NODE_RE.match(raw)
         if not m:
             continue
         prefix, kind, rest = m.groups()
         depth = len(prefix) // 2
-        pos = AST_POINTERS_RE.match(rest).end()
-        loc = None
+        ptrs = AST_POINTERS_RE.match(rest)
+        pos = ptrs.end()
+        addrs = AST_ADDR_RE.findall(rest, 0, pos)
+        addr = next((a for k, a in addrs if not k), None)
+        semantic = next((a for k, a in addrs if k == "parent"), None)
+        prior = next((a for k, a in addrs if k == "prev"), None)
+        loc = begin = None
         if rest.startswith(" <", pos):
             end = _balanced(rest, pos + 1)
-            track(rest, pos + 2, end)
+            begin = track(rest, pos + 2, end)
             pos = end + 1
             if kind.endswith("Decl") and rest.startswith(" ", pos):
                 t = AST_LOC_RE.match(rest, pos + 1)
@@ -1341,6 +1461,10 @@ def read_ast(lines, mode: str, census: Census) -> None:
                         pos = end + 1
         pop_to(depth)
         parent = stack[-1] if stack else None
+        enc_qual, enc_spell = (parent.qual, parent.spell) if parent else root
+        enc_record = parent is not None and parent.kind in AST_RECORDS
+        if semantic is not None and semantic in addr_scope:  # defined out of its scope: the scope it belongs to
+            enc_qual, enc_spell, enc_record = addr_scope[semantic]
         argument_of = None
         if parent is not None:
             b = parent.body
@@ -1372,86 +1496,129 @@ def read_ast(lines, mode: str, census: Census) -> None:
                 argument_of = parent.argument_of
             if argument_of is not None:
                 argument_of.text.append(rest)
-            if parent.pending is not None and kind == "CXXRecordDecl" and " implicit " in rest:
-                count(loc)  # the injected class name: made from the body's own
-                if parent.made is not None:
-                    parent.made.place = census.place(loc)
-                parent.pending = None
+            if parent.pending_key is not None and kind == "CXXRecordDecl":
+                rw = _record_words(rest[pos:].split())
+                if rw is not None and rw[0]:  # the injected class name: made from the body of that place and name
+                    key = (where(loc, begin), parent.qual)
+                    made_keys.append(key)
+                    if parent.made is not None:
+                        parent.made.key = key
+                    parent.pending_key = None
         inst = parent.inst if parent else False
         local = (parent.local or parent.kind not in AST_SCOPES) if parent else False
         if kind not in AST_RECORDS and kind not in ("ClassTemplateDecl", "NamespaceDecl"):
             role = "templated" if kind == "FunctionTemplateDecl" else "other"
-            if kind.endswith("Decl") and AST_INSTANTIATED.intersection(rest[pos:].split()):
+            if kind.endswith("Decl") and AST_INSTANTIATED.intersection(rest.rsplit("'", 1)[-1].split()):
                 inst = True  # an instantiated function: its local classes are made, not bodies
-            stack.append(_Frame(depth, kind, "", role, None, inst, local, argument_of=argument_of))
+            stack.append(_Frame(depth, kind, "", role, None, inst, local, argument_of=argument_of, qual=enc_qual,
+                                spell=enc_spell))
             continue
         words = rest[pos:].split()
-        name = ""
-        if kind in ("ClassTemplateDecl", "NamespaceDecl"):
-            named = [w for w in words if w not in AST_FLAGS and not w.endswith("-linkage")]
-            if kind == "ClassTemplateDecl":
-                name = named[-1] if named else ""
-            else:  # clang prints `inline` and `nested` after a name; `inline` alone, an unnamed inline namespace
-                name = named[0] if named and named[0] != "inline" else ""
-        else:
-            for k, w in enumerate(words):
-                if w in AST_TAGS:
-                    nxt = words[k + 1] if k + 1 < len(words) else ""
-                    name = "" if nxt in ("definition", "instantiated_from") or nxt.startswith("0x") else nxt
-                    break
-        role, body, pending, spec = "scope", None, None, None
-        if kind in AST_RECORDS and "definition" in words:
-            implicit = "implicit" in words
-            if kind == "ClassTemplateSpecializationDecl" and AST_INSTANTIATED.intersection(words):
+        if kind == "NamespaceDecl":
+            name = _namespace_name(words, loc, census)
+            frame = _Frame(depth, kind, name, "scope", None, inst, local, qual=_join(enc_qual, name),
+                           spell=_join(enc_spell, name))
+            if addr:
+                addr_scope[addr] = (frame.qual, frame.spell, False)
+            stack.append(frame)
+            continue
+        if kind == "ClassTemplateDecl":
+            named = [w for w in words if not w.endswith("-linkage")]
+            name = named[-1] if named else ""  # always named, its name last: flags before it are flags
+            frame = _Frame(depth, kind, name, "scope", None, inst, local, qual=enc_qual, spell=enc_spell,
+                           in_record=enc_record)
+            frame.addr = addr
+            stack.append(frame)
+            if addr:
+                addr_scope[addr] = (enc_qual, enc_spell, enc_record)
+            continue
+        rw = _record_words(words, census.identifier_at(loc))
+        implicit, tag, name, after = rw if rw is not None else (False, "struct", "", words)
+        definition = "definition" in after
+        qual = _join(enc_qual, name)
+        role, body, spec = "scope", None, None
+        spell = _join(enc_spell, name)
+        if definition:
+            marks = set(after)
+            target = after[after.index("instantiated_from") + 1] if "instantiated_from" in after[:-1] else None
+            if kind == "ClassTemplateSpecializationDecl" and AST_INSTANTIATED.intersection(marks):
                 role, inst = "inst", True
                 if not local:
-                    pending = loc
-                    spec = Made(None, "explicit_instantiation_definition" in words)
+                    spec = Made("explicit_instantiation_definition" in marks)
+                    spec.target = target
                     specs.append(spec)
+                    if target:
+                        made_addrs.append(target)
             elif inst and kind == "CXXRecordDecl" and not implicit:
                 role = "inst"
                 if not local:
-                    count(loc)
+                    if target:
+                        made_addrs.append(target)
+                    else:
+                        made_keys.append((where(loc, begin), qual))
             elif local and not inst and not implicit:
                 if any(f.role in ("pattern", "templated") for f in stack):
-                    p = census.place(loc)
+                    p = where(loc, begin)
                     if p:
-                        census.local_classes.add(p)
+                        census.local_classes.add((p, qual))
             elif not inst and not local and not implicit:
                 body_kind = None
                 if kind == "ClassTemplatePartialSpecializationDecl":
                     body_kind = BODY_KINDS[1]
                 elif kind == "CXXRecordDecl" and parent is not None and parent.kind == "ClassTemplateDecl":
-                    body_kind = BODY_KINDS[2] if any(f.kind in AST_RECORDS for f in stack) else BODY_KINDS[0]
-                elif kind == "CXXRecordDecl" and any(f.role == "pattern" for f in stack):
+                    body_kind = BODY_KINDS[2] if parent.in_record else BODY_KINDS[0]
+                elif kind == "CXXRecordDecl" and (any(f.role == "pattern" for f in stack)
+                                                   or (semantic is not None and semantic in addr_body)):
                     body_kind = BODY_KINDS[3]
                 elif kind == "ClassTemplateSpecializationDecl":
-                    p = census.place(loc)
+                    p = where(loc, begin)
                     if p:
-                        census.explicit_specializations.add(p)
+                        census.explicit_specializations.add((p, qual))
                 if body_kind:
                     role = "pattern"
-                    p = census.place(loc)
+                    p = where(loc, begin)
                     if p:
-                        body = census.bodies.get(p)
+                        own = name or "(anonymous %s)" % tag
+                        qual = _join(enc_qual, own)
+                        tmpl = body_kind != BODY_KINDS[3]
+                        spell = _join(enc_spell, own + ("<...>" if tmpl else ""))
+                        body = census.bodies.get((p, qual))
                         if body is None:
-                            named = [f for f in stack if f.name and f.kind != "ClassTemplateDecl"]
-                            scope = "::".join(f.name for f in named)
-                            spelled = "::".join(f.name + ("<...>" if f.tmpl else "") for f in named)
-                            tag = next((w for w in words if w in AST_TAGS), "struct")
-                            own = name or "(anonymous %s)" % tag
-                            args = "<...>" if body_kind != BODY_KINDS[3] else ""
-                            body = census.bodies[p] = Body(p, body_kind, (scope + "::" if scope else "") + own,
-                                                           (spelled + "::" if spelled else "") + own + args, tag)
+                            body = census.bodies[(p, qual)] = Body(p, body_kind, qual, spell, tag)
                         body.facts.setdefault(mode, set())
+                        # its node, the declaration a definition out of its class completes, its template's node
+                        for a in (addr, prior, parent.addr if parent is not None and parent.kind == "ClassTemplateDecl"
+                                  else None):
+                            if a:
+                                addr_body[a] = body
                 elif census.stub_headers and kind == "CXXRecordDecl" and name and loc and loc[0] \
                         and census.is_stub_header(loc[0]):
-                    scope = "::".join(f.name for f in stack if f.name and f.kind != "ClassTemplateDecl")
-                    census.stubs.add((scope + "::" if scope else "") + name)
-        frame = _Frame(depth, kind, name, role, body, inst, local, pending, spec, argument_of)
+                    census.stubs.add(qual)
+        frame = _Frame(depth, kind, name, role, body, inst, local, spec, argument_of, qual=qual, spell=spell)
+        frame.addr = addr
         frame.tmpl = role == "pattern" and body is not None and body.kind != BODY_KINDS[3]
+        if spec is not None:
+            frame.pending_key = True
+        if addr:
+            addr_scope[addr] = (qual, spell, True)
+            if role == "pattern":
+                qual_spell[qual] = spell
         stack.append(frame)
     pop_to(0)
+    # every record made in this mode, to the body it was made from
+    for a in made_addrs:
+        body = addr_body.get(a)
+        if body is not None:
+            body.laid.add(mode)
+    for key in made_keys:
+        body = census.bodies.get(key)
+        if body is not None:
+            body.laid.add(mode)
+    for spec in specs:
+        if spec.body is None:
+            spec.body = addr_body.get(spec.target) if spec.target else None
+            if spec.body is None and spec.key is not None:
+                spec.body = census.bodies.get(spec.key)
 
 
 def unexplicit_dynamic(census: Census) -> list[str]:
@@ -1464,9 +1631,9 @@ def unexplicit_dynamic(census: Census) -> list[str]:
     out: dict[str, None] = {}
     for mode in MODE_NAMES:
         for spec in census.specializations.get(mode, ()):
-            if spec.polymorphic and not spec.explicit and spec.place and spec.place in census.bodies \
+            if spec.polymorphic and not spec.explicit and spec.body is not None \
                     and any(stub_re.search(t) for t in spec.text):
-                body = census.bodies[spec.place]
+                body = spec.body
                 out["%s<%s> (%s)" % (body.name, ", ".join(spec.arguments), body.where())] = None
     return list(out)
 
@@ -1556,20 +1723,65 @@ class Canary:
             "        U u;",
             "    };",
             "};",
+            # a name a macro pastes (spelled in clang's scratch space: placed by the declaration's range)
+            "#define QB_ABI_LAYOUT_CANARY_PASTE(name) template <typename T> struct pasted_##name { T t; }",
+            "QB_ABI_LAYOUT_CANARY_PASTE(one);",
+            # one macro writing two bodies (one place, two names): one laid out, the other not
+            "#define QB_ABI_LAYOUT_CANARY_TWICE template <typename T> struct twice { T t; }",
+            "namespace first_use { QB_ABI_LAYOUT_CANARY_TWICE; }",
+            "namespace second_use { QB_ABI_LAYOUT_CANARY_TWICE; }",
+            # a member class and a member template defined out of their class template
+            "template <typename T>",
+            "struct outer_ool {",
+            "    struct member;",
+            "    template <typename U>",
+            "    struct mt;",
+            "};",
+            "template <typename T>",
+            "struct outer_ool<T>::member {",
+            "    T t;",
+            "};",
+            "template <typename T>",
+            "template <typename U>",
+            "struct outer_ool<T>::mt {",
+            "    U u;",
+            "};",
+            # names that are words of the dump
+            "template <typename T>",
+            "struct implicit {",
+            "    T t;",
+            "};",
+            "template <typename T>",
+            "struct definition {",
+            "    T t;",
+            "};",
+            "namespace used {",
+            "template <typename T>",
+            "struct in_used {",
+            "    T t;",
+            "};",
+            "} // namespace used",
             "struct stub {};",
             "struct other_stub {};",
             "inline constexpr std::size_t laid[] = {sizeof(nested::held<int>), sizeof(based<stub>),",
             "                                       sizeof(aligned<int>), sizeof(dynamic<other_stub>),",
-            "                                       sizeof(part<int>), sizeof(part<int *>)};",
+            "                                       sizeof(part<int>), sizeof(part<int *>), sizeof(pasted_one<int>),",
+            "                                       sizeof(first_use::twice<int>), sizeof(implicit<int>),",
+            "                                       sizeof(definition<int>), sizeof(used::in_used<int>)};",
             "} // namespace %s" % ns,
             "template struct %s::dynamic<%s::stub>;" % (ns, ns),
             "template struct %s::outer<int>::member;" % ns,
             "template struct %s::outer<int>::mt<int>;" % ns,
+            "template struct %s::outer_ool<int>::member;" % ns,
+            "template struct %s::outer_ool<int>::mt<int>;" % ns,
         ]
         data, base, virtual, alignment = FACTS
         cls, partial, member_template, member_class = BODY_KINDS
-        # (the line's text, the name in it) -> kind, qualified name, spelling, facts
-        self.bodies: dict[tuple[str, int, int], tuple[str, str, str, frozenset[str]]] = {}
+        # (its place, its qualified name) -> kind, spelling, facts, laid out (in every mode or in none): placed by the
+        # line's text and the token the place points at -- its name, or where the name has no place of the tree's the
+        # first token of the record's declaration, its class key
+        self.bodies: dict[tuple[tuple[str, int, int], str], tuple[str, str, frozenset[str], bool]] = {}
+        laid_none = {ns + "::second_use::twice"}
         for text, name, kind, qualified, spelling, facts in (
                 ("struct held {", "held", cls, ns + "::nested::held", ns + "::nested::held<...>", {data}),
                 ("struct based : T {};", "based", cls, ns + "::in_inline::based", ns + "::in_inline::based<...>",
@@ -1582,11 +1794,26 @@ class Canary:
                 ("struct outer {", "outer", cls, ns + "::outer", ns + "::outer<...>", set()),
                 ("    struct member {", "member", member_class, ns + "::outer::member", ns + "::outer<...>::member",
                  {data}),
-                ("    struct mt {", "mt", member_template, ns + "::outer::mt", ns + "::outer<...>::mt<...>", {data})):
+                ("    struct mt {", "mt", member_template, ns + "::outer::mt", ns + "::outer<...>::mt<...>", {data}),
+                (self.lines[self.lines.index("QB_ABI_LAYOUT_CANARY_PASTE(one);") - 1], "struct", cls,
+                 ns + "::pasted_one", ns + "::pasted_one<...>", {data}),
+                (self.lines[self.lines.index("namespace first_use { QB_ABI_LAYOUT_CANARY_TWICE; }") - 1], "twice", cls,
+                 ns + "::first_use::twice", ns + "::first_use::twice<...>", {data}),
+                (self.lines[self.lines.index("namespace first_use { QB_ABI_LAYOUT_CANARY_TWICE; }") - 1], "twice", cls,
+                 ns + "::second_use::twice", ns + "::second_use::twice<...>", {data}),
+                ("struct outer_ool {", "outer_ool", cls, ns + "::outer_ool", ns + "::outer_ool<...>", set()),
+                ("struct outer_ool<T>::member {", "member", member_class, ns + "::outer_ool::member",
+                 ns + "::outer_ool<...>::member", {data}),
+                ("struct outer_ool<T>::mt {", "mt", member_template, ns + "::outer_ool::mt",
+                 ns + "::outer_ool<...>::mt<...>", {data}),
+                ("struct implicit {", "implicit", cls, ns + "::implicit", ns + "::implicit<...>", {data}),
+                ("struct definition {", "definition", cls, ns + "::definition", ns + "::definition<...>", {data}),
+                ("struct in_used {", "in_used", cls, ns + "::used::in_used", ns + "::used::in_used<...>", {data})):
             line = self.lines.index(text) + 1
-            self.bodies[(CANARY_HEADER, line, text.index(name) + 1)] = (kind, qualified, spelling, frozenset(facts))
+            self.bodies[((CANARY_HEADER, line, text.index(name) + 1), qualified)] = (
+                kind, spelling, frozenset(facts), qualified not in laid_none)
         self.stubs = frozenset((ns + "::stub", ns + "::other_stub"))
-        dynamic_place = next(p for p, b in self.bodies.items() if b[1] == ns + "::dynamic")
+        dynamic_place = next(p for p, q in self.bodies if q == ns + "::dynamic")
         self.not_whole = "%s::dynamic<%s::other_stub> (%s:%d)" % (ns, ns, CANARY_HEADER, dynamic_place[1])
 
     def text(self) -> str:
@@ -1605,12 +1832,13 @@ class Canary:
         if named != [self.not_whole]:
             out.append("%s read in place of the specialization keyed by a stub, not instantiated whole, `%s`"
                        % (", ".join("`%s`" % d for d in named) or "none", self.not_whole))
-        for place, (kind, qualified, spelling, facts) in self.bodies.items():
+        for (place, qualified), (kind, spelling, facts, laid_out) in self.bodies.items():
             where = "%s:%d:%d" % place
-            body = census.bodies.get(place)
+            at = [b for b in census.bodies.values() if b.place == place]  # by place, then by name among those
+            body = census.bodies.get((place, qualified)) or (at[0] if len(at) == 1 else None)
             if body is None:
-                near = sorted("`%s` at %s" % (b.name, "%s:%d:%d" % p) for p, b in census.bodies.items()
-                              if p[0] == CANARY_HEADER and p[1] == place[1])
+                near = sorted("`%s` at %s" % (b.name, "%s:%d:%d" % b.place) for b in census.bodies.values()
+                              if b.place[0] == CANARY_HEADER and b.place[1] == place[1])
                 out.append("%s in place of the %s `%s` at %s" % (", ".join(near) or "nothing", kind, qualified, where))
                 continue
             read = body.needs()
@@ -1623,9 +1851,14 @@ class Canary:
                                                                ", ".join(sorted(facts)) or "nothing"))
             if set(body.facts) != set(MODE_NAMES):
                 out.append("`%s` defined in the modes %s in place of every mode" % (qualified, ",".join(body.facts)))
-            if facts and not set(MODE_NAMES) <= body.laid:
-                out.append("`%s` laid out in the modes %s in place of every mode"
-                           % (qualified, ",".join(m for m in MODE_NAMES if m in body.laid) or "none"))
+            if body.laid != (set(MODE_NAMES) if laid_out else set()):
+                out.append("`%s` laid out in the modes %s in place of %s"
+                           % (qualified, ",".join(m for m in MODE_NAMES if m in body.laid) or "none",
+                              "every mode" if laid_out else "none"))
+        unknown = sorted("`%s` at %s" % (b.name, "%s:%d:%d" % b.place) for b in census.bodies.values()
+                         if b.place[0] == CANARY_HEADER and (b.place, b.name) not in self.bodies)
+        if unknown:
+            out.append("%s read where the canary declares no such body" % ", ".join(unknown))
         return out
 
 
@@ -2538,6 +2771,44 @@ SELF_TEST_HEADERS = {
 }
 
 
+def _width_tree(ns: str, body: str) -> str:
+    """A planted header of the census's cases: in `qb::<ns>`, a width a constant derived from `NDEBUG` selects (`W`),
+    an anchor record, then `body`."""
+    return ("#pragma once\n#include <cstddef>\n#include <cstdint>\n#include <type_traits>\nnamespace qb::%s {\n"
+            "#ifdef NDEBUG\ninline constexpr bool dbg = false;\n#else\ninline constexpr bool dbg = true;\n#endif\n"
+            "using W = std::conditional_t<dbg, std::uint64_t, std::uint32_t>;\nstruct anchor {\n    int a;\n};\n%s}\n"
+            % (ns, body))
+
+
+# Review A4-G MAJOR 1: a place is not an identity -- a name a macro pastes has no place of the tree's, one macro writes
+# two bodies at one place, a member class or a member template is defined out of its class template, a class template
+# or a namespace is named like a word of the dump. Each a body holding a width W selects, no record made from it.
+SELF_TEST_HEADERS.update({
+    "planted/g_paste/t.h": _width_tree("g_paste", "#define QB_G_PASTE(name) template <class T> struct holder_##name "
+                                                  "{ W w; T t; }\nQB_G_PASTE(on);\n"),
+    "planted/g_twice/t.h": _width_tree("g_twice", "#define QB_G_HELPER template <class T> struct helper { W w; T t; }\n"
+                                                  "namespace one {\nQB_G_HELPER;\n"
+                                                  "inline constexpr std::size_t laid = sizeof(helper<int>);\n}\n"
+                                                  "namespace two {\nQB_G_HELPER;\n}\n"),
+    "planted/g_ool/t.h": _width_tree("g_ool", "template <class T>\nstruct outer {\n    struct inner;\n    T t;\n};\n"
+                                              "template <class T>\nstruct outer<T>::inner {\n    W w;\n};\n"
+                                              "inline constexpr std::size_t laid = sizeof(outer<int>);\n"),
+    "planted/g_oolmt/t.h": _width_tree("g_oolmt", "template <class T>\nstruct outer {\n    template <class U>\n"
+                                                  "    struct mt;\n    T t;\n};\ntemplate <class T>\n"
+                                                  "template <class U>\nstruct outer<T>::mt {\n    W w;\n    U u;\n};\n"
+                                                  "inline constexpr std::size_t laid = sizeof(outer<int>);\n"),
+    "planted/g_words/t.h": _width_tree("g_words", "".join(
+        "template <class T>\nstruct %s {\n    W w;\n    T t;\n};\n" % w
+        for w in ("implicit", "definition", "referenced", "imported", "invalid"))
+        + "namespace used {\ntemplate <class T>\nstruct in_used {\n    W w;\n};\n}\n"
+        + "namespace hidden {\ntemplate <class T>\nstruct in_hidden {\n    W w;\n};\n}\n"),
+})
+
+
+class Absent(str):
+    """A case's needle that the run must NOT print."""
+
+
 # Printed member types and how they read (None: no enumeration held by value). Through any scopes it is printed with --
 # a function's parameter list, `noexcept(true)` included, which the reader of function scopes does not take; an
 # operator's own name, symbols or a conversion to a pointer, a reference or a function pointer (review A4-F MINOR 4) --,
@@ -2677,13 +2948,15 @@ def self_test(compiler: str, flags_file: str | None, jobs: int, shard: tuple[int
                                              "-e '/CXXRecordDecl /s/$/ external-linkage/' \"$out\"\n"
                                              "rm -f \"$out\"\nexit $rc\n"
                                              % (shlex.quote(compiler), shlex.quote(compiler))),
-                               # The real compiler, its AST printed with a word no clang prints today before a
-                               # namespace's name and one after it: what the next compiler may print.
+                               # The real compiler, its AST printed with words no clang prints today: before and
+                               # after a namespace's name (read from the source: harmless), and between a record's
+                               # class key and its name (read from the dump: misread). What the next compiler may print.
                                ("ast_novel", "ast=\nfor a do\n    [ \"$a\" = -ast-dump ] && ast=1\ndone\n"
                                              "[ -z \"$ast\" ] && exec %s \"$@\"\nout=$(mktemp) || exit 1\n"
                                              "%s \"$@\" > \"$out\"\nrc=$?\n"
                                              "sed -e '/NamespaceDecl /s/\\(<[^>]*> [^ ]*\\)/\\1 moonlit/' "
-                                             "-e '/NamespaceDecl /s/$/ tidal-scope/' \"$out\"\n"
+                                             "-e '/NamespaceDecl /s/$/ tidal-scope/' "
+                                             "-e '/CXXRecordDecl /s/ struct / struct moonlit /' \"$out\"\n"
                                              "rm -f \"$out\"\nexit $rc\n"
                                              % (shlex.quote(compiler), shlex.quote(compiler))),
                                # The real compiler, blind to the optimization level where it dumps the layouts.
@@ -2804,6 +3077,28 @@ def self_test(compiler: str, flags_file: str | None, jobs: int, shard: tuple[int
               "planted/b1/t.h:39: class template qb::b1::aligned_only holds an alignment; no record",
               "9 bodies of the tree's headers become a record only by instantiation -- class templates: 6, partial "
               "specializations: 1, member templates: 1, member classes: 1", "1 hold none in any mode")),
+            ("a body whose name a macro pastes is read, placed by its declaration (review A4-G MAJOR 1)", [
+                compiler, "--include-root", inc, "--tree", "planted/g_paste", "--floor", "1", "--body-floor", "1"], 1,
+             ("planted/g_paste/t.h:15: class template qb::g_paste::holder_on holds a data member; no record is made "
+              "from it -- add to the instantiation header `sizeof(qb::g_paste::holder_on<...>)`",)),
+            ("two bodies one macro writes are two bodies: the one laid out passes, the other is named", [
+                compiler, "--include-root", inc, "--tree", "planted/g_twice", "--floor", "1", "--body-floor", "1"], 1,
+             ("planted/g_twice/t.h:15: class template qb::g_twice::two::helper holds a data member; no record is "
+              "made from it", Absent("qb::g_twice::one::helper holds"))),
+            ("a member class defined out of its class template is a body", [
+                compiler, "--include-root", inc, "--tree", "planted/g_ool", "--floor", "1", "--body-floor", "1"], 1,
+             ("planted/g_ool/t.h:21: member class qb::g_ool::outer::inner holds a data member; no record is made "
+              "from it -- add to the instantiation header `template struct qb::g_ool::outer<...>::inner;`",)),
+            ("a member template defined out of its class template is named as one, by a line that compiles", [
+                compiler, "--include-root", inc, "--tree", "planted/g_oolmt", "--floor", "1", "--body-floor", "1"], 1,
+             ("planted/g_oolmt/t.h:23: member template qb::g_oolmt::outer::mt holds a data member; no record is "
+              "made from it -- add to the instantiation header `template struct qb::g_oolmt::outer<...>::mt<...>;`",)),
+            ("class templates and namespaces named like the dump's words are read by their names", [
+                compiler, "--include-root", inc, "--tree", "planted/g_words", "--floor", "1", "--body-floor", "1"], 1,
+             tuple("class template qb::g_words::%s holds a data member; no record is made from it -- add to the "
+                   "instantiation header `sizeof(qb::g_words::%s<...>)`" % (w, w)
+                   for w in ("implicit", "definition", "referenced", "imported", "invalid", "used::in_used",
+                             "hidden::in_hidden"))),
             ("laid out by the instantiation header, every body passes, and the bodies are counted", [
                 compiler, "--include-root", inc, "--tree", "planted/b1", "--floor", "1", "--body-floor", "5",
                 "--instantiations", os.path.join(inc, "planted/b1_inst.h")], 0,
@@ -2870,7 +3165,7 @@ def self_test(compiler: str, flags_file: str | None, jobs: int, shard: tuple[int
                                                   "--floor", "1"], 1, "cannot run the compiler"),
             ("a tree less its exclusions passes", [compiler, "--include-root", inc, "--tree", "planted", "--exclude",
                                                    "/(refuse_|layout|arch|enum_|path|typedef_half|collide_|"
-                                                   "price_nested_one|price_closure_type|qb_keyed|standin|op_local|"
+                                                   "price_nested_one|price_closure_type|qb_keyed|standin|op_local|g_|"
                                                    "typedef_char8|typedef_scopes|m1|b[1234]|optimize|release_conj|op_typedef)", "--floor", "2"],
              0,
              "OK -- "),
@@ -2958,15 +3253,13 @@ def self_test(compiler: str, flags_file: str | None, jobs: int, shard: tuple[int
                     "1", "--instantiations", os.path.join(inc, "planted/b3_inst_named.h")], 1,
                  ("qb::b3::dyn<qb_planted_b3::stub> (planted/b3/t.h:7): a specialization keyed by a stub of the "
                   "instantiation header has a virtual function and is not instantiated whole",)),
-                ("an AST with a word no clang prints before a name: the canary is misread, the run fails by it", [
+                ("an AST with a word no clang prints before a record's name: the canary is misread, the run fails "
+                 "by it", [
                     stubs["ast_novel"], "--include-root", inc, "--tree", "planted/b3", "--floor", "1", "--body-floor",
                     "1", "--instantiations", os.path.join(inc, "planted/b3_inst_named.h")], 1,
-                 ("is not read as expected (no stub read in place of the stubs `qb::abi_layout_canary::other_stub`, "
-                  "`qb::abi_layout_canary::stub`; none read in place of the specialization keyed by a stub, not "
-                  "instantiated whole, `qb::abi_layout_canary::dynamic<qb::abi_layout_canary::other_stub> "
-                  "(abi-layout-canary.h:19)`; the name `moonlit::moonlit::moonlit::held` in place of "
-                  "`qb::abi_layout_canary::nested::held` at abi-layout-canary.h:6:8;",
-                  "; and 14 more): the census cannot be trusted")),
+                 ("is not read as expected (`qb::abi_layout_canary::moonlit` read in place of the stubs ",
+                  "the name `qb::abi_layout_canary::nested::moonlit` in place of `qb::abi_layout_canary::nested::held` "
+                  "at abi-layout-canary.h:", " more): the census cannot be trusted")),
                 ("an AST with a word no clang prints before a name: a tree laid out whole fails all the same", [
                     stubs["ast_novel"], "--include-root", inc, "--tree", "planted/b1", "--floor", "1", "--body-floor",
                     "5", "--instantiations", os.path.join(inc, "planted/b1_inst.h")], 1,
@@ -3023,11 +3316,12 @@ def self_test(compiler: str, flags_file: str | None, jobs: int, shard: tuple[int
             seconds = time.monotonic() - start
             text = out.getvalue()
             needles = want_text if isinstance(want_text, tuple) else (want_text,)  # every one, in any order
-            ok = rc == want_rc and all(n in text for n in needles)
+            ok = rc == want_rc and all((n not in text) if isinstance(n, Absent) else (n in text) for n in needles)
             wrong += not ok
             say("%s: self-test: %s -- %s (exit %d, %.1f s)" % (PROG, name, "ok" if ok else "WRONG", rc, seconds))
             if not ok:
-                say("  wanted exit %d and %s; the run said:" % (want_rc, " and ".join(repr(n) for n in needles)))
+                say("  wanted exit %d and %s; the run said:" % (want_rc, " and ".join(
+                    ("no " if isinstance(n, Absent) else "") + repr(str(n)) for n in needles)))
                 for line in text.splitlines()[-12:]:
                     say("    " + line)
         if not stubs:

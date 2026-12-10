@@ -581,9 +581,15 @@ policy.
   19 does: a stub that cannot serve it fails under every compiler). The census is the compiler's (review A4-F MAJOR
   1): the first compile of each mode dumps clang's AST of the declarations of `qb` after the layouts, and the run reads
   in it every body of the tree's headers that becomes a record only by instantiation -- a class template's
-  definition, a partial specialization, a member template, a member class of one of these at any depth --, by the
-  place of its definition, what it declares in that mode, and the complete records made from it (an instantiated
-  record carries the place of the body it was made from). A body that declares a data member, a base, a virtual
+  definition, a partial specialization, a member template, a member class of one of these at any depth, defined in
+  its class or out of it --, what it declares in that mode, and the complete records made from it. A place is not an
+  identity (review A4-G MAJOR 1): within a mode a body is the compiler's node, which the records made from it name
+  (`instantiated_from 0x..`, or the injected class name's place and qualified name), and across the modes its place
+  and its qualified name together -- the place of its name, or of its declaration where a macro pasted the name
+  (spelled in clang's `<scratch space>`, it had no place: such a body was never read), so that two bodies one macro
+  writes are two; a flag of the dump is read where clang prints flags, never in a name (a class template named
+  `implicit` was no body, a namespace named `used` was unnamed), and a namespace's name is its source's identifier.
+  A body that declares a data member, a base, a virtual
   function or an alignment in some mode and of which no record is made in every mode it is defined in fails the
   entry, by its place, saying what to add; one that declares none of them in any mode needs no layout, by the
   compiler's facts; the bodies laid out are held to a floor; a specialization keyed by a stub with a virtual function
@@ -656,7 +662,9 @@ policy.
   self-test case holds it on every host, through a stand-in that prints the AST so. And the census proves its reader
   on every run, on the compiler that runs it: the script appends a canary of its own to every unit whose census runs
   -- a nested, an inline and an anonymous namespace, each fact alone, a partial specialization, a member class and a
-  member template, two stubs and a polymorphic specialization keyed by each, one instantiated whole -- whose places,
+  member template each defined in its class and out of it, a name a macro pastes, one macro writing two bodies (one
+  laid out, one not), class templates named `implicit` and `definition` and a namespace named `used`, two stubs and
+  a polymorphic specialization keyed by each, one instantiated whole -- whose places,
   names, spellings, kinds, facts and layouts it knows; a census that reads any of them otherwise fails the run, "the
   AST dump of <compiler> is not read as expected (...): the census cannot be trusted", never a pass nor a skip; and a
   record of the script's own -- a probe's `qb_abi_member_seen`, the canary's -- that reaches the compare fails the run,
