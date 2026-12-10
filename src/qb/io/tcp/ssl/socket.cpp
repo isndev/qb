@@ -769,6 +769,13 @@ socket::apply_client_verification_(const std::string &hostname) noexcept {
         apply_hostname_target(ssl, hostname);
 }
 
+namespace {
+// The error of the call a handshake step met and kept for a step made again (`handCheck()`: ENOBUFS, an EINTR), which
+// the io layer is told as a would-block: a blocking connect, for which no step is made again, tells this one (review
+// X-SEAMS-L, d1). Written by `handCheck()` right before it answers, read by its caller right after.
+thread_local int handshake_kept_error = 0;
+} // namespace
+
 int
 socket::handCheck() noexcept {
     if (_connected)
@@ -796,7 +803,8 @@ socket::handCheck() noexcept {
                 // (handshake_wants_write(); a read's, as read() says). Taken for a reset, it ended a connection OpenSSL
                 // let go on (Huly QB-1270). Where OpenSSL ended it, as below.
                 if (qb::io::socket::not_send_error(qb::io::socket::get_last_errno()) && !ended_by_openssl(ssl_handle())) {
-                    _handshake_retry = true;
+                    _handshake_retry     = true;
+                    handshake_kept_error = qb::io::socket::get_last_errno(); // the call's own, for a caller that is final
                     qb::io::socket::set_last_errno(EWOULDBLOCK);
                     return 0;
                 }
@@ -898,12 +906,11 @@ socket::finish_client_connect_(int ret, int err, const std::string &hostname) no
         return ret;
     const int handshake = handCheck();
     if (handshake == 0 && _handshake_retry) {
-        // A socket error handCheck() kept for a step made again (Huly QB-1270): a blocking connect fails, as before 3.4,
-        // with handCheck()'s error kept over the close -- a shutdown() that succeeds clears the last error on Windows. Held
-        // by reading: here setup_client_ssl() frees any BIO and attach_socket() makes the socket's, the first step at once,
-        // so no test's BIO stands before it but through OpenSSL's info callback; and on POSIX the close leaves the error
-        // as it found it, so no POSIX row could tell these two lines from their absence.
-        const int kept = qb::io::socket::get_last_errno();
+        // A socket error handCheck() kept for a step made again (Huly QB-1270): a blocking connect makes none, its -1 is
+        // final, and it tells the error of the call that failed -- never the would-block handCheck() answers the io
+        // layer, which says the opposite (review X-SEAMS-L, d1) --, set again over the close: a shutdown() FAILS on POSIX
+        // once the peer has reset the connection (ENOTCONN), and one that succeeds clears the last error on Windows.
+        const int kept = handshake_kept_error;
         disconnect();
         qb::io::socket::set_last_errno(kept);
         return -1;

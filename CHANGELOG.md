@@ -1686,6 +1686,16 @@ policy.
 
 ### Fixed
 
+- **A blocking TLS connect whose handshake meets a socket error kept for a step made again tells that error (Huly
+  QB-1284, review X-SEAMS-L, d1).** `handCheck()` answers the io layer a would-block for an error it keeps for a step
+  made again (ENOBUFS, an EINTR), and the blocking `connect()` -- which makes no step again: its -1 is final -- told
+  that would-block, EWOULDBLOCK, which says the opposite. It now tells the error of the call that failed, kept by
+  `handCheck()` for it and set again over the close: a `shutdown()` FAILS on POSIX once the peer has reset the
+  connection (ENOTCONN), and one that succeeds clears the last error on Windows -- so a POSIX row holds those lines,
+  where the comment and the account said only a Windows one could. The non-blocking path is unchanged. Witnessed in
+  `qb-io-test-system-tls-close-notify` (`ABlockingConnectWhoseHandshakeMeetsAKeptErrorTellsThatError`, the review's
+  witness through OpenSSL's info callback: ENOBUFS, where it read EWOULDBLOCK, on OpenSSL 4.1.0 and 3.5.9).
+
 - **An accepted connection whose TLS session is refused is aborted, and the listener goes on (Huly QB-1284, review
   X-SEAMS-L, m1).** `ssl::listener::accept()` closed the connection when `SSL_new()` or the socket's attach refused its
   session, and returned -1 (`accept(ssock)`) or a socket never open with the thread's error as it was -- a leftover the
