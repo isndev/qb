@@ -5033,3 +5033,36 @@ TEST_F(TlsCloseNotify, ASecondConnectsOwnHandshakeFailureIsItsRecord) {
     EXPECT_TRUE(second.failure) << second.text();
     EXPECT_NE(&second.failure.category(), &qb::io::ssl::openssl_category()) << "the first connection's failure told: " << second.text();
 }
+
+// Every connect entry of the TLS socket clears the record before anything else: a socket that carries an earlier
+// connection's failure, connected again where the connect fails before TLS -- a path nobody listens on, an empty host
+// that resolves to nothing --, answers no TLS failure, whichever entry it took (review X-SEAMS-L, m2: one case per arm;
+// the connector's run() clears for the cases above, and is not on these paths).
+TEST_F(TlsCloseNotify, EveryConnectEntryClearsTheRecordOfAnEarlierConnection) {
+    const std::string      nowhere = a_path_nobody_listens_on();
+    const qb::io::endpoint un      = qb::io::endpoint().as_un(nowhere.c_str());
+    const qb::io::uri      un_uri{"unix://" + nowhere};
+    const qb::io::uri      no_host{"https://:" + std::to_string(port)};
+    using entry = std::pair<char const *, std::function<int(qb::io::tcp::ssl::socket &)>>;
+    std::vector<entry> const entries{
+        {"connect(endpoint)", [&](qb::io::tcp::ssl::socket &s) { return s.connect(un, "localhost"); }},
+        {"connect(endpoint, deadline)", [&](qb::io::tcp::ssl::socket &s) { return s.connect(un, "localhost", 1s); }},
+        {"connect(endpoints)", [&](qb::io::tcp::ssl::socket &s) { return s.connect(std::vector<qb::io::endpoint>{un}, "localhost"); }},
+        {"connect(endpoints, deadline)",
+         [&](qb::io::tcp::ssl::socket &s) { return s.connect(std::vector<qb::io::endpoint>{un}, "localhost", 1s); }},
+        {"connect(uri)", [&](qb::io::tcp::ssl::socket &s) { return s.connect(un_uri); }},
+        {"connect(uri, deadline)", [&](qb::io::tcp::ssl::socket &s) { return s.connect(un_uri, 1s); }},
+        {"connect_in, through connect_v4", [&](qb::io::tcp::ssl::socket &s) { return s.connect_v4("", port); }},
+        {"connect_in with a deadline, through connect(uri, deadline)", [&](qb::io::tcp::ssl::socket &s) { return s.connect(no_host, 1s); }},
+        {"n_connect(endpoint)", [&](qb::io::tcp::ssl::socket &s) { return s.n_connect(un, "localhost"); }},
+        {"n_connect(uri)", [&](qb::io::tcp::ssl::socket &s) { return s.n_connect(un_uri); }},
+        {"n_connect_in, through n_connect_v4", [&](qb::io::tcp::ssl::socket &s) { return s.n_connect_v4("", port); }},
+    };
+    for (auto const &[name, connect] : entries) {
+        qb::io::tcp::ssl::socket kept;
+        ASSERT_NO_FATAL_FAILURE(a_refused_first_life(listener, port, kept));
+        EXPECT_NE(connect(kept), 0) << name << ": the case proves nothing, the connect did not fail";
+        EXPECT_FALSE(kept.tls_failure()) << name << ": an earlier connection's failure kept: " << recorded(kept);
+        kept.close();
+    }
+}
