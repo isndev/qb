@@ -418,7 +418,9 @@ protected:
 
     /// The name the peer of `connected_to_an_unnamed_peer()` took since -- a bind, a SO_PASSCRED autobind -- asked of
     /// the peer itself (getpeername()), and kept as the peer's when there is one: a datagram named to it then goes
-    /// through the association (review X-SEAMS-G, m2, d6). The last error left as it was.
+    /// through the association (review X-SEAMS-G, m2, d6). The last error left as it was. Its price: one getpeername()
+    /// per datagram named to an AF_UNIX destination, on a socket adopted connected to an unnamed peer, for as long as
+    /// that peer has no name -- for ever if it never takes one.
     void learn_peer_name() const noexcept;
 
 private:
@@ -432,7 +434,9 @@ private:
     /// peer, a datagram named to the first goes to the new one, unnamed; disconnected, it answers ENOTCONN and is
     /// dropped, for ever, where its name would have reached the first (review X-SEAMS-F, d6). A peer with no name at
     /// the adoption is kept nameless, and its name learned at the first datagram named to an AF_UNIX destination
-    /// (`learn_peer_name()`, from a const `write()`: the cache is mutable).
+    /// (`learn_peer_name()`, from a const `write()`: the cache is mutable) -- one getpeername() per datagram named to
+    /// an AF_UNIX destination, on a socket adopted connected to an unnamed peer, for as long as that peer has no name
+    /// (for ever if it never takes one).
     mutable qb::io::endpoint _peer;
 #endif
 };
