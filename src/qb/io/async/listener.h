@@ -2351,6 +2351,16 @@ killed_by_its_loop(int const revents) noexcept {
     return revents != EV_UNDEF && (revents & EV_ERROR) != 0;
 }
 
+/// PROBE (not for merge): the mutant this process runs, from QB_P9_MUTANT (0: none).
+[[nodiscard]] inline int
+probe_mutant() noexcept {
+    static const int which = [] {
+        const char *value = std::getenv("QB_P9_MUTANT");
+        return value != nullptr ? std::atoi(value) : 0;
+    }();
+    return which;
+}
+
 /// The thread's last error, for an object whose watcher its loop killed and whose dispatch failed nothing else (a read
 /// or a write that failed reported its own error first): EBADF (WSAENOTSOCK on Windows) -- what asking the descriptor
 /// its type answers -- for one closed behind the object; for a descriptor still valid, one the backend could not watch

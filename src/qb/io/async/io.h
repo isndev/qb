@@ -5182,7 +5182,7 @@ private:
                     }
                     return true;
                 }
-                return refused_for_good(); // the socket's own refusal, whatever ended the object (review X-SEAMS-G, m1)
+                return detail::probe_mutant() == 2 ? false : refused_for_good(); // PROBE M-p9-1b
             }
         }
         auto ret = static_cast<std::size_t>(raw_ret);
@@ -5456,7 +5456,7 @@ private:
         // so the only path that arrived here with no reason and a WSAEWOULDBLOCK
         // in the thread's last error was the graceful close of close_after_deliver(), reading a STALE
         // error some earlier call left: it returned without disposing and the session never closed.
-        if (_system_error == 0) {
+        if (_system_error == 0 || (detail::probe_mutant() == 3 && detail::killed_by_its_loop(event._revents))) { // PROBE M-p9-1c
             // A write the socket refused set its own error (`refused_for_good()`), whatever else ended the object -- a
             // reason, a drain. Else the loop's kill does, on every exit that reaches here -- `dispatched:`, a
             // drain's last write past it (review X-SEAMS-F, m1), a reason pending --, never over a failed read's or
@@ -5546,7 +5546,8 @@ protected:
         // still ok mean the peer's EOF or a socket error did -- close_after_deliver() ends with a protocol
         // that is not ok (Huly QB-1060) --, and a socket refused for good, whoever ended the object, is closed as
         // at those ends: never kept for a restart that could send nothing (`refused_for_good()`).
-        [[maybe_unused]] const bool ended_by_peer = _system_error != 0 || (!_reason && this->_protocol->ok());
+        [[maybe_unused]] const bool ended_by_peer =
+            (detail::probe_mutant() != 1 && _system_error != 0) || (!_reason && this->_protocol->ok()); // PROBE M-p9-1a
         // A lingering close_after_deliver() was under way (it has had its wait); all that was queued is written (TLS, below).
         [[maybe_unused]] const bool lingered = _lingering, complete = Derived.pendingWrite() == 0;
         end_linger(); // its bound, whatever ended it: the peer, the bound, a disconnect() (Huly QB-1089)

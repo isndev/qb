@@ -23,6 +23,7 @@
  * @ingroup IO
  */
 
+#include <qb/io/async/listener.h> // PROBE: detail::probe_mutant()
 #include <qb/io/udp/socket.h>
 #include <algorithm>
 #include <cerrno>
@@ -312,9 +313,9 @@ socket::write(const void *data, std::size_t len, qb::io::endpoint const &to) con
     // reached whatever became of its path; gone, it answers ECONNREFUSED there, never a lookup's ENOENT or a new
     // socket bound at its name (review X-SEAMS-G, m2, d6).
     if (to.len()) {
-        if (to.af() == AF_UNIX && connected_to_an_unnamed_peer()) [[unlikely]]
+        if (qb::io::async::detail::probe_mutant() != 4 && to.af() == AF_UNIX && connected_to_an_unnamed_peer()) [[unlikely]] // PROBE M-p9-2a
             learn_peer_name();
-        if (is_its_peer(to))
+        if (qb::io::async::detail::probe_mutant() != 5 && is_its_peer(to)) // PROBE M-p9-2b
             return sendto(data, clamp_io_len(len), qb::io::endpoint{});
     }
 #endif
