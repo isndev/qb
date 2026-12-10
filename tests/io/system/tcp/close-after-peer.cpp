@@ -110,6 +110,94 @@ write_without_reading(qb::io::tcp::socket &peer, std::chrono::milliseconds budge
     return out;
 }
 
+/// A standalone object on `input<>` alone over a plain TCP socket: it reads and drops.
+class PlainInput : public qb::io::async::input<PlainInput> {
+    qb::io::tcp::socket       _transport;
+    qb::allocator::pipe<char> _in;
+
+public:
+    using Protocol = qb::protocol::text::command<PlainInput>;
+
+    std::size_t disconnected_events = 0;
+
+    qb::io::tcp::socket &
+    transport() noexcept {
+        return _transport;
+    }
+    qb::allocator::pipe<char> &
+    in() noexcept {
+        return _in;
+    }
+    [[nodiscard]] std::size_t
+    pendingRead() const noexcept {
+        return _in.size();
+    }
+    int
+    read() noexcept {
+        constexpr std::size_t chunk = 4096;
+        auto *const           into  = _in.allocate_back(chunk);
+        const int             ret   = _transport.read(into, chunk);
+        _in.free_back(ret > 0 ? chunk - static_cast<std::size_t>(ret) : chunk);
+        return ret;
+    }
+    void
+    flush(std::size_t size) noexcept {
+        _in.free_front(size);
+    }
+    void
+    eof() noexcept {
+        if (_in.empty())
+            _in.reset();
+        else
+            _in.reorder();
+    }
+    void
+    on(Protocol::message &&) {}
+    void
+    on(qb::io::async::event::disconnected &&) noexcept {
+        ++disconnected_events;
+    }
+};
+
+/// A standalone object on `output<>` alone over a plain TCP socket: it writes what it is given.
+class PlainOutput : public qb::io::async::output<PlainOutput> {
+    qb::io::tcp::socket       _transport;
+    qb::allocator::pipe<char> _out;
+
+public:
+    std::size_t disconnected_events = 0;
+
+    qb::io::tcp::socket &
+    transport() noexcept {
+        return _transport;
+    }
+    qb::allocator::pipe<char> &
+    out() noexcept {
+        return _out;
+    }
+    [[nodiscard]] std::size_t
+    pendingWrite() const noexcept {
+        return _out.size();
+    }
+    [[nodiscard]] std::size_t
+    max_write_buffer_size() const noexcept {
+        return static_cast<std::size_t>(-1);
+    }
+    int
+    write() noexcept {
+        if (_out.empty())
+            return 0;
+        const int ret = _transport.write(_out.begin(), _out.size());
+        if (ret > 0)
+            _out.free_front(static_cast<std::size_t>(ret));
+        return ret;
+    }
+    void
+    on(qb::io::async::event::disconnected &&) noexcept {
+        ++disconnected_events;
+    }
+};
+
 class CloseAfterPeer : public CleanLoop {};
 
 /// A timer's firings: what the loop passes a pump ran did (the pump's case).
@@ -654,11 +742,109 @@ TEST_F(CloseAfterPeer, ATransportNeverStartedIsTakenByTheLoopWithoutBlocking) {
     const double returned_ms = ms_since(start);
     const bool   disposed    = client.dispose_events == 1u;
     const bool   on_the_loop = closing() == 1u && descriptor_open(handle);
+    const int    mode        = qb::io::socket::test_nonblocking(handle); // -1 on Windows: a raw descriptor's is unknown
     late_close.join();
     EXPECT_TRUE(disposed);
     EXPECT_LT(returned_ms, 2000.) << "the teardown waited for the peer: the descriptor was read in blocking mode";
     EXPECT_TRUE(on_the_loop) << "the silent peer's connection was not given to the loop";
+#if !defined(_WIN32)
+    // The object cannot know the mode of a transport it never started: the closer sets it (Huly QB-1284).
+    EXPECT_EQ(mode, 1) << "the loop holds a descriptor the object never made non-blocking, and nothing set it";
+#else
+    static_cast<void>(mode);
+#endif
     EXPECT_TRUE(pump_while_not([&] { return !descriptor_open(handle); })) << "the peer closed: the descriptor must close";
+}
+
+// An object that STARTED made its descriptor non-blocking there, and knows it: its close sets the mode no second time
+// (Huly QB-1284, the pilot's decision 3a, fourteenth pass: two fcntl() a connection, counted against 3.3.0). Counted by
+// the mode itself: the application made the socket blocking again after the start -- what the object cannot know --,
+// so the descriptor the loop holds is still blocking if no call was made, non-blocking if one was. And the loop's
+// closer reads it without blocking (MSG_DONTWAIT) against a peer that never ends: only a thread's close at 3 s would
+// release a read that waited.
+TEST_F(CloseAfterPeer, AStartedObjectsCloseSetsNoModeAgainAndAPeerThatNeverEndsHoldsNothing) {
+#if defined(_WIN32)
+    GTEST_SKIP() << "Winsock cannot read a descriptor's mode, and its closer sets it: its reads take no MSG_DONTWAIT";
+#else
+    Client client;
+    Pair   pair;
+    ASSERT_NO_FATAL_FAILURE(connect_pair(client, pair));
+    const auto handle = client.transport().native_handle();
+    ASSERT_EQ(qb::io::socket::test_nonblocking(handle), 1) << "the start made it non-blocking";
+    ASSERT_EQ(client.transport().set_nonblocking(false), 0); // the application's, after the start
+    client.set_linger(20s);
+    std::thread late_close([&pair] {
+        std::this_thread::sleep_for(3000ms);
+        pair.peer.close();
+    });
+    const auto  start = steady::now();
+    client.disconnect();
+    const bool   disposed    = pump_while_not([&] { return client.dispose_events == 1u; }, 2000ms);
+    const double disposed_ms = ms_since(start);
+    pump(100ms); // the closer's reads of a peer that says nothing
+    const double held_ms     = ms_since(start);
+    const bool   on_the_loop = closing() == 1u && descriptor_open(handle);
+    const int    mode        = qb::io::socket::test_nonblocking(handle);
+    late_close.join();
+    EXPECT_TRUE(disposed);
+    EXPECT_LT(disposed_ms, 2000.) << "a pass waited for the peer: the closer read a blocking descriptor";
+    EXPECT_LT(held_ms, 2000.) << "a pass waited for the peer: the closer read a blocking descriptor";
+    EXPECT_TRUE(on_the_loop) << "the silent peer's connection was not given to the loop";
+    EXPECT_EQ(mode, 0) << "the close set the mode of a descriptor its object made non-blocking at its start";
+    EXPECT_TRUE(pump_while_not([&] { return !descriptor_open(handle); })) << "the peer closed: the descriptor must close";
+#endif
+}
+
+// The same for the two other bases: an `input<>` and an `output<>` that started know it, and their end sets no mode
+// (Huly QB-1284). Their bound is the default linger; the descriptor the loop holds is read for its mode.
+template <typename Object>
+void
+expect_a_started_end_sets_no_mode() {
+    Object object;
+    Pair   pair;
+    ASSERT_NO_FATAL_FAILURE(listen_on(pair));
+    ASSERT_EQ(object.transport().connect_v4("127.0.0.1", pair.port), qb::io::SocketStatus::Done);
+    ASSERT_EQ(pair.listener.accept(pair.peer), qb::io::SocketStatus::Done);
+    if constexpr (requires { typename Object::Protocol; })
+        object.template switch_protocol<typename Object::Protocol>(object);
+    object.start();
+    const auto handle = object.transport().native_handle();
+    ASSERT_EQ(qb::io::socket::test_nonblocking(handle), 1) << "the start made it non-blocking";
+    ASSERT_EQ(object.transport().set_nonblocking(false), 0); // the application's, after the start
+    // The peer never ends; were the closer's read to block, only this thread's close at 3 s would release it.
+    std::thread late_close([&pair] {
+        std::this_thread::sleep_for(3000ms);
+        pair.peer.close();
+    });
+    const auto  start = steady::now();
+    object.disconnect();
+    const bool ended = pump_while_not([&] { return object.disconnected_events == 1u; }, 2000ms);
+    pump(100ms);
+    const double held_ms = ms_since(start);
+    const bool   on_loop = closing() == 1u;
+    const int    mode    = qb::io::socket::test_nonblocking(handle);
+    late_close.join();
+    EXPECT_TRUE(ended);
+    EXPECT_LT(held_ms, 2000.) << "a pass waited for the peer: the closer read a blocking descriptor";
+    EXPECT_TRUE(on_loop) << "the silent peer's connection was not given to the loop";
+    EXPECT_EQ(mode, 0) << "the end set the mode of a descriptor its object made non-blocking at its start";
+    EXPECT_TRUE(pump_while_not([&] { return !descriptor_open(handle); })) << "the peer closed: the descriptor must close";
+}
+
+TEST_F(CloseAfterPeer, AStartedInputsEndSetsNoModeAgain) {
+#if defined(_WIN32)
+    GTEST_SKIP() << "Winsock cannot read a descriptor's mode, and its closer sets it: its reads take no MSG_DONTWAIT";
+#else
+    expect_a_started_end_sets_no_mode<PlainInput>();
+#endif
+}
+
+TEST_F(CloseAfterPeer, AStartedOutputsEndSetsNoModeAgain) {
+#if defined(_WIN32)
+    GTEST_SKIP() << "Winsock cannot read a descriptor's mode, and its closer sets it: its reads take no MSG_DONTWAIT";
+#else
+    expect_a_started_end_sets_no_mode<PlainOutput>();
+#endif
 }
 
 // A connection the io's own message-size guard ends is closed at once: nothing was said that a reset could destroy, the

@@ -52,8 +52,11 @@ inline constexpr qb::duration default_linger = std::chrono::seconds(2);
  *          for `linger()`, bounded in time alone.
  * @param socket A connected stream socket this call now owns; `invalid_socket` is a no-op.
  * @param bound  The longest wait; zero or less closes at once, with no shutdown first.
+ * @param nonblocking Whether the caller made `socket` non-blocking already (`detail::end_transport`): it is not set
+ *                    again. Its reads never wait whatever the mode: `MSG_DONTWAIT` on POSIX, the mode set on Windows,
+ *                    where a read takes no such flag (Huly QB-1284).
  */
-void close_after_peer(::socket_type socket, qb::duration bound) noexcept;
+void close_after_peer(::socket_type socket, qb::duration bound, bool nonblocking = false) noexcept;
 
 /**
  * @brief Close every socket this thread's loop is closing after its peer, at once, oldest first.

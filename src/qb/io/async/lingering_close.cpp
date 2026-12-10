@@ -82,9 +82,14 @@ enum class drained { open, ended };
  */
 drained
 drop_input(::socket_type socket, int reads, std::size_t &dropped) noexcept {
+#if defined(_WIN32)
+    constexpr int dont_wait = 0; // Winsock's recv() takes no such flag: close_after_peer() set the mode
+#else
+    constexpr int dont_wait = MSG_DONTWAIT; // the read never waits, whatever the mode an application left (Huly QB-1284)
+#endif
     char chunk[16 * 1024];
     while (reads-- > 0) {
-        const int n = qb::io::socket::recv(socket, chunk, static_cast<int>(sizeof(chunk)));
+        const int n = qb::io::socket::recv(socket, chunk, static_cast<int>(sizeof(chunk)), MSG_NOSIGNAL | dont_wait);
         if (n > 0) {
             dropped += static_cast<std::size_t>(n);
             continue;
@@ -188,7 +193,7 @@ public:
 } // namespace
 
 QB_NOINLINE QB_COLD void
-close_after_peer(::socket_type socket, qb::duration bound) noexcept {
+close_after_peer(::socket_type socket, qb::duration bound, [[maybe_unused]] bool nonblocking) noexcept {
     if (socket == qb::io::invalid_socket)
         return;
     // Closed at once, nothing registered on the loop: a bound of zero is the caller's "at once".
@@ -201,7 +206,11 @@ close_after_peer(::socket_type socket, qb::duration bound) noexcept {
         ::QB_CLOSESOCKET(socket);
         return;
     }
-    static_cast<void>(qb::io::socket::set_nonblocking(socket, true)); // a transport never started may still block
+#if defined(_WIN32)
+    nonblocking = false; // the mode is the reads' one guard there (drop_input()): set whatever the caller knows
+#endif
+    if (!nonblocking) // a transport never started may still block; one its object started is non-blocking (Huly QB-1284)
+        static_cast<void>(qb::io::socket::set_nonblocking(socket, true));
     std::size_t dropped = 0;
     if (drop_input(socket, 8, dropped) == drained::ended) {
         ::QB_CLOSESOCKET(socket); // the peer had closed already: nothing to wait for, nothing allocated

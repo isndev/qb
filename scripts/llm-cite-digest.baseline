@@ -183,7 +183,7 @@ llm/qb.llm.api.md	src/qb/io/quic.cpp:991-1014	89159f8537f9	// A stateless refusa
 llm/qb.llm.api.md	src/qb/io/quic/backend.h:67-86	ec2d3314ea37	virtual void on_udp_datagram(packet_view datagram)                 = 0;
 llm/qb.llm.api.md	src/qb/io/quic/backend.h:88-92	19f80fbc9984	/// The named connection's smoothed RTT estimate, or no value when un...
 llm/qb.llm.api.md	src/qb/io/quic/types.h:75-91	a8fbf3a1d458	struct stats {
-llm/qb.llm.api.md	src/qb/io/system/sys__socket.cpp:1099-1118	ad3b6a1eee26	std::string
+llm/qb.llm.api.md	src/qb/io/system/sys__socket.cpp:1108-1127	ad3b6a1eee26	std::string
 llm/qb.llm.api.md	src/qb/io/system/sys__socket.h:1220-1231	d3c84ce551f8	/**
 llm/qb.llm.api.md	src/qb/system/lockfree/spsc.h:415-440	c921a75d78cd	// Synchronous producer transaction: fill the two writable runs, then...
 llm/qb.llm.api.md	src/qb/system/lockfree/spsc.h:749-753	fa4f2498297e	template <typename Fill>
@@ -328,8 +328,8 @@ llm/qb.llm.md	io.h:515-555	0e2027553895	* @warning Despite the name, this overlo
 llm/qb.llm.md	io.h:768-771	91f115a44f84	start(const std::filesystem::path &fpath, qb::duration interval = std...
 llm/qb.llm.md	lingering_close.cpp:46-46	3fb443641aec	constexpr std::size_t sockets_cap = 64;
 llm/qb.llm.md	lingering_close.cpp:58-58	7f93e02c4e88	constexpr std::size_t byte_budget = std::size_t{16} << 20;
-llm/qb.llm.md	lingering_close.h:56-56	a746dcd44a4e	void close_after_peer(::socket_type socket, qb::duration bound) noexc...
-llm/qb.llm.md	lingering_close.h:65-65	39764eb52022	std::size_t release_closing_sockets() noexcept;
+llm/qb.llm.md	lingering_close.h:59-59	e5bda16cdb06	void close_after_peer(::socket_type socket, qb::duration bound, bool ...
+llm/qb.llm.md	lingering_close.h:68-68	39764eb52022	std::size_t release_closing_sockets() noexcept;
 llm/qb.llm.md	listener.h:2171-2183	9bb119dec73f	inline void
 llm/qb.llm.md	listener.h:2191-2207	d9f67615fd6a	inline void
 llm/qb.llm.md	listener.h:2248-2248	cc6b74b785e4	defer(_Func &&func) {

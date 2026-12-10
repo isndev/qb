@@ -323,10 +323,16 @@ shutdown_send([[maybe_unused]] Transport &transport, std::remove_cv_t<decltype(q
  *                      ambiguity the alert exists to remove, for a body the end of the connection delimits.
  * @param linger        For a connection this object ended: how long the loop waits for the peer before it closes
  *                      (`detail::close_bound`); zero closes at once, `keep_descriptor` keeps the descriptor.
+ * @param nonblocking   Whether the object made the descriptor non-blocking at its start (`start()`): neither the TLS
+ *                      alert nor the loop's closer sets the mode again -- two `fcntl()` a connection, counted against
+ *                      3.3.0 (Huly QB-1284). False where the object cannot know -- a transport never started --: the
+ *                      call stays there. A mode the application changed after the start is not known: the closer
+ *                      reads with a per-call `MSG_DONTWAIT`, whatever the mode.
  */
 template <typename Transport>
 QB_NOINLINE QB_COLD void
-end_transport(Transport &transport, bool ended_by_peer, [[maybe_unused]] bool complete, qb::duration linger) noexcept {
+end_transport(Transport &transport, bool ended_by_peer, [[maybe_unused]] bool complete, qb::duration linger,
+              [[maybe_unused]] bool nonblocking = false) noexcept {
     end_cut_stream(transport, complete); // output dropped since the stream was judged (a hook that queued more)
     if (ended_by_peer) {
         if constexpr (qb::has_disconnect<Transport>)
@@ -354,7 +360,7 @@ end_transport(Transport &transport, bool ended_by_peer, [[maybe_unused]] bool co
             // cut is not: nothing is written once the descriptor is released.
             if constexpr (tls_transport<Transport>) {
                 if (complete) {
-                    static_cast<void>(qb::io::socket::set_nonblocking(handle, true));
+                    nonblocking = nonblocking || qb::io::socket::set_nonblocking(handle, true) == 0; // the closer knows it too
                     static_cast<void>(transport.close_notify());
                 }
             }
@@ -366,7 +372,7 @@ end_transport(Transport &transport, bool ended_by_peer, [[maybe_unused]] bool co
                 static_cast<void>(transport.disconnect());
             if constexpr (requires { transport.close(); })
                 transport.close();
-            close_after_peer(released, linger);
+            close_after_peer(released, linger, nonblocking);
         } else {
             static_cast<void>(::shutdown(handle, QB_SD_SEND)); // the FIN leaves after what is queued
         }
