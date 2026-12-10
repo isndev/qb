@@ -245,6 +245,30 @@ TEST(SocketErrorPaths, ResolveOfABogusHostFailsAndLeavesOutputUntouched) {
     EXPECT_TRUE(v6.empty());
 }
 
+// An empty name is no name: refused, EAI_NONAME, and never handed to getaddrinfo(), which on macOS answers "" with
+// loopback (measured: 127.0.0.1 and ::1) -- a URI read with an empty host reached this machine's own listeners (Huly
+// QB-1284). The connect through such a URI reaches nothing, though a listener waits on loopback on its port.
+TEST(SocketErrorPaths, AnEmptyHostIsRefusedAndNeverLookedUp) {
+    std::vector<qb::io::endpoint> endpoints;
+    EXPECT_EQ(qb::io::socket::resolve(endpoints, "", 4242), EAI_NONAME);
+    EXPECT_TRUE(endpoints.empty()) << "an empty name was looked up";
+    std::vector<qb::io::endpoint> v4;
+    EXPECT_EQ(qb::io::socket::resolve_v4(v4, "", 4242), EAI_NONAME);
+    EXPECT_TRUE(v4.empty()) << "an empty name was looked up";
+    EXPECT_TRUE(qb::io::tcp::resolve_endpoints(AF_INET, "", 4242).empty()) << "an empty name was looked up";
+
+    qb::io::tcp::listener listener;
+    ASSERT_EQ(listener.listen_v4(0, "127.0.0.1"), qb::io::SocketStatus::Done);
+    const qb::io::uri target{"tcp://:" + std::to_string(listener.local_endpoint().port())};
+    ASSERT_TRUE(target.host().empty()) << "the uri reads the host \"" << target.host() << "\"";
+    qb::io::tcp::socket client;
+    EXPECT_NE(client.connect(target), 0) << "an empty host reached the loopback listener";
+    EXPECT_FALSE(client.is_open());
+    // A listen on an empty host makes no address of it: refused, as it was when the host read ":<port>".
+    qb::io::tcp::listener nowhere;
+    EXPECT_NE(nowhere.listen(qb::io::uri{"tcp://:0"}), 0) << "a listener bound an empty host";
+}
+
 TEST(SocketErrorPaths, FamilySpecificResolversRejectTheWrongLiteralFamily) {
     // Asking the IPv6-only resolver to resolve an IPv4 literal yields no AF_INET6
     // endpoint (resolve_v6 passes AF_INET6 with no V4MAPPED flag).
