@@ -1115,20 +1115,23 @@ policy.
   report), so a socket pair's end -- Linux reports the other end with no name --, a peer that took a name after the
   adoption (learned from `getpeername()` by the object's transport, on its thread, before it sends a datagram named to
   an AF_UNIX destination -- `udp::socket::write()`, const, reads the name and writes nothing, so two threads sending
-  through one socket are as in 3.3.0, review X-SEAMS-H, d3 --, and reached through the association from there: alive,
-  whatever became of its path; gone, at `ECONNREFUSED`, never a new socket that took its name -- review X-SEAMS-G, m2,
-  d6; its price: one `getpeername()` per datagram named to an AF_UNIX destination, on a socket adopted connected to an
-  unnamed peer, for as long as that peer has no name, for ever if it never takes one) and a socket connected behind the
-  object end at their first send too, where they ended only at the `ENOTCONN` of a second, a one-shot sender never told
-  (review X-SEAMS-F, m2). The kernel disconnects the socket at that refusal, and every later send through it would
-  answer `ENOTCONN`, one datagram's -- a reply target never set. None is made: a socket the system refused for good -- a
-  write or a read that failed for the socket, the loop's kill -- is shut down and closed at the object's end, as in
-  3.3.0, WHOEVER ended the object, and its error is told beside the object's own reason. One limit, measured on the
-  three bases (review X-SEAMS-H, d2): a kill pending when the object is told to `disconnect()` -- another watcher's
-  handler, earlier in the same pass of the loop, ends the object -- merges into that `disconnect()`'s `EV_UNDEF` (libev
-  ORs a feed into what is pending), which is never a kill: the object keeps its socket and is told its reason alone; a
-  restart on that socket meets the kill then, with nothing pending. The other order the loop cannot produce: `ev_run()`
-  invokes what is pending before it polls, and a kill comes from its poll alone. It was kept when the object also ended
+  through one socket are as in 3.3.0 between const calls, review X-SEAMS-H, d3; review X-SEAMS-I, d8 --, and reached
+  through the association from there: alive, whatever became of its path; gone, at `ECONNREFUSED`, never a new socket
+  that took its name -- review X-SEAMS-G, m2, d6; its price: one `getpeername()` per datagram named to an AF_UNIX
+  destination, on a socket adopted connected to an unnamed peer, for as long as that peer has no name, for ever if it
+  never takes one) and a socket connected behind the object end at their first send too, where they ended only at the
+  `ENOTCONN` of a second, a one-shot sender never told (review X-SEAMS-F, m2). The kernel disconnects the socket at that
+  refusal, and every later send through it would answer `ENOTCONN`, one datagram's -- a reply target never set. None is
+  made: a socket the system refused for good -- a write or a read that failed for the socket, the loop's kill -- is shut
+  down and closed at the object's end, as in 3.3.0, WHOEVER ended the object, and its error is told beside the object's
+  own reason. One limit, measured on the three bases (review X-SEAMS-H, d2): a kill pending when the object is told to
+  `disconnect()` -- another watcher's handler, earlier in the same pass of the loop, ends the object -- merges into that
+  `disconnect()`'s `EV_UNDEF` (libev ORs a feed into what is pending), which is never a kill: the object keeps its
+  socket and is told its reason alone; a restart on that socket meets the kill then, with nothing pending. That is the
+  one order the limit covers. In the other -- a `disconnect()` pending when the kill comes, which qb's loop does not
+  make (`ev_run()` invokes what is pending before it polls, and a kill comes from its poll alone) -- the kill is
+  dispatched alone under the reason, and the three bases close the socket and tell the kill's error beside the reason
+  (review X-SEAMS-I, d5: `async::output<>` kept it, told the reason alone). It was kept when the object also ended
   itself in that dispatch -- a handler that answered, then called `disconnect()`; a `close_after_deliver()` drain, told
   a clean end with its datagram still queued --, and, started again on it, every send was dropped for ever, never told
   (review X-SEAMS-G, m1: measured; the sixth pass's memory of that refusal, removed as unreachable, was met there). A
@@ -1155,29 +1158,37 @@ policy.
   pass too, each read answering 0 (measured), which the object delivers as an empty datagram (read; 3.3 the same). macOS
   answers `POLLHUP` only while writability is asked (measured), so nothing more once the queue is written. An error the
   loop reports for a watcher it stopped (libev's `fd_kill()`: a backend that could not watch the descriptor, or found it
-  closed) ends an `async::io<>`, `async::input<>` or `async::output<>` object on every exit of its dispatch, after its
-  read and, for `io<>` and `output<>`, its write: only an `io<>` read that would block ended it, with that read's
-  `EAGAIN`, the watcher left stopped on every other exit, the object deaf and never told. The error it ends with is a
-  failed read's or write's own, the kill's or not -- `EBADF` for a descriptor closed behind the object; a reset read
-  under the kill is `ECONNRESET` (review X-SEAMS-H, m1: `async::io<>` tested the kill first for one pass, and told it
-  `ENOMEM`) --, and otherwise `ENOMEM` (`WSAENOBUFS` on Windows) for a descriptor still valid, which the backend could
-  not watch, or `EBADF` (`WSAENOTSOCK`) when asking the descriptor its type says it is gone -- that answer alone, on
-  POSIX: a valid descriptor that is no socket, a pipe under a file transport, answers `ENOTSOCK` and ends with `ENOMEM`
-  (review X-SEAMS-F, d1); Winsock answers `WSAENOTSOCK` for every handle that is no socket, closed or not, which ends
-  with it (read, not run; review X-SEAMS-G, d5). The dispatch whose write delivers the last of a `close_after_deliver()`
-  drain under such an error ends with it too: it went to its end straight from the write and reported a last error no
-  call of it had set (review X-SEAMS-F, m1) -- never over a failed write's own error, which is the one told (review
-  X-SEAMS-G, d2) --, and its socket is closed, the drain's object ended by itself or not (d3). A dispatch the object
-  refused for that error while retired protocols ended -- a destructor ran the loop -- is kept and handed back as itself
-  once the ending is over; it came back as qb's `EV_UNDEF`, which carries the error bit too and is none. One refused
-  under the object's read pass needs no keeping: the nested dispatch rewrites the event the object's own dispatch was
-  handed -- its watcher's --, and the test after the read meets it (measured), so the return path's instructions
-  (`protocol.h`) are the base's -- 3.3.0 had no protocol list. That test is one branch on the watcher's own event, its
-  handling out of line: two loads, a compare and a branch on the success path of `async::input<>` and `async::output<>`
-  against the base (clang 21 `-O2`, arm64, measured), nothing kept live across the read or the write (review X-SEAMS-F,
-  d3). A `disconnect()` still pending at a `start()` -- a contract a debug build asserts -- ended the restarted object
-  of a release build. Held by `AConnectedObjectWhoseSocketTheApplicationShutForSendingEnds` (red on macOS while EPIPE
-  was one datagram's on every socket; under poll it reaches its send only since the dispatch serves the writability),
+  closed) ends an `async::io<>`, `async::input<>` or `async::output<>` object -- a server's acceptor is an `input<>`:
+  its listening socket closes, and the default log line of a server's or an acceptor's end prints the error beside the
+  reason, where it read "reason=0" (review X-SEAMS-I, d6) -- on every exit of its dispatch, after its read and, for
+  `io<>` and `output<>`, its write: only an `io<>` read that would block ended it, with that read's `EAGAIN`, the
+  watcher left stopped on every other exit, the object deaf and never told. The error it ends with is a failed read's or
+  write's own, the kill's or not -- `EBADF` for a descriptor closed behind the object; a reset read under the kill is
+  `ECONNRESET` (review X-SEAMS-H, m1: `async::io<>` tested the kill first for one pass, and told it `ENOMEM`) --, and an
+  end of stream under the kill -- the peer's FIN, a read of 0 -- is the stream's end, told clean, reason 0 and no error,
+  as 3.3.0 told it, the socket closed (review X-SEAMS-I, d3) --, and otherwise `ENOMEM` (`WSAENOBUFS` on Windows) for a
+  descriptor still valid, which the backend could not watch, or `EBADF` (`WSAENOTSOCK`) when asking the descriptor its
+  type says it is gone -- that answer alone, on POSIX: a valid descriptor that is no socket, a pipe under a file
+  transport, answers `ENOTSOCK` and ends with `ENOMEM` (review X-SEAMS-F, d1); Winsock answers `WSAENOTSOCK` for every
+  handle that is no socket, closed or not, which ends with it (read, not run; review X-SEAMS-G, d5). A dispatch the loop
+  killed tells no `event::eos` for a queue that held nothing: an idle object was told `eos`, then the kill's end, and a
+  lingering session a second `eos` (review X-SEAMS-I, d4; that second one 466d3d55's too, the session then never
+  released). A kill whose read delivers a message, its handler queuing nothing, is still told `eos` before its end
+  (measured): the test that tells it apart would sit on the success path of a write. The dispatch whose write delivers
+  the last of a `close_after_deliver()` drain under such an error ends with it too: it went to its end straight from the
+  write and reported a last error no call of it had set (review X-SEAMS-F, m1) -- never over a failed write's own error,
+  which is the one told (review X-SEAMS-G, d2) --, and its socket is closed, the drain's object ended by itself or not
+  (d3). A dispatch the object refused for that error while retired protocols ended -- a destructor ran the loop -- is
+  kept and handed back as itself once the ending is over; it came back as qb's `EV_UNDEF`, which carries the error bit
+  too and is none. One refused under the object's read pass needs no keeping: the nested dispatch rewrites the event the
+  object's own dispatch was handed -- its watcher's --, and the test after the read meets it (measured), so the return
+  path's instructions (`protocol.h`) are the base's -- 3.3.0 had no protocol list. That test is one branch on the
+  watcher's own event, its handling out of line: two loads, a compare and a branch on the success path of
+  `async::input<>` and `async::output<>` against the base (clang 21 `-O2`, arm64, measured), nothing kept live across
+  the read or the write (review X-SEAMS-F, d3). A `disconnect()` still pending at a `start()` -- a contract a debug
+  build asserts -- ended the restarted object of a release build. Held by
+  `AConnectedObjectWhoseSocketTheApplicationShutForSendingEnds` (red on macOS while EPIPE was one datagram's on every
+  socket; under poll it reaches its send only since the dispatch serves the writability),
   `AnUnconnectedObjectWhoseSocketTheApplicationShutForSendingEnds` (POSIX: a socket connected, shut down for sending,
   then disconnected, which macOS answers `EPIPE`, measured; red while EPIPE was one datagram's on an unconnected
   socket), `AConnectedAfUnixObjectGoesOnWhenADestinationItNamedShutItsReceivingSide` and
@@ -1204,9 +1215,13 @@ policy.
   `AKillUnderAWriteOnlyObjectThatEndsItselfAtItsLastWriteClosesItsSocket` (an `async::input<>` object whose handler ends
   it under the read pass that met the kill, an `async::output<>` object whose `on(event::eos)` ends it in the kill's
   dispatch; each red with the eighth pass's lines), `AKillUnderADuplexObjectWhoseHandlerEndsItClosesItsSocket`
-  (`async::io<>`; red at e8a62bf7), `AStreamReadThatFailsUnderTheLoopsKillIsToldTheReadsOwnError` and
-  `ADatagramReadThatFailsUnderTheLoopsKillIsToldTheReadsOwnError` (each red at the ninth pass's last commit),
-  `AStreamDrainWhoseWriteIsRefusedIsToldTheWritesErrorNotACleanEnd` and
+  (`async::io<>`; red at e8a62bf7), `AStreamReadThatFailsUnderTheLoopsKillIsToldTheReadsOwnError` (red at the ninth
+  pass's last commit) and `AKilledClientOfAnExitedAfUnixServerIsToldItsReadsErrorElseTheKills` (red there on macOS,
+  where the read fails; on Linux the read meets no error, and the case holds the kill's),
+  `AStreamsEndUnderTheLoopsKillIsToldACleanEnd` (POSIX; caught by a mutant that tells the kill's error),
+  `AnIdleStreamObjectTheLoopKillsIsToldNoEos` (POSIX), `AWriteOnlyObjectToldToDisconnectThenKilledClosesItsSocket` and,
+  in `session-close-after-peer`, `ALingeringSessionTheLoopKillsIsToldOneEosAndTheKillsError` (each red at the tenth
+  pass's last commit), `AStreamDrainWhoseWriteIsRefusedIsToldTheWritesErrorNotACleanEnd` and
   `AStreamObjectThatAnswersAndEndsItselfIsToldTheRefusalOfItsAnswer` (TCP; each red at e8a62bf7),
   `AnObjectConnectedBehindItsBackEndsAtItsFirstSendOnceItsPeerIsGoneAndClosesItsSocket` (POSIX; macOS `ECONNRESET`),
   `AnObjectOnOneEndOfASocketPairEndsAtItsFirstSendOnceTheOtherEndIsGone` (POSIX; macOS `ECONNRESET`),
@@ -1508,11 +1523,11 @@ policy.
   transport's append, the cut and `watch_writability()` called out of line; clang-cl inlines the construction with its
   operand and calls the end out of line, for both bases. The end by unwinding, and the writability asked for what an
   expression's beginning completed, are out of line everywhere.
-  191 cases pin it in the datagram source -- 184 run on Linux and 117 on Windows, by count, 149 on macOS, measured
+  194 cases pin it in the datagram source -- 187 run on Linux and 118 on Windows, by count, 152 on macOS, measured
   (`--gtest_list_tests` of each part's binary, a Debug and a Release build alike), nine of them death tests in a build
   without NDEBUG; those that built one datagram across several statements changed deliberately (two statements are two
   datagrams) --, in THREE binaries of that one source, a part of its cases each (`datagram-own-errors`,
-  `datagram-expression`, `datagram-loop`: 119, 40 and 25 on Linux, 85, 40 and 24 on macOS, 53, 40 and 24 on Windows):
+  `datagram-expression`, `datagram-loop`: 122, 40 and 25 on Linux, 88, 40 and 24 on macOS, 54, 40 and 24 on Windows):
   the cases wait on purpose, and one binary ran them in about a minute, half the system tier's
   timeout; five in `datagram-spellings`, a build witness -- every spelling of `publish` the texts give, written in
   the members of a `udp::server`, of a `udp::client` and of an application's own class, a text and its protocol's end
@@ -1586,27 +1601,31 @@ policy.
   (review X-SEAMS-H, m2): a `close_after_deliver()` drain whose write the socket refused did not deliver, and is told
   that write's error (`EPIPE`...), where 3.3.0 told a clean end -- reason 0, no error, its output still queued --; a
   handler that answers, then calls `disconnect()`, its answer refused, is told its reason and that error, where 3.3.0
-  told its reason alone (both measured over TCP); by reading, output published to a lingering session ends it with that
-  error where it ended clean, and such a connection is closed at once, where 3.3.0 kept it half-closed in the object. An
-  application that reconnects on a disconnect's `error_code` now reconnects after a drain its peer cut short; no source
-  of qbm-http, qbm-pgsql or qbm-redis reads a disconnect's `error_code` or `system_error()`. What declares a datagram
-  transport, `has_reset_on_pending_read`, therefore means "kept as it is" too: a STREAM transport of an application's
-  that declared it -- 3.2 documented it as a generic hook -- was shut down for sending since 3.3, its peer reading EOF;
-  it no longer is, and its descriptor stays in the object, no FIN sent, until the object closes it or is destroyed: a
-  stream transport must not declare it. `qb-io-test-system-datagram-own-errors` holds the keep with six objects, each
-  ended by itself and started again on the SAME socket -- its descriptor, where it is bound, the IP_TTL set on it before
-  the end and, where the system gives one, its inode (an AF_UNIX socket's on macOS, every socket's on Linux, read; an IP
-  socket's is 0 on macOS, measured, and Windows has none: the IP_TTL alone tells there) -- before the end and again
-  after the restart: a socket opened anew and bound again to the same port passes the first two --, sending from it and,
-  for an object that reads, reading there, the socket then reporting nothing to read: a client with a destination set
-  (green on macOS before; red on those six Linux rows); a client connected to its peer ended by `disconnect()` and one
-  ended by its queue's cap, a write-only and a read-only object over a connected socket, an AF_UNIX client (POSIX), each
-  red on macOS with the fix undone (`disconnected_events` 2, nothing received; the read-only object's send refused). A
-  seventh case holds `detail::end_transport()` alone, given a socket type that shows no `release_handle()` and the bound
-  of a datagram object that ended itself: the socket reports nothing to read and sends after it (red on macOS with the
-  fix undone: `EPIPE`). Green with the fix on macOS: under kqueue, select and poll in Release (the per-backend matrix),
-  under ASan+UBSan and TSan with kqueue; and on the six Linux rows of the `cmake` lane under epoll and io_uring (the CI
-  probe of the fourth pass); not run on Windows.
+  told its reason alone (both measured over TCP); output published to a lingering session ends it with that write's
+  refusal (`EPIPE`) where it ended clean -- measured over TCP, and over TLS, whose OpenSSL refuses that write with no
+  system call: the error is cleared before the write, and none of its own is the refusal (review X-SEAMS-I, m1: an
+  earlier call's error was told, "Operation timed out" in the suite's own shape, or a clean end; `tls-close-notify`'s
+  `ALingeringSessionPublishedTo...` cases) --; and a standalone object's connection is closed at once, where 3.3.0 kept
+  it half-closed in the object (review X-SEAMS-I, d2). An application that reconnects on a disconnect's `error_code` now
+  reconnects after a drain its peer cut short; no source of qbm-http, qbm-pgsql or qbm-redis reads a disconnect's
+  `error_code` or `system_error()`. What declares a datagram transport, `has_reset_on_pending_read`, therefore means
+  "kept as it is" too: a STREAM transport of an application's that declared it -- 3.2 documented it as a generic hook --
+  was shut down for sending since 3.3, its peer reading EOF; it no longer is, and its descriptor stays in the object, no
+  FIN sent, until the object closes it or is destroyed: a stream transport must not declare it.
+  `qb-io-test-system-datagram-own-errors` holds the keep with six objects, each ended by itself and started again on the
+  SAME socket -- its descriptor, where it is bound, the IP_TTL set on it before the end and, where the system gives one,
+  its inode (an AF_UNIX socket's on macOS, every socket's on Linux, read; an IP socket's is 0 on macOS, measured, and
+  Windows has none: the IP_TTL alone tells there) -- before the end and again after the restart: a socket opened anew
+  and bound again to the same port passes the first two --, sending from it and, for an object that reads, reading
+  there, the socket then reporting nothing to read: a client with a destination set (green on macOS before; red on those
+  six Linux rows); a client connected to its peer ended by `disconnect()` and one ended by its queue's cap, a write-only
+  and a read-only object over a connected socket, an AF_UNIX client (POSIX), each red on macOS with the fix undone
+  (`disconnected_events` 2, nothing received; the read-only object's send refused). A seventh case holds
+  `detail::end_transport()` alone, given a socket type that shows no `release_handle()` and the bound of a datagram
+  object that ended itself: the socket reports nothing to read and sends after it (red on macOS with the fix undone:
+  `EPIPE`). Green with the fix on macOS: under kqueue, select and poll in Release (the per-backend matrix), under
+  ASan+UBSan and TSan with kqueue; and on the six Linux rows of the `cmake` lane under epoll and io_uring (the CI probe
+  of the fourth pass); not run on Windows.
 
 - **An answer a stream session's handler builds through the raw `out()` leaves whole when the socket takes part of
   it (Huly QB-1284).** The write half that follows the dispatch of a message writes what its handler queued in ONE

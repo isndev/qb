@@ -427,7 +427,8 @@ protected:
     /// the peer itself (getpeername()), and kept as the peer's when there is one: a datagram named to it then goes
     /// through the association (review X-SEAMS-G, m2, d6). The last error left as it was. Called by `transport::udp`
     /// before it sends a datagram named to an AF_UNIX destination, on the object's thread: `write()`, const, reads
-    /// `_peer` and writes nothing, so two threads sending through one socket are as in 3.3.0 (review X-SEAMS-H, d3).
+    /// `_peer` and writes nothing, so two threads sending through one socket are as in 3.3.0 between const calls (review
+    /// X-SEAMS-H, d3; X-SEAMS-I, d8: a thread that sends while the object's transport learns still meets that one write).
     /// Its price: one getpeername() per datagram named to an AF_UNIX destination, on a socket adopted connected to an
     /// unnamed peer, for as long as that peer has no name -- for ever if it never takes one.
     void learn_peer_name() noexcept;

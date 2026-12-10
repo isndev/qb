@@ -395,7 +395,7 @@ void on(qb::io::async::event::disconnected &&ev) {
 }
 ```
 
-`error_code` is populated only when a real system error was captured — `disconnected::with_error(reason, errno)` builds it from `std::system_category()` (`src/qb/io/async/event/disconnected.h:124`). A protocol-initiated graceful close that DELIVERED reports **no** system error, deliberately, so a stale `errno` from an earlier non-fatal write is not surfaced as a failure (`src/qb/io/async/io.h:4301-4309`). One whose write the socket refused did not deliver: it reports that write's error (`EPIPE`...), on every transport, as does a `disconnect()` from a handler whose answer was refused, beside its reason (since 3.4; 3.3 reported a clean end).
+`error_code` is populated only when a real system error was captured — `disconnected::with_error(reason, errno)` builds it from `std::system_category()` (`src/qb/io/async/event/disconnected.h:124`). A protocol-initiated graceful close that DELIVERED reports **no** system error, deliberately, so a stale `errno` from an earlier non-fatal write is not surfaced as a failure (`src/qb/io/async/io.h:5461-5474`). One whose write the socket refused did not deliver: it reports that write's error (`EPIPE`...), on every transport, as does a `disconnect()` from a handler whose answer was refused, beside its reason (since 3.4; 3.3 reported a clean end).
 
 ### Handler signatures, and the one that fails silently
 

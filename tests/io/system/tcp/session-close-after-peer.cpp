@@ -75,6 +75,8 @@ struct State {
     qb::uuid           id{};
     qb::duration       linger           = 2s;
     std::size_t        max_message_size = 0;
+    int                eos              = 0;  ///< `event::eos` told to the session
+    int                error            = -1; ///< what its end told as its error
 };
 State *g_state = nullptr;
 
@@ -120,9 +122,22 @@ public:
     }
 
     void
+    on(qb::io::async::event::eos &&) {
+        ++g_state->eos;
+    }
+
+    void
     on(qb::io::async::event::disconnected &&event) {
         ++g_state->disconnected;
         g_state->reason = event.reason;
+        g_state->error  = event.error_code.value();
+    }
+
+    /// What libev's fd_kill() does to the watcher of a descriptor its backend refused.
+    void
+    killed_as_fd_kill_does() noexcept {
+        this->_async_event.stop();
+        this->_async_event.feed_event(EV_ERROR | EV_READ | EV_WRITE);
     }
 };
 
@@ -402,6 +417,28 @@ TEST_F(SessionCloseAfterPeer, ASessionThatLingeredToItsBoundIsNotHandedToTheLoop
     const Read got = read_all(peer, 300ms);
     EXPECT_EQ(got.received, LAST);
     EXPECT_EQ(got.end, "EOF");
+}
+
+// A lingering session whose watcher its loop kills is told ONE `event::eos` -- the drain's -- and the kill's error, and is
+// released; the kill's writability ran the drain's end again, which told a second `eos` for nothing written (review
+// X-SEAMS-I, d4; that second `eos` is 466d3d55's too, where the session was then never released).
+TEST_F(SessionCloseAfterPeer, ALingeringSessionTheLoopKillsIsToldOneEosAndTheKillsError) {
+    state.linger = 5s;
+    ASSERT_NO_FATAL_FAILURE(open());
+    ASSERT_EQ(peer.write("cad\n", 4), 4);
+    ASSERT_TRUE(qb::io::test::pump_until([&] { return session_lingering(); })) << "the session never lingered";
+    ASSERT_EQ(state.eos, 1) << "the drain's own eos was not told: the case proves nothing";
+    for (auto &[id, session] : server->sessions())
+        session->killed_as_fd_kill_does();
+    ASSERT_TRUE(qb::io::test::pump_until([&] { return state.destroyed == 1; })) << "the lingering session killed was never released";
+    EXPECT_EQ(state.eos, 1) << "a second eos was told for nothing written";
+    EXPECT_EQ(state.disconnected, 1);
+    EXPECT_EQ(state.reason, 0);
+#ifdef _WIN32
+    EXPECT_EQ(state.error, WSAENOBUFS);
+#else
+    EXPECT_EQ(state.error, ENOMEM);
+#endif
 }
 
 // The same linger ended by the peer's close: nothing is left to wait for.
