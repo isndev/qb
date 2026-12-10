@@ -164,7 +164,7 @@ llm/qb.llm.api.md	src/qb/io/async/quic/io_handler.h:70-77	4a6f8c8c7fcf	/// How t
 llm/qb.llm.api.md	src/qb/io/async/quic/io_handler.h:803-851	48ae4d33b023	template <typename Endpoint>
 llm/qb.llm.api.md	src/qb/io/async/quic/server.h:149-158	522b21c0394e	void
 llm/qb.llm.api.md	src/qb/io/async/tcp/client.h:153-167	85d04f79627d	[[nodiscard]] inline std::string
-llm/qb.llm.api.md	src/qb/io/async/tcp/connector.h:579-611	e2539ac7eec7	run() try {
+llm/qb.llm.api.md	src/qb/io/async/tcp/connector.h:579-613	befa0d1d8974	run() try {
 llm/qb.llm.api.md	src/qb/io/quic.cpp:1060-1084	81c56fbcc73e	native_backend *
 llm/qb.llm.api.md	src/qb/io/quic.cpp:1086-1092	8ef02aad85e2	// Keep admission, Retry and TLS setup off the established-connection...
 llm/qb.llm.api.md	src/qb/io/quic.cpp:1287-1288	2fb715b5c05b	params.initial_max_streams_bidi            = _config.max_streams_bidi;
@@ -362,7 +362,7 @@ llm/qb.llm.md	scheduler.h:736-765	2673fad18211	* @brief Spawn a callable (lambda
 llm/qb.llm.md	scheduler.h:773-773	7dc21eb4cb92	void spawn(std::string_view name, task<void> &&t);
 llm/qb.llm.md	scheduler.h:795-795	d4378b7b6e55	bool set_suspension_tracking(bool on);
 llm/qb.llm.md	scheduler.h:809-809	1ef3f88ff236	[[nodiscard]] std::vector<parked_coroutine> dump() const;
-llm/qb.llm.md	socket.cpp:1182-1189	6710cfd699de	socket::release_handle() noexcept {
+llm/qb.llm.md	socket.cpp:1193-1200	6710cfd699de	socket::release_handle() noexcept {
 llm/qb.llm.md	src/qb/core/ActorId.h:414-420	8cdd532fc651	valid_raw(std::uint64_t raw) noexcept {
 llm/qb.llm.md	src/qb/core/ActorId.h:435-478	4b567f72bffc	static constexpr std::uint64_t NotFound        = 0;
 llm/qb.llm.md	src/qb/core/ActorId.h:479-542	3b459e463b23	[[nodiscard]] constexpr std::uint64_t
@@ -391,12 +391,12 @@ llm/qb.llm.md	ssl/context.h:220-228	77b1eca342a4	// --- typed callbacks (no raw 
 llm/qb.llm.md	ssl/context.h:237-248	8f8ec340851e	/**
 llm/qb.llm.md	ssl/listener.cpp:215-215	2f35dcaa0759	listener::set_supported_alpn_protocols(const std::vector<std::string>...
 llm/qb.llm.md	ssl/listener.h:118-146	568219875e9c	/**
-llm/qb.llm.md	ssl/socket.cpp:1123-1157	08a9095c1f60	socket::end_session_(session_end how) noexcept {
-llm/qb.llm.md	ssl/socket.cpp:1160-1164	2d52e403e97d	socket::disconnect() noexcept {
-llm/qb.llm.md	ssl/socket.cpp:1276-1287	ca5297345bc3	} else if (ret != 0 || !handshake_wants_write()) {
-llm/qb.llm.md	ssl/socket.cpp:1312-1316	058d1b21221c	case SSL_ERROR_WANT_READ:
+llm/qb.llm.md	ssl/socket.cpp:1134-1168	08a9095c1f60	socket::end_session_(session_end how) noexcept {
+llm/qb.llm.md	ssl/socket.cpp:1171-1175	2d52e403e97d	socket::disconnect() noexcept {
+llm/qb.llm.md	ssl/socket.cpp:1287-1298	ca5297345bc3	} else if (ret != 0 || !handshake_wants_write()) {
+llm/qb.llm.md	ssl/socket.cpp:1323-1327	058d1b21221c	case SSL_ERROR_WANT_READ:
 llm/qb.llm.md	ssl/socket.cpp:792-803	3518c9d2deba	case SSL_ERROR_SYSCALL:
-llm/qb.llm.md	ssl/socket.cpp:896-907	ec74653d5d10	if (handshake == 0 && _handshake_retry) {
+llm/qb.llm.md	ssl/socket.cpp:900-911	ec74653d5d10	if (handshake == 0 && _handshake_retry) {
 llm/qb.llm.md	ssl/socket.h:1196-1196	0e2c7a135bf8	void set_insecure() noexcept;
 llm/qb.llm.md	ssl/socket.h:546-580	206b0d649699	/**
 llm/qb.llm.md	ssl/socket.h:735-735	cec73508a982	[[nodiscard]] bool handshake_wants_write() const noexcept;
@@ -408,10 +408,10 @@ llm/qb.llm.md	ssl/socket.h:97-97	c1d7b0697db7	SSL_CTX *create_server_context(con
 llm/qb.llm.md	string.h:289-289	f11444169765	_size = static_cast<size_type>(std::min(size, static_cast<std::size_t...
 llm/qb.llm.md	sys__socket.cpp:286-303	8f3204ff5821	// SO_REUSEADDR means different things on POSIX and Windows, so guard...
 llm/qb.llm.md	sys__socket.cpp:313-320	81b92186098a	// Sharing the port is asked for by name and refused honestly: where ...
-llm/qb.llm.md	tcp/connector.h:1188-1188	d4b230dd3d26	connect(std::vector<qb::io::endpoint> endpoints, std::string host, qb...
+llm/qb.llm.md	tcp/connector.h:1190-1190	d4b230dd3d26	connect(std::vector<qb::io::endpoint> endpoints, std::string host, qb...
 llm/qb.llm.md	tcp/connector.h:139-145	cd7d0262a499	* **Fallback through the addresses (3.3, Huly QB-164).** A host name ...
 llm/qb.llm.md	tcp/connector.h:372-372	9a7708fc4abe	pending_handshake_events() const noexcept {
-llm/qb.llm.md	tcp/connector.h:1076-1076	e6381c56922f	connect_awaiter(const connect_awaiter &)            = delete;
+llm/qb.llm.md	tcp/connector.h:1078-1078	e6381c56922f	connect_awaiter(const connect_awaiter &)            = delete;
 llm/qb.llm.md	tcp/listener.h:32-46	d52de035dbc3	/**
 llm/qb.llm.md	tcp/socket.cpp:109-116	2829bae2b61d	connect_attempt_budget(qb::duration const remaining, std::size_t cons...
 llm/qb.llm.md	teardown.h:127-141	d3b1302fdeb7	end_on_handler_exception(Io &io, char const *handler, int reason_befo...

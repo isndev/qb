@@ -578,6 +578,8 @@ public:
     void
     run() try {
         QB_LOG_DEBUG("Started async connect to " << host_);
+        if constexpr (requires(Socket_ &s) { s.begin_connect_(); })
+            socket_.begin_connect_(); // the record of an earlier connection: a STARTTLS connect reaches the socket at its upgrade
         // Apply the TLS verification policy before the (non-blocking) connect so
         // it is in effect when the handshake starts. No-op for plain sockets.
         if constexpr (requires { socket_.set_insecure(); }) {
