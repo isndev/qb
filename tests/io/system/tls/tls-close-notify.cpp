@@ -436,6 +436,8 @@ struct State {
     bool               queue_on_extract = false; ///< ...or queues output the session will never write.
     int                extracted        = 0;
     std::size_t        max_message_size = 0;
+    int                told_reason      = -99; ///< What the session's end told: its reason...
+    int                told_error       = -1;  ///< ...and its error.
 };
 State *g_state = nullptr;
 
@@ -481,8 +483,10 @@ public:
     }
 
     void
-    on(qb::io::async::event::disconnected &&) {
+    on(qb::io::async::event::disconnected &&event) {
         ++g_state->disconnected;
+        g_state->told_reason = event.reason;
+        g_state->told_error  = event.error_code.value();
         if (g_state->clear_in_hook) // what a reconnecting client does with a dead connection's bytes
             this->out().reset();
         if (g_state->queue_in_hook)
@@ -1607,6 +1611,65 @@ TEST_F(TlsCloseNotify, ASessionPublishedToWhileItLingersIsReleasedAtOnce) {
     EXPECT_TRUE(pump_while_not([&] { return state.destroyed == 1; }, 3000ms))
         << "the session was never released: its write was armed again and again";
     EXPECT_LT(ms_since(before), 1000.0) << "the session was held " << ms_since(before) << " ms (its bound is 20 s)";
+}
+
+// What a lingering session published to is TOLD at its end: the refusal of its write -- a write after the end of the
+// stream, EPIPE (WSAESHUTDOWN on Windows) --, never an earlier call's error and never a clean end (review X-SEAMS-I,
+// m1). OpenSSL refuses that write with no system call: the session was told whatever the thread's last socket error
+// was -- "Operation timed out" in the suite's own shape --, or a clean end when it was 0. `planted` is what an earlier,
+// unrelated call of this thread left (-1: nothing planted); `incomplete_record` the suite's own shape.
+void
+published_to_while_it_lingers_is_told_its_writes_refusal(State &state, TlsServer &server, RawPeer &peer, int planted, bool incomplete_record) {
+    ASSERT_TRUE(peer.write("cad\n"));
+    const TlsEnd end = peer.read_to_end(2000ms, LAST.size());
+    ASSERT_EQ(end.received, LAST);
+    pump(50ms);
+    ASSERT_EQ(state.destroyed, 0) << "the case proves nothing: the session did not linger";
+    if (incomplete_record) {
+        const char head[3] = {0x17, 0x03, 0x03}; // the first octets of a record: the session's read finds no whole one
+        ASSERT_EQ(qb::io::socket::send(peer.tcp.native_handle(), head, 3), 3);
+        pump(20ms);
+        ASSERT_EQ(state.destroyed, 0) << "the case proves nothing: an incomplete record ended the linger";
+    }
+    server.stream("late\n"); // a broadcast: the lingering session is published to
+    if (planted >= 0)
+        qb::io::socket::set_last_errno(planted); // what an earlier, unrelated call of this thread left
+    EXPECT_TRUE(pump_while_not([&] { return state.destroyed == 1; }, 3000ms)) << "the session was never released";
+    EXPECT_EQ(state.disconnected, 1);
+    EXPECT_EQ(state.told_reason, 0);
+#ifdef _WIN32
+    EXPECT_EQ(state.told_error, WSAESHUTDOWN) << "its write's refusal was not what it was told";
+#else
+    EXPECT_EQ(state.told_error, EPIPE) << "its write's refusal was not what it was told";
+#endif
+}
+
+TEST_F(TlsCloseNotify, ALingeringSessionPublishedToAfterAnIncompleteRecordIsToldItsWritesRefusal) {
+    RawContext context{RawContext::role::client};
+    RawPeer    peer{context, RawContext::role::client};
+    ASSERT_NO_FATAL_FAILURE(connect_to_server(peer));
+    published_to_while_it_lingers_is_told_its_writes_refusal(state, *server, peer, -1, true);
+}
+
+TEST_F(TlsCloseNotify, ALingeringSessionPublishedToIsToldItsWritesRefusalNotAStaleError) {
+    RawContext context{RawContext::role::client};
+    RawPeer    peer{context, RawContext::role::client};
+    ASSERT_NO_FATAL_FAILURE(connect_to_server(peer));
+    published_to_while_it_lingers_is_told_its_writes_refusal(state, *server, peer, EXDEV, false);
+}
+
+TEST_F(TlsCloseNotify, ALingeringSessionPublishedToWithNoErrorLeftIsToldItsWritesRefusalNotACleanEnd) {
+    RawContext context{RawContext::role::client};
+    RawPeer    peer{context, RawContext::role::client};
+    ASSERT_NO_FATAL_FAILURE(connect_to_server(peer));
+    published_to_while_it_lingers_is_told_its_writes_refusal(state, *server, peer, 0, false);
+}
+
+TEST_F(TlsCloseNotify, ALingeringSessionPublishedToIsToldItsWritesRefusalNotAnEarlierLookupsError) {
+    RawContext context{RawContext::role::client};
+    RawPeer    peer{context, RawContext::role::client};
+    ASSERT_NO_FATAL_FAILURE(connect_to_server(peer));
+    published_to_while_it_lingers_is_told_its_writes_refusal(state, *server, peer, ENOENT, false);
 }
 
 // The same at the socket, where it is decided: a write after this side's close_notify is an error whatever an earlier

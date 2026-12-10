@@ -1265,13 +1265,13 @@ socket::write(const void *data, std::size_t size) noexcept {
     auto ret = handCheck();
     if (ret == 1) {
         ERR_clear_error(); // empty the thread error queue so SSL_get_error is reliable (see handCheck)
+        qb::io::socket::set_last_errno(0);
         ret = SSL_write(ssl_handle(), data, static_cast<int>(size));
-        // Consult SSL_get_error for ret <= 0, not just ret < 0. The io layer
-        // writes only when size > 0 -- stream::write() returns before handing
-        // it an empty buffer (Huly QB-1176) -- where SSL_write() returns 0 to
-        // signal a failed write (connection closed / SSL_ERROR_ZERO_RETURN /
-        // SSL_ERROR_SYSCALL). The previous `ret < 0` let a 0 fall through as
-        // "0 bytes written", leaving the io write loop to spin on EV_WRITE.
+        // The system error cleared before it: what is read after the write is its own, or none (review X-SEAMS-I, m1).
+        // Consult SSL_get_error for ret <= 0, not just ret < 0. The io layer writes only when size > 0 --
+        // stream::write() returns before handing it an empty buffer (Huly QB-1176) -- where SSL_write() returns 0 to
+        // signal a failed write (connection closed / SSL_ERROR_ZERO_RETURN / SSL_ERROR_SYSCALL). The previous
+        // `ret < 0` let a 0 fall through as "0 bytes written", leaving the io write loop to spin on EV_WRITE.
         if (ret <= 0) {
             auto err = SSL_get_error(ssl_handle(), ret);
             switch (err) {
@@ -1293,12 +1293,12 @@ socket::write(const void *data, std::size_t size) noexcept {
                         qb::io::socket::set_last_errno(tls_session_aborted);
                     return -1;
                 default:
-                    // OpenSSL refuses a write after this side's close_notify -- a lingering session that is published
-                    // to -- or once it ended the session (OpenSSL 4, after an error met elsewhere), before it makes a
-                    // system call or clears the system error: the thread's last socket error is an earlier call's. A
-                    // "try again" there would be written again for ever on a socket that stays writable: it is replaced
+                    // OpenSSL refuses a write after this side's close_notify -- a lingering session published to -- or
+                    // once it ended the session (OpenSSL 4), before any system call: no error of the write's own, the
+                    // one cleared before it (review X-SEAMS-I, m1: an earlier call's was told, or a clean end). It, and
+                    // a "try again" that would be written again for ever on a socket that stays writable, are replaced
                     // by the error of a write after a shutdown, what the socket answered before 3.4 (Huly QB-1270).
-                    if (err == SSL_ERROR_SSL && qb::io::socket::not_send_error(qb::io::socket::get_last_errno()))
+                    if (const int e = qb::io::socket::get_last_errno(); err == SSL_ERROR_SSL && (e == 0 || qb::io::socket::not_send_error(e)))
                         qb::io::socket::set_last_errno(tls_write_after_shutdown);
                     return -1;
             }
