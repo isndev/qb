@@ -120,9 +120,10 @@ if(CMAKE_SCRIPT_MODE_FILE AND DEFINED QB_DEBUG_MACRO_UNITS)
     endfunction()
     # One unit checked for syntax, in a working directory of the check's own (_qb_dm_cwd): what a compiler writes beside
     # its working directory -- a program database, a listing, browse information -- lands there, never in a build
-    # directory, nor in one another check shares. A relative path in a unit's flags was never the build's: the check
-    # ran in its ctest entry's directory, never where Ninja (the build's root) or Visual Studio (the
-    # project's directory) compiles; CMake writes the include directories absolute. A compiler that says it ignored an option (cl's D9002 on a GNU
+    # directory, nor in one another check shares. A relative path in a unit's flags was never the build's: the check ran
+    # in its ctest entry's directory, never where Ninja (the build's root) or Visual Studio (the project's directory)
+    # compiles; CMake writes the include directories absolute. A compiler that says it ignored an option (cl's D9002 on
+    # a GNU
     # option, a GNU driver's "unknown argument") did not do what was asked -- it may have compiled and linked: a
     # failure.
     function(_qb_dm_compile _compiler _syntax _flags _source _rc _text)
