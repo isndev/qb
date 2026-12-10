@@ -2231,9 +2231,11 @@ policy.
   supported by compiler". The warning now says what is known -- the check FAILED, asked at this configure or read
   from the cache --, names the log of the try-compile and the way through once that log is read
   (`-DQB_HAS_MARCH_NATIVE=ON`, `-DQB_HAS_MCPU_NATIVE=ON`, `-DQB_HAS_LTO_FLAG=ON` configure without asking; `-U<the
-  entry>` or `cmake --fresh` asks again -- and where a toolchain file, a file CMake includes around `project()` (each
-  of the five hooks, measured: `CMAKE_PROJECT_INCLUDE`, `CMAKE_PROJECT_INCLUDE_BEFORE`, `CMAKE_PROJECT_<NAME>_INCLUDE`
-  and its `_BEFORE`, and `CMAKE_PROJECT_TOP_LEVEL_INCLUDES`, which CMake reads from 3.24 on) or a project that
+  entry>` or `cmake --fresh` asks again -- and where a toolchain file, a file CMake includes around `project()` (among
+  them, each measured: `CMAKE_PROJECT_INCLUDE`, `CMAKE_PROJECT_INCLUDE_BEFORE`, `CMAKE_PROJECT_<NAME>_INCLUDE` and its
+  `_BEFORE`, `CMAKE_PROJECT_TOP_LEVEL_INCLUDES`, which CMake reads from 3.24 on, and the
+  `CMAKE_USER_MAKE_RULES_OVERRIDE` file and its `_<LANG>` twin, which `project()` includes as it enables a language)
+  or a project that
   includes qb sets the entry itself, a normal variable that hides the cache entry or a `FORCE`d one, it says so, and
   that the way is where it is set), and says one thing more where it is so: the same check of NO switch at all,
   asked at that configure, fails too
@@ -2243,7 +2245,8 @@ policy.
   `CMAKE_TRY_COMPILE_CONFIGURATION` names (none where it names none under Unix Makefiles or Ninja, Debug's under
   Xcode and Ninja Multi-Config, measured; Visual Studio was not), and linked unless a toolchain file sets
   `CMAKE_TRY_COMPILE_TARGET_TYPE` to `STATIC_LIBRARY` --; the log the warning names is the one the CMake that asked
-  writes (`CMakeConfigureLog.yaml` from 3.26 on, `CMakeError.log` before; a
+  writes (`CMakeConfigureLog.yaml` from 3.26 on, `CMakeError.log` before -- measured with CMake 4.5.1 and 3.22.1,
+  which is below qb's floor: 3.24 and 3.25 were not run here, the superproject's cmake-floor lane runs them --; a
   failed check records that version in the cache, and both are named, each with its line, where no record is: a tree
   configured by a qb that kept none), never a file found in the tree, which an upgraded tree keeps; and each
   was weighed against the probe the dialect witnesses use (the switch alone, compiled and not linked): with `-arch
