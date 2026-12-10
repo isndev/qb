@@ -3708,9 +3708,10 @@ class io : public base<io<_Derived>, event::io> {
         // one event, merged into this write pass, would be lost with it, and the session never end (review X-SEAMS-K, m1).
         // It ends as at its bound: the same end, from `error:`.
         if (_lingering && !_reason) [[unlikely]] {
-            if (_linger_spent)
+            if (_linger_spent && detail::probe_mutant() != 1) // PROBE M13-1
                 return false;
-            this->_async_event.set(EV_READ);
+            if (detail::probe_mutant() != 2) // PROBE K-a
+                this->_async_event.set(EV_READ);
             return true;
         }
         // A graceful close-after-deliver earns its `eos` (all buffered data written and sent), as the write-only

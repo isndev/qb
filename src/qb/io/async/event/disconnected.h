@@ -27,7 +27,20 @@
 
 #include <cerrno>
 #include <string>
+#include <cstdlib> // PROBE
 #include <system_error>
+
+namespace qb::io::async::detail {
+/// PROBE (not for merge): the mutant this process runs, from QB_P13_MUTANT (0: none).
+[[nodiscard]] inline int
+probe_mutant() noexcept {
+    static const int which = [] {
+        const char *value = std::getenv("QB_P13_MUTANT");
+        return value != nullptr ? std::atoi(value) : 0;
+    }();
+    return which;
+}
+} // namespace qb::io::async::detail
 
 namespace qb::io::async::event {
 

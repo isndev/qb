@@ -264,8 +264,10 @@ class connector : public std::enable_shared_from_this<connector<Socket_, Func_, 
     deliver_failed() {
         Socket_ failed{};
         if constexpr (requires(Socket_ &to, Socket_ const &from) { to.carry_failure_(from); })
-            failed.carry_failure_(socket_);
-        qb::io::socket::set_last_errno(error_);
+            if (qb::io::async::detail::probe_mutant() != 11) // PROBE M13-3b
+                failed.carry_failure_(socket_);
+        if (qb::io::async::detail::probe_mutant() != 12) // PROBE M13-3c
+            qb::io::socket::set_last_errno(error_);
         deliver(std::move(failed));
     }
 

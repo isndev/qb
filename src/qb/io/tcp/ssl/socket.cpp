@@ -23,6 +23,7 @@
  * @ingroup IO
  */
 
+#include <qb/io/async/event/disconnected.h> // PROBE: detail::probe_mutant()
 #include <limits>
 #include <qb/io/system/file.h> // qb::io::sys::resolve_resource (working-dir-independent paths)
 #include <qb/io/tcp/ssl/socket.h>
@@ -1259,12 +1260,15 @@ socket::read(void *data, std::size_t size) noexcept {
                 // an error met elsewhere, as by the alert of a lingering close --, queuing nothing, and leaves an earlier
                 // call's error: a "try again" there would be read again on every pass, a 0 a clean end. Reported as
                 // the session aborted.
-                if (const int e = qb::io::socket::get_last_errno(); e == 0 || qb::io::socket::not_recv_error(e))
+                if (const int e = qb::io::socket::get_last_errno();
+                    (e == 0 && qb::io::async::detail::probe_mutant() != 9) || qb::io::socket::not_recv_error(e)) // PROBE K-j
                     qb::io::socket::set_last_errno(tls_session_aborted);
                 return -1;
             default:
                 // An answer this read does not handle -- a call OpenSSL suspended for a callback qb never resumes -- is
                 // told as one, never with whatever the thread's error held (the pilot's addendum to review X-SEAMS-K).
+                if (qb::io::async::detail::probe_mutant() == 7) // PROBE M13-2c
+                    return -1;
                 record_failure_(err);
                 qb::io::socket::set_last_errno(qb::io::ssl::failure_marker);
                 return -1;
@@ -1327,7 +1331,9 @@ socket::write(const void *data, std::size_t size) noexcept {
                 case SSL_ERROR_SSL:
                     // A TLS error of the write's own -- OpenSSL queued it, this side's close_notify not sent -- is told
                     // as one (review X-SEAMS-J). A refusal after this side's end stays a write after a shutdown, below.
-                    if (err == SSL_ERROR_SSL && !(SSL_get_shutdown(ssl_handle()) & SSL_SENT_SHUTDOWN) && ERR_peek_error() != 0) [[unlikely]] {
+                    if (err == SSL_ERROR_SSL
+                        && (qb::io::async::detail::probe_mutant() == 14 || !(SSL_get_shutdown(ssl_handle()) & SSL_SENT_SHUTDOWN))
+                        && ERR_peek_error() != 0) [[unlikely]] { // PROBE K-i
                         record_failure_(err);
                         qb::io::socket::set_last_errno(qb::io::ssl::failure_marker);
                         return -1;
@@ -1343,6 +1349,8 @@ socket::write(const void *data, std::size_t size) noexcept {
                 default:
                     // An answer this write does not handle -- a call OpenSSL suspended for a callback qb never resumes:
                     // told as one, never the error cleared before it, a clean end (the pilot's addendum to review K).
+                    if (qb::io::async::detail::probe_mutant() == 8) // PROBE M13-2d
+                        return -1;
                     record_failure_(err);
                     qb::io::socket::set_last_errno(qb::io::ssl::failure_marker);
                     return -1;
@@ -1699,7 +1707,9 @@ socket::record_failure_(int const answer) noexcept {
         // end of stream, which OpenSSL answers the same; the socket BIO says it met the end of its stream (BIO_eof()).
         _failure_value = static_cast<int>(qb::io::ssl::error::handshake_not_completed);
         if (_ssl_handle && (SSL_get_options(_ssl_handle.get()) & SSL_OP_IGNORE_UNEXPECTED_EOF) != 0)
-            _failure_detail = SSL_get_rbio(_ssl_handle.get()) && BIO_eof(SSL_get_rbio(_ssl_handle.get())) == 1 ? 1 : 2;
+            _failure_detail = qb::io::async::detail::probe_mutant() == 13                                        ? 0
+                              : SSL_get_rbio(_ssl_handle.get()) && BIO_eof(SSL_get_rbio(_ssl_handle.get())) == 1 ? 1
+                                                                                                                 : 2; // PROBE M13-2e
         return;
     }
     if (answer != SSL_ERROR_SSL && answer != SSL_ERROR_SYSCALL) {
@@ -1711,8 +1721,9 @@ socket::record_failure_(int const answer) noexcept {
     if (first == 0 || (ERR_SYSTEM_ERROR(first) && ERR_GET_REASON(first) == 0)) {
         _failure_value = static_cast<int>(qb::io::ssl::error::unspecified_system_error); // OpenSSL 4 queues a 0 for one (measured)
     } else if (ERR_SYSTEM_ERROR(first)) {
-        _failure_kind  = failure_system; // the system's, as OpenSSL saw it
-        _failure_value = ERR_GET_REASON(first);
+        _failure_kind  = qb::io::async::detail::probe_mutant() == 10 ? failure_stream : failure_system; // PROBE K-b
+        _failure_value = qb::io::async::detail::probe_mutant() == 10 ? static_cast<int>(qb::io::ssl::error::unspecified_system_error)
+                                                                     : ERR_GET_REASON(first);
     } else if (ERR_GET_LIB(first) == ERR_LIB_SSL && ERR_GET_REASON(first) == SSL_R_UNEXPECTED_EOF_WHILE_READING) {
         _failure_value = static_cast<int>(qb::io::ssl::error::stream_truncated);
     } else {
@@ -1734,15 +1745,22 @@ socket::record_failure_(int const answer) noexcept {
 QB_NOINLINE QB_COLD int
 socket::handshake_failed_(int const answer) noexcept {
     int told = qb::io::socket::get_last_errno();
-    if (answer == SSL_ERROR_SYSCALL && told != 0) {
+    if (answer == SSL_ERROR_SYSCALL && (told != 0 || qb::io::async::detail::probe_mutant() == 3)) { // PROBE K-e
         if (qb::io::socket::not_send_error(told))
             told = tls_session_aborted;
+    } else if (answer == SSL_ERROR_ZERO_RETURN && qb::io::async::detail::probe_mutant() == 5) { // PROBE M13-2a
+        told = 0;
+    } else if (answer != SSL_ERROR_SSL && answer != SSL_ERROR_SYSCALL && answer != SSL_ERROR_ZERO_RETURN
+               && qb::io::async::detail::probe_mutant() == 6) { // PROBE M13-2b
     } else {
         record_failure_(answer);
         told = qb::io::ssl::failure_marker;
     }
+    if (qb::io::async::detail::probe_mutant() == 4) // PROBE K-m
+        qb::io::socket::set_last_errno(told);
     disconnect();
-    qb::io::socket::set_last_errno(told);
+    if (qb::io::async::detail::probe_mutant() != 4)
+        qb::io::socket::set_last_errno(told);
     return -1;
 }
 

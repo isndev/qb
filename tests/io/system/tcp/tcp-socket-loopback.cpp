@@ -1166,3 +1166,13 @@ TEST(TCPSocket, ReadWriteClampAndUnknownAddressFamilyUriFallthrough) {
         EXPECT_EQ(sock.n_connect(unknown_af), -1);
     }
 }
+
+#ifndef _WIN32
+// PROBE (not for merge): fails on purpose on every row and backend, so that ctest prints this binary's whole output --
+// every case's status (RUN, OK, SKIPPED, FAILED): the thirteenth pass's census of skips.
+TEST(ZzProbeP13Loopback, PrintsEveryCaseOfThisBinary) {
+    if (std::getenv("QB_P13_MUTANT") != nullptr)
+        GTEST_SKIP() << "a mutant's own run";
+    ADD_FAILURE() << "the probe fails on purpose: this binary's whole output is the census of its cases";
+}
+#endif

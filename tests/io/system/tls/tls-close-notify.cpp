@@ -4998,3 +4998,13 @@ TEST_F(TlsCloseNotify, AnEndWhoseMessageCannotBeBuiltIsToldWithItsCodeAlone) {
     EXPECT_EQ(client.code, qb::io::ssl::error::stream_truncated) << client.code.category().name() << " " << client.code.value();
     EXPECT_TRUE(client.message.empty()) << client.message;
 }
+
+#ifndef _WIN32
+// PROBE (not for merge): fails on purpose on every row and backend, so that ctest prints this binary's whole output --
+// every case's status (RUN, OK, SKIPPED, FAILED): the thirteenth pass's census of skips.
+TEST(ZzProbeP13Tls, PrintsEveryCaseOfThisBinary) {
+    if (std::getenv("QB_P13_MUTANT") != nullptr)
+        GTEST_SKIP() << "a mutant's own run";
+    ADD_FAILURE() << "the probe fails on purpose: this binary's whole output is the census of its cases";
+}
+#endif
