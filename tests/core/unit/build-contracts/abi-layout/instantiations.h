@@ -1,39 +1,53 @@
 /**
  * @file instantiations.h
- * @brief qb-core-test-unit-abi-layout-modes's instantiation header (Huly QB-1284, review A4-E MINOR 1).
+ * @brief qb-core-test-unit-abi-layout-modes's instantiation header (Huly QB-1284, reviews A4-E MINOR 1, A4-F MAJOR 1).
  *
- * A class template has no layout until a specialization of it is laid out, and qb's own headers name few of theirs:
- * without this header the layout oracle compared 38 of the 145 class templates qb's headers define, and a width a
- * derived constant selected inside one of the others -- `quic::io_handler`, `io<>`, the TCP and UDP facades -- passed
- * it and the reader of the text both. Included after every header of the tree, it names one specialization of each
- * class template it can, with stub arguments declared here at namespace scope (a probe names them), and lays each out
- * through `sizeof`. The templates it does not lay out are listed, each with its reason, in not-laid-out.txt beside it;
- * the oracle refuses a template neither laid out nor listed, a listed one that is laid out, and a listed one the tree
- * no longer defines (`--not-laid-out`), and counts the class templates laid out against its floor (`TEMPLATE_FLOOR`).
- * The specializations with virtual members are instantiated whole at the end (below). Never compiled into a program:
- * the oracle's translation unit alone includes it.
+ * A template's body has no layout until a record made from it is laid out, and qb's own headers make few of theirs:
+ * included after every header of the tree, this header makes the others, with stub arguments declared here at
+ * namespace scope (a probe names them) -- a class template and a member template by a sizeof of one specialization, a
+ * partial specialization by arguments that select it, a member class by an explicit instantiation of its own (which
+ * names a private one too). The oracle's census reads the compiler's AST of the same compile: a body of the tree that
+ * declares a data member, a base, a virtual function or an alignment in some mode and of which no record is made in
+ * every mode it is defined in fails the entry, by its place, saying what to add here; the bodies laid out are held to
+ * its floor (`BODY_FLOOR`). Every specialization keyed by a stub of this header that has a virtual function is
+ * instantiated whole at the end, and the census checks that too. Never compiled into a program: the oracle's
+ * translation unit alone includes it.
  */
 #ifndef QB_TEST_ABI_LAYOUT_INSTANTIATIONS_H_
 #define QB_TEST_ABI_LAYOUT_INSTANTIATIONS_H_
 
 #include <cstddef>
+#include <cstdint>
+#include <iterator>
 #include <qb/io.h>
 #include <qb/io/async.h>
 #include <qb/io/async/coroutine/channel.h>
 #include <qb/io/async/coroutine/generator.h>
 #include <qb/io/async/coroutine/offload.h>
+#include <qb/io/async/coroutine/shared_task.h>
+#include <qb/io/async/coroutine/stream.h>
+#include <qb/io/protocol/netstring.h>
 #include <qb/io/protocol/accept.h>
 #include <qb/io/protocol/handshake.h>
 #include <qb/io/protocol/json.h>
 #include <qb/io/protocol/text.h>
 #include <qb/io/protocol/varint.h>
 #include <qb/io/stream.h>
+#include <qb/string.h>
 #include <qb/main.h>
 #include <qb/patterns.h>
+#include <qb/system/allocator/pipe.h>
+#include <qb/system/allocator/segmented_pipe.h>
 #include <qb/system/container/ring_buffer.h>
 #include <qb/system/lockfree/mpsc.h>
 #include <qb/system/lockfree/mpsc_unbounded_queue.h>
+#include <qb/system/lockfree/spsc.h>
 #include <qb/testkit.h>
+#include <qb/utility/type_traits.h>
+#include <tuple>
+#include <utility>
+#include <valarray>
+#include <vector>
 
 namespace qb_abi_reach {
 
@@ -76,9 +90,18 @@ public:
 class udp_client_stub : public qb::io::use<udp_client_stub>::udp::client {};
 class udp_server_stub : public qb::io::use<udp_server_stub>::udp::server {};
 class quic_server_stub;
-class quic_session_stub : public qb::io::use<quic_session_stub>::quic::client<quic_server_stub> {};
+class quic_session_stub : public qb::io::use<quic_session_stub>::quic::client<quic_server_stub> {
+public:
+    using Base = qb::io::use<quic_session_stub>::quic::client<quic_server_stub>;
+    quic_session_stub(quic_server_stub &server, std::uint64_t stream_id)
+        : Base(server, stream_id) {}
+};
 class quic_server_stub : public qb::io::use<quic_server_stub>::quic::server<quic_session_stub> {};
-class quic_connector_stub : public qb::io::use<quic_connector_stub>::quic::connector<quic_session_stub> {};
+// QUIC's client and connector with no server and no session type: their partial specializations for void; the
+// connector's stream sessions are such clients.
+class quic_void_client_stub : public qb::io::use<quic_void_client_stub>::quic::client<> {};
+class quic_void_connector_stub : public qb::io::use<quic_void_connector_stub>::quic::connector<> {};
+class quic_connector_stub : public qb::io::use<quic_connector_stub>::quic::connector<quic_void_client_stub> {};
 class file_stub : public qb::io::use<file_stub>::file {};
 class file_watcher_stub : public qb::io::async::file_watcher<file_watcher_stub> {};
 class directory_watcher_stub : public qb::io::async::directory_watcher<directory_watcher_stub> {};
@@ -115,7 +138,38 @@ struct handshake_io_stub {
     on(qb::io::async::event::handshake &&) {}
 };
 
-// ---- one specialization of each class template, laid out by sizeof
+// A final class: inactivity_name_::declared<> takes another body for one.
+struct final_stub final {};
+// A raw event and a handler for the routers' typed handler (sesh, semh, mesh, memh with a handler type): the
+// identifiers, the destination and the handler's id() and on() they read.
+struct router_event_stub {
+    using id_type         = int;
+    using id_handler_type = int;
+    int id                = 0;
+    int dest              = 0;
+    [[nodiscard]] int
+    getID() const noexcept {
+        return id;
+    }
+};
+struct router_handler_stub {
+    [[nodiscard]] int
+    id() const noexcept {
+        return 0;
+    }
+    template <typename Event>
+    void
+    on(Event &) {}
+};
+// The request write_pass<> derives from: what a transport's ask_write_pass() hands it, three virtual members.
+struct write_request_stub {
+    virtual ~write_request_stub()     = default;
+    virtual void ask() noexcept       = 0;
+    virtual void ask_later() noexcept = 0;
+    virtual void withdraw() noexcept  = 0;
+};
+
+// ---- the bodies of the tree's templates, laid out by sizeof
 inline constexpr std::size_t laid_out[] = {
     // qb-io's components and what they are built of
     sizeof(tcp_server_stub),
@@ -217,6 +271,38 @@ inline constexpr std::size_t laid_out[] = {
     sizeof(qb::remove_reference_if<int, true>),
     sizeof(qb::io::async::detail::is_task<int>),
     sizeof(qb::io::async::detail::stream_element<int>),
+    // the bodies no specialization named above makes: a partial specialization by arguments that select it, a primary
+    // template by arguments its partial specializations do not take
+    sizeof(qb::is_specialization_of<std::vector, std::vector<int>>),
+    sizeof(qb::is_container<int[4]>),
+    sizeof(qb::is_container<char[4]>),
+    sizeof(qb::is_container<std::valarray<int>>),
+    sizeof(qb::is_container<std::pair<int, int>>),
+    sizeof(qb::is_container<std::tuple<int>>),
+    sizeof(qb::is_pair<std::pair<int, int>>),
+    sizeof(qb::is_inserter<std::back_insert_iterator<std::vector<int>>>),
+    sizeof(qb::is_terator<int>),
+    sizeof(qb::is_terator<std::back_insert_iterator<std::vector<int>>>),
+    sizeof(qb::has_push_back<std::vector<int>>),
+    sizeof(qb::has_insert<std::vector<int>>),
+    sizeof(qb::nth_type<1, int, char>),
+    sizeof(qb::index_builder<1, qb::indexes_tuple<>>),
+    sizeof(qb::io::async::detail::is_task<qb::io::async::task<int>>),
+    sizeof(qb::io::async::inactivity_name_::declared<final_stub>),
+    sizeof(qb::lockfree::spsc::ringbuffer<int, 0>),
+    sizeof(qb::lockfree::mpsc::ringbuffer<int, 4, 2>),
+    sizeof(qb::string<>),
+    sizeof(qb::allocator::pipe<int>),
+    sizeof(qb::router::semh<router_event_stub, router_handler_stub>),
+    sizeof(qb::router::memh<router_event_stub, true, router_handler_stub>),
+    sizeof(qb::io::async::event::signal<15>),
+    sizeof(qb::io::async::shared_task<int>),
+    sizeof(qb::io::async::timeout_awaiter<int>),
+    sizeof(qb::io::async::cancellable_operation<int>),
+    sizeof(qb::io::async::detail::write_pass<udp_client_stub, write_request_stub>),
+    sizeof(qb::protocol::netstring<protocol_io_stub>),
+    sizeof(quic_void_client_stub),
+    sizeof(quic_void_connector_stub),
 #if !QB_COMPAT_HAS_STD_EXPECTED
     // qb's own std::expected, where the standard library has none (an alias of std::expected otherwise)
     sizeof(qb::expected<int, int>),
@@ -228,9 +314,11 @@ inline constexpr std::size_t laid_out[] = {
 
 } // namespace qb_abi_reach
 
-// Every class template specialization above with virtual members, instantiated whole: a compiler may instantiate a
-// virtual member with its class -- clang 19 does, 22 does not --, so a stub that cannot serve such a member's body fails
-// here, under every compiler, and not on one CI row (a protocol laid out over io_stub, Huly QB-1284 pass 9).
+// Every specialization keyed by a stub of this header that has a virtual function, instantiated whole -- the census
+// names one that is not: a compiler may instantiate a virtual member with its class (clang 19 does, 22 does not), so a
+// stub that cannot serve such a member's body fails here, under every compiler, and not on one CI row (a protocol laid
+// out over io_stub, Huly QB-1284 pass 9). The bases and the members' own (a protocol's AProtocol<>, a session's
+// RegisteredKernelEvent<>) are such specializations too.
 template class qb::protocol::base::byte_terminated<qb_abi_reach::protocol_io_stub, '\n'>;
 template class qb::protocol::base::size_as_header<qb_abi_reach::protocol_io_stub>;
 template class qb::protocol::base::bytes_terminated<qb_abi_reach::protocol_io_stub, qb_abi_reach::crlf_stub>;
@@ -249,5 +337,91 @@ template class qb::PubSub<qb_abi_reach::event_stub>;
 template class qb::test::TestProbe<qb_abi_reach::event_stub>;
 template struct qb::test::detail::ScenarioRunnerOf<qb_abi_reach::scenario_stub>;
 template class qb::test::detail::ScenarioDriver<qb_abi_reach::scenario_stub>;
+template class qb::protocol::netstring<qb_abi_reach::protocol_io_stub>;
+template class qb::protocol::base::byte_terminated<qb_abi_reach::protocol_io_stub, '\0'>;
+template class qb::protocol::base::byte_terminated<qb_abi_reach::tcp_session_stub, '\n'>;
+template class qb::protocol::base::byte_terminated<qb_abi_reach::tcp_client_stub, '\n'>;
+template class qb::protocol::text::basic_text<qb_abi_reach::tcp_session_stub, std::string, '\n'>;
+template class qb::protocol::text::basic_text<qb_abi_reach::tcp_client_stub, std::string, '\n'>;
+template class qb::io::async::AProtocol<qb_abi_reach::protocol_io_stub>;
+template class qb::io::async::AProtocol<qb_abi_reach::handshake_io_stub>;
+template class qb::io::async::AProtocol<qb_abi_reach::tcp_session_stub>;
+template class qb::io::async::AProtocol<qb_abi_reach::tcp_client_stub>;
+template class qb::io::async::AProtocol<qb::io::async::tcp::acceptor<
+    qb::io::async::tcp::server<qb_abi_reach::tcp_server_stub, qb_abi_reach::tcp_session_stub, qb::io::transport::accept>,
+    qb::io::transport::accept>>;
+template class qb::io::protocol::accept<
+    qb::io::async::tcp::acceptor<
+        qb::io::async::tcp::server<qb_abi_reach::tcp_server_stub, qb_abi_reach::tcp_session_stub, qb::io::transport::accept>,
+        qb::io::transport::accept>,
+    qb::io::tcp::socket>;
+template class qb::io::async::listener::RegisteredKernelEvent<qb::io::async::event::io, qb::io::async::io<qb_abi_reach::tcp_session_stub>>;
+template class qb::io::async::listener::RegisteredKernelEvent<
+    qb::io::async::event::timer, qb::io::async::with_timeout<qb::io::async::io<qb_abi_reach::tcp_session_stub>::linger_timer>>;
+template class qb::io::async::detail::write_pass<qb_abi_reach::udp_client_stub, qb_abi_reach::write_request_stub>;
+template class qb::io::async::listener::RegisteredKernelEvent<
+    qb::io::async::event::timer,
+    qb::io::async::with_timeout<qb::io::async::detail::write_pass<qb_abi_reach::udp_client_stub, qb_abi_reach::write_request_stub>>>;
+template class qb::io::async::quic::server<qb_abi_reach::quic_server_stub, qb_abi_reach::quic_session_stub>;
+template class qb::io::async::quic::connector<qb_abi_reach::quic_connector_stub, qb_abi_reach::quic_void_client_stub>;
+template class qb::io::async::quic::connector<qb_abi_reach::quic_void_connector_stub, void>;
+template class qb::ServiceActor<qb::PubSub<qb_abi_reach::event_stub>>;
+template class qb::router::memh<qb::Event>::Disposer<qb_abi_reach::event_stub>;
+template class qb::router::memh<qb::Event>::EventResolver<qb_abi_reach::event_stub>;
+
+// The member classes and member templates no sizeof above reaches, each through an explicit instantiation of the
+// member itself: it instantiates that class's definition alone, a private one too (an explicit instantiation is not
+// access-checked).
+template struct qb::batcher<int>::state;
+template struct qb::io::async::cancellable_operation<int>::shared_state;
+template struct qb::io::async::cancellable_operation<int>::awaiter;
+template struct qb::io::async::channel<int>::send_waiter_entry;
+template struct qb::io::async::channel<int>::send_awaiter;
+template struct qb::io::async::channel<int>::recv_awaiter;
+template class qb::io::async::channel_range<int>::iterator;
+template struct qb::io::async::channel_select_vector_awaiter<int>::slot;
+template struct qb::io::async::when_all_awaiter<qb::io::async::task<int>>::state_t;
+template struct qb::io::async::when_any_awaiter<qb::io::async::task<int>>::state_t;
+template struct qb::io::async::when_any_vector_awaiter<int>::state_t;
+template struct qb::io::async::timeout_awaiter<int>::state_t;
+template struct qb::io::async::generator<int>::promise_type;
+template class qb::io::async::generator<int>::iterator;
+template struct qb::io::async::async_generator<int>::promise_type;
+template struct qb::io::async::async_generator<int>::next_awaiter;
+template struct qb::io::async::shared_task<int>::state;
+template struct qb::io::async::shared_task<int>::awaiter;
+template struct qb::io::async::async_stream<int>::permit_in_flight;
+template struct qb::io::async::async_stream<int>::producer_lease;
+template struct qb::io::async::detail::datagram_builder<qb::io::async::io<qb_abi_reach::udp_client_stub>,
+                                                        qb_abi_reach::udp_client_stub>::began_at;
+template struct qb::io::async::detail::datagram_builder<qb::io::async::io<qb_abi_reach::udp_client_stub>,
+                                                        qb_abi_reach::udp_client_stub>::passes_t;
+template struct qb::io::async::detail::datagram_builder<qb::io::async::io<qb_abi_reach::udp_client_stub>,
+                                                        qb_abi_reach::udp_client_stub>::until_put;
+template struct qb::io::async::Timeout<qb_abi_reach::callable_stub>::FreeList;
+template struct qb::io::async::quic::io_handler<qb_abi_reach::quic_server_stub, qb_abi_reach::quic_session_stub>::eos_frame;
+template struct qb::io::async::quic::io_handler<qb_abi_reach::quic_server_stub, qb_abi_reach::quic_session_stub>::feed_frame;
+template struct qb::io::async::quic::io_handler<qb_abi_reach::quic_server_stub, qb_abi_reach::quic_session_stub>::taken_out;
+template struct qb::io::async::quic::io_handler<qb_abi_reach::quic_server_stub, qb_abi_reach::quic_session_stub>::finish_frame;
+template struct qb::io::async::quic::io_handler<qb_abi_reach::quic_server_stub, qb_abi_reach::quic_session_stub>::stream_halves;
+template struct qb::io::async::quic::io_handler<qb_abi_reach::quic_server_stub, qb_abi_reach::quic_session_stub>::feeding_scope;
+template struct qb::io::async::quic::io_handler<qb_abi_reach::quic_server_stub, qb_abi_reach::quic_session_stub>::finishing_scope;
+template struct qb::io::async::tcp::connect_awaiter<qb::io::tcp::socket>::state_t;
+template struct qb::io::async::tcp::connect_with_socket_awaiter<qb::io::tcp::socket>::state_t;
+template struct qb::io::async::tcp::starttls_connect_awaiter<qb::io::tcp::socket, qb::io::async::tcp::no_negotiation>::state_t;
+template struct qb::allocator::segmented_pipe<int>::fence;
+template class qb::router::mesh<qb_abi_reach::router_event_stub, qb_abi_reach::router_handler_stub>::IEventResolver;
+template class qb::router::mesh<qb_abi_reach::router_event_stub,
+                                qb_abi_reach::router_handler_stub>::EventResolver<qb_abi_reach::router_event_stub>;
+template class qb::router::memh<qb_abi_reach::router_event_stub, true, qb_abi_reach::router_handler_stub>::IEventResolver;
+template class qb::router::memh<qb_abi_reach::router_event_stub, true,
+                                qb_abi_reach::router_handler_stub>::EventResolver<qb_abi_reach::router_event_stub>;
+template struct qb::lockfree::mpsc::ringbuffer<int, 4, 2>::Producer;
+template struct qb::lockfree::mpsc_unbounded_queue<int>::Node;
+template class qb::VirtualCore::DefaultEventResolver<qb::KillEvent>;
+template class qb::VirtualCore::WatchControlResolver<qb::detail::WatchRequest>;
+template class qb::io::async::detail::protocol_list::pass<&qb::io::async::io<qb_abi_reach::io_stub>::_protocol_list,
+                                                          &qb::io::async::io<qb_abi_reach::io_stub>::_on_message,
+                                                          qb::io::async::io<qb_abi_reach::io_stub>>;
 
 #endif // QB_TEST_ABI_LAYOUT_INSTANTIATIONS_H_
