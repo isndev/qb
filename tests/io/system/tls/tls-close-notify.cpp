@@ -4563,6 +4563,7 @@ TEST_F(TlsCloseNotify, AReadOfASessionOpenSslEndedIsToldAnErrorNeverACleanEnd) {
         std::this_thread::sleep_for(1ms);
     ASSERT_EQ(ret, -1) << "the case proves nothing: the record was not refused";
     ASSERT_EQ(&client.tls_failure().category(), &qb::io::ssl::openssl_category()) << recorded(client);
+    const std::error_code cause = client.tls_failure();
     qb::io::socket::set_last_errno(0); // what an earlier call of the thread may leave
     ret             = client.read(&octet, 1);
     const int error = qb::io::socket::get_last_errno();
@@ -4571,6 +4572,9 @@ TEST_F(TlsCloseNotify, AReadOfASessionOpenSslEndedIsToldAnErrorNeverACleanEnd) {
     EXPECT_EQ(ret, -1);
     EXPECT_NE(error, 0) << "read as a clean end";
     EXPECT_FALSE(qb::io::socket::not_recv_error(error)) << "read as a try again: " << spelled(error);
+    // The first failure is the cause: the read made again does not replace it (review X-SEAMS-L, d5 -- OpenSSL 3 answers
+    // it SSL_ERROR_SYSCALL with nothing queued, `unspecified_system_error`; OpenSSL 4 keeps it).
+    EXPECT_EQ(client.tls_failure(), cause) << "the second read replaced the cause: " << recorded(client);
     client.close();
 }
 

@@ -1039,8 +1039,8 @@ public:
      *        after it, the stream cut without the peer's `close_notify` (`qb::io::ssl::error::stream_truncated`), or a
      *        call OpenSSL suspended for a callback qb does not resume. Empty for a clean end and for a socket error,
      *        which the socket's own error tells.
-     * @details Recorded by the call that met it -- `read()`, `write()`, a handshake step --, which then leaves the
-     *          thread's last socket error at `qb::io::ssl::failure_marker`, never 0 nor a would-block: an io object tells
+     * @details Recorded by the first call that met it -- `read()`, `write()`, a handshake step; one made again keeps it --,
+     *          which leaves the thread's last socket error at `qb::io::ssl::failure_marker`, never 0 nor a would-block: an io object tells
      *          it in `event::disconnected` where it tells a call's own error, and the async connector hands it over in
      *          the never-open socket of a failed connect. The value is OpenSSL's packed error code in
      *          `qb::io::ssl::openssl_category()`, a `qb::io::ssl::error`, or a system error OpenSSL queued with none set.
