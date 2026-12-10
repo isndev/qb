@@ -93,6 +93,10 @@ qb_add_test(MODULE qb-core TIER unit NAME metrics-text SOURCES metrics/metrics-t
 # TestKit's watchdog: wait_for's contract (a predicate true on entry, a non-positive timeout, a timeout, a notify) and a
 # duration::max() timeout that waits rather than overflowing into an immediate timeout.
 qb_add_test(MODULE qb-core TIER unit NAME monotonic-wait SOURCES core/monotonic-wait.cpp DEPENDS ${PROJECT_NAME})
+# actor-header-closure holds what <qb/core/Actor.h> pulls: no <qb/io/config.h> and no system socket header, so no
+# <windows.h> and its macros (far, near, min, max...) in a user's translation unit (Huly QB-1284; root run 48443537651).
+qb_add_test(MODULE qb-core TIER unit NAME actor-header-closure SOURCES core/actor-header-closure.cpp DEPENDS ${PROJECT_NAME})
+
 # abi-layout-modes (Huly QB-1284): no build-mode macro (NDEBUG, _DEBUG, DEBUG) changes the layout of a record of qb's
 # headers -- one TU of every header of src/qb, the five umbrellas first, compiled in five modes with clang's dump of the
 # record layouts (canonical types, the enumerations probed) and compared record by record
