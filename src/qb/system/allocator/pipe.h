@@ -359,11 +359,11 @@ public:
      *
      * @param size Number of elements to allocate
      * @return Pointer to the beginning of the allocated space
-     * @details The room-after-the-last-element case is all that is inline; compacting and growing are
-     *          `allocate_back_slow()`, out of line and cold. Whole, the function's size decided whether a
-     *          caller inlined it: g++ 13 stopped inlining one of the two appends of `*this << a << b` once
-     *          the protocol's `onMessage()` lost its `noexcept` -- one call more per echoed message (Huly
-     *          QB-1283). The fast path alone inlines at every caller.
+     * @details Only the room-after-the-last-element case is inline; compacting and growing are `allocate_back_slow()`,
+     *          out of line and cold: whole, its size decided whether a caller inlined it (g++ 13: one call more per
+     *          echoed message once `onMessage()` lost `noexcept`; Huly QB-1283). Counted, g++ 14: inlined at both
+     *          appends of the echo's `*this << a << b`, not in the JSON writer (ten out-of-line calls an iteration);
+     *          framing: a heap-held pipe 168.0 -> 161.5 instructions against 3.3.0, a stack-local one 154.0 -> 161.0.
      */
     inline auto *
     allocate_back(std::size_t const size) {

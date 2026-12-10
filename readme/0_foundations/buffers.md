@@ -45,7 +45,7 @@ A fourth member, `_flag_front`, records *which end* the last allocation came fro
 
 ## What `allocate_back` actually does
 
-This is the function everything else reads off, and it has three branches. The first is all that is inline: the other two are `allocate_back_slow()`, out of line and cold, so that the fast path inlines at every caller -- whole, its size decided whether a caller inlined it (Huly QB-1283).
+This is the function everything else reads off, and it has three branches. The first is all that is inline: the other two are `allocate_back_slow()`, out of line and cold, to keep the inline part small -- whole, its size decided whether a caller inlined it (Huly QB-1283). Counted with g++ 14 (callgrind instruction counts, not times): the fast path inlines at both appends of the echo protocol's `*this << a << b`, not in the JSON writer, which calls `base_pipe<char>::allocate_back` out of line ten times an iteration; in the framing benchmark's case a pipe in an object on the heap -- a session's shape -- executes 6.5 instructions fewer than 3.3.0 (168.0 -> 161.5), and a pipe local to a function that it never leaves 7 more (154.0 -> 161.0).
 
 ```mermaid
 flowchart TD
