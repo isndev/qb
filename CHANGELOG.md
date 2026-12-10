@@ -357,7 +357,8 @@ policy.
   words, a bit-field, several declarators, template arguments that hold parentheses, a nested name, a pointer to
   function, an attribute, and a declaration written over two lines. The script now follows a header's braces and its
   conditionals -- each branch read from the scope its `#if` began in --, and at class scope it refuses, under `NDEBUG`,
-  `_DEBUG` or `DEBUG`, every declaration that is not a member function, a static member, a `using` or a `typedef`, a
+  `_DEBUG` or `DEBUG` (and the optimizer's `__OPTIMIZE__` and `__NO_INLINE__`, since its eighth pass: below), every
+  declaration that is not a member function, a static member, a `using` or a `typedef`, a
   friend, a `static_assert`, a template or a nested type: the data members, each of those forms among them. It refuses
   there too a virtual function (`virtual`, `override`, `final`), a line of a class head -- a base class --, and the
   alignments it did not name: `__attribute__((aligned))`, `[[gnu::aligned]]`, their `packed`, and the alignment macros
@@ -570,7 +571,8 @@ policy.
   in a row (`make(int n)`, `make(Peer p)`) or a function's qualifier but `final` behind the group, and is "braces not
   followed" otherwise, a class head with an EMPTY call behind its name included. A function so written (`struct
   DEP_ATTR(1) Foo make() {`, `make(Peer *p)`) is refused with it, listed, and read as the function it is where `//
-  abi-lint: allow <reason>` stands on its head's line. The X-macro test read the whole of each line an enumeration
+  abi-lint: allow <reason>` stands on its head's line (the next pass stops deciding: every such head is a class's, and
+  the annotation exempts its own line alone -- below). The X-macro test read the whole of each line an enumeration
   touches: an enumeration beside a logging macro on its line (`enum class st : std::uint8_t { a, b }; QB_TRACE("f");`)
   was refused; it reads the enumeration's own text. Apple clang's `#pragma options align=packed` and `#pragma
   align=packed` under the conditional passed -- a record of 5 bytes without NDEBUG and 8 with it (compiled with Apple
@@ -590,27 +592,72 @@ policy.
   and with the sixth pass's): a name is looked for among the macros by the words of a text, and each of the three
   reads in under a second; the forty-six growth shapes of the round, this pass's thirteen among them, grow as the
   repeats do, each in under 3 s.
+  A sixth independent review then found the decorated head read the wrong way round still, the hole moved and not
+  closed, and the reading stops deciding. A class head that holds a class key and is not surely a class's -- a
+  decoration with no call before its name, as qb spells its own (`class QB_API socket dep_final(2) : base {`, at no
+  commit of the round refused), a group that begins as no parameter does (`dep_aligned((int) n)`,
+  `dep_aligned(sizeof(long) * k)`), anything behind the group (`dep_final(2) dep_abi(3)`, `dep_final(2) DEP_HOT`), or
+  `// abi-lint: allow <reason>` on its line, which read a whole class body as a function's and said nothing of it at
+  any later run -- left a member under the conditional passing: 4 bytes with NDEBUG, 8 without (compiled with Apple
+  clang 21); of the review's 31 920 class heads the seventh pass's script accepted 29 268. Every head that holds a
+  class key and that the reading does not place for sure is now read as a class's, its body with the class rules, and
+  no evidence of a function is weighed: the 31 920 are refused. Only what no class head holds says it is none
+  (`operator` or a trailing return type's `->` before the key, an `=` behind it). The price is
+  on the visible side, measured first: a function that returns an elaborated type has its body read as a class's, a
+  statement under a build-mode conditional in it, or a derived macro, refused and answered by
+  `// abi-lint: allow <reason>` on that line -- 13 such functions in qb's sources and tests, the three modules and the
+  examples, no line refused; 90 in the review's third-party corpus and 28 lines refused, all in upb (its `UPB_ASSERT`
+  and `UPB_ASSUME`, in inline functions that return a `struct upb_*` pointer). The annotation exempts the findings of
+  the line it stands on and nothing else; a bare marker is an error on any line; every run lists each annotation and
+  whether it exempted a finding, and counts them in its last line; and the closing lines tell a refused line (annotate
+  it) from braces not followed (no `allow` answers it). A line is the compiler's: a header is split at a line feed
+  alone, after `\r\n` and `\r` -- `#ifndef<FF>NDEBUG` was read as `#ifndef` with no name, and a comment's tail behind
+  U+2028 as `#endif` (4 / 8 bytes each). A `#pragma` continued by a backslash is read whole (`#pragma \` / `pack(push,
+  1)`: 8 / 5 bytes). Every line inside an enumeration's braces is its body's -- a value under the conditional inside
+  the value's own braces (`a = int{` / the conditional / `},`), an X-macro in the `#else` of a platform conditional were
+  unread --, and an annotation on an enumeration's keyword's line exempts the enumerators under its conditional, never
+  one under another. A derived macro written last in a class's body with no `;` behind it (`QB_DBG_FIELD` then `};`)
+  was dropped at every commit of the round, for a sure class too: it is read as the `;` would have it. `__OPTIMIZE__`
+  and `__NO_INLINE__`, which GCC and Clang define from the -O level a consumer's CMAKE_BUILD_TYPE gives, are build-mode
+  macros (`#ifndef __OPTIMIZE__` / a member: 8 bytes at -O0, 4 at -O2); qb's headers, the modules' and the examples'
+  hold none under them. `__OPTIMIZE_SIZE__` is listed, not read: libev's fallback in qb's ev.h derives EV_FEATURES from
+  it under `#ifndef EV_FEATURES`, which the generated ev_config.h always defines first, and read as one it refuses 68
+  lines of qb's src that no build compiles so. The control copies the tree's content, a symbolic link followed (it
+  wrote its first plant into a tree given through a link), and its last line says its own time -- under fifteen minutes
+  on the round's host, at least a tenth less than the same bytes take without the rewrites for speed. And time: this
+  pass's eight growth shapes grow as the repeats do, but the two of an enumeration across n conditionals, as the
+  square (as at e4ab6114: the head's listed shape); the script reads qb's src in about three quarters of the time the
+  same reading took -- a run of blanks fed to the reader as one, the text between comments and literals copied whole,
+  every brace of the trees and of the corpus read as before --, and the control's time with it.
   What is still read wrongly is, each way, in the script's head, with a form of the control for each sentence of it:
   misses where a macro from outside the scanned roots spells a declarator, a type or a specifier and the text reads as
   a function's declaration (`Event (DEP_UNUSED *next);`, `Flags DEP_FIELD(mask);`, `int *DEP_NONNULL (p);`, `void
   check() const DEP_OVERRIDE;`), the other misses the head names (`qb::debug` without its namespace, in a member's
   type, an alias or an enumeration's underlying type, a build-mode macro in an expression, a macro defined outside the
   roots, a directive spelled with a digraph, an alignment attribute over several lines, braces a macro supplies, an
-  excluded file, a base, an underlying type or an enumerator in a branch other than the conditional's first, a bound
-  in digraphs, a class head with NO decoration and a call behind its name that reads as a parameter list (`struct Box
-  dep_final(int) {`), an `#include` in an enumeration's body of a header that holds the conditional, a pack pragma's
-  call behind other tokens of a macro's replacement), and functions refused, one annotated line each (`DEP_NODISCARD
-  Result RESET();`, `void f() dep_cold;`, `void visit(Foo (x[4]));`, `QB_HANDLE_T open(Peer[4]);`, `struct DEP_ATTR(1)
-  Foo make(Peer *p) {`, `struct DEP_ATTR(1) Foo make() {`, `#define QB_SEND(x) send(pack(x))` expanded under the
-  conditional), as a type defined in a function's body and an enumerator that shifts no value are. The control plants
+  excluded file, a base or an underlying type in a branch other than the conditional's first, a bound in digraphs, a
+  class or an enumeration defined inside a macro's arguments, an `#include` in an enumeration's body of a header that
+  holds the conditional, a pragma's call behind other tokens of a macro's replacement, `__OPTIMIZE_SIZE__`, a width a
+  constant derived from a build-mode macro selects -- the compiled layout check's, and nothing's in a class template
+  no header instantiates), and functions refused, one annotated line each (`DEP_NODISCARD Result RESET();`, `void f()
+  dep_cold;`, `void visit(Foo (x[4]));`, `QB_HANDLE_T open(Peer[4]);`, a statement under the conditional in a function
+  that returns an elaborated type -- or an `enum E` where the head reads as an enumeration's --, a name under the
+  conditional in the braces that initialize a variable of an elaborated type, `#define QB_SEND(x) send(pack(x))`
+  expanded under the conditional), as a type defined in a function's body and an enumerator that shifts no value
+  are. What left those lists with the eighth
+  pass: a class head with no decoration and a call behind its name (read as a class's), the functions behind a
+  decoration that were not followed (read as functions where no line of their body is governed), and an enumerator in
+  a later branch of a conditional (every line of the body is read). The control plants
   each shape this entry names beside the form it must still accept, and a form for each sentence of the script head's
   lists of what it misses and refuses (its costs in time are the growth shapes', not the control's), with `_DEBUG` and
-  `DEBUG` among the conditions: on this script 338 forms are refused and 224 accepted, none missed. Of the 172 single
-  replacements in the script that the passes of this round and its first review wrote, and that still apply, 154 turn
-  a form of it to MISSED, ten are held by the time of the growth shapes and one by a check of the template pass's own;
-  seven change the reading of no declaration found among 152 870 (the forms and the fuzz's rows) nor in six trees.
-  Applied alone to the tree as patches, with the CMake files' own (189), each is held by the suite it names. Each of
-  the fourteen the second review wrote turns a form to MISSED.
+  `DEBUG` among the conditions: on this script 381 forms are refused and 233 accepted, none missed. Of the 202 single
+  replacements in the script that the passes of this round and its first review wrote, 24 undid code that is no more;
+  of the 178 that apply, 159 turn a form of it to MISSED, ten are held by the time of the growth shapes and one by a
+  check of the template pass's own; seven change the reading of no declaration found among the forms and the fuzz's
+  rows (over 150 000) nor in six trees, and one -- the class head's sure test, which the eighth pass's class reading
+  now doubles -- only where a declaration ends, no finding with it. Applied alone to the tree as patches, with the
+  CMake files' own (194), each is held by the suite it names. Each of the fourteen the second review wrote turns a
+  form to MISSED.
   qb's headers, and the three modules', are clean under it, each followed brace by brace.
 
 - **`qb_add_build_contract()` (`cmake/qbBuildContract.cmake`): a compile-time refusal held by a ctest entry (Huly
