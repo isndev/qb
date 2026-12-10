@@ -1214,9 +1214,14 @@ policy.
   killed tells no `event::eos` for a queue that held nothing -- an idle object, a read that delivered a message its
   handler answered with nothing, a lingering session (a second `eos`, 466d3d55's too, the session then never released),
   a write-only object with nothing queued -- and the kill's end follows (review X-SEAMS-I, d4): one test of the error
-  bit where `async::io<>` calls its write half and where `async::output<>` writes, before a write system call (measured,
-  clang `-O2` arm64: one instruction on `io<>`'s path to its write half, two on `output<>`'s; `async::input<>` writes
-  nothing). A write call with an empty queue outside a kill tells `eos`, as 3.3.0 did. On Windows, a read of a datagram
+  bit where `async::io<>` calls its write half and where `async::output<>` writes, before a write system call, the test
+  of the kill itself out of line and cold (`detail::killed_with_nothing_queued`). Measured with Apple clang at the
+  Release flags (`-O3`), against b798a338: on arm64 one `tbnz` on `io<>`'s path to its write half and one on
+  `output<>`'s; on x86-64, cross-compiled, one fused `testl`/`js` on each, and the event read into a register before it
+  is tested (one `movl`). The x86-64 layout is b798a338's: `io<>`'s read block falls through again -- the first form of
+  the test laid it out of line, entered by a taken jump -- and `output<>`'s prologue saves one register again, not two
+  (review X-SEAMS-J, d3: `[[likely]]` on the read, the test outlined). `async::input<>` writes nothing. GCC and MSVC not
+  measured. A write call with an empty queue outside a kill tells `eos`, as 3.3.0 did. On Windows, a read of a datagram
   socket not bound yet is a would-block, as POSIX answers it: Winsock's `recvfrom()` answers WSAEINVAL there ("the
   socket has not been bound", MSDN), and a client read before its first send -- a kill, a restart under a pending
   `disconnect()` -- ended with 10022 (the Windows gate, run 48457700145; the fix by reading). WSAEINVAL's other causes

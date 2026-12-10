@@ -2346,6 +2346,15 @@ killed_by_its_loop(int const revents) noexcept {
     return revents != EV_UNDEF && (revents & EV_ERROR) != 0;
 }
 
+/// Whether a dispatch the loop killed has nothing queued to write -- `pending` the component's `pendingWrite()` --: its
+/// write half then writes nothing and tells no `eos` (review X-SEAMS-I, d4). Out of line and cold, called once the error
+/// bit is seen: kept inline, on x86-64 it laid `io<>`'s read block out of line and saved one more register in
+/// `output<>`'s prologue (review X-SEAMS-J, d3; clang, measured).
+[[nodiscard]] QB_NOINLINE QB_COLD inline bool
+killed_with_nothing_queued(int const revents, std::size_t const pending) noexcept {
+    return killed_by_its_loop(revents) && pending == 0;
+}
+
 /// The thread's last error, for an object whose watcher its loop killed and whose dispatch failed nothing else (a read
 /// or a write that failed reported its own error first): EBADF (WSAENOTSOCK on Windows) -- what asking the descriptor
 /// its type answers -- for one closed behind the object; for a descriptor still valid, one the backend could not watch
