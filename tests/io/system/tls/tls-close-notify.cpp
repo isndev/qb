@@ -4241,6 +4241,36 @@ TEST_F(TlsCloseNotify, AHandshakeThePeerEndsIsToldWhyNeverACleanEnd) {
     }
 }
 
+// Under SSL_OP_IGNORE_UNEXPECTED_EOF OpenSSL answers the peer's close_notify and its FIN alike; the socket's BIO tells
+// which (BIO_eof()), its 0 as surely as its 1 (review X-SEAMS-L, d6): a close_notify -- with or without the FIN after it
+// -- is named the peer's close_notify, a FIN alone its end of stream. A read BIO that is not a socket's -- a wrapping BIO
+// -- says neither surely: the message keeps both. The client's side; at a1b1e60c a close_notify read the hedge.
+TEST_F(TlsCloseNotify, AHandshakeEndUnderIgnoreUnexpectedEofIsNamedAsTheSocketsBioTellsIt) {
+    struct row {
+        HandshakeEnd how;
+        bool         wrapped;
+        char const  *message;
+    };
+    constexpr char const *close_notify  = "handshake not completed: the peer's close_notify";
+    constexpr char const *end_of_stream = "handshake not completed: the peer's end of stream (SSL_OP_IGNORE_UNEXPECTED_EOF)";
+    constexpr char const *either = "handshake not completed: the peer's close_notify or its end of stream (SSL_OP_IGNORE_UNEXPECTED_EOF)";
+    for (auto const &[how, wrapped, message] :
+         {row{HandshakeEnd::close_notify, false, close_notify}, row{HandshakeEnd::close_notify_fin, false, close_notify},
+          row{HandshakeEnd::fin, false, end_of_stream}, row{HandshakeEnd::close_notify, true, either}}) {
+        SCOPED_TRACE(std::string(name(how)) + (wrapped ? ", a wrapping read BIO" : ""));
+        qb::io::tcp::socket raw;
+        TlsClient           client;
+        ASSERT_NO_FATAL_FAILURE(begin_client_handshake(port, listener, client, raw, true));
+        if (wrapped)
+            inject_once::install(client.transport().ssl_handle(), false); // forwards every read: nothing planted
+        end_the_handshake(raw, how);
+        ASSERT_TRUE(pump_while_not([&] { return client.disconnected_events == 1u; }, 2000ms)) << "the client was never told";
+        EXPECT_EQ(client.code, qb::io::ssl::error::handshake_not_completed) << told(client);
+        EXPECT_EQ(client.message, message) << told(client);
+        raw.close();
+    }
+}
+
 // The same, on the server's side: a client of qb's TLS server ends the handshake -- its close_notify or a fatal alert
 // after its ClientHello; a reset, or a FIN before it (a health check that connects and leaves) --, and the session is
 // told why.
