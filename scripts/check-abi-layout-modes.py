@@ -243,7 +243,7 @@ above on planted headers -- each must refuse, with its words, and the sound case
 and a warning made an error among them, a header entered by two spellings of its path must be one place, an
 enumeration a function declares, one of a local class whose values a mode changes -- whichever scope the compiler
 prints its type with, `operator==`, `operator<` and `operator[]` among the functions, typedef-named ones too, through
-an anonymous namespace and a lambda's call operator -- and
+an anonymous namespace, a lambda's call operator and an unnamed structure -- and
 one of a local class named as a structure, a class or an alias of the global namespace, or by a structure or a class
 that declares a namesake enumeration, and one of a specialization a probe's spelling stands in for, must fail the run as
 not probed, saying the way out, one of an anonymous namespace and ones a typedef names `half` or `char8_t` must be
@@ -1847,7 +1847,14 @@ SELF_TEST_HEADERS = {
                                  "                tl_lo = 1\n#endif\n            } lam_kind_t;\n"
                                  "            lam_kind_t k;\n"
                                  "        };\n        static holder_l h{};\n        return int(h.k);\n    };\n"
-                                 "    return f();\n}\n}\n"),
+                                 "    return f();\n}\n"
+                                 "struct holder_unnamed {\n    struct {\n        typedef enum {\n#ifdef NDEBUG\n"
+                                 "            tu_lo = -1\n#else\n            tu_lo = 1\n#endif\n        } inner_t;\n"
+                                 "        inner_t k;\n    } s;\n};\n"
+                                 "inline int unnamed_in_function() {\n    struct local_u {\n        struct {\n"
+                                 "            typedef enum {\n#ifdef NDEBUG\n                tf_lo = -1\n#else\n"
+                                 "                tf_lo = 1\n#endif\n            } inner_f;\n            inner_f k;\n"
+                                 "        } s;\n    };\n    static local_u h{};\n    return int(h.s.k);\n}\n}\n"),
     "planted/op_local.h": ("namespace qb {\nstruct ord {\n    int v;\n    int operator[](int i) const {\n"
                            "        struct holder_i {\n            enum pick_i {\n#ifdef NDEBUG\n"
                            "                lo = -1\n#else\n                lo = 1\n#endif\n            } k;\n"
@@ -1998,10 +2005,11 @@ def self_test(compiler: str, flags_file: str | None, jobs: int) -> int:
              ("not probed: enum ", "holder_e::pick_e (held by struct holder_e)",
               "holder_i::pick_i (held by struct holder_i)", "holder_e::pick_t (held by struct holder_e)",
               "holder_l::pick_l (held by struct holder_l)")),
-            ("typedef-named enumerations are read through an anonymous namespace and a lambda's call operator", [
-                compiler, "--header", "planted/typedef_scopes.h", "--floor", "1"], 1,
+            ("typedef-named enumerations are read through an anonymous namespace, a lambda's call operator and an "
+             "unnamed structure", [compiler, "--header", "planted/typedef_scopes.h", "--floor", "1"], 1,
              ("enumeration qb::(anonymous namespace)::anon_kind_t -- " + ENUMERATION,
-              "lam_kind_t (held by struct holder_l)")),
+              "lam_kind_t (held by struct holder_l)", "inner_t -- " + ENUMERATION,
+              "inner_f (held by struct local_u)")),
             ("an enumeration a typedef names char8_t is probed (-fno-char8_t)", [
                 compiler, "--header", "planted/typedef_char8.h", "--floor", "1", "--", "-fno-char8_t"], 1,
              ("enumeration char8_t -- " + ENUMERATION, "held in: struct qb::holder_c8")),
