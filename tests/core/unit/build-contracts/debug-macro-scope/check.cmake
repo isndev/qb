@@ -428,7 +428,9 @@ else()
         list(JOIN _banned ";" _b)
         list(JOIN _kept ";" _k)
         file(WRITE "${_case}/stand-in.cmake" "set(_mode ${mode})\nset(_banned \"${_b}\")\nset(_kept \"${_k}\")\n" [==[
-# A compiler of the Microsoft kind, as the check runs it (its arguments after --), on every host.
+# A compiler of the Microsoft kind, as the check runs it (its arguments after --), on every host. `cmake -P` sets no
+# policy: under CMake 3.x IN_LIST would be no operator (CMP0057) without the project's floor.
+cmake_minimum_required(VERSION 3.24)
 math(EXPR _last "${CMAKE_ARGC} - 1")
 set(_args "")
 set(_after FALSE)
