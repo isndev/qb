@@ -272,7 +272,7 @@ Key behaviors verified in the header:
   nothing in qb; to tell a verification failure apart, read `SSL_get_verify_result()` or
   the OpenSSL error queue.
   <!-- src: qb/src/qb/io/system/sys__socket.h:1639-1643 (SocketStatus enumerators) -->
-  <!-- src: qb/src/qb/io/tcp/ssl/socket.cpp:885-904 (connect return gate), :1022-1041 (n_connect), :772-813 (handCheck) -->
+  <!-- src: qb/src/qb/io/tcp/ssl/socket.cpp:885-908 (connect return gate), :1026-1045 (n_connect), :772-813 (handCheck) -->
 - **Handshake progress.** `handshake_status()` returns `1` when the TLS handshake is
   complete, `0` when OpenSSL needs more socket readiness (`WANT_READ`/`WANT_WRITE`, or since
   3.4 a socket error it keeps the handshake after, as `ENOBUFS`), and `-1` on a fatal error.
@@ -298,7 +298,7 @@ Key behaviors verified in the header:
   `tcp::socket::read`, which also reports peer close as `-1` but leaves the system error at zero — as this one does for the
   peer's `close_notify` since 3.4, whatever an earlier call left there: never a would-block. The header's `@return` block says
   so since 3.4; until then it said `0` for the peer's shutdown and a negative value for `WANT_READ`.
-  <!-- src: qb/src/qb/io/tcp/ssl/socket.cpp:1204-1217 (orderly shutdown returns -1), :1219-1220 (WANT_READ returns 0), :1272-1274 (a handshake step that waits for the peer returns 0), :1221-1222, :1276-1283 (a read that must write first: -1, a would-block, read_wants_write()) -->
+  <!-- src: qb/src/qb/io/tcp/ssl/socket.cpp:1208-1221 (orderly shutdown returns -1), :1223-1224 (WANT_READ returns 0), :1276-1278 (a handshake step that waits for the peer returns 0), :1225-1226, :1280-1287 (a read that must write first: -1, a would-block, read_wants_write()) -->
 - **A TLS failure is told, never a clean end (3.4).** A `read()`, a `write()` or a handshake step
   that fails on TLS's account records what failed it — `tls_failure()`, and its reason in
   `tls_failure_message()`, built when asked — and leaves the system error at
@@ -334,7 +334,7 @@ Key behaviors verified in the header:
   the protocol decides — RFC 9112 section 9.8 makes a close-delimited HTTP response complete only
   after a closure alert. An application that sets it on its context gets the clean end it asked
   for once the handshake has completed.
-  <!-- src: qb/src/qb/io/tcp/ssl/socket.cpp:1693-1726 (record_failure_), :1734-1747 (handshake_failed_: the error read before the close, set after), :808 (a handshake that did not complete), :1249-1270 (a TLS error of a read; the read's last arm), :1326-1348 (a write's TLS error, the peer's end, the write's last arm), :1749 (tls_failure), :1800 (tls_failure_message, built when asked); qb/src/qb/io/tcp/ssl/error.h:51-65 (error), :72 (failure_marker), :75 (stream_category), :79 (openssl_category); qb/src/qb/io/async/teardown.h:398-415 (failure_told), :431 (disconnected_of); qb/src/qb/io/tcp/ssl/socket.h:1050 (tls_failure); qb/src/qb/io/async/tcp/connector.h:257 (deliver_failed), :998 (connect_failure), :1144 (error) -->
+  <!-- src: qb/src/qb/io/tcp/ssl/socket.cpp:1697-1730 (record_failure_), :1738-1751 (handshake_failed_: the error read before the close, set after), :808 (a handshake that did not complete), :1253-1274 (a TLS error of a read; the read's last arm), :1330-1352 (a write's TLS error, the peer's end, the write's last arm), :1753 (tls_failure), :1804 (tls_failure_message, built when asked); qb/src/qb/io/tcp/ssl/error.h:51-65 (error), :72 (failure_marker), :75 (stream_category), :79 (openssl_category); qb/src/qb/io/async/teardown.h:398-415 (failure_told), :431 (disconnected_of); qb/src/qb/io/tcp/ssl/socket.h:1050 (tls_failure); qb/src/qb/io/async/tcp/connector.h:257 (deliver_failed), :998 (connect_failure), :1144 (error) -->
 - **Read drains less than requested.** Because OpenSSL can hold already-decrypted
   application data internally, generic streaming code should use `transport::stcp`, which
   counts it for the async bases to read (see [The stcp transport](#the-stcp-transport)).
@@ -401,7 +401,7 @@ Key behaviors verified in the header:
   what it has queued, not what you still meant to send: an application that abandons a message
   half-way — a body the end of the connection delimits — calls `transport().quiet_shutdown()`
   before its `disconnect()`.
-  <!-- src: qb/src/qb/io/tcp/ssl/socket.cpp:1119-1153 (end_session_), :1156-1160 (disconnect), :1163-1165 (close_notify), :1168-1170 (quiet_shutdown) -->
+  <!-- src: qb/src/qb/io/tcp/ssl/socket.cpp:1123-1157 (end_session_), :1160-1164 (disconnect), :1167-1169 (close_notify), :1172-1174 (quiet_shutdown) -->
 - **The peer's own `close_notify` is answered (3.4).** Each side sends its alert before it closes
   its sending direction, whoever was first (RFC 8446 6.1): a connection whose peer ended the TLS
   session with its `close_notify` gets this side's own before the close, once, never blocking — a
@@ -414,7 +414,7 @@ Key behaviors verified in the header:
   nothing more is written into that connection — no alert, no SIGPIPE. And the rule above
   holds: output this side still had queued is dropped, so the stream is cut and the answer is
   withheld.
-  <!-- src: qb/src/qb/io/tcp/ssl/socket.cpp:1223-1248 (a reset read) -->
+  <!-- src: qb/src/qb/io/tcp/ssl/socket.cpp:1227-1252 (a reset read) -->
 - **OpenSSL 4 ends the session on a socket error a receive or an application write meets (3.4).**
   OpenSSL documents `SSL_ERROR_SYSCALL` as fatal in both majors; OpenSSL 4 holds to it: from the
   failing call on, the session is in its error state and every read or write fails at once, with
@@ -428,13 +428,13 @@ Key behaviors verified in the header:
   (`WSAECONNABORTED` on Windows), an error nobody makes the call again after, so the io object
   ends the connection at once — its peer reads it cut, with no `close_notify`. A session saved
   from a connection a reset ended still resumes (measured).
-  <!-- src: qb/src/qb/io/tcp/ssl/socket.cpp:1223-1270 (a read), :1313-1325 (a write), :525-533 (the error) -->
+  <!-- src: qb/src/qb/io/tcp/ssl/socket.cpp:1227-1274 (a read), :1317-1329 (a write), :525-533 (the error) -->
 - **`mark_cut()`: a stream that goes on and must not end as whole.** For a socket that leaves its
   owner while output that owner had queued is dropped — `io_handler::extractSession()` calls it:
   the octets are missing from the middle of the stream, so whoever ends it sends no
   `close_notify`. Reads and writes go on; the mark travels with the socket and ends with the
   session.
-  <!-- src: qb/src/qb/io/tcp/ssl/socket.cpp:1173-1175 (mark_cut); qb/src/qb/io/async/io_handler.h:412-442 (take_transport_) -->
+  <!-- src: qb/src/qb/io/tcp/ssl/socket.cpp:1177-1179 (mark_cut); qb/src/qb/io/async/io_handler.h:412-442 (take_transport_) -->
 - **A saved session resumes after its connection was closed (3.4).** Every close tells OpenSSL that
   this side's end of the session is recorded (`SSL_SENT_SHUTDOWN`), with the alert or without it —
   and so does a socket destroyed, assigned or re-`init()`ed while still connected, which writes
@@ -445,7 +445,7 @@ Key behaviors verified in the header:
   error, not a TLS one: the session of a connection its peer reset resumes too. Unchanged, and
   OpenSSL's own rule: a session whose connection ended on a fatal TLS error does not resume — a
   peer's EOF with no `close_notify` is one for OpenSSL 3.
-  <!-- src: qb/src/qb/io/tcp/ssl/socket.cpp:1119-1153 (end_session_), :624-642 (release_ssl_) -->
+  <!-- src: qb/src/qb/io/tcp/ssl/socket.cpp:1123-1157 (end_session_), :624-642 (release_ssl_) -->
 - **A direct `disconnect()` is still a TCP shutdown in both directions.** With input left unread
   that is a reset on Windows, which destroys what the peer has received and not read yet — the
   alert with the rest (a TLS 1.3 server sends its session tickets after the handshake: a client
@@ -496,7 +496,7 @@ int rc = c.connect_v4("127.0.0.1", 64388);
 
 To keep an `init(SSL*)` handle unverified — the shape every SSL test in the suite uses for a self-signed fixture — call `set_insecure()` before connecting. To keep *your own* verification policy, build a `qb::io::ssl::Context` and pass that instead: the `Context` path is honoured as written.
 
-<!-- src: qb/src/qb/io/tcp/ssl/socket.cpp:1009 (apply_client_verification_ is unconditional), :751-770 (the branch is keyed on _ctx.native() == nullptr), :601-602 (SSL_VERIFY_PEER + hostname on the auto path), :1010 (connect state); qb/src/qb/io/tcp/ssl/socket.h:587-594 (init takes ownership of the SSL) -->
+<!-- src: qb/src/qb/io/tcp/ssl/socket.cpp:1013 (apply_client_verification_ is unconditional), :751-770 (the branch is keyed on _ctx.native() == nullptr), :601-602 (SSL_VERIFY_PEER + hostname on the auto path), :1014 (connect state); qb/src/qb/io/tcp/ssl/socket.h:587-594 (init takes ownership of the SSL) -->
 
 #### Pre-handshake configuration
 
@@ -519,7 +519,7 @@ handle and are silent no-ops without one, which is the trap on this table:
 
 `disable_session_resumption()` and `set_session()` are mutually exclusive when deferred; the last call wins.
 
-<!-- src: qb/src/qb/io/tcp/ssl/socket.cpp:1626-1632 (set_verify_callback needs a handle), :1634-1640 (set_verify_depth), :1614 (sni deferred), :1623 (alpn deferred), :1452-1453 (resumption deferred, drops the session), :1471 (ocsp deferred), :1583-1584 (session deferred), :1445 (the two SSL_OP flags); qb/src/qb/io/tcp/ssl/socket.h:1074 (disable_session_resumption), :1088 (request_ocsp_stapling), :1122 (set_session), :1145 (set_sni_hostname), :1157 (set_alpn_protocols), :1167 (set_verify_callback), :1175 (set_verify_depth), :1196 (set_insecure) -->
+<!-- src: qb/src/qb/io/tcp/ssl/socket.cpp:1630-1636 (set_verify_callback needs a handle), :1638-1644 (set_verify_depth), :1618 (sni deferred), :1627 (alpn deferred), :1456-1457 (resumption deferred, drops the session), :1475 (ocsp deferred), :1587-1588 (session deferred), :1449 (the two SSL_OP flags); qb/src/qb/io/tcp/ssl/socket.h:1074 (disable_session_resumption), :1088 (request_ocsp_stapling), :1122 (set_session), :1145 (set_sni_hostname), :1157 (set_alpn_protocols), :1167 (set_verify_callback), :1175 (set_verify_depth), :1196 (set_insecure) -->
 
 #### Introspection and sessions
 
@@ -529,7 +529,7 @@ After a successful handshake the socket exposes `get_negotiated_cipher_suite()`,
 connected flag and return nothing before that. `get_last_ssl_error_string()` does **not**:
 it needs only an `SSL` handle, which is what makes it the accessor to reach for after a
 *failed* handshake.
-<!-- src: qb/src/qb/io/tcp/ssl/socket.cpp:1366 (cipher suite gates on _connected), :1398, :1407, :1416, :1478, :1429-1431 (error string gates only on the handle) -->
+<!-- src: qb/src/qb/io/tcp/ssl/socket.cpp:1370 (cipher suite gates on _connected), :1402, :1411, :1420, :1482, :1433-1435 (error string gates only on the handle) -->
 
 `get_session()` returns a `qb::io::ssl::Session` for client-side resumption. The caller
 owns it and must release it with `qb::io::ssl::free_session()`. Setting a session does not
@@ -898,7 +898,7 @@ if (SocketStatus::Done != client.transport().connect_v4("api.example.com", 443))
 empty, and the Unix-domain entry points. Those are the connections where the chain is
 validated but the **name is not**, so set it explicitly before connecting — or pass the
 hostname to the overload that takes one.
-<!-- src: qb/src/qb/io/tcp/ssl/socket.cpp:1000-1001 (the cached SNI is overwritten with the connect hostname), :864-870 (connect_in), :821-839 (connect(endpoints, hostname)), :921-932 (connect(uri) supplies u.host()); qb/src/qb/io/tcp/ssl/socket.h:613 (the endpoint overload's empty default), :1145 (set_sni_hostname) -->
+<!-- src: qb/src/qb/io/tcp/ssl/socket.cpp:1004-1005 (the cached SNI is overwritten with the connect hostname), :864-870 (connect_in), :821-839 (connect(endpoints, hostname)), :925-936 (connect(uri) supplies u.host()); qb/src/qb/io/tcp/ssl/socket.h:613 (the endpoint overload's empty default), :1145 (set_sni_hostname) -->
 
 ## Generating a test certificate
 
@@ -948,7 +948,7 @@ that names its host only in its CN verifies its chain and is then refused for it
 - **Timed connect does not bound the handshake.** The timed `connect(ep, hostname, wtimeout)`
   overloads bound only the underlying TCP connect phase; the TLS handshake itself is not
   separately timed.
-  <!-- src: qb/src/qb/io/tcp/ssl/socket.h:618, :644 (timed connect overloads); qb/src/qb/io/tcp/ssl/socket.cpp:842-861 (the timed connect over the addresses), :886-904 (the handshake, untimed) -->
+  <!-- src: qb/src/qb/io/tcp/ssl/socket.h:618, :644 (timed connect overloads); qb/src/qb/io/tcp/ssl/socket.cpp:842-861 (the timed connect over the addresses), :886-908 (the handshake, untimed) -->
 - **`SSL_CTX` ownership splits by path.** A context from `create_*_context` is caller-owned
   and must be `SSL_CTX_free`d — unless it is passed to `listener::init()`, which then owns
   and frees it. A `Session` from `get_session()` is always caller-owned; release it with

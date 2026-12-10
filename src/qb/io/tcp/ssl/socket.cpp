@@ -894,8 +894,12 @@ socket::finish_client_connect_(int ret, int err, const std::string &hostname) no
         return ret;
     const int handshake = handCheck();
     if (handshake == 0 && _handshake_retry) {
-        // A socket error handCheck() kept for a step made again (Huly QB-1270): a blocking connect fails, as before 3.4.
-        const int kept = qb::io::socket::get_last_errno(); // over the close: a shutdown() that succeeds clears it on Windows
+        // A socket error handCheck() kept for a step made again (Huly QB-1270): a blocking connect fails, as before 3.4,
+        // with handCheck()'s error kept over the close -- a shutdown() that succeeds clears the last error on Windows. Held
+        // by reading: here setup_client_ssl() frees any BIO and attach_socket() makes the socket's, the first step at once,
+        // so no test's BIO stands before it but through OpenSSL's info callback; and on POSIX the close leaves the error
+        // as it found it, so no POSIX row could tell these two lines from their absence.
+        const int kept = qb::io::socket::get_last_errno();
         disconnect();
         qb::io::socket::set_last_errno(kept);
         return -1;
