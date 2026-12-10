@@ -8149,8 +8149,8 @@ TEST(UdpDatagramOwnErrors, ADescriptorClosedBehindAReadOnlyObjectReportsEbadf) {
         ASSERT_TRUE(reader.transport().init(AF_INET));
         ASSERT_EQ(reader.transport().bind(qb::io::endpoint().as_in("127.0.0.1", 0)), 0) << "errno " << errno;
         reader.start();
-        ASSERT_EQ(::close(reader.transport().native_handle()), 0) << "errno " << errno; // closed behind the object
-        reader.killed_as_fd_kill_does();                                                // what select's and poll's fd_ebadf() do then
+        ASSERT_EQ(QB_CLOSESOCKET(reader.transport().native_handle()), 0) << "error " << qb::io::socket::get_last_errno();
+        reader.killed_as_fd_kill_does(); // closed behind the object: what select's and poll's fd_ebadf() do then
         EXPECT_TRUE(pump_until([&] { return reader.disconnected_events > 0; }, 1000ms));
         EXPECT_EQ(reader.disconnected_events, 1u);
 #ifdef _WIN32
