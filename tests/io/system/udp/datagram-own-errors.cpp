@@ -535,6 +535,8 @@ public:
     std::size_t disconnected_events = 0;
     std::size_t writes              = 0;
     std::size_t eos_events          = 0;
+    bool        end_at_eos          = false; ///< `on(event::eos)` ends the object itself
+    int         told_reason         = -99;
 
     int
     write() noexcept {
@@ -575,10 +577,13 @@ public:
     void
     on(qb::io::async::event::eos &&) {
         ++eos_events;
+        if (end_at_eos)
+            this->disconnect();
     }
     void
-    on(qb::io::async::event::disconnected &&) {
+    on(qb::io::async::event::disconnected &&e) {
         ++disconnected_events;
+        told_reason = e.reason;
     }
 };
 
@@ -8140,6 +8145,33 @@ TEST(UdpDatagramOwnErrors, AnErrorTheLoopReportsEndsAWriteOnlyObject) {
     qb::io::async::listener::current.clear();
 }
 
+// A write-only object whose loop killed its watcher in the dispatch whose write delivers its last datagram, and whose
+// `on(event::eos)` then ends it itself (`disconnect()`): the socket the kill refused is closed, whoever ended the object,
+// and the kill's error is told beside the handler's reason (review X-SEAMS-G, m1: it kept that socket, told its reason
+// alone -- red with the eighth pass's lines restored, mutant M-p9-1f).
+TEST(UdpDatagramOwnErrors, AKillUnderAWriteOnlyObjectThatEndsItselfAtItsLastWriteClosesItsSocket) {
+    qb::io::async::init();
+    {
+        qb::io::transport::udp peer;
+        ASSERT_NO_FATAL_FAILURE(open_receiver(peer));
+        OutputOnly writer;
+        writer.end_at_eos = true;
+        ASSERT_TRUE(writer.transport().init(AF_INET));
+        writer.setDestination(loopback_of(peer));
+        writer.start();
+        writer << std::string_view("a");
+        writer.killed_as_fd_kill_does();
+        EXPECT_TRUE(pump_until([&] { return writer.disconnected_events > 0; }, 1000ms))
+            << "the write-only object never ended, queued " << writer.pendingWrite();
+        EXPECT_EQ(writer.eos_events, 1u) << "the write never delivered its datagram: the case tests nothing";
+        EXPECT_EQ(writer.disconnected_events, 1u);
+        EXPECT_EQ(writer.told_reason, 1) << "the handler's own reason was not the one told";
+        EXPECT_EQ(writer.system_error(), kKilledWatcherError);
+        EXPECT_EQ(writer.transport().native_handle(), qb::io::invalid_socket) << "the socket its loop killed the watcher of was kept";
+    }
+    qb::io::async::listener::current.clear();
+}
+
 // A descriptor closed behind a read-only object reports its own error, EBADF, as 3.3.0 did -- the kill is tested after
 // the read, whose error wins (review X-SEAMS-E, m3: tested before it, the object ended with ENOMEM, "out of memory").
 TEST(UdpDatagramOwnErrors, ADescriptorClosedBehindAReadOnlyObjectReportsEbadf) {
@@ -8308,6 +8340,8 @@ public:
     std::size_t received            = 0;
     std::size_t disconnected_events = 0;
     bool        refused_under_pass  = false;
+    bool        and_disconnect      = false; ///< the handler also ends the object itself, in that dispatch
+    int         told_reason         = -99;
 
     ReaderKilledUnderItsReadPass() {
         this->template switch_protocol<Protocol>(*this);
@@ -8323,10 +8357,13 @@ public:
         for (int i = 0; i < 4 && this->_async_event.is_pending(); ++i)
             (void) qb::io::async::run(EVRUN_NOWAIT);
         refused_under_pass = !this->_async_event.is_pending();
+        if (and_disconnect)
+            this->disconnect();
     }
     void
-    on(qb::io::async::event::disconnected &&) {
+    on(qb::io::async::event::disconnected &&e) {
         ++disconnected_events;
+        told_reason = e.reason;
     }
 };
 
@@ -8350,6 +8387,32 @@ TEST(UdpDatagramOwnErrors, AnErrorTheLoopReportsUnderAReadOnlyObjectsReadPassEnd
         EXPECT_EQ(reader.received, 1u);
         EXPECT_EQ(reader.disconnected_events, 1u);
         EXPECT_EQ(reader.system_error(), kKilledWatcherError);
+    }
+    qb::io::async::listener::current.clear();
+}
+
+// A read-only object whose loop killed its watcher in the dispatch whose handler also ends it (`disconnect()`): the
+// socket the kill refused is closed, whoever ended the object, and the kill's error is told beside the handler's
+// reason (review X-SEAMS-G, m1: an object that ended itself kept the socket its backend could not watch, for a
+// restart). The read pass's rewritten event carries the kill to the test after the read, as in the case above.
+TEST(UdpDatagramOwnErrors, AKillUnderAReadOnlyObjectWhoseHandlerEndsItClosesItsSocket) {
+    qb::io::async::init();
+    {
+        ReaderKilledUnderItsReadPass reader;
+        reader.and_disconnect = true;
+        ASSERT_TRUE(reader.transport().init(AF_INET));
+        ASSERT_EQ(reader.transport().bind(qb::io::endpoint().as_in("127.0.0.1", 0)), 0) << "errno " << errno;
+        reader.start();
+        qb::io::udp::socket sender;
+        ASSERT_TRUE(sender.init(AF_INET));
+        auto const to = qb::io::endpoint().as_in("127.0.0.1", reader.transport().local_endpoint().port());
+        ASSERT_EQ(sender.write("x", 1, to), 1) << "errno " << errno;
+        EXPECT_TRUE(pump_until([&] { return reader.disconnected_events > 0; }, 1000ms)) << "the read-only object never ended";
+        EXPECT_TRUE(reader.refused_under_pass) << "the nested run never dispatched the error: the case tests nothing";
+        EXPECT_EQ(reader.disconnected_events, 1u);
+        EXPECT_EQ(reader.told_reason, 1) << "the handler's own reason was not the one told";
+        EXPECT_EQ(reader.system_error(), kKilledWatcherError);
+        EXPECT_EQ(reader.transport().native_handle(), qb::io::invalid_socket) << "the socket its loop killed the watcher of was kept";
     }
     qb::io::async::listener::current.clear();
 }

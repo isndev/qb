@@ -1192,9 +1192,13 @@ policy.
   `ADrainWhoseWriteMeetsItsPeersEndIsToldThatEndAndClosesItsSocket`,
   `ADrainWhoseWriteTheSocketRefusesIsToldThatErrorAndClosesItsSocket`,
   `AKillUnderADrainWhoseWriteFailsKeepsTheWritesOwnError` and `AKillUnderADrainClosesItsSocket` (POSIX; each red at the
-  eighth pass's commit), `AnObjectConnectedBehindItsBackEndsAtItsFirstSendOnceItsPeerIsGoneAndClosesItsSocket` (POSIX;
-  macOS `ECONNRESET`), `AnObjectOnOneEndOfASocketPairEndsAtItsFirstSendOnceTheOtherEndIsGone` (POSIX; macOS
-  `ECONNRESET`), `AConnectedUdpObjectGoesOnPastThePortUnreachableItsSendsMeet` (POSIX),
+  eighth pass's commit), `AKillUnderAReadOnlyObjectWhoseHandlerEndsItClosesItsSocket` and
+  `AKillUnderAWriteOnlyObjectThatEndsItselfAtItsLastWriteClosesItsSocket` (an `async::input<>` object whose handler ends
+  it under the read pass that met the kill, an `async::output<>` object whose `on(event::eos)` ends it in the kill's
+  dispatch; each red with the eighth pass's lines),
+  `AnObjectConnectedBehindItsBackEndsAtItsFirstSendOnceItsPeerIsGoneAndClosesItsSocket` (POSIX; macOS `ECONNRESET`),
+  `AnObjectOnOneEndOfASocketPairEndsAtItsFirstSendOnceTheOtherEndIsGone` (POSIX; macOS `ECONNRESET`),
+  `AConnectedUdpObjectGoesOnPastThePortUnreachableItsSendsMeet` (POSIX),
   `AKillUnderTheLastWriteOfADrainEndsWithTheKillsErrorNeverAStaleOne` and
   `AKilledWatcherOfAValidPipeEndsWithEnomemNeverEnotsock` (red at the seventh pass's commit),
   `ClosingASocketShutsItDownForEveryHolderOfItsDescriptorButWithQbSdNone` (the limit pinned, and its way around),
@@ -1492,11 +1496,11 @@ policy.
   transport's append, the cut and `watch_writability()` called out of line; clang-cl inlines the construction with its
   operand and calls the end out of line, for both bases. The end by unwinding, and the writability asked for what an
   expression's beginning completed, are out of line everywhere.
-  184 cases pin it in the datagram source -- 177 run on Linux and 115 on Windows, by count, 142 on macOS, measured
+  186 cases pin it in the datagram source -- 179 run on Linux and 117 on Windows, by count, 144 on macOS, measured
   (`--gtest_list_tests` of each part's binary, a Debug and a Release build alike), nine of them death tests in a build
   without NDEBUG; those that built one datagram across several statements changed deliberately (two statements are two
   datagrams) --, in THREE binaries of that one source, a part of its cases each (`datagram-own-errors`,
-  `datagram-expression`, `datagram-loop`: 112, 40 and 25 on Linux, 78, 40 and 24 on macOS, 51, 40 and 24 on Windows):
+  `datagram-expression`, `datagram-loop`: 114, 40 and 25 on Linux, 80, 40 and 24 on macOS, 53, 40 and 24 on Windows):
   the cases wait on purpose, and one binary ran them in about a minute, half the system tier's
   timeout; five in `datagram-spellings`, a build witness -- every spelling of `publish` the texts give, written in
   the members of a `udp::server`, of a `udp::client` and of an application's own class, a text and its protocol's end
