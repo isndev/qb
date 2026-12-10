@@ -3406,11 +3406,12 @@ private:
             goto error;
 
         if (likely(event._revents & EV_WRITE)) {
+            if ((event._revents & EV_ERROR) && detail::killed_by_its_loop(event._revents) && !Derived.pendingWrite()) [[unlikely]]
+                goto dispatched; // the loop's kill, nothing queued: no write, no `eos` for it (review X-SEAMS-I, d4)
             {
                 auto ret = Derived.write();
                 if constexpr (detail::resets_input_per_read<_Derived>) {
-                    // A datagram the system refused for itself, retired by the transport (Huly QB-1284): written as
-                    // nothing, and the queue goes on.
+                    // A datagram the system refused for itself, retired by the transport (Huly QB-1284): written as nothing, the queue goes on.
                     if (unlikely(ret == qb::io::ErrDatagramDropped))
                         ret = 0;
                     if constexpr (requires { Derived.head_writes_on(); }) {
@@ -3449,8 +3450,7 @@ private:
             if (!Derived.pendingWrite()) {
                 this->_async_event.set(EV_NONE);
                 if constexpr (qb::has_on<_Derived, event::eos>) {
-                    // A throw ends a connection (`handler_error`), as from every other frame; a datagram object goes
-                    // on (Huly QB-1283).
+                    // A throw ends a connection (`handler_error`), as from every other frame; a datagram object goes on (Huly QB-1283).
                     detail::run_session_handler<detail::after_throw_of<_Derived>>(*this, "on(event::eos)", [this] {
                         auto evt__eos = event::eos{};
                         Derived.on(std::move(evt__eos));
@@ -5203,7 +5203,7 @@ private:
                 // told about final delivery — close_after_deliver() — the one case that never
                 // reported it. Deliberately scoped to `!_reason`: an aborting disconnect() has
                 // not delivered anything, so it must stay silent.
-                if (!_reason && !_lingering) { // one eos a drain: a lingering session was told it (review X-SEAMS-I, d4)
+                if (!_reason) {
                     if constexpr (qb::has_on<_Derived, event::eos>) {
                         // A throw ends a connection (`handler_error`, Huly QB-1283): begin_linger() below answers false
                         // to the reason, as to a disconnect() the hook made.
@@ -5349,13 +5349,8 @@ private:
                     // for receiving (Linux, every backend: readable for good, its read would block) or for sending
                     // (macOS, poll: POLLHUP alone, handed as both) wrote nothing, the loop coming back for ever (Huly
                     // QB-1284; 3.3.0 the same). A stream object there now writes, meets EPIPE and ends.
-                    if (event._revents & EV_WRITE) {
-                        // The loop's kill carries a writability too: with nothing queued it writes nothing, and tells no
-                        // `eos` for it -- the kill's end follows (review X-SEAMS-I, d4). Off the read's success path.
-                        if (detail::killed_by_its_loop(event._revents) && !Derived.pendingWrite()) [[unlikely]]
-                            goto dispatched;
+                    if (event._revents & EV_WRITE)
                         goto read_served;
-                    }
                     goto dispatched;
                 }
                 goto error;
@@ -5408,6 +5403,12 @@ private:
         // which handle_write() makes itself when the socket took PART of them and nothing had asked: a handler's raw
         // `out()` build had no such registration, and its tail waited for the next read (Huly QB-1284, round 16).
         if ((event._revents & EV_WRITE) || (ok && Derived.pendingWrite() > 0)) {
+            // The loop's kill carries a writability: with nothing queued it writes nothing and tells no `eos` for it -- the
+            // kill's own exit (review X-SEAMS-I, d4). A write call with an empty queue outside a kill tells `eos`, as 3.3.0.
+            if (event._revents & EV_ERROR) [[unlikely]] {
+                if (detail::killed_by_its_loop(event._revents) && !Derived.pendingWrite())
+                    goto dispatched;
+            }
             if constexpr (detail::tls_io<_Derived>) {
                 // Output queued during a TLS handshake after the first: the read drives it, the output waits for its end
                 // (Huly QB-1270) -- not during a close_after_deliver() drain, whose read pass is off (ok() false). The

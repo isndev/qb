@@ -1171,10 +1171,12 @@ policy.
   type says it is gone -- that answer alone, on POSIX: a valid descriptor that is no socket, a pipe under a file
   transport, answers `ENOTSOCK` and ends with `ENOMEM` (review X-SEAMS-F, d1); Winsock answers `WSAENOTSOCK` for every
   handle that is no socket, closed or not, which ends with it (read, not run; review X-SEAMS-G, d5). A dispatch the loop
-  killed tells no `event::eos` for a queue that held nothing: an idle object was told `eos`, then the kill's end, and a
-  lingering session a second `eos` (review X-SEAMS-I, d4; that second one 466d3d55's too, the session then never
-  released). A kill whose read delivers a message, its handler queuing nothing, is still told `eos` before its end
-  (measured): the test that tells it apart would sit on the success path of a write. The dispatch whose write delivers
+  killed tells no `event::eos` for a queue that held nothing -- an idle object, a read that delivered a message its
+  handler answered with nothing, a lingering session (a second `eos`, 466d3d55's too, the session then never released),
+  a write-only object with nothing queued -- and the kill's end follows (review X-SEAMS-I, d4): one test of the error
+  bit where `async::io<>` calls its write half and where `async::output<>` writes, before a write system call (measured,
+  clang `-O2` arm64: one instruction on `io<>`'s path to its write half, two on `output<>`'s; `async::input<>` writes
+  nothing). A write call with an empty queue outside a kill tells `eos`, as 3.3.0 did. The dispatch whose write delivers
   the last of a `close_after_deliver()` drain under such an error ends with it too: it went to its end straight from the
   write and reported a last error no call of it had set (review X-SEAMS-F, m1) -- never over a failed write's own error,
   which is the one told (review X-SEAMS-G, d2) --, and its socket is closed, the drain's object ended by itself or not
@@ -1219,8 +1221,9 @@ policy.
   pass's last commit) and `AKilledClientOfAnExitedAfUnixServerIsToldItsReadsErrorElseTheKills` (red there on macOS,
   where the read fails; on Linux the read meets no error, and the case holds the kill's),
   `AStreamsEndUnderTheLoopsKillIsToldACleanEnd` (POSIX; caught by a mutant that tells the kill's error),
-  `AnIdleStreamObjectTheLoopKillsIsToldNoEos` (POSIX), `AWriteOnlyObjectToldToDisconnectThenKilledClosesItsSocket` and,
-  in `session-close-after-peer`, `ALingeringSessionTheLoopKillsIsToldOneEosAndTheKillsError` (each red at the tenth
+  `AnIdleStreamObjectTheLoopKillsIsToldNoEos` and `AKillWhoseReadDeliversIsToldEosOnlyForWhatItsHandlerQueued` (POSIX),
+  `AKilledWriteOnlyObjectIsToldEosOnlyForWhatWasQueued`, `AWriteOnlyObjectToldToDisconnectThenKilledClosesItsSocket`
+  and, in `session-close-after-peer`, `ALingeringSessionTheLoopKillsIsToldOneEosAndTheKillsError` (each red at the tenth
   pass's last commit), `AStreamDrainWhoseWriteIsRefusedIsToldTheWritesErrorNotACleanEnd` and
   `AStreamObjectThatAnswersAndEndsItselfIsToldTheRefusalOfItsAnswer` (TCP; each red at e8a62bf7),
   `AnObjectConnectedBehindItsBackEndsAtItsFirstSendOnceItsPeerIsGoneAndClosesItsSocket` (POSIX; macOS `ECONNRESET`),
@@ -1523,11 +1526,11 @@ policy.
   transport's append, the cut and `watch_writability()` called out of line; clang-cl inlines the construction with its
   operand and calls the end out of line, for both bases. The end by unwinding, and the writability asked for what an
   expression's beginning completed, are out of line everywhere.
-  194 cases pin it in the datagram source -- 187 run on Linux and 118 on Windows, by count, 152 on macOS, measured
+  196 cases pin it in the datagram source -- 189 run on Linux and 119 on Windows, by count, 154 on macOS, measured
   (`--gtest_list_tests` of each part's binary, a Debug and a Release build alike), nine of them death tests in a build
   without NDEBUG; those that built one datagram across several statements changed deliberately (two statements are two
   datagrams) --, in THREE binaries of that one source, a part of its cases each (`datagram-own-errors`,
-  `datagram-expression`, `datagram-loop`: 122, 40 and 25 on Linux, 88, 40 and 24 on macOS, 54, 40 and 24 on Windows):
+  `datagram-expression`, `datagram-loop`: 124, 40 and 25 on Linux, 90, 40 and 24 on macOS, 55, 40 and 24 on Windows):
   the cases wait on purpose, and one binary ran them in about a minute, half the system tier's
   timeout; five in `datagram-spellings`, a build witness -- every spelling of `publish` the texts give, written in
   the members of a `udp::server`, of a `udp::client` and of an application's own class, a text and its protocol's end

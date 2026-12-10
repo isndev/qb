@@ -8196,6 +8196,35 @@ TEST(UdpDatagramOwnErrors, AWriteOnlyObjectToldToDisconnectThenKilledClosesItsSo
     qb::io::async::listener::current.clear();
 }
 
+// A write-only object whose watcher its loop kills with nothing queued is told no `event::eos` -- nothing was written --,
+// then the kill's error; its twin, a datagram queued: written, ONE `eos`, then the kill's error (review X-SEAMS-I, d4:
+// the kill's writability ran the write, which told `eos` for an empty queue).
+TEST(UdpDatagramOwnErrors, AKilledWriteOnlyObjectIsToldEosOnlyForWhatWasQueued) {
+    qb::io::async::init();
+    {
+        qb::io::transport::udp peer;
+        ASSERT_NO_FATAL_FAILURE(open_receiver(peer));
+        for (const bool queued : {false, true}) {
+            OutputOnly writer;
+            ASSERT_TRUE(writer.transport().init(AF_INET));
+            writer.setDestination(loopback_of(peer));
+            writer.start();
+            if (queued)
+                writer << std::string_view("a");
+            writer.killed_as_fd_kill_does();
+            EXPECT_TRUE(pump_until([&] { return writer.disconnected_events > 0; }, 1000ms)) << "never ended, queued " << queued;
+            EXPECT_EQ(writer.eos_events, queued ? 1u : 0u)
+                << (queued ? "the datagram written was not told" : "an eos was told for nothing written");
+            EXPECT_EQ(writer.system_error(), kKilledWatcherError);
+            EXPECT_EQ(writer.transport().native_handle(), qb::io::invalid_socket);
+            if (queued) {
+                EXPECT_EQ(datagram_within(peer, 1000ms), "a") << "the datagram queued was not written";
+            }
+        }
+    }
+    qb::io::async::listener::current.clear();
+}
+
 // A descriptor closed behind a read-only object reports its own error, EBADF, as 3.3.0 did -- the kill is tested after
 // the read, whose error wins (review X-SEAMS-E, m3: tested before it, the object ended with ENOMEM, "out of memory").
 TEST(UdpDatagramOwnErrors, ADescriptorClosedBehindAReadOnlyObjectReportsEbadf) {
@@ -9047,6 +9076,7 @@ public:
     int         told_reason         = -99;
     int         told_error          = -1;
     bool        answer_and_end      = false;
+    bool        answer              = false; ///< the handler queues "ack" and goes on
 
     StreamEndingClient() {
         this->template switch_protocol<Protocol>(*this);
@@ -9061,7 +9091,8 @@ public:
         if (answer_and_end) {
             *this << "ack\n";
             this->disconnect();
-        }
+        } else if (answer)
+            *this << "ack\n";
     }
     void
     on(qb::io::async::event::disconnected &&e) {
@@ -9185,6 +9216,44 @@ TEST(UdpDatagramOwnErrors, AnIdleStreamObjectTheLoopKillsIsToldNoEos) {
         EXPECT_EQ(client.told_error, kKilledWatcherError);
         EXPECT_FALSE(client.transport().is_open());
         ::close(accepted);
+    }
+    qb::io::async::listener::current.clear();
+}
+
+// A kill whose read delivers a message, its handler queuing nothing, is told no `event::eos` -- nothing was written --,
+// then the kill's error; its twin, the handler queuing an answer: the answer written, ONE `eos`, then the kill's error
+// (review X-SEAMS-I, d4: the kill's writability ran the write half, which told `eos` for an empty queue). The test sits
+// where the write half is called, on the kill's error bit.
+TEST(UdpDatagramOwnErrors, AKillWhoseReadDeliversIsToldEosOnlyForWhatItsHandlerQueued) {
+    qb::io::async::init();
+    {
+        LoopbackListener listener;
+        ASSERT_NE(listener.port, 0) << "errno " << errno;
+        for (const bool answer : {false, true}) {
+            StreamEndingClient client;
+            client.answer      = answer;
+            const int accepted = listener.connected(client);
+            ASSERT_GE(accepted, 0) << "errno " << errno;
+            client.start();
+            pump_for(20ms);
+            ASSERT_EQ(::send(accepted, "x\n", 2, 0), 2) << "errno " << errno;
+            ASSERT_GT(qb::io::socket::handle_read_ready(client.transport().native_handle(), qb::duration(std::chrono::seconds(1))), 0);
+            client.killed_as_fd_kill_does(); // the message waits: the kill's dispatch reads it
+            EXPECT_TRUE(pump_until([&] { return client.disconnected_events > 0; }, 1000ms)) << "never ended, answer " << answer;
+            EXPECT_EQ(client.received, 1u) << "the kill's dispatch read nothing: the case tests nothing";
+            EXPECT_EQ(client.eos_events, answer ? 1u : 0u)
+                << (answer ? "the answer written was not told" : "an eos was told for nothing written");
+            EXPECT_EQ(client.told_reason, 0);
+            EXPECT_EQ(client.told_error, kKilledWatcherError);
+            EXPECT_FALSE(client.transport().is_open());
+            if (answer) {
+                char got[8] = {};
+                ASSERT_GT(qb::io::socket::handle_read_ready(accepted, qb::duration(std::chrono::seconds(1))), 0);
+                EXPECT_EQ(::recv(accepted, got, sizeof(got), 0), 4) << "the answer was not written";
+                EXPECT_EQ(std::string_view(got, 4), "ack\n");
+            }
+            ::close(accepted);
+        }
     }
     qb::io::async::listener::current.clear();
 }
