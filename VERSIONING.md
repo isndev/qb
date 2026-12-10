@@ -227,10 +227,11 @@ compares qb's configuration against qb's configuration. It cannot see, and does 
   and the second is cleared by instantiating in every mode each record the finding names --, and when
   an enumeration a record holds is reached by no probe (one C++ cannot name at namespace scope)
   ([`scripts/check-abi-layout-modes.py`](./scripts/check-abi-layout-modes.py)); it counts, without
-  comparing, another library's record that some modes only instantiate. A class template is laid
-  out through an instantiation header of the test, one specialization of each (196 class templates
-  laid out on macOS), the others listed with their reasons and held against a census of the headers'
-  text. It cannot see a vtable, an enumeration held only through a pointer, a reference or a heap
+  comparing, another library's record that some modes only instantiate. A template's body is laid
+  out through an instantiation header of the test, with stub arguments, and the test's census -- the
+  compiler's AST of the same compile -- fails it when a body of qb's headers that can hold storage
+  (a data member, a base, a virtual function, an alignment) is laid out in no mode it is defined in
+  (232 bodies on macOS, all laid out). It cannot see a vtable, an enumeration held only through a pointer, a reference or a heap
   container (`std::vector<E>`), an enumerator's value, or a closure or local class a mode picks
   between two places of a function (the script's docstring lists what it does not see), and GCC and
   MSVC builds skip it. Neither guard holds a width a template's argument selects in a specialization

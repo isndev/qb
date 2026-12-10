@@ -673,16 +673,26 @@ policy.
   modes instantiate it (an `assert`, a function body); the run cannot tell them apart and takes the safe side -- the
   second is cleared by instantiating in every mode, outside the conditional, each record the finding names (a
   `static_assert(sizeof(T) != 0)`; for a closure a specialization's member initializer declares, the object,
-  `sizeof(T{})`), and the finding says so. A class template has no layout until a specialization of it is laid out,
-  and qb's headers name 38 of the 145 their text defines:
-  `tests/core/unit/build-contracts/abi-layout/instantiations.h`, included after them, lays out one specialization of
-  each with stub arguments -- the TCP, UDP and QUIC facades, `io<>`, the protocols, the coroutine awaiters, the
-  routers among them --, every one with virtual members instantiated whole (a compiler may instantiate a virtual
-  member with its class, clang 19 does: a stub that cannot serve it fails under every compiler), and
-  `not-laid-out.txt` beside it names the others with their reasons (one, and qb's own `expected` where the standard
-  library has none); the run counts the class templates laid out against a floor, and a census of the headers' text
-  refuses a template neither laid out nor listed, a listed one laid out and a listed one no header defines -- a reader
-  of the text: a class template a macro declares is not seen --, and a census without its floor is refused. The places
+  `sizeof(T{})`), and the finding says so. A template's body has no layout until a record made from it is laid out,
+  and qb's headers make few: `tests/core/unit/build-contracts/abi-layout/instantiations.h`, included after them,
+  makes the others with stub arguments -- a class template by a `sizeof` of one specialization, a partial
+  specialization by arguments that select it, a member template, a member class by its own explicit instantiation
+  (`template struct qb::batcher<int>::state;`, a private one too) --, and instantiates whole every specialization
+  keyed by its stubs that has a virtual function (a compiler may instantiate a virtual member with its class, clang
+  19 does: a stub that cannot serve it fails under every compiler). The census is the compiler's (review A4-F MAJOR
+  1): the first compile of each mode dumps clang's AST of the declarations of `qb` after the layouts, and the run reads
+  in it every body of the tree's headers that becomes a record only by instantiation -- a class template's
+  definition, a partial specialization, a member template, a member class of one of these at any depth --, by the
+  place of its definition, what it declares in that mode, and the complete records made from it (an instantiated
+  record carries the place of the body it was made from). A body that declares a data member, a base, a virtual
+  function or an alignment in some mode and of which no record is made in every mode it is defined in fails the
+  entry, by its place, saying what to add; one that declares none of them in any mode needs no layout, by the
+  compiler's facts; the bodies laid out are held to a floor; a specialization keyed by a stub with a virtual function
+  that the header does not instantiate whole fails it; and the TU failing where the headers alone compile is said as
+  the instantiation header's failure. The census by text it replaces and its list of the templates not laid out are
+  gone: 89 of the 270 bodies of qb's headers had no layout (89 of 261 that become a record only by instantiation, 77
+  of them holding storage), twenty widths planted in them passed both guards, and three class templates
+  (`qb::string`, `qb::protocol::netstring`, `qb::internal::best_size`) were not read at all. The places
   in a key are normalised (`qb/io/async/../system/sys__socket.h`), so a header entered by another spelling in some
   modes is one place. Counted and listed, not compared: a record of another namespace that some modes only instantiate
   (15 standard-library traits of assert's machinery on qb's tree). Several Apple architectures are compared one run
@@ -705,19 +715,23 @@ policy.
   compiler prints its scope (`operator==` and `operator[]` among the functions), a local class's named as a global
   structure, class or alias, or beside a structure that declares a namesake enumeration, a specialization a probe's
   spelling stands in for --, one of an anonymous namespace and ones a typedef names `half` or `char8_t` probed, a
-  builtin type no probe can spell, each price's way out, the census's three refusals and the template floor, an
-  instantiation header that lays out a width a derived constant selects, a member the optimizer's level selects (named
+  builtin type no probe can spell, each price's way out, the census -- a body of each kind no record is made from,
+  named by its place (one behind a comparison in a default argument, one of an inline namespace), passing laid out, a
+  body whose storage one mode declares, a stub's polymorphic specialization not instantiated whole, an instantiation
+  header that does not compile said as its own failure, the body floor --, an instantiation header that lays out a
+  width a derived constant selects, a member the optimizer's level selects (named
   in the modes of that level) and the control's failure under a compiler blind to the `-O` level, typedef-named
   enumerations, which print without `enum`, through an anonymous namespace, a lambda's call operator and an unnamed
   structure, a table of printed member types (a type printed `enum ...` through a scope no reader takes is one), qb's
   own `shared_task`, `ask_awaiter` and QUIC `io_handler` keyed by a function's types, a header entered by two
   spellings, the control's failure under a compiler blind to the macros and, on macOS, two architectures, on planted
   headers. Measured on macOS arm64 with the script this entry ships: 156 headers and the instantiation header in seven
-  modes, 22 397 records compared, 893 of `qb`, `nanolog`, `ska` and `uuids`, 196 class templates of theirs laid out,
-  242 probes of members (171 through `decltype`, 71 by a type's spelling) and 50 enumerations among them, none
-  differs, no specialization of some modes only, with AppleClang 21 (Release); 148 headers, 864 records of theirs and
-  196 class templates with SSL, compression and QUIC off, 895 and 196 with clang 22 and with clang 22 over libstdc++
-  -- the floors are 820, 864 less 5 %, and 186, 196 less 5 %. Not seen, and said in the script: a vtable -- clang lays
+  modes, 23 864 records compared, 1055 of `qb`, `nanolog`, `ska` and `uuids`, 245 probes of members (174 through
+  `decltype`, 71 by a type's spelling) and 50 enumerations among them, 261 bodies of the headers' templates (148
+  class templates, 31 partial specializations, 12 member templates, 70 member classes) of which 232 declare storage,
+  all 232 laid out, none differs, no specialization of some modes only, with AppleClang 21 (Release); 148 headers,
+  1026 records of theirs and 232 of 260 bodies with SSL, compression and QUIC off, 1055 and 232 with clang 22 and with
+  clang 22 over libstdc++ -- the floors are 974, 1026 less 5 %, and 220, 232 less 5 %. Not seen, and said in the script: a vtable -- clang lays
   one out only for code generation, none under `-fsyntax-only`; for the five umbrella headers, 128 vtables under
   `-emit-llvm -femit-all-decls`, not every one, in 2.7 times the time --, so a virtual function added under a
   conditional to a class that already has one stays the text reader's (its rule 5) for qb's headers; a width a

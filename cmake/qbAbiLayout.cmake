@@ -13,9 +13,10 @@
 # record of a project namespace that exists in some modes only -- a template specialization too, whether a mode
 # selects it or only those modes instantiate it (the safe side: the finding says the way out) --, and a member that
 # may be an enumeration and that no probe reaches. It is the authority for the layouts the TU lays out, and its reach
-# is measured: the class templates laid out are counted against TEMPLATE_FLOOR, and a census of the headers' text
-# refuses one neither laid out nor listed (below); scripts/check-abi-macro-split.py, the reader of qb's own headers'
-# text (not the vendored ones), is the early warning.
+# is the compiler's: with BODY_FLOOR, the AST of the same compile names every body of the tree's headers that becomes a
+# record only by instantiation, and one that can hold storage and is laid out in no mode it is defined in fails the
+# entry (below); scripts/check-abi-macro-split.py, the reader of qb's own headers' text (not the vendored ones), is the
+# early warning.
 # A vtable is NOT compared: clang lays one out only for code generation, none under -fsyntax-only, and a virtual
 # function added to a class that already has a vtable moves no byte of its record -- the text reader's rule 5 guards it
 # in qb's own headers (the script's docstring says what it does not see).
@@ -23,7 +24,7 @@
 #   qb_add_abi_layout_test(MODULE <module> NAME <name> TARGET <target> FLOOR <n>
 #                          [HEADERS <header>...] [INCLUDE_ROOT <dir> TREES <subdirectory>...] [EXCLUDE <regex>...]
 #                          [NAMESPACES <namespace>...] [LABELS <label>...] [SELF_TEST]
-#                          [INSTANTIATIONS <header>] [NOT_LAID_OUT <file>] [TEMPLATE_FLOOR <n>])
+#                          [INSTANTIATIONS <header>] [BODY_FLOOR <n>])
 #
 # The entry is <module>-test-unit-<name>. The TU includes HEADERS (as `#include <header>`, in order), then every .h and
 # .hpp under INCLUDE_ROOT/<subdirectory> of each of TREES, sorted, less those an EXCLUDE regex matches in the path
@@ -35,16 +36,19 @@
 # target and qb's namespaces, whose vendored records its headers reach too -- qb_add_abi_layout_test(MODULE qbm-http
 # NAME abi-layout-modes TARGET qbm-http INCLUDE_ROOT <its src> TREES qbm/http NAMESPACES qb nanolog ska uuids FLOOR
 # <n>) -- once qb is configured (this file is qb's source tree's, never installed). A class template has no layout until a
-# specialization of it is laid out: INSTANTIATIONS names a header, of the test tree, included after the tree's, that
-# lays out one specialization of each class template the headers define with stub arguments (qb's call:
-# tests/core/unit/build-contracts/abi-layout/instantiations.h); NOT_LAID_OUT a file of the templates it does not lay
-# out, one `name  reason` a line, against which the script's census by text of the tree's class templates refuses a
-# template neither laid out nor listed, a listed one laid out and a listed one no header defines; TEMPLATE_FLOOR the
-# number of class templates of the project's namespaces with a specialization laid out in every mode. A module's call
-# gives its own three. SELF_TEST registers
+# specialization of it is laid out, nor a member class until one of its own is: BODY_FLOOR turns the census on -- the
+# compiler's AST of the TU, read in every mode, names each body of the tree's headers that becomes a record only by
+# instantiation (a class template's definition, a partial specialization, a member template, a member class of one, by
+# the place of its definition) and what it holds; one that holds a data member, a base, a virtual function or an
+# alignment in some mode and is laid out in no mode it is defined in fails the entry, saying what to add, and so do
+# fewer such bodies laid out than BODY_FLOOR. INSTANTIATIONS names the header, of the test tree, included after the
+# tree's, that lays them out with stub arguments (qb's call: tests/core/unit/build-contracts/abi-layout/
+# instantiations.h) and instantiates whole every specialization keyed by its stubs that has a virtual function (the
+# census checks that too). It needs INCLUDE_ROOT, where a body's place is read. A module's call gives its own two.
+# SELF_TEST registers
 # <module>-test-unit-<name>-refusals beside it: the script's --self-test, its refusals on planted cases (a missing
 # compiler, a mode that does not compile, a floor not met, an exclusion that excludes nothing, an enumeration no probe
-# reaches, a probe that names another entity, the census and the template floor, a header entered by two spellings of
+# reaches, a probe that names another entity, the census and the body floor, a header entered by two spellings of
 # its path, a compiler that dumps nothing, one blind to the macros, under which the control must fail; the flags a
 # target may carry, a -DNDEBUG and a warning made an error; on macOS two architectures) with the same compiler and
 # flags -- qb's call has it.
@@ -177,7 +181,7 @@ endif()
 
 function(qb_add_abi_layout_test)
     cmake_parse_arguments(PARSE_ARGV 0 AL "SELF_TEST"
-                          "MODULE;NAME;TARGET;FLOOR;INCLUDE_ROOT;INSTANTIATIONS;NOT_LAID_OUT;TEMPLATE_FLOOR"
+                          "MODULE;NAME;TARGET;FLOOR;INCLUDE_ROOT;INSTANTIATIONS;BODY_FLOOR"
                           "HEADERS;TREES;EXCLUDE;NAMESPACES;LABELS")
     if(DEFINED AL_UNPARSED_ARGUMENTS)
         qb_error_message("qb_add_abi_layout_test: arguments that follow no keyword: '${AL_UNPARSED_ARGUMENTS}'")
@@ -196,17 +200,15 @@ function(qb_add_abi_layout_test)
     if(NOT AL_FLOOR MATCHES "^[1-9][0-9]*$")
         qb_error_message("qb_add_abi_layout_test: FLOOR must be a positive number, not '${AL_FLOOR}'")
     endif()
-    if(DEFINED AL_TEMPLATE_FLOOR AND NOT AL_TEMPLATE_FLOOR MATCHES "^[1-9][0-9]*$")
-        qb_error_message("qb_add_abi_layout_test: TEMPLATE_FLOOR must be a positive number, not '${AL_TEMPLATE_FLOOR}'")
+    if(DEFINED AL_BODY_FLOOR AND NOT AL_BODY_FLOOR MATCHES "^[1-9][0-9]*$")
+        qb_error_message("qb_add_abi_layout_test: BODY_FLOOR must be a positive number, not '${AL_BODY_FLOOR}'")
     endif()
-    foreach(_al_file IN ITEMS INSTANTIATIONS NOT_LAID_OUT)
-        if(DEFINED AL_${_al_file} AND NOT EXISTS "${AL_${_al_file}}")
-            qb_error_message("qb_add_abi_layout_test: ${_al_file} '${AL_${_al_file}}' does not exist")
-        endif()
-    endforeach()
-    if(AL_NOT_LAID_OUT AND (NOT AL_INCLUDE_ROOT OR NOT AL_TEMPLATE_FLOOR))
-        qb_error_message("qb_add_abi_layout_test: NOT_LAID_OUT needs INCLUDE_ROOT, where the census reads the tree's "
-                         "headers, and TEMPLATE_FLOOR: a census of a TU that lays out no class template passes vacuously")
+    if(DEFINED AL_INSTANTIATIONS AND NOT EXISTS "${AL_INSTANTIATIONS}")
+        qb_error_message("qb_add_abi_layout_test: INSTANTIATIONS '${AL_INSTANTIATIONS}' does not exist")
+    endif()
+    if(AL_BODY_FLOOR AND NOT AL_INCLUDE_ROOT)
+        qb_error_message("qb_add_abi_layout_test: BODY_FLOOR needs INCLUDE_ROOT, where the census places a body in the "
+                         "tree's headers")
     endif()
     if(NOT TARGET ${AL_TARGET})
         qb_error_message("qb_add_abi_layout_test: no target '${AL_TARGET}'")
@@ -259,11 +261,8 @@ function(qb_add_abi_layout_test)
     if(AL_INSTANTIATIONS)
         list(APPEND _al_args --instantiations "${AL_INSTANTIATIONS}")
     endif()
-    if(AL_NOT_LAID_OUT)
-        list(APPEND _al_args --not-laid-out "${AL_NOT_LAID_OUT}")
-    endif()
-    if(AL_TEMPLATE_FLOOR)
-        list(APPEND _al_args --template-floor ${AL_TEMPLATE_FLOOR})
+    if(AL_BODY_FLOOR)
+        list(APPEND _al_args --body-floor ${AL_BODY_FLOOR})
     endif()
     foreach(_al_kind HEADERS:header TREES:tree EXCLUDE:exclude NAMESPACES:namespace)
         string(REPLACE ":" ";" _al_kind "${_al_kind}")

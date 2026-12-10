@@ -104,16 +104,17 @@ qb_add_test(MODULE qb-core TIER unit NAME actor-header-closure SOURCES core/acto
 # behind scripts/check-abi-macro-split.py. Not the loop's C headers nor the vendored libraries' headers, which qb's own reach
 # all the same: their records are compared, and the vendored namespaces are qb's -- uuids::uuid is the public qb::uuid,
 # nanolog's NanoLogLine is built in the consumer. Not the headers of a capability this build lacks, which refuse to
-# compile without it. A class template has no layout until a specialization of it is laid out, and qb's headers name
-# few of theirs (38 of the 145 their text defines): build-contracts/abi-layout/instantiations.h, included after them,
-# lays out one specialization of each class template it can with stub arguments, and not-laid-out.txt beside it names
-# the others with their reasons -- the script refuses a template neither laid out nor listed, a listed one laid out and
-# a listed one no header defines (review A4-E MINOR 1). Measured on macOS by the script as shipped, seven modes: 893
-# records of qb, nanolog, ska and uuids compared in every mode and 196 class templates laid out (AppleClang 21), 895
-# and 196 (clang 22, and clang 22 over libstdc++), 864 and 196 with SSL, compression and QUIC off. FLOOR 820 is 864 less
-# 5 %, TEMPLATE_FLOOR 186 is 196 less 5 %, for another platform's headers and library: floors, not counts. Neither holds
-# one header that compiles to nothing under a macro -- a header's records are a few of the 864 -- and nothing checks
-# that each header contributes one.
+# compile without it. A template's body has no layout until a record made from it is laid out, and qb's headers make
+# few: build-contracts/abi-layout/instantiations.h, included after them, lays out the others with stub arguments -- a
+# class template, a partial specialization by arguments that select it, a member template, a member class through its
+# own explicit instantiation --, and the census (BODY_FLOOR) reads the compiler's AST of the same compile: a body that
+# can hold storage and is laid out in no mode it is defined in fails the entry, by its place (review A4-F MAJOR 1).
+# Measured on macOS by the script as shipped: 261 bodies (148 class templates, 31 partial specializations, 12 member
+# templates, 70 member classes), 232 of which hold storage, all laid out; 1055 records of qb, nanolog, ska and uuids
+# compared in every mode (AppleClang 21); 260 bodies, 232 laid out, and 1026 records with SSL, compression and QUIC
+# off. FLOOR 974 is 1026 less 5 %, BODY_FLOOR 220 is 232 less 5 %, for another platform's headers and library: floors,
+# not counts. Neither holds one header that compiles to nothing under a macro -- a header's records are a few of the
+# 1026 -- and nothing checks that each header contributes one.
 set(_qb_abi_layout_exclude "^qb/(ev|vendor)/")
 if(NOT QB_HAS_SSL)
     list(APPEND _qb_abi_layout_exclude "^qb/io/(tcp/ssl/|transport/s(tcp|accept)\\.h$|crypto_jwt\\.h$)")
@@ -121,13 +122,12 @@ endif()
 if(NOT QB_HAS_COMPRESSION)
     list(APPEND _qb_abi_layout_exclude "^qb/io/compression\\.h$")
 endif()
-qb_add_abi_layout_test(MODULE qb-core NAME abi-layout-modes TARGET ${PROJECT_NAME} FLOOR 820
+qb_add_abi_layout_test(MODULE qb-core NAME abi-layout-modes TARGET ${PROJECT_NAME} FLOOR 974
                        HEADERS qb/main.h qb/io.h qb/patterns.h qb/testkit.h qb/json.h
                        INCLUDE_ROOT "${QB_INCLUDE_DIR}" TREES qb EXCLUDE ${_qb_abi_layout_exclude}
                        NAMESPACES qb nanolog ska uuids SELF_TEST
                        INSTANTIATIONS "${CMAKE_CURRENT_SOURCE_DIR}/build-contracts/abi-layout/instantiations.h"
-                       NOT_LAID_OUT "${CMAKE_CURRENT_SOURCE_DIR}/build-contracts/abi-layout/not-laid-out.txt"
-                       TEMPLATE_FLOOR 186)
+                       BODY_FLOOR 220)
 unset(_qb_abi_layout_exclude)
 # debug-macro-sources (Huly QB-1284): every unit of every library target defined under src/qb -- the loop, qb-io,
 # qb-core, and one added later, found at the end of the configure, never listed -- checked for syntax with its own

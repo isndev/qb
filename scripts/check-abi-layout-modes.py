@@ -85,18 +85,30 @@ mode. The probes need C++17.
 
 THE REACH
 ---------
-A class template has no layout until a specialization of it is laid out, and a project's headers name few of
-theirs: qb's name 38 of the 145 class templates their text defines. `--instantiations HEADER` is included after the
-tree's headers: one specialization of each class template, with stub arguments at namespace scope, each laid out
-(`sizeof`, or an object) -- qb's is `tests/core/unit/build-contracts/abi-layout/instantiations.h`. The run counts the
-class templates of a project namespace with a specialization laid out in every mode, prints it, and holds it to
-`--template-floor`. With `--not-laid-out FILE`, a census BY TEXT of the class templates the tree's headers define
-at namespace scope (`template <...> class|struct|union name` followed by its body or its bases; not a partial or an
-explicit specialization, not a member template, not a declaration) is held against what is laid out: a template
-neither laid out nor listed in FILE with its reason (`name  reason`), a listed one that is laid out, and a listed one
-no header defines any longer fail the run; a reason that begins `conditional:` names a template laid out in some
-configurations only (qb's own `expected`, where the standard library has none), neither required nor refused. The
-census is a reader of the text, not a compiler: a class template a macro declares is not seen.
+A template's body has no layout until a record made from it is laid out, and a project's headers make few of theirs.
+`--instantiations HEADER` is included after the tree's headers and lays the others out with stub arguments declared at
+namespace scope: a `sizeof` of a specialization, of one whose arguments select a partial specialization, an explicit
+instantiation of a member class or of a member template's specialization (`template struct qb::batcher<int>::state;`,
+private ones too) -- qb's is `tests/core/unit/build-contracts/abi-layout/instantiations.h`. `--body-floor N` turns the
+CENSUS on, and it is the compiler's: the first compile of every mode dumps, after the layouts, clang's AST of the
+declarations whose qualified name holds the first `--namespace` (`-Xclang -ast-dump -Xclang -ast-dump-filter=qb`), and
+the census reads in it every BODY of the tree's headers -- the headers the TU includes from `--include-root` -- that
+becomes a record only by instantiation: a class template's definition, a partial specialization, a member template, a
+member class of one of these at any depth, each by the place of its name (header, line, column: one body, whichever
+spelling of its path a mode printed); what the body declares in that mode -- a non-static data member (a bit-field is
+one), a base, a virtual function (written so, or an override), an alignment of its own --; and the complete records the
+TU made from it: an instantiated record carries the place of the body it was made from -- a specialization through its
+injected class name, which an explicit instantiation's own place does not. A body that declares one of the four in some
+mode can hold or order storage: it must be laid out in every mode it is defined in, or the run fails naming its place,
+its kind, what it holds and what to add. A body that declares none in any mode needs no layout -- the compiler's facts
+decide, never a reason someone wrote -- and is counted; so is an explicit specialization, a class laid out as any. The
+bodies laid out in every mode they are defined in are held to `--body-floor`: a census that reads nothing fails. The
+same AST says which specializations the instantiation header's stubs key -- a record it declares, named in a template
+argument -- and which of them have a virtual function: each must be instantiated whole in the header (`template class
+...;`). A compiler may instantiate a virtual member with its class (clang 19 does, 22 does not): a stub that cannot
+serve one then fails on every compiler, not on one CI row. The TU failing in a mode where the headers alone compile is
+said as the instantiation header's failure. The dump costs a tenth of a compile's time and its reading about a second a
+mode on qb's tree (the run prints its lines).
 
 The flags are the caller's -- a target's include directories, definitions and options -- and each mode's
 own `-D`/`-U` of the three macros and its `-O` come after them: the `-DNDEBUG` of CMake's Release flags is undone
@@ -149,9 +161,12 @@ WHAT IT DOES NOT SEE
     function added under a conditional to a class that has no other one adds the vtable pointer, a layout,
     and is seen; one added to a class that already has a vtable moves no byte of the record and is not:
     `check-abi-macro-split.py`'s rule 5 is that guard for qb's own headers, and none for the vendored ones;
-  * a class template no specialization of which is laid out: it has no layout until something does. The census
-    (THE REACH) names every one the tree's text defines; a vendored library's are not in the tree, and a
-    specialization laid out is one specialization: a width a template's ARGUMENT selects in another one is not seen;
+  * a body of the tree whose qualified name does not hold the first `--namespace` -- the dump's filter: measured on
+    qb's tree with the whole dump (381 MB), one, a partial specialization of `std::tuple_element` for
+    `qb::io::async::when_any_result`, which declares no storage --; a local class or a closure of a function template
+    (counted, not bodies); a vendored library's bodies, whose headers are not the tree's; without `--body-floor`, any
+    body no record is made from; and a width a template's ARGUMENT selects in a specialization no TU lays out: the
+    census asks for a record of each body, not of each argument;
   * a probe through a spelling that names one entity in the probe and another in the record (rule 3) when both
     are enumerations of one printed name -- a namesake enumeration of the global namespace and the local class's:
     the probe holds, of the other one; a typedef a FUNCTION declares of a builtin's name (`nullptr_t`,
@@ -215,11 +230,11 @@ The run FAILS, saying why, when: the compiler cannot be run; a mode does not com
 printed) -- a build-mode macro that breaks the headers is a finding too: until 3.4, a `DEBUG` macro rewrote
 nanolog's `LogLevel::DEBUG` and no translation unit that defined it compiled `<qb/io.h>` (Huly QB-1284); the
 second compile fails where no probe is to blame; a member that may be an enumeration is reached by no probe; a
-mode prints no layout; fewer records of a project namespace than `--floor` were compared in every mode; fewer class
-templates of a project namespace than `--template-floor` were laid out; the census finds a template neither laid
-out nor listed, or a list that names one laid out or one no header defines; `--not-laid-out` is given without a
-`--template-floor` (a census of a TU that lays out no template would pass); an `--exclude` matches no header of the
-trees (an exclusion that outlives its file). Every failure is printed before the floors': the run says all it saw.
+mode prints no layout; fewer records of a project namespace than `--floor` were compared in every mode; the census
+finds a body that can hold storage and is laid out in no mode it is defined in, or a specialization of a stub with a
+virtual function the instantiation header does not instantiate whole; fewer bodies than `--body-floor` were laid out
+in every mode; the instantiation header does not compile where the headers alone do (said as its failure); an
+`--exclude` matches no header of the trees (an exclusion that outlives its file). Every failure is printed before the floors': the run says all it saw.
 A compiler that does not take
 `-Xclang -fdump-record-layouts-complete` (not clang, or a clang without it) ends the run SKIPPED, exit status 77,
 with what the compiler said.
@@ -229,7 +244,7 @@ USAGE
     check-abi-layout-modes.py --compiler clang++ --floor N
                               [--flags-file FILE] [--include-root DIR --tree SUBDIR ...]
                               [--header H ...] [--exclude REGEX ...] [--namespace NS ...]
-                              [--instantiations HEADER] [--template-floor N] [--not-laid-out FILE]
+                              [--instantiations HEADER] [--body-floor N]
                               [--dump-dir DIR] [--jobs N] [-- FLAG ...]
     check-abi-layout-modes.py --self-test --compiler clang++ [--flags-file FILE]
 
@@ -247,9 +262,11 @@ an anonymous namespace, a lambda's call operator and an unnamed structure -- and
 one of a local class named as a structure, a class or an alias of the global namespace, or by a structure or a class
 that declares a namesake enumeration, and one of a specialization a probe's spelling stands in for, must fail the run as
 not probed, saying the way out, one of an anonymous namespace and ones a typedef names `half` or `char8_t` must be
-probed, a builtin type no probe can spell must not fail it, each price's way out must pass, the census must refuse a
-template neither laid out nor listed, a listed one laid out, a listed one no header defines and a run without a
-template floor, the template floor must hold, a member not probed must be said with a floor not met, a table of
+probed, a builtin type no probe can spell must not fail it, each price's way out must pass, the census must name by
+its place a body of each kind no record is made from (one behind a comparison in a default argument, one of an inline
+namespace) and pass them laid out, need a layout for a body whose storage one mode declares, refuse a stub's
+polymorphic specialization not instantiated whole and say an instantiation header that does not compile as its own
+failure, the body floor must hold, a member not probed must be said with a floor not met, a table of
 printed member types must read as it says (a type printed `enum ...` through a scope the scope reader does not take is
 an enumeration), an instantiation
 header must lay out a template whose width a derived constant selects, and with a flags file qb's own class
@@ -787,14 +804,49 @@ def show_finding(key: str, finding: Finding) -> list[str]:
 # Compiling
 
 class ModeRun:
-    def __init__(self, mode: str, rc: int, stdout: str, stderr: str, seconds: float) -> None:
+    def __init__(self, mode: str, rc: int, stdout: str, stderr: str, seconds: float, ast: str | None = None) -> None:
         self.mode, self.rc, self.stdout, self.stderr, self.seconds = mode, rc, stdout, stderr, seconds
+        self.ast = ast  # the file that holds the mode's AST dump, its layouts' lines taken out
 
 
-def run_mode(compiler: str, flags: list[str], mode: str, tu: str, extra: tuple[str, ...] = ()) -> ModeRun:
+def ast_options(namespace: str) -> tuple[str, ...]:
+    """The AST dump of the declarations whose qualified name holds `namespace`, after the layouts, in the same compile;
+    no colour whatever the caller's flags ask (a dump in colour reads as no place at all)."""
+    return ("-fno-color-diagnostics", "-Xclang", "-ast-dump", "-Xclang", "-ast-dump-filter=" + namespace)
+
+
+def _split_ast(path: str) -> str:
+    """The layouts of a mode's output; its AST dump, which follows them, left alone in the file."""
+    layouts: list[str] = []
+    with open(path, encoding="utf-8", errors="replace") as f:
+        for line in f:
+            if line.startswith("Dumping "):
+                break
+            layouts.append(line)
+        else:
+            line = None
+        rest = ([line] if line is not None else []) + f.readlines()
+    for line in rest:
+        if line.startswith(DUMP_MARK):
+            raise Failure("the compiler printed a record's layout inside its AST dump: the census cannot read it")
+    with open(path, "w", encoding="utf-8") as f:
+        f.writelines(rest)
+    return "".join(layouts)
+
+
+def run_mode(compiler: str, flags: list[str], mode: str, tu: str, extra: tuple[str, ...] = (),
+             ast_dir: str | None = None, ast_namespace: str = "") -> ModeRun:
     cmd = [compiler, *flags, *mode_flags(mode), *extra, *DUMP_OPTIONS]
+    if ast_dir:
+        cmd[-3:-3] = ast_options(ast_namespace)
     start = time.monotonic()
     try:
+        if ast_dir:
+            path = os.path.join(ast_dir, mode.replace("+", "_") + ".ast")
+            with open(path, "w", encoding="utf-8") as out:
+                proc = subprocess.run(cmd, input=tu, stdout=out, stderr=subprocess.PIPE, text=True,
+                                      encoding="utf-8", errors="replace", timeout=900)
+            return ModeRun(mode, proc.returncode, _split_ast(path), proc.stderr, time.monotonic() - start, path)
         proc = subprocess.run(cmd, input=tu, capture_output=True, text=True, encoding="utf-8", errors="replace",
                               timeout=900)
     except FileNotFoundError as exc:
@@ -806,9 +858,11 @@ def run_mode(compiler: str, flags: list[str], mode: str, tu: str, extra: tuple[s
     return ModeRun(mode, proc.returncode, proc.stdout, proc.stderr, time.monotonic() - start)
 
 
-def run_modes(compiler: str, flags: list[str], tu: str, jobs: int, extra: tuple[str, ...] = ()) -> dict[str, ModeRun]:
+def run_modes(compiler: str, flags: list[str], tu: str, jobs: int, extra: tuple[str, ...] = (),
+              ast_dir: str | None = None, ast_namespace: str = "") -> dict[str, ModeRun]:
     with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, jobs)) as pool:
-        futures = {mode: pool.submit(run_mode, compiler, flags, mode, tu, extra) for mode in MODE_NAMES}
+        futures = {mode: pool.submit(run_mode, compiler, flags, mode, tu, extra, ast_dir, ast_namespace)
+                   for mode in MODE_NAMES}
         return {mode: f.result() for mode, f in futures.items()}
 
 
@@ -946,10 +1000,30 @@ def _names(probe: Probe, key: str) -> bool:
     return re.search(r"(?<![\w:])" + re.escape(spelled_key) + r"(?![\w<])", probe.argument) is not None
 
 
-def lay_out(compiler: str, flags: list[str], tu: str, jobs: int, what: str) -> Layout:
+def lay_out(compiler: str, flags: list[str], tu: str, jobs: int, what: str, census: Census | None = None,
+            ast_namespace: str = "", alone: str | None = None) -> Layout:
     """Compile `tu` in every mode, then again with a probe for every member of a record of every mode that may be an
-    enumeration; a probe that does not compile is dropped, and the second compile runs again."""
-    first_runs = run_modes(compiler, flags, tu, jobs)
+    enumeration; a probe that does not compile is dropped, and the second compile runs again. With a census, the
+    first compile dumps the AST of the declarations of `ast_namespace` too, read into it. `alone`: the TU less its
+    instantiation header, compiled in a mode where the TU does not, to say whose failure it is."""
+    if census is None:
+        first_runs = run_modes(compiler, flags, tu, jobs)
+    else:
+        with tempfile.TemporaryDirectory(prefix="abi-layout-ast-") as ast_dir:
+            first_runs = run_modes(compiler, flags, tu, jobs, (), ast_dir, ast_namespace)
+            if alone is not None:
+                failed = [m for m in MODE_NAMES if first_runs[m].rc != 0]
+                if failed and run_mode(compiler, flags, failed[0], alone).rc == 0:
+                    r = first_runs[failed[0]]
+                    raise Failure("the %s mode compiles the headers alone and not the instantiation header after them "
+                                  "(exit status %d): the instantiation header's failure:\n%s"
+                                  % (failed[0], r.rc, "\n".join("    " + line for line in first_errors(r.stderr))))
+            for mode in MODE_NAMES:
+                r = first_runs[mode]
+                if r.rc == 0 and r.ast:
+                    with open(r.ast, encoding="utf-8", errors="replace") as f:
+                        read_ast(f, mode, census)
+            census.settle()
     first = parse_modes(first_runs, what)
     keys_all = set.intersection(*(set(recs) for recs in first.values()))
     out = Layout()
@@ -1004,6 +1078,340 @@ def lay_out(compiler: str, flags: list[str], tu: str, jobs: int, what: str) -> L
         probes = [p for p in probes if not p.dropped]
     out.not_probed = not_probed(found)
     return out
+
+
+# --------------------------------------------------------------------------------------------------------------
+# The census: the bodies of the tree's headers that become a record only by instantiation, read from the compiler's
+# AST of the TU it lays out (clang's -ast-dump, in the same compile as the layouts)
+
+# A node of the dump: its prefix (two characters a level of the tree), its kind, the rest of its line.
+AST_NODE_RE = re.compile(r"([| `-]*)([A-Za-z_]\w*)(.*)")
+AST_POINTERS_RE = re.compile(r"(?: (?:(?:prev|parent) )?0x[0-9a-fA-F]+)*")
+# A place as clang prints it, each relative to the last one it printed: `<file>:L:C` when the file changed, `line:L:C`
+# when the line did, `col:C` otherwise; `<invalid sloc>` for none. A file may be `<scratch space>` or `<built-in>`.
+AST_LOC_RE = re.compile(r"line:(\d+):(\d+)|col:(\d+)|<invalid sloc>|(<[^<>]*>|[^\s<>,=][^<>,=]*?):(\d+):(\d+)")
+AST_VIRTUAL_RE = re.compile(r" virtual(?: |$)")
+AST_POLYMORPHIC_RE = re.compile(r" polymorphic(?: |$)")
+AST_QUOTED_RE = re.compile(r"'([^']*)'")
+AST_SCOPES = frozenset(("TranslationUnitDecl", "NamespaceDecl", "LinkageSpecDecl", "ExportDecl", "ClassTemplateDecl",
+                        "CXXRecordDecl", "ClassTemplatePartialSpecializationDecl", "ClassTemplateSpecializationDecl"))
+AST_RECORDS = frozenset(("CXXRecordDecl", "ClassTemplatePartialSpecializationDecl", "ClassTemplateSpecializationDecl"))
+AST_METHODS = frozenset(("CXXMethodDecl", "CXXDestructorDecl", "CXXConversionDecl"))
+AST_BASES = frozenset(("public", "protected", "private", "virtual"))
+AST_TAGS = frozenset(("struct", "class", "union", "__interface"))
+AST_INSTANTIATED = frozenset(("implicit_instantiation", "explicit_instantiation_definition",
+                              "explicit_instantiation_declaration"))
+BODY_KINDS = ("class template", "partial specialization", "member template", "member class")
+# What a body may hold that occupies or orders storage, in the compiler's words: a FieldDecl (a bit-field is one),
+# a base, a virtual function -- written so, or an override -- and an alignment the record itself declares.
+FACTS = ("a data member", "a base", "a virtual function", "an alignment")
+
+
+class Body:
+    """A body of the tree's headers that becomes a record only by instantiation, keyed by its place (header, line,
+    column of its name): a class template's definition, a partial specialization, a member template, a member class
+    of one of these, at any depth."""
+
+    def __init__(self, place: tuple[str, int, int], kind: str, name: str) -> None:
+        self.place, self.kind, self.name = place, kind, name
+        self.facts: dict[str, set[str]] = {}  # mode -> what it holds there; a mode is a key where the body is defined
+        self.laid: set[str] = set()  # modes whose TU holds a complete record made from it
+
+    def where(self) -> str:
+        return "%s:%d" % self.place[:2]
+
+    def needs(self) -> set[str]:
+        return set().union(*self.facts.values()) if self.facts else set()
+
+
+class Made:
+    """A specialization the TU instantiates, for the explicit instantiations' rule: whether it is polymorphic,
+    instantiated whole, and what its template arguments print."""
+
+    def __init__(self, place: tuple[str, int, int] | None, explicit: bool) -> None:
+        self.place, self.explicit = place, explicit
+        self.polymorphic = False
+        self.arguments: list[str] = []  # the direct template arguments, as printed
+        self.text: list[str] = []  # every line of its template arguments, the types they name
+
+
+class _Frame:
+    __slots__ = ("depth", "kind", "name", "role", "body", "inst", "local", "pending", "made", "argument_of")
+
+    def __init__(self, depth: int, kind: str, name: str, role: str, body: Body | None, inst: bool, local: bool,
+                 pending: tuple[str, int, int] | None = None, made: Made | None = None,
+                 argument_of: Made | None = None) -> None:
+        self.depth, self.kind, self.name, self.role, self.body, self.inst, self.local = (
+            depth, kind, name, role, body, inst, local)
+        self.pending, self.made, self.argument_of = pending, made, argument_of
+
+
+def _path_key(path: str) -> str:
+    return os.path.normcase(os.path.realpath(path))
+
+
+class Census:
+    """What the AST of every mode says of the tree's bodies."""
+
+    def __init__(self, tree: dict[str, str], stub_header: str | None) -> None:
+        self.tree = tree  # a header's normalised path -> its name in the tree
+        self.stub_header = _path_key(stub_header) if stub_header else None
+        self.bodies: dict[tuple[str, int, int], Body] = {}
+        self.made: dict[str, set[tuple[str, int, int]]] = {}  # mode -> the places complete records were made from
+        self.specializations: dict[str, list[Made]] = {}  # mode -> the specializations instantiated
+        self.stubs: set[str] = set()  # the qualified names of the records the instantiation header declares
+        self.explicit_specializations: set[tuple[str, int, int]] = set()
+        self.local_classes: set[tuple[str, int, int]] = set()  # of a templated function: not bodies (a limit)
+        self.lines = 0
+        self._rel: dict[str, str | None] = {}
+        self._stub: dict[str, bool] = {}
+
+    def rel(self, path: str) -> str | None:
+        """A printed path's header name in the tree, or None: one place whichever spelling of its path a mode printed,
+        a link or `..` in it (`qb/io/async/../system/sys__socket.h`)."""
+        if path not in self._rel:
+            self._rel[path] = self.tree.get(_path_key(path))
+        return self._rel[path]
+
+    def is_stub_header(self, path: str) -> bool:
+        if path not in self._stub:
+            self._stub[path] = _path_key(path) == self.stub_header
+        return self._stub[path]
+
+    def settle(self) -> None:
+        """Each body's modes with a record made from it, once every mode is read."""
+        for mode, places in self.made.items():
+            for p in places:
+                if p in self.bodies:
+                    self.bodies[p].laid.add(mode)
+
+    def place(self, loc: tuple[str, int, int] | None) -> tuple[str, int, int] | None:
+        if loc is None or not loc[0]:
+            return None
+        rel = self.rel(loc[0])
+        return (rel, loc[1], loc[2]) if rel else None
+
+
+def _balanced(text: str, start: int) -> int:
+    """The index of the `>` that closes the `<` at `start`."""
+    level = 0
+    for i in range(start, len(text)):
+        c = text[i]
+        if c == "<":
+            level += 1
+        elif c == ">":
+            level -= 1
+            if not level:
+                return i
+    return len(text)
+
+
+def read_ast(lines, mode: str, census: Census) -> None:
+    """Read clang's `-ast-dump` text into the census: the bodies of the tree (by place), what each holds in this mode,
+    the complete records the TU made from each (an instantiated record carries the place of the body it was made from
+    -- a specialization through its injected class name, which an explicit instantiation's own place does not), and
+    the specializations it instantiated, polymorphic or not."""
+    cur_file, cur_line = None, 0
+    stack: list[_Frame] = []
+    made = census.made.setdefault(mode, set())
+    specs = census.specializations.setdefault(mode, [])
+
+    def count(loc: tuple[str, int, int] | None) -> None:
+        p = census.place(loc)
+        if p:
+            made.add(p)
+
+    def pop_to(depth: int) -> None:
+        while stack and stack[-1].depth >= depth:
+            f = stack.pop()
+            if f.pending is not None:
+                count(f.pending)
+                if f.made is not None and f.made.place is None:
+                    f.made.place = census.place(f.pending)
+
+    def track(text: str, start: int, end: int) -> None:
+        nonlocal cur_file, cur_line
+        for t in AST_LOC_RE.finditer(text, start, end):
+            if t.group(4) is not None:
+                cur_file, cur_line = t.group(4), int(t.group(5))
+            elif t.group(1) is not None:
+                cur_line = int(t.group(1))
+
+    for raw in lines:
+        census.lines += 1
+        if raw.startswith("Dumping "):
+            pop_to(0)
+            cur_file, cur_line = None, 0  # every dump of the filter's restarts the relative places
+            continue
+        m = AST_NODE_RE.match(raw)
+        if not m:
+            continue
+        prefix, kind, rest = m.groups()
+        depth = len(prefix) // 2
+        pos = AST_POINTERS_RE.match(rest).end()
+        loc = None
+        if rest.startswith(" <", pos):
+            end = _balanced(rest, pos + 1)
+            track(rest, pos + 2, end)
+            pos = end + 1
+            if kind.endswith("Decl") and rest.startswith(" ", pos):
+                t = AST_LOC_RE.match(rest, pos + 1)
+                if t:
+                    if t.group(4) is not None:
+                        cur_file, cur_line = t.group(4), int(t.group(5))
+                        loc = (cur_file, cur_line, int(t.group(6)))
+                    elif t.group(1) is not None:
+                        cur_line = int(t.group(1))
+                        loc = (cur_file, cur_line, int(t.group(2)))
+                    elif t.group(3) is not None:
+                        loc = (cur_file, cur_line, int(t.group(3)))
+                    pos = t.end()
+                    if rest.startswith(" <Spelling=", pos):
+                        end = _balanced(rest, pos + 1)
+                        track(rest, pos + 11, end)
+                        pos = end + 1
+        pop_to(depth)
+        parent = stack[-1] if stack else None
+        argument_of = None
+        if parent is not None:
+            b = parent.body
+            if b is not None:
+                facts = b.facts[mode]
+                if kind == "FieldDecl":
+                    facts.add(FACTS[0])
+                elif kind in AST_BASES:
+                    facts.add(FACTS[1])
+                elif kind in AST_METHODS and AST_VIRTUAL_RE.search(rest.rsplit("'", 1)[-1]):
+                    facts.add(FACTS[2])
+                elif kind == "DefinitionData" and AST_POLYMORPHIC_RE.search(rest):
+                    facts.add(FACTS[2])
+                elif kind == "AlignedAttr":
+                    facts.add(FACTS[3])
+            elif kind in ("OverrideAttr", "FinalAttr") and parent.kind in AST_METHODS and len(stack) > 1 \
+                    and stack[-2].body is not None:
+                stack[-2].body.facts[mode].add(FACTS[2])
+            if parent.made is not None:
+                if kind == "DefinitionData" and AST_POLYMORPHIC_RE.search(rest):
+                    parent.made.polymorphic = True
+                elif kind == "TemplateArgument":
+                    argument_of = parent.made
+                    value = rest.split(" integral ", 1)[1].strip() if " integral " in rest else None
+                    quoted = [value[1:-1]] if value and value[0] == value[-1] == "'" else AST_QUOTED_RE.findall(rest)
+                    if quoted:
+                        parent.made.arguments.append(quoted[0])
+            if parent.argument_of is not None:
+                argument_of = parent.argument_of
+            if argument_of is not None:
+                argument_of.text.append(rest)
+            if parent.pending is not None and kind == "CXXRecordDecl" and " implicit " in rest:
+                count(loc)  # the injected class name: made from the body's own
+                if parent.made is not None:
+                    parent.made.place = census.place(loc)
+                parent.pending = None
+        inst = parent.inst if parent else False
+        local = (parent.local or parent.kind not in AST_SCOPES) if parent else False
+        if kind not in AST_RECORDS and kind not in ("ClassTemplateDecl", "NamespaceDecl"):
+            role = "templated" if kind == "FunctionTemplateDecl" else "other"
+            if kind.endswith("Decl") and AST_INSTANTIATED.intersection(rest[pos:].split()):
+                inst = True  # an instantiated function: its local classes are made, not bodies
+            stack.append(_Frame(depth, kind, "", role, None, inst, local, argument_of=argument_of))
+            continue
+        words = rest[pos:].split()
+        name = ""
+        if kind == "ClassTemplateDecl":
+            name = words[-1] if words else ""
+        elif kind == "NamespaceDecl":
+            name = words[0] if words and words[0] not in ("inline", "nested") else ""
+        else:
+            for k, w in enumerate(words):
+                if w in AST_TAGS:
+                    nxt = words[k + 1] if k + 1 < len(words) else ""
+                    name = "" if nxt in ("definition", "instantiated_from") or nxt.startswith("0x") else nxt
+                    break
+        role, body, pending, spec = "scope", None, None, None
+        if kind in AST_RECORDS and "definition" in words:
+            implicit = "implicit" in words
+            if kind == "ClassTemplateSpecializationDecl" and AST_INSTANTIATED.intersection(words):
+                role, inst = "inst", True
+                if not local:
+                    pending = loc
+                    spec = Made(None, "explicit_instantiation_definition" in words)
+                    specs.append(spec)
+            elif inst and kind == "CXXRecordDecl" and not implicit:
+                role = "inst"
+                if not local:
+                    count(loc)
+            elif local and not inst and not implicit:
+                if any(f.role in ("pattern", "templated") for f in stack):
+                    p = census.place(loc)
+                    if p:
+                        census.local_classes.add(p)
+            elif not inst and not local and not implicit:
+                body_kind = None
+                if kind == "ClassTemplatePartialSpecializationDecl":
+                    body_kind = BODY_KINDS[1]
+                elif kind == "CXXRecordDecl" and parent is not None and parent.kind == "ClassTemplateDecl":
+                    body_kind = BODY_KINDS[2] if any(f.kind in AST_RECORDS for f in stack) else BODY_KINDS[0]
+                elif kind == "CXXRecordDecl" and any(f.role == "pattern" for f in stack):
+                    body_kind = BODY_KINDS[3]
+                elif kind == "ClassTemplateSpecializationDecl":
+                    p = census.place(loc)
+                    if p:
+                        census.explicit_specializations.add(p)
+                if body_kind:
+                    role = "pattern"
+                    p = census.place(loc)
+                    if p:
+                        body = census.bodies.get(p)
+                        if body is None:
+                            scope = "::".join(f.name for f in stack if f.name and f.kind != "ClassTemplateDecl")
+                            own = name or "(anonymous %s)" % next((w for w in words if w in AST_TAGS), "record")
+                            body = census.bodies[p] = Body(p, body_kind, (scope + "::" if scope else "") + own)
+                        body.facts.setdefault(mode, set())
+                elif census.stub_header and kind == "CXXRecordDecl" and name and loc and loc[0] \
+                        and census.is_stub_header(loc[0]):
+                    scope = "::".join(f.name for f in stack if f.name and f.kind != "ClassTemplateDecl")
+                    census.stubs.add((scope + "::" if scope else "") + name)
+        stack.append(_Frame(depth, kind, name, role, body, inst, local, pending, spec, argument_of))
+    pop_to(0)
+
+
+def unexplicit_dynamic(census: Census) -> list[str]:
+    """The specializations the TU instantiates, keyed by a record the instantiation header declares, with a virtual
+    function, that the header does not instantiate whole: a compiler may instantiate a virtual member with its class
+    (clang 19 does, 22 does not), so a stub that cannot serve one fails on that compiler alone."""
+    if not census.stubs:
+        return []
+    stub_re = re.compile(r"(?<![\w:])(?:%s)(?![\w])" % "|".join(re.escape(s) for s in sorted(census.stubs)))
+    out: dict[str, None] = {}
+    for mode in MODE_NAMES:
+        for spec in census.specializations.get(mode, ()):
+            if spec.polymorphic and not spec.explicit and spec.place and spec.place in census.bodies \
+                    and any(stub_re.search(t) for t in spec.text):
+                body = census.bodies[spec.place]
+                out["%s<%s> (%s)" % (body.name, ", ".join(spec.arguments), body.where())] = None
+    return list(out)
+
+
+def census_wrong(census: Census) -> list[str]:
+    """Every body that holds storage in some mode and has no record made from it in a mode it is defined in."""
+    wrong = []
+    for body in sorted(census.bodies.values(), key=lambda b: b.place):
+        needs = body.needs()
+        if not needs:
+            continue
+        missing = [m for m in MODE_NAMES if m in body.facts and m not in body.laid]
+        if not missing:
+            continue
+        add = {BODY_KINDS[0]: "a sizeof of one of its specializations",
+               BODY_KINDS[1]: "a sizeof of a specialization whose arguments select it",
+               BODY_KINDS[2]: "an explicit instantiation of one of its specializations",
+               BODY_KINDS[3]: "an explicit instantiation of it in a specialization of what encloses it "
+                              "(`template struct Outer<int>::Member;`), or a sizeof of it"}[body.kind]
+        wrong.append("%s: %s %s holds %s and no record is made from it%s -- add to the instantiation header %s"
+                     % (body.where(), body.kind, body.name, ", ".join(f for f in FACTS if f in needs),
+                        "" if len(missing) == len(body.facts) else " in the %s mode(s)" % ",".join(missing), add))
+    return wrong
 
 
 # --------------------------------------------------------------------------------------------------------------
@@ -1599,118 +2007,6 @@ def collect_headers(include_root: str | None, trees: list[str], named: list[str]
 
 
 # --------------------------------------------------------------------------------------------------------------
-# The reach: the class templates the tree's headers define, by text
-
-def _strip_source(text: str) -> str:
-    """The text less its comments, string and character literals and preprocessor lines, each newline kept."""
-    out, i, n = [], 0, len(text)
-    while i < n:
-        if text.startswith("//", i):
-            j = text.find("\n", i)
-            i = n if j < 0 else j
-            continue
-        if text.startswith("/*", i):
-            j = text.find("*/", i)
-            j = n if j < 0 else j + 2
-            out.append("\n" * text.count("\n", i, j))
-            i = j
-            continue
-        raw = re.match(r'R"([^()\\ ]{0,16})\(', text[i:i + 20]) if text[i] == "R" else None
-        if raw:
-            j = text.find(")" + raw.group(1) + '"', i)
-            j = n if j < 0 else j + len(raw.group(1)) + 2
-            out.append('""' + "\n" * text.count("\n", i, j))
-            i = j
-            continue
-        if text[i] in "\"'" and not (text[i] == "'" and i and (text[i - 1].isalnum())):  # 1'000'000 is no literal
-            j = i + 1
-            while j < n and text[j] != text[i] and text[j] != "\n":
-                j += 2 if text[j] == "\\" else 1
-            out.append(text[i] * 2)
-            i = j + 1
-            continue
-        out.append(text[i])
-        i += 1
-    lines = "".join(out).split("\n")
-    joined, keep = [], False  # a directive, and its continuation lines, are blanked
-    for line in lines:
-        directive = keep or line.lstrip().startswith("#")
-        keep = directive and line.rstrip().endswith("\\")
-        joined.append("" if directive else line)
-    return "\n".join(joined)
-
-
-CENSUS_TOKEN_RE = re.compile(r'\b(?:inline\s+)?namespace\s*((?:[A-Za-z_]\w*)(?:\s*::\s*(?:inline\s+)?[A-Za-z_]\w*)*)?'
-                             r'\s*\{|\bextern\s*""\s*\{|\btemplate\s*<|[{}]')
-CLASS_HEAD_RE = re.compile(r"\s*(?:requires\b[^{;]*?)?\s*(?:class|struct|union)\s+(?:alignas\s*\([^)]*\)\s*)?"
-                           r"(?:\[\[[^\]]*\]\]\s*)*(?:[A-Z][A-Z0-9_]*\s+)?([A-Za-z_]\w*)\s*(?:final\s*)?(?=\{|:(?!:))")
-
-
-def class_templates(include_root: str, headers: list[str]) -> dict[str, str]:
-    """{qualified name: `header:line`} of every class template a header DEFINES at namespace scope -- `template <...>
-    class|struct|union name` followed by its body or its bases; not a partial or explicit specialization, not a
-    member template, not a declaration. A small reader of the text, not a compiler: what a macro declares is not
-    seen."""
-    found: dict[str, str] = {}
-    for rel in headers:
-        path = os.path.join(include_root, rel)
-        if not os.path.isfile(path):
-            continue
-        with open(path, encoding="utf-8", errors="replace") as f:
-            text = _strip_source(f.read())
-        stack: list[list[str] | None] = []  # a namespace's names, or None for any other brace
-        at = 0
-        while True:
-            m = CENSUS_TOKEN_RE.search(text, at)
-            if not m:
-                break
-            token = m.group(0)
-            at = m.end()
-            if token == "{":
-                stack.append(None)
-            elif token == "}":
-                if stack:
-                    stack.pop()
-            elif token.startswith("extern"):
-                stack.append([])
-            elif token.startswith(("namespace", "inline")):
-                names = [w.strip() for w in re.sub(r"\binline\s+", "", m.group(1) or "").split("::") if w.strip()]
-                stack.append(names or ["(anonymous namespace)"])
-            else:  # a template head: its argument list, then what it declares
-                depth, i = 1, at
-                while i < len(text) and depth:
-                    depth += {"<": 1, ">": -1}.get(text[i], 0)
-                    i += 1
-                at = i
-                head = CLASS_HEAD_RE.match(text, i)
-                if head and all(level is not None for level in stack):
-                    name = "::".join([n for level in stack for n in level] + [head.group(1)])
-                    found.setdefault(name, "%s:%d" % (rel, text.count("\n", 0, m.start()) + 1))
-    return found
-
-
-def read_not_laid_out(path: str) -> dict[str, str]:
-    """{qualified name: the reason it is not laid out}, one `name  reason` a line, `#` a comment. A reason that begins
-    `conditional:` says the template is laid out in some configurations only (its definition under a condition the
-    reader of the text does not evaluate): it is then neither required nor refused."""
-    out: dict[str, str] = {}
-    try:
-        with open(path, encoding="utf-8") as f:
-            lines = f.read().splitlines()
-    except OSError as exc:
-        raise Failure("cannot read the list of the templates not laid out %s: %s" % (path, exc)) from exc
-    for number, line in enumerate(lines, 1):
-        line = line.split("#", 1)[0].strip()
-        if not line:
-            continue
-        name, _, why = line.partition(" ")
-        if not why.strip():
-            raise Failure("%s:%d: %s is listed without its reason" % (path, number, name))
-        out[name] = why.strip()
-    return out
-
-
-# --------------------------------------------------------------------------------------------------------------
 # The self-test: the refusals, each on a planted case
 
 # Two of the prices, each with a way out to fill in: a record nested in a specialization, a closure a specialization's
@@ -1871,19 +2167,35 @@ SELF_TEST_HEADERS = {
                            "    return a.v < b.v + int(h.k);\n}\n}\n"),
     "planted/typedef_char8.h": ("typedef enum {\n#ifdef NDEBUG\n    c8_lo = -1\n#else\n    c8_lo = 1\n#endif\n"
                                 "} char8_t;\nnamespace qb {\nstruct holder_c8 {\n    char8_t h;\n};\n}\n"),
-    "planted/m1/tmpl.h": ("namespace qb::m1 {\nstruct anchor {\n    int a;\n};\ntemplate <class T>\nstruct unlaid {\n"
-                          "    T v;\n};\ntemplate <class T>\nstruct laid {\n    T v;\n};\n"
-                          "inline laid<int> laid_one{};\n}\n"),
-    "planted/m1/listed.txt": ("# planted: the templates of planted/m1 not laid out\n"
-                              "qb::m1::unlaid  planted: nothing names it\n"),
-    "planted/m1/laid.txt": ("qb::m1::unlaid  planted: nothing names it\nqb::m1::laid  planted: listed, and laid out\n"),
-    "planted/m1/gone.txt": ("qb::m1::unlaid  planted: nothing names it\nqb::m1::gone  planted: no header defines it\n"),
+    # The census: a body of each kind, a comparison in a default argument and an inline namespace among them (a reader
+    # of the text lost the first and named the second wrongly), and one that holds nothing.
+    "planted/b1/t.h": ("#pragma once\nnamespace qb::b1 {\nstruct anchor {\n    int a;\n};\n"
+                       "template <class T, bool small = (sizeof(T) <= 4)>\nstruct prim {\n    T v;\n"
+                       "    struct inner {\n        T w;\n    };\n    template <class U>\n    struct mt {\n        U u;\n"
+                       "    };\n};\ntemplate <class T>\nstruct prim<T, true> {\n    T s;\n};\n"
+                       "template <class T>\nstruct trait {\n    using type = T;\n    static constexpr bool value = true;\n};\n"
+                       "inline namespace v2 {\ntemplate <class T>\nstruct versioned {\n    T v;\n};\n}\n}\n"),
+    "planted/b1_inst.h": ("#include <cstddef>\n#include <planted/b1/t.h>\nnamespace qb_planted_b1 {\n"
+                          "inline constexpr std::size_t laid[] = {sizeof(qb::b1::prim<long>), sizeof(qb::b1::prim<char>),\n"
+                          "    sizeof(qb::b1::prim<long>::mt<int>), sizeof(qb::b1::versioned<int>)};\n}\n"
+                          "template struct qb::b1::prim<long>::inner;\n"),
+    # A body whose storage a mode alone declares: it needs a layout, and laid out, it differs.
+    "planted/b2/t.h": ("#pragma once\nnamespace qb::b2 {\nstruct anchor {\n    int a;\n};\ntemplate <class T>\n"
+                       "struct debug_only {\n#ifndef NDEBUG\n    T checked;\n#endif\n};\n}\n"),
+    "planted/b2_inst.h": ("#include <cstddef>\n#include <planted/b2/t.h>\nnamespace qb_planted_b2 {\n"
+                          "inline constexpr std::size_t laid = sizeof(qb::b2::debug_only<int>);\n}\n"),
+    # A specialization keyed by a stub of the instantiation header, with a virtual function, instantiated whole or not.
+    "planted/b3/t.h": ("#pragma once\nnamespace qb::b3 {\nstruct anchor {\n    int a;\n};\ntemplate <class T>\n"
+                       "struct dyn {\n    virtual ~dyn() = default;\n    T v{};\n};\n}\n"),
+    "planted/b3_inst.h": ("#include <cstddef>\n#include <planted/b3/t.h>\nnamespace qb_planted_b3 {\nstruct stub {};\n"
+                          "inline constexpr std::size_t laid = sizeof(qb::b3::dyn<stub>);\n}\n"),
+    "planted/b3_inst_whole.h": ('#include "b3_inst.h"\ntemplate struct qb::b3::dyn<qb_planted_b3::stub>;\n'),
+    "planted/b3_inst_broken.h": ('#include "b3_inst.h"\nnamespace qb_planted_b3 {\ninline int broken = no_such_name;\n}\n'),
     "planted/m1b/handler.h": ("#pragma once\n#include <type_traits>\nnamespace qb::m1b {\n"
                               "struct anchor {\n    int a;\n};\n"
                               "#ifdef NDEBUG\ninline constexpr bool checked = false;\n#else\n"
                               "inline constexpr bool checked = true;\n#endif\ntemplate <class D>\nstruct handler {\n"
                               "    std::conditional_t<checked, unsigned long long, unsigned> marks = 0;\n};\n}\n"),
-    "planted/m1b/listed.txt": "",
     "planted/m1b_inst.h": ("#include <cstddef>\n#include <planted/m1b/handler.h>\nnamespace qb_abi_reach_planted {\n"
                            "struct derived_stub {};\n"
                            "inline constexpr std::size_t laid = sizeof(qb::m1b::handler<derived_stub>);\n}\n"),
@@ -2013,38 +2325,50 @@ def self_test(compiler: str, flags_file: str | None, jobs: int) -> int:
             ("an enumeration a typedef names char8_t is probed (-fno-char8_t)", [
                 compiler, "--header", "planted/typedef_char8.h", "--floor", "1", "--", "-fno-char8_t"], 1,
              ("enumeration char8_t -- " + ENUMERATION, "held in: struct qb::holder_c8")),
-            ("a class template no specialization lays out, listed nowhere, fails the run", [
-                compiler, "--include-root", inc, "--tree", "planted/m1", "--floor", "1", "--template-floor", "1",
-                "--not-laid-out", os.path.join(inc, "planted/m1b/listed.txt")], 1,
-             ("listed nowhere and laid out by no specialization: qb::m1::unlaid",)),
-            ("listed with its reason, it passes, and the class templates laid out are counted", [
-                compiler, "--include-root", inc, "--tree", "planted/m1", "--floor", "1", "--template-floor", "1",
-                "--not-laid-out", os.path.join(inc, "planted/m1/listed.txt")], 0,
-             ("OK -- ", "1 class templates laid out")),
-            ("a template listed as not laid out that is laid out fails the run", [
-                compiler, "--include-root", inc, "--tree", "planted/m1", "--floor", "1", "--template-floor", "1",
-                "--not-laid-out", os.path.join(inc, "planted/m1/laid.txt")], 1,
-             ("listed as not laid out, and laid out: qb::m1::laid",)),
-            ("a template listed that the tree does not define fails the run", [
-                compiler, "--include-root", inc, "--tree", "planted/m1", "--floor", "1", "--template-floor", "1",
-                "--not-laid-out", os.path.join(inc, "planted/m1/gone.txt")], 1,
-             ("listed, and no header of the tree defines it: qb::m1::gone",)),
-            ("a census without a template floor is refused: it would pass a TU that lays out none", [
-                compiler, "--include-root", inc, "--tree", "planted/m1", "--floor", "1", "--not-laid-out",
-                os.path.join(inc, "planted/m1/listed.txt")], 1,
-             ("--not-laid-out needs a --template-floor of at least 1",)),
+            ("the census names every body that can hold storage and is laid out in no mode, by its place", [
+                compiler, "--include-root", inc, "--tree", "planted/b1", "--floor", "1", "--body-floor", "1"], 1,
+             ("planted/b1/t.h:7: class template qb::b1::prim holds a data member and no record is made from it -- add "
+              "to the instantiation header a sizeof of one of its specializations",
+              "planted/b1/t.h:9: member class qb::b1::prim::inner holds a data member",
+              "planted/b1/t.h:13: member template qb::b1::prim::mt holds a data member",
+              "planted/b1/t.h:18: partial specialization qb::b1::prim holds a data member",
+              "planted/b1/t.h:28: class template qb::b1::v2::versioned holds a data member",
+              "6 bodies of the tree's headers become a record only by instantiation -- class templates: 3, partial "
+              "specializations: 1, member templates: 1, member classes: 1", "1 hold none in any mode")),
+            ("laid out by the instantiation header, every body passes, and the bodies are counted", [
+                compiler, "--include-root", inc, "--tree", "planted/b1", "--floor", "1", "--body-floor", "5",
+                "--instantiations", os.path.join(inc, "planted/b1_inst.h")], 0,
+             ("OK -- ", "5 bodies of the tree's templates laid out", "5 hold storage in some mode",
+              "5 laid out in every mode they are defined in (floor 5)")),
+            ("a body floor not met fails the run", [
+                compiler, "--include-root", inc, "--tree", "planted/b1", "--floor", "1", "--body-floor", "6",
+                "--instantiations", os.path.join(inc, "planted/b1_inst.h")], 1,
+             ("5 body(ies) of the tree's templates laid out in every mode, under the body floor of 6",)),
+            ("a body whose storage a mode alone declares needs a layout", [
+                compiler, "--include-root", inc, "--tree", "planted/b2", "--floor", "1", "--body-floor", "1"], 1,
+             ("planted/b2/t.h:7: class template qb::b2::debug_only holds a data member and no record is made from it",)),
+            ("laid out, it is named as differing", [
+                compiler, "--include-root", inc, "--tree", "planted/b2", "--floor", "1", "--body-floor", "1",
+                "--instantiations", os.path.join(inc, "planted/b2_inst.h")], 1,
+             ("struct qb::b2::debug_only<int> -- " + OWN,)),
+            ("a specialization of a stub with a virtual function, not instantiated whole, fails the run", [
+                compiler, "--include-root", inc, "--tree", "planted/b3", "--floor", "1", "--body-floor", "1",
+                "--instantiations", os.path.join(inc, "planted/b3_inst.h")], 1,
+             ("qb::b3::dyn<qb_planted_b3::stub> (planted/b3/t.h:7): a specialization keyed by a stub of the "
+              "instantiation header has a virtual function and is not instantiated whole",)),
+            ("instantiated whole, it passes", [
+                compiler, "--include-root", inc, "--tree", "planted/b3", "--floor", "1", "--body-floor", "1",
+                "--instantiations", os.path.join(inc, "planted/b3_inst_whole.h")], 0, "OK -- "),
+            ("an instantiation header that does not compile is said as its failure", [
+                compiler, "--include-root", inc, "--tree", "planted/b3", "--floor", "1", "--body-floor", "1",
+                "--instantiations", os.path.join(inc, "planted/b3_inst_broken.h")], 1,
+             ("compiles the headers alone and not the instantiation header after them", "no_such_name")),
             ("a member no probe reaches and a floor not met are both said, the member first", [
                 compiler, "--header", "planted/enum_local.h", "--floor", "1000"], 1,
              ("not probed: enum ", "under the floor of 1000")),
-            ("a template floor not met fails the run", [
-                compiler, "--include-root", inc, "--tree", "planted/m1", "--floor", "1", "--template-floor", "2",
-                "--not-laid-out", os.path.join(inc, "planted/m1/listed.txt")], 1,
-             ("1 class template(s) of a project namespace with a specialization laid out, under the template floor "
-              "of 2",)),
             ("the instantiation header lays a template out, and a width a derived constant selects there is found", [
-                compiler, "--include-root", inc, "--tree", "planted/m1b", "--floor", "1", "--template-floor", "1",
-                "--instantiations", os.path.join(inc, "planted/m1b_inst.h"), "--not-laid-out",
-                os.path.join(inc, "planted/m1b/listed.txt")], 1,
+                compiler, "--include-root", inc, "--tree", "planted/m1b", "--floor", "1", "--body-floor", "1",
+                "--instantiations", os.path.join(inc, "planted/m1b_inst.h")], 1,
              ("struct qb::m1b::handler<struct qb_abi_reach_planted::derived_stub> -- " + OWN,)),
             ("the way out of an assert's instantiation passes", [compiler, "--header", "planted/price_assert.h",
                                                                  "--floor", "1"], 0, "OK -- "),
@@ -2073,7 +2397,7 @@ def self_test(compiler: str, flags_file: str | None, jobs: int) -> int:
             ("a tree less its exclusions passes", [compiler, "--include-root", inc, "--tree", "planted", "--exclude",
                                                    "/(refuse_|layout|arch|enum_|path|typedef_half|collide_|"
                                                    "price_nested_one|price_closure_type|qb_keyed|standin|op_local|"
-                                                   "typedef_char8|typedef_scopes|m1|optimize)", "--floor", "2"],
+                                                   "typedef_char8|typedef_scopes|m1|b[123]|optimize)", "--floor", "2"],
              0,
              "OK -- "),
             ("an exclusion that excludes nothing fails the run", [compiler, "--include-root", inc, "--tree", "planted",
@@ -2164,9 +2488,14 @@ def check_one(compiler: str, flags: list[str], args: argparse.Namespace, namespa
         say("  excluded by %s: %s" % (rx, " ".join(hit)))
     ownership = Ownership(namespaces)
     tu = "".join("#include <%s>\n" % h for h in headers)
-    if args.instantiations:  # after the tree: one specialization of each class template it names
+    alone = None
+    if args.instantiations:  # after the tree: the specializations that lay out the bodies of its templates
+        alone = tu
         tu += '#include "%s"\n' % os.path.abspath(args.instantiations).replace(os.sep, "/")
-    layout = lay_out(compiler, flags, tu, args.jobs, "the headers")
+    census = None
+    if args.body_floor:
+        census = Census({_path_key(os.path.join(args.include_root, h)): h for h in headers}, args.instantiations)
+    layout = lay_out(compiler, flags, tu, args.jobs, "the headers", census, namespaces[0], alone)
     for mode in MODE_NAMES:
         recs = layout.per_mode[mode]
         own = sum(1 for k in recs if ownership.owns(k))
@@ -2181,24 +2510,29 @@ def check_one(compiler: str, flags: list[str], args: argparse.Namespace, namespa
                       encoding="utf-8") as f:
                 f.write(layout.runs[mode].stdout)
     found = compare(layout.per_mode, ownership)
-    # The reach: the class templates of a project namespace with a specialization laid out in every mode.
-    keys_every = set.intersection(*(set(recs) for recs in layout.per_mode.values()))
-    laid_out = {own_name(k) for k in keys_every if "<" in k and ownership.owns(k)}
-    say("  templates: %d class template(s) of a project namespace with a specialization laid out in every mode%s" % (
-        len(laid_out), (" (floor %d)" % args.template_floor) if args.template_floor else ""))
-    census_wrong: list[str] = []
-    if args.not_laid_out:
-        defined = class_templates(args.include_root, headers)
-        listed = read_not_laid_out(args.not_laid_out)
-        unlisted = sorted(t for t in defined if t not in laid_out and t not in listed)
-        say("  census: %d class template(s) the headers define (by text), %d laid out, %d listed as not laid out "
-            "(%s)" % (len(defined), sum(1 for t in defined if t in laid_out), len(listed), args.not_laid_out))
-        census_wrong += ["listed nowhere and laid out by no specialization: %s (%s) -- name one in the instantiation "
-                         "header, or list it with its reason" % (t, defined[t]) for t in unlisted]
-        census_wrong += ["listed as not laid out, and laid out: %s -- remove it from the list" % t
-                         for t in sorted(listed) if t in laid_out and not listed[t].startswith("conditional:")]
-        census_wrong += ["listed, and no header of the tree defines it: %s -- remove it from the list" % t
-                         for t in sorted(listed) if t not in defined and t not in laid_out]
+    reach_wrong: list[str] = []
+    laid_bodies = 0
+    if census is not None:
+        bodies = list(census.bodies.values())
+        needing = [b for b in bodies if b.needs()]
+        laid = [b for b in needing if all(m in b.laid for m in b.facts)]
+        laid_bodies = len(laid)
+        say("  census (the compiler's AST of the TU, the declarations of %s, %d lines in %d modes): %d bodies of the "
+            "tree's headers become a record only by instantiation -- %s" % (
+                namespaces[0], census.lines, len(MODE_NAMES), len(bodies),
+                ", ".join("%s%s %d" % (k, "es:" if k.endswith("ss") else "s:", sum(1 for b in bodies if b.kind == k))
+                          for k in BODY_KINDS)))
+        say("  bodies: %d hold storage in some mode (%s), %d laid out in every mode they are defined in (floor %d); "
+            "%d hold none in any mode, exempt by the compiler's facts; %d explicit specializations, laid out as any "
+            "class; %d local classes of a templated function, not counted" % (
+                len(needing), ", ".join("%d %s" % (sum(1 for b in needing if f in b.needs()), f.split(" ", 1)[1])
+                                        for f in FACTS),
+                laid_bodies, args.body_floor, len(bodies) - len(needing), len(census.explicit_specializations),
+                len(census.local_classes)))
+        reach_wrong = census_wrong(census)
+        reach_wrong += ["%s: a specialization keyed by a stub of the instantiation header has a virtual function and "
+                        "is not instantiated whole -- add `template class` of it to the instantiation header, so that "
+                        "every compiler compiles its virtual members" % d for d in unexplicit_dynamic(census)]
     if found.findings:
         note("FAIL -- %d record(s) differ between build modes:" % len(found.findings))
         for i, key in enumerate(sorted(found.findings)):
@@ -2212,26 +2546,28 @@ def check_one(compiler: str, flags: list[str], args: argparse.Namespace, namespa
              % (len(layout.not_probed), NOT_PROBED_WAY_OUT))
         for n in layout.not_probed:
             say("  not probed: %s" % n)
-    if census_wrong:
-        note("FAIL -- %d class template(s) of the tree against the list of those not laid out:" % len(census_wrong))
-        for w in census_wrong:
+    if reach_wrong:
+        note("FAIL -- %d body(ies) of the tree's templates against the census (a body that can hold storage is laid "
+             "out):" % len(reach_wrong))
+        for w in reach_wrong:
             say("  " + w)
     floors = []
     if found.own_compared < args.floor:
         floors.append("%d records of a project namespace compared in every mode, under the floor of %d: the TU does "
                       "not reach what it must" % (found.own_compared, args.floor))
-    if args.template_floor and len(laid_out) < args.template_floor:
-        floors.append("%d class template(s) of a project namespace with a specialization laid out, under the template "
-                      "floor of %d: the TU does not reach what it must" % (len(laid_out), args.template_floor))
+    if census is not None and laid_bodies < args.body_floor:
+        floors.append("%d body(ies) of the tree's templates laid out in every mode, under the body floor of %d: the "
+                      "census does not read what it must" % (laid_bodies, args.body_floor))
     for f in floors:
         note("FAIL -- " + f)
-    if found.findings or layout.not_probed or census_wrong or floors:
+    if found.findings or layout.not_probed or reach_wrong or floors:
         return 1
-    note("OK -- %d records compared in %d modes, %d of a project namespace (floor %d), %d class templates laid out, "
-         "%d enumerations probed; none differs. Counted, not compared: %d record(s) of another namespace that exist in "
-         "some modes only, %d key(s) some modes hold more records under, every record of the others among them"
-         % (found.compared, len(layout.per_mode), found.own_compared, args.floor, len(laid_out), layout.enums_probed,
-            len(found.counted), len(found.grown)))
+    note("OK -- %d records compared in %d modes, %d of a project namespace (floor %d), %s%d enumerations probed; none "
+         "differs. Counted, not compared: %d record(s) of another namespace that exist in some modes only, %d key(s) "
+         "some modes hold more records under, every record of the others among them"
+         % (found.compared, len(layout.per_mode), found.own_compared, args.floor,
+            ("%d bodies of the tree's templates laid out, " % laid_bodies) if census is not None else "",
+            layout.enums_probed, len(found.counted), len(found.grown)))
     for what, keys in (("counted", found.counted), ("held more", found.grown)):
         for i, k in enumerate(keys):
             if i == SHOWN_RECORDS:
@@ -2255,11 +2591,10 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--exclude", action="append", default=[])
     ap.add_argument("--namespace", action="append", default=[])
     ap.add_argument("--dump-dir")
-    ap.add_argument("--instantiations", help="a header that names one specialization of each class template, included "
-                    "after the tree's")
-    ap.add_argument("--template-floor", type=int, default=0,
-                    help="class templates of the project's namespaces with a specialization laid out in every mode")
-    ap.add_argument("--not-laid-out", help="the class templates of the tree no specialization lays out, with reasons")
+    ap.add_argument("--instantiations", help="a header, included after the tree's, whose specializations lay out the "
+                    "bodies of its templates")
+    ap.add_argument("--body-floor", type=int, default=0,
+                    help="the census: bodies of the tree's templates that hold storage, laid out in every mode")
     ap.add_argument("--jobs", type=int, default=len(MODES))
     ap.add_argument("flags", nargs="*", help="more compiler flags, after --")
     args = ap.parse_args(argv)
@@ -2274,17 +2609,16 @@ def main(argv: list[str]) -> int:
         ap.error("nothing to compile: give --header or --tree")
     if args.floor < 1:
         ap.error("--floor must be at least 1: a floor of 0 lets an empty compare pass")
-    if args.not_laid_out and not args.include_root:
-        ap.error("--not-laid-out needs --include-root: the census reads the tree's headers there")
+    if args.body_floor and not args.include_root:
+        ap.error("--body-floor needs --include-root: the census places a body in the tree's headers there")
+    if args.body_floor < 0:
+        ap.error("--body-floor must be at least 1 (0: no census)")
     namespaces = args.namespace or ["qb"]
     for ns in namespaces:
         if not re.fullmatch(r"[A-Za-z_]\w*(?:::[A-Za-z_]\w*)*", ns):
             ap.error("--namespace %r is no namespace name" % ns)
 
     try:
-        if args.not_laid_out and args.template_floor < 1:
-            raise Failure("--not-laid-out needs a --template-floor of at least 1: a census of a TU that lays out no "
-                          "class template passes vacuously")
         flags = (read_flags_file(args.flags_file) if args.flags_file else []) + list(args.flags)
         per_arch = split_architectures(flags)
         say("%s: %s, %d flag(s)%s" % (PROG, args.compiler, len(flags), (", %d architectures: one run each"
