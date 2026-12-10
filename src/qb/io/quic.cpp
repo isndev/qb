@@ -822,7 +822,7 @@ public:
         // connection closed, its event made again once closed (review 21, F1: made first and thrown, it left every
         // connection open).
         std::exception_ptr failed;
-        auto               told = try_prepare_close_event(disconnect_reason::application_close, application_error_code, reason, failed);
+        auto               told = try_prepare_close_event(application_close, application_code_written(application_error_code), reason, failed);
         if (_server_parent) {
             for (auto &entry : _server_connections) {
                 try {
@@ -840,7 +840,7 @@ public:
                     failed = std::current_exception();
             }
         }
-        queue_close_after(std::move(told), disconnect_reason::application_close, application_error_code, reason, failed);
+        queue_close_after(std::move(told), application_close, application_code_written(application_error_code), reason, failed);
         _stats.active_connections = 0;
         _stats.active_streams     = 0;
         _started                  = false;
@@ -1390,8 +1390,8 @@ private:
         ngtcp2_pkt_hd hd{};
         const auto    accept_rv = ngtcp2_accept(&hd, reinterpret_cast<const uint8_t *>(datagram.payload.data()), datagram.payload.size());
         if (accept_rv != 0) {
-            queue_close_event(disconnect_reason::handshake_failed, static_cast<std::uint64_t>(accept_rv),
-                              "QUIC server rejected initial packet");
+            const phrase_buffer said{"QUIC server rejected initial packet", ngtcp2_strerror(accept_rv)};
+            queue_close_event(disconnect_reason::handshake_failed, 0, said.view()); // no connection: nothing written
             return false;
         }
         _original_dcid_key = cid_key(hd.dcid);
@@ -1431,8 +1431,8 @@ private:
         const auto rv =
             ngtcp2_conn_server_new(&_conn, &hd.scid, &scid, &ps.path, hd.version, &callbacks, &native_settings, &params, nullptr, this);
         if (rv != 0) {
-            queue_close_event(disconnect_reason::handshake_failed, static_cast<std::uint64_t>(rv),
-                              "ngtcp2 server connection allocation failed");
+            const phrase_buffer said{"ngtcp2 server connection allocation failed", ngtcp2_strerror(rv)};
+            queue_close_event(disconnect_reason::handshake_failed, 0, said.view()); // no connection: nothing written
             return false;
         }
 
@@ -1619,7 +1619,7 @@ private:
     void
     write_application_close(std::uint64_t code, std::string_view reason) {
         // A QUIC error code is a varint below 2^62 (RFC 9000 §16) and ngtcp2 aborts encoding more: such a code goes as 0.
-        write_close(&ngtcp2_ccerr_set_application_error, code < (std::uint64_t{1} << 62) ? code : 0, reason);
+        write_close(&ngtcp2_ccerr_set_application_error, application_code_written(code), reason);
     }
 
     /// A CONNECTION_CLOSE that `set` fills: an application code, or -- qb's own failures -- a transport one or a TLS alert.
@@ -1639,12 +1639,12 @@ private:
         if (!_conn || _closing)
             return; // closing already: a close whose event could not be made is kept, and told by the next drain (review 22, D1)
         const std::uint8_t alert = conn_get_tls_alert(_conn);
-        close_with(alert ? handshake_failed : transport_error, static_cast<std::uint64_t>(-liberr), reason, [&] {
-            if (liberr == NGTCP2_ERR_CRYPTO || liberr == NGTCP2_ERR_CALLBACK_FAILURE)
-                write_close(&ngtcp2_ccerr_set_transport_error, alert ? NGTCP2_CRYPTO_ERROR | alert : NGTCP2_INTERNAL_ERROR, reason);
-            else // above, the TLS stack's or qb's own failure (RFC 9001 §4.8); here a violation of the peer, an idle close: ngtcp2 infers it
-                write_close(&ngtcp2_ccerr_set_liberr, liberr, reason);
-        });
+        // The close it writes (local_failure_error(), at the end of the class: the TLS stack's or qb's own failure closes
+        // with CRYPTO_ERROR + its alert or INTERNAL_ERROR, RFC 9001 §4.8; a violation of the peer, an idle close: ngtcp2
+        // infers it) tells its code; ngtcp2's own error is said in the phrase, never in the code (Huly QB-1284), composed
+        // without allocating -- a text built on the heap could fail before the close (review 22, R4).
+        const phrase_buffer said{reason, ngtcp2_strerror(liberr)};
+        close_writing(alert ? handshake_failed : transport_error, local_failure_error(liberr, alert, said.view()), said.view());
     }
 
     void
@@ -1766,7 +1766,7 @@ private:
         std::exception_ptr failed;
         auto               told = try_prepare_close_event(why, code, reason, failed);
         try {
-            write();
+            code = write() ? code : unwritten(told, code); // a close nothing carried exchanged no code (Huly QB-1284)
         } catch (...) {
             if (!failed)
                 failed = std::current_exception();
@@ -1781,7 +1781,7 @@ private:
     /// QB-1275).
     void
     close_on_local_failure(disconnect_reason why, std::string_view reason) {
-        close_with(why, 0, reason, [&] { write_close(&ngtcp2_ccerr_set_transport_error, NGTCP2_INTERNAL_ERROR, reason); });
+        close_writing(why, closing_error(&ngtcp2_ccerr_set_transport_error, NGTCP2_INTERNAL_ERROR, reason), reason);
     }
 
     /// `prepare_close_event()`, its failure kept as the first in `failed` rather than thrown: a close goes on without
@@ -2098,12 +2098,93 @@ private:
         auto *self = static_cast<native_backend *>(user_data);
         if (!self->_alpn.empty() && self->negotiated_alpn().empty()) {
             ngtcp2_conn_set_tls_alert(conn, SSL_AD_NO_APPLICATION_PROTOCOL); // RFC 9001 §8.1: the read that failed writes the close
-            self->queue_close_event(handshake_failed, 0, "QUIC ALPN negotiation failed");
+            self->queue_close_event(handshake_failed,                        // the code the read that fails writes, by the same function
+                                    local_failure_error(NGTCP2_ERR_CALLBACK_FAILURE, SSL_AD_NO_APPLICATION_PROTOCOL, {}).error_code,
+                                    "QUIC ALPN negotiation failed");
             return NGTCP2_ERR_CALLBACK_FAILURE; // never a CONNECTION_CLOSE from inside a callback (ngtcp2_conn_write_connection_close)
         }
         self->_events.push_back({backend_event::kind::connected, self->_connection_id, 0, 0, self->negotiated_alpn(), {}});
         return 0;
     }
+
+    // The code a close of this side tells, taken from the CONNECTION_CLOSE it writes (Huly QB-1284). At the end of the
+    // class: the lines other repositories cite above it do not move.
+
+    /// A close whose CONNECTION_CLOSE nothing carried -- ngtcp2 wrote no frame (a close type that writes none, a state
+    /// that allows none) or could not -- exchanged no code: its event tells 0 (the pilot's rule on QB-1284: the code of
+    /// the CONNECTION_CLOSE that ended the connection, 0 when none was exchanged). A prepared event that is another
+    /// close's -- a lost one, told first -- keeps its own.
+    static std::uint64_t
+    unwritten(std::optional<backend_event> &told, std::uint64_t code) noexcept {
+        if (told && told->error_code == code)
+            told->error_code = 0;
+        return 0;
+    }
+
+    /// An application close's code as its CONNECTION_CLOSE carries it: a QUIC error code is a varint below 2^62 (RFC 9000
+    /// §16) and ngtcp2 aborts encoding more, such a code goes as 0; 0 when no connection writes it.
+    [[nodiscard]] std::uint64_t
+    application_code_written(std::uint64_t code) const noexcept {
+        return (_server_parent || _conn) && code < (std::uint64_t{1} << 62) ? code : 0;
+    }
+
+    /// A CONNECTION_CLOSE that `set` fills, `reason` its phrase.
+    template <typename Code>
+    [[nodiscard]] static ngtcp2_ccerr
+    closing_error(void (*set)(ngtcp2_ccerr *, Code, const uint8_t *, size_t), std::type_identity_t<Code> code,
+                  std::string_view reason) noexcept {
+        ngtcp2_ccerr ccerr;
+        ngtcp2_ccerr_default(&ccerr);
+        set(&ccerr, code, reinterpret_cast<const uint8_t *>(reason.data()), reason.size());
+        return ccerr;
+    }
+
+    /// The CONNECTION_CLOSE of a local failure ngtcp2 reported (`liberr`): a TLS alert the stack raised, CRYPTO_ERROR +
+    /// the alert; the TLS stack's or qb's own failure without one, INTERNAL_ERROR (RFC 9001 §4.8); else -- a violation of
+    /// the peer -- what ngtcp2 infers from its error.
+    [[nodiscard]] static ngtcp2_ccerr
+    local_failure_error(int liberr, std::uint8_t alert, std::string_view reason) noexcept {
+        if (liberr == NGTCP2_ERR_CRYPTO || liberr == NGTCP2_ERR_CALLBACK_FAILURE)
+            return closing_error(&ngtcp2_ccerr_set_transport_error, alert ? NGTCP2_CRYPTO_ERROR | alert : NGTCP2_INTERNAL_ERROR, reason);
+        return closing_error(&ngtcp2_ccerr_set_liberr, liberr, reason);
+    }
+
+    /// A close of this side: the CONNECTION_CLOSE `ccerr` describes, written, and its event told with the code it carries.
+    void
+    close_writing(disconnect_reason why, ngtcp2_ccerr const &ccerr, std::string_view reason) {
+        close_with(why, ccerr.error_code, reason, [&] {
+            const auto sent = _stats.packets_sent;
+            if (_conn && !_closing)
+                write_connection_close_packet(ccerr);
+            return _stats.packets_sent != sent; // its packet kept: the close carried that code
+        });
+    }
+
+    /// `reason`, ": ", then a library's words, in place: no allocation (a close goes on whatever memory it finds).
+    class phrase_buffer {
+        std::array<char, 192> _text{};
+        std::size_t           _size = 0;
+
+        void
+        put(std::string_view part) noexcept {
+            const std::size_t taken = std::min(part.size(), _text.size() - _size);
+            std::memcpy(_text.data() + _size, part.data(), taken);
+            _size += taken;
+        }
+
+    public:
+        phrase_buffer(std::string_view reason, char const *words) noexcept {
+            put(reason);
+            if (words != nullptr) {
+                put(": ");
+                put(words);
+            }
+        }
+        [[nodiscard]] std::string_view
+        view() const noexcept {
+            return {_text.data(), _size};
+        }
+    };
 
     // The stream limit this side opens to (Huly QB-1284). At the end of the class: the lines other repositories cite
     // above it do not move.

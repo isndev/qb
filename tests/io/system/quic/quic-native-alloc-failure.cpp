@@ -1107,7 +1107,8 @@ TEST(QuicNativeAllocFailure, ACloseWhoseEventCouldNotBeMadeIsToldByTheNextDrainW
     auto const &close = *std::find_if(events.begin(), events.end(), [](qb::io::quic::backend_event const &event) {
         return event.type == qb::io::quic::backend_event::kind::connection_closed;
     });
-    EXPECT_EQ(close.text, "QUIC timeout handling failed") << "told with another reason than its own";
+    EXPECT_EQ(close.text.rfind("QUIC timeout handling failed: ", 0), 0u)
+        << "told with another reason than its own: " << close.text; // then ngtcp2's words (QB-1284)
     EXPECT_EQ(close.connection_reason, qb::io::quic::disconnect_reason::transport_error);
     EXPECT_EQ(client->next_timeout(), std::chrono::steady_clock::time_point::max()) << "once told, a closed connection kept a deadline";
 }
@@ -1547,6 +1548,7 @@ TEST(QuicNativeAllocFailure, ADatagramTheConfigurationRefusesClosesTheConnection
         EXPECT_EQ(own.count, 1u) << "the refused DATAGRAM did not close the connection";
         EXPECT_EQ(own.last.text, r.text);
         EXPECT_EQ(own.last.connection_reason, r.reason);
+        EXPECT_EQ(own.last.error_code, 0x1u) << "the closing side's code is not the one it wrote: INTERNAL_ERROR (Huly QB-1284)";
         qb::io::test::deliver_quic_packets(*pair.client, *pair.server);
 #ifdef QB_IO_QUIC_TEST_HOOKS // the code the peer read: a transport INTERNAL_ERROR (review 25, d2)
         EXPECT_EQ(qb::io::quic::test::received_close(*pair.server), (std::pair<int, std::uint64_t>{0, 0x1}))
@@ -1554,7 +1556,11 @@ TEST(QuicNativeAllocFailure, ADatagramTheConfigurationRefusesClosesTheConnection
 #endif
         const auto peer = quic_native_alloc_failure_test::closes_in(pair.server->drain_events());
         EXPECT_EQ(peer.count, 1u) << "the peer received no CONNECTION_CLOSE";
-        EXPECT_EQ(peer.last.text, "QUIC connection close received") << "the peer's close was not the one it received";
+        // The peer tells the close it received as it was sent (Huly QB-1284): a transport close, INTERNAL_ERROR, and the
+        // closing side's own text as its phrase -- before, the constant "QUIC connection close received".
+        EXPECT_EQ(peer.last.connection_reason, qb::io::quic::disconnect_reason::transport_error);
+        EXPECT_EQ(peer.last.error_code, 0x1u);
+        EXPECT_EQ(peer.last.text, r.text) << "the peer's close was not the one it received";
     }
 }
 
@@ -1601,7 +1607,7 @@ TEST(QuicNativeAllocFailure, AFatalWriteOfAConnectionsPacketClosesItOnTheWire) {
     qb::io::quic::test::fail_next_connection_writes(0);
     const auto own = quic_native_alloc_failure_test::closes_in(pair.client->drain_events());
     ASSERT_EQ(own.count, 1u) << "the fatal write did not close the connection";
-    EXPECT_EQ(own.last.text, "QUIC packet write failed");
+    EXPECT_EQ(own.last.text.rfind("QUIC packet write failed: ", 0), 0u) << own.last.text; // then ngtcp2's words (QB-1284)
     qb::io::test::deliver_quic_packets(*pair.client, *pair.server);
     EXPECT_EQ(quic_native_alloc_failure_test::closes_in(pair.server->drain_events()).count, 1u) << "the peer received no CONNECTION_CLOSE";
 }
@@ -1624,7 +1630,7 @@ TEST(QuicNativeAllocFailure, AFatalWriteOfAConnectionsDatagramPacketClosesItOnTh
     qb::io::quic::test::fail_next_connection_writes(0);
     const auto own = quic_native_alloc_failure_test::closes_in(pair.client->drain_events());
     ASSERT_EQ(own.count, 1u) << "the fatal write did not close the connection";
-    EXPECT_EQ(own.last.text, "QUIC DATAGRAM packet write failed");
+    EXPECT_EQ(own.last.text.rfind("QUIC DATAGRAM packet write failed: ", 0), 0u) << own.last.text; // then ngtcp2's words (QB-1284)
     qb::io::test::deliver_quic_packets(*pair.client, *pair.server);
     EXPECT_EQ(quic_native_alloc_failure_test::closes_in(pair.server->drain_events()).count, 1u) << "the peer received no CONNECTION_CLOSE";
 }
