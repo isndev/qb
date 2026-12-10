@@ -151,7 +151,7 @@ public:
      *         The returned socket will have an associated `SSL` object created from this listener's context.
      *         The SSL handshake is typically initiated by the `ssl::socket::connected()` method or
      *         implicitly during the first read/write on the `ssl::socket` if it's blocking.
-     *         If an error occurs during TCP accept, the returned socket will not be open.
+     *         Not open after a failed accept; a TLS session refused aborts the connection: ECONNABORTED (since 3.4).
      * @details This method first calls the base `tcp::listener::accept()` to get a plain TCP socket,
      *          then creates an `SSL` object from its `_ctx`, associates it with the new socket descriptor,
      *          and wraps it in an `ssl::socket`.
