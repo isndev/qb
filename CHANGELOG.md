@@ -459,8 +459,9 @@ policy.
   `AWriteOrAReadThatFailsWithNoSystemErrorIsToldAnErrorNeverACleanEnd`, each red over 7168fecb's library (a clean end;
   EPIPE for the write); and, green there as here, `APeersCloseNotifyThenItsFinIsTheOneCleanEnd`,
   `APeersResetIsToldItsSystemError`, `AStreamCutWithIgnoreUnexpectedEofSetIsTheCleanEndItAskedFor` and
-  `ALingeringSessionWhosePeerCutTheStreamIsToldNoFailure`. Of the modules, read and not changed: qbm-http's HTTP/1.1
-  client completes a close-delimited response on reason 0 alone, and its sessions forward the reason alone; qbm-redis
+  `ALingeringSessionThatMeetsATlsFailureIsToldNoFailure` (a FIN alone, or a refused record, met in a linger: the failure
+  recorded, told nowhere). Of the modules, read and not changed: qbm-http's HTTP/1.1 client completes a close-delimited
+  response on reason 0 alone, and its sessions forward the reason alone; qbm-redis
   takes its cause from the reason.
 
 - **A datagram to an AF_UNIX destination whose queue is full is dropped at that refusal, and counted (Huly
