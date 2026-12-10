@@ -707,16 +707,18 @@ policy.
   spelling stands in for --, one of an anonymous namespace and ones a typedef names `half` or `char8_t` probed, a
   builtin type no probe can spell, each price's way out, the census's three refusals and the template floor, an
   instantiation header that lays out a width a derived constant selects, a member the optimizer's level selects (named
-  in the modes of that level) and the control's failure under a compiler blind to the `-O` level, qb's own
-  `shared_task`, `ask_awaiter` and QUIC `io_handler` keyed by a function's types, a header entered by two spellings,
-  the control's failure under a compiler blind to the macros and, on macOS, two architectures, on planted headers.
-  Measured on macOS arm64 with the script this entry ships: 156 headers and the instantiation header in seven modes,
-  22 397 records compared, 893 of `qb`, `nanolog`, `ska` and `uuids`, 196 class templates of theirs laid out, 242
-  probes of members (171 through `decltype`, 71 by a type's spelling) and 50 enumerations among them, none differs, no
-  specialization of some modes only, with AppleClang 21 (Release); 148 headers, 864 records of theirs and 196 class
-  templates with SSL, compression and QUIC off, 895 and 196 with clang 22 and with clang 22 over libstdc++ -- the
-  floors are 820, 864 less 5 %, and 186, 196 less 5 %. Not seen, and said in the script: a vtable -- clang lays one
-  out only for code generation, none under `-fsyntax-only`; for the five umbrella headers, 128 vtables under
+  in the modes of that level) and the control's failure under a compiler blind to the `-O` level, typedef-named
+  enumerations, which print without `enum`, through an anonymous namespace, a lambda's call operator and an unnamed
+  structure, a table of printed member types (a type printed `enum ...` through a scope no reader takes is one), qb's
+  own `shared_task`, `ask_awaiter` and QUIC `io_handler` keyed by a function's types, a header entered by two
+  spellings, the control's failure under a compiler blind to the macros and, on macOS, two architectures, on planted
+  headers. Measured on macOS arm64 with the script this entry ships: 156 headers and the instantiation header in seven
+  modes, 22 397 records compared, 893 of `qb`, `nanolog`, `ska` and `uuids`, 196 class templates of theirs laid out,
+  242 probes of members (171 through `decltype`, 71 by a type's spelling) and 50 enumerations among them, none
+  differs, no specialization of some modes only, with AppleClang 21 (Release); 148 headers, 864 records of theirs and
+  196 class templates with SSL, compression and QUIC off, 895 and 196 with clang 22 and with clang 22 over libstdc++
+  -- the floors are 820, 864 less 5 %, and 186, 196 less 5 %. Not seen, and said in the script: a vtable -- clang lays
+  one out only for code generation, none under `-fsyntax-only`; for the five umbrella headers, 128 vtables under
   `-emit-llvm -femit-all-decls`, not every one, in 2.7 times the time --, so a virtual function added under a
   conditional to a class that already has one stays the text reader's (its rule 5) for qb's headers; a width a
   template's argument selects in a specialization that is not laid out; an enumeration held through a pointer, a
