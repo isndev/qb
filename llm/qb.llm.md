@@ -462,8 +462,8 @@ Inherit a CRTP helper to get a transport, in/out buffers, and protocol wiring. D
   -- but on Linux for a datagram an AF_UNIX socket NAMES to another destination, dropped, so an unconnected one shut
   for sending drops what it names for ever --, a peer it is connected to that shut its receiving side (Linux `EPIPE`,
   macOS `EINVAL`) or exited (Linux: `ECONNREFUSED` at its next send to that peer, named or not, whatever the peer --
-  a datagram named to the peer it was adopted connected to goes unnamed, through the association; started again on
-  that socket, `ENOTCONN`; macOS `ECONNRESET`). A datagram an async object SENDS is what ONE publish expression appends -- `*this << a << b <<
+  a datagram named to the peer it was adopted connected to goes unnamed, through the association; the socket is
+  closed then, as at every end its peer makes; macOS `ECONNRESET`). A datagram an async object SENDS is what ONE publish expression appends -- `*this << a << b <<
   end;`, `publish(a, b) << c;`, or one builder held by name, `auto &&d = publish(); d << a; d << b;`, during its scope
   while nothing else touches the object's datagram (another expression or builder, `publish_to()`, another destination
   or a `write()` seals it there, what it took before staying queued, complete; a raw `out()` append goes into it) --:
@@ -1081,7 +1081,8 @@ Introspection: `has_active_coroutines()`, `active_coroutine_count()`, `has_coro_
   EOF, a socket error, `linger()` (2 s; `set_linger(qb::duration)`) or 16 MiB dropped. So `transport().is_open()` is
   false from `dispose()` on — `on(event::dispose&&)` reads no peer: read it in `on(event::disconnected&&)` — and the
   object is destroyed or reconnected at once. A size guard (`message_too_large`, `buffer_overflow`) and a
-  `linger()` of zero close at once; an acceptor keeps its socket and port, a datagram object its socket. Closing the
+  `linger()` of zero close at once; an acceptor keeps its socket and port, a datagram object that ended itself its
+  socket. Closing the
   transport again in `on(event::dispose&&)` is harmless. Install the next connection's transport once `dispose()` has
   returned. In 3.3 the half-closed descriptor stayed in the object: a peer that kept writing blocked for ever.
   _(io.h:4384, :4430-4435; teardown.h:339-384, :201-207)_

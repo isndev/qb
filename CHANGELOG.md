@@ -577,7 +577,7 @@ policy.
   macOS has taken it off the queue and closed it by then, so there the failure is returned as it came, and the next
   connection finds the descriptors.
   Unchanged: an object destroyed while still connected closes at once; an acceptor keeps its listening socket and its
-  port; a datagram object keeps its socket; a session that lingered through `close_after_deliver()` is closed when
+  port; a datagram object that ended itself keeps its socket; a session that lingered through `close_after_deliver()` is closed when
   that linger ends, with no second wait. A TLS connection also tells its peer that it ends: the entry above.
   The examples corpus runs as it did (107 programs on Linux, 106 on Windows, each judged on its ending and its
   printed lines; no program's wall time moved by more than two runs of one tree differ by). Instructions per unit
@@ -1115,12 +1115,14 @@ policy.
   report), so a socket pair's end -- Linux reports the other end with no name --, a peer that took a name after the
   adoption (asked `getpeername()` on that refusal alone) and a socket connected behind the object end at their first
   send too, where they ended only at the `ENOTCONN` of a second, a one-shot sender never told (review X-SEAMS-F, m2).
-  The kernel disconnects the socket at that refusal, and the socket is remembered -- its descriptor and its cookie
-  (`SO_COOKIE`; the descriptor number alone where the kernel has none, Linux before 4.12) --: an object started again on
-  the socket it kept ends at its first send there (`ENOTCONN`), and another socket under the same number answers
-  `ENOTCONN` for a reply target never set, one datagram's (review X-SEAMS-F, m3). macOS answers `ECONNRESET` (measured),
-  which ends it. qb never shuts down a datagram socket it KEEPS -- an object that ended itself keeps its socket as it is
-  (the entry on a datagram object that ended itself) --, but closing any socket shuts it down first, as in 3.3.0:
+  The kernel disconnects the socket at that refusal, and every later send through it would answer `ENOTCONN`: none is
+  made, the object's peer having ended it -- an object its peer or a socket error ended closes its socket, as in 3.3.0;
+  a datagram socket is kept only by an object that ended ITSELF. So the sixth pass's memory of that refusal, for an
+  object started again on the same socket, could never be met, and is removed (review X-SEAMS-F, m3: measured; its two
+  cases were red on every Linux row, one vacuously); an `ENOTCONN` through the association is one datagram's -- a reply
+  target never set, or a refusal another holder of the descriptor met. macOS answers `ECONNRESET` (measured), which ends
+  it. qb never shuts down a datagram socket it KEEPS -- an object that ended itself keeps its socket as it is (the entry
+  on a datagram object that ended itself) --, but closing any socket shuts it down first, as in 3.3.0:
   `qb::io::socket::close()` and its destructor, the transport's `close()`, and `udp::socket::disconnect()`, which shuts
   the socket down both ways and leaves it open, as in 3.3.0 -- whose text said it removed the association and closed the
   socket; it now says what it does. A documented limit, on Linux: the shutdown, taken on any socket -- an unconnected
@@ -1172,9 +1174,8 @@ policy.
   before), `AClientConnectedToAnAfUnixServerThatExitedEnds` (Linux: at its first send now; macOS ended before),
   `ADatagramNamedToAPeerThatRestartedEndsTheObjectNeverWaitedFor` (Linux; review 6 m1's case, which dropped it),
   `AConnectedAfUnixObjectGoesOnWhenADestinationItNamedIsGone` (only the peer's own refusal ends the object),
-  `ASocketGivenUnderTheSameNumberIsNotTheOneWhosePeerExited` (Linux; the number forced with `dup2()` -- the sixth pass's
-  case skipped on every CI row), `AnObjectStartedAgainOnTheSocketItKeptAfterItsPeerDiedEndsAtItsFirstSend` and
   `AnObjectWhoseSocketPairPeerTookANameEndsWhenThatPeerIsGone` (Linux),
+  `AnObjectConnectedBehindItsBackEndsAtItsFirstSendOnceItsPeerIsGoneAndClosesItsSocket` (POSIX; macOS `ECONNRESET`),
   `AnObjectOnOneEndOfASocketPairEndsAtItsFirstSendOnceTheOtherEndIsGone` (POSIX; macOS `ECONNRESET`),
   `AConnectedUdpObjectGoesOnPastThePortUnreachableItsSendsMeet` (POSIX),
   `AKillUnderTheLastWriteOfADrainEndsWithTheKillsErrorNeverAStaleOne` and
@@ -1474,11 +1475,11 @@ policy.
   transport's append, the cut and `watch_writability()` called out of line; clang-cl inlines the construction with its
   operand and calls the end out of line, for both bases. The end by unwinding, and the writability asked for what an
   expression's beginning completed, are out of line everywhere.
-  176 cases pin it in the datagram source -- 169 run on Linux and 115 on Windows, by count, 136 on macOS, measured
+  175 cases pin it in the datagram source -- 168 run on Linux and 115 on Windows, by count, 137 on macOS, measured
   (`--gtest_list_tests` of each part's binary, a Debug and a Release build alike), nine of them death tests in a build
   without NDEBUG; those that built one datagram across several statements changed deliberately (two statements are two
   datagrams) --, in THREE binaries of that one source, a part of its cases each (`datagram-own-errors`,
-  `datagram-expression`, `datagram-loop`: 104, 40 and 25 on Linux, 72, 40 and 24 on macOS, 51, 40 and 24 on Windows):
+  `datagram-expression`, `datagram-loop`: 103, 40 and 25 on Linux, 73, 40 and 24 on macOS, 51, 40 and 24 on Windows):
   the cases wait on purpose, and one binary ran them in about a minute, half the system tier's
   timeout; five in `datagram-spellings`, a build witness -- every spelling of `publish` the texts give, written in
   the members of a `udp::server`, of a `udp::client` and of an application's own class, a text and its protocol's end
