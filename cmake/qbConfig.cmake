@@ -677,7 +677,8 @@ set(QB_ABI_UNORDERED_MAP "ska" CACHE INTERNAL "qb::unordered_map/set implementat
 # is not the top-level project --, which hides a cache entry of that
 # name (CMake reads the variable first: `-D` and `-U` then change what nothing reads) --, the log of the try-compile with the line to look for in it --
 # CMakeConfigureLog.yaml under CMake 3.26 and later, CMakeError.log under an earlier one (measured with 3.22.1, below
-# qb's floor: 3.24 and 3.25, the floor's own, were not run here -- the superproject's cmake-floor lane runs them):
+# qb's floor: 3.24 and 3.25, the floor's own, were not run here -- the superproject's cmake-floor lane configures on
+# 3.24.4 and 3.28.3, where no optional check fails, and prints none of these words):
 # named by the version of the
 # CMake that ASKED, which a failed check asked at a configure records in the cache (`<cache entry>_ASKED_BY`), never
 # by a file found in the tree (a tree an earlier CMake configured keeps its CMakeError.log after an upgrade, a later one
