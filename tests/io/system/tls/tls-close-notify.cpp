@@ -4660,8 +4660,8 @@ TEST_F(TlsCloseNotify, AHandshakeReadThatFailsWithNoSystemErrorIsToldAnErrorNeve
 }
 
 // K-j. A read of a session OpenSSL has ended -- a record it refused --, made again with no system error set: never a
-// clean end, never a "try again". OpenSSL 4 refuses it with SSL_ERROR_SSL and nothing queued (told the session aborted);
-// OpenSSL 3 with SSL_ERROR_SYSCALL (told `unspecified_system_error`).
+// clean end, never a "try again". OpenSSL 4 refuses it with SSL_ERROR_SSL and nothing queued (told the session aborted:
+// 4.1.0, measured); OpenSSL 3 with SSL_ERROR_SYSCALL (told `unspecified_system_error`: 3.0.13 and 3.5.9, measured).
 TEST_F(TlsCloseNotify, AReadOfASessionOpenSslEndedIsToldAnErrorNeverACleanEnd) {
     RawContext               context{RawContext::role::server};
     RawPeer                  peer{context, RawContext::role::server};

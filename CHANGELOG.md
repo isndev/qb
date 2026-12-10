@@ -890,8 +890,12 @@ policy.
   `message` saying which. A reset tells its system error, ECONNRESET, inside the handshake too, on both sides.
   `qb::io::ssl::error` is a scoped enumeration, as `std::errc` is: compared with an `std::error_code` --
   `event.error_code == qb::io::ssl::error::stream_truncated` --, never with an `int`, where `event.reason ==
-  ...::stream_truncated` compiled and compared a reason with 1. The header is `<qb/io/tcp/ssl/error.h>`, with no OpenSSL
-  in it: the two categories are qb-io's own objects, defined in every build, never destroyed -- usable from a static's
+  ...::stream_truncated` compiled and compared a reason with 1. A tree that followed the development spelling of this
+  entry -- the unscoped `stream_errors` in a namespace `qb::io::ssl::error`, `qb::io::ssl::error::get_ssl_category()`,
+  `get_stream_category()` and `failure_marker` -- now writes `qb::io::ssl::openssl_category()`, `stream_category()` and
+  `qb::io::ssl::failure_marker`; `qb::io::ssl::error::stream_truncated` is spelled as it was. The header is
+  `<qb/io/tcp/ssl/error.h>`, with no OpenSSL in it: the two categories are qb-io's own objects, defined in every build,
+  never destroyed -- usable from a static's
   destructor -- and compared by address: a process links qb-io once. What an application sees that it did not: an ERROR
   at an end it read as clean. A SERVER first, at the ends a public TLS port meets every day, each read reason 0 and no
   error in 3.3.0 (measured): plain HTTP sent to the TLS port, "qb.ssl" "http request"; a connect and a FIN with no octet
