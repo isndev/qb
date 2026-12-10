@@ -12,18 +12,24 @@
 #   gives it --, the HEADER_FILE_ONLY part not at all; an OBJECT library's objects named through its ALIAS are
 #   that library's units, a header listed through $<BUILD_INTERFACE:..> no unit, a generated unit the one in the binary
 #   directory; and the check passes on those units (all but the generated one: the fixture is not built), a SHARED
-#   library's needing its export symbol (review A4-E MINOR 4);
+#   library's needing its export symbol (review A4-E MINOR 4), a MODULE library's too, one whose DEFINE_SYMBOL names
+#   it and one whose target's name is no C identifier (review A4-F DETAIL 8);
 # - the subdirectory's C compiler given, in its scope alone, the OTHER kind than the C++ compiler's -- the Microsoft
 #   kind under GNU compilers, the GNU kind under cl --: the C unit gets that kind's option, the C++ unit its own. Read
 #   from the top-level directory, where no C variable is set, the C unit's would not follow the plant;
 # - the subdirectory's C compiler given no id: the configure stops, naming the unit;
 # - a library there given the objects of an IMPORTED object library: the configure stops, saying prebuilt objects
-#   cannot be checked;
+#   cannot be checked; a library under the root given the objects of an OBJECT library defined outside it: the
+#   configure stops, saying its units would go unchecked;
+# - qb_add_abi_layout_test() given BODY_FLOOR and no INCLUDE_ROOT: the configure stops, wherever the oracle would run;
 # - the C++ compiler given behind a launcher, `cmake -E env <compiler>`: the check passes on its unit, the compiler's
 #   arguments before its flags (not under a compiler of the Microsoft kind, which CMake reads from the driver's name);
-# then the check itself (cmake -P qbAbiLayout.cmake) on the C unit with a compiler that says it ignored an option (cl's
-# D9002) while it checks the unit all the same: the check fails -- the control's macro passes, but "ignored" is no
-# syntax check one can trust (a stand-in run by cmake -P, every host); on a C unit and an include directory
+# then the check itself (cmake -P qbAbiLayout.cmake) on the C unit with a compiler that says it ignored an option while
+# it checks the unit all the same, in each of the four wordings the check reads (a localized cl's D9002, a driver's
+# "ignoring unknown option", clang's "unknown argument", GCC's "unrecognized command-line option"): the check fails,
+# for that reason -- the control's macro passes, but "ignored" is no syntax check one can trust; with a compiler that
+# accepts every unit: the check fails, the unit planted to refuse DEBUG having compiled (stand-ins run by cmake -P,
+# every host); on a C unit and an include directory
 # whose paths hold characters beyond ASCII (a Windows profile, a macOS home): the check passes, its lists read whole;
 # and on the C unit, its flags defining NDEBUG every way a flag can, through a compiler that refuses any definition of
 # NDEBUG (a stand-in run by cmake -P, every host): the check passes -- it takes the definitions off, which no compiler
@@ -206,9 +212,12 @@ message("debug-macro-scope: as it is -- a .c given LANGUAGE CXX checked as C++ a
 if(_plain_units MATCHES "scope_agg|agg\\.h"
    OR NOT _plain_units MATCHES "CXX\\|scope_objs\\|[^|;]*/objs_unit\\.cpp\\|"
    OR NOT _plain_units MATCHES "CXX\\|scope_gen\\|[^|;]*/plain/gen_unit\\.cpp\\|"
-   OR NOT _plain_units MATCHES "CXX\\|scope_shared\\|[^|;]*/shared_unit\\.cpp\\|")
+   OR NOT _plain_units MATCHES "CXX\\|scope_shared\\|[^|;]*/shared_unit\\.cpp\\|"
+   OR NOT _plain_units MATCHES "CXX\\|scope_module\\|[^|;]*/module_unit\\.cpp\\|"
+   OR NOT _plain_units MATCHES "CXX\\|scope_custom\\|[^|;]*/custom_symbol_unit\\.cpp\\|"
+   OR NOT _plain_units MATCHES "CXX\\|scope-dashed\\|[^|;]*/dashed_unit\\.cpp\\|")
     list(APPEND _failures "as it is: an OBJECT library's unit named through its ALIAS, the generated unit in the "
-                          "binary directory or the SHARED library's unit not listed as such: ${_plain_units}")
+                          "binary directory or a SHARED or MODULE library's unit not listed as such: ${_plain_units}")
 endif()
 set(_checked "")
 foreach(_line IN LISTS _plain_units)
@@ -221,8 +230,9 @@ _check(plain "${_checked}" _rc _text)
 if(NOT _rc EQUAL 0 OR NOT _text MATCHES "OK -- ${_checked_count} unit\\(s\\)")
     list(APPEND _failures "as it is: the check on the fixture's ${_checked_count} units exit ${_rc}:\n${_text}")
 endif()
-message("debug-macro-scope: as it is -- objects through an ALIAS, a generated unit, a SHARED library's export symbol; "
-        "the check on ${_checked_count} units exit ${_rc}")
+message("debug-macro-scope: as it is -- objects through an ALIAS, a generated unit, the export symbols of a SHARED and "
+        "a MODULE library, one a target names, one of a name that is no identifier; the check on ${_checked_count} "
+        "units exit ${_rc}")
 # The C unit as it is, and its flags -- the compiler's argument first, when it has one --, for the cases below.
 set(_plain_c "")
 set(_c_flags "")
@@ -275,7 +285,26 @@ if(_rc EQUAL 0 OR NOT _flat MATCHES "IMPORTED library: prebuilt objects have no 
 endif()
 message("debug-macro-scope: the objects of an IMPORTED library -- configure exit ${_rc}")
 
-# 3c. the C++ compiler behind a launcher, cmake -E env (on every host): the compiler's arguments before the unit's flags
+# 3c. a library under the root given the objects of an OBJECT library defined outside it
+_configure(outside _rc _text)
+string(REGEX REPLACE "[ \t\r\n]+" " " _flat "${_text}")
+if(_rc EQUAL 0 OR NOT _flat MATCHES "takes the objects of scope_outside_objs, which is no library under .*: its units")
+    list(APPEND _failures "the objects of a library outside the root: configure exit ${_rc}, and not the refusal "
+                          "saying its units would go unchecked:\n${_text}")
+endif()
+message("debug-macro-scope: the objects of a library outside the root -- configure exit ${_rc}")
+
+# 3d. the oracle's registration given BODY_FLOOR and no INCLUDE_ROOT: refused by the configure, before the oracle's own
+# skips (another compiler than clang, no Python, tests off), where the script never runs (review A4-F DETAIL 9, P9M29)
+_configure(abi-refusal _rc _text)
+string(REGEX REPLACE "[ \t\r\n]+" " " _flat "${_text}")
+if(_rc EQUAL 0 OR NOT _flat MATCHES "BODY_FLOOR needs INCLUDE_ROOT")
+    list(APPEND _failures "the oracle's registration with BODY_FLOOR and no INCLUDE_ROOT: configure exit ${_rc}, and "
+                          "not its refusal:\n${_text}")
+endif()
+message("debug-macro-scope: the oracle's registration with BODY_FLOOR and no INCLUDE_ROOT -- configure exit ${_rc}")
+
+# 3e. the C++ compiler behind a launcher, cmake -E env (on every host): the compiler's arguments before the unit's flags
 if(NOT _CXX_command OR _want_cxx_syntax MATCHES "^-Zs")
     # (CMake reads a compiler's kind from its name: behind a launcher, clang-cl is taken for a GNU driver.)
     message("debug-macro-scope: SKIPPED the launcher case (no C++ compiler given, or one of the Microsoft kind, which "
@@ -289,7 +318,15 @@ else()
             list(APPEND _launcher_cxx "${_line}")
         endif()
     endforeach()
-    if(NOT _rc EQUAL 0 OR NOT _launcher_cxx MATCHES "^CXX\\|scope_cxx\\|[^|]*\\|${CMAKE_COMMAND}\\|")
+    # The unit's compiler field is the launcher, CMAKE_COMMAND -- compared as a string, never put in an expression: a
+    # path may hold `(x86)` or `c++`.
+    set(_launcher_compiler "")
+    if(_launcher_cxx)
+        list(GET _launcher_cxx 0 _launcher_first)
+        string(REPLACE "|" ";" _launcher_fields "${_launcher_first}")
+        list(GET _launcher_fields 3 _launcher_compiler)
+    endif()
+    if(NOT _rc EQUAL 0 OR NOT _launcher_compiler STREQUAL CMAKE_COMMAND)
         list(APPEND _failures "the C++ compiler behind a launcher: configure exit ${_rc}, units ${_launcher_cxx}:\n"
                               "${_text}")
     else()
@@ -302,13 +339,23 @@ else()
     message("debug-macro-scope: the C++ compiler behind a launcher -- the check exit ${_rc}")
 endif()
 
-# 4. a compiler that says it ignored an option, and checks the unit all the same: a stand-in run by cmake -P, on every
-# host, that says what cl says of an option it ignores (D9002) and runs the real compiler (the first argument after --)
+# 4. a compiler that says it ignored an option, and checks the unit all the same: stand-ins run by cmake -P, on every
+# host, each saying it in one of the four wordings the check reads and running the real compiler (the first argument
+# after --); the check must fail, and for that reason. Then one that accepts every unit: the check must fail, the unit
+# planted to refuse DEBUG having compiled (review A4-F DETAIL 8: m5, m6).
 if(NOT _plain_c OR NOT _c_flags_files)
     list(APPEND _failures "a compiler that says it ignored an option: no C unit or flags file in the fixture as it is")
 else()
-    set(_saying "${WORK_DIR}/ignoring/says-ignored.cmake")
-    file(WRITE "${_saying}" [==[
+    set(_wordings
+        "cl : avertissement de ligne de commande D9002 : option inconnue '-fsyntax-only' ignoree" # a localized cl
+        "icc: command line warning #10006: ignoring unknown option '-fsyntax-only'"
+        "clang: warning: unknown argument ignored in clang-cl: '-fsyntax-only'"
+        "gcc: warning: unrecognized command-line option '-fsyntax-only'")
+    set(_wording_index 0)
+    foreach(_wording IN LISTS _wordings)
+        math(EXPR _wording_index "${_wording_index} + 1")
+        set(_case "${WORK_DIR}/ignoring-${_wording_index}")
+        file(WRITE "${_case}/says-ignored.cmake" [==[
 # A compiler that says it ignored an option, and runs the real one (the first argument after --).
 math(EXPR _last "${CMAKE_ARGC} - 1")
 set(_command "")
@@ -321,24 +368,42 @@ foreach(_i RANGE 0 ${_last})
         set(_after TRUE)
     endif()
 endforeach()
-message(NOTICE "cl : Command line warning D9002 : ignoring unknown option '-fsyntax-only'")
+]==] "message(NOTICE [==[${_wording}]==])\n" [==[
 execute_process(COMMAND ${_command} RESULT_VARIABLE _rc OUTPUT_VARIABLE _out ERROR_VARIABLE _out)
 message(NOTICE "${_out}")
 if(NOT _rc EQUAL 0)
     message(FATAL_ERROR "says-ignored: the compiler exit ${_rc}")
 endif()
 ]==])
-    file(WRITE "${WORK_DIR}/ignoring/scope_c/flags--C.txt" "-P\n${_saying}\n--\n${_pc_real}\n${_c_flags}")
-    file(WRITE "${WORK_DIR}/ignoring/units.txt" "C|scope_c|${_pc_source}|${CMAKE_COMMAND}|${_pc_syntax}\n")
-    execute_process(COMMAND "${CMAKE_COMMAND}" "-DQB_DEBUG_MACRO_UNITS=${WORK_DIR}/ignoring/units.txt"
-                            "-DQB_DEBUG_MACRO_DIR=${WORK_DIR}/ignoring" "-DQB_DEBUG_MACRO_CONFIG="
+        file(WRITE "${_case}/scope_c/flags--C.txt" "-P\n${_case}/says-ignored.cmake\n--\n${_pc_real}\n${_c_flags}")
+        file(WRITE "${_case}/units.txt" "C|scope_c|${_pc_source}|${CMAKE_COMMAND}|${_pc_syntax}\n")
+        execute_process(COMMAND "${CMAKE_COMMAND}" "-DQB_DEBUG_MACRO_UNITS=${_case}/units.txt"
+                                "-DQB_DEBUG_MACRO_DIR=${_case}" "-DQB_DEBUG_MACRO_CONFIG="
+                                -P "${QB_CMAKE_MODULE_DIR}/qbAbiLayout.cmake"
+                        RESULT_VARIABLE _rc OUTPUT_VARIABLE _text ERROR_VARIABLE _text)
+        string(REGEX REPLACE "[ \t\r\n]+" " " _flat "${_text}")
+        string(CONCAT _why "the C control is not compiled with DEBUG=1 and NDEBUG undefined "
+                           "\\(exit an option ignored\\)")
+        if(_rc EQUAL 0 OR NOT _flat MATCHES "${_why}")
+            list(APPEND _failures "a compiler that says \"${_wording}\": the check exit ${_rc}, and not the control's "
+                                  "refusal for an option ignored:\n${_text}")
+        endif()
+        message("debug-macro-scope: a compiler that says it ignored an option (${_wording}) -- the check exit ${_rc}")
+    endforeach()
+    set(_case "${WORK_DIR}/accepting")
+    file(WRITE "${_case}/accepts-all.cmake" "# A compiler that accepts every unit: it compiles nothing.\n")
+    file(WRITE "${_case}/scope_c/flags--C.txt" "-P\n${_case}/accepts-all.cmake\n--\n${_c_flags}")
+    file(WRITE "${_case}/units.txt" "C|scope_c|${_pc_source}|${CMAKE_COMMAND}|${_pc_syntax}\n")
+    execute_process(COMMAND "${CMAKE_COMMAND}" "-DQB_DEBUG_MACRO_UNITS=${_case}/units.txt"
+                            "-DQB_DEBUG_MACRO_DIR=${_case}" "-DQB_DEBUG_MACRO_CONFIG="
                             -P "${QB_CMAKE_MODULE_DIR}/qbAbiLayout.cmake"
                     RESULT_VARIABLE _rc OUTPUT_VARIABLE _text ERROR_VARIABLE _text)
-    if(_rc EQUAL 0 OR NOT _text MATCHES "the C control is not compiled")
-        list(APPEND _failures "a compiler that says it ignored an option: the check exit ${_rc}, and not the control's "
-                              "refusal")
+    string(REGEX REPLACE "[ \t\r\n]+" " " _flat "${_text}")
+    if(_rc EQUAL 0 OR NOT _flat MATCHES "the C unit planted to refuse DEBUG compiled: the check cannot be trusted")
+        list(APPEND _failures "a compiler that accepts every unit: the check exit ${_rc}, and not the control's "
+                              "refusal of a unit planted to refuse DEBUG:\n${_text}")
     endif()
-    message("debug-macro-scope: a compiler that says it ignored an option -- the check exit ${_rc}")
+    message("debug-macro-scope: a compiler that accepts every unit -- the check exit ${_rc}")
 endif()
 
 # 5. paths beyond ASCII: a C unit and an include directory under a directory whose name holds an e acute and a u

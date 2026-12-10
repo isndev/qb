@@ -6,7 +6,8 @@
 # A header must not change a record's layout with a build-mode macro (NDEBUG, _DEBUG, DEBUG, the optimizer's
 # __OPTIMIZE__, __OPTIMIZE_SIZE__, __NO_INLINE__): a library built in one mode and a consumer in another then disagree
 # on every object between them. scripts/check-abi-layout-modes.py compiles ONE translation unit of a library's headers in
-# seven modes (-DNDEBUG, none, -D_DEBUG, -DDEBUG, -D_DEBUG -DDEBUG at -O0; none at -O2 and at -Os) with
+# seven modes, each a build (-DNDEBUG -O2, -O0, -DNDEBUG -Os: CMake's four configurations; -D_DEBUG, -DDEBUG and both at
+# -O0; -O2 without NDEBUG), the control expecting what the compiler predefines in each, with
 # clang's dump of every complete record's layout, canonical types, and probes of the enumerations the records' members
 # hold (through decltype of the member), and compares the layouts record by record -- after a planted positive control
 # that must come out exactly. Every record present in every mode that differs is a finding, whoever owns it; so is a
@@ -56,8 +57,9 @@
 # Where it cannot run, the entry is registered all the same and SKIPS, saying why: a compiler that is not clang (GCC,
 # MSVC), a compiler on the Microsoft ABI -- clang-cl, or clang++ on an MSVC target, by CMAKE_CXX_SIMULATE_ID: their
 # layouts are dumped in another format, and _DEBUG selects MSVC's standard library's own layouts --, no Python 3.9. A
-# clang that does not take -Xclang -fdump-record-layouts-complete makes the script exit 77, a skip too. PROCESSORS 7:
-# the script runs its seven modes at once; TIMEOUT 300: two compiles a mode, once per architecture.
+# clang that does not take -Xclang -fdump-record-layouts-complete makes the script exit 77, a skip too. PROCESSORS and
+# the script's --jobs are the machine's logical cores, seven at most -- one compiler a mode at once, never more than
+# the cores; TIMEOUT 300: two compiles a mode, once per architecture.
 #
 # qb_add_debug_macro_build_test (below) registers the other half of the DEBUG macro's contract: every unit of a
 # library compiled -- for syntax -- with DEBUG defined, as a parent that embeds the library at directory scope does.
@@ -254,7 +256,15 @@ function(qb_add_abi_layout_test)
          TARGET ${AL_TARGET})
     set(_al_flags_file "${_al_dir}/flags-$<CONFIG>-CXX.txt")
 
-    set(_al_args --compiler "${CMAKE_CXX_COMPILER}" --flags-file "${_al_flags_file}" --floor ${AL_FLOOR})
+    # As many compilers at once as the modes, never more than the machine's cores: ctest reserves as many slots.
+    cmake_host_system_information(RESULT _al_jobs QUERY NUMBER_OF_LOGICAL_CORES)
+    if(NOT _al_jobs MATCHES "^[1-9][0-9]*$")
+        set(_al_jobs 1)
+    elseif(_al_jobs GREATER 7)
+        set(_al_jobs 7)
+    endif()
+    set(_al_args --compiler "${CMAKE_CXX_COMPILER}" --flags-file "${_al_flags_file}" --floor ${AL_FLOOR}
+                 --jobs ${_al_jobs})
     if(AL_INCLUDE_ROOT)
         list(APPEND _al_args --include-root "${AL_INCLUDE_ROOT}")
     endif()
@@ -277,9 +287,10 @@ function(qb_add_abi_layout_test)
     if(AL_SELF_TEST)
         add_test(NAME ${_al_test}-refusals
                  COMMAND "${Python3_EXECUTABLE}" -I "${_al_script}" --self-test --compiler "${CMAKE_CXX_COMPILER}"
-                         --flags-file "${_al_flags_file}")
+                         --flags-file "${_al_flags_file}" --jobs ${_al_jobs})
     endif()
-    set_tests_properties(${_al_tests} PROPERTIES LABELS "${_al_labels}" TIMEOUT 300 PROCESSORS 7 SKIP_RETURN_CODE 77)
+    set_tests_properties(${_al_tests} PROPERTIES LABELS "${_al_labels}" TIMEOUT 300 PROCESSORS ${_al_jobs}
+                                                 SKIP_RETURN_CODE 77)
 endfunction()
 
 # _qb_abi_compile_flags(<target> <C|CXX> <variable>): the content of a file of <target>'s flags for <language>, one

@@ -136,9 +136,11 @@ older than 1.10, the entry's last line says the configuration was not held.
 `qb-core-test-unit-abi-layout-modes` (Huly QB-1284) holds qb's rule that no build-mode macro changes a layout as a
 compiled fact. It compiles one translation unit of every header of `qb/src/qb` -- the five umbrellas first; not the
 event loop's C headers nor the vendored libraries' headers, which qb's own reach all the same; not the headers of a
-capability the build lacks -- with `qb-core`'s own flags, in seven modes (`-DNDEBUG`, none, `-D_DEBUG`, `-DDEBUG`,
-`-D_DEBUG -DDEBUG` at `-O0`; none at `-O2` and at `-Os`: GCC and Clang define `__OPTIMIZE__`, `__OPTIMIZE_SIZE__`
-and `__NO_INLINE__` from a consumer's `-O`, its build type), with clang's dump of every record's layout and
+capability the build lacks -- with `qb-core`'s own flags, in seven modes, each a build (`-DNDEBUG -O2`: CMake's
+Release and RelWithDebInfo; `-O0`: Debug; `-DNDEBUG -Os`: MinSizeRel; `-D_DEBUG`, `-DDEBUG` and both at `-O0`; `-O2`
+without `NDEBUG`: GCC and Clang define `__OPTIMIZE__`, `__OPTIMIZE_SIZE__` and `__NO_INLINE__` from a consumer's
+`-O`, its build type, and the control expects in each mode what the compiler predefines there -- a `-fno-inline` in
+the flags leaves `__NO_INLINE__` said not testable, never a false failure), with clang's dump of every record's layout and
 canonical member types, and a second compile that probes, through `decltype` and by its type's spelling, every member of a record of every mode whose type may be an
 enumeration -- a const or volatile one, one a typedef names, an unnamed one, one inside `std::atomic` -- for its
 underlying type, its signedness included (`qb/scripts/check-abi-layout-modes.py`); a probe is trusted only for the

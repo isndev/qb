@@ -215,11 +215,13 @@ compares qb's configuration against qb's configuration. It cannot see, and does 
   linker *and* to `find_package`, surfacing as silent memory corruption. Two such splits existed and
   were removed in 3.0 (`qb::unordered_map`/`unordered_set`, and `qb::Event::id_type`). Two guards hold
   it, each for what it reads. [`scripts/check-abi-macro-split.py`](./scripts/check-abi-macro-split.py)
-  reads the text of qb's own headers in CI -- what they write under a conditional on those macros, a
+  reads the text of qb's own headers in CI -- what they write under a conditional on the three
+  macros (the optimizer's are the compiled test's alone), a
   virtual function added under one, not the vendored headers, nor a width a constant derived from them
   selects in a template, which it does not follow. Since 3.4 the
-  test `qb-core-test-unit-abi-layout-modes` compiles qb's headers with clang in seven modes (the
-  three macros at `-O0`, `-O2`, `-Os`) and fails
+  test `qb-core-test-unit-abi-layout-modes` compiles qb's headers with clang in seven modes, each a
+  build (CMake's four configurations, the two debug macros and both at `-O0`, `-O2` without
+  `NDEBUG`) and fails
   when a record they lay out differs between two of them -- its members' canonical types, the
   underlying type of every enumeration a member holds, its signedness too --, and when a record of qb's
   or of a library it vendors exists in some modes only -- a template specialization too, which a mode

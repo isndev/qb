@@ -98,10 +98,11 @@ qb_add_test(MODULE qb-core TIER unit NAME monotonic-wait SOURCES core/monotonic-
 qb_add_test(MODULE qb-core TIER unit NAME actor-header-closure SOURCES core/actor-header-closure.cpp DEPENDS ${PROJECT_NAME})
 
 # abi-layout-modes (Huly QB-1284): no build-mode macro (NDEBUG, _DEBUG, DEBUG, the optimizer's level) changes the layout
-# of a record of qb's headers -- one TU of every header of src/qb, the five umbrellas first, compiled in seven modes
-# (the three macros at -O0; -O2; -Os) with clang's dump of the record layouts (canonical types, the enumerations
-# probed) and compared record by record (scripts/check-abi-layout-modes.py, cmake/qbAbiLayout.cmake), the compiled fact
-# behind scripts/check-abi-macro-split.py. Not the loop's C headers nor the vendored libraries' headers, which qb's own reach
+# of a record of qb's headers -- one TU of every header of src/qb, the five umbrellas first, compiled in seven modes,
+# each a build (CMake's four configurations, the debug macros at -O0, -O2 without NDEBUG), with clang's dump of the
+# record layouts (canonical types, the enumerations probed) and compared record by record
+# (scripts/check-abi-layout-modes.py, cmake/qbAbiLayout.cmake), the compiled fact behind
+# scripts/check-abi-macro-split.py. Not the loop's C headers nor the vendored libraries' headers, which qb's own reach
 # all the same: their records are compared, and the vendored namespaces are qb's -- uuids::uuid is the public qb::uuid,
 # nanolog's NanoLogLine is built in the consumer. Not the headers of a capability this build lacks, which refuse to
 # compile without it. A template's body has no layout until a record made from it is laid out, and qb's headers make
@@ -111,10 +112,10 @@ qb_add_test(MODULE qb-core TIER unit NAME actor-header-closure SOURCES core/acto
 # can hold storage and is laid out in no mode it is defined in fails the entry, by its place (review A4-F MAJOR 1).
 # Measured on macOS by the script as shipped: 261 bodies (148 class templates, 31 partial specializations, 12 member
 # templates, 70 member classes), 232 of which hold storage, all laid out; 1055 records of qb, nanolog, ska and uuids
-# compared in every mode (AppleClang 21); 260 bodies, 232 laid out, and 1026 records with SSL, compression and QUIC
-# off. FLOOR 974 is 1026 less 5 %, BODY_FLOOR 220 is 232 less 5 %, for another platform's headers and library: floors,
-# not counts. Neither holds one header that compiles to nothing under a macro -- a header's records are a few of the
-# 1026 -- and nothing checks that each header contributes one.
+# compared in every mode (AppleClang 21, clang 22, clang 22 over libstdc++); 260 bodies, 232 laid out, and 1026 records
+# with SSL, compression and QUIC off. FLOOR 974 is 1026 less 5 %, BODY_FLOOR 220 is 232 less 5 %, for another platform's
+# headers and library: floors, not counts. Neither holds one header that compiles to nothing under a macro -- a header's
+# records are a few of the 1026 -- and nothing checks that each header contributes one.
 set(_qb_abi_layout_exclude "^qb/(ev|vendor)/")
 if(NOT QB_HAS_SSL)
     list(APPEND _qb_abi_layout_exclude "^qb/io/(tcp/ssl/|transport/s(tcp|accept)\\.h$|crypto_jwt\\.h$)")
