@@ -773,6 +773,15 @@ policy.
   (spelled in clang's `<scratch space>`, it had no place: such a body was never read), so that two bodies one macro
   writes are two; a flag of the dump is read where clang prints flags, never in a name (a class template named
   `implicit` was no body, a namespace named `used` was unnamed), and a namespace's name is its source's identifier.
+  A local class of a templated function is a body too -- one entity across a program's units as its inline function
+  is, and a coroutine's frame holds its awaiters: a width planted in `channel<T>::recv_for`'s `timed_recv_awaiter`
+  passed both guards. Nineteen in qb's headers, twelve laid out in no mode: the instantiation header now calls each
+  function that holds one, but `DefaultEventResolver::resolve()`'s `destroy_on_exit`, which sits in a branch every
+  event the template accepts discards (all five default events are trivially destructible) -- listed, with that
+  reason, in `not-laid-out.txt` (`NOT_LAID_OUT`), where an entry that names no body holding storage, or one laid out,
+  fails the entry. A closure of templated code stays no body: the run counts them (133 in qb's headers), and the
+  script says what that leaves unguarded -- a capture whose type a constant derived from the build-mode macros
+  selects, in a function no unit of the run instantiates.
   A body that declares a data member, a base, a virtual
   function or an alignment in some mode and of which no record is made in every mode it is defined in fails the
   entry, by its place, saying what to add; one that declares none of them in any mode needs no layout, by the

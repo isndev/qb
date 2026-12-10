@@ -6,12 +6,13 @@
  * included after every header of the tree, this header makes the others, with stub arguments declared here at
  * namespace scope (a probe names them) -- a class template and a member template by a sizeof of one specialization, a
  * partial specialization by arguments that select it, a member class by an explicit instantiation of its own (which
- * names a private one too). The oracle's census reads the compiler's AST of the same compile: a body of the tree that
- * declares a data member, a base, a virtual function or an alignment in some mode and of which no record is made in
- * every mode it is defined in fails the entry, by its place, saying what to add here; the bodies laid out are held to
- * its floor (`BODY_FLOOR`). Every specialization keyed by a stub of this header that has a virtual function is
- * instantiated whole at the end, and the census checks that too. Never compiled into a program: the oracle's
- * translation unit alone includes it.
+ * names a private one too), a local class of a templated function by a call of that function in an inline function
+ * here, or an explicit instantiation of the member that holds it (review A4-G MAJOR 1); a body no record can be made
+ * from is listed, with its reason, in not-laid-out.txt. The oracle's census reads the compiler's AST of the same
+ * compile: a body of the tree that declares a data member, a base, a virtual function or an alignment in some mode and of which no record is
+ * made in every mode it is defined in fails the entry, by its place, saying what to add here; the bodies laid out are held to its floor
+ * (`BODY_FLOOR`). Every specialization keyed by a stub of this header that has a virtual function is instantiated whole at the end, and the
+ * census checks that too. Never compiled into a program: the oracle's translation unit alone includes it.
  */
 #ifndef QB_TEST_ABI_LAYOUT_INSTANTIATIONS_H_
 #define QB_TEST_ABI_LAYOUT_INSTANTIATIONS_H_
@@ -312,6 +313,63 @@ inline constexpr std::size_t laid_out[] = {
 #endif
 };
 
+// ---- local classes of templated functions: one entity across a program's units, as their inline function is, and a
+// coroutine's frame holds its awaiters -- each function instantiated here (a call in an inline function, or an explicit
+// instantiation of the member below), so that its local class is laid out (review A4-G MAJOR 1)
+// A raw event of semh<_RawEvent, _Handler>: not trivially destructible (route()'s dispose_on_exit), a destination that
+// can be a broadcast (dispatch_event()'s snapshot of the subscribed handlers).
+struct owning_router_event_stub {
+    using id_type         = int;
+    using id_handler_type = qb::ActorId;
+    int         id        = 0;
+    qb::ActorId dest;
+    std::string text;
+    [[nodiscard]] int
+    getID() const noexcept {
+        return id;
+    }
+    [[nodiscard]] qb::ActorId
+    getDestination() const noexcept {
+        return dest;
+    }
+};
+struct route_error_stub {
+    void
+    operator()(qb::Event &) const noexcept {}
+};
+inline auto
+kit_run(qb::test::TestKit &kit) {
+    return kit.run([](qb::ScopedCoroContext) -> qb::io::async::task<void> { co_return; });
+}
+inline auto
+gated(qb::ScopedCoroContext ctx, std::shared_ptr<qb::io::async::semaphore> sem) {
+    return qb::detail::gated_ask(ctx, qb::ActorId{}, ask_stub{}, qb::duration{}, std::move(sem));
+}
+inline auto
+recv_for(qb::io::async::channel<int> &c) {
+    return c.recv_for(qb::duration{});
+}
+inline auto
+send_for(qb::io::async::channel<int> &c) {
+    return c.send_for(0, qb::duration{});
+}
+inline auto
+pipeline() {
+    return qb::io::async::make_pipeline<int, int>([](int v) { return v; });
+}
+inline auto
+retry_until() {
+    return qb::io::async::with_retry_until([]() -> qb::io::async::task<int> { co_return 1; }, [](int v) { return v > 0; });
+}
+inline auto
+with_semaphore(qb::io::async::semaphore &sem) {
+    return qb::io::async::with_semaphore(sem, [] { return 1; });
+}
+inline int
+resolve(const char *host) {
+    return qb::io::inet::socket::resolve_i([](qb::io::endpoint const &) { return true; }, host);
+}
+
 } // namespace qb_abi_reach
 
 // Every specialization keyed by a stub of this header that has a virtual function, instantiated whole -- the census
@@ -423,5 +481,10 @@ template class qb::VirtualCore::WatchControlResolver<qb::detail::WatchRequest>;
 template class qb::io::async::detail::protocol_list::pass<&qb::io::async::io<qb_abi_reach::io_stub>::_protocol_list,
                                                           &qb::io::async::io<qb_abi_reach::io_stub>::_on_message,
                                                           qb::io::async::io<qb_abi_reach::io_stub>>;
+
+template void qb::router::semh<qb_abi_reach::owning_router_event_stub, qb_abi_reach::router_handler_stub>::route<true>(
+    qb_abi_reach::owning_router_event_stub &);
+template void qb::router::memh<qb::Event, true>::route<qb_abi_reach::route_error_stub>(qb::Event &,
+                                                                                       qb_abi_reach::route_error_stub const &) const;
 
 #endif // QB_TEST_ABI_LAYOUT_INSTANTIATIONS_H_

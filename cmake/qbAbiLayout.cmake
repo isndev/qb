@@ -25,7 +25,7 @@
 #   qb_add_abi_layout_test(MODULE <module> NAME <name> TARGET <target> FLOOR <n>
 #                          [HEADERS <header>...] [INCLUDE_ROOT <dir> TREES <subdirectory>...] [EXCLUDE <regex>...]
 #                          [NAMESPACES <namespace>...] [LABELS <label>...] [SELF_TEST]
-#                          [INSTANTIATIONS <header>] [BODY_FLOOR <n>])
+#                          [INSTANTIATIONS <header>] [NOT_LAID_OUT <file>] [BODY_FLOOR <n>])
 #
 # The entry is <module>-test-unit-<name>. The TU includes HEADERS (as `#include <header>`, in order), then every .h and
 # .hpp under INCLUDE_ROOT/<subdirectory> of each of TREES, sorted, less those an EXCLUDE regex matches in the path
@@ -45,7 +45,9 @@
 # fewer such bodies laid out than BODY_FLOOR. INSTANTIATIONS names the header, of the test tree, included after the
 # tree's, that lays them out with stub arguments (qb's call: tests/core/unit/build-contracts/abi-layout/
 # instantiations.h) and instantiates whole every specialization keyed by its stubs that has a virtual function (the
-# census checks that too). It needs INCLUDE_ROOT, where a body's place is read. A module's call gives its own two.
+# census checks that too). NOT_LAID_OUT names the list of the bodies no record can be made from, each with its reason
+# (`<header>:<line> <qualified name> -- <reason>`): an entry that names no body holding storage, or one laid out,
+# fails the entry. It needs INCLUDE_ROOT, where a body's place is read. A module's call gives its own.
 # SELF_TEST registers <module>-test-unit-<name>-refusals-<i>-of-6 beside it, six entries: the script's --self-test
 # --shard i/6, the self-test dealt to six (each a third of its TIMEOUT at most on CI's slowest row), its refusals on
 # planted cases (a missing compiler, a mode that does not compile, a floor not met, an exclusion that excludes nothing,
@@ -269,7 +271,7 @@ endif()
 
 function(qb_add_abi_layout_test)
     cmake_parse_arguments(PARSE_ARGV 0 AL "SELF_TEST"
-                          "MODULE;NAME;TARGET;FLOOR;INCLUDE_ROOT;INSTANTIATIONS;BODY_FLOOR"
+                          "MODULE;NAME;TARGET;FLOOR;INCLUDE_ROOT;INSTANTIATIONS;NOT_LAID_OUT;BODY_FLOOR"
                           "HEADERS;TREES;EXCLUDE;NAMESPACES;LABELS")
     if(DEFINED AL_UNPARSED_ARGUMENTS)
         qb_error_message("qb_add_abi_layout_test: arguments that follow no keyword: '${AL_UNPARSED_ARGUMENTS}'")
@@ -293,6 +295,9 @@ function(qb_add_abi_layout_test)
     endif()
     if(DEFINED AL_INSTANTIATIONS AND NOT EXISTS "${AL_INSTANTIATIONS}")
         qb_error_message("qb_add_abi_layout_test: INSTANTIATIONS '${AL_INSTANTIATIONS}' does not exist")
+    endif()
+    if(DEFINED AL_NOT_LAID_OUT AND NOT EXISTS "${AL_NOT_LAID_OUT}")
+        qb_error_message("qb_add_abi_layout_test: NOT_LAID_OUT '${AL_NOT_LAID_OUT}' does not exist")
     endif()
     if(AL_BODY_FLOOR AND NOT AL_INCLUDE_ROOT)
         qb_error_message("qb_add_abi_layout_test: BODY_FLOOR needs INCLUDE_ROOT, where the census places a body in the "
@@ -369,6 +374,9 @@ function(qb_add_abi_layout_test)
     endif()
     if(AL_INSTANTIATIONS)
         list(APPEND _al_args --instantiations "${AL_INSTANTIATIONS}")
+    endif()
+    if(AL_NOT_LAID_OUT)
+        list(APPEND _al_args --not-laid-out "${AL_NOT_LAID_OUT}")
     endif()
     if(AL_BODY_FLOOR)
         list(APPEND _al_args --body-floor ${AL_BODY_FLOOR})
