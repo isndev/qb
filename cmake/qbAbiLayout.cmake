@@ -123,8 +123,7 @@ if(CMAKE_SCRIPT_MODE_FILE AND DEFINED QB_DEBUG_MACRO_UNITS)
     # directory, nor in one another check shares. A relative path in a unit's flags was never the build's: the check ran
     # in its ctest entry's directory, never where Ninja (the build's root) or Visual Studio (the project's directory)
     # compiles; CMake writes the include directories absolute. A compiler that says it ignored an option (cl's D9002 on
-    # a GNU
-    # option, a GNU driver's "unknown argument") did not do what was asked -- it may have compiled and linked: a
+    # a GNU option, a GNU driver's "unknown argument") did not do what was asked -- it may have compiled and linked: a
     # failure.
     function(_qb_dm_compile _compiler _syntax _flags _source _rc _text)
         execute_process(COMMAND "${_compiler}" ${_flags} -UNDEBUG -DDEBUG=1 -w ${_syntax} "${_source}"
