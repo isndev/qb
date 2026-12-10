@@ -8821,6 +8821,7 @@ public:
     int                      told_reason         = -99;
     int                      told_error          = -1;
     bool                     answer_and_end      = false;
+    bool                     end_in_handler      = false; ///< `disconnect()` from the handler, nothing answered
 
     void
     on(Protocol::message &&msg) {
@@ -8828,7 +8829,8 @@ public:
         if (answer_and_end) {
             *this << std::string_view("ack");
             this->disconnect();
-        }
+        } else if (end_in_handler)
+            this->disconnect();
     }
     void
     on(qb::io::async::event::disconnected &&e) {
@@ -8974,6 +8976,219 @@ TEST(UdpDatagramOwnErrors, ADrainWhoseWriteMeetsItsPeersEndIsToldThatEndAndClose
         EXPECT_EQ(client.told_reason, 0);
         EXPECT_EQ(client.told_error, kPeerGoneOnSend) << "the peer's end, met by the drain's write, was told as a clean end";
         EXPECT_EQ(client.transport().native_handle(), qb::io::invalid_socket) << "the socket the system disconnected was kept";
+    }
+}
+#endif
+
+#ifndef _WIN32
+// A duplex object (`async::io<>`) whose loop killed its watcher in the dispatch where its handler ends it
+// (`disconnect()`, nothing answered): the kill's error is told beside the handler's reason, and the socket is closed
+// (review X-SEAMS-H, d1: no case held io<>'s kill under a reason -- a mutant that left it unread passed every case --;
+// e8a62bf7 told the reason alone and kept the socket its loop killed the watcher of).
+TEST(UdpDatagramOwnErrors, AKillUnderADuplexObjectWhoseHandlerEndsItClosesItsSocket) {
+    qb::io::async::init();
+    {
+        qb::io::transport::udp peer;
+        ASSERT_NO_FATAL_FAILURE(open_receiver(peer));
+        EndingClient object;
+        object.end_in_handler = true;
+        ASSERT_TRUE(object.transport().init(AF_INET));
+        ASSERT_EQ(object.transport().bind(qb::io::endpoint().as_in("127.0.0.1", 0)), 0) << "errno " << errno;
+        object.start();
+        const auto to = qb::io::endpoint().as_in("127.0.0.1", object.transport().local_endpoint().port());
+        ASSERT_NE(peer.publish_to(to, "ask", 3), nullptr);
+        ASSERT_EQ(peer.write(), 3) << "error " << qb::io::socket::get_last_errno();
+        ASSERT_GT(qb::io::socket::handle_read_ready(object.transport().native_handle(), qb::duration(std::chrono::seconds(1))), 0);
+        object.killed_as_fd_kill_does(); // the datagram waits: the kill's dispatch reads it, and the handler ends the object
+        EXPECT_TRUE(pump_until([&] { return object.disconnected_events > 0; }, 1000ms)) << "the object never ended";
+        EXPECT_EQ(object.received, std::vector<std::string>{"ask"}) << "the kill's dispatch read nothing: the case tests nothing";
+        EXPECT_EQ(object.disconnected_events, 1u);
+        EXPECT_EQ(object.told_reason, 1) << "the handler's own reason was not the one told";
+        EXPECT_EQ(object.system_error(), kKilledWatcherError) << "the kill under the handler's reason was not read";
+        EXPECT_EQ(object.transport().native_handle(), qb::io::invalid_socket) << "the socket its loop killed the watcher of was kept";
+    }
+    qb::io::async::listener::current.clear();
+}
+
+// The one rule lives in the async base, so it holds on a STREAM object too (review X-SEAMS-H, m1, m2). A TCP client
+// (`async::io<>` over `transport::tcp`) that records what it is told at its end, and can answer a line and end itself
+// there.
+class StreamEndingClient : public qb::io::use<StreamEndingClient>::tcp::client<> {
+public:
+    using Protocol = qb::protocol::text::command<StreamEndingClient>;
+
+    std::size_t received            = 0;
+    std::size_t disconnected_events = 0;
+    int         told_reason         = -99;
+    int         told_error          = -1;
+    bool        answer_and_end      = false;
+
+    StreamEndingClient() {
+        this->template switch_protocol<Protocol>(*this);
+    }
+    void
+    on(Protocol::message &&) {
+        ++received;
+        if (answer_and_end) {
+            *this << "ack\n";
+            this->disconnect();
+        }
+    }
+    void
+    on(qb::io::async::event::disconnected &&e) {
+        ++disconnected_events;
+        told_reason = e.reason;
+        told_error  = e.error_code.value();
+    }
+    /// What libev's fd_kill() does to the watcher of a descriptor its backend refused.
+    void
+    killed_as_fd_kill_does() noexcept {
+        this->_async_event.stop();
+        this->_async_event.feed_event(EV_ERROR | EV_READ | EV_WRITE);
+    }
+};
+
+/// A TCP listening socket on the loopback, raw POSIX: the peer of a `StreamEndingClient`.
+struct LoopbackListener {
+    int            fd   = ::socket(AF_INET, SOCK_STREAM, 0);
+    unsigned short port = 0;
+
+    LoopbackListener() {
+        sockaddr_in address{};
+        address.sin_family      = AF_INET;
+        address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        socklen_t size          = sizeof(address);
+        if (fd >= 0 && ::bind(fd, reinterpret_cast<sockaddr *>(&address), size) == 0 && ::listen(fd, 4) == 0
+            && ::getsockname(fd, reinterpret_cast<sockaddr *>(&address), &size) == 0)
+            port = ntohs(address.sin_port);
+    }
+    ~LoopbackListener() {
+        if (fd >= 0)
+            ::close(fd);
+    }
+    LoopbackListener(LoopbackListener const &)            = delete;
+    LoopbackListener &operator=(LoopbackListener const &) = delete;
+
+    /// Connects `client` and answers the connection this listener accepted for it (-1: none).
+    [[nodiscard]] int
+    connected(StreamEndingClient &client) const {
+        if (client.transport().connect(qb::io::endpoint().as_in("127.0.0.1", port)) != 0)
+            return -1;
+        return ::accept(fd, nullptr, nullptr);
+    }
+};
+
+// A stream read that fails for the socket -- the peer reset the connection: ECONNRESET -- in the dispatch where the
+// loop killed the watcher is told the READ's own error, as with no kill (review X-SEAMS-H, m1: e26b1eee tested the
+// kill first, and the reset was told ENOMEM, "Cannot allocate memory"; e8a62bf7 and 3.3.0 told the read's). The first
+// client, with no kill, pins what the read answers on this host.
+TEST(UdpDatagramOwnErrors, AStreamReadThatFailsUnderTheLoopsKillIsToldTheReadsOwnError) {
+    qb::io::async::init();
+    {
+        LoopbackListener listener;
+        ASSERT_NE(listener.port, 0) << "errno " << errno;
+        for (const bool killed : {false, true}) {
+            StreamEndingClient client;
+            const int          accepted = listener.connected(client);
+            ASSERT_GE(accepted, 0) << "errno " << errno;
+            client.start();
+            pump_for(20ms);
+            const linger reset{1, 0};
+            ASSERT_EQ(::setsockopt(accepted, SOL_SOCKET, SO_LINGER, &reset, sizeof(reset)), 0) << "errno " << errno;
+            ASSERT_EQ(::close(accepted), 0) << "errno " << errno; // a reset
+            ASSERT_GT(qb::io::socket::handle_read_ready(client.transport().native_handle(), qb::duration(std::chrono::seconds(1))), 0);
+            if (killed)
+                client.killed_as_fd_kill_does(); // the reset waits, the loop not run since: the kill's dispatch reads it
+            EXPECT_TRUE(pump_until([&] { return client.disconnected_events > 0; }, 1000ms)) << "never ended, killed " << killed;
+            EXPECT_EQ(client.told_reason, 0);
+            EXPECT_EQ(client.system_error(), ECONNRESET) << (killed ? "the failed read's own error was replaced by the kill's"
+                                                                    : "this host's read of a reset is not ECONNRESET: the case proves nothing");
+        }
+    }
+    qb::io::async::listener::current.clear();
+}
+
+// A stream drain whose write the socket refuses (shut for sending: EPIPE) is told that error, never a clean end: it did
+// not deliver (review X-SEAMS-H, m2: the rule lives in the async base and holds on every transport; 3.3.0 and
+// e8a62bf7 told reason 0 and no error, the line still queued).
+TEST(UdpDatagramOwnErrors, AStreamDrainWhoseWriteIsRefusedIsToldTheWritesErrorNotACleanEnd) {
+    qb::io::async::init();
+    {
+        LoopbackListener   listener;
+        StreamEndingClient client;
+        const int          accepted = listener.connected(client);
+        ASSERT_GE(accepted, 0) << "errno " << errno;
+        client.start();
+        pump_for(20ms);
+        ASSERT_EQ(::shutdown(client.transport().native_handle(), SHUT_WR), 0) << "errno " << errno;
+        client << "bye\n";
+        client.close_after_deliver();
+        EXPECT_TRUE(pump_until([&] { return client.disconnected_events > 0; }, 2000ms)) << "the drain never ended";
+        EXPECT_EQ(client.disconnected_events, 1u);
+        EXPECT_EQ(client.told_reason, 0);
+        EXPECT_EQ(client.told_error, EPIPE) << "a drain whose write was refused was told a clean end";
+        EXPECT_FALSE(client.transport().is_open());
+        ::close(accepted);
+    }
+    qb::io::async::listener::current.clear();
+}
+
+// A stream object that answers and ends itself (`disconnect()` from its handler) in the dispatch whose write the socket
+// refuses is told its reason AND that error (review X-SEAMS-H, m2: told its reason alone before, as in 3.3.0).
+TEST(UdpDatagramOwnErrors, AStreamObjectThatAnswersAndEndsItselfIsToldTheRefusalOfItsAnswer) {
+    qb::io::async::init();
+    {
+        LoopbackListener   listener;
+        StreamEndingClient client;
+        client.answer_and_end = true;
+        const int accepted    = listener.connected(client);
+        ASSERT_GE(accepted, 0) << "errno " << errno;
+        client.start();
+        pump_for(20ms);
+        ASSERT_EQ(::shutdown(client.transport().native_handle(), SHUT_WR), 0) << "errno " << errno;
+        ASSERT_EQ(::send(accepted, "ask\n", 4, 0), 4) << "errno " << errno;
+        EXPECT_TRUE(pump_until([&] { return client.disconnected_events > 0; }, 2000ms)) << "the client never ended";
+        EXPECT_EQ(client.received, 1u);
+        EXPECT_EQ(client.told_reason, 1) << "the client's own reason was not the one told";
+        EXPECT_EQ(client.told_error, EPIPE) << "the refusal of its answer was not told";
+        EXPECT_FALSE(client.transport().is_open());
+        ::close(accepted);
+    }
+    qb::io::async::listener::current.clear();
+}
+#endif
+
+#if !defined(_WIN32) && defined(QB_ENABLE_UDS) && QB__HAS_UDS
+// The same for a datagram read: a client connected to an AF_UNIX server that exited reads ECONNRESET on macOS -- the
+// read fails for the socket --, and the loop's kill in that dispatch does not replace it (review X-SEAMS-H, m1: it was
+// told ENOMEM). Linux's read meets no error -- the server's end is told at the next send, ECONNREFUSED --: the dispatch
+// would block, and ends with the kill's own error (by reading; the CI rows measure it).
+TEST(UdpDatagramOwnErrors, ADatagramReadThatFailsUnderTheLoopsKillIsToldTheReadsOwnError) {
+    const unix_path server_path{"killed-read-server"};
+    const unix_path own_path{"killed-read-client"};
+    auto            server = std::make_unique<qb::io::transport::udp>();
+    ASSERT_TRUE(server->transport().init(AF_UNIX));
+    ASSERT_EQ(server->transport().bind(server_path.endpoint()), 0) << "errno " << errno;
+    qb::io::socket generic;
+    ASSERT_TRUE(generic.open(AF_UNIX, SOCK_DGRAM, 0));
+    ASSERT_EQ(generic.bind(own_path.endpoint()), 0) << "errno " << errno;
+    ASSERT_EQ(generic.connect(server_path.endpoint()), 0) << "errno " << errno;
+    qb::io::async::init();
+    const clears_the_listener when_the_case_ends;
+    {
+        EndingClient client;
+        client.transport() = qb::io::udp::socket(std::move(generic));
+        client.start();
+        pump_for(10ms);
+        server.reset(); // the server exits
+        client.killed_as_fd_kill_does();
+        EXPECT_TRUE(pump_until([&] { return client.disconnected_events > 0; }, 1000ms)) << "the client never ended";
+#if defined(__APPLE__)
+        EXPECT_EQ(client.system_error(), ECONNRESET) << "the failed read's own error was replaced by the kill's";
+#else
+        EXPECT_EQ(client.system_error(), kKilledWatcherError);
+#endif
+        EXPECT_EQ(client.transport().native_handle(), qb::io::invalid_socket);
     }
 }
 #endif

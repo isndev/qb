@@ -305,18 +305,11 @@ socket::write(const void *data, std::size_t len, qb::io::endpoint const &to) con
     // A datagram named to the AF_UNIX peer this socket was adopted connected to goes through the association, unnamed
     // (Huly QB-1284; review X-SEAMS-E, m4): sent by name, it reached whatever socket the path designates now -- a
     // server bound there again, whose answers the kernel refused (EPERM: this socket still connected to the one that
-    // exited) --, the client told nothing; through the association, a peer gone answers ECONNREFUSED. In memory.
-    // A peer that had no name when this socket was adopted -- a socket pair's other end -- and took one since (a bind,
-    // a SO_PASSCRED autobind) is learned at the first datagram named to an AF_UNIX destination, from the peer itself
-    // (getpeername(): one system call, until it has a name), and goes through the association too: alive, it is
-    // reached whatever became of its path; gone, it answers ECONNREFUSED there, never a lookup's ENOENT or a new
-    // socket bound at its name (review X-SEAMS-G, m2, d6).
-    if (to.len()) {
-        if (to.af() == AF_UNIX && connected_to_an_unnamed_peer()) [[unlikely]]
-            learn_peer_name();
-        if (is_its_peer(to))
-            return sendto(data, clamp_io_len(len), qb::io::endpoint{});
-    }
+    // exited) --, the client told nothing; through the association, a peer gone answers ECONNREFUSED. In memory: this
+    // const member reads `_peer` and writes nothing -- a name the peer took after the adoption is learned by the
+    // object's transport, on its thread, before it sends (`learn_peer_name()`; review X-SEAMS-H, d3).
+    if (to.len() && is_its_peer(to))
+        return sendto(data, clamp_io_len(len), qb::io::endpoint{});
 #endif
     const int ret = sendto(data, clamp_io_len(len), to);
 #if !defined(_WIN32)
@@ -346,19 +339,10 @@ socket::is_its_peer(qb::io::endpoint const &to) const noexcept {
 #endif
 }
 
-bool
-socket::connected_to_an_unnamed_peer() const noexcept {
-#if defined(QB_ENABLE_UDS) && QB__HAS_UDS
-    return _peer.len() != 0 && unix_name(_peer).empty();
-#else
-    return false;
-#endif
-}
-
 void
-socket::learn_peer_name() const noexcept {
+socket::learn_peer_name() noexcept {
 #if defined(QB_ENABLE_UDS) && QB__HAS_UDS
-    if (const qb::io::endpoint now = unix_peer_of(*this); !unix_name(now).empty())
+    if (const qb::io::endpoint now = unix_peer_of(*this); !is_nameless(now))
         _peer = now; // the peer's name now: compared in memory from here on
 #endif
 }

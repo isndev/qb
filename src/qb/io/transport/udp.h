@@ -584,8 +584,8 @@ private:
     /// `refused_for_every_read()` tells the two apart. ENAMETOOLONG is `socket::recvfrom()`'s own answer: a datagram
     /// whose sender no endpoint holds, taken off the socket (review 4, d1). Not IP_RECVERR's: its reports stay on the
     /// error queue, which only its owner drains (MSG_ERRQUEUE), and readiness would come back for ever. A connected
-    /// AF_UNIX socket whose peer closed: macOS reads ECONNRESET -- its one peer gone, the object ends --; Linux reads
-    /// nothing, and the next send to it answers ECONNREFUSED: the object ends there (`refused_by_its_peer_gone()`).
+    /// AF_UNIX socket whose peer closed: macOS reads ECONNRESET and the object ends -- under kqueue at its next
+    /// dispatch, no readability reported (review X-SEAMS-H, d5) --; Linux reads nothing: its next send tells.
     [[nodiscard]] static constexpr bool
     a_datagrams_own_read_error(int error) noexcept {
 #ifdef _WIN32
@@ -732,7 +732,7 @@ private:
     /// the object ends, told -- and not for one datagram (Huly QB-1284; review X-SEAMS-E, m4; review X-SEAMS-F, m2;
     /// review X-SEAMS-G, m2). Out of line and cold: asked on that refusal alone; the last error left as it was.
     /// THROUGH THE ASSOCIATION -- a send with no destination, or one named to the peer, which `udp::socket::write()`
-    /// sends unnamed, the name of a peer that took one after the adoption learned there --, an AF_UNIX socket's
+    /// sends unnamed, a name the peer took after the adoption learned before it sends (`write()`) --, an AF_UNIX's
     /// ECONNREFUSED comes from its connected peer alone, dead (measured, Linux 7.0: the kernel disconnects the socket
     /// there; an unconnected one answers ENOTCONN): the object ends at that send, whatever the peer -- named, a socket
     /// pair's end, one connected behind the object. A datagram named to another destination is that destination's:
@@ -1195,6 +1195,13 @@ public:
             return -1;
         }
 
+#if defined(__linux__)
+        // A name the AF_UNIX peer took after the adoption, learned here -- the object's, on its thread -- and not in the
+        // socket's const `write()`, which reads it alone (review X-SEAMS-H, d3): a datagram named to it then goes
+        // through the association (`udp::socket::write()`; review X-SEAMS-G, m2, d6). Nothing for any other socket.
+        if (transport().connected_to_an_unnamed_peer() && msg.ident.af() == AF_UNIX) [[unlikely]]
+            transport().learn_peer_name();
+#endif
         const auto ret = transport().write(begin, msg.size, msg.ident);
 
         if (qb::likely(ret >= 0)) {

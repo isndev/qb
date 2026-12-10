@@ -2335,12 +2335,12 @@ feed_own_watcher(_Watcher &watcher, int const revents) noexcept {
 }
 
 /// Whether the loop reported an error for a watcher it stopped: libev's fd_kill() -- a backend that could not watch the
-/// descriptor (epoll_ctl's ENOMEM, or ENOSPC past max_user_watches; kqueue's errors; select and poll out of memory) or
-/// found it closed -- feeds EV_ERROR with a readability and a writability. Never qb's own EV_UNDEF, which carries every
-/// bit, EV_ERROR's too: a `disconnect()` fed (review X-SEAMS-D, Q2: a `disconnect()` whose EV_UNDEF stayed pending
-/// across a `start()` ended the restarted object). A dispatch the component refused for it is handed back as the same
-/// three bits (`detail::refused_error`), never as EV_UNDEF (review X-SEAMS-E, m2). Pure: `set_killed_error()` sets the
-/// error the object then ends with (Huly QB-1284).
+/// descriptor (epoll_ctl's ENOMEM or ENOSPC, kqueue's errors, select and poll out of memory) or found it closed --
+/// feeds EV_ERROR, a readability and a writability. Never qb's EV_UNDEF, every bit of a fed `disconnect()` (review
+/// X-SEAMS-D, Q2); a dispatch refused for it comes back as those three bits (`detail::refused_error`; X-SEAMS-E, m2).
+/// The limit (review X-SEAMS-H, d2, measured): a kill pending when a `disconnect()` is fed merges into its EV_UNDEF,
+/// and the three bases keep the socket, telling the reason alone; the loop cannot make the other order (`ev_run()`
+/// invokes what is pending before it polls). Pure: `set_killed_error()` sets the error the object ends with (QB-1284).
 [[nodiscard]] constexpr bool
 killed_by_its_loop(int const revents) noexcept {
     return revents != EV_UNDEF && (revents & EV_ERROR) != 0;

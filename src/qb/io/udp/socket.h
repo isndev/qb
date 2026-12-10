@@ -413,15 +413,24 @@ protected:
     [[nodiscard]] bool is_its_peer(qb::io::endpoint const &to) const noexcept;
 
     /// Whether this socket was adopted connected to an AF_UNIX peer that had no name then -- a socket pair's other end
-    /// -- and has learned none since (`learn_peer_name()`).
-    [[nodiscard]] bool connected_to_an_unnamed_peer() const noexcept;
+    /// -- and has learned none since (`learn_peer_name()`): its length alone, Linux's nameless address, in memory.
+    [[nodiscard]] bool
+    connected_to_an_unnamed_peer() const noexcept {
+#if defined(QB_ENABLE_UDS) && QB__HAS_UDS
+        return _peer.len() != 0 && _peer.len() <= offsetof(sockaddr_un, sun_path);
+#else
+        return false;
+#endif
+    }
 
     /// The name the peer of `connected_to_an_unnamed_peer()` took since -- a bind, a SO_PASSCRED autobind -- asked of
     /// the peer itself (getpeername()), and kept as the peer's when there is one: a datagram named to it then goes
-    /// through the association (review X-SEAMS-G, m2, d6). The last error left as it was. Its price: one getpeername()
-    /// per datagram named to an AF_UNIX destination, on a socket adopted connected to an unnamed peer, for as long as
-    /// that peer has no name -- for ever if it never takes one.
-    void learn_peer_name() const noexcept;
+    /// through the association (review X-SEAMS-G, m2, d6). The last error left as it was. Called by `transport::udp`
+    /// before it sends a datagram named to an AF_UNIX destination, on the object's thread: `write()`, const, reads
+    /// `_peer` and writes nothing, so two threads sending through one socket are as in 3.3.0 (review X-SEAMS-H, d3).
+    /// Its price: one getpeername() per datagram named to an AF_UNIX destination, on a socket adopted connected to an
+    /// unnamed peer, for as long as that peer has no name -- for ever if it never takes one.
+    void learn_peer_name() noexcept;
 
 private:
     /// The AF_UNIX peer this socket was connected to when it was adopted (`socket(io::socket &&)`, `operator=`), with
@@ -433,11 +442,10 @@ private:
     /// A socket the application connects or disconnects itself, behind the object, is not seen: connected to another
     /// peer, a datagram named to the first goes to the new one, unnamed; disconnected, it answers ENOTCONN and is
     /// dropped, for ever, where its name would have reached the first (review X-SEAMS-F, d6). A peer with no name at
-    /// the adoption is kept nameless, and its name learned at the first datagram named to an AF_UNIX destination
-    /// (`learn_peer_name()`, from a const `write()`: the cache is mutable) -- one getpeername() per datagram named to
-    /// an AF_UNIX destination, on a socket adopted connected to an unnamed peer, for as long as that peer has no name
-    /// (for ever if it never takes one).
-    mutable qb::io::endpoint _peer;
+    /// the adoption is kept nameless, and its name learned by the object's transport before it sends a datagram named
+    /// to an AF_UNIX destination (`learn_peer_name()`) -- one getpeername() per such datagram, on a socket adopted
+    /// connected to an unnamed peer, for as long as that peer has no name (for ever if it never takes one).
+    qb::io::endpoint _peer;
 #endif
 };
 
