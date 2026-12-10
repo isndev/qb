@@ -141,7 +141,17 @@ capability the build lacks -- with `qb-core`'s own flags, in five modes (`-DNDEB
 probes, through `decltype` and by its type's spelling, every member of a record of every mode whose type may be an
 enumeration -- a const or volatile one, one a typedef names, an unnamed one, one inside `std::atomic` -- for its
 underlying type, its signedness included (`qb/scripts/check-abi-layout-modes.py`); a probe is trusted only for the
-record it names.
+record it names -- none goes through a spelling that names several records (a local class named as a structure, a
+class or a union of the global namespace), one whose second compile adds a layout under a key of the first named a
+stand-in its own spelling declared and is dropped, and a member printed `enum ...` counts its probe only when that
+enumeration's probe is held in every mode; a namesake enumeration of the global namespace is not told apart. A class
+template has no layout until a specialization of it is laid out:
+`qb/tests/core/unit/build-contracts/abi-layout/instantiations.h`, included after the headers, lays out one
+specialization of each class template qb's headers define, with stub arguments, `not-laid-out.txt` beside it names
+the others with their reasons, and the run counts the
+class templates laid out against a floor (`TEMPLATE_FLOOR`) and holds a census of the headers' text against the list:
+a template neither laid out nor listed, a listed one laid out and a listed one no header defines fail it (a class
+template a macro declares is not seen by the census).
 Every record present in every mode whose layout differs fails it, whoever owns it -- a key that names several records
 (a local class's name, a closure's place) differs when two modes each hold a layout the other holds fewer of; so does a
 record of `qb`, `nanolog`, `ska` or `uuids` -- qb's call owns the vendored namespaces -- that exists in some modes only,
@@ -158,7 +168,7 @@ of one mode, two specializations a static selects, records of another namespace 
 classes and a lambda, an enumeration through `std::atomic`; an alias and an enumeration
 selected through a constant derived from `NDEBUG`; a member under `_DEBUG` and `DEBUG` together -- must come out named
 exactly, or the entry fails. It fails too under its floor of records
-compared, when a mode does not compile and when an exclusion excludes nothing; `qb-core-test-unit-abi-layout-modes-refusals`
+compared or of class templates laid out, when a mode does not compile and when an exclusion excludes nothing; `qb-core-test-unit-abi-layout-modes-refusals`
 runs those refusals on planted headers (the script's `--self-test`). Several Apple architectures are compared one run
 each. `qb-io-test-unit-debug-macro-consumer` holds the `DEBUG` mode's compile of the headers under every compiler, the
 oracle's own skip included, and `qb-core-test-unit-debug-macro-sources` every unit of every library target defined
@@ -166,13 +176,17 @@ under `src/qb` -- found at the end of the configure, the loop, qb-io and qb-core
 own target's flags and the compiler of the directory where its language is enabled (`-Zs` for MSVC's and clang-cl's,
 `-fsyntax-only` otherwise), `DEBUG=1` defined and every `-DNDEBUG` taken off, after a control that the macro reaches
 the unit (`qb_add_debug_macro_build_test()`; `qb-core-test-unit-debug-macro-scope` holds the scoping under every
-compiler, on a fixture). Under a compiler that is
+compiler, on a fixture, with the derivation's shapes -- objects through an ALIAS, a generated unit, a shared library's
+export symbol, an IMPORTED library's objects, a compiler behind a launcher -- and a compiler that refuses any
+definition of `NDEBUG`, each configure given the build's compilers with their argument, toolchain file, sysroot,
+platform and toolset). Under a compiler that is
 not clang or that
 targets the Microsoft ABI, or without Python 3.9, both oracle entries are registered and skip, saying why.
 `qb_add_abi_layout_test()` (`qb/cmake/qbAbiLayout.cmake`) registers them, and a qbm module calls it for its own headers
-with its own target and qb's namespaces (`NAMESPACES qb nanolog ska uuids`). What the oracle does not see -- a vtable,
-which is NOT compared (clang lays one out only for code generation, none under `-fsyntax-only`), a template no header
-instantiates, an enumeration held only through a pointer or a heap container, an enumerator's value -- is listed in the
+with its own target and qb's namespaces (`NAMESPACES qb nanolog ska uuids`), and its own `INSTANTIATIONS`,
+`NOT_LAID_OUT` and `TEMPLATE_FLOOR`. What the oracle does not see -- a vtable, which is NOT compared (clang lays one out
+only for code generation, none under `-fsyntax-only`), a width a template's argument selects in a specialization that
+is not laid out, an enumeration held only through a pointer or a heap container, an enumerator's value -- is listed in the
 script's docstring; `qb/scripts/check-abi-macro-split.py` reads the text of qb's own headers for the first two (its rule
 5 for the vtable), not the vendored headers.
 
