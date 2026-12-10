@@ -4686,27 +4686,60 @@ TEST_F(TlsCloseNotify, AReadOfASessionOpenSslEndedIsToldAnErrorNeverACleanEnd) {
     client.close();
 }
 
-// K-k. The move constructor and the move assignment carry the record; the moved-from socket keeps answering it (three
-// integers, copied).
-TEST_F(TlsCloseNotify, AMovedSocketCarriesItsFailure) {
-    RawContext               context{RawContext::role::server};
-    RawPeer                  peer{context, RawContext::role::server};
-    qb::io::tcp::ssl::socket client;
-    ASSERT_NO_FATAL_FAILURE(connect_to(peer, client));
+namespace tls_close_notify_test {
+
+/// `client`'s stream cut by `peer` -- its FIN, no `close_notify` -- and read to its end: `client` records
+/// `stream_truncated`.
+void
+cut_and_read(RawPeer &peer, qb::io::tcp::ssl::socket &client) {
     end_the_stream(peer, PeerEnd::fin);
     char       octet    = 0;
     const auto deadline = steady::now() + 2s;
     while (client.read(&octet, 1) != -1 && steady::now() < deadline)
         std::this_thread::sleep_for(1ms);
     ASSERT_EQ(client.tls_failure(), qb::io::ssl::error::stream_truncated) << "the case proves nothing: " << recorded(client);
+}
+
+/// What a moved-from TLS socket answers: none of what it held -- no descriptor, no SSL object, no failure.
+void
+expect_moved_from(qb::io::tcp::ssl::socket const &source, char const *how) {
+    EXPECT_FALSE(source.tls_failure()) << "the source of the " << how << " still answers the failure: " << recorded(source);
+    EXPECT_EQ(source.tls_failure_message(), "") << how;
+    EXPECT_FALSE(source.is_open()) << how;
+    EXPECT_EQ(source.ssl_handle(), nullptr) << how;
+}
+
+} // namespace tls_close_notify_test
+
+// K-k. The move constructor and the move assignment carry the record, one owner (the pilot's decision 1, fourteenth
+// pass): the destination answers the failure, the moved-from socket none -- as it holds no descriptor and no SSL
+// object. At a1b1e60c the source kept answering it, three integers copied.
+TEST_F(TlsCloseNotify, AMovedSocketCarriesItsFailureItsSourceAnswersNone) {
+    RawContext               context{RawContext::role::server};
+    RawPeer                  peer{context, RawContext::role::server};
+    qb::io::tcp::ssl::socket client;
+    ASSERT_NO_FATAL_FAILURE(connect_to(peer, client));
+    ASSERT_NO_FATAL_FAILURE(cut_and_read(peer, client));
     qb::io::tcp::ssl::socket moved(std::move(client));
     EXPECT_EQ(moved.tls_failure(), qb::io::ssl::error::stream_truncated) << "the move constructor lost it: " << recorded(moved);
     EXPECT_EQ(moved.tls_failure_message(), "unexpected eof while reading") << recorded(moved);
+    EXPECT_TRUE(moved.is_open());
+    expect_moved_from(client, "move constructor");
+    moved.close();
+}
+
+TEST_F(TlsCloseNotify, AMoveAssignedSocketCarriesItsFailureItsSourceAnswersNone) {
+    RawContext               context{RawContext::role::server};
+    RawPeer                  peer{context, RawContext::role::server};
+    qb::io::tcp::ssl::socket client;
+    ASSERT_NO_FATAL_FAILURE(connect_to(peer, client));
+    ASSERT_NO_FATAL_FAILURE(cut_and_read(peer, client));
     qb::io::tcp::ssl::socket assigned;
-    assigned = std::move(moved);
+    assigned = std::move(client);
     EXPECT_EQ(assigned.tls_failure(), qb::io::ssl::error::stream_truncated) << "the move assignment lost it: " << recorded(assigned);
     EXPECT_EQ(assigned.tls_failure_message(), "unexpected eof while reading") << recorded(assigned);
-    std::cout << "[  RECORD  ] moved from, by construction: " << recorded(client) << "; by assignment: " << recorded(moved) << '\n';
+    EXPECT_TRUE(assigned.is_open());
+    expect_moved_from(client, "move assignment");
     assigned.close();
 }
 

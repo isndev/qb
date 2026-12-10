@@ -661,9 +661,9 @@ socket::operator=(socket &&rhs) noexcept {
     _read_wants_write           = rhs._read_wants_write;
     _write_wants_read           = rhs._write_wants_read;
     _handshake_retry            = rhs._handshake_retry;
-    _failure_kind               = rhs._failure_kind; // the moved-from socket keeps answering it: three integers
-    _failure_value              = rhs._failure_value;
-    _failure_detail             = rhs._failure_detail;
+    _failure_kind               = std::exchange(rhs._failure_kind, failure_none); // one owner: the moved-from socket answers none
+    _failure_value              = std::exchange(rhs._failure_value, 0);
+    _failure_detail             = std::exchange(rhs._failure_detail, std::int16_t{0});
     _pending_sni_hostname       = std::move(rhs._pending_sni_hostname);
     _pending_alpn_protocols     = std::move(rhs._pending_alpn_protocols);
     _pending_session            = std::move(rhs._pending_session);
@@ -1837,6 +1837,13 @@ socket::tls_failure_message() const noexcept try {
     }
 } catch (...) {
     return {}; // out of memory: the code alone
+}
+
+// The move assignment's, from an empty socket: one list of members, the record left behind cleared there. Defined
+// here, after the record's functions, so that it moved none of the lines the documentation cites.
+socket::socket(socket &&rhs)
+    : socket() {
+    *this = std::move(rhs);
 }
 
 } // namespace qb::io::tcp::ssl

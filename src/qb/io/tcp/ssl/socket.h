@@ -568,9 +568,9 @@ public:
     socket(socket const &rhs) = delete;
 
     /**
-     * @brief Default move constructor.
+     * @brief Move constructor: what `rhs` holds travels, its failure (`tls_failure()`) too; `rhs` is left answering none.
      */
-    socket(socket &&rhs) = default;
+    socket(socket &&rhs);
 
     /**
      * @brief Move assignment operator.
@@ -1044,7 +1044,7 @@ public:
      *          it in `event::disconnected` where it tells a call's own error, and the async connector hands it over in
      *          the never-open socket of a failed connect. The value is OpenSSL's packed error code in
      *          `qb::io::ssl::openssl_category()`, a `qb::io::ssl::error`, or a system error OpenSSL queued with none set.
-     *          Kept after the end -- after `close()` -- and carried by a move, the moved-from socket answering it still;
+     *          Kept after the end -- after `close()` -- and carried by a move, the moved-from socket answering none;
      *          cleared when another connection begins on this socket.
      */
     [[nodiscard]] std::error_code tls_failure() const noexcept;
