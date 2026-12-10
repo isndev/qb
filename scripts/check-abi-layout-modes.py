@@ -236,8 +236,8 @@ above on planted headers -- each must refuse, with its words, and the sound case
 and a warning made an error among them, a header entered by two spellings of its path must be one place, an
 enumeration a function declares, one of a local class whose values a mode changes -- whichever scope the compiler
 prints its type with, `operator==`, `operator<` and `operator[]` among the functions, a typedef-named one too -- and
-one of a local class named as a structure, a class or an alias of the global namespace, or by a structure that
-declares a namesake enumeration, and one of a specialization a probe's spelling stands in for, must fail the run as
+one of a local class named as a structure, a class or an alias of the global namespace, or by a structure or a class
+that declares a namesake enumeration, and one of a specialization a probe's spelling stands in for, must fail the run as
 not probed, saying the way out, one of an anonymous namespace and ones a typedef names `half` or `char8_t` must be
 probed, a builtin type no probe can spell must not fail it, each price's way out must pass, the census must refuse a
 template neither laid out nor listed, a listed one laid out, a listed one no header defines and a run without a
@@ -1806,6 +1806,11 @@ SELF_TEST_HEADERS = {
                                       "    struct d_busy {\n        enum sign_e {\n#ifdef NDEBUG\n"
                                       "            lo = -1\n#else\n            lo = 1\n#endif\n        } k;\n    };\n"
                                       "    static d_busy b{};\n    return int(b.k);\n}\n}\n"),
+    "planted/collide_class_enum.h": ("class d_busy {\npublic:\n    enum sign_e { g0, g1 } k;\n};\nnamespace qb {\n"
+                                     "struct anchor_ce {\n    int a;\n};\ninline int busy_class_enum() {\n"
+                                     "    struct d_busy {\n        enum sign_e {\n#ifdef NDEBUG\n"
+                                     "            lo = -1\n#else\n            lo = 1\n#endif\n        } k;\n    };\n"
+                                     "    static d_busy b{};\n    return int(b.k);\n}\n}\n"),
     "planted/op_local.h": ("namespace qb {\nstruct ord {\n    int v;\n    int operator[](int i) const {\n"
                            "        struct holder_i {\n            enum pick_i {\n#ifdef NDEBUG\n"
                            "                lo = -1\n#else\n                lo = 1\n#endif\n            } k;\n"
@@ -1920,6 +1925,9 @@ def self_test(compiler: str, flags_file: str | None, jobs: int) -> int:
             ("a structure that declares a namesake enumeration is no probe of the local class's", [
                 compiler, "--header", "planted/collide_struct_enum.h", "--floor", "1"], 1,
              ("not probed: enum ", "d_busy::sign_e (held by struct d_busy)")),
+            ("a class of the local class's name that declares a namesake enumeration is no probe either", [
+                compiler, "--header", "planted/collide_class_enum.h", "--floor", "1"], 1,
+             ("d_busy::sign_e (held by ", "struct d_busy)")),
             ("an enumeration of a local class of operator==, operator< and operator[] fails the run", [
                 compiler, "--header", "planted/op_local.h", "--floor", "1"], 1,
              ("not probed: enum ", "holder_e::pick_e (held by struct holder_e)",
