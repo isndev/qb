@@ -8049,6 +8049,11 @@ TEST(UdpDatagramOwnErrors, AnErrorTheLoopReportsWithAReadThatWouldBlockEndsTheOb
         ASSERT_NO_FATAL_FAILURE(open_receiver(peer));
         Client client;
         ASSERT_TRUE(client.transport().init(AF_INET));
+#ifdef _WIN32
+        // Winsock answers a read of a datagram socket never bound WSAEINVAL, no would-block (measured: recvfrom() 10022,
+        // 10035 once bound): bound, the read this case is about is the one that would block.
+        ASSERT_EQ(client.transport().bind(qb::io::endpoint().as_in("127.0.0.1", 0)), 0) << "error " << qb::io::socket::get_last_errno();
+#endif
         client.setDestination(loopback_of(peer));
         client.start();
         client << std::string_view("queued");
@@ -8368,6 +8373,11 @@ TEST(UdpDatagramOwnErrorsDeathTest, AnObjectStartedAgainUnderAPendingDisconnectG
         ASSERT_NO_FATAL_FAILURE(open_receiver(peer));
         Client client;
         ASSERT_TRUE(client.transport().init(AF_INET));
+#ifdef _WIN32
+        // As in AnErrorTheLoopReportsWithAReadThatWouldBlockEndsTheObject: bound, so that the readability the restarted
+        // object takes finds nothing to read -- never bound, Winsock answers that read WSAEINVAL and the object ends.
+        ASSERT_EQ(client.transport().bind(qb::io::endpoint().as_in("127.0.0.1", 0)), 0) << "error " << qb::io::socket::get_last_errno();
+#endif
         client.setDestination(loopback_of(peer));
         client.start();
         client.stop();
