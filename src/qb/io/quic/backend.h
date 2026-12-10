@@ -39,7 +39,16 @@ struct stream_data {
 };
 
 struct backend_event {
-    enum class kind { connected, connection_closed, stream_started, stream_data, stream_data_acked, stream_closed, datagram };
+    enum class kind {
+        connected,
+        connection_closed,
+        stream_started,
+        stream_data,
+        stream_data_acked,
+        stream_closed,
+        datagram,
+        stream_limit_raised
+    };
 
     kind                   type          = kind::connected;
     std::uint64_t          connection_id = 0;
@@ -53,6 +62,9 @@ struct backend_event {
     /// our sending half open; false for a close of the whole stream. Its reason alone cannot tell: a whole close after
     /// any reset or stop reports `reset` too (Huly QB-1283, review 8).
     bool one_half = false;
+    /// A `stream_limit_raised`'s direction: the streams the peer lets this side open more of. Its new cumulative limit
+    /// is in `error_code`, as a `stream_data_acked`'s bytes are (Huly QB-1284).
+    stream_direction direction = stream_direction::bidirectional;
 };
 
 class backend {
@@ -90,6 +102,12 @@ public:
 
     /// Change a live listener's admission policy without closing existing peers. False means unsupported or not a listener.
     [[nodiscard]] virtual bool set_accepting_connections(bool accepting) noexcept;
+
+    /// How many streams of `direction` this side may still open on the named connection -- the limit its peer set, which
+    /// is cumulative and which the peer raises with MAX_STREAMS as streams end (RFC 9000 section 4.6), less the streams
+    /// of that direction this side opened: what `open_stream()` may take before it refuses. 0 for a connection that is
+    /// not up -- none, or closing, or draining. Default: 0, unsupported (Huly QB-1284).
+    [[nodiscard]] virtual std::uint64_t local_streams_left(std::uint64_t connection_id, stream_direction direction) const noexcept;
 };
 
 [[nodiscard]] std::unique_ptr<backend> make_native_backend();

@@ -660,3 +660,183 @@ TEST(QuicEndpointLoop, WhatAStreamBringsAfterItsSessionEndedIsGivenBackToTheConn
     server.close();
     qb::io::async::listener::current.clear();
 }
+
+// =============================================================================
+// THE STREAM LIMIT THIS SIDE OPENS TO -- read, and its raise told (Huly QB-1284)
+// =============================================================================
+
+namespace quic_endpoint_loop_limit_test {
+
+using qb::io::async::quic::event::stream_limit_raised;
+using qb::io::quic::stream_direction;
+
+/// An endpoint that keeps what it is told, in order, and the credit it read inside each raise's handler.
+class LimitEndpoint : public qb::io::async::quic::endpoint {
+public:
+    std::vector<std::string>         told;
+    std::vector<stream_limit_raised> raised;
+    std::vector<std::uint64_t>       left_when_told;
+
+protected:
+    void
+    dispatch(qb::io::async::quic::event::connected const &ev) override {
+        told.push_back("connected " + std::to_string(ev.connection_id));
+    }
+    void
+    dispatch(stream_limit_raised const &ev) override {
+        told.push_back(std::string(ev.direction == stream_direction::bidirectional ? "bidirectional" : "unidirectional") + " limit "
+                       + std::to_string(ev.limit) + " on " + std::to_string(ev.connection_id));
+        raised.push_back(ev);
+        left_when_told.push_back(ev.direction == stream_direction::bidirectional ? bidirectional_streams_left(ev.connection_id)
+                                                                                 : unidirectional_streams_left(ev.connection_id));
+    }
+};
+
+using LimitClient = LimitEndpoint;
+
+/// A server that ends its half of each stream the client ended: the stream closes at both ends, and the server's
+/// MAX_STREAMS gives its slot back.
+class EndingServer : public LimitEndpoint {
+protected:
+    using LimitEndpoint::dispatch;
+    void
+    dispatch(qb::io::async::quic::event::stream_data const &ev) override {
+        if (ev.fin && ev.id % 4 == 0) // a stream the client opened, bidirectional: our half ended too
+            send_stream_data(ev.connection_id, ev.id, std::string_view{}, true);
+    }
+};
+
+std::string
+spelled(std::vector<std::string> const &told) {
+    std::string out;
+    for (auto const &one : told)
+        out += (out.empty() ? "" : ", ") + one;
+    return out.empty() ? "nothing" : out;
+}
+
+/// The server of a pair: `bidirectional` and `unidirectional` streams the client may open.
+void
+limit_streams(EndingServer &server, std::uint64_t bidirectional, std::uint64_t unidirectional) {
+    auto settings             = server.settings();
+    settings.max_streams_bidi = bidirectional;
+    settings.max_streams_uni  = unidirectional;
+    server.set_settings(settings);
+}
+
+} // namespace quic_endpoint_loop_limit_test
+
+/**
+ * @test The credit reads what is left of the limit, an open past it throws and leaves the connection, and a raise is
+ *       told with the new cumulative limit once a stream ended at both ends -- nothing told while none ends.
+ */
+TEST(QuicStreamLimit, TheCreditReadsWhatIsLeftAndARaiseIsToldWithTheNewLimit) {
+    namespace t = quic_endpoint_loop_limit_test;
+    ASSERT_TRUE(require_ssl_files()) << "QUIC build ships its TLS certs";
+    qb::io::async::init();
+
+    t::EndingServer server;
+    t::LimitClient  client;
+    t::limit_streams(server, 2, 1);
+    EXPECT_EQ(client.bidirectional_streams_left(), 0u) << "a credit before any start";
+    establish_loopback(server, client);
+    static_cast<void>(pump_until([] { return false; }, std::chrono::milliseconds(100))); // what the handshake leaves, read
+    std::cout << "[  LIMIT   ] told by the handshake: the client " << t::spelled(client.told) << "; the server " << t::spelled(server.told)
+              << '\n';
+    // ngtcp2 tells the limit the peer's transport parameters set, at the handshake: told, right after `connected`.
+    EXPECT_EQ(client.told, (std::vector<std::string>{"connected 0", "bidirectional limit 2 on 0", "unidirectional limit 1 on 0"}));
+    ASSERT_FALSE(server.told.empty());
+    const std::string peer = server.told.front().substr(std::string("connected ").size());
+    EXPECT_EQ(server.told,
+              (std::vector<std::string>{"connected " + peer, "bidirectional limit 100 on " + peer, "unidirectional limit 100 on " + peer}))
+        << "the server's: the client's default limits";
+    const std::size_t at_connect = client.raised.size();
+
+    EXPECT_EQ(client.bidirectional_streams_left(), 2u);
+    EXPECT_EQ(client.unidirectional_streams_left(), 1u);
+    auto first = client.open_bidirectional_stream();
+    EXPECT_EQ(client.bidirectional_streams_left(), 1u);
+    auto second = client.open_bidirectional_stream();
+    EXPECT_EQ(client.bidirectional_streams_left(), 0u);
+    std::string refused;
+    try {
+        static_cast<void>(client.open_bidirectional_stream());
+        ADD_FAILURE() << "an open past the credit did not throw";
+    } catch (std::runtime_error const &e) {
+        refused = e.what();
+    }
+    std::cout << "[  LIMIT   ] an open past the credit: \"" << refused << "\"\n";
+    EXPECT_EQ(client.current_state(), State::connected) << "an open past the credit took the connection";
+    EXPECT_EQ(client.bidirectional_streams_left(), 0u);
+
+    // Nothing ends: nothing raised.
+    client.send_stream_data(second.id(), std::string_view{"x"}, false);
+    static_cast<void>(pump_until([] { return false; }, std::chrono::milliseconds(200)));
+    EXPECT_EQ(client.raised.size(), at_connect) << "a raise told while no stream ended: " << t::spelled(client.told);
+
+    // The first stream ends at both ends: the server's MAX_STREAMS raises the limit to 3, told once.
+    client.send_stream_data(first.id(), std::string_view{"a"}, true);
+    ASSERT_TRUE(pump_until([&] { return client.raised.size() > at_connect; }, std::chrono::seconds(2)))
+        << "no raise told once a stream ended at both ends";
+    static_cast<void>(pump_until([] { return false; }, std::chrono::milliseconds(100)));
+    std::cout << "[  LIMIT   ] told after one stream ended: " << t::spelled(client.told) << '\n';
+    ASSERT_EQ(client.raised.size(), at_connect + 1) << t::spelled(client.told);
+    EXPECT_EQ(client.raised.back().connection_id, first.connection_id());
+    EXPECT_EQ(client.raised.back().direction, t::stream_direction::bidirectional);
+    EXPECT_EQ(client.raised.back().limit, 3u);
+    EXPECT_EQ(client.left_when_told.back(), 1u) << "the credit read inside the raise's handler";
+    EXPECT_EQ(client.bidirectional_streams_left(), 1u);
+    static_cast<void>(client.open_bidirectional_stream());
+    EXPECT_EQ(client.bidirectional_streams_left(), 0u);
+
+    // The unidirectional twin: its one stream ended, the limit raised to 2.
+    auto uni = client.open_unidirectional_stream();
+    EXPECT_EQ(client.unidirectional_streams_left(), 0u);
+    client.send_stream_data(uni.id(), std::string_view{"u"}, true);
+    ASSERT_TRUE(pump_until([&] { return client.raised.size() > at_connect + 1; }, std::chrono::seconds(2)))
+        << "no raise told once a unidirectional stream ended";
+    static_cast<void>(pump_until([] { return false; }, std::chrono::milliseconds(100)));
+    ASSERT_EQ(client.raised.size(), at_connect + 2) << t::spelled(client.told);
+    EXPECT_EQ(client.raised.back().direction, t::stream_direction::unidirectional);
+    EXPECT_EQ(client.raised.back().limit, 2u);
+    EXPECT_EQ(client.unidirectional_streams_left(), 1u);
+    EXPECT_EQ(client.bidirectional_streams_left(), 0u) << "a unidirectional raise read as a bidirectional one";
+
+    client.close();
+    server.close();
+    qb::io::async::listener::current.clear();
+}
+
+/**
+ * @test The credit of a connection that is not up is 0: one this side is closing, one whose peer's close it read
+ *       (draining), an id that names no connection of the endpoint -- and a server reads its sole peer's.
+ */
+TEST(QuicStreamLimit, AConnectionThatIsNotUpReadsNoCredit) {
+    namespace t = quic_endpoint_loop_limit_test;
+    ASSERT_TRUE(require_ssl_files()) << "QUIC build ships its TLS certs";
+    qb::io::async::init();
+
+    for (const bool this_side : {true, false}) {
+        SCOPED_TRACE(this_side ? "this side closes" : "the peer closes");
+        t::EndingServer server;
+        t::LimitClient  client;
+        t::limit_streams(server, 2, 1);
+        establish_loopback(server, client);
+        EXPECT_EQ(client.bidirectional_streams_left(), 2u);
+        EXPECT_EQ(client.bidirectional_streams_left(12345), 0u) << "an id that names no connection of the client";
+        EXPECT_EQ(server.bidirectional_streams_left(), 100u) << "the server's credit: the client's default limit";
+        EXPECT_EQ(server.unidirectional_streams_left(), 100u);
+        if (this_side) {
+            client.close_connection(0, 0, "closing");
+            EXPECT_EQ(client.bidirectional_streams_left(), 0u) << "a credit on a connection this side is closing";
+            EXPECT_EQ(client.unidirectional_streams_left(), 0u);
+        } else {
+            server.close_connection(0, 0, "closing");
+            ASSERT_TRUE(pump_until([&] { return client.current_state() == State::closed; }, std::chrono::seconds(2)))
+                << "the peer's close was not read";
+            EXPECT_EQ(client.bidirectional_streams_left(), 0u) << "a credit on a connection whose peer closed it";
+        }
+        client.close();
+        server.close();
+        qb::io::async::listener::current.clear();
+    }
+}

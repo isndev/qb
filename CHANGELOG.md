@@ -9,6 +9,30 @@ policy.
 
 ### Added
 
+- **The QUIC stream limit this side opens to is readable, and its raise is told (Huly QB-1284).** QUIC's stream limit is
+  cumulative -- the peer raises it with MAX_STREAMS as streams end (RFC 9000 section 4.6) -- and nothing in qb-io said
+  how much of it was left or when it rose: an HTTP/3 client that pushed a third request at a server whose
+  `max_streams_bidi` is 2 got an exception out of `open_bidirectional_stream()` -- ngtcp2's NGTCP2_ERR_STREAM_ID_BLOCKED
+  (-206) -- and a server late with its MAX_STREAMS showed the same to any client under load; the one way to wait was to
+  try the open again, as `QuicEndpointLoop.RemoteUnidirectionalStreamQuotaRenewsAfterClose` does.
+  `endpoint::bidirectional_streams_left(connection_id = 0)` and `unidirectional_streams_left(connection_id = 0)` read
+  ngtcp2's count, `[[nodiscard]]` and `noexcept`, 0 for a connection that is not up (before a start, after its transport
+  failed, closing, draining, an id naming none); `event::stream_limit_raised { connection_id; direction; limit; }` tells
+  each raise with the new cumulative limit through every facade -- `on(event::stream_limit_raised)` -- queued with the
+  other events, never from inside ngtcp2's `extend_max_local_streams_bidi` / `_uni` callbacks. One rule, measured with
+  ngtcp2 1.26.0: ngtcp2 calls them for the limit the peer's transport parameters set, at the handshake, and that is
+  told, once, right after `connected`, on both sides; then once per MAX_STREAMS that raises the limit (ngtcp2 calls only
+  for a strict raise); nothing is told while no stream ends. `open_bidirectional_stream()` past the limit is unchanged
+  -- `std::runtime_error` "ngtcp2 stream open failed with -206", nothing opened, the connection intact -- and its
+  documentation says to read the credit first. The backend gains a non-pure `local_streams_left(connection_id,
+  direction)` (default 0) and `backend_event::kind::stream_limit_raised`: a custom backend rebuilds for the extended
+  vtable. Witnessed in `qb-io-test-system-quic-endpoint-loop` --
+  `QuicStreamLimit.TheCreditReadsWhatIsLeftAndARaiseIsToldWithTheNewLimit` (a server allowing 2: the credit reads 2, 1,
+  0, the third open throws and the connection stays, nothing told while no stream ends, a stream ended at both ends
+  raises the limit to 3, told once, and the credit reads 1; the unidirectional twin) and
+  `AConnectionThatIsNotUpReadsNoCredit` -- and in `qb-io-test-unit-quic-adapter` (the raise through the endpoint and the
+  three facades; the credit asked of the backend only while the transport is up).
+
 - **`protocol_pass()` on `qb::io::async::io`, `qb::io::async::input` and `qb::io::async::buffered_io`: a component
   that runs its protocol outside the read loop keeps it from being destroyed under its own member function (Huly
   QB-1278).** `clear_protocols()` retires the protocols when it is called from the read loop's dispatch, and destroys
