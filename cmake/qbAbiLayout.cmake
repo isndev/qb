@@ -152,7 +152,8 @@ if(CMAKE_SCRIPT_MODE_FILE AND DEFINED QB_DEBUG_MACRO_UNITS)
                 message(FATAL_ERROR "debug-macro build: the ${_dm_lang} unit planted to refuse DEBUG compiled: the "
                                     "check cannot be trusted")
             endif()
-            message("debug-macro build: ${_dm_lang} control (${_dm_compiler} ${_dm_syntax}) -- DEBUG=1 reaches the "
+            list(JOIN _dm_syntax " " _dm_said)
+            message("debug-macro build: ${_dm_lang} control (${_dm_compiler} ${_dm_said}) -- DEBUG=1 reaches the "
                     "unit, NDEBUG does not, a unit that refuses DEBUG is refused")
         endif()
         _qb_dm_compile("${_dm_compiler}" "${_dm_syntax}" "${_dm_flags}" "${_dm_source}" _dm_rc _dm_text)
