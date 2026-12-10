@@ -26,6 +26,7 @@
 #include <cstdio>
 #include <exception>
 #include <qb/io/async/listener.h>
+#include <qb/io/config.h> // the system's socket headers: set_killed_error(), never in listener.h
 
 namespace qb::io::async {
 
@@ -74,6 +75,27 @@ detail::refuse_after_thread_loop(char const *const request) noexcept {
                stderr);
     std::fflush(stderr);
     std::terminate();
+}
+
+// The error an object whose watcher its loop killed ends with (`detail::set_killed_error()`, documented there): EBADF
+// (WSAENOTSOCK) for a descriptor gone, else ENOMEM (WSAENOBUFS), set as the thread's last error and answered. Here,
+// not in listener.h: the system's socket headers stay out of every qb-core translation unit (root run 48443537651).
+int
+detail::set_killed_error(unsigned long long const handle) noexcept {
+    auto const socket = static_cast<socket_type>(handle);
+    int        type   = 0;
+    socklen_t  size   = static_cast<socklen_t>(sizeof(type));
+#ifdef _WIN32
+    if (::getsockopt(socket, SOL_SOCKET, SO_TYPE, reinterpret_cast<char *>(&type), &size) != 0 && ::WSAGetLastError() == WSAENOTSOCK)
+        return WSAENOTSOCK;        // the socket is gone: the error asking it answered
+    ::WSASetLastError(WSAENOBUFS); // what qb::io::socket::set_last_errno() does there
+    return WSAENOBUFS;
+#else
+    if (::getsockopt(socket, SOL_SOCKET, SO_TYPE, reinterpret_cast<char *>(&type), &size) != 0 && errno == EBADF)
+        return EBADF; // the descriptor is gone: the error asking it answered
+    errno = ENOMEM;
+    return ENOMEM;
+#endif
 }
 
 // The named stop of `listener::_drain_queued()`: a deferred callback destroyed the listener that was draining it, and

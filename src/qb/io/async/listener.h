@@ -2,8 +2,9 @@
  * @file qb/io/async/listener.h
  * @brief Core event loop manager for the asynchronous IO framework
  *
- * This file defines the listener class, the central event loop manager of the asynchronous IO framework: thread-local
- * access to the event loop, registration and management of event handlers, and methods to run the event loop.
+ * This file defines the listener class which serves as the central event loop manager
+ * for the asynchronous IO framework. It provides thread-local access to the event loop,
+ * registration and management of event handlers, and methods to run the event loop.
  *
  * @author qb - C++ Actor Framework
  * @copyright Copyright (c) 2011-2026 qb - isndev (cpp.actor)
@@ -33,7 +34,6 @@
 #include <stdexcept>
 #include <string>
 #include <qb/io.h> /* QB_LOG_INFO and qb logging conventions */
-#include <qb/io/config.h>
 #include <qb/system/time.h>
 #include <qb/utility/branch_hints.h>
 #include <qb/utility/type_traits.h>
@@ -2358,21 +2358,12 @@ killed_by_its_loop(int const revents) noexcept {
 /// Windows), never the would-block a read left (review X-SEAMS-E, m3). Only that answer means "gone", on POSIX: a valid
 /// descriptor that is no socket -- a pipe, a pty, a device under a file transport -- answers ENOTSOCK, and is still
 /// valid (review X-SEAMS-F, d1). Winsock answers WSAENOTSOCK for every handle that is no socket, closed or not: such a
-/// handle ends with it (read, not run; review X-SEAMS-G, d5). Out of line and cold: a kill is rare.
-QB_NOINLINE QB_COLD inline void
-set_killed_error(socket_type const handle) noexcept {
-    int       type = 0;
-    socklen_t size = static_cast<socklen_t>(sizeof(type));
-#ifdef _WIN32
-    if (::getsockopt(handle, SOL_SOCKET, SO_TYPE, reinterpret_cast<char *>(&type), &size) != 0 && ::WSAGetLastError() == WSAENOTSOCK)
-        return;                    // the socket is gone: the error asking it answered
-    ::WSASetLastError(WSAENOBUFS); // what qb::io::socket::set_last_errno() does there
-#else
-    if (::getsockopt(handle, SOL_SOCKET, SO_TYPE, reinterpret_cast<char *>(&type), &size) != 0 && errno == EBADF)
-        return; // the descriptor is gone: the error asking it answered
-    errno = ENOMEM;
-#endif
-}
+/// handle ends with it (read, not run; review X-SEAMS-G, d5). Out of line and cold: a kill is rare. Defined in
+/// listener.cpp, the handle passed as an integer wide enough for a SOCKET: its body needs the system's socket headers,
+/// which this header -- in every qb-core translation unit, and every user's -- must not pull. On Windows they bring
+/// <windows.h> and its macros (`far`, `near`, `small`, `min`, `max`...): the first Windows build of the composed train
+/// failed in qb-core's own `actor-id.cpp` (`far`; root run 48443537651). Answers the error set.
+[[nodiscard]] QB_COLD int set_killed_error(unsigned long long handle) noexcept;
 
 /// `set_killed_error()` for a component's own descriptor, out of line and cold: the dispatch that tests the kill keeps
 /// nothing live for it -- its success path is one test of the event (review X-SEAMS-F, d3). Answers the error set,
@@ -2380,12 +2371,7 @@ set_killed_error(socket_type const handle) noexcept {
 template <typename Component>
 QB_NOINLINE QB_COLD int
 set_killed_error_of(Component &component) noexcept {
-    set_killed_error(component.transport().native_handle());
-#ifdef _WIN32
-    return ::WSAGetLastError();
-#else
-    return errno;
-#endif
+    return set_killed_error(static_cast<unsigned long long>(component.transport().native_handle()));
 }
 } // namespace detail
 
