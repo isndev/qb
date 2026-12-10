@@ -28,8 +28,10 @@
 # it checks the unit all the same, in each of the four wordings the check reads (a localized cl's D9002, a driver's
 # "ignoring unknown option", clang's "unknown argument", GCC's "unrecognized command-line option"): the check fails,
 # for that reason -- the control's macro passes, but "ignored" is no syntax check one can trust; with a compiler that
-# accepts every unit: the check fails, the unit planted to refuse DEBUG having compiled (stand-ins run by cmake -P,
-# every host); on a C unit and an include directory
+# accepts every unit: the check fails, the unit planted to refuse DEBUG having compiled; on a unit of the Microsoft
+# kind: no debug-information option reaches the compile, its neighbours do, two checks at once from one working
+# directory with /Zi in their flags pass and leave nothing there, and a control that fails for another reason is said as
+# the compiler's failure (stand-ins run by cmake -P, every host); on a C unit and an include directory
 # whose paths hold characters beyond ASCII (a Windows profile, a macOS home): the check passes, its lists read whole;
 # and on the C unit, its flags defining NDEBUG every way a flag can, through a compiler that refuses any definition of
 # NDEBUG (a stand-in run by cmake -P, every host): the check passes -- it takes the definitions off, which no compiler
@@ -382,7 +384,7 @@ endif()
                                 -P "${QB_CMAKE_MODULE_DIR}/qbAbiLayout.cmake"
                         RESULT_VARIABLE _rc OUTPUT_VARIABLE _text ERROR_VARIABLE _text)
         string(REGEX REPLACE "[ \t\r\n]+" " " _flat "${_text}")
-        string(CONCAT _why "the C control is not compiled with DEBUG=1 and NDEBUG undefined "
+        string(CONCAT _why "the C control's compile says it ignored an option: its syntax check cannot be trusted "
                            "\\(exit an option ignored\\)")
         if(_rc EQUAL 0 OR NOT _flat MATCHES "${_why}")
             list(APPEND _failures "a compiler that says \"${_wording}\": the check exit ${_rc}, and not the control's "
@@ -404,6 +406,128 @@ endif()
                               "refusal of a unit planted to refuse DEBUG:\n${_text}")
     endif()
     message("debug-macro-scope: a compiler that accepts every unit -- the check exit ${_rc}")
+endif()
+
+# 4b. a compiler of the Microsoft kind (the europa gate's Debug presets, C1041): a stand-in run by cmake -P, on every
+# host, given a unit of the Microsoft kind (`-Zs`) whose flags carry every debug-information option -- /Zi, /ZI, /Z7,
+# /FS, /Fd<..>, each in both spellings -- beside the options whose names begin alike, which the check keeps (/Zc:..,
+# /Zp<n>, /Zl, /Zo, /Fo, /FI, /FA). (a) None of the first reaches the compile and every one of the second does. (b) Two
+# checks at once, from one working directory, their flags carrying /Zi: the stand-in opens vc140.pdb there as cl does
+# (C1041 when another holds it) and writes a listing beside it; both checks pass and nothing is left in that directory.
+# (c) A control that fails for another reason than its #error, and (d) a unit planted to refuse DEBUG that does: each
+# said as the compiler's failure, never as the macros' verdict.
+if(NOT _plain_c)
+    list(APPEND _failures "the Microsoft kind's command: no C unit in the fixture as it is")
+else()
+    set(_banned /Zi -Zi /ZI -ZI /Z7 -Z7 /FS -FS /Fdcheck.pdb -Fdother.pdb)
+    set(_kept /Zc:wchar_t -Zc:__cplusplus /Zp8 -Zp4 /Zl -Zl /Zo -Zo /Fofoo.obj -Fobar.obj /FIforced.h -FIother.h
+              /FAs -FA)
+    function(_msvc_case name mode flags)
+        set(_case "${WORK_DIR}/msvc-${name}")
+        file(MAKE_DIRECTORY "${_case}/scope_c")
+        list(JOIN _banned ";" _b)
+        list(JOIN _kept ";" _k)
+        file(WRITE "${_case}/stand-in.cmake" "set(_mode ${mode})\nset(_banned \"${_b}\")\nset(_kept \"${_k}\")\n" [==[
+# A compiler of the Microsoft kind, as the check runs it (its arguments after --), on every host.
+math(EXPR _last "${CMAKE_ARGC} - 1")
+set(_args "")
+set(_after FALSE)
+foreach(_i RANGE 0 ${_last})
+    if(_after)
+        list(APPEND _args "${CMAKE_ARGV${_i}}")
+    elseif("${CMAKE_ARGV${_i}}" STREQUAL "--")
+        set(_after TRUE)
+    endif()
+endforeach()
+list(GET _args -1 _source)
+if(_mode STREQUAL "argv")
+    foreach(_one IN LISTS _banned)
+        if(_one IN_LIST _args)
+            message(FATAL_ERROR "msvc stand-in: a debug-information option reached the compile: ${_one}")
+        endif()
+    endforeach()
+    foreach(_one IN LISTS _kept)
+        if(NOT _one IN_LIST _args)
+            message(FATAL_ERROR "msvc stand-in: an option the check must keep was dropped: ${_one}")
+        endif()
+    endforeach()
+elseif(_mode STREQUAL "lock")
+    # cl writes beside its working directory: a listing; and with /Zi and no /Fd, it opens vc140.pdb there
+    file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/listing.asm" "")
+    foreach(_one IN ITEMS /Zi -Zi /ZI -ZI /Z7 -Z7)
+        if(_one IN_LIST _args)
+            file(LOCK "${CMAKE_CURRENT_BINARY_DIR}/vc140.pdb" GUARD PROCESS TIMEOUT 0 RESULT_VARIABLE _locked)
+            if(NOT _locked EQUAL 0)
+                message(FATAL_ERROR "${_source}: fatal error C1041: cannot open program database "
+                                    "'${CMAKE_CURRENT_BINARY_DIR}/vc140.pdb'; if multiple CL.EXE write to the same "
+                                    ".PDB file, please use /FS")
+            endif()
+            execute_process(COMMAND "${CMAKE_COMMAND}" -E sleep 2)
+            break()
+        endif()
+    endforeach()
+elseif(_mode STREQUAL "fail-defines" AND _source MATCHES "defines\\.(c|cpp)$")
+    message(FATAL_ERROR "${_source}: fatal error C1041: cannot open program database 'vc140.pdb'")
+elseif(_mode STREQUAL "fail-refuses" AND _source MATCHES "refuses\\.(c|cpp)$")
+    message(FATAL_ERROR "${_source}: fatal error C1083: cannot open include file: 'missing.h'")
+endif()
+if(_source MATCHES "refuses\\.(c|cpp)$")
+    message(FATAL_ERROR "${_source}(2): fatal error C1189: #error:  planted: a unit that refuses DEBUG")
+elseif(NOT "-DDEBUG=1" IN_LIST _args OR "-DNDEBUG" IN_LIST _args)
+    message(FATAL_ERROR "${_source}(2): fatal error C1189: #error:  the unit is not compiled with DEBUG=1")
+endif()
+]==])
+        list(JOIN flags "\n" _lines)
+        file(WRITE "${_case}/scope_c/flags--C.txt" "-P\n${_case}/stand-in.cmake\n--\n${_lines}\n")
+        file(WRITE "${_case}/units.txt" "C|scope_c|${_pc_source}|${CMAKE_COMMAND}|-Zs\n")
+    endfunction()
+    set(_check_args -P "${QB_CMAKE_MODULE_DIR}/qbAbiLayout.cmake")
+    # (a)
+    _msvc_case(argv argv "${_banned};${_kept}")
+    execute_process(COMMAND "${CMAKE_COMMAND}" "-DQB_DEBUG_MACRO_UNITS=${WORK_DIR}/msvc-argv/units.txt"
+                            "-DQB_DEBUG_MACRO_DIR=${WORK_DIR}/msvc-argv" "-DQB_DEBUG_MACRO_CONFIG=" ${_check_args}
+                    RESULT_VARIABLE _rc OUTPUT_VARIABLE _text ERROR_VARIABLE _text)
+    if(NOT _rc EQUAL 0 OR NOT _text MATCHES "OK -- 1 unit\\(s\\)")
+        list(APPEND _failures "the Microsoft kind's command: the check exit ${_rc}:\n${_text}")
+    endif()
+    message("debug-macro-scope: the Microsoft kind's command, no debug-information option, the neighbours kept -- the "
+            "check exit ${_rc}")
+    # (b)
+    _msvc_case(first lock "/Zi;/Zc:wchar_t")
+    _msvc_case(second lock "/Zi;/Zc:wchar_t")
+    set(_shared "${WORK_DIR}/msvc-shared")
+    file(REMOVE_RECURSE "${_shared}")
+    file(MAKE_DIRECTORY "${_shared}")
+    execute_process(COMMAND "${CMAKE_COMMAND}" "-DQB_DEBUG_MACRO_UNITS=${WORK_DIR}/msvc-first/units.txt"
+                            "-DQB_DEBUG_MACRO_DIR=${WORK_DIR}/msvc-first" "-DQB_DEBUG_MACRO_CONFIG=" ${_check_args}
+                    COMMAND "${CMAKE_COMMAND}" "-DQB_DEBUG_MACRO_UNITS=${WORK_DIR}/msvc-second/units.txt"
+                            "-DQB_DEBUG_MACRO_DIR=${WORK_DIR}/msvc-second" "-DQB_DEBUG_MACRO_CONFIG=" ${_check_args}
+                    WORKING_DIRECTORY "${_shared}" RESULTS_VARIABLE _results OUTPUT_VARIABLE _text ERROR_VARIABLE _text)
+    file(GLOB _left "${_shared}/*")
+    if(NOT _results STREQUAL "0;0" OR _left)
+        list(APPEND _failures "two checks at once from one working directory, /Zi in their flags: exit ${_results}, "
+                              "left in that directory: ${_left}\n${_text}")
+    endif()
+    message("debug-macro-scope: two checks at once from one working directory, /Zi in their flags -- exit ${_results}")
+    # (c), (d)
+    foreach(_mode IN ITEMS fail-defines fail-refuses)
+        _msvc_case(${_mode} ${_mode} "/Zc:wchar_t")
+        execute_process(COMMAND "${CMAKE_COMMAND}" "-DQB_DEBUG_MACRO_UNITS=${WORK_DIR}/msvc-${_mode}/units.txt"
+                                "-DQB_DEBUG_MACRO_DIR=${WORK_DIR}/msvc-${_mode}" "-DQB_DEBUG_MACRO_CONFIG="
+                                ${_check_args}
+                        RESULT_VARIABLE _rc OUTPUT_VARIABLE _text ERROR_VARIABLE _text)
+        string(REGEX REPLACE "[ \t\r\n]+" " " _flat "${_text}")
+        if(_mode STREQUAL "fail-defines")
+            set(_why "the compiler could not compile the C control \\(exit 1\\), for another reason than the macros")
+        else()
+            set(_why "the C unit planted to refuse DEBUG failed for another reason than its #error")
+        endif()
+        if(_rc EQUAL 0 OR NOT _flat MATCHES "${_why}" OR _flat MATCHES "is not compiled with DEBUG=1 and NDEBUG")
+            list(APPEND _failures "a control that fails for another reason (${_mode}): the check exit ${_rc}, and not "
+                                  "the compiler's failure:\n${_text}")
+        endif()
+        message("debug-macro-scope: a control that fails for another reason (${_mode}) -- the check exit ${_rc}")
+    endforeach()
 endif()
 
 # 5. paths beyond ASCII: a C unit and an include directory under a directory whose name holds an e acute and a u

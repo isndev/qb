@@ -644,8 +644,11 @@ policy.
   clang 22 over libstdc++ -- the floors are 974, 1026 less 5 %, and 220, 232 less 5 %. As many compilers run at once
   as the modes, never more than the machine's logical cores, and ctest reserves as many slots. Apple clang 21's AST
   dumper crashes printing an unsatisfied requirement with a return-type constraint (`tcp::connector`'s
-  `finalize_transport_connect`, which qbm-http instantiates; clang 22 and 23 do not): the census then fails saying the
-  compiler's defect, never the headers'. Not seen, and said in the script: a vtable -- clang lays one out only for
+  `finalize_transport_connect`, which qbm-http instantiates; clang 22 and 23 do not): the layouts are then compiled
+  without the dump and compared as ever -- a difference fails the run --, and a clean compare ends SKIPPED (exit 77,
+  the registration's skip code), naming the compiler and its version, what it said, the last nodes printed and what
+  runs the census (LLVM clang 22 or later, CI's Linux rows): never a pass without a census, never the headers' failure.
+  Not seen, and said in the script: a vtable -- clang lays one out only for
   code generation, none under `-fsyntax-only`; for the five umbrella headers, 128 vtables under
   `-emit-llvm -femit-all-decls`, not every one, in 2.7 times the time --, so a virtual function added under a
   conditional to a class that already has one stays the text reader's (its rule 5) for qb's headers; a width a
@@ -1345,7 +1348,19 @@ policy.
   registration given `BODY_FLOOR` without `INCLUDE_ROOT` (the configure refuses it wherever the oracle would run) --
   review A4-F DETAIL 8, the five mutants of the check that passed it; each of its configures gets what the build has,
   the compilers' argument, the toolchain file, the sysroot, the generator's platform and toolset. Neither compiled
-  before the fix.
+  before the fix. On a compiler of the Microsoft kind (`cl`, clang-cl) the check's command carries no
+  debug-information option -- `/Zi`, `/ZI`, `/Z7`, `/FS` and every `/Fd...`, in either spelling, exact tokens: `/Zs`,
+  `/Zc:...`, `/Zp<n>`, `/Zl`, `/Zo`, `/Fo`, `/FI`, `/FA` are kept --, and every compile of the check runs in a working
+  directory of its own, removed after: under the Debug presets' `/Zi`, the two DEBUG entries that ctest starts
+  together opened one `vc140.pdb` in the entries' directory (`C1041`, the Windows gate's four presets with debug
+  information), and the check called it the macros' failure. A control that fails for another reason than its own
+  `#error`, and a unit planted to refuse `DEBUG` that does, are said as the compiler's failure, with its output. The
+  scope test holds the command built for that kind from a flag list with every such token and its neighbours, two
+  checks at once from one working directory with `/Zi` in their flags (a `cmake -P` stand-in that opens `vc140.pdb`
+  there as `cl` does and writes a listing beside it: both pass, nothing is left), and the two failures told apart, on
+  every host. CMake 3.25's `CMAKE_MSVC_DEBUG_INFORMATION_FORMAT` (CMP0141, NEW from a 3.25 floor) gives the format
+  outside the flags variables the check reads; under qb's 3.24 floor `/Zi` comes in `CMAKE_<LANG>_FLAGS_DEBUG`, which
+  the check now drops.
 
 - **What concerns one datagram no longer ends a UDP object, and a datagram is read whole or dropped, never truncated
   (Huly QB-1284).** A UDP object -- `udp::server`, `udp::client`, any component on `transport::udp` -- serves every peer
