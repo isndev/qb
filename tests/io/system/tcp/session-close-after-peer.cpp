@@ -235,6 +235,45 @@ protected:
         EXPECT_EQ(state.disconnected, 0);
     }
 
+    /// The end a lingering session told, whole: compared with the control's -- a bound that elapsed with no ask.
+    struct Told {
+        int  destroyed, disconnected, reason, error, eos;
+        bool operator==(Told const &) const = default;
+    };
+    [[nodiscard]] Told
+    told() const {
+        return {state.destroyed, state.disconnected, state.reason, state.error, state.eos};
+    }
+
+    /// The session lingers with a bound of `bound`; `ask` is made of it -- nothing, `ready_to_write()`, an empty
+    /// `publish()`. With `away`, the test's thread then stays away from the loop past the bound -- a handler that takes
+    /// long, a loaded host --: the bound's event and the writability asked for come as ONE dispatch (review X-SEAMS-K,
+    /// m1). With `run_to_end`, the loop then runs until the session ends, 2 s at most.
+    template <typename Ask>
+    void
+    lingering_session_asked(Ask &&ask, bool away, std::chrono::milliseconds bound = 100ms, bool run_to_end = true) {
+        state        = State{};
+        state.linger = bound;
+        ASSERT_NO_FATAL_FAILURE(open());
+        ASSERT_EQ(peer.write("cad\n", 4), 4);
+        ASSERT_TRUE(qb::io::test::pump_until([&] { return session_lingering(); })) << "the session never lingered";
+        ASSERT_EQ(state.eos, 1) << "the delivery's own eos was not told: the case proves nothing";
+        for (auto &[id, session] : server->sessions())
+            ask(*session);
+        if (away)
+            std::this_thread::sleep_for(bound + 150ms); // past the bound, the loop not run
+        if (run_to_end)
+            static_cast<void>(pump_while_not([&] { return state.destroyed == 1; }, 2000ms));
+    }
+
+    /// The case's connection ended, the next shape of a case gets a server and a peer of its own.
+    void
+    next_shape() {
+        peer.close();
+        server.reset();
+        qb::io::async::run(EVRUN_NOWAIT);
+    }
+
     /// Whether the session under test is lingering through close_after_deliver().
     bool
     session_lingering() {
@@ -481,6 +520,80 @@ TEST_F(SessionCloseAfterPeer, ALingeringSessionPublishedNothingIsToldNoSecondEos
 }
 
 // The same linger ended by the peer's close: nothing is left to wait for.
+// A lingering session whose bound elapses while its loop's thread is away ends there, asked for a write pass with
+// nothing queued or not -- `ready_to_write()`, an empty `publish()` --, and tells what the control tells, its bound
+// elapsed with no ask: the bound's one event served by a write pass that wrote nothing was lost, and the session never
+// ended (review X-SEAMS-K, m1; 3.3.0's never ended asked at all).
+TEST_F(SessionCloseAfterPeer, ALingeringSessionWhoseBoundElapsesWhileItsLoopIsAwayEndsAskedOrNot) {
+    Told control{};
+    for (const int shape : {0, 1, 2}) {
+        SCOPED_TRACE(shape == 0 ? "control: not asked" : shape == 1 ? "ready_to_write()" : "an empty publish()");
+        ASSERT_NO_FATAL_FAILURE(lingering_session_asked(
+            [shape](auto &session) {
+                if (shape == 1)
+                    session.ready_to_write();
+                else if (shape == 2)
+                    session.publish();
+            },
+            true));
+        EXPECT_EQ(state.destroyed, 1) << "the lingering session outlived its bound";
+        if (shape == 0)
+            control = told();
+        else
+            EXPECT_TRUE(told() == control) << "not the control's end: disconnected " << state.disconnected << ", reason " << state.reason
+                                           << ", error " << state.error << ", eos " << state.eos;
+        next_shape();
+    }
+    EXPECT_EQ(control, (Told{1, 1, 0, 0, 1})) << "the control's end: its bound, reason 0, no error, the delivery's eos";
+}
+
+// An application that asks every lingering session for a write pass between two passes of its loop -- a tick -- has
+// the window open whenever the bound falls: the session ends at its bound all the same (review X-SEAMS-K, m1: 5 of 5
+// never ended, asked at every pass).
+TEST_F(SessionCloseAfterPeer, ALingeringSessionAskedAtEveryPassEndsAtItsBound) {
+    for (const int period : {1, 10, 100}) {
+        SCOPED_TRACE("asked every " + std::to_string(period) + " pass(es)");
+        state        = State{};
+        state.linger = 100ms;
+        ASSERT_NO_FATAL_FAILURE(open());
+        ASSERT_EQ(peer.write("cad\n", 4), 4);
+        ASSERT_TRUE(qb::io::test::pump_until([&] { return session_lingering(); })) << "the session never lingered";
+        const auto until  = steady::now() + 1500ms;
+        int        passes = 0;
+        while (steady::now() < until && state.destroyed == 0) {
+            if (passes % period == 0)
+                for (auto &[id, session] : server->sessions())
+                    session->ready_to_write();
+            qb::io::async::run(EVRUN_NOWAIT);
+            ++passes;
+            std::this_thread::sleep_for(1ms);
+        }
+        EXPECT_EQ(told(), (Told{1, 1, 0, 0, 1})) << "the lingering session outlived its bound, or ended otherwise: disconnected "
+                                                 << state.disconnected << ", eos " << state.eos << ", after " << passes << " passes";
+        next_shape();
+    }
+}
+
+// A lingering session asked once for a write pass with nothing queued is dispatched NO more until its peer or its bound:
+// readability alone again, its peer silent -- not a write pass at every pass of its loop (review X-SEAMS-K, d1: the
+// branch without its `set(EV_READ)` passed every case). Then it ends at its peer's close, or at its bound, as it would
+// have unasked.
+TEST_F(SessionCloseAfterPeer, ALingeringSessionAskedOnceIsDispatchedNoMoreUntilItsPeerOrItsBound) {
+    for (const bool by_peer : {true, false}) {
+        SCOPED_TRACE(by_peer ? "ended by its peer" : "ended by its bound");
+        ASSERT_NO_FATAL_FAILURE(lingering_session_asked([](auto &session) { session.ready_to_write(); }, false, by_peer ? 20s : 300ms, false));
+        pump(20ms); // the asked write pass, and whatever it leaves
+        ASSERT_EQ(state.destroyed, 0) << "the session's end came before its peer's or its bound";
+        EXPECT_EQ(events_in(100), 0u) << "the lingering session was dispatched with nothing to read and nothing to write";
+        if (by_peer)
+            peer.close();
+        EXPECT_TRUE(pump_while_not([&] { return state.destroyed == 1; }, 2000ms))
+            << (by_peer ? "the lingering session outlived its peer's close" : "the lingering session outlived its bound");
+        EXPECT_EQ(told(), (Told{1, 1, 0, 0, 1})) << "disconnected " << state.disconnected << ", eos " << state.eos;
+        next_shape();
+    }
+}
+
 TEST_F(SessionCloseAfterPeer, ASessionWhoseLingerThePeerEndedIsNotHandedToTheLoop) {
     state.linger = 5s;
     ASSERT_NO_FATAL_FAILURE(open());

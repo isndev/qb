@@ -536,6 +536,9 @@ TEST(TCPSocket, ReadReportsPeerCloseWithoutStaleErrno) {
 // A shutdown of both directions sends this side's FIN whatever the peer did first. XNU shuts the receiving side first
 // and refused SHUT_RDWR with ENOTCONN, shutting nothing, once the peer's FIN had arrived -- read or not: the peer then
 // waited for a FIN until the descriptor was closed (measured on macOS 26, Huly QB-1270). disconnect() is that shutdown.
+// The call it then makes for the sending side succeeds, and leaves the thread's error as it found it: XNU's refusal
+// stayed there, the error a TLS handshake that failed was told for its own (review X-SEAMS-K, m3). POSIX: a Winsock
+// call that succeeds may clear the last error.
 TEST(TCPSocket, AShutdownOfBothDirectionsAfterThePeersFinSendsOurs) {
     for (const bool read_the_fin : {true, false}) {
         SCOPED_TRACE(read_the_fin ? "the peer's FIN read" : "the peer's FIN arrived, unread");
@@ -554,7 +557,11 @@ TEST(TCPSocket, AShutdownOfBothDirectionsAfterThePeersFinSendsOurs) {
             ASSERT_EQ(ours.read(&octet, 1), -1);
             ASSERT_EQ(qb::io::socket::get_last_errno(), 0) << "the read met no EOF";
         }
+        qb::io::socket::set_last_errno(EXDEV); // what an earlier call of the thread left
         EXPECT_EQ(ours.disconnect(), 0) << "error " << qb::io::socket::get_last_errno();
+#if !defined(_WIN32)
+        EXPECT_EQ(qb::io::socket::get_last_errno(), EXDEV) << "the shutdown that succeeded left an error of its own";
+#endif
         char       octet    = 0;
         int        got      = -1;
         const auto deadline = std::chrono::steady_clock::now() + 2s;

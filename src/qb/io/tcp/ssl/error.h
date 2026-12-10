@@ -11,8 +11,9 @@
  * 9.8 makes a close-delimited HTTP response complete only after a valid closure alert.
  *
  * No OpenSSL here, and nothing of qb's configuration: a protocol compares `event.error_code` with
- * `qb::io::ssl::error::stream_truncated` in a build without TLS too. The two categories are qb-io's own objects (a
- * category is compared by address).
+ * `qb::io::ssl::error::stream_truncated` in a build without TLS too. The two categories are qb-io's own objects, never
+ * destroyed: a category is compared by address, and a process links qb-io once -- a static qb-io linked into two of its
+ * modules holds two of each, and an error of one compares unequal to the other's.
  *
  * @author qb - C++ Actor Framework
  * @copyright Copyright (c) 2011-2026 qb - isndev (cpp.actor)
@@ -37,43 +38,55 @@
 #include <type_traits>
 #include <qb/utility/build_macros.h>
 
-namespace qb::io::ssl::error {
+namespace qb::io::ssl {
 
 /**
- * @brief The errors of a TLS stream that are not OpenSSL's own (`boost::asio::ssl::error::stream_errors`, its values).
+ * @brief The errors of a TLS stream that are not OpenSSL's own, in the category "qb.ssl.stream": Boost.Asio's three
+ *        (`boost::asio::ssl::error::stream_errors`, their values) and qb's own `handshake_not_completed`.
+ * @details Scoped, as `std::errc` and `std::io_errc` are: compared with an `std::error_code` --
+ *          `event.error_code == qb::io::ssl::error::stream_truncated` --, never with an `int`, where it would compare
+ *          a reason code with 1 and compile.
  * @ingroup SSL
  */
-enum stream_errors {
+enum class error : int {
     /// The stream ended without the peer's `close_notify`: a TCP end that cut it, which OpenSSL reports as "unexpected eof
     /// while reading" (`SSL_R_UNEXPECTED_EOF_WHILE_READING`). The octets before it are whole; whether what they carried
     /// is complete is the protocol's to decide -- a length it framed, or, for a close-delimited message, an error.
     stream_truncated = 1,
     /// OpenSSL reported a system error (`SSL_ERROR_SYSCALL`) with no system error set and nothing on its error queue.
-    unspecified_system_error = 2
+    unspecified_system_error = 2,
+    /// `SSL_get_error()` answered what qb does not handle: a call OpenSSL suspended for a callback qb never resumes
+    /// (`SSL_ERROR_WANT_X509_LOOKUP`, `WANT_CLIENT_HELLO_CB`, `WANT_RETRY_VERIFY`, `WANT_ASYNC`, `WANT_ASYNC_JOB`), or a
+    /// value a later OpenSSL adds -- in the handshake, a read or a write. The message names the answer.
+    unexpected_result = 3,
+    /// The peer ended the stream properly -- its `close_notify`, or its FIN where the application set
+    /// `SSL_OP_IGNORE_UNEXPECTED_EOF` -- before the handshake completed: never a clean end. The message says which.
+    handshake_not_completed = 4
 };
 
 /// The thread's last socket error a TLS call leaves when it records the failure it met (`tcp::ssl::socket::tls_failure()`):
 /// `std::errc::protocol_error` -- EPROTO; on Windows the C runtime's 134, a value no Winsock call answers (its codes
 /// begin at 10000) --, never 0 and never one the io layer reads as "try again". Where the io object keeps a call's own
-/// error, this one is told as the transport's failure (`async::detail::disconnected_of`).
+/// error, this one is told as the transport's failure (`async::detail::disconnected_of`); with no failure recorded, as
+/// `std::errc::protocol_error` in `std::generic_category()`.
 inline constexpr int failure_marker = static_cast<int>(std::errc::protocol_error);
 
-/// The category of `stream_errors`, named "qb.ssl.stream".
-[[nodiscard]] QB_API std::error_category const &get_stream_category() noexcept;
+/// The category of `error`, named "qb.ssl.stream".
+[[nodiscard]] QB_API std::error_category const &stream_category() noexcept;
 
 /// OpenSSL's errors: the value is OpenSSL's packed error code (`ERR_get_error()`, as an `int`), the message its reason
 /// ("certificate verify failed"). Named "qb.ssl".
-[[nodiscard]] QB_API std::error_category const &get_ssl_category() noexcept;
+[[nodiscard]] QB_API std::error_category const &openssl_category() noexcept;
 
-/// `std::error_code` from a `stream_errors` value: what `event.error_code == stream_truncated` compares with.
+/// `std::error_code` from an `error` value: what `event.error_code == qb::io::ssl::error::stream_truncated` compares with.
 [[nodiscard]] inline std::error_code
-make_error_code(stream_errors e) noexcept {
-    return {static_cast<int>(e), get_stream_category()};
+make_error_code(error e) noexcept {
+    return {static_cast<int>(e), stream_category()};
 }
 
-} // namespace qb::io::ssl::error
+} // namespace qb::io::ssl
 
 template <>
-struct std::is_error_code_enum<qb::io::ssl::error::stream_errors> : std::true_type {};
+struct std::is_error_code_enum<qb::io::ssl::error> : std::true_type {};
 
 #endif // QB_IO_TCP_SSL_ERROR_H_

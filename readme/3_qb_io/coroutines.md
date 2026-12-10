@@ -231,9 +231,10 @@ using namespace qb::io::async;
 using namespace std::chrono_literals;
 
 task<void> connect_to(qb::io::uri remote) {
-    auto sock = co_await tcp::connect(remote, 5s);   // std::optional<...>
+    auto op   = tcp::connect(remote, 5s);   // named, it says why a connect failed
+    auto sock = co_await op;                // std::optional<...>: empty on every failure
     if (!sock) {
-        // timed out or failed to connect
+        // timed out or failed to connect: op.error() says which, op.message() OpenSSL's reason (3.4)
         co_return;
     }
     // use *sock

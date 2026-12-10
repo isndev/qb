@@ -2196,17 +2196,17 @@ public:
 
     /**
      * @brief Gets the system error code from the last I/O operation.
-     * @return The system error code (errno) if an I/O error occurred, `0` otherwise.
+     * @return The error kept as the error of the call that ended the connection: the system's (errno), or after a TLS
+     *         failure the TLS marker, `qb::io::ssl::failure_marker` -- no system error to read in `std::system_category()`.
      *
-     * @note **Usage:** This method returns the system error code that was captured during
-     *       the last I/O error. This is useful for detailed error diagnostics and logging.
-     *       The error code can be converted to a human-readable message using `std::system_category().message()`.
+     * @note **Usage:** a number for diagnostics, `0` when none. What ended the connection is the event's `error_code` --
+     *       the system's error, or what TLS recorded (`transport().tls_failure()`, readable after the end) --: read it there.
      *
      * @note **Example Usage:**
      * @code
-     * if (this->system_error() != 0) {
-     *   std::error_code ec(this->system_error(), std::system_category());
-     *   LOG_ERROR("System error: " << ec.message());
+     * void on(qb::io::async::event::disconnected &&event) {
+     *   if (event.error_code) // the system's error, or what TLS recorded; its text, OpenSSL's reason
+     *     QB_LOG_WARN("Connection lost: " << event.error_code.message() << ' ' << event.message);
      * }
      * @endcode
      */
@@ -3085,17 +3085,17 @@ public:
 
     /**
      * @brief Gets the system error code from the last I/O operation.
-     * @return The system error code (errno) if an I/O error occurred, `0` otherwise.
+     * @return The error kept as the error of the call that ended the connection: the system's (errno), or after a TLS
+     *         failure the TLS marker, `qb::io::ssl::failure_marker` -- no system error to read in `std::system_category()`.
      *
-     * @note **Usage:** This method returns the system error code that was captured during
-     *       the last I/O error. This is useful for detailed error diagnostics and logging.
-     *       The error code can be converted to a human-readable message using `std::system_category().message()`.
+     * @note **Usage:** a number for diagnostics, `0` when none. What ended the connection is the event's `error_code` --
+     *       the system's error, or what TLS recorded (`transport().tls_failure()`, readable after the end) --: read it there.
      *
      * @note **Example Usage:**
      * @code
-     * if (this->system_error() != 0) {
-     *   std::error_code ec(this->system_error(), std::system_category());
-     *   LOG_ERROR("System error: " << ec.message());
+     * void on(qb::io::async::event::disconnected &&event) {
+     *   if (event.error_code) // the system's error, or what TLS recorded; its text, OpenSSL's reason
+     *     QB_LOG_WARN("Connection lost: " << event.error_code.message() << ' ' << event.message);
      * }
      * @endcode
      */
@@ -3687,6 +3687,49 @@ class io : public base<io<_Derived>, event::io> {
         } else {
             return false;
         }
+    }
+
+    /**
+     * @brief The drain of a connection that ends: all output flushed and a reason pending, or the protocol marked not-ok by
+     *        close_after_deliver(). Out of line, the whole of it: on x86-64 its blocks were laid inside the drain's success
+     *        path of `handle_write()` (review X-SEAMS-K, d3).
+     * @return False to dispose now -- its `_system_error` finalized at `error:` (io-defect-3: a graceful close reports
+     *         none) --; true when the dispatch goes on: a linger begun, or one asked for a write pass.
+     * @details The invariant of a lingering close (review X-SEAMS-K, m1): every dispatch of a lingering session that
+     *          returns without ending it has consulted the bound. Its dispatches reach the bound here or in
+     *          `linger_read()`, the one dispatch that neither read nor wrote; its protocol not ok, no other path of
+     *          `on(event::io)` serves it (the account of the thirteenth pass lists every return).
+     */
+    QB_NOINLINE QB_COLD bool
+    drained_to_an_end() noexcept {
+        // A lingering session asked for a write pass with nothing queued -- ready_to_write(), an empty publish() -- wrote
+        // nothing, its eos told when it delivered: readability alone again, and no eos -- told at every pass, its loop woken
+        // at each, and the session never ended (review X-SEAMS-J, m1; 3.3.0's). Its bound is consulted first: the bound's
+        // one event, merged into this write pass, would be lost with it, and the session never end (review X-SEAMS-K, m1).
+        // It ends as at its bound: the same end, from `error:`.
+        if (_lingering && !_reason) [[unlikely]] {
+            if (_linger_spent)
+                return false;
+            this->_async_event.set(EV_READ);
+            return true;
+        }
+        // A graceful close-after-deliver earns its `eos` (all buffered data written and sent), as the write-only
+        // sibling's every drain does: close_after_deliver() is the one case the user asked to be told of final
+        // delivery. Scoped to `!_reason`: an aborting disconnect() delivered nothing and stays silent.
+        if (!_reason) {
+            if constexpr (qb::has_on<_Derived, event::eos>) {
+                // A throw ends a connection (`handler_error`, Huly QB-1283): begin_linger() below answers false to the
+                // reason, as to a disconnect() the hook made.
+                detail::run_session_handler<detail::after_throw_of<_Derived>>(*this, "on(event::eos)", [this] {
+                    auto evt__eos = event::eos{};
+                    Derived.on(std::move(evt__eos));
+                });
+            }
+        }
+        // Delivered -- and, for a server session, not closed yet: a peer still sending would turn the close into a
+        // reset that can destroy what was just delivered (Huly QB-1089). begin_linger() answers false to a
+        // disconnect() -- an abort, or one the eos hook made -- itself.
+        return begin_linger();
     }
 
     /**
@@ -4557,17 +4600,17 @@ public:
 
     /**
      * @brief Gets the system error code from the last I/O operation.
-     * @return The system error code (errno) if an I/O error occurred, `0` otherwise.
+     * @return The error kept as the error of the call that ended the connection: the system's (errno), or after a TLS
+     *         failure the TLS marker, `qb::io::ssl::failure_marker` -- no system error to read in `std::system_category()`.
      *
-     * @note **Usage:** This method returns the system error code that was captured during
-     *       the last I/O error. This is useful for detailed error diagnostics and logging.
-     *       The error code can be converted to a human-readable message using `std::system_category().message()`.
+     * @note **Usage:** a number for diagnostics, `0` when none. What ended the connection is the event's `error_code` --
+     *       the system's error, or what TLS recorded (`transport().tls_failure()`, readable after the end) --: read it there.
      *
      * @note **Example Usage:**
      * @code
-     * if (this->system_error() != 0) {
-     *   std::error_code ec(this->system_error(), std::system_category());
-     *   LOG_ERROR("System error: " << ec.message());
+     * void on(qb::io::async::event::disconnected &&event) {
+     *   if (event.error_code) // the system's error, or what TLS recorded; its text, OpenSSL's reason
+     *     QB_LOG_WARN("Connection lost: " << event.error_code.message() << ' ' << event.message);
      * }
      * @endcode
      */
@@ -5195,35 +5238,8 @@ private:
             // An empty arm made before or while a TLS read waited to write (Huly QB-1270): the eos below answers it.
             if constexpr (detail::tls_io<_Derived>)
                 _tls_arm = false;
-            if (unlikely(_reason || !_protocol->ok())) { // ok()==false also covers the NoProtocol sentinel
-                // All output flushed and a reason pending, or the protocol marked not-ok by close_after_deliver():
-                // dispose, its _system_error finalized at `error:` (io-defect-3: a graceful close reports none).
-                // A lingering session asked for a write pass with nothing queued -- ready_to_write(), an empty
-                // publish() -- wrote nothing, its eos told when it delivered: readability alone again, and no eos,
-                // told at every pass, its loop woken at each until the linger ended (review X-SEAMS-J, m1; 3.3.0's).
-                if (_lingering && !_reason) [[unlikely]] {
-                    this->_async_event.set(EV_READ);
-                    return true;
-                }
-                // A graceful close-after-deliver earns its `eos` (all buffered data written and sent), as the write-only
-                // sibling's every drain does: close_after_deliver() is the one case the user asked to be told of final
-                // delivery. Scoped to `!_reason`: an aborting disconnect() delivered nothing and stays silent.
-                if (!_reason) {
-                    if constexpr (qb::has_on<_Derived, event::eos>) {
-                        // A throw ends a connection (`handler_error`, Huly QB-1283): begin_linger() below answers false
-                        // to the reason, as to a disconnect() the hook made.
-                        detail::run_session_handler<detail::after_throw_of<_Derived>>(*this, "on(event::eos)", [this] {
-                            auto evt__eos = event::eos{};
-                            Derived.on(std::move(evt__eos));
-                        });
-                    }
-                }
-                // Delivered -- and, for a server session, not closed yet: a peer still sending would turn the close
-                // into a reset that can destroy what was just delivered (Huly QB-1089). begin_linger() answers false
-                // to a disconnect() -- an abort, or one the eos hook made -- itself, out of line: no second test of
-                // the reason here, where MSVC kept it in a register on the drain check every write passes.
-                return begin_linger();
-            }
+            if (unlikely(_reason || !_protocol->ok())) // ok()==false also covers the NoProtocol sentinel
+                return drained_to_an_end();            // out of line: the drain's success path falls through (review X-SEAMS-K, d3)
             this->_async_event.set(read_interest()); // readability alone again -- none under a suspension
             if constexpr (qb::has_on<_Derived, event::eos>) {
                 // A throw ends a connection, a datagram object goes on (Huly QB-1283).
