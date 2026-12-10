@@ -1,10 +1,8 @@
 /**
  * @file qb/io/tcp/ssl/listener.cpp
- * @brief Implementation of SSL/TLS listener functionality
- *
- * This file contains the implementation of secure listener operations using SSL/TLS
- * in the QB framework. It handles accepting incoming secure connections and establishing
- * SSL/TLS sessions with proper certificate handling and encryption setup.
+ * @brief Implementation of SSL/TLS listener functionality: secure listener operations in the QB framework -- accepting
+ *        incoming secure connections and establishing their SSL/TLS sessions with proper certificate handling and
+ *        encryption setup.
  *
  * @author qb - C++ Actor Framework
  * @copyright Copyright (c) 2011-2026 qb - isndev (cpp.actor)
@@ -23,7 +21,9 @@
  */
 
 #include <utility>
+#include <qb/io.h> // QB_LOG_CRIT: a refused session's line
 #include <qb/io/tcp/ssl/listener.h>
+#include <openssl/err.h> // a refused session's reason
 
 namespace qb::io::tcp::ssl {
 
@@ -56,19 +56,45 @@ listener::reload_context(qb::io::ssl::Context ctx) noexcept {
     return true;
 }
 
+namespace {
+
+/// An accepted connection whose TLS session was refused -- `SSL_new()` or the socket's attach --: logged once with
+/// OpenSSL's reason, the queue then cleared so that the reason does not travel to the next connection's failure, the
+/// connection closed, and THEN the thread's error set to ECONNABORTED -- what `accept()` means by a connection aborted
+/// before the acceptor got it, true whatever refused the session; the acceptor goes on with the next (review X-SEAMS-L,
+/// m1, the pilot's answer). Returns ECONNABORTED.
+int
+abort_accepted(tcp::socket &sock) noexcept {
+    const unsigned long reason = ERR_peek_last_error();
+    try {
+        const char *const text = reason != 0 ? ERR_reason_error_string(reason) : nullptr;
+        QB_LOG_CRIT("TLS listener: the session of an accepted connection was refused" << (text ? std::string(": ") + text : std::string())
+                                                                                      << "; the connection is aborted");
+    } catch (...) {
+        // the line could not be built: the abort goes on
+    }
+    ERR_clear_error();
+    sock.close();
+    qb::io::socket::set_last_errno(ECONNABORTED);
+    return ECONNABORTED;
+}
+
+} // namespace
+
 ssl::socket
 listener::accept() const noexcept {
     auto sock = tcp::listener::accept();
     if (!sock.is_open())
         return {};
+    ERR_clear_error(); // what OpenSSL queues from here is this session's refusal
     auto *ctx = SSL_new(ssl_handle());
     if (!ctx) {
-        sock.close();
+        static_cast<void>(abort_accepted(sock));
         return {};
     }
     if (!qb::io::ssl::attach_socket(ctx, sock.native_handle())) {
         SSL_free(ctx); // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-        sock.close();
+        static_cast<void>(abort_accepted(sock));
         return {};
     }
     SSL_set_accept_state(ctx);
@@ -80,16 +106,14 @@ listener::accept(ssl::socket &ssock) const noexcept {
     tcp::socket sock;
     auto        ret = tcp::listener::accept(sock);
     if (!ret) {
+        ERR_clear_error(); // what OpenSSL queues from here is this session's refusal
         auto *ctx = SSL_new(ssl_handle());
-        if (!ctx) {
-            sock.close();
-            return -1;
-        }
+        if (!ctx)
+            return abort_accepted(sock);
         SSL_set_accept_state(ctx);
         if (!qb::io::ssl::attach_socket(ctx, sock.native_handle())) {
             SSL_free(ctx); // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-            sock.close();
-            return -1;
+            return abort_accepted(sock);
         }
         ssock = ssl::socket{ctx, sock};
     }

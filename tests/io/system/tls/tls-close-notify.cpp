@@ -5455,3 +5455,61 @@ TEST_F(TlsCloseNotify, AStarttlsNegotiationThatFailsIsToldItsOwnCallsErrorElseAR
         its_peer.close();
     }
 }
+
+// The server's side (review X-SEAMS-L, m1, the pilot's answer): an accepted connection whose TLS session is refused --
+// here a listener with no context, so `SSL_new()` refuses -- is aborted: the accepted descriptor closed (its peer reads
+// the end), ECONNABORTED told as a value after the close whatever the thread held, OpenSSL's queue left empty, and the
+// listener goes on -- its next connection, the context in place, is served. Both forms of `accept()`.
+TEST_F(TlsCloseNotify, AnAcceptedConnectionWhoseTlsSessionIsRefusedIsAbortedAndTheListenerGoesOn) {
+    qb::io::tcp::ssl::listener server; // no context: every session is refused
+    ASSERT_EQ(server.listen_v4(0, "127.0.0.1"), 0);
+    const auto server_port = server.local_endpoint().port();
+    for (const bool socket_form : {false, true}) {
+        for (const int before : {ETIMEDOUT, ECONNRESET}) {
+            SCOPED_TRACE(std::string(socket_form ? "accept()" : "accept(ssock)") + ", the thread's error before " + spelled(before));
+            qb::io::tcp::socket client;
+            ASSERT_EQ(client.connect_v4("127.0.0.1", server_port), qb::io::SocketStatus::Done);
+            qb::io::socket::set_last_errno(before);
+            int  ret = 0, error = 0;
+            bool open = true;
+            if (socket_form) {
+                auto accepted = server.accept();
+                error         = qb::io::socket::get_last_errno();
+                open          = accepted.is_open();
+            } else {
+                qb::io::tcp::ssl::socket accepted;
+                ret   = server.accept(accepted);
+                error = qb::io::socket::get_last_errno();
+                open  = accepted.is_open();
+                EXPECT_EQ(ret, ECONNABORTED);
+            }
+            EXPECT_EQ(error, ECONNABORTED) << "told " << spelled(error);
+            EXPECT_FALSE(open);
+            EXPECT_EQ(ERR_peek_error(), 0ul) << "OpenSSL's reason left queued for the next connection's failure";
+            ASSERT_EQ(client.set_nonblocking(false), 0);
+            char octet = 0;
+            EXPECT_EQ(client.read(&octet, 1), -1) << "the peer did not read the end";
+            client.close();
+        }
+    }
+    ASSERT_TRUE(server.reload_context(
+        qb::io::ssl::Context::server(qb::io::test::ssl_resource_path("cert.pem"), qb::io::test::ssl_resource_path("key.pem"))));
+    qb::io::tcp::ssl::socket served;
+    int                      client_ret = -2;
+    std::thread              client_side([&] {
+        qb::io::tcp::ssl::socket client;
+        client.set_insecure();
+        client_ret = client.connect(qb::io::endpoint{"127.0.0.1", server_port}, "localhost");
+        if (client_ret == 0)
+            client.close();
+    });
+    ASSERT_EQ(server.accept(served), 0) << "the listener stopped accepting";
+    int step = 0;
+    while ((step = served.handshake_status()) == 0) {
+    }
+    client_side.join();
+    EXPECT_EQ(step, 1) << "the next connection was not served";
+    EXPECT_EQ(client_ret, 0);
+    served.close();
+    server.close();
+}

@@ -602,7 +602,7 @@ public:
   that outlived the listener selected from freed memory, and the context a reload left
   negotiated the list set on the next one (Huly QB-308). A context has one selection slot:
   this list, `Context::alpn()`'s and `set_alpn_selection_callback()` replace one another.
-  <!-- src: qb/src/qb/io/tcp/ssl/listener.cpp:215-222 (the setter delegates); qb/src/qb/io/tcp/ssl/context.cpp:241-244 (one installer), :656-670 (set_alpn_protos_server) -->
+  <!-- src: qb/src/qb/io/tcp/ssl/listener.cpp:239-246 (the setter delegates); qb/src/qb/io/tcp/ssl/context.cpp:241-244 (one installer), :656-670 (set_alpn_protos_server) -->
 
 ### The stcp transport
 
@@ -827,7 +827,7 @@ if (!server.transport().reload_context(renewed))
 A complete, runnable program lives in the corpus — `examples/02-io/13-tls-certificate-renewal.cpp`:
 it renews a working copy of a certificate in two steps, holds a session open across the renewal,
 and has a client that trusts only the renewed certificate refused before it and accepted after.
-<!-- src: qb/src/qb/io/tcp/ssl/listener.cpp:49-57 (reload_context: refuses a falsy context, then swaps), :64, :83 (each accept overload mints its SSL from the current context); qb/src/qb/io/tcp/ssl/listener.h:125-132 (who keeps which context), :133-136 (the owning thread) -->
+<!-- src: qb/src/qb/io/tcp/ssl/listener.cpp:49-57 (reload_context: refuses a falsy context, then swaps), :90, :110 (each accept overload mints its SSL from the current context); qb/src/qb/io/tcp/ssl/listener.h:125-132 (who keeps which context), :133-136 (the owning thread) -->
 
 ## Building an SSL client
 
