@@ -242,13 +242,16 @@ compare must reach in every mode. `--dump-dir` keeps each mode's layouts. `--sel
 above on planted headers -- each must refuse, with its words, and the sound cases pass, a caller's `-DNDEBUG`
 and a warning made an error among them, a header entered by two spellings of its path must be one place, an
 enumeration a function declares, one of a local class whose values a mode changes -- whichever scope the compiler
-prints its type with, `operator==`, `operator<` and `operator[]` among the functions, a typedef-named one too -- and
+prints its type with, `operator==`, `operator<` and `operator[]` among the functions, typedef-named ones too, through
+an anonymous namespace and a lambda's call operator -- and
 one of a local class named as a structure, a class or an alias of the global namespace, or by a structure or a class
 that declares a namesake enumeration, and one of a specialization a probe's spelling stands in for, must fail the run as
 not probed, saying the way out, one of an anonymous namespace and ones a typedef names `half` or `char8_t` must be
 probed, a builtin type no probe can spell must not fail it, each price's way out must pass, the census must refuse a
 template neither laid out nor listed, a listed one laid out, a listed one no header defines and a run without a
-template floor, the template floor must hold, a member not probed must be said with a floor not met, an instantiation
+template floor, the template floor must hold, a member not probed must be said with a floor not met, a table of
+printed member types must read as it says (a type printed `enum ...` through a scope the scope reader does not take is
+an enumeration), an instantiation
 header must lay out a template whose width a derived constant selects, and with a flags file qb's own class
 templates keyed by types a function declares -- the QUIC handler's among them -- must pass -- with the compiler
 and flags given (C++17 when no flags file gives a standard); off Windows, three stand-in compilers too: one that
@@ -1834,6 +1837,17 @@ SELF_TEST_HEADERS = {
     "planted/optimize.h": ("namespace qb {\nstruct planted_optimize {\n    int v;\n#ifndef __OPTIMIZE__\n"
                            "    int debug_x = 0;\n#endif\n};\nstruct planted_optimize_size {\n    int v;\n"
                            "#ifdef __OPTIMIZE_SIZE__\n    int small_x = 0;\n#endif\n};\n}\n"),
+    # A typedef-named enumeration prints without `enum`: read through an anonymous namespace and, on clang 22, through
+    # a lambda's call operator, the scopes a type printed `enum ...` no longer needs read.
+    "planted/typedef_scopes.h": ("namespace qb {\nnamespace {\ntypedef enum {\n#ifdef NDEBUG\n    ta_lo = -1\n#else\n"
+                                 "    ta_lo = 1\n#endif\n} anon_kind_t;\n}\n"
+                                 "struct holder_anon_t {\n    anon_kind_t k;\n};\n"
+                                 "inline int typedef_in_lambda() {\n    auto f = [] {\n        struct holder_l {\n"
+                                 "            typedef enum {\n#ifdef NDEBUG\n                tl_lo = -1\n#else\n"
+                                 "                tl_lo = 1\n#endif\n            } lam_kind_t;\n"
+                                 "            lam_kind_t k;\n"
+                                 "        };\n        static holder_l h{};\n        return int(h.k);\n    };\n"
+                                 "    return f();\n}\n}\n"),
     "planted/op_local.h": ("namespace qb {\nstruct ord {\n    int v;\n    int operator[](int i) const {\n"
                            "        struct holder_i {\n            enum pick_i {\n#ifdef NDEBUG\n"
                            "                lo = -1\n#else\n                lo = 1\n#endif\n            } k;\n"
@@ -1875,6 +1889,22 @@ SELF_TEST_HEADERS = {
     "planted/path/sub/keep.h": "// a directory the other spelling walks through\n",
     "planted/path_main.h": '#ifndef NDEBUG\n#include "path/sub/../a.h"\n#endif\n#include "path/a.h"\n',
 }
+
+
+# Printed member types and how they read (None: no enumeration held by value). The first two hold the `enum ` rule
+# alone: a scope the reader of function scopes does not take (a parameter list followed by `noexcept(true)`), through
+# which a type printed `enum ...` is still an enumeration, and one that is not printed `enum` is not read.
+READ_CASES = (
+    ("enum qb::f(int) noexcept(true)::holder::e", "enum qb::f(int) noexcept(true)::holder::e"),
+    ("qb::f(int) noexcept(true)::holder::e", None),
+    ("enum qb::table::operator[](int)::holder::e", "enum qb::table::operator[](int)::holder::e"),
+    ("enum qb::operator<(const qb::ord &, const qb::ord &)::holder::e",
+     "enum qb::operator<(const qb::ord &, const qb::ord &)::holder::e"),
+    ("qb::operator==(int)::holder::pick_t", "qb::operator==(int)::holder::pick_t"),
+    ("enum qb::level *", None),
+    ("enum qb::level &", None),
+    ("int (*)(int)", None),
+)
 
 
 def self_test(compiler: str, flags_file: str | None, jobs: int) -> int:
@@ -1968,6 +1998,10 @@ def self_test(compiler: str, flags_file: str | None, jobs: int) -> int:
              ("not probed: enum ", "holder_e::pick_e (held by struct holder_e)",
               "holder_i::pick_i (held by struct holder_i)", "holder_e::pick_t (held by struct holder_e)",
               "holder_l::pick_l (held by struct holder_l)")),
+            ("typedef-named enumerations are read through an anonymous namespace and a lambda's call operator", [
+                compiler, "--header", "planted/typedef_scopes.h", "--floor", "1"], 1,
+             ("enumeration qb::(anonymous namespace)::anon_kind_t -- " + ENUMERATION,
+              "lam_kind_t (held by struct holder_l)")),
             ("an enumeration a typedef names char8_t is probed (-fno-char8_t)", [
                 compiler, "--header", "planted/typedef_char8.h", "--floor", "1", "--", "-fno-char8_t"], 1,
              ("enumeration char8_t -- " + ENUMERATION, "held in: struct qb::holder_c8")),
@@ -2031,7 +2065,7 @@ def self_test(compiler: str, flags_file: str | None, jobs: int) -> int:
             ("a tree less its exclusions passes", [compiler, "--include-root", inc, "--tree", "planted", "--exclude",
                                                    "/(refuse_|layout|arch|enum_|path|typedef_half|collide_|"
                                                    "price_nested_one|price_closure_type|qb_keyed|standin|op_local|"
-                                                   "typedef_char8|m1|optimize)", "--floor", "2"],
+                                                   "typedef_char8|typedef_scopes|m1|optimize)", "--floor", "2"],
              0,
              "OK -- "),
             ("an exclusion that excludes nothing fails the run", [compiler, "--include-root", inc, "--tree", "planted",
@@ -2059,6 +2093,10 @@ def self_test(compiler: str, flags_file: str | None, jobs: int) -> int:
                  "the positive control did not come out exactly"),
             ]
         wrong = 0
+        for typ, want in READ_CASES:
+            got = may_be_enumeration(typ)
+            wrong += got != want
+            say("%s: self-test: the member type %r reads %r -- %s" % (PROG, typ, got, "ok" if got == want else "WRONG"))
         for name, (cxx, *rest), want_rc, want_text in cases:
             own = rest[rest.index("--") + 1:] if "--" in rest else []
             rest = rest[:rest.index("--")] if "--" in rest else rest
@@ -2080,7 +2118,8 @@ def self_test(compiler: str, flags_file: str | None, jobs: int) -> int:
             say("%s: self-test: the case of qb's own templates needs a flags file (qb's headers): not run" % PROG)
         if sys.platform != "darwin":
             say("%s: self-test: the case of two architectures is run on macOS only (Apple's -arch)" % PROG)
-        say("%s: self-test: %s -- %d case(s), %d wrong" % (PROG, "OK" if not wrong else "FAIL", len(cases), wrong))
+        say("%s: self-test: %s -- %d case(s), %d wrong" % (PROG, "OK" if not wrong else "FAIL",
+                                                          len(cases) + len(READ_CASES), wrong))
         return 1 if wrong else 0
 
 
