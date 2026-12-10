@@ -176,8 +176,10 @@ of one mode, two specializations a static selects, records of another namespace 
 classes and a lambda, an enumeration through `std::atomic`; an alias and an enumeration
 selected through a constant derived from `NDEBUG`; a member under `_DEBUG` and `DEBUG` together -- must come out named
 exactly, or the entry fails. It fails too under its floor of records
-compared or of bodies laid out, when a mode does not compile and when an exclusion excludes nothing; `qb-core-test-unit-abi-layout-modes-refusals`
-runs those refusals on planted headers (the script's `--self-test`). Several Apple architectures are compared one run
+compared or of bodies laid out, when a mode does not compile and when an exclusion excludes nothing;
+`qb-core-test-unit-abi-layout-modes-refusals-1-of-6` to `-6-of-6` run those refusals on planted headers (the script's
+`--self-test`, dealt to six entries: the case that compiles qb's headers alone in the last, the others in turn,
+every shard checking the whole deal). Several Apple architectures are compared one run
 each. `qb-io-test-unit-debug-macro-consumer` holds the `DEBUG` mode's compile of the headers under every compiler, the
 oracle's own skip included, and `qb-core-test-unit-debug-macro-sources` every unit of every library target defined
 under `src/qb` -- found at the end of the configure, the loop, qb-io and qb-core today --, checked for syntax with its

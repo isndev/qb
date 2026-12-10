@@ -292,7 +292,7 @@ USAGE
                               [--header H ...] [--exclude REGEX ...] [--namespace NS ...]
                               [--instantiations HEADER] [--body-floor N]
                               [--dump-dir DIR] [--jobs N] [-- FLAG ...]
-    check-abi-layout-modes.py --self-test --compiler clang++ [--flags-file FILE]
+    check-abi-layout-modes.py --self-test --compiler clang++ [--flags-file FILE] [--shard I/N]
 
 `--flags-file` holds one compiler argument per line (CMake writes it, cmake/qbAbiLayout.cmake); a line
 `SHELL:a b` is split as a shell would. `--header` names a header as the TU includes it (`qb/main.h`), in
@@ -328,6 +328,12 @@ layouts, under which the positive control must fail the run; a member
 under `__OPTIMIZE__` and one under `__OPTIMIZE_SIZE__` must be named in the modes their level selects, one under
 `NDEBUG` and `__OPTIMIZE__` together in the modes with both, and `-fno-inline` must leave `__NO_INLINE__` said not
 testable and the run passing; on macOS, two architectures, the second of which a planted header splits.
+`--shard I/N` runs the I-th of N shards of the self-test (the registration deals it to six entries, each a third of
+its time limit at most): the case that compiles qb's own headers (a flags file's) takes the last shard alone, the
+others, in their fixed order, are dealt in turn to the shards left; every shard checks the
+whole deal first -- every case in exactly one shard, no shard empty, never more shards than cases -- and that it ran
+every case dealt to it, and says `shard I/N: K of the T case(s)` and the deal (`T dealt a + b + ...`). A deal planted
+wrong (a case left out, a case given twice) and more shards than cases are cases of the self-test.
 
 Exit status: 0 -- the control came out exactly and no record differs between modes (what is counted is
 listed: not a difference, as above); 1 a finding or a failure; 2 a usage error; 77 skipped (the compiler
@@ -2572,8 +2578,52 @@ def _modes_text(held: list[str]) -> str:
     return " | ".join(",".join(g) for g in sorted([tuple(m for m in MODE_NAMES if m in held), rest]))
 
 
-def self_test(compiler: str, flags_file: str | None, jobs: int) -> int:
-    """Run the script on planted cases; every refusal must refuse, with its words, and the sound cases pass."""
+# The self-test's case that compiles qb's own headers in every mode (its flags file's): a third of the whole on its own
+# (34.7 of 110 s here at --jobs 2), it takes the last shard alone.
+SHARD_ALONE = ("qb's own templates keyed by types a function declares hold enumerations a probe names",)
+
+
+def deal(total: int, shards: int, plant: str | None = None, alone: tuple[int, ...] = ()) -> list[list[int]]:
+    """The cases 0..total-1 dealt to `shards` shards in a fixed order: each case of `alone` takes a shard of its own,
+    from the last down, and the others are dealt in turn to the shards left -- case k to the k-th of them, modulo
+    their number (0-based). `plant` (the self-test's): a deal made wrong -- `drop:K` leaves case K out, `twice:K`
+    gives it to the next shard too."""
+    out: list[list[int]] = [[] for _ in range(shards)]
+    alone = tuple(k for k in alone if k < total)[:shards - 1]
+    for j, k in enumerate(alone):
+        out[shards - 1 - j].append(k)
+    left = shards - len(alone)
+    for i, k in enumerate(k for k in range(total) if k not in alone):
+        out[i % left].append(k)
+    if plant:
+        how, k = plant.split(":")
+        k = int(k) % total
+        holder = next(j for j, cases in enumerate(out) if k in cases)
+        if how == "drop":
+            out[holder].remove(k)
+        else:
+            out[(holder + 1) % shards].append(k)
+    return out
+
+
+def deal_wrong(dealt: list[list[int]], total: int) -> list[str]:
+    """Every case in exactly one shard, and no shard empty: else what is wrong."""
+    seen: dict[int, list[int]] = {}
+    for i, cases in enumerate(dealt, 1):
+        for k in cases:
+            seen.setdefault(k, []).append(i)
+    wrong = ["case %d is in no shard" % (k + 1) for k in range(total) if k not in seen]
+    wrong += ["case %d is in the shards %s" % (k + 1, " and ".join(map(str, v))) for k, v in sorted(seen.items())
+              if len(v) > 1]
+    wrong += ["shard %d/%d runs no case" % (i, len(dealt)) for i, cases in enumerate(dealt, 1) if not cases]
+    return wrong
+
+
+def self_test(compiler: str, flags_file: str | None, jobs: int, shard: tuple[int, int] | None = None,
+              plant: str | None = None) -> int:
+    """Run the script on planted cases; every refusal must refuse, with its words, and the sound cases pass. With a
+    shard I/N, the cases are dealt (deal()) and only the I-th's run; the whole deal is checked first, by every shard:
+    every case in exactly one shard, none empty -- the N shards together run the cases one run would."""
     with tempfile.TemporaryDirectory(prefix="abi-layout-modes-") as tmp:
         inc = os.path.join(tmp, "inc")
         for rel, text in SELF_TEST_HEADERS.items():
@@ -2812,6 +2862,17 @@ def self_test(compiler: str, flags_file: str | None, jobs: int) -> int:
             ("an exclusion that excludes nothing fails the run", [compiler, "--include-root", inc, "--tree", "planted",
                                                                   "--exclude", "/no_such_header", "--floor", "1"], 1,
              "an exclusion that excludes nothing"),
+            # The shards (the registration deals the self-test to several entries): a deal planted wrong fails every
+            # shard before any case runs, and so do more shards than cases.
+            ("a deal that leaves a case out of every shard fails each shard, before any case runs", [
+                compiler, "--self-test", "--shard", "2/4", "--shard-plant", "drop:5"], 1,
+             ("self-test: FAIL -- the ", "case(s) are not dealt to the 4 shards one each: case 6 is in no shard")),
+            ("a deal that gives a case to two shards fails each shard, before any case runs", [
+                compiler, "--self-test", "--shard", "3/4", "--shard-plant", "twice:5"], 1,
+             ("self-test: FAIL -- the ", "case 6 is in the shards ")),
+            ("more shards than cases: a shard would run nothing, and each fails", [
+                compiler, "--self-test", "--shard", "1/1000"], 1,
+             ("self-test: FAIL -- 1000 shards for ", "a shard would run no case")),
         ]
         if flags_file:  # qb's headers: the flags file's include directories and standard
             cases.append(("qb's own templates keyed by types a function declares hold enumerations a probe names", [
@@ -2875,22 +2936,46 @@ def self_test(compiler: str, flags_file: str | None, jobs: int) -> int:
                     stubs["blind_opt"], "--header", "planted/optimize.h", "--floor", "1"], 1,
                  "the positive control did not come out exactly"),
             ]
+        items = [("read", c) for c in READ_CASES] + [("run", c) for c in cases]
+        total = len(items)
+        mine = list(range(total))
+        if shard is not None:
+            i, n = shard
+            if n > total:
+                say("%s: self-test: FAIL -- %d shards for %d case(s): a shard would run no case" % (PROG, n, total))
+                return 1
+            alone = tuple(k for k, (kind, c) in enumerate(items) if kind == "run" and c[0] in SHARD_ALONE)
+            dealt = deal(total, n, plant, alone)
+            wrong_deal = deal_wrong(dealt, total)
+            if wrong_deal:
+                say("%s: self-test: FAIL -- the %d case(s) are not dealt to the %d shards one each: %s"
+                    % (PROG, total, n, "; ".join(wrong_deal)))
+                return 1
+            mine = dealt[i - 1]
         wrong = 0
-        for typ, want in READ_CASES:
-            got = may_be_enumeration(typ)
-            wrong += got != want
-            say("%s: self-test: the member type %r reads %r -- %s" % (PROG, typ, got, "ok" if got == want else "WRONG"))
-        for name, (cxx, *rest), want_rc, want_text in cases:
+        ran = 0
+        for kind, case in [items[k] for k in mine]:
+            ran += 1
+            if kind == "read":
+                typ, want = case
+                got = may_be_enumeration(typ)
+                wrong += got != want
+                say("%s: self-test: the member type %r reads %r -- %s" % (PROG, typ, got,
+                                                                        "ok" if got == want else "WRONG"))
+                continue
+            name, (cxx, *rest), want_rc, want_text = case
             own = rest[rest.index("--") + 1:] if "--" in rest else []
             rest = rest[:rest.index("--")] if "--" in rest else rest
             out = io.StringIO()
+            start = time.monotonic()
             with contextlib.redirect_stdout(out):
                 rc = main(["--compiler", cxx, *common, *rest, *extra, *own])  # a case's own --jobs wins
+            seconds = time.monotonic() - start
             text = out.getvalue()
             needles = want_text if isinstance(want_text, tuple) else (want_text,)  # every one, in any order
             ok = rc == want_rc and all(n in text for n in needles)
             wrong += not ok
-            say("%s: self-test: %s -- %s (exit %d)" % (PROG, name, "ok" if ok else "WRONG", rc))
+            say("%s: self-test: %s -- %s (exit %d, %.1f s)" % (PROG, name, "ok" if ok else "WRONG", rc, seconds))
             if not ok:
                 say("  wanted exit %d and %s; the run said:" % (want_rc, " and ".join(repr(n) for n in needles)))
                 for line in text.splitlines()[-12:]:
@@ -2902,8 +2987,15 @@ def self_test(compiler: str, flags_file: str | None, jobs: int) -> int:
             say("%s: self-test: the case of qb's own templates needs a flags file (qb's headers): not run" % PROG)
         if sys.platform != "darwin":
             say("%s: self-test: the case of two architectures is run on macOS only (Apple's -arch)" % PROG)
-        say("%s: self-test: %s -- %d case(s), %d wrong" % (PROG, "OK" if not wrong else "FAIL",
-                                                          len(cases) + len(READ_CASES), wrong))
+        if ran != len(mine) or not ran:
+            say("%s: self-test: FAIL -- %d case(s) run of the %d dealt to this run" % (PROG, ran, len(mine)))
+            return 1
+        if shard is not None:
+            say("%s: self-test: %s -- shard %d/%d: %d of the %d case(s), %d wrong; the %d dealt %s, each to one shard"
+                % (PROG, "OK" if not wrong else "FAIL", shard[0], shard[1], ran, total, wrong, total,
+                   " + ".join(str(len(d)) for d in deal(total, shard[1], None, alone))))
+        else:
+            say("%s: self-test: %s -- %d case(s), %d wrong" % (PROG, "OK" if not wrong else "FAIL", total, wrong))
         return 1 if wrong else 0
 
 
@@ -3074,6 +3166,10 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--floor", type=int,
                     help="records of the project's namespaces the compare must reach in every mode")
     ap.add_argument("--self-test", action="store_true", help="run the script's refusals on planted cases")
+    ap.add_argument("--shard", metavar="I/N", help="with --self-test: run the I-th of N shards -- the cases dealt in a "
+                    "fixed order, every case in exactly one shard (the one that compiles qb's headers alone in the "
+                    "last)")
+    ap.add_argument("--shard-plant", help=argparse.SUPPRESS)  # the self-test's: a deal planted wrong (drop:K, twice:K)
     ap.add_argument("--flags-file")
     ap.add_argument("--include-root")
     ap.add_argument("--tree", action="append", default=[])
@@ -3094,8 +3190,16 @@ def main(argv: list[str]) -> int:
     cores = os.cpu_count() or 1
     args.jobs = max(1, min(args.jobs or len(MODES), len(MODES), cores))
 
+    shard = None
+    if args.shard is not None:
+        m = re.fullmatch(r"([1-9]\d*)/([1-9]\d*)", args.shard)
+        if not args.self_test or not m or int(m.group(1)) > int(m.group(2)):
+            ap.error("--shard I/N goes with --self-test, 1 <= I <= N: %r" % args.shard)
+        shard = (int(m.group(1)), int(m.group(2)))
+    if args.shard_plant is not None and (shard is None or not re.fullmatch(r"(drop|twice):\d+", args.shard_plant)):
+        ap.error("--shard-plant goes with --shard: drop:K or twice:K")
     if args.self_test:
-        return self_test(args.compiler, args.flags_file, args.jobs)
+        return self_test(args.compiler, args.flags_file, args.jobs, shard, args.shard_plant)
     if args.floor is None:
         ap.error("--floor is required")
     if args.tree and not args.include_root:
