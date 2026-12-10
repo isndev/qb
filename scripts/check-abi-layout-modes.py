@@ -2877,6 +2877,33 @@ def self_test(compiler: str, flags_file: str | None, jobs: int, shard: tuple[int
             ("an exclusion that excludes nothing fails the run", [compiler, "--include-root", inc, "--tree", "planted",
                                                                   "--exclude", "/no_such_header", "--floor", "1"], 1,
              "an exclusion that excludes nothing"),
+            # The usage errors: each refused, exit 2, saying why -- before any compile.
+            ("--instantiations without --body-floor is a usage error: the census says what the header lays out", [
+                compiler, "--include-root", inc, "--tree", "planted/b1", "--floor", "1", "--instantiations",
+                os.path.join(inc, "planted/b1_inst.h")], 2, "--instantiations needs --body-floor"),
+            ("--body-floor without --include-root is a usage error", [
+                compiler, "--header", "planted/clean.h", "--floor", "1", "--body-floor", "1"], 2,
+             "--body-floor needs --include-root"),
+            ("--body-floor below 0 is a usage error", [
+                compiler, "--include-root", inc, "--tree", "planted/b1", "--floor", "1", "--body-floor", "-1"], 2,
+             "--body-floor must be at least 1"),
+            ("--floor 0 is a usage error: an empty compare would pass", [
+                compiler, "--header", "planted/clean.h", "--floor", "0"], 2, "--floor must be at least 1"),
+            ("no --floor is a usage error", [compiler, "--header", "planted/clean.h"], 2, "--floor is required"),
+            ("--tree without --include-root is a usage error", [compiler, "--tree", "planted/b1", "--floor", "1"], 2,
+             "--tree needs --include-root"),
+            ("nothing to compile is a usage error", [compiler, "--floor", "1"], 2, "nothing to compile"),
+            ("--probe-attempts 0 is a usage error", [
+                compiler, "--header", "planted/clean.h", "--floor", "1", "--probe-attempts", "0"], 2,
+             "--probe-attempts must be at least 1"),
+            ("--shard without --self-test is a usage error", [
+                compiler, "--header", "planted/clean.h", "--floor", "1", "--shard", "1/2"], 2,
+             "--shard I/N goes with --self-test"),
+            ("--shard-plant without --shard is a usage error", [compiler, "--self-test", "--shard-plant", "drop:1"], 2,
+             "--shard-plant goes with --shard"),
+            ("a --namespace that is no namespace name is a usage error", [
+                compiler, "--header", "planted/clean.h", "--floor", "1", "--namespace", "not a name"], 2,
+             "is no namespace name"),
             # The shards (the registration deals the self-test to several entries): a deal planted wrong fails every
             # shard before any case runs, and so do more shards than cases.
             ("a deal that leaves a case out of every shard fails each shard, before any case runs", [
@@ -2988,8 +3015,11 @@ def self_test(compiler: str, flags_file: str | None, jobs: int, shard: tuple[int
             rest = rest[:rest.index("--")] if "--" in rest else rest
             out = io.StringIO()
             start = time.monotonic()
-            with contextlib.redirect_stdout(out):
-                rc = main(["--compiler", cxx, *common, *rest, *extra, *own])  # a case's own --jobs wins
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+                try:
+                    rc = main(["--compiler", cxx, *common, *rest, *extra, *own])  # a case's own --jobs wins
+                except SystemExit as exc:  # a usage error: argparse says it and exits 2
+                    rc = exc.code if isinstance(exc.code, int) else 1
             seconds = time.monotonic() - start
             text = out.getvalue()
             needles = want_text if isinstance(want_text, tuple) else (want_text,)  # every one, in any order
@@ -3085,6 +3115,13 @@ def check_one(compiler: str, flags: list[str], args: argparse.Namespace, namespa
                                                                          layout.runs[mode].seconds))
     say("  probes: %d members (%d by decltype, %d by their type's spelling), %d enumerations among them" % (
         layout.members_probed + layout.types_probed, layout.members_probed, layout.types_probed, layout.enums_probed))
+    # The script's own records -- the probes' `qb_abi_member_seen<N, T>` and the canary's -- are instruments, never
+    # records of the TU: one that reached the compare would be counted, and compared, as the headers'.
+    leaked = sorted({k for recs in layout.per_mode.values() for k in recs
+                     if k.startswith("struct %s<" % MEMBER_SEEN) or "::%s::" % CANARY_NS in k})
+    if leaked:
+        raise Failure("the script's own records reached the compare -- %s: instruments, never records of the TU"
+                      % ", ".join(leaked[:SHOWN_RECORDS]))
     if census is not None and canary is not None and not layout.census_crash:
         misread = canary.wrong(census)
         if misread:

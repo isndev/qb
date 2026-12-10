@@ -775,7 +775,8 @@ policy.
   specialization a `static_assert` instantiates in every mode, an unnamed bit-field of an enumeration type), two
   closures one mode instantiates more of must be counted. A run under its floor, with a mode that does not compile or
   with an exclusion that excludes nothing fails, said, and `qb-core-test-unit-abi-layout-modes-refusals-1-of-6` to
-  `-6-of-6` (the script's `--self-test`, dealt to six entries by `--shard i/6`) hold those refusals,
+  `-6-of-6` (the script's `--self-test`, dealt to six entries by `--shard i/6`) hold those refusals and its eleven
+  usage errors (each exit 2 with its words, before any compile),
   an enumeration no probe names -- a function's, a local class's however the
   compiler prints its scope (`operator==`, `operator[]`, an operator of `*` or `&` and the conversions among the
   functions), a local class's named as a global structure, class or alias, or beside a structure that declares a
@@ -817,7 +818,9 @@ policy.
   -- a nested, an inline and an anonymous namespace, each fact alone, a partial specialization, a member class and a
   member template, two stubs and a polymorphic specialization keyed by each, one instantiated whole -- whose places,
   names, spellings, kinds, facts and layouts it knows; a census that reads any of them otherwise fails the run, "the
-  AST dump of <compiler> is not read as expected (...): the census cannot be trusted", never a pass nor a skip. Its
+  AST dump of <compiler> is not read as expected (...): the census cannot be trusted", never a pass nor a skip; and a
+  record of the script's own -- a probe's `qb_abi_member_seen`, the canary's -- that reaches the compare fails the run,
+  read by its name: an instrument, never a record of the TU. Its
   first run found a namespace named `nested` read as unnamed (clang's `nested` keyword after an inner namespace's
   name); a stand-in that prints a word no clang prints before a namespace's name makes the run fail by the canary
   where, without it, a stub's specialization not instantiated whole passed. Apple clang 21's AST
