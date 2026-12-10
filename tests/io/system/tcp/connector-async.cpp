@@ -471,6 +471,20 @@ TEST_F(ConnectorAsyncTest, ARefusedConnectTellsItsCallbackTheRefusal) {
     EXPECT_EQ(told.error, ECONNREFUSED) << spelled(told.error);
 }
 
+// A connect to a URI whose host is empty reaches no address: the empty name is never looked up -- macOS answers "" with
+// loopback --, and the completion is told EADDRNOTAVAIL, no address to try, though a listener waits on loopback on the
+// port (Huly QB-1284: "tcp://:<port>" read the host ":<port>" until then, which no lookup resolves).
+TEST_F(ConnectorAsyncTest, AConnectToAnEmptyHostReachesNoAddress) {
+    qb::io::tcp::listener listener;
+    ASSERT_EQ(listener.listen_v4(0, "127.0.0.1"), qb::io::SocketStatus::Done);
+    const auto port = listener.local_endpoint().port();
+    Told       told;
+    async::tcp::connect<qb::io::tcp::socket>(uri{"tcp://:" + std::to_string(port)}, complete_into(told));
+    ASSERT_TRUE(pump_until([&] { return told.called; }, 10s)) << "the connect never completed";
+    EXPECT_FALSE(told.open) << "an empty host reached the loopback listener";
+    EXPECT_EQ(told.error, EADDRNOTAVAIL) << spelled(told.error);
+}
+
 // The coroutine form: a refused connect resumes the `co_await` with an EMPTY optional, as documented, and the awaiter
 // tells why -- `error()`, the system's refusal, `message()` empty (no TLS reason). Unnamed, the form compiles and is
 // empty on failure as before.

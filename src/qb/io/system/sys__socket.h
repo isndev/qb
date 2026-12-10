@@ -1505,7 +1505,7 @@ public:
      * @brief Resolve as ipv4 or ipv6 endpoints with callback
      *
      * @param callback Callback function to call for each resolved endpoint
-     * @param hostname Hostname to resolve
+     * @param hostname Hostname to resolve; an empty one is refused, EAI_NONAME, never looked up: macOS answers "" loopback
      * @param port Port to resolve
      * @param af Address family (AF_INET, AF_INET6)
      * @param flags Flags for getaddrinfo
@@ -1528,7 +1528,7 @@ public:
             snprintf(buffer, QB_MAX_CHAR_USHORT, "%u", port);
             service = buffer;
         }
-        int error = getaddrinfo(hostname, service, &hint, &answerlist);
+        int error = hostname && !*hostname ? EAI_NONAME : getaddrinfo(hostname, service, &hint, &answerlist); // 3.4, QB-1284
         if (nullptr == answerlist)
             return error;
 

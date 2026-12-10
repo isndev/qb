@@ -1011,9 +1011,9 @@ uri::parse(reading const how) noexcept {
                     }
                 }
             } else {
-                // Regular host (not IPv6) - look for port
-                for (const char *h = authority_end - 1; h > host_begin; h--) {
-                    if (*h == ':') {
+                // A reg-name or an IPv4 host, possibly empty (RFC 3986 3.2.2): its port's colon may be its first byte
+                for (const char *h = authority_end; h != host_begin;) {
+                    if (*--h == ':') {
                         // Found potential port separator
                         colon = h;
 

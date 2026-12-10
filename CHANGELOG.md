@@ -1149,6 +1149,24 @@ policy.
 
 ### Fixed
 
+- **An authority with an empty host and a port has an empty host, and an empty host is never looked up (Huly QB-1284).**
+  RFC 3986 section 3.2: authority = [ userinfo "@" ] host [ ":" port ], and a reg-name may be empty. `qb::io::uri`
+  looked for the port's colon after the host's first byte only, so `https://:443/f` read the host ":443" -- an IPv6
+  address family, the scheme's default port -- and `qbt://:443` the host ":443" and no port; 3.3.0 read them so
+  (measured on its source). It now reads an empty host and the port 443, for `scheme://:port` with or without a path or
+  a userinfo, and `scheme://:` an empty host and an empty port (the scheme's default). What was right reads as before:
+  an empty authority, a bracketed IPv6 host with or without a port, a host with an empty port or with one;
+  `uri::authority_form()` still refuses a target without a host. The parse costs no more: 1414 instructions where it
+  took 1430 for `qbt://example.com:8080/path`, 815 for 821 for `tcp://127.0.0.1:4242`, unchanged for a query-bearing URI
+  and a host without a port (`-O3`, Apple clang 21, arm64). And an empty host name is refused before any lookup:
+  `qb::io::socket::resolve()` and its siblings -- and through them `tcp::resolve_endpoints()`, the connects by name and
+  the async connector -- answer EAI_NONAME for "" instead of handing it to `getaddrinfo()`, which on macOS answers it
+  with loopback (measured: 127.0.0.1 and ::1), so a URI with an empty host would have reached this machine's own
+  listeners. A connect through such a URI fails, the async connector's with EADDRNOTAVAIL (no address to try); a listen
+  or a bind on it is refused as before (no address is made of an empty host); the QUIC endpoint refused an empty host
+  already. qbm-http's HTTP/2 client can now refuse a request whose URI names no host. Witnessed in `uri-parse` (the rows
+  that change, red over the code before; their twin, the rows that stay) and in `socket-error-paths` and
+  `connector-async` (an empty name resolves to nothing; a connect to `tcp://:<port>` reaches no listener on loopback).
 - **What concerns one datagram no longer ends a UDP object, and a datagram is read whole or dropped, never truncated
   (Huly QB-1284).** A UDP object -- `udp::server`, `udp::client`, any component on `transport::udp` -- serves every peer
   through one socket, and several conditions that concern ONE datagram ended it (`event::disconnected`) or handed over a

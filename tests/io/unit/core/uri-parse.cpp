@@ -1512,3 +1512,55 @@ TEST(UriParse, ParseFactoryTakesAStringLiteral) {
     EXPECT_EQ(uri_parse_test::parse_a_literal().host(), "h");
     EXPECT_EQ(uri::parse("http://h/p", AF_INET).path(), "/p");
 }
+
+namespace uri_parse_test {
+/// What a uri answers of its authority, spelled for a failure message.
+struct authority {
+    std::string_view text;
+    std::string_view host;
+    std::string_view port;
+    std::uint16_t    u_port;
+    std::string_view user;
+};
+
+void
+expect_authority(authority const &row) {
+    const qb::io::uri u{std::string(row.text)};
+    EXPECT_TRUE(u.is_valid()) << row.text;
+    EXPECT_EQ(u.host(), row.host) << row.text;
+    EXPECT_EQ(u.port(), row.port) << row.text;
+    EXPECT_EQ(u.u_port(), row.u_port) << row.text;
+    EXPECT_EQ(u.user_info(), row.user) << row.text;
+}
+} // namespace uri_parse_test
+
+// An authority whose host is empty and whose port is not has an EMPTY host and that port (RFC 3986 section 3.2:
+// authority = [ userinfo "@" ] host [ ":" port ], and a reg-name may be empty). The colon was looked for after the
+// host's first byte only, so "qbt://:443" read the host ":443" and no port -- as 3.3.0 read it --, and a consumer that
+// refuses an empty host could not tell it (Huly QB-1284, fourteenth pass, found by qbm-http's lot).
+TEST(UriParse, AnEmptyHostBeforeAPortIsAnEmptyHostAndThatPort) {
+    using uri_parse_test::authority;
+    for (auto const &row :
+         {authority{"qbt://:443/p", "", "443", 443, ""}, authority{"qbt://:443", "", "443", 443, ""},
+          authority{"qbt://user@:443/p", "", "443", 443, "user"}, authority{"qbt://user@:443", "", "443", 443, "user"},
+          authority{"qbt://:/p", "", "", 0, ""}, authority{"qbt://:", "", "", 0, ""}, authority{"https://:443/f", "", "443", 443, ""},
+          authority{"https://:8443/f", "", "8443", 8443, ""}, authority{"https://:/f", "", "443", 443, ""}})
+        uri_parse_test::expect_authority(row);
+    EXPECT_EQ(qb::io::uri{"qbt://:443/p"}.af(), AF_INET) << "an empty host is no IPv6 literal";
+}
+
+// Its twin: what was right before is right still -- an empty authority, a bracketed IPv6 host with and without a port, a
+// host with an empty port and with one, with and without a path.
+TEST(UriParse, TheAuthoritiesThatWereRightReadAsBefore) {
+    using uri_parse_test::authority;
+    for (auto const &row :
+         {authority{"qbt:///p", "", "", 0, ""}, authority{"qbt://", "", "", 0, ""}, authority{"qbt://[::1]:443/p", "::1", "443", 443, ""},
+          authority{"qbt://[::1]:443", "::1", "443", 443, ""}, authority{"qbt://[::1]/p", "::1", "", 0, ""},
+          authority{"qbt://[::1]", "::1", "", 0, ""}, authority{"qbt://host:/p", "host", "", 0, ""},
+          authority{"qbt://host:", "host", "", 0, ""}, authority{"qbt://host:443/p", "host", "443", 443, ""},
+          authority{"qbt://host:443", "host", "443", 443, ""}, authority{"https://host:/f", "host", "443", 443, ""}})
+        uri_parse_test::expect_authority(row);
+    // An authority-form target names a host: an empty one is refused, as before (RFC 9112 section 3.2.3).
+    EXPECT_FALSE(qb::io::uri::authority_form(":443").is_valid());
+    EXPECT_TRUE(qb::io::uri::authority_form("host:443").is_valid());
+}
