@@ -157,7 +157,9 @@ instantiation, by the place of its definition, what it declares in each mode and
 body that declares a data member, a base, a virtual function or an alignment in some mode and of which no record is
 made in every mode it is defined in fails the entry, by its place, saying what to add; one that declares none of them
 in any mode needs no layout; the bodies laid out are held to a floor (`BODY_FLOOR`); and every specialization keyed by
-a stub of the header that has a virtual function must be instantiated whole there.
+a stub of the header that has a virtual function must be instantiated whole there. A compiler whose AST dumper
+crashes (Apple clang 21 on qbm-http's headers) cannot run the census: its layouts are compared as ever, and a clean
+compare ends skipped, naming the compiler; LLVM clang 22 or later runs it.
 Every record present in every mode whose layout differs fails it, whoever owns it -- a key that names several records
 (a local class's name, a closure's place) differs when two modes each hold a layout the other holds fewer of; so does a
 record of `qb`, `nanolog`, `ska` or `uuids` -- qb's call owns the vendored namespaces -- that exists in some modes only,
@@ -180,7 +182,8 @@ each. `qb-io-test-unit-debug-macro-consumer` holds the `DEBUG` mode's compile of
 oracle's own skip included, and `qb-core-test-unit-debug-macro-sources` every unit of every library target defined
 under `src/qb` -- found at the end of the configure, the loop, qb-io and qb-core today --, checked for syntax with its
 own target's flags and the compiler of the directory where its language is enabled (`-Zs` for MSVC's and clang-cl's,
-`-fsyntax-only` otherwise), `DEBUG=1` defined and every `-DNDEBUG` taken off, after a control that the macro reaches
+`-fsyntax-only` otherwise; no debug-information option for the Microsoft kind, and every compile in a working directory
+of its own), `DEBUG=1` defined and every `-DNDEBUG` taken off, after a control that the macro reaches
 the unit (`qb_add_debug_macro_build_test()`; `qb-core-test-unit-debug-macro-scope` holds the scoping under every
 compiler, on a fixture, with the derivation's shapes -- objects through an ALIAS, a generated unit, a shared library's
 export symbol, an IMPORTED library's objects, a compiler behind a launcher -- and a compiler that refuses any

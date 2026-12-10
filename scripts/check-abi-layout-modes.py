@@ -20,11 +20,19 @@ skips the vendored headers (`/vendor/`), which only this script reads, through t
 
 HOW IT READS
 ------------
-Seven modes, each a build (review A4-F MINOR 2): release (`-DNDEBUG -O2`: CMake's Release and RelWithDebInfo --
-`-O3` defines the macros `-O2` does), plain (none, `-O0`: CMake's Debug), Os (`-DNDEBUG -Os`: MinSizeRel), `_DEBUG`,
-`DEBUG` and `_DEBUG+DEBUG` (`-D_DEBUG`, `-DDEBUG`, both -- a consumer's own, as Windows and Xcode Debug builds often
-have them -- at `-O0`), and O2 (none, `-O2`: an optimized build without `NDEBUG`), each with the other build-mode
-macros undefined -- the macros `check-abi-macro-split.py` names. The optimizer's level is a build mode too (round 20,
+Seven modes, each a build (review A4-F MINOR 2), each with the other build-mode macros undefined -- the macros
+`check-abi-macro-split.py` names:
+
+    mode           flags              stands for
+    release        -DNDEBUG -O2       CMake's Release (-O3 defines the macros -O2 does) and RelWithDebInfo
+    plain          -O0                CMake's Debug
+    Os             -DNDEBUG -Os       CMake's MinSizeRel
+    O2             -O2                an optimized build without NDEBUG
+    _DEBUG         -D_DEBUG -O0       a consumer's own macro, as Windows Debug builds have it
+    DEBUG          -DDEBUG -O0        a consumer's own macro, as Xcode's Debug configuration has it
+    _DEBUG+DEBUG   -D_DEBUG -DDEBUG   both, at -O0
+
+ The optimizer's level is a build mode too (round 20,
 review F, d7): GCC and Clang define `__OPTIMIZE__` from `-O1` on, `__OPTIMIZE_SIZE__` at `-Os` and `__NO_INLINE__` at
 `-O0`, from the consumer's `-O` -- its `CMAKE_BUILD_TYPE` --, and CMake's optimized configurations define `NDEBUG` with
 them: `NDEBUG` alone shows between release and O2, the level alone between plain and O2, `__OPTIMIZE_SIZE__` alone
@@ -120,8 +128,13 @@ same AST says which specializations the instantiation header's stubs key -- a re
 argument -- and which of them have a virtual function: each must be instantiated whole in the header (`template class
 ...;`). A compiler may instantiate a virtual member with its class (clang 19 does, 22 does not): a stub that cannot
 serve one then fails on every compiler, not on one CI row. The TU failing in a mode where the headers alone compile is
-said as the instantiation header's failure. The dump costs a tenth of a compile's time and its reading about a second a
-mode on qb's tree (the run prints its lines).
+said as the instantiation header's failure. A compiler whose AST dumper crashes where its layouts alone compile
+(Apple clang 21 printing an unsatisfied requirement with a return-type constraint, which qbm-http instantiates in
+`tcp::connector`; clang 22 and 23 do not) cannot run the census: the layouts are compiled again without the dump and
+compared as ever -- a difference fails the run, exit 1 -- and a clean compare ends SKIPPED, exit 77, naming the
+compiler and its version, what it said, the last nodes it printed, and what runs the census (LLVM clang 22 or later):
+never a pass without a census, never the headers' failure. The dump costs a tenth of a compile's time and its reading
+about a second a mode on qb's tree (the run prints its lines).
 
 The flags are the caller's -- a target's include directories, definitions and options -- and each mode's
 own `-D`/`-U` of the three macros and its `-O` come after them: the `-DNDEBUG` of CMake's Release flags is undone
@@ -257,7 +270,7 @@ in every mode; the instantiation header does not compile where the headers alone
 the floors': the run says all it saw.
 A compiler that does not take
 `-Xclang -fdump-record-layouts-complete` (not clang, or a clang without it) ends the run SKIPPED, exit status 77,
-with what the compiler said.
+with what the compiler said; so does a clean compare whose census a crashing AST dumper did not let run (THE REACH).
 
 USAGE
 -----
@@ -293,8 +306,8 @@ header must lay out a template whose width a derived constant selects, and with 
 templates keyed by types a function declares -- the QUIC handler's among them -- must pass -- with the compiler
 and flags given (C++17 when no flags file gives a standard); off Windows, six stand-in compilers too, each the
 real one but where said: one that refuses the dump option (a skip), one that prints no layout, one deaf to the three
-macros even when it preprocesses (a failure before any compare), one whose AST dump crashes (the census's failure, said
-as the compiler's), and one blind to the three macros and one blind to the optimization level where they dump the
+macros even when it preprocesses (a failure before any compare), one whose AST dump crashes (a clean compare skipped,
+the census said not run, and a planted difference still a failure), and one blind to the three macros and one blind to the optimization level where they dump the
 layouts, under which the positive control must fail the run; a member
 under `__OPTIMIZE__` and one under `__OPTIMIZE_SIZE__` must be named in the modes their level selects, one under
 `NDEBUG` and `__OPTIMIZE__` together in the modes with both, and `-fno-inline` must leave `__NO_INLINE__` said not
@@ -302,7 +315,7 @@ testable and the run passing; on macOS, two architectures, the second of which a
 
 Exit status: 0 -- the control came out exactly and no record differs between modes (what is counted is
 listed: not a difference, as above); 1 a finding or a failure; 2 a usage error; 77 skipped (the compiler
-dumps no layout).
+dumps no layout, or its AST dumper crashed and the compare is clean: the census did not run).
 """
 
 from __future__ import annotations
@@ -546,11 +559,6 @@ BUILTIN_TYPES = frozenset((
 BUILTIN_NAMES = frozenset(("nullptr_t", "std::nullptr_t", "__mfp8", "char8_t"))
 
 
-# clang 22 prints a local class's member type through the function that declares the class, `qb::f(int)::holder::e`,
-# where Apple clang 21 prints `holder::e`: a parameter list right after a name and followed by `::` is a scope.
-SCOPE_TAIL_RE = re.compile(r"(?: ?(?:const|volatile|&&|&|noexcept))*::")
-
-
 def spell(name: str) -> str | None:
     """A type or record as C++ spells it at namespace scope, or None: a closure and an unnamed record have no name.
     (A class a function declares prints, on clang 22, through the function: a probe of that spelling does not
@@ -560,9 +568,6 @@ def spell(name: str) -> str | None:
         return None
     return re.sub(r"\b_Bool\b", "bool", name)
 
-
-# A scope without a name in a qualified name: an anonymous namespace, clang 22's closure (`qb::(lambda)::operator()()`).
-NAMELESS_SCOPE_RE = re.compile(r"\((?:anonymous namespace|lambda)\)::")
 
 
 ATOMIC_RE = re.compile(r"_Atomic\((.*)\)")
@@ -599,15 +604,11 @@ def may_be_enumeration(typ: str) -> str | None:
         return may_be_enumeration(atomic.group(1))  # libc++'s std::atomic<E> holds `_Atomic(E)`: E by value
     if not t or t in BUILTIN_TYPES or RECORD_TYPE_RE.match(t):
         return None
-    if t.startswith("enum "):
-        tail = _last_name(PLACE_RE.sub("", t[5:]))
-        return None if any(c in tail for c in "*&()") else t
-    # A type not printed `enum` -- one a typedef names -- is read the same way: through whatever scopes it is printed
-    # with (a function's parameter list, an operator's name), only what follows its last `::` is its declarator.
-    tail = _last_name(PLACE_RE.sub("", NAMELESS_SCOPE_RE.sub("", UNNAMED_KIND_RE.sub("", t))))
-    if any(c in tail for c in "*&()"):
-        return None
-    return t
+    # Printed `enum ...` or by a typedef's name, through whatever scopes it is printed with (a function's parameter
+    # list, an operator's name, an anonymous namespace, a closure), only what follows its last `::` is its declarator;
+    # an unnamed enumeration's place is no parenthesis of one.
+    tail = _last_name(PLACE_RE.sub("", t[5:] if t.startswith("enum ") else t))
+    return None if any(c in tail for c in "*&()") else t
 
 
 def members(key: str, layout: str) -> tuple[list[tuple[str | None, str]], list[str]]:
@@ -891,6 +892,7 @@ class Layout:
         self.types_probed = 0  # member types probed by their spelling (a closure's, a local class's)
         self.enums_probed = 0  # enumerations among them
         self.not_probed: list[str] = []  # a member type that may be an enumeration, and that no probe compiled for
+        self.census_crash: str | None = None  # why the census could not run: the compiler's AST dumper crashed
 
 
 class Probe:
@@ -1000,27 +1002,29 @@ def lay_out(compiler: str, flags: list[str], tu: str, jobs: int, what: str, cens
     enumeration; a probe that does not compile is dropped, and the second compile runs again. With a census, the
     first compile dumps the AST of the declarations of `ast_namespace` too, read into it. `alone`: the TU less its
     instantiation header, compiled in a mode where the TU does not, to say whose failure it is."""
+    census_crash = None
     if census is None:
         first_runs = run_modes(compiler, flags, tu, jobs)
     else:
         with tempfile.TemporaryDirectory(prefix="abi-layout-ast-") as ast_dir:
             first_runs = run_modes(compiler, flags, tu, jobs, (), ast_dir, ast_namespace)
             # A compiler whose AST dumper crashes where its layout dump alone compiles: the census cannot be read with
-            # it -- said so, with the node it was printing, never taken for the headers' failure.
+            # it. The layouts are compiled again without the dump and compared as ever; the census is said not run,
+            # with the node the dumper was printing -- never taken for the headers' failure, nor for a clean census.
             crashed = [m for m in MODE_NAMES if first_runs[m].rc != 0 and AST_CRASH_RE.search(first_runs[m].stderr)]
             if crashed and run_mode(compiler, flags, crashed[0], tu).rc == 0:
                 last = ""
                 if first_runs[crashed[0]].ast and os.path.exists(first_runs[crashed[0]].ast):
                     with open(first_runs[crashed[0]].ast, encoding="utf-8", errors="replace") as f:
                         tail = collections.deque(f, maxlen=3)
-                    last = " ".join(line.strip()[:160] for line in tail)
-                raise Failure("the %s mode's AST dump crashed the compiler, and its layouts alone compile: the census "
-                              "cannot be read with this compiler -- a defect of its AST dumper (Apple clang 21 crashes "
-                              "printing an unsatisfied requirement with a return-type constraint; clang 22 and 23 do "
-                              "not). Run the census with a compiler whose dump does not crash, or register without "
-                              "BODY_FLOOR. The compiler said: %s; the last nodes it printed: %s"
-                              % (crashed[0], " ".join(first_errors(first_runs[crashed[0]].stderr, 2)), last or "none"))
-            if alone is not None:
+                    last = " | ".join(line.strip()[:160] for line in tail)
+                said = [line.strip() for line in ANSI_RE.sub("", first_runs[crashed[0]].stderr).splitlines()
+                        if AST_CRASH_RE.search(line)]
+                census_crash = ("%s's AST dumper crashed in the %s mode (%s), its layouts alone compiling; the last "
+                                "nodes it printed: %s" % (compiler_version(compiler), crashed[0],
+                                                          "; ".join(said[:2]) or "a signal", last or "none"))
+                first_runs = run_modes(compiler, flags, tu, jobs)
+            if census_crash is None and alone is not None:
                 failed = [m for m in MODE_NAMES if first_runs[m].rc != 0]
                 if failed and run_mode(compiler, flags, failed[0], alone).rc == 0:
                     r = first_runs[failed[0]]
@@ -1029,7 +1033,7 @@ def lay_out(compiler: str, flags: list[str], tu: str, jobs: int, what: str, cens
                                   % (failed[0], r.rc, "\n".join("    " + line for line in first_errors(r.stderr))))
             for mode in MODE_NAMES:
                 r = first_runs[mode]
-                if r.rc == 0 and r.ast:
+                if census_crash is None and r.rc == 0 and r.ast:
                     with open(r.ast, encoding="utf-8", errors="replace") as f:
                         read_ast(f, mode, census)
             census.settle()
@@ -1037,6 +1041,7 @@ def lay_out(compiler: str, flags: list[str], tu: str, jobs: int, what: str, cens
     keys_all = set.intersection(*(set(recs) for recs in first.values()))
     out = Layout()
     out.per_mode, out.runs = first, first_runs
+    out.census_crash = census_crash
     probes, found = member_probes(first, keys_all)
     header_lines = tu.rstrip("\n").split("\n")
     for attempt in range(1, attempts + 1):
@@ -1112,6 +1117,16 @@ AST_POINTERS_RE = re.compile(r"(?: (?:(?:prev|parent) )?0x[0-9a-fA-F]+)*")
 AST_LOC_RE = re.compile(r"line:(\d+):(\d+)|col:(\d+)|<invalid sloc>|(<[^<>]*>|[^\s<>,=][^<>,=]*?):(\d+):(\d+)")
 AST_VIRTUAL_RE = re.compile(r" virtual(?: |$)")
 AST_CRASH_RE = re.compile(r"failed due to signal|Segmentation fault|Stack dump:|PLEASE submit a bug report")
+
+
+def compiler_version(compiler: str) -> str:
+    """The compiler's first line of --version, or its path."""
+    try:
+        proc = subprocess.run([compiler, "--version"], capture_output=True, text=True, timeout=60)
+        first = proc.stdout.strip().splitlines()
+        return "%s (%s)" % (compiler, first[0].strip()) if first else compiler
+    except (OSError, subprocess.SubprocessError):
+        return compiler
 AST_POLYMORPHIC_RE = re.compile(r" polymorphic(?: |$)")
 AST_QUOTED_RE = re.compile(r"'([^']*)'")
 AST_SCOPES = frozenset(("TranslationUnitDecl", "NamespaceDecl", "LinkageSpecDecl", "ExportDecl", "ClassTemplateDecl",
@@ -2622,9 +2637,16 @@ def self_test(compiler: str, flags_file: str | None, jobs: int) -> int:
                     stubs["deaf"], "--header", "planted/clean.h", "--floor", "1"], 1,
                  "the compiler does not define the build-mode macros each mode asks for (-dM -E): release: NDEBUG "
                  "not defined"),
-                ("a compiler whose AST dump crashes where its layouts compile fails the census, saying so", [
+                ("a compiler whose AST dump crashes: its clean compare skips, the census said not run", [
                     stubs["ast_crash"], "--include-root", inc, "--tree", "planted/b1", "--floor", "1", "--body-floor",
-                    "1"], 1, "AST dump crashed the compiler, and its layouts alone compile: the census cannot be read"),
+                    "1"], SKIP_STATUS, ("census: NOT RUN -- ", "AST dumper crashed in the release mode (clang++: error: "
+                                        "clang frontend command failed due to signal",
+                                        "SKIPPED -- the compare found no difference",
+                                        "The census runs with LLVM clang 22 or later")),
+                ("a compiler whose AST dump crashes: a layout that differs still fails", [
+                    stubs["ast_crash"], "--include-root", inc, "--tree", "planted/b2", "--floor", "1", "--body-floor",
+                    "1", "--instantiations", os.path.join(inc, "planted/b2_inst.h")], 1,
+                 ("struct qb::b2::debug_only<int> -- " + OWN, "the census did not run either")),
                 ("a compare blind to the modes fails the control", [stubs["blind"], "--header", "planted/layout.h",
                                                                      "--floor", "1"], 1,
                  "the positive control did not come out exactly"),
@@ -2653,7 +2675,7 @@ def self_test(compiler: str, flags_file: str | None, jobs: int) -> int:
                 for line in text.splitlines()[-12:]:
                     say("    " + line)
         if not stubs:
-            say("%s: self-test: the %d cases of a stand-in compiler are not run on Windows (a shell script)"
+            say("%s: self-test: the cases of the %d stand-in compilers are not run on Windows (shell scripts)"
                 % (PROG, len(STAND_INS)))
         if not flags_file:
             say("%s: self-test: the case of qb's own templates needs a flags file (qb's headers): not run" % PROG)
@@ -2728,7 +2750,9 @@ def check_one(compiler: str, flags: list[str], args: argparse.Namespace, namespa
     found = compare(layout.per_mode, ownership)
     reach_wrong: list[str] = []
     laid_bodies = 0
-    if census is not None:
+    if census is not None and layout.census_crash:
+        say("  census: NOT RUN -- %s" % layout.census_crash)
+    elif census is not None:
         bodies = list(census.bodies.values())
         needing = [b for b in bodies if b.needs()]
         laid = [b for b in needing if all(m in b.laid for m in b.facts)]
@@ -2771,13 +2795,20 @@ def check_one(compiler: str, flags: list[str], args: argparse.Namespace, namespa
     if found.own_compared < args.floor:
         floors.append("%d records of a project namespace compared in every mode, under the floor of %d: the TU does "
                       "not reach what it must" % (found.own_compared, args.floor))
-    if census is not None and laid_bodies < args.body_floor:
+    if census is not None and not layout.census_crash and laid_bodies < args.body_floor:
         floors.append("%d body(ies) of the tree's templates laid out in every mode, under the body floor of %d: the "
                       "census does not read what it must" % (laid_bodies, args.body_floor))
     for f in floors:
         note("FAIL -- " + f)
     if found.findings or layout.not_probed or reach_wrong or floors:
+        if layout.census_crash:
+            note("the census did not run either (above): no record was required of the templates' bodies")
         return 1
+    if census is not None and layout.census_crash:
+        note("SKIPPED -- the compare found no difference (%d records compared in %d modes, %d of a project namespace), "
+             "and the census did not run: %s. The census runs with LLVM clang 22 or later -- the Linux rows of CI"
+             % (found.compared, len(layout.per_mode), found.own_compared, layout.census_crash))
+        return SKIP_STATUS
     note("OK -- %d records compared in %d modes, %d of a project namespace (floor %d), %s%d enumerations probed; none "
          "differs. Counted, not compared: %d record(s) of another namespace that exist in some modes only, %d key(s) "
          "some modes hold more records under, every record of the others among them"
@@ -2853,7 +2884,8 @@ def main(argv: list[str]) -> int:
         rc = 0
         for arch_flags in per_arch:
             label = (" -arch %s:" % arch_flags[-1]) if len(per_arch) > 1 else ""
-            rc = max(rc, check_one(args.compiler, arch_flags, args, namespaces, label))
+            one = check_one(args.compiler, arch_flags, args, namespaces, label)
+            rc = one if rc == 0 or one == 1 else rc  # a failure wins over a skip, a skip over a pass
         return rc
     except Skip as exc:
         say("%s: SKIPPED -- %s" % (PROG, exc))

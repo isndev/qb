@@ -57,7 +57,8 @@
 # Where it cannot run, the entry is registered all the same and SKIPS, saying why: a compiler that is not clang (GCC,
 # MSVC), a compiler on the Microsoft ABI -- clang-cl, or clang++ on an MSVC target, by CMAKE_CXX_SIMULATE_ID: their
 # layouts are dumped in another format, and _DEBUG selects MSVC's standard library's own layouts --, no Python 3.9. A
-# clang that does not take -Xclang -fdump-record-layouts-complete makes the script exit 77, a skip too. PROCESSORS and
+# clang that does not take -Xclang -fdump-record-layouts-complete makes the script exit 77, a skip too, and so does a
+# clean compare whose census the compiler's AST dumper crashed on (Apple clang 21 on qbm-http's headers). PROCESSORS and
 # the script's --jobs are the machine's logical cores, seven at most -- one compiler a mode at once, never more than
 # the cores; TIMEOUT 300: two compiles a mode, once per architecture.
 #
@@ -103,10 +104,28 @@ if(CMAKE_SCRIPT_MODE_FILE AND DEFINED QB_DEBUG_MACRO_UNITS)
         endforeach()
         set(${_out} "${_flags}" PARENT_SCOPE)
     endfunction()
-    # One unit checked for syntax. A compiler that says it ignored an option (cl's D9002 on a GNU option, a GNU
-    # driver's "unknown argument") did not do what was asked -- it may have compiled and linked: a failure.
+    # A compile of the Microsoft kind (cl, clang-cl) is given no debug-information option: /Zi, /ZI, /Z7, /FS and
+    # every /Fd<...>, in either spelling (`-Zi`), exact tokens -- /Zs, /Zc:..., /Zp<n>, /Zl, /Zo, /Fo, /FI, /FA and
+    # the rest are kept. They define no macro, a syntax check has no object to describe, and /Zi with no /Fd opens
+    # the default program database, vc140.pdb, in the working directory: two checks at once on one database fail
+    # (C1041, Windows' Debug presets), and a check must never write into a build's products.
+    function(_qb_dm_no_debug_information _flags _out)
+        set(_kept "")
+        foreach(_arg IN LISTS _flags)
+            if(NOT _arg MATCHES "^[-/](Zi|ZI|Z7|FS|Fd.*)$")
+                list(APPEND _kept "${_arg}")
+            endif()
+        endforeach()
+        set(${_out} "${_kept}" PARENT_SCOPE)
+    endfunction()
+    # One unit checked for syntax, in a working directory of the check's own (_qb_dm_cwd): what a compiler writes beside
+    # its working directory -- a program database, a listing, browse information -- lands there, never in a build
+    # directory, nor in one another check shares. A compiler that says it ignored an option (cl's D9002 on a GNU
+    # option, a GNU driver's "unknown argument") did not do what was asked -- it may have compiled and linked: a
+    # failure.
     function(_qb_dm_compile _compiler _syntax _flags _source _rc _text)
         execute_process(COMMAND "${_compiler}" ${_flags} -UNDEBUG -DDEBUG=1 -w ${_syntax} "${_source}"
+                        WORKING_DIRECTORY "${_qb_dm_cwd}"
                         RESULT_VARIABLE _result OUTPUT_VARIABLE _output ERROR_VARIABLE _output)
         if(_output MATCHES "D9002|[Ii]gnoring unknown option|unknown argument|unrecognized command[- ]line option")
             set(_result "an option ignored")
@@ -121,6 +140,9 @@ if(CMAKE_SCRIPT_MODE_FILE AND DEFINED QB_DEBUG_MACRO_UNITS)
     endif()
     set(_dm_failed "")
     set(_dm_controlled "")
+    string(RANDOM LENGTH 12 _qb_dm_random)
+    set(_qb_dm_cwd "${QB_DEBUG_MACRO_DIR}/cwd-${_qb_dm_random}")
+    file(MAKE_DIRECTORY "${_qb_dm_cwd}")
     foreach(_dm_unit IN LISTS _dm_units)
         string(REPLACE "|" ";" _dm_unit "${_dm_unit}")
         list(GET _dm_unit 0 _dm_lang)
@@ -131,6 +153,10 @@ if(CMAKE_SCRIPT_MODE_FILE AND DEFINED QB_DEBUG_MACRO_UNITS)
         separate_arguments(_dm_syntax UNIX_COMMAND "${_dm_syntax}") # `-Zs -TP --` for clang-cl
         set(_dm_flags_file "${QB_DEBUG_MACRO_DIR}/${_dm_target}/flags-${QB_DEBUG_MACRO_CONFIG}-${_dm_lang}.txt")
         _qb_dm_read_flags("${_dm_flags_file}" _dm_flags)
+        list(GET _dm_syntax 0 _dm_first)
+        if(_dm_first STREQUAL "-Zs") # the Microsoft kind
+            _qb_dm_no_debug_information("${_dm_flags}" _dm_flags)
+        endif()
         if(NOT _dm_lang IN_LIST _dm_controlled)
             # The control, once per language, with the flags of its first unit: the macro reaches the compile, NDEBUG
             # does not, and a unit that refuses DEBUG is refused.
@@ -146,17 +172,31 @@ if(CMAKE_SCRIPT_MODE_FILE AND DEFINED QB_DEBUG_MACRO_UNITS)
             file(WRITE "${QB_DEBUG_MACRO_DIR}/control/refuses.${_dm_ext}"
                  "#ifdef DEBUG\n#error planted: a unit that refuses DEBUG\n#endif\nint qb_debug_macro_control;\n")
             set(_dm_control "${QB_DEBUG_MACRO_DIR}/control")
+            # Each failure says what failed: the macros (the control's own #error), an option ignored, or a compile that
+            # failed for another reason -- the compiler's, said as such, never as the macros' verdict.
             _qb_dm_compile("${_dm_compiler}" "${_dm_syntax}" "${_dm_flags}" "${_dm_control}/defines.${_dm_ext}" _dm_rc
                            _dm_text)
-            if(NOT _dm_rc EQUAL 0)
+            if(_dm_rc STREQUAL "an option ignored")
+                message(FATAL_ERROR "debug-macro build: the ${_dm_lang} control's compile says it ignored an option: "
+                                    "its syntax check cannot be trusted (exit ${_dm_rc})\n${_dm_text}")
+            elseif(NOT _dm_rc EQUAL 0
+                   AND _dm_text MATCHES "the unit is (not compiled with DEBUG=1|compiled with NDEBUG)")
                 message(FATAL_ERROR "debug-macro build: the ${_dm_lang} control is not compiled with DEBUG=1 and "
                                     "NDEBUG undefined (exit ${_dm_rc}): the check cannot be trusted\n${_dm_text}")
+            elseif(NOT _dm_rc EQUAL 0)
+                message(FATAL_ERROR "debug-macro build: the compiler could not compile the ${_dm_lang} control (exit "
+                                    "${_dm_rc}), for another reason than the macros: the check cannot be trusted"
+                                    "\n${_dm_text}")
             endif()
             _qb_dm_compile("${_dm_compiler}" "${_dm_syntax}" "${_dm_flags}" "${_dm_control}/refuses.${_dm_ext}" _dm_rc
                            _dm_text)
             if(_dm_rc EQUAL 0)
                 message(FATAL_ERROR "debug-macro build: the ${_dm_lang} unit planted to refuse DEBUG compiled: the "
                                     "check cannot be trusted")
+            elseif(NOT _dm_text MATCHES "planted: a unit that refuses DEBUG")
+                message(FATAL_ERROR "debug-macro build: the ${_dm_lang} unit planted to refuse DEBUG failed for "
+                                    "another reason than its #error (exit ${_dm_rc}): the check cannot be trusted\n"
+                                    "${_dm_text}")
             endif()
             list(JOIN _dm_syntax " " _dm_said)
             message("debug-macro build: ${_dm_lang} control (${_dm_compiler} ${_dm_said}) -- DEBUG=1 reaches the "
@@ -172,6 +212,7 @@ if(CMAKE_SCRIPT_MODE_FILE AND DEFINED QB_DEBUG_MACRO_UNITS)
         endif()
     endforeach()
     list(LENGTH _dm_units _dm_count)
+    file(REMOVE_RECURSE "${_qb_dm_cwd}")
     if(_dm_failed)
         list(LENGTH _dm_failed _dm_failures)
         message(FATAL_ERROR "debug-macro build: FAIL -- ${_dm_failures} of ${_dm_count} unit(s) do not compile with "
@@ -477,8 +518,11 @@ endfunction()
 # documented), and -UNDEBUG -DDEBUG=1 -w follow them. NOT carried: a source's own COMPILE_DEFINITIONS and
 # COMPILE_OPTIONS. A control first, for each language: a planted unit that fails unless DEBUG is 1 and NDEBUG
 # undefined must pass, one that refuses DEBUG must fail -- the units are compiled, with the macro --, and a compiler
-# that says it ignored an option (cl's D9002, a GNU driver's "unknown argument") fails a unit or a control. Every
-# compiler runs it; no code is generated. In script mode (cmake -P this file, QB_DEBUG_MACRO_UNITS defined), the
+# that says it ignored an option (cl's D9002, a GNU driver's "unknown argument") fails a unit or a control; a control
+# that fails for another reason is said as the compiler's failure. A compile of the Microsoft kind is given no
+# debug-information option (/Zi, /ZI, /Z7, /FS, /Fd..., exact tokens), and every compile runs in a working directory
+# of the check's own: /Zi opened one vc140.pdb in the directory two entries shared (C1041). Every compiler runs it;
+# no code is generated. In script mode (cmake -P this file, QB_DEBUG_MACRO_UNITS defined), the
 # check itself; clang-cl is given `-Zs --` (what follows `--` is a source: `/Users/...` is no option).
 # qb-core-test-unit-debug-macro-scope holds it on a fixture: C enabled in a subdirectory, its compiler of the other kind
 # than the C++ compiler's there and with no id (a stop); an object library's objects through an ALIAS, a generated
