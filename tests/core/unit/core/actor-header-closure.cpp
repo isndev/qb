@@ -18,7 +18,7 @@
  * `probe_slot ... far{far_slot}` met `far`, an empty macro of `<minwindef.h>` (root run 48443537651, MSVC 19.52). This
  * translation unit includes `<qb/core/Actor.h>` FIRST and refuses to compile if config.h, or a socket header that
  * 3.3.0's closure did not reach, came with it: the check holds on every platform, Windows not needed (red at
- * abbc2390 on macOS: config.h and 35 system socket headers in the closure, none in 466d3d55's).
+ * abbc2390 on macOS: config.h and 34 system headers in the closure, none in 466d3d55's).
  */
 
 #include <qb/core/Actor.h>
