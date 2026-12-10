@@ -573,8 +573,8 @@ TEST_P(Refusal, InitialIsClosedWithoutAConnectionAndAdmissionCanResume) {
                              [](auto const &event) { return event.type == qb::io::quic::backend_event::kind::connected; }));
     EXPECT_TRUE(std::any_of(events.begin(), events.end(), [](auto const &event) {
         return event.type == qb::io::quic::backend_event::kind::connection_closed
-               && event.connection_reason == qb::io::quic::disconnect_reason::application_close;
-    })) << "the native peer must decode the refusal as CONNECTION_CLOSE, not a timeout or unreadable packet";
+               && event.connection_reason == qb::io::quic::disconnect_reason::transport_error && event.error_code == NGTCP2_CONNECTION_REFUSED;
+    })) << "the native peer must decode the refusal as a transport CONNECTION_CLOSE, CONNECTION_REFUSED, not a timeout";
 
     ASSERT_TRUE(server->set_accepting_connections(true));
     auto fresh = qb::io::quic::make_native_backend();
