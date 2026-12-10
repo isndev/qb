@@ -3566,3 +3566,20 @@ TEST(QuicHandshakeLoopback, AConnectWhoseFirstFlushQueuedACloseIsToldItByTheLoop
     }
     qb::io::async::listener::current.clear();
 }
+
+// PROBE (not for merge, the fourteenth pass): fails on purpose, so that ctest prints every case's RUN / OK / SKIPPED on
+// every row, with the row's QUIC backend and build gates.
+TEST(ZzProbeP14, EveryCaseOfThisBinaryIsPrintedOnThisRow) {
+#ifdef QB_HAS_QUIC
+    const auto info = qb::io::quic::native_backend_info();
+    std::cout << "[  PROBE   ] QB_HAS_QUIC 1, backend " << info.name << " " << info.version << ", crypto " << info.crypto_initialized
+#ifdef QB_IO_QUIC_TEST_HOOKS
+              << ", QB_IO_QUIC_TEST_HOOKS 1" << std::endl;
+#else
+              << ", QB_IO_QUIC_TEST_HOOKS 0" << std::endl;
+#endif
+#else
+    std::cout << "[  PROBE   ] QB_HAS_QUIC 0" << std::endl;
+#endif
+    FAIL() << "on purpose: the probe prints every case's status";
+}
