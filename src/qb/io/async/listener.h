@@ -2351,6 +2351,16 @@ killed_by_its_loop(int const revents) noexcept {
     return revents != EV_UNDEF && (revents & EV_ERROR) != 0;
 }
 
+/// PROBE (not for merge): the mutant this process runs, from QB_P8_MUTANT (0: none).
+[[nodiscard]] inline int
+probe_mutant() noexcept {
+    static const int which = [] {
+        const char *value = std::getenv("QB_P8_MUTANT");
+        return value != nullptr ? std::atoi(value) : 0;
+    }();
+    return which;
+}
+
 /// The thread's last error, for an object whose watcher its loop killed and whose dispatch failed nothing else (a read
 /// or a write that failed reported its own error first): EBADF (WSAENOTSOCK on Windows) -- what asking the descriptor
 /// its type answers -- for one closed behind the object; for a descriptor still valid, one the backend could not watch
@@ -2367,8 +2377,9 @@ set_killed_error(socket_type const handle) noexcept {
         return;                    // the socket is gone: the error asking it answered
     ::WSASetLastError(WSAENOBUFS); // what qb::io::socket::set_last_errno() does there
 #else
-    if (::getsockopt(handle, SOL_SOCKET, SO_TYPE, reinterpret_cast<char *>(&type), &size) != 0 && errno == EBADF)
-        return; // the descriptor is gone: the error asking it answered
+    if (::getsockopt(handle, SOL_SOCKET, SO_TYPE, reinterpret_cast<char *>(&type), &size) != 0
+        && (errno == EBADF || probe_mutant() == 8)) // PROBE M-p8-3a
+        return;                                     // the descriptor is gone: the error asking it answered
     errno = ENOMEM;
 #endif
 }

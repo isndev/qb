@@ -23,6 +23,7 @@
  * @ingroup IO
  */
 
+#include <qb/io/async/listener.h> // PROBE: detail::probe_mutant()
 #include <qb/io/udp/socket.h>
 #include <algorithm>
 #include <cerrno>
@@ -195,7 +196,9 @@ unix_peer_of(const udp::socket &s) noexcept {
     const int              error = errno;
     const qb::io::endpoint peer  = s.peer_endpoint();
     errno                        = error;
-    return peer.af() == AF_UNIX ? peer : qb::io::endpoint{};
+    return peer.af() == AF_UNIX && (qb::io::async::detail::probe_mutant() != 7 || !unix_name(peer).empty())
+               ? peer
+               : qb::io::endpoint{}; // PROBE M-p8-2g
 }
 } // namespace
 #endif

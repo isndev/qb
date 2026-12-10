@@ -37,6 +37,7 @@
 #include <qb/utility/functional.h>
 #include "../stream.h"
 #include "../udp/socket.h"
+#include "../async/listener.h" // PROBE: detail::probe_mutant()
 
 namespace qb::io::async::detail {
 struct write_pass_access; // async/io.h: how the async layer reaches the request a datagram transport keeps for it
@@ -754,8 +755,9 @@ private:
         const bool through = msg.ident.len() == 0 || own.is_its_peer(msg.ident);
         bool       gone    = false;
         if (through)
-            gone = error == ECONNREFUSED && own.address_family() == AF_UNIX;
-        else if (msg.ident.af() == AF_UNIX && own.connected_to_an_unnamed_peer())
+            gone = (qb::io::async::detail::probe_mutant() != 1 || msg.ident.len() != 0) && error == ECONNREFUSED                // PROBE M-p8-2a
+                   && (qb::io::async::detail::probe_mutant() == 6 || own.address_family() == AF_UNIX);                          // PROBE M-p8-2f
+        else if (qb::io::async::detail::probe_mutant() != 5 && msg.ident.af() == AF_UNIX && own.connected_to_an_unnamed_peer()) // PROBE M-p8-2e
             gone = own.names_its_peer(msg.ident);
         qb::io::socket::set_last_errno(error);
         return gone;
