@@ -136,9 +136,10 @@ older than 1.10, the entry's last line says the configuration was not held.
 `qb-core-test-unit-abi-layout-modes` (Huly QB-1284) holds qb's rule that no build-mode macro changes a layout as a
 compiled fact. It compiles one translation unit of every header of `qb/src/qb` -- the five umbrellas first; not the
 event loop's C headers nor the vendored libraries' headers, which qb's own reach all the same; not the headers of a
-capability the build lacks -- with `qb-core`'s own flags, in five modes (`-DNDEBUG`, none, `-D_DEBUG`, `-DDEBUG`,
-`-D_DEBUG -DDEBUG`), with clang's dump of every record's layout and canonical member types, and a second compile that
-probes, through `decltype` and by its type's spelling, every member of a record of every mode whose type may be an
+capability the build lacks -- with `qb-core`'s own flags, in seven modes (`-DNDEBUG`, none, `-D_DEBUG`, `-DDEBUG`,
+`-D_DEBUG -DDEBUG` at `-O0`; none at `-O2` and at `-Os`: GCC and Clang define `__OPTIMIZE__`, `__OPTIMIZE_SIZE__`
+and `__NO_INLINE__` from a consumer's `-O`, its build type), with clang's dump of every record's layout and
+canonical member types, and a second compile that probes, through `decltype` and by its type's spelling, every member of a record of every mode whose type may be an
 enumeration -- a const or volatile one, one a typedef names, an unnamed one, one inside `std::atomic` -- for its
 underlying type, its signedness included (`qb/scripts/check-abi-layout-modes.py`); a probe is trusted only for the
 record it names -- none goes through a spelling that names several records (a local class named as a structure, a
