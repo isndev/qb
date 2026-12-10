@@ -803,7 +803,12 @@ private:
 #ifdef _WIN32
         // An UNBOUND socket's recvfrom() answers WSAEINVAL ("the socket has not been bound", MSDN): nothing can have
         // arrived where no address is, and its first send binds it. A would-block, as POSIX answers it: a client read
-        // before its first send -- a restart under a pending disconnect(), a kill -- ended with 10022 (by reading).
+        // before its first send -- a restart under a pending disconnect(), a kill -- ended with 10022 (by reading). MSDN's
+        // other causes are none of this read's: an unknown flag, or MSG_OOB on a socket with SO_OOBINLINE enabled -- it
+        // passes no flag, MSG_NOSIGNAL being 0 there --; a length of zero or less, on a byte-stream socket only. Nor can
+        // the would-block spin: wepoll asks AFD for readability as data received (AFD_POLL_RECEIVE) or a disconnect,
+        // neither of which a socket with no address gets -- by reading wepoll, not AFD --; a dispatch the loop FEEDS
+        // comes once.
         if (ret < 0 && qb::io::socket::get_last_errno() == WSAEINVAL) {
             qb::io::socket::set_last_errno(WSAEWOULDBLOCK);
             return ret;

@@ -8225,6 +8225,33 @@ TEST(UdpDatagramOwnErrors, AKilledWriteOnlyObjectIsToldEosOnlyForWhatWasQueued) 
     qb::io::async::listener::current.clear();
 }
 
+// A write-only object, nothing queued, whose socket is closed behind it and whose watcher its loop then kills: no read or
+// write of its own fails, so the kill's error is `set_killed_error()`'s answer for a descriptor GONE -- EBADF, WSAENOTSOCK
+// on Windows (by reading) --, never ENOMEM, "a descriptor the backend could not watch" (review X-SEAMS-I: that branch was
+// held by no case; the read-only case meets EBADF through its read).
+TEST(UdpDatagramOwnErrors, AKilledWriteOnlyObjectWhoseSocketWasClosedBehindItEndsWithTheGoneError) {
+    qb::io::async::init();
+    {
+        qb::io::transport::udp peer;
+        ASSERT_NO_FATAL_FAILURE(open_receiver(peer));
+        OutputOnly writer;
+        ASSERT_TRUE(writer.transport().init(AF_INET));
+        writer.setDestination(loopback_of(peer));
+        writer.start();
+        ASSERT_EQ(QB_CLOSESOCKET(writer.transport().native_handle()), 0) << "error " << qb::io::socket::get_last_errno();
+        writer.killed_as_fd_kill_does(); // what select's and poll's fd_ebadf() do then
+        EXPECT_TRUE(pump_until([&] { return writer.disconnected_events > 0; }, 1000ms)) << "the write-only object never ended";
+        EXPECT_EQ(writer.disconnected_events, 1u);
+        EXPECT_EQ(writer.eos_events, 0u);
+#ifdef _WIN32
+        EXPECT_EQ(writer.system_error(), WSAENOTSOCK);
+#else
+        EXPECT_EQ(writer.system_error(), EBADF) << "a descriptor gone was told as one the backend could not watch";
+#endif
+    }
+    qb::io::async::listener::current.clear();
+}
+
 // A descriptor closed behind a read-only object reports its own error, EBADF, as 3.3.0 did -- the kill is tested after
 // the read, whose error wins (review X-SEAMS-E, m3: tested before it, the object ended with ENOMEM, "out of memory").
 TEST(UdpDatagramOwnErrors, ADescriptorClosedBehindAReadOnlyObjectReportsEbadf) {
