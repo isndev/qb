@@ -26,10 +26,14 @@
  * @ingroup Tests
  */
 
+#include <cctype>
 #include <cstdio>
 #include <cstdlib>
+#include <ostream>
 #include <string>
 #include <system_error>
+#include <utility>
+#include <vector>
 
 #include <gtest/gtest.h>
 #include <openssl/crypto.h>
@@ -57,6 +61,53 @@ read_the_messages(char const *who) {
         std::fprintf(stderr, "[%s] tls_failure_message \"%s\"\n", who, g_recorded->tls_failure_message().c_str());
     std::fprintf(stderr, "[%s] read, no crash\n", who);
     std::fflush(stderr);
+}
+
+/// The child's stderr holds each line piece in this order; a piece marked `numbered` is followed by digits and a quote.
+/// A matcher, never a regular expression: on Windows GoogleTest's are its "simple" ones, with no group, alternation or
+/// bracket, where `(.|\n)*` and `[0-9]+` are syntax errors and the death test fails whatever the child printed.
+class prints_in_order_matcher : public ::testing::MatcherInterface<std::string const &> {
+public:
+    struct piece {
+        std::string text;
+        bool        numbered = false;
+    };
+    explicit prints_in_order_matcher(std::vector<piece> pieces)
+        : _pieces(std::move(pieces)) {}
+
+    bool
+    MatchAndExplain(std::string const &actual, ::testing::MatchResultListener *) const override {
+        std::size_t at = 0;
+        for (auto const &p : _pieces) {
+            at = actual.find(p.text, at);
+            if (at == std::string::npos)
+                return false;
+            at += p.text.size();
+            if (!p.numbered)
+                continue;
+            const std::size_t digits = at;
+            while (at < actual.size() && std::isdigit(static_cast<unsigned char>(actual[at])))
+                ++at;
+            if (at == digits || at == actual.size() || actual[at] != '"')
+                return false;
+        }
+        return true;
+    }
+
+    void
+    DescribeTo(std::ostream *os) const override {
+        *os << "holds, in this order:";
+        for (auto const &p : _pieces)
+            *os << " [" << p.text << (p.numbered ? "<digits>\"" : "") << "]";
+    }
+
+private:
+    std::vector<piece> _pieces;
+};
+
+::testing::Matcher<std::string const &>
+prints_in_order(std::vector<prints_in_order_matcher::piece> pieces) {
+    return ::testing::MakeMatcher(new prints_in_order_matcher(std::move(pieces)));
 }
 
 /// Built before qb-io's own initializer (this object file is linked first): destroyed after OpenSSL's exit handler.
@@ -96,8 +147,8 @@ TEST(TlsMessageStaticExit, AStaticDestroyedAfterOpenSslsTeardownReadsTheMessages
             std::exit(0);
         },
         ::testing::ExitedWithCode(0),
-        ::testing::ContainsRegex("\\[late\\] qb.ssl \"qb.ssl error 167772294\"(.|\n)*tls_failure_message \"qb.ssl error "
-                                 "[0-9]+\"(.|\n)*\\[late\\] read, no crash"));
+        t::prints_in_order(
+            {{"[late] qb.ssl \"qb.ssl error 167772294\""}, {"tls_failure_message \"qb.ssl error ", true}, {"[late] read, no crash"}}));
 #else
     EXPECT_EXIT(
         {
@@ -105,8 +156,7 @@ TEST(TlsMessageStaticExit, AStaticDestroyedAfterOpenSslsTeardownReadsTheMessages
             t::g_armed = true;
             std::exit(0);
         },
-        ::testing::ExitedWithCode(0),
-        ::testing::ContainsRegex("\\[late\\] qb.ssl \"certificate verify failed\"(.|\n)*\\[late\\] read, no crash"));
+        ::testing::ExitedWithCode(0), t::prints_in_order({{"[late] qb.ssl \"certificate verify failed\""}, {"[late] read, no crash"}}));
     GTEST_SKIP() << "OpenSSL " << OPENSSL_VERSION_MAJOR << " tears nothing down at exit (no OPENSSL_atexit()): the precondition -- this "
                  << "destructor after OpenSSL's teardown -- does not hold here; the messages read are OpenSSL's";
 #endif
@@ -124,7 +174,7 @@ TEST(TlsMessageStaticExit, AMessageAskedAfterAnExplicitOpenSslCleanupIsQbsOwn) {
             t::read_the_messages("after OPENSSL_cleanup()");
             std::_Exit(0);
         },
-        ::testing::ExitedWithCode(0), ::testing::ContainsRegex("qb.ssl \"qb.ssl error 167772294\"(.|\n)*read, no crash"));
+        ::testing::ExitedWithCode(0), t::prints_in_order({{"qb.ssl \"qb.ssl error 167772294\""}, {"read, no crash"}}));
 #else
     GTEST_SKIP() << "OpenSSL " << OPENSSL_VERSION_MAJOR << " has no OPENSSL_atexit(): no handler is told of an explicit OPENSSL_cleanup()";
 #endif
