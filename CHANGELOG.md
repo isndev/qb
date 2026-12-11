@@ -1203,6 +1203,27 @@ policy.
 
 ### Fixed
 
+- **A QUIC endpoint whose UDP socket the event loop could not watch fails its transport and says so, where it went deaf
+  until each connection's idle timeout (Huly QB-1284).** The loop kills such a watcher -- epoll's watch limit or ENOMEM,
+  kqueue's registration error, select or poll out of memory, a socket found closed -- with three bits, EV_ERROR, EV_READ
+  and EV_WRITE, and stops it. The endpoint, as in 3.3.0, read only the read and write bits: the kill was readiness,
+  nothing was read, and the stopped watcher was never started again -- every connection silent until its idle timeout,
+  nobody told. The kill is read first now (`killed_by_its_loop()`, the io objects' reader; EV_UNDEF stays readiness), and
+  the transport fails: `transport_error`, the error asking the socket answers -- ENOMEM for one still valid, EBADF for
+  one gone --, the phrase "the QUIC endpoint's UDP socket was refused by its event loop". A client is told its
+  connection's close once. A server tells each connected peer's close first -- in the order they connected, each once,
+  a facade clearing that peer's sessions before telling it, as for any connection's end --, then its own (connection 0)
+  once, which finds no session left; a handler that closes the endpoint under those closes is told the rest, one that
+  listens again supersedes the listener's close (the remaining peers' closes are told, not connection 0's). What was
+  queued to write is dropped. The backend keeps its connections until the next `listen()` or `connect()` -- which
+  replaces a native backend the endpoint made itself, freeing them -- or the endpoint's destruction. Witnessed with the
+  kill planted on the endpoint's own watcher as `fd_kill()` makes it -- the watcher stopped, then the three bits --, red
+  before: `qb-io-test-unit-quic-adapter` (`QuicAdapterKill`: a client holding a session, one with datagrams queued; a
+  server with two peers, with none, with datagrams queued; a handler that closes or listens again from a peer's close,
+  and one that destroys the endpoint there, refused; a client that connects again; EV_UNDEF and an ordinary readiness,
+  no kill) and `qb-io-test-system-quic-endpoint-loop` (`QuicEndpointKill`: a native server with two live clients, then a
+  third after it listens again; a native client).
+
 - **A QUIC endpoint destroyed from inside one of its own handlers stops the process with a line that says so, where it
   was a use-after-free (Huly QB-1284).** In 3.3.0 as since, the endpoint's frames -- the drain's batch loop and its
   guard, a call's scope, a failed transport's close, the closes a start kept, the hooks after a drain, the facades'

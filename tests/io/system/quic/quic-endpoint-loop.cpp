@@ -66,6 +66,7 @@
 #include <qb/io/async/quic.h>
 
 #include "../../shared/coroutine_test_support.h"
+#include "../../shared/loop_kill.h"
 #include "../../shared/quic_test_doubles.h"
 #include "../../shared/ssl_fixtures.h"
 
@@ -851,4 +852,162 @@ TEST(QuicStreamLimit, AConnectionThatIsNotUpReadsNoCredit) {
         server.close();
         qb::io::async::listener::current.clear();
     }
+}
+
+// =============================================================================
+// HULY QB-1284: THE EVENT LOOP'S KILL OF A NATIVE ENDPOINT'S WATCHER
+// =============================================================================
+
+namespace qb::io::async::quic::detail {
+/// The tests' door the endpoint befriends: its watcher, while one is registered.
+template <typename Endpoint>
+struct endpoint_test_access {
+    static qb::io::async::event::io *
+    watcher(Endpoint &ep) noexcept {
+        return static_cast<qb::io::async::quic::endpoint &>(ep)._io_event;
+    }
+};
+} // namespace qb::io::async::quic::detail
+
+namespace quic_endpoint_loop_kill_test {
+
+using door = qb::io::async::quic::detail::endpoint_test_access<qb::io::async::quic::endpoint>;
+
+/// What a close told, in order.
+struct close_told {
+    std::uint64_t                   id;
+    qb::io::quic::disconnect_reason reason;
+    std::uint64_t                   code;
+    std::string                     phrase;
+};
+
+/// A native server that writes down every connection and close it is told.
+class RecordingServer : public qb::io::async::quic::server<RecordingServer, qb::io::test::DummyQuicStreamSession> {
+public:
+    std::vector<std::uint64_t> connected;
+    std::vector<close_told>    closes;
+    void
+    on(qb::io::async::quic::event::connected const &ev) {
+        connected.push_back(ev.connection_id);
+    }
+    void
+    on(qb::io::async::quic::event::connection_closed const &ev) {
+        closes.push_back({ev.connection_id, ev.reason, ev.error_code, ev.reason_phrase});
+    }
+};
+
+/// A native client that writes down every close it is told.
+class RecordingClient : public qb::io::async::quic::connector<RecordingClient> {
+public:
+    std::vector<close_told> closes;
+    void
+    on(qb::io::async::quic::event::connection_closed const &ev) {
+        closes.push_back({ev.connection_id, ev.reason, ev.error_code, ev.reason_phrase});
+    }
+};
+
+inline bool
+connect_to(RecordingClient &client, std::uint16_t port) {
+    qb::io::quic::tls_config tls;
+    tls.server_name = "localhost";
+    tls.verify_peer = false;
+    return client.connect(qb::io::uri{"quic://127.0.0.1:" + std::to_string(port)}, tls, {"h3"});
+}
+
+/// The error a kill of a socket still valid is told: what asking it answers.
+inline std::uint64_t
+kill_of_a_valid_socket() {
+#ifdef _WIN32
+    return WSAENOBUFS;
+#else
+    return ENOMEM;
+#endif
+}
+
+constexpr char const *refused_by_its_loop = "the QUIC endpoint's UDP socket was refused by its event loop";
+
+} // namespace quic_endpoint_loop_kill_test
+
+/**
+ * @test A native server whose watcher the loop killed tells each live peer's close, then its own, and listens again
+ * @brief Huly QB-1284: 3.3.0 read the loop's kill as readiness, its watcher never started again: the server heard nothing
+ *        more and told nothing -- every connection silent until its idle timeout. Two live clients connected, the kill
+ *        planted on the server's own watcher as `fd_kill()` makes it: each client's connection is told closed, then the
+ *        server's own, each once, `transport_error`, ENOMEM. Its backend still holds the two connections until the next
+ *        start, which replaces the backend the endpoint made itself; a third client then connects to the new listener.
+ */
+TEST(QuicEndpointKill, ANativeServerKilledTellsEachLivePeersCloseThenItsOwnAndListensAgain) {
+    namespace t = quic_endpoint_loop_kill_test;
+    ASSERT_TRUE(require_ssl_files()) << "QUIC build ships its TLS certs";
+    qb::io::async::init();
+    {
+        t::RecordingServer server;
+        ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, ssl_resource_path("cert.pem"), ssl_resource_path("key.pem"), {"h3"}));
+        t::RecordingClient first, second;
+        ASSERT_TRUE(t::connect_to(first, server.local_endpoint().port()));
+        ASSERT_TRUE(t::connect_to(second, server.local_endpoint().port()));
+        ASSERT_TRUE(pump_until([&] { return server.connected.size() == 2; }, std::chrono::seconds(5))) << "two clients did not connect";
+        auto *const held = server.backend();
+        ASSERT_EQ(held->current_stats().active_connections, 2u);
+        const auto  held_at = reinterpret_cast<std::uintptr_t>(held);
+        auto *const watcher = t::door::watcher(server);
+        ASSERT_NE(watcher, nullptr);
+        qb::io::test::plant_the_loops_kill(*watcher);
+        ASSERT_TRUE(pump_until([&] { return server.closes.size() >= 3; }, std::chrono::seconds(2))) << "the killed server told nothing";
+        const std::vector<std::uint64_t> order{server.connected[0], server.connected[1], 0};
+        for (std::size_t i = 0; i < 3; ++i) {
+            SCOPED_TRACE(i);
+            EXPECT_EQ(server.closes[i].id, order[i]);
+            EXPECT_EQ(server.closes[i].reason, qb::io::quic::disconnect_reason::transport_error);
+            EXPECT_EQ(server.closes[i].code, t::kill_of_a_valid_socket());
+            EXPECT_EQ(server.closes[i].phrase, t::refused_by_its_loop);
+        }
+        EXPECT_FALSE(server.is_open());
+        EXPECT_EQ(server.backend(), held) << "the kill replaced the backend";
+        EXPECT_EQ(held->current_stats().active_connections, 2u) << "the backend's connections are its own until the next start";
+        static_cast<void>(pump_until([] { return false; }, std::chrono::milliseconds(200))); // what a missed kill would let come after
+        EXPECT_EQ(server.closes.size(), 3u) << "a close told twice";
+
+        ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, ssl_resource_path("cert.pem"), ssl_resource_path("key.pem"), {"h3"}));
+        EXPECT_NE(reinterpret_cast<std::uintptr_t>(server.backend()), held_at) << "the start kept the killed transport's backend";
+        t::RecordingClient third;
+        ASSERT_TRUE(t::connect_to(third, server.local_endpoint().port()));
+        EXPECT_TRUE(pump_until([&] { return server.connected.size() == 3; }, std::chrono::seconds(5))) << "the new listener accepted nothing";
+        EXPECT_EQ(server.closes.size(), 3u);
+        third.close();
+        first.close();
+        second.close();
+        server.close();
+    }
+    qb::io::async::listener::current.clear();
+}
+
+/**
+ * @test A native client whose watcher the loop killed is told its close once
+ */
+TEST(QuicEndpointKill, ANativeClientKilledIsToldItsCloseOnce) {
+    namespace t = quic_endpoint_loop_kill_test;
+    ASSERT_TRUE(require_ssl_files()) << "QUIC build ships its TLS certs";
+    qb::io::async::init();
+    {
+        t::RecordingServer server;
+        ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, ssl_resource_path("cert.pem"), ssl_resource_path("key.pem"), {"h3"}));
+        t::RecordingClient client;
+        ASSERT_TRUE(t::connect_to(client, server.local_endpoint().port()));
+        ASSERT_TRUE(
+            pump_until([&] { return client.current_state() == State::connected && server.connected.size() == 1; }, std::chrono::seconds(5)));
+        auto *const watcher = t::door::watcher(client);
+        ASSERT_NE(watcher, nullptr);
+        qb::io::test::plant_the_loops_kill(*watcher);
+        ASSERT_TRUE(pump_until([&] { return !client.closes.empty(); }, std::chrono::seconds(2))) << "the killed client told nothing";
+        static_cast<void>(pump_until([] { return false; }, std::chrono::milliseconds(200))); // what a missed kill would let come after
+        ASSERT_EQ(client.closes.size(), 1u);
+        EXPECT_EQ(client.closes[0].id, 0u);
+        EXPECT_EQ(client.closes[0].reason, qb::io::quic::disconnect_reason::transport_error);
+        EXPECT_EQ(client.closes[0].code, t::kill_of_a_valid_socket());
+        EXPECT_EQ(client.closes[0].phrase, t::refused_by_its_loop);
+        EXPECT_FALSE(client.is_open());
+        server.close();
+    }
+    qb::io::async::listener::current.clear();
 }
