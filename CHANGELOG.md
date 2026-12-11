@@ -794,7 +794,11 @@ policy.
   mode's 280 bodies of `qb` read from the whole dump and from a filtered one are the same, mode by mode, and
   the self-test reads one tree with the release mode whole, then the plain one. The canary gains bodies outside the
   first namespace -- in the global namespace, in a namespace whose name does not hold the first one's, one a macro
-  pastes -- and a stub there, whose specialization not instantiated whole the stub check must name.
+  pastes -- and a stub there, whose specialization not instantiated whole the stub check must name. The canary is
+  entered as the tree's headers are, first through another spelling of its path (`<dir>/spelled/../`): a header is
+  printed by the spelling that entered it first (`qb/io/async/../system/sys__socket.h`), and a reader that placed a
+  body by that spelling lost twelve of qb's bodies while the canary read exactly and the floor's 5 % let them go
+  (review A4-G MINOR 2); qb's body floor is now the measure of the smallest configuration CI builds, not 5 % less.
   A body that declares a data member, a base, a virtual
   function or an alignment in some mode and of which no record is made in every mode it is defined in fails the
   entry, by its place, saying what to add; one that declares none of them in any mode needs no layout, by the
