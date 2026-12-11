@@ -10048,3 +10048,40 @@ TEST(QuicAdapterLifetime, TheHeadersIdiomsDestroyTheEndpointAfterItsFrames) {
         EXPECT_TRUE(destroyed) << "not destroyed by its last holder";
     }
 }
+
+/**
+ * @test A backend that keeps the base's default tells no credit: the endpoint answers no value, not 0
+ * @brief Huly QB-1284: 0 was one answer for two facts -- "none left" and "this backend does not tell" --, and a caller
+ *        that waits for a raise at 0 (qbm-http's HTTP/3 client stops its pass there) waited for ever over a backend that
+ *        keeps the default. No value now says the second; a backend that answers 0 is told 0; a connection that is not up
+ *        reads 0 -- nothing can be opened there --, whatever the backend tells.
+ */
+TEST(QuicAdapterEndpoint, ABackendThatKeepsTheDefaultTellsNoCreditNotZero) {
+    namespace t = quic_adapter_limit_test;
+    {
+        FakeQuicBackend *raw = nullptr;
+        t::LimitEndpoint endpoint{make_fake(raw)};
+        raw->keeps_default_credit = true;
+        EXPECT_EQ(endpoint.bidirectional_streams_left(), std::optional<std::uint64_t>{0}) << "before a start";
+        ASSERT_TRUE(endpoint.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+        EXPECT_FALSE(endpoint.bidirectional_streams_left().has_value()) << "a backend that keeps the default read as telling";
+        EXPECT_FALSE(endpoint.unidirectional_streams_left().has_value());
+        EXPECT_FALSE(endpoint.bidirectional_streams_left(7).has_value());
+        endpoint.fail_transport_now();
+        EXPECT_EQ(endpoint.bidirectional_streams_left(), std::optional<std::uint64_t>{0}) << "once its transport failed";
+    }
+    {
+        FakeQuicBackend *raw = nullptr;
+        t::LimitServer   server{make_fake(raw)};
+        raw->keeps_default_credit = true;
+        ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+        EXPECT_FALSE(server.bidirectional_streams_left(5).has_value()) << "a server's backend that keeps the default";
+    }
+    {
+        FakeQuicBackend *raw = nullptr;
+        t::LimitEndpoint endpoint{make_fake(raw)};
+        raw->streams_left_answer = 0;
+        ASSERT_TRUE(endpoint.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+        EXPECT_EQ(endpoint.bidirectional_streams_left(), std::optional<std::uint64_t>{0}) << "a backend that tells none left";
+    }
+}

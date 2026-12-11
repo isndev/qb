@@ -674,9 +674,9 @@ using qb::io::quic::stream_direction;
 /// An endpoint that keeps what it is told, in order, and the credit it read inside each raise's handler.
 class LimitEndpoint : public qb::io::async::quic::endpoint {
 public:
-    std::vector<std::string>         told;
-    std::vector<stream_limit_raised> raised;
-    std::vector<std::uint64_t>       left_when_told;
+    std::vector<std::string>                  told;
+    std::vector<stream_limit_raised>          raised;
+    std::vector<std::optional<std::uint64_t>> left_when_told;
 
 protected:
     void
@@ -738,8 +738,20 @@ TEST(QuicStreamLimit, TheCreditReadsWhatIsLeftAndARaiseIsToldWithTheNewLimit) {
     t::EndingServer server;
     t::LimitClient  client;
     t::limit_streams(server, 2, 1);
-    EXPECT_EQ(client.bidirectional_streams_left(), 0u) << "a credit before any start";
-    establish_loopback(server, client);
+    EXPECT_EQ(client.bidirectional_streams_left(), std::optional<std::uint64_t>{0}) << "a credit before any start";
+    // Started, the peer's transport parameters not received yet: ngtcp2 tells its credit, 0 (Huly QB-1284).
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, ssl_resource_path("cert.pem"), ssl_resource_path("key.pem"), {"h3"}));
+    EXPECT_EQ(server.bidirectional_streams_left(), std::optional<std::uint64_t>{0}) << "a listener's credit with no peer";
+    qb::io::quic::tls_config client_tls;
+    client_tls.server_name = "localhost";
+    client_tls.verify_peer = false;
+    ASSERT_TRUE(client.connect(qb::io::uri{"quic://127.0.0.1:" + std::to_string(server.local_endpoint().port())}, client_tls, {"h3"}));
+    EXPECT_EQ(client.current_state(), State::connecting);
+    EXPECT_EQ(client.bidirectional_streams_left(), std::optional<std::uint64_t>{0}) << "ngtcp2's credit before the peer's parameters";
+    EXPECT_EQ(client.unidirectional_streams_left(), std::optional<std::uint64_t>{0});
+    ASSERT_TRUE(pump_until([&] { return server.current_state() == State::connected && client.current_state() == State::connected; },
+                           std::chrono::seconds(5)))
+        << "QUIC loopback handshake did not complete";
     static_cast<void>(pump_until([] { return false; }, std::chrono::milliseconds(100))); // what the handshake leaves, read
     std::cout << "[  LIMIT   ] told by the handshake: the client " << t::spelled(client.told) << "; the server " << t::spelled(server.told)
               << '\n';

@@ -104,7 +104,7 @@ Two things it does *not* do, both easy to attribute to it and both one layer dow
 
 The **backend** (`qb::io::quic::backend`) is the abstract engine contract: `configure`, `start_server`, `start_client`, `on_udp_datagram`, `on_timeout`, `next_timeout`, `wants_write`, `drain_packets`, `drain_events`, the stream and datagram mutators, and `current_stats`. Per-connection RTT and listener admission are optional capabilities with default implementations. The shipped implementation drives libngtcp2 plus OpenSSL and is obtained through `qb::io::quic::make_native_backend()`. Custom backends are possible by implementing the contract and passing the instance to the endpoint constructor or `set_backend(...)`.
 
-<!-- src: qb/src/qb/io/quic/backend.h:70-111 -->
+<!-- src: qb/src/qb/io/quic/backend.h:70-112 -->
 
 A direct driver of the native backend processes inbound datagrams, drains packets when
 `wants_write()` indicates work, and then samples `next_timeout()` for a fresh timer deadline.
@@ -255,7 +255,7 @@ may allocate transient storage. Passing `true` enables admission again.
 <!-- src: qb/src/qb/io/async/quic/endpoint.h:1124-1127 (set_accepting_connections); qb/src/qb/io/quic.cpp:902-907 (capability check), :991-1013 (stateless refusal), :1070-1094 (known-CID routing), :1096-1102 (cold admission/refusal) -->
 
 The backend capabilities have non-pure defaults: `smoothed_rtt` returns `nullopt`,
-`set_accepting_connections` returns `false` and `local_streams_left` returns 0. Existing custom backend source can keep those defaults;
+`set_accepting_connections` returns `false` and `local_streams_left` returns no value -- this backend does not tell its credit, and tells no `stream_limit_raised` (Huly QB-1284). Existing custom backend source can keep those defaults;
 the caller must explicitly select its fallback when a capability is unavailable. An endpoint without a
 backend returns the same defaults and does not create one just for these calls. Rebuild custom backend
 implementations and consumers for the extended vtable under the existing

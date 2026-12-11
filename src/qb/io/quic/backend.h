@@ -104,10 +104,11 @@ public:
     [[nodiscard]] virtual bool set_accepting_connections(bool accepting) noexcept;
 
     /// How many streams of `direction` this side may still open on the named connection -- the limit its peer set, which
-    /// is cumulative and which the peer raises with MAX_STREAMS as streams end (RFC 9000 section 4.6), less the streams
-    /// of that direction this side opened: what `open_stream()` may take before it refuses. 0 for a connection that is
-    /// not up -- none, or closing, or draining. Default: 0, unsupported (Huly QB-1284).
-    [[nodiscard]] virtual std::uint64_t local_streams_left(std::uint64_t connection_id, stream_direction direction) const noexcept;
+    /// is cumulative and raised by MAX_STREAMS as streams end (RFC 9000 section 4.6), less the streams of that direction
+    /// this side opened --, 0 included: 0 too for a connection that is not up (none, closing, draining). No value: this
+    /// backend does not tell its credit -- the default (Huly QB-1284); such a backend tells no `stream_limit_raised` either.
+    [[nodiscard]] virtual std::optional<std::uint64_t> local_streams_left(std::uint64_t    connection_id,
+                                                                          stream_direction direction) const noexcept;
 };
 
 [[nodiscard]] std::unique_ptr<backend> make_native_backend();

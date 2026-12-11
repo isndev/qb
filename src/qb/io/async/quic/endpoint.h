@@ -1272,8 +1272,8 @@ public:
 
     /// Opens a stream on the connection (id zero: a client's, or a server's sole connected peer). QUIC's stream limit is
     /// cumulative, raised by the peer's MAX_STREAMS as streams end (RFC 9000 section 4.6): a caller that may open past
-    /// it reads `bidirectional_streams_left()` / `unidirectional_streams_left()` first, and waits for
-    /// `event::stream_limit_raised` when it reads 0. An open past the limit throws `std::runtime_error` ("ngtcp2 stream
+    /// it reads `bidirectional_streams_left()` / `unidirectional_streams_left()` first -- no value: its backend tells none
+    /// --, and waits for `event::stream_limit_raised` at 0. An open past the limit throws `std::runtime_error` ("ngtcp2 stream
     /// open failed with -206", NGTCP2_ERR_STREAM_ID_BLOCKED) and opens nothing; the connection goes on (Huly QB-1284).
     stream
     open_bidirectional_stream() {
@@ -1815,24 +1815,24 @@ protected:
 public:
     /// How many bidirectional streams this side may still open on the connection -- the limit its peer set, cumulative
     /// and raised by MAX_STREAMS as streams end (RFC 9000 section 4.6; `event::stream_limit_raised`), less the streams
-    /// this side opened --: an `open_bidirectional_stream()` past it throws. 0 for a connection that is not up -- before
-    /// a start, after its transport failed, closing or draining. Id zero names a client's connection or a server's sole
-    /// connected peer.
-    [[nodiscard]] std::uint64_t
+    /// this side opened --: an `open_bidirectional_stream()` past it throws. 0 when the connection is not up -- before a
+    /// start, after its transport failed, closing or draining. No value: the backend does not tell its credit (qb's
+    /// native one tells; Huly QB-1284). Id zero names a client's connection or a server's sole connected peer.
+    [[nodiscard]] std::optional<std::uint64_t>
     bidirectional_streams_left(std::uint64_t connection_id = 0) const noexcept {
         return streams_left(connection_id, qb::io::quic::stream_direction::bidirectional);
     }
     /// The same for unidirectional streams (`open_unidirectional_stream()`).
-    [[nodiscard]] std::uint64_t
+    [[nodiscard]] std::optional<std::uint64_t>
     unidirectional_streams_left(std::uint64_t connection_id = 0) const noexcept {
         return streams_left(connection_id, qb::io::quic::stream_direction::unidirectional);
     }
 
 private:
-    [[nodiscard]] std::uint64_t
+    [[nodiscard]] std::optional<std::uint64_t>
     streams_left(std::uint64_t connection_id, qb::io::quic::stream_direction direction) const noexcept {
         if (!_backend || !_backend_started || _transport_failed)
-            return 0;
+            return 0; // nothing can be opened, whatever the backend tells
         return _backend->local_streams_left(connection_for(connection_id), direction);
     }
 
