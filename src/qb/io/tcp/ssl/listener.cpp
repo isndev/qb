@@ -62,7 +62,7 @@ namespace {
 /// OpenSSL's reason, the queue then cleared so that the reason does not travel to the next connection's failure, the
 /// connection closed, and THEN the thread's error set to ECONNABORTED -- what `accept()` means by a connection aborted
 /// before the acceptor got it, true whatever refused the session; the acceptor goes on with the next (review X-SEAMS-L,
-/// m1, the pilot's answer). Returns ECONNABORTED.
+/// m1, the pilot's answer). Returns -1, as 3.3.0 did for a refused session: the value told is the slot's alone.
 int
 abort_accepted(tcp::socket &sock) noexcept {
     const unsigned long reason = ERR_peek_last_error();
@@ -76,7 +76,7 @@ abort_accepted(tcp::socket &sock) noexcept {
     ERR_clear_error();
     sock.close();
     qb::io::socket::set_last_errno(ECONNABORTED);
-    return ECONNABORTED;
+    return -1;
 }
 
 } // namespace

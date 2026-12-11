@@ -5478,10 +5478,10 @@ TEST_F(TlsCloseNotify, AnAcceptedConnectionWhoseTlsSessionIsRefusedIsAbortedAndT
                 open          = accepted.is_open();
             } else {
                 qb::io::tcp::ssl::socket accepted;
-                ret   = server.accept(accepted);
+                ret   = server.accept(accepted); // -1, what 3.3.0 returned for a refused session; the value is the slot's
                 error = qb::io::socket::get_last_errno();
                 open  = accepted.is_open();
-                EXPECT_EQ(ret, ECONNABORTED);
+                EXPECT_EQ(ret, -1) << "accept(ssock) returns what 3.3.0 returned for a refused session";
             }
             EXPECT_EQ(error, ECONNABORTED) << "told " << spelled(error);
             EXPECT_FALSE(open);
@@ -5807,4 +5807,45 @@ TEST_F(TlsCloseNotify, ABlockingConnectWhoseHandshakeMeetsAKeptErrorTellsThatErr
     EXPECT_EQ(error, ENOBUFS) << "not the error of the call that failed: " << spelled(error);
     client.close();
     planted.accepted.close();
+}
+
+// The same refusal met by qb's secure acceptor (transport::saccept): `accept(ssock)` returns -1 as in 3.3.0 and tells
+// ECONNABORTED in the thread's error; the acceptor reads that slot right after the call and goes on with the next
+// connection -- an acceptor that took the -1 for its own end would stop serving the port (review X-SEAMS-L, m1; the
+// return kept after composed CI read 56a1beb1's change of it).
+TEST_F(TlsCloseNotify, ASessionTheListenerRefusesLeavesTheSecureAcceptorServing) {
+    server = std::make_unique<TlsServer>(); // no context: SSL_new() refuses every session
+    ASSERT_EQ(server->transport().listen_v4(0, "127.0.0.1"), 0);
+    server_port = server->transport().local_endpoint().port();
+    server->start();
+    qb::io::tcp::socket refused;
+    ASSERT_EQ(refused.connect_v4("127.0.0.1", server_port), qb::io::SocketStatus::Done);
+    ASSERT_EQ(refused.set_nonblocking(true), 0);
+    char       octet = 0;
+    const auto end   = steady::now() + 5s;
+    bool       ended = false;
+    while (!ended && steady::now() < end) {
+        qb::io::async::run(EVRUN_NOWAIT);
+        const int got = refused.read(&octet, 1);
+        ended         = got == 0 || (got < 0 && !qb::io::socket::not_recv_error(qb::io::socket::get_last_errno()));
+        if (!ended)
+            std::this_thread::sleep_for(1ms);
+    }
+    ASSERT_TRUE(ended) << "the refused connection was never closed by the acceptor";
+    refused.close();
+    ERR_clear_error();
+    ASSERT_TRUE(server->transport().reload_context(
+        qb::io::ssl::Context::server(qb::io::test::ssl_resource_path("cert.pem"), qb::io::test::ssl_resource_path("key.pem"))));
+    g_state->handle = qb::io::invalid_socket;
+    qb::io::tcp::socket served;
+    ASSERT_EQ(served.connect_v4("127.0.0.1", server_port), qb::io::SocketStatus::Done);
+    const auto until = steady::now() + 5s;
+    while (g_state->handle == qb::io::invalid_socket && steady::now() < until) {
+        qb::io::async::run(EVRUN_NOWAIT);
+        std::this_thread::sleep_for(1ms);
+    }
+    EXPECT_NE(g_state->handle, qb::io::invalid_socket) << "the secure acceptor stopped serving after the refused session";
+    served.close();
+    server.reset();
+    qb::io::async::run(EVRUN_NOWAIT);
 }
