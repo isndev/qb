@@ -769,7 +769,7 @@ protected:
 #if !defined(_WIN32)
         // The C library reads the local time zone once, from whichever thread asks first, and closes the file: the
         // logger's writer asks at the first line it formats, which a case's handler may log -- that descriptor, open
-        // while TearDown counted, failed 2 and 7 fresh processes in 300 (Huly QB-1284). Read here, before the count.
+        // while TearDown counted, failed 41 fresh processes in 600 (Huly QB-1284). Read here, before the count.
         ::tzset();
 #endif
         census.start();
