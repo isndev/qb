@@ -472,8 +472,8 @@ protected:
         ++_transport_epoch;
         _packet_drain_failures = 0;     // a new backend's first failure is a first (review 19, 3)
         _client_close_told     = false; // nor is it the backend whose close was told (review 21, F8)
-        _timer_failures = _event_drain_failures = 0;
-        const handler_frame frame{*this}; // the hook, and a facade's sessions it lets go, run under a frame (Huly QB-1284)
+        _timer_failures        = 0;
+        _event_drain_failures  = 0;
         backend_replaced();
     }
 
@@ -1142,7 +1142,7 @@ public:
         _native_backend_owned   = false;
         _backend_started        = false;
         _connected_peers.clear();
-        replaced_backend();
+        replaced_backend_under_a_frame(); // the hook it tells runs under a frame of the endpoint (Huly QB-1284)
     }
 
     void
@@ -1799,6 +1799,15 @@ public:
     };
 
 private:
+    /// `replaced_backend()` for `set_backend()`, which runs under no call of the endpoint: the hook it tells -- the
+    /// program's own, or a facade's that lets its sessions go -- runs under a counted frame (Huly QB-1284). A start after
+    /// a close tells it under the start's own call.
+    void
+    replaced_backend_under_a_frame() noexcept {
+        const handler_frame frame{*this};
+        replaced_backend();
+    }
+
     /// The destructor's first step: a call (`call_scope`, every dispatch's) or a frame (`handler_frame`) of this endpoint
     /// still on the stack refuses the destruction -- in every build, an assertion compiled out leaving the use-after-free.
     void
