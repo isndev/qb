@@ -422,9 +422,10 @@ policy.
   of a conditional that names a build-mode macro -- `#else` and nested conditionals included, and `#define`, `#undef`,
   `#include`, `#pragma` too: a macro whose definition a build mode selects reaches every consumer that expands it --,
   and, outside such a branch, a line that names a build-mode macro, a macro derived from one (defined or undefined
-  under such a conditional, or whose replacement names one) or `qb::debug`. The build-mode macros are `NDEBUG`,
-  `_DEBUG`, `DEBUG`, GCC's and Clang's `__OPTIMIZE__`, `__NO_INLINE__` and `__OPTIMIZE_SIZE__` (which derives
-  nothing), `__SSP_STRONG__` (qb's own Debug flags), libstdc++'s `_GLIBCXX_ASSERTIONS`, `__FAST_MATH__`
+  under such a conditional, or whose replacement names one or `qb::debug`) or `qb::debug` -- the word `debug`, bare as
+  inside `namespace qb` or behind `qb::`, that is neither a member's nor another name's. The build-mode macros are
+  `NDEBUG`, `_DEBUG`, `DEBUG`, GCC's and Clang's `__OPTIMIZE__`, `__NO_INLINE__` and `__OPTIMIZE_SIZE__` (which
+  derives nothing), `__SSP_STRONG__` (qb's own Debug flags), libstdc++'s `_GLIBCXX_ASSERTIONS`, `__FAST_MATH__`
   (`QB_ENABLE_FAST_MATH`), MSVC's `__MSVC_RUNTIME_CHECKS` and `_ITERATOR_DEBUG_LEVEL`, and libev's `EV_FEATURE_CODE`
   and `EV_FEATURE_DATA`; the script's head says where each comes from, run or read. A contributor whose change is
   refused moves the line out of the conditional, or ends the line the run names -- the branch's `#if`, `#elif` or
@@ -440,8 +441,9 @@ policy.
   finds 12 units, 22 governed lines: statements of functions' bodies in six headers and the two definitions of
   `qb::debug` in `qb/io.h`, each annotated in this change with what it is -- comments alone, no line added or removed
   --, and ev.h's two; the headers of the three modules and of the examples hold one between them, in qbm-http's
-  router. Its limits are in its head: a macro defined outside the scanned paths, `debug` named without its namespace,
-  libev's bits read under another name, a file the scan excludes or that is no header.
+  router. Its limits are in its head: a macro defined outside the scanned paths (the library's `assert` among them), a
+  name made by `##`, a constant initialised from a build-mode fact (its line is refused, its later uses are not
+  followed), libev's bits read under another name, a file the scan excludes or that is no header.
   `dev/agent/abi-lint-negative-control.sh` is rewritten for the rule: a refused form and its accepted twin for each of
   its sentences, each plant proven by its content, the twins' digests computed by the battery itself, and a verdict
   counted only with the guard's exit, its closing count and its words.
