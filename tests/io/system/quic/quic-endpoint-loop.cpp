@@ -55,6 +55,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <algorithm>
+#include <map>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -913,6 +915,192 @@ TEST(QuicStreamLimit, AConnectionItsPeerClosedAtOnceReadsNoCreditAtItsConnected)
     EXPECT_EQ(server.at_connected[0].first, std::optional<std::uint64_t>{0});
     EXPECT_EQ(server.at_connected[0].second, std::optional<std::uint64_t>{0});
     server.close();
+    qb::io::async::listener::current.clear();
+}
+
+// =============================================================================
+// EVERY `connected` HAS ITS CLOSE BEFORE ITS ID IS GIVEN AGAIN (Huly QB-1284)
+// =============================================================================
+
+namespace quic_endpoint_loop_generation_test {
+
+/// A server that writes what it is told in one line: "+N" a connection N, "-N" its close (N 0: the endpoint's own).
+class GenerationServer : public qb::io::async::quic::endpoint {
+public:
+    std::vector<std::string> told;
+
+protected:
+    void
+    dispatch(qb::io::async::quic::event::connected const &ev) override {
+        told.push_back("+" + std::to_string(ev.connection_id));
+    }
+    void
+    dispatch(qb::io::async::quic::event::connection_closed const &ev) override {
+        told.push_back("-" + std::to_string(ev.connection_id));
+    }
+};
+
+std::string
+spelled(std::vector<std::string> const &told) {
+    std::string out;
+    for (auto const &one : told)
+        out += (out.empty() ? "" : " ") + one;
+    return out;
+}
+
+/// The first place `told` gives an id `connected` while its earlier `connected` has no close yet; empty when none.
+std::string
+an_id_given_twice(std::vector<std::string> const &told) {
+    std::map<std::string, bool> open;
+    for (auto const &one : told) {
+        const auto id = one.substr(1);
+        if (one[0] == '+') {
+            if (open[id])
+                return "connection " + id + " told connected again before its close";
+            open[id] = true;
+        } else
+            open[id] = false;
+    }
+    return {};
+}
+
+/// How many of `told`'s connections were told connected and have no close.
+std::size_t
+left_open(std::vector<std::string> const &told) {
+    std::map<std::string, bool> open;
+    for (auto const &one : told)
+        open[one.substr(1)] = one[0] == '+';
+    return static_cast<std::size_t>(std::count_if(open.begin(), open.end(), [](auto const &entry) { return entry.second; }));
+}
+
+} // namespace quic_endpoint_loop_generation_test
+
+/**
+ * @test A server's connections, through every end of its transport a program can reach and a restart: each one told
+ *       `connected` is told its close exactly once before an id of the next generation -- whose ids start at 1 again --
+ *       is told `connected`. `close()` tells the endpoint's own close first, its connections' behind it. A `listen()` on
+ *       a listening endpoint starts nothing and ends nothing.
+ */
+TEST(QuicEndpointGeneration, EveryConnectedIsToldItsCloseBeforeItsIdIsGivenAgainThroughARestart) {
+    namespace g = quic_endpoint_loop_generation_test;
+    ASSERT_TRUE(require_ssl_files()) << "QUIC build ships its TLS certs";
+    qb::io::async::init();
+    g::GenerationServer      server;
+    qb::io::quic::tls_config client_tls;
+    client_tls.server_name = "localhost";
+    client_tls.verify_peer = false;
+    const auto two_peers   = [&](std::vector<std::unique_ptr<g::GenerationServer>> &clients) {
+        const auto to = qb::io::uri{"quic://127.0.0.1:" + std::to_string(server.local_endpoint().port())};
+        for (int i = 0; i < 2; ++i) {
+            clients.push_back(std::make_unique<g::GenerationServer>());
+            ASSERT_TRUE(clients.back()->connect(to, client_tls, {"h3"}));
+        }
+        ASSERT_TRUE(pump_until([&] { return g::left_open(server.told) == 2; }, std::chrono::seconds(5)))
+            << "two peers did not connect: " << g::spelled(server.told);
+    };
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, ssl_resource_path("cert.pem"), ssl_resource_path("key.pem"), {"h3"}));
+    std::vector<std::unique_ptr<g::GenerationServer>> first;
+    two_peers(first);
+    const auto before_listen = server.told;
+    const bool again = server.listen(qb::io::uri{"quic://127.0.0.1:0"}, ssl_resource_path("cert.pem"), ssl_resource_path("key.pem"), {"h3"});
+    static_cast<void>(pump_until([] { return false; }, std::chrono::milliseconds(100)));
+    std::cout << "[  GENER   ] a listen() on a listening endpoint answered " << (again ? "true" : "false") << "; told "
+              << g::spelled(server.told) << '\n';
+    EXPECT_EQ(server.told, before_listen) << "a listen() on a listening endpoint ended or started something";
+
+    const auto closed_at = server.told.size();
+    server.close();
+    ASSERT_TRUE(pump_until([&] { return g::left_open(server.told) == 0; }, std::chrono::seconds(5))) << g::spelled(server.told);
+    ASSERT_GT(server.told.size(), closed_at);
+    EXPECT_EQ(server.told[closed_at], "-0") << "close() tells the endpoint's own close first: " << g::spelled(server.told);
+
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, ssl_resource_path("cert.pem"), ssl_resource_path("key.pem"), {"h3"}));
+    std::vector<std::unique_ptr<g::GenerationServer>> second;
+    two_peers(second);
+    std::cout << "[  GENER   ] through close() and a restart: " << g::spelled(server.told) << '\n';
+    EXPECT_EQ(g::an_id_given_twice(server.told), "") << g::spelled(server.told);
+    EXPECT_NE(std::find(server.told.begin() + static_cast<std::ptrdiff_t>(closed_at), server.told.end(), "+1"), server.told.end())
+        << "the next generation's ids start again at 1 -- the case proves nothing of a reused id otherwise";
+    server.close();
+    ASSERT_TRUE(pump_until([&] { return g::left_open(server.told) == 0; }, std::chrono::seconds(5))) << g::spelled(server.told);
+    EXPECT_EQ(g::an_id_given_twice(server.told), "") << g::spelled(server.told);
+    for (auto &c : first)
+        c->close();
+    for (auto &c : second)
+        c->close();
+    qb::io::async::listener::current.clear();
+}
+
+namespace quic_endpoint_loop_generation_test {
+
+/// A GenerationServer that writes "replaced" where it is told its backend was replaced.
+class ReplacedServer : public GenerationServer {
+protected:
+    void
+    backend_replaced() noexcept override {
+        told.push_back("replaced");
+    }
+};
+
+} // namespace quic_endpoint_loop_generation_test
+
+/**
+ * @test A backend replaced on a live server ends its connections with no close told -- `backend_replaced()` is their end,
+ *       told once --; the endpoint still answers that it listens on its bound socket, `listen()` answers false and
+ *       `close()` tells nothing; a `close()` then a `listen()` start it again, and the next generation's ids start at 1.
+ *       The contract `set_backend()` and `event::connection_closed` document, pinned: a change of it is a decision.
+ */
+TEST(QuicEndpointGeneration, ABackendReplacedOnALiveServerTellsNoCloseItsHookIsTheirEnd) {
+    namespace g = quic_endpoint_loop_generation_test;
+    ASSERT_TRUE(require_ssl_files()) << "QUIC build ships its TLS certs";
+    qb::io::async::init();
+    g::ReplacedServer        server;
+    qb::io::quic::tls_config client_tls;
+    client_tls.server_name = "localhost";
+    client_tls.verify_peer = false;
+    std::vector<std::unique_ptr<g::GenerationServer>> clients;
+    const auto                                        two_peers = [&] {
+        const auto to = qb::io::uri{"quic://127.0.0.1:" + std::to_string(server.local_endpoint().port())};
+        for (int i = 0; i < 2; ++i) {
+            clients.push_back(std::make_unique<g::GenerationServer>());
+            ASSERT_TRUE(clients.back()->connect(to, client_tls, {"h3"}));
+        }
+        const auto connected = [&] {
+            return std::count_if(server.told.begin(), server.told.end(), [](auto const &t) { return t[0] == '+'; });
+        };
+        const auto before = connected();
+        ASSERT_TRUE(pump_until([&] { return connected() == before + 2; }, std::chrono::seconds(5)))
+            << "two peers did not connect: " << g::spelled(server.told);
+    };
+    const auto listen = [&] {
+        return server.listen(qb::io::uri{"quic://127.0.0.1:0"}, ssl_resource_path("cert.pem"), ssl_resource_path("key.pem"), {"h3"});
+    };
+    ASSERT_TRUE(listen());
+    two_peers();
+    const auto state_before = server.current_state();
+    const auto port_before  = server.local_endpoint().port();
+    server.set_backend(qb::io::quic::make_native_backend());
+    static_cast<void>(pump_until([] { return false; }, std::chrono::milliseconds(100)));
+    const auto in_any_order = [](std::vector<std::string> told, std::size_t from, std::size_t to) {
+        std::sort(told.begin() + static_cast<std::ptrdiff_t>(from),
+                  told.begin() + static_cast<std::ptrdiff_t>(to)); // which connects first is the loop's
+        return told;
+    };
+    EXPECT_EQ(in_any_order(server.told, 0, 2), (std::vector<std::string>{"+1", "+2", "replaced"})) << "no close, the hook once";
+    EXPECT_EQ(server.current_state(), state_before) << "the endpoint no longer answers as it did";
+    EXPECT_EQ(server.local_endpoint().port(), port_before) << "its socket was let go";
+    EXPECT_FALSE(listen()) << "a listen() on it, still live";
+    server.close();
+    static_cast<void>(pump_until([] { return false; }, std::chrono::milliseconds(100)));
+    EXPECT_EQ(in_any_order(server.told, 0, 2), (std::vector<std::string>{"+1", "+2", "replaced"})) << "close() told something";
+    ASSERT_TRUE(listen()) << "a close() then a listen() start it again";
+    two_peers();
+    std::cout << "[  GENER   ] a backend replaced on a live server: " << g::spelled(server.told) << '\n';
+    EXPECT_EQ(in_any_order(in_any_order(server.told, 0, 2), 4, 6), (std::vector<std::string>{"+1", "+2", "replaced", "replaced", "+1", "+2"}))
+        << "the restart's own replacement told, then the next generation from 1";
+    server.close();
+    for (auto &c : clients)
+        c->close();
     qb::io::async::listener::current.clear();
 }
 

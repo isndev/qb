@@ -1951,6 +1951,8 @@ private:
                 _pending_closes.push_back(std::move(close));
             }
         } catch (...) {
+            // Reached by no case: nothing short of a failing operator new -- which no test binary replaces -- throws here.
+            // Read: connection 0's close then comes alone, and the facades' clearSessions() for it ends every session.
             _pending_closes.erase(_pending_closes.begin() + static_cast<std::ptrdiff_t>(before), _pending_closes.end());
         }
     }

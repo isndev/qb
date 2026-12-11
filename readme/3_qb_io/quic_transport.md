@@ -467,7 +467,7 @@ The endpoint dispatches eight typed events to derived `on(event::...)` overloads
 | `datagram`            | `connection_id`, `payload`                               |
 | `stream_limit_raised` | `connection_id`, `direction`, `limit`                    |
 
-<!-- src: qb/src/qb/io/async/quic/events.h:16-71 -->
+<!-- src: qb/src/qb/io/async/quic/events.h:16-78 -->
 
 `reason` on `connection_closed` is a `qb::io::quic::disconnect_reason` (`idle_timeout`, `handshake_failed`, `stateless_retry_failed`, `transport_error`, `application_close`, and others). `reason` on `stream_closed` is a `qb::io::quic::stream_close_reason` that distinguishes normal finish from `reset`, `stop_sending`, `flow_control_error`, and `connection_closed`. `reset_stream(...)` maps to an abrupt stream shutdown; `stop_stream(...)` maps to the QUIC read-side stop-sending path.
 
@@ -486,7 +486,7 @@ Server-side and client-side close semantics differ. A `connection_closed` carryi
 <!-- src: qb/src/qb/io/async/quic/endpoint.h:1018-1042 -->
 
 The event loop's kill of the endpoint's watcher -- a socket its backend cannot watch (epoll's watch limit or ENOMEM, kqueue's registration error, select or poll out of memory) or finds closed: `fd_kill()` stops the watcher, then feeds it EV_ERROR, EV_READ and EV_WRITE -- fails the transport (3.4, Huly QB-1284; 3.3.0 read it as readiness, its watcher never started again, and the endpoint went deaf until each connection's idle timeout, nobody told). The close carries `transport_error`, the error asking the socket answers -- ENOMEM for one still valid, EBADF for one gone (WSAENOBUFS, WSAENOTSOCK) -- and the phrase "the QUIC endpoint's UDP socket was refused by its event loop". A client is told its connection's close, once. A server tells each connected peer's close first, in the order they connected, each once -- a facade clears that peer's sessions before telling it, as for any connection's end --, then its own (connection `0`), once, which finds no session left. A handler that closes the endpoint under those closes is told the rest; one that listens again supersedes the listener's close, as any start after a close does: it hears the remaining peers' closes, not connection `0`'s. What was queued to write is dropped. The backend keeps its connections until the next `listen()` or `connect()` -- which replaces a native backend the endpoint made itself, freeing them -- or the endpoint's destruction.
-<!-- src: qb/src/qb/io/async/quic/endpoint.h:1659-1660 (the kill read first), :1824-1882 (fail_on_the_loops_kill, each peer's close queued); qb/src/qb/io/async/listener.h:2344-2347 (killed_by_its_loop) -->
+<!-- src: qb/src/qb/io/async/quic/endpoint.h:1659-1660 (the kill read first), :1824-1884 (fail_on_the_loops_kill, each peer's close queued); qb/src/qb/io/async/listener.h:2344-2347 (killed_by_its_loop) -->
 
 > **Borrowed payloads.** The `payload` on `event::stream_data` and `event::datagram` is a `std::string_view` into the backend's drain buffer. It is valid only for the duration of the dispatch call. Copy the bytes if you need to retain them.
 
