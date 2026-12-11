@@ -497,6 +497,8 @@ qb_add_test(MODULE qb-io TIER system NAME loop-drivers-park SOURCES async/loop-d
 # connector this file instantiates (its ev_time() reads), never changed on the system; a step forward does not cut
 # the deadline short, a step back does not extend it, a timeout past the clock's end is none.
 qb_add_test(MODULE qb-io TIER system NAME connector-clock SOURCES tcp/connector-clock.cpp DEPENDS ${PROJECT_NAME} REQUIRES network)
+# Huly QB-1284: the loop's kill of the connector's watcher at every moment of a connect.
+qb_add_test(MODULE qb-io TIER system NAME connector-kill SOURCES tcp/connector-kill.cpp DEPENDS ${PROJECT_NAME} REQUIRES ssl network)
 
 # with_timeout's time left is measured on the loop's clock (Huly QB-1194): both times of day it could read -- the
 # loop's (through qev's ev_now_set) and the system's (the ev_time() this file compiles) -- are injected, never changed

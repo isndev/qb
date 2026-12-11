@@ -189,6 +189,9 @@ concept StarttlsNegotiator = requires(N n, qb::io::tcp::socket &s, int revents) 
  * @tparam Func_ The callback function type that will be called on connection completion
  */
 namespace detail {
+/// The tests' door to a connector's watcher (Huly QB-1284): declared, befriended, defined by no shipped file.
+template <typename Connector>
+struct connector_test_access;
 template <typename T>
 inline constexpr bool is_a_duration = false;
 template <typename Rep, typename Period>
@@ -207,6 +210,11 @@ concept completion_candidate = !detail::is_a_duration<std::remove_cvref_t<Func_>
 
 template <typename Socket_, typename Func_, typename Negotiator_ = no_negotiation>
 class connector : public std::enable_shared_from_this<connector<Socket_, Func_, Negotiator_>> {
+    // The tests' door (Huly QB-1284): the loop's kill of a descriptor still valid -- a backend that cannot watch it --
+    // cannot be provoked from outside (`feed_fd_event()` masks its EV_ERROR, a descriptor closed behind the loop trips
+    // the loop's assertion), so a test plants it on this watcher as `fd_kill()` does. No shipped file defines it.
+    template <typename>
+    friend struct detail::connector_test_access;
     Func_ func_; /**< Callback function to call when connection completes */
     static_assert(std::is_invocable_v<Func_ &, Socket_ &&, std::error_code const &> || std::is_invocable_v<Func_ &, Socket_ &&>,
                   "a connect's completion takes (Socket &&) or (Socket &&, std::error_code const &)");
@@ -239,6 +247,7 @@ class connector : public std::enable_shared_from_this<connector<Socket_, Func_, 
     bool                       completed_{false};
     bool                       deadline_armed_{false};
     IRegisteredKernelEvent    *io_iface_{nullptr};
+    event::io                 *io_watcher_{nullptr}; ///< `io_iface_`'s watcher, valid while `io_iface_` is set
     std::shared_ptr<connector> self_hold_;
 
     // STARTTLS / opportunistic-TLS state (only used when Negotiator_::enabled).
@@ -390,6 +399,7 @@ class connector : public std::enable_shared_from_this<connector<Socket_, Func_, 
 
         auto &io_ev = listener::current.registerEvent<event::io>(*this, socket_.native_handle(), events);
         io_iface_   = io_ev._interface;
+        io_watcher_ = &io_ev;
         // Make the watcher loop-owned: if the loop is torn down before this connect completes,
         // clear() reclaims the connector through on_listener_teardown instead of leaking the
         // self-held connector + callback + half-open fd.
@@ -699,13 +709,16 @@ public:
         // Once the TCP connect is up, every event is the TLS handshake's, and so is any error: SO_ERROR is read for
         // the connect only. Read again, a reset the peer sends during the handshake took the attempt for a failed TCP
         // connect and moved on to the next address (Huly QB-164).
-        int err = 0;
-        if (!tcp_up_ && !(event._revents & (EV_READ | EV_WRITE)))
-            err = refused_descriptor_error(); // the loop's kill (EV_ERROR alone): it refused the descriptor
+        // The loop's kill is three bits -- EV_ERROR with EV_READ and EV_WRITE, its watcher stopped (fd_kill): never a
+        // readiness, whatever SO_ERROR reads of a connect still under way (Huly QB-1284; 3.3.0 took it for connected).
+        int        err    = 0;
+        const bool killed = ::qb::io::async::detail::killed_by_its_loop(event._revents);
+        if (killed)
+            err = refused_descriptor_error(); // what asking the descriptor answers
         else if (!tcp_up_ && socket_.template get_optval<int>(SOL_SOCKET, SO_ERROR, err))
             err = refused_descriptor_error(); // its error unreadable
 
-        if (tcp_up_ || !err || err == EISCONN) {
+        if (!killed && (tcp_up_ || !err || err == EISCONN)) {
             if (!tcp_up_) {
                 tcp_up_ = true;
                 ++attempt_; // the TCP connect is up: what follows is final, an attempt timer must not move on
@@ -737,8 +750,16 @@ public:
             return;
         }
 
-        // The TCP connect failed: the next address, if there is one.
         error_ = err;
+        if (tcp_up_) { // killed past the TCP connect (the TLS handshake): final, as a handshake that failed
+            socket_.disconnect();
+            listener::release(event._interface);
+            io_iface_ = nullptr;
+            if (mark_completed_once())
+                deliver_failed();
+            return;
+        }
+        // The TCP connect failed: the next address, if there is one.
         listener::release(event._interface);
         io_iface_ = nullptr;
         QB_LOG_DEBUG("Async connect to " << host_ << " (address " << next_ << "/" << endpoints_.size() << ") failed err=" << err);
@@ -822,10 +843,12 @@ public:
     on_starttls(event::io const &event) {
         auto &mutable_event = const_cast<event::io &>(event);
         int   err           = 0;
-        if (!(event._revents & (EV_READ | EV_WRITE)) || socket_.template get_optval<int>(SOL_SOCKET, SO_ERROR, err)
-            || (err && err != EISCONN)) {
-            error_ = err != 0 ? err : refused_descriptor_error(); // the loop's kill, or its error unreadable
-            if (sphase_ == sphase::connecting) {                  // the TCP connect itself failed: the next address, if any
+        // The loop's kill is three bits -- EV_ERROR with EV_READ and EV_WRITE, its watcher stopped -- in every phase: a
+        // failure, never a readiness (Huly QB-1284). Its error, or one unreadable: what asking the descriptor answers.
+        const bool killed = ::qb::io::async::detail::killed_by_its_loop(event._revents);
+        if (killed || socket_.template get_optval<int>(SOL_SOCKET, SO_ERROR, err) || (err && err != EISCONN)) {
+            error_ = !killed && err != 0 ? err : refused_descriptor_error();
+            if (sphase_ == sphase::connecting) { // the TCP connect itself failed: the next address, if any
                 listener::release(event._interface);
                 io_iface_ = nullptr;
                 QB_LOG_DEBUG("STARTTLS connect to " << host_ << " failed err=" << err);

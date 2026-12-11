@@ -1791,6 +1791,23 @@ policy.
 
 ### Fixed
 
+- **A connect whose descriptor the event loop could not watch -- epoll's watch limit or ENOMEM, kqueue's registration
+  error, select or poll out of memory -- is a failed attempt, never a connection, and a TLS handshake it meets ends at
+  once (Huly QB-1284).** The loop kills such a watcher with three bits -- EV_ERROR, EV_READ and EV_WRITE -- and stops
+  it. The connector, as in 3.3.0, tested a kill as EV_ERROR alone, never true: a kill was read as readiness. A connect
+  still under way reads SO_ERROR 0, and was delivered connected -- an open socket whose connect never completed, its
+  first write failing or waiting --; past the TCP connect, the TLS handshake set its events on the watcher the loop had
+  stopped and waited for ever, or until its deadline. Both arms now read the kill as every io object does
+  (`killed_by_its_loop()`), first: before the TCP connect is up it fails that attempt and the next address is tried, as
+  for a descriptor the loop refused when it was armed; past it, and in every STARTTLS phase past the connect, it is the
+  connect's one final failure, at once. The error is what asking the descriptor answers -- ENOMEM for one still valid,
+  EBADF for one closed behind the connector --, in the thread's error and the typed completion's code. EV_UNDEF stays no
+  kill. Witnessed in `qb-io-test-system-connector-kill`: the loop's kill planted on the connector's own watcher as
+  `fd_kill()` makes it -- the watcher stopped, then the three bits -- for a plain connect under way, with a second
+  address, a TLS connect before and after its TCP connect (with no deadline and with one), STARTTLS while connecting,
+  negotiating and handshaking, red before; the controls (an ordinary completion, EV_UNDEF); and, in a build without the
+  loop's assertions, the loop's own kill of a descriptor closed behind the connect.
+
 - **A "qb.ssl" message asked after OpenSSL 3's own teardown is qb's text with the code, not a crash (Huly QB-1284,
   review X-SEAMS-L, d3).** The categories were said usable from a static's destructor; the objects and their names are,
   but "qb.ssl"'s `message()` and `tls_failure_message()` asked OpenSSL for its reason, and OpenSSL 3 frees its error
