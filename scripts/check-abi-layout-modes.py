@@ -164,12 +164,18 @@ The canary then leaves the figures and the compare. The reader was RUN on Apple 
 by a list.
 A compiler may instantiate a virtual member with its class (clang 19 does, 22 does not): a stub that cannot
 serve one then fails on every compiler, not on one CI row. The TU failing in a mode where the headers alone compile is
-said as the instantiation header's failure. A compiler whose AST dumper crashes where its layouts alone compile
-(Apple clang 21 printing an unsatisfied requirement with a return-type constraint, which qbm-http instantiates in
-`tcp::connector`; clang 22 and 23 do not) cannot run the census: the layouts are compiled again without the dump and
-compared as ever -- a difference fails the run, exit 1 -- and a clean compare ends SKIPPED, exit 77, naming the
-compiler and its version, what it said, the last nodes it printed, and what runs the census (LLVM clang 22 or later):
-never a pass without a census, never the headers' failure. Its cost, measured on qb's unit before it was written (the
+said as the instantiation header's failure. A mode whose compile with the AST dump ends non-zero where its layouts alone
+compile died in its AST's part, and that is never the headers' failure. A dump the compiler could not write (clang:
+"IO failure on output stream: <why>", which clang 22 prints after its bug-report banner and a stack dump) fails the
+run on every compiler, saying "no room" where the disk or a size limit refused it (ENOSPC, EDQUOT, EFBIG), the
+compiler's words otherwise. Apple clang's dumper crash -- 21 printing an unsatisfied requirement with a return-type
+constraint, which qbm-http instantiates in `tcp::connector`, saying "unable to execute command: Segmentation fault" or
+"failed due to signal" (measured; clang 22 and 23 do not crash there) -- is the one SKIP: the layouts are compiled
+again without the dump and compared as ever -- a difference fails the run, exit 1 -- and a clean compare ends
+SKIPPED, exit 77, naming the compiler and its version, what it said, the last nodes it printed, and what runs the
+census (LLVM clang 22 or later). Any other compiler's dying AST compile FAILS the run, exit 1, naming what it said:
+the census must run there (review A4-G MINOR 4). CTest counts a skip as passed: qb's workflow holds the oracle's seven
+entries executed and not skipped on its clang rows. Its cost, measured on qb's unit before it was written (the
 three compilers here, the release mode): a filtered dump is 53 MB, the whole one about 400 MB (531 MB on qbm-http's
 unit), the whole one adding 1.2 to 1.6 s to that mode's compile and about 6 s of reading. Each dump is read as a stream
 in the run's own thread as its compile ends, the other modes compiling meanwhile, and removed once read: at most
@@ -382,6 +388,7 @@ import collections
 import concurrent.futures
 import contextlib
 import difflib
+import errno
 import io
 import os
 import re
@@ -1098,22 +1105,44 @@ def lay_out(compiler: str, flags: list[str], tu: str, jobs: int, what: str, cens
                     if r.rc == 0 and r.ast:
                         read_dump(r, census)
             first_runs = {mode: first_runs[mode] for mode in MODE_NAMES}
-            # A compiler whose AST dumper crashes where its layout dump alone compiles: the census cannot be read with
-            # it. The layouts are compiled again without the dump and compared as ever; the census is said not run,
-            # with the node the dumper was printing -- never taken for the headers' failure, nor for a clean census.
-            crashed = [m for m in MODE_NAMES if first_runs[m].rc != 0 and AST_CRASH_RE.search(first_runs[m].stderr)]
-            if crashed and run_mode(compiler, flags, crashed[0], tu).rc == 0:
+            # A mode whose compile with the AST dump ends non-zero where its layouts alone compile: the AST's part of
+            # the compile died. Never the headers' failure, never a clean census. A dump that could not be written
+            # (clang: "IO failure on output stream: <why>") fails the run on every compiler, saying no room where the
+            # disk or a size limit refused it. Apple clang's dumper crash (21 on an unsatisfied requirement with a
+            # return-type constraint, which qbm-http instantiates; clang 22 and 23 do not crash there) is the one
+            # SKIP: the layouts are compiled again without the dump and compared as ever, the census said not run.
+            # Any other compiler's dying AST compile fails the run, naming what it said: the census must run there.
+            died = [m for m in MODE_NAMES if first_runs[m].rc != 0]
+            if died and run_mode(compiler, flags, died[0], tu).rc == 0:
+                r = first_runs[died[0]]
+                lines = [line.strip() for line in ANSI_RE.sub("", r.stderr).splitlines() if line.strip()]
                 last = ""
-                if first_runs[crashed[0]].ast and os.path.exists(first_runs[crashed[0]].ast):
-                    with open(first_runs[crashed[0]].ast, encoding="utf-8", errors="replace") as f:
+                if r.ast and os.path.exists(r.ast):
+                    with open(r.ast, encoding="utf-8", errors="replace") as f:
                         tail = collections.deque(f, maxlen=3)
                     last = " | ".join(line.strip()[:160] for line in tail)
-                said = [line.strip() for line in ANSI_RE.sub("", first_runs[crashed[0]].stderr).splitlines()
-                        if AST_CRASH_RE.search(line)]
-                census_crash = ("%s's AST dumper crashed in the %s mode (%s), its layouts alone compiling; the last "
-                                "nodes it printed: %s" % (compiler_version(compiler), crashed[0],
-                                                          "; ".join(said[:2]) or "a signal", last or "none"))
-                first_runs = run_modes(compiler, flags, tu, jobs)
+                version = compiler_version(compiler)
+                said = next((line for line in lines if AST_WRITE_RE.search(line)), None)
+                if said:
+                    why = AST_WRITE_RE.search(said).group(1).strip()
+                    room = why in NO_ROOM
+                    raise Failure("%s the %s mode's AST dump in %s: %s said `%s` (the whole dump of the %s mode is the "
+                                  "largest, 400 MB on qb's tree); the census did not run" % (
+                                      "no room for" if room else "the compiler could not write", died[0],
+                                      os.path.dirname(r.ast or "") or "the temporary directory", version,
+                                      said, WHOLE_MODE))
+                crashed = [line for line in lines if AST_CRASH_RE.search(line)]
+                if APPLE_CLANG in version and crashed:
+                    census_crash = ("%s's AST dumper crashed in the %s mode (%s), its layouts alone compiling; the "
+                                    "last nodes it printed: %s" % (version, died[0], "; ".join(crashed[:2]),
+                                                                   last or "none"))
+                    first_runs = run_modes(compiler, flags, tu, jobs)
+                else:
+                    raise Failure("the %s mode's compile with the AST dump died (exit status %d) where its layouts "
+                                  "alone compile: %s said %s; the last nodes it printed: %s -- the census did not run, "
+                                  "and with this compiler it must (the skip is Apple clang's dumper crash alone)" % (
+                                      died[0], r.rc, version, "; ".join("`%s`" % line[:200] for line in lines[:3])
+                                      or "nothing", last or "none"))
             if census_crash is None and alone is not None:
                 failed = [m for m in MODE_NAMES if first_runs[m].rc != 0]
                 if failed and run_mode(compiler, flags, failed[0], alone).rc == 0:
@@ -1210,7 +1239,12 @@ AST_ADDRESSED = frozenset(("CXXRecordDecl", "ClassTemplatePartialSpecializationD
 # when the line did, `col:C` otherwise; `<invalid sloc>` for none. A file may be `<scratch space>` or `<built-in>`.
 AST_LOC_RE = re.compile(r"line:(\d+):(\d+)|col:(\d+)|<invalid sloc>|(<[^<>]*>|[^\s<>,=][^<>,=]*?):(\d+):(\d+)")
 AST_VIRTUAL_RE = re.compile(r" virtual(?: |$)")
-AST_CRASH_RE = re.compile(r"failed due to signal|Segmentation fault|Stack dump:|PLEASE submit a bug report")
+# What Apple clang 21's driver prints when its dumper crashes, each alone a crash: the frontend killed by a signal.
+AST_CRASH_RE = re.compile(r"unable to execute command: Segmentation fault|failed due to signal")
+APPLE_CLANG = "Apple clang version"  # the first line of `--version` of the one compiler whose crash is a skip
+# What clang prints when its output cannot be written, and the reasons that are no room.
+AST_WRITE_RE = re.compile(r"IO failure on output stream: (.*)")
+NO_ROOM = frozenset(os.strerror(e) for e in (errno.ENOSPC, errno.EFBIG, getattr(errno, "EDQUOT", errno.ENOSPC)))
 
 
 def compiler_version(compiler: str) -> str:
@@ -3061,7 +3095,27 @@ READ_CASES = (
 
 
 # The stand-in compilers of the self-test, one case each (POSIX shell scripts).
-STAND_INS = ("refuses", "silent", "deaf", "blind", "blind_opt", "ast_crash", "ast_flags", "ast_novel")
+STAND_INS = ("refuses", "silent", "deaf", "blind", "blind_opt", "ast_crash", "ast_flags", "ast_novel", "ast_segv_apple",
+             "ast_signal_apple", "ast_crash_llvm", "ast_full", "ast_noroom_apple", "ast_noroom_llvm", "ast_unwritten")
+# What a compiler prints, measured: Apple clang 21's two lines when its dumper crashed on qbm-http's unit; the first
+# line of `--version` of Apple clang 21 and of clang 22; what clang 22 prints, and Apple clang 21, when its output
+# cannot be written (`ulimit -f`, run by hand on both: clang 22 its bug-report banner and a stack dump first).
+APPLE_SEGV = "clang++: error: unable to execute command: Segmentation fault: 11"
+APPLE_SIGNAL = "clang++: error: clang frontend command failed due to signal (use -v to see invocation)"
+APPLE_VERSION = "Apple clang version 21.0.0 (clang-2100.3.34.2)"
+LLVM_VERSION = "Homebrew clang version 22.1.8"
+LLVM_BANNER = ("PLEASE submit a bug report to https://github.com/Homebrew/homebrew-core/issues and include the crash "
+               "backtrace, preprocessed source, and associated run script.\nStack dump:\n0.\tProgram arguments: "
+               "clang++ -fsyntax-only\n1.\t<eof> parser at end of file")
+WRITE_FAILED = "LLVM ERROR: IO failure on output stream: %s"
+
+
+def _stand_in_dying(version: str, said: str, compiler: str) -> str:
+    """A stand-in compiler: its --version says `version`; asked for the AST, it prints `said` on stderr and ends 1;
+    anything else is the real compiler's."""
+    return ("[ \"$1\" = --version ] && { printf '%%s\\n' %s; exit 0; }\nfor a do\n    [ \"$a\" = -ast-dump ] && "
+            "{ printf '%%s\\n' %s >&2; exit 1; }\ndone\nexec %s \"$@\"\n"
+            % (shlex.quote(version), shlex.quote(said), shlex.quote(compiler)))
 # A stand-in compiler's first lines: whether it is asked for the layouts (and not for its predefines).
 DUMP_ONLY = "dump=0\nfor a do\n    [ \"$a\" = -fdump-record-layouts-complete ] && dump=1\ndone\n"
 
@@ -3160,6 +3214,21 @@ def self_test(compiler: str, flags_file: str | None, jobs: int, shard: tuple[int
                                ("ast_crash", "for a do\n    [ \"$a\" = -ast-dump ] && { echo \"clang++: error: clang "
                                              "frontend command failed due to signal (use -v to see invocation)\" >&2; "
                                              "exit 1; }\ndone\nexec %s \"$@\"\n" % shlex.quote(compiler)),
+                               # Apple clang 21's dumper crash, each line it prints alone, and an LLVM clang's
+                               ("ast_segv_apple", _stand_in_dying(APPLE_VERSION, APPLE_SEGV, compiler)),
+                               ("ast_signal_apple", _stand_in_dying(APPLE_VERSION, APPLE_SIGNAL, compiler)),
+                               ("ast_crash_llvm", _stand_in_dying(LLVM_VERSION, LLVM_BANNER + "\n" + APPLE_SIGNAL,
+                                                                  compiler)),
+                               # A dump that cannot be written, as each compiler says it: no room, and another reason
+                               ("ast_noroom_apple", _stand_in_dying(APPLE_VERSION, WRITE_FAILED % os.strerror(
+                                   errno.ENOSPC), compiler)),
+                               ("ast_noroom_llvm", _stand_in_dying(LLVM_VERSION, LLVM_BANNER + "\n" + WRITE_FAILED
+                                                                   % os.strerror(errno.ENOSPC), compiler)),
+                               ("ast_unwritten", _stand_in_dying(LLVM_VERSION, WRITE_FAILED % "Broken pipe", compiler)),
+                               # The real compiler, its output's size limited where it dumps the AST: a REAL write
+                               # that fails (EFBIG), on every POSIX host
+                               ("ast_full", "for a do\n    [ \"$a\" = -ast-dump ] && { trap '' XFSZ; ulimit -f 64; }\n"
+                                            "done\nexec %s \"$@\"\n" % shlex.quote(compiler)),
                                # The real compiler, its AST printed as clang 23 prints it: `referenced` between a
                                # namespace's place and its name once the TU names it, a linkage after every name.
                                ("ast_flags", "ast=\nfor a do\n    [ \"$a\" = -ast-dump ] && ast=1\ndone\n"
@@ -3192,6 +3261,7 @@ def self_test(compiler: str, flags_file: str | None, jobs: int, shard: tuple[int
                 os.chmod(path, 0o755)
                 stubs[name] = path
         common = ["--jobs", str(jobs)] + (["--flags-file", flags_file] if flags_file else [])
+        apple_host = APPLE_CLANG in compiler_version(compiler)  # the crash stand-in's real compiler
         extra = ["--", "-I" + inc] + ([] if flags_file else ["-std=c++17"])  # the probes' standard
         with_ndebug = [m for m in MODE_NAMES if "NDEBUG" in MODE_MACROS[m]]
         at_opt = [m for m in MODE_NAMES if MODE_LEVEL[m] != "-O0"]
@@ -3510,12 +3580,40 @@ def self_test(compiler: str, flags_file: str | None, jobs: int, shard: tuple[int
                     stubs["deaf"], "--header", "planted/clean.h", "--floor", "1"], 1,
                  "the compiler does not define the build-mode macros each mode asks for (-dM -E): release: NDEBUG "
                  "not defined"),
-                ("a compiler whose AST dump crashes: its clean compare skips, the census said not run", [
+                ("Apple clang's dumper crash, its signal line: its clean compare skips, the census said not run", [
+                    stubs["ast_signal_apple"], "--include-root", inc, "--tree", "planted/b1", "--floor", "1",
+                    "--body-floor", "1"], SKIP_STATUS,
+                 ("census: NOT RUN -- ", "AST dumper crashed in the release mode (" + APPLE_SIGNAL,
+                  "SKIPPED -- the compare found no difference", "The census runs with LLVM clang 22 or later")),
+                ("Apple clang's dumper crash, its Segmentation fault line: the same skip", [
+                    stubs["ast_segv_apple"], "--include-root", inc, "--tree", "planted/b1", "--floor", "1",
+                    "--body-floor", "1"], SKIP_STATUS, ("AST dumper crashed in the release mode (" + APPLE_SEGV,)),
+                ("another compiler's dying AST compile fails the run, saying what it said (review A4-G MINOR 4)", [
+                    stubs["ast_crash_llvm"], "--include-root", inc, "--tree", "planted/b1", "--floor", "1",
+                    "--body-floor", "1"], 1,
+                 ("the release mode's compile with the AST dump died (exit status 1) where its layouts alone compile: ",
+                  "(" + LLVM_VERSION + ") said `PLEASE submit a bug report",
+                  "the skip is Apple clang's dumper crash alone")),
+                ("the host's compiler behind the crash stand-in: Apple clang skips, any other fails", [
                     stubs["ast_crash"], "--include-root", inc, "--tree", "planted/b1", "--floor", "1", "--body-floor",
-                    "1"], SKIP_STATUS, ("census: NOT RUN -- ", "AST dumper crashed in the release mode (clang++: error: "
-                                        "clang frontend command failed due to signal",
-                                        "SKIPPED -- the compare found no difference",
-                                        "The census runs with LLVM clang 22 or later")),
+                    "1"], SKIP_STATUS if apple_host else 1,
+                 "census: NOT RUN -- " if apple_host else "the skip is Apple clang's dumper crash alone"),
+                ("no room for a dump fails the run on Apple clang too, saying no room", [
+                    stubs["ast_noroom_apple"], "--include-root", inc, "--tree", "planted/b1", "--floor", "1",
+                    "--body-floor", "1"], 1,
+                 ("no room for the release mode's AST dump in ", WRITE_FAILED % os.strerror(errno.ENOSPC),
+                  Absent("SKIPPED"), Absent("crashed"))),
+                ("no room under clang 22's bug-report banner and stack dump: no room, never the dumper's crash", [
+                    stubs["ast_noroom_llvm"], "--include-root", inc, "--tree", "planted/b1", "--floor", "1",
+                    "--body-floor", "1"], 1,
+                 ("no room for the release mode's AST dump in ", Absent("crashed"))),
+                ("a dump that cannot be written for another reason says the compiler's words", [
+                    stubs["ast_unwritten"], "--include-root", inc, "--tree", "planted/b1", "--floor", "1",
+                    "--body-floor", "1"], 1,
+                 ("the compiler could not write the release mode's AST dump in ", WRITE_FAILED % "Broken pipe")),
+                ("a real write that fails (a file size limit) fails the run, saying no room", [
+                    stubs["ast_full"], "--include-root", inc, "--tree", "planted/b1", "--floor", "1", "--body-floor",
+                    "1"], 1, ("no room for the ", "mode's AST dump in ", os.strerror(errno.EFBIG))),
                 ("an AST printed as clang 23 prints it: every body named as ever, its line to add too", [
                     stubs["ast_flags"], "--include-root", inc, "--tree", "planted/b1", "--floor", "1", "--body-floor",
                     "1"], 1, ("planted/b1/t.h:7: class template qb::b1::prim holds a data member",
@@ -3542,8 +3640,9 @@ def self_test(compiler: str, flags_file: str | None, jobs: int, shard: tuple[int
                     stubs["ast_novel"], "--include-root", inc, "--tree", "planted/b1", "--floor", "1", "--body-floor",
                     "5", "--instantiations", os.path.join(inc, "planted/b1_inst.h")], 1,
                  ("is not read as expected (", "): the census cannot be trusted")),
-                ("a compiler whose AST dump crashes: a layout that differs still fails", [
-                    stubs["ast_crash"], "--include-root", inc, "--tree", "planted/b2", "--floor", "1", "--body-floor",
+                ("Apple clang's dumper crash: a layout that differs still fails", [
+                    stubs["ast_signal_apple"], "--include-root", inc, "--tree", "planted/b2", "--floor", "1",
+                    "--body-floor",
                     "1", "--instantiations", os.path.join(inc, "planted/b2_inst.h")], 1,
                  ("struct qb::b2::debug_only<int> -- " + OWN, "the census did not run either")),
                 ("a compare blind to the modes fails the control", [stubs["blind"], "--header", "planted/layout.h",
@@ -3909,7 +4008,7 @@ def main(argv: list[str]) -> int:
         flags = (read_flags_file(args.flags_file) if args.flags_file else []) + list(args.flags)
         per_arch = split_architectures(flags)
         say("%s: %s, %d flag(s), %d compiler(s) at once%s" % (
-            PROG, args.compiler, len(flags), args.jobs,
+            PROG, compiler_version(args.compiler), len(flags), args.jobs,
             (", %d architectures: one run each" % len(per_arch)) if len(per_arch) > 1 else ""))
         rc = 0
         for arch_flags in per_arch:
