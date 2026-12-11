@@ -1854,10 +1854,12 @@ policy.
   tags 3.0.13 and 3.5.9, by function: `OPENSSL_cleanup()` runs the handlers before `err_cleanup()`); once it ran -- at
   exit, or at an `OPENSSL_cleanup()` the application calls -- the messages are `"qb.ssl error <code>"`, also the text of
   a code OpenSSL has no reason for (it was `"qb.ssl error"`, the code untold). OpenSSL 4 removed `OPENSSL_atexit()` and
-  tears nothing down at exit: no handler, the messages unchanged. `X509_verify_cert_error_string()` takes no lock and
+  tears nothing down at exit: no handler, the messages unchanged -- and its reasons stay readable after an
+  `OPENSSL_cleanup()` the application calls (measured on 4.1.0): "qb.ssl" still answers OpenSSL's reason, no crash. `X509_verify_cert_error_string()` takes no lock and
   needs no guard. Witnessed in `qb-io-test-system-tls-message-static-exit` (a death test's child: a static destroyed
   after OpenSSL's exit handler reads both categories and a socket's record, exit 0; a message asked after an explicit
-  `OPENSSL_cleanup()`), on OpenSSL 3.5.9; on 4.1.0 the entry says by name that its precondition does not hold.
+  `OPENSSL_cleanup()`), on OpenSSL 3.5.9; on 4.1.0 the first says by name that its precondition does not hold, and the
+  second runs, asserting OpenSSL's own reason after the cleanup.
 
 - **A blocking TLS connect whose handshake meets a socket error kept for a step made again tells that error (Huly
   QB-1284, review X-SEAMS-L, d1).** `handCheck()` answers the io layer a would-block for an error it keeps for a step

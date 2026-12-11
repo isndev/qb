@@ -112,11 +112,12 @@ TEST(TlsMessageStaticExit, AStaticDestroyedAfterOpenSslsTeardownReadsTheMessages
 #endif
 }
 
-// An application that calls OPENSSL_cleanup() itself, before its exit: the handler runs there too, and a message asked
-// after it is qb's text with the code, no crash (OpenSSL 3; OpenSSL 4 registers no handler).
-TEST(TlsMessageStaticExit, AMessageAskedAfterAnExplicitOpenSslCleanupIsQbsOwn) {
-#ifdef QB_TLS_TEARDOWN_TOLD
+// An application that calls OPENSSL_cleanup() itself, before its exit: on OpenSSL 3 the handler runs there too, and a
+// message asked after it is qb's text with the code, no crash. OpenSSL 4 registers no handler and keeps its reasons
+// readable after its own cleanup (measured on 4.1.0, Huly QB-1284): "qb.ssl" still answers OpenSSL's reason, no crash.
+TEST(TlsMessageStaticExit, AMessageAskedAfterAnExplicitOpenSslCleanupIsReadWithoutACrash) {
     namespace t = tls_message_static_exit_test;
+#ifdef QB_TLS_TEARDOWN_TOLD
     EXPECT_EXIT(
         {
             t::record_a_failure();
@@ -126,6 +127,14 @@ TEST(TlsMessageStaticExit, AMessageAskedAfterAnExplicitOpenSslCleanupIsQbsOwn) {
         },
         ::testing::ExitedWithCode(0), ::testing::ContainsRegex("qb.ssl \"qb.ssl error 167772294\"(.|\n)*read, no crash"));
 #else
-    GTEST_SKIP() << "OpenSSL " << OPENSSL_VERSION_MAJOR << " has no OPENSSL_atexit(): no handler is told of an explicit OPENSSL_cleanup()";
+    EXPECT_EXIT(
+        {
+            t::record_a_failure();
+            OPENSSL_cleanup();
+            t::read_the_messages("after OPENSSL_cleanup()");
+            std::_Exit(0);
+        },
+        ::testing::ExitedWithCode(0),
+        ::testing::ContainsRegex("qb.ssl.stream \"stream truncated\"(.|\n)*qb.ssl \"certificate verify failed\"(.|\n)*read, no crash"));
 #endif
 }
