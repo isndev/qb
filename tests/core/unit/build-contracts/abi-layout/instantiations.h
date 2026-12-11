@@ -65,7 +65,10 @@ struct stream_stub : qb::AskEvent {
 };
 class actor_stub : public qb::Actor {};
 using callable_stub = void (*)();
-using scenario_stub = qb::io::async::task<void> (*)(qb::ScopedCoroContext);
+// A connect's completion, as tcp::connector states it: invocable with (Socket &&), or (Socket &&, std::error_code
+// const &) -- the shape the connector's own static_assert names (since the typed connect completion).
+using connect_completion_stub = void (*)(qb::io::tcp::socket &&);
+using scenario_stub           = qb::io::async::task<void> (*)(qb::ScopedCoroContext);
 struct crlf_stub {
     static constexpr char _EndBytes[] = "\r\n";
 };
@@ -215,7 +218,7 @@ inline constexpr std::size_t laid_out[] = {
     sizeof(qb::io::async::when_all_awaiter<qb::io::async::task<int>>),
     sizeof(qb::io::async::when_any_awaiter<qb::io::async::task<int>>),
     sizeof(qb::io::async::when_any_vector_awaiter<int>),
-    sizeof(qb::io::async::tcp::connector<qb::io::tcp::socket, callable_stub>),
+    sizeof(qb::io::async::tcp::connector<qb::io::tcp::socket, connect_completion_stub>),
     sizeof(qb::io::async::tcp::connect_awaiter<qb::io::tcp::socket>),
     sizeof(qb::io::async::tcp::connect_with_socket_awaiter<qb::io::tcp::socket>),
     sizeof(qb::io::async::tcp::starttls_connect_awaiter<qb::io::tcp::socket, qb::io::async::tcp::no_negotiation>),
