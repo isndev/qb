@@ -984,6 +984,10 @@ policy.
   keyed by a closure -- qbm-http's connector -- had no name a probe could spell; measured with qbm-http's headers,
   1126 records of `qb`/`nanolog`/`ska`/`uuids`, 88 enumerations, none differs (AppleClang 21, without the census; its
   census, under clang 22, lists the 55 of its 107 bodies holding storage that no record lays out yet).
+  The canary's identifiers cannot meet a tree's macro (review A4-G DETAIL 7): every identifier its declarations use is
+  saved, undefined and given back after it (`#pragma push_macro`, `#undef`, `pop_macro`) -- a tree's `#define member
+  m_` made the compiler read another canary and the run blamed the compiler -- and a record a tree defines in one of
+  the canary's namespaces is refused by its name and place, never dropped from the compare.
 
 - **`qb_add_build_contract()` (`cmake/qbBuildContract.cmake`): a compile-time refusal held by a ctest entry (Huly
   QB-1248).** The entry builds, on demand, a unit that must not compile, and passes when the build fails with one
