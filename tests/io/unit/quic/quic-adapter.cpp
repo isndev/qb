@@ -6959,6 +6959,49 @@ TEST(QuicAdapterServer, AServersBackendReplacedClearsItsSessions) {
     EXPECT_EQ(server.session_count(), 0u) << "the old backend's connection kept its session";
 }
 
+namespace quic_adapter_handover_test {
+
+/// An endpoint that keeps the connections it is told.
+class Recording : public qb::io::async::quic::endpoint {
+public:
+    using qb::io::async::quic::endpoint::endpoint;
+    std::vector<std::uint64_t> connected;
+
+protected:
+    void
+    dispatch(qb::io::async::quic::event::connected const &ev) override {
+        connected.push_back(ev.connection_id);
+    }
+};
+
+} // namespace quic_adapter_handover_test
+
+/**
+ * @test A backend handed over STARTED to a live server is served by the endpoint as it stands (Huly QB-1284)
+ * @brief `set_backend()`'s two shapes on a live endpoint: one handed over started -- its caller started it -- is served
+ *        as the endpoint stands, its state and socket kept: what it reports is told. (One handed over not started serves
+ *        nobody: QuicEndpointGeneration.ABackendReplacedOnALiveServerTellsNoCloseItsHookIsTheirEnd.)
+ */
+TEST(QuicAdapterServer, ABackendHandedOverStartedToALiveServerIsServedAsTheEndpointStands) {
+    FakeQuicBackend                      *raw = nullptr;
+    quic_adapter_handover_test::Recording server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    raw->queued_events.push_back({qb::io::quic::backend_event::kind::connected, 3, 0, 0, "", {}});
+    server.poll();
+    ASSERT_EQ(server.connected, (std::vector<std::uint64_t>{3}));
+    const auto       state   = server.current_state();
+    const auto       port    = server.local_endpoint().port();
+    FakeQuicBackend *started = nullptr;
+    auto             next    = make_fake(started);
+    next->start_server(qb::io::endpoint{"127.0.0.1", 0}, {"h3"}, {}); // started by the caller who hands it over
+    started->queued_events.push_back({qb::io::quic::backend_event::kind::connected, 7, 0, 0, "", {}});
+    server.set_backend(std::move(next));
+    EXPECT_EQ(server.current_state(), state) << "the endpoint no longer stands as it did";
+    EXPECT_EQ(server.local_endpoint().port(), port) << "its socket was let go";
+    server.poll();
+    EXPECT_EQ(server.connected, (std::vector<std::uint64_t>{3, 7})) << "the backend handed over started was not served";
+}
+
 /**
  * @test A server whose backend reported its listener's close listens again
  * @brief Huly QB-1283, review 13 (m4): listen()'s release of what the close left -- its socket still bound -- had no
