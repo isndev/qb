@@ -6185,6 +6185,9 @@ TEST_F(TlsCloseNotify, AWriteTheSocketRefusesAfterThePeersCloseNotifyIsToldTheSo
         std::cout << "[  WRITE   ] " << OPENSSL_VERSION_TEXT << ", " << (raw ? "SSL_write()" : "write()") << " after the peer's close_notify "
                   << "and reset: " << wrote << " after " << writes << " writes taken, SSL_get_error " << answer << ", the error "
                   << spelled(error) << ", " << recorded(client) << '\n';
+        ADD_FAILURE() << "PROBE (not for merge): " << OPENSSL_VERSION_TEXT << (raw ? ", SSL_write()" : ", write()") << " answered " << wrote
+                      << " after " << writes << " writes taken, SSL_get_error " << answer << ", the error " << spelled(error) << ", "
+                      << recorded(client);
         ASSERT_LT(writes, 2000) << "the socket never refused a write: the case reaches nothing";
         if (!raw) {
             EXPECT_EQ(wrote, -1);
