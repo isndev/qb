@@ -402,6 +402,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import traceback
 
 PROG = "check-abi-layout-modes"
 
@@ -906,8 +907,8 @@ def read_dump(run: ModeRun, census: "Census") -> None:
         read_ast(io.TextIOWrapper(raw, encoding="utf-8", errors="replace", newline=""), run.mode, census)
     size = os.path.getsize(run.ast)
     os.remove(run.ast)
+    census.dumps_removed += not os.path.exists(run.ast)  # counted from the disk, once gone: the run prints it
     run.ast = None
-    census.dumps_removed += 1  # counted once removed: the run prints it
     census.largest_dump = max(census.largest_dump, size)
 
 
@@ -1564,10 +1565,6 @@ def read_ast(lines, mode: str, census: Census) -> None:
                     elif t.group(3) is not None:
                         loc = (cur_file, cur_line, int(t.group(3)))
                     pos = t.end()
-                    if rest.startswith(" <Spelling=", pos):
-                        end = _balanced(rest, pos + 1)
-                        track(rest, pos + 11, end)
-                        pos = end + 1
         pop_to(depth)
         parent = stack[-1] if stack else None
         enc_qual, enc_spell = (parent.qual, parent.spell) if parent else root
@@ -3231,7 +3228,8 @@ READ_CASES = (
 
 # The stand-in compilers of the self-test, one case each (POSIX shell scripts).
 STAND_INS = ("refuses", "silent", "deaf", "blind", "blind_opt", "ast_crash", "ast_flags", "ast_novel", "ast_segv_apple",
-             "ast_signal_apple", "ast_crash_llvm", "ast_full", "ast_noroom_apple", "ast_noroom_llvm", "ast_unwritten")
+             "ast_signal_apple", "ast_crash_llvm", "ast_full", "ast_noroom_apple", "ast_noroom_llvm", "ast_unwritten",
+             "ast_layout")
 # What a compiler prints, measured: Apple clang 21's two lines when its dumper crashed on qbm-http's unit; the first
 # line of `--version` of Apple clang 21 and of clang 22; what clang 22 prints, and Apple clang 21, when its output
 # cannot be written (`ulimit -f`, run by hand on both: clang 22 its bug-report banner and a stack dump first).
@@ -3378,6 +3376,10 @@ def self_test(compiler: str, flags_file: str | None, jobs: int, shard: tuple[int
                                # The real compiler, its AST printed with words no clang prints today: before and
                                # after a namespace's name (read from the source: harmless), and between a record's
                                # class key and its name (read from the dump: misread). What the next compiler may print.
+                               # The real compiler, a record's layout printed after its AST dump: inside it.
+                               ("ast_layout", "ast=\nfor a do\n    [ \"$a\" = -ast-dump ] && ast=1\ndone\n"
+                                              "%s \"$@\"\nrc=$?\n[ -n \"$ast\" ] && "
+                                              "echo '*** Dumping AST Record Layout'\nexit $rc\n" % shlex.quote(compiler)),
                                ("ast_novel", "ast=\nfor a do\n    [ \"$a\" = -ast-dump ] && ast=1\ndone\n"
                                              "[ -z \"$ast\" ] && exec %s \"$@\"\nout=$(mktemp) || exit 1\n"
                                              "%s \"$@\" > \"$out\"\nrc=$?\n"
@@ -3745,10 +3747,21 @@ def self_test(compiler: str, flags_file: str | None, jobs: int, shard: tuple[int
             ("more shards than cases: a shard would run nothing, and each fails", [
                 compiler, "--self-test", "--shard", "1/1000"], 1,
              ("self-test: FAIL -- 1000 shards for ", "a shard would run no case")),
+        ] + [
+            ("--shard %s is a usage error" % bad, [compiler, "--self-test", "--shard", bad], 2,
+             "--shard I/N goes with --self-test, 1 <= I <= N: %r" % bad) for bad in ("0/6", "7/6", "x")
+        ] + [
+            ("a malformed --shard-plant is a usage error", [
+                compiler, "--self-test", "--shard", "1/6", "--shard-plant", "drop:x"], 2,
+             "--shard-plant goes with --shard: drop:K, twice:K or join:K"),
         ]
         if flags_file:  # qb's headers: the flags file's include directories and standard
             cases.append(("qb's own templates keyed by types a function declares hold enumerations a probe names", [
                 compiler, "--header", "planted/qb_keyed_local.h", "--floor", "1"], 0, "OK -- "))
+            # the one case a shard holds alone, dropped from the deal: that shard runs nothing, and every shard fails
+            cases.append(("a shard left with no case fails each shard, before any case runs", [
+                compiler, "--self-test", "--shard", "1/6", "--shard-plant",
+                "drop:%d" % (len(READ_CASES) + len(cases) - 1)], 1, ("runs no case",)))
             cases.append(("a deal that gives the case compiling qb's headers a shard with another fails each shard", [
                 compiler, "--self-test", "--shard", "1/4", "--shard-plant", "join:5"], 1,
                 ("compiles qb's own headers and shares shard 4/4 with 1 other case(s): such a case takes a shard "
@@ -3832,7 +3845,11 @@ def self_test(compiler: str, flags_file: str | None, jobs: int, shard: tuple[int
                     "--body-floor",
                     "1", "--instantiations", os.path.join(inc, "planted/b2_inst.h")], 1,
                  ("struct qb::b2::debug_only<int> -- " + OWN, "the census did not run either")),
-                ("a compare blind to the modes fails the control", [stubs["blind"], "--header", "planted/layout.h",
+                ("a layout printed inside the AST dump fails the run: the census cannot read it", [
+                stubs["ast_layout"], "--include-root", inc, "--tree", "planted/b1", "--floor", "1", "--body-floor", "1",
+                "--instantiations", os.path.join(inc, "planted/b1_inst.h")], 1,
+             "the compiler printed a record's layout inside its AST dump: the census cannot read it"),
+            ("a compare blind to the modes fails the control", [stubs["blind"], "--header", "planted/layout.h",
                                                                      "--floor", "1"], 1,
                  "the positive control did not come out exactly"),
                 ("a compare blind to the optimization level fails the control", [
@@ -3904,6 +3921,9 @@ def self_test(compiler: str, flags_file: str | None, jobs: int, shard: tuple[int
                     rc = main(["--compiler", cxx, *common, *rest, *extra, *own])  # a case's own --jobs wins
                 except SystemExit as exc:  # a usage error: argparse says it and exits 2
                     rc = exc.code if isinstance(exc.code, int) else 1
+                except Exception:  # the run raised: this case is wrong, by its name, and the others still run
+                    print(traceback.format_exc().rstrip())
+                    rc = -1
             seconds = time.monotonic() - start
             text = out.getvalue()
             needles = want_text if isinstance(want_text, tuple) else (want_text,)  # every one, in any order

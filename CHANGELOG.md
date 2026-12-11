@@ -991,6 +991,11 @@ policy.
   "Instantiated whole" reaches a polymorphic member class of a specialization keyed by a stub (review A4-G DETAIL 6):
   it counts as instantiated whole when its methods say `explicit_instantiation_definition`, the one place clang
   prints a member class's explicit instantiation.
+  The scope fixture plants clang-cl's kind (compiler id Clang, the Microsoft frontend variant) on every host, its C
+  unit given `-Zs --`; the self-test holds a layout printed inside the AST dump, the shard's usage errors and a shard
+  left with no case, and a case whose run raises is that case's failure, by its name, the others still run; the
+  DEBUG check's locks refused fail it, naming the lock; the count of AST dumps removed is read from the disk; the
+  reader's `<Spelling=` arm goes, no clang here printing it after a declaration's place (review A4-G DETAIL 9).
 
 - **`qb_add_build_contract()` (`cmake/qbBuildContract.cmake`): a compile-time refusal held by a ctest entry (Huly
   QB-1248).** The entry builds, on demand, a unit that must not compile, and passes when the build fails with one

@@ -4,6 +4,9 @@ set_source_files_properties(lang_c.cpp PROPERTIES LANGUAGE C) # a C unit whateve
 if(PLANT STREQUAL "msvc")
     set(CMAKE_C_COMPILER_ID MSVC) # this directory's C compiler, of the Microsoft kind
     set(CMAKE_C_COMPILER_FRONTEND_VARIANT MSVC)
+elseif(PLANT STREQUAL "clang-cl")
+    set(CMAKE_C_COMPILER_ID Clang) # clang-cl: Clang's id, the Microsoft frontend variant
+    set(CMAKE_C_COMPILER_FRONTEND_VARIANT MSVC)
 elseif(PLANT STREQUAL "gnu")
     set(CMAKE_C_COMPILER_ID GNU) # of the GNU kind: the other kind than cl's, where the C++ compiler is cl
     set(CMAKE_C_COMPILER_FRONTEND_VARIANT GNU)
