@@ -1817,9 +1817,9 @@ protected:
 public:
     /// How many bidirectional streams this side may still open on the connection -- the limit its peer set, cumulative
     /// and raised by MAX_STREAMS as streams end (RFC 9000 section 4.6; `event::stream_limit_raised`), less the streams
-    /// this side opened --: an `open_bidirectional_stream()` past it throws. 0 when the connection is not up -- before a
-    /// start, after its transport failed, closing or draining. No value: the backend does not tell its credit (qb's
-    /// native one tells; Huly QB-1284). Id zero names a client's connection or a server's sole connected peer.
+    /// this side opened --: an open past it throws. 0 when that is spent AND when the connection is not up (no start,
+    /// transport failed, closing, draining; at `connected` too, the peer's close read with the handshake): one value for
+    /// both; 1 and more: a live connection. No value: no credit told (QB-1284). Id 0: a client's, or a server's sole peer.
     [[nodiscard]] std::optional<std::uint64_t>
     bidirectional_streams_left(std::uint64_t connection_id = 0) const noexcept {
         return streams_left(connection_id, qb::io::quic::stream_direction::bidirectional);

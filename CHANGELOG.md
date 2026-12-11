@@ -40,23 +40,25 @@ policy.
   `endpoint::bidirectional_streams_left(connection_id = 0)` and `unidirectional_streams_left(connection_id = 0)` read
   ngtcp2's count, `[[nodiscard]]` and `noexcept`, a `std::optional<std::uint64_t>`: 0 for a connection that is not up
   (before a start, after its transport failed, closing, draining, an id naming none) and before the peer's transport
-  parameters arrive; no value when the backend does not tell its credit -- 0 would read as "none left", and a caller that
-  waits for a raise at 0 waited for ever over such a backend; `event::stream_limit_raised { connection_id; direction; limit; }` tells
-  each raise with the new cumulative limit through every facade -- `on(event::stream_limit_raised)` -- queued with the
-  other events, never from inside ngtcp2's `extend_max_local_streams_bidi` / `_uni` callbacks. One rule, measured with
-  ngtcp2 1.26.0: ngtcp2 calls them for the limit the peer's transport parameters set, at the handshake, and that is
-  told, once, right after `connected`, on both sides; then once per MAX_STREAMS that raises the limit (ngtcp2 calls only
-  for a strict raise); nothing is told while no stream ends. `open_bidirectional_stream()` past the limit is unchanged
-  -- `std::runtime_error` "ngtcp2 stream open failed with -206", nothing opened, the connection intact -- and its
-  documentation says to read the credit first. The backend gains a non-pure `local_streams_left(connection_id,
-  direction)` (default: no value -- such a backend tells no raise either) and `backend_event::kind::stream_limit_raised`:
-  a custom backend rebuilds for the extended vtable. Witnessed in `qb-io-test-system-quic-endpoint-loop` --
-  `QuicStreamLimit.TheCreditReadsWhatIsLeftAndARaiseIsToldWithTheNewLimit` (a server allowing 2: the credit reads 2, 1,
-  0, the third open throws and the connection stays, nothing told while no stream ends, a stream ended at both ends
-  raises the limit to 3, told once, and the credit reads 1; the unidirectional twin) and
-  `AConnectionThatIsNotUpReadsNoCredit` -- and in `qb-io-test-unit-quic-adapter` (the raise through the endpoint and the
-  three facades; the credit asked of the backend only while the transport is up; a backend that keeps the default read
-  as no value, not 0: `ABackendThatKeepsTheDefaultTellsNoCreditNotZero`).
+  parameters arrive; no value when the backend does not tell its credit -- 0 would read as "none left", and a caller
+  that waits for a raise at 0 waited for ever over such a backend; and 0 answers two questions -- spent, or not up (at
+  `connected` too, when the peer's close came in the read that ended the handshake) --, which the value cannot tell
+  apart, where 1 and more always come from a live connection; `event::stream_limit_raised { connection_id; direction;
+  limit; }` tells each raise with the new cumulative limit through every facade -- `on(event::stream_limit_raised)` --
+  queued with the other events, never from inside ngtcp2's `extend_max_local_streams_bidi` / `_uni` callbacks. One
+  rule, measured with ngtcp2 1.26.0: ngtcp2 calls them for the limit the peer's transport parameters set, at the
+  handshake, and that is told, once, right after `connected`, on both sides; then once per MAX_STREAMS that raises the
+  limit (ngtcp2 calls only for a strict raise); nothing is told while no stream ends. `open_bidirectional_stream()`
+  past the limit is unchanged -- `std::runtime_error` "ngtcp2 stream open failed with -206", nothing opened, the
+  connection intact -- and its documentation says to read the credit first. The backend gains a non-pure
+  `local_streams_left(connection_id, direction)` (default: no value -- such a backend tells no raise either) and
+  `backend_event::kind::stream_limit_raised`: a custom backend rebuilds for the extended vtable. Witnessed in
+  `qb-io-test-system-quic-endpoint-loop` -- `QuicStreamLimit.TheCreditReadsWhatIsLeftAndARaiseIsToldWithTheNewLimit`
+  (a server allowing 2: the credit reads 2, 1, 0, the third open throws and the connection stays, nothing told while
+  no stream ends, a stream ended at both ends raises the limit to 3, told once, and the credit reads 1; the
+  unidirectional twin) and `AConnectionThatIsNotUpReadsNoCredit` -- and in `qb-io-test-unit-quic-adapter` (the raise
+  through the endpoint and the three facades; the credit asked of the backend only while the transport is up; a
+  backend that keeps the default read as no value, not 0: `ABackendThatKeepsTheDefaultTellsNoCreditNotZero`).
 
 - **`timer_awaiter::wake()`: the owner of a `sleep()` ends it before its time (Huly QB-1283).** The awaiter that
   `qb::io::async::sleep()` returns can be kept by what awaits it -- a local of the coroutine, a member of an awaiter of
