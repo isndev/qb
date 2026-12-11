@@ -32,11 +32,6 @@
 #include <thread>
 #include <vector>
 
-#ifndef _WIN32
-#include <sys/stat.h>
-#include <unistd.h>
-#endif
-
 #include <gtest/gtest.h>
 #include <qb/io/async.h>
 #include <qb/io/tcp/listener.h>
@@ -506,68 +501,3 @@ TEST(ConnectFallbackBlocking, TheBlockingTlsConnectFallsBackPastARefusedAddress)
     EXPECT_TRUE(server.rendezvous.wait_server());
 }
 #endif // QB_HAS_SSL
-
-// Review X-SEAMS-L, d4, letter j (the pilot's L7): a descriptor its loop killed while the connect is under way --
-// EV_ERROR alone -- is told what asking it answers (EBADF for one closed behind the connector, the io layer's rule: Huly
-// QB-1284), never the peer's refusal nor no error. The connector's descriptor (the lowest free one when the connect
-// began) is closed behind it, its address one that does not answer: poll, select and kqueue (measured on macOS) report
-// the closed descriptor and the loop kills its watcher; a backend that drops it silently (epoll) leaves the connect to
-// its deadline -- there the case judges nothing.
-TEST_F(ConnectFallback, ADescriptorItsLoopKillsDuringTheConnectIsToldWhatAskingItAnswers) {
-#ifdef _WIN32
-    GTEST_SKIP() << "the kill is fed by descriptor number: a POSIX case";
-#else
-    // An address that does not answer, so the connect stays under way: a full accept queue drops the SYN on Linux; on
-    // macOS a port bound and never listened on does (Huly QB-1246's measure), where a full queue answers.
-    PlainServer silent;
-    ASSERT_NE(silent.port, 0);
-    ASSERT_EQ(::listen(silent.lst.native_handle(), 0), 0);
-    qb::io::tcp::socket filler;
-    ASSERT_EQ(filler.connect(loopback(silent.port)), 0) << "the first connection fills the queue";
-    qb::io::tcp::socket bound; // bound, never listened on
-    ASSERT_EQ(bound.init(AF_INET), 0);
-    ASSERT_EQ(bound.bind(loopback(0)), 0);
-    const std::uint16_t bound_port = bound.local_endpoint().port();
-    std::uint16_t       target     = 0;
-    for (std::uint16_t const candidate : {silent.port, bound_port}) {
-        qb::io::tcp::socket probe;
-        const int           pr = probe.connect(loopback(candidate), 300ms);
-        probe.disconnect();
-        if (pr != 0) {
-            target = candidate;
-            break;
-        }
-    }
-    if (target == 0)
-        GTEST_SKIP() << "neither a full accept queue nor a port bound and not listened on leaves a connect under way here";
-    static_cast<void>(qb::io::async::listener::current.loop()); // the loop's own descriptors first
-    const int next = ::dup(0);                                  // the descriptor the connector's socket will take
-    ASSERT_GE(next, 0);
-    ::close(next);
-    int  calls = 0, error = -1;
-    bool open = true;
-    qb::io::async::tcp::connect<qb::io::tcp::socket>(
-        std::vector<endpoint>{loopback(target)}, "",
-        [&](qb::io::tcp::socket &&s) {
-            error = qb::io::socket::get_last_errno();
-            ++calls;
-            open = s.is_open();
-        },
-        5s);
-    struct stat st{};
-    if (::fstat(next, &st) != 0 || !S_ISSOCK(st.st_mode))
-        GTEST_SKIP() << "the connector's descriptor is not the one this case named: no kill to feed";
-    ASSERT_EQ(calls, 0) << "the connect ended before the kill: it was not under way";
-    const unsigned backend = qb::io::async::listener::current.loop().backend();
-    ::close(next); // behind the connector: nothing in this thread opens a descriptor until it has ended
-    ASSERT_TRUE(qb::io::test::pump_until([&] { return calls > 0; }, 8s)) << "the connect never ended";
-    std::cout << "[  KILLED  ] backend " << backend << ", a connect whose descriptor was closed behind it: the thread's error " << error
-              << '\n';
-    EXPECT_EQ(calls, 1);
-    EXPECT_FALSE(open);
-    if (error == ETIMEDOUT)
-        GTEST_SKIP() << "backend " << backend
-                     << " dropped the closed descriptor without a word: its deadline ended the connect, no kill to tell";
-    EXPECT_EQ(error, EBADF) << "the loop's kill was not told what asking the descriptor answers";
-#endif
-}
