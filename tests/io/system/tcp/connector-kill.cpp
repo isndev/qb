@@ -399,7 +399,8 @@ TEST_F(ConnectorKill, AnOrdinaryCompletionAndEvUndefAreNoKill) {
 
 // The loop's own kill, in a build without its assertions: a descriptor closed behind the loop while the connect is
 // under way -- the backend reports it, `fd_kill()` stops the watcher and feeds the three bits. The planted kill above
-// is that act; here the loop makes it. The error is what asking a closed descriptor answers, EBADF.
+// is that act; here the loop makes it. The error is what asking a closed descriptor answers, EBADF. Run: kqueue, poll
+// and select on macOS, epoll on CI's Linux rows -- each told it; a backend that tells nothing skips by name.
 TEST_F(ConnectorKill, TheLoopsOwnKillOfAClosedDescriptorIsAFailure) {
 #ifndef NDEBUG
     GTEST_SKIP() << "a build with the loop's assertions stops at a descriptor closed behind it: the loop's own kill runs "
@@ -418,7 +419,7 @@ TEST_F(ConnectorKill, TheLoopsOwnKillOfAClosedDescriptorIsAFailure) {
     ::close(fd); // behind the connector and its loop
     op.reset();
     if (!qb::io::test::pump_until([&] { return o->calls > 0; }, 2s))
-        GTEST_SKIP() << "this backend dropped the closed descriptor without a word (epoll forgets it): no kill to tell";
+        GTEST_SKIP() << "this backend told nothing of the descriptor closed behind it within 2 s: no kill to tell";
     EXPECT_FALSE(qb::io::test::pump_until([&] { return o->calls > 1; }, 50ms));
     EXPECT_EQ(o->calls, 1);
     EXPECT_FALSE(o->open);
