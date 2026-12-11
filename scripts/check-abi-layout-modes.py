@@ -111,9 +111,12 @@ A template's body has no layout until a record made from it is laid out, and a p
 namespace scope: a `sizeof` of a specialization, of one whose arguments select a partial specialization, an explicit
 instantiation of a member class or of a member template's specialization (`template struct qb::batcher<int>::state;`,
 private ones too) -- qb's is `tests/core/unit/build-contracts/abi-layout/instantiations.h`; it needs the census (a
-usage error without it). `--body-floor N` turns the CENSUS on, and it is the compiler's: the first compile of every mode dumps, after the layouts, clang's AST of the
-declarations whose qualified name holds the first `--namespace` (`-Xclang -ast-dump -Xclang -ast-dump-filter=qb`), and
-the census reads in it every BODY of the tree's headers -- the headers the TU includes from `--include-root` -- that
+usage error without it). `--body-floor N` turns the CENSUS on, and it is the compiler's: the first compile of every
+mode dumps, after the layouts, clang's AST -- in six modes of the declarations whose qualified name holds the first
+`--namespace` (`-Xclang -ast-dump -Xclang -ast-dump-filter=qb`), in the release mode (WHOLE_MODE) of the WHOLE unit --,
+and the census reads in them every BODY of the tree's headers, whatever its namespace (qb's type_traits.h's public
+macros write fifteen class templates in the global namespace: read in the whole dump, of the release mode alone) -- the
+headers the TU includes from `--include-root`, less what `--exclude` takes out -- that
 becomes a record only by instantiation: a class template's definition, a partial specialization, a member template, a
 member class of one of these at any depth, defined in its class or out of it (`template <class T> struct outer<T>::inner
 {...};`, its `parent 0x..` a body), and a LOCAL CLASS of a templated function -- a function template's, a member
@@ -137,7 +140,8 @@ counted; so is an explicit specialization, a class laid out as any. A body that 
 made from is listed, with that reason, in `--not-laid-out` (one a line, `<header>:<line> <qualified name> -- <reason>`):
 the census holds each entry to the tree -- one that names no body holding storage, or one laid out, fails the run. The
 bodies laid out in every mode they are defined in are held to `--body-floor`: a census that reads nothing fails. The
-same AST says which specializations the instantiation header's stubs key -- a record it declares, named in a template
+same AST says which specializations the instantiation header's stubs key -- a record it declares, in whatever
+namespace (the whole dump holds them all; review A4-G MINOR 3: the filter's name decided it), named in a template
 argument, by its qualified name -- and which of them have a virtual function: each must be instantiated whole in the
 header (`template class ...;`). A name is read past what clang prints around it: clang 23 prints a namespace the TU
 names `referenced` before its name and every declaration's linkage after it; read as a name, the first made every
@@ -162,8 +166,17 @@ said as the instantiation header's failure. A compiler whose AST dumper crashes 
 `tcp::connector`; clang 22 and 23 do not) cannot run the census: the layouts are compiled again without the dump and
 compared as ever -- a difference fails the run, exit 1 -- and a clean compare ends SKIPPED, exit 77, naming the
 compiler and its version, what it said, the last nodes it printed, and what runs the census (LLVM clang 22 or later):
-never a pass without a census, never the headers' failure. The dump costs a tenth of a compile's time and its reading
-about a second a mode on qb's tree (the run prints its lines).
+never a pass without a census, never the headers' failure. Its cost, measured on qb's unit before it was written (the
+three compilers here, the release mode): a filtered dump is 53 MB, the whole one about 400 MB (531 MB on qbm-http's
+unit), the whole one adding 1.2 to 1.6 s to that mode's compile and about 6 s of reading. Each dump is read as a stream
+in the run's own thread as its compile ends, the other modes compiling meanwhile, and removed once read: at most
+`--jobs` dumps are on the disk at once -- the temporary directory holds about 720 MB at peak for qb's entry with seven
+compiles at once, 1.2 GB for qbm-http's. The reader's memory stays near 50 MB. The run prints the AST's lines.
+Two readings of one mode agree: a body of the first namespace is read the same from a `Dumping` block (its root given
+the scope its name holds) and from the whole unit (nested under its namespaces), keyed by its place and qualified name,
+a declaration a filtered dump prints twice read twice into the same body -- measured on qb's unit (the release mode's
+261 bodies of `qb`, the three compilers, identical) and held by the self-test, one tree read with the release mode
+whole and then with the plain mode whole, every body of the first namespace the same, mode by mode.
 
 The flags are the caller's -- a target's include directories, definitions and options -- and each mode's
 own `-D`/`-U` of the three macros and its `-O` come after them: the `-DNDEBUG` of CMake's Release flags is undone
@@ -217,9 +230,9 @@ WHAT IT DOES NOT SEE
     function added under a conditional to a class that has no other one adds the vtable pointer, a layout,
     and is seen; one added to a class that already has a vtable moves no byte of the record and is not:
     `check-abi-macro-split.py`'s rule 5 is that guard for qb's own headers, and none for the vendored ones;
-  * a body of the tree whose qualified name does not hold the first `--namespace` -- the dump's filter: measured on
-    qb's tree with the whole dump (381 MB), one, a partial specialization of `std::tuple_element` for
-    `qb::io::async::when_any_result`, which declares no storage --; a CLOSURE of templated code: counted, the run prints
+  * a body outside the first `--namespace` that only another mode's preprocessor arm defines: the whole dump is one
+    mode's (qb's tree has none -- the bodies outside `qb` of the release and the plain modes' whole dumps are the same
+    sixteen, counted by hand); a CLOSURE of templated code: counted, the run prints
     how many (`closure(s) in the tree's templated code`), never a body -- its type has no name an instantiation header
     can spell and only an instantiation of its function makes it (one the TU makes is a record compared as any): what
     that leaves unguarded is a capture whose type a constant derived from the build-mode macros selects, in a function
@@ -834,41 +847,60 @@ def show_finding(key: str, finding: Finding) -> list[str]:
 # Compiling
 
 class ModeRun:
-    def __init__(self, mode: str, rc: int, stdout: str, stderr: str, seconds: float, ast: str | None = None) -> None:
+    def __init__(self, mode: str, rc: int, stdout: str, stderr: str, seconds: float, ast: str | None = None,
+                 ast_offset: int = 0) -> None:
         self.mode, self.rc, self.stdout, self.stderr, self.seconds = mode, rc, stdout, stderr, seconds
-        self.ast = ast  # the file that holds the mode's AST dump, its layouts' lines taken out
+        self.ast = ast  # the file that holds the mode's output, its AST dump from `ast_offset` on (after the layouts)
+        self.ast_offset = ast_offset
 
 
-def ast_options(namespace: str) -> tuple[str, ...]:
-    """The AST dump of the declarations whose qualified name holds `namespace`, after the layouts, in the same compile;
-    no colour whatever the caller's flags ask (a dump in colour reads as no place at all)."""
-    return ("-fno-color-diagnostics", "-Xclang", "-ast-dump", "-Xclang", "-ast-dump-filter=" + namespace)
+# The mode whose AST is dumped WHOLE (unfiltered): the census reads in it the tree's bodies and the instantiation
+# header's stubs whatever their namespace -- the six other modes' dumps hold the first `--namespace`'s declarations.
+WHOLE_MODE = "release"
 
 
-def _split_ast(path: str) -> str:
-    """The layouts of a mode's output; its AST dump, which follows them, left alone in the file."""
-    layouts: list[str] = []
-    with open(path, encoding="utf-8", errors="replace") as f:
+def ast_options(namespace: str, whole: bool = False) -> tuple[str, ...]:
+    """The AST dump, after the layouts, in the same compile: of the declarations whose qualified name holds `namespace`,
+    or of the whole TU; no colour whatever the caller's flags ask (a dump in colour reads as no place at all)."""
+    return ("-fno-color-diagnostics", "-Xclang", "-ast-dump") + (
+        () if whole else ("-Xclang", "-ast-dump-filter=" + namespace))
+
+
+AST_FIRST = (b"Dumping ", b"TranslationUnitDecl")  # the first line of a filtered dump, of a whole one
+
+
+def _split_ast(path: str) -> tuple[str, int]:
+    """The layouts of a mode's output, and the offset of its AST dump, which follows them: the file is read up to there,
+    never copied (a whole dump is 400 MB on qb's tree)."""
+    layouts: list[bytes] = []
+    offset = 0
+    with open(path, "rb") as f:
         for line in f:
-            if line.startswith("Dumping "):
+            if line.startswith(AST_FIRST):
                 break
             layouts.append(line)
-        else:
-            line = None
-        rest = ([line] if line is not None else []) + f.readlines()
-    for line in rest:
-        if line.startswith(DUMP_MARK):
-            raise Failure("the compiler printed a record's layout inside its AST dump: the census cannot read it")
-    with open(path, "w", encoding="utf-8") as f:
-        f.writelines(rest)
-    return "".join(layouts)
+            offset += len(line)
+    return b"".join(layouts).decode("utf-8", errors="replace"), offset
+
+
+def read_dump(run: ModeRun, census: "Census") -> None:
+    """Read a mode's AST dump into the census as a stream, then remove it: the dumps of a run are written at once and
+    one is whole, so each leaves the temporary directory as soon as it is read."""
+    with open(run.ast, "rb") as raw:
+        raw.seek(run.ast_offset)
+        read_ast(io.TextIOWrapper(raw, encoding="utf-8", errors="replace", newline=""), run.mode, census)
+    size = os.path.getsize(run.ast)
+    os.remove(run.ast)
+    run.ast = None
+    census.dumps_removed += 1  # counted once removed: the run prints it
+    census.largest_dump = max(census.largest_dump, size)
 
 
 def run_mode(compiler: str, flags: list[str], mode: str, tu: str, extra: tuple[str, ...] = (),
-             ast_dir: str | None = None, ast_namespace: str = "") -> ModeRun:
+             ast_dir: str | None = None, ast_namespace: str = "", whole_mode: str | None = WHOLE_MODE) -> ModeRun:
     cmd = [compiler, *flags, *mode_flags(mode), *extra, *DUMP_OPTIONS]
     if ast_dir:
-        cmd[-3:-3] = ast_options(ast_namespace)
+        cmd[-3:-3] = ast_options(ast_namespace, mode == whole_mode)
     start = time.monotonic()
     try:
         if ast_dir:
@@ -876,7 +908,8 @@ def run_mode(compiler: str, flags: list[str], mode: str, tu: str, extra: tuple[s
             with open(path, "w", encoding="utf-8") as out:
                 proc = subprocess.run(cmd, input=tu, stdout=out, stderr=subprocess.PIPE, text=True,
                                       encoding="utf-8", errors="replace", timeout=900)
-            return ModeRun(mode, proc.returncode, _split_ast(path), proc.stderr, time.monotonic() - start, path)
+            layouts, offset = _split_ast(path)
+            return ModeRun(mode, proc.returncode, layouts, proc.stderr, time.monotonic() - start, path, offset)
         proc = subprocess.run(cmd, input=tu, capture_output=True, text=True, encoding="utf-8", errors="replace",
                               timeout=900)
     except FileNotFoundError as exc:
@@ -1038,7 +1071,8 @@ def _names(probe: Probe, key: str) -> bool:
 
 
 def lay_out(compiler: str, flags: list[str], tu: str, jobs: int, what: str, census: Census | None = None,
-            ast_namespace: str = "", alone: str | None = None, attempts: int = PROBE_ATTEMPTS) -> Layout:
+            ast_namespace: str = "", alone: str | None = None, attempts: int = PROBE_ATTEMPTS,
+            whole_mode: str | None = WHOLE_MODE) -> Layout:
     """Compile `tu` in every mode, then again with a probe for every member of a record of every mode that may be an
     enumeration; a probe that does not compile is dropped, and the second compile runs again. With a census, the
     first compile dumps the AST of the declarations of `ast_namespace` too, read into it. `alone`: the TU less its
@@ -1048,7 +1082,19 @@ def lay_out(compiler: str, flags: list[str], tu: str, jobs: int, what: str, cens
         first_runs = run_modes(compiler, flags, tu, jobs)
     else:
         with tempfile.TemporaryDirectory(prefix="abi-layout-ast-") as ast_dir:
-            first_runs = run_modes(compiler, flags, tu, jobs, (), ast_dir, ast_namespace)
+            # Each mode's dump is read in this thread as its compile ends, the others compiling meanwhile, and removed:
+            # at most `jobs` dumps are on the disk at once, and none once read (a mode that failed keeps its own for
+            # what is said of it). A dump read before another mode crashed is read for nothing: no census then.
+            first_runs = {}
+            with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, jobs)) as pool:
+                futures = [pool.submit(run_mode, compiler, flags, mode, tu, (), ast_dir, ast_namespace, whole_mode)
+                           for mode in MODE_NAMES]
+                for future in concurrent.futures.as_completed(futures):
+                    r = future.result()
+                    first_runs[r.mode] = r
+                    if r.rc == 0 and r.ast:
+                        read_dump(r, census)
+            first_runs = {mode: first_runs[mode] for mode in MODE_NAMES}
             # A compiler whose AST dumper crashes where its layout dump alone compiles: the census cannot be read with
             # it. The layouts are compiled again without the dump and compared as ever; the census is said not run,
             # with the node the dumper was printing -- never taken for the headers' failure, nor for a clean census.
@@ -1072,11 +1118,7 @@ def lay_out(compiler: str, flags: list[str], tu: str, jobs: int, what: str, cens
                     raise Failure("the %s mode compiles the headers alone and not the instantiation header after them "
                                   "(exit status %d): the instantiation header's failure:\n%s"
                                   % (failed[0], r.rc, "\n".join("    " + line for line in first_errors(r.stderr))))
-            for mode in MODE_NAMES:
-                r = first_runs[mode]
-                if census_crash is None and r.rc == 0 and r.ast:
-                    with open(r.ast, encoding="utf-8", errors="replace") as f:
-                        read_ast(f, mode, census)
+
     first = parse_modes(first_runs, what)
     for recs in first.values():  # the census's canary: read, never compared
         for key in [k for k in recs if canary_record(k)]:
@@ -1159,6 +1201,8 @@ AST_NODE_RE = re.compile(r"([| `-]*)([A-Za-z_]\w*)(.*)")
 AST_POINTERS_RE = re.compile(r"(?: (?:(?:prev|parent) )?0x[0-9a-fA-F]+)*")
 # A node's own address, its semantic parent's (a definition out of its scope), its prior declaration's.
 AST_ADDR_RE = re.compile(r"(?:(prev|parent) )?(0x[0-9a-fA-F]+)")
+AST_ADDRESSED = frozenset(("CXXRecordDecl", "ClassTemplatePartialSpecializationDecl", "ClassTemplateSpecializationDecl",
+                           "ClassTemplateDecl", "NamespaceDecl"))
 # A place as clang prints it, each relative to the last one it printed: `<file>:L:C` when the file changed, `line:L:C`
 # when the line did, `col:C` otherwise; `<invalid sloc>` for none. A file may be `<scratch space>` or `<built-in>`.
 AST_LOC_RE = re.compile(r"line:(\d+):(\d+)|col:(\d+)|<invalid sloc>|(<[^<>]*>|[^\s<>,=][^<>,=]*?):(\d+):(\d+)")
@@ -1270,6 +1314,8 @@ class Census:
         self.explicit_specializations: set[tuple] = set()
         self.closures: set[tuple[str, int, int]] = set()  # the closures of the tree's templated code (a limit)
         self.lines = 0
+        self.dumps_removed = 0  # the AST dumps read and removed once read
+        self.largest_dump = 0  # bytes
         self._rel: dict[str, str | None] = {}
         self._stub: dict[str, bool] = {}
         self._source: dict[str, list[str] | None] = {}
@@ -1440,15 +1486,21 @@ def read_ast(lines, mode: str, census: Census) -> None:
             continue
         m = AST_NODE_RE.match(raw)
         if not m:
+            if raw.startswith(DUMP_MARK):
+                raise Failure("the compiler printed a record's layout inside its AST dump: the census cannot read it")
             continue
         prefix, kind, rest = m.groups()
         depth = len(prefix) // 2
-        ptrs = AST_POINTERS_RE.match(rest)
-        pos = ptrs.end()
-        addrs = AST_ADDR_RE.findall(rest, 0, pos)
-        addr = next((a for k, a in addrs if not k), None)
-        semantic = next((a for k, a in addrs if k == "parent"), None)
-        prior = next((a for k, a in addrs if k == "prev"), None)
+        pos = AST_POINTERS_RE.match(rest).end()
+        addr = semantic = prior = None
+        if kind in AST_ADDRESSED:  # a scope's node: its own address, its semantic parent's, its prior declaration's
+            for k, a in AST_ADDR_RE.findall(rest, 0, pos):
+                if not k:
+                    addr = a
+                elif k == "parent":
+                    semantic = a
+                else:
+                    prior = a
         loc = begin = None
         if rest.startswith(" <", pos):
             end = _balanced(rest, pos + 1)
@@ -1553,7 +1605,7 @@ def read_ast(lines, mode: str, census: Census) -> None:
             if addr:
                 addr_scope[addr] = (enc_qual, enc_spell, enc_record)
             continue
-        rw = _record_words(words, census.identifier_at(loc))
+        rw = _record_words(words, census.identifier_at(loc) if census.place(loc) else None)
         implicit, tag, name, after = rw if rw is not None else (False, "struct", "", words)
         definition = "definition" in after
         qual = _join(enc_qual, name)
@@ -1731,13 +1783,19 @@ CANARY_NS = "abi_layout_canary"
 CANARY_SHOWN = 6  # the misreadings a failure names, then their count
 
 
-class Canary:
-    """The canary's text for the first `--namespace` (its declarations live in `<namespace>::abi_layout_canary`, which
-    the AST dump's filter keeps), and what the census must read of it."""
+CANARY_ELSEWHERE = ("abi_layout_canary_elsewhere", "zz_canary_elsewhere")  # a namespace the filter does not keep
 
-    def __init__(self, namespace: str) -> None:
+
+class Canary:
+    """The canary's text for the first `--namespace` -- most of its declarations live in
+    `<namespace>::abi_layout_canary`, which every mode's dump holds; some live outside the first namespace (the global
+    namespace, a namespace whose name does not hold its text), which only the whole dump of WHOLE_MODE holds -- and
+    what the census must read of it."""
+
+    def __init__(self, namespace: str, whole_mode: str | None = WHOLE_MODE) -> None:
         ns = "%s::%s" % (namespace, CANARY_NS)
         self.ns = ns
+        out = next((n for n in CANARY_ELSEWHERE if namespace not in n), CANARY_ELSEWHERE[0])
         self.lines = [
             "// The census's canary (scripts/check-abi-layout-modes.py): what the census must read exactly.",
             "#include <cstddef>",
@@ -1843,6 +1901,27 @@ class Canary:
             "                                       sizeof(first_use::twice<int>), sizeof(implicit<int>),",
             "                                       sizeof(definition<int>), sizeof(used::in_used<int>)};",
             "} // namespace %s" % ns,
+            # outside the first namespace: read in the whole dump alone (WHOLE_MODE)
+            "template <typename T>",
+            "struct abi_layout_canary_global {",
+            "    T t;",
+            "};",
+            "namespace %s {" % out,
+            "template <typename T>",
+            "struct held_elsewhere {",
+            "    T t;",
+            "};",
+            "#define QB_ABI_LAYOUT_CANARY_PASTE_ELSEWHERE(name) template <typename T> struct pasted_##name { T t; }",
+            "QB_ABI_LAYOUT_CANARY_PASTE_ELSEWHERE(elsewhere);",
+            "struct stub_elsewhere {};",
+            "template <typename T>",
+            "struct dynamic_elsewhere {",
+            "    virtual ~dynamic_elsewhere() {}",
+            "};",
+            "inline constexpr std::size_t laid[] = {sizeof(::abi_layout_canary_global<int>),",
+            "                                       sizeof(held_elsewhere<int>), sizeof(pasted_elsewhere<int>),",
+            "                                       sizeof(dynamic_elsewhere<stub_elsewhere>)};",
+            "} // namespace %s" % out,
             "template struct %s::dynamic<%s::stub>;" % (ns, ns),
             "template struct %s::outer<int>::member;" % ns,
             "template struct %s::outer<int>::mt<int>;" % ns,
@@ -1887,15 +1966,28 @@ class Canary:
                 ("        struct local {", "local", local_class, ns + "::with_local::f()::local",
                  ns + "::with_local<...>::f", {data}),
                 ("    struct local_t {", "local_t", local_class, ns + "::local_in()::local_t", ns + "::local_in<...>",
-                 {data})):
+                 {data}),
+                ("struct abi_layout_canary_global {", "abi_layout_canary_global", cls, "abi_layout_canary_global",
+                 "abi_layout_canary_global<...>", {data}),
+                ("struct held_elsewhere {", "held_elsewhere", cls, out + "::held_elsewhere",
+                 out + "::held_elsewhere<...>", {data}),
+                (self.lines[self.lines.index("QB_ABI_LAYOUT_CANARY_PASTE_ELSEWHERE(elsewhere);") - 1], "struct", cls,
+                 out + "::pasted_elsewhere", out + "::pasted_elsewhere<...>", {data}),
+                ("struct dynamic_elsewhere {", "dynamic_elsewhere", cls, out + "::dynamic_elsewhere",
+                 out + "::dynamic_elsewhere<...>", {virtual})):
             line = self.lines.index(text) + 1
+            modes = set(MODE_NAMES) if qualified.startswith(ns + "::") else {whole_mode} - {None}
             self.bodies[((CANARY_HEADER, line, text.index(name) + 1), qualified)] = (
-                kind, spelling, frozenset(facts), qualified not in laid_none)
+                kind, spelling, frozenset(facts), qualified not in laid_none, frozenset(modes))
         closure_line = "    auto closure = [] { return 0; };"
         self.closures = frozenset({(CANARY_HEADER, self.lines.index(closure_line) + 1, closure_line.index("[") + 1)})
-        self.stubs = frozenset((ns + "::stub", ns + "::other_stub"))
+        self.stubs = frozenset((ns + "::stub", ns + "::other_stub", out + "::stub_elsewhere"))
         dynamic_place = next(p for p, q in self.bodies if q == ns + "::dynamic")
-        self.not_whole = "%s::dynamic<%s::other_stub> (%s:%d)" % (ns, ns, CANARY_HEADER, dynamic_place[1])
+        elsewhere_place = next(p for p, q in self.bodies if q == out + "::dynamic_elsewhere")
+        self.not_whole = ["%s::dynamic<%s::other_stub> (%s:%d)" % (ns, ns, CANARY_HEADER, dynamic_place[1]),
+                          "%s::dynamic_elsewhere<%s::stub_elsewhere> (%s:%d)" % (out, out, CANARY_HEADER,
+                                                                                elsewhere_place[1])]
+        self.out = out
 
     def text(self) -> str:
         return "\n".join(self.lines) + "\n"
@@ -1904,16 +1996,16 @@ class Canary:
         """What the census read of the canary in place of what it must: the stubs and the stub check first (what a
         misread lets pass), then each body."""
         out = []
-        read_stubs = {s for s in census.stubs if CANARY_NS in s}
+        read_stubs = {s for s in census.stubs if CANARY_NS in s or s.startswith(self.out + "::")}
         if read_stubs != set(self.stubs):
             out.append("%s read in place of the stubs %s" % (
                 ", ".join("`%s`" % s for s in sorted(read_stubs)) or "no stub",
                 ", ".join("`%s`" % s for s in sorted(self.stubs))))
-        named = [d for d in unexplicit_dynamic(census) if CANARY_HEADER in d]
-        if named != [self.not_whole]:
-            out.append("%s read in place of the specialization keyed by a stub, not instantiated whole, `%s`"
-                       % (", ".join("`%s`" % d for d in named) or "none", self.not_whole))
-        for (place, qualified), (kind, spelling, facts, laid_out) in self.bodies.items():
+        named = sorted(d for d in unexplicit_dynamic(census) if CANARY_HEADER in d)
+        if named != sorted(self.not_whole):
+            out.append("%s read in place of the specializations keyed by a stub, not instantiated whole, %s" % (
+                ", ".join("`%s`" % d for d in named) or "none", ", ".join("`%s`" % d for d in self.not_whole)))
+        for (place, qualified), (kind, spelling, facts, laid_out, modes) in self.bodies.items():
             where = "%s:%d:%d" % place
             at = [b for b in census.bodies.values() if b.place == place]  # by place, then by name among those
             body = census.bodies.get((place, qualified)) or (at[0] if len(at) == 1 else None)
@@ -1930,12 +2022,14 @@ class Canary:
             if read != facts:
                 out.append("`%s` holding %s in place of %s" % (qualified, ", ".join(sorted(read)) or "nothing",
                                                                ", ".join(sorted(facts)) or "nothing"))
-            if set(body.facts) != set(MODE_NAMES):
-                out.append("`%s` defined in the modes %s in place of every mode" % (qualified, ",".join(body.facts)))
-            if body.laid != (set(MODE_NAMES) if laid_out else set()):
+            if set(body.facts) != modes:
+                out.append("`%s` defined in the modes %s in place of %s" % (
+                    qualified, ",".join(m for m in MODE_NAMES if m in body.facts),
+                    ",".join(m for m in MODE_NAMES if m in modes)))
+            if body.laid != (modes if laid_out else set()):
                 out.append("`%s` laid out in the modes %s in place of %s"
                            % (qualified, ",".join(m for m in MODE_NAMES if m in body.laid) or "none",
-                              "every mode" if laid_out else "none"))
+                              ",".join(m for m in MODE_NAMES if m in modes) if laid_out else "none"))
         closures = {c for c in census.closures if c[0] == CANARY_HEADER}
         if closures != self.closures:
             out.append("the closures at %s in place of %s" % (
@@ -1950,7 +2044,8 @@ class Canary:
 
 def canary_record(key: str) -> bool:
     """A record of the canary's: read by the census, never compared."""
-    return "::%s::" % CANARY_NS in key
+    return "::%s::" % CANARY_NS in key or "abi_layout_canary_global<" in key \
+        or any(re.search(r"(?<![\w:])%s::" % n, key) for n in CANARY_ELSEWHERE)
 
 
 # --------------------------------------------------------------------------------------------------------------
@@ -2901,6 +2996,21 @@ SELF_TEST_HEADERS.update({
                                                       "sizeof(*this); };\n    }\n};\n"
                                                       "inline constexpr std::size_t laid = "
                                                       "sizeof(with_closure<int>);\n"),
+    # outside the first namespace: a body of the global namespace, a stub of another namespace (review A4-G MINOR 3)
+    "planted/g_global/t.h": ("#pragma once\n#include <cstdint>\n#include <type_traits>\nnamespace qb::g_global {\n"
+                             "#ifdef NDEBUG\ninline constexpr bool dbg = false;\n#else\n"
+                             "inline constexpr bool dbg = true;\n#endif\n"
+                             "using W = std::conditional_t<dbg, std::uint64_t, std::uint32_t>;\n"
+                             "struct anchor {\n    int a;\n};\n}\ntemplate <class T>\nstruct g_global_holder {\n"
+                             "    qb::g_global::W w;\n    T t;\n};\n"),
+    # a body whose name holds the first namespace's text in a namespace that does not: a `Dumping` block of its own,
+    # rooted in a scope the filter does not keep
+    "planted/g_root/t.h": ("#pragma once\n#include <cstddef>\nnamespace other_ns {\ntemplate <class T>\n"
+                           "struct qbthing {\n    T t;\n};\n"
+                           "inline constexpr std::size_t laid = sizeof(qbthing<int>);\n}\n"),
+    "planted/b3_inst_elsewhere.h": ("#include <cstddef>\n#include <planted/b3/t.h>\n"
+                                    "namespace planted_b3_elsewhere {\nstruct stub {};\n"
+                                    "inline constexpr std::size_t laid = sizeof(qb::b3::dyn<stub>);\n}\n"),
     "planted/g_words/t.h": _width_tree("g_words", "".join(
         "template <class T>\nstruct %s {\n    W w;\n    T t;\n};\n" % w
         for w in ("implicit", "definition", "referenced", "imported", "invalid"))
@@ -3235,10 +3345,25 @@ def self_test(compiler: str, flags_file: str | None, jobs: int, shard: tuple[int
             ("a closure of templated code is counted, not a body", [
                 compiler, "--include-root", inc, "--tree", "planted/g_closure", "--floor", "1", "--body-floor", "1"], 0,
              ("OK -- ", "1 closure(s) in the tree's templated code, counted, not bodies")),
+            ("a body of the global namespace is read in the whole dump (review A4-G MAJOR 1)", [
+                compiler, "--include-root", inc, "--tree", "planted/g_global", "--floor", "1", "--body-floor", "1"], 1,
+             ("planted/g_global/t.h:16: class template g_global_holder holds a data member; no record is made from it "
+              "-- add to the instantiation header `sizeof(g_global_holder<...>)`",)),
+            ("a stub of any namespace keys the rule: its polymorphic specialization not whole fails (review A4-G "
+             "MINOR 3)", [compiler, "--include-root", inc, "--tree", "planted/b3", "--floor", "1", "--body-floor", "1",
+                          "--instantiations", os.path.join(inc, "planted/b3_inst_elsewhere.h")], 1,
+             ("qb::b3::dyn<planted_b3_elsewhere::stub> (planted/b3/t.h:7): a specialization keyed by a stub of the "
+              "instantiation header has a virtual function and is not instantiated whole",)),
+            ("no mode's dump whole: the canary's bodies outside the first namespace are not read, the run fails", [
+                compiler, "--include-root", inc, "--tree", "planted/b1", "--floor", "1", "--body-floor", "1",
+                "--whole-mode", "none", "--instantiations", os.path.join(inc, "planted/b1_inst.h")], 1,
+             ("is not read as expected (", "nothing in place of the class template `abi_layout_canary_global`",
+              "): the census cannot be trusted")),
             ("laid out by the instantiation header, every body passes, and the bodies are counted", [
                 compiler, "--include-root", inc, "--tree", "planted/b1", "--floor", "1", "--body-floor", "5",
                 "--instantiations", os.path.join(inc, "planted/b1_inst.h")], 0,
              ("OK -- ", "8 bodies of the tree's templates laid out", "8 hold storage in some mode",
+              "7 AST dump(s) read, each removed once read",
               "8 laid out in every mode they are defined in (floor 5)")),
             ("a body floor not met fails the run", [
                 compiler, "--include-root", inc, "--tree", "planted/b1", "--floor", "1", "--body-floor", "9",
@@ -3396,7 +3521,7 @@ def self_test(compiler: str, flags_file: str | None, jobs: int, shard: tuple[int
                  "by it", [
                     stubs["ast_novel"], "--include-root", inc, "--tree", "planted/b3", "--floor", "1", "--body-floor",
                     "1", "--instantiations", os.path.join(inc, "planted/b3_inst_named.h")], 1,
-                 ("is not read as expected (`qb::abi_layout_canary::moonlit` read in place of the stubs ",
+                 ("is not read as expected (", "::moonlit` read in place of the stubs ",
                   "the name `qb::abi_layout_canary::nested::moonlit` in place of `qb::abi_layout_canary::nested::held` "
                   "at abi-layout-canary.h:", " more): the census cannot be trusted")),
                 ("an AST with a word no clang prints before a name: a tree laid out whole fails all the same", [
@@ -3414,7 +3539,16 @@ def self_test(compiler: str, flags_file: str | None, jobs: int, shard: tuple[int
                     stubs["blind_opt"], "--header", "planted/optimize.h", "--floor", "1"], 1,
                  "the positive control did not come out exactly"),
             ]
-        items = [("read", c) for c in READ_CASES] + [("run", c) for c in cases]
+        # One tree read two ways (the pilot's condition 2 of round A4's pass 11): the census's bodies of the first
+        # namespace read with the release mode's dump whole and the plain mode's filtered, then the other way round,
+        # must be the same bodies, with the same facts and the same modes laid out, mode by mode.
+        both_ways = ("a tree's bodies read from a whole dump and from a filtered one are the same, mode by mode", [
+            compiler, "--include-root", inc, "--tree", "planted/b1", "--tree", "planted/g_ool", "--tree",
+            "planted/g_oolmt", "--tree", "planted/g_twice", "--tree", "planted/g_local", "--tree", "planted/g_paste",
+            "--tree", "planted/b5", "--tree", "planted/g_root", "--floor", "1", "--body-floor", "1", "--census-list",
+            "--instantiations",
+            os.path.join(inc, "planted/b1_inst.h")], ("release", "plain"))
+        items = [("read", c) for c in READ_CASES] + [("run", c) for c in cases] + [("same", both_ways)]
         total = len(items)
         mine = list(range(total))
         if shard is not None:
@@ -3441,6 +3575,24 @@ def self_test(compiler: str, flags_file: str | None, jobs: int, shard: tuple[int
                 wrong += got != want
                 say("%s: self-test: the member type %r reads %r -- %s" % (PROG, typ, got,
                                                                         "ok" if got == want else "WRONG"))
+                continue
+            if kind == "same":
+                name, (cxx, *rest), whole = case
+                start = time.monotonic()
+                read = []
+                for mode in whole:
+                    out = io.StringIO()
+                    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+                        rc = main(["--compiler", cxx, *common, *rest, "--whole-mode", mode, *extra])
+                    read.append({line.strip() for line in out.getvalue().splitlines()
+                                 if line.startswith("  census body: ") and "qb" in line.split()[3]})
+                ok = read[0] == read[1] and len(read[0]) >= 10
+                wrong += not ok
+                say("%s: self-test: %s -- %s (%d bodies of qb each way, %.1f s)" % (
+                    PROG, name, "ok" if ok else "WRONG", len(read[0]), time.monotonic() - start))
+                if not ok:
+                    for line in sorted(read[0] ^ read[1])[:12]:
+                        say("    %s %s" % ("only %s whole:" % (whole[0] if line in read[0] else whole[1]), line))
                 continue
             name, (cxx, *rest), want_rc, want_text = case
             own = rest[rest.index("--") + 1:] if "--" in rest else []
@@ -3528,7 +3680,7 @@ def check_one(compiler: str, flags: list[str], args: argparse.Namespace, namespa
     with tempfile.TemporaryDirectory(prefix="abi-layout-canary-") as canary_dir:
         last = ""
         if args.body_floor:  # the census's canary, last in the unit (and in the unit without the instantiation header)
-            canary = Canary(namespaces[0])
+            canary = Canary(namespaces[0], args.whole_mode)
             canary_path = os.path.join(canary_dir, CANARY_HEADER)
             with open(canary_path, "w", encoding="utf-8") as f:
                 f.write(canary.text())
@@ -3541,7 +3693,7 @@ def check_one(compiler: str, flags: list[str], args: argparse.Namespace, namespa
             tu += '#include "%s"\n' % os.path.abspath(args.instantiations).replace(os.sep, "/")
         tu += last
         layout = lay_out(compiler, flags, tu, args.jobs, "the headers", census, namespaces[0], alone,
-                         args.probe_attempts)
+                         args.probe_attempts, args.whole_mode)
     for mode in MODE_NAMES:
         recs = layout.per_mode[mode]
         own = sum(1 for k in recs if ownership.owns(k))
@@ -3552,7 +3704,7 @@ def check_one(compiler: str, flags: list[str], args: argparse.Namespace, namespa
     # The script's own records -- the probes' `qb_abi_member_seen<N, T>` and the canary's -- are instruments, never
     # records of the TU: one that reached the compare would be counted, and compared, as the headers'.
     leaked = sorted({k for recs in layout.per_mode.values() for k in recs
-                     if k.startswith("struct %s<" % MEMBER_SEEN) or "::%s::" % CANARY_NS in k})
+                     if k.startswith("struct %s<" % MEMBER_SEEN) or canary_record(k)})
     if leaked:
         raise Failure("the script's own records reached the compare -- %s: instruments, never records of the TU"
                       % ", ".join(leaked[:SHOWN_RECORDS]))
@@ -3563,8 +3715,10 @@ def check_one(compiler: str, flags: list[str], args: argparse.Namespace, namespa
                                               if len(misread) > CANARY_SHOWN else [])
             raise Failure("the AST dump of %s is not read as expected (%s): the census cannot be trusted"
                           % (compiler_version(compiler), "; ".join(shown)))
-        say("  canary: the census read its %d bodies, 2 stubs and the specialization not whole exactly"
-            % len(canary.bodies))
+        say("  canary: the census read its %d bodies (%d outside %s, in the whole dump of the %s mode), %d stubs and "
+            "the %d specializations not whole exactly" % (
+                len(canary.bodies), sum(1 for _, q in canary.bodies if not q.startswith(canary.ns + "::")),
+                namespaces[0], args.whole_mode, len(canary.stubs), len(canary.not_whole)))
     if args.dump_dir:
         os.makedirs(args.dump_dir, exist_ok=True)
         for mode in MODE_NAMES:
@@ -3581,9 +3735,11 @@ def check_one(compiler: str, flags: list[str], args: argparse.Namespace, namespa
         needing = [b for b in bodies if b.needs()]
         laid = [b for b in needing if all(m in b.laid for m in b.facts)]
         laid_bodies = len(laid)
-        say("  census (the compiler's AST of the TU, the declarations of %s, %d lines in %d modes): %d bodies of the "
+        say("  census (the compiler's AST of the TU, the declarations of %s in %d modes and the whole TU in the %s "
+            "mode, %d lines; %d AST dump(s) read, each removed once read, the largest %.0f MB): %d bodies of the "
             "tree's headers become a record only by instantiation -- %s" % (
-                namespaces[0], census.lines, len(MODE_NAMES), len(bodies),
+                namespaces[0], len(MODE_NAMES) - (1 if args.whole_mode else 0), args.whole_mode or "no", census.lines,
+                census.dumps_removed, census.largest_dump / 1048576, len(bodies),
                 ", ".join("%s%s %d" % (k, "es:" if k.endswith("ss") else "s:", sum(1 for b in bodies if b.kind == k))
                           for k in BODY_KINDS)))
         say("  bodies: %d hold storage in some mode (%s), %d laid out in every mode they are defined in (floor %d); "
@@ -3596,6 +3752,12 @@ def check_one(compiler: str, flags: list[str], args: argparse.Namespace, namespa
                 len({c for c in census.closures if c[0] != CANARY_HEADER}),
                 "; %d listed as no record can be made from them, each with its reason (%s)" % (
                     len(excused), os.path.basename(args.not_laid_out)) if args.not_laid_out else ""))
+        if args.census_list:  # the self-test's: every body, to compare two readings of one tree
+            for b in sorted(bodies, key=lambda b: (b.place, b.name)):
+                say("  census body: %s:%d:%d %s %s | %s | laid %s" % (
+                    b.place + (b.name, b.kind, "; ".join("%s: %s" % (m, ", ".join(sorted(b.facts[m])) or "-")
+                                                         for m in MODE_NAMES if m in b.facts),
+                               ",".join(m for m in MODE_NAMES if m in b.laid) or "none")))
         reach_wrong = census_wrong(census, excused)
         reach_wrong += ["%s: a specialization keyed by a stub of the instantiation header has a virtual function and "
                         "is not instantiated whole -- add `template class` of it to the instantiation header, so that "
@@ -3671,6 +3833,9 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--exclude", action="append", default=[])
     ap.add_argument("--namespace", action="append", default=[])
     ap.add_argument("--dump-dir")
+    ap.add_argument("--whole-mode", default=WHOLE_MODE, choices=list(MODE_NAMES) + ["none"],
+                    help=argparse.SUPPRESS)  # the self-test's: which mode's AST is dumped whole (none: no mode)
+    ap.add_argument("--census-list", action="store_true", help=argparse.SUPPRESS)  # the self-test's: every body
     ap.add_argument("--instantiations", help="a header, included after the tree's, whose specializations lay out the "
                     "bodies of its templates")
     ap.add_argument("--not-laid-out", help="the bodies no record can be made from, one a line with its reason")
@@ -3682,6 +3847,8 @@ def main(argv: list[str]) -> int:
                     help="the headers' second compile, run again at most so many times (the self-test lowers it)")
     ap.add_argument("flags", nargs="*", help="more compiler flags, after --")
     args = ap.parse_args(argv)
+    if args.whole_mode == "none":
+        args.whole_mode = None
     cores = os.cpu_count() or 1
     args.jobs = max(1, min(args.jobs or len(MODES), len(MODES), cores))
 
