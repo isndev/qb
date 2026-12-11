@@ -9502,6 +9502,7 @@ TEST(QuicAdapterConnector, ACloseWhoseEventDrainFailedOnceTellsItsCloseBeforeItR
     raw->throw_on_next_event_drain = true;
     EXPECT_EQ(quic_adapter_held_test::what_throws([&] { ep.close(0, "bye"); }), "event drain boom") << "the drain's failure went nowhere";
     EXPECT_EQ(client.log, (std::vector<std::string>{"closed 0 bye"})) << "a close whose event drain failed once was not told";
+}
 
 // =============================================================================
 // HULY QB-1284: AN ENDPOINT DESTROYED FROM INSIDE ONE OF ITS OWN FRAMES IS REFUSED
