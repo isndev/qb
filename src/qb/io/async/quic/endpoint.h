@@ -1113,16 +1113,16 @@ public:
         return _backend.get();
     }
 
-    /// Replaces the backend. On a live endpoint the connections and streams of the one before end with it, unannounced --
-    /// their closes are not told. On a closed one -- `close()` first -- what the old backend still holds is taken out as a
-    /// start after a close takes it out: a server's connections keep their close, told by the next drain or start
-    /// (`restart_after_close()`); the endpoint's own close goes with the replacement (Huly QB-1283, review 14, m-E: a
-    /// close() under a dispatch, then set_backend() from the same handler, destroyed its closes). What named the old
-    /// connections is over: the epoch moves, and qb's facades clear their stream sessions and the streams they remember
-    /// as ended (`backend_replaced()`; review 4, d5; review 12, m1); an endpoint of one's own clears there what it built on
-    /// them. The calls that address a connection -- a send, a credit, a reset, a stop, a connection's close, close()'s
-    /// close of the backend -- act only on a backend a start of its own returned on: one handed over started is the
-    /// caller's to close; reads, timeouts and drains serve whatever backend is in place (review 18; review 19, 7).
+    /// Replaces the backend. On a live endpoint the connections and streams of the one before end with it, unannounced: no
+    /// close is told -- `backend_replaced()` is their end, where a facade clears what it keeps per connection id, the next
+    /// generation's ids starting again at 1 (`event::connection_closed`'s three ends; Huly QB-1284). A live server left so
+    /// still answers that it listens, its socket bound, served by a backend no start of its own returned on: `listen()`
+    /// answers false and `close()` tells nothing; a `close()` then a `listen()` start it again. On a closed endpoint what
+    /// the old backend holds is taken out as a start after a close takes it out: a server's connections keep their close,
+    /// told by the next drain or start; the endpoint's own goes with the replacement. qb's facades clear their stream
+    /// sessions in `backend_replaced()`. The calls that address a connection -- a send, a credit, a reset, a stop, a close
+    /// -- act only on a backend a start of its own returned on: one handed over started is the caller's to close; reads,
+    /// timeouts and drains serve whatever backend is in place (Huly QB-1283).
     void
     set_backend(std::unique_ptr<qb::io::quic::backend> backend) noexcept {
         if (_state == state::closed) {
@@ -1877,6 +1877,8 @@ private:
                 _pending_closes.push_back(std::move(close));
             }
         } catch (...) {
+            // Reached by no case: nothing short of a failing operator new -- which no test binary replaces -- throws here.
+            // Read: connection 0's close then comes alone, and the facades' clearSessions() for it ends every session.
             _pending_closes.erase(_pending_closes.begin() + static_cast<std::ptrdiff_t>(before), _pending_closes.end());
         }
     }
