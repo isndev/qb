@@ -1312,6 +1312,8 @@ class Made:
     def __init__(self, explicit: bool) -> None:
         self.explicit = explicit
         self.body: Body | None = None
+        self.outer: Made | None = None  # a member class's: the specialization (or member class) it is made in
+        self.member = ""  # a member class's own name
         self.target: str | None = None  # `instantiated_from 0x..`: the pattern's address (clang 22 and later)
         self.key: tuple | None = None  # its injected class name's place and qualified name (every clang)
         self.polymorphic = False
@@ -1593,6 +1595,9 @@ def read_ast(lines, mode: str, census: Census) -> None:
             if parent.made is not None:
                 if kind == "DefinitionData" and AST_POLYMORPHIC_RE.search(rest):
                     parent.made.polymorphic = True
+                elif parent.made.outer is not None and kind in AST_METHODS \
+                        and " explicit_instantiation_definition" in rest:
+                    parent.made.explicit = True
                 elif kind == "TemplateArgument":
                     argument_of = parent.made
                     value = rest.split(" integral ", 1)[1].strip() if " integral " in rest else None
@@ -1678,6 +1683,12 @@ def read_ast(lines, mode: str, census: Census) -> None:
                     made_addrs.append(target)
                 else:
                     made_keys.append((where(loc, begin), qual))
+                within = next((f.made for f in reversed(stack) if f.made is not None), None)
+                if not local and within is not None:  # a member class: keyed by what its specialization is
+                    spec = Made(False)  # instantiated whole: its methods say explicit_instantiation_definition
+                    spec.target, spec.outer, spec.member = target, within, name
+                    spec.text, spec.arguments = within.text, within.arguments
+                    specs.append(spec)
             elif not inst and not implicit:
                 body_kind = None
                 if local:  # a local class of a templated function: one entity across TUs, as its function is
@@ -1746,8 +1757,8 @@ def read_ast(lines, mode: str, census: Census) -> None:
 
 
 def unexplicit_dynamic(census: Census) -> list[str]:
-    """The specializations the TU instantiates, keyed by a record the instantiation header declares, with a virtual
-    function, that the header does not instantiate whole: a compiler may instantiate a virtual member with its class
+    """The specializations the TU instantiates -- and their member classes --, keyed by a record the instantiation
+    header declares, with a virtual function, that the header does not instantiate whole: a compiler may instantiate a virtual member with its class
     (clang 19 does, 22 does not), so a stub that cannot serve one fails on that compiler alone."""
     if not census.stubs:
         return []
@@ -1757,9 +1768,15 @@ def unexplicit_dynamic(census: Census) -> list[str]:
         for spec in census.specializations.get(mode, ()):
             if spec.polymorphic and not spec.explicit and spec.body is not None \
                     and any(stub_re.search(t) for t in spec.text):
-                body = spec.body
-                out["%s<%s> (%s)" % (body.name, ", ".join(spec.arguments), body.where())] = None
+                out["%s (%s)" % (_made_name(spec), spec.body.where())] = None
     return list(out)
+
+
+def _made_name(spec: Made) -> str:
+    """A specialization as C++ names it, its direct arguments as printed: `qb::b6::outer<stub>::inner`."""
+    if spec.outer is not None:
+        return "%s::%s" % (_made_name(spec.outer), spec.member)
+    return "%s<%s>" % (spec.body.name if spec.body is not None else "?", ", ".join(spec.arguments))
 
 
 FLOORS_COMMAND = "python3 scripts/abi-layout-floors.py --work <an empty directory>"
@@ -3050,7 +3067,9 @@ SELF_TEST_HEADERS = {
                        "struct dyn {\n    virtual ~dyn() = default;\n    T v{};\n};\n}\n"),
     "planted/b3_inst.h": ("#include <cstddef>\n#include <planted/b3/t.h>\nnamespace qb_planted_b3 {\nstruct stub {};\n"
                           "inline constexpr std::size_t laid = sizeof(qb::b3::dyn<stub>);\n}\n"),
-    "planted/b3_inst_whole.h": ('#include "b3_inst.h"\ntemplate struct qb::b3::dyn<qb_planted_b3::stub>;\n'),
+    "planted/b3_inst_whole.h": ("#include <cstddef>\n#include <planted/b3/t.h>\nnamespace qb_planted_b3 {\n"
+                                "struct stub {};\ninline constexpr std::size_t laid = sizeof(qb::b3::dyn<stub>);\n}\n"
+                                "template struct qb::b3::dyn<qb_planted_b3::stub>;\n"),
     # a body in an anonymous namespace: clang 23 prints the namespace's linkage where a name would be
     "planted/b5/t.h": ("#pragma once\nnamespace qb::b5 {\nnamespace {\ntemplate <typename T>\nstruct hidden {\n"
                        "    T t;\n};\n}\n}\n"),
@@ -3156,6 +3175,20 @@ SELF_TEST_HEADERS.update({
     "planted/g_intrude/t.h": ("#pragma once\n#include <cstddef>\nnamespace qb::g_intrude {\ntemplate <class V>\n"
                               "struct kept {\n    V v;\n};\ninline constexpr std::size_t laid = sizeof(kept<int>);\n}\n"
                               "namespace qb::abi_layout_canary {\nstruct intruder {\n    int a;\n};\n}\n"),
+    # a polymorphic member class of a specialization keyed by a stub (review A4-G DETAIL 6): its virtual function
+    # calls what the stub does not have -- clang 19 would instantiate it with the class
+    "planted/b6/t.h": ("#pragma once\nnamespace qb::b6 {\nstruct anchor {\n    int a;\n};\ntemplate <class T>\n"
+                       "struct outer {\n    struct inner {\n        virtual ~inner() = default;\n"
+                       "        virtual void f() { T{}.must_exist(); }\n    };\n    inner i;\n};\n}\n"),
+    "planted/b6_inst.h": ("#include <cstddef>\n#include <planted/b6/t.h>\nnamespace qb_planted_b6 {\nstruct stub {\n"
+                          "    void must_exist() {}\n};\ninline constexpr std::size_t laid = sizeof(qb::b6::outer<stub>);\n"
+                          "}\n"),
+    # instantiated whole: the stub declared HERE (a stub is a record the instantiation header itself declares; one it
+    # includes would key no rule and pass for that)
+    "planted/b6_inst_whole.h": ("#include <cstddef>\n#include <planted/b6/t.h>\nnamespace qb_planted_b6w {\n"
+                                "struct stub {\n    void must_exist() {}\n};\n"
+                                "inline constexpr std::size_t laid = sizeof(qb::b6::outer<stub>);\n}\n"
+                                "template struct qb::b6::outer<qb_planted_b6w::stub>::inner;\n"),
     "planted/g_words/t.h": _width_tree("g_words", "".join(
         "template <class T>\nstruct %s {\n    W w;\n    T t;\n};\n" % w
         for w in ("implicit", "definition", "referenced", "imported", "invalid"))
@@ -3613,6 +3646,14 @@ def self_test(compiler: str, flags_file: str | None, jobs: int, shard: tuple[int
                 "--instantiations", os.path.join(inc, "planted/b3_inst.h")], 1,
              ("qb::b3::dyn<qb_planted_b3::stub> (planted/b3/t.h:7): a specialization keyed by a stub of the "
               "instantiation header has a virtual function and is not instantiated whole",)),
+            ("a polymorphic member class of a specialization keyed by a stub, not instantiated whole, fails the run "
+             "(review A4-G DETAIL 6)", [compiler, "--include-root", inc, "--tree", "planted/b6", "--floor", "1",
+                                        "--body-floor", "1", "--instantiations", os.path.join(inc, "planted/b6_inst.h")],
+             1, ("qb::b6::outer<qb_planted_b6::stub>::inner (planted/b6/t.h:8): a specialization keyed by a stub of "
+                 "the instantiation header has a virtual function and is not instantiated whole",)),
+            ("the member class instantiated whole, it passes", [
+                compiler, "--include-root", inc, "--tree", "planted/b6", "--floor", "1", "--body-floor", "1",
+                "--instantiations", os.path.join(inc, "planted/b6_inst_whole.h")], 0, "OK -- "),
             ("instantiated whole, it passes", [
                 compiler, "--include-root", inc, "--tree", "planted/b3", "--floor", "1", "--body-floor", "1",
                 "--instantiations", os.path.join(inc, "planted/b3_inst_whole.h")], 0, "OK -- "),

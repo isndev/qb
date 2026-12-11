@@ -739,6 +739,9 @@ policy.
   saved, undefined and given back after it (`#pragma push_macro`, `#undef`, `pop_macro`) -- a tree's `#define member
   m_` made the compiler read another canary and the run blamed the compiler -- and a record a tree defines in one of
   the canary's namespaces is refused by its name and place, never dropped from the compare.
+  "Instantiated whole" reaches a polymorphic member class of a specialization keyed by a stub (review A4-G DETAIL 6):
+  it counts as instantiated whole when its methods say `explicit_instantiation_definition`, the one place clang
+  prints a member class's explicit instantiation.
 
 - **`qb_add_build_contract()` (`cmake/qbBuildContract.cmake`): a compile-time refusal held by a ctest entry (Huly
   QB-1248).** The entry builds, on demand, a unit that must not compile, and passes when the build fails with one
