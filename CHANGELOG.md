@@ -544,12 +544,20 @@ policy.
   entered as the tree's headers are, first through another spelling of its path (`<dir>/spelled/../`): a header is
   printed by the spelling that entered it first (`qb/io/async/../system/sys__socket.h`), and a reader that placed a
   body by that spelling lost twelve of qb's bodies while the canary read exactly and the floor's 5 % let them go
-  (review A4-G MINOR 2). qb's floors are now MEASURES of the tree, never typed: `floors.txt` holds the records of
-  each of the eight configurations the registration can build (the standard by SSL by compression) and the bodies of
-  each standard, as `scripts/abi-layout-floors.py` prints them (it configures the eight with the features required
-  and runs the entry in each); the script takes the row of the configuration its compiler names (`__cplusplus`,
-  whether QB_HAS_SSL and QB_HAS_COMPRESSION are defined), never the build system's idea of it, and a configuration
-  with no row fails the entry. A probe of qb's CI rows found C++23 laying out four bodies fewer -- compat.h's
+  (review A4-G MINOR 2). qb's floors are now MEASURES of the tree, never typed: `floors.txt` holds one row a
+  configuration, the records and the bodies, as `scripts/abi-layout-floors.py` prints them (it configures every
+  configuration CMake makes -- the standard by SSL by compression by logging, the features required -- and runs the
+  entry in each); the script takes the row of the configuration its compiler and its standard library name, every
+  fact that moves the measure, asked with the release mode's flags of a unit that includes `<version>`: the standard,
+  QB_HAS_SSL, QB_HAS_COMPRESSION, QB_WITH_LOGGING (`-DQB_WITH_LOGGING=OFF` laid out five records fewer and failed a
+  floor keyed by three facts), the jthread qb uses (`__cpp_lib_jthread` and QB_COMPAT_FORCE_THREAD_FALLBACK: four
+  records more with qb's own) and the `expected` it uses (`__cpp_lib_expected`, the library's word, not the
+  standard's). A configuration with no row is not checked and the run says so -- a packager's configuration gets no
+  red test for a figure nobody measured --; a CI build (QB_CI) requires its row and fails without one. The cmake
+  workflow's new `abi-layout-floors` job runs the command on Linux and holds the committed file to its output, the
+  comments aside (`--compare`): a stale row, a row typed by hand, a row no lane configures are red there; its control
+  changes one row in a copy. The command refuses a `--work` directory that is not empty, and a floors file or a list
+  that is gone is a named failure. A probe of qb's CI rows found C++23 laying out four bodies fewer -- compat.h's
   `expected` family, which C++23's `<expected>` provides -- so that one floor from C++20 would have failed that row.
   The census is total: the whole dump is read for EVERY record definition placed in a header of the tree, and each
   ends in one class -- a body the census judges, a body that holds no storage, a record made from a body, a closure's

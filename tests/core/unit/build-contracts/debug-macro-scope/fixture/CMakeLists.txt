@@ -10,8 +10,9 @@
 # A4-F DETAIL 8). PLANT=outside gives a library under the root the objects of an OBJECT library defined outside it;
 # PLANT=abi-refusal calls qb_add_abi_layout_test() with BODY_FLOOR and no INCLUDE_ROOT, which the configure refuses
 # wherever the oracle runs or not; PLANT=abi-floors-both with FLOORS and FLOOR, PLANT=abi-floors-missing with FLOORS
-# naming no file: refused the same way. Each language's compiler and kind, as the directory that enables it has them,
-# are written to kind-<LANG>.txt: what check.cmake (beside this directory) expects the check to read.
+# naming no file, PLANT=abi-require-alone with REQUIRE_FLOORS and no FLOORS: refused the same way. Each language's
+# compiler and kind, as the directory that enables it has them, are written to kind-<LANG>.txt: what check.cmake (beside
+# this directory) expects the check to read.
 cmake_minimum_required(VERSION 3.24)
 project(qb_debug_macro_scope LANGUAGES CXX)
 set(QB_BUILD_TESTS ON)
@@ -53,6 +54,8 @@ elseif(PLANT STREQUAL "abi-floors-missing")
     qb_add_abi_layout_test(MODULE scope NAME al TARGET scope_cxx HEADERS agg.h
                            INCLUDE_ROOT "${CMAKE_CURRENT_SOURCE_DIR}"
                            FLOORS "${CMAKE_CURRENT_SOURCE_DIR}/no-floors.txt")
+elseif(PLANT STREQUAL "abi-require-alone")
+    qb_add_abi_layout_test(MODULE scope NAME al TARGET scope_cxx HEADERS agg.h FLOOR 1 REQUIRE_FLOORS ON)
 endif()
 qb_add_debug_macro_build_test(MODULE scope NAME dm LIBRARIES_UNDER "${CMAKE_CURRENT_SOURCE_DIR}")
 file(WRITE "${CMAKE_BINARY_DIR}/kind-CXX.txt"
