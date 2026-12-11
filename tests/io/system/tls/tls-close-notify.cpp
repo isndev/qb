@@ -57,6 +57,7 @@
 #include <thread>
 #include <utility>
 #if !defined(_WIN32)
+#include <sys/socket.h>
 #include <unistd.h>
 #endif
 
@@ -5286,6 +5287,46 @@ TEST_F(TlsCloseNotify, ATlsSetupTheContextRefusesIsToldItsOwnError) {
     }
 }
 
+// A TLS setup refused on a connection its peer reset -- an upgrade (`init_client()`) asked after the reset came: the
+// setup's teardown, `shutdown()`, fails there (ENOTCONN on POSIX after a reset), and the marker is set after it: the
+// thread's error tells the refused setup, never the teardown's answer (Huly QB-1284). The precondition is measured
+// first: where such a `shutdown()` succeeds, the order of the two cannot be told apart, and the case says so by name.
+TEST_F(TlsCloseNotify, ATlsSetupRefusedOnAConnectionItsPeerResetIsToldTheMarkerNotTheTeardownsError) {
+#if defined(_WIN32)
+    GTEST_SKIP() << "Winsock clears the last error on a call that succeeds: the order is the POSIX question";
+#else
+    namespace t        = tls_close_notify_l1_test;
+    const auto context = t::a_context_that_is_not_ok();
+    ASSERT_FALSE(context.ok()) << "the case proves nothing: the context is ok";
+    for (const bool upgrade : {false, true}) {
+        SCOPED_TRACE(upgrade ? "init_client() after the reset" : "a shutdown() after the reset, the precondition");
+        qb::io::tcp::ssl::socket client{context};
+        qb::io::tcp::socket      its_peer;
+        ASSERT_EQ(static_cast<qb::io::tcp::socket &>(client).connect(qb::io::endpoint{"127.0.0.1", port}), 0);
+        ASSERT_EQ(listener.accept(its_peer), qb::io::SocketStatus::Done);
+        reset_connection(its_peer);
+        std::this_thread::sleep_for(20ms); // the reset arrives
+        if (!upgrade) {
+            errno            = 0;
+            const int shut   = ::shutdown(client.native_handle(), SHUT_RDWR);
+            const int answer = errno;
+            client.close();
+            if (shut == 0)
+                GTEST_SKIP() << "a shutdown() after the peer's reset succeeds here: the teardown leaves no error to tell apart";
+            std::cout << "[  SETUP   ] a shutdown() after the peer's reset: " << spelled(answer) << '\n';
+            continue;
+        }
+        qb::io::socket::set_last_errno(0);
+        const int ret   = client.init_client("localhost");
+        const int error = qb::io::socket::get_last_errno();
+        EXPECT_NE(ret, 0);
+        EXPECT_EQ(error, qb::io::ssl::failure_marker) << "the teardown's answer told: " << spelled(error);
+        EXPECT_EQ(client.tls_failure(), qb::io::ssl::error::setup_failed) << recorded(client);
+        client.close();
+    }
+#endif
+}
+
 // A setting OpenSSL refuses at the setup: an SNI name past its bound is OpenSSL's reason, recorded in "qb.ssl" as a
 // handshake's is; an ALPN list qb cannot encode queues none: `ssl::error::setup_failed`, the message naming the setting.
 TEST_F(TlsCloseNotify, ATlsSetupASettingRefusesIsRecordedWithItsReason) {
@@ -5320,7 +5361,8 @@ TEST_F(TlsCloseNotify, ATlsSetupASettingRefusesIsRecordedWithItsReason) {
 }
 
 // Every -1 of the TLS socket's public calls with no failing call of its own tells a value of qb's, never what the thread
-// held: no TLS session (ENOTCONN), no address to try (EADDRNOTAVAIL) -- an empty list, a name that resolved to none.
+// held: no TLS session (ENOTCONN), no address to try (EADDRNOTAVAIL) -- an empty list, a name that resolved to none --,
+// a family the socket does not connect (EAFNOSUPPORT).
 TEST_F(TlsCloseNotify, EveryFailureOfTheTlsSocketWithNoFailingCallTellsAValueOfItsOwn) {
     char octet = 0;
     struct row {
@@ -5343,6 +5385,13 @@ TEST_F(TlsCloseNotify, EveryFailureOfTheTlsSocketWithNoFailingCallTellsAValueOfI
          EADDRNOTAVAIL},
         {"n_connect(uri, an empty host)", [](qb::io::tcp::ssl::socket &s, char &) { return s.n_connect(qb::io::uri{"tcp://:443"}); },
          EADDRNOTAVAIL},
+        // A URI with no authority keeps the family it was built with (`uri(text, af)`): one this socket does not connect.
+        {"connect(uri, a family it does not connect)",
+         [](qb::io::tcp::ssl::socket &s, char &) { return s.connect(qb::io::uri{"tcp:nowhere", AF_UNSPEC}); }, EAFNOSUPPORT},
+        {"connect(uri, a family it does not connect, deadline)",
+         [](qb::io::tcp::ssl::socket &s, char &) { return s.connect(qb::io::uri{"tcp:nowhere", AF_UNSPEC}, 1s); }, EAFNOSUPPORT},
+        {"n_connect(uri, a family it does not connect)",
+         [](qb::io::tcp::ssl::socket &s, char &) { return s.n_connect(qb::io::uri{"tcp:nowhere", AF_UNSPEC}); }, EAFNOSUPPORT},
     };
     for (auto const &[what, call, told] : rows) {
         for (const int before : {0, ECONNRESET}) {
