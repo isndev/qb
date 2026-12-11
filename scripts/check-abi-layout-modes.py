@@ -119,10 +119,13 @@ macros write fifteen class templates in the global namespace: read in the whole 
 headers the TU includes from `--include-root`, less what `--exclude` takes out -- that
 becomes a record only by instantiation: a class template's definition, a partial specialization, a member template, a
 member class of one of these at any depth, defined in its class or out of it (`template <class T> struct outer<T>::inner
-{...};`, its `parent 0x..` a body), and a LOCAL CLASS of a templated function -- a function template's, a member
-function's of one of these, a closure's in them: one entity across the program's translation units, as its inline
-function is, and a coroutine's frame holds its awaiters (review A4-G: a width planted in one passed both guards) --,
-laid out by a use of its function in the instantiation header; what the body declares in that mode -- a non-static data
+{...};`, its `parent 0x..` a body), an explicit specialization written in a class template (a MEMBER SPECIALIZATION, a
+record once its class is made), and a LOCAL CLASS of a templated function -- a function template's, a member
+function's of a class template, defined in its class or out of it (a function's `parent 0x..` is read as a record's:
+printed at namespace level, its class is its scope), a lambda's in them (one class, however often clang prints a
+lambda's body): one entity across the program's translation units, as its inline function is, and a coroutine's frame
+holds its awaiters (review A4-G: a width planted in one passed both guards) --, laid out by a use of its function in
+the instantiation header; what the body declares in that mode -- a non-static data
 member (a bit-field is one), a base, a virtual function (written so, or an override), an alignment of its own --; and
 the complete records the TU made from it. A place is not an identity (review A4-G MAJOR 1): within a mode a body is the
 compiler's NODE -- a record made from it names that node (`instantiated_from 0x..`, clang 22 and later, and a member
@@ -130,13 +133,15 @@ class's on every clang) or carries its place and qualified name (a specializatio
 explicit instantiation's own place does not) --, and across the modes it is its PLACE and its QUALIFIED NAME together:
 the place of its name (header, line, column: one body whichever spelling of its path a mode printed), or the first place
 of its declaration where the name has none of the tree's (a name a macro pastes is spelled in clang's `<scratch space>`)
--- two bodies one macro writes share a place and are two bodies. A word is read where clang prints that kind of word: a
+-- two bodies one macro writes with two names are two bodies; two nodes of one mode with one place and one name (one
+macro writing a member class in a class template and in its partial specialization) are two bodies the census cannot
+tell apart, and the run fails naming them. A word is read where clang prints that kind of word: a
 flag before a record's class key, its name after it (`struct implicit definition` is a record named `implicit`), and a
 namespace's name is the identifier its source holds at its place (`used`, `hidden` are names a header may give, and
 flags of the dump). A body that declares one of the four in some mode can hold or order storage: it must be laid out in
 every mode it is defined in, or the run fails naming its place, its kind, what it holds and what to add. A body that
 declares none in any mode needs no layout -- the compiler's facts decide, never a reason someone wrote -- and is
-counted; so is an explicit specialization, a class laid out as any. A body that holds storage and that no record can be
+counted; an explicit specialization at namespace scope is a class laid out as any. A body that holds storage and that no record can be
 made from is listed, with that reason, in `--not-laid-out` (one a line, `<header>:<line> <qualified name> -- <reason>`):
 the census holds each entry to the tree -- one that names no body holding storage, or one laid out, fails the run. The
 bodies laid out in every mode they are defined in are held to `--body-floor`: a census that reads nothing fails.
@@ -158,13 +163,36 @@ the spelling that entered it first, and a reader that placed a body by that spel
 the canary read exactly -- review A4-G MINOR 2) -- a class template in a
 nested, an inline and an anonymous namespace, each of the four facts alone in a body of its own, a partial
 specialization, a member class and a member template, each of those two defined in its class and out of it, a name a
-macro pastes, one macro writing two bodies in two namespaces (one laid out, one not), class templates named `implicit`
+macro pastes, one macro writing two bodies in two namespaces (one laid out, one not), a member function defined out
+of its class template holding a local class and a closure, a local class of a lambda, an explicit specialization
+written in its class template, one macro writing a member class in a class template and in its partial specialization
+(which the census must say it cannot tell apart), class templates named `implicit`
 and `definition` and a namespace named `used`, two stubs and a polymorphic specialization keyed by each, one
 instantiated whole -- and the census must read every body exactly (place, name, spelling, kind, facts in every mode,
 the modes it is laid out in) and no other of the canary's header, the stubs by their qualified names, and the stub
 check must name the one specialization not whole; anything else fails the run, "the AST dump of <compiler> is not
 read as expected (<what was read in place of what>): the census cannot be trusted" -- never a pass, never the skip.
-The canary then leaves the figures and the compare. The reader was RUN on Apple clang 21, LLVM clang 19, 22 and 23
+The canary then leaves the figures and the compare.
+
+THE LISTING
+-----------
+The census is total: besides the bodies, the whole dump of the release mode is read for EVERY record definition placed
+in a header of the tree -- a class, a struct, a union, a closure's class, a partial or an explicit specialization,
+wherever clang prints it and whatever stands above it -- and each node ends in exactly one class, the run saying how
+many in each: a body the census judges (it holds storage: laid out in every mode it is defined in, or listed); a body
+that holds no storage in any mode; a record made from a body (an instantiation: `instantiated_from`, or a node inside
+one); a closure's class; a record of the TU the compiler laid out -- no template above it, placed by the COMPILER's word,
+its layout in the release mode's dump: an unnamed record or a closure by its place (`(unnamed at P)`), a named record
+by its qualified name (its arguments and its inline namespaces left out, as the layouts print it), a local class by
+its bare name, the only name its layout bears; or UNPLACED, which fails the run naming its place, its kind and its
+name ("a record definition the census did not place"): a shape the reader does not know is a red entry, never a silent
+pass. A local class that is no template's and shares its bare name with another local class of the unit cannot be
+placed -- no layout says whose it is: the run names them; rename one. A closure's class is placed in its own class:
+the run says how many closures the tree's headers define and how many the unit lays out. A closure no instantiation
+makes has no layout to compare; a closure the unit lays out is compared as every record is -- one printed with no
+namespace (`class (lambda at ...)`) is compared and not counted by the records floor -- and what it captures is a
+record of its own. A LIMIT: a body every token of which a macro of a header outside the tree writes (an excluded or a
+vendored header) has no place of the tree -- clang prints spelling places only --, and is not listed. The reader was RUN on Apple clang 21, LLVM clang 19, 22 and 23
 (glibc's libstdc++ and libc++), and the NDK's clang 18 for the AST alone; any other compiler is held by the canary, not
 by a list.
 A compiler may instantiate a virtual member with its class (clang 19 does, 22 does not): a stub that cannot
@@ -983,6 +1011,7 @@ class Layout:
         self.enums_probed = 0  # enumerations among them
         self.not_probed: list[str] = []  # a member type that may be an enumeration, and that no probe compiled for
         self.census_crash: str | None = None  # why the census could not run: the compiler's AST dumper crashed
+        self.whole_keys: dict[str, int] = {}  # the whole mode's records, the canary's among them: the listing's places
 
 
 class Probe:
@@ -1158,6 +1187,7 @@ def lay_out(compiler: str, flags: list[str], tu: str, jobs: int, what: str, cens
                                   % (failed[0], r.rc, "\n".join("    " + line for line in first_errors(r.stderr))))
 
     first = parse_modes(first_runs, what)
+    whole_keys = {k: len(v) for k, v in first[whole_mode].items()} if whole_mode in first else {}
     for recs in first.values():  # the census's canary: read, never compared
         for key in [k for k in recs if canary_record(k)]:
             del recs[key]
@@ -1165,6 +1195,7 @@ def lay_out(compiler: str, flags: list[str], tu: str, jobs: int, what: str, cens
     out = Layout()
     out.per_mode, out.runs = first, first_runs
     out.census_crash = census_crash
+    out.whole_keys = whole_keys
     probes, found = member_probes(first, keys_all)
     header_lines = tu.rstrip("\n").split("\n")
     for attempt in range(1, attempts + 1):
@@ -1240,7 +1271,9 @@ AST_POINTERS_RE = re.compile(r"(?: (?:(?:prev|parent) )?0x[0-9a-fA-F]+)*")
 # A node's own address, its semantic parent's (a definition out of its scope), its prior declaration's.
 AST_ADDR_RE = re.compile(r"(?:(prev|parent) )?(0x[0-9a-fA-F]+)")
 AST_ADDRESSED = frozenset(("CXXRecordDecl", "ClassTemplatePartialSpecializationDecl", "ClassTemplateSpecializationDecl",
-                           "ClassTemplateDecl", "NamespaceDecl"))
+                           "ClassTemplateDecl", "NamespaceDecl", "FunctionTemplateDecl", "FunctionDecl",
+                           "CXXMethodDecl", "CXXConstructorDecl", "CXXDestructorDecl", "CXXConversionDecl",
+                           "CXXDeductionGuideDecl"))
 # A place as clang prints it, each relative to the last one it printed: `<file>:L:C` when the file changed, `line:L:C`
 # when the line did, `col:C` otherwise; `<invalid sloc>` for none. A file may be `<scratch space>` or `<built-in>`.
 AST_LOC_RE = re.compile(r"line:(\d+):(\d+)|col:(\d+)|<invalid sloc>|(<[^<>]*>|[^\s<>,=][^<>,=]*?):(\d+):(\d+)")
@@ -1274,7 +1307,8 @@ AST_TAGS = frozenset(("struct", "class", "union", "__interface"))
 AST_FLAGS = frozenset(("imported", "hidden", "implicit", "used", "referenced", "invalid"))
 AST_INSTANTIATED = frozenset(("implicit_instantiation", "explicit_instantiation_definition",
                               "explicit_instantiation_declaration"))
-BODY_KINDS = ("class template", "partial specialization", "member template", "member class", "local class")
+BODY_KINDS = ("class template", "partial specialization", "member template", "member class", "local class",
+              "member specialization")
 # A function's node: it is named in the dump after its place and its flags, before its type (`'void ()'`).
 AST_FUNCTIONS = frozenset(("FunctionDecl", "CXXMethodDecl", "CXXConstructorDecl", "CXXDestructorDecl",
                            "CXXConversionDecl", "CXXDeductionGuideDecl"))
@@ -1297,6 +1331,8 @@ class Body:
         self.tag = tag  # its class key: an explicit instantiation of it spells it
         self.facts: dict[str, set[str]] = {}  # mode -> what it holds there; a mode is a key where the body is defined
         self.laid: set[str] = set()  # modes whose TU holds a complete record made from it
+        self.nodes: dict[str, set[str]] = {}  # mode -> the definition nodes of that mode's dump that are this body
+        self.functions = False  # it declares a member function of its own (a constructor too)
 
     def where(self) -> str:
         return "%s:%d" % self.place[:2]
@@ -1359,7 +1395,12 @@ class Census:
         self.explicit_specializations: set[tuple] = set()
         self.canary_scopes: tuple[str, ...] = ()  # the canary's namespaces and global names: the script's own
         self.intruders: set[str] = set()  # a record defined there by another header than the canary's
-        self.closures: set[tuple[str, int, int]] = set()  # the closures of the tree's templated code (a limit)
+        # The total listing, read in the whole dump alone: every record-definition node placed in a header of the
+        # tree, by its address -- what it is, where, and whether a template stands above it.
+        self.listing: dict[str, dict] = {}
+        self.conflicts: dict[tuple, set[str]] = {}  # (place, qualified name) -> the modes two nodes of it share it
+        self.local_names: dict[str, dict[str, bool]] = {}  # a named local class's bare name -> {address: made}
+        self.inline_scopes: set[str] = set()  # the inline namespaces: a layout's name leaves them out
         self.lines = 0
         self.dumps_removed = 0  # the AST dumps read and removed once read
         self.largest_dump = 0  # bytes
@@ -1496,6 +1537,7 @@ def read_ast(lines, mode: str, census: Census) -> None:
     made_addrs: list[str] = []
     made_keys: list[tuple] = []
     root = ("", "")  # the scope a `Dumping` block's root sits in
+    whole_dump = False  # the whole TU's dump (TranslationUnitDecl): the total listing is read there
 
     def where(loc, begin) -> tuple[str, int, int] | None:
         return census.place(loc) or census.place(begin)
@@ -1524,6 +1566,8 @@ def read_ast(lines, mode: str, census: Census) -> None:
 
     for raw in lines:
         census.lines += 1
+        if raw.startswith("TranslationUnitDecl"):
+            whole_dump = True
         if raw.startswith("Dumping "):
             pop_to(0)
             cur_file, cur_line = None, 0  # every dump of the filter's restarts the relative places
@@ -1586,13 +1630,16 @@ def read_ast(lines, mode: str, census: Census) -> None:
                     facts.add(FACTS[2])
                 elif kind == "AlignedAttr":
                     facts.add(FACTS[3])
+            if b is not None and (kind in AST_FUNCTIONS or kind == "FunctionTemplateDecl") \
+                    and " implicit " not in rest[pos:].split("'", 1)[0] + " ":
+                b.functions = True
             elif kind in ("OverrideAttr", "FinalAttr") and parent.kind in AST_METHODS and len(stack) > 1 \
                     and stack[-2].body is not None:
                 stack[-2].body.facts[mode].add(FACTS[2])
             if parent.made is not None:
                 if kind == "DefinitionData" and AST_POLYMORPHIC_RE.search(rest):
                     parent.made.polymorphic = True
-                elif parent.made.outer is not None and kind in AST_METHODS \
+                elif parent.made.outer is not None and (kind in AST_METHODS or kind == "CXXConstructorDecl") \
                         and " explicit_instantiation_definition" in rest:
                     parent.made.explicit = True
                 elif kind == "TemplateArgument":
@@ -1616,19 +1663,22 @@ def read_ast(lines, mode: str, census: Census) -> None:
         inst = parent.inst if parent else False
         local = (parent.local or parent.kind not in AST_SCOPES) if parent else False
         if kind not in AST_RECORDS and kind not in ("ClassTemplateDecl", "NamespaceDecl"):
-            role = "templated" if kind == "FunctionTemplateDecl" else "other"
+            # templated code: a function template, or a function whose semantic parent is a body -- a member function
+            # of a class template defined out of its class is printed at namespace level, `parent 0x..` its class
+            role = "templated" if kind == "FunctionTemplateDecl" or (semantic is not None and semantic in addr_body) \
+                else "other"
             if kind.endswith("Decl") and AST_INSTANTIATED.intersection(rest.rsplit("'", 1)[-1].split()):
                 inst = True  # an instantiated function: its local classes are made, not bodies
             qual, spell = enc_qual, enc_spell
-            if kind in AST_FUNCTIONS:  # a local class of it is named `<function>()::<class>`
-                fname = (rest[pos:].split("'", 1)[0].split() or [""])[-1]
+            if kind in AST_FUNCTIONS and parent is not None and parent.role == "closure":
+                pass  # a closure's call operator: a local class of a lambda is its enclosing function's
+            elif kind in AST_FUNCTIONS:  # a local class of it is named `<function>()::<class>`
+                head = rest[pos:].split("'", 1)[0]
+                fname = head[head.index("operator"):].strip() if "operator" in head.split() or " operator" in head \
+                    else (head.split() or [""])[-1]
                 qual = _join(enc_qual, fname + "()")
                 templated = parent is not None and parent.kind == "FunctionTemplateDecl"
                 spell = _join(enc_spell, fname + ("<...>" if templated else ""))
-            elif kind == "LambdaExpr" and not inst and any(f.role in ("pattern", "templated") for f in stack):
-                p = census.place(begin)
-                if p:
-                    census.closures.add(p)
             stack.append(_Frame(depth, kind, "", role, None, inst, local, argument_of=argument_of, qual=qual,
                                 spell=spell))
             continue
@@ -1637,6 +1687,8 @@ def read_ast(lines, mode: str, census: Census) -> None:
             name = _namespace_name(words, loc, census)
             frame = _Frame(depth, kind, name, "scope", None, inst, local, qual=_join(enc_qual, name),
                            spell=_join(enc_spell, name))
+            if "inline" in words:
+                census.inline_scopes.add(frame.qual)
             if addr:
                 addr_scope[addr] = (frame.qual, frame.spell, False)
             stack.append(frame)
@@ -1674,8 +1726,8 @@ def read_ast(lines, mode: str, census: Census) -> None:
                     specs.append(spec)
                     if target:
                         made_addrs.append(target)
-            elif inst and kind == "CXXRecordDecl" and not implicit:
-                role = "inst"  # a member class of a specialization, or a local class of an instantiated function
+            elif inst and kind in ("CXXRecordDecl", "ClassTemplateSpecializationDecl") and not implicit:
+                role = "inst"  # a member class of a specialization (an explicit one too), a local class of a function
                 if target:
                     made_addrs.append(target)
                 else:
@@ -1698,26 +1750,45 @@ def read_ast(lines, mode: str, census: Census) -> None:
                 elif kind == "CXXRecordDecl" and (any(f.role == "pattern" for f in stack)
                                                    or (semantic is not None and semantic in addr_body)):
                     body_kind = BODY_KINDS[3]
+                elif kind == "ClassTemplateSpecializationDecl" and (
+                        any(f.role == "pattern" for f in stack) or (semantic is not None and semantic in addr_body)):
+                    body_kind = BODY_KINDS[5]  # written in a class template: a record once its class is made
                 elif kind == "ClassTemplateSpecializationDecl":
                     p = where(loc, begin)
                     if p:
                         census.explicit_specializations.add((p, qual))
-                if body_kind == BODY_KINDS[4]:  # named by its function: its spelling is the function's
-                    fn = next((f for f in reversed(stack) if f.kind in AST_FUNCTIONS), None)
+                if body_kind == BODY_KINDS[4]:  # named by its function: its spelling is the function's (a lambda's
+                    # call operator is no function a use can name: its enclosing function is)
+                    fn = next((f for i, f in reversed(list(enumerate(stack))) if f.kind in AST_FUNCTIONS
+                               and not (i and stack[i - 1].role == "closure")), None)
                     enc_spell = fn.spell if fn is not None else enc_spell
                 if body_kind:
                     role = "pattern"
                     p = where(loc, begin)
-                    if p:
+                    again = addr_body.get(addr) if addr else None
+                    if p and again is not None and again.place == p and addr in again.nodes.get(mode, ()):
+                        # the same node printed again (clang prints a lambda's body under its call operator and
+                        # under the LambdaExpr): the same body, named as it was first read
+                        body, qual, spell = again, again.name, again.spelling
+                    elif p:
                         own = name or "(anonymous %s)" % tag
                         qual = _join(enc_qual, own)
-                        tmpl = body_kind in BODY_KINDS[:3]
+                        tmpl = body_kind in BODY_KINDS[:3] or body_kind == BODY_KINDS[5]
                         spell = enc_spell if body_kind == BODY_KINDS[4] else _join(enc_spell,
                                                                                     own + ("<...>" if tmpl else ""))
                         body = census.bodies.get((p, qual))
                         if body is None:
                             body = census.bodies[(p, qual)] = Body(p, body_kind, qual, spell, tag)
+                        elif addr and body.nodes.get(mode) and addr not in body.nodes[mode] \
+                                and not (prior and prior in body.nodes[mode]):
+                            # another node of this mode with the same place and name: two bodies the census cannot
+                            # tell apart (one macro writing a member class in a template and in its partial
+                            # specialization) -- never merged
+                            census.conflicts.setdefault((p, qual), set()).add(mode)
+                    if p:
                         body.facts.setdefault(mode, set())
+                        if addr:
+                            body.nodes.setdefault(mode, set()).add(addr)
                         # its node, the declaration a definition out of its class completes, its template's node
                         for a in (addr, prior, parent.addr if parent is not None and parent.kind == "ClassTemplateDecl"
                                   else None):
@@ -1726,8 +1797,27 @@ def read_ast(lines, mode: str, census: Census) -> None:
                 elif census.stub_headers and not local and kind == "CXXRecordDecl" and name and loc and loc[0] \
                         and census.is_stub_header(loc[0]):
                     census.stubs.add(qual)
+        if definition and implicit and parent is not None and parent.kind == "LambdaExpr":
+            role = "closure"  # a closure's class
         frame = _Frame(depth, kind, name, role, body, inst, local, spec, argument_of, qual=qual, spell=spell)
         frame.addr = addr
+        if whole_dump and definition and addr:
+            in_function = any(f.kind in AST_FUNCTIONS for f in stack)
+            if name and not implicit and in_function:
+                census.local_names.setdefault("%s %s" % (tag, name), {})[addr] = role == "inst"
+            p = where(loc, begin)
+            if p:
+                e = census.listing.get(addr)
+                if e is None:
+                    census.listing[addr] = {
+                        "kind": kind, "place": p, "begin": census.place(begin) or p, "qual": qual, "name": name,
+                        "tag": tag, "made": bool(inst) or role == "inst", "closure": role == "closure",
+                        "in_function": in_function,
+                        "templated": not inst and (any(f.role in ("pattern", "templated") for f in stack)
+                                                   or (semantic is not None and semantic in addr_body)),
+                        "body": None, "prints": 1}
+                else:
+                    e["prints"] += 1
         frame.tmpl = role == "pattern" and body is not None and body.kind in BODY_KINDS[:3]
         if spec is not None:
             frame.pending_key = True
@@ -1737,6 +1827,10 @@ def read_ast(lines, mode: str, census: Census) -> None:
                 qual_spell[qual] = spell
         stack.append(frame)
     pop_to(0)
+    if whole_dump:
+        for a, e in census.listing.items():
+            if e["body"] is None and a in addr_body:
+                e["body"] = addr_body[a]
     # every record made in this mode, to the body it was made from
     for a in made_addrs:
         body = addr_body.get(a)
@@ -1753,6 +1847,101 @@ def read_ast(lines, mode: str, census: Census) -> None:
                 spec.body = census.bodies.get(spec.key)
 
 
+LISTING_CLASSES = ("a body the census judges", "a body that holds no storage", "made from a body",
+                   "a closure's class", "a record of the TU, laid out", "UNPLACED")
+LAYOUT_PLACE_RE = re.compile(r"\((lambda|unnamed|anonymous) at (.+?):(\d+):(\d+)\)")
+
+
+class Placed:
+    """The total listing, placed: each record-definition node of the tree's headers in the whole dump, in exactly one
+    class -- a body the census judges (it holds storage: laid out in every mode it is defined in, or listed), a body
+    that holds no storage, a record made from a body (an instantiation: the compiler's), a closure's class, a record
+    of the TU the compiler laid out (no template above it: its layout is in the dump, by its place or its name), or
+    UNPLACED -- with the closures the tree's headers define and those the unit lays out."""
+
+    def __init__(self) -> None:
+        self.classes: dict[str, int] = {c: 0 for c in LISTING_CLASSES}
+        self.unplaced: list[str] = []
+        self.untold: dict[str, list[str]] = {}  # a bare name -> the local classes the layouts cannot tell apart
+        self.closures_defined: set[tuple] = set()
+        self.closures_laid: set[tuple] = set()
+        self.nodes = 0
+
+
+def place_listing(census: Census, layouts: dict[str, int]) -> Placed:
+    """Place every node of the listing: by what the reader knows of it (a body, a record made from one, a closure's
+    class), else by the compiler's word -- its layout in the whole mode's dump: an unnamed record or a closure by its
+    place, a named record by its qualified name (its arguments and its inline namespaces left out, as the layouts print
+    it), a named local class by its bare name, the only name its layout bears -- and only where no other local class of
+    the unit bears that name: a count of layouts cannot tell which class one belongs to, so those are named, never
+    placed. Anything else is UNPLACED."""
+    out = Placed()
+    places: set[tuple] = set()
+    names: set[str] = set()
+    for key in layouts:
+        for m in LAYOUT_PLACE_RE.finditer(key):
+            rel = census.rel(m.group(2))
+            if rel:
+                places.add((m.group(1), rel, int(m.group(3)), int(m.group(4))))
+        names.add(own_name(key.replace("(anonymous namespace)::", "")))
+    for a, e in sorted(census.listing.items(), key=lambda x: (x[1]["place"], x[1]["qual"])):
+        if e["place"][0] == CANARY_HEADER:
+            continue
+        out.nodes += 1
+        where = "%s:%d:%d" % e["place"]
+        if e["closure"]:
+            here = e["begin"]
+            laid = ("lambda",) + tuple(here) in places
+            if not e["made"]:
+                out.closures_defined.add(here)
+            if laid:
+                out.closures_laid.add(here)
+            if laid or e["templated"]:
+                out.classes[LISTING_CLASSES[3]] += 1
+                continue
+            out.classes[LISTING_CLASSES[5]] += 1
+            out.unplaced.append("%s: a closure's class no template stands above and no layout names" % where)
+            continue
+        if e["body"] is not None:
+            out.classes[LISTING_CLASSES[0] if e["body"].needs() else LISTING_CLASSES[1]] += 1
+            continue
+        if e["made"]:
+            out.classes[LISTING_CLASSES[2]] += 1
+            continue
+        parts, cum = [], ""
+        for part in _scopes(e["qual"]):
+            cum = _join(cum, part)
+            if cum not in census.inline_scopes:
+                parts.append(part)
+        if not e["name"]:
+            laid = any((w,) + tuple(e["begin"]) in places for w in ("unnamed", "anonymous"))
+        elif e["in_function"]:
+            bare = "%s %s" % (e["tag"], e["name"])
+            others = [x for x in census.local_names.get(bare, {}) if x != a]
+            if others:
+                out.untold.setdefault(bare, [])
+                laid = None
+            else:
+                laid = any(n == e["name"] for n in names)
+        else:
+            laid = "::".join(parts) in names
+        if laid is None:
+            out.classes[LISTING_CLASSES[5]] += 1
+            continue
+        if laid:
+            out.classes[LISTING_CLASSES[4]] += 1
+            continue
+        out.classes[LISTING_CLASSES[5]] += 1
+        out.unplaced.append("%s: %s %s `%s` -- a record definition the census did not place (no template above it "
+                            "that it reads, and no layout of it)" % (where, e["kind"], e["tag"], e["qual"]))
+    for bare in out.untold:
+        out.untold[bare] = sorted("%s:%d (%s)" % (x["place"][0], x["place"][1], x["qual"])
+                                  for x in census.listing.values()
+                                  if x["name"] and x["in_function"] and "%s %s" % (x["tag"], x["name"]) == bare
+                                  and not x["made"] and x["place"][0] != CANARY_HEADER)
+    return out
+
+
 def unexplicit_dynamic(census: Census) -> list[str]:
     """The specializations the TU instantiates -- and their member classes --, keyed by a record the instantiation
     header declares, with a virtual function, that the header does not instantiate whole: a compiler may instantiate a virtual member with its class
@@ -1764,7 +1953,7 @@ def unexplicit_dynamic(census: Census) -> list[str]:
     for mode in MODE_NAMES:
         for spec in census.specializations.get(mode, ()):
             if spec.polymorphic and not spec.explicit and spec.body is not None \
-                    and any(stub_re.search(t) for t in spec.text):
+                    and (spec.outer is None or spec.body.functions) and any(stub_re.search(t) for t in spec.text):
                 out["%s (%s)" % (_made_name(spec), spec.body.where())] = None
     return list(out)
 
@@ -1881,6 +2070,8 @@ def census_wrong(census: Census, excused: dict[tuple[str, int, str], str] | None
                BODY_KINDS[2]: "`template " + body.tag + " %s;`, for each `...` the arguments of a specialization",
                BODY_KINDS[3]: "`template " + body.tag + " %s;`, for each `...` the arguments of a specialization of "
                               "what encloses it (it names a private one too)",
+               BODY_KINDS[5]: "`sizeof(%s)`, for each `...` before its own arguments the arguments of a "
+                              "specialization of what encloses it",
                BODY_KINDS[4]: "a use of `%s` that instantiates its body -- a call, in an inline function, with "
                               "arguments for each `...`"}[body.kind] % body.spelling
         held = [f for f in FACTS if f in needs]
@@ -2021,7 +2212,56 @@ class Canary:
             "    auto closure = [] { return 0; };",
             "    return sizeof(local_t) + std::size_t(closure());",
             "}",
-            "inline std::size_t called = with_local<int>::f() + local_in<int>();",
+            # a member function defined out of its class template, holding a local class and a closure
+            "template <typename T>",
+            "struct with_ool {",
+            "    static std::size_t f();",
+            "};",
+            "template <typename T>",
+            "std::size_t with_ool<T>::f() {",
+            "    struct ool_local {",
+            "        T t;",
+            "    };",
+            "    auto ool_closure = [] { return 0; };",
+            "    return sizeof(ool_local) + std::size_t(ool_closure());",
+            "}",
+            # a local class of a lambda: clang prints the lambda's body twice, the class is one body
+            "template <typename T>",
+            "std::size_t in_lambda() {",
+            "    auto lambda = [] {",
+            "        struct lambda_local {",
+            "            T t;",
+            "        };",
+            "        return sizeof(lambda_local);",
+            "    };",
+            "    return lambda();",
+            "}",
+            # an explicit specialization written in its class template: a body, a record once its class is made
+            "template <typename T>",
+            "struct with_spec {",
+            "    template <typename U>",
+            "    struct inner_t {",
+            "        U u;",
+            "    };",
+            "    template <>",
+            "    struct inner_t<int> {",
+            "        T t;",
+            "    };",
+            "};",
+            # one macro writing a member class in a class template and in its partial specialization: one place, one
+            # name, two records -- the census must say it cannot tell them apart
+            "#define QB_ABI_LAYOUT_CANARY_STATE struct state { T t; }",
+            "template <typename T>",
+            "struct two_state {",
+            "    QB_ABI_LAYOUT_CANARY_STATE;",
+            "};",
+            "template <typename T>",
+            "struct two_state<T *> {",
+            "    QB_ABI_LAYOUT_CANARY_STATE;",
+            "};",
+            "inline std::size_t called = with_local<int>::f() + local_in<int>() + with_ool<int>::f() + in_lambda<int>()",
+            "                            + sizeof(with_spec<int>::inner_t<int>) + sizeof(with_spec<int>::inner_t<char>)",
+            "                            + sizeof(two_state<int>) + sizeof(two_state<int *>);",
             "struct stub {};",
             "struct other_stub {};",
             "inline constexpr std::size_t laid[] = {sizeof(nested::held<int>), sizeof(based<stub>),",
@@ -2058,7 +2298,7 @@ class Canary:
             "template struct %s::outer_ool<int>::mt<int>;" % ns,
         ]
         data, base, virtual, alignment = FACTS
-        cls, partial, member_template, member_class, local_class = BODY_KINDS
+        cls, partial, member_template, member_class, local_class, member_spec = BODY_KINDS
         # A tree's macro must not rewrite the canary (`#define member m_` made the compiler read another canary, and
         # the run blamed the compiler): every identifier its declarations use is saved, undefined, and given back
         # after it (`#pragma push_macro`, `#undef`, `#pragma pop_macro`), its own macros among them.
@@ -2106,6 +2346,19 @@ class Canary:
                  ns + "::with_local<...>::f", {data}),
                 ("    struct local_t {", "local_t", local_class, ns + "::local_in()::local_t", ns + "::local_in<...>",
                  {data}),
+                ("struct with_ool {", "with_ool", cls, ns + "::with_ool", ns + "::with_ool<...>", set()),
+                ("    struct ool_local {", "ool_local", local_class, ns + "::with_ool::f()::ool_local",
+                 ns + "::with_ool<...>::f", {data}),
+                ("        struct lambda_local {", "lambda_local", local_class, ns + "::in_lambda()::lambda_local",
+                 ns + "::in_lambda<...>", {data}),
+                ("struct with_spec {", "with_spec", cls, ns + "::with_spec", ns + "::with_spec<...>", set()),
+                ("    struct inner_t {", "inner_t", member_template, ns + "::with_spec::inner_t",
+                 ns + "::with_spec<...>::inner_t<...>", {data}),
+                ("    struct inner_t<int> {", "inner_t", member_spec, ns + "::with_spec::inner_t",
+                 ns + "::with_spec<...>::inner_t<...>", {data}),
+                ("struct two_state {", "two_state", cls, ns + "::two_state", ns + "::two_state<...>", set()),
+                ("struct two_state<T *> {", "two_state", partial, ns + "::two_state", ns + "::two_state<...>",
+                 set()),
                 ("struct abi_layout_canary_global {", "abi_layout_canary_global", cls, "abi_layout_canary_global",
                  "abi_layout_canary_global<...>", {data}),
                 ("struct held_elsewhere {", "held_elsewhere", cls, out + "::held_elsewhere",
@@ -2118,8 +2371,12 @@ class Canary:
             modes = set(MODE_NAMES) if qualified.startswith(ns + "::") else {whole_mode} - {None}
             self.bodies[((CANARY_HEADER, line, text.index(name) + 1), qualified)] = (
                 kind, spelling, frozenset(facts), qualified not in laid_none, frozenset(modes))
-        closure_line = "    auto closure = [] { return 0; };"
-        self.closures = frozenset({(CANARY_HEADER, self.lines.index(closure_line) + 1, closure_line.index("[") + 1)})
+        self.closures = frozenset((CANARY_HEADER, self.lines.index(line) + 1, line.index("[") + 1) for line in (
+            "    auto closure = [] { return 0; };", "    auto ool_closure = [] { return 0; };",
+            "    auto lambda = [] {"))
+        state_line = "#define QB_ABI_LAYOUT_CANARY_STATE struct state { T t; }"
+        self.conflicts = frozenset({((CANARY_HEADER, self.lines.index(state_line) + 1, state_line.index("state {") + 1),
+                                     ns + "::two_state::state")})
         self.stubs = frozenset((ns + "::stub", ns + "::other_stub", out + "::stub_elsewhere"))
         dynamic_place = next(p for p, q in self.bodies if q == ns + "::dynamic")
         elsewhere_place = next(p for p, q in self.bodies if q == out + "::dynamic_elsewhere")
@@ -2170,13 +2427,20 @@ class Canary:
                 out.append("`%s` laid out in the modes %s in place of %s"
                            % (qualified, ",".join(m for m in MODE_NAMES if m in body.laid) or "none",
                               ",".join(m for m in MODE_NAMES if m in modes) if laid_out else "none"))
-        closures = {c for c in census.closures if c[0] == CANARY_HEADER}
-        if closures != self.closures:
+        closures = {e["begin"] for e in census.listing.values() if e["closure"] and not e["made"]
+                    and e["place"][0] == CANARY_HEADER}
+        if closures != (self.closures if census.listing else set()):
             out.append("the closures at %s in place of %s" % (
                 ", ".join("%s:%d:%d" % c for c in sorted(closures)) or "none",
                 ", ".join("%s:%d:%d" % c for c in sorted(self.closures))))
+        conflicts = {k for k in census.conflicts if k[0][0] == CANARY_HEADER}
+        if conflicts != set(self.conflicts):
+            out.append("%s said two bodies it cannot tell apart in place of %s" % (
+                ", ".join("`%s` at %s:%d:%d" % ((q,) + p) for p, q in sorted(conflicts)) or "nothing",
+                ", ".join("`%s` at %s:%d:%d" % ((q,) + p) for p, q in sorted(self.conflicts))))
         unknown = sorted("`%s` at %s" % (b.name, "%s:%d:%d" % b.place) for b in census.bodies.values()
-                         if b.place[0] == CANARY_HEADER and (b.place, b.name) not in self.bodies)
+                         if b.place[0] == CANARY_HEADER and (b.place, b.name) not in self.bodies
+                         and (b.place, b.name) not in self.conflicts)
         if unknown:
             out.append("%s read where the canary declares no such body" % ", ".join(unknown))
         return out
@@ -3202,6 +3466,66 @@ class Absent(str):
 # a function's parameter list, `noexcept(true)` included, which the reader of function scopes does not take; an
 # operator's own name, symbols or a conversion to a pointer, a reference or a function pointer (review A4-F MINOR 4) --,
 # a type is read for its declarator after its last `::` alone, printed `enum ...` or by a typedef's name.
+# The total listing: a member function defined out of its class template, a macro writing a member class in a template
+# and in its partial specialization, an explicit specialization written in its class template, a local class of a
+# lambda, polymorphic member classes with no member function of their own, a record no reader's role holds (a local
+# class of a variable template's lambda), two local classes of one bare name, a body an excluded header's macro writes.
+SELF_TEST_HEADERS.update({
+    "planted/h_ool/t.h": _width_tree("h_ool", "template <class T>\nstruct outer {\n    void f();\n    T t;\n};\n"
+                                              "template <class T>\nvoid outer<T>::f() {\n    struct local {\n"
+                                              "        W w;\n        T t;\n    };\n    local l{};\n    (void)l;\n}\n"
+                                              "inline constexpr std::size_t laid = sizeof(outer<int>);\n"),
+    "planted/h_oolc/t.h": _width_tree("h_oolc", "template <class T>\nstruct outer {\n    outer();\n    T t;\n};\n"
+                                                "template <class T>\nouter<T>::outer() {\n    auto c = [w = W{}] { "
+                                                "return sizeof(w); };\n    (void)c;\n}\n"
+                                                "inline constexpr std::size_t laid = sizeof(outer<int>);\n"),
+    "planted/h_ps2/t.h": _width_tree("h_ps2", "#define QB_H_STATE struct state { W w; T t; }\ntemplate <class T>\n"
+                                              "struct outer {\n    QB_H_STATE;\n    T t;\n};\ntemplate <class T>\n"
+                                              "struct outer<T *> {\n    QB_H_STATE;\n    T *p;\n};\n"
+                                              "inline constexpr std::size_t laid = sizeof(outer<int>) + "
+                                              "sizeof(outer<int *>) + sizeof(outer<int>::state);\n"),
+    "planted/h_spec/t.h": _width_tree("h_spec", "template <class T>\nstruct outer {\n    template <class U>\n"
+                                                "    struct mt {\n        using type = U;\n    };\n    template <>\n"
+                                                "    struct mt<int> {\n        W w;\n        T t;\n    };\n};\n"
+                                        "template <class T>\nstruct twin {\n    T t;\n};\ninline constexpr std::size_t used = sizeof(twin<int>);\n"),
+    "planted/h_lam/t.h": _width_tree("h_lam", "template <class T>\nstd::size_t f(T v) {\n    auto c = [v] {\n"
+                                              "        struct in_lambda {\n            int w;\n            T t;\n"
+                                              "        };\n        in_lambda l{0, v};\n        return sizeof(l);\n"
+                                              "    };\n    return c();\n}\ninline std::size_t called = f(1);\n"),
+    "planted/h_whole/t.h": _width_tree("h_whole", "struct vroot {\n    virtual ~vroot() = default;\n};\n"
+                                                  "template <class T>\nstruct outer {\n"
+                                                  "    struct inherits : vroot {\n        T t;\n    };\n"
+                                                  "    struct constructed : vroot {\n        constructed() {}\n"
+                                                  "        T t;\n    };\n    T t;\n};\n"),
+    "planted/h_whole_made.h": ("#include <cstddef>\n#include <planted/h_whole/t.h>\nnamespace qb_planted_h_whole {\n"
+                               "struct stub {};\ninline constexpr std::size_t laid = sizeof(qb::h_whole::outer<stub>)"
+                               " + sizeof(qb::h_whole::outer<stub>::inherits) + "
+                               "sizeof(qb::h_whole::outer<stub>::constructed);\n}\n"),
+    "planted/h_whole_whole.h": ("#include <cstddef>\n#include <planted/h_whole/t.h>\nnamespace qb_planted_h_whole {\n"
+                                "struct stub {};\ninline constexpr std::size_t laid = "
+                                "sizeof(qb::h_whole::outer<stub>);\n}\n"
+                                "template struct qb::h_whole::outer<qb_planted_h_whole::stub>::inherits;\n"
+                                "template struct qb::h_whole::outer<qb_planted_h_whole::stub>::constructed;\n"),
+    "planted/h_vt/t.h": _width_tree("h_vt", "template <class T>\ninline constexpr std::size_t width = [] {\n"
+                                            "    struct in_variable {\n        W w;\n        T t;\n    };\n"
+                                            "    return sizeof(in_variable);\n}();\n"
+                                        "template <class T>\nstruct twin {\n    T t;\n};\ninline constexpr std::size_t used = sizeof(twin<int>);\n"),
+    "planted/h_names/t.h": _width_tree("h_names", "template <class T>\nstd::size_t made() {\n    struct named {\n"
+                                                  "        T t;\n    };\n    return sizeof(named);\n}\n"
+                                                  "template <class T>\nstd::size_t never() {\n    struct named {\n"
+                                                  "        W w;\n        T t;\n    };\n    return sizeof(named);\n}\n"
+                                                  "inline std::size_t called = made<int>() + made<char>();\n"),
+    "planted/h_plain/t.h": _width_tree("h_plain", "template <class T>\nstd::size_t made() {\n    struct named {\n"
+                                                  "        T t;\n    };\n    return sizeof(named);\n}\n"
+                                                  "inline std::size_t plain() {\n    struct named {\n        W w;\n"
+                                                  "    };\n    return sizeof(named);\n}\n"
+                                                  "inline std::size_t called = made<int>() + plain();\n"),
+    "planted/h_macx/m.h": ("#pragma once\n#define QB_H_MACX_WRITE template <class T> struct written { T t; T u; }\n"),
+    "planted/h_macx/t.h": _width_tree("h_macx", "template <class T>\nstruct twin {\n    T t;\n};\ninline constexpr std::size_t used = sizeof(twin<int>);\n").replace("#include <type_traits>\n",
+                                                            "#include <type_traits>\n#include <planted/h_macx/m.h>\n")
+                          .replace("struct anchor {", "QB_H_MACX_WRITE;\nstruct anchor {"),
+})
+
 READ_CASES = (
     ("enum qb::f(int) noexcept(true)::holder::e", "enum qb::f(int) noexcept(true)::holder::e"),
     ("qb::f(int) noexcept(true)::holder::e", "qb::f(int) noexcept(true)::holder::e"),
@@ -3592,9 +3916,49 @@ def self_test(compiler: str, flags_file: str | None, jobs: int, shard: tuple[int
                 compiler, "--include-root", inc, "--tree", "planted/b1", "--floors",
                 os.path.join(inc, "planted/floors_bad.txt"), "--", "-std=c++20"], 1,
              "floors_bad.txt:1: not `records <standard>"),
-            ("a closure of templated code is counted, not a body", [
+            ("a closure of templated code is placed in its own class, defined and not laid out", [
                 compiler, "--include-root", inc, "--tree", "planted/g_closure", "--floor", "1", "--body-floor", "1"], 0,
-             ("OK -- ", "1 closure(s) in the tree's templated code, counted, not bodies")),
+             ("OK -- ", "1 a closure's class", "closures: 1 defined by the tree's headers, 0 laid out by the unit")),
+            ("a local class of a member function defined out of its class template is a body", [
+                compiler, "--include-root", inc, "--tree", "planted/h_ool", "--floor", "1", "--body-floor", "1"], 1,
+             ("planted/h_ool/t.h:22: local class qb::h_ool::outer::f()::local holds a data member; no record is made "
+              "from it -- add to the instantiation header a use of `qb::h_ool::outer<...>::f`",)),
+            ("a closure of a constructor defined out of its class template is a closure of templated code", [
+                compiler, "--include-root", inc, "--tree", "planted/h_oolc", "--floor", "1", "--body-floor", "1"], 0,
+             ("OK -- ", "closures: 1 defined by the tree's headers, 0 laid out by the unit")),
+            ("one macro writing a member class in a template and in its partial specialization: two bodies the census "
+             "cannot tell apart", [
+                compiler, "--include-root", inc, "--tree", "planted/h_ps2", "--floor", "1", "--body-floor", "1"], 1,
+             ("two bodies the census cannot tell apart, `qb::h_ps2::outer::state`",)),
+            ("an explicit specialization written in its class template is a body", [
+                compiler, "--include-root", inc, "--tree", "planted/h_spec", "--floor", "1", "--body-floor", "1"], 1,
+             ("member specialization qb::h_spec::outer::mt holds a data member; no record is made from it -- add to the "
+              "instantiation header `sizeof(qb::h_spec::outer<...>::mt<...>)`",)),
+            ("a local class of a lambda is one body, laid out and passing", [
+                compiler, "--include-root", inc, "--tree", "planted/h_lam", "--floor", "1", "--body-floor", "1"], 0,
+             ("OK -- ", "local classes: 1")),
+            ("a polymorphic member class that declares no member function of its own is whole once made; one with a "
+             "constructor alone is not", [
+                compiler, "--include-root", inc, "--tree", "planted/h_whole", "--floor", "1", "--body-floor", "1",
+                "--instantiations", os.path.join(inc, "planted/h_whole_made.h")], 1,
+             ("qb::h_whole::outer<qb_planted_h_whole::stub>::constructed (", Absent("::inherits ("))),
+            ("its constructor says a member class is instantiated whole", [
+                compiler, "--include-root", inc, "--tree", "planted/h_whole", "--floor", "1", "--body-floor", "1",
+                "--instantiations", os.path.join(inc, "planted/h_whole_whole.h")], 0, "OK -- "),
+            ("a record no reader's role holds is UNPLACED, by its place, its kind and its name", [
+                compiler, "--include-root", inc, "--tree", "planted/h_vt", "--floor", "1", "--body-floor", "1"], 1,
+             ("planted/h_vt/t.h:17:12: CXXRecordDecl struct `qb::h_vt::in_variable` -- a record definition the census "
+              "did not place", "planted/h_vt/t.h:16:", "a closure's class no template stands above and no layout names")),
+            ("two local classes of one name, one function instantiated twice, the other never: the other is named", [
+                compiler, "--include-root", inc, "--tree", "planted/h_names", "--floor", "1", "--body-floor", "1"], 1,
+             ("planted/h_names/t.h:", "local class qb::h_names::never()::named holds a data member; no record is made "
+                                      "from it",)),
+            ("a local class that is no template's and shares its bare name cannot be placed: the run names them", [
+                compiler, "--include-root", inc, "--tree", "planted/h_plain", "--floor", "1", "--body-floor", "1"], 1,
+             ("the census cannot tell apart the local classes named `named`",)),
+            ("a body every token of which an excluded header's macro writes has no place of the tree: not listed", [
+                compiler, "--include-root", inc, "--tree", "planted/h_macx", "--exclude", "h_macx/m\\.h$", "--floor",
+                "1"] + (["--body-floor", "1"]), 0, ("OK -- ", "0 UNPLACED")),
             ("a body of the global namespace is read in the whole dump (review A4-G MAJOR 1)", [
                 compiler, "--include-root", inc, "--tree", "planted/g_global", "--floor", "1", "--body-floor", "1"], 1,
              ("planted/g_global/t.h:16: class template g_global_holder holds a data member; no record is made from it "
@@ -3696,7 +4060,7 @@ def self_test(compiler: str, flags_file: str | None, jobs: int, shard: tuple[int
                                                   "--floor", "1"], 1, "cannot run the compiler"),
             ("a tree less its exclusions passes", [compiler, "--include-root", inc, "--tree", "planted", "--exclude",
                                                    "/(refuse_|layout|arch|enum_|path|typedef_half|collide_|"
-                                                   "price_nested_one|price_closure_type|qb_keyed|standin|op_local|g_|"
+                                                   "price_nested_one|price_closure_type|qb_keyed|standin|op_local|g_|h_|"
                                                    "typedef_char8|typedef_scopes|m1|b[1234]|optimize|release_conj|op_typedef)", "--floor", "2"],
              0,
              "OK -- "),
@@ -4057,6 +4421,7 @@ def check_one(compiler: str, flags: list[str], args: argparse.Namespace, namespa
                 f.write(layout.runs[mode].stdout)
     found = compare(layout.per_mode, ownership)
     reach_wrong: list[str] = []
+    listing_wrong: list[str] = []
     laid_bodies = 0
     if census is not None and layout.census_crash:
         say("  census: NOT RUN -- %s" % layout.census_crash)
@@ -4074,13 +4439,11 @@ def check_one(compiler: str, flags: list[str], args: argparse.Namespace, namespa
                           for k in BODY_KINDS)))
         say("  bodies: %d hold storage in some mode (%s), %d laid out in every mode they are defined in (floor %d%s); "
             "%d hold none in any mode, exempt by the compiler's facts; %d explicit specializations, laid out as any "
-            "class; %d closure(s) in the tree's templated code, counted, not bodies (a closure's type has no name an "
-            "instantiation header can spell)%s" % (
+            "class%s" % (
                 len(needing), ", ".join("%d %s" % (sum(1 for b in needing if f in b.needs()), f.split(" ", 1)[1])
                                         for f in FACTS),
                 laid_bodies, args.body_floor, getattr(args, "floors_row", ""), len(bodies) - len(needing),
                 len(census.explicit_specializations),
-                len({c for c in census.closures if c[0] != CANARY_HEADER}),
                 "; %d listed as no record can be made from them, each with its reason (%s)" % (
                     len(excused), os.path.basename(args.not_laid_out)) if args.not_laid_out else ""))
         if args.census_list:  # the self-test's: every body, to compare two readings of one tree
@@ -4089,6 +4452,20 @@ def check_one(compiler: str, flags: list[str], args: argparse.Namespace, namespa
                     b.place + (b.name, b.kind, "; ".join("%s: %s" % (m, ", ".join(sorted(b.facts[m])) or "-")
                                                          for m in MODE_NAMES if m in b.facts),
                                ",".join(m for m in MODE_NAMES if m in b.laid) or "none")))
+        if census.listing:
+            placed = place_listing(census, layout.whole_keys)
+            say("  listing (every record definition of the tree's headers in the whole dump of the %s mode): %d -- "
+                "%s; closures: %d defined by the tree's headers, %d laid out by the unit" % (
+                    args.whole_mode, placed.nodes, ", ".join("%d %s" % (placed.classes[c], c) for c in LISTING_CLASSES),
+                    len(placed.closures_defined), len(placed.closures_laid)))
+            listing_wrong += placed.unplaced
+            listing_wrong += ["the census cannot tell apart the local classes named `%s`: %s -- no layout says which "
+                              "class it is; rename one" % (bare.split(" ", 1)[1], "; ".join(classes))
+                              for bare, classes in sorted(placed.untold.items())]
+        listing_wrong += ["%s:%d: two bodies the census cannot tell apart, `%s`: two records of one place and one name in "
+                          "the %s mode(s) (one macro writing a class in a template and in its partial specialization) "
+                          "-- rename one" % (p[0], p[1], q, ",".join(m for m in MODE_NAMES if m in modes))
+                          for (p, q), modes in sorted(census.conflicts.items()) if p[0] != CANARY_HEADER]
         reach_wrong = census_wrong(census, excused)
         reach_wrong += ["%s: a specialization keyed by a stub of the instantiation header has a virtual function and "
                         "is not instantiated whole -- add `template class` of it to the instantiation header, so that "
@@ -4107,6 +4484,10 @@ def check_one(compiler: str, flags: list[str], args: argparse.Namespace, namespa
              % (len(layout.not_probed), NOT_PROBED_WAY_OUT))
         for n in layout.not_probed:
             say("  not probed: %s" % n)
+    if listing_wrong:
+        note("FAIL -- %d record definition(s) of the tree's headers the census cannot place:" % len(listing_wrong))
+        for w in listing_wrong:
+            say("  " + w)
     if reach_wrong:
         note("FAIL -- %d body(ies) of the tree's templates against the census (a body that can hold storage is laid "
              "out):" % len(reach_wrong))
@@ -4121,7 +4502,7 @@ def check_one(compiler: str, flags: list[str], args: argparse.Namespace, namespa
                       "census does not read what it must" % (laid_bodies, args.body_floor, getattr(args, "floors_row", "")))
     for f in floors:
         note("FAIL -- " + f)
-    if found.findings or layout.not_probed or reach_wrong or floors:
+    if found.findings or layout.not_probed or reach_wrong or listing_wrong or floors:
         if layout.census_crash:
             note("the census did not run either (above): no record was required of the templates' bodies")
         return 1

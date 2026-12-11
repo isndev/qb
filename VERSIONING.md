@@ -233,7 +233,7 @@ compares qb's configuration against qb's configuration. It cannot see, and does 
   out through an instantiation header of the test, with stub arguments, and the test's census -- the
   compiler's AST of the same compile -- fails it when a body of qb's headers that can hold storage
   (a data member, a base, a virtual function, an alignment) is laid out in no mode it is defined in
-  (262 bodies on macOS, 261 laid out, one listed with the reason none can be). It cannot see a vtable, an enumeration held only through a pointer, a reference or a heap
+  (262 bodies holding storage under C++20, 258 under C++23, each laid out but one, listed with the reason none can be). It cannot see a vtable, an enumeration held only through a pointer, a reference or a heap
   container (`std::vector<E>`), an enumerator's value, or a closure or local class a mode picks
   between two places of a function (the script's docstring lists what it does not see), and GCC and
   MSVC builds skip it. Neither guard holds a width a template's argument selects in a specialization
