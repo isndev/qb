@@ -1758,7 +1758,7 @@ QB_NOINLINE QB_COLD int
 socket::handshake_failed_(int const answer) noexcept {
     int told = qb::io::socket::get_last_errno();
     if (answer == SSL_ERROR_SYSCALL && told != 0) {
-        if (qb::io::socket::not_send_error(told))
+        if (qb::io::socket::not_send_error(told)) // held by reading: OpenSSL ends no handshake on it here (QB-1284)
             told = tls_session_aborted;
     } else {
         record_failure_(answer);
