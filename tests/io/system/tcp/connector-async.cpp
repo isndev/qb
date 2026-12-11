@@ -472,9 +472,19 @@ TEST_F(ConnectorAsyncTest, ARefusedConnectTellsItsCallbackTheRefusal) {
 }
 
 // A connect to a URI whose host is empty reaches no address: the empty name is never looked up -- macOS answers "" with
-// loopback --, and the completion is told EADDRNOTAVAIL, no address to try, though a listener waits on loopback on the
-// port (Huly QB-1284: "tcp://:<port>" read the host ":<port>" until then, which no lookup resolves).
+// loopback --, though a listener waits on loopback on the port (Huly QB-1284: "tcp://:<port>" read the host ":<port>"
+// until then, which no lookup resolves). The name is refused as one the resolver does not know, EAI_NONAME, and told
+// by the connector's one rule (connector.h, run()): the thread's error is the resolver's when that is a system code --
+// on Windows, where EAI_NONAME is WSAHOST_NOT_FOUND --, else EADDRNOTAVAIL, no address to try; the typed code is the
+// resolver's answer (`resolve_endpoints()`): EAI_NONAME in `resolver_category()`, a system code on Windows.
 TEST_F(ConnectorAsyncTest, AConnectToAnEmptyHostReachesNoAddress) {
+#if defined(_WIN32)
+    constexpr int thread_error = WSAHOST_NOT_FOUND;
+    auto const    typed_error  = std::error_code(EAI_NONAME, std::system_category());
+#else
+    constexpr int thread_error = EADDRNOTAVAIL;
+    auto const    typed_error  = std::error_code(EAI_NONAME, qb::io::resolver_category());
+#endif
     qb::io::tcp::listener listener;
     ASSERT_EQ(listener.listen_v4(0, "127.0.0.1"), qb::io::SocketStatus::Done);
     const auto port = listener.local_endpoint().port();
@@ -482,7 +492,19 @@ TEST_F(ConnectorAsyncTest, AConnectToAnEmptyHostReachesNoAddress) {
     async::tcp::connect<qb::io::tcp::socket>(uri{"tcp://:" + std::to_string(port)}, complete_into(told));
     ASSERT_TRUE(pump_until([&] { return told.called; }, 10s)) << "the connect never completed";
     EXPECT_FALSE(told.open) << "an empty host reached the loopback listener";
-    EXPECT_EQ(told.error, EADDRNOTAVAIL) << spelled(told.error);
+    EXPECT_EQ(told.error, thread_error) << spelled(told.error);
+
+    bool            typed_called = false, typed_open = true;
+    std::error_code typed;
+    async::tcp::connect<qb::io::tcp::socket>(uri{"tcp://:" + std::to_string(port)},
+                                             [&](qb::io::tcp::socket &&socket, std::error_code const &code) {
+                                                 typed_called = true;
+                                                 typed_open   = socket.is_open();
+                                                 typed        = code;
+                                             });
+    ASSERT_TRUE(pump_until([&] { return typed_called; }, 10s)) << "the typed connect never completed";
+    EXPECT_FALSE(typed_open) << "an empty host reached the loopback listener";
+    EXPECT_EQ(typed, typed_error) << typed.category().name() << " " << typed.value() << " " << typed.message();
 }
 
 // The coroutine form: a refused connect resumes the `co_await` with an EMPTY optional, as documented, and the awaiter
