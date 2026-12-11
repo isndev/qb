@@ -148,6 +148,12 @@ concept StarttlsNegotiator = requires(N n, qb::io::tcp::socket &s, int revents) 
  * next address would present the same server. Only a descriptor the connector opens itself is replaced:
  * a socket handed over already open keeps its one attempt.
  *
+ * **What each form is handed (3.4, Huly QB-1284).** A callback taking `(Socket_ &&)`: the socket -- never open on a
+ * failure, carrying `tls_failure()` for a TLS one -- and the connect's own error in the thread's last error. A callback
+ * taking `(Socket_ &&, std::error_code const &)`: the same socket and that error, typed, read from no slot. A
+ * `co_await`: an optional, empty on a failure, and on a named awaiter `error()` -- the typed callback's code -- and
+ * `message()`. The two paragraphs below say what each carries.
+ *
  * **What a failed connect tells (3.4, Huly QB-1284, review X-SEAMS-K, m2).** The completion is handed a socket that
  * is NEVER open -- the empty one it always was -- and that carries, for a TLS handshake that failed, what the
  * handshake recorded: `tls_failure()` and `tls_failure_message()`. The thread's last error in the callback is the
@@ -1220,9 +1226,9 @@ public:
     /**
      * @brief The connect's failure, once the `co_await` resumed with an empty optional -- which it does on every failure,
      *        as documented: a socket is never handed back that is not connected (the pilot's decision 3).
-     * @return For a TLS handshake that failed, what the socket recorded ("qb.ssl", "qb.ssl.stream": `tls_failure()`);
-     *         else the system's error of the attempt that ended the run -- a refusal, an unreachable network, ETIMEDOUT
-     *         for a deadline, ECONNRESET for a reset inside the handshake. Empty when it connected, or before it was
+     * @return For a TLS handshake that failed, what the socket recorded (`tls_failure()`); for a name with no address,
+     *         the resolver's answer (`qb::io::resolver_category()`, or a system code); else the system's error of the
+     *         attempt that ended the run (a refusal, ETIMEDOUT, ECONNRESET). Empty when it connected, or before it was
      *         awaited; awaited again after it connected, `std::errc::invalid_argument` (`detail::take_once()`). Read on a
      *         named awaiter: `auto op = connect<transport::stcp>(remote, 5s); auto socket = co_await op; if (!socket)
      *         log(op.error().message());`.
@@ -1368,9 +1374,9 @@ public:
     /**
      * @brief The connect's failure, once the `co_await` resumed with an empty optional -- which it does on every failure,
      *        as documented: a socket is never handed back that is not connected (the pilot's decision 3).
-     * @return For a TLS handshake that failed, what the socket recorded ("qb.ssl", "qb.ssl.stream": `tls_failure()`);
-     *         else the system's error of the attempt that ended the run -- a refusal, an unreachable network, ETIMEDOUT
-     *         for a deadline, ECONNRESET for a reset inside the handshake. Empty when it connected, or before it was
+     * @return For a TLS handshake that failed, what the socket recorded (`tls_failure()`); for a name with no address,
+     *         the resolver's answer (`qb::io::resolver_category()`, or a system code); else the system's error of the
+     *         attempt that ended the run (a refusal, ETIMEDOUT, ECONNRESET). Empty when it connected, or before it was
      *         awaited; awaited again after it connected, `std::errc::invalid_argument` (`detail::take_once()`). Read on a
      *         named awaiter: `auto op = connect<transport::stcp>(remote, 5s); auto socket = co_await op; if (!socket)
      *         log(op.error().message());`.
@@ -1495,9 +1501,9 @@ public:
     /**
      * @brief The connect's failure, once the `co_await` resumed with an empty optional -- which it does on every failure,
      *        as documented: a socket is never handed back that is not connected (the pilot's decision 3).
-     * @return For a TLS handshake that failed, what the socket recorded ("qb.ssl", "qb.ssl.stream": `tls_failure()`);
-     *         else the system's error of the attempt that ended the run -- a refusal, an unreachable network, ETIMEDOUT
-     *         for a deadline, ECONNRESET for a reset inside the handshake. Empty when it connected, or before it was
+     * @return For a TLS handshake that failed, what the socket recorded (`tls_failure()`); for a name with no address,
+     *         the resolver's answer (`qb::io::resolver_category()`, or a system code); else the system's error of the
+     *         attempt that ended the run (a refusal, ETIMEDOUT, ECONNRESET). Empty when it connected, or before it was
      *         awaited; awaited again after it connected, `std::errc::invalid_argument` (`detail::take_once()`). Read on a
      *         named awaiter: `auto op = connect<transport::stcp>(remote, 5s); auto socket = co_await op; if (!socket)
      *         log(op.error().message());`.

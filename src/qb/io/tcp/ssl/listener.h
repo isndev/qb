@@ -40,6 +40,10 @@ namespace qb::io::tcp::ssl {
  * It inherits from the base `qb::io::tcp::listener` class and adds SSL/TLS encryption
  * capabilities by managing an `SSL_CTX` (SSL Context). When a connection is accepted,
  * it creates and returns a `qb::io::tcp::ssl::socket` ready for secure communication after handshake.
+ * It does not check its context (Huly QB-1284): given one that is not `ok()`, it listens and every connection fails --
+ * a context that failed to load mints sessions whose handshake fails, an empty one refuses every session (each
+ * connection closed, ECONNABORTED told). `context().ok()` is the check to make before `listen()`; the async acceptor
+ * makes it at its `listen()`.
  */
 class QB_API listener : public tcp::listener {
     qb::io::ssl::Context _ctx; /**< Value-semantic TLS context shared (by reference count) across every accepted connection. */
@@ -109,7 +113,7 @@ public:
      * @param ctx The server context (e.g. `qb::io::ssl::Context::server(cert, key).alpn({"h2"})`), shared by
      *            reference count with every accepted connection. Preferred over `init(SSL_CTX*)` — no raw
      *            `SSL_CTX` lifetime to manage, fail-closed via `context().ok()`.
-     * @note It installs `ctx` as given, a falsy one included: the caller checks `context().ok()` before
+     * @note It installs `ctx` as given, a falsy one included, unchecked: the caller checks `context().ok()` before
      *       `listen()`, as `async::tcp::acceptor::listen_no_start()` does. To replace the context of a listener
      *       that is already accepting, use `reload_context()`, which refuses a context that failed to load.
      */

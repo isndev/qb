@@ -540,7 +540,8 @@ policy.
   run, the last's when each failed. It was ENOTCONN, the connector's own `shutdown()`'s, for a handshake that failed, a
   refusal and a reset (macOS, measured); 3.3.0 documented an empty socket, and nothing of the thread's error. A
   `co_await tcp::connect()` resumes with an empty optional on every failure, as documented, and its awaiter tells why:
-  `error()` -- the socket's record for a handshake that failed, else the system's error above -- and `message()`,
+  `error()` -- the socket's record for a handshake that failed, the resolver's answer for a name with no address (since
+  the typed completion below), else the system's error above -- and `message()`,
   OpenSSL's reason, read on a named awaiter (`auto op = connect<transport::stcp>(remote, 5s); auto socket = co_await op;
   if (!socket) log(op.error().message());`). No overload or parameter is added. How: the TLS socket records the failure
   in the call that met it -- three integers in its own padding, no string: `sizeof(tcp::ssl::socket)` is 152 octets and
