@@ -974,7 +974,7 @@ public:
 
         auto
         final_suspend() noexcept {
-            struct final_awaiter {
+            struct void_final_awaiter {
                 std::coroutine_handle<> continuation_;
                 CoroutineScheduler     *scheduler_;
                 promise_type           *promise_; // see the note on task<T>'s final_awaiter
@@ -1011,7 +1011,7 @@ public:
                 void
                 await_resume() noexcept {}
             };
-            return final_awaiter{
+            return void_final_awaiter{
                 continuation_, scheduler_, this
 #ifdef QB_DEBUG_COROUTINES
                 ,
