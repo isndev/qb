@@ -1115,14 +1115,14 @@ public:
 
     /// Replaces the backend. On a live endpoint the connections and streams of the one before end with it, unannounced: no
     /// close is told -- `backend_replaced()` is their end, where a facade clears what it keeps per connection id, the next
-    /// generation's ids starting again at 1 (`event::connection_closed`'s three ends; Huly QB-1284). A live server left so
-    /// still answers that it listens, its socket bound, served by a backend no start of its own returned on: `listen()`
-    /// answers false and `close()` tells nothing; a `close()` then a `listen()` start it again. On a closed endpoint what
-    /// the old backend holds is taken out as a start after a close takes it out: a server's connections keep their close,
-    /// told by the next drain or start; the endpoint's own goes with the replacement. qb's facades clear their stream
-    /// sessions in `backend_replaced()`. The calls that address a connection -- a send, a credit, a reset, a stop, a close
-    /// -- act only on a backend a start of its own returned on: one handed over started is the caller's to close; reads,
-    /// timeouts and drains serve whatever backend is in place (Huly QB-1283).
+    /// generation's ids from 1 (`event::connection_closed`'s three ends; Huly QB-1284). The endpoint stands as it was -- its
+    /// state, its bound socket -- and serves the backend put in place: one handed over STARTED is served; one not started
+    /// serves nobody: `listen()` answers false, `close()` tells nothing, a `close()` then a `listen()` start it. On a closed
+    /// endpoint what the old backend holds is taken out as a start after a close takes it out: a server's connections keep
+    /// their close, told by the next drain or start; the endpoint's own goes with the replacement. qb's facades clear their
+    /// stream sessions in `backend_replaced()`. The calls that address a connection -- a send, a credit, a reset, a stop, a
+    /// close -- act only on a backend a start of its own returned on: one handed over started is the caller's to close;
+    /// reads, timeouts and drains serve whatever backend is in place (Huly QB-1283).
     void
     set_backend(std::unique_ptr<qb::io::quic::backend> backend) noexcept {
         if (_state == state::closed) {
