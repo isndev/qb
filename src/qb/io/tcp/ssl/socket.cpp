@@ -1342,7 +1342,7 @@ socket::write(const void *data, std::size_t size) noexcept {
                     } else if (ended_by_openssl(ssl_handle()))
                         qb::io::socket::set_last_errno(tls_session_aborted);
                     return -1;
-                case SSL_ERROR_ZERO_RETURN: // the peer's close_notify read before: a write refused after the peer's end
+                case SSL_ERROR_ZERO_RETURN: // no case reaches it: a failing write is SYSCALL (3.5.9, 4.1.0; QB-1284)
                 case SSL_ERROR_SSL:
                     // A TLS error of the write's own -- OpenSSL queued it, this side's close_notify not sent -- is told
                     // as one (review X-SEAMS-J). A refusal after this side's end stays a write after a shutdown, below.

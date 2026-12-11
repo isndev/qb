@@ -5999,12 +5999,11 @@ TEST_F(TlsCloseNotify, AStarttlsNegotiationsFailureIsHandedTypedAsTheThreadsErro
     }
 }
 
-// Huly QB-1284 (review X-SEAMS-L, d4, letter n): a write after the PEER's close_notify was read. OpenSSL 3.0 and 3.1
-// refuse it with SSL_ERROR_ZERO_RETURN -- write()'s label for it, which only those versions reach -- and it is a write
-// after a shutdown: -1, EPIPE (WSAESHUTDOWN), no record. Later versions let this side write on (TLS 1.3's half-close):
-// the case prints what the write did there and asserts that nothing was recorded. It runs on every row (never skipped):
-// the Linux rows (OpenSSL 3.0) hold the label.
-TEST_F(TlsCloseNotify, AWriteAfterThePeersCloseNotifyIsAWriteAfterAShutdownWhereOpenSslRefusesIt) {
+// Huly QB-1284 (review X-SEAMS-L, d4, letter n): a write after the PEER's close_notify was read. OpenSSL lets this side
+// write on (TLS 1.3's half-close): measured on 3.0.13 (CI's Linux rows), 3.5.9 and 4.1.0 -- the write is taken, 1 octet,
+// no error. The case prints what the write did and asserts that nothing was recorded, on every version: the reading
+// that 3.0 and 3.1 refuse it with SSL_ERROR_ZERO_RETURN was false (3.0.13 measured, the composed preview's CI run).
+TEST_F(TlsCloseNotify, AWriteAfterThePeersCloseNotifyIsTakenAndRecordsNothing) {
     RawContext               context{RawContext::role::server};
     RawPeer                  peer{context, RawContext::role::server};
     qb::io::tcp::ssl::socket client;
@@ -6019,20 +6018,67 @@ TEST_F(TlsCloseNotify, AWriteAfterThePeersCloseNotifyIsAWriteAfterAShutdownWhere
     ASSERT_EQ(got, -1) << "the client never read the peer's close_notify";
     ASSERT_NE(SSL_get_shutdown(client.ssl_handle()) & SSL_RECEIVED_SHUTDOWN, 0) << "the case proves nothing: no close_notify read";
     qb::io::socket::set_last_errno(EWOULDBLOCK);
-    const int  wrote             = client.write("x", 1);
-    const int  error             = qb::io::socket::get_last_errno();
-    const bool zero_return_label = OPENSSL_VERSION_NUMBER < 0x30200000L;
+    const int wrote = client.write("x", 1);
+    const int error = qb::io::socket::get_last_errno();
     std::cout << "[  WRITE   ] OpenSSL " << OPENSSL_VERSION_TEXT << ", a write after the peer's close_notify: " << wrote
               << ", the thread's error " << spelled(error) << ", " << recorded(client) << '\n';
     EXPECT_FALSE(client.tls_failure()) << "a write after the peer's end recorded a failure: " << recorded(client);
-    if (zero_return_label) {
-        EXPECT_EQ(wrote, -1);
-#ifdef _WIN32
-        EXPECT_EQ(error, WSAESHUTDOWN);
-#else
-        EXPECT_EQ(error, EPIPE);
-#endif
-    }
     static_cast<void>(client.disconnect());
     client.close();
+}
+
+// Huly QB-1284 (review X-SEAMS-L, d4, letter n, measured): a write whose SOCKET write fails after the peer's close_notify
+// was read -- the peer sends its close_notify and resets, this side reads it and writes until the socket refuses. Part
+// one asks OpenSSL itself (a raw SSL_write()) which answer that write gets, and PRINTS it: SSL_ERROR_SYSCALL (5) on 3.5.9
+// and 4.1.0 here, so write()'s SSL_ERROR_ZERO_RETURN label is not reached this way on them; each CI row prints its own.
+// Part two asserts what write() tells, whichever answer: -1, the socket's error, nothing recorded.
+TEST_F(TlsCloseNotify, AWriteTheSocketRefusesAfterThePeersCloseNotifyIsToldTheSocketsError) {
+    const std::string chunk(1024, 'w');
+    for (const bool raw : {true, false}) {
+        SCOPED_TRACE(raw ? "OpenSSL's own answer" : "write()'s");
+        RawContext               context{RawContext::role::server};
+        RawPeer                  peer{context, RawContext::role::server};
+        qb::io::tcp::ssl::socket client;
+        ASSERT_NO_FATAL_FAILURE(connect_to(peer, client));
+        ASSERT_NO_FATAL_FAILURE(settle(peer, client));
+        ASSERT_EQ(peer.close_notify(), 0);
+        char       octet    = 0;
+        int        got      = 0;
+        const auto deadline = steady::now() + 5s;
+        while ((got = client.read(&octet, 1)) == 0 && steady::now() < deadline)
+            std::this_thread::sleep_for(1ms);
+        ASSERT_EQ(got, -1) << "the client never read the peer's close_notify";
+        ASSERT_NE(SSL_get_shutdown(client.ssl_handle()) & SSL_RECEIVED_SHUTDOWN, 0) << "no close_notify read";
+        reset_connection(peer.tcp);
+        std::this_thread::sleep_for(20ms); // the reset arrives
+        int answer = 0, error = 0, wrote = 0, writes = 0;
+        for (; writes < 2000; ++writes) {
+            if (raw) {
+                ERR_clear_error();
+                wrote = SSL_write(client.ssl_handle(), chunk.data(), static_cast<int>(chunk.size()));
+                if (wrote <= 0) {
+                    error  = errno;
+                    answer = SSL_get_error(client.ssl_handle(), wrote);
+                    break;
+                }
+            } else {
+                wrote = client.write(chunk.data(), chunk.size());
+                if (wrote < 0) {
+                    error = qb::io::socket::get_last_errno();
+                    break;
+                }
+            }
+            std::this_thread::sleep_for(1ms);
+        }
+        std::cout << "[  WRITE   ] " << OPENSSL_VERSION_TEXT << ", " << (raw ? "SSL_write()" : "write()") << " after the peer's close_notify "
+                  << "and reset: " << wrote << " after " << writes << " writes taken, SSL_get_error " << answer << ", the error "
+                  << spelled(error) << ", " << recorded(client) << '\n';
+        ASSERT_LT(writes, 2000) << "the socket never refused a write: the case reaches nothing";
+        if (!raw) {
+            EXPECT_EQ(wrote, -1);
+            EXPECT_TRUE(error == EPIPE || error == ECONNRESET) << "not the socket's error: " << spelled(error);
+            EXPECT_FALSE(client.tls_failure()) << "a write refused after the peer's end recorded a failure: " << recorded(client);
+        }
+        client.close();
+    }
 }
