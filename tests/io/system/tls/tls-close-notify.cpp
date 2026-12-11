@@ -47,6 +47,7 @@
 #include <functional>
 #include <iostream>
 #include <iterator>
+#include <map>
 #include <memory>
 #include <new>
 #include <optional>
@@ -5960,4 +5961,34 @@ TEST_F(TlsCloseNotify, ASessionTheListenerRefusesLeavesTheSecureAcceptorServing)
     served.close();
     server.reset();
     qb::io::async::run(EVRUN_NOWAIT);
+}
+
+// Review X-SEAMS-L, Q2 (the pilot's L14): a client that leaves right after its handshake -- its close_notify, then its
+// descriptor closed, the session's tickets unread (TLS 1.3) or its Finished just read (TLS 1.2) -- is a clean end to
+// the session: no error told. Twenty times a version (the review: 20 of 20 clean on OpenSSL 4.1.0 and 3.5.9). On
+// Windows a session that writes its tickets to a client already gone may be told a reset before it reads the
+// close_notify: there the case PRINTS what each end told and asserts nothing of it, and the row is decided from that.
+TEST_F(TlsCloseNotify, AClientThatLeavesRightAfterItsHandshakeIsACleanEndToTheSession) {
+    std::map<std::string, int> ends;
+    for (int i = 0; i < 20; ++i) {
+        for (const int max_version : {0, TLS1_2_VERSION}) {
+            state = State{};
+            RawContext context{RawContext::role::client, max_version};
+            RawPeer    peer{context, RawContext::role::client};
+            ASSERT_NO_FATAL_FAILURE(connect_to_server(peer));
+            static_cast<void>(peer.close_notify());
+            peer.tcp.close();
+            ASSERT_TRUE(pump_while_not([&] { return state.disconnected == 1; }, 2000ms)) << "the session was never told";
+            const std::string what = std::string(max_version ? "TLS 1.2: " : "TLS 1.3: ") + "reason " + std::to_string(state.told_reason) + ", "
+                                     + state.told_code.category().name() + " " + std::to_string(state.told_code.value()) + " \""
+                                     + state.told_message + "\"";
+            ++ends[what];
+#ifndef _WIN32
+            EXPECT_FALSE(state.told_code) << "a client that left cleanly was told to the session as a failure: " << what;
+#endif
+            server.reset();
+        }
+    }
+    for (auto const &[what, count] : ends)
+        std::cout << "[  ENDS    ] a client that leaves right after its handshake: " << count << " x " << what << '\n';
 }
