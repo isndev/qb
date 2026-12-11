@@ -145,11 +145,15 @@ counted; an explicit specialization at namespace scope is a class laid out as an
 made from is listed, with that reason, in `--not-laid-out` (one a line, `<header>:<line> <qualified name> -- <reason>`):
 the census holds each entry to the tree -- one that names no body holding storage, or one laid out, fails the run. The
 bodies laid out in every mode they are defined in are held to `--body-floor`: a census that reads nothing fails.
-`--floors FILE` gives both floors from a table of MEASURES, one row of records per configuration and one line of
-bodies per standard (scripts/abi-layout-floors.py measures every configuration and prints the file): the row is the
-one of the configuration the COMPILER names -- `__cplusplus`, whether QB_HAS_SSL and QB_HAS_COMPRESSION are defined,
-asked with the release mode's flags, never a build system's idea of it --, printed with the measures; a configuration
-with no row fails the run, naming its key and the command. The
+`--floors FILE` gives both floors from a table of MEASURES, one row a configuration (scripts/abi-layout-floors.py
+measures every configuration CMake makes and prints the file): the row is the one of the configuration the COMPILER and
+its standard library name, asked with the release mode's flags of a unit that includes `<version>`, never a build
+system's idea of it -- every fact that moves the measure: the standard (`__cplusplus`), whether QB_HAS_SSL,
+QB_HAS_COMPRESSION and QB_WITH_LOGGING are defined, the jthread qb uses (`__cpp_lib_jthread`, unless
+QB_COMPAT_FORCE_THREAD_FALLBACK) and the `expected` it uses (`__cpp_lib_expected`) --, printed with the measures. A
+floor is a lower bound: the measure may stand above it on another tree. A configuration with no row is not checked --
+the compare and the census give their own verdicts, the run says so, naming the key and the command --; under
+`--require-floors` (a CI build) it fails. The
 same AST says which specializations the instantiation header's stubs key -- a record it declares, in whatever
 namespace (the whole dump holds them all; review A4-G MINOR 3: the filter's name decided it), named in a template
 argument, by its qualified name -- and which of them have a virtual function: each must be instantiated whole in the
@@ -1966,62 +1970,79 @@ def _made_name(spec: Made) -> str:
 
 
 FLOORS_COMMAND = "python3 scripts/abi-layout-floors.py --work <an empty directory>"
-FLOORS_RECORDS_RE = re.compile(r"records (\S+ ssl=(?:ON|OFF) compression=(?:ON|OFF)) ([1-9]\d*)")
-FLOORS_BODIES_RE = re.compile(r"bodies (\S+) ([1-9]\d*)")
+FLOORS_ROW_RE = re.compile(r"row (?P<key>c\+\+\S+ ssl=(?:ON|OFF) compression=(?:ON|OFF) logging=(?:ON|OFF) "
+                           r"jthread=(?:std|fallback) expected=(?:std|qb)) records (?P<records>[1-9]\d*) "
+                           r"bodies (?P<bodies>[1-9]\d*)")
 FLOORS_STANDARDS = {"201703": "c++17", "202002": "c++20", "202101": "c++23", "202302": "c++23"}  # __cplusplus
 DEFINE_RE = re.compile(r"^#define (\w+)(?: (.*))?$", re.M)
+# The unit the key is asked of: the standard library's own word on what it provides (`<version>`), as qb's headers
+# read it (qb/utility/compat.h, qb/utility/abi.h).
+FLOORS_KEY_UNIT = "#include <version>\n"
+
+
+def _macro_number(macros: dict[str, str], name: str) -> int:
+    try:
+        return int(macros.get(name, "0").rstrip("L"))
+    except ValueError:
+        return 0
 
 
 def floors_key(compiler: str, flags: list[str]) -> str:
-    """The configuration a TU is compiled in, as its own compiler says it with the release mode's flags (one reader of
-    the fact, never the build system's idea of it): the standard from `__cplusplus`, and whether QB_HAS_SSL and
-    QB_HAS_COMPRESSION are defined -- `c++20 ssl=ON compression=OFF`. scripts/abi-layout-floors.py writes each row
+    """The configuration a TU is compiled in, as its own compiler and its standard library say it with the release
+    mode's flags (one reader of each fact, never the build system's idea of it), every fact that moves what the census
+    and the compare count: the standard (`__cplusplus`); whether QB_HAS_SSL, QB_HAS_COMPRESSION and QB_WITH_LOGGING
+    are defined; the jthread qb uses (the library's `std::jthread` -- `__cpp_lib_jthread` -- unless
+    QB_COMPAT_FORCE_THREAD_FALLBACK, else qb's own: four records more); and the `expected` it uses (the library's --
+    `__cpp_lib_expected`, not the standard's word -- else qb's: four bodies more) --
+    `c++20 ssl=ON compression=ON logging=ON jthread=std expected=qb`. scripts/abi-layout-floors.py writes each row
     under the key this function gives."""
     cmd = [compiler, *flags, *mode_flags(WHOLE_MODE), "-dM", "-E", "-x", "c++", "-"]
     try:
-        proc = subprocess.run(cmd, input="", capture_output=True, text=True, encoding="utf-8", errors="replace",
-                              timeout=300)
+        proc = subprocess.run(cmd, input=FLOORS_KEY_UNIT, capture_output=True, text=True, encoding="utf-8",
+                              errors="replace", timeout=300)
     except (OSError, subprocess.SubprocessError) as exc:
         raise Failure("cannot run the compiler %s: %s" % (compiler, exc)) from exc
     if proc.returncode != 0:
-        raise Failure("the %s mode does not preprocess an empty unit (exit status %d): the floors' key cannot be read"
-                      % (WHOLE_MODE, proc.returncode))
+        raise Failure("the %s mode does not preprocess `#include <version>` (exit status %d): the floors' key cannot "
+                      "be read:\n%s" % (WHOLE_MODE, proc.returncode,
+                                         "\n".join("    " + line for line in first_errors(proc.stderr))))
     macros = {m.group(1): (m.group(2) or "") for m in DEFINE_RE.finditer(proc.stdout)}
     value = macros.get("__cplusplus", "none").rstrip("L")
-    return "%s ssl=%s compression=%s" % (FLOORS_STANDARDS.get(value, "__cplusplus=" + value),
-                                        "ON" if "QB_HAS_SSL" in macros else "OFF",
-                                        "ON" if "QB_HAS_COMPRESSION" in macros else "OFF")
+    jthread = "std" if "QB_COMPAT_FORCE_THREAD_FALLBACK" not in macros \
+        and _macro_number(macros, "__cpp_lib_jthread") >= 201911 else "fallback"
+    expected = "std" if _macro_number(macros, "__cpp_lib_expected") >= 202202 else "qb"
+    return "%s ssl=%s compression=%s logging=%s jthread=%s expected=%s" % (
+        FLOORS_STANDARDS.get(value, "__cplusplus=" + value), "ON" if "QB_HAS_SSL" in macros else "OFF",
+        "ON" if "QB_HAS_COMPRESSION" in macros else "OFF", "ON" if "QB_WITH_LOGGING" in macros else "OFF",
+        jthread, expected)
 
 
-def read_floors(path: str, key: str) -> tuple[int, int, str]:
-    """`--floors`: the floors MEASURED in each configuration -- `records <standard> ssl=<ON|OFF> compression=<ON|OFF>
-    <n>`, `bodies <standard> <n>` -- as scripts/abi-layout-floors.py prints them; `#` starts a comment. The row of
-    `key` (floors_key: the compiler's own word) gives the records floor, its standard's line the body floor; a
-    configuration with no row fails the run, naming the key and the command that measures it -- never another row's
-    floor. A row of another configuration is another build's floor, not read here; a line that is no row is refused."""
-    records: dict[str, int] = {}
-    bodies: dict[str, int] = {}
-    with open(path, encoding="utf-8") as f:
-        for n, line in enumerate(f, 1):
-            line = line.strip()
-            if not line or line.startswith("#"):
-                continue
-            r, b = FLOORS_RECORDS_RE.fullmatch(line), FLOORS_BODIES_RE.fullmatch(line)
-            if r:
-                records[r.group(1)] = int(r.group(2))
-            elif b:
-                bodies[b.group(1)] = int(b.group(2))
-            else:
-                raise Failure("%s:%d: not `records <standard> ssl=<ON|OFF> compression=<ON|OFF> <n>` nor `bodies "
-                              "<standard> <n>`: %s" % (path, n, line))
-    std = key.split(" ", 1)[0]
-    if key not in records or std not in bodies:
-        raise Failure("no floor for `%s` (the compiler's word) in %s (%s): this configuration was not measured -- run "
-                      "`%s` on this tree and paste its output there" % (
-                          key, path, "no records row" if key not in records else "no bodies line for %s" % std,
-                          FLOORS_COMMAND))
-    return records[key], bodies[std], ("floors of `%s` (the compiler's word, %s): records %d, bodies %d -- measured by "
-                                       "`%s`" % (key, os.path.basename(path), records[key], bodies[std], FLOORS_COMMAND))
+def read_floors(path: str, key: str) -> tuple[int, int, str] | None:
+    """`--floors`: the floors MEASURED in each configuration, one row a line -- `row <key> records <n> bodies <n>` --
+    as scripts/abi-layout-floors.py prints them; `#` starts a comment. The row of `key` (floors_key: the compiler's and
+    the library's word) gives both floors; a configuration with no row gets None -- never another row's floor. A row of
+    another configuration is another build's floor, not read here; a line that is no row, and a file that is gone, are
+    refused."""
+    rows: dict[str, tuple[int, int]] = {}
+    try:
+        with open(path, encoding="utf-8") as f:
+            text = f.read()
+    except OSError as exc:
+        raise Failure("the floors file %s cannot be read (%s): the registration names it, the run needs it" % (
+            path, exc.strerror or exc)) from exc
+    for n, line in enumerate(text.splitlines(), 1):
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        m = FLOORS_ROW_RE.fullmatch(line)
+        if not m:
+            raise Failure("%s:%d: not `row c++<std> ssl=<ON|OFF> compression=<ON|OFF> logging=<ON|OFF> "
+                          "jthread=<std|fallback> expected=<std|qb> records <n> bodies <n>`: %s" % (path, n, line))
+        rows[m.group("key")] = (int(m.group("records")), int(m.group("bodies")))
+    if key not in rows:
+        return None
+    return rows[key] + ("floors of `%s` (the compiler's word, %s): records %d, bodies %d" % (
+        key, os.path.basename(path), rows[key][0], rows[key][1]),)
 
 
 NOT_LAID_OUT_RE = re.compile(r"(\S+):(\d+) (\S+) -- (\S.*)")
@@ -2032,6 +2053,9 @@ def read_not_laid_out(path: str) -> dict[tuple[str, int, str], str]:
     starts a comment. The reason is a developer's, and the census holds the entry to the tree: a listed body that is
     no body, holds nothing, or is laid out fails the run (census_wrong)."""
     out: dict[tuple[str, int, str], str] = {}
+    if not os.path.isfile(path):
+        raise Failure("the list of bodies not laid out %s cannot be read: the registration names it, the run needs it"
+                      % path)
     with open(path, encoding="utf-8") as f:
         for n, line in enumerate(f, 1):
             line = line.strip()
@@ -3398,10 +3422,13 @@ SELF_TEST_HEADERS.update({
     "planted/g_bad_list.txt": "planted/g_local/t.h:3 qb::g_local::nothing -- planted: no such body\n",
     "planted/g_malformed_list.txt": "planted/g_local/t.h qb::g_local::with_local::f()::loc\n",
     # the floors, keyed by what the compiler says (-std and -D/-U of the case pick the row)
-    "planted/floors.txt": ("# planted\nrecords c++20 ssl=OFF compression=OFF 2\nrecords c++23 ssl=OFF compression=OFF 3\n"
-                           "records c++20 ssl=ON compression=OFF 999\nrecords c++26 ssl=ON compression=ON 5\n"
-                           "bodies c++20 8\nbodies c++23 7\n"),
-    "planted/floors_high.txt": "records c++20 ssl=OFF compression=OFF 2\nbodies c++20 9\n",
+    "planted/floors.txt": ("# planted\n"
+                           "row c++20 ssl=OFF compression=OFF logging=OFF jthread=fallback expected=qb records 2 bodies 8\n"
+                           "row c++23 ssl=OFF compression=OFF logging=OFF jthread=fallback expected=std records 3 bodies 7\n"
+                           "row c++20 ssl=ON compression=OFF logging=OFF jthread=fallback expected=qb records 999 bodies 8\n"
+                           "row c++20 ssl=OFF compression=OFF logging=ON jthread=fallback expected=qb records 4 bodies 6\n"
+                           "row c++26 ssl=ON compression=ON logging=ON jthread=std expected=std records 5 bodies 5\n"),
+    "planted/floors_high.txt": "row c++20 ssl=OFF compression=OFF logging=OFF jthread=fallback expected=qb records 2 bodies 9\n",
     "planted/floors_bad.txt": "records c++20 ssl=OFF 2\n",
     "planted/g_closure/t.h": _width_tree("g_closure", "template <class T>\nstruct with_closure {\n    T t;\n"
                                                       "    auto make(W w) {\n        return [w, this] { return w + "
@@ -3882,40 +3909,64 @@ def self_test(compiler: str, flags_file: str | None, jobs: int, shard: tuple[int
                 compiler, "--include-root", inc, "--tree", "planted/g_local", "--floor", "1", "--body-floor", "1",
                 "--not-laid-out", os.path.join(inc, "planted/g_malformed_list.txt")], 1,
              ("g_malformed_list.txt:1: not `<header>:<line> <qualified name> -- <reason>`",)),
-            ("the floors are the row the compiler names, said with the key and the command that measures them", [
+            ("the floors are the row the compiler and its library name, said with the key", [
                 compiler, "--include-root", inc, "--tree", "planted/b1", "--floors", os.path.join(inc, "planted/floors.txt"),
                 "--instantiations", os.path.join(inc, "planted/b1_inst.h"), "--", "-std=c++20", "-UQB_HAS_SSL",
-                "-UQB_HAS_COMPRESSION"], 0,
-             ("floors of `c++20 ssl=OFF compression=OFF` (the compiler's word, floors.txt): records 2, bodies 8 -- "
-              "measured by `" + FLOORS_COMMAND,
-              "(floor 2, the row `c++20 ssl=OFF compression=OFF` of floors.txt)",
-              "(floor 8, the row `c++20 ssl=OFF compression=OFF` of floors.txt)")),
-            ("the same flags, the standard changed: the other row (the key follows the compiler, not an argument)", [
+                "-UQB_HAS_COMPRESSION", "-DQB_COMPAT_FORCE_THREAD_FALLBACK=1", "-UQB_WITH_LOGGING"], 0,
+             ("floors of `c++20 ssl=OFF compression=OFF logging=OFF jthread=fallback expected=qb` (the compiler's word, "
+              "floors.txt): records 2, bodies 8",
+              "(floor 2, the row `c++20 ssl=OFF compression=OFF logging=OFF jthread=fallback expected=qb` of floors.txt)",
+              "(floor 8, the row `c++20 ssl=OFF compression=OFF logging=OFF jthread=fallback expected=qb` of floors.txt)")),
+            ("the same flags, the standard changed: the other row, `expected` the library's (the key follows the "
+             "compiler, not an argument)", [
                 compiler, "--include-root", inc, "--tree", "planted/b1", "--floors", os.path.join(inc, "planted/floors.txt"),
                 "--instantiations", os.path.join(inc, "planted/b1_inst.h"), "--", "-std=c++23", "-UQB_HAS_SSL",
-                "-UQB_HAS_COMPRESSION"], 0, ("floors of `c++23 ssl=OFF compression=OFF`",
-                                             "(floor 3, the row `c++23 ssl=OFF compression=OFF` of floors.txt)",
-                                             "(floor 7, the row `c++23 ssl=OFF compression=OFF` of floors.txt)")),
+                "-UQB_HAS_COMPRESSION", "-DQB_COMPAT_FORCE_THREAD_FALLBACK=1", "-UQB_WITH_LOGGING"], 0,
+             ("floors of `c++23 ssl=OFF compression=OFF logging=OFF jthread=fallback expected=std`", "(floor 3, the row",
+              "(floor 7, the row")),
+            ("logging defined picks its row", [
+                compiler, "--include-root", inc, "--tree", "planted/b1", "--floors", os.path.join(inc, "planted/floors.txt"),
+                "--instantiations", os.path.join(inc, "planted/b1_inst.h"), "--", "-std=c++20", "-UQB_HAS_SSL",
+                "-UQB_HAS_COMPRESSION", "-DQB_COMPAT_FORCE_THREAD_FALLBACK=1", "-DQB_WITH_LOGGING=1"], 0,
+             ("floors of `c++20 ssl=OFF compression=OFF logging=ON jthread=fallback expected=qb`", "(floor 4, the row",
+              "(floor 6, the row")),
             ("a feature the compiler sees defined picks its row: one above the measure fails the run", [
                 compiler, "--include-root", inc, "--tree", "planted/b1", "--floors", os.path.join(inc, "planted/floors.txt"),
                 "--instantiations", os.path.join(inc, "planted/b1_inst.h"), "--", "-std=c++20", "-DQB_HAS_SSL=1",
-                "-UQB_HAS_COMPRESSION"], 1, ("floors of `c++20 ssl=ON compression=OFF`",
-                                             "under the floor of 999, the row `c++20 ssl=ON compression=OFF` of floors.txt")),
+                "-UQB_HAS_COMPRESSION", "-DQB_COMPAT_FORCE_THREAD_FALLBACK=1", "-UQB_WITH_LOGGING"], 1,
+             ("floors of `c++20 ssl=ON compression=OFF logging=OFF jthread=fallback expected=qb`",
+              "under the floor of 999, the row `c++20 ssl=ON compression=OFF logging=OFF jthread=fallback "
+              "expected=qb` of floors.txt")),
             ("a body floor above the measure fails the run", [
                 compiler, "--include-root", inc, "--tree", "planted/b1", "--floors",
                 os.path.join(inc, "planted/floors_high.txt"), "--instantiations", os.path.join(inc, "planted/b1_inst.h"),
-                "--", "-std=c++20", "-UQB_HAS_SSL", "-UQB_HAS_COMPRESSION"], 1,
+                "--", "-std=c++20", "-UQB_HAS_SSL", "-UQB_HAS_COMPRESSION", "-DQB_COMPAT_FORCE_THREAD_FALLBACK=1", "-UQB_WITH_LOGGING"], 1,
              "8 body(ies) of the tree's templates laid out in every mode, under the body floor of 9, the row "
-             "`c++20 ssl=OFF compression=OFF` of floors_high.txt"),
-            ("a configuration with no row fails the run, naming the compiler's key and the command (no other row's)", [
+             "`c++20 ssl=OFF compression=OFF logging=OFF jthread=fallback expected=qb` of floors_high.txt"),
+            ("a configuration with no row is not checked, and says so, naming the key and the command", [
                 compiler, "--include-root", inc, "--tree", "planted/b1", "--floors", os.path.join(inc, "planted/floors.txt"),
                 "--instantiations", os.path.join(inc, "planted/b1_inst.h"), "--", "-std=c++20", "-DQB_HAS_SSL=1",
-                "-DQB_HAS_COMPRESSION=1"], 1,
-             ("no floor for `c++20 ssl=ON compression=ON` (the compiler's word) in ", "run `" + FLOORS_COMMAND)),
+                "-DQB_HAS_COMPRESSION=1", "-DQB_COMPAT_FORCE_THREAD_FALLBACK=1", "-UQB_WITH_LOGGING"], 0,
+             ("floors of `c++20 ssl=ON compression=ON logging=OFF jthread=fallback expected=qb`: no row in floors.txt "
+              "-- the floors are NOT checked", "`" + FLOORS_COMMAND, "OK -- ", ", no row of floors.txt for `")),
+            ("where floors are required, a configuration with no row fails the run, naming the key and the command", [
+                compiler, "--include-root", inc, "--tree", "planted/b1", "--floors", os.path.join(inc, "planted/floors.txt"),
+                "--require-floors", "--instantiations", os.path.join(inc, "planted/b1_inst.h"), "--", "-std=c++20",
+                "-DQB_HAS_SSL=1", "-DQB_HAS_COMPRESSION=1", "-DQB_COMPAT_FORCE_THREAD_FALLBACK=1", "-UQB_WITH_LOGGING"], 1,
+             ("no floor for `c++20 ssl=ON compression=ON logging=OFF jthread=fallback expected=qb` (the compiler's "
+              "word) in ", "floors are required here", "run `" + FLOORS_COMMAND)),
             ("a line of the floors that is no row fails the run", [
                 compiler, "--include-root", inc, "--tree", "planted/b1", "--floors",
                 os.path.join(inc, "planted/floors_bad.txt"), "--", "-std=c++20"], 1,
-             "floors_bad.txt:1: not `records <standard>"),
+             "floors_bad.txt:1: not `row c++<std>"),
+            ("a floors file that is gone is a named failure", [
+                compiler, "--include-root", inc, "--tree", "planted/b1", "--floors",
+                os.path.join(inc, "planted/no-such-floors.txt"), "--", "-std=c++20"], 1,
+             ("the floors file ", "no-such-floors.txt cannot be read")),
+            ("a list of bodies not laid out that is gone is a named failure", [
+                compiler, "--include-root", inc, "--tree", "planted/g_local", "--floor", "1", "--body-floor", "1",
+                "--not-laid-out", os.path.join(inc, "planted/no-such-list.txt")], 1,
+             ("the list of bodies not laid out ", "no-such-list.txt cannot be read")),
             ("a closure of templated code is placed in its own class, defined and not laid out", [
                 compiler, "--include-root", inc, "--tree", "planted/g_closure", "--floor", "1", "--body-floor", "1"], 0,
              ("OK -- ", "1 a closure's class", "closures: 1 defined by the tree's headers, 0 laid out by the unit")),
@@ -4086,6 +4137,9 @@ def self_test(compiler: str, flags_file: str | None, jobs: int, shard: tuple[int
             ("--probe-attempts 0 is a usage error", [
                 compiler, "--header", "planted/clean.h", "--floor", "1", "--probe-attempts", "0"], 2,
              "--probe-attempts must be at least 1"),
+            ("--require-floors without --floors is a usage error", [
+                compiler, "--header", "planted/clean.h", "--floor", "1", "--require-floors"], 2,
+             "--require-floors goes with --floors"),
             ("--floors with --floor is a usage error", [
                 compiler, "--header", "planted/clean.h", "--floors", "x.txt", "--floor", "1"], 2,
              "--floors gives both floors"),
@@ -4544,6 +4598,8 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--header", action="append", default=[])
     ap.add_argument("--exclude", action="append", default=[])
     ap.add_argument("--namespace", action="append", default=[])
+    ap.add_argument("--require-floors", action="store_true",
+                    help="a configuration --floors has no row for fails the run (a CI build), not only goes unchecked")
     ap.add_argument("--floors", help="the floors measured in each configuration (scripts/abi-layout-floors.py prints "
                     "it); the row is the one the compiler's own preprocessor names")
     ap.add_argument("--dump-dir")
@@ -4577,6 +4633,8 @@ def main(argv: list[str]) -> int:
         ap.error("--shard-plant goes with --shard: drop:K, twice:K or join:K")
     if args.self_test:
         return self_test(args.compiler, args.flags_file, args.jobs, shard, args.shard_plant)
+    if args.require_floors and not args.floors:
+        ap.error("--require-floors goes with --floors")
     if args.floors and (args.floor is not None or args.body_floor):
         ap.error("--floors gives both floors: not with --floor or --body-floor")
     if args.floors:  # the census is on; the floors are the row of the configuration the compiler says (below)
@@ -4608,14 +4666,26 @@ def main(argv: list[str]) -> int:
         flags = (read_flags_file(args.flags_file) if args.flags_file else []) + list(args.flags)
         per_arch = split_architectures(flags)
         if args.floors:
-            key = floors_key(args.compiler, per_arch[0])
             try:
-                args.floor, args.body_floor, said = read_floors(args.floors, key)
-                args.floors_row = ", the row `%s` of %s" % (key, os.path.basename(args.floors))
+                key = floors_key(args.compiler, per_arch[0])
+                row = read_floors(args.floors, key)
             except Failure as exc:
                 say("%s: FAIL -- %s" % (PROG, exc))
                 return 1
-            say("%s: %s" % (PROG, said))
+            if row is None and args.require_floors:
+                say("%s: FAIL -- no floor for `%s` (the compiler's word) in %s, and floors are required here "
+                    "(--require-floors: a CI build): this configuration was not measured -- run `%s` on this tree and "
+                    "paste its output there" % (PROG, key, args.floors, FLOORS_COMMAND))
+                return 1
+            if row is None:
+                args.floors_row = ", no row of %s for `%s`: not checked" % (os.path.basename(args.floors), key)
+                say("%s: floors of `%s`: no row in %s -- the floors are NOT checked in this configuration (the compare "
+                    "and the census give their own verdicts; one that reads nothing still fails); `%s` on this tree "
+                    "measures it" % (PROG, key, os.path.basename(args.floors), FLOORS_COMMAND))
+            else:
+                args.floor, args.body_floor, said = row
+                args.floors_row = ", the row `%s` of %s" % (key, os.path.basename(args.floors))
+                say("%s: %s" % (PROG, said))
         say("%s: %s, %d flag(s), %d compiler(s) at once%s" % (
             PROG, compiler_version(args.compiler), len(flags), args.jobs,
             (", %d architectures: one run each" % len(per_arch)) if len(per_arch) > 1 else ""))

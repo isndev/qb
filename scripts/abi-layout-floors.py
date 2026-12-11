@@ -2,23 +2,30 @@
 """Measure the floors of qb's layout oracle (`qb-core-test-unit-abi-layout-modes`, Huly QB-1284) on the current tree.
 
 The oracle's floors are MEASURES, never figures typed by hand: the records of the project namespaces the compare reaches
-in every mode, keyed by the C++ standard AND by whether SSL and compression are built (a feature's records are the
-ones a floor must keep from vanishing unseen); and the template bodies the census lays out, keyed by the standard. This
-command configures qb in each of the eight configurations -- QB_CXX_STANDARD 20 or 23, QB_WITH_SSL ON or OFF,
-QB_WITH_COMPRESSION ON or OFF, the features REQUIRED (a configuration that cannot have what it asks fails, never
-measures another) --, reads the entry each registers (`ctest --show-only=json-v1`: its compiler, flags, exclusions and
-instantiation header, as the build runs it), runs it with its floors lowered to 1, reads what it printed, and prints
-`tests/core/unit/build-contracts/abi-layout/floors.txt` -- the block to paste, nothing to retype. It checks that the
-bodies of one standard are the same in its four configurations (the body floor is keyed by the standard only); if they
-are not, it says which and fails.
+in every mode and the template bodies the census lays out, in each configuration, keyed by every fact that moves them
+-- the standard, SSL, compression, logging, the jthread and the `expected` qb uses (the oracle's `floors_key`, asked of
+the compiler and its standard library). This command configures qb in each configuration it can make -- QB_CXX_STANDARD
+20 or 23, QB_WITH_SSL, QB_WITH_COMPRESSION and QB_WITH_LOGGING ON or OFF: sixteen, the features REQUIRED (a
+configuration that cannot have what it asks fails, never measures another); the jthread and the `expected` are the
+standard library's word, read, not asked --, reads the entry each registers (`ctest --show-only=json-v1`: its
+compiler, flags, exclusions and instantiation header, as the build runs it), runs it with its floors lowered to 1,
+reads what it printed, and prints `tests/core/unit/build-contracts/abi-layout/floors.txt`: one row a configuration,
+keyed by the oracle's own function on the entry's own compiler and flags -- the block to paste, nothing to retype. A
+configuration whose compiler names another standard, SSL, compression or logging than the one asked is refused.
 
-    python3 scripts/abi-layout-floors.py --work <empty directory> [--jobs N] [-- <more cmake -D...>]
+    python3 scripts/abi-layout-floors.py --work <an empty directory> [--jobs N] [-- <more cmake -D...>]
+    python3 scripts/abi-layout-floors.py --compare <committed floors.txt> <its output>
+    python3 scripts/abi-layout-floors.py --self-test
+
+`--compare` holds the committed file to a measure: the same rows, the same figures, the comments and the line
+`Measured with` aside -- a stale row, a row typed by hand, a row the command does not make on that host fail it, each
+said, and the measured file is the one to paste (the cmake workflow's abi-layout-floors job runs both).
 
 The configurations are configured, never built: the oracle compiles the headers itself. It takes the cmake, the
 generator and the compiler of the environment (CMAKE_GENERATOR, CC/CXX), as a configure would; anything a configure of
-this host needs (an OpenSSL root, a system GoogleTest) goes after `--`. Wall time, measured on a 14-core Apple M4 Pro
-Mac: 781 s for the eight with other work on the host (load 5 to 33), 34 to 73 s a configuration when it ran alone (a
-configure, then the entry at seven compilers at once).
+this host needs (an OpenSSL root, a system GoogleTest) goes after `--`. `--work` must be empty or absent: a cache left
+there would keep a compiler and options this command does not set. Wall time on a 14-core Apple M4 Pro Mac: about 25
+to 70 s a configuration (a configure, then the entry at seven compilers at once).
 """
 
 from __future__ import annotations
@@ -35,10 +42,11 @@ import time
 
 ENTRY = "qb-core-test-unit-abi-layout-modes"
 FLOORS = "tests/core/unit/build-contracts/abi-layout/floors.txt"
-OK_RE = re.compile(r"OK -- \d+ records compared in \d+ modes, (\d+) of a project namespace \(floor \d+\), "
+OK_RE = re.compile(r"OK -- \d+ records compared in \d+ modes, (\d+) of a project namespace \(floor \d+[^)]*\), "
                    r"(\d+) bodies of the tree's templates laid out")
 VERSION_RE = re.compile(r"^check-abi-layout-modes: \S+ \((.*)\), \d+ flag\(s\)", re.M)
-FLOOR_OPTIONS = ("--floor", "--body-floor", "--floors")
+FLOOR_OPTIONS = ("--floor", "--body-floor", "--floors")  # each with its value
+FLOOR_FLAGS = ("--require-floors",)  # without one
 
 
 def oracle(source: str):
@@ -54,12 +62,13 @@ def configurations():
     for std in ("20", "23"):
         for ssl in ("ON", "OFF"):
             for compression in ("ON", "OFF"):
-                yield std, ssl, compression
+                for logging in ("ON", "OFF"):
+                    yield std, ssl, compression, logging
 
 
-def asked(std: str, ssl: str, compression: str) -> str:
-    """The configuration asked of the configure, spelled as the compiler's key is: what the key must come out as."""
-    return "c++%s ssl=%s compression=%s" % (std, ssl, compression)
+def asked(std: str, ssl: str, compression: str, logging: str) -> str:
+    """The facts asked of the configure, spelled as the key spells them: what the compiler must name."""
+    return "c++%s ssl=%s compression=%s logging=%s" % (std, ssl, compression, logging)
 
 
 def registered(build: str) -> list[str]:
@@ -81,14 +90,145 @@ def unfloored(command: list[str]) -> list[str]:
         if arg in FLOOR_OPTIONS:
             skip = True
             continue
+        if arg in FLOOR_FLAGS:
+            continue
         out.append(arg)
     cut = out.index("--") if "--" in out else len(out)
     return out[:cut] + ["--floor", "1", "--body-floor", "1"] + out[cut:]
 
 
+def check_said(k: str, said: str) -> str:
+    """The key the compiler names, refused unless it is the configuration asked (its standard, SSL, compression and
+    logging; the jthread and the `expected` are the library's word, read)."""
+    if not said.startswith(k + " "):
+        raise SystemExit("%s: the compiler says `%s` with this configuration's flags: a configuration that is not "
+                         "the one asked measures another row" % (k, said))
+    return said
+
+
+def self_test() -> int:
+    """The command's own refusals and its compare, on files it writes: no configure, no compile."""
+    import contextlib
+    import io
+    import tempfile
+    cases = 0
+    wrong = []
+
+    def run(argv):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            try:
+                rc = main(argv)
+            except SystemExit as exc:
+                rc = exc.code if isinstance(exc.code, int) else 1
+                out.write(str(exc.code) if not isinstance(exc.code, int) else "")
+        return rc, out.getvalue()
+
+    with tempfile.TemporaryDirectory(prefix="abi-layout-floors-self-test-") as d:
+        def put(name, text):
+            path = os.path.join(d, name)
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(text)
+            return path
+        row = "row c++20 ssl=ON compression=ON logging=ON jthread=std expected=qb records %d bodies %d\n"
+        other = "row c++23 ssl=ON compression=ON logging=ON jthread=std expected=std records %d bodies %d\n"
+        committed = put("committed.txt", "# a comment\n" + row % (10, 3) + other % (9, 2))
+        measured = put("measured.txt", "# Measured with x, 1 s.\n" + other % (9, 2) + row % (10, 3))
+        nonempty = os.path.join(d, "work")
+        os.makedirs(nonempty)
+        put("work/left", "")
+        for name, argv, want_rc, needles in (
+                ("a --work directory that is not empty is refused", ["--work", nonempty], 2,
+                 ("is not an empty directory",)),
+                ("the committed file equal to the measure, comments and order aside, passes",
+                 ["--compare", committed, measured], 0, ("OK -- ", "holds the 2 rows")),
+                ("a figure that differs fails, both said",
+                 ["--compare", put("changed.txt", row % (11, 3) + other % (9, 2)), measured], 1,
+                 ("committed records 11, bodies 3; measured records 10, bodies 3",)),
+                ("a row the measure does not make (typed, stale, another platform's) fails",
+                 ["--compare", put("typed.txt", row % (10, 3) + other % (9, 2) +
+                                   "row c++20 ssl=OFF compression=ON logging=ON jthread=std expected=qb records 5 "
+                                   "bodies 1\n"), measured], 1, ("this host's measure makes no such row",)),
+                ("a row measured and not committed fails",
+                 ["--compare", put("short.txt", row % (10, 3)), measured], 1,
+                 ("the committed file has no row",)),
+                ("a line that is no row fails", ["--compare", put("bad.txt", "records 1\n"), measured], 1,
+                 ("no row: records 1",)),
+                ("a second row of one configuration fails",
+                 ["--compare", put("twice.txt", row % (10, 3) + row % (10, 3)), measured], 1, ("a second row",))):
+            cases += 1
+            rc, text = run(argv)
+            if rc != want_rc or not all(n in text for n in needles):
+                wrong.append("%s: exit %s, said %r" % (name, rc, text[-300:]))
+        cases += 1
+        try:
+            check_said("c++20 ssl=ON compression=ON logging=ON", "c++23 ssl=ON compression=ON logging=ON jthread=std "
+                                                                 "expected=std")
+            wrong.append("a configuration whose compiler names another key is refused: it passed")
+        except SystemExit as exc:
+            if "measures another row" not in str(exc):
+                wrong.append("a configuration whose compiler names another key is refused: %s" % exc)
+        cases += 1
+        cut = unfloored(["python3", "oracle", "--floors", "f.txt", "--require-floors", "--compiler", "c", "--", "-x"])
+        if cut != ["python3", "oracle", "--compiler", "c", "--floor", "1", "--body-floor", "1", "--", "-x"]:
+            wrong.append("the registered command's floors come out and go to 1: %r" % cut)
+    for w in wrong:
+        print("abi-layout-floors: self-test: WRONG -- " + w)
+    print("abi-layout-floors: self-test: %s -- %d case(s), %d wrong" % ("OK" if not wrong else "FAIL", cases,
+                                                                       len(wrong)))
+    return 1 if wrong else 0
+
+
+ROW_RE = re.compile(r"row (?P<key>.+?) records (?P<records>\d+) bodies (?P<bodies>\d+)")
+
+
+def rows_of(path: str) -> dict[str, tuple[int, int]]:
+    rows: dict[str, tuple[int, int]] = {}
+    with open(path, encoding="utf-8") as f:
+        for n, line in enumerate(f, 1):
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            m = ROW_RE.fullmatch(line)
+            if not m:
+                raise SystemExit("%s:%d: no row: %s" % (path, n, line))
+            if m.group("key") in rows:
+                raise SystemExit("%s:%d: a second row for `%s`" % (path, n, m.group("key")))
+            rows[m.group("key")] = (int(m.group("records")), int(m.group("bodies")))
+    return rows
+
+
+def compare(committed: str, measured: str) -> int:
+    """The committed file against a measure of its tree: 0 when every row is the same, else 1, each difference said."""
+    want, got = rows_of(committed), rows_of(measured)
+    wrong = []
+    for key in sorted(set(want) | set(got)):
+        if key not in got:
+            wrong.append("`%s`: committed (records %d, bodies %d), and this host's measure makes no such row -- typed, "
+                         "stale, or another platform's" % ((key,) + want[key]))
+        elif key not in want:
+            wrong.append("`%s`: measured here (records %d, bodies %d), and the committed file has no row" % (
+                (key,) + got[key]))
+        elif want[key] != got[key]:
+            wrong.append("`%s`: committed records %d, bodies %d; measured records %d, bodies %d" % (
+                (key,) + want[key] + got[key]))
+    if wrong:
+        print("abi-layout-floors: FAIL -- %s is not the measure of this tree (%d row(s)):" % (committed, len(wrong)))
+        for w in wrong:
+            print("  " + w)
+        print("  the measured file, to paste whole: %s" % measured)
+        return 1
+    print("abi-layout-floors: OK -- %s holds the %d rows measured here, figure for figure" % (committed, len(want)))
+    return 0
+
+
 def main(argv: list[str]) -> int:
-    ap = argparse.ArgumentParser(description="Measure the floors of qb's layout oracle in its eight configurations")
-    ap.add_argument("--work", required=True, help="an empty directory: one build tree per configuration")
+    ap = argparse.ArgumentParser(description="Measure the floors of qb's layout oracle in each configuration")
+    ap.add_argument("--work", help="an empty directory (or none yet): one build tree per configuration")
+    ap.add_argument("--self-test", action="store_true", help="the command's own refusals and its compare, measuring "
+                    "nothing")
+    ap.add_argument("--compare", nargs=2, metavar=("COMMITTED", "MEASURED"),
+                    help="hold the committed floors file to a measure of its tree, measuring nothing")
     ap.add_argument("--source", default=os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                     help="qb's source tree (default: this script's)")
     ap.add_argument("--jobs", type=int, default=0, help="the entry's compilers at once (default: its own)")
@@ -96,62 +236,61 @@ def main(argv: list[str]) -> int:
                     help="on a shared host: before each entry, wait while another ctest runs (`pgrep -x ctest`)")
     ap.add_argument("cmake_args", nargs="*", help="more configure arguments, after --")
     args = ap.parse_args(argv)
+    if args.self_test:
+        return self_test()
+    if args.compare:
+        return compare(*args.compare)
+    if not args.work:
+        ap.error("--work is required to measure")
+    if os.path.exists(args.work) and (not os.path.isdir(args.work) or os.listdir(args.work)):
+        ap.error("--work %s is not an empty directory: a build tree left there keeps a compiler and options this "
+                 "command does not set" % args.work)
     os.makedirs(args.work, exist_ok=True)
-    rows, bodies, version, start = {}, {}, None, time.monotonic()
+    rows: dict[str, tuple[int, int]] = {}
+    version, start = None, time.monotonic()
     o = oracle(args.source)
-    for std, ssl, compression in configurations():
-        k = asked(std, ssl, compression)
-        build = os.path.join(args.work, "cxx%s-ssl%s-compression%s" % (std, ssl.lower(), compression.lower()))
+    for std, ssl, compression, logging in configurations():
+        k = asked(std, ssl, compression, logging)
+        build = os.path.join(args.work, "cxx%s-ssl%s-compression%s-logging%s" % (std, ssl.lower(), compression.lower(),
+                                                                               logging.lower()))
         configure = ["cmake", "-S", args.source, "-B", build, "-DCMAKE_BUILD_TYPE=Release",
                      "-DQB_CXX_STANDARD=" + std, "-DQB_WITH_SSL=" + ssl, "-DQB_WITH_COMPRESSION=" + compression,
-                     "-DQB_WITH_QUIC=" + ("AUTO" if ssl == "ON" else "OFF"), "-DQB_REQUIRE_FEATURES=ON",
-                     "-DQB_BUILD_TESTS=ON", "-DQB_BUILD_EXAMPLES=OFF", "-DQB_BUILD_BENCHMARKS=OFF", "-DQB_INSTALL=OFF",
-                     *args.cmake_args]
+                     "-DQB_WITH_LOGGING=" + logging, "-DQB_WITH_QUIC=" + ("AUTO" if ssl == "ON" else "OFF"),
+                     "-DQB_REQUIRE_FEATURES=ON", "-DQB_BUILD_TESTS=ON", "-DQB_BUILD_EXAMPLES=OFF",
+                     "-DQB_BUILD_BENCHMARKS=OFF", "-DQB_INSTALL=OFF", *args.cmake_args]
         t0 = time.monotonic()
         proc = subprocess.run(configure, capture_output=True, text=True)
         if proc.returncode != 0:
             sys.stderr.write(proc.stdout[-4000:] + proc.stderr[-4000:])
             raise SystemExit("%s: the configure failed (exit %d): %s" % (k, proc.returncode, shlex.join(configure)))
         command = unfloored(registered(build))
-        # the row's key is the compiler's word, read as the entry reads it: never the configure's arguments
+        if args.jobs and "--jobs" in command:
+            command[command.index("--jobs") + 1] = str(args.jobs)
+        # the row's key is the compiler's and its library's word, read as the entry reads it: never the configure's
         compiler = command[command.index("--compiler") + 1]
         flags = o.read_flags_file(command[command.index("--flags-file") + 1])
-        said = o.floors_key(compiler, o.split_architectures(flags)[0])
-        if said != k:
-            raise SystemExit("%s: the compiler says `%s` with this configuration's flags: a configuration that is not "
-                             "the one asked measures another row" % (k, said))
-        if args.jobs:
-            i = command.index("--jobs") if "--jobs" in command else -1
-            if i >= 0:
-                command[i + 1] = str(args.jobs)
+        said = check_said(k, o.floors_key(compiler, o.split_architectures(flags)[0]))
         while args.wait_ctest and subprocess.run(["pgrep", "-x", "ctest"], capture_output=True).returncode == 0:
             time.sleep(2)
         run = subprocess.run(command, capture_output=True, text=True, cwd=build)
         m = OK_RE.search(run.stdout)
         if run.returncode != 0 or not m:
             sys.stderr.write(run.stdout[-6000:] + run.stderr[-2000:])
-            raise SystemExit("%s: the entry did not pass with its floors at 1 (exit %d): no measure" % (k, run.returncode))
+            raise SystemExit("%s: the entry did not pass with its floors at 1 (exit %d): no measure"
+                             % (said, run.returncode))
         v = VERSION_RE.search(run.stdout)
         version = version or (v.group(1) if v else "?")
-        rows[k] = int(m.group(1))
-        bodies.setdefault(std, {})[k] = int(m.group(2))
-        sys.stderr.write("%s: %d records, %d bodies laid out (%.0f s)\n" % (k, rows[k], int(m.group(2)),
+        rows[said] = (int(m.group(1)), int(m.group(2)))
+        sys.stderr.write("%s: %d records, %d bodies laid out (%.0f s)\n" % (said, rows[said][0], rows[said][1],
                                                                           time.monotonic() - t0))
-    wrong = ["c++%s: %s" % (std, ", ".join("%s %d" % (k, n) for k, n in sorted(b.items())))
-             for std, b in bodies.items() if len(set(b.values())) != 1]
-    if wrong:
-        raise SystemExit("the bodies laid out move with the features (the body floor is keyed by the standard only): "
-                         + "; ".join(wrong))
     print("# The floors of qb-core-test-unit-abi-layout-modes (Huly QB-1284), MEASURED on this tree by")
     print("# `python3 scripts/abi-layout-floors.py --work <dir>`, never typed: paste its output whole.")
     print("# Measured with %s, %.0f s." % (version, time.monotonic() - start))
-    print("# records <standard> ssl=<ON|OFF> compression=<ON|OFF> <n>: the records of the project namespaces compared in")
-    print("# every mode; bodies <standard> <n>: the template bodies laid out (the same in the standard's four). The key is")
-    print("# the compiler's word (check-abi-layout-modes.py's floors_key), never the configure's.")
-    for k in (asked(*c) for c in configurations()):
-        print("records %s %d" % (k, rows[k]))
-    for std in sorted(bodies):
-        print("bodies c++%s %d" % (std, next(iter(bodies[std].values()))))
+    print("# row <key> records <n> bodies <n>: the records of the project namespaces compared in every mode and the")
+    print("# template bodies laid out, in the configuration the key names -- the compiler's and its library's word")
+    print("# (check-abi-layout-modes.py's floors_key), never the configure's. A configuration with no row is not checked.")
+    for key in sorted(rows):
+        print("row %s records %d bodies %d" % (key, rows[key][0], rows[key][1]))
     return 0
 
 

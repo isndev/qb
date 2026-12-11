@@ -318,7 +318,8 @@ endif()
 message("debug-macro-scope: the oracle's registration with BODY_FLOOR and no INCLUDE_ROOT -- configure exit ${_rc}")
 # 3d2. its floors table with a floor beside it, and a table that is no file: refused by the configure the same way
 foreach(_plant_want "abi-floors-both|FLOORS gives both floors, not with FLOOR or BODY_FLOOR"
-                    "abi-floors-missing|FLOORS '[^']*no-floors.txt' does not exist")
+                    "abi-floors-missing|FLOORS '[^']*no-floors.txt' does not exist"
+                    "abi-require-alone|REQUIRE_FLOORS goes with FLOORS")
     string(REPLACE "|" ";" _plant_want "${_plant_want}")
     list(GET _plant_want 0 _plant)
     list(GET _plant_want 1 _want)

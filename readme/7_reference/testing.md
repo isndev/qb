@@ -166,8 +166,10 @@ closures the headers define and how many the unit lays out. A
 body that declares a data member, a base, a virtual function or an alignment in some mode and of which no record is
 made in every mode it is defined in fails the entry, by its place, saying what to add; one that declares none of them
 in any mode needs no layout; the records compared and the bodies laid out are held to floors that are MEASURES
-(`build-contracts/abi-layout/floors.txt`, one row per standard, SSL and compression, printed by
-`scripts/abi-layout-floors.py`; the row is the one the compiler names), so that one body leaving the census fails it;
+(`build-contracts/abi-layout/floors.txt`, one row a configuration -- the standard, SSL, compression, logging, the
+jthread and the `expected` qb uses --, printed by `scripts/abi-layout-floors.py`; the row is the one the compiler and
+its library name, a configuration with no row not checked but in a CI build, and the cmake workflow's
+`abi-layout-floors` job holds the file to the command's output), so that one body leaving the census fails it;
 and every specialization keyed by
 a stub of the header that has a virtual function must be instantiated whole there. Apple clang's AST dumper crash
 (21 on qbm-http's headers) is the one skip: its layouts are compared as ever, and a clean compare ends skipped,

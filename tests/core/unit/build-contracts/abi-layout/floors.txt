@@ -1,16 +1,22 @@
 # The floors of qb-core-test-unit-abi-layout-modes (Huly QB-1284), MEASURED on this tree by
 # `python3 scripts/abi-layout-floors.py --work <dir>`, never typed: paste its output whole.
-# Measured with Apple clang version 21.0.0 (clang-2100.3.34.2), 781 s.
-# records <standard> ssl=<ON|OFF> compression=<ON|OFF> <n>: the records of the project namespaces compared in
-# every mode; bodies <standard> <n>: the template bodies laid out (the same in the standard's four). The key is
-# the compiler's word (check-abi-layout-modes.py's floors_key), never the configure's.
-records c++20 ssl=ON compression=ON 1076
-records c++20 ssl=ON compression=OFF 1065
-records c++20 ssl=OFF compression=ON 1058
-records c++20 ssl=OFF compression=OFF 1047
-records c++23 ssl=ON compression=ON 1072
-records c++23 ssl=ON compression=OFF 1061
-records c++23 ssl=OFF compression=ON 1054
-records c++23 ssl=OFF compression=OFF 1043
-bodies c++20 261
-bodies c++23 257
+# Measured with Apple clang version 21.0.0 (clang-2100.3.34.2), 1017 s.
+# row <key> records <n> bodies <n>: the records of the project namespaces compared in every mode and the
+# template bodies laid out, in the configuration the key names -- the compiler's and its library's word
+# (check-abi-layout-modes.py's floors_key), never the configure's. A configuration with no row is not checked.
+row c++20 ssl=OFF compression=OFF logging=OFF jthread=std expected=qb records 1042 bodies 261
+row c++20 ssl=OFF compression=OFF logging=ON jthread=std expected=qb records 1047 bodies 261
+row c++20 ssl=OFF compression=ON logging=OFF jthread=std expected=qb records 1053 bodies 261
+row c++20 ssl=OFF compression=ON logging=ON jthread=std expected=qb records 1058 bodies 261
+row c++20 ssl=ON compression=OFF logging=OFF jthread=std expected=qb records 1060 bodies 261
+row c++20 ssl=ON compression=OFF logging=ON jthread=std expected=qb records 1065 bodies 261
+row c++20 ssl=ON compression=ON logging=OFF jthread=std expected=qb records 1071 bodies 261
+row c++20 ssl=ON compression=ON logging=ON jthread=std expected=qb records 1076 bodies 261
+row c++23 ssl=OFF compression=OFF logging=OFF jthread=std expected=std records 1038 bodies 257
+row c++23 ssl=OFF compression=OFF logging=ON jthread=std expected=std records 1043 bodies 257
+row c++23 ssl=OFF compression=ON logging=OFF jthread=std expected=std records 1049 bodies 257
+row c++23 ssl=OFF compression=ON logging=ON jthread=std expected=std records 1054 bodies 257
+row c++23 ssl=ON compression=OFF logging=OFF jthread=std expected=std records 1056 bodies 257
+row c++23 ssl=ON compression=OFF logging=ON jthread=std expected=std records 1061 bodies 257
+row c++23 ssl=ON compression=ON logging=OFF jthread=std expected=std records 1067 bodies 257
+row c++23 ssl=ON compression=ON logging=ON jthread=std expected=std records 1072 bodies 257

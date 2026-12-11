@@ -111,22 +111,22 @@ qb_add_test(MODULE qb-core TIER unit NAME monotonic-wait SOURCES core/monotonic-
 # branch every type its template accepts discards). The census reads every namespace: the release mode's AST is dumped
 # whole, and so the fifteen class templates type_traits.h's public macros write in the global namespace are bodies too
 # (instantiations.h lays out the eleven that hold a base). The FLOORS are MEASURES of this tree, never typed:
-# build-contracts/abi-layout/floors.txt holds, for each of the eight configurations the registration can build -- the
-# standard (QB_CXX_STANDARD 20 or 23) by SSL by compression --, the records of qb, nanolog, ska and uuids the compare
-# reaches in every mode and the template bodies the census lays out, as `python3 scripts/abi-layout-floors.py --work <an
-# empty directory>` prints them (it configures the eight with the features REQUIRED, runs this entry in each with its
-# floors at 1 and prints the file: paste its output whole). The script takes the row of the configuration the COMPILER
-# says -- `__cplusplus`, whether QB_HAS_SSL and QB_HAS_COMPRESSION are defined, asked with the release mode's flags --,
-# never CMake's idea of it, prints the key and the row beside the measures, and fails on a configuration with no row,
-# naming its key and the command. The records move with the features (SSL's and compression's records are the ones a
-# floor must keep from vanishing unseen); the bodies with the standard alone: C++23 lays out four bodies fewer --
-# qb::unexpected, qb::expected_value, qb::expected_error, qb::expected (qb/utility/compat.h), qb's stand-ins for what
-# C++23's <expected> provides. QUIC moves nothing: its headers declare the same classes whether it is built or not
-# (QB_HAS_QUIC chooses the bodies of quic::available() alone). CI runs three of the eight: C++20 and C++23 with the
-# features on (qb's clang rows) and C++20 with them off (the superproject's feature-gates). The floors are the measure
-# of the tree of the commit that sets them: re-measured in the commit that moves them, and by the composition on its
-# final tree. Neither holds one header that compiles to nothing under a macro -- a header's records are a few of the
-# measure -- and nothing checks that each header contributes one.
+# build-contracts/abi-layout/floors.txt holds one row a configuration -- the records of qb, nanolog, ska and uuids the
+# compare reaches in every mode and the template bodies the census lays out --, keyed by every fact that moves them,
+# which the script asks of the compiler and its standard library with the release mode's flags: the standard,
+# QB_HAS_SSL, QB_HAS_COMPRESSION, QB_WITH_LOGGING (nanolog's records), the jthread qb uses (`__cpp_lib_jthread`,
+# QB_COMPAT_FORCE_THREAD_FALLBACK: qb's own adds records) and the `expected` it uses (`__cpp_lib_expected`: qb's own
+# adds the bodies of qb::unexpected, expected_value, expected_error and expected, qb/utility/compat.h); QUIC moves
+# nothing, its headers declaring the same classes whether it is built or not. `python3 scripts/abi-layout-floors.py
+# --work <an empty directory>` configures the sixteen configurations CMake makes of these (the standard by SSL by
+# compression by logging, the features REQUIRED; the jthread and the `expected` are the library's), runs this entry in
+# each with its floors at 1 and prints the file: paste its output whole. A configuration with no row is not checked, and
+# the run says so; a CI build (QB_CI, from the environment's CI) requires its row and fails by name without one. The
+# cmake workflow's abi-layout-floors job runs the command on Linux and compares its output with this file, its `Measured
+# with` line aside: a stale row, a typed one, a row no other lane configures are red there; qb's clang rows read two
+# rows (C++20 and C++23, every feature and logging on). The floors are the measure of the tree of the commit that sets
+# them, re-measured in the commit that moves them. Neither holds one header that compiles to nothing under a macro -- a
+# header's records are a few of the measure -- and nothing checks that each header contributes one.
 set(_qb_abi_layout_exclude "^qb/(ev|vendor)/")
 if(NOT QB_HAS_SSL)
     list(APPEND _qb_abi_layout_exclude "^qb/io/(tcp/ssl/|transport/s(tcp|accept)\\.h$|crypto_jwt\\.h$)")
@@ -140,7 +140,8 @@ qb_add_abi_layout_test(MODULE qb-core NAME abi-layout-modes TARGET ${PROJECT_NAM
                        NAMESPACES qb nanolog ska uuids SELF_TEST
                        INSTANTIATIONS "${CMAKE_CURRENT_SOURCE_DIR}/build-contracts/abi-layout/instantiations.h"
                        NOT_LAID_OUT "${CMAKE_CURRENT_SOURCE_DIR}/build-contracts/abi-layout/not-laid-out.txt"
-                       FLOORS "${CMAKE_CURRENT_SOURCE_DIR}/build-contracts/abi-layout/floors.txt")
+                       FLOORS "${CMAKE_CURRENT_SOURCE_DIR}/build-contracts/abi-layout/floors.txt"
+                       REQUIRE_FLOORS ${QB_CI})
 unset(_qb_abi_layout_exclude)
 # debug-macro-sources (Huly QB-1284): every unit of every library target defined under src/qb -- the loop, qb-io,
 # qb-core, and one added later, found at the end of the configure, never listed -- checked for syntax with its own
