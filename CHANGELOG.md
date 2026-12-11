@@ -1207,6 +1207,20 @@ policy.
 
 ### Fixed
 
+- **A server's open for a connection it no longer knows is refused, never opened on another peer (Huly QB-1284).**
+  3.3.0's native backend served an open for an id it did not know -- a connection gone, or one whose close it had
+  listed -- by its fallback for id 0: with one other peer connected, the stream was opened on that peer, its stream
+  credit spent, and the stream never written nor ended (what was sent through the handle went nowhere); with two or
+  more, the open threw (read at the tag, the same function; measured here: the credit of the peer left fell from 100
+  to 99). An open now names its connection: id 0 the sole connection; any id the backend does not know -- gone, or
+  its close listed, told or not, even in the batch that tells its `connected` -- throws "unknown connection",
+  whatever the number of peers. A connection it still knows that is closing or draining takes an open, inert: ngtcp2
+  opens the stream (it documents no refusal there), nothing of it is written, and what is sent there is queued up to
+  `max_pending_stream_frames` / `_bytes` and freed with the connection. Witnessed in `quic-handshake`:
+  `AnOpenForAConnectionTheListenerNoLongerKnowsIsRefusedNeverOpenedOnAnotherPeer` and
+  `APeerThatClosesInItsHandshakesBatchIsUnknownToAnOpenAloneOrBesideAnother` (red over the open before),
+  `StreamDataForADrainingConnectionIsQueuedUpToItsBoundWrittenNowhereAndFreedWithIt`.
+
 - **A connect to a name that resolves to no address tells a defined error (Huly QB-1284).** 3.3.0's async connector
   told no value of its own there: its failure, deferred to the next turn of the loop, shut down a socket never
   opened (no system call) and handed the completion an empty socket, which read whatever the thread's error slot

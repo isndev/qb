@@ -181,7 +181,7 @@ llm/qb.llm.api.md	src/qb/io/quic.cpp:1958-1985	99362d517b67	static int
 llm/qb.llm.api.md	src/qb/io/quic.cpp:1986-2007	ba101415d704	// A reset or a stop sets the application error code, 0 included; onl...
 llm/qb.llm.api.md	src/qb/io/quic.cpp:2073-2089	0bb662db8030	local_streams_left(std::uint64_t connection_id, stream_direction dire...
 llm/qb.llm.api.md	src/qb/io/quic.cpp:2094-2119	3a212770b113	with_stream_limit_callbacks(ngtcp2_callbacks callbacks) noexcept {
-llm/qb.llm.api.md	src/qb/io/quic.cpp:2145-2153	99c16e7ef430	std::optional<qb::duration>
+llm/qb.llm.api.md	src/qb/io/quic.cpp:2154-2162	99c16e7ef430	std::optional<qb::duration>
 llm/qb.llm.api.md	src/qb/io/quic.cpp:501-516	87eafb98e954	bool
 llm/qb.llm.api.md	src/qb/io/quic.cpp:519-554	a98e25e4519a	drain_packets() override {
 llm/qb.llm.api.md	src/qb/io/quic.cpp:708-725	7c93cb524a16	extend_stream_credit(std::uint64_t connection_id, std::uint64_t strea...
@@ -392,7 +392,7 @@ llm/qb.llm.md	src/qb/io/quic.cpp:1532-1540	f4b8ced2987a	if (written == 0) {
 llm/qb.llm.md	src/qb/io/quic.cpp:1551-1557	218294b6cd09	if (written == NGTCP2_ERR_STREAM_DATA_BLOCKED) {
 llm/qb.llm.md	src/qb/io/quic.cpp:1951-1956	a8b7cba13412	static int
 llm/qb.llm.md	src/qb/io/quic.cpp:1958-1985	99362d517b67	static int
-llm/qb.llm.md	src/qb/io/quic.cpp:2145-2153	99c16e7ef430	std::optional<qb::duration>
+llm/qb.llm.md	src/qb/io/quic.cpp:2154-2162	99c16e7ef430	std::optional<qb::duration>
 llm/qb.llm.md	src/qb/io/quic.cpp:501-516	87eafb98e954	bool
 llm/qb.llm.md	src/qb/io/quic.cpp:708-725	7c93cb524a16	extend_stream_credit(std::uint64_t connection_id, std::uint64_t strea...
 llm/qb.llm.md	src/qb/io/quic.cpp:877-897	b578f4722994	std::optional<qb::duration>
