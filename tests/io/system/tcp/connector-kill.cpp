@@ -428,7 +428,7 @@ TEST_F(ConnectorKill, TheLoopsOwnKillOfAClosedDescriptorIsAFailure) {
     QB_CLOSESOCKET(fd); // behind the connector and its loop
     op.reset();
     if (!qb::io::test::pump_until([&] { return o->calls > 0; }, 2s))
-        GTEST_SKIP() << "this backend dropped the closed descriptor without a word (epoll forgets it): no kill to tell";
+        GTEST_SKIP() << "the backend told nothing of the descriptor closed behind it in 2 s: no kill to tell";
     EXPECT_FALSE(qb::io::test::pump_until([&] { return o->calls > 1; }, 50ms));
     EXPECT_EQ(o->calls, 1);
     EXPECT_FALSE(o->open);
