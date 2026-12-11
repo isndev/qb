@@ -118,9 +118,13 @@ qb_add_test(MODULE qb-core TIER unit NAME actor-header-closure SOURCES core/acto
 # class templates, 32 partial specializations, 12 member templates, 70 member classes, 19 local classes), 262 of which
 # hold storage, 261 laid out and the listed one; 1076 records of qb, nanolog, ska and uuids compared in every mode
 # (AppleClang 21, clang 22); 295 bodies, 261 laid out, and 1047 records with SSL, compression and QUIC off. FLOOR 994 is
-# 1047 less 5 %, BODY_FLOOR 247 is 261 less 5 %, for another platform's headers and library: floors, not counts. Neither
-# holds one header that compiles to nothing under a macro -- a header's records are a few of the 1047 -- and nothing
-# checks that each header contributes one.
+# 1047 less 5 %, for another platform's headers and library: a floor, not a count. BODY_FLOOR 261 is the MEASURE of the
+# smallest configuration CI builds -- SSL, compression and QUIC off, the feature-gates preset's: the bodies laid out
+# there, the census printing the measure beside the floor each run (`<n> laid out in every mode they are defined in
+# (floor <f>)`) -- so that a body that leaves the census fails the entry (review A4-G MINOR 2: twelve bodies lost by a
+# defect of the reader passed a floor of 5 % less). Re-measured with every change of the census or of qb's headers: run
+# the entry in such a tree and set the floor to the count it prints. Neither holds one header that compiles to nothing
+# under a macro -- a header's records are a few of the 1047 -- and nothing checks that each header contributes one.
 set(_qb_abi_layout_exclude "^qb/(ev|vendor)/")
 if(NOT QB_HAS_SSL)
     list(APPEND _qb_abi_layout_exclude "^qb/io/(tcp/ssl/|transport/s(tcp|accept)\\.h$|crypto_jwt\\.h$)")
@@ -134,7 +138,7 @@ qb_add_abi_layout_test(MODULE qb-core NAME abi-layout-modes TARGET ${PROJECT_NAM
                        NAMESPACES qb nanolog ska uuids SELF_TEST
                        INSTANTIATIONS "${CMAKE_CURRENT_SOURCE_DIR}/build-contracts/abi-layout/instantiations.h"
                        NOT_LAID_OUT "${CMAKE_CURRENT_SOURCE_DIR}/build-contracts/abi-layout/not-laid-out.txt"
-                       BODY_FLOOR 247)
+                       BODY_FLOOR 261)
 unset(_qb_abi_layout_exclude)
 # debug-macro-sources (Huly QB-1284): every unit of every library target defined under src/qb -- the loop, qb-io,
 # qb-core, and one added later, found at the end of the configure, never listed -- checked for syntax with its own

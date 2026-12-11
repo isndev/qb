@@ -147,7 +147,10 @@ header (`template class ...;`). A name is read past what clang prints around it:
 names `referenced` before its name and every declaration's linkage after it; read as a name, the first made every
 qualified name wrong -- the lines to add, and the stubs: a specialization not instantiated whole passed. So the census
 proves its reader on every run, on the compiler that runs it: the script appends its own CANARY to every unit whose
-census runs (`<first --namespace>::abi_layout_canary`, the instantiation header or none) -- a class template in a
+census runs (`<first --namespace>::abi_layout_canary`, the instantiation header or none), entered as the tree's headers
+are, first through another spelling of its path (`<dir>/spelled/../abi-layout-canary.h`: clang prints a header by
+the spelling that entered it first, and a reader that placed a body by that spelling lost twelve of qb's bodies with
+the canary read exactly -- review A4-G MINOR 2) -- a class template in a
 nested, an inline and an anonymous namespace, each of the four facts alone in a body of its own, a partial
 specialization, a member class and a member template, each of those two defined in its class and out of it, a name a
 macro pastes, one macro writing two bodies in two namespaces (one laid out, one not), class templates named `implicit`
@@ -1781,6 +1784,7 @@ def census_wrong(census: Census, excused: dict[tuple[str, int, str], str] | None
 CANARY_HEADER = "abi-layout-canary.h"
 CANARY_NS = "abi_layout_canary"
 CANARY_SHOWN = 6  # the misreadings a failure names, then their count
+CANARY_SPELLING = "spelled"  # the directory of the canary's other spelling, `<dir>/spelled/../abi-layout-canary.h`
 
 
 CANARY_ELSEWHERE = ("abi_layout_canary_elsewhere", "zz_canary_elsewhere")  # a namespace the filter does not keep
@@ -1797,6 +1801,7 @@ class Canary:
         self.ns = ns
         out = next((n for n in CANARY_ELSEWHERE if namespace not in n), CANARY_ELSEWHERE[0])
         self.lines = [
+            "#pragma once",
             "// The census's canary (scripts/check-abi-layout-modes.py): what the census must read exactly.",
             "#include <cstddef>",
             "namespace %s {" % ns,
@@ -3011,6 +3016,10 @@ SELF_TEST_HEADERS.update({
     "planted/b3_inst_elsewhere.h": ("#include <cstddef>\n#include <planted/b3/t.h>\n"
                                     "namespace planted_b3_elsewhere {\nstruct stub {};\n"
                                     "inline constexpr std::size_t laid = sizeof(qb::b3::dyn<stub>);\n}\n"),
+    # a header first entered through another spelling of its path: placed in the tree all the same (review A4-G MINOR 2)
+    "planted/g_spell/a.h": '#pragma once\n#include "sub/../b.h"\n',
+    "planted/g_spell/b.h": _width_tree("g_spell", "template <class T>\nstruct spelled {\n    W w;\n    T t;\n};\n"),
+    "planted/g_spell/sub/keep.h": "#pragma once\n",
     "planted/g_words/t.h": _width_tree("g_words", "".join(
         "template <class T>\nstruct %s {\n    W w;\n    T t;\n};\n" % w
         for w in ("implicit", "definition", "referenced", "imported", "invalid"))
@@ -3359,6 +3368,11 @@ def self_test(compiler: str, flags_file: str | None, jobs: int, shard: tuple[int
                 "--whole-mode", "none", "--instantiations", os.path.join(inc, "planted/b1_inst.h")], 1,
              ("is not read as expected (", "nothing in place of the class template `abi_layout_canary_global`",
               "): the census cannot be trusted")),
+            ("a body of a header first entered through another spelling of its path is the tree's (review A4-G "
+             "MINOR 2)", [compiler, "--include-root", inc, "--tree", "planted/g_spell", "--floor", "1",
+                          "--body-floor", "1"], 1,
+             ("planted/g_spell/b.h:16: class template qb::g_spell::spelled holds a data member; no record is made "
+              "from it",)),
             ("laid out by the instantiation header, every body passes, and the bodies are counted", [
                 compiler, "--include-root", inc, "--tree", "planted/b1", "--floor", "1", "--body-floor", "5",
                 "--instantiations", os.path.join(inc, "planted/b1_inst.h")], 0,
@@ -3684,7 +3698,12 @@ def check_one(compiler: str, flags: list[str], args: argparse.Namespace, namespa
             canary_path = os.path.join(canary_dir, CANARY_HEADER)
             with open(canary_path, "w", encoding="utf-8") as f:
                 f.write(canary.text())
-            last = '#include "%s"\n' % canary_path.replace(os.sep, "/")
+            # Entered as a tree's headers are: first through another spelling of its path (clang prints a header by
+            # the spelling that entered it first -- `qb/io/async/../system/sys__socket.h`), then by its own, which
+            # `#pragma once` keeps out. A reader that places a body by the printed spelling loses the canary.
+            os.makedirs(os.path.join(canary_dir, CANARY_SPELLING), exist_ok=True)
+            last = "".join('#include "%s"\n' % p.replace(os.sep, "/") for p in (
+                os.path.join(canary_dir, CANARY_SPELLING, os.pardir, CANARY_HEADER), canary_path))
             stub_headers = [canary_path] + ([args.instantiations] if args.instantiations else [])
             census = Census({**{_path_key(os.path.join(args.include_root, h)): h for h in headers},
                              _path_key(canary_path): CANARY_HEADER}, stub_headers)
