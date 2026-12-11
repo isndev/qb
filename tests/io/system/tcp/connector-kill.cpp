@@ -181,6 +181,13 @@ struct upgrading_at_once {
     }
 };
 
+/// What the loop's kill of a descriptor still valid tells: ENOMEM, WSAENOBUFS on Windows (`detail::set_killed_error()`).
+#if defined(_WIN32)
+constexpr int unwatchable = WSAENOBUFS;
+#else
+constexpr int unwatchable = ENOMEM;
+#endif
+
 /// One outcome, the watcher released once (the listener's count back), the socket handed never open, no completion after.
 template <typename C>
 void
@@ -189,7 +196,7 @@ expect_one_failure(std::shared_ptr<Outcome> const &o, std::size_t registered_bef
     EXPECT_FALSE(qb::io::test::pump_until([&] { return o->calls > 1; }, 50ms)) << what << ": a second completion";
     EXPECT_EQ(o->calls, 1) << what;
     EXPECT_FALSE(o->open) << what << ": the kill was delivered as a connected socket";
-    EXPECT_EQ(o->code, std::error_code(ENOMEM, std::system_category()))
+    EXPECT_EQ(o->code, std::error_code(unwatchable, std::system_category()))
         << what << ": not what asking the descriptor answers (" << o->code.message() << ")";
     EXPECT_EQ(qb::io::async::listener::current.size(), registered_before) << what << ": the watcher was not released, once";
 }
@@ -311,7 +318,7 @@ TEST_F(ConnectorKill, ATlsHandshakeKilledBeforeItsDeadlineIsToldOnce) {
     ASSERT_TRUE(qb::io::test::pump_until([&] { return o->calls > 0; }, 1s));
     qb::io::async::run_for(500ms); // past the deadline
     EXPECT_EQ(o->calls, 1) << "the deadline delivered after the kill had";
-    EXPECT_EQ(o->code, std::error_code(ENOMEM, std::system_category())) << o->code.message();
+    EXPECT_EQ(o->code, std::error_code(unwatchable, std::system_category())) << o->code.message();
 }
 
 // (d) STARTTLS: the TCP connect under way, then the negotiation waiting for its peer, then the handshake: in each
