@@ -38,11 +38,15 @@ governed, `#else` too, and everything nested in it.
     conditionals' own directives aside: `#define`, `#undef`, `#include`, `#pragma`, `#error` and `#line` too. A macro
     whose definition a build mode selects reaches every consumer that expands it, whether a scanned header does or not.
   * A macro is DERIVED when a `#define` or an `#undef` of it stands in a governed branch, or when its replacement
-    names a build-mode macro or a derived one (over every header scanned, to a fixpoint); a conditional on a derived
-    macro governs. `__OPTIMIZE_SIZE__` derives nothing (see the macros); a line under it is governed like any other.
+    names a build-mode macro, a derived one or `qb::debug` (over every header scanned, to a fixpoint); a conditional
+    on a derived macro governs. `__OPTIMIZE_SIZE__` derives nothing (see the macros); a line under it is governed
+    like any other.
   * Outside every governed branch, a line -- code, or a directive other than a conditional's, `#define` and `#undef`
     -- that names a derived macro, a build-mode macro or `qb::debug` is governed on its own: what it names expands,
     or selects, differently by build mode. A `#define` whose replacement names one derives, and is no finding.
+  * `qb::debug` -- qb/io.h's constant, `true` where NDEBUG is not defined -- is named by the word `debug`: bare, its
+    natural spelling inside `namespace qb`, or behind `qb::` (`::qb::`, blanks between); not behind `.` or `->` (a
+    member's), nor behind the `::` of another name. Another thing DECLARED `debug` reads the same: rename it.
 
 A UNIT is the governed lines of one branch of an OUTERMOST governing conditional (nested conditionals included), or one
 line governed on its own. A unit is refused unless it is annotated. A file that is not UTF-8 (a byte order mark aside),
@@ -112,14 +116,19 @@ LIMITS
 ------
   * a macro defined outside the scanned paths -- a compiler's or a library's not in the list, a project's passed by
     `-D` -- is no build-mode macro here, and neither is one that a file included under a conditional defines (the
-    `#include` line itself is a governed line, the included file is read as any other);
-  * `debug` named without its namespace (`using namespace qb;` then `std::conditional_t<debug, A, B>`) is not
-    `qb::debug`;
+    `#include` line itself is a governed line, the included file is read as any other). The known instance is the
+    library's own `assert`: it expands differently under NDEBUG and is not seen; what it can change is a function's
+    body;
+  * a name made by `##` (`#define QB_CAT(a, b) a##b`, then `#if QB_CAT(ND, EBUG)`) is not seen;
+  * a constant or an alias initialised from a build-mode fact: the line that initialises it is refused, its later
+    uses are not followed (`inline constexpr bool checked = qb::debug;`, then `checked` elsewhere);
   * libev's bits read under another name than the two above (`#if (EV_FEATURES) & 2`) are not seen, wherever
     EV_FEATURES is defined: since __OPTIMIZE_SIZE__ derives nothing, EV_FEATURES is no derived macro -- its fallback's
     `#define` lines are units of their own;
   * a file the scan excludes, or that is no header, is not read: enumerators an unconditional `#include` brings into
-    an enumeration from such a file are not seen.
+    an enumeration from such a file are not seen;
+  * a copy of qb's tree scanned as a root of its own has its libev fallback answered by this script's two pins, as
+    qb's own is.
 
 EXIT
 ----
@@ -160,7 +169,8 @@ COND_CLOSE = re.compile(r"\s*#\s*endif\b")
 DEFINE = re.compile(r"\s*#\s*(define|undef)\s+([A-Za-z_]\w*)(.*)", re.S)
 WORD = re.compile(r"[A-Za-z_]\w*")
 MEMBER = re.compile(r"(?:::|\.|->)\s*[A-Za-z_]\w*")  # a name behind `::`, `.` or `->`: a member's, no macro
-QB_DEBUG = re.compile(r"(?<![\w:])(?:::\s*)?qb\s*::\s*debug\b")
+DEBUG_WORD = re.compile(r"(?<![\w$])debug(?![\w$])")
+QB_LEFT = re.compile(r"(?<![\w$])qb\s*$")  # what stands left of the `::` before `debug`: `qb`, `::qb` or `x::qb`
 BLANKS = re.compile(r"\s+")
 MARKER = re.compile(r"abi-lint\s*:")
 PLACED = re.compile(r"//[ \t]*abi-lint[ \t]*:[ \t]*(?P<verb>[A-Za-z_]*)(?P<rest>.*)", re.S)
@@ -396,6 +406,19 @@ class Header:
         return bisect.bisect_right(self.starts, offset)
 
 
+def names_qb_debug(text: str) -> bool:
+    """Whether `text` names `qb::debug`: the word `debug` -- bare, the natural spelling inside `namespace qb`, or
+    behind `qb::` -- that is neither a member's (behind `.` or `->`) nor another name's (behind its `::`)."""
+    for m in DEBUG_WORD.finditer(text):
+        left = text[:m.start()].rstrip()
+        if left.endswith((".", "->")):
+            continue
+        if left.endswith("::") and not QB_LEFT.search(left[:-2]):
+            continue
+        return True
+    return False
+
+
 def replacement(rest: str) -> str:
     """What a `#define` replaces its name with: `rest` less a function-like macro's parameter list."""
     if rest.startswith("("):
@@ -443,7 +466,7 @@ def derive(headers: list[Header]) -> set[str]:
                 named = names(replacement(lg.rest))
                 for name in named:
                     defines_naming.setdefault(name, []).append(lg.name)
-                if named & base:
+                if named & base or names_qb_debug(replacement(lg.rest)):
                     add(lg.name)
     while pending:
         name = pending.pop()
@@ -467,7 +490,7 @@ def units_of(h: Header, macros: set[str]) -> list[Unit]:
         outer = lg.branch.outer if lg.branch is not None else None
         if outer is not None:
             outer.lines.append(lg)
-        elif lg.kind in ("code", "directive") and (names(lg.text) & macros or QB_DEBUG.search(lg.text)):
+        elif lg.kind in ("code", "directive") and (names(lg.text) & macros or names_qb_debug(lg.text)):
             units.append(Unit(lg.last, [lg], 1, digest_of([normal(lg.kept)]), ""))
     for cond in h.conds:
         if not cond.governs or cond.branches[0].outer is not cond.branches[0]:
@@ -576,7 +599,7 @@ def check(h: Header, units: list[Unit], macros: set[str], pins: dict[str, tuple[
                 what = "%d line(s) compiled only where %s selects them" % (u.governed, u.selector)
             else:
                 named = ["`%s`" % name for name in sorted(names(u.lines[0].text) & macros)]
-                named += ["`qb::debug`"] if QB_DEBUG.search(u.lines[0].text) else []
+                named += ["`qb::debug`"] if names_qb_debug(u.lines[0].text) else []
                 what = "a line that names %s: it expands, or selects, differently by build mode" % ", ".join(named)
             findings.append(Finding(u.place, what + "; no reason is pinned to it",
                                     shown(u) + ["  to keep it, end line %d with: %s" % (u.place, comment_to_write(u))]))
