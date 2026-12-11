@@ -45,6 +45,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <initializer_list>
 #include <iostream>
 #include <iterator>
 #include <map>
@@ -5335,7 +5336,9 @@ TEST_F(TlsCloseNotify, ATlsSetupTheContextRefusesIsToldItsOwnError) {
     const auto context = t::a_context_that_is_not_ok();
     ASSERT_FALSE(context.ok()) << "the case proves nothing: the context is ok";
     ASSERT_EQ(listener.set_nonblocking(true), 0);
-    for (const int before : {0, ECONNRESET, ETIMEDOUT}) {
+    // The list is typed: on Windows ECONNRESET and ETIMEDOUT are WSAECONNRESET and WSAETIMEDOUT, `long` constants
+    // (config.h), and an untyped {0, ECONNRESET} deduces no element type there (MSVC C3535).
+    for (const int before : std::initializer_list<int>{0, ECONNRESET, ETIMEDOUT}) {
         SCOPED_TRACE("the thread's error before: " + spelled(before));
         qb::io::tcp::ssl::socket client{context};
         qb::io::socket::set_last_errno(before);
@@ -5384,7 +5387,7 @@ TEST_F(TlsCloseNotify, ATlsSetupTheContextRefusesIsToldItsOwnError) {
         std::filesystem::remove(unix_path, ignored);
     }
 #endif
-    for (const int before : {0, ECONNRESET}) {
+    for (const int before : std::initializer_list<int>{0, ECONNRESET}) {
         Completion completion;
         qb::io::async::tcp::starttls_connect<qb::io::tcp::ssl::socket, t::upgrading_negotiator>(
             qb::io::tcp::ssl::socket{context}, qb::io::uri{"tcp://127.0.0.1:" + std::to_string(port)}, complete_into(completion), 3s);
@@ -5457,7 +5460,7 @@ TEST_F(TlsCloseNotify, EveryFailureOfTheTlsSocketWithNoFailingCallTellsAValueOfI
          EADDRNOTAVAIL},
     };
     for (auto const &[what, call, told] : rows) {
-        for (const int before : {0, ECONNRESET}) {
+        for (const int before : std::initializer_list<int>{0, ECONNRESET}) {
             qb::io::tcp::ssl::socket fresh;
             qb::io::socket::set_last_errno(before);
             const int ret   = call(fresh, octet);
