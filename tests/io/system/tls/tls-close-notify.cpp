@@ -5248,6 +5248,19 @@ TEST_F(TlsCloseNotify, ASecondConnectsOwnHandshakeFailureIsItsRecord) {
     pump(20ms);
     qb::io::tcp::socket raw;
     ASSERT_EQ(listener.accept(raw), qb::io::SocketStatus::Done);
+    // The client's hello read first: a socket closed with input unread ends with a reset (Windows sends one: the thread's
+    // error 10054, no record), and the case is the end of the stream.
+    ASSERT_EQ(raw.set_nonblocking(true), 0);
+    std::size_t hello = 0;
+    char        sink[4096];
+    ASSERT_TRUE(pump_while_not(
+        [&] {
+            for (int n = 0; (n = raw.read(sink, sizeof sink)) > 0;)
+                hello += static_cast<std::size_t>(n);
+            return hello > 0;
+        },
+        1000ms))
+        << "the client's hello never came";
     raw.close(); // its FIN inside the handshake: the client's first read meets the end of the stream
     ASSERT_TRUE(pump_while_not([&] { return second.called; }, 3000ms)) << "the connector never completed";
     EXPECT_TRUE(second.failure) << second.text();
