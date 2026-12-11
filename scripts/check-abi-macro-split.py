@@ -115,8 +115,9 @@ LIMITS
     `#include` line itself is a governed line, the included file is read as any other);
   * `debug` named without its namespace (`using namespace qb;` then `std::conditional_t<debug, A, B>`) is not
     `qb::debug`;
-  * libev's bits read under another name than the two above, with EV_FEATURES defined outside the scanned paths
-    (`#if (EV_FEATURES) & 2`), are not seen;
+  * libev's bits read under another name than the two above (`#if (EV_FEATURES) & 2`) are not seen, wherever
+    EV_FEATURES is defined: since __OPTIMIZE_SIZE__ derives nothing, EV_FEATURES is no derived macro -- its fallback's
+    `#define` lines are units of their own;
   * a file the scan excludes, or that is no header, is not read: enumerators an unconditional `#include` brings into
     an enumeration from such a file are not seen.
 
