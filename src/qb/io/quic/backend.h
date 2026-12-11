@@ -105,8 +105,8 @@ public:
 
     /// How many streams of `direction` this side may still open on the named connection -- the limit its peer set, which
     /// is cumulative and raised by MAX_STREAMS as streams end (RFC 9000 section 4.6), less the streams of that direction
-    /// this side opened --, 0 included: 0 too for a connection that is not up (none, closing, draining). No value: this
-    /// backend does not tell its credit -- the default (Huly QB-1284); such a backend tells no `stream_limit_raised` either.
+    /// this side opened. 0 when that is spent AND for a connection not up (none, closing, draining): the value cannot tell
+    /// the two apart; 1 and more come from a live one. No value: this backend tells no credit, nor its raise (Huly QB-1284).
     [[nodiscard]] virtual std::optional<std::uint64_t> local_streams_left(std::uint64_t    connection_id,
                                                                           stream_direction direction) const noexcept;
 };

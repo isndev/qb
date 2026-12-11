@@ -854,6 +854,67 @@ TEST(QuicStreamLimit, AConnectionThatIsNotUpReadsNoCredit) {
     }
 }
 
+namespace quic_endpoint_loop_limit_test {
+
+/// A client that ends its connection from its own `connected`: its close follows its last handshake flight at once.
+class LeavingClient : public LimitEndpoint {
+protected:
+    using LimitEndpoint::dispatch;
+    void
+    dispatch(qb::io::async::quic::event::connected const &ev) override {
+        LimitEndpoint::dispatch(ev);
+        close();
+    }
+};
+
+/// A server that reads both credits inside its `connected`, and keeps the closes it is told.
+class ReadingServer : public LimitEndpoint {
+public:
+    std::vector<std::pair<std::optional<std::uint64_t>, std::optional<std::uint64_t>>> at_connected;
+    std::vector<std::uint64_t>                                                         closed;
+
+protected:
+    using LimitEndpoint::dispatch;
+    void
+    dispatch(qb::io::async::quic::event::connected const &ev) override {
+        LimitEndpoint::dispatch(ev);
+        at_connected.emplace_back(bidirectional_streams_left(ev.connection_id), unidirectional_streams_left(ev.connection_id));
+    }
+    void
+    dispatch(qb::io::async::quic::event::connection_closed const &ev) override {
+        closed.push_back(ev.connection_id);
+    }
+};
+
+} // namespace quic_endpoint_loop_limit_test
+
+/**
+ * @test A peer that closes from its own `connected`: the server reads its credit inside ITS `connected` -- the peer's
+ *       close read in the batch that ended the handshake -- and is told 0 / 0, as the readers document: 0 answers "spent"
+ *       and "not up" alike (Huly QB-1284).
+ */
+TEST(QuicStreamLimit, AConnectionItsPeerClosedAtOnceReadsNoCreditAtItsConnected) {
+    namespace t = quic_endpoint_loop_limit_test;
+    ASSERT_TRUE(require_ssl_files()) << "QUIC build ships its TLS certs";
+    qb::io::async::init();
+    t::ReadingServer server;
+    t::LeavingClient client;
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, ssl_resource_path("cert.pem"), ssl_resource_path("key.pem"), {"h3"}));
+    qb::io::quic::tls_config client_tls;
+    client_tls.server_name = "localhost";
+    client_tls.verify_peer = false;
+    ASSERT_TRUE(client.connect(qb::io::uri{"quic://127.0.0.1:" + std::to_string(server.local_endpoint().port())}, client_tls, {"h3"}));
+    ASSERT_TRUE(pump_until([&] { return !server.closed.empty(); }, std::chrono::seconds(5))) << "the server was told no close";
+    ASSERT_EQ(server.at_connected.size(), 1u) << "the server was told no connected: " << t::spelled(server.told);
+    std::cout << "[  LIMIT   ] the server's credit at its connected: "
+              << (server.at_connected[0].first ? std::to_string(*server.at_connected[0].first) : "none") << " / "
+              << (server.at_connected[0].second ? std::to_string(*server.at_connected[0].second) : "none") << '\n';
+    EXPECT_EQ(server.at_connected[0].first, std::optional<std::uint64_t>{0});
+    EXPECT_EQ(server.at_connected[0].second, std::optional<std::uint64_t>{0});
+    server.close();
+    qb::io::async::listener::current.clear();
+}
+
 // =============================================================================
 // HULY QB-1284: THE EVENT LOOP'S KILL OF A NATIVE ENDPOINT'S WATCHER
 // =============================================================================

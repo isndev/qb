@@ -269,6 +269,9 @@ MAX_STREAMS -- or one whose `max_streams_bidi` is small -- holds the opens of a 
 is left, ngtcp2's own count, as a `std::optional`: 0 for a connection that is not up -- before a start, after its transport
 failed, one this side is closing, one whose peer's close was read (draining), an id that names no connection of the
 endpoint --, and 0 before the peer's transport parameters arrive; no value when the backend does not tell its credit.
+0 thus answers two questions -- the credit spent, or the connection not up, at `connected` too when the peer's close
+came in the read that ended the handshake --, which the value cannot tell apart; 1 and more always come from a live
+connection.
 `event::stream_limit_raised { connection_id; direction; limit; }` tells each raise with the new cumulative limit: it is
 told by a backend that tells its credit -- qb's native one -- each time ngtcp2 extends the limit, the initial one -- the peer's transport parameters -- included, which comes
 after `connected`; then once per MAX_STREAMS that raises it (ngtcp2 calls only for a strict raise). It is queued with the other events and told by the endpoint's drain, never from
