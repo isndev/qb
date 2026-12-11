@@ -5540,6 +5540,14 @@ a_name_the_resolver_refuses() {
     return std::string(70, 'b') + ".com";
 }
 
+/// The system's resolver keeps a descriptor of its own from its first use (macOS: its connection to mDNSResponder). Its
+/// first use is made here, at the binary's start, before any case's census: the descriptor is the process's at every
+/// start, and a census at a case's end reads what the case left -- whichever census the fixture keeps.
+const bool resolver_used_once = [] {
+    static_cast<void>(qb::io::tcp::resolve_endpoints(AF_INET, a_name_the_resolver_refuses(), 443));
+    return true;
+}();
+
 struct typed_seen {
     bool            called = false;
     bool            open   = false;
@@ -5567,11 +5575,6 @@ typed_into(typed_seen &seen) {
 
 TEST_F(TlsCloseNotify, ATypedCompletionIsToldWhatTheAwaiterTellsForEveryFailure) {
     namespace t = tls_close_notify_l10_test;
-    // The system's resolver keeps a descriptor of its own from its first use (macOS: its connection to mDNSResponder):
-    // made first, and counted in the case's start, so that the census at its end reads what the case left.
-    const int before_the_resolver = qb::io::test::close_after_peer::open_descriptors();
-    static_cast<void>(qb::io::tcp::resolve_endpoints(AF_INET, t::a_name_the_resolver_refuses(), 443));
-    descriptors_at_start += qb::io::test::close_after_peer::open_descriptors() - before_the_resolver;
     const qb::io::test::coroutine_scope_cleanup cleanup;
     ASSERT_EQ(listener.set_nonblocking(true), 0);
     std::uint16_t refused_port = 0;
@@ -5695,11 +5698,6 @@ TEST_F(TlsCloseNotify, ATypedCompletionIsToldWhatTheAwaiterTellsForEveryFailure)
 // three-argument resolve_endpoints() is unchanged and drops what the four-argument one keeps.
 TEST_F(TlsCloseNotify, TheResolversAnswerIsTypedAndTheOneArgumentFormIsUnchanged) {
     namespace t = tls_close_notify_l10_test;
-    // The system's resolver keeps a descriptor of its own from its first use (macOS: its connection to mDNSResponder):
-    // made first, and counted in the case's start, so that the census at its end reads what the case left.
-    const int before_the_resolver = qb::io::test::close_after_peer::open_descriptors();
-    static_cast<void>(qb::io::tcp::resolve_endpoints(AF_INET, t::a_name_the_resolver_refuses(), 443));
-    descriptors_at_start += qb::io::test::close_after_peer::open_descriptors() - before_the_resolver;
     const qb::io::uri unresolved{"tcp://" + t::a_name_the_resolver_refuses() + ":443"};
     {
         bool called = false;
