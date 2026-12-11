@@ -951,7 +951,16 @@ policy.
   `finalize_transport_connect`, which qbm-http instantiates; clang 22 and 23 do not): the layouts are then compiled
   without the dump and compared as ever -- a difference fails the run --, and a clean compare ends SKIPPED (exit 77,
   the registration's skip code), naming the compiler and its version, what it said, the last nodes printed and what
-  runs the census (LLVM clang 22 or later, CI's Linux rows): never a pass without a census, never the headers' failure.
+  runs the census (LLVM clang 22 or later, CI's Linux rows) -- never the headers' failure. That skip is Apple clang's
+  dumper crash alone (review A4-G MINOR 4): it took any dying AST compile on any compiler, and a skip is green to CTest,
+  so a census that did not run passed where it must run. Any other compiler's dying AST compile now fails the run,
+  saying what it said; a dump the compiler could not write ("IO failure on output stream", which clang 22 prints after
+  a bug-report banner and a stack dump that read as a crash) fails it on every compiler, Apple clang's too, saying "no
+  room" (ENOSPC, EDQUOT, EFBIG; a real write under `ulimit -f` in the self-test) or the compiler's words. The two
+  phrases of a crash are the two Apple clang 21 prints, each with its case; "Stack dump:" and "PLEASE submit a bug
+  report", which a failed write prints too, are no longer read as a crash. qb's workflow holds the seven entries
+  executed and not skipped on its four clang rows, as it holds the TLS tests, and plants one removed and one skipped
+  to prove the gate fails.
   Not seen, and said in the script: a vtable -- clang lays one out only for
   code generation, none under `-fsyntax-only`; for the five umbrella headers, 128 vtables under
   `-emit-llvm -femit-all-decls`, not every one, in 2.7 times the time --, so a virtual function added under a

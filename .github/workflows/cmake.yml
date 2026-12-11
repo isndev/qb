@@ -26,6 +26,17 @@ jobs:
         qb-io-test-unit-ssl-context-config
         qb-io-test-unit-ssl-context-value
         qb-io-test-unit-ssl-context-guards
+      # The compiled layout oracle (cmake/qbAbiLayout.cmake): the compare and its self-test's six shards. Registered
+      # on every row; run where the compiler is clang, and a SKIPPED one there is green to CTest -- a census or a
+      # self-test that did not run (Huly QB-1284, review A4-G MINOR 4). On the gcc rows they are registered as skips.
+      QB_ABI_LAYOUT_CTESTS: >-
+        qb-core-test-unit-abi-layout-modes
+        qb-core-test-unit-abi-layout-modes-refusals-1-of-6
+        qb-core-test-unit-abi-layout-modes-refusals-2-of-6
+        qb-core-test-unit-abi-layout-modes-refusals-3-of-6
+        qb-core-test-unit-abi-layout-modes-refusals-4-of-6
+        qb-core-test-unit-abi-layout-modes-refusals-5-of-6
+        qb-core-test-unit-abi-layout-modes-refusals-6-of-6
 
     strategy:
       fail-fast: false
@@ -380,6 +391,53 @@ jobs:
           if len(expected) < 3 or len(set(expected)) != len(expected) or missing or skipped or failed or executed < 3:
               print(f'::error::TLS CTest gate: missing={missing} skipped={skipped} failed={failed}')
               sys.exit(1)
+          PY
+
+      - name: Assert the layout oracle's entries executed without CTest skips (clang rows)
+        if: startsWith(matrix.cpp_compiler, 'clang')
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - "${{ runner.temp }}/qb-cmake-results.xml" <<'PY'
+          import copy
+          import os
+          import sys
+          import xml.etree.ElementTree as ET
+
+          expected = os.environ['QB_ABI_LAYOUT_CTESTS'].split()
+
+          def gate(root):
+              cases = list(root.iter('testcase'))
+              by_name = {name: [c for c in cases if c.get('name') == name] for name in expected}
+              missing = [n for n, m in by_name.items() if len(m) != 1]
+              skipped = [n for n, m in by_name.items() if m and m[0].find('skipped') is not None]
+              failed = [n for n, m in by_name.items()
+                        if m and (m[0].find('failure') is not None or m[0].find('error') is not None)]
+              return missing, skipped, failed
+
+          root = ET.parse(sys.argv[1]).getroot()
+          missing, skipped, failed = gate(root)
+          executed = len(expected) - len(missing) - len(skipped)
+          print(f'layout oracle CTest: registered={len(expected) - len(missing)} executed={executed} '
+                f'skipped={len(skipped)} failed={len(failed)} floor>=7')
+          if len(expected) < 7 or len(set(expected)) != len(expected) or missing or skipped or failed or executed < 7:
+              print(f'::error::layout oracle CTest gate: missing={missing} skipped={skipped} failed={failed}')
+              sys.exit(1)
+          # The gate's control, on this run's own results: one entry taken out, then one marked skipped -- each
+          # must turn the gate red, or it holds nothing.
+          for plant in ('removed', 'skipped'):
+              planted = copy.deepcopy(root)
+              for parent in planted.iter():
+                  hit = [c for c in parent.findall('testcase') if c.get('name') == expected[-1]]
+                  for c in hit:
+                      if plant == 'removed':
+                          parent.remove(c)
+                      else:
+                          ET.SubElement(c, 'skipped', {'message': 'planted'})
+              if not any(gate(planted)):
+                  print(f'::error::layout oracle CTest gate: the control with one entry {plant} passed')
+                  sys.exit(1)
+          print('layout oracle CTest gate: its controls (an entry removed, an entry skipped) fail it')
           PY
 
   # Linux-only, and it has to be: the defect is a libstdc++ ABI-tag divergence between
