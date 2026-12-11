@@ -153,7 +153,8 @@ template's body has no layout until a record made from it is laid out:
 headers do not, with stub arguments -- a class template, a partial specialization by arguments that select it, a member
 template, a member class by its own explicit instantiation, a local class of a templated function by a call of its
 function --, and the census reads the compiler's AST of the same
-compile (`-ast-dump`, the declarations of `qb`): every body of qb's headers that becomes a record only by
+compile (`-ast-dump`: the declarations of `qb` in six modes, the whole unit in the release mode): every body of qb's
+headers that becomes a record only by
 instantiation, defined in its class or out of it, what it declares in each mode and the complete records made from it
 -- a body is the compiler's node within a mode and its place with its qualified name across the modes, never a place
 alone (a name a macro pastes has none of its own, two bodies one macro writes share one). A local class of a

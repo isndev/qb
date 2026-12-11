@@ -334,7 +334,10 @@ function(qb_add_abi_layout_test)
     # 32 %, and 25 % still over ten). That case is placed by name (the script's SHARD_ALONE) for what it compiles, not
     # for a timing; a second case that compiles qb's headers must be listed the same way -- every shard refuses a deal
     # where such a case shares its shard. The compare itself is one run: 96.1 s on clang C++23 (80.8 s on
-    # macOS, 79.3 s on clang 19, 78.4 s on clang C++20) -- its TIMEOUT 360, a third of which is 120 s.
+    # macOS, 79.3 s on clang 19, 78.4 s on clang C++20) -- its TIMEOUT 360, a third of which is 120 s. The census's
+    # dumps go to the temporary directory, each removed once read: at most _al_jobs at once, the release mode's whole
+    # (about 400 MB for qb's unit, 531 MB for qbm-http's), the others filtered (53 MB, 117 MB) -- about 720 MB at peak
+    # for qb's entry, 1.2 GB for qbm-http's.
     set(_al_shards 6)
     set(_al_tests ${_al_test})
     if(AL_SELF_TEST)
