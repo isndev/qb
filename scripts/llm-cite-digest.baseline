@@ -91,7 +91,7 @@ llm/qb.llm.api.md	generator.h:356-356	3afa8eb31568	promise_type() noexcept = def
 llm/qb.llm.api.md	generator.h:412-412	882d0e02a5aa	yield_value(std::type_identity_t<U> value) {
 llm/qb.llm.api.md	generator.h:93-93	09bccb7c2dbd	frame_alignment() noexcept {
 llm/qb.llm.api.md	generator.h:98-98	cbf342ea7cd4	operator new(std::size_t size) {
-llm/qb.llm.api.md	listener.h:2186-2202	d9f67615fd6a	inline void
+llm/qb.llm.api.md	listener.h:2186-2202	d59a7e4265eb	inline void
 llm/qb.llm.api.md	metrics.h:108-108	664921c42466	is_integer() const noexcept {
 llm/qb.llm.api.md	metrics.h:158-158	7f0ed0f59cf3	struct histogram_sample {
 llm/qb.llm.api.md	metrics.h:175-175	4fec3c2dbb3e	class family {
@@ -331,7 +331,7 @@ llm/qb.llm.md	lingering_close.cpp:58-58	7f93e02c4e88	constexpr std::size_t byte_
 llm/qb.llm.md	lingering_close.h:56-56	a746dcd44a4e	void close_after_peer(::socket_type socket, qb::duration bound) noexc...
 llm/qb.llm.md	lingering_close.h:65-65	39764eb52022	std::size_t release_closing_sockets() noexcept;
 llm/qb.llm.md	listener.h:2166-2178	9bb119dec73f	inline void
-llm/qb.llm.md	listener.h:2186-2202	d9f67615fd6a	inline void
+llm/qb.llm.md	listener.h:2186-2202	d59a7e4265eb	inline void
 llm/qb.llm.md	listener.h:2243-2243	cc6b74b785e4	defer(_Func &&func) {
 llm/qb.llm.md	listener.h:2276-2276	d3424619f351	run_until(bool const &status) {
 llm/qb.llm.md	metrics.h:208-208	7a5b17981653	class snapshot {

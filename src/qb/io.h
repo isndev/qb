@@ -41,9 +41,9 @@
 #endif
 
 namespace qb {
-#ifdef NDEBUG
+#ifdef NDEBUG // abi-lint: allow c57f3668e322 qb::debug itself, a namespace constant of no record: each use is refused on its own
 constexpr static bool debug = false;
-#else
+#else // abi-lint: allow 5c28413084fd qb::debug itself, a namespace constant of no record: each use is refused on its own
 constexpr static bool debug = true;
 #endif
 
