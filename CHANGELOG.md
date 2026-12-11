@@ -2472,7 +2472,12 @@ policy.
   with it and the session never ended (review X-SEAMS-K, m1: an application that asks at every pass of its loop, 5 of 5;
   `ALingeringSessionWhoseBoundElapsesWhileItsLoopIsAwayEndsAskedOrNot` and
   `ALingeringSessionAskedAtEveryPassEndsAtItsBound` in both binaries, red over 0db509e7's library;
-  `ALingeringSessionAskedOnceIsDispatchedNoMoreUntilItsPeerOrItsBound`, which counts its dispatches). An application
+  `ALingeringSessionAskedOnceIsDispatchedNoMoreUntilItsPeerOrItsBound`, which counts its dispatches); and asked at every
+  pass it reads its peer as one not asked does -- its write pass reads what the peer sent, so the peer's close ends it
+  and a peer still sending is read (review X-SEAMS-L, m3: ended at its bound, 1502 ms, its peer's octets unread;
+  `ALingeringSessionAskedAtEveryPassEndsAtItsPeersCloseAsTheUnaskedOneDoes` and
+  `ALingeringSessionAskedAtEveryPassReadsAPeerStillSending` in both binaries, red before; `io<>::on()` and
+  `handle_write()` the same instructions, arm64 and x86-64). An application
   that reconnects on a disconnect's `error_code` now reconnects after a drain its peer cut short; no source of qbm-http,
   qbm-pgsql or qbm-redis reads a
   disconnect's `error_code` or `system_error()`. What declares a datagram transport, `has_reset_on_pending_read`,

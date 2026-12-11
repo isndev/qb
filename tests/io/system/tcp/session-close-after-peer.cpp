@@ -33,6 +33,7 @@
  * @ingroup IO
  */
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstddef>
@@ -781,4 +782,61 @@ TEST_F(HeldBaseSession, AHeldOutputSessionIsNotDispatchedAfterItsDispose) {
     const std::size_t events = events_in(200);
     EXPECT_EQ(events, 0u) << "a disposed output session was dispatched " << events << " time(s) in 200 idle loop passes";
     EXPECT_EQ(registry.released, 1u);
+}
+
+// Huly QB-1284 (review X-SEAMS-L, m3; the pilot's L3), on plain TCP: a lingering session asked for a write pass at every
+// pass of its loop reads its peer as one not asked does -- its peer's close ends it as it ends the control, well before
+// its bound, and a peer still sending is read.
+TEST_F(SessionCloseAfterPeer, ALingeringSessionAskedAtEveryPassEndsAtItsPeersCloseAsTheUnaskedOneDoes) {
+    long long took[2] = {-1, -1};
+    for (const bool asked : {false, true}) {
+        SCOPED_TRACE(asked ? "asked at every pass" : "control: not asked");
+        ASSERT_NO_FATAL_FAILURE(lingering_session_asked([](auto &) {}, false, 1500ms, false));
+        ASSERT_EQ(peer.disconnect(), 0); // its FIN
+        const auto begun  = steady::now();
+        int        passes = 0;
+        while (steady::now() < begun + 3000ms && state.destroyed == 0) {
+            if (asked)
+                for (auto &[id, session] : server->sessions())
+                    session->ready_to_write();
+            qb::io::async::run(EVRUN_NOWAIT);
+            ++passes;
+            std::this_thread::sleep_for(1ms);
+        }
+        took[asked] = std::chrono::duration_cast<std::chrono::milliseconds>(steady::now() - begun).count();
+        std::cout << "[ LINGER   ] bound 1500 ms, the peer's FIN, " << (asked ? "asked at every pass" : "not asked") << ": ended after "
+                  << took[asked] << " ms, " << passes << " passes\n";
+        EXPECT_EQ(state.destroyed, 1);
+        next_shape();
+    }
+    EXPECT_LT(took[1], 750) << "the session was deaf to its peer's close until its bound";
+    EXPECT_LE(took[1], std::max(10 * took[0], 100LL)) << "asked, it ended long after the control (" << took[0] << " ms)";
+}
+
+TEST_F(SessionCloseAfterPeer, ALingeringSessionAskedAtEveryPassReadsAPeerStillSending) {
+    std::size_t sent[2] = {0, 0};
+    for (const bool asked : {false, true}) {
+        SCOPED_TRACE(asked ? "asked at every pass" : "control: not asked");
+        ASSERT_NO_FATAL_FAILURE(lingering_session_asked([](auto &) {}, false, 5000ms, false));
+        ASSERT_EQ(peer.set_nonblocking(true), 0);
+        const std::string chunk(std::size_t{16} << 10, 'u');
+        const auto        until = steady::now() + 400ms;
+        while (steady::now() < until && state.destroyed == 0) {
+            if (asked)
+                for (auto &[id, session] : server->sessions())
+                    session->ready_to_write();
+            qb::io::async::run(EVRUN_NOWAIT);
+            for (int i = 0; i < 8; ++i) {
+                const auto n = peer.write(chunk.data(), chunk.size());
+                if (n <= 0)
+                    break;
+                sent[asked] += static_cast<std::size_t>(n);
+            }
+        }
+        std::cout << "[ LINGER   ] bound 5 s, the peer still sending for 400 ms, " << (asked ? "asked at every pass" : "not asked")
+                  << ": the peer sent " << sent[asked] << " octets\n";
+        EXPECT_EQ(state.destroyed, 0) << "the session ended before its bound with its peer still sending";
+        next_shape();
+    }
+    EXPECT_GE(sent[1], sent[0] / 10) << "asked at every pass, the session read a tenth of what the control read";
 }

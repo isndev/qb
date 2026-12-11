@@ -3718,7 +3718,7 @@ class io : public base<io<_Derived>, event::io> {
             if (_linger_spent)
                 return false;
             this->_async_event.set(EV_READ);
-            return true;
+            return linger_drain(); // its peer read here too: asked at every pass, no dispatch reaches linger_read() (QB-1284)
         }
         // A graceful close-after-deliver earns its `eos` (all buffered data written and sent), as the write-only
         // sibling's every drain does: close_after_deliver() is the one case the user asked to be told of final
@@ -3753,8 +3753,13 @@ class io : public base<io<_Derived>, event::io> {
     linger_read(event::io const &event) noexcept {
         if (_linger_spent || (event._revents & EV_ERROR))
             return false;
-        if (!(event._revents & EV_READ))
-            return true;
+        return !(event._revents & EV_READ) || linger_drain();
+    }
+
+    /// What a lingering session's peer sent, read and dropped -- a read that would block reads nothing (Huly QB-1284: a
+    /// session asked for a write pass at every pass of its loop reads its peer from its write pass). False at its end.
+    QB_NOINLINE QB_COLD bool
+    linger_drain() noexcept {
         const auto ret = static_cast<std::size_t>(Derived.read());
         if (ret == static_cast<std::size_t>(-1))
             return qb::io::socket::not_recv_error(qb::io::socket::get_last_errno()); // EOF reads -1 with no error
