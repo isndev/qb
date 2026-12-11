@@ -2194,7 +2194,7 @@ ensure_not_inside_ready_drain(char const *api_name) {
     if (thread.phase == detail::thread_loop_phase::gone) [[unlikely]]
         detail::refuse_after_thread_loop(api_name);
     if (thread.scheduler != nullptr && thread.scheduler->is_draining_ready()) {
-#ifndef NDEBUG // abi-lint: allow 06d2fcfb9517 an assert in ensure_not_inside_ready_drain()'s body: nothing is declared
+#ifndef NDEBUG // abi-lint: allow 1f631ad210f8 an assert in ensure_not_inside_ready_drain()'s body: nothing is declared
         assert(!thread.scheduler->is_draining_ready()
                && "async::run/run_once/run_until must not be called from inside a "
                   "coroutine or actor handler already executing under "
