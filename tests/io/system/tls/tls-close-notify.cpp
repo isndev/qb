@@ -6141,9 +6141,11 @@ TEST_F(TlsCloseNotify, AWriteAfterThePeersCloseNotifyIsTakenAndRecordsNothing) {
 
 // Huly QB-1284 (review X-SEAMS-L, d4, letter n, measured): a write whose SOCKET write fails after the peer's close_notify
 // was read -- the peer sends its close_notify and resets, this side reads it and writes until the socket refuses. Part
-// one asks OpenSSL itself (a raw SSL_write()) which answer that write gets, and PRINTS it: SSL_ERROR_SYSCALL (5) on 3.5.9
-// and 4.1.0 here, so write()'s SSL_ERROR_ZERO_RETURN label is not reached this way on them; each CI row prints its own.
-// Part two asserts what write() tells, whichever answer: -1, the socket's error, nothing recorded.
+// one asks OpenSSL itself (a raw SSL_write()) and asserts its answer by what tells the record layers apart: one that
+// queues the system error of a failed write -- 3.5.9 and 4.1.0 here -- answers SSL_ERROR_SYSCALL (5); one that queues
+// none -- 3.0.13, CI's Linux rows -- answers SSL_ERROR_ZERO_RETURN (6), SSL_get_error()'s last test once the peer's
+// close_notify was read: write()'s ZERO_RETURN label. Part two asserts what write() tells, whichever answer: -1, the
+// socket's own error (ECONNRESET or EPIPE, the system's word for the reset), nothing recorded -- one outcome.
 TEST_F(TlsCloseNotify, AWriteTheSocketRefusesAfterThePeersCloseNotifyIsToldTheSocketsError) {
     const std::string chunk(1024, 'w');
     for (const bool raw : {true, false}) {
@@ -6163,14 +6165,16 @@ TEST_F(TlsCloseNotify, AWriteTheSocketRefusesAfterThePeersCloseNotifyIsToldTheSo
         ASSERT_NE(SSL_get_shutdown(client.ssl_handle()) & SSL_RECEIVED_SHUTDOWN, 0) << "no close_notify read";
         reset_connection(peer.tcp);
         std::this_thread::sleep_for(20ms); // the reset arrives
-        int answer = 0, error = 0, wrote = 0, writes = 0;
+        int  answer = 0, error = 0, wrote = 0, writes = 0;
+        bool system_queued = false; // the failed write left an ERR_LIB_SYS entry: the record layer raised the socket's error
         for (; writes < 2000; ++writes) {
             if (raw) {
                 ERR_clear_error();
                 wrote = SSL_write(client.ssl_handle(), chunk.data(), static_cast<int>(chunk.size()));
                 if (wrote <= 0) {
-                    error  = errno;
-                    answer = SSL_get_error(client.ssl_handle(), wrote);
+                    error         = errno;
+                    answer        = SSL_get_error(client.ssl_handle(), wrote);
+                    system_queued = ERR_peek_error() != 0 && ERR_GET_LIB(ERR_peek_error()) == ERR_LIB_SYS;
                     break;
                 }
             } else {
@@ -6184,9 +6188,15 @@ TEST_F(TlsCloseNotify, AWriteTheSocketRefusesAfterThePeersCloseNotifyIsToldTheSo
         }
         std::cout << "[  WRITE   ] " << OPENSSL_VERSION_TEXT << ", " << (raw ? "SSL_write()" : "write()") << " after the peer's close_notify "
                   << "and reset: " << wrote << " after " << writes << " writes taken, SSL_get_error " << answer << ", the error "
-                  << spelled(error) << ", " << recorded(client) << '\n';
+                  << spelled(error) << ", " << recorded(client) << (raw ? (system_queued ? ", a system error queued" : ", nothing queued") : "")
+                  << '\n';
         ASSERT_LT(writes, 2000) << "the socket never refused a write: the case reaches nothing";
-        if (!raw) {
+        if (raw) {
+            EXPECT_EQ(wrote, -1);
+            EXPECT_EQ(answer, system_queued ? SSL_ERROR_SYSCALL : SSL_ERROR_ZERO_RETURN)
+                << (system_queued ? "the record layer queued the socket's error" : "nothing queued, the peer's close_notify read");
+            EXPECT_TRUE(error == EPIPE || error == ECONNRESET) << "not the socket's error: " << spelled(error);
+        } else {
             EXPECT_EQ(wrote, -1);
             EXPECT_TRUE(error == EPIPE || error == ECONNRESET) << "not the socket's error: " << spelled(error);
             EXPECT_FALSE(client.tls_failure()) << "a write refused after the peer's end recorded a failure: " << recorded(client);
