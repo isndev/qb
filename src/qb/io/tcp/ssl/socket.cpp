@@ -1342,7 +1342,6 @@ socket::write(const void *data, std::size_t size) noexcept {
                     } else if (ended_by_openssl(ssl_handle()))
                         qb::io::socket::set_last_errno(tls_session_aborted);
                     return -1;
-                case SSL_ERROR_ZERO_RETURN: // a socket write refused after the peer's close_notify, on OpenSSL 3.0 (below)
                 case SSL_ERROR_SSL:
                     // A TLS error of the write's own -- OpenSSL queued it, this side's close_notify not sent -- is told
                     // as one (review X-SEAMS-J). A refusal after this side's end stays a write after a shutdown, below.
@@ -1359,6 +1358,7 @@ socket::write(const void *data, std::size_t size) noexcept {
                     if (const int e = qb::io::socket::get_last_errno(); e == 0 || qb::io::socket::not_send_error(e))
                         qb::io::socket::set_last_errno(tls_write_after_shutdown);
                     return -1;
+                case SSL_ERROR_ZERO_RETURN: // PROBE: the label told as an answer this write does not handle
                 default:
                     // An answer this write does not handle -- a call OpenSSL suspended for a callback qb never resumes:
                     // told as one, never the error cleared before it, a clean end (the pilot's addendum to review K).
