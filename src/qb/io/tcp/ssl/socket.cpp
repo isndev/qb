@@ -1827,7 +1827,7 @@ socket::tls_failure_message() const noexcept try {
             return std::system_category().message(_failure_value);
         case failure_openssl: {
             const auto  code   = static_cast<unsigned long>(static_cast<unsigned int>(_failure_value));
-            const char *reason = ERR_reason_error_string(code);
+            const char *reason = qb::io::ssl::detail::openssl_torn_down() ? nullptr : ERR_reason_error_string(code); // d3
             std::string out    = reason ? std::string(reason) : qb::io::ssl::openssl_category().message(_failure_value);
             if (_failure_detail != X509_V_OK && ERR_GET_LIB(code) == ERR_LIB_SSL && ERR_GET_REASON(code) == SSL_R_CERTIFICATE_VERIFY_FAILED)
                 out.append(": ").append(X509_verify_cert_error_string(_failure_detail));
@@ -1835,8 +1835,10 @@ socket::tls_failure_message() const noexcept try {
         }
         case failure_stream:
             switch (static_cast<qb::io::ssl::error>(_failure_value)) {
-                case qb::io::ssl::error::stream_truncated: // OpenSSL's reason for it: "unexpected eof while reading"
-                    if (const char *reason = ERR_reason_error_string(ERR_PACK(ERR_LIB_SSL, 0, SSL_R_UNEXPECTED_EOF_WHILE_READING)))
+                case qb::io::ssl::error::stream_truncated: // OpenSSL's reason for it, while OpenSSL is up (d3)
+                    if (const char *reason = qb::io::ssl::detail::openssl_torn_down()
+                                                 ? nullptr
+                                                 : ERR_reason_error_string(ERR_PACK(ERR_LIB_SSL, 0, SSL_R_UNEXPECTED_EOF_WHILE_READING)))
                         return reason;
                     break;
                 case qb::io::ssl::error::unexpected_result:

@@ -3957,7 +3957,7 @@ TEST_F(TlsCloseNotify, ARecordTheClientCannotDecryptIsToldOpenSslsError) {
         EXPECT_EQ(&client.code.category(), &qb::io::ssl::openssl_category()) << told(client);
         EXPECT_NE(client.code, qb::io::ssl::error::stream_truncated) << told(client);
         EXPECT_FALSE(client.message.empty()) << told(client);
-        EXPECT_NE(client.message, "qb.ssl error") << "a code OpenSSL has no reason for: " << told(client);
+        EXPECT_NE(client.message.rfind("qb.ssl error", 0), 0u) << "a code OpenSSL has no reason for: " << told(client);
     }
 }
 
@@ -4040,7 +4040,7 @@ TEST_F(TlsCloseNotify, AWriteOrAReadThatFailsWithNoSystemErrorIsToldAnErrorNever
         EXPECT_TRUE(&client.code.category() == &qb::io::ssl::openssl_category() || client.code == qb::io::ssl::error::unspecified_system_error)
             << told(client);
         EXPECT_FALSE(client.message.empty()) << told(client);
-        EXPECT_NE(client.message, "qb.ssl error") << "a code OpenSSL has no reason for: " << told(client);
+        EXPECT_NE(client.message.rfind("qb.ssl error", 0), 0u) << "a code OpenSSL has no reason for: " << told(client);
     }
 }
 
@@ -4624,7 +4624,9 @@ TEST(TlsErrorCategories, NameAndMessageOfEveryValueAndOfAnOpenSslCode) {
     auto const &openssl = qb::io::ssl::openssl_category();
     EXPECT_STREQ(openssl.name(), "qb.ssl");
     EXPECT_EQ(openssl.message(static_cast<int>(ERR_PACK(ERR_LIB_SSL, 0, SSL_R_CERTIFICATE_VERIFY_FAILED))), "certificate verify failed");
-    EXPECT_EQ(openssl.message(static_cast<int>(ERR_PACK(ERR_LIB_USER, 0, 4095))), "qb.ssl error") << "a code OpenSSL has no reason for";
+    EXPECT_EQ(openssl.message(static_cast<int>(ERR_PACK(ERR_LIB_USER, 0, 4095))),
+              "qb.ssl error " + std::to_string(ERR_PACK(ERR_LIB_USER, 0, 4095)))
+        << "no reason: the code";
     EXPECT_FALSE(std::error_code(qb::io::ssl::error::stream_truncated) == std::errc::protocol_error) << "no condition is claimed";
 }
 

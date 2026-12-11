@@ -1049,9 +1049,9 @@ public:
      */
     [[nodiscard]] std::error_code tls_failure() const noexcept;
 
-    /// OpenSSL's reason for `tls_failure()` ("certificate verify failed: self-signed certificate"), or qb's words for a
-    /// `qb::io::ssl::error`; empty when none, and when it cannot be built (an allocation that fails). Built when asked
-    /// from the record: the socket keeps no string.
+    /// OpenSSL's reason for `tls_failure()` ("certificate verify failed: self-signed certificate") -- "qb.ssl error <code>"
+    /// after OpenSSL 3's own teardown --, or qb's words for a `qb::io::ssl::error`; empty when none, and when it cannot be
+    /// built (an allocation that fails). Built when asked from the record: the socket keeps no string.
     [[nodiscard]] std::string tls_failure_message() const noexcept;
 
     /**

@@ -1000,8 +1000,8 @@ policy.
   `get_stream_category()` and `failure_marker` -- now writes `qb::io::ssl::openssl_category()`, `stream_category()` and
   `qb::io::ssl::failure_marker`; `qb::io::ssl::error::stream_truncated` is spelled as it was. The header is
   `<qb/io/tcp/ssl/error.h>`, with no OpenSSL in it: the two categories are qb-io's own objects, defined in every build,
-  never destroyed -- usable from a static's
-  destructor -- and compared by address: a process links qb-io once. What an application sees that it did not: an ERROR
+  never destroyed -- the objects and their names usable at any time, a "qb.ssl" message OpenSSL's reason while OpenSSL
+  is up -- and compared by address: a process links qb-io once. What an application sees that it did not: an ERROR
   at an end it read as clean. A SERVER first, at the ends a public TLS port meets every day, each read reason 0 and no
   error in 3.3.0 (measured): plain HTTP sent to the TLS port, "qb.ssl" "http request"; a connect and a FIN with no octet
   -- a health check --, and a client that leaves without `close_notify`, `stream_truncated`; a client that resets,
@@ -1685,6 +1685,20 @@ policy.
   free it after the loop, or stop it first. Nothing in qb, the modules or the examples frees one started (audited).
 
 ### Fixed
+
+- **A "qb.ssl" message asked after OpenSSL 3's own teardown is qb's text with the code, not a crash (Huly QB-1284,
+  review X-SEAMS-L, d3).** The categories were said usable from a static's destructor; the objects and their names are,
+  but "qb.ssl"'s `message()` and `tls_failure_message()` asked OpenSSL for its reason, and OpenSSL 3 frees its error
+  strings and their lock in its exit handler (`OPENSSL_cleanup()`): a static the application built before qb-io's
+  initializer is destroyed after it, and its message crashed there (SIGSEGV in a read lock OpenSSL freed, measured on
+  3.5.9). qb-io now registers a handler with `OPENSSL_atexit()` where it initializes OpenSSL (OpenSSL 3; read at the
+  tags 3.0.13 and 3.5.9, by function: `OPENSSL_cleanup()` runs the handlers before `err_cleanup()`); once it ran -- at
+  exit, or at an `OPENSSL_cleanup()` the application calls -- the messages are `"qb.ssl error <code>"`, also the text of
+  a code OpenSSL has no reason for (it was `"qb.ssl error"`, the code untold). OpenSSL 4 removed `OPENSSL_atexit()` and
+  tears nothing down at exit: no handler, the messages unchanged. `X509_verify_cert_error_string()` takes no lock and
+  needs no guard. Witnessed in `qb-io-test-system-tls-message-static-exit` (a death test's child: a static destroyed
+  after OpenSSL's exit handler reads both categories and a socket's record, exit 0; a message asked after an explicit
+  `OPENSSL_cleanup()`), on OpenSSL 3.5.9; on 4.1.0 the entry says by name that its precondition does not hold.
 
 - **A blocking TLS connect whose handshake meets a socket error kept for a step made again tells that error (Huly
   QB-1284, review X-SEAMS-L, d1).** `handCheck()` answers the io layer a would-block for an error it keeps for a step
