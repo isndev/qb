@@ -1925,9 +1925,15 @@ policy.
   directory and its lock removed before the failure is said (Windows measured seven left by each run of the scope
   test, its failing cases'); the directory is locked before it exists, for as long as its check lives, and a check
   first sweeps every `cwd-*` under its own directory whose lock it takes at once -- what a killed check left -- never
-  one a live check holds (two entries at once). The scope test holds both on every host: after all its cases, the
-  failing ones included, no `cwd-*` remains; and a stale directory is swept by the next check while a live one, held
-  by a `cmake -P` stand-in that locks it as a check does, is kept.
+  one a live check holds (two entries at once). The START is one check at a time (`start.lock`, waited for): between
+  a lock file's creation and its lock another check's sweep saw it free, and one of two checks starting together
+  under one directory was refused (review A4-G DETAIL 5, 1 of 1200 there); the directory's path is made literal for
+  the glob, so a build under `build[x64]` sweeps too; and a token that is the argument of the option before it
+  (`-imsvc /Fdata/...`, the options cl and clang-cl document as taking one separate) is never dropped as `/Fd`. The
+  scope test holds them on every host: after all its cases, the failing ones included, no `cwd-*` remains; a stale
+  directory under `build[x64]` is swept by the next check while a live one, held by a `cmake -P` stand-in that
+  locks it as a check does, is kept -- the check running while the holder holds by construction, a handshake, not a
+  sleep; a check that finds the start lock held waits for it; and `-imsvc /Fdata/sdk/include` reaches the compile.
 
 - **`tls_server_end_point()` hashes an RSA-PSS certificate with the digest of its signature, and gives no hash for a
   signature that has no digest (Huly QB-1283).** `qb::io::tcp::ssl::socket::tls_server_end_point()` -- the RFC 5929

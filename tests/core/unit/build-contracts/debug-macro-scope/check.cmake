@@ -423,7 +423,7 @@ if(NOT _plain_c)
 else()
     set(_banned /Zi -Zi /ZI -ZI /Z7 -Z7 /FS -FS /Fdcheck.pdb -Fdother.pdb)
     set(_kept /Zc:wchar_t -Zc:__cplusplus /Zp8 -Zp4 /Zl -Zl /Zo -Zo /Fofoo.obj -Fobar.obj /FIforced.h -FIother.h
-              /FAs -FA)
+              /FAs -FA -imsvc /Fdata/sdk/include /I /Fdir/include)
     function(_msvc_case name mode flags)
         set(_case "${WORK_DIR}/msvc-${name}")
         file(MAKE_DIRECTORY "${_case}/scope_c")
@@ -470,6 +470,12 @@ elseif(_mode STREQUAL "lock")
             break()
         endif()
     endforeach()
+elseif(_mode STREQUAL "start")
+    # a compile while the start lock is held (before `release`): the check did not wait for it
+    get_filename_component(_dir "${CMAKE_CURRENT_BINARY_DIR}" DIRECTORY)
+    if(NOT EXISTS "${_dir}/release")
+        file(WRITE "${_dir}/early" "")
+    endif()
 elseif(_mode STREQUAL "fail-defines" AND _source MATCHES "defines\\.(c|cpp)$")
     message(FATAL_ERROR "${_source}: fatal error C1041: cannot open program database 'vc140.pdb'")
 elseif(_mode STREQUAL "fail-refuses" AND _source MATCHES "refuses\\.(c|cpp)$")
@@ -536,13 +542,25 @@ endif()
 
 # 4c. the check's working directories: what a killed check left (a cwd-* and a lock no process holds) is swept by the
 # next check under the same directory, and what a live check holds is not -- a holder run by cmake -P locks its
-# cwd-*.lock and makes the directory, as a check does, and keeps it six seconds; the check, two seconds later, under the
-# same directory, must pass, sweep the stale one and leave the holder's (the holder fails if its directory goes).
+# cwd-*.lock and makes the directory, as a check does, says so (held), and keeps them until the check has ended
+# (release): the check runs while the holder holds, by construction, never by a sleep's luck; it must pass, sweep the
+# stale one and leave the holder's (the holder fails if its directory goes). Under a directory whose path holds `[` and
+# `]`, glob characters (review A4-G DETAIL 5). Then the start lock: a check that finds it held waits for it, and passes.
 if(NOT _plain_c)
     list(APPEND _failures "the sweep of the working directories: no C unit in the fixture as it is")
 else()
     _msvc_case(sweep lock "/Zc:wchar_t")
-    set(_swd "${WORK_DIR}/msvc-sweep")
+    # the case's directory moved under a path that holds glob characters: build[x64]/msvc-sweep
+    set(_swd "${WORK_DIR}/build[x64]/msvc-sweep")
+    file(REMOVE_RECURSE "${WORK_DIR}/build[x64]")
+    file(MAKE_DIRECTORY "${WORK_DIR}/build[x64]")
+    file(RENAME "${WORK_DIR}/msvc-sweep" "${_swd}")
+    file(READ "${_swd}/units.txt" _sweep_units)
+    string(REPLACE "${WORK_DIR}/msvc-sweep" "${_swd}" _sweep_units "${_sweep_units}")
+    file(WRITE "${_swd}/units.txt" "${_sweep_units}")
+    file(READ "${_swd}/scope_c/flags--C.txt" _sweep_flags)
+    string(REPLACE "${WORK_DIR}/msvc-sweep" "${_swd}" _sweep_flags "${_sweep_flags}")
+    file(WRITE "${_swd}/scope_c/flags--C.txt" "${_sweep_flags}")
     file(MAKE_DIRECTORY "${_swd}/cwd-stale0000000")
     file(WRITE "${_swd}/cwd-stale0000000/left-by-a-killed-check.txt" "")
     file(WRITE "${_swd}/cwd-stale0000000.lock" "")
@@ -553,7 +571,16 @@ if(NOT _r EQUAL 0)
     message(FATAL_ERROR "holder: cannot lock: ${_r}")
 endif()
 file(MAKE_DIRECTORY "${DIR}/cwd-live00000000")
-execute_process(COMMAND "${CMAKE_COMMAND}" -E sleep 6)
+file(WRITE "${DIR}/held" "")
+foreach(_i RANGE 1200) # until the check has ended (release), ten minutes at most
+    if(EXISTS "${DIR}/release")
+        break()
+    endif()
+    execute_process(COMMAND "${CMAKE_COMMAND}" -E sleep 0.5)
+endforeach()
+if(NOT EXISTS "${DIR}/release")
+    message(FATAL_ERROR "holder: the check never ended")
+endif()
 if(NOT IS_DIRECTORY "${DIR}/cwd-live00000000")
     message(FATAL_ERROR "holder: the directory a live check holds was removed under it")
 endif()
@@ -563,9 +590,22 @@ file(REMOVE "${DIR}/cwd-live00000000.lock")
 ]==])
     file(WRITE "${_swd}/late-check.cmake" [==[
 cmake_minimum_required(VERSION 3.24)
-execute_process(COMMAND "${CMAKE_COMMAND}" -E sleep 2)
+foreach(_i RANGE 1200) # until the holder holds
+    if(EXISTS "${DIR}/held")
+        break()
+    endif()
+    execute_process(COMMAND "${CMAKE_COMMAND}" -E sleep 0.5)
+endforeach()
+if(NOT EXISTS "${DIR}/held")
+    file(WRITE "${DIR}/release" "")
+    message(FATAL_ERROR "late check: the holder never held")
+endif()
 execute_process(COMMAND "${CMAKE_COMMAND}" "-DQB_DEBUG_MACRO_UNITS=${DIR}/units.txt" "-DQB_DEBUG_MACRO_DIR=${DIR}"
                         "-DQB_DEBUG_MACRO_CONFIG=" -P "${MODULE}" RESULT_VARIABLE _rc)
+if(NOT IS_DIRECTORY "${DIR}/cwd-live00000000" OR EXISTS "${DIR}/cwd-stale0000000")
+    set(_rc "${_rc}, the live directory there: ${DIR}/cwd-live00000000, the stale one gone: no")
+endif()
+file(WRITE "${DIR}/release" "")
 if(NOT _rc EQUAL 0)
     message(FATAL_ERROR "late check: exit ${_rc}")
 endif()
@@ -574,12 +614,68 @@ endif()
                     COMMAND "${CMAKE_COMMAND}" "-DDIR=${_swd}" "-DMODULE=${QB_CMAKE_MODULE_DIR}/qbAbiLayout.cmake"
                             -P "${_swd}/late-check.cmake"
                     RESULTS_VARIABLE _results OUTPUT_VARIABLE _text ERROR_VARIABLE _text)
-    file(GLOB _left LIST_DIRECTORIES true "${_swd}/cwd-*")
+    file(GLOB _left LIST_DIRECTORIES true "${WORK_DIR}/build[[]x64]/msvc-sweep/cwd-*")
     if(NOT _results STREQUAL "0;0" OR _left)
         list(APPEND _failures "the sweep of the working directories: exit ${_results} (the holder's, the check's), "
                               "left: ${_left}\n${_text}")
     endif()
-    message("debug-macro-scope: a killed check's directory swept, a live check's kept -- exit ${_results}")
+    message("debug-macro-scope: a killed check's directory swept, a live check's kept, under build[x64] -- exit "
+            "${_results}")
+    # the start lock held by another process: the check waits for it -- the starter holds it until the check is
+    # launched and five seconds more at most, while a compile of the check's (the stand-in's mode `start`) would
+    # leave `early`; then it says `release`, lets go, and finds no `early`. A check that does not wait compiles at
+    # once; the check then runs and passes
+    _msvc_case(start start "/Zc:wchar_t")
+    set(_std "${WORK_DIR}/msvc-start")
+    file(WRITE "${_std}/starter.cmake" [==[
+cmake_minimum_required(VERSION 3.24)
+file(LOCK "${DIR}/start.lock" GUARD PROCESS TIMEOUT 0 RESULT_VARIABLE _r)
+if(NOT _r EQUAL 0)
+    message(FATAL_ERROR "starter: cannot take the start lock: ${_r}")
+endif()
+file(WRITE "${DIR}/held" "")
+foreach(_i RANGE 1200) # until the check is launched
+    if(EXISTS "${DIR}/launched")
+        break()
+    endif()
+    execute_process(COMMAND "${CMAKE_COMMAND}" -E sleep 0.5)
+endforeach()
+foreach(_i RANGE 10) # five seconds at most: a check that does not wait compiles within them
+    if(EXISTS "${DIR}/early")
+        break()
+    endif()
+    execute_process(COMMAND "${CMAKE_COMMAND}" -E sleep 0.5)
+endforeach()
+file(WRITE "${DIR}/release" "")
+file(LOCK "${DIR}/start.lock" RELEASE)
+if(NOT EXISTS "${DIR}/launched" OR EXISTS "${DIR}/early")
+    message(FATAL_ERROR "starter: the check compiled while the start lock was held: it did not wait for it")
+endif()
+]==])
+    file(WRITE "${_std}/waiting-check.cmake" [==[
+cmake_minimum_required(VERSION 3.24)
+foreach(_i RANGE 1200)
+    if(EXISTS "${DIR}/held")
+        break()
+    endif()
+    execute_process(COMMAND "${CMAKE_COMMAND}" -E sleep 0.5)
+endforeach()
+file(WRITE "${DIR}/launched" "")
+execute_process(COMMAND "${CMAKE_COMMAND}" "-DQB_DEBUG_MACRO_UNITS=${DIR}/units.txt" "-DQB_DEBUG_MACRO_DIR=${DIR}"
+                        "-DQB_DEBUG_MACRO_CONFIG=" -P "${MODULE}" RESULT_VARIABLE _rc)
+if(NOT _rc EQUAL 0)
+    message(FATAL_ERROR "waiting check: exit ${_rc}")
+endif()
+]==])
+    execute_process(COMMAND "${CMAKE_COMMAND}" "-DDIR=${_std}" -P "${_std}/starter.cmake"
+                    COMMAND "${CMAKE_COMMAND}" "-DDIR=${_std}" "-DMODULE=${QB_CMAKE_MODULE_DIR}/qbAbiLayout.cmake"
+                            -P "${_std}/waiting-check.cmake"
+                    RESULTS_VARIABLE _results OUTPUT_VARIABLE _text ERROR_VARIABLE _text)
+    if(NOT _results STREQUAL "0;0")
+        list(APPEND _failures "the start lock held by another process: exit ${_results} (the starter's, the "
+                              "check's)\n${_text}")
+    endif()
+    message("debug-macro-scope: the start lock held, the check waits for it -- exit ${_results}")
 endif()
 
 # 5. paths beyond ASCII: a C unit and an include directory under a directory whose name holds an e acute and a u
