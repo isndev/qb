@@ -5147,7 +5147,15 @@ struct declining_negotiator {
     }
 };
 
-/// An AF_UNIX path nobody listens on: a connect to it is refused at once, ENOENT, before any TLS.
+/// What a connect to a_path_nobody_listens_on() is refused with: ENOENT -- Windows' AF_UNIX answers a path that holds no
+/// socket WSAECONNREFUSED (measured on Windows 11 26100).
+#if defined(_WIN32)
+constexpr int nobody_listens_error = WSAECONNREFUSED;
+#else
+constexpr int nobody_listens_error = ENOENT;
+#endif
+
+/// An AF_UNIX path nobody listens on: a connect to it is refused at once, `nobody_listens_error`, before any TLS.
 std::string
 a_path_nobody_listens_on() {
     std::string     path = "/tmp/qb-tls-nowhere-" + std::to_string(::getpid()) + ".sock";
@@ -5183,7 +5191,8 @@ a_refused_first_life(qb::io::tcp::listener &listener, std::uint16_t port, qb::io
 
 // A connect that fails before TLS began -- refused at once on a path nobody listens on -- tells its own failure, never the
 // record of an earlier connection the socket carried: the callback's socket answers no TLS failure, the awaiter's error()
-// is ENOENT. The record is cleared where a connect BEGINS. At a1b1e60c both told the earlier certificate refusal.
+// is ENOENT (WSAECONNREFUSED on Windows). The record is cleared where a connect BEGINS. At a1b1e60c both told the
+// earlier certificate refusal.
 TEST_F(TlsCloseNotify, AConnectThatFailsBeforeTlsTellsNoEarlierLifesFailure) {
     const qb::io::test::coroutine_scope_cleanup cleanup;
     const std::string                           nowhere = a_path_nobody_listens_on();
@@ -5193,7 +5202,7 @@ TEST_F(TlsCloseNotify, AConnectThatFailsBeforeTlsTellsNoEarlierLifesFailure) {
     qb::io::async::tcp::connect(std::move(kept), std::vector<qb::io::endpoint>{qb::io::endpoint().as_un(nowhere.c_str())},
                                 std::string("localhost"), complete_into(second), 3s, false);
     ASSERT_TRUE(pump_while_not([&] { return second.called; }, 3000ms)) << "the connector never completed";
-    EXPECT_EQ(second.error, ENOENT) << second.text();
+    EXPECT_EQ(second.error, nobody_listens_error) << second.text();
     EXPECT_FALSE(second.failure) << "an earlier connection's TLS failure told for a connect TLS never began: " << second.text();
 
     qb::io::tcp::ssl::socket another;
@@ -5209,7 +5218,8 @@ TEST_F(TlsCloseNotify, AConnectThatFailsBeforeTlsTellsNoEarlierLifesFailure) {
     });
     ASSERT_TRUE(pump_while_not([&] { return done; }, 3000ms)) << "the awaited connect never resumed";
     EXPECT_FALSE(engaged);
-    EXPECT_EQ(error, std::error_code(ENOENT, std::system_category())) << "told " << error.category().name() << " " << error.value();
+    EXPECT_EQ(error, std::error_code(nobody_listens_error, std::system_category()))
+        << "told " << error.category().name() << " " << error.value();
 }
 
 // The same through a STARTTLS connect the peer declined: the connector clears the record in its run() -- that connect
