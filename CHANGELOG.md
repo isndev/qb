@@ -1589,9 +1589,9 @@ policy.
   same code as before (two translation units compared, over TLS and over TCP). Nine cases pin it, on every system:
   each red on the tree before it, on Linux and on Windows, and held by a mutant of the change.
 
-- **A UDP datagram is what is appended for one destination between two seals -- for an async object, what ONE publish
-  EXPRESSION appends -- and it leaves whole or not at all; an object whose write buffer has no room for it ends with
-  `buffer_overflow`; an expression that queued nothing asks nothing of its loop (Huly QB-1284).** `transport::udp` had
+- **A UDP datagram is what is appended for one destination between two seals (by ONE publish expression on an async
+  object) and leaves whole or not at all; a write buffer with no room for it ends the object with `buffer_overflow`; a
+  publish that queued nothing asks nothing of its loop (Huly QB-1284).** `transport::udp` had
   no rule for where a datagram ends. An operand an append refused -- past `MaxDatagramSize`, or past the write-buffer
   cap -- was left out of a datagram that went on without it: `publish("head-", <too long>, "-tail")` sent
   "head--tail", and the answer of examples/02-io/04-udp.cpp, `*this << "Response to: " << text << Protocol::end`, sent
