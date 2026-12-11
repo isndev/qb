@@ -663,7 +663,16 @@ TEST(QuicHandshakeNativeBackend, APeerThatClosesInItsHandshakesBatchTakesAnOpenI
         }
         const auto b_credit = beside ? server->local_streams_left(id_b, bidi) : std::nullopt;
         ASSERT_TRUE(t::client_connects(*server, *a, clients)) << "A's handshake did not stop at the client's side first";
-        qb::io::test::deliver_quic_packets(*a, *server); // its last handshake flight, read; nothing of it drained yet
+        // Its last handshake flight, read, nothing of it drained yet: delivered until the client has nothing left to send
+        // now -- a flight its pacing holds back would leave the server's handshake unfinished when the close comes.
+        for (const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(50); std::chrono::steady_clock::now() < until;) {
+            if (a->wants_write())
+                qb::io::test::deliver_quic_packets(*a, *server);
+            else if (a->next_timeout() <= std::chrono::steady_clock::now())
+                a->on_timeout(std::chrono::steady_clock::now());
+            else
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
         a->close(0, "A leaves at once");
         qb::io::test::deliver_quic_packets(*a, *server); // its close, read: the server drains both in one batch
         std::uint64_t id_a   = 0;
