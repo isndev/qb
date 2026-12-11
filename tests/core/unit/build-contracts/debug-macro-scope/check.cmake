@@ -21,7 +21,8 @@
 # - a library there given the objects of an IMPORTED object library: the configure stops, saying prebuilt objects
 #   cannot be checked; a library under the root given the objects of an OBJECT library defined outside it: the
 #   configure stops, saying its units would go unchecked;
-# - qb_add_abi_layout_test() given BODY_FLOOR and no INCLUDE_ROOT: the configure stops, wherever the oracle would run;
+# - qb_add_abi_layout_test() given BODY_FLOOR and no INCLUDE_ROOT, FLOORS with FLOOR, or FLOORS naming no file: the
+#   configure stops, wherever the oracle would run;
 # - the C++ compiler given behind a launcher, `cmake -E env <compiler>`: the check passes on its unit, the compiler's
 #   arguments before its flags (not under a compiler of the Microsoft kind, which CMake reads from the driver's name);
 # then the check itself (cmake -P qbAbiLayout.cmake) on the C unit with a compiler that says it ignored an option while
@@ -305,6 +306,20 @@ if(_rc EQUAL 0 OR NOT _flat MATCHES "BODY_FLOOR needs INCLUDE_ROOT")
                           "not its refusal:\n${_text}")
 endif()
 message("debug-macro-scope: the oracle's registration with BODY_FLOOR and no INCLUDE_ROOT -- configure exit ${_rc}")
+# 3d2. its floors table with a floor beside it, and a table that is no file: refused by the configure the same way
+foreach(_plant_want "abi-floors-both|FLOORS gives both floors, not with FLOOR or BODY_FLOOR"
+                    "abi-floors-missing|FLOORS '[^']*no-floors.txt' does not exist")
+    string(REPLACE "|" ";" _plant_want "${_plant_want}")
+    list(GET _plant_want 0 _plant)
+    list(GET _plant_want 1 _want)
+    _configure(${_plant} _rc _text)
+    string(REGEX REPLACE "[ \t\r\n]+" " " _flat "${_text}")
+    if(_rc EQUAL 0 OR NOT _flat MATCHES "${_want}")
+        list(APPEND _failures "the oracle's registration, ${_plant}: configure exit ${_rc}, and not its refusal:\n"
+                              "${_text}")
+    endif()
+    message("debug-macro-scope: the oracle's registration, ${_plant} -- configure exit ${_rc}")
+endforeach()
 
 # 3e. the C++ compiler behind a launcher, cmake -E env (on every host): the compiler's arguments before the unit's flags
 if(NOT _CXX_command OR _want_cxx_syntax MATCHES "^-Zs")
