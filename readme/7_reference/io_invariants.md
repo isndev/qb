@@ -287,11 +287,11 @@ registry, or as a member — never relocate them.
   watcher and notifies `server().disconnected(id())`, otherwise it stops the
   watcher, ends the transport and fires `on(event::dispose)`.
 - A standalone object's `dispose()` **ends its transport** once the watcher is
-  stopped (`src/qb/io/async/io.h:4481-4486`), after `on(event::disconnected)`
+  stopped (`src/qb/io/async/io.h:4486-4491`), after `on(event::disconnected)`
   — which still sees it as the connection left it — and before
   `on(event::dispose)`, the one hook that may free the object
   (`src/qb/io/async/teardown.h:347-393`). Who ended the connection is read
-  before the hooks run (`src/qb/io/async/io.h:4435`): no reason of the
+  before the hooks run (`src/qb/io/async/io.h:4440`): no reason of the
   object's and a protocol still ok mean the peer's EOF or a socket error did,
   and the transport is closed — `disconnect()` when it has one, then
   `close()` — so a client whose peer hung up keeps no CLOSE_WAIT socket.
@@ -355,7 +355,7 @@ registry, or as a member — never relocate them.
   and nothing is written after a reset
   (`src/qb/io/async/teardown.h:244-249`). What is queued is
   read before `on(event::disconnected&&)` runs and again after it
-  (`src/qb/io/async/io.h:4437`), and the stream is judged
+  (`src/qb/io/async/io.h:4442`), and the stream is judged
   before it: a hook that empties the queue, or closes the transport itself,
   does not make a cut stream whole. One write on a non-blocking
   socket, never retried: a socket that cannot take it is closed without it.
@@ -363,7 +363,7 @@ registry, or as a member — never relocate them.
   resumes (`src/qb/io/tcp/ssl/socket.cpp:1138-1172`).
 - A **server session** is released by its server whoever ended the
   connection, its watcher stopped first
-  (`src/qb/io/async/io.h:4457-4476`): a disposed session somebody
+  (`src/qb/io/async/io.h:4462-4481`): a disposed session somebody
   still holds — `server.session(id)` is a `shared_ptr` — was dispatched on
   every loop pass until it was let go. One that ended its own connection
   (`disconnect()`, a framing error) with everything it had queued written
@@ -379,17 +379,17 @@ registry, or as a member — never relocate them.
 - A session a server accepted **closes after its peer** when its
   `close_after_deliver()` has delivered everything (Huly QB-1089): after
   `event::eos` the write path begins a lingering close
-  (`src/qb/io/async/io.h:4171`) instead of disposing — the sending side is shut
+  (`src/qb/io/async/io.h:4176`) instead of disposing — the sending side is shut
   down, the input is reset and only reads are watched
   (`src/qb/io/async/io.h:2733-2757`); every later dispatch that reads or
-  writes nothing drops what arrived (`src/qb/io/async/io.h:4331-4335`,
+  writes nothing drops what arrived (`src/qb/io/async/io.h:4336-4340`,
   `:2770-2780`) until the peer's EOF, a socket error or the bound —
   `linger()`, 2 s by default, `set_linger()` — ends it at the error label,
   which disposes as for any graceful close. A session whose read cap is 0
   can drain nothing: its linger ends at the first octet that arrives. The bound's timer only flags the
   expiry and feeds the watcher (`src/qb/io/async/io.h:2784-2787`): the
   session, which owns the timer, is never disposed from under it. `dispose()`
-  releases the timer whatever ended the linger (`src/qb/io/async/io.h:4438`),
+  releases the timer whatever ended the linger (`src/qb/io/async/io.h:4443`),
   `disconnect()` still aborts at once, a server's teardown destroys a lingering
   session with no wait, and `extractSession()` takes one out of it
   (`src/qb/io/async/io_handler.h:375-376`). Closing at once closed a socket
@@ -506,9 +506,9 @@ relies on:
 
 - **No message reaches the protocol under a suspension.** The message whose
   handler suspends is the last of its read pass
-  (`src/qb/io/async/io.h:4027-4032`); a dispatch that comes while suspended
+  (`src/qb/io/async/io.h:4032-4037`); a dispatch that comes while suspended
   reads nothing for the application and is served, never an error
-  (`src/qb/io/async/io.h:4254-4265`, `:3000-3033`).
+  (`src/qb/io/async/io.h:4259-4270`, `:3000-3033`).
 - **`resume_reading()` never calls a handler.** What the suspension retained is
   sliced by a dispatch the resume asks of the loop
   (`src/qb/io/async/io.h:2945-2959`), before anything is read again, so the
@@ -524,7 +524,7 @@ relies on:
 - **The state is the connection's.** One byte
   (`src/qb/io/async/io.h:154`) that lasts until the resume or until
   `dispose()` has told `on(event::disconnected&&)`, which still reads it
-  (`reading_paused()`, `src/qb/io/async/io.h:4451-4454`), and that
+  (`reading_paused()`, `src/qb/io/async/io.h:4456-4459`), and that
   `reset_io_state()` and `reset_for_reconnect()` clear. `start()` neither sets
   nor clears it, and it does not follow an extracted transport.
 - **A suspended component is not told that its peer closed** until it writes or

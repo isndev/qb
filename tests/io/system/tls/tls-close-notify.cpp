@@ -5880,3 +5880,66 @@ TEST_F(TlsCloseNotify, AClientThatLeavesRightAfterItsHandshakeIsACleanEndToTheSe
     for (auto const &[what, count] : ends)
         std::cout << "[  ENDS    ] a client that leaves right after its handshake: " << count << " x " << what << '\n';
 }
+
+// Review X-SEAMS-L, m3 (the pilot's L3): a lingering session asked for a write pass at EVERY pass of its loop -- a tick
+// that calls `ready_to_write()` on every session it holds -- reads its peer as one not asked does: its write pass
+// reads what the peer sent (`linger_drain()`), so its peer's close ends it as it ends the control, well before its bound.
+TEST_F(TlsCloseNotify, ALingeringSessionAskedAtEveryPassEndsAtItsPeersCloseAsTheUnaskedOneDoes) {
+    long long took[2] = {-1, -1};
+    for (const bool asked : {false, true}) {
+        SCOPED_TRACE(asked ? "asked at every pass" : "control: not asked");
+        RawContext context{RawContext::role::client};
+        RawPeer    peer{context, RawContext::role::client};
+        ASSERT_NO_FATAL_FAILURE(lingering_session_asked(peer, [](auto &) {}, false, 1500ms, false));
+        end_the_stream(peer, PeerEnd::close_notify);
+        const auto begun  = steady::now();
+        int        passes = 0;
+        while (steady::now() < begun + 3000ms && state.destroyed == 0) {
+            if (asked)
+                for (auto &[id, session] : server->sessions())
+                    session->ready_to_write();
+            qb::io::async::run(EVRUN_NOWAIT);
+            ++passes;
+            std::this_thread::sleep_for(1ms);
+        }
+        took[asked] = std::chrono::duration_cast<std::chrono::milliseconds>(steady::now() - begun).count();
+        std::cout << "[ LINGER   ] bound 1500 ms, the peer closed, " << (asked ? "asked at every pass" : "not asked") << ": ended after "
+                  << took[asked] << " ms, " << passes << " passes\n";
+        EXPECT_EQ(state.destroyed, 1);
+        server.reset();
+    }
+    EXPECT_LT(took[1], 750) << "the session was deaf to its peer's close until its bound";
+    EXPECT_LE(took[1], std::max(10 * took[0], 100LL)) << "asked, it ended long after the control (" << took[0] << " ms)";
+}
+
+// The same session whose peer is STILL SENDING (the peer the linger exists for, Huly QB-1089): asked at every pass, it
+// reads what the peer sends as the control does -- the review measured 0.5 to 1.2 MB in 400 ms asked, 584 to 602 MB not.
+TEST_F(TlsCloseNotify, ALingeringSessionAskedAtEveryPassReadsAPeerStillSending) {
+    std::size_t sent[2] = {0, 0};
+    for (const bool asked : {false, true}) {
+        SCOPED_TRACE(asked ? "asked at every pass" : "control: not asked");
+        RawContext context{RawContext::role::client};
+        RawPeer    peer{context, RawContext::role::client};
+        ASSERT_NO_FATAL_FAILURE(lingering_session_asked(peer, [](auto &) {}, false, 5000ms, false));
+        const std::string chunk(std::size_t{16} << 10, 'u');
+        const auto        until = steady::now() + 400ms;
+        while (steady::now() < until && state.destroyed == 0) {
+            if (asked)
+                for (auto &[id, session] : server->sessions())
+                    session->ready_to_write();
+            qb::io::async::run(EVRUN_NOWAIT);
+            for (int i = 0; i < 8; ++i) {
+                ERR_clear_error();
+                const int n = SSL_write(peer.ssl, chunk.data(), static_cast<int>(chunk.size()));
+                if (n <= 0)
+                    break;
+                sent[asked] += static_cast<std::size_t>(n);
+            }
+        }
+        std::cout << "[ LINGER   ] bound 5 s, the peer still sending for 400 ms, " << (asked ? "asked at every pass" : "not asked")
+                  << ": the peer sent " << sent[asked] << " octets\n";
+        EXPECT_EQ(state.destroyed, 0) << "the session ended before its bound with its peer still sending";
+        server.reset();
+    }
+    EXPECT_GE(sent[1], sent[0] / 10) << "asked at every pass, the session read a tenth of what the control read";
+}
