@@ -37,6 +37,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <iostream>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -45,6 +46,7 @@
 
 #include <dirent.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <signal.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
@@ -477,11 +479,18 @@ TEST(TheDescriptorCensus, AnEpollSetClosedUnderACaseAndAnEventfdMadeAtItsNumberA
 
 // A peer process accepts and holds: it never reads, never closes. Connect, say our last bytes, disconnect and destroy
 // the object, 600 times in a row, under a descriptor limit of 256: every close but the cap's worth is closed at once,
-// and nothing fails.
+// and nothing fails. The peer's accepts are the case's premise, not its subject: a connection the peer has not accepted
+// waits in the listener's backlog (SOMAXCONN, 128 on macOS), and a full backlog refuses the next one -- a reset at
+// about #130 on a loaded host, where the peer, which slept 1 ms between two empty accepts, fell behind (Huly QB-1284).
+// The peer now blocks in accept() and tells each accept through a pipe; this side keeps no more than 64 connections
+// ahead of it, and where the peer has not caught up in 10 s it says so and judges nothing.
 TEST_F(CloseAfterPeerPosix, TheLoopHoldsNoMoreThanItsCapUnderALowDescriptorLimit) {
     constexpr int closes = 600;
+    constexpr int ahead  = 64; // connections not yet accepted by the peer, at most: half the backlog
     std::uint16_t port   = 0;
     pid_t         pid    = -1;
+    int           told[2]{-1, -1}; // the peer's accepts, a byte each
+    ASSERT_EQ(::pipe(told), 0);
     {
         qb::io::tcp::listener listener;
         ASSERT_EQ(listener.listen_v4(0, "127.0.0.1"), qb::io::SocketStatus::Done);
@@ -490,20 +499,40 @@ TEST_F(CloseAfterPeerPosix, TheLoopHoldsNoMoreThanItsCapUnderALowDescriptorLimit
         pid = ::fork();
         ASSERT_GE(pid, 0) << "fork failed";
         if (pid == 0) { // the peer: accepts every connection and keeps it, until it is killed
+            static_cast<void>(::close(told[0]));
             rlimit limit{};
             if (::getrlimit(RLIMIT_NOFILE, &limit) == 0) {
                 limit.rlim_cur = std::min<rlim_t>(limit.rlim_max, 4096);
                 static_cast<void>(::setrlimit(RLIMIT_NOFILE, &limit));
             }
             const int listening = static_cast<int>(listener.native_handle());
+            if (const int flags = ::fcntl(listening, F_GETFL); flags >= 0) // blocking: no sleep a loaded host stretches
+                static_cast<void>(::fcntl(listening, F_SETFL, flags & ~O_NONBLOCK));
+            const char accepted = 1;
             for (;;)
-                if (::accept(listening, nullptr, nullptr) < 0)
-                    ::usleep(1000);
+                if (::accept(listening, nullptr, nullptr) >= 0)
+                    static_cast<void>(::write(told[1], &accepted, 1));
         }
         // The child shares the listening socket: this side closes its copy, never shuts it down.
         static_cast<void>(::close(static_cast<int>(listener.release_handle())));
+        static_cast<void>(::close(told[1]));
     }
     const Child peer_process(pid);
+    int         accepted = 0; // what the peer told
+    const auto  hear     = [&](int timeout_ms) {
+        pollfd ready{told[0], POLLIN, 0};
+        char   bytes[256];
+        while (::poll(&ready, 1, timeout_ms) > 0) {
+            const auto n = ::read(told[0], bytes, sizeof bytes);
+            if (n <= 0)
+                break;
+            accepted += static_cast<int>(n);
+            timeout_ms = 0;
+        }
+    };
+    bool      behind     = false; // the peer did not catch up: no verdict
+    int       waits      = 0;     // the times this side waited for the peer, and the longest wait
+    long long longest_ms = 0;
 
     std::size_t max_closing = 0;
     int         done = 0, failures = 0, first_failure = -1, first_errno = 0;
@@ -511,6 +540,19 @@ TEST_F(CloseAfterPeerPosix, TheLoopHoldsNoMoreThanItsCapUnderALowDescriptorLimit
         const DescriptorLimit limit(256);
         ASSERT_TRUE(limit.set()) << "could not set a descriptor limit of 256";
         for (int i = 0; i < closes; ++i) {
+            hear(0);
+            if (done + failures - accepted >= ahead) {
+                ++waits;
+                const auto began = steady::now();
+                for (const auto until = began + 10s; done + failures - accepted >= ahead && steady::now() < until;)
+                    hear(100);
+                longest_ms =
+                    std::max<long long>(longest_ms, std::chrono::duration_cast<std::chrono::milliseconds>(steady::now() - began).count());
+            }
+            if (done + failures - accepted >= ahead) {
+                behind = true;
+                break;
+            }
             auto client = std::make_unique<Client>();
             if (client->transport().connect_v4("127.0.0.1", port) != qb::io::SocketStatus::Done) {
                 if (first_failure < 0) {
@@ -531,7 +573,16 @@ TEST_F(CloseAfterPeerPosix, TheLoopHoldsNoMoreThanItsCapUnderALowDescriptorLimit
             max_closing = std::max(max_closing, closing());
         }
     }
-    SCOPED_TRACE("first connect failure at #" + std::to_string(first_failure) + " (errno " + std::to_string(first_errno) + ")");
+    hear(0);
+    static_cast<void>(::close(told[0]));
+    std::cout << "[  PEER    ] the peer accepted " << accepted << " of " << done + failures << "; this side waited for it " << waits
+              << " times, the longest " << longest_ms << " ms\n";
+    if (behind)
+        GTEST_SKIP() << "the peer process accepted " << accepted << " of " << done + failures << " connections in 10 s: what it has not "
+                     << "accepted fills the listener's backlog, which refuses the next with a reset -- the peer is too slow on this "
+                     << "host for the case to say anything about the loop's cap";
+    SCOPED_TRACE("first connect failure at #" + std::to_string(first_failure) + " (errno " + std::to_string(first_errno)
+                 + "), the peer had accepted " + std::to_string(accepted));
     EXPECT_EQ(failures, 0) << "the process ran out of descriptors: the closes it had asked for were holding them";
     EXPECT_EQ(done, closes);
     EXPECT_LE(max_closing, qb::io::async::detail::closing_sockets_cap()) << "the loop held more closing sockets than its cap";
