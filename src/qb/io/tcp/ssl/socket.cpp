@@ -1342,7 +1342,7 @@ socket::write(const void *data, std::size_t size) noexcept {
                     } else if (ended_by_openssl(ssl_handle()))
                         qb::io::socket::set_last_errno(tls_session_aborted);
                     return -1;
-                case SSL_ERROR_ZERO_RETURN: // no case reaches it: a failing write is SYSCALL (3.5.9, 4.1.0; QB-1284)
+                case SSL_ERROR_ZERO_RETURN: // a socket write refused after the peer's close_notify, on OpenSSL 3.0 (below)
                 case SSL_ERROR_SSL:
                     // A TLS error of the write's own -- OpenSSL queued it, this side's close_notify not sent -- is told
                     // as one (review X-SEAMS-J). A refusal after this side's end stays a write after a shutdown, below.
@@ -1351,11 +1351,11 @@ socket::write(const void *data, std::size_t size) noexcept {
                         qb::io::socket::set_last_errno(qb::io::ssl::failure_marker);
                         return -1;
                     }
-                    // OpenSSL refuses a write after this side's close_notify -- a lingering session published to -- or
-                    // once it ended the session (OpenSSL 4), before any system call: no error of the write's own, the
-                    // one cleared before it (review X-SEAMS-I, m1: an earlier call's was told, or a clean end). It, and
-                    // a "try again" that would be written again for ever on a socket that stays writable, are replaced
-                    // by the error of a write after a shutdown, what the socket answered before 3.4 (Huly QB-1270).
+                    // OpenSSL refuses a write after this side's close_notify, or once it ended the session (OpenSSL 4), before
+                    // any system call, with no error of its own: that, and a "try again" written again for ever, is told as a
+                    // write after a shutdown, what the socket answered before 3.4 (Huly QB-1270). A socket write refused after
+                    // the PEER's close_notify ends here on OpenSSL 3.0.13 -- its record layer queues no system error, and
+                    // SSL_get_error() then answers ZERO_RETURN --: the socket's error kept, the reset its cause (QB-1284).
                     if (const int e = qb::io::socket::get_last_errno(); e == 0 || qb::io::socket::not_send_error(e))
                         qb::io::socket::set_last_errno(tls_write_after_shutdown);
                     return -1;
