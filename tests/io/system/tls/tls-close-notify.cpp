@@ -5833,9 +5833,16 @@ TEST_F(TlsCloseNotify, ATypedCompletionIsToldWhatTheAwaiterTellsForEveryFailure)
         EXPECT_TRUE(typed.code) << "a failure handed no error";
         EXPECT_EQ(typed.code, awaited.error) << "the completion and the awaiter told two errors for one failure";
         if (std::string(r.what) == "a name the resolver refuses") {
-            EXPECT_EQ(&typed.code.category(), &qb::io::resolver_category()) << typed.code.category().name();
             EXPECT_NE(typed.code, std::errc::address_not_available);
+#if defined(_WIN32)
+            // The resolver's answer is a system code there (resolve_endpoints()): told as every system code is, the
+            // awaiter's message empty, its sentence the code's own.
+            EXPECT_EQ(&typed.code.category(), &std::system_category()) << typed.code.category().name();
+            EXPECT_EQ(awaited.message, "") << "a system code with a message of its own";
+#else
+            EXPECT_EQ(&typed.code.category(), &qb::io::resolver_category()) << typed.code.category().name();
             EXPECT_EQ(awaited.message, typed.code.message()) << "the awaiter's message is not the resolver's sentence";
+#endif
         }
     }
 }
