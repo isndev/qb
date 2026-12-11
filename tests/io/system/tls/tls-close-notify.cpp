@@ -5439,13 +5439,13 @@ TEST_F(TlsCloseNotify, ATlsSetupTheContextRefusesIsToldItsOwnError) {
 }
 
 // A TLS setup refused on a connection its peer reset -- an upgrade (`init_client()`) asked after the reset came: the
-// setup's teardown, `shutdown()`, fails there (ENOTCONN on POSIX after a reset), and the marker is set after it: the
-// thread's error tells the refused setup, never the teardown's answer (Huly QB-1284). The precondition is measured
-// first: where such a `shutdown()` succeeds, the order of the two cannot be told apart, and the case says so by name.
+// setup's teardown, `shutdown()`, answers there, and the marker is set after it: the thread's error tells the refused
+// setup, never the teardown's answer (Huly QB-1284). The precondition is measured first, the marker already in the
+// thread's error as one set before the teardown would be: a `shutdown()` that fails replaces it (ENOTCONN on POSIX after
+// a reset), and one that succeeds clears it on Windows (Winsock sets 0 on every call that succeeds, and such a
+// `shutdown()` succeeds there); where it is left alone -- a POSIX `shutdown()` that succeeds --, the order of the two
+// cannot be told apart, and the case says so by name.
 TEST_F(TlsCloseNotify, ATlsSetupRefusedOnAConnectionItsPeerResetIsToldTheMarkerNotTheTeardownsError) {
-#if defined(_WIN32)
-    GTEST_SKIP() << "Winsock clears the last error on a call that succeeds: the order is the POSIX question";
-#else
     namespace t        = tls_close_notify_l1_test;
     const auto context = t::a_context_that_is_not_ok();
     ASSERT_FALSE(context.ok()) << "the case proves nothing: the context is ok";
@@ -5458,13 +5458,15 @@ TEST_F(TlsCloseNotify, ATlsSetupRefusedOnAConnectionItsPeerResetIsToldTheMarkerN
         reset_connection(its_peer);
         std::this_thread::sleep_for(20ms); // the reset arrives
         if (!upgrade) {
-            errno            = 0;
-            const int shut   = ::shutdown(client.native_handle(), SHUT_RDWR);
-            const int answer = errno;
+            qb::io::socket::set_last_errno(qb::io::ssl::failure_marker); // as a marker set before the teardown would be
+            const int shut   = ::shutdown(client.native_handle(), QB_SD_BOTH);
+            const int answer = qb::io::socket::get_last_errno();
             client.close();
-            if (shut == 0)
-                GTEST_SKIP() << "a shutdown() after the peer's reset succeeds here: the teardown leaves no error to tell apart";
-            std::cout << "[  SETUP   ] a shutdown() after the peer's reset: " << spelled(answer) << '\n';
+            if (answer == qb::io::ssl::failure_marker)
+                GTEST_SKIP() << "a shutdown() after the peer's reset leaves the thread's error alone here (it returned " << shut
+                             << "): a marker set before the teardown would survive it, nothing to tell apart";
+            std::cout << "[  SETUP   ] a shutdown() after the peer's reset returned " << shut << ", the thread's error then " << spelled(answer)
+                      << '\n';
             continue;
         }
         qb::io::socket::set_last_errno(0);
@@ -5475,7 +5477,6 @@ TEST_F(TlsCloseNotify, ATlsSetupRefusedOnAConnectionItsPeerResetIsToldTheMarkerN
         EXPECT_EQ(client.tls_failure(), qb::io::ssl::error::setup_failed) << recorded(client);
         client.close();
     }
-#endif
 }
 
 // A setting OpenSSL refuses at the setup: an SNI name past its bound is OpenSSL's reason, recorded in "qb.ssl" as a
