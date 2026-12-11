@@ -104,7 +104,7 @@ Two things it does *not* do, both easy to attribute to it and both one layer dow
 
 The **backend** (`qb::io::quic::backend`) is the abstract engine contract: `configure`, `start_server`, `start_client`, `on_udp_datagram`, `on_timeout`, `next_timeout`, `wants_write`, `drain_packets`, `drain_events`, the stream and datagram mutators, and `current_stats`. Per-connection RTT and listener admission are optional capabilities with default implementations. The shipped implementation drives libngtcp2 plus OpenSSL and is obtained through `qb::io::quic::make_native_backend()`. Custom backends are possible by implementing the contract and passing the instance to the endpoint constructor or `set_backend(...)`.
 
-<!-- src: qb/src/qb/io/quic/backend.h:70-111 -->
+<!-- src: qb/src/qb/io/quic/backend.h:70-112 -->
 
 A direct driver of the native backend processes inbound datagrams, drains packets when
 `wants_write()` indicates work, and then samples `next_timeout()` for a fresh timer deadline.
@@ -253,7 +253,7 @@ may allocate transient storage. Passing `true` enables admission again.
 <!-- src: qb/src/qb/io/async/quic/endpoint.h:1098-1101 (set_accepting_connections); qb/src/qb/io/quic.cpp:892-897 (capability check), :981-1003 (stateless refusal), :1060-1084 (known-CID routing), :1086-1092 (cold admission/refusal) -->
 
 The backend capabilities have non-pure defaults: `smoothed_rtt` returns `nullopt`,
-`set_accepting_connections` returns `false` and `local_streams_left` returns 0. Existing custom backend source can keep those defaults;
+`set_accepting_connections` returns `false` and `local_streams_left` returns no value -- this backend does not tell its credit, and tells no `stream_limit_raised` (Huly QB-1284). Existing custom backend source can keep those defaults;
 the caller must explicitly select its fallback when a capability is unavailable. An endpoint without a
 backend returns the same defaults and does not create one just for these calls. Rebuild custom backend
 implementations and consumers for the extended vtable under the existing
@@ -266,16 +266,18 @@ QUIC's stream limit is cumulative: the peer sets how many streams of each direct
 connection's life, and raises it with MAX_STREAMS as streams end (RFC 9000 section 4.6). A peer late with its
 MAX_STREAMS -- or one whose `max_streams_bidi` is small -- holds the opens of a client under load at that limit.
 `endpoint::bidirectional_streams_left(connection_id = 0)` and `unidirectional_streams_left(connection_id = 0)` read what
-is left, ngtcp2's own count: 0 for a connection that is not up -- before a start, after its transport failed, one this
-side is closing, one whose peer's close was read (draining), an id that names no connection of the endpoint.
+is left, ngtcp2's own count, as a `std::optional`: 0 for a connection that is not up -- before a start, after its transport
+failed, one this side is closing, one whose peer's close was read (draining), an id that names no connection of the
+endpoint --, and 0 before the peer's transport parameters arrive; no value when the backend does not tell its credit.
 `event::stream_limit_raised { connection_id; direction; limit; }` tells each raise with the new cumulative limit: it is
-told each time ngtcp2 extends the limit, the initial one -- the peer's transport parameters -- included, which comes
+told by a backend that tells its credit -- qb's native one -- each time ngtcp2 extends the limit, the initial one -- the peer's transport parameters -- included, which comes
 after `connected`; then once per MAX_STREAMS that raises it (ngtcp2 calls only for a strict raise). It is queued with the other events and told by the endpoint's drain, never from
 inside ngtcp2's callback. An `open_bidirectional_stream()` past the limit throws `std::runtime_error` ("ngtcp2 stream open
 failed with -206", ngtcp2's NGTCP2_ERR_STREAM_ID_BLOCKED) and opens nothing; the connection goes on. A caller that may
-open past it reads the credit first, and waits for the raise when it reads 0 -- what curl's ngtcp2 backend does. A custom
-backend's `local_streams_left(connection_id, direction)` defaults to 0 (since 3.4, Huly QB-1284).
-<!-- src: qb/src/qb/io/async/quic/endpoint.h:1741-1763 (the credit), :1042-1043 (the raise told), :1232 (the open and its doc); qb/src/qb/io/async/quic/events.h:63-71 (stream_limit_raised); qb/src/qb/io/quic.cpp:2073-2089 (local_streams_left), :2094-2119 (the callbacks, queued); qb/tests/io/system/quic/quic-endpoint-loop.cpp:732 (read, refused, raised), :813 (not up) -->
+open past it reads the credit first, and waits for the raise when it reads 0 -- what curl's ngtcp2 backend does --, never
+when it reads no value: a custom backend's `local_streams_left(connection_id, direction)` tells nothing by default, and no
+raise comes from it (since 3.4, Huly QB-1284).
+<!-- src: qb/src/qb/io/async/quic/endpoint.h:1741-1763 (the credit), :1042-1043 (the raise told), :1232 (the open and its doc); qb/src/qb/io/async/quic/events.h:63-71 (stream_limit_raised); qb/src/qb/io/quic.cpp:2073-2089 (local_streams_left), :2094-2119 (the callbacks, queued); qb/tests/io/system/quic/quic-endpoint-loop.cpp:732 (read, refused, raised), :825 (not up) -->
 
 ### Connection migration
 

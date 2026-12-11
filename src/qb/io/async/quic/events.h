@@ -62,8 +62,8 @@ struct datagram {
 
 /// The peer raised the limit of the streams of `direction` this side may open on the connection (RFC 9000 section 4.6).
 /// `limit` is the new cumulative limit -- streams of that direction this side may have opened in all --; what is left is
-/// `endpoint::bidirectional_streams_left()` / `unidirectional_streams_left()`. Told each time ngtcp2 extends the limit,
-/// the initial one included, which comes after `connected`; then once per MAX_STREAMS that raises it (Huly QB-1284).
+/// `endpoint::bidirectional_streams_left()` / `unidirectional_streams_left()`. Told by a backend that tells its credit
+/// (qb's native one): each time ngtcp2 extends the limit, the initial one after `connected`, then per raising MAX_STREAMS.
 struct stream_limit_raised {
     std::uint64_t                  connection_id = 0;
     qb::io::quic::stream_direction direction     = qb::io::quic::stream_direction::bidirectional;

@@ -449,16 +449,19 @@ public:
         return stats;
     }
 
-    std::uint64_t                          streams_left_answer     = 0; ///< what local_streams_left() answers
+    std::optional<std::uint64_t>           streams_left_answer     = 0;     ///< what local_streams_left() answers
+    bool                                   keeps_default_credit    = false; ///< answers as a backend that keeps the base's
     mutable int                            streams_left_calls      = 0;
     mutable std::uint64_t                  streams_left_connection = 0;
     mutable qb::io::quic::stream_direction streams_left_direction  = qb::io::quic::stream_direction::bidirectional;
 
-    std::uint64_t
+    std::optional<std::uint64_t>
     local_streams_left(std::uint64_t connection_id, qb::io::quic::stream_direction direction) const noexcept override {
         ++streams_left_calls;
         streams_left_connection = connection_id;
         streams_left_direction  = direction;
+        if (keeps_default_credit)
+            return backend::local_streams_left(connection_id, direction); // the base class's own answer
         return streams_left_answer;
     }
 };

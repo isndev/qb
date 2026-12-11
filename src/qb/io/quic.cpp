@@ -2069,11 +2069,11 @@ private:
     // above it do not move.
 
 public:
-    std::uint64_t
+    std::optional<std::uint64_t>
     local_streams_left(std::uint64_t connection_id, stream_direction direction) const noexcept override {
-        if (_server_parent) {
+        if (_server_parent) { // ngtcp2's credit, told always: a value, 0 when there is no such connection
             const auto *child = server_connection(connection_id);
-            return child ? child->local_streams_left(connection_id, direction) : 0;
+            return child ? child->local_streams_left(connection_id, direction) : std::optional<std::uint64_t>{0};
         }
         // Not up: none, closing -- this side wrote its close --, or draining -- the peer's close was read, and ngtcp2
         // still answers the credit it had.
@@ -2152,9 +2152,9 @@ backend::set_accepting_connections(bool) noexcept {
     return false;
 }
 
-std::uint64_t
+std::optional<std::uint64_t>
 backend::local_streams_left(std::uint64_t, stream_direction) const noexcept {
-    return 0;
+    return std::nullopt; // this backend does not tell its credit (Huly QB-1284)
 }
 
 backend_info
