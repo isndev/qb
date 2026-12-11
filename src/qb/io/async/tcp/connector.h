@@ -159,7 +159,7 @@ concept StarttlsNegotiator = requires(N n, qb::io::tcp::socket &s, int revents) 
  * handshake recorded: `tls_failure()` and `tls_failure_message()`. The thread's last error in the callback is the
  * connect's own, kept where the failure is met and set just before the call: the handshake's (the TLS marker,
  * `qb::io::ssl::failure_marker`, for a failure recorded; ECONNRESET for a reset), the refusal, ETIMEDOUT for the
- * deadline and for an address's share of it, EADDRNOTAVAIL for no address to try; the marker for a TLS setup refused
+ * deadline and an address's share, for no address the resolver's system code, else EADDRNOTAVAIL; the marker for a TLS setup refused
  * before any handshake, its record `ssl::error::setup_failed` or OpenSSL's reason; for a STARTTLS negotiation that
  * answered `fail`, its own call's error, else ECONNABORTED; over several addresses, that of the attempt that ended the
  * run -- the last's, when each failed. Never the error of the connector's own teardown, nor one an earlier call of the
@@ -668,7 +668,7 @@ public:
             QB_LOG_DEBUG("No address to connect to for " << host_);
             // No address to try: the resolver's answer kept, typed (review X-SEAMS-L, d6); the thread's error a system
             // value -- an `EAI_*` code cannot travel in errno (on macOS EAI_NONAME is 8, ENOEXEC): EAI_SYSTEM's error, or
-            // on Windows the resolver's own, else EADDRNOTAVAIL as 3.3.0 told; for a list given empty, EADDRNOTAVAIL.
+            // on Windows the resolver's own, else EADDRNOTAVAIL (3.3.0 told none of its own); a list given empty, EADDRNOTAVAIL.
             error_ = resolve_error_ && resolve_error_.category() == std::system_category() ? resolve_error_.value() : EADDRNOTAVAIL;
             deliver_failure_deferred();
             return;

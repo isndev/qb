@@ -170,7 +170,7 @@ llm/qb.llm.api.md	src/qb/io/async/quic/io_handler.h:70-77	4a6f8c8c7fcf	/// How t
 llm/qb.llm.api.md	src/qb/io/async/quic/io_handler.h:806-854	48ae4d33b023	template <typename Endpoint>
 llm/qb.llm.api.md	src/qb/io/async/quic/server.h:149-158	522b21c0394e	void
 llm/qb.llm.api.md	src/qb/io/async/tcp/client.h:153-167	85d04f79627d	[[nodiscard]] inline std::string
-llm/qb.llm.api.md	src/qb/io/async/tcp/connector.h:653-690	a18d10f6bb4b	run() try {
+llm/qb.llm.api.md	src/qb/io/async/tcp/connector.h:653-690	7d1700ce1274	run() try {
 llm/qb.llm.api.md	src/qb/io/quic.cpp:1060-1084	81c56fbcc73e	native_backend *
 llm/qb.llm.api.md	src/qb/io/quic.cpp:1086-1092	8ef02aad85e2	// Keep admission, Retry and TLS setup off the established-connection...
 llm/qb.llm.api.md	src/qb/io/quic.cpp:1287-1288	2fb715b5c05b	params.initial_max_streams_bidi            = _config.max_streams_bidi;

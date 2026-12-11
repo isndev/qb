@@ -10,26 +10,27 @@ policy.
 ### Added
 
 - **The connect's own error, typed (Huly QB-1284, review X-SEAMS-L, d6).** A connect told its failure in the thread's
-  last error, a slot every call of the thread writes, and a name the resolver refused could only be told EADDRNOTAVAIL.
-  `qb::io::tcp::resolve_endpoints(af, host, port, std::error_code &ec)` keeps the resolver's answer -- empty when an
-  address of the family came back; POSIX `EAI_SYSTEM` the thread's error in `std::system_category()`; any other
-  `getaddrinfo()` answer an `EAI_*` code in `qb::io::resolver_category()` ("qb.resolver", `gai_strerror()`'s sentence,
-  never destroyed and exported as the TLS categories are: Asio's addrinfo category, the same split); on Windows the
-  answer, a system code, in `std::system_category()`; resolved with no address of the family, EADDRNOTAVAIL. The
-  three-argument form is unchanged and calls it; `resolve_i()`'s comment said it returned a count -- it returns
-  `getaddrinfo()`'s answer. The connector keeps that answer for "no address to try", and a completion may take the
-  error: a `func` invocable with `(Socket &&, std::error_code const &)` is called so by every callback form (`connect`
-  x4, `starttls_connect` x2), preferred where it accepts both shapes, the code empty for a connected socket, else
-  EXACTLY what a coroutine awaiter's `error()` answers for the same failure -- one function composes both. It reads no
-  slot another call can write: the form the modules will take. The one-argument form and the thread's error are
-  unchanged (EADDRNOTAVAIL on POSIX for a name the resolver refuses: an `EAI_*` code cannot travel in `errno`, on macOS
-  `EAI_NONAME` is 8, ENOEXEC). A callable that takes neither shape is refused by a `static_assert` that names the two;
-  the callback forms are constrained to anything but a duration, so `co_await connect<transport::stcp>(uri, 5s)` still
-  selects the coroutine form. Witnessed in `qb-io-test-system-tls-close-notify`:
-  `ATypedCompletionIsToldWhatTheAwaiterTellsForEveryFailure` (a refused connect, no address to try, a name the resolver
-  refuses, a certificate refused, a context that is not ok, a deadline, a STARTTLS refusal: the completion's code equals
-  the awaiter's `error()` on each) and `TheResolversAnswerIsTypedAndTheOneArgumentFormIsUnchanged`; the two accepted
-  shapes compile at namespace scope.
+  last error, a slot every call of the thread writes, and for a name that resolved to no address 3.3.0 told no value
+  of its own: the completion read whatever the slot held. `qb::io::tcp::resolve_endpoints(af, host, port,
+  std::error_code &ec)` keeps the resolver's answer -- empty when an address of the family came back; POSIX
+  `EAI_SYSTEM` the thread's error in `std::system_category()`; any other `getaddrinfo()` answer an `EAI_*` code in
+  `qb::io::resolver_category()` ("qb.resolver", `gai_strerror()`'s sentence, never destroyed and exported as the TLS
+  categories are: Asio's addrinfo category, the same split); on Windows the answer, a system code, in
+  `std::system_category()`; resolved with no address of the family, EADDRNOTAVAIL. The three-argument form is
+  unchanged and calls it; `resolve_i()`'s comment said it returned a count -- it returns `getaddrinfo()`'s answer. The
+  connector keeps that answer for "no address to try", and a completion may take the error: a `func` invocable with
+  `(Socket &&, std::error_code const &)` is called so by every callback form (`connect` x4, `starttls_connect` x2),
+  preferred where it accepts both shapes, the code empty for a connected socket, else EXACTLY what a coroutine
+  awaiter's `error()` answers for the same failure -- one function composes both. It reads no slot another call can
+  write: the form the modules will take. The one-argument form is unchanged; the thread's error for a name with no
+  address is the resolver's own where it is a system code, else EADDRNOTAVAIL (on POSIX an `EAI_*` code cannot travel
+  in `errno`: on macOS `EAI_NONAME` is 8, ENOEXEC) -- see Fixed. A callable that takes neither shape is refused by a
+  `static_assert` that names the two; the callback forms are constrained to anything but a duration, so `co_await
+  connect<transport::stcp>(uri, 5s)` still selects the coroutine form. Witnessed in
+  `qb-io-test-system-tls-close-notify`: `ATypedCompletionIsToldWhatTheAwaiterTellsForEveryFailure` (a refused connect,
+  no address to try, a name the resolver refuses, a certificate refused, a context that is not ok, a deadline, a
+  STARTTLS refusal: the completion's code equals the awaiter's `error()` on each) and
+  `TheResolversAnswerIsTypedAndTheOneArgumentFormIsUnchanged`; the two accepted shapes compile at namespace scope.
 
 - **The QUIC stream limit this side opens to is readable, and its raise is told (Huly QB-1284).** QUIC's stream limit is
   cumulative -- the peer raises it with MAX_STREAMS as streams end (RFC 9000 section 4.6) -- and nothing in qb-io said
@@ -539,36 +540,38 @@ policy.
   and STARTTLS's; it was handed an empty socket, the record destroyed with the connector's own. The thread's last error
   in the callback is the connect's own, kept where the failure is met and set just before the call: the handshake's --
   the TLS marker for a failure recorded, ECONNRESET for a reset --, the refusal, ETIMEDOUT for the deadline and for an
-  address's share of it, EADDRNOTAVAIL for no address to try; over several addresses, that of the attempt that ended the
-  run, the last's when each failed. It was ENOTCONN, the connector's own `shutdown()`'s, for a handshake that failed, a
-  refusal and a reset (macOS, measured); 3.3.0 documented an empty socket, and nothing of the thread's error. A
-  `co_await tcp::connect()` resumes with an empty optional on every failure, as documented, and its awaiter tells why:
-  `error()` -- the socket's record for a handshake that failed, the resolver's answer for a name with no address (since
-  the typed completion below), else the system's error above -- and `message()`,
-  OpenSSL's reason, read on a named awaiter (`auto op = connect<transport::stcp>(remote, 5s); auto socket = co_await op;
-  if (!socket) log(op.error().message());`). No overload or parameter is added. How: the TLS socket records the failure
-  in the call that met it -- three integers in its own padding, no string: `sizeof(tcp::ssl::socket)` is 152 octets and
-  `transport::stcp` 272, as in 3.3.0, where the twelfth pass's record took 200 and 320 (arm64 and x86-64, measured); the
-  message is built when asked, from OpenSSL's static reason for the code and the verification's own -- and leaves the
-  thread's error at `qb::io::ssl::failure_marker` -- `std::errc::protocol_error`, EPROTO; on Windows the C runtime's
-  134, which no Winsock call answers --, never 0 nor a would-block. The three async bases keep it where they keep a
-  call's own error -- a read that failed with no reason and its protocol ok, a write the socket refused --, and
-  `detail::disconnected_of()` tells the transport's failure there alone, never for a lingering close or an end a reason
-  made. The record is the first failure met -- a call made again keeps it, where OpenSSL 3 answers it
+  address's share of it, for no address to try the resolver's own error where it is a system code (Windows), else
+  EADDRNOTAVAIL; over several addresses, that of the attempt that ended the run, the last's when each failed. It was
+  ENOTCONN, the connector's own `shutdown()`'s, for a handshake that failed, a refusal and a reset (macOS, measured);
+  3.3.0 documented an empty socket, and nothing of the thread's error. A `co_await tcp::connect()` resumes with an
+  empty optional on every failure, as documented, and its awaiter tells why: `error()` -- the socket's record for a
+  handshake that failed, the resolver's answer for a name with no address (since the typed completion below), else the
+  system's error above -- and `message()`, OpenSSL's reason, read on a named awaiter (`auto op =
+  connect<transport::stcp>(remote, 5s); auto socket = co_await op; if (!socket) log(op.error().message());`). No
+  overload or parameter is added. How: the TLS socket records the failure in the call that met it -- three integers in
+  its own padding, no string: `sizeof(tcp::ssl::socket)` is 152 octets and `transport::stcp` 272, as in 3.3.0, where
+  the twelfth pass's record took 200 and 320 (arm64 and x86-64, measured); the message is built when asked, from
+  OpenSSL's static reason for the code and the verification's own -- and leaves the thread's error at
+  `qb::io::ssl::failure_marker` -- `std::errc::protocol_error`, EPROTO; on Windows the C runtime's 134, which no
+  Winsock call answers --, never 0 nor a would-block. The three async bases keep it where they keep a call's own error
+  -- a read that failed with no reason and its protocol ok, a write the socket refused --, and
+  `detail::disconnected_of()` tells the transport's failure there alone, never for a lingering close or an end a
+  reason made. The record is the first failure met -- a call made again keeps it, where OpenSSL 3 answers it
   `SSL_ERROR_SYSCALL` with nothing queued (review X-SEAMS-L, d5) --; it is kept after the end and travels with a move,
-  one owner -- the moved-from socket answers none --; a connect begun on the socket clears it -- each connect entry, and
-  the async connector for a STARTTLS one (review X-SEAMS-L, m2: a connect that failed before TLS began told an earlier
-  connection's failure). A transport tells its record through two members, `tls_failure()` and `tls_failure_message()`;
-  one of the application's own that wraps the TLS socket and forwards neither is told `std::errc::protocol_error` in
-  `std::generic_category()`, a protocol error by name on every platform. An end whose message cannot be built -- an
-  allocation that fails -- is told with its `error_code` and an empty `message`, never dropped. After a TLS failure an
-  object's `system_error()` answers the marker; its event's `error_code` is the failure. A plain transport records
-  nothing, and its event is built as before: the marker is read only for a TLS transport (`is_secure()`), so a plain
-  one's EPROTO stays the system's (review X-SEAMS-L, d2; the thirteenth pass read it for every transport).
-  `tls-close-notify` holds it under kqueue, select and poll, each case red over 0db509e7's library or 7168fecb's where
-  it was: the handshake's ends on both sides (`AHandshakeThePeerEndsIsToldWhyNeverACleanEnd`,
-  `AHandshakeTheClientEndsIsToldToTheSessionWhyNeverACleanEnd`), the answers qb does not resume in the handshake, a read
-  and a write (`A...SuspendedForACallbackQbDoesNotResumeIsToldAnUnexpectedResult`), the connector's four cases
+  one owner -- the moved-from socket answers none --; a connect begun on the socket clears it -- each connect entry,
+  and the async connector for a STARTTLS one (review X-SEAMS-L, m2: a connect that failed before TLS began told an
+  earlier connection's failure). A transport tells its record through two members, `tls_failure()` and
+  `tls_failure_message()`; one of the application's own that wraps the TLS socket and forwards neither is told
+  `std::errc::protocol_error` in `std::generic_category()`, a protocol error by name on every platform. An end whose
+  message cannot be built -- an allocation that fails -- is told with its `error_code` and an empty `message`, never
+  dropped. After a TLS failure an object's `system_error()` answers the marker; its event's `error_code` is the
+  failure. A plain transport records nothing, and its event is built as before: the marker is read only for a TLS
+  transport (`is_secure()`), so a plain one's EPROTO stays the system's (review X-SEAMS-L, d2; the thirteenth pass
+  read it for every transport). `tls-close-notify` holds it under kqueue, select and poll, each case red over
+  0db509e7's library or 7168fecb's where it was: the handshake's ends on both sides
+  (`AHandshakeThePeerEndsIsToldWhyNeverACleanEnd`, `AHandshakeTheClientEndsIsToldToTheSessionWhyNeverACleanEnd`), the
+  answers qb does not resume in the handshake, a read and a write
+  (`A...SuspendedForACallbackQbDoesNotResumeIsToldAnUnexpectedResult`), the connector's four cases
   (`AHandshakeThatFailsUnderTheConnectorHandsBackASocketNeverOpenThatSaysWhy` and three), the transport of one's own
   (`AnEndATransportOfOnesOwnCannotNameIsToldAProtocolErrorByName`,
   `AnEndWhoseMessageCannotBeBuiltIsToldWithItsCodeAlone`), the categories
@@ -579,11 +582,11 @@ policy.
   `AWriteOrAReadThatFailsWithNoSystemErrorIsToldAnErrorNeverACleanEnd`; `connector-async` the refusal and several
   addresses, by callback and by awaiter; and, green there as here, `APeersCloseNotifyThenItsFinIsTheOneCleanEnd`,
   `APeersResetIsToldItsSystemError`, `AStreamCutWithIgnoreUnexpectedEofSetIsTheCleanEndItAskedFor`,
-  `AServerSessionIsToldThePlainTextAndTheCutStreamOfItsClients`, `ALingeringSessionThatMeetsATlsFailureIsToldNoFailure`
-  (a FIN alone, or a refused record, met in a linger: the failure recorded, told nowhere), and one case for each other
-  arm of the record, each red under its mutant. Of the modules, read and not changed: qbm-http's HTTP/1.1 client
-  completes a close-delimited  response on reason 0 alone, and its sessions forward the reason alone; qbm-redis  takes
-  its cause from the reason.
+  `AServerSessionIsToldThePlainTextAndTheCutStreamOfItsClients`,
+  `ALingeringSessionThatMeetsATlsFailureIsToldNoFailure` (a FIN alone, or a refused record, met in a linger: the
+  failure recorded, told nowhere), and one case for each other arm of the record, each red under its mutant. Of the
+  modules, read and not changed: qbm-http's HTTP/1.1 client completes a close-delimited  response on reason 0 alone,
+  and its sessions forward the reason alone; qbm-redis  takes its cause from the reason.
 
 - **A datagram to an AF_UNIX destination whose queue is full is dropped at that refusal, and counted (Huly
   QB-1284).** Before, the send was retried until the destination read -- at a full core, ahead of every other datagram
@@ -1203,6 +1206,17 @@ policy.
 
 ### Fixed
 
+- **A connect to a name that resolves to no address tells a defined error (Huly QB-1284).** 3.3.0's async connector
+  told no value of its own there: its failure, deferred to the next turn of the loop, shut down a socket never
+  opened (no system call) and handed the completion an empty socket, which read whatever the thread's error slot
+  held after that turn (read at the tag: connector.h:542-545 and 231-235, `socket::shutdown()` in
+  sys__socket.cpp:1176-1178). 3.4 is the first to tell a value: the resolver's own error where it is a system code
+  -- on Windows its answer, WSAHOST_NOT_FOUND (11001) for a name it does not know, the empty name included; on POSIX
+  `EAI_SYSTEM`'s errno --, else EADDRNOTAVAIL (an `EAI_*` code cannot travel in errno); for a list of endpoints
+  given empty, EADDRNOTAVAIL. The typed completion and the awaiter's `error()` carry the resolver's answer itself
+  (see Added). Witnessed in `connector-async` (`AConnectToAnEmptyHostReachesNoAddress`) and `tls-close-notify`
+  (`ATypedCompletionIsToldWhatTheAwaiterTellsForEveryFailure`).
+
 - **A QUIC endpoint whose UDP socket the event loop could not watch fails its transport and says so, where it went deaf
   until each connection's idle timeout (Huly QB-1284).** The loop kills such a watcher -- epoll's watch limit or ENOMEM,
   kqueue's registration error, select or poll out of memory, a socket found closed -- with three bits, EV_ERROR, EV_READ
@@ -1345,11 +1359,12 @@ policy.
   `qb::io::socket::resolve()` and its siblings -- and through them `tcp::resolve_endpoints()`, the connects by name and
   the async connector -- answer EAI_NONAME for "" instead of handing it to `getaddrinfo()`, which on macOS answers it
   with loopback (measured: 127.0.0.1 and ::1), so a URI with an empty host would have reached this machine's own
-  listeners. A connect through such a URI fails, the async connector's with EADDRNOTAVAIL (no address to try); a listen
-  or a bind on it is refused as before (no address is made of an empty host); the QUIC endpoint refused an empty host
-  already. qbm-http's HTTP/2 client can now refuse a request whose URI names no host. Witnessed in `uri-parse` (the rows
-  that change, red over the code before; their twin, the rows that stay) and in `socket-error-paths` and
-  `connector-async` (an empty name resolves to nothing; a connect to `tcp://:<port>` reaches no listener on loopback).
+  listeners. A connect through such a URI fails, the async connector's told what any name that resolves to no address
+  is told (see Fixed): WSAHOST_NOT_FOUND on Windows, EADDRNOTAVAIL on POSIX; a listen or a bind on it is refused as
+  before (no address is made of an empty host); the QUIC endpoint refused an empty host already. qbm-http's HTTP/2
+  client can now refuse a request whose URI names no host. Witnessed in `uri-parse` (the rows that change, red over
+  the code before; their twin, the rows that stay) and in `socket-error-paths` and `connector-async` (an empty name
+  resolves to nothing; a connect to `tcp://:<port>` reaches no listener on loopback).
 - **What concerns one datagram no longer ends a UDP object, and a datagram is read whole or dropped, never truncated
   (Huly QB-1284).** A UDP object -- `udp::server`, `udp::client`, any component on `transport::udp` -- serves every peer
   through one socket, and several conditions that concern ONE datagram ended it (`event::disconnected`) or handed over a
