@@ -637,12 +637,12 @@ public:
 
     std::uint64_t
     open_stream(std::uint64_t connection_id, stream_direction direction) override {
-        if (_server_parent) {
-            if (auto *connection = server_connection(connection_id))
+        if (_server_parent) { // a connection it still knows (live, closing, draining) takes an open, inert when not up
+            const auto id = connection_id != 0 || _server_connections.size() != 1 ? connection_id : _server_connections.begin()->first;
+            if (auto *connection = server_connection(id)) // never one whose close it already listed, told or not
                 return connection->open_stream(0, direction);
-            if (_server_connections.size() == 1)
-                return _server_connections.begin()->second->open_stream(0, direction);
-            throw std::runtime_error("Cannot open a QUIC stream on an unknown connection");
+            // Any other id -- never given, gone, its close listed -- is refused: never served by another connection (Huly
+            throw std::runtime_error("Cannot open a QUIC stream on an unknown connection"); // QB-1284; 3.3.0 took the sole one)
         }
         if (!_conn)
             throw std::runtime_error("Cannot open a QUIC stream before a connection exists");
@@ -2256,6 +2256,15 @@ public:
     retry_secret_zeroed_for_test() const noexcept {
         return std::all_of(_retry_secret.begin(), _retry_secret.end(), [](std::uint8_t byte) { return byte == 0; });
     }
+    // The stream chunks a connection holds queued, {frames, bytes} -- a listener's child named by its id, whatever its
+    // state; no value when the listener holds no such child (Huly QB-1284).
+    [[nodiscard]] std::optional<std::pair<std::uint64_t, std::uint64_t>>
+    queued_stream_for_test(std::uint64_t connection_id) const noexcept {
+        if (!_server_parent)
+            return std::pair{_queued_stream_frames, _queued_stream_bytes};
+        const auto it = _server_connections.find(connection_id);
+        return it == _server_connections.end() ? std::nullopt : it->second->queued_stream_for_test(0);
+    }
 #endif
 };
 
@@ -2366,6 +2375,11 @@ answer_alpn_with_noack_for_server(bool on) {
 void
 fail_next_connection_writes(std::size_t count) {
     failing_connection_writes = count;
+}
+
+std::optional<std::pair<std::uint64_t, std::uint64_t>>
+queued_stream(backend &peer, std::uint64_t connection_id) {
+    return native(peer).queued_stream_for_test(connection_id);
 }
 } // namespace test
 #endif

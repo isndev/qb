@@ -506,6 +506,234 @@ TEST(QuicHandshakeNativeBackend, DirectBackendsRouteServerChildOperations) {
 }
 
 // =============================================================================
+// A CONNECTION THE LISTENER NO LONGER KNOWS (Huly QB-1284)
+// =============================================================================
+
+namespace quic_handshake_unknown_connection_test {
+
+using qb::io::quic::backend;
+
+/// Hands the server's packets to the client each is for, by the client's port. Hand-delivered, a packet keeps the two
+/// addresses as its sender wrote them (`deliver_quic_packets()`): the server's replies carry the client's port as `local`.
+void
+deliver_to_clients(backend &server, std::vector<std::pair<std::uint16_t, backend *>> const &clients) {
+    for (auto &packet : server.drain_packets())
+        for (auto const &[port, client] : clients)
+            if (packet.local.port() == port || packet.remote.port() == port) {
+                qb::io::quic::packet_view view{
+                    packet.remote, packet.local, std::span<const std::byte>{packet.payload.data(), packet.payload.size()}
+                };
+                client->on_udp_datagram(view);
+            }
+}
+
+/// A client backend started against `server_address` from 127.0.0.1:`port`.
+std::unique_ptr<backend>
+a_client(qb::io::endpoint const &server_address, std::uint16_t port, qb::io::quic::settings const &settings) {
+    auto                     client = qb::io::quic::make_native_backend();
+    qb::io::quic::tls_config tls;
+    tls.server_name = "localhost";
+    tls.verify_peer = false;
+    client->configure(settings);
+    client->start_client(qb::io::endpoint{"127.0.0.1", port}, server_address, {"h3"}, tls);
+    return client;
+}
+
+/// Drives `client` and `server` until the client is connected and the server told a new connection: its id, 0 if none.
+std::uint64_t
+handshake(backend &server, backend &client, std::uint16_t port, std::vector<std::pair<std::uint16_t, backend *>> const &clients) {
+    bool          connected = false;
+    std::uint64_t id        = 0;
+    const auto    deadline  = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    while ((!connected || id == 0) && std::chrono::steady_clock::now() < deadline) {
+        deliver_ready_quic_packets(client, server);
+        deliver_to_clients(server, clients);
+        for (auto const &event : client.drain_events())
+            if (event.type == qb::io::quic::backend_event::kind::connected)
+                connected = true;
+        for (auto const &event : server.drain_events())
+            if (event.type == qb::io::quic::backend_event::kind::connected)
+                id = event.connection_id;
+    }
+    static_cast<void>(port);
+    return connected ? id : 0;
+}
+
+/// Drives `client` and `server` until the client alone is connected: its last handshake flight is still queued, so the
+/// server has told no `connected` for it yet. Whether the client got there.
+bool
+client_connects(backend &server, backend &client, std::vector<std::pair<std::uint16_t, backend *>> const &clients) {
+    bool       connected = false;
+    const auto deadline  = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    while (!connected && std::chrono::steady_clock::now() < deadline) {
+        deliver_ready_quic_packets(client, server);
+        deliver_to_clients(server, clients);
+        for (auto const &event : client.drain_events())
+            connected = connected || event.type == qb::io::quic::backend_event::kind::connected;
+        for (auto const &event : server.drain_events())
+            if (event.type == qb::io::quic::backend_event::kind::connected)
+                return false; // the server is told first: the shape this helper makes did not hold
+    }
+    return connected;
+}
+
+/// The server's listener settings, and the client's.
+qb::io::quic::settings
+settings_with(std::uint64_t pending_frames) {
+    qb::io::quic::settings settings;
+    settings.max_streams_bidi          = 8;
+    settings.max_pending_stream_frames = pending_frames;
+    return settings;
+}
+
+} // namespace quic_handshake_unknown_connection_test
+
+/**
+ * @test An open for a connection the listener no longer knows is refused -- never opened on the peer left, whose credit
+ *       it spent (3.3.0 did: its fallback for id 0 served every unknown id).
+ * @brief Two peers, A and B. A closes: from the batch that lists its close -- told or not --, A is unknown: an open for it
+ *        throws, and after the drain that lets it go too; B's credit untouched. Id 0 names the sole peer left, B.
+ */
+TEST(QuicHandshakeNativeBackend, AnOpenForAConnectionTheListenerNoLongerKnowsIsRefusedNeverOpenedOnAnotherPeer) {
+    namespace t = quic_handshake_unknown_connection_test;
+    ASSERT_TRUE(require_ssl_files());
+    const qb::io::endpoint   server_address{"127.0.0.1", 4433};
+    qb::io::quic::tls_config tls;
+    tls.certificate_file = ssl_resource_path("cert.pem");
+    tls.private_key_file = ssl_resource_path("key.pem");
+    auto server          = qb::io::quic::make_native_backend();
+    server->configure(t::settings_with(4096));
+    server->start_server(server_address, {"h3"}, tls);
+    auto       a       = t::a_client(server_address, 54321, t::settings_with(4096));
+    auto       b       = t::a_client(server_address, 54322, t::settings_with(4096));
+    const auto clients = std::vector<std::pair<std::uint16_t, qb::io::quic::backend *>>{{54321, a.get()}, {54322, b.get()}};
+    const auto id_a    = t::handshake(*server, *a, 54321, clients);
+    ASSERT_NE(id_a, 0u) << "A never connected";
+    const auto id_b = t::handshake(*server, *b, 54322, clients);
+    ASSERT_NE(id_b, 0u) << "B never connected";
+    const auto bidi     = qb::io::quic::stream_direction::bidirectional;
+    const auto b_credit = server->local_streams_left(id_b, bidi);
+    ASSERT_TRUE(b_credit.has_value() && *b_credit > 0) << "B's credit is the case's witness";
+    EXPECT_THROW({ [[maybe_unused]] auto &&s = server->open_stream(0, bidi); }, std::runtime_error) << "id 0 with two peers";
+    EXPECT_THROW({ [[maybe_unused]] auto &&s = server->open_stream(id_b + 99, bidi); }, std::runtime_error) << "an id never given";
+
+    a->close(0, "A leaves");
+    qb::io::test::deliver_quic_packets(*a, *server);
+    bool told = false;
+    for (auto const &event : server->drain_events())
+        told = told || (event.type == qb::io::quic::backend_event::kind::connection_closed && event.connection_id == id_a);
+    ASSERT_TRUE(told) << "A's close was not told";
+    EXPECT_THROW({ [[maybe_unused]] auto &&s = server->open_stream(id_a, bidi); }, std::runtime_error) << "A's close listed";
+    EXPECT_EQ(server->local_streams_left(id_b, bidi), b_credit) << "an open for A spent B's credit";
+    static_cast<void>(server->drain_events()); // the drain that lets A go
+    EXPECT_THROW({ [[maybe_unused]] auto &&s = server->open_stream(id_a, bidi); }, std::runtime_error) << "an open for A, gone";
+    EXPECT_EQ(server->local_streams_left(id_b, bidi), b_credit) << "an open for A, gone, spent B's credit: opened on B";
+    EXPECT_NO_THROW({ [[maybe_unused]] auto &&s = server->open_stream(0, bidi); }) << "id 0: the sole peer left";
+    EXPECT_EQ(server->local_streams_left(id_b, bidi), std::optional<std::uint64_t>{*b_credit - 1}) << "id 0 opens on B";
+}
+
+/**
+ * @test A peer that closes in the batch that ends its handshake -- its `connected` and its close told together -- is
+ *       unknown to an open from that batch on, alone and beside another peer: the open throws in both shapes (one answer,
+ *       where the sole-connection fallback took it alone and refused it beside a peer), the other peer's credit untouched;
+ *       the credit readers answer 0 for it.
+ */
+TEST(QuicHandshakeNativeBackend, APeerThatClosesInItsHandshakesBatchIsUnknownToAnOpenAloneOrBesideAnother) {
+    namespace t = quic_handshake_unknown_connection_test;
+    ASSERT_TRUE(require_ssl_files());
+    const auto bidi = qb::io::quic::stream_direction::bidirectional;
+    for (const bool beside : {false, true}) {
+        SCOPED_TRACE(beside ? "beside another peer" : "alone");
+        const qb::io::endpoint   server_address{"127.0.0.1", 4433};
+        qb::io::quic::tls_config tls;
+        tls.certificate_file = ssl_resource_path("cert.pem");
+        tls.private_key_file = ssl_resource_path("key.pem");
+        auto server          = qb::io::quic::make_native_backend();
+        server->configure(t::settings_with(4096));
+        server->start_server(server_address, {"h3"}, tls);
+        auto          a       = t::a_client(server_address, 54321, t::settings_with(4096));
+        auto          b       = t::a_client(server_address, 54322, t::settings_with(4096));
+        const auto    clients = std::vector<std::pair<std::uint16_t, qb::io::quic::backend *>>{{54321, a.get()}, {54322, b.get()}};
+        std::uint64_t id_b    = 0;
+        if (beside) {
+            id_b = t::handshake(*server, *b, 54322, clients);
+            ASSERT_NE(id_b, 0u) << "B never connected";
+        }
+        const auto b_credit = beside ? server->local_streams_left(id_b, bidi) : std::nullopt;
+        ASSERT_TRUE(t::client_connects(*server, *a, clients)) << "A's handshake did not stop at the client's side first";
+        qb::io::test::deliver_quic_packets(*a, *server); // its last handshake flight, read; nothing of it drained yet
+        a->close(0, "A leaves at once");
+        qb::io::test::deliver_quic_packets(*a, *server); // its close, read: the server drains both in one batch
+        std::uint64_t id_a   = 0;
+        bool          closed = false;
+        for (auto const &event : server->drain_events()) {
+            if (event.type == qb::io::quic::backend_event::kind::connected)
+                id_a = event.connection_id;
+            if (event.type == qb::io::quic::backend_event::kind::connection_closed && event.connection_id == id_a && id_a != 0)
+                closed = true;
+        }
+        ASSERT_NE(id_a, 0u) << "the server told no connected for A";
+        ASSERT_TRUE(closed) << "A's close did not come in the batch of its connected: the case's shape did not hold";
+        EXPECT_EQ(server->local_streams_left(id_a, bidi), std::optional<std::uint64_t>{0}) << "the credit of a connection listed closed";
+        EXPECT_THROW({ [[maybe_unused]] auto &&s = server->open_stream(id_a, bidi); }, std::runtime_error);
+        if (beside) {
+            EXPECT_EQ(server->local_streams_left(id_b, bidi), b_credit) << "an open for A spent B's credit";
+        }
+    }
+}
+
+#ifdef QB_IO_QUIC_TEST_HOOKS // reads what a connection holds queued
+/**
+ * @test Stream data for a connection whose peer's close was read -- draining, its close not drained yet -- is taken and
+ *       inert: queued up to the bound (`max_pending_stream_frames`), written nowhere, never past the bound, and freed
+ *       with the connection when the listener lets it go (Huly QB-1284, the pilot's ruling: inert and bounded).
+ */
+TEST(QuicHandshakeNativeBackend, StreamDataForADrainingConnectionIsQueuedUpToItsBoundWrittenNowhereAndFreedWithIt) {
+    namespace t = quic_handshake_unknown_connection_test;
+    ASSERT_TRUE(require_ssl_files());
+    constexpr std::uint64_t  bound = 4;
+    const qb::io::endpoint   server_address{"127.0.0.1", 4433};
+    qb::io::quic::tls_config tls;
+    tls.certificate_file = ssl_resource_path("cert.pem");
+    tls.private_key_file = ssl_resource_path("key.pem");
+    auto server          = qb::io::quic::make_native_backend();
+    server->configure(t::settings_with(bound));
+    server->start_server(server_address, {"h3"}, tls);
+    auto       a       = t::a_client(server_address, 54321, t::settings_with(bound));
+    const auto clients = std::vector<std::pair<std::uint16_t, qb::io::quic::backend *>>{{54321, a.get()}};
+    const auto id      = t::handshake(*server, *a, 54321, clients);
+    ASSERT_NE(id, 0u) << "the peer never connected";
+    const auto stream = server->open_stream(id, qb::io::quic::stream_direction::bidirectional);
+
+    a->close(0, "the peer leaves");
+    qb::io::test::deliver_quic_packets(*a, *server); // read: the connection drains; its close is not drained yet
+    ASSERT_EQ(qb::io::quic::test::queued_stream(*server, id), (std::pair<std::uint64_t, std::uint64_t>{0, 0}));
+    EXPECT_NO_THROW({ [[maybe_unused]] auto &&s = server->open_stream(id, qb::io::quic::stream_direction::bidirectional); })
+        << "a connection the listener still knows, draining, takes an open";
+    const std::string chunk(100, 'x');
+    for (int i = 0; i < 10; ++i)
+        server->send_stream_data(id, stream, std::span<const std::byte>{reinterpret_cast<const std::byte *>(chunk.data()), chunk.size()},
+                                 false);
+    const auto queued = qb::io::quic::test::queued_stream(*server, id);
+    std::cout << "[  DRAIN   ] queued after 10 sends to a draining connection: "
+              << (queued ? std::to_string(queued->first) + " frames, " + std::to_string(queued->second) + " bytes" : "no connection") << '\n';
+    ASSERT_TRUE(queued.has_value());
+    EXPECT_LE(queued->first, bound) << "queued past its bound";
+    EXPECT_GT(queued->first, 0u) << "the case proves nothing: nothing was queued";
+    std::size_t to_the_peer = 0;
+    for (auto const &packet : server->drain_packets())
+        to_the_peer += packet.local.port() == 54321 || packet.remote.port() == 54321 ? 1 : 0;
+    EXPECT_EQ(to_the_peer, 0u) << "a draining connection wrote";
+    int closes = 0;
+    for (auto const &event : server->drain_events())
+        closes += event.type == qb::io::quic::backend_event::kind::connection_closed && event.connection_id == id ? 1 : 0;
+    EXPECT_EQ(closes, 1) << "its close told once";
+    static_cast<void>(server->drain_events()); // the drain that lets it go
+    EXPECT_FALSE(qb::io::quic::test::queued_stream(*server, id).has_value()) << "the connection, and what it queued, still held";
+}
+#endif // QB_IO_QUIC_TEST_HOOKS
+
+// =============================================================================
 // Address-validation Retry (RFC 9000 §8.1). With enable_stateless_retry on (the default), the
 // server answers a first, untokened Initial with a Retry and allocates NO connection state; the
 // client must re-send its Initial carrying the token (proving it can receive at its claimed source

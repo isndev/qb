@@ -87,6 +87,9 @@ std::pair<int, std::uint64_t> received_close(backend &peer);
 void answer_alpn_with_noack_for_server(bool on);
 // The next `count` writes of a native connection fail as ngtcp2's NGTCP2_ERR_NOMEM (Huly QB-1283, review 21, F2).
 void fail_next_connection_writes(std::size_t count);
+// The stream chunks `peer` holds queued as {frames, bytes} -- a listener: its child `connection_id`, whatever its state;
+// no value when it holds no such child (Huly QB-1284).
+std::optional<std::pair<std::uint64_t, std::uint64_t>> queued_stream(backend &peer, std::uint64_t connection_id);
 } // namespace qb::io::quic::test
 #endif
 
