@@ -399,6 +399,7 @@ struct expired_outcome {
     int  ended_in_run = 0;    ///< completions delivered before `run()` returned
     bool open         = true; ///< what it delivered last was an open socket
     int  readiness    = 0;    ///< what the connector read of the descriptor once the loop reported it ready
+    int  error        = -1;   ///< the thread's error in the completion (Huly QB-1284): the connect's own, ETIMEDOUT
 };
 
 // Build the connector in form `f` with `timeout` over a `Socket_` descriptor, start its attempt a microsecond later -- a
@@ -410,7 +411,8 @@ connect_already_past(form const f, qb::duration const timeout = 1ns) {
     auto const      done    = std::make_shared<expired_outcome>();
     auto const      running = std::make_shared<bool>(false);
     auto            on      = [done, running](Socket_ &&socket) {
-        done->open = socket.is_open();
+        done->error = qb::io::socket::get_last_errno(); // read first: the connect's own error
+        done->open  = socket.is_open();
         done->ended_in_run += *running ? 1 : 0;
         ++done->completions;
     };
@@ -466,6 +468,7 @@ TEST_F(ConnectorClock, ADeadlinePastWhenTheAttemptArmsItFailsFromTheLoopNotInsid
         EXPECT_EQ(r.ended_in_run, 0) << "the completion ran inside run(), inside the caller's connect()";
         EXPECT_EQ(r.completions, 1) << "the expired deadline did not end the connect exactly once";
         EXPECT_FALSE(r.open);
+        EXPECT_EQ(r.error, ETIMEDOUT) << "the expired deadline was not told as the connect's own error (review X-SEAMS-L, d4, letter d)";
     }
 }
 
