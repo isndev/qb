@@ -1354,6 +1354,8 @@ class Census:
         self.specializations: dict[str, list[Made]] = {}  # mode -> the specializations instantiated
         self.stubs: set[str] = set()  # the qualified names of the records the instantiation header declares
         self.explicit_specializations: set[tuple] = set()
+        self.canary_scopes: tuple[str, ...] = ()  # the canary's namespaces and global names: the script's own
+        self.intruders: set[str] = set()  # a record defined there by another header than the canary's
         self.closures: set[tuple[str, int, int]] = set()  # the closures of the tree's templated code (a limit)
         self.lines = 0
         self.dumps_removed = 0  # the AST dumps read and removed once read
@@ -1653,6 +1655,12 @@ def read_ast(lines, mode: str, census: Census) -> None:
         qual = _join(enc_qual, name)
         role, body, spec = "scope", None, None
         spell = _join(enc_spell, name)
+        if definition and census.canary_scopes and not inst and not implicit \
+                and any(qual == c or qual.startswith(c + "::") for c in census.canary_scopes):
+            here = where(loc, begin)  # placed as the census places a body: its name's place, or its range's
+            if not here or here[0] != CANARY_HEADER:
+                here = here or (loc and loc[0] and (os.path.basename(loc[0]), loc[1], loc[2]))
+                census.intruders.add("`%s` at %s" % (qual, "%s:%d" % here[:2] if here else "no place"))
         if definition:
             marks = set(after)
             target = after[after.index("instantiated_from") + 1] if "instantiated_from" in after[:-1] else None
@@ -1882,6 +1890,10 @@ def census_wrong(census: Census, excused: dict[tuple[str, int, str], str] | None
 CANARY_HEADER = "abi-layout-canary.h"
 CANARY_NS = "abi_layout_canary"
 CANARY_SHOWN = 6  # the misreadings a failure names, then their count
+# The C++ keywords the canary spells: never a macro name the canary undefines (the rest of what it spells is).
+CXX_KEYWORDS = frozenset(("template", "typename", "struct", "class", "union", "namespace", "inline", "constexpr",
+                          "virtual", "static", "return", "sizeof", "auto", "int", "unsigned", "long", "char", "bool",
+                          "void", "const", "using", "alignas", "define", "include", "once", "pragma", "undef"))
 CANARY_SPELLING = "spelled"  # the directory of the canary's other spelling, `<dir>/spelled/../abi-layout-canary.h`
 
 
@@ -2033,6 +2045,16 @@ class Canary:
         ]
         data, base, virtual, alignment = FACTS
         cls, partial, member_template, member_class, local_class = BODY_KINDS
+        # A tree's macro must not rewrite the canary (`#define member m_` made the compiler read another canary, and
+        # the run blamed the compiler): every identifier its declarations use is saved, undefined, and given back
+        # after it (`#pragma push_macro`, `#undef`, `#pragma pop_macro`), its own macros among them.
+        decl_at = self.lines.index("#include <cstddef>") + 1
+        used = sorted({w for line in self.lines[decl_at:] if not line.lstrip().startswith("//")
+                       for w in IDENTIFIER_RE.findall(re.sub(r"^#\s*define\s+", "", line).replace("##", " "))
+                       if w not in CXX_KEYWORDS and not w.startswith("pragma")})
+        self.lines[decl_at:decl_at] = ['#pragma push_macro("%s")' % w for w in used] + ["#undef %s" % w for w in used]
+        self.lines += ['#pragma pop_macro("%s")' % w for w in reversed(used)]
+        self.guarded = used
         # (its place, its qualified name) -> kind, spelling, facts, laid out (in every mode or in none): placed by the
         # line's text and the token the place points at -- its name, or where the name has no place of the tree's the
         # first token of the record's declaration, its class key
@@ -2091,6 +2113,7 @@ class Canary:
                           "%s::dynamic_elsewhere<%s::stub_elsewhere> (%s:%d)" % (out, out, CANARY_HEADER,
                                                                                 elsewhere_place[1])]
         self.out = out
+        self.scopes = (ns, out, "abi_layout_canary_global")
 
     def text(self) -> str:
         return "\n".join(self.lines) + "\n"
@@ -3124,6 +3147,15 @@ SELF_TEST_HEADERS.update({
     "planted/g_spell/a.h": '#pragma once\n#include "sub/../b.h"\n',
     "planted/g_spell/b.h": _width_tree("g_spell", "template <class T>\nstruct spelled {\n    W w;\n    T t;\n};\n"),
     "planted/g_spell/sub/keep.h": "#pragma once\n",
+    # a tree whose macros are words of the canary's, and one that declares a record in the canary's namespace (review
+    # A4-G DETAIL 7)
+    "planted/g_macros/t.h": ("#pragma once\n#include <cstddef>\nnamespace qb::g_macros {\ntemplate <class V>\n"
+                             "struct kept {\n    V v;\n};\ninline constexpr std::size_t laid = sizeof(kept<int>);\n}\n"
+                             "#define member m_\n#define held held_x\n#define aligned(n) __attribute__((aligned(n)))\n"
+                             "#define stub nope\n#define outer 0\n#define dynamic static\n"),
+    "planted/g_intrude/t.h": ("#pragma once\n#include <cstddef>\nnamespace qb::g_intrude {\ntemplate <class V>\n"
+                              "struct kept {\n    V v;\n};\ninline constexpr std::size_t laid = sizeof(kept<int>);\n}\n"
+                              "namespace qb::abi_layout_canary {\nstruct intruder {\n    int a;\n};\n}\n"),
     "planted/g_words/t.h": _width_tree("g_words", "".join(
         "template <class T>\nstruct %s {\n    W w;\n    T t;\n};\n" % w
         for w in ("implicit", "definition", "referenced", "imported", "invalid"))
@@ -3547,6 +3579,13 @@ def self_test(compiler: str, flags_file: str | None, jobs: int, shard: tuple[int
                           "--body-floor", "1"], 1,
              ("planted/g_spell/b.h:16: class template qb::g_spell::spelled holds a data member; no record is made "
               "from it",)),
+            ("a tree's macros named like the canary's words leave the canary read exactly (review A4-G DETAIL 7)", [
+                compiler, "--include-root", inc, "--tree", "planted/g_macros", "--floor", "1", "--body-floor", "1"], 0,
+             ("OK -- ", "canary: the census read its ")),
+            ("a record a tree defines in the canary's namespace is refused by its name", [
+                compiler, "--include-root", inc, "--tree", "planted/g_intrude", "--floor", "1", "--body-floor", "1"], 1,
+             ("the tree defines `qb::abi_layout_canary::intruder` at planted/g_intrude/t.h:11 in the canary's "
+              "namespace, the script's own",)),
             ("laid out by the instantiation header, every body passes, and the bodies are counted", [
                 compiler, "--include-root", inc, "--tree", "planted/b1", "--floor", "1", "--body-floor", "5",
                 "--instantiations", os.path.join(inc, "planted/b1_inst.h")], 0,
@@ -3913,6 +3952,7 @@ def check_one(compiler: str, flags: list[str], args: argparse.Namespace, namespa
             stub_headers = [canary_path] + ([args.instantiations] if args.instantiations else [])
             census = Census({**{_path_key(os.path.join(args.include_root, h)): h for h in headers},
                              _path_key(canary_path): CANARY_HEADER}, stub_headers)
+            census.canary_scopes = canary.scopes
         if args.instantiations:  # after the tree: the specializations that lay out the bodies of its templates
             alone = tu + last
             tu += '#include "%s"\n' % os.path.abspath(args.instantiations).replace(os.sep, "/")
@@ -3933,6 +3973,10 @@ def check_one(compiler: str, flags: list[str], args: argparse.Namespace, namespa
     if leaked:
         raise Failure("the script's own records reached the compare -- %s: instruments, never records of the TU"
                       % ", ".join(leaked[:SHOWN_RECORDS]))
+    if census is not None and census.intruders:
+        raise Failure("the tree defines %s in the canary's namespace, the script's own (%s): refused -- its records "
+                      "would leave the compare as the canary's" % (", ".join(sorted(census.intruders)[:SHOWN_RECORDS]),
+                                                                   ", ".join(canary.scopes)))
     if census is not None and canary is not None and not layout.census_crash:
         misread = canary.wrong(census)
         if misread:
