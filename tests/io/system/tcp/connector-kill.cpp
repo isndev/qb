@@ -15,6 +15,11 @@
  * descriptor is not writable -- to an address that does not answer: a full accept queue drops the SYN on Linux, a port
  * bound and never listened on drops it on macOS (where a full queue answers); the case says by name if neither does.
  *
+ * Platforms: compiled on Linux, macOS and Windows (registered `REQUIRES ssl network`; the POSIX headers under
+ * `#if !defined(_WIN32)`, qb/io/config.h giving socket_type, socklen_t, pollfd and poll -- WSAPoll -- on Windows). The
+ * kill's error is what `set_killed_error()` answers there: ENOMEM and EBADF, WSAENOBUFS and WSAENOTSOCK on Windows.
+ * Run on macOS (kqueue, poll, select) and CI's Linux rows (epoll); Windows (wepoll) is read from its gate.
+ *
  * @author qb - C++ Actor Framework
  * @copyright Copyright (c) 2011-2026 qb - isndev (cpp.actor)
  * Licensed under the Apache License, Version 2.0 (the "License");
