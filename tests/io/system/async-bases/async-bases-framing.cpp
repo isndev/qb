@@ -50,6 +50,7 @@
 #include <vector>
 
 #include "../../shared/log_writer_drain.h"
+#include "../../shared/loop_kill.h"
 #include "../../shared/loopback_fixture.h"
 
 namespace {
@@ -168,8 +169,7 @@ public:
     /// an error to it.
     void
     killed_by_the_loop() noexcept {
-        this->_async_event.stop();
-        this->_async_event.feed_event(EV_ERROR | EV_READ | EV_WRITE);
+        qb::io::test::plant_the_loops_kill(this->_async_event);
     }
 
     std::vector<std::string> messages;
@@ -477,8 +477,7 @@ public:
     /// an error to it.
     void
     killed_by_the_loop() noexcept {
-        this->_async_event.stop();
-        this->_async_event.feed_event(EV_ERROR | EV_READ | EV_WRITE);
+        qb::io::test::plant_the_loops_kill(this->_async_event);
     }
 
     std::vector<std::string> messages;

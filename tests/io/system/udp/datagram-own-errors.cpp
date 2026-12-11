@@ -136,6 +136,7 @@
 #include <qb/json.h>
 
 #include "../../shared/log_writer_drain.h"
+#include "../../shared/loop_kill.h"
 
 // ONE source, THREE binaries (Huly QB-1284, round 15; review 13, d5). The cases of this file wait on purpose -- a
 // loop pumped for 150 ms to see that nothing is asked, a read of nothing for 200 ms --, and one binary ran them all: 57
@@ -481,8 +482,7 @@ public:
     /// with a readability and a writability (review X-SEAMS-C, d1).
     void
     killed_as_fd_kill_does() noexcept {
-        this->_async_event.stop();
-        this->_async_event.feed_event(EV_ERROR | EV_READ | EV_WRITE);
+        qb::io::test::plant_the_loops_kill(this->_async_event);
     }
     void
     on(Protocol::message &&msg) {
@@ -517,8 +517,7 @@ public:
     /// What libev's fd_kill() does to the watcher of a descriptor its backend refused (`Client::killed_as_fd_kill_does()`).
     void
     killed_as_fd_kill_does() noexcept {
-        this->_async_event.stop();
-        this->_async_event.feed_event(EV_ERROR | EV_READ | EV_WRITE);
+        qb::io::test::plant_the_loops_kill(this->_async_event);
     }
 
     void
@@ -561,8 +560,7 @@ public:
     /// What libev's fd_kill() does to the watcher of a descriptor its backend refused (`Client::killed_as_fd_kill_does()`).
     void
     killed_as_fd_kill_does() noexcept {
-        this->_async_event.stop();
-        this->_async_event.feed_event(EV_ERROR | EV_READ | EV_WRITE);
+        qb::io::test::plant_the_loops_kill(this->_async_event);
     }
     /// Feeds the watcher a writability, as the loop does when the system reports one.
     void
@@ -8327,8 +8325,7 @@ public:
     /// What libev's fd_kill() does to the watcher of a descriptor its backend refused (kqueue refuses /dev/null).
     void
     killed_as_fd_kill_does() noexcept {
-        this->_async_event.stop();
-        this->_async_event.feed_event(EV_ERROR | EV_READ | EV_WRITE);
+        qb::io::test::plant_the_loops_kill(this->_async_event);
     }
     void
     on(Protocol::message &&msg) {
@@ -8377,8 +8374,7 @@ public:
     void
     on(Protocol::message &&) {
         ++received;
-        this->_async_event.stop();
-        this->_async_event.feed_event(EV_ERROR | EV_READ | EV_WRITE);
+        qb::io::test::plant_the_loops_kill(this->_async_event);
         for (int i = 0; i < 4 && this->_async_event.is_pending(); ++i)
             (void) qb::io::async::run(EVRUN_NOWAIT); // the error is dispatched here, and refused
         refused_under_pass = !this->_async_event.is_pending();
@@ -8439,8 +8435,7 @@ public:
     void
     on(Protocol::message &&) {
         ++received;
-        this->_async_event.stop();
-        this->_async_event.feed_event(EV_ERROR | EV_READ | EV_WRITE);
+        qb::io::test::plant_the_loops_kill(this->_async_event);
         for (int i = 0; i < 4 && this->_async_event.is_pending(); ++i)
             (void) qb::io::async::run(EVRUN_NOWAIT);
         refused_under_pass = !this->_async_event.is_pending();
@@ -8956,8 +8951,7 @@ public:
     /// What libev's fd_kill() does to the watcher of a descriptor its backend refused.
     void
     killed_as_fd_kill_does() noexcept {
-        this->_async_event.stop();
-        this->_async_event.feed_event(EV_ERROR | EV_READ | EV_WRITE);
+        qb::io::test::plant_the_loops_kill(this->_async_event);
     }
 };
 
@@ -9165,8 +9159,7 @@ public:
     /// What libev's fd_kill() does to the watcher of a descriptor its backend refused.
     void
     killed_as_fd_kill_does() noexcept {
-        this->_async_event.stop();
-        this->_async_event.feed_event(EV_ERROR | EV_READ | EV_WRITE);
+        qb::io::test::plant_the_loops_kill(this->_async_event);
     }
 };
 
