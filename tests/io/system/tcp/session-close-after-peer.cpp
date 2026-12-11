@@ -55,6 +55,7 @@
 
 #include "../../shared/close_after_peer_support.h"
 #include "../../shared/coroutine_test_support.h"
+#include "../../shared/loop_kill.h"
 
 using namespace std::chrono_literals;
 
@@ -137,8 +138,7 @@ public:
     /// What libev's fd_kill() does to the watcher of a descriptor its backend refused.
     void
     killed_as_fd_kill_does() noexcept {
-        this->_async_event.stop();
-        this->_async_event.feed_event(EV_ERROR | EV_READ | EV_WRITE);
+        qb::io::test::plant_the_loops_kill(this->_async_event);
     }
 };
 
