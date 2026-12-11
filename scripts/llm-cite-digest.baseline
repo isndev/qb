@@ -161,7 +161,7 @@ llm/qb.llm.api.md	src/qb/io/async/quic/io_handler.h:669-851	475cacd78085	/**
 llm/qb.llm.api.md	src/qb/io/async/quic/io_handler.h:682-801	a9d76bd5e0bb	template <typename Endpoint>
 llm/qb.llm.api.md	src/qb/io/async/quic/io_handler.h:691-716	bc76afa3c289	/**
 llm/qb.llm.api.md	src/qb/io/async/quic/io_handler.h:70-77	4a6f8c8c7fcf	/// How the stream of a session that ended ended (Huly QB-1283, revie...
-llm/qb.llm.api.md	src/qb/io/async/quic/io_handler.h:803-851	48ae4d33b023	template <typename Endpoint>
+llm/qb.llm.api.md	src/qb/io/async/quic/io_handler.h:806-854	48ae4d33b023	template <typename Endpoint>
 llm/qb.llm.api.md	src/qb/io/async/quic/server.h:149-158	522b21c0394e	void
 llm/qb.llm.api.md	src/qb/io/async/tcp/client.h:153-167	85d04f79627d	[[nodiscard]] inline std::string
 llm/qb.llm.api.md	src/qb/io/async/tcp/connector.h:537-568	97ec305f77d3	run() try {
@@ -199,6 +199,7 @@ llm/qb.llm.api.md	tracking.cpp:330-412	8adad8be0d3f	std::vector<parked_coroutine
 llm/qb.llm.api.md	tracking.h:208-208	11314daa4143	track_suspension(std::coroutine_handle<> h, char const *kind) noexcept {
 llm/qb.llm.api.md	uri.cpp:1140-1179	7001d24b2fe3	if (port_begin && port_begin < port_end) {
 llm/qb.llm.api.md	uri.h:632-632	ad1019a20273	has_query() const noexcept {
+llm/qb.llm.api.md	src/qb/io/async/listener.cpp:130-155	a049f2507568	// The named stop of a QUIC endpoint destroyed from inside one of its...
 llm/qb.llm.md	Actor.cpp:669-674	df9e20a73808	Actor::Actor() noexcept
 llm/qb.llm.md	Actor.cpp:669-684	6e87f36f759e	Actor::Actor() noexcept
 llm/qb.llm.md	Actor.cpp:852-869	846f083df48d	Actor::reply(Event &event) const noexcept {

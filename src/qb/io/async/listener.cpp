@@ -143,4 +143,32 @@ log_pipeline_failure() noexcept {
 }
 } // namespace detail
 
+// The named stop of a QUIC endpoint destroyed from inside one of its own frames (Huly QB-1284): every frame of the
+// endpoint reads it after the handler under it returns -- the drain's batch, its guard, the call's scope --, so the
+// destruction freed what they read next, silently or by luck. The line first, on stderr, written and flushed before
+// anything else: it is the one a caller is sure to see. The log line after it, where logging is built, is queued to the
+// logger, whose exit drain an abort skips. Nothing of the endpoint is read: `frames` was read by its destructor.
+// `std::terminate()` is called, not reached by an exception: a noexcept frame on the stack -- the handler's own, a
+// destructor's -- changes nothing.
+namespace quic::detail {
+[[noreturn]] void
+refuse_endpoint_destroyed_under_its_frames(std::uint32_t const frames) noexcept {
+    char line[400];
+    std::snprintf(line, sizeof line,
+                  "qb: a QUIC endpoint was destroyed from inside one of its own handlers or calls (%u of its frames "
+                  "still on the stack, each of which reads it once the handler returns). Destroy it after the handler "
+                  "has returned: hand it to qb::io::async::defer(), or keep a std::shared_ptr to it across the dispatch",
+                  static_cast<unsigned>(frames));
+    std::fputs(line, stderr);
+    std::fputs("\n", stderr);
+    std::fflush(stderr);
+    try {
+        QB_LOG_CRIT(line);
+    } catch (...) {
+        // the log line could not be queued: the stderr line is written
+    }
+    std::terminate();
+}
+} // namespace quic::detail
+
 } // namespace qb::io::async

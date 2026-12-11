@@ -1791,6 +1791,19 @@ policy.
 
 ### Fixed
 
+- **A QUIC endpoint destroyed from inside one of its own handlers stops the process with a line that says so, where it
+  was a use-after-free (Huly QB-1284).** In 3.3.0 as since, the endpoint's frames -- the drain's batch loop and its
+  guard, a call's scope, a failed transport's close, the closes a start kept, the hooks after a drain, the facades'
+  registry -- read the endpoint once a handler returned: an `on(connection_closed)` that destroyed its endpoint was a
+  heap use-after-free, a crash or nothing seen by luck. The destructor now refuses while any of them is on the stack:
+  one line on stderr -- written first, then logged at the critical level where logging is built --, then
+  `std::terminate()`, in every build. The paths that ran the program's code under no frame now count one: the hook
+  `set_backend()` tells, a session the registry lets go (`clearSessions()`, `unregisterSession()`), a session's own
+  `dispose()`. Destroy the endpoint after the handler returns: hand it to `qb::io::async::defer()`, or hold it by a
+  `std::shared_ptr` one holder keeps across the dispatch, as qbm-http's HTTP/3 client does. Witnessed in
+  `qb-io-test-unit-quic-adapter`: a destruction under each kind of frame, red before -- a use-after-free under ASan, a
+  crash or a silent pass in Release --, and the two idioms, clean.
+
 - **A connect whose descriptor the event loop could not watch -- epoll's watch limit or ENOMEM, kqueue's registration
   error, select or poll out of memory -- is a failed attempt, never a connection, and a TLS handshake it meets ends at
   once (Huly QB-1284).** The loop kills such a watcher with three bits -- EV_ERROR, EV_READ and EV_WRITE -- and stops
