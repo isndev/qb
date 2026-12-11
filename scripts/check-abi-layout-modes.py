@@ -3909,7 +3909,7 @@ def main(argv: list[str]) -> int:
         flags = (read_flags_file(args.flags_file) if args.flags_file else []) + list(args.flags)
         per_arch = split_architectures(flags)
         say("%s: %s, %d flag(s), %d compiler(s) at once%s" % (
-            PROG, args.compiler, len(flags), args.jobs,
+            PROG, compiler_version(args.compiler), len(flags), args.jobs,
             (", %d architectures: one run each" % len(per_arch)) if len(per_arch) > 1 else ""))
         rc = 0
         for arch_flags in per_arch:
