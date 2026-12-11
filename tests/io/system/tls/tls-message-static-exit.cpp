@@ -35,11 +35,14 @@
  * @ingroup Tests
  */
 
+#include <cctype>
 #include <cstdio>
 #include <cstdlib>
 #include <ostream>
 #include <string>
 #include <system_error>
+#include <utility>
+#include <vector>
 
 #include <gtest/gtest.h>
 #include <openssl/crypto.h>
@@ -90,13 +93,38 @@ teardown_first() {
     return g_child_said.find("torn down before this read: no") != std::string::npos ? 0 : -1;
 }
 
+/// A piece of the child's text; one marked `numbered` is followed by digits and a quote.
+struct piece {
+    std::string text;
+    bool        numbered = false;
+};
+
+/// Whether the child's kept text holds each piece in this order. Read by ordered pieces, never a regular expression: on
+/// Windows GoogleTest's are its "simple" ones, with no group, alternation or bracket, where `(.|\n)*` and `[0-9]+` are
+/// syntax errors.
 bool
-said(char const *pattern) {
-    return ::testing::Matcher<const std::string &>(::testing::ContainsRegex(pattern)).Matches(g_child_said);
+said(std::vector<piece> const &pieces) {
+    std::size_t at = 0;
+    for (auto const &p : pieces) {
+        at = g_child_said.find(p.text, at);
+        if (at == std::string::npos)
+            return false;
+        at += p.text.size();
+        if (!p.numbered)
+            continue;
+        const std::size_t digits = at;
+        while (at < g_child_said.size() && std::isdigit(static_cast<unsigned char>(g_child_said[at])))
+            ++at;
+        if (at == digits || at == g_child_said.size() || g_child_said[at] != '"')
+            return false;
+    }
+    return true;
 }
 
-constexpr char const *qbs_text = "qb.ssl \"qb.ssl error 167772294\"(.|\n)*tls_failure_message \"qb.ssl error [0-9]+\"(.|\n)*read, no crash";
-constexpr char const *openssls_reason = "qb.ssl \"certificate verify failed\"(.|\n)*read, no crash";
+/// qb's text with the code, then a socket's record in qb's text, then the reader's end.
+const std::vector<piece> qbs_text = {{"qb.ssl \"qb.ssl error 167772294\""}, {"tls_failure_message \"qb.ssl error ", true}, {"read, no crash"}};
+/// OpenSSL's own reason, then the reader's end.
+const std::vector<piece> openssls_reason = {{"qb.ssl \"certificate verify failed\""}, {"read, no crash"}};
 /// A socket that recorded a failure OpenSSL gave a reason for: never destroyed, read by the late static.
 qb::io::tcp::ssl::socket *g_recorded = nullptr;
 
@@ -150,7 +178,7 @@ TEST(TlsMessageStaticExit, AStaticDestroyedAfterOpenSslsTeardownReadsTheMessages
             std::exit(0);
         },
         ::testing::ExitedWithCode(0), t::keep_what_the_child_said());
-    ASSERT_TRUE(t::said("\\[late\\] read, no crash")) << "the late reader never finished:\n" << t::g_child_said;
+    ASSERT_TRUE(t::said({{"[late] read, no crash"}})) << "the late reader never finished:\n" << t::g_child_said;
     const int first = t::teardown_first();
     ASSERT_NE(first, -1) << "the child said nothing of OpenSSL's teardown:\n" << t::g_child_said;
     if (first == 1) {
@@ -176,7 +204,7 @@ TEST(TlsMessageStaticExit, AMessageAskedAfterAnExplicitOpenSslCleanupIsReadWitho
             std::_Exit(0);
         },
         ::testing::ExitedWithCode(0), t::keep_what_the_child_said());
-    ASSERT_TRUE(t::said("read, no crash")) << "the reader never finished:\n" << t::g_child_said;
+    ASSERT_TRUE(t::said({{"read, no crash"}})) << "the reader never finished:\n" << t::g_child_said;
     const int first = t::teardown_first();
     ASSERT_NE(first, -1) << "the child said nothing of OpenSSL's teardown:\n" << t::g_child_said;
     EXPECT_TRUE(t::said(first == 1 ? t::qbs_text : t::openssls_reason)) << t::g_child_said;
