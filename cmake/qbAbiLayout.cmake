@@ -128,12 +128,29 @@ if(CMAKE_SCRIPT_MODE_FILE AND DEFINED QB_DEBUG_MACRO_UNITS)
     # every /Fd<...>, in either spelling (`-Zi`), exact tokens -- /Zs, /Zc:..., /Zp<n>, /Zl, /Zo, /Fo, /FI, /FA and
     # the rest are kept. They define no macro, a syntax check has no object to describe, and /Zi with no /Fd opens
     # the default program database, vc140.pdb, in the working directory: two checks at once on one database fail
-    # (C1041, Windows' Debug presets), and a check must never write into a build's products.
+    # (C1041, Windows' Debug presets), and a check must never write into a build's products. A token that is the
+    # ARGUMENT of the option before it is no option, whatever it begins with (`-imsvc /Fdata/sdk/include`, clang-cl on
+    # a POSIX host): the options that take their argument separate are cl's (Microsoft's documentation: /D /U /I /FI
+    # /AI /external:I /Tc /Tp /link) and clang-cl's (`clang-cl /?` of LLVM 22: those, /imsvc /o /diasdkdir
+    # /vctoolsdir /vctoolsversion /winsdkdir /winsdkversion /winsysroot in either spelling, and -Xclang -Xclangas
+    # -Xcuda-ptxas -Xflang -Xlinker -mllvm -darwin-target-variant -meabi -mthread-model -resource-dir -vfsoverlay -x
+    # -G).
+    string(CONCAT _qb_dm_separate
+                  "^[-/](D|U|I|FI|AI|external:I|Tc|Tp|link|imsvc|o|diasdkdir|vctoolsdir|vctoolsversion|winsdkdir|"
+                  "winsdkversion|winsysroot)$|^-(Xclang|Xclangas|Xcuda-ptxas|Xflang|Xlinker|mllvm|"
+                  "darwin-target-variant|meabi|mthread-model|resource-dir|vfsoverlay|x|G)$")
     function(_qb_dm_no_debug_information _flags _out)
         set(_kept "")
+        set(_argument FALSE)
         foreach(_arg IN LISTS _flags)
-            if(NOT _arg MATCHES "^[-/](Zi|ZI|Z7|FS|Fd.*)$")
+            if(_argument) # the argument of the option before it
                 list(APPEND _kept "${_arg}")
+                set(_argument FALSE)
+            elseif(NOT _arg MATCHES "^[-/](Zi|ZI|Z7|FS|Fd.*)$")
+                list(APPEND _kept "${_arg}")
+                if(_arg MATCHES "${_qb_dm_separate}")
+                    set(_argument TRUE)
+                endif()
             endif()
         endforeach()
         set(${_out} "${_kept}" PARENT_SCOPE)
@@ -167,16 +184,25 @@ if(CMAKE_SCRIPT_MODE_FILE AND DEFINED QB_DEBUG_MACRO_UNITS)
     # lock this check takes at once -- is removed first; one whose lock a live check holds (two entries run at once) is
     # never touched. Why that never removes a live check's directory: a check takes its lock before it makes its
     # directory and keeps it to its end, so a live directory's lock is never free; the system frees a dead check's
-    # lock, so what a killed check left is always swept.
+    # lock, so what a killed check left is always swept. The START is one check at a time (start.lock, waited for):
+    # between a lock file's creation and its lock another check's sweep would see it free -- two checks starting at
+    # once under one directory, one of them refused (review A4-G DETAIL 5: 1 of 1200). The directory's path is made
+    # literal for the glob: `[`, `*` and `?` in it are glob characters (a build under `build[x64]` swept nothing).
     string(RANDOM LENGTH 12 _qb_dm_random)
     set(_dm_cwd "${QB_DEBUG_MACRO_DIR}/cwd-${_qb_dm_random}")
     file(MAKE_DIRECTORY "${QB_DEBUG_MACRO_DIR}")
+    file(LOCK "${QB_DEBUG_MACRO_DIR}/start.lock" GUARD PROCESS TIMEOUT 300 RESULT_VARIABLE _dm_started)
+    if(NOT _dm_started EQUAL 0)
+        _qb_dm_fail("debug-macro build: the check cannot take its start lock ${QB_DEBUG_MACRO_DIR}/start.lock: "
+                    "${_dm_started}")
+    endif()
     file(LOCK "${_dm_cwd}.lock" GUARD PROCESS TIMEOUT 0 RESULT_VARIABLE _dm_locked)
     if(NOT _dm_locked EQUAL 0)
         _qb_dm_fail("debug-macro build: the check cannot lock its working directory ${_dm_cwd}: ${_dm_locked}")
     endif()
     set(_qb_dm_cwd "${_dm_cwd}")
-    file(GLOB _dm_left LIST_DIRECTORIES true "${QB_DEBUG_MACRO_DIR}/cwd-*")
+    string(REGEX REPLACE "([][*?])" "[\\1]" _dm_literal "${QB_DEBUG_MACRO_DIR}")
+    file(GLOB _dm_left LIST_DIRECTORIES true "${_dm_literal}/cwd-*")
     foreach(_dm_one IN LISTS _dm_left)
         string(REGEX REPLACE "\\.lock$" "" _dm_one "${_dm_one}")
         if(_dm_one STREQUAL _qb_dm_cwd OR NOT EXISTS "${_dm_one}.lock" AND NOT IS_DIRECTORY "${_dm_one}")
@@ -190,6 +216,7 @@ if(CMAKE_SCRIPT_MODE_FILE AND DEFINED QB_DEBUG_MACRO_UNITS)
         endif()
     endforeach()
     file(MAKE_DIRECTORY "${_qb_dm_cwd}")
+    file(LOCK "${QB_DEBUG_MACRO_DIR}/start.lock" RELEASE)
     foreach(_dm_unit IN LISTS _dm_units)
         string(REPLACE "|" ";" _dm_unit "${_dm_unit}")
         list(GET _dm_unit 0 _dm_lang)
