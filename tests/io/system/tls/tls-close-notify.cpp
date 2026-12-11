@@ -832,6 +832,19 @@ reset_connection(qb::io::tcp::socket &peer) {
     peer.close(QB_SD_NONE);
 }
 
+/// Whether `error` is what this system's send tells for a connection its peer reset: ECONNRESET (Linux) or EPIPE (macOS
+/// answers the send side gone); on Windows WSAECONNRESET alone. WSAECONNABORTED (10053) is not accepted: Winsock names
+/// by it a connection THIS host's stack aborted (a time-out, a protocol error) -- another cause, or the same reset told
+/// otherwise by that stack; were it seen, the case fails and its run is read, never the accepted set widened to it.
+bool
+is_the_peers_reset(int error) {
+#if defined(_WIN32)
+    return error == WSAECONNRESET;
+#else
+    return error == ECONNRESET || error == EPIPE;
+#endif
+}
+
 /// What the write callback below counts: every write a socket BIO it watches attempts, taken or refused.
 std::size_t g_write_attempts = 0;
 
@@ -6193,8 +6206,9 @@ TEST_F(TlsCloseNotify, AWriteAfterThePeersCloseNotifyIsTakenAndRecordsNothing) {
 // one asks OpenSSL itself (a raw SSL_write()) and asserts its answer by what tells the record layers apart: one that
 // queues the system error of a failed write -- 3.5.9 and 4.1.0 here -- answers SSL_ERROR_SYSCALL (5); one that queues
 // none -- 3.0.13, CI's Linux rows -- answers SSL_ERROR_ZERO_RETURN (6), SSL_get_error()'s last test once the peer's
-// close_notify was read: write()'s ZERO_RETURN label. Part two asserts what write() tells, whichever answer: -1, the
-// socket's own error (ECONNRESET or EPIPE, the system's word for the reset), nothing recorded -- one outcome.
+// close_notify was read: write()'s ZERO_RETURN label. The socket's error is the code the record layer queued, else the
+// thread's (errno; WSAGetLastError() on Windows, which OpenSSL's socket BIO reports through). Part two asserts what
+// write() tells, whichever answer: -1, the socket's own error for the reset (is_the_peers_reset()), nothing recorded.
 TEST_F(TlsCloseNotify, AWriteTheSocketRefusesAfterThePeersCloseNotifyIsToldTheSocketsError) {
     const std::string chunk(1024, 'w');
     for (const bool raw : {true, false}) {
@@ -6221,9 +6235,12 @@ TEST_F(TlsCloseNotify, AWriteTheSocketRefusesAfterThePeersCloseNotifyIsToldTheSo
                 ERR_clear_error();
                 wrote = SSL_write(client.ssl_handle(), chunk.data(), static_cast<int>(chunk.size()));
                 if (wrote <= 0) {
-                    error         = errno;
-                    answer        = SSL_get_error(client.ssl_handle(), wrote);
-                    system_queued = ERR_peek_error() != 0 && ERR_GET_LIB(ERR_peek_error()) == ERR_LIB_SYS;
+                    const int thread_error = qb::io::socket::get_last_errno(); // errno; WSAGetLastError() on Windows
+                    answer                 = SSL_get_error(client.ssl_handle(), wrote);
+                    const auto queued      = ERR_peek_error();
+                    system_queued          = queued != 0 && ERR_GET_LIB(queued) == ERR_LIB_SYS;
+                    // The socket's error: the system code the record layer queued, else the thread's right after the write.
+                    error = system_queued ? ERR_GET_REASON(queued) : thread_error;
                     break;
                 }
             } else {
@@ -6244,10 +6261,10 @@ TEST_F(TlsCloseNotify, AWriteTheSocketRefusesAfterThePeersCloseNotifyIsToldTheSo
             EXPECT_EQ(wrote, -1);
             EXPECT_EQ(answer, system_queued ? SSL_ERROR_SYSCALL : SSL_ERROR_ZERO_RETURN)
                 << (system_queued ? "the record layer queued the socket's error" : "nothing queued, the peer's close_notify read");
-            EXPECT_TRUE(error == EPIPE || error == ECONNRESET) << "not the socket's error: " << spelled(error);
+            EXPECT_TRUE(is_the_peers_reset(error)) << "not the socket's error for the reset: " << spelled(error);
         } else {
             EXPECT_EQ(wrote, -1);
-            EXPECT_TRUE(error == EPIPE || error == ECONNRESET) << "not the socket's error: " << spelled(error);
+            EXPECT_TRUE(is_the_peers_reset(error)) << "not the socket's error for the reset: " << spelled(error);
             EXPECT_FALSE(client.tls_failure()) << "a write refused after the peer's end recorded a failure: " << recorded(client);
         }
         client.close();
