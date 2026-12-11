@@ -1,0 +1,428 @@
+/**
+ * @file qb/tests/io/system/tcp/connector-kill.cpp
+ * @brief The event loop's kill of the connector's watcher, at every moment of a connect (Huly QB-1284).
+ *
+ * The loop kills a watcher whose descriptor its backend cannot watch -- epoll's watch limit or ENOMEM, kqueue's
+ * registration error, select or poll out of memory -- with three bits, EV_ERROR, EV_READ and EV_WRITE, its watcher
+ * stopped (`fd_kill()`). 3.3.0's connector tested a kill as "EV_ERROR alone", never true: a kill was read as readiness,
+ * SO_ERROR of a connect still under way read 0, and the connect was delivered connected; past the TCP connect, the
+ * handshake waited on a watcher nobody would start again -- with no deadline, for ever. The kill is planted on the
+ * connector's own watcher through the tests' door the header declares (`detail::connector_test_access`), both steps
+ * of the loop's act (`qb::io::test::plant_the_loops_kill()`); a build without the loop's assertions also kills a
+ * descriptor closed behind the loop for real, the loop's own `fd_kill()`.
+ *
+ * Every case forces its precondition: the connect IS under way when the kill lands -- SO_ERROR reads 0 and the
+ * descriptor is not writable -- to an address that does not answer: a full accept queue drops the SYN on Linux, a port
+ * bound and never listened on drops it on macOS (where a full queue answers); the case says by name if neither does.
+ *
+ * @author qb - C++ Actor Framework
+ * @copyright Copyright (c) 2011-2026 qb - isndev (cpp.actor)
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *         http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ * @ingroup Tests
+ */
+
+#include <chrono>
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <system_error>
+#include <vector>
+
+#include <poll.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+#include <gtest/gtest.h>
+#include <qb/io/async.h>
+#include <qb/io/async/tcp/connector.h>
+#include <qb/io/tcp/listener.h>
+#include <qb/io/tcp/socket.h>
+#include <qb/io/tcp/ssl/socket.h>
+
+#include "../../shared/coroutine_test_support.h"
+#include "../../shared/loop_kill.h"
+
+using namespace std::chrono_literals;
+
+namespace qb::io::async::tcp::detail {
+/// The tests' door the connector befriends: its watcher while one is registered, its descriptor, its phase.
+template <typename Connector>
+struct connector_test_access {
+    static qb::io::async::event::io *
+    watcher(Connector &c) noexcept {
+        return c.io_iface_ ? c.io_watcher_ : nullptr;
+    }
+    static int
+    descriptor(Connector &c) noexcept {
+        return static_cast<int>(c.socket_.native_handle());
+    }
+    static bool
+    tcp_up(Connector &c) noexcept {
+        return c.tcp_up_;
+    }
+};
+} // namespace qb::io::async::tcp::detail
+
+namespace connector_kill_test {
+
+using qb::io::endpoint;
+
+endpoint
+loopback(std::uint16_t port) {
+    return endpoint().as_in("127.0.0.1", port);
+}
+
+/// An address that does not answer, so a connect to it stays under way: a full accept queue (Linux drops the SYN), else
+/// a port bound and never listened on (macOS drops it there). Port 0: this system answers both.
+struct Silent {
+    qb::io::tcp::listener queue;
+    qb::io::tcp::socket   filler, bound;
+    std::uint16_t         port = 0;
+
+    Silent() {
+        if (queue.listen_v4(0, "127.0.0.1") == 0 && ::listen(queue.native_handle(), 0) == 0
+            && filler.connect(loopback(queue.local_endpoint().port())) == 0 && answers_not(queue.local_endpoint().port())) {
+            port = queue.local_endpoint().port();
+            return;
+        }
+        if (bound.init(AF_INET) == 0 && bound.bind(loopback(0)) == 0 && answers_not(bound.local_endpoint().port()))
+            port = bound.local_endpoint().port();
+    }
+
+    static bool
+    answers_not(std::uint16_t p) {
+        qb::io::tcp::socket probe;
+        const int           r = probe.connect(loopback(p), 300ms);
+        probe.disconnect();
+        return r != 0;
+    }
+};
+
+/// What the completion was handed, and how often.
+struct Outcome {
+    int             calls = 0;
+    bool            open  = true;
+    std::error_code code;
+    std::uint16_t   peer_port = 0; ///< the port a connected socket reached
+};
+
+template <typename Socket>
+auto
+completion(std::shared_ptr<Outcome> const &o) {
+    return [o](Socket &&s, std::error_code const &code) {
+        ++o->calls;
+        o->open = s.is_open();
+        o->code = code;
+        if (s.is_open())
+            o->peer_port = s.peer_endpoint().port();
+        if (s.is_open())
+            s.close();
+    };
+}
+
+template <typename Socket, typename Negotiator = qb::io::async::tcp::no_negotiation>
+using connector_of = qb::io::async::tcp::connector<Socket, decltype(completion<Socket>(nullptr)), Negotiator>;
+
+template <typename C>
+using door = qb::io::async::tcp::detail::connector_test_access<C>;
+
+/// The connect under way: SO_ERROR reads 0 and its descriptor is not writable.
+::testing::AssertionResult
+under_way(int fd) {
+    int       error = -1;
+    socklen_t len   = sizeof error;
+    if (::getsockopt(fd, SOL_SOCKET, SO_ERROR, &error, &len) != 0)
+        return ::testing::AssertionFailure() << "SO_ERROR unreadable";
+    pollfd    p{fd, POLLOUT, 0};
+    const int ready = ::poll(&p, 1, 0);
+    if (error != 0 || ready != 0)
+        return ::testing::AssertionFailure() << "the connect is not under way: SO_ERROR " << error << ", writable " << ready;
+    return ::testing::AssertionSuccess();
+}
+
+/// A silent peer that accepts and says nothing: a TCP connect to it is up, a TLS handshake over it waits.
+struct Mute {
+    qb::io::tcp::listener listener;
+    qb::io::tcp::socket   accepted;
+    std::uint16_t         port = 0;
+    Mute() {
+        if (listener.listen_v4(0, "127.0.0.1") == 0)
+            port = listener.local_endpoint().port();
+    }
+};
+
+/// A negotiation that waits for the peer's line for ever: the STARTTLS connect sits in its negotiation.
+struct waiting_negotiator {
+    static constexpr bool enabled = true;
+    qb::io::async::tcp::starttls_action
+    advance(qb::io::tcp::socket &, int) {
+        return qb::io::async::tcp::starttls_action::want_read;
+    }
+};
+
+/// A negotiation that upgrades at once: the STARTTLS connect sits in its handshake with a silent peer.
+struct upgrading_at_once {
+    static constexpr bool enabled = true;
+    qb::io::async::tcp::starttls_action
+    advance(qb::io::tcp::socket &, int) {
+        return qb::io::async::tcp::starttls_action::upgrade;
+    }
+};
+
+/// One outcome, the watcher released once (the listener's count back), the socket handed never open, no completion after.
+template <typename C>
+void
+expect_one_failure(std::shared_ptr<Outcome> const &o, std::size_t registered_before, char const *what) {
+    ASSERT_TRUE(qb::io::test::pump_until([&] { return o->calls > 0; }, 1s)) << what << ": no completion -- a wait with no end";
+    EXPECT_FALSE(qb::io::test::pump_until([&] { return o->calls > 1; }, 50ms)) << what << ": a second completion";
+    EXPECT_EQ(o->calls, 1) << what;
+    EXPECT_FALSE(o->open) << what << ": the kill was delivered as a connected socket";
+    EXPECT_EQ(o->code, std::error_code(ENOMEM, std::system_category()))
+        << what << ": not what asking the descriptor answers (" << o->code.message() << ")";
+    EXPECT_EQ(qb::io::async::listener::current.size(), registered_before) << what << ": the watcher was not released, once";
+}
+
+} // namespace connector_kill_test
+
+using namespace connector_kill_test;
+
+class ConnectorKill : public ::testing::Test {
+protected:
+    void
+    SetUp() override {
+        qb::io::test::reset_async_context();
+    }
+    void
+    TearDown() override {
+        qb::io::async::listener::current.clear();
+    }
+};
+
+// (a) plain TCP, the connect under way: one failure, the error a kill tells -- not a connected socket.
+TEST_F(ConnectorKill, APlainConnectUnderWayIsAFailureNotAConnection) {
+    Silent silent;
+    if (silent.port == 0)
+        GTEST_SKIP() << "neither a full accept queue nor a bound port leaves a connect under way here";
+    using C               = connector_of<qb::io::tcp::socket>;
+    auto       o          = std::make_shared<Outcome>();
+    const auto registered = qb::io::async::listener::current.size();
+    auto       op         = std::make_shared<C>(completion<qb::io::tcp::socket>(o), std::vector<endpoint>{loopback(silent.port)}, "", 0.0);
+    op->run();
+    auto *w = door<C>::watcher(*op);
+    ASSERT_NE(w, nullptr) << "the connect is not watched";
+    ASSERT_TRUE(under_way(door<C>::descriptor(*op)));
+    qb::io::test::plant_the_loops_kill(*w);
+    op.reset();
+    expect_one_failure<C>(o, registered, "plain TCP, under way");
+}
+
+// (a') the same with a second address that answers: the kill fails that attempt, the next address is tried.
+TEST_F(ConnectorKill, APlainConnectKilledUnderWayTriesTheNextAddress) {
+    Silent silent;
+    if (silent.port == 0)
+        GTEST_SKIP() << "neither a full accept queue nor a bound port leaves a connect under way here";
+    qb::io::tcp::listener server;
+    ASSERT_EQ(server.listen_v4(0, "127.0.0.1"), 0);
+    using C = connector_of<qb::io::tcp::socket>;
+    auto o  = std::make_shared<Outcome>();
+    auto op = std::make_shared<C>(completion<qb::io::tcp::socket>(o),
+                                  std::vector<endpoint>{loopback(silent.port), loopback(server.local_endpoint().port())}, "", 0.0);
+    op->run();
+    auto *w = door<C>::watcher(*op);
+    ASSERT_NE(w, nullptr);
+    ASSERT_TRUE(under_way(door<C>::descriptor(*op)));
+    qb::io::test::plant_the_loops_kill(*w);
+    op.reset();
+    ASSERT_TRUE(qb::io::test::pump_until([&] { return o->calls > 0; }, 2s)) << "no completion";
+    EXPECT_EQ(o->calls, 1);
+    EXPECT_TRUE(o->open) << "the next address was not tried: " << o->code.message();
+    EXPECT_FALSE(o->code);
+    EXPECT_EQ(o->peer_port, server.local_endpoint().port()) << "connected, but not to the next address: the kill was taken for a connect";
+}
+
+// (b) TLS, before the TCP connect is up: the same failure.
+TEST_F(ConnectorKill, ATlsConnectKilledBeforeItsTcpConnectIsAFailure) {
+    Silent silent;
+    if (silent.port == 0)
+        GTEST_SKIP() << "neither a full accept queue nor a bound port leaves a connect under way here";
+    using C               = connector_of<qb::io::tcp::ssl::socket>;
+    auto       o          = std::make_shared<Outcome>();
+    const auto registered = qb::io::async::listener::current.size();
+    auto       op =
+        std::make_shared<C>(completion<qb::io::tcp::ssl::socket>(o), std::vector<endpoint>{loopback(silent.port)}, "localhost", 0.0, false);
+    op->run();
+    auto *w = door<C>::watcher(*op);
+    ASSERT_NE(w, nullptr);
+    ASSERT_FALSE(door<C>::tcp_up(*op));
+    ASSERT_TRUE(under_way(door<C>::descriptor(*op)));
+    qb::io::test::plant_the_loops_kill(*w);
+    op.reset();
+    expect_one_failure<C>(o, registered, "TLS, before the TCP connect");
+}
+
+// (c) TLS, past the TCP connect, its handshake waiting on a silent peer, NO deadline: one final failure at once --
+// 3.3.0 set the handshake's events on the watcher the loop had stopped, and waited for ever.
+TEST_F(ConnectorKill, ATlsHandshakeKilledWithNoDeadlineEndsAtOnce) {
+    Mute mute;
+    ASSERT_NE(mute.port, 0);
+    using C               = connector_of<qb::io::tcp::ssl::socket>;
+    auto       o          = std::make_shared<Outcome>();
+    const auto registered = qb::io::async::listener::current.size();
+    auto op = std::make_shared<C>(completion<qb::io::tcp::ssl::socket>(o), std::vector<endpoint>{loopback(mute.port)}, "localhost", 0.0, false);
+    op->run();
+    ASSERT_TRUE(qb::io::test::pump_until([&] { return door<C>::tcp_up(*op); }, 2s)) << "the TCP connect never came up";
+    ASSERT_EQ(mute.listener.accept(mute.accepted), qb::io::SocketStatus::Done);
+    qb::io::async::run_for(20ms);
+    ASSERT_EQ(o->calls, 0) << "the handshake ended before the kill: nothing to witness";
+    auto *w = door<C>::watcher(*op);
+    ASSERT_NE(w, nullptr) << "the handshake is not watched";
+    qb::io::test::plant_the_loops_kill(*w);
+    op.reset();
+    expect_one_failure<C>(o, registered, "TLS, the handshake under way, no deadline");
+}
+
+// (c') The same with a deadline: the kill is the one outcome -- the deadline that comes after it delivers nothing.
+TEST_F(ConnectorKill, ATlsHandshakeKilledBeforeItsDeadlineIsToldOnce) {
+    Mute mute;
+    ASSERT_NE(mute.port, 0);
+    using C = connector_of<qb::io::tcp::ssl::socket>;
+    auto o  = std::make_shared<Outcome>();
+    auto op = std::make_shared<C>(completion<qb::io::tcp::ssl::socket>(o), std::vector<endpoint>{loopback(mute.port)}, "localhost", 0.3, false);
+    op->run();
+    ASSERT_TRUE(qb::io::test::pump_until([&] { return door<C>::tcp_up(*op); }, 2s)) << "the TCP connect never came up";
+    ASSERT_EQ(mute.listener.accept(mute.accepted), qb::io::SocketStatus::Done);
+    ASSERT_EQ(o->calls, 0) << "the handshake ended before the kill: nothing to witness";
+    auto *w = door<C>::watcher(*op);
+    ASSERT_NE(w, nullptr);
+    qb::io::test::plant_the_loops_kill(*w);
+    op.reset();
+    ASSERT_TRUE(qb::io::test::pump_until([&] { return o->calls > 0; }, 1s));
+    qb::io::async::run_for(500ms); // past the deadline
+    EXPECT_EQ(o->calls, 1) << "the deadline delivered after the kill had";
+    EXPECT_EQ(o->code, std::error_code(ENOMEM, std::system_category())) << o->code.message();
+}
+
+// (d) STARTTLS: the TCP connect under way, then the negotiation waiting for its peer, then the handshake: in each
+// phase the kill is a failure -- the next address while connecting, final past it.
+TEST_F(ConnectorKill, AStarttlsConnectKilledInEachPhaseIsAFailure) {
+    {
+        Silent silent;
+        if (silent.port == 0)
+            GTEST_SKIP() << "neither a full accept queue nor a bound port leaves a connect under way here";
+        using C               = connector_of<qb::io::tcp::ssl::socket, waiting_negotiator>;
+        auto       o          = std::make_shared<Outcome>();
+        const auto registered = qb::io::async::listener::current.size();
+        auto op = std::make_shared<C>(completion<qb::io::tcp::ssl::socket>(o), qb::io::uri{"tcp://127.0.0.1:" + std::to_string(silent.port)},
+                                      0.0, false);
+        op->run();
+        auto *w = door<C>::watcher(*op);
+        ASSERT_NE(w, nullptr);
+        ASSERT_TRUE(under_way(door<C>::descriptor(*op)));
+        qb::io::test::plant_the_loops_kill(*w);
+        op.reset();
+        expect_one_failure<C>(o, registered, "STARTTLS, connecting");
+    }
+    for (int const phase : {1, 2}) { // 1: the negotiation waits; 2: the handshake waits
+        Mute mute;
+        ASSERT_NE(mute.port, 0);
+        auto       o            = std::make_shared<Outcome>();
+        const auto registered   = qb::io::async::listener::current.size();
+        auto const kill_when_up = [&](auto op) {
+            using C = typename decltype(op)::element_type;
+            op->run();
+            ASSERT_TRUE(qb::io::test::pump_until([&] { return mute.listener.accept(mute.accepted) == qb::io::SocketStatus::Done; }, 2s));
+            qb::io::async::run_for(20ms);
+            ASSERT_EQ(o->calls, 0) << "the STARTTLS connect ended before the kill";
+            auto *w = door<C>::watcher(*op);
+            ASSERT_NE(w, nullptr);
+            qb::io::test::plant_the_loops_kill(*w);
+        };
+        if (phase == 1) {
+            using C = connector_of<qb::io::tcp::ssl::socket, waiting_negotiator>;
+            ASSERT_NO_FATAL_FAILURE(kill_when_up(std::make_shared<C>(completion<qb::io::tcp::ssl::socket>(o),
+                                                                     qb::io::uri{"tcp://127.0.0.1:" + std::to_string(mute.port)}, 0.0, false)));
+            expect_one_failure<C>(o, registered, "STARTTLS, negotiating");
+        } else {
+            using C = connector_of<qb::io::tcp::ssl::socket, upgrading_at_once>;
+            ASSERT_NO_FATAL_FAILURE(kill_when_up(std::make_shared<C>(completion<qb::io::tcp::ssl::socket>(o),
+                                                                     qb::io::uri{"tcp://127.0.0.1:" + std::to_string(mute.port)}, 0.0, false)));
+            expect_one_failure<C>(o, registered, "STARTTLS, handshaking");
+        }
+    }
+}
+
+// (e) The controls: an ordinary completion is the loop's EV_WRITE, and a connect to a peer that listens is connected;
+// EV_UNDEF -- every bit, what a fed `disconnect()` carries to an io object, which the connector never feeds itself --
+// is no kill (`killed_by_its_loop()` excludes it): the connector reads it as readiness, as before.
+TEST_F(ConnectorKill, AnOrdinaryCompletionAndEvUndefAreNoKill) {
+    qb::io::tcp::listener server;
+    ASSERT_EQ(server.listen_v4(0, "127.0.0.1"), 0);
+    {
+        using C               = connector_of<qb::io::tcp::socket>;
+        auto       o          = std::make_shared<Outcome>();
+        const auto registered = qb::io::async::listener::current.size();
+        auto       op =
+            std::make_shared<C>(completion<qb::io::tcp::socket>(o), std::vector<endpoint>{loopback(server.local_endpoint().port())}, "", 0.0);
+        op->run();
+        op.reset();
+        ASSERT_TRUE(qb::io::test::pump_until([&] { return o->calls > 0; }, 2s));
+        EXPECT_EQ(o->calls, 1);
+        EXPECT_TRUE(o->open) << "an ordinary completion was not a connection: " << o->code.message();
+        EXPECT_EQ(qb::io::async::listener::current.size(), registered);
+    }
+    {
+        Mute mute; // a peer that listens: once its connect completed, EV_UNDEF fed reads SO_ERROR 0, connected
+        ASSERT_NE(mute.port, 0);
+        using C = connector_of<qb::io::tcp::socket>;
+        auto o  = std::make_shared<Outcome>();
+        auto op = std::make_shared<C>(completion<qb::io::tcp::socket>(o), std::vector<endpoint>{loopback(mute.port)}, "", 0.0);
+        op->run();
+        auto *w = door<C>::watcher(*op);
+        if (w != nullptr) // under way, as a loopback connect usually is: the fed EV_UNDEF is its readiness
+            w->feed_event(EV_UNDEF);
+        op.reset();
+        ASSERT_TRUE(qb::io::test::pump_until([&] { return o->calls > 0; }, 2s));
+        EXPECT_EQ(o->calls, 1);
+        EXPECT_TRUE(o->open) << "EV_UNDEF was taken for a kill: " << o->code.message();
+    }
+}
+
+// The loop's own kill, in a build without its assertions: a descriptor closed behind the loop while the connect is
+// under way -- the backend reports it, `fd_kill()` stops the watcher and feeds the three bits. The planted kill above
+// is that act; here the loop makes it. The error is what asking a closed descriptor answers, EBADF.
+TEST_F(ConnectorKill, TheLoopsOwnKillOfAClosedDescriptorIsAFailure) {
+#ifndef NDEBUG
+    GTEST_SKIP() << "a build with the loop's assertions stops at a descriptor closed behind it: the loop's own kill runs "
+                    "where they are compiled out (NDEBUG)";
+#else
+    Silent silent;
+    if (silent.port == 0)
+        GTEST_SKIP() << "neither a full accept queue nor a bound port leaves a connect under way here";
+    using C               = connector_of<qb::io::tcp::socket>;
+    auto       o          = std::make_shared<Outcome>();
+    const auto registered = qb::io::async::listener::current.size();
+    auto       op         = std::make_shared<C>(completion<qb::io::tcp::socket>(o), std::vector<endpoint>{loopback(silent.port)}, "", 0.0);
+    op->run();
+    const int fd = door<C>::descriptor(*op);
+    ASSERT_TRUE(under_way(fd));
+    ::close(fd); // behind the connector and its loop
+    op.reset();
+    if (!qb::io::test::pump_until([&] { return o->calls > 0; }, 2s))
+        GTEST_SKIP() << "this backend dropped the closed descriptor without a word (epoll forgets it): no kill to tell";
+    EXPECT_FALSE(qb::io::test::pump_until([&] { return o->calls > 1; }, 50ms));
+    EXPECT_EQ(o->calls, 1);
+    EXPECT_FALSE(o->open);
+    EXPECT_EQ(o->code, std::error_code(EBADF, std::system_category())) << o->code.message();
+    EXPECT_EQ(qb::io::async::listener::current.size(), registered);
+#endif
+}
