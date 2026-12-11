@@ -1701,8 +1701,8 @@ policy.
   session, and returned -1 (`accept(ssock)`) or a socket never open with the thread's error as it was -- a leftover the
   acceptor read --, and OpenSSL's reason stayed queued for the next caller on the thread. It now logs the refusal once,
   with OpenSSL's reason, clears the queue, closes the connection and THEN sets ECONNABORTED -- what `accept()` means by
-  a connection aborted before the acceptor got it, true whatever refused the session --, which `accept(ssock)` returns:
-  the secure acceptor goes on with the next connection. Witnessed in `qb-io-test-system-tls-close-notify`
+  a connection aborted before the acceptor got it, true whatever refused the session --; `accept(ssock)` returns -1 as
+  in 3.3.0, and the secure acceptor reads the thread's error after it and goes on with the next connection. Witnessed in `qb-io-test-system-tls-close-notify`
   (`AnAcceptedConnectionWhoseTlsSessionIsRefusedIsAbortedAndTheListenerGoesOn`: a listener with no context, both forms,
   after ETIMEDOUT and ECONNRESET; the peer reads the end; the next connection, a context reloaded, is served), red
   before on OpenSSL 4.1.0 and 3.5.9.

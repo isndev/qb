@@ -165,7 +165,7 @@ public:
      *               socket descriptor, and then `socket.init(SSL*)` and `socket = std::move(new_tcp_socket)`
      *               are used to configure the provided `ssl::socket` instance.
      * @return 0 on successful TCP accept (SSL handshake will follow on the `socket` object).
-     *         A non-zero error code on TCP accept failure.
+     *         A non-zero error code on TCP accept failure; -1 for a TLS session refused, ECONNABORTED told (3.4).
      */
     int accept(ssl::socket &socket) const noexcept;
 

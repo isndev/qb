@@ -88,9 +88,13 @@ public:
      */
     std::size_t
     read() noexcept {
-        const auto ret = _io.accept(_accepted_io);
-        if (ret == io::SocketStatus::Done)
+        const auto accepted = _io.accept(_accepted_io);
+        if (accepted == io::SocketStatus::Done)
             return static_cast<std::size_t>(_accepted_io.native_handle());
+        // A TLS session refused for a connection accepted returns -1, as in 3.3.0, and tells ECONNABORTED in the thread's
+        // error, set after the connection's close (ssl::listener, review X-SEAMS-L, m1): read there, right after the call
+        // that documents it, so that the rule below goes on with the next connection.
+        const int ret = accepted == -1 ? qb::io::socket::get_last_errno() : accepted;
         if (ret == ECONNABORTED
 #ifdef EPROTO
             || ret == EPROTO
