@@ -3,12 +3,21 @@
  * @brief The TLS categories read after OpenSSL's own teardown (Huly QB-1284, review X-SEAMS-L, d3).
  *
  * A static of the application built BEFORE qb-io's own initializer -- this object file comes before qb-io's archive on
- * the link line -- is destroyed AFTER OpenSSL's exit handler (`OPENSSL_cleanup()`), which on OpenSSL 3 frees the error
+ * the link line -- may be destroyed AFTER OpenSSL's teardown (`OPENSSL_cleanup()`), which on OpenSSL 3 frees the error
  * strings and their lock: a "qb.ssl" message asked of OpenSSL there crashed (SIGSEGV in a read lock OpenSSL freed,
  * measured by the review on 3.5.9). qb-io registers a handler with `OPENSSL_atexit()`; once it ran, the messages are
- * qb's own text with the code -- which is what the entry reads: on OpenSSL 3 a late message that is qb's text proves the
- * teardown ran first; OpenSSL 4 tears nothing down at exit, its message is OpenSSL's reason, and the entry says by name
- * that its precondition does not hold there.
+ * qb's own text with the code.
+ *
+ * One rule, decided at run time by what the child OBSERVED: the child registers a handler of its own with
+ * `OPENSSL_atexit()` and its late reader says whether it ran first. Where the teardown ran before the reader, the entry
+ * asserts qb's text; where it did not -- OpenSSL 4 tears nothing down at exit (no `OPENSSL_atexit()`); a libcrypto that
+ * is a DLL runs its exit handler at its detach, after the program's statics -- the at-exit entry says by name that its
+ * precondition does not hold (exit 0, no crash, the messages OpenSSL's), and the explicit-cleanup entry asserts
+ * OpenSSL's own reason after it.
+ *
+ * Platforms: compiled wherever qb-io is built with SSL -- Linux, macOS, Windows (registered `REQUIRES ssl network`);
+ * nothing in it is POSIX-only. Measured on macOS (OpenSSL 4.1.0: the at-exit entry skipped by name, the explicit one
+ * run; 3.5.9: both asserting qb's text); Linux and Windows read from their gates.
  *
  * @author qb - C++ Actor Framework
  * @copyright Copyright (c) 2011-2026 qb - isndev (cpp.actor)
@@ -28,6 +37,7 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <ostream>
 #include <string>
 #include <system_error>
 
@@ -42,6 +52,51 @@ namespace tls_message_static_exit_test {
 
 /// Armed in the child before it exits: the parent's own exit says nothing.
 bool g_armed = false;
+/// Set by the child's own handler of OpenSSL's teardown: whether that teardown ran before a reader.
+bool g_torn_down = false;
+
+void
+note_the_teardown() {
+    g_torn_down = true;
+}
+
+/// The child's stderr, kept by the matcher below for the parent to read after EXPECT_EXIT: what the child observed.
+std::string g_child_said;
+
+/// Accepts any stderr and keeps it: the case decides by the child's own line, not by a platform it assumes.
+class keeps_what_the_child_said : public ::testing::MatcherInterface<const std::string &> {
+public:
+    bool
+    MatchAndExplain(const std::string &err, ::testing::MatchResultListener *) const override {
+        g_child_said = err;
+        return true;
+    }
+    void
+    DescribeTo(std::ostream *os) const override {
+        *os << "anything, kept for the case to read";
+    }
+};
+
+inline ::testing::Matcher<const std::string &>
+keep_what_the_child_said() {
+    return ::testing::MakeMatcher(new keeps_what_the_child_said);
+}
+
+/// What the child said of the teardown: 1 it ran before the reader, 0 it did not, -1 the child said nothing of it.
+int
+teardown_first() {
+    if (g_child_said.find("torn down before this read: yes") != std::string::npos)
+        return 1;
+    return g_child_said.find("torn down before this read: no") != std::string::npos ? 0 : -1;
+}
+
+bool
+said(char const *pattern) {
+    return ::testing::Matcher<const std::string &>(::testing::ContainsRegex(pattern)).Matches(g_child_said);
+}
+
+constexpr char const *qbs_text = "qb.ssl \"qb.ssl error 167772294\"(.|\n)*tls_failure_message \"qb.ssl error [0-9]+\"(.|\n)*read, no crash";
+constexpr char const *openssls_reason = "qb.ssl \"certificate verify failed\"(.|\n)*read, no crash";
 /// A socket that recorded a failure OpenSSL gave a reason for: never destroyed, read by the late static.
 qb::io::tcp::ssl::socket *g_recorded = nullptr;
 
@@ -50,6 +105,7 @@ qb::io::tcp::ssl::socket *g_recorded = nullptr;
 void
 read_the_messages(char const *who) {
     const std::error_code certificate(167772294, qb::io::ssl::openssl_category()); // "certificate verify failed"
+    std::fprintf(stderr, "[%s] OpenSSL torn down before this read: %s\n", who, g_torn_down ? "yes" : "no");
     std::fprintf(stderr, "[%s] names %s %s\n", who, certificate.category().name(), qb::io::ssl::stream_category().name());
     std::fprintf(stderr, "[%s] qb.ssl.stream \"%s\"\n", who, std::error_code(qb::io::ssl::error::stream_truncated).message().c_str());
     std::fprintf(stderr, "[%s] qb.ssl \"%s\"\n", who, certificate.message().c_str());
@@ -76,48 +132,42 @@ record_a_failure() {
     g_recorded = new qb::io::tcp::ssl::socket;
     g_recorded->set_insecure();
     static_cast<void>(g_recorded->connect(qb::io::endpoint{"127.0.0.1", listener.local_endpoint().port()}, std::string(300, 'a')));
+#if OPENSSL_VERSION_MAJOR < 4
+    static_cast<void>(OPENSSL_atexit(&note_the_teardown)); // OpenSSL is up: the handler runs with qb-io's, at its teardown
+#endif
 }
 
 } // namespace tls_message_static_exit_test
 
-#if OPENSSL_VERSION_MAJOR < 4
-#define QB_TLS_TEARDOWN_TOLD 1
-#endif
-
-// A static destroyed after OpenSSL's exit handler reads both categories and a socket's record: exit 0, the messages
-// qb's text with the code on OpenSSL 3; OpenSSL 4 tears nothing down, and the entry says so by name.
+// A static destroyed after OpenSSL's exit handler reads both categories and a socket's record: exit 0, the messages qb's
+// text with the code where the child saw the teardown run first; where it did not, the entry says so by name.
 TEST(TlsMessageStaticExit, AStaticDestroyedAfterOpenSslsTeardownReadsTheMessagesWithoutACrash) {
     namespace t = tls_message_static_exit_test;
-#ifdef QB_TLS_TEARDOWN_TOLD
     EXPECT_EXIT(
         {
             t::record_a_failure();
             t::g_armed = true;
             std::exit(0);
         },
-        ::testing::ExitedWithCode(0),
-        ::testing::ContainsRegex("\\[late\\] qb.ssl \"qb.ssl error 167772294\"(.|\n)*tls_failure_message \"qb.ssl error "
-                                 "[0-9]+\"(.|\n)*\\[late\\] read, no crash"));
-#else
-    EXPECT_EXIT(
-        {
-            t::record_a_failure();
-            t::g_armed = true;
-            std::exit(0);
-        },
-        ::testing::ExitedWithCode(0),
-        ::testing::ContainsRegex("\\[late\\] qb.ssl \"certificate verify failed\"(.|\n)*\\[late\\] read, no crash"));
-    GTEST_SKIP() << "OpenSSL " << OPENSSL_VERSION_MAJOR << " tears nothing down at exit (no OPENSSL_atexit()): the precondition -- this "
-                 << "destructor after OpenSSL's teardown -- does not hold here; the messages read are OpenSSL's";
-#endif
+        ::testing::ExitedWithCode(0), t::keep_what_the_child_said());
+    ASSERT_TRUE(t::said("\\[late\\] read, no crash")) << "the late reader never finished:\n" << t::g_child_said;
+    const int first = t::teardown_first();
+    ASSERT_NE(first, -1) << "the child said nothing of OpenSSL's teardown:\n" << t::g_child_said;
+    if (first == 1) {
+        EXPECT_TRUE(t::said(t::qbs_text)) << "the teardown ran first, the messages are not qb's text:\n" << t::g_child_said;
+        return;
+    }
+    EXPECT_TRUE(t::said(t::openssls_reason)) << t::g_child_said;
+    GTEST_SKIP() << "observed: the late reader ran before OpenSSL's teardown (OpenSSL " << OPENSSL_VERSION_MAJOR
+                 << "; none at exit on OpenSSL 4, a libcrypto DLL's at its detach): the precondition does not hold here -- "
+                 << "exit 0, no crash, the messages OpenSSL's";
 }
 
-// An application that calls OPENSSL_cleanup() itself, before its exit: on OpenSSL 3 the handler runs there too, and a
-// message asked after it is qb's text with the code, no crash. OpenSSL 4 registers no handler and keeps its reasons
-// readable after its own cleanup (measured on 4.1.0, Huly QB-1284): "qb.ssl" still answers OpenSSL's reason, no crash.
+// An application that calls OPENSSL_cleanup() itself, before its exit: where the teardown's handlers ran there (the
+// child's own among them) a message asked after it is qb's text with the code; where none ran (OpenSSL 4 registers none,
+// and keeps its reasons readable after its cleanup, measured on 4.1.0) OpenSSL's own reason. No crash either way.
 TEST(TlsMessageStaticExit, AMessageAskedAfterAnExplicitOpenSslCleanupIsReadWithoutACrash) {
     namespace t = tls_message_static_exit_test;
-#ifdef QB_TLS_TEARDOWN_TOLD
     EXPECT_EXIT(
         {
             t::record_a_failure();
@@ -125,16 +175,9 @@ TEST(TlsMessageStaticExit, AMessageAskedAfterAnExplicitOpenSslCleanupIsReadWitho
             t::read_the_messages("after OPENSSL_cleanup()");
             std::_Exit(0);
         },
-        ::testing::ExitedWithCode(0), ::testing::ContainsRegex("qb.ssl \"qb.ssl error 167772294\"(.|\n)*read, no crash"));
-#else
-    EXPECT_EXIT(
-        {
-            t::record_a_failure();
-            OPENSSL_cleanup();
-            t::read_the_messages("after OPENSSL_cleanup()");
-            std::_Exit(0);
-        },
-        ::testing::ExitedWithCode(0),
-        ::testing::ContainsRegex("qb.ssl.stream \"stream truncated\"(.|\n)*qb.ssl \"certificate verify failed\"(.|\n)*read, no crash"));
-#endif
+        ::testing::ExitedWithCode(0), t::keep_what_the_child_said());
+    ASSERT_TRUE(t::said("read, no crash")) << "the reader never finished:\n" << t::g_child_said;
+    const int first = t::teardown_first();
+    ASSERT_NE(first, -1) << "the child said nothing of OpenSSL's teardown:\n" << t::g_child_said;
+    EXPECT_TRUE(t::said(first == 1 ? t::qbs_text : t::openssls_reason)) << t::g_child_said;
 }
