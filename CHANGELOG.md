@@ -614,7 +614,13 @@ policy.
   entered as the tree's headers are, first through another spelling of its path (`<dir>/spelled/../`): a header is
   printed by the spelling that entered it first (`qb/io/async/../system/sys__socket.h`), and a reader that placed a
   body by that spelling lost twelve of qb's bodies while the canary read exactly and the floor's 5 % let them go
-  (review A4-G MINOR 2); qb's body floor is now the measure of the smallest configuration CI builds, not 5 % less.
+  (review A4-G MINOR 2). qb's floors are now MEASURES of the tree, never typed: `floors.txt` holds the records of
+  each of the eight configurations the registration can build (the standard by SSL by compression) and the bodies of
+  each standard, as `scripts/abi-layout-floors.py` prints them (it configures the eight with the features required
+  and runs the entry in each); the script takes the row of the configuration its compiler names (`__cplusplus`,
+  whether QB_HAS_SSL and QB_HAS_COMPRESSION are defined), never the build system's idea of it, and a configuration
+  with no row fails the entry. A probe of qb's CI rows found C++23 laying out four bodies fewer -- compat.h's
+  `expected` family, which C++23's `<expected>` provides -- so that one floor from C++20 would have failed that row.
   A body that declares a data member, a base, a virtual
   function or an alignment in some mode and of which no record is made in every mode it is defined in fails the
   entry, by its place, saying what to add; one that declares none of them in any mode needs no layout, by the

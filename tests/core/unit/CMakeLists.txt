@@ -105,22 +105,28 @@ qb_add_test(MODULE qb-core TIER unit NAME monotonic-wait SOURCES core/monotonic-
 # few: build-contracts/abi-layout/instantiations.h, included after them, lays out the others with stub arguments -- a
 # class template, a partial specialization by arguments that select it, a member template, a member class through its
 # own explicit instantiation, a local class of a templated function through a call of its function --, and the census
-# (BODY_FLOOR) reads the compiler's AST of the same compile: a body that can hold storage and is laid out in no mode it
+# (FLOORS) reads the compiler's AST of the same compile: a body that can hold storage and is laid out in no mode it
 # is defined in fails the entry, by its place (reviews A4-F MAJOR 1, A4-G MAJOR 1), unless build-contracts/abi-layout/
 # not-laid-out.txt lists it with the reason no record can be made from it (NOT_LAID_OUT; one: a local class in a
 # branch every type its template accepts discards). The census reads every namespace: the release mode's AST is dumped
 # whole, and so the fifteen class templates type_traits.h's public macros write in the global namespace are bodies too
-# (instantiations.h lays out the eleven that hold a base). Measured on macOS by the script as shipped: 296 bodies (163
-# class templates, 32 partial specializations, 12 member templates, 70 member classes, 19 local classes), 262 of which
-# hold storage, 261 laid out and the listed one; 1076 records of qb, nanolog, ska and uuids compared in every mode
-# (AppleClang 21, clang 22); 295 bodies, 261 laid out, and 1047 records with SSL, compression and QUIC off. FLOOR 994 is
-# 1047 less 5 %, for another platform's headers and library: a floor, not a count. BODY_FLOOR 261 is the MEASURE of the
-# smallest configuration CI builds -- SSL, compression and QUIC off, the feature-gates preset's: the bodies laid out
-# there, the census printing the measure beside the floor each run (`<n> laid out in every mode they are defined in
-# (floor <f>)`) -- so that a body that leaves the census fails the entry (review A4-G MINOR 2: twelve bodies lost by a
-# defect of the reader passed a floor of 5 % less). Re-measured with every change of the census or of qb's headers: run
-# the entry in such a tree and set the floor to the count it prints. Neither holds one header that compiles to nothing
-# under a macro -- a header's records are a few of the 1047 -- and nothing checks that each header contributes one.
+# (instantiations.h lays out the eleven that hold a base). The FLOORS are MEASURES of this tree, never typed:
+# build-contracts/abi-layout/floors.txt holds, for each of the eight configurations the registration can build -- the
+# standard (QB_CXX_STANDARD 20 or 23) by SSL by compression --, the records of qb, nanolog, ska and uuids the compare
+# reaches in every mode and the template bodies the census lays out, as `python3 scripts/abi-layout-floors.py --work <an
+# empty directory>` prints them (it configures the eight with the features REQUIRED, runs this entry in each with its
+# floors at 1 and prints the file: paste its output whole). The script takes the row of the configuration the COMPILER
+# says -- `__cplusplus`, whether QB_HAS_SSL and QB_HAS_COMPRESSION are defined, asked with the release mode's flags --,
+# never CMake's idea of it, prints the key and the row beside the measures, and fails on a configuration with no row,
+# naming its key and the command. The records move with the features (SSL's and compression's records are the ones a
+# floor must keep from vanishing unseen); the bodies with the standard alone: C++23 lays out four bodies fewer --
+# qb::unexpected, qb::expected_value, qb::expected_error, qb::expected (qb/utility/compat.h), qb's stand-ins for what
+# C++23's <expected> provides. QUIC moves nothing: its headers declare the same classes whether it is built or not
+# (QB_HAS_QUIC chooses the bodies of quic::available() alone). CI runs three of the eight: C++20 and C++23 with the
+# features on (qb's clang rows) and C++20 with them off (the superproject's feature-gates). The floors are the measure
+# of the tree of the commit that sets them: re-measured in the commit that moves them, and by the composition on its
+# final tree. Neither holds one header that compiles to nothing under a macro -- a header's records are a few of the
+# measure -- and nothing checks that each header contributes one.
 set(_qb_abi_layout_exclude "^qb/(ev|vendor)/")
 if(NOT QB_HAS_SSL)
     list(APPEND _qb_abi_layout_exclude "^qb/io/(tcp/ssl/|transport/s(tcp|accept)\\.h$|crypto_jwt\\.h$)")
@@ -128,13 +134,13 @@ endif()
 if(NOT QB_HAS_COMPRESSION)
     list(APPEND _qb_abi_layout_exclude "^qb/io/compression\\.h$")
 endif()
-qb_add_abi_layout_test(MODULE qb-core NAME abi-layout-modes TARGET ${PROJECT_NAME} FLOOR 994
+qb_add_abi_layout_test(MODULE qb-core NAME abi-layout-modes TARGET ${PROJECT_NAME}
                        HEADERS qb/main.h qb/io.h qb/patterns.h qb/testkit.h qb/json.h
                        INCLUDE_ROOT "${QB_INCLUDE_DIR}" TREES qb EXCLUDE ${_qb_abi_layout_exclude}
                        NAMESPACES qb nanolog ska uuids SELF_TEST
                        INSTANTIATIONS "${CMAKE_CURRENT_SOURCE_DIR}/build-contracts/abi-layout/instantiations.h"
                        NOT_LAID_OUT "${CMAKE_CURRENT_SOURCE_DIR}/build-contracts/abi-layout/not-laid-out.txt"
-                       BODY_FLOOR 261)
+                       FLOORS "${CMAKE_CURRENT_SOURCE_DIR}/build-contracts/abi-layout/floors.txt")
 unset(_qb_abi_layout_exclude)
 # debug-macro-sources (Huly QB-1284): every unit of every library target defined under src/qb -- the loop, qb-io,
 # qb-core, and one added later, found at the end of the configure, never listed -- checked for syntax with its own

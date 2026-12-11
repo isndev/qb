@@ -25,7 +25,8 @@
 #   qb_add_abi_layout_test(MODULE <module> NAME <name> TARGET <target> FLOOR <n>
 #                          [HEADERS <header>...] [INCLUDE_ROOT <dir> TREES <subdirectory>...] [EXCLUDE <regex>...]
 #                          [NAMESPACES <namespace>...] [LABELS <label>...] [SELF_TEST]
-#                          [INSTANTIATIONS <header>] [NOT_LAID_OUT <file>] [BODY_FLOOR <n>])
+#                          [INSTANTIATIONS <header>] [NOT_LAID_OUT <file>] [BODY_FLOOR <n>]
+#                          [FLOORS <file>])
 #
 # The entry is <module>-test-unit-<name>. The TU includes HEADERS (as `#include <header>`, in order), then every .h and
 # .hpp under INCLUDE_ROOT/<subdirectory> of each of TREES, sorted, less those an EXCLUDE regex matches in the path
@@ -47,7 +48,11 @@
 # instantiations.h) and instantiates whole every specialization keyed by its stubs that has a virtual function (the
 # census checks that too). NOT_LAID_OUT names the list of the bodies no record can be made from, each with its reason
 # (`<header>:<line> <qualified name> -- <reason>`): an entry that names no body holding storage, or one laid out,
-# fails the entry. It needs INCLUDE_ROOT, where a body's place is read. A module's call gives its own.
+# fails the entry. It needs INCLUDE_ROOT, where a body's place is read. A module's call gives its own. FLOORS, in
+# place of FLOOR and BODY_FLOOR, names the floors MEASURED in each configuration the registration can build
+# (scripts/abi-layout-floors.py prints the file): the script takes the row of the configuration the COMPILER says --
+# `__cplusplus`, whether QB_HAS_SSL and QB_HAS_COMPRESSION are defined, with the release mode's flags --, never the
+# build system's idea of it; a configuration with no row fails the entry, naming the key and the command.
 # SELF_TEST registers <module>-test-unit-<name>-refusals-<i>-of-6 beside it, six entries: the script's --self-test
 # --shard i/6, the self-test dealt to six (each a third of its TIMEOUT at most on CI's slowest row), its refusals on
 # planted cases (a missing compiler, a mode that does not compile, a floor not met, an exclusion that excludes nothing,
@@ -298,12 +303,22 @@ endif()
 
 function(qb_add_abi_layout_test)
     cmake_parse_arguments(PARSE_ARGV 0 AL "SELF_TEST"
-                          "MODULE;NAME;TARGET;FLOOR;INCLUDE_ROOT;INSTANTIATIONS;NOT_LAID_OUT;BODY_FLOOR"
+                          "MODULE;NAME;TARGET;FLOOR;INCLUDE_ROOT;INSTANTIATIONS;NOT_LAID_OUT;BODY_FLOOR;FLOORS"
                           "HEADERS;TREES;EXCLUDE;NAMESPACES;LABELS")
     if(DEFINED AL_UNPARSED_ARGUMENTS)
         qb_error_message("qb_add_abi_layout_test: arguments that follow no keyword: '${AL_UNPARSED_ARGUMENTS}'")
     endif()
-    foreach(_al_required MODULE NAME TARGET FLOOR)
+    set(_al_requires MODULE NAME TARGET FLOOR)
+    if(DEFINED AL_FLOORS)
+        set(_al_requires MODULE NAME TARGET FLOORS INCLUDE_ROOT)
+        if(DEFINED AL_FLOOR OR DEFINED AL_BODY_FLOOR)
+            qb_error_message("qb_add_abi_layout_test: FLOORS gives both floors, not with FLOOR or BODY_FLOOR")
+        endif()
+        if(DEFINED AL_FLOORS AND NOT EXISTS "${AL_FLOORS}")
+            qb_error_message("qb_add_abi_layout_test: FLOORS '${AL_FLOORS}' does not exist")
+        endif()
+    endif()
+    foreach(_al_required IN LISTS _al_requires)
         if(NOT DEFINED AL_${_al_required} OR "${AL_${_al_required}}" STREQUAL "")
             qb_error_message("qb_add_abi_layout_test: ${_al_required} is required, with a value")
         endif()
@@ -314,7 +329,7 @@ function(qb_add_abi_layout_test)
     if(AL_TREES AND NOT AL_INCLUDE_ROOT)
         qb_error_message("qb_add_abi_layout_test: TREES needs INCLUDE_ROOT")
     endif()
-    if(NOT AL_FLOOR MATCHES "^[1-9][0-9]*$")
+    if(NOT AL_FLOORS AND NOT AL_FLOOR MATCHES "^[1-9][0-9]*$")
         qb_error_message("qb_add_abi_layout_test: FLOOR must be a positive number, not '${AL_FLOOR}'")
     endif()
     if(DEFINED AL_BODY_FLOOR AND NOT AL_BODY_FLOOR MATCHES "^[1-9][0-9]*$")
@@ -397,8 +412,12 @@ function(qb_add_abi_layout_test)
     elseif(_al_jobs GREATER 7)
         set(_al_jobs 7)
     endif()
-    set(_al_args --compiler "${CMAKE_CXX_COMPILER}" --flags-file "${_al_flags_file}" --floor ${AL_FLOOR}
-                 --jobs ${_al_jobs})
+    set(_al_args --compiler "${CMAKE_CXX_COMPILER}" --flags-file "${_al_flags_file}" --jobs ${_al_jobs})
+    if(AL_FLOORS)
+        list(APPEND _al_args --floors "${AL_FLOORS}")
+    else()
+        list(APPEND _al_args --floor ${AL_FLOOR})
+    endif()
     if(AL_INCLUDE_ROOT)
         list(APPEND _al_args --include-root "${AL_INCLUDE_ROOT}")
     endif()

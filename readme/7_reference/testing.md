@@ -162,8 +162,10 @@ templated function is a body (`not-laid-out.txt` lists, with its reason, the one
 is counted, not a body. A
 body that declares a data member, a base, a virtual function or an alignment in some mode and of which no record is
 made in every mode it is defined in fails the entry, by its place, saying what to add; one that declares none of them
-in any mode needs no layout; the bodies laid out are held to a floor (`BODY_FLOOR`, the measure of the smallest
-configuration CI builds, so that one body leaving the census fails it); and every specialization keyed by
+in any mode needs no layout; the records compared and the bodies laid out are held to floors that are MEASURES
+(`build-contracts/abi-layout/floors.txt`, one row per standard, SSL and compression, printed by
+`scripts/abi-layout-floors.py`; the row is the one the compiler names), so that one body leaving the census fails it;
+and every specialization keyed by
 a stub of the header that has a virtual function must be instantiated whole there. Apple clang's AST dumper crash
 (21 on qbm-http's headers) is the one skip: its layouts are compared as ever, and a clean compare ends skipped,
 naming the compiler; LLVM clang 22 or later runs the census. Any other compiler's dying AST compile fails the entry,
