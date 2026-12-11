@@ -918,6 +918,91 @@ TEST(QuicStreamLimit, AConnectionItsPeerClosedAtOnceReadsNoCreditAtItsConnected)
     qb::io::async::listener::current.clear();
 }
 
+namespace quic_endpoint_loop_limit_test {
+
+/// A client that, from its own `connected`, opens a stream, writes a byte on it and ends its connection: its data and its
+/// close follow its last handshake flight at once.
+class WritingLeavingClient : public LimitEndpoint {
+protected:
+    using LimitEndpoint::dispatch;
+    void
+    dispatch(qb::io::async::quic::event::connected const &ev) override {
+        LimitEndpoint::dispatch(ev);
+        const auto stream = open_bidirectional_stream();
+        send_stream_data(stream.id(), std::string_view{"x"}, true);
+        close();
+    }
+};
+
+/// A server that opens a stream on the connection each handler names -- `connected`, `stream_data`, `connection_closed`
+/// -- and writes what the open answered.
+class OpeningServer : public LimitEndpoint {
+public:
+    std::vector<std::string> opened;
+
+protected:
+    using LimitEndpoint::dispatch;
+    void
+    open_from(char const *handler, std::uint64_t connection_id) {
+        try {
+            const auto stream = open_bidirectional_stream(connection_id);
+            send_stream_data(connection_id, stream.id(), std::string_view{"y"}, false);
+            opened.push_back(std::string(handler) + " taken");
+        } catch (std::exception const &e) {
+            opened.push_back(std::string(handler) + " threw: " + e.what());
+        }
+    }
+    void
+    dispatch(qb::io::async::quic::event::connected const &ev) override {
+        LimitEndpoint::dispatch(ev);
+        open_from("connected", ev.connection_id);
+    }
+    void
+    dispatch(qb::io::async::quic::event::stream_data const &ev) override {
+        open_from("stream_data", ev.connection_id);
+    }
+    void
+    dispatch(qb::io::async::quic::event::connection_closed const &ev) override {
+        if (ev.connection_id != 0)
+            open_from("connection_closed", ev.connection_id);
+    }
+};
+
+} // namespace quic_endpoint_loop_limit_test
+
+/**
+ * @test A connection whose close came in the batch that ends its handshake -- its close listed before its `connected` is
+ *       told -- still takes an open from each of its handlers, `connected`, `stream_data` and its own
+ *       `connection_closed`: the listener holds it, and its ngtcp2 connection, until the drain after that close erases
+ *       it; the open is inert, and nothing it touches is freed (run under ASan + UBSan too) (Huly QB-1284).
+ */
+TEST(QuicStreamLimit, AConnectionItsPeerClosedAtOnceTakesAnOpenFromEachOfItsHandlers) {
+    namespace t = quic_endpoint_loop_limit_test;
+    ASSERT_TRUE(require_ssl_files()) << "QUIC build ships its TLS certs";
+    qb::io::async::init();
+    t::OpeningServer        server;
+    t::WritingLeavingClient client;
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, ssl_resource_path("cert.pem"), ssl_resource_path("key.pem"), {"h3"}));
+    qb::io::quic::tls_config client_tls;
+    client_tls.server_name = "localhost";
+    client_tls.verify_peer = false;
+    ASSERT_TRUE(client.connect(qb::io::uri{"quic://127.0.0.1:" + std::to_string(server.local_endpoint().port())}, client_tls, {"h3"}));
+    ASSERT_TRUE(pump_until(
+        [&] {
+            return std::any_of(server.opened.begin(), server.opened.end(), [](auto const &o) { return o.rfind("connection_closed", 0) == 0; });
+        },
+        std::chrono::seconds(5)))
+        << "the server was told no close: " << t::spelled(server.opened);
+    static_cast<void>(pump_until([] { return false; }, std::chrono::milliseconds(50)));
+    std::cout << "[  LIMIT   ] the opens of a connection closed at once: " << t::spelled(server.opened) << '\n';
+    for (auto const &one : server.opened)
+        EXPECT_NE(one.find(" taken"), std::string::npos) << one;
+    EXPECT_NE(std::find(server.opened.begin(), server.opened.end(), "connected taken"), server.opened.end()) << t::spelled(server.opened);
+    EXPECT_NE(std::find(server.opened.begin(), server.opened.end(), "connection_closed taken"), server.opened.end());
+    server.close();
+    qb::io::async::listener::current.clear();
+}
+
 // =============================================================================
 // EVERY `connected` HAS ITS CLOSE BEFORE ITS ID IS GIVEN AGAIN (Huly QB-1284)
 // =============================================================================

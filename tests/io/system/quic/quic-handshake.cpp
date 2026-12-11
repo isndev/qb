@@ -589,12 +589,13 @@ settings_with(std::uint64_t pending_frames) {
 } // namespace quic_handshake_unknown_connection_test
 
 /**
- * @test An open for a connection the listener no longer knows is refused -- never opened on the peer left, whose credit
- *       it spent (3.3.0 did: its fallback for id 0 served every unknown id).
- * @brief Two peers, A and B. A closes: from the batch that lists its close -- told or not --, A is unknown: an open for it
- *        throws, and after the drain that lets it go too; B's credit untouched. Id 0 names the sole peer left, B.
+ * @test An open for a connection the listener no longer holds is refused -- never opened on the peer left, whose credit
+ *       it spent (3.3.0 did: its fallback for id 0 served every id it held no child for).
+ * @brief Two peers, A and B. A closes: while the listener still holds it -- its close listed and told, until the drain
+ *        that erases it -- an open for A is taken, on A, inert; once it is erased, an open for A throws. B's credit
+ *        untouched throughout. Id 0 names the sole peer left, B.
  */
-TEST(QuicHandshakeNativeBackend, AnOpenForAConnectionTheListenerNoLongerKnowsIsRefusedNeverOpenedOnAnotherPeer) {
+TEST(QuicHandshakeNativeBackend, AnOpenForAConnectionTheListenerNoLongerHoldsIsRefusedNeverOpenedOnAnotherPeer) {
     namespace t = quic_handshake_unknown_connection_test;
     ASSERT_TRUE(require_ssl_files());
     const qb::io::endpoint   server_address{"127.0.0.1", 4433};
@@ -623,7 +624,7 @@ TEST(QuicHandshakeNativeBackend, AnOpenForAConnectionTheListenerNoLongerKnowsIsR
     for (auto const &event : server->drain_events())
         told = told || (event.type == qb::io::quic::backend_event::kind::connection_closed && event.connection_id == id_a);
     ASSERT_TRUE(told) << "A's close was not told";
-    EXPECT_THROW({ [[maybe_unused]] auto &&s = server->open_stream(id_a, bidi); }, std::runtime_error) << "A's close listed";
+    EXPECT_NO_THROW({ [[maybe_unused]] auto &&s = server->open_stream(id_a, bidi); }) << "A, still held: taken, inert";
     EXPECT_EQ(server->local_streams_left(id_b, bidi), b_credit) << "an open for A spent B's credit";
     static_cast<void>(server->drain_events()); // the drain that lets A go
     EXPECT_THROW({ [[maybe_unused]] auto &&s = server->open_stream(id_a, bidi); }, std::runtime_error) << "an open for A, gone";
@@ -632,13 +633,14 @@ TEST(QuicHandshakeNativeBackend, AnOpenForAConnectionTheListenerNoLongerKnowsIsR
     EXPECT_EQ(server->local_streams_left(id_b, bidi), std::optional<std::uint64_t>{*b_credit - 1}) << "id 0 opens on B";
 }
 
+#ifdef QB_IO_QUIC_TEST_HOOKS // reads what a connection holds queued
 /**
- * @test A peer that closes in the batch that ends its handshake -- its `connected` and its close told together -- is
- *       unknown to an open from that batch on, alone and beside another peer: the open throws in both shapes (one answer,
- *       where the sole-connection fallback took it alone and refused it beside a peer), the other peer's credit untouched;
- *       the credit readers answer 0 for it.
+ * @test A peer that closes in the batch that ends its handshake -- its `connected` and its close told together -- still
+ *       takes an open while the listener holds it, alone and beside another peer: inert -- on that connection, no other
+ *       peer's credit spent, nothing of it written, a send through it dropped --; once the drain after its close erases
+ *       it, an open for it throws (Huly QB-1284). The credit readers answer 0 for it.
  */
-TEST(QuicHandshakeNativeBackend, APeerThatClosesInItsHandshakesBatchIsUnknownToAnOpenAloneOrBesideAnother) {
+TEST(QuicHandshakeNativeBackend, APeerThatClosesInItsHandshakesBatchTakesAnOpenInertWhileTheListenerHoldsIt) {
     namespace t = quic_handshake_unknown_connection_test;
     ASSERT_TRUE(require_ssl_files());
     const auto bidi = qb::io::quic::stream_direction::bidirectional;
@@ -675,14 +677,29 @@ TEST(QuicHandshakeNativeBackend, APeerThatClosesInItsHandshakesBatchIsUnknownToA
         ASSERT_NE(id_a, 0u) << "the server told no connected for A";
         ASSERT_TRUE(closed) << "A's close did not come in the batch of its connected: the case's shape did not hold";
         EXPECT_EQ(server->local_streams_left(id_a, bidi), std::optional<std::uint64_t>{0}) << "the credit of a connection listed closed";
-        EXPECT_THROW({ [[maybe_unused]] auto &&s = server->open_stream(id_a, bidi); }, std::runtime_error);
+        std::uint64_t stream = 0;
+        EXPECT_NO_THROW(stream = server->open_stream(id_a, bidi)) << "A, still held: taken";
+        const std::string chunk(100, 'x');
+        server->send_stream_data(id_a, stream, std::span<const std::byte>{reinterpret_cast<const std::byte *>(chunk.data()), chunk.size()},
+                                 false);
+        EXPECT_EQ(qb::io::quic::test::queued_stream(*server, id_a), (std::pair<std::uint64_t, std::uint64_t>{0, 0}))
+            << "a send through an open on a connection listed closed was queued";
+        std::size_t written = 0;
+        for (auto const &packet : server->drain_packets())
+            written += packet.local.port() == 54321 || packet.remote.port() == 54321 ? 1 : 0;
+        EXPECT_EQ(written, 0u) << "an open on a connection listed closed wrote to it";
         if (beside) {
             EXPECT_EQ(server->local_streams_left(id_b, bidi), b_credit) << "an open for A spent B's credit";
+        }
+        static_cast<void>(server->drain_events()); // the drain that erases A, and its ngtcp2 connection with it
+        EXPECT_FALSE(qb::io::quic::test::queued_stream(*server, id_a).has_value()) << "A still held after the drain that erases it";
+        EXPECT_THROW({ [[maybe_unused]] auto &&s = server->open_stream(id_a, bidi); }, std::runtime_error) << "A, erased";
+        if (beside) {
+            EXPECT_EQ(server->local_streams_left(id_b, bidi), b_credit) << "an open for A, erased, spent B's credit";
         }
     }
 }
 
-#ifdef QB_IO_QUIC_TEST_HOOKS // reads what a connection holds queued
 /**
  * @test Stream data for a connection whose peer's close was read -- draining, its close not drained yet -- is taken and
  *       inert: queued up to the bound (`max_pending_stream_frames`), written nowhere, never past the bound, and freed

@@ -637,12 +637,12 @@ public:
 
     std::uint64_t
     open_stream(std::uint64_t connection_id, stream_direction direction) override {
-        if (_server_parent) { // a connection it still knows (live, closing, draining) takes an open, inert when not up
-            const auto id = connection_id != 0 || _server_connections.size() != 1 ? connection_id : _server_connections.begin()->first;
-            if (auto *connection = server_connection(id)) // never one whose close it already listed, told or not
-                return connection->open_stream(0, direction);
-            // Any other id -- never given, gone, its close listed -- is refused: never served by another connection (Huly
-            throw std::runtime_error("Cannot open a QUIC stream on an unknown connection"); // QB-1284; 3.3.0 took the sole one)
+        if (_server_parent) { // a child it holds -- live, closing, draining, its close listed or told -- takes it, inert if not up
+            const bool sole = connection_id == 0 && _server_connections.size() == 1;                        // id 0 alone names the sole child
+            const auto it   = sole ? _server_connections.begin() : _server_connections.find(connection_id); // never another one
+            if (it != _server_connections.end()) // held until the drain after its close erases it, its ngtcp2 connection too
+                return it->second->open_stream(0, direction);
+            throw std::runtime_error("Cannot open a QUIC stream on an unknown connection"); // no child held (Huly QB-1284)
         }
         if (!_conn)
             throw std::runtime_error("Cannot open a QUIC stream before a connection exists");

@@ -1273,8 +1273,8 @@ public:
     /// Opens a stream on the connection (id zero: a client's, or a server's sole connected peer). The stream limit is
     /// cumulative, raised by MAX_STREAMS (RFC 9000 section 4.6): read `bidirectional_streams_left()` first, wait for
     /// `event::stream_limit_raised` at 0; past it the open throws ("... failed with -206"), opens nothing. An id the backend
-    /// does not know -- gone, or its close listed, told or not -- throws "unknown connection", never opens on another; a
-    /// known one closing or draining takes it, inert: nothing written, its sends queued up to the pending bound (QB-1284).
+    /// holds no connection for -- never given, or erased by the drain after its close -- throws "unknown connection", never
+    /// opens on another; one it holds -- closing, draining, its close listed or told -- takes it, inert, nothing written (QB-1284).
     stream
     open_bidirectional_stream() {
         return open_bidirectional_stream(0);
