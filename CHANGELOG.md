@@ -525,9 +525,9 @@ policy.
   function that holds one, but `DefaultEventResolver::resolve()`'s `destroy_on_exit`, which sits in a branch every
   event the template accepts discards (all five default events are trivially destructible) -- listed, with that
   reason, in `not-laid-out.txt` (`NOT_LAID_OUT`), where an entry that names no body holding storage, or one laid out,
-  fails the entry. A closure of templated code stays no body: the run counts them (133 in qb's headers), and the
-  script says what that leaves unguarded -- a capture whose type a constant derived from the build-mode macros
-  selects, in a function no unit of the run instantiates. The census was read through the dump's filter, a NAME:
+  fails the entry. A closure's class is no body: the run places it in a class of its own and says how many
+  closures the tree's headers define and how many the unit lays out (179 and 98 on qb's unit); a closure no
+  instantiation makes has no layout to compare, one the unit lays out is compared as every record is. The census was read through the dump's filter, a NAME:
   a body of the tree outside the first namespace was never read -- the fifteen class templates `type_traits.h`'s
   public macros write in the global namespace, eleven with a base -- nor was a stub of the instantiation header in a
   namespace whose name does not hold `qb`, so the rule on stubs followed a namespace's name (review A4-G MINOR 3). The
@@ -551,6 +551,22 @@ policy.
   whether QB_HAS_SSL and QB_HAS_COMPRESSION are defined), never the build system's idea of it, and a configuration
   with no row fails the entry. A probe of qb's CI rows found C++23 laying out four bodies fewer -- compat.h's
   `expected` family, which C++23's `<expected>` provides -- so that one floor from C++20 would have failed that row.
+  The census is total: the whole dump is read for EVERY record definition placed in a header of the tree, and each
+  ends in one class -- a body the census judges, a body that holds no storage, a record made from a body, a closure's
+  class, or a record of the unit the compiler laid out (its layout in the dump, by its place or by its name) --, else
+  the entry fails naming its place, its kind and its name ("a record definition the census did not place"): a shape
+  of C++ the reader does not know is a red entry, never a silent pass (a local class of a variable template's lambda
+  is one). The shapes it held are judged: a local class and a closure of a member function defined out of its class
+  template (a function's semantic parent is read as a record's; qb writes fifteen such functions, two closures in
+  them); one macro writing a member class in a class template and in its partial specialization (one place, one
+  name, two records: the run says it cannot tell them apart); an explicit specialization written in its class
+  template (a body, a record once its class is made); a local class of a lambda (one body, however often clang
+  prints the lambda's body: it was read twice, and a sound tree failed); a polymorphic member class that declares no
+  member function of its own (whole once made), or a constructor alone (which says an explicit instantiation as a
+  method does). A local class that no template holds and that shares its bare name with another local class cannot
+  be placed -- the layouts print a local class by its bare name alone --: the run names them, and `task<void>`'s
+  final awaiter is now `void_final_awaiter`. A limit, stated: a body every token of which a macro of a header outside
+  the tree writes has no place of the tree and is not listed.
   A body that declares a data member, a base, a virtual
   function or an alignment in some mode and of which no record is made in every mode it is defined in fails the
   entry, by its place, saying what to add; one that declares none of them in any mode needs no layout, by the
