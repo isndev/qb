@@ -483,12 +483,14 @@ TEST(TheDescriptorCensus, AnEpollSetClosedUnderACaseAndAnEventfdMadeAtItsNumberA
 // waits in the listener's backlog (SOMAXCONN, 128 on macOS), and a full backlog refuses the next one -- a reset at
 // about #130 on a loaded host, where the peer, which slept 1 ms between two empty accepts, fell behind (Huly QB-1284).
 // The peer now blocks in accept() and tells each accept through a pipe; this side keeps no more than 64 connections
-// ahead of it, and where the peer has not caught up in 10 s it says so and judges nothing.
+// ahead of it, and where the peer has not caught up in 10 s it says so and judges nothing. A peer whose byte to the pipe
+// is refused or short cannot tell its accepts any more: it ends (could_not_tell), and this side says so by name.
 TEST_F(CloseAfterPeerPosix, TheLoopHoldsNoMoreThanItsCapUnderALowDescriptorLimit) {
-    constexpr int closes = 600;
-    constexpr int ahead  = 64; // connections not yet accepted by the peer, at most: half the backlog
-    std::uint16_t port   = 0;
-    pid_t         pid    = -1;
+    constexpr int closes         = 600;
+    constexpr int ahead          = 64; // connections not yet accepted by the peer, at most: half the backlog
+    constexpr int could_not_tell = 3;  // the peer's exit status when its write to the pipe failed or was short
+    std::uint16_t port           = 0;
+    pid_t         pid            = -1;
     int           told[2]{-1, -1}; // the peer's accepts, a byte each
     ASSERT_EQ(::pipe(told), 0);
     {
@@ -510,20 +512,23 @@ TEST_F(CloseAfterPeerPosix, TheLoopHoldsNoMoreThanItsCapUnderALowDescriptorLimit
                 static_cast<void>(::fcntl(listening, F_SETFL, flags & ~O_NONBLOCK));
             const char accepted = 1;
             for (;;)
-                if (::accept(listening, nullptr, nullptr) >= 0)
-                    static_cast<void>(::write(told[1], &accepted, 1));
+                if (::accept(listening, nullptr, nullptr) >= 0 && ::write(told[1], &accepted, 1) != 1)
+                    ::_exit(could_not_tell); // an accept it cannot tell: the parent's count would fall behind for good
         }
         // The child shares the listening socket: this side closes its copy, never shuts it down.
         static_cast<void>(::close(static_cast<int>(listener.release_handle())));
         static_cast<void>(::close(told[1]));
     }
     const Child peer_process(pid);
-    int         accepted = 0; // what the peer told
-    const auto  hear     = [&](int timeout_ms) {
+    int         accepted  = 0;     // what the peer told
+    bool        peer_gone = false; // the pipe's end of file: the peer process ended
+    const auto  hear      = [&](int timeout_ms) {
         pollfd ready{told[0], POLLIN, 0};
         char   bytes[256];
         while (::poll(&ready, 1, timeout_ms) > 0) {
             const auto n = ::read(told[0], bytes, sizeof bytes);
+            if (n == 0)
+                peer_gone = true; // its write end closed: only the peer's end closes it
             if (n <= 0)
                 break;
             accepted += static_cast<int>(n);
@@ -541,14 +546,18 @@ TEST_F(CloseAfterPeerPosix, TheLoopHoldsNoMoreThanItsCapUnderALowDescriptorLimit
         ASSERT_TRUE(limit.set()) << "could not set a descriptor limit of 256";
         for (int i = 0; i < closes; ++i) {
             hear(0);
+            if (peer_gone)
+                break;
             if (done + failures - accepted >= ahead) {
                 ++waits;
                 const auto began = steady::now();
-                for (const auto until = began + 10s; done + failures - accepted >= ahead && steady::now() < until;)
+                for (const auto until = began + 10s; !peer_gone && done + failures - accepted >= ahead && steady::now() < until;)
                     hear(100);
                 longest_ms =
                     std::max<long long>(longest_ms, std::chrono::duration_cast<std::chrono::milliseconds>(steady::now() - began).count());
             }
+            if (peer_gone)
+                break;
             if (done + failures - accepted >= ahead) {
                 behind = true;
                 break;
@@ -577,6 +586,20 @@ TEST_F(CloseAfterPeerPosix, TheLoopHoldsNoMoreThanItsCapUnderALowDescriptorLimit
     static_cast<void>(::close(told[0]));
     std::cout << "[  PEER    ] the peer accepted " << accepted << " of " << done + failures << "; this side waited for it " << waits
               << " times, the longest " << longest_ms << " ms\n";
+    if (peer_gone) { // its end is read without reaping it: the Child still kills and reaps the same process
+        siginfo_t ended{};
+        int       waited = -1;
+        do
+            waited = ::waitid(P_PID, static_cast<id_t>(pid), &ended, WEXITED | WNOWAIT);
+        while (waited != 0 && errno == EINTR);
+        ASSERT_EQ(waited, 0) << "the peer's end could not be read (errno " << errno << ")";
+        if (ended.si_code == CLD_EXITED && ended.si_status == could_not_tell)
+            GTEST_SKIP() << "the peer process could not tell an accept through its pipe (its write failed or was short) and "
+                         << "ended after " << accepted << " accepts: the case's premise -- the peer's accepts kept ahead of the "
+                         << "connects -- cannot be established here";
+        FAIL() << "the peer process ended (si_code " << ended.si_code << ", status " << ended.si_status << ") after " << accepted
+               << " accepts: the case's premise, its accepts, is gone";
+    }
     if (behind)
         GTEST_SKIP() << "the peer process accepted " << accepted << " of " << done + failures << " connections in 10 s: what it has not "
                      << "accepted fills the listener's backlog, which refuses the next with a reset -- the peer is too slow on this "
