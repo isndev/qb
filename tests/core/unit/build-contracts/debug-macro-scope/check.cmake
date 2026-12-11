@@ -271,6 +271,16 @@ endif()
 message("debug-macro-scope: C of the ${_other} kind in the subdirectory -- C unit ${_c_syntax}, "
         "C++ unit ${_cxx_syntax}")
 
+# 2b. clang-cl's kind in the subdirectory: Clang's id, the Microsoft frontend variant -- -Zs, and `--` before the
+# source (what follows it is a source, never an option): on every host (review A4-G DETAIL 9, P9M26)
+_configure(clang-cl _rc _text)
+_unit(clang-cl C _cl_compiler _cl_syntax)
+if(NOT _rc EQUAL 0 OR NOT _cl_syntax STREQUAL "-Zs --")
+    list(APPEND _failures "C of clang-cl's kind in the subdirectory: configure exit ${_rc}, C unit '${_cl_syntax}' "
+                          "(want -Zs --)")
+endif()
+message("debug-macro-scope: C of clang-cl's kind in the subdirectory -- C unit ${_cl_syntax}")
+
 # 3. no C compiler id where the C unit's target is defined
 _configure(no-id _rc _text)
 if(_rc EQUAL 0 OR NOT _text MATCHES "no C compiler id known where scope_c is defined")
@@ -691,6 +701,46 @@ endif()
                               "check's)\n${_text}")
     endif()
     message("debug-macro-scope: the start lock held, the check waits for it -- exit ${_results}")
+endif()
+
+# 4d. the locks refused (review A4-G DETAIL 9): under a directory a check cannot write in, its start lock is refused;
+# with a start lock that is there, its working directory's lock is -- the check FAILS, naming the lock: by the check's
+# own words where file(LOCK) answers (a lock held past its timeout), by CMake's error on the lock's path where the
+# file cannot be made (measured: CMake fails the script before RESULT_VARIABLE is set). Not where the directory's
+# write bit refuses nothing (Windows; root): said so.
+if(NOT _plain_c)
+    list(APPEND _failures "the locks refused: no C unit in the fixture as it is")
+else()
+    foreach(_lk IN ITEMS start cwd)
+        _msvc_case(lock-${_lk} lock "/Zc:wchar_t")
+        set(_lkd "${WORK_DIR}/msvc-lock-${_lk}")
+        if(_lk STREQUAL "cwd")
+            file(WRITE "${_lkd}/start.lock" "")
+        endif()
+        file(CHMOD "${_lkd}" PERMISSIONS OWNER_READ OWNER_EXECUTE)
+        execute_process(COMMAND "${CMAKE_COMMAND}" -E touch "${_lkd}/writable" RESULT_VARIABLE _writable
+                        OUTPUT_QUIET ERROR_QUIET)
+        if(_writable EQUAL 0)
+            file(CHMOD "${_lkd}" PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE)
+            message("debug-macro-scope: the ${_lk} lock refused -- not testable here: a directory without its write "
+                    "bit is written all the same")
+            continue()
+        endif()
+        execute_process(COMMAND "${CMAKE_COMMAND}" "-DQB_DEBUG_MACRO_UNITS=${_lkd}/units.txt"
+                                "-DQB_DEBUG_MACRO_DIR=${_lkd}" "-DQB_DEBUG_MACRO_CONFIG=" ${_check_args}
+                        RESULT_VARIABLE _rc OUTPUT_VARIABLE _text ERROR_VARIABLE _text)
+        file(CHMOD "${_lkd}" PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE)
+        if(_lk STREQUAL "start")
+            set(_why "the check cannot take its start lock|start\\.lock")
+        else()
+            set(_why "the check cannot lock its working directory|cwd-[A-Za-z0-9]+\\.lock")
+        endif()
+        string(REGEX REPLACE "[ \t\r\n]+" " " _flat "${_text}")
+        if(_rc EQUAL 0 OR NOT _flat MATCHES "${_why}")
+            list(APPEND _failures "the ${_lk} lock refused: the check exit ${_rc}, naming no lock:\n${_text}")
+        endif()
+        message("debug-macro-scope: the ${_lk} lock refused -- the check exit ${_rc}")
+    endforeach()
 endif()
 
 # 5. paths beyond ASCII: a C unit and an include directory under a directory whose name holds an e acute and a u

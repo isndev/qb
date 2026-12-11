@@ -10,9 +10,9 @@
  * here, or an explicit instantiation of the member that holds it (review A4-G MAJOR 1); a body no record can be made
  * from is listed, with its reason, in not-laid-out.txt. The oracle's census reads the compiler's AST of the same
  * compile: a body of the tree that declares a data member, a base, a virtual function or an alignment in some mode and of which no record is
- * made in every mode it is defined in fails the entry, by its place, saying what to add here; the bodies laid out are held to its floor
- * (`BODY_FLOOR`). Every specialization keyed by a stub of this header that has a virtual function is instantiated whole at the end, and the
- * census checks that too. Never compiled into a program: the oracle's translation unit alone includes it.
+ * made in every mode it is defined in fails the entry, by its place, saying what to add here; the bodies laid out are held to its floors
+ * (`FLOORS`, floors.txt). Every specialization keyed by a stub of this header that has a virtual function is instantiated whole at the end, and
+ * the census checks that too. Never compiled into a program: the oracle's translation unit alone includes it.
  */
 #ifndef QB_TEST_ABI_LAYOUT_INSTANTIATIONS_H_
 #define QB_TEST_ABI_LAYOUT_INSTANTIATIONS_H_
