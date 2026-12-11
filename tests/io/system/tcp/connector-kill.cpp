@@ -38,9 +38,11 @@
 #include <system_error>
 #include <vector>
 
+#if !defined(_WIN32) // on Windows qb/io/config.h gives socket_type, socklen_t, pollfd and poll (WSAPoll)
 #include <poll.h>
 #include <sys/socket.h>
 #include <unistd.h>
+#endif
 
 #include <gtest/gtest.h>
 #include <qb/io/async.h>
@@ -62,9 +64,9 @@ struct connector_test_access {
     watcher(Connector &c) noexcept {
         return c.io_iface_ ? c.io_watcher_ : nullptr;
     }
-    static int
+    static socket_type
     descriptor(Connector &c) noexcept {
-        return static_cast<int>(c.socket_.native_handle());
+        return c.socket_.native_handle();
     }
     static bool
     tcp_up(Connector &c) noexcept {
@@ -138,10 +140,10 @@ using door = qb::io::async::tcp::detail::connector_test_access<C>;
 
 /// The connect under way: SO_ERROR reads 0 and its descriptor is not writable.
 ::testing::AssertionResult
-under_way(int fd) {
+under_way(socket_type fd) {
     int       error = -1;
     socklen_t len   = sizeof error;
-    if (::getsockopt(fd, SOL_SOCKET, SO_ERROR, &error, &len) != 0)
+    if (::getsockopt(fd, SOL_SOCKET, SO_ERROR, reinterpret_cast<char *>(&error), &len) != 0) // Winsock takes a char *
         return ::testing::AssertionFailure() << "SO_ERROR unreadable";
     pollfd    p{fd, POLLOUT, 0};
     const int ready = ::poll(&p, 1, 0);
@@ -399,8 +401,9 @@ TEST_F(ConnectorKill, AnOrdinaryCompletionAndEvUndefAreNoKill) {
 
 // The loop's own kill, in a build without its assertions: a descriptor closed behind the loop while the connect is
 // under way -- the backend reports it, `fd_kill()` stops the watcher and feeds the three bits. The planted kill above
-// is that act; here the loop makes it. The error is what asking a closed descriptor answers, EBADF. Run: kqueue, poll
-// and select on macOS, epoll on CI's Linux rows -- each told it; a backend that tells nothing skips by name.
+// is that act; here the loop makes it. The error is what asking a closed descriptor answers, EBADF (WSAENOTSOCK on
+// Windows, `refused_descriptor_error()`). Run: kqueue, poll and select on macOS, epoll on CI's Linux rows -- each told
+// it; a backend that tells nothing skips by name.
 TEST_F(ConnectorKill, TheLoopsOwnKillOfAClosedDescriptorIsAFailure) {
 #ifndef NDEBUG
     GTEST_SKIP() << "a build with the loop's assertions stops at a descriptor closed behind it: the loop's own kill runs "
@@ -414,16 +417,21 @@ TEST_F(ConnectorKill, TheLoopsOwnKillOfAClosedDescriptorIsAFailure) {
     const auto registered = qb::io::async::listener::current.size();
     auto       op         = std::make_shared<C>(completion<qb::io::tcp::socket>(o), std::vector<endpoint>{loopback(silent.port)}, "", 0.0);
     op->run();
-    const int fd = door<C>::descriptor(*op);
+    const socket_type fd = door<C>::descriptor(*op);
     ASSERT_TRUE(under_way(fd));
-    ::close(fd); // behind the connector and its loop
+    QB_CLOSESOCKET(fd); // behind the connector and its loop
     op.reset();
     if (!qb::io::test::pump_until([&] { return o->calls > 0; }, 2s))
         GTEST_SKIP() << "this backend told nothing of the descriptor closed behind it within 2 s: no kill to tell";
     EXPECT_FALSE(qb::io::test::pump_until([&] { return o->calls > 1; }, 50ms));
     EXPECT_EQ(o->calls, 1);
     EXPECT_FALSE(o->open);
-    EXPECT_EQ(o->code, std::error_code(EBADF, std::system_category())) << o->code.message();
+#if defined(_WIN32)
+    constexpr int closed = ENOTSOCK; // WSAENOTSOCK (qb/io/config.h)
+#else
+    constexpr int closed = EBADF;
+#endif
+    EXPECT_EQ(o->code, std::error_code(closed, std::system_category())) << o->code.message();
     EXPECT_EQ(qb::io::async::listener::current.size(), registered);
 #endif
 }
