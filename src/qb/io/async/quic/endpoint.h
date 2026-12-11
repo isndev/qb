@@ -472,8 +472,8 @@ protected:
         ++_transport_epoch;
         _packet_drain_failures = 0;     // a new backend's first failure is a first (review 19, 3)
         _client_close_told     = false; // nor is it the backend whose close was told (review 21, F8)
-        _timer_failures        = 0;
-        _event_drain_failures  = 0;
+        _timer_failures = _event_drain_failures = 0;
+        const handler_frame frame{*this}; // the hook, and a facade's sessions it lets go, run under a frame (Huly QB-1284)
         backend_replaced();
     }
 
@@ -1056,11 +1056,11 @@ public:
     endpoint &operator=(endpoint const &) = delete;
     endpoint(endpoint &&)                 = delete;
     endpoint &operator=(endpoint &&)      = delete;
-
+    /// Destroyed from outside its own frames: a destruction under one of its handlers or calls stops the process with a
+    /// line that says so -- a handler hands the endpoint to `qb::io::async::defer()` instead (`handler_frame`, QB-1284).
     virtual ~endpoint() {
-        // Nothing leaves a destructor (Huly QB-1283): close() holds what it meets -- its backend's own failure too (review
-        // 18, 2) --, and this scope, never finished, logs it.
-        call_scope call{*this};
+        refuse_a_destruction_under_its_frames(); // never freed under a frame that reads it after (Huly QB-1284)
+        call_scope call{*this};                  // nothing leaves (Huly QB-1283): close() holds what it meets, the scope logs it
         close();
         unregister_watchers();
     }
@@ -1762,7 +1762,53 @@ private:
         return _backend->local_streams_left(connection_for(connection_id), direction);
     }
 
-    bool _native_backend_owned = false;
+    // The endpoint's lifetime against its own frames (Huly QB-1284). At the end of the class: the lines other
+    // repositories cite above it do not move.
+
+public:
+    /**
+     * @brief A frame of the endpoint that is no call of it (`call_scope`) yet runs code of the program -- the hook told
+     *        when its backend is replaced (`backend_replaced()`), and through it a facade's sessions let go --: counted,
+     *        as a call is, so that the endpoint's destruction under it is refused (Huly QB-1284).
+     * @details The endpoint is destroyed from outside its own frames. Its handlers, its hooks and its sessions run under
+     *          frames that read the endpoint once they return -- a drain's batch and its guard, a call's scope, the
+     *          registry of a facade --: destroyed there, it freed what they read next, a use-after-free silent or a crash
+     *          by luck, in 3.3.0 already. Such a destruction now stops the process, in every build, with one line on
+     *          stderr that says so (`detail::refuse_endpoint_destroyed_under_its_frames()`), before anything is freed. A
+     *          handler that ends the endpoint's life hands it over instead:
+     *          `qb::io::async::defer([doomed = std::shared_ptr<Endpoint>(std::move(owned))] {})` destroys it at the end
+     *          of the loop's turn; or the program holds it by a `std::shared_ptr` that one holder keeps across the
+     *          dispatch -- the handler drops its own, the last holder destroys it after the dispatch.
+     */
+    class handler_frame {
+    public:
+        explicit handler_frame(endpoint &owner) noexcept
+            : _owner(owner) {
+            ++owner._handler_frames;
+        }
+        handler_frame(handler_frame const &)            = delete;
+        handler_frame &operator=(handler_frame const &) = delete;
+        handler_frame(handler_frame &&)                 = delete;
+        handler_frame &operator=(handler_frame &&)      = delete;
+        ~handler_frame() noexcept {
+            --_owner._handler_frames;
+        }
+
+    private:
+        endpoint &_owner;
+    };
+
+private:
+    /// The destructor's first step: a call (`call_scope`, every dispatch's) or a frame (`handler_frame`) of this endpoint
+    /// still on the stack refuses the destruction -- in every build, an assertion compiled out leaving the use-after-free.
+    void
+    refuse_a_destruction_under_its_frames() const noexcept {
+        if (_call_depth != 0 || _handler_frames != 0) [[unlikely]]
+            detail::refuse_endpoint_destroyed_under_its_frames(_call_depth + _handler_frames);
+    }
+
+    bool          _native_backend_owned = false;
+    std::uint32_t _handler_frames       = 0; ///< the `handler_frame`s on the stack
 };
 
 } // namespace qb::io::async::quic

@@ -365,6 +365,8 @@ public:
             return;
         _is_disposed = true;
 
+        [[maybe_unused]] const auto frame = frame_of_its_server(); // its handler and its server's step, counted (Huly QB-1284)
+
         if constexpr (qb::has_on<_Derived, event::disconnected>) {
             detail::run_teardown_hook("on(event::disconnected)", [this] {
                 if (_system_error != 0) {
@@ -417,6 +419,18 @@ protected:
         _is_disposed  = false;
         _reason       = 0;
         _system_error = 0;
+    }
+
+private:
+    /// A QUIC server's session: its dispose -- its `on(event::disconnected)`, then its server told -- runs under a frame
+    /// of the server's endpoint (`quic::endpoint::handler_frame`), so that the endpoint's destruction from that handler is
+    /// refused (Huly QB-1284). A direct `dispose()` is the program's call, under no other frame. Nothing for another type.
+    [[nodiscard]] auto
+    frame_of_its_server() noexcept {
+        if constexpr (requires(_Derived &d) { typename std::remove_cvref_t<decltype(d.server())>::handler_frame; })
+            return typename std::remove_cvref_t<decltype(derived().server())>::handler_frame{derived().server()};
+        else
+            return 0;
     }
 };
 

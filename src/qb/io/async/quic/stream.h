@@ -286,6 +286,12 @@ private:
     }
 };
 
+/// The stop of an endpoint destroyed from inside one of its own frames -- a handler it runs, or one of its calls still
+/// under way (Huly QB-1284): one line on stderr that names the rule and what to write instead, the same line logged at
+/// the critical level where logging is built, then `std::terminate()`, in every build. `frames` is how many of the
+/// endpoint's frames were on the stack. Defined with the loop's other named stops (async/listener.cpp).
+[[noreturn]] void refuse_endpoint_destroyed_under_its_frames(std::uint32_t frames) noexcept;
+
 } // namespace detail
 
 template <typename Derived, typename Server>

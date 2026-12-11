@@ -306,7 +306,8 @@ public:
     /// at once when nobody else holds it -- is settled after the endpoint's next drain (reviews 9 and 10).
     void
     unregisterSession(std::uint64_t connection_id, std::uint64_t stream_id) {
-        const auto at = _sessions.find({connection_id, stream_id});
+        [[maybe_unused]] const auto frame = frame_of_the_endpoint(); // a session let go is destroyed here (Huly QB-1284)
+        const auto                  at    = _sessions.find({connection_id, stream_id});
         if (at == _sessions.end())
             return;
         if constexpr (tracks_stream()) {
@@ -355,6 +356,7 @@ public:
 
     void
     clearSessions() noexcept {
+        [[maybe_unused]] const auto frame = frame_of_the_endpoint(); // the sessions let go are destroyed here (Huly QB-1284)
         for (auto &[key, session] : _sessions)
             set_stream_gone(*session); // one the application still holds: nothing of its stream is ours any more
         for (auto &[key, taken] : _taken_out) {
@@ -370,6 +372,7 @@ public:
 
     void
     clearSessions(std::uint64_t connection_id) noexcept {
+        [[maybe_unused]] const auto frame = frame_of_the_endpoint(); // the sessions let go are destroyed here (Huly QB-1284)
         for (auto it = _sessions.begin(); it != _sessions.end();) {
             if (it->first.connection_id == connection_id) {
                 set_stream_gone(*it->second);
@@ -1901,6 +1904,17 @@ private:
             if constexpr (requires(StreamSession &s) { s.assign_connection_id(connection_id); })
                 session.assign_connection_id(connection_id);
         }
+    }
+
+    /// The registry lets sessions go -- a session's destructor, the program's code, runs when it held the last owner --
+    /// under a frame of the facade's endpoint (`endpoint::handler_frame`): the endpoint's destruction there is refused as
+    /// one under its handlers is (Huly QB-1284). Nothing for a registry that no endpoint carries.
+    [[nodiscard]] auto
+    frame_of_the_endpoint() noexcept {
+        if constexpr (requires { typename Derived::handler_frame; })
+            return typename Derived::handler_frame{static_cast<Derived &>(*this)};
+        else
+            return 0;
     }
 };
 

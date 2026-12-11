@@ -68,9 +68,12 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <functional>
 #include <memory>
+#include <ostream>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -9112,4 +9115,550 @@ TEST(QuicAdapterEndpoint, TheStreamCreditIsTheBackendsOnlyWhileTheTransportIsUp)
     t::LimitServer   server{make_fake(server_raw)};
     server_raw->streams_left_answer = 4;
     EXPECT_EQ(server.bidirectional_streams_left(), 0u) << "a server's credit before its listen";
+}
+
+// =============================================================================
+// HULY QB-1284: AN ENDPOINT DESTROYED FROM INSIDE ONE OF ITS OWN FRAMES IS REFUSED
+// =============================================================================
+
+namespace quic_adapter_lifetime_test {
+
+using qb::io::async::quic::event::connection_closed;
+
+/// A step a test arms, run once where its handler or hook is reached.
+using step = std::function<void()>;
+
+inline void
+run_once(step &armed) {
+    if (armed)
+        std::exchange(armed, nullptr)();
+}
+
+/// What a death statement needs before its destruction: said on stderr, and the child ends with 3 -- never the refusal.
+inline void
+require(bool held, char const *what) {
+    if (held)
+        return;
+    std::fprintf(stderr, "PRECONDITION NOT HELD: %s\n", what);
+    std::fflush(stderr);
+    std::_Exit(3);
+}
+
+/// The one line the refusal writes, the part a death test matches.
+constexpr char const *refused = "a QUIC endpoint was destroyed from inside one of its own handlers or calls";
+
+/// The child's stderr holds the refusal's line and no sanitizer report: the process stopped by the refusal, before any of
+/// what the destruction would have freed was read -- under ASan a use-after-free is reported, and stops the child, first.
+class refused_before_any_report : public ::testing::MatcherInterface<const std::string &> {
+public:
+    bool
+    MatchAndExplain(const std::string &err, ::testing::MatchResultListener *) const override {
+        return err.find(refused) != std::string::npos && err.find("Sanitizer") == std::string::npos
+               && err.find("runtime error:") == std::string::npos;
+    }
+    void
+    DescribeTo(std::ostream *os) const override {
+        *os << "holds \"" << refused << "\" and no sanitizer report";
+    }
+};
+
+inline ::testing::Matcher<const std::string &>
+refused_cleanly() {
+    return ::testing::MakeMatcher(new refused_before_any_report);
+}
+
+class DoomedServer;
+
+/// A server-associated stream session whose destructor, on(eos) and on(disconnected) run steps a test arms.
+class DoomedSession : public qb::io::use<DoomedSession>::quic::client<DoomedServer> {
+public:
+    using Base = qb::io::use<DoomedSession>::quic::client<DoomedServer>;
+
+    DoomedSession(DoomedServer &server, std::uint64_t stream_id)
+        : Base(server, stream_id) {}
+    ~DoomedSession() {
+        run_once(at_destruction());
+    }
+
+    step at_eos;
+    step at_disconnected;
+
+    /// Run from the next session's destructor.
+    static step &
+    at_destruction() {
+        static step armed;
+        return armed;
+    }
+
+    void
+    on(qb::io::async::event::eos &&) {
+        run_once(at_eos);
+    }
+    void
+    on(qb::io::async::event::disconnected &&) {
+        run_once(at_disconnected);
+    }
+};
+
+/// A server the test owns alone, by a unique_ptr: destroyed by a step, its storage is freed at that moment.
+class DoomedServer : public qb::io::async::quic::server<DoomedServer, DoomedSession> {
+public:
+    using server::server;
+
+    step                       at_close;   ///< from the next on(connection_closed)
+    step                       at_session; ///< from the next creation hook
+    step                       at_settled; ///< from the next settled(), the facade's work after a drain
+    std::vector<std::uint64_t> closes;     ///< the ids told closed, in order
+
+    void
+    on(connection_closed const &ev) {
+        closes.push_back(ev.connection_id);
+        run_once(at_close);
+    }
+    void
+    on(DoomedSession &) {
+        run_once(at_session);
+    }
+    void
+    settled() {
+        run_once(at_settled);
+    }
+};
+
+/// A client the test owns alone; its class drains its events and fails its transport itself, outside any call of it.
+class DoomedClient : public qb::io::async::quic::connector<DoomedClient> {
+public:
+    using connector::connector;
+
+    step  at_close;
+    int   closes    = 0;
+    bool *destroyed = nullptr; ///< set by its destructor
+
+    ~DoomedClient() {
+        if (destroyed)
+            *destroyed = true;
+    }
+
+    void
+    on(connection_closed const &) {
+        ++closes;
+        run_once(at_close);
+    }
+    void
+    drain_now() {
+        drain_backend_events();
+    }
+    void
+    fail_now() {
+        fail_transport(9, "failed by its class");
+    }
+};
+
+/// An endpoint of one's own whose hook told when its backend is replaced runs a step.
+struct DoomedEndpoint : qb::io::async::quic::endpoint {
+    using endpoint::endpoint;
+    step at_replaced;
+
+protected:
+    void
+    backend_replaced() noexcept override {
+        run_once(at_replaced);
+    }
+};
+
+inline qb::io::quic::backend_event
+closed(std::uint64_t id) {
+    return {qb::io::quic::backend_event::kind::connection_closed, id, 0, 0, "the peer closed", {},
+            qb::io::quic::disconnect_reason::application_close};
+}
+
+inline qb::io::quic::backend_event
+connected(std::uint64_t id) {
+    return {qb::io::quic::backend_event::kind::connected, id, 0, 0, "h3", {}};
+}
+
+/// The loop until `done`, 2 s at most.
+template <typename Done>
+bool
+the_loop_until(Done done) {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    while (!done() && std::chrono::steady_clock::now() < deadline)
+        qb::io::async::run(EVRUN_NOWAIT);
+    return done();
+}
+
+/// One datagram to the endpoint's port, then the loop until `done`: the peer's packet, read as the loop reads it.
+template <typename Done>
+bool
+a_datagram_then_the_loop(std::uint16_t port, Done done) {
+    qb::io::udp::socket peer;
+    if (!peer.init(AF_INET))
+        return false;
+    qb::io::endpoint to;
+    to.as_in("127.0.0.1", port);
+    const char byte = 'x';
+    return peer.write(&byte, 1, to) == 1 && the_loop_until(done);
+}
+
+/// A client connected over the fake backend, owned by `owner`.
+inline FakeQuicBackend *
+a_client(std::unique_ptr<DoomedClient> &owner) {
+    FakeQuicBackend *raw = nullptr;
+    owner                = std::make_unique<DoomedClient>(make_fake(raw));
+    require(owner->connect(qb::io::uri{"quic://127.0.0.1:4433"}), "the client connects");
+    return raw;
+}
+
+/// A server listening over the fake backend, peer 5 told connected, owned by `owner`.
+inline FakeQuicBackend *
+a_server(std::unique_ptr<DoomedServer> &owner) {
+    FakeQuicBackend *raw = nullptr;
+    owner                = std::make_unique<DoomedServer>(make_fake(raw));
+    require(owner->listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""), "the server listens");
+    raw->queued_events.push_back(connected(5));
+    raw->stats.active_connections = 1;
+    owner->poll();
+    return raw;
+}
+
+} // namespace quic_adapter_lifetime_test
+
+/**
+ * @test A client destroyed from the close its peer's packet brought, read by the loop, is refused
+ * @brief Huly QB-1284: the drain's batch loop -- the frame every backend event's handler runs under (a close, a
+ *        stream's data or close, a datagram, the handshake's end, a raised credit) -- read the destroyed endpoint at its
+ *        next step: a heap-use-after-free under ASan (endpoint.h, the batch loop), a SIGSEGV in Release. The destruction
+ *        stops the process with its line, before anything is freed.
+ */
+TEST(QuicAdapterLifetimeDeathTest, AClientDestroyedFromThePeersCloseTheLoopReadIsRefused) {
+    GTEST_FLAG_SET(death_test_style, "threadsafe");
+    namespace t = quic_adapter_lifetime_test;
+    EXPECT_DEATH(([] {
+                     std::unique_ptr<t::DoomedClient> client;
+                     auto *const                      raw = t::a_client(client);
+                     raw->datagram_step                   = [raw] {
+                         raw->queued_events.push_back(t::closed(0));
+                     };
+                     client->at_close = [&client] {
+                         client.reset();
+                     };
+                     t::require(t::a_datagram_then_the_loop(client->local_endpoint().port(), [&] { return client == nullptr; }),
+                                "the close is told");
+                 }()),
+                 t::refused_cleanly());
+}
+
+/**
+ * @test A server destroyed from its last peer's close, its packet read by the loop, is refused
+ * @brief Huly QB-1284: the same frame on a server's last connection.
+ */
+TEST(QuicAdapterLifetimeDeathTest, AServerDestroyedFromItsLastPeersCloseTheLoopReadIsRefused) {
+    GTEST_FLAG_SET(death_test_style, "threadsafe");
+    namespace t = quic_adapter_lifetime_test;
+    EXPECT_DEATH(([] {
+                     std::unique_ptr<t::DoomedServer> server;
+                     auto *const                      raw = t::a_server(server);
+                     raw->datagram_step                   = [raw] {
+                         raw->stats.active_connections = 0;
+                         raw->queued_events.push_back(t::closed(5));
+                     };
+                     server->at_close = [&server] {
+                         server.reset();
+                     };
+                     t::require(t::a_datagram_then_the_loop(server->local_endpoint().port(), [&] { return server == nullptr; }),
+                                "the close is told");
+                 }()),
+                 t::refused_cleanly());
+}
+
+#ifndef _WIN32
+/**
+ * @test A client destroyed from the close of its failed read is refused
+ * @brief Huly QB-1284: a failed transport's tell (`fail_transport()`: a hard read error, a failed write, the loop's kill)
+ *        went on into its scope's end: a heap-use-after-free under ASan; in Release the read case passed by luck. Its
+ *        socket's reads fail (/dev/null in its place: ENOTSOCK).
+ */
+TEST(QuicAdapterLifetimeDeathTest, AClientDestroyedFromTheCloseOfItsFailedReadIsRefused) {
+    GTEST_FLAG_SET(death_test_style, "threadsafe");
+    namespace t = quic_adapter_lifetime_test;
+    EXPECT_DEATH(([] {
+                     std::unique_ptr<t::DoomedClient> client;
+                     t::a_client(client);
+                     const int fd = quic_adapter_read_test::descriptor_bound_to(client->local_endpoint().port());
+                     t::require(fd >= 0 && quic_adapter_read_test::fail_reads_of(fd), "its reads made to fail");
+                     client->at_close = [&client] {
+                         client.reset();
+                     };
+                     quic_adapter_read_test::readable(*client);
+                     t::require(false, "the destruction stopped the process");
+                 }()),
+                 t::refused_cleanly());
+}
+#endif
+
+/**
+ * @test A client destroyed from the close of a transport its class failed, and from a close its class drained, is refused
+ * @brief Huly QB-1284: a derived class fails its transport, or drains its events, outside any call of the endpoint: the
+ *        tell's own scope, and the drain's, are the only frames counted there.
+ */
+TEST(QuicAdapterLifetimeDeathTest, AClientDestroyedUnderAFailureOrADrainItsClassMadeIsRefused) {
+    GTEST_FLAG_SET(death_test_style, "threadsafe");
+    namespace t = quic_adapter_lifetime_test;
+    EXPECT_DEATH(([] {
+                     std::unique_ptr<t::DoomedClient> client;
+                     t::a_client(client);
+                     client->at_close = [&client] {
+                         client.reset();
+                     };
+                     client->fail_now();
+                     t::require(false, "the destruction stopped the process");
+                 }()),
+                 t::refused_cleanly());
+    EXPECT_DEATH(([] {
+                     std::unique_ptr<t::DoomedClient> client;
+                     auto *const                      raw = t::a_client(client);
+                     raw->queued_events.push_back(t::closed(0));
+                     client->at_close = [&client] {
+                         client.reset();
+                     };
+                     client->drain_now();
+                     t::require(false, "the destruction stopped the process");
+                 }()),
+                 t::refused_cleanly());
+}
+
+/**
+ * @test A server destroyed from a connection's close its start kept and told is refused
+ * @brief Huly QB-1284: the closes a start after a close kept (`tell_pending_closes()`), told by the drain after the
+ *        handler that listened again.
+ */
+TEST(QuicAdapterLifetimeDeathTest, AServerDestroyedFromACloseItsStartKeptIsRefused) {
+    GTEST_FLAG_SET(death_test_style, "threadsafe");
+    namespace t = quic_adapter_lifetime_test;
+    EXPECT_DEATH(([] {
+                     std::unique_ptr<t::DoomedServer> server;
+                     auto *const                      raw = t::a_server(server);
+                     raw->queued_events.push_back(t::closed(0));
+                     raw->queued_events.push_back(t::closed(5));
+                     server->at_close = [&server] { // the listener's close: listen again, then the kept close of 5
+                         t::require(server->listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""), "the server listens again");
+                         server->at_close = [&server] {
+                             t::require(server->closes == std::vector<std::uint64_t>{0, 5}, "the kept close of 5 is told");
+                             server.reset();
+                         };
+                     };
+                     server->poll();
+                     t::require(false, "the destruction stopped the process");
+                 }()),
+                 t::refused_cleanly());
+}
+
+/**
+ * @test A server destroyed from the work after a drain is refused
+ * @brief Huly QB-1284: the drain's hooks (`after_dispatch_events()`, `drained()`, the facade's `settled()`) run inside it.
+ */
+TEST(QuicAdapterLifetimeDeathTest, AServerDestroyedFromItsWorkAfterADrainIsRefused) {
+    GTEST_FLAG_SET(death_test_style, "threadsafe");
+    namespace t = quic_adapter_lifetime_test;
+    EXPECT_DEATH(([] {
+                     std::unique_ptr<t::DoomedServer> server;
+                     t::a_server(server);
+                     server->at_settled = [&server] {
+                         server.reset();
+                     };
+                     server->poll();
+                     t::require(false, "the destruction stopped the process");
+                 }()),
+                 t::refused_cleanly());
+}
+
+/**
+ * @test An endpoint destroyed from the hook told when its backend is replaced is refused
+ * @brief Huly QB-1284: `set_backend()` ran `backend_replaced()` -- the program's own, or a facade's that lets its sessions
+ *        go -- under no frame of the endpoint: it now runs under one (`endpoint::handler_frame`).
+ */
+TEST(QuicAdapterLifetimeDeathTest, AnEndpointDestroyedFromTheHookOfItsBackendsReplacementIsRefused) {
+    GTEST_FLAG_SET(death_test_style, "threadsafe");
+    namespace t = quic_adapter_lifetime_test;
+    EXPECT_DEATH(([] {
+                     FakeQuicBackend *raw  = nullptr;
+                     auto             ep   = std::make_unique<t::DoomedEndpoint>(make_fake(raw));
+                     FakeQuicBackend *next = nullptr;
+                     ep->at_replaced       = [&ep] {
+                         ep.reset();
+                     };
+                     ep->set_backend(make_fake(next));
+                     t::require(false, "the destruction stopped the process");
+                 }()),
+                 t::refused_cleanly());
+}
+
+/**
+ * @test A server destroyed by a session its registry lets go, at each place the registry lets one go, is refused
+ * @brief Huly QB-1284: the registry's `clearSessions()`, `clearSessions(id)` and `unregisterSession()` -- the program's
+ *        calls of the facade -- drop the last owner of a session, whose destructor is the program's code: they run
+ *        under a frame of the endpoint.
+ */
+TEST(QuicAdapterLifetimeDeathTest, AServerDestroyedByASessionItsRegistryLetsGoIsRefused) {
+    GTEST_FLAG_SET(death_test_style, "threadsafe");
+    namespace t   = quic_adapter_lifetime_test;
+    const auto at = [](int site) {
+        std::unique_ptr<t::DoomedServer> server;
+        t::a_server(server);
+        t::require(server->register_stream_session(5, 0) != nullptr, "a session is registered");
+        t::DoomedSession::at_destruction() = [&server] {
+            server.reset();
+        };
+        if (site == 0)
+            server->clearSessions();
+        else if (site == 1)
+            server->clearSessions(5);
+        else
+            server->unregisterSession(5, 0);
+        t::require(false, "the destruction stopped the process");
+    };
+    EXPECT_DEATH(at(0), t::refused_cleanly()) << "clearSessions()";
+    EXPECT_DEATH(at(1), t::refused_cleanly()) << "clearSessions(connection_id)";
+    EXPECT_DEATH(at(2), t::refused_cleanly()) << "unregisterSession(connection_id, stream_id)";
+}
+
+/**
+ * @test A server destroyed from the on(disconnected) of a session the program disposed of is refused
+ * @brief Huly QB-1284: a direct `dispose()` -- the program's call of the session -- tells its `on(event::disconnected)`,
+ *        then its server: both under a frame of the server's endpoint.
+ */
+TEST(QuicAdapterLifetimeDeathTest, AServerDestroyedFromTheDisconnectOfASessionDisposedOfDirectlyIsRefused) {
+    GTEST_FLAG_SET(death_test_style, "threadsafe");
+    namespace t = quic_adapter_lifetime_test;
+    EXPECT_DEATH(([] {
+                     std::unique_ptr<t::DoomedServer> server;
+                     t::a_server(server);
+                     auto *const session = server->register_stream_session(5, 0);
+                     t::require(session != nullptr, "a session is registered");
+                     session->at_disconnected = [&server] {
+                         server.reset();
+                     };
+                     session->dispose();
+                     t::require(false, "the destruction stopped the process");
+                 }()),
+                 t::refused_cleanly());
+}
+
+/**
+ * @test A server destroyed from a session's creation hook, from its on(eos) under a flush, and under a finish, is refused
+ * @brief Huly QB-1284: the facade's calls that run a session's code -- a registration's hook, a hand-over's `on(eos)` --
+ *        each under its own call of the endpoint.
+ */
+TEST(QuicAdapterLifetimeDeathTest, AServerDestroyedFromASessionsCodeItsFacadeRunsIsRefused) {
+    GTEST_FLAG_SET(death_test_style, "threadsafe");
+    namespace t = quic_adapter_lifetime_test;
+    EXPECT_DEATH(([] {
+                     std::unique_ptr<t::DoomedServer> server;
+                     t::a_server(server);
+                     server->at_session = [&server] {
+                         server.reset();
+                     };
+                     static_cast<void>(server->register_stream_session(5, 0));
+                     t::require(false, "the destruction stopped the process");
+                 }()),
+                 t::refused_cleanly())
+        << "the creation hook";
+    const auto eos = [](bool finish) {
+        std::unique_ptr<t::DoomedServer> server;
+        t::a_server(server);
+        auto *const session = server->register_stream_session(5, 0);
+        t::require(session != nullptr, "a session is registered");
+        session->publish("x", std::size_t{1});
+        session->at_eos = [&server] {
+            server.reset();
+        };
+        if (finish)
+            static_cast<void>(server->finish_stream_session(*session));
+        else
+            static_cast<void>(server->flush_stream_session(*session));
+        t::require(false, "the destruction stopped the process");
+    };
+    EXPECT_DEATH(eos(false), t::refused_cleanly()) << "on(eos) under a flush";
+    EXPECT_DEATH(eos(true), t::refused_cleanly()) << "on(eos) under a finish";
+}
+
+/**
+ * @test A client destroyed from the close its own close() told, and from a close its timer brought, is refused
+ * @brief Huly QB-1284: `close()`'s own tell, and the timer's pass (`on(event::timer&)`).
+ */
+TEST(QuicAdapterLifetimeDeathTest, AClientDestroyedFromTheCloseOfItsOwnCloseOrOfItsTimerIsRefused) {
+    GTEST_FLAG_SET(death_test_style, "threadsafe");
+    namespace t = quic_adapter_lifetime_test;
+    EXPECT_DEATH(([] {
+                     std::unique_ptr<t::DoomedClient> client;
+                     auto *const                      raw = t::a_client(client);
+                     raw->close_like_native               = true;
+                     client->at_close                     = [&client] {
+                         client.reset();
+                     };
+                     client->close();
+                     t::require(false, "the destruction stopped the process");
+                 }()),
+                 t::refused_cleanly())
+        << "close()";
+    EXPECT_DEATH(([] {
+                     std::unique_ptr<t::DoomedClient> client;
+                     auto *const                      raw = t::a_client(client);
+                     raw->next_timeout_at                 = std::chrono::steady_clock::now();
+                     client->poll(); // the timer armed at the backend's deadline, past already
+                     raw->queued_events.push_back(t::closed(0));
+                     client->at_close = [&client] {
+                         client.reset();
+                     };
+                     t::require(t::the_loop_until([&] { return client == nullptr; }), "the timer's close is told");
+                 }()),
+                 t::refused_cleanly())
+        << "on(timer)";
+}
+
+/**
+ * @test The idioms the header gives destroy the endpoint after its frames, with no report
+ * @brief Huly QB-1284: the handler hands the endpoint to `qb::io::async::defer()` -- destroyed at the end of the loop's
+ *        turn --, or the program holds it by a shared_ptr that one holder keeps across the dispatch while the handler
+ *        drops its own. Each endpoint is destroyed once, after the handler returned, and the process goes on.
+ */
+TEST(QuicAdapterLifetime, TheHeadersIdiomsDestroyTheEndpointAfterItsFrames) {
+    namespace t = quic_adapter_lifetime_test;
+    { // qb::io::async::defer()
+        std::unique_ptr<t::DoomedClient> client;
+        auto *const                      raw       = t::a_client(client);
+        const auto                       port      = client->local_endpoint().port();
+        bool                             destroyed = false, handed = false;
+        client->destroyed  = &destroyed;
+        raw->datagram_step = [raw] {
+            raw->queued_events.push_back(t::closed(0));
+        };
+        client->at_close = [&client, &handed] {
+            qb::io::async::defer([doomed = std::shared_ptr<t::DoomedClient>(std::move(client))] {});
+            handed = true;
+        };
+        ASSERT_TRUE(t::a_datagram_then_the_loop(port, [&] { return destroyed; })) << "the endpoint handed to defer() lived on";
+        EXPECT_TRUE(handed);
+        EXPECT_EQ(client, nullptr);
+    }
+    { // a shared_ptr kept across the dispatch while the handler drops its own
+        FakeQuicBackend                 *raw = nullptr;
+        std::shared_ptr<t::DoomedClient> own(new t::DoomedClient(make_fake(raw))); // its own block: freed at its last release
+        ASSERT_TRUE(own->connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+        const auto port      = own->local_endpoint().port();
+        bool       destroyed = false;
+        own->destroyed       = &destroyed;
+        raw->datagram_step   = [raw] {
+            raw->queued_events.push_back(t::closed(0));
+        };
+        own->at_close = [&own] {
+            own.reset();
+        };
+        {
+            const auto keep = own; // the holder across the dispatch
+            ASSERT_TRUE(t::a_datagram_then_the_loop(port, [&] { return own == nullptr; })) << "the close was not told";
+            EXPECT_FALSE(destroyed) << "destroyed while a holder kept it";
+        }
+        EXPECT_TRUE(destroyed) << "not destroyed by its last holder";
+    }
 }
