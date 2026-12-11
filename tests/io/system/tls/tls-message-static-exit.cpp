@@ -180,6 +180,7 @@ TEST(TlsMessageStaticExit, AStaticDestroyedAfterOpenSslsTeardownReadsTheMessages
         ::testing::ExitedWithCode(0), t::keep_what_the_child_said());
     ASSERT_TRUE(t::said({{"[late] read, no crash"}})) << "the late reader never finished:\n" << t::g_child_said;
     const int first = t::teardown_first();
+    ADD_FAILURE() << "PROBE static-exit: OpenSSL " << OPENSSL_VERSION_TEXT << " teardown_first=" << t::teardown_first() << " child said:\n" << t::g_child_said;
     ASSERT_NE(first, -1) << "the child said nothing of OpenSSL's teardown:\n" << t::g_child_said;
     if (first == 1) {
         EXPECT_TRUE(t::said(t::qbs_text)) << "the teardown ran first, the messages are not qb's text:\n" << t::g_child_said;
@@ -206,6 +207,7 @@ TEST(TlsMessageStaticExit, AMessageAskedAfterAnExplicitOpenSslCleanupIsReadWitho
         ::testing::ExitedWithCode(0), t::keep_what_the_child_said());
     ASSERT_TRUE(t::said({{"read, no crash"}})) << "the reader never finished:\n" << t::g_child_said;
     const int first = t::teardown_first();
+    ADD_FAILURE() << "PROBE static-exit: OpenSSL " << OPENSSL_VERSION_TEXT << " teardown_first=" << t::teardown_first() << " child said:\n" << t::g_child_said;
     ASSERT_NE(first, -1) << "the child said nothing of OpenSSL's teardown:\n" << t::g_child_said;
     EXPECT_TRUE(t::said(first == 1 ? t::qbs_text : t::openssls_reason)) << t::g_child_said;
 }
