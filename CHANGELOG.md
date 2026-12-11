@@ -559,6 +559,18 @@ policy.
   changes one row in a copy. The command refuses a `--work` directory that is not empty, and a floors file or a list
   that is gone is a named failure. A probe of qb's CI rows found C++23 laying out four bodies fewer -- compat.h's
   `expected` family, which C++23's `<expected>` provides -- so that one floor from C++20 would have failed that row.
+  `not-laid-out.txt` holds an entry by its header and its qualified name: another edit that adds a line above it
+  moved it and failed the entry twice, the second time advising a line that could not work; the line is now
+  information, corrected in a note. A listed body laid out in some modes only was excused whole: it now fails for the
+  modes it is not laid out in, the list's reason not being true. The canary's names are refused whichever the run
+  uses -- a tree's record in either of its namespaces outside the first one, its global class template by its whole
+  name (a class template whose name merely holds it was dropped from the compare) --, and a first `--namespace`
+  inside the canary's own names is refused by saying so, not blamed on the compiler. Four arms of the census that no
+  case could tell from what remains were removed, nothing changing on any case, the canary or qb's unit: a
+  specialization is made from the body its injected class name's place and name key, not also through its node; a
+  prior declaration's node maps no body and exempts no second node; and the same node printed twice is one body by
+  its key and its node, with no path of its own. The workflow's gate is held on a junit CTest itself wrote of seven
+  skipped entries, not only on planted elements.
   The census is total: the whole dump is read for EVERY record definition placed in a header of the tree, and each
   ends in one class -- a body the census judges, a body that holds no storage, a record made from a body, a closure's
   class, or a record of the unit the compiler laid out (its layout in the dump, by its place or by its name) --, else
