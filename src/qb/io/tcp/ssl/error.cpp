@@ -36,7 +36,7 @@ namespace detail {
 namespace {
 constinit std::atomic<bool> openssl_teardown_seen{false}; // immortal: constant-initialized, trivially destroyed
 
-bool
+[[maybe_unused]] bool // unused without SSL: its one reader, "qb.ssl"'s message, is built with it
 openssl_torn_down() noexcept {
     return openssl_teardown_seen.load(std::memory_order_acquire);
 }
