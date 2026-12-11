@@ -366,7 +366,7 @@ auto h = co_await ctx.offload([](std::uint64_t x) { return x * 63641362238467930
   its coroutine form run `getaddrinfo` before the first `connect` syscall, then try the addresses in order,
   each within its share of the deadline (`tcp::connect_attempt_budget`); a TLS failure on an address that
   answered is final. For a name whose lookup may be slow, resolve on the pool and connect over the list —
-  `host` is the name TLS presents and verifies. _(tcp/connector.h:143-149, :1276; tcp/socket.cpp:128-135)_
+  `host` is the name TLS presents and verifies. _(tcp/connector.h:143-149, :1282; tcp/socket.cpp:128-135)_
 - **`qb::io::uri` retains scheme case, but default ports do not depend on it.** `hTtP://host/`
   and `HtTpS://host/` resolve to 80 and 443 when no port is written; a written port wins, and an
   unregistered scheme has no implicit port (`u_port() == 0`). _(uri.cpp:1140-1179; uri.h:599-609)_
@@ -1045,7 +1045,7 @@ Introspection: `has_active_coroutines()`, `active_coroutine_count()`, `has_coro_
   accept presents it, every open connection keeps its own. Build the replacement WHOLE through `Context` (cert, key,
   ALPN, verification: what the listener's raw setters wrote into the old one does not carry over); `false` means it
   failed to load and the old certificate goes on serving. Never rewrite the served context in place through
-  `native()`: copies of a `Context` share one `SSL_CTX`, possibly across cores. _(ssl/listener.h:118-146)_
+  `native()`: copies of a `Context` share one `SSL_CTX`, possibly across cores. _(ssl/listener.h:122-150)_
   The ALPN list `set_supported_alpn_protocols` sets is the CONTEXT's, like `Context::alpn`'s (3.3, Huly QB-308):
   it stays with the context a reload leaves and serves every listener sharing it. _(ssl/listener.cpp:239)_
 - **Filesystem paths are `std::filesystem::path` and resource paths self-locate.** `sys::file::open`/ctor,
@@ -2181,7 +2181,7 @@ Handle by declaring `void on(qb::io::async::quic::event::X const&)` on your `Der
 *   `template <_Derived,_Transport> class client<_Derived,_Transport,void>` — standalone client. `client() noexcept`; `has_server = false`.
 *   `[T] class connector<Socket_, Func_>` — drives a non-blocking connect, self-held until one completion. Since 3.3 it falls back through the addresses (Huly QB-164): a host name resolves to every address of the URI's family; one whose TCP connect is refused, fails (`SO_ERROR`) or does not answer within its share of the deadline (`tcp::connect_attempt_budget`) is closed and the next tried; the deadline stays the whole connect's. A TLS or STARTTLS failure past the TCP connect is final. A socket handed over already open gets the first address only. A `Socket_` without `n_connect(endpoint)` keeps its single `n_connect(uri)` attempt.
     *   The deadline is `qb::mono_now()` plus the timeout, taken when the connector is built (since 3.4, Huly QB-1194; it was the wall clock, `ev_time()`, which a step of the time of day moved); a timeout the clock cannot reach (`qb::duration::max()`) is no deadline. A deadline already past when an attempt arms it -- a name resolution longer than the timeout -- ends the connect there: the watcher is dropped, so a connect completing in the next turn does not win, and the failure is delivered from the loop like every other one, never inside `run()`, so never inside the caller's `connect()` (3.4, Huly QB-1200; the completion ran inline).
-    *   If connector startup throws, `run()` removes its I/O watcher, invalidates pending attempts, disconnects the socket it still owns and releases self-retention before rethrowing, without generating another completion. A socket already moved into an inline completion remains with its recipient. Already-created weak deadline timers can remain; this does not promise an empty event loop. _(src/qb/io/async/tcp/connector.h:637-674)_
+    *   If connector startup throws, `run()` removes its I/O watcher, invalidates pending attempts, disconnects the socket it still owns and releases self-retention before rethrowing, without generating another completion. A socket already moved into an inline completion remains with its recipient. Already-created weak deadline timers can remain; this does not promise an empty event loop. _(src/qb/io/async/tcp/connector.h:643-680)_
 *   Free `connect` overloads:
     *   `[T<Socket_,Func_>] void connect(const uri& remote, Func_&& func, qb::duration timeout = qb::duration::zero(), bool verify_peer = true)` — async connect; `func` called once with the socket -- on a failure or a timeout a socket never open, carrying a failed TLS handshake's record (`tls_failure()`), the thread's last error the connect's own (the refusal, ETIMEDOUT, ECONNRESET, the TLS marker; never the connector's teardown's -- since 3.4, Huly QB-1284).
     *   `[T<Socket_,Func_>] void connect(Socket_&& existing_socket, const uri& remote, Func_&& func, qb::duration timeout = qb::duration::zero(), bool verify_peer = true)`

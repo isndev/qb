@@ -53,7 +53,7 @@ enum class error : int {
     /// while reading" (`SSL_R_UNEXPECTED_EOF_WHILE_READING`). The octets before it are whole; whether what they carried
     /// is complete is the protocol's to decide -- a length it framed, or, for a close-delimited message, an error.
     stream_truncated = 1,
-    /// OpenSSL reported a system error (`SSL_ERROR_SYSCALL`) with no system error set and nothing on its error queue.
+    /// `SSL_ERROR_SYSCALL` with no system error set, or `SSL_ERROR_SSL` (OpenSSL 4 ending a session), nothing queued.
     unspecified_system_error = 2,
     /// `SSL_get_error()` answered what qb does not handle: a call OpenSSL suspended for a callback qb never resumes
     /// (`SSL_ERROR_WANT_X509_LOOKUP`, `WANT_CLIENT_HELLO_CB`, `WANT_RETRY_VERIFY`, `WANT_ASYNC`, `WANT_ASYNC_JOB`), or a

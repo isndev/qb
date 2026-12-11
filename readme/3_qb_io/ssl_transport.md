@@ -338,7 +338,7 @@ Key behaviors verified in the header:
   the protocol decides — RFC 9112 section 9.8 makes a close-delimited HTTP response complete only
   after a closure alert. An application that sets it on its context gets the clean end it asked
   for once the handshake has completed.
-  <!-- src: qb/src/qb/io/tcp/ssl/socket.cpp:1712-1749 (record_failure_), :1757-1770 (handshake_failed_: the error read before the close, set after), :816 (a handshake that did not complete), :1268-1289 (a TLS error of a read; the read's last arm), :1345-1367 (a write's TLS error, the peer's end, the write's last arm), :1772 (tls_failure), :1823 (tls_failure_message, built when asked); qb/src/qb/io/tcp/ssl/error.h:51-70 (error), :77 (failure_marker), :80 (stream_category), :85 (openssl_category); qb/src/qb/io/async/teardown.h:411-428 (failure_told), :445 (disconnected_of); qb/src/qb/io/tcp/ssl/socket.h:1050 (tls_failure); qb/src/qb/io/async/tcp/connector.h:315 (deliver_failed), :1066 (connect_failure), :1231 (error) -->
+  <!-- src: qb/src/qb/io/tcp/ssl/socket.cpp:1712-1749 (record_failure_), :1757-1770 (handshake_failed_: the error read before the close, set after), :816 (a handshake that did not complete), :1268-1289 (a TLS error of a read; the read's last arm), :1345-1367 (a write's TLS error, the peer's end, the write's last arm), :1772 (tls_failure), :1823 (tls_failure_message, built when asked); qb/src/qb/io/tcp/ssl/error.h:51-70 (error), :77 (failure_marker), :80 (stream_category), :85 (openssl_category); qb/src/qb/io/async/teardown.h:411-428 (failure_told), :445 (disconnected_of); qb/src/qb/io/tcp/ssl/socket.h:1050 (tls_failure); qb/src/qb/io/async/tcp/connector.h:321 (deliver_failed), :1072 (connect_failure), :1237 (error) -->
 - **Read drains less than requested.** Because OpenSSL can hold already-decrypted
   application data internally, generic streaming code should use `transport::stcp`, which
   counts it for the async bases to read (see [The stcp transport](#the-stcp-transport)).
@@ -577,18 +577,23 @@ public:
     // set_cipher_list, set_supported_alpn_protocols, enable_session_caching, ...
 };
 ```
-<!-- src: qb/src/qb/io/tcp/ssl/listener.h:44 (class listener), :45 (the Context member), :82-93 (move-only), :105 (init), :177 (ssl_handle), :183 (context) -->
-<!-- src: qb/src/qb/io/tcp/ssl/listener.h:44-380 (the whole class, `class QB_API listener` to its closing brace) -->
+<!-- src: qb/src/qb/io/tcp/ssl/listener.h:48 (class listener), :49 (the Context member), :86-97 (move-only), :109 (init), :181 (ssl_handle), :187 (context) -->
+<!-- src: qb/src/qb/io/tcp/ssl/listener.h:48-384 (the whole class, `class QB_API listener` to its closing brace) -->
 
 - **Two `init` overloads, and the `Context` one is the one to use.** `init(ssl::Context)`
   takes the value-semantic handle and has no lifetime to manage
-  (`src/qb/io/tcp/ssl/listener.h:116`); it is what `async::tcp::acceptor::listen_no_start()`
+  (`src/qb/io/tcp/ssl/listener.h:120`); it is what `async::tcp::acceptor::listen_no_start()`
   calls, and what the TLS round-trip test uses. `init(SSL_CTX*)` is the escape hatch: it
   **adopts** the caller's single reference into the refcounted holder
   (`_ctx = ssl::Context::adopt(ctx)`, `src/qb/io/tcp/ssl/listener.cpp:38-42`). Neither makes
   `~listener()` free anything — its body is empty; the `SSL_CTX` goes when the last `Context`
   copy and the last minted `SSL` are gone. Call either **before** `listen()`; to replace the context
   of a listener that is accepting, `reload_context()` ([below](#renewing-the-certificate-while-serving)).
+- **The raw listener does not check its context.** Given one that is not `ok()`, it listens, and every connection
+  fails: a context that failed to load still mints a session per connection and its handshake fails; an empty one
+  refuses every session, and `accept()` closes the connection and tells ECONNABORTED (`accept(ssock)` returns -1, as
+  in 3.3). `context().ok()` is the check to make before `listen()`. The async acceptor makes it: its `listen()` refuses
+  a context that is not `ok()`.
   <!-- src: qb/src/qb/io/tcp/ssl/listener.cpp:30 (empty destructor), :38-42 (adopt), :44-47 (init(Context)); qb/src/qb/io/async/tcp/acceptor.h:163 (the acceptor's call) -->
 - **`adopt` and `share` mark the context client-role.** A raw `SSL_CTX` brought in that way
   is treated as a client context, so a later `.alpn(...)` on it configures the *client offer*,
@@ -809,7 +814,7 @@ connection it holds. Since 3.3 the listener takes a replacement context while it
 (Huly QB-205):
 
 ```cpp
-// src: derived from qb/src/qb/io/tcp/ssl/listener.h:118-146 (reload_context)
+// src: derived from qb/src/qb/io/tcp/ssl/listener.h:122-150 (reload_context)
 // On the server's own thread -- the actor or the loop that accepts -- once the files are renewed:
 auto renewed = qb::io::ssl::Context::server(cert_path, key_path).alpn({"h2", "http/1.1"});
 if (!server.transport().reload_context(renewed))
@@ -839,7 +844,7 @@ if (!server.transport().reload_context(renewed))
 A complete, runnable program lives in the corpus — `examples/02-io/13-tls-certificate-renewal.cpp`:
 it renews a working copy of a certificate in two steps, holds a session open across the renewal,
 and has a client that trusts only the renewed certificate refused before it and accepted after.
-<!-- src: qb/src/qb/io/tcp/ssl/listener.cpp:49-57 (reload_context: refuses a falsy context, then swaps), :90, :110 (each accept overload mints its SSL from the current context); qb/src/qb/io/tcp/ssl/listener.h:125-132 (who keeps which context), :133-136 (the owning thread) -->
+<!-- src: qb/src/qb/io/tcp/ssl/listener.cpp:49-57 (reload_context: refuses a falsy context, then swaps), :90, :110 (each accept overload mints its SSL from the current context); qb/src/qb/io/tcp/ssl/listener.h:129-136 (who keeps which context), :137-140 (the owning thread) -->
 
 ## Building an SSL client
 
