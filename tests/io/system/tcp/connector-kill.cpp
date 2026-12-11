@@ -426,3 +426,27 @@ TEST_F(ConnectorKill, TheLoopsOwnKillOfAClosedDescriptorIsAFailure) {
     EXPECT_EQ(qb::io::async::listener::current.size(), registered);
 #endif
 }
+#include <iostream>
+
+// PROBE (not for merge): every case's status, printed, the entry failing on purpose so that ctest shows its output.
+namespace {
+struct ProbeStatusEnvironment final : ::testing::Environment {
+    void
+    TearDown() override {
+        const auto &unit = *::testing::UnitTest::GetInstance();
+        for (int s = 0; s < unit.total_test_suite_count(); ++s) {
+            const auto &suite = *unit.GetTestSuite(s);
+            for (int t = 0; t < suite.total_test_count(); ++t) {
+                const auto &info   = *suite.GetTestInfo(t);
+                const auto *result = info.result();
+                std::cout << "PROBE-STATUS " << suite.name() << '.' << info.name() << ' '
+                          << (!info.should_run() ? "NOT-RUN" : result->Skipped() ? "SKIPPED" : result->Passed() ? "RAN-OK" : "FAILED")
+                          << '\n';
+            }
+        }
+        ADD_FAILURE() << "PROBE (not for merge): the statuses are printed above";
+    }
+};
+[[maybe_unused]] ::testing::Environment *const probe_status_environment =
+    ::testing::AddGlobalTestEnvironment(new ProbeStatusEnvironment);
+} // namespace
