@@ -127,10 +127,11 @@ lambda's body): one entity across the program's translation units, as its inline
 holds its awaiters (review A4-G: a width planted in one passed both guards) --, laid out by a use of its function in
 the instantiation header; what the body declares in that mode -- a non-static data
 member (a bit-field is one), a base, a virtual function (written so, or an override), an alignment of its own --; and
-the complete records the TU made from it. A place is not an identity (review A4-G MAJOR 1): within a mode a body is the
-compiler's NODE -- a record made from it names that node (`instantiated_from 0x..`, clang 22 and later, and a member
-class's on every clang) or carries its place and qualified name (a specialization's injected class name, which an
-explicit instantiation's own place does not) --, and across the modes it is its PLACE and its QUALIFIED NAME together:
+the complete records the TU made from it. A place is not an identity (review A4-G MAJOR 1): a body is its PLACE and
+its QUALIFIED NAME together, one node of each mode's dump -- a second node of one mode with them both fails the run,
+and the same node printed again is the same body -- and a record made from it carries that place and name (a
+specialization's injected class name, which an explicit instantiation's own place does not) or names its node
+(`instantiated_from 0x..`: a member class's, a local class's) --; across the modes it is its place and its name:
 the place of its name (header, line, column: one body whichever spelling of its path a mode printed), or the first place
 of its declaration where the name has none of the tree's (a name a macro pastes is spelled in clang's `<scratch space>`)
 -- two bodies one macro writes with two names are two bodies; two nodes of one mode with one place and one name (one
@@ -143,7 +144,9 @@ every mode it is defined in, or the run fails naming its place, its kind, what i
 declares none in any mode needs no layout -- the compiler's facts decide, never a reason someone wrote -- and is
 counted; an explicit specialization at namespace scope is a class laid out as any. A body that holds storage and that no record can be
 made from is listed, with that reason, in `--not-laid-out` (one a line, `<header>:<line> <qualified name> -- <reason>`):
-the census holds each entry to the tree -- one that names no body holding storage, or one laid out, fails the run. The
+the census holds each entry to the tree by its header and its qualified name (its line is information, corrected in a
+note when the body moved) -- one that names no body holding storage fails the run, and so does one laid out in some
+mode, for the modes it is not: a record IS made from it. The
 bodies laid out in every mode they are defined in are held to `--body-floor`: a census that reads nothing fails.
 `--floors FILE` gives both floors from a table of MEASURES, one row a configuration (scripts/abi-layout-floors.py
 measures every configuration CMake makes and prints the file): the row is the one of the configuration the COMPILER and
@@ -365,10 +368,10 @@ with what the compiler said; so does a clean compare whose census a crashing AST
 
 USAGE
 -----
-    check-abi-layout-modes.py --compiler clang++ --floor N
+    check-abi-layout-modes.py --compiler clang++ (--floor N [--body-floor N] | --floors FILE [--require-floors])
                               [--flags-file FILE] [--include-root DIR --tree SUBDIR ...]
                               [--header H ...] [--exclude REGEX ...] [--namespace NS ...]
-                              [--instantiations HEADER] [--body-floor N]
+                              [--instantiations HEADER] [--not-laid-out FILE]
                               [--dump-dir DIR] [--jobs N] [-- FLAG ...]
     check-abi-layout-modes.py --self-test --compiler clang++ [--flags-file FILE] [--shard I/N]
 
@@ -1272,7 +1275,7 @@ def lay_out(compiler: str, flags: list[str], tu: str, jobs: int, what: str, cens
 # A node of the dump: its prefix (two characters a level of the tree), its kind, the rest of its line.
 AST_NODE_RE = re.compile(r"([| `-]*)([A-Za-z_]\w*)(.*)")
 AST_POINTERS_RE = re.compile(r"(?: (?:(?:prev|parent) )?0x[0-9a-fA-F]+)*")
-# A node's own address, its semantic parent's (a definition out of its scope), its prior declaration's.
+# A node's own address, its semantic parent's (a definition out of its scope); a prior declaration's is skipped.
 AST_ADDR_RE = re.compile(r"(?:(prev|parent) )?(0x[0-9a-fA-F]+)")
 AST_ADDRESSED = frozenset(("CXXRecordDecl", "ClassTemplatePartialSpecializationDecl", "ClassTemplateSpecializationDecl",
                            "ClassTemplateDecl", "NamespaceDecl", "FunctionTemplateDecl", "FunctionDecl",
@@ -1535,7 +1538,7 @@ def read_ast(lines, mode: str, census: Census) -> None:
     cur_file, cur_line = None, 0
     stack: list[_Frame] = []
     specs = census.specializations.setdefault(mode, [])
-    addr_body: dict[str, Body] = {}  # this mode's nodes of a body: its pattern, its template, its prior declaration
+    addr_body: dict[str, Body] = {}  # this mode's nodes of a body: its pattern, its template
     addr_scope: dict[str, tuple[str, str, bool]] = {}  # a scope's node -> (qualified name, spelling, a record?)
     qual_spell: dict[str, str] = {}  # a record's qualified name -> its spelling, for a block's root
     made_addrs: list[str] = []
@@ -1587,15 +1590,13 @@ def read_ast(lines, mode: str, census: Census) -> None:
         prefix, kind, rest = m.groups()
         depth = len(prefix) // 2
         pos = AST_POINTERS_RE.match(rest).end()
-        addr = semantic = prior = None
-        if kind in AST_ADDRESSED:  # a scope's node: its own address, its semantic parent's, its prior declaration's
+        addr = semantic = None
+        if kind in AST_ADDRESSED:  # a scope's node: its own address, its semantic parent's
             for k, a in AST_ADDR_RE.findall(rest, 0, pos):
                 if not k:
                     addr = a
                 elif k == "parent":
                     semantic = a
-                else:
-                    prior = a
         loc = begin = None
         if rest.startswith(" <", pos):
             end = _balanced(rest, pos + 1)
@@ -1726,10 +1727,7 @@ def read_ast(lines, mode: str, census: Census) -> None:
                 role, inst = "inst", True
                 if not local:
                     spec = Made("explicit_instantiation_definition" in marks)
-                    spec.target = target
-                    specs.append(spec)
-                    if target:
-                        made_addrs.append(target)
+                    specs.append(spec)  # made from the body its injected class name's place and name key
             elif inst and kind in ("CXXRecordDecl", "ClassTemplateSpecializationDecl") and not implicit:
                 role = "inst"  # a member class of a specialization (an explicit one too), a local class of a function
                 if target:
@@ -1769,12 +1767,7 @@ def read_ast(lines, mode: str, census: Census) -> None:
                 if body_kind:
                     role = "pattern"
                     p = where(loc, begin)
-                    again = addr_body.get(addr) if addr else None
-                    if p and again is not None and again.place == p and addr in again.nodes.get(mode, ()):
-                        # the same node printed again (clang prints a lambda's body under its call operator and
-                        # under the LambdaExpr): the same body, named as it was first read
-                        body, qual, spell = again, again.name, again.spelling
-                    elif p:
+                    if p:
                         own = name or "(anonymous %s)" % tag
                         qual = _join(enc_qual, own)
                         tmpl = body_kind in BODY_KINDS[:3] or body_kind == BODY_KINDS[5]
@@ -1783,18 +1776,18 @@ def read_ast(lines, mode: str, census: Census) -> None:
                         body = census.bodies.get((p, qual))
                         if body is None:
                             body = census.bodies[(p, qual)] = Body(p, body_kind, qual, spell, tag)
-                        elif addr and body.nodes.get(mode) and addr not in body.nodes[mode] \
-                                and not (prior and prior in body.nodes[mode]):
+                        elif addr and body.nodes.get(mode) and addr not in body.nodes[mode]:
                             # another node of this mode with the same place and name: two bodies the census cannot
                             # tell apart (one macro writing a member class in a template and in its partial
-                            # specialization) -- never merged
+                            # specialization) -- never merged; the same node printed again (clang prints a lambda's
+                            # body under its call operator and under the LambdaExpr) is the same body
                             census.conflicts.setdefault((p, qual), set()).add(mode)
                     if p:
                         body.facts.setdefault(mode, set())
                         if addr:
                             body.nodes.setdefault(mode, set()).add(addr)
-                        # its node, the declaration a definition out of its class completes, its template's node
-                        for a in (addr, prior, parent.addr if parent is not None and parent.kind == "ClassTemplateDecl"
+                        # its node, its template's node
+                        for a in (addr, parent.addr if parent is not None and parent.kind == "ClassTemplateDecl"
                                   else None):
                             if a:
                                 addr_body[a] = body
@@ -2068,23 +2061,41 @@ def read_not_laid_out(path: str) -> dict[tuple[str, int, str], str]:
     return out
 
 
-def census_wrong(census: Census, excused: dict[tuple[str, int, str], str] | None = None) -> list[str]:
+def census_wrong(census: Census, excused: dict[tuple[str, int, str], str] | None = None,
+                 notes: list[str] | None = None) -> list[str]:
     """Every body that holds storage in some mode and has no record made from it in a mode it is defined in, less the
-    bodies `excused` lists -- and every entry of it that names no body holding storage, or one laid out."""
+    bodies `excused` lists -- and every entry of it that names no body holding storage, or one laid out in some mode
+    (a record IS made from it: the reason is not true, and it fails for the modes it is not laid out in). An entry is
+    held by its header and its qualified name; its line is information, corrected in `notes` when the body moved."""
     wrong = []
     excused = excused or {}
-    listed = {(b.place[0], b.place[1], b.name): b for b in census.bodies.values()}
+    listed: dict[tuple[str, str], list[Body]] = {}
+    for b in census.bodies.values():
+        listed.setdefault((b.place[0], b.name), []).append(b)
+    held: set[tuple[str, str]] = set()
     for (header, line, name), why in sorted(excused.items()):
-        body = listed.get((header, line, name))
-        if body is None or not body.needs():
-            wrong.append("%s:%d: the list of bodies not laid out names %s, which is no body of the tree holding "
-                         "storage there -- correct or remove the entry" % (header, line, name))
-        elif all(m in body.laid for m in body.facts):
+        found = listed.get((header, name), [])
+        body = next((b for b in found if b.needs()), None)
+        if body is None:
+            wrong.append("%s:%d: the list of bodies not laid out names %s, which is no body of %s holding storage -- "
+                         "correct or remove the entry" % (header, line, name, header))
+            continue
+        held.add((header, name))
+        if body.place[1] != line and notes is not None:
+            notes.append("the list of bodies not laid out names %s at %s:%d; it is at %s:%d -- the line is "
+                         "information, correct it" % (name, header, line, header, body.place[1]))
+        laid = [m for m in MODE_NAMES if m in body.laid]
+        missing = [m for m in MODE_NAMES if m in body.facts and m not in body.laid]
+        if laid and not missing:
             wrong.append("%s:%d: the list of bodies not laid out names %s, which is laid out in every mode it is "
-                         "defined in -- remove the entry" % (header, line, name))
+                         "defined in -- remove the entry" % (header, body.place[1], name))
+        elif laid:
+            wrong.append("%s:%d: the list of bodies not laid out names %s, which is laid out in the %s mode(s): a "
+                         "record IS made from it, and it is not in the %s mode(s) -- lay it out there, and remove the "
+                         "entry" % (header, body.place[1], name, ",".join(laid), ",".join(missing)))
     for body in sorted(census.bodies.values(), key=lambda b: b.place):
         needs = body.needs()
-        if not needs or body.place[0] == CANARY_HEADER or (body.place[0], body.place[1], body.name) in excused:
+        if not needs or body.place[0] == CANARY_HEADER or (body.place[0], body.name) in held:
             continue
         missing = [m for m in MODE_NAMES if m in body.facts and m not in body.laid]
         if not missing:
@@ -2408,7 +2419,8 @@ class Canary:
                           "%s::dynamic_elsewhere<%s::stub_elsewhere> (%s:%d)" % (out, out, CANARY_HEADER,
                                                                                 elsewhere_place[1])]
         self.out = out
-        self.scopes = (ns, out, "abi_layout_canary_global")
+        # every name the canary may use: a tree's record in any of them is refused, whichever the run uses
+        self.scopes = (ns, *CANARY_ELSEWHERE, CANARY_GLOBAL)
 
     def text(self) -> str:
         return "\n".join(self.lines) + "\n"
@@ -2470,9 +2482,14 @@ class Canary:
         return out
 
 
+CANARY_GLOBAL = "abi_layout_canary_global"
+CANARY_GLOBAL_RE = re.compile(r"^(?:struct|class|union) %s<" % CANARY_GLOBAL)
+
+
 def canary_record(key: str) -> bool:
-    """A record of the canary's: read by the census, never compared."""
-    return "::%s::" % CANARY_NS in key or "abi_layout_canary_global<" in key \
+    """A record of the canary's: read by the census, never compared -- in `<ns>::abi_layout_canary`, in either of the
+    canary's namespaces outside the first one, or its global class template by its whole name."""
+    return "::%s::" % CANARY_NS in key or bool(CANARY_GLOBAL_RE.match(key)) \
         or any(re.search(r"(?<![\w:])%s::" % n, key) for n in CANARY_ELSEWHERE)
 
 
@@ -3421,6 +3438,28 @@ SELF_TEST_HEADERS.update({
                                  "function is never called\n"),
     "planted/g_bad_list.txt": "planted/g_local/t.h:3 qb::g_local::nothing -- planted: no such body\n",
     "planted/g_malformed_list.txt": "planted/g_local/t.h qb::g_local::with_local::f()::loc\n",
+    # held by its header and its qualified name: a line another edit moved is information, corrected in a note
+    "planted/g_local_moved_list.txt": ("planted/g_local/t.h:7 qb::g_local::with_local::f()::loc -- planted: its "
+                                       "function is never called, its line moved\n"),
+    # a listed body laid out in some modes only: the list's reason is not true there
+    "planted/h_part/t.h": _width_tree("h_part", "template <class T>\nstruct holder {\n    W w;\n    T t;\n};\n"
+                                                "#ifdef NDEBUG\ninline constexpr std::size_t laid = sizeof(holder<int>);\n"
+                                                "#endif\ntemplate <class T>\nstruct twin {\n    T t;\n};\n"
+                                                "inline constexpr std::size_t used = sizeof(twin<int>);\n"),
+    "planted/h_records/t.h": _width_tree("h_records", "inline namespace v1 {\nstruct in_inline {\n    int a;\n};\n"
+                                                      "} // namespace v1\nstruct with_unnamed {\n    struct {\n"
+                                                      "        int b;\n    } member;\n};\ntemplate <class T>\n"
+                                                      "struct twin {\n    T t;\n};\ninline constexpr std::size_t "
+                                                      "used = sizeof(twin<int>);\n"),
+    "planted/h_part_list.txt": "planted/h_part/t.h:16 qb::h_part::holder -- planted: laid out in some modes\n",
+    # the canary's names: a tree's record in the canary's other namespace, a class template whose name holds the
+    # canary's global marker
+    "planted/h_zz/t.h": _width_tree("h_zz", "template <class T>\nstruct twin {\n    T t;\n};\n"
+                                            "inline constexpr std::size_t used = sizeof(twin<int>);\n")
+                        + "namespace zz_canary_elsewhere {\nstruct leak {\n    qb::h_zz::W w;\n};\n}\n",
+    "planted/h_glob/t.h": _width_tree("h_glob", "template <class T>\nstruct not_abi_layout_canary_global {\n    W w;\n"
+                                                "    T t;\n};\ninline constexpr std::size_t used = "
+                                                "sizeof(not_abi_layout_canary_global<int>);\n"),
     # the floors, keyed by what the compiler says (-std and -D/-U of the case pick the row)
     "planted/floors.txt": ("# planted\n"
                            "row c++20 ssl=OFF compression=OFF logging=OFF jthread=fallback expected=qb records 2 bodies 8\n"
@@ -3904,7 +3943,30 @@ def self_test(compiler: str, flags_file: str | None, jobs: int, shard: tuple[int
                 compiler, "--include-root", inc, "--tree", "planted/g_local", "--floor", "1", "--body-floor", "1",
                 "--not-laid-out", os.path.join(inc, "planted/g_bad_list.txt")], 1,
              ("planted/g_local/t.h:3: the list of bodies not laid out names qb::g_local::nothing, which is no body of "
-              "the tree holding storage there",)),
+              "planted/g_local/t.h holding storage",)),
+            ("an entry of the list is held by its header and its name: a moved line is corrected in a note", [
+                compiler, "--include-root", inc, "--tree", "planted/g_local", "--floor", "1", "--body-floor", "1",
+                "--not-laid-out", os.path.join(inc, "planted/g_local_moved_list.txt")], 0,
+             ("OK -- ", "note: the list of bodies not laid out names qb::g_local::with_local::f()::loc at "
+                        "planted/g_local/t.h:7; it is at planted/g_local/t.h:19 -- the line is information")),
+            ("a listed body laid out in some modes fails for the modes it is not, never excused whole", [
+                compiler, "--include-root", inc, "--tree", "planted/h_part", "--floor", "1", "--body-floor", "1",
+                "--not-laid-out", os.path.join(inc, "planted/h_part_list.txt")], 1,
+             ("planted/h_part/t.h:16: the list of bodies not laid out names qb::h_part::holder, which is laid out in "
+              "the release,Os mode(s): a record IS made from it, and it is not in the plain,",)),
+            ("records with no template above them, in an inline namespace and unnamed, are placed by their layouts", [
+                compiler, "--include-root", inc, "--tree", "planted/h_records", "--floor", "1", "--body-floor", "1"], 0,
+             ("OK -- ", "4 a record of the TU, laid out, 0 UNPLACED")),
+            ("a tree's record in the canary's other namespace is refused, whichever name the run uses", [
+                compiler, "--include-root", inc, "--tree", "planted/h_zz", "--floor", "1", "--body-floor", "1"], 1,
+             ("`zz_canary_elsewhere::leak` at planted/h_zz/t.h:", "in the canary's namespace")),
+            ("a class template whose name holds the canary's global marker is no canary's: compared", [
+                compiler, "--include-root", inc, "--tree", "planted/h_glob", "--floor", "1", "--body-floor", "1"], 1,
+             ("qb::h_glob::not_abi_layout_canary_global<int>",)),
+            ("a first --namespace inside the canary's own names is refused by saying so", [
+                compiler, "--include-root", inc, "--tree", "planted/h_glob", "--floor", "1", "--body-floor", "1",
+                "--namespace", "canary"], 2, ("the first --namespace 'canary' is a part of the census's canary's own "
+                                              "names",)),
             ("a malformed line of the list fails the run", [
                 compiler, "--include-root", inc, "--tree", "planted/g_local", "--floor", "1", "--body-floor", "1",
                 "--not-laid-out", os.path.join(inc, "planted/g_malformed_list.txt")], 1,
@@ -4520,7 +4582,10 @@ def check_one(compiler: str, flags: list[str], args: argparse.Namespace, namespa
                           "the %s mode(s) (one macro writing a class in a template and in its partial specialization) "
                           "-- rename one" % (p[0], p[1], q, ",".join(m for m in MODE_NAMES if m in modes))
                           for (p, q), modes in sorted(census.conflicts.items()) if p[0] != CANARY_HEADER]
-        reach_wrong = census_wrong(census, excused)
+        list_notes: list[str] = []
+        reach_wrong = census_wrong(census, excused, list_notes)
+        for n in list_notes:
+            say("  note: " + n)
         reach_wrong += ["%s: a specialization keyed by a stub of the instantiation header has a virtual function and "
                         "is not instantiated whole -- add `template class` of it to the instantiation header, so that "
                         "every compiler compiles its virtual members" % d for d in unexplicit_dynamic(census)
@@ -4658,6 +4723,12 @@ def main(argv: list[str]) -> int:
     if args.body_floor < 0:
         ap.error("--body-floor must be at least 1 (0: no census)")
     namespaces = args.namespace or ["qb"]
+    if args.body_floor or args.floors:
+        inside = [n for n in (CANARY_NS, *CANARY_ELSEWHERE, CANARY_GLOBAL) if namespaces[0] in n]
+        if inside:
+            ap.error("the first --namespace %r is a part of the census's canary's own names (%s): the six filtered "
+                     "modes would hold every canary body, which the census expects in the whole dump alone -- name "
+                     "the project's namespace" % (namespaces[0], ", ".join(inside)))
     for ns in namespaces:
         if not re.fullmatch(r"[A-Za-z_]\w*(?:::[A-Za-z_]\w*)*", ns):
             ap.error("--namespace %r is no namespace name" % ns)

@@ -383,7 +383,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          python3 - "${{ runner.temp }}/qb-cmake-results.xml" <<'PY'
+          cat > "${{ runner.temp }}/abi-layout-gate.py" <<'PY'
           import copy
           import os
           import sys
@@ -424,6 +424,28 @@ jobs:
                   sys.exit(1)
           print('layout oracle CTest gate: its controls (an entry removed, an entry skipped) fail it')
           PY
+          python3 "${{ runner.temp }}/abi-layout-gate.py" "${{ runner.temp }}/qb-cmake-results.xml"
+          # The skipped arm on a junit CTest itself wrote, not a planted element: the seven names registered as qb
+          # registers a skip on the gcc rows (`cmake -E echo` and SKIP_REGULAR_EXPRESSION), run by CTest, must fail
+          # the gate.
+          d="${{ runner.temp }}/abi-layout-gate-control"
+          rm -rf "$d" && mkdir -p "$d"
+          cat > "$d/CMakeLists.txt" <<'CM'
+          cmake_minimum_required(VERSION 3.24)
+          project(abi_layout_gate_control NONE)
+          enable_testing()
+          foreach(name IN LISTS NAMES)
+              add_test(NAME ${name} COMMAND "${CMAKE_COMMAND}" -E echo "${name}: SKIPPED -- the gate's control")
+              set_tests_properties(${name} PROPERTIES SKIP_REGULAR_EXPRESSION "${name}: SKIPPED")
+          endforeach()
+          CM
+          cmake -S "$d" -B "$d/build" "-DNAMES=$(echo $QB_ABI_LAYOUT_CTESTS | tr ' ' ';')" > /dev/null
+          ctest --test-dir "$d/build" --output-junit "$d/junit.xml" > /dev/null || true
+          if python3 "${{ runner.temp }}/abi-layout-gate.py" "$d/junit.xml"; then
+            echo "::error::layout oracle CTest gate: a junit CTest wrote of seven skipped entries passed it"
+            exit 1
+          fi
+          echo 'layout oracle CTest gate: a junit CTest wrote of seven skipped entries fails it'
 
   # Linux-only, and it has to be: the defect is a libstdc++ ABI-tag divergence between
   # clang and gcc, and libc++ has no cxx11 tag at all — so the macos-clang job above, and
