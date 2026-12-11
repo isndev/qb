@@ -5637,17 +5637,24 @@ TEST_F(TlsCloseNotify, AnAcceptedConnectionWhoseTlsSessionIsRefusedIsAbortedAndT
         qb::io::ssl::Context::server(qb::io::test::ssl_resource_path("cert.pem"), qb::io::test::ssl_resource_path("key.pem"))));
     qb::io::tcp::ssl::socket served;
     int                      client_ret = -2;
+    std::atomic<bool>        server_done{false};
     std::thread              client_side([&] {
         qb::io::tcp::ssl::socket client;
         client.set_insecure();
         client_ret = client.connect(qb::io::endpoint{"127.0.0.1", server_port}, "localhost");
-        if (client_ret == 0)
+        if (client_ret == 0) {
+            // Kept until the server has its handshake's end: a client gone at once leaves the server's TLS 1.3 tickets
+            // to a closed peer, which Windows answers with a reset -- the server's handshake fails, not the listener.
+            for (int waited = 0; !server_done.load() && waited < 5000; ++waited)
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
             client.close();
+        }
     });
     ASSERT_EQ(server.accept(served), 0) << "the listener stopped accepting";
     int step = 0;
     while ((step = served.handshake_status()) == 0) {
     }
+    server_done = true;
     client_side.join();
     EXPECT_EQ(step, 1) << "the next connection was not served";
     EXPECT_EQ(client_ret, 0);
