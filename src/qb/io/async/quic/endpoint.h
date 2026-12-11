@@ -1728,6 +1728,8 @@ private:
     /// The readable / writable event of the socket (`on(event::io)`).
     void
     handle_io(qb::io::async::event::io const &event) {
+        if (::qb::io::async::detail::killed_by_its_loop(event._revents)) [[unlikely]]
+            return fail_on_the_loops_kill();
         int        read_error = 0; // a client's hard read error: its transport fails once what came before it is drained
         const auto epoch      = _transport_epoch;
         if (event._revents & EV_READ) {
@@ -1892,6 +1894,66 @@ private:
 
     bool          _native_backend_owned = false;
     std::uint32_t _handler_frames       = 0; ///< the `handler_frame`s on the stack
+
+    // The loop's kill of the endpoint's watcher (Huly QB-1284), and the tests' door to that watcher. At the end of the
+    // class: the lines other repositories cite above it do not move.
+
+    // The tests' door (Huly QB-1284): the loop's kill of a descriptor still valid -- a backend that cannot watch it --
+    // cannot be provoked from outside, so a test plants it on this watcher as `fd_kill()` does. No shipped file defines it.
+    template <typename>
+    friend struct detail::endpoint_test_access;
+
+    /**
+     * @brief The loop killed this endpoint's watcher: its transport fails -- never readiness (Huly QB-1284).
+     * @details `fd_kill()` stops the watcher, then feeds it EV_ERROR, EV_READ and EV_WRITE, for a socket its backend cannot
+     *          watch (epoll's watch limit or ENOMEM, kqueue's registration error, select or poll out of memory) or found
+     *          closed. 3.3.0 read the kill as readiness: nothing to read, nothing written, and the watcher, never started
+     *          again, heard nothing more -- every connection silent until its idle timeout, nobody told. The error is
+     *          `set_killed_error()`'s for the socket: EBADF (WSAENOTSOCK) for one gone, else ENOMEM (WSAENOBUFS); the
+     *          words say who refused it. A client's transport fails as a failed read fails it (`fail_transport()`). A
+     *          server tells each connected peer its own close first -- each once, in the order they connected, from what
+     *          was connected when the kill came --, then its own close (connection 0) once, so that a facade clears each
+     *          peer's sessions at that peer's close, then tells it, as for any connection's end, and the endpoint's close
+     *          finds none left. A handler that closes the endpoint under those closes is served the rest of them; one that
+     *          starts it again supersedes the endpoint's own close, as any start after a close does -- told after the start
+     *          it would read as the new listener's failure --: the owner hears the remaining peers' closes, not connection
+     *          0's. An allocation that fails while the closes are made: connection 0's close alone, every session cleared
+     *          by it. The watcher is never started again here; a `listen()` or `connect()` starts the next transport, what
+     *          the backend still holds of the old one taken out as after any close -- an endpoint's own native backend
+     *          replaced, its connections freed with it; an injected one is the caller's.
+     */
+    QB_NOINLINE QB_COLD void
+    fail_on_the_loops_kill() {
+        constexpr std::string_view words  = "the QUIC endpoint's UDP socket was refused by its event loop";
+        const auto                 handle = static_cast<unsigned long long>(_socket.native_handle());
+        const auto                 error  = static_cast<std::uint64_t>(::qb::io::async::detail::set_killed_error(handle));
+        if (_server_role)
+            queue_each_peers_close(error, words);
+        fail_transport(error, words); // closes queued: its own goes behind them
+        if (closes_pending() && !_draining_events && _drain_depth == 0)
+            drain_backend_events(); // told here, in order; a drain on the stack tells them after its handler
+    }
+
+    /// Each connected peer's close, queued in the order they connected -- the endpoint's own follows them. All or none: an
+    /// allocation that fails leaves connection 0's close to end them.
+    void
+    queue_each_peers_close(std::uint64_t error, std::string_view words) noexcept {
+        const auto before = _pending_closes.size();
+        try {
+            _pending_closes.reserve(before + _connected_peers.size() + 1); // the endpoint's own too
+            for (const auto peer : _connected_peers) {
+                pending_close close;
+                close.event.type              = qb::io::quic::backend_event::kind::connection_closed;
+                close.event.connection_id     = peer;
+                close.event.error_code        = error;
+                close.event.text              = std::string(words);
+                close.event.connection_reason = qb::io::quic::disconnect_reason::transport_error;
+                _pending_closes.push_back(std::move(close));
+            }
+        } catch (...) {
+            _pending_closes.erase(_pending_closes.begin() + static_cast<std::ptrdiff_t>(before), _pending_closes.end());
+        }
+    }
 };
 
 } // namespace qb::io::async::quic

@@ -93,6 +93,9 @@
 #include <qb/io/async.h>
 #include <qb/io/async/quic.h>
 
+#include "../../shared/coroutine_test_support.h"
+#include "../../shared/loop_kill.h"
+
 #include "../../shared/own_log.h" // what a settlement says (Huly QB-1283, review 29, m1)
 #include "../../shared/quic_test_doubles.h"
 
@@ -10047,6 +10050,447 @@ TEST(QuicAdapterLifetime, TheHeadersIdiomsDestroyTheEndpointAfterItsFrames) {
             EXPECT_FALSE(destroyed) << "destroyed while a holder kept it";
         }
         EXPECT_TRUE(destroyed) << "not destroyed by its last holder";
+    }
+}
+
+// =============================================================================
+// HULY QB-1284: THE EVENT LOOP'S KILL OF THE ENDPOINT'S WATCHER FAILS ITS TRANSPORT
+// =============================================================================
+
+namespace qb::io::async::quic::detail {
+/// The tests' door the endpoint befriends: its watcher, while one is registered.
+template <typename Endpoint>
+struct endpoint_test_access {
+    static qb::io::async::event::io *
+    watcher(Endpoint &ep) noexcept {
+        return static_cast<qb::io::async::quic::endpoint &>(ep)._io_event;
+    }
+};
+} // namespace qb::io::async::quic::detail
+
+namespace quic_adapter_kill_test {
+
+using qb::io::async::quic::event::connection_closed;
+using door = qb::io::async::quic::detail::endpoint_test_access<qb::io::async::quic::endpoint>;
+using qb::io::test::DummyQuicStreamSession;
+
+/// The words a kill's close carries.
+constexpr std::string_view refused_by_its_loop = "the QUIC endpoint's UDP socket was refused by its event loop";
+
+/// One close as its handler saw it: what it was told, and the registry at that moment.
+struct told {
+    std::uint64_t                   id;
+    qb::io::quic::disconnect_reason reason;
+    std::uint64_t                   code;
+    std::string                     phrase;
+    std::size_t                     sessions; ///< the facade's registry when the close was told
+};
+
+/// A server whose closes are written down with the registry each found; a step may run from a close.
+class KilledServer : public qb::io::async::quic::server<KilledServer, DummyQuicStreamSession> {
+public:
+    using server::server;
+    std::vector<told>                                     closes;
+    std::vector<std::uint64_t>                            connected;
+    std::function<void(KilledServer &, std::uint64_t id)> at_close; ///< run from every close, with its id
+
+    void
+    on(qb::io::async::quic::event::connected const &ev) {
+        connected.push_back(ev.connection_id);
+    }
+    void
+    on(connection_closed const &ev) {
+        closes.push_back({ev.connection_id, ev.reason, ev.error_code, ev.reason_phrase, session_count()});
+        if (at_close)
+            at_close(*this, ev.connection_id);
+    }
+};
+
+/// A client whose closes are written down with the registry each found.
+class KilledClient : public qb::io::async::quic::connector<KilledClient, DummyQuicStreamSession> {
+public:
+    using connector::connector;
+    std::vector<told> closes;
+
+    void
+    on(connection_closed const &ev) {
+        closes.push_back({ev.connection_id, ev.reason, ev.error_code, ev.reason_phrase, session_count()});
+    }
+};
+
+/// The loop's kill, planted on the endpoint's own watcher as `fd_kill()` makes it: stopped, then the three bits.
+template <typename E>
+bool
+plant_the_kill(E &ep) {
+    auto *const watcher = door::watcher(ep);
+    if (!watcher)
+        return false;
+    qb::io::test::plant_the_loops_kill(*watcher);
+    return true;
+}
+
+/// Loop turns enough for a fed event, and for anything a missed kill would let come after it.
+inline void
+turns(int n = 20) {
+    for (int i = 0; i < n; ++i)
+        qb::io::async::run(EVRUN_NOWAIT);
+}
+
+/// The error a kill of a socket still valid is told: what asking it answers (ENOMEM; WSAENOBUFS on Windows).
+inline std::uint64_t
+kill_of_a_valid_socket() {
+#ifdef _WIN32
+    return WSAENOBUFS;
+#else
+    return ENOMEM;
+#endif
+}
+
+/// The close a kill tells for `id`, the registry left as `sessions`.
+inline told
+killed(std::uint64_t id, std::size_t sessions) {
+    return {id, qb::io::quic::disconnect_reason::transport_error, kill_of_a_valid_socket(), std::string(refused_by_its_loop), sessions};
+}
+
+inline bool
+operator==(told const &a, told const &b) {
+    return a.id == b.id && a.reason == b.reason && a.code == b.code && a.phrase == b.phrase && a.sessions == b.sessions;
+}
+
+inline std::ostream &
+operator<<(std::ostream &os, told const &t) {
+    return os << "{" << t.id << ", reason " << static_cast<int>(t.reason) << ", code " << t.code << ", \"" << t.phrase << "\", sessions "
+              << t.sessions << "}";
+}
+
+/// A UDP peer that counts what reaches it.
+struct counting_peer {
+    qb::io::udp::socket socket;
+    bool                bound = socket.init(AF_INET) && socket.bind(qb::io::uri{"udp://127.0.0.1:0"}) == 0 && socket.set_nonblocking(true) == 0;
+    int                 received = 0;
+
+    int
+    count() {
+        char             buffer[2048];
+        qb::io::endpoint from;
+        while (socket.read(buffer, sizeof buffer, from) > 0)
+            ++received;
+        return received;
+    }
+    /// Waits for `n` datagrams, reading this socket alone -- never running the loop, whose writable event would write
+    /// the endpoint's queued ones --, 2 s at most.
+    bool
+    reached(int n) {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+        while (count() < n && std::chrono::steady_clock::now() < deadline)
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        return count() >= n;
+    }
+    qb::io::endpoint
+    at() const {
+        qb::io::endpoint where;
+        where.as_in("127.0.0.1", socket.local_endpoint().port());
+        return where;
+    }
+};
+
+/// A datagram from `peer` to `port`.
+inline bool
+a_datagram(qb::io::udp::socket &peer, std::uint16_t port) {
+    qb::io::endpoint to;
+    to.as_in("127.0.0.1", port);
+    const char byte = 'x';
+    return peer.write(&byte, 1, to) == 1;
+}
+
+/// A server over the fake backend, listening, peers 5 and 6 told connected, a session registered on each.
+inline FakeQuicBackend *
+a_server_with_two_peers(KilledServer *&made, std::unique_ptr<KilledServer> &owner) {
+    FakeQuicBackend *raw = nullptr;
+    owner                = std::make_unique<KilledServer>(make_fake(raw));
+    made                 = owner.get();
+    if (!owner->listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""))
+        return nullptr;
+    raw->queued_events.push_back({qb::io::quic::backend_event::kind::connected, 5, 0, 0, "h3", {}});
+    raw->queued_events.push_back({qb::io::quic::backend_event::kind::connected, 6, 0, 0, "h3", {}});
+    raw->stats.active_connections = 2;
+    owner->poll();
+    if (!owner->register_stream_session(5, 0) || !owner->register_stream_session(6, 0))
+        return nullptr;
+    return raw;
+}
+
+} // namespace quic_adapter_kill_test
+
+/**
+ * @test A client whose watcher the loop killed fails its transport once, its sessions cleared before it is told
+ * @brief Huly QB-1284: the loop's kill -- the watcher stopped, then EV_ERROR, EV_READ and EV_WRITE -- was read as
+ *        readiness: nothing to read, and the watcher never started again: the endpoint heard nothing more, nobody told.
+ *        Its transport fails now: one close, `transport_error`, the error asking its socket answers, the words saying who
+ *        refused it; the session it held cleared before it is told (as any connection's end); nothing more after -- a
+ *        datagram to its old port, more loop turns, a poll --; its watchers still registered until it is destroyed.
+ */
+TEST(QuicAdapterKill, AClientWhoseWatcherTheLoopKilledFailsItsTransportOnceItsSessionsClearedFirst) {
+    namespace t                = quic_adapter_kill_test;
+    const std::size_t at_start = qb::io::async::listener::current.size();
+    FakeQuicBackend  *raw      = nullptr;
+    {
+        t::KilledClient client{make_fake(raw)};
+        ASSERT_TRUE(client.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+        ASSERT_NE(client.register_stream_session(0), nullptr);
+        const auto held  = client.session_handle(0);
+        const auto epoch = client.transport_epoch();
+        const auto port  = client.local_endpoint().port();
+        const auto with  = qb::io::async::listener::current.size();
+        ASSERT_TRUE(t::plant_the_kill(client));
+        t::turns();
+        EXPECT_EQ(client.closes, std::vector<t::told>{t::killed(0, 0)});
+        EXPECT_FALSE(client.is_open());
+        EXPECT_EQ(client.current_state(), State::closed);
+        EXPECT_NE(client.transport_epoch(), epoch);
+        EXPECT_FALSE(client.flush_stream_session(*held)) << "the session its connection's end cleared went on";
+        qb::io::udp::socket peer;
+        ASSERT_TRUE(peer.init(AF_INET));
+        static_cast<void>(t::a_datagram(peer, port));
+        const int read = raw->udp_datagrams;
+        t::turns();
+        client.poll();
+        EXPECT_EQ(client.closes.size(), 1u) << "told twice";
+        EXPECT_EQ(raw->udp_datagrams, read) << "read after its transport failed";
+        EXPECT_EQ(qb::io::async::listener::current.size(), with) << "a registration taken or added by the kill";
+    }
+    EXPECT_EQ(qb::io::async::listener::current.size(), at_start) << "the endpoint's registrations outlived it";
+}
+
+/**
+ * @test A client killed with datagrams queued to write drops them: nothing is written after its transport failed
+ */
+TEST(QuicAdapterKill, AClientKilledWithDatagramsQueuedToWriteDropsThem) {
+    namespace t          = quic_adapter_kill_test;
+    FakeQuicBackend *raw = nullptr;
+    t::counting_peer peer;
+    ASSERT_TRUE(peer.bound);
+    qb::io::quic::settings settings;
+    settings.udp_tx_batch_size = 1; // one datagram a pass: the rest waits for the next writable event
+    t::KilledClient client{make_fake(raw), settings};
+    ASSERT_TRUE(client.connect(qb::io::uri{"quic://127.0.0.1:" + std::to_string(peer.socket.local_endpoint().port())}));
+    for (int i = 0; i < 3; ++i) {
+        qb::io::quic::packet packet;
+        packet.remote = peer.at();
+        packet.payload.assign(8, std::byte{'p'});
+        raw->queued_packets.push_back(std::move(packet));
+    }
+    client.poll();
+    ASSERT_TRUE(peer.reached(1)) << "the first datagram was not written";
+    ASSERT_EQ(peer.count(), 1) << "the batch size let more through: nothing is left queued";
+    ASSERT_TRUE(t::plant_the_kill(client));
+    t::turns();
+    EXPECT_EQ(client.closes, std::vector<t::told>{t::killed(0, 0)});
+    t::turns();
+    EXPECT_EQ(peer.count(), 1) << "a queued datagram was written after the kill";
+}
+
+/**
+ * @test A server whose watcher the loop killed tells each connected peer's close, in order, then its own, each once
+ * @brief Huly QB-1284: each peer's close is told -- its sessions cleared before it, as any connection's end -- then the
+ *        endpoint's own (connection 0), which finds no session left; nothing more after.
+ */
+TEST(QuicAdapterKill, AServerWhoseWatcherTheLoopKilledTellsEachPeersCloseThenItsOwnEachOnce) {
+    namespace t                = quic_adapter_kill_test;
+    const std::size_t at_start = qb::io::async::listener::current.size();
+    {
+        std::unique_ptr<t::KilledServer> owner;
+        t::KilledServer                 *server = nullptr;
+        auto *const                      raw    = t::a_server_with_two_peers(server, owner);
+        ASSERT_NE(raw, nullptr);
+        const auto held5 = server->session_handle(5, 0), held6 = server->session_handle(6, 0);
+        bool       five_gone_at_its_close = false, six_held_at_fives = false;
+        server->at_close = [&](t::KilledServer &s, std::uint64_t id) {
+            if (id == 5) {
+                five_gone_at_its_close = s.stream_session(5, 0) == nullptr;
+                six_held_at_fives      = s.stream_session(6, 0) != nullptr;
+            }
+        };
+        const auto with = qb::io::async::listener::current.size();
+        ASSERT_TRUE(t::plant_the_kill(*server));
+        t::turns();
+        EXPECT_EQ(server->closes, (std::vector<t::told>{t::killed(5, 1), t::killed(6, 0), t::killed(0, 0)}));
+        EXPECT_TRUE(five_gone_at_its_close);
+        EXPECT_TRUE(six_held_at_fives) << "a peer's close cleared another peer's sessions";
+        EXPECT_FALSE(server->flush_stream_session(*held5));
+        EXPECT_FALSE(server->flush_stream_session(*held6));
+        EXPECT_FALSE(server->is_open());
+        t::turns();
+        server->poll();
+        EXPECT_EQ(server->closes.size(), 3u) << "a close told twice";
+        EXPECT_EQ(qb::io::async::listener::current.size(), with);
+    }
+    EXPECT_EQ(qb::io::async::listener::current.size(), at_start);
+}
+
+/**
+ * @test A server with no connected peer, or with datagrams queued to its peers, is told its own close once
+ */
+TEST(QuicAdapterKill, AServerKilledWithNoPeerOrWithDatagramsQueuedIsToldItsOwnCloseOnce) {
+    namespace t = quic_adapter_kill_test;
+    {
+        FakeQuicBackend *raw = nullptr;
+        t::KilledServer  server{make_fake(raw)};
+        ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+        ASSERT_TRUE(t::plant_the_kill(server));
+        t::turns();
+        EXPECT_EQ(server.closes, std::vector<t::told>{t::killed(0, 0)});
+    }
+    {
+        t::counting_peer peer;
+        ASSERT_TRUE(peer.bound);
+        qb::io::quic::settings settings;
+        settings.udp_tx_batch_size = 1;
+        FakeQuicBackend *raw       = nullptr;
+        t::KilledServer  server{make_fake(raw), settings};
+        ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+        raw->queued_events.push_back({qb::io::quic::backend_event::kind::connected, 5, 0, 0, "h3", {}});
+        for (int i = 0; i < 3; ++i) {
+            qb::io::quic::packet packet;
+            packet.remote = peer.at();
+            packet.payload.assign(8, std::byte{'s'});
+            raw->queued_packets.push_back(std::move(packet));
+        }
+        server.poll();
+        ASSERT_TRUE(peer.reached(1));
+        ASSERT_EQ(peer.count(), 1);
+        ASSERT_TRUE(t::plant_the_kill(server));
+        t::turns();
+        EXPECT_EQ(server.closes, (std::vector<t::told>{t::killed(5, 0), t::killed(0, 0)}));
+        t::turns();
+        EXPECT_EQ(peer.count(), 1) << "a queued datagram was written after the kill";
+    }
+}
+
+/**
+ * @test A handler that closes the server from the first peer's close is served the rest; one that listens again hears
+ *       the remaining peers' closes, not the listener's, and the new listener serves
+ * @brief Huly QB-1284: the closes are a snapshot of the peers connected when the kill came, told in place. close() under
+ *        them changes nothing of what is told. A start that returns supersedes the endpoint's own untold close, as any
+ *        start after a close does: told after it, it would read as the new listener's failure.
+ */
+TEST(QuicAdapterKill, AHandlerThatClosesOrListensAgainFromAPeersCloseIsServed) {
+    namespace t = quic_adapter_kill_test;
+    {
+        std::unique_ptr<t::KilledServer> owner;
+        t::KilledServer                 *server = nullptr;
+        ASSERT_NE(t::a_server_with_two_peers(server, owner), nullptr);
+        server->at_close = [](t::KilledServer &s, std::uint64_t id) {
+            if (id == 5)
+                s.close();
+        };
+        ASSERT_TRUE(t::plant_the_kill(*server));
+        t::turns();
+        EXPECT_EQ(server->closes, (std::vector<t::told>{t::killed(5, 1), t::killed(6, 0), t::killed(0, 0)}));
+        EXPECT_FALSE(server->is_open());
+    }
+    {
+        std::unique_ptr<t::KilledServer> owner;
+        t::KilledServer                 *server = nullptr;
+        auto *const                      raw    = t::a_server_with_two_peers(server, owner);
+        ASSERT_NE(raw, nullptr);
+        bool started_again = false;
+        server->at_close   = [&started_again](t::KilledServer &s, std::uint64_t id) {
+            if (id == 5)
+                started_again = s.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", "");
+        };
+        ASSERT_TRUE(t::plant_the_kill(*server));
+        t::turns();
+        EXPECT_TRUE(started_again);
+        EXPECT_EQ(server->closes, (std::vector<t::told>{t::killed(5, 1), t::killed(6, 0)})) << "the superseded listener's close told";
+        EXPECT_EQ(server->current_state(), State::listening);
+        raw->queued_events.push_back({qb::io::quic::backend_event::kind::connected, 7, 0, 0, "h3", {}});
+        qb::io::udp::socket peer;
+        ASSERT_TRUE(peer.init(AF_INET));
+        const int read = raw->udp_datagrams;
+        ASSERT_TRUE(t::a_datagram(peer, server->local_endpoint().port()));
+        ASSERT_TRUE(qb::io::test::pump_until([&] { return raw->udp_datagrams > read; })) << "the new listener reads nothing";
+        EXPECT_EQ(server->connected, (std::vector<std::uint64_t>{5, 6, 7})) << "the connection after the restart was not accepted";
+        EXPECT_EQ(server->closes.size(), 2u);
+    }
+}
+
+/**
+ * @test A handler that destroys the server from the first peer's close is refused
+ * @brief Huly QB-1284: the kill's closes are told under the endpoint's frames, as every close.
+ */
+TEST(QuicAdapterKillDeathTest, AHandlerThatDestroysTheServerFromTheFirstPeersCloseIsRefused) {
+    GTEST_FLAG_SET(death_test_style, "threadsafe");
+    namespace t = quic_adapter_kill_test;
+    EXPECT_DEATH(([] {
+                     std::unique_ptr<t::KilledServer> owner;
+                     t::KilledServer                 *server = nullptr;
+                     quic_adapter_lifetime_test::require(t::a_server_with_two_peers(server, owner) != nullptr, "two peers connected");
+                     server->at_close = [&owner](t::KilledServer &, std::uint64_t) {
+                         owner.reset();
+                     };
+                     quic_adapter_lifetime_test::require(t::plant_the_kill(*server), "the kill planted");
+                     t::turns();
+                     quic_adapter_lifetime_test::require(false, "the destruction stopped the process");
+                 }()),
+                 quic_adapter_lifetime_test::refused_cleanly());
+}
+
+/**
+ * @test A client killed connects again: its next transport is read and told
+ * @brief Huly QB-1284: the kill leaves the endpoint closed, its watcher stopped; a `connect()` binds a new socket and
+ *        starts the watcher on it, as after any close.
+ */
+TEST(QuicAdapterKill, AClientKilledConnectsAgainAndItsNextTransportIsRead) {
+    namespace t          = quic_adapter_kill_test;
+    FakeQuicBackend *raw = nullptr;
+    t::KilledClient  client{make_fake(raw)};
+    ASSERT_TRUE(client.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+    ASSERT_TRUE(t::plant_the_kill(client));
+    t::turns();
+    ASSERT_EQ(client.closes.size(), 1u);
+    ASSERT_TRUE(client.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+    EXPECT_TRUE(client.is_open());
+    raw->datagram_step = [raw] {
+        raw->queued_events.push_back(
+            {qb::io::quic::backend_event::kind::connection_closed,
+             0,
+             0,
+             0,
+             "the peer closed",
+             {},
+             qb::io::quic::disconnect_reason::application_close});
+    };
+    qb::io::udp::socket peer;
+    ASSERT_TRUE(peer.init(AF_INET));
+    ASSERT_TRUE(t::a_datagram(peer, client.local_endpoint().port()));
+    ASSERT_TRUE(qb::io::test::pump_until([&] { return client.closes.size() == 2; })) << "the next transport was not read";
+    EXPECT_EQ(client.closes[1].reason, qb::io::quic::disconnect_reason::application_close);
+}
+
+/**
+ * @test EV_UNDEF and an ordinary readiness are no kill: the endpoint goes on reading
+ * @brief Huly QB-1284: the kill is three bits on a stopped watcher; EV_UNDEF -- every bit, a disconnect() feeds it to an
+ *        io object -- and EV_READ | EV_WRITE are readiness: nothing told, the watcher still serves the next datagram.
+ */
+TEST(QuicAdapterKill, EvUndefAndAnOrdinaryReadinessAreNoKill) {
+    namespace t = quic_adapter_kill_test;
+    for (const int fed : {static_cast<int>(EV_UNDEF), EV_READ | EV_WRITE}) {
+        SCOPED_TRACE(fed == EV_UNDEF ? "EV_UNDEF" : "EV_READ | EV_WRITE");
+        FakeQuicBackend *raw = nullptr;
+        t::KilledClient  client{make_fake(raw)};
+        ASSERT_TRUE(client.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+        auto *const watcher = t::door::watcher(client);
+        ASSERT_NE(watcher, nullptr);
+        watcher->feed_event(fed);
+        t::turns();
+        EXPECT_TRUE(client.closes.empty());
+        EXPECT_TRUE(client.is_open());
+        qb::io::udp::socket peer;
+        ASSERT_TRUE(peer.init(AF_INET));
+        const int read = raw->udp_datagrams;
+        ASSERT_TRUE(t::a_datagram(peer, client.local_endpoint().port()));
+        EXPECT_TRUE(qb::io::test::pump_until([&] { return raw->udp_datagrams > read; })) << "the watcher stopped serving";
     }
 }
 

@@ -294,6 +294,10 @@ private:
 /// endpoint's frames were on the stack. Defined with the loop's other named stops (async/listener.cpp).
 [[noreturn]] void refuse_endpoint_destroyed_under_its_frames(std::uint32_t frames) noexcept;
 
+/// The tests' door to an endpoint's watcher (Huly QB-1284): declared, befriended by `endpoint`, defined by no shipped file.
+template <typename Endpoint>
+struct endpoint_test_access;
+
 } // namespace detail
 
 template <typename Derived, typename Server>
