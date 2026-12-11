@@ -846,7 +846,20 @@ policy.
   reason, in `not-laid-out.txt` (`NOT_LAID_OUT`), where an entry that names no body holding storage, or one laid out,
   fails the entry. A closure of templated code stays no body: the run counts them (133 in qb's headers), and the
   script says what that leaves unguarded -- a capture whose type a constant derived from the build-mode macros
-  selects, in a function no unit of the run instantiates.
+  selects, in a function no unit of the run instantiates. The census was read through the dump's filter, a NAME:
+  a body of the tree outside the first namespace was never read -- the fifteen class templates `type_traits.h`'s
+  public macros write in the global namespace, eleven with a base -- nor was a stub of the instantiation header in a
+  namespace whose name does not hold `qb`, so the rule on stubs followed a namespace's name (review A4-G MINOR 3). The
+  release mode's AST is now dumped whole (the six others stay filtered): the census reads every body of the tree's
+  headers in it, whatever its namespace, and every stub of the header -- the eleven are laid out by the instantiation
+  header. Measured before it was written: about 400 MB on qb's unit (531 MB on qbm-http's), 1.2 to 1.6 s more of that
+  mode's compile and about 6 s of reading; each dump is now read as a stream as its compile ends and removed once read
+  (at most `--jobs` on the disk: about 720 MB at peak for qb's entry, 1.2 GB for qbm-http's), never copied whole into
+  the script's memory, which stays near 50 MB. One mode read two ways agrees with itself: on qb's unit the release
+  mode's 280 bodies of `qb` read from the whole dump and from a filtered one are the same, mode by mode, and
+  the self-test reads one tree with the release mode whole, then the plain one. The canary gains bodies outside the
+  first namespace -- in the global namespace, in a namespace whose name does not hold the first one's, one a macro
+  pastes -- and a stub there, whose specialization not instantiated whole the stub check must name.
   A body that declares a data member, a base, a virtual
   function or an alignment in some mode and of which no record is made in every mode it is defined in fails the
   entry, by its place, saying what to add; one that declares none of them in any mode needs no layout, by the

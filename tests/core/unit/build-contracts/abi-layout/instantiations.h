@@ -373,6 +373,17 @@ resolve(const char *host) {
     return qb::io::inet::socket::resolve_i([](qb::io::endpoint const &) { return true; }, host);
 }
 
+// ---- outside qb's namespace, read in the release mode's whole dump (review A4-G MAJOR 1): the class templates
+// qb/utility/type_traits.h's public macros write in the global namespace -- QB_DEFINE_PROPERTY_TRAIT,
+// QB_DEFINE_MEMBER_TRAIT and QB_DEFINE_TYPE_TRAIT, each a std::bool_constant base. QB_DEFINE_METHOD_TRAIT's four hold no
+// storage, and the census says so.
+inline constexpr std::size_t traits_laid[] = {sizeof(::has_member_is_alive<int>),         sizeof(::has_member_func_is_alive<int>),
+                                              sizeof(::has_member_is_broadcast<int>),     sizeof(::has_member_func_is_broadcast<int>),
+                                              sizeof(::has_member_is_valid<int>),         sizeof(::has_member_func_is_valid<int>),
+                                              sizeof(::has_member_disconnect<int>),       sizeof(::has_member_func_disconnect<int>),
+                                              sizeof(::has_member_shared_from_this<int>), sizeof(::has_member_func_shared_from_this<int>),
+                                              sizeof(::has_member_Protocol<int>)};
+
 } // namespace qb_abi_reach
 
 // Every specialization keyed by a stub of this header that has a virtual function, instantiated whole -- the census
