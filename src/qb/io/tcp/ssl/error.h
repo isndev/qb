@@ -80,8 +80,8 @@ inline constexpr int failure_marker = static_cast<int>(std::errc::protocol_error
 [[nodiscard]] QB_API std::error_category const &stream_category() noexcept;
 
 /// OpenSSL's errors: the value is OpenSSL's packed error code (`ERR_get_error()`, as an `int`), the message its reason
-/// ("certificate verify failed") while OpenSSL is up, "qb.ssl error <code>" after OpenSSL 3's own teardown (and for a code
-/// with no reason). Named "qb.ssl". The two category objects and their names are usable at any time; never destroyed.
+/// ("certificate verify failed") while OpenSSL is up and after OpenSSL 4's cleanup, "qb.ssl error <code>" after OpenSSL
+/// 3's (and for a code with no reason). Named "qb.ssl". The category objects and their names: usable any time, immortal.
 [[nodiscard]] QB_API std::error_category const &openssl_category() noexcept;
 
 /// `std::error_code` from an `error` value: what `event.error_code == qb::io::ssl::error::stream_truncated` compares with.
