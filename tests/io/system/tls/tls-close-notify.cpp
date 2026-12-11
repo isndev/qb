@@ -6055,3 +6055,58 @@ TEST_F(TlsCloseNotify, ALingeringSessionAskedAtEveryPassReadsAPeerStillSending) 
     }
     EXPECT_GE(sent[1], sent[0] / 10) << "asked at every pass, the session read a tenth of what the control read";
 }
+
+// Huly QB-1284 (the pilot's L1.6 through L10's typed completion): a STARTTLS negotiation that fails hands a typed
+// completion the same value the thread's error carries -- its own call's error, else ECONNABORTED --, in the system's
+// category: a refusal by decision, a read the peer reset, the peer's end of stream inside the negotiation.
+TEST_F(TlsCloseNotify, AStarttlsNegotiationsFailureIsHandedTypedAsTheThreadsErrorTellsIt) {
+    namespace t = tls_close_notify_l1_test;
+    ASSERT_EQ(listener.set_nonblocking(true), 0);
+    const qb::io::uri remote{"tcp://127.0.0.1:" + std::to_string(port)};
+    struct seen {
+        bool            called = false;
+        int             slot   = -1;
+        std::error_code code;
+    };
+    const auto typed = [](seen &s) {
+        return [&s](qb::io::tcp::ssl::socket &&socket, std::error_code const &code) {
+            s.slot   = qb::io::socket::get_last_errno();
+            s.called = true;
+            s.code   = code;
+            if (socket.is_open())
+                socket.close();
+        };
+    };
+    struct row {
+        char const                                *what;
+        std::function<void(seen &)>                connect;
+        std::function<void(qb::io::tcp::socket &)> peer;
+        int                                        expected;
+    };
+    const row rows[] = {
+        {"a refusal by decision",
+         [&](seen &s) { qb::io::async::tcp::starttls_connect<qb::io::tcp::ssl::socket, declining_negotiator>(remote, typed(s), 3s, false); },
+         [](qb::io::tcp::socket &) {}, ECONNABORTED},
+        {"its read reset by the peer",
+         [&](seen &s) { qb::io::async::tcp::starttls_connect<qb::io::tcp::ssl::socket, t::reading_negotiator>(remote, typed(s), 3s, false); },
+         [](qb::io::tcp::socket &peer) { reset_connection(peer); }, ECONNRESET},
+        {"the peer's end of stream inside the negotiation",
+         [&](seen &s) { qb::io::async::tcp::starttls_connect<qb::io::tcp::ssl::socket, t::reading_negotiator>(remote, typed(s), 3s, false); },
+         [](qb::io::tcp::socket &peer) { static_cast<void>(::shutdown(peer.native_handle(), QB_SD_SEND)); }, ECONNABORTED},
+    };
+    for (auto const &r : rows) {
+        SCOPED_TRACE(r.what);
+        seen s;
+        r.connect(s);
+        std::this_thread::sleep_for(20ms);
+        qb::io::tcp::socket its_peer;
+        ASSERT_EQ(listener.accept(its_peer), qb::io::SocketStatus::Done);
+        r.peer(its_peer);
+        ASSERT_TRUE(pump_while_not([&] { return s.called; }, 3000ms)) << "the connector never completed";
+        std::cout << "[  TYPED   ] " << r.what << ": the code " << s.code.category().name() << " " << s.code.value() << ", the thread's error "
+                  << spelled(s.slot) << '\n';
+        EXPECT_EQ(s.code, std::error_code(r.expected, std::system_category()));
+        EXPECT_EQ(s.code, std::error_code(s.slot, std::system_category())) << "the typed code is not what the thread's error tells";
+        its_peer.close();
+    }
+}
