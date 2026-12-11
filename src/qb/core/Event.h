@@ -305,7 +305,7 @@ type_id_for() noexcept {
  */
 inline void
 prepare_event_storage([[maybe_unused]] void *const raw, [[maybe_unused]] std::size_t const bytes) noexcept {
-#ifndef NDEBUG
+#ifndef NDEBUG // abi-lint: allow 1d6b1872ea1c a statement of prepare_event_storage()'s body: it fills storage, declares nothing
     std::memset(raw, 0, bytes);
 #endif
 }

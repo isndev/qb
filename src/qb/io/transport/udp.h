@@ -277,7 +277,7 @@ public:
 
             const auto start_size = out_buffer.size();
             {
-#ifndef NDEBUG
+#ifndef NDEBUG // abi-lint: allow ab423dc75582 a local guard in a function's body, around one put: no member, no type of a record
                 const put_in_progress running{proxy}; // this transport is in the chain for the put alone
 #endif
                 out_buffer << std::forward<T>(data);

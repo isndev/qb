@@ -180,7 +180,7 @@ public:
             return;
         switch (_policy) {
             case cleanup_policy::join_all:
-#ifndef NDEBUG
+#ifndef NDEBUG // abi-lint: allow dd5f1f83e2be statements of ~coroutine_scope()'s body: a warning printed, nothing declared
                 if (_impl->active_count != 0) {
                     std::fprintf(stderr,
                                  "[scope][warn] ~coroutine_scope(join_all) destroyed with "

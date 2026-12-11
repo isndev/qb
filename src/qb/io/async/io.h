@@ -754,7 +754,7 @@ class datagram_builder {
     explicit datagram_builder(Base &object) noexcept
         : _object(object)
         , _unwinding(std::uncaught_exceptions()) {
-#ifndef NDEBUG
+#ifndef NDEBUG // abi-lint: allow 4cf698f887d8 a call in datagram_builder's constructor body: nothing is declared
         keep_its_pass();
 #endif
         if (unlikely(output_access::seal_completes(derived())))
@@ -858,12 +858,12 @@ public:
     ~datagram_builder() {
         if (unlikely(std::uncaught_exceptions() > _unwinding)) {
             unwound();
-#ifndef NDEBUG
+#ifndef NDEBUG // abi-lint: allow 24140be1e444 a call in ~datagram_builder()'s body: nothing is declared
             forget_its_pass();
 #endif
             return;
         }
-#ifndef NDEBUG
+#ifndef NDEBUG // abi-lint: allow 2ddf18ac7312 two calls in ~datagram_builder()'s body: nothing is declared
         ran_no_pass();
         forget_its_pass();
 #endif
@@ -879,7 +879,7 @@ public:
     template <typename T>
     datagram_builder &
     operator<<(T &&operand) {
-#ifndef NDEBUG
+#ifndef NDEBUG // abi-lint: allow b4801647530e a call in datagram_builder::operator<<()'s body: nothing is declared
         ran_no_pass();
 #endif
         if (likely(admits())) {
