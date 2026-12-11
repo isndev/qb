@@ -377,6 +377,8 @@ qb_add_test(MODULE qb-io TIER system NAME close-after-peer-tls SOURCES tcp/close
 # included; none when the peer ended it, before the handshake, or when queued output is dropped; a socket that cannot
 # take the alert is closed without it; and a saved session resumes after either side closed (Huly QB-1270).
 qb_add_test(MODULE qb-io TIER system NAME tls-close-notify SOURCES tls/tls-close-notify.cpp DEPENDS ${PROJECT_NAME} REQUIRES ssl network)
+# review X-SEAMS-L, d3: the TLS categories read by a static destroyed after OpenSSL's own teardown (a death test's child).
+qb_add_test(MODULE qb-io TIER system NAME tls-message-static-exit SOURCES tls/tls-message-static-exit.cpp DEPENDS ${PROJECT_NAME} REQUIRES ssl network)
 # A TLS read that must write first -- a ClientHello answering a HelloRequest, a server's answer to a client's
 # renegotiation, a post-handshake Certificate -- goes on when the socket can take that write: the io objects watch
 # writability for it and read again, where they waited for readability and the connection stalled (Huly QB-1270).

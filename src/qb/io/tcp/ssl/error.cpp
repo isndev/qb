@@ -18,6 +18,7 @@
  * @ingroup SSL
  */
 
+#include <atomic>
 #include <concepts>
 #include <string>
 #include "error.h"
@@ -67,16 +68,19 @@ public:
     message([[maybe_unused]] int value) const override {
 #ifdef QB_HAS_SSL
         const auto code = static_cast<unsigned long>(static_cast<unsigned int>(value));
-        if (const char *reason = ERR_reason_error_string(code))
-            return reason;
+        if (!detail::openssl_torn_down()) // OpenSSL's reason while it is up: its strings are freed by its teardown
+            if (const char *reason = ERR_reason_error_string(code))
+                return reason;
 #endif
-        return "qb.ssl error";
+        return "qb.ssl error " + std::to_string(value);
     }
 };
 
 /// A category that is never destroyed, as the standard libraries hold theirs (libc++'s `system_category()` and
-/// libstdc++'s are a union around the category whose destructor does nothing): usable from any static's constructor
-/// or destructor, at any time before or after `main()`, and it allocates nothing (review X-SEAMS-K, d5). Constant-
+/// libstdc++'s are a union around the category whose destructor does nothing): the object and its name are usable from any
+/// static's constructor or destructor, at any time before or after `main()`, and it allocates nothing (review X-SEAMS-K,
+/// d5); a "qb.ssl" message is OpenSSL's reason while OpenSSL is up, qb's text with the code after OpenSSL 3's teardown
+/// (`detail::openssl_torn_down()`, review X-SEAMS-L, d3), OpenSSL's on OpenSSL 4, which tears nothing down. Constant-
 /// initialized where `std::error_category`'s constructor is `constexpr` (libstdc++, libc++); MSVC's records the
 /// object's address in it, and builds it at the first call, once.
 template <typename Category>
@@ -110,5 +114,25 @@ openssl_category() noexcept {
     static immortal<openssl_category_t> instance;
     return instance.category;
 }
+
+namespace detail {
+
+namespace {
+/// Immortal: an atomic of static storage, constant-initialized, trivially destroyed -- readable from any static's
+/// destructor, before or after OpenSSL's teardown.
+constinit std::atomic<bool> openssl_teardown_seen{false};
+} // namespace
+
+bool
+openssl_torn_down() noexcept {
+    return openssl_teardown_seen.load(std::memory_order_acquire);
+}
+
+void
+mark_openssl_torn_down() noexcept {
+    openssl_teardown_seen.store(true, std::memory_order_release);
+}
+
+} // namespace detail
 
 } // namespace qb::io::ssl

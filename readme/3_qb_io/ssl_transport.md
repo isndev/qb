@@ -45,7 +45,7 @@ flowchart TB
 > **Linking the SSL slice changes one process-wide setting.** `qb/io/tcp/ssl/init.cpp` runs a
 > static initializer that calls `SSL_library_init()`, `SSL_load_error_strings()`,
 > `OpenSSL_add_all_algorithms()` **and `signal(SIGPIPE, SIG_IGN)`**
-> (`src/qb/io/tcp/ssl/init.cpp:62-71`). Ignoring `SIGPIPE` is what stops a write to a
+> (`src/qb/io/tcp/ssl/init.cpp:63-78`). Ignoring `SIGPIPE` is what stops a write to a
 > half-closed socket from killing the process, and it is almost always what you want — but it
 > is an observable side effect of linking, not of calling anything, so a program that relied on
 > the default disposition needs to reinstate it after startup.
@@ -338,7 +338,7 @@ Key behaviors verified in the header:
   the protocol decides — RFC 9112 section 9.8 makes a close-delimited HTTP response complete only
   after a closure alert. An application that sets it on its context gets the clean end it asked
   for once the handshake has completed.
-  <!-- src: qb/src/qb/io/tcp/ssl/socket.cpp:1712-1749 (record_failure_), :1757-1770 (handshake_failed_: the error read before the close, set after), :816 (a handshake that did not complete), :1268-1289 (a TLS error of a read; the read's last arm), :1345-1367 (a write's TLS error, the peer's end, the write's last arm), :1772 (tls_failure), :1823 (tls_failure_message, built when asked); qb/src/qb/io/tcp/ssl/error.h:51-70 (error), :77 (failure_marker), :80 (stream_category), :84 (openssl_category); qb/src/qb/io/async/teardown.h:411-428 (failure_told), :445 (disconnected_of); qb/src/qb/io/tcp/ssl/socket.h:1050 (tls_failure); qb/src/qb/io/async/tcp/connector.h:315 (deliver_failed), :1066 (connect_failure), :1231 (error) -->
+  <!-- src: qb/src/qb/io/tcp/ssl/socket.cpp:1712-1749 (record_failure_), :1757-1770 (handshake_failed_: the error read before the close, set after), :816 (a handshake that did not complete), :1268-1289 (a TLS error of a read; the read's last arm), :1345-1367 (a write's TLS error, the peer's end, the write's last arm), :1772 (tls_failure), :1823 (tls_failure_message, built when asked); qb/src/qb/io/tcp/ssl/error.h:51-70 (error), :77 (failure_marker), :80 (stream_category), :85 (openssl_category); qb/src/qb/io/async/teardown.h:411-428 (failure_told), :445 (disconnected_of); qb/src/qb/io/tcp/ssl/socket.h:1050 (tls_failure); qb/src/qb/io/async/tcp/connector.h:315 (deliver_failed), :1066 (connect_failure), :1231 (error) -->
 - **Read drains less than requested.** Because OpenSSL can hold already-decrypted
   application data internally, generic streaming code should use `transport::stcp`, which
   counts it for the async bases to read (see [The stcp transport](#the-stcp-transport)).

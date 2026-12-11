@@ -24,6 +24,7 @@
  */
 
 #include <openssl/ssl.h>
+#include "error.h"
 
 // ============================================================================================
 // HAZARD -- THIS FILE ONLY RUNS BECAUSE IT IS AMALGAMATED. DO NOT SPLIT IT OUT.
@@ -64,6 +65,12 @@ struct OpenSSLInitializer {
         SSL_library_init();
         SSL_load_error_strings();
         OpenSSL_add_all_algorithms(); // Still potentially useful
+#if OPENSSL_VERSION_MAJOR < 4
+        // OpenSSL 3 frees its error strings in its exit handler (or an OPENSSL_cleanup() the application calls); its
+        // handlers run before that (crypto/init.c, OPENSSL_cleanup(), read at 3.0.13 and 3.5.9): told, qb's messages
+        // stop asking it (review X-SEAMS-L, d3). OpenSSL 4 removed OPENSSL_atexit() and tears nothing down at exit.
+        static_cast<void>(OPENSSL_atexit(&qb::io::ssl::detail::mark_openssl_torn_down));
+#endif
 #ifndef _WIN32
         signal(SIGPIPE, SIG_IGN);
 #endif // !_WIN32
