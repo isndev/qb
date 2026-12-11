@@ -28,6 +28,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <ctime>
 #include <functional>
 #include <iostream>
 #include <optional>
@@ -765,6 +766,12 @@ protected:
         (void) qb::io::async::listener::current.loop(); // built on first use (Huly QB-1246): asked for before the count
         qb::io::async::run(EVRUN_NOWAIT);               // the loop's own descriptors exist from here on
         expect_the_backend_asked_for();
+#if !defined(_WIN32)
+        // The C library reads the local time zone once, from whichever thread asks first, and closes the file: the
+        // logger's writer asks at the first line it formats, which a case's handler may log -- that descriptor, open
+        // while TearDown counted, failed 2 and 7 fresh processes in 300 (Huly QB-1284). Read here, before the count.
+        ::tzset();
+#endif
         census.start();
     }
 
