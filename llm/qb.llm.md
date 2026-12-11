@@ -369,11 +369,12 @@ auto s = co_await qb::io::async::tcp::connect<qb::io::transport::stcp>(std::move
 
 - **`co_await` what the factory returns; an awaiter is never copied (3.3).** The connect awaiters
   (`tcp::connect`, `connect_with_socket`, `starttls_connect`), `select`'s and `when_all` / `when_any`'s are
-  neither copyable nor movable: each destructor deactivates, or reclaims through, a state a copy shared, so the
-  copy destroyed first left the live awaiter never resuming (Huly QB-302). Await the prvalue, or name it once
-  (`auto op = tcp::connect(u); co_await op;`). A connect that failed resumes EMPTY, every time; the named awaiter
-  says why (3.4): `op.error()` -- what TLS recorded for a handshake that failed, else the system's error of the attempt
-  that ended the run -- and `op.message()`, OpenSSL's reason. _(tcp/connector.h:1192; combinators.h:193; channel.h:1526)_
+  neither copyable nor movable: each destructor deactivates, or reclaims through, a state a copy shared, so the copy
+  destroyed first left the live awaiter never resuming (Huly QB-302). Await the prvalue, or name it once (`auto op =
+  tcp::connect(u); co_await op;`). A connect that failed resumes EMPTY, every time; the named awaiter says why (3.4):
+  `op.error()` -- what TLS recorded for a handshake that failed, else the system's error of the attempt that ended the
+  run -- and `op.message()`, OpenSSL's reason (the resolver's sentence where its code has its own category; on Windows,
+  a system code, read `op.error().message()`). _(tcp/connector.h:1192; combinators.h:193; channel.h:1526)_
 - **A pending TLS handshake is watched in ONE direction (3.3).** The connectors arm what
   `ssl::socket::handshake_wants_write()` reports -- write when OpenSSL's output did not fit, read otherwise;
   a hand-driven handshake does the same, never both: a connected socket is always writable, so a write watch

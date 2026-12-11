@@ -546,21 +546,22 @@ policy.
   3.3.0 documented an empty socket, and nothing of the thread's error. A `co_await tcp::connect()` resumes with an
   empty optional on every failure, as documented, and its awaiter tells why: `error()` -- the socket's record for a
   handshake that failed, the resolver's answer for a name with no address (since the typed completion below), else the
-  system's error above -- and `message()`, OpenSSL's reason, read on a named awaiter (`auto op =
-  connect<transport::stcp>(remote, 5s); auto socket = co_await op; if (!socket) log(op.error().message());`). No
-  overload or parameter is added. How: the TLS socket records the failure in the call that met it -- three integers in
-  its own padding, no string: `sizeof(tcp::ssl::socket)` is 152 octets and `transport::stcp` 272, as in 3.3.0, where
-  the twelfth pass's record took 200 and 320 (arm64 and x86-64, measured); the message is built when asked, from
-  OpenSSL's static reason for the code and the verification's own -- and leaves the thread's error at
-  `qb::io::ssl::failure_marker` -- `std::errc::protocol_error`, EPROTO; on Windows the C runtime's 134, which no
-  Winsock call answers --, never 0 nor a would-block. The three async bases keep it where they keep a call's own error
-  -- a read that failed with no reason and its protocol ok, a write the socket refused --, and
-  `detail::disconnected_of()` tells the transport's failure there alone, never for a lingering close or an end a
-  reason made. The record is the first failure met -- a call made again keeps it, where OpenSSL 3 answers it
-  `SSL_ERROR_SYSCALL` with nothing queued (review X-SEAMS-L, d5) --; it is kept after the end and travels with a move,
-  one owner -- the moved-from socket answers none --; a connect begun on the socket clears it -- each connect entry,
-  and the async connector for a STARTTLS one (review X-SEAMS-L, m2: a connect that failed before TLS began told an
-  earlier connection's failure). A transport tells its record through two members, `tls_failure()` and
+  system's error above -- and `message()`, OpenSSL's reason or the resolver's sentence where its code has its own
+  category (POSIX; empty for a system code, every resolver answer on Windows: `error().message()` reads one
+  everywhere), read on a named awaiter (`auto op = connect<transport::stcp>(remote, 5s); auto socket = co_await op; if
+  (!socket) log(op.error().message());`). No overload or parameter is added. How: the TLS socket records the failure
+  in the call that met it -- three integers in its own padding, no string: `sizeof(tcp::ssl::socket)` is 152 octets
+  and `transport::stcp` 272, as in 3.3.0, where the twelfth pass's record took 200 and 320 (arm64 and x86-64,
+  measured); the message is built when asked, from OpenSSL's static reason for the code and the verification's own --
+  and leaves the thread's error at `qb::io::ssl::failure_marker` -- `std::errc::protocol_error`, EPROTO; on Windows
+  the C runtime's 134, which no Winsock call answers --, never 0 nor a would-block. The three async bases keep it
+  where they keep a call's own error -- a read that failed with no reason and its protocol ok, a write the socket
+  refused --, and `detail::disconnected_of()` tells the transport's failure there alone, never for a lingering close
+  or an end a reason made. The record is the first failure met -- a call made again keeps it, where OpenSSL 3 answers
+  it `SSL_ERROR_SYSCALL` with nothing queued (review X-SEAMS-L, d5) --; it is kept after the end and travels with a
+  move, one owner -- the moved-from socket answers none --; a connect begun on the socket clears it -- each connect
+  entry, and the async connector for a STARTTLS one (review X-SEAMS-L, m2: a connect that failed before TLS began told
+  an earlier connection's failure). A transport tells its record through two members, `tls_failure()` and
   `tls_failure_message()`; one of the application's own that wraps the TLS socket and forwards neither is told
   `std::errc::protocol_error` in `std::generic_category()`, a protocol error by name on every platform. An end whose
   message cannot be built -- an allocation that fails -- is told with its `error_code` and an empty `message`, never

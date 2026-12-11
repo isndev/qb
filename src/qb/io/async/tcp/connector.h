@@ -1098,7 +1098,7 @@ struct connect_failure {
 
     /// Read in the completion: the connect's own error, typed (`connector::failure_code()`, the code a two-argument
     /// completion is handed), and its reason -- OpenSSL's, read from the never-open socket for a TLS failure it recorded;
-    /// the resolver's sentence for a name it did not resolve (review X-SEAMS-L, d6) --, else none.
+    /// the resolver's sentence for a code of the resolver's category (POSIX; Windows' are system codes) --, else none.
     template <typename Socket_>
     void
     take(Socket_ const &socket, std::error_code const &code) noexcept {
@@ -1261,8 +1261,8 @@ public:
         return _state->failure.error;
     }
 
-    /// OpenSSL's reason for `error()` ("certificate verify failed: self-signed certificate"), or the resolver's sentence for a
-    /// name it did not resolve; empty when none.
+    /// OpenSSL's reason for `error()` ("certificate verify failed: ..."), or the resolver's sentence where its code has the
+    /// resolver's own category (POSIX); empty for a system code -- every resolver answer on Windows: `error().message()` reads one everywhere.
     [[nodiscard]] std::string const &
     message() const noexcept {
         return _state->failure.message;
@@ -1409,8 +1409,8 @@ public:
         return _state->failure.error;
     }
 
-    /// OpenSSL's reason for `error()` ("certificate verify failed: self-signed certificate"), or the resolver's sentence for a
-    /// name it did not resolve; empty when none.
+    /// OpenSSL's reason for `error()` ("certificate verify failed: ..."), or the resolver's sentence where its code has the
+    /// resolver's own category (POSIX); empty for a system code -- every resolver answer on Windows: `error().message()` reads one everywhere.
     [[nodiscard]] std::string const &
     message() const noexcept {
         return _state->failure.message;
@@ -1536,8 +1536,8 @@ public:
         return _state->failure.error;
     }
 
-    /// OpenSSL's reason for `error()` ("certificate verify failed: self-signed certificate"), or the resolver's sentence for a
-    /// name it did not resolve; empty when none.
+    /// OpenSSL's reason for `error()` ("certificate verify failed: ..."), or the resolver's sentence where its code has the
+    /// resolver's own category (POSIX); empty for a system code -- every resolver answer on Windows: `error().message()` reads one everywhere.
     [[nodiscard]] std::string const &
     message() const noexcept {
         return _state->failure.message;
