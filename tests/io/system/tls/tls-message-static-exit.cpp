@@ -6,8 +6,9 @@
  * the link line -- is destroyed AFTER OpenSSL's exit handler (`OPENSSL_cleanup()`), which on OpenSSL 3 frees the error
  * strings and their lock: a "qb.ssl" message asked of OpenSSL there crashed (SIGSEGV in a read lock OpenSSL freed,
  * measured by the review on 3.5.9). qb-io registers a handler with `OPENSSL_atexit()`; once it ran, the messages are
- * qb's own text with the code. The entry proves its own precondition each run: the destructor reads whether OpenSSL's
- * teardown ran before it, and says so by name where it did not (OpenSSL 4 tears nothing down at exit).
+ * qb's own text with the code -- which is what the entry reads: on OpenSSL 3 a late message that is qb's text proves the
+ * teardown ran first; OpenSSL 4 tears nothing down at exit, its message is OpenSSL's reason, and the entry says by name
+ * that its precondition does not hold there.
  *
  * @author qb - C++ Actor Framework
  * @copyright Copyright (c) 2011-2026 qb - isndev (cpp.actor)
@@ -49,7 +50,6 @@ qb::io::tcp::ssl::socket *g_recorded = nullptr;
 void
 read_the_messages(char const *who) {
     const std::error_code certificate(167772294, qb::io::ssl::openssl_category()); // "certificate verify failed"
-    std::fprintf(stderr, "[%s] OpenSSL torn down %d\n", who, qb::io::ssl::detail::openssl_torn_down() ? 1 : 0);
     std::fprintf(stderr, "[%s] names %s %s\n", who, certificate.category().name(), qb::io::ssl::stream_category().name());
     std::fprintf(stderr, "[%s] qb.ssl.stream \"%s\"\n", who, std::error_code(qb::io::ssl::error::stream_truncated).message().c_str());
     std::fprintf(stderr, "[%s] qb.ssl \"%s\"\n", who, certificate.message().c_str());
@@ -96,9 +96,8 @@ TEST(TlsMessageStaticExit, AStaticDestroyedAfterOpenSslsTeardownReadsTheMessages
             std::exit(0);
         },
         ::testing::ExitedWithCode(0),
-        ::testing::ContainsRegex(
-            "\\[late\\] OpenSSL torn down 1(.|\n)*\\[late\\] qb.ssl \"qb.ssl error 167772294\"(.|\n)*tls_failure_message \"qb.ssl error "
-            "[0-9]+\"(.|\n)*\\[late\\] read, no crash"));
+        ::testing::ContainsRegex("\\[late\\] qb.ssl \"qb.ssl error 167772294\"(.|\n)*tls_failure_message \"qb.ssl error "
+                                 "[0-9]+\"(.|\n)*\\[late\\] read, no crash"));
 #else
     EXPECT_EXIT(
         {
@@ -106,7 +105,8 @@ TEST(TlsMessageStaticExit, AStaticDestroyedAfterOpenSslsTeardownReadsTheMessages
             t::g_armed = true;
             std::exit(0);
         },
-        ::testing::ExitedWithCode(0), ::testing::ContainsRegex("\\[late\\] OpenSSL torn down 0(.|\n)*\\[late\\] read, no crash"));
+        ::testing::ExitedWithCode(0),
+        ::testing::ContainsRegex("\\[late\\] qb.ssl \"certificate verify failed\"(.|\n)*\\[late\\] read, no crash"));
     GTEST_SKIP() << "OpenSSL " << OPENSSL_VERSION_MAJOR << " tears nothing down at exit (no OPENSSL_atexit()): the precondition -- this "
                  << "destructor after OpenSSL's teardown -- does not hold here; the messages read are OpenSSL's";
 #endif
@@ -124,8 +124,7 @@ TEST(TlsMessageStaticExit, AMessageAskedAfterAnExplicitOpenSslCleanupIsQbsOwn) {
             t::read_the_messages("after OPENSSL_cleanup()");
             std::_Exit(0);
         },
-        ::testing::ExitedWithCode(0),
-        ::testing::ContainsRegex("OpenSSL torn down 1(.|\n)*qb.ssl \"qb.ssl error 167772294\"(.|\n)*read, no crash"));
+        ::testing::ExitedWithCode(0), ::testing::ContainsRegex("qb.ssl \"qb.ssl error 167772294\"(.|\n)*read, no crash"));
 #else
     GTEST_SKIP() << "OpenSSL " << OPENSSL_VERSION_MAJOR << " has no OPENSSL_atexit(): no handler is told of an explicit OPENSSL_cleanup()";
 #endif

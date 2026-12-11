@@ -45,7 +45,7 @@ flowchart TB
 > **Linking the SSL slice changes one process-wide setting.** `qb/io/tcp/ssl/init.cpp` runs a
 > static initializer that calls `SSL_library_init()`, `SSL_load_error_strings()`,
 > `OpenSSL_add_all_algorithms()` **and `signal(SIGPIPE, SIG_IGN)`**
-> (`src/qb/io/tcp/ssl/init.cpp:63-78`). Ignoring `SIGPIPE` is what stops a write to a
+> (`src/qb/io/tcp/ssl/init.cpp:62-77`). Ignoring `SIGPIPE` is what stops a write to a
 > half-closed socket from killing the process, and it is almost always what you want — but it
 > is an observable side effect of linking, not of calling anything, so a program that relied on
 > the default disposition needs to reinstate it after startup.

@@ -28,6 +28,26 @@
 
 namespace qb::io::ssl {
 
+// OpenSSL tore itself down (Huly QB-1284): on OpenSSL 3 its exit handler -- or an `OPENSSL_cleanup()` the application
+// called -- frees the error strings and their lock; from there a "qb.ssl" message is qb's own text with the code. Set by
+// the handler init.cpp registers with `OPENSSL_atexit()` (OpenSSL 4 has none: never set there). Internal to qb-io, which
+// is ONE translation unit (io.cpp includes this file before init.cpp): no declaration in a header, no export.
+namespace detail {
+namespace {
+constinit std::atomic<bool> openssl_teardown_seen{false}; // immortal: constant-initialized, trivially destroyed
+
+bool
+openssl_torn_down() noexcept {
+    return openssl_teardown_seen.load(std::memory_order_acquire);
+}
+
+[[maybe_unused]] void // unused on OpenSSL 4, where no handler is registered
+mark_openssl_torn_down() noexcept {
+    openssl_teardown_seen.store(true, std::memory_order_release);
+}
+} // namespace
+} // namespace detail
+
 namespace {
 
 class stream_category_t final : public std::error_category {
@@ -114,25 +134,5 @@ openssl_category() noexcept {
     static immortal<openssl_category_t> instance;
     return instance.category;
 }
-
-namespace detail {
-
-namespace {
-/// Immortal: an atomic of static storage, constant-initialized, trivially destroyed -- readable from any static's
-/// destructor, before or after OpenSSL's teardown.
-constinit std::atomic<bool> openssl_teardown_seen{false};
-} // namespace
-
-bool
-openssl_torn_down() noexcept {
-    return openssl_teardown_seen.load(std::memory_order_acquire);
-}
-
-void
-mark_openssl_torn_down() noexcept {
-    openssl_teardown_seen.store(true, std::memory_order_release);
-}
-
-} // namespace detail
 
 } // namespace qb::io::ssl

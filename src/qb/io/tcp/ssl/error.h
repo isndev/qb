@@ -84,17 +84,6 @@ inline constexpr int failure_marker = static_cast<int>(std::errc::protocol_error
 /// with no reason). Named "qb.ssl". The two category objects and their names are usable at any time; never destroyed.
 [[nodiscard]] QB_API std::error_category const &openssl_category() noexcept;
 
-namespace detail {
-/// OpenSSL tore itself down (since 3.4, review X-SEAMS-L, d3): on OpenSSL 3 its exit handler -- or an `OPENSSL_cleanup()`
-/// the application called -- frees the error strings and their lock, and from there "qb.ssl"'s `message()` and
-/// `tls_failure_message()` answer qb's own text with the code instead of OpenSSL's reason. Set by a handler qb-io
-/// registers with `OPENSSL_atexit()` where it initializes OpenSSL; OpenSSL 4 has no such function, and tears nothing
-/// down at exit: never set there. One immortal atomic flag.
-[[nodiscard]] QB_API bool openssl_torn_down() noexcept;
-/// The handler: sets the flag. Called by OpenSSL, inside its teardown.
-QB_API void mark_openssl_torn_down() noexcept;
-} // namespace detail
-
 /// `std::error_code` from an `error` value: what `event.error_code == qb::io::ssl::error::stream_truncated` compares with.
 [[nodiscard]] inline std::error_code
 make_error_code(error e) noexcept {
