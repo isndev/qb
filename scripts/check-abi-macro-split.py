@@ -103,7 +103,8 @@ READING A FILE
 --------------
 The headers under each path given (`src` by default) whose name ends in `.h`, `.hh`, `.hpp`, `.hxx`, `.tpp`, `.ipp`
 or `.inl`, outside any `vendor`, `modules`, `build`, `tests` or `third_party` directory; a file given is read whatever
-its name. UTF-8, its byte order mark dropped. A line ends at a line feed (a carriage return, alone or before one, is
+its name. A directory reached through a symbolic link is read, once (a link back to one already read is not walked
+again). UTF-8, its byte order mark dropped. A line ends at a line feed (a carriage return, alone or before one, is
 one) -- never at a form feed, a vertical tab, U+2028 or another character a compiler takes for a blank. A directive
 written `%:` is a directive; a trigraph is read as written (C++17 removed them: `??=ifndef` is no directive here).
 
@@ -603,7 +604,12 @@ def main(argv: list[str]) -> int:
         if not os.path.isdir(root):
             print("check-abi-macro-split: no such path: %s" % root, file=sys.stderr)
             return 2
-        for dirpath, _dirnames, filenames in os.walk(root):
+        walked: set[str] = set()  # each directory read once, through whatever link reaches it first: no loop
+        for dirpath, dirnames, filenames in os.walk(root, followlinks=True):
+            if os.path.realpath(dirpath) in walked:
+                dirnames[:] = []
+                continue
+            walked.add(os.path.realpath(dirpath))
             for name in filenames:
                 if not name.endswith(HEADER_SUFFIXES):
                     continue
