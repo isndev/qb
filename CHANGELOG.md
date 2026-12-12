@@ -1606,13 +1606,17 @@ policy.
 - **An accepted connection whose TLS session is refused is aborted, and the listener goes on (Huly QB-1284, review
   X-SEAMS-L, m1).** `ssl::listener::accept()` closed the connection when `SSL_new()` or the socket's attach refused its
   session, and returned -1 (`accept(ssock)`) or a socket never open with the thread's error as it was -- a leftover the
-  acceptor read --, and OpenSSL's reason stayed queued for the next caller on the thread. It now logs the refusal once,
-  with OpenSSL's reason, clears the queue, closes the connection and THEN sets ECONNABORTED -- what `accept()` means by
-  a connection aborted before the acceptor got it, true whatever refused the session --; `accept(ssock)` returns -1 as
-  in 3.3.0, and the secure acceptor reads the thread's error after it and goes on with the next connection. Witnessed in `qb-io-test-system-tls-close-notify`
+  acceptor read --, and OpenSSL's reason stayed queued for the next caller on the thread. It now logs the refusal with
+  OpenSSL's reason, clears the queue, closes the connection and THEN sets ECONNABORTED -- what `accept()` means by a
+  connection aborted before the acceptor got it, true whatever refused the session --; `accept(ssock)` returns -1 as in
+  3.3.0, and the secure acceptor reads the thread's error after it and goes on with the next connection. A listener
+  given no context refuses every connection, and a peer opens them at will: its misconfiguration is ONE line at the
+  critical level, at its first refusal; every later refusal, and a refusal of a connection's own (an allocation, an
+  attach), is a debug line. Witnessed in `qb-io-test-system-tls-close-notify`
   (`AnAcceptedConnectionWhoseTlsSessionIsRefusedIsAbortedAndTheListenerGoesOn`: a listener with no context, both forms,
   after ETIMEDOUT and ECONNRESET; the peer reads the end; the next connection, a context reloaded, is served), red
-  before on OpenSSL 4.1.0 and 3.5.9.
+  before on OpenSSL 4.1.0 and 3.5.9; and `AListenerGivenNoContextLogsItsMisconfigurationOnceAtTheCriticalLevel` (three
+  refused connections, read from the log file: one critical line and two debug lines, where each was critical).
 
 - **A failure met with no failing call is told an error of qb's own, set where it is met (Huly QB-1284, review
   X-SEAMS-L, m1).** The connect's error travelled in the thread's last error, a slot every call of the thread writes,

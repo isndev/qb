@@ -44,6 +44,7 @@
 #include <csignal>
 #include <cstdint>
 #include <filesystem>
+#include <fstream>
 #include <functional>
 #include <initializer_list>
 #include <iostream>
@@ -5834,6 +5835,63 @@ TEST_F(TlsCloseNotify, AStarttlsNegotiationThatFailsIsToldItsOwnCallsErrorElseAR
         }
         its_peer.close();
     }
+}
+
+// A listener given no context refuses every connection it accepts, and a peer opens them at will: its misconfiguration
+// is one critical line, at its first refusal; every later refusal is a debug line -- one critical line per connection
+// was a line a peer could write at will (Huly QB-1284). Read from the log file itself, the writer joined first.
+TEST_F(TlsCloseNotify, AListenerGivenNoContextLogsItsMisconfigurationOnceAtTheCriticalLevel) {
+#ifndef QB_WITH_LOGGING
+    GTEST_SKIP() << "a build without logging writes no line";
+#else
+    qb::io::log::Level found = qb::io::log::Level::CRIT; // the level the process logs at, put back after
+    for (const auto level : {qb::io::log::Level::DEBUG, qb::io::log::Level::VERBOSE, qb::io::log::Level::INFO, qb::io::log::Level::WARN}) {
+        if (nanolog::is_logged(level)) {
+            found = level;
+            break;
+        }
+    }
+    const auto      dir = std::filesystem::temp_directory_path() / ("qb-tls-refusals-" + std::to_string(::getpid()));
+    std::error_code ignored;
+    std::filesystem::create_directories(dir, ignored);
+    qb::io::log::init((dir / "refusals").string(), 1);
+    qb::io::log::setLevel(qb::io::log::Level::DEBUG);
+    {
+        qb::io::tcp::ssl::listener server; // no context: every session is refused
+        ASSERT_EQ(server.listen_v4(0, "127.0.0.1"), qb::io::SocketStatus::Done);
+        const auto at = server.local_endpoint().port();
+        for (int i = 0; i < 3; ++i) {
+            qb::io::tcp::socket peer;
+            ASSERT_EQ(peer.connect_v4("127.0.0.1", at), qb::io::SocketStatus::Done);
+            if (i % 2 == 0) {
+                EXPECT_FALSE(server.accept().is_open());
+            } else {
+                qb::io::tcp::ssl::socket accepted;
+                EXPECT_EQ(server.accept(accepted), -1);
+            }
+            peer.close();
+        }
+    }
+    qb::io::log::init((dir / "after").string(), 1); // the writer joined: every line queued is in refusals.1.log
+    std::ifstream file(dir / "refusals.1.log");
+    std::string   line;
+    int           critical = 0, debug = 0;
+    while (std::getline(file, line)) {
+        if (line.find("[CRIT]") != std::string::npos && line.find("TLS listener") != std::string::npos) {
+            ++critical;
+            EXPECT_NE(line.find("it was given no TLS context"), std::string::npos) << "the critical line names no misconfiguration: " << line;
+        }
+        if (line.find("[DEBUG]") != std::string::npos && line.find("the session of an accepted connection was refused") != std::string::npos)
+            ++debug;
+    }
+    file.close();
+    qb::io::log::init("./qb", 512); // LogInitializer's own file and roll size, as the other cases leave it
+    qb::io::log::setLevel(found);
+    std::filesystem::remove_all(dir, ignored);
+    std::cout << "[  LOG     ] three refused connections: " << critical << " critical line(s), " << debug << " debug line(s)\n";
+    EXPECT_EQ(critical, 1) << "the misconfiguration is told once at the critical level";
+    EXPECT_EQ(debug, 2) << "each later refusal is a debug line";
+#endif
 }
 
 // The server's side (review X-SEAMS-L, m1, the pilot's answer): an accepted connection whose TLS session is refused --

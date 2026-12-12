@@ -390,7 +390,7 @@ llm/qb.llm.md	ssl/context.cpp:463-463	6a5ed66e2196	if (SSL_CTX_use_certificate_c
 llm/qb.llm.md	ssl/context.h:157-157	3b96c5ab4fe6	class QB_API Context {
 llm/qb.llm.md	ssl/context.h:220-228	77b1eca342a4	// --- typed callbacks (no raw C function pointer, no void* arg) ---
 llm/qb.llm.md	ssl/context.h:237-248	8f8ec340851e	/**
-llm/qb.llm.md	ssl/listener.cpp:239-239	2f35dcaa0759	listener::set_supported_alpn_protocols(const std::vector<std::string>...
+llm/qb.llm.md	ssl/listener.cpp:249-249	2f35dcaa0759	listener::set_supported_alpn_protocols(const std::vector<std::string>...
 llm/qb.llm.md	ssl/listener.h:122-150	568219875e9c	/**
 llm/qb.llm.md	ssl/socket.cpp:1138-1172	08a9095c1f60	socket::end_session_(session_end how) noexcept {
 llm/qb.llm.md	ssl/socket.cpp:1175-1179	2d52e403e97d	socket::disconnect() noexcept {
