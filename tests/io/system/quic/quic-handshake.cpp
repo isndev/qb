@@ -4179,8 +4179,8 @@ spelled(std::optional<std::uint64_t> const &value) {
     return value ? std::to_string(*value) : std::string("none");
 }
 
-/// The three closes a connection makes with no CONNECTION_CLOSE -- only its close event queued, ngtcp2 neither closing
-/// nor draining.
+/// Three ends of a connection: the idle timeout, with no CONNECTION_CLOSE -- only its close event queued, ngtcp2 neither
+/// closing nor draining --; a DATAGRAM refused and a packet write that failed, which write theirs (closing).
 enum class silent_close { idle_timeout, datagram_refused, packet_write_failed };
 
 char const *
@@ -4200,10 +4200,10 @@ name_of(silent_close how) {
 
 /**
  * @test A connection that ended with no CONNECTION_CLOSE reads no credit: 1 and more come from a live connection alone
- * @brief Huly QB-1284: the idle timeout, a DATAGRAM the configuration refuses and a packet write that failed queue the
- *        close event only -- this side never closing, ngtcp2 neither closing nor draining --, and the credit readers
- *        answered the credit the connection had (100 / 100 for a client of a default server), inside
- *        `on(connection_closed)` and after it. A client of each, read inside its close's handler and 100 ms after.
+ * @brief Huly QB-1284: the idle timeout queues the close event only -- this side never closing, ngtcp2 neither closing
+ *        nor draining --, and the credit readers answered the credit the connection had (100 / 100 for a client of a
+ *        default server), inside `on(connection_closed)` and after it; a DATAGRAM the configuration refuses and a packet
+ *        write that failed write their CONNECTION_CLOSE, closing, and read 0 by that: held beside it. A client of each.
  */
 TEST(QuicHandshakeLoopback, AConnectionEndedWithNoConnectionCloseReadsNoCredit) {
     namespace t = quic_handshake_credit_test;

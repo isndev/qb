@@ -2270,8 +2270,8 @@ public:
             return child ? child->local_streams_left(named, direction) : std::optional<std::uint64_t>{0};
         }
         // Not up: none, closing -- this side wrote its close --, draining -- the peer's close was read, and ngtcp2 still
-        // answers the credit it had --, or ended with no CONNECTION_CLOSE -- the idle timeout, a DATAGRAM refused, a
-        // packet write that failed: only its close event queued (or kept, to be queued), ngtcp2 neither closing nor
+        // answers the credit it had --, or ended with no CONNECTION_CLOSE -- the idle timeout, or a close whose frame
+        // could not be written: only its close event queued (or kept, to be queued), ngtcp2 neither closing nor
         // draining. 1 and more come from a live connection alone.
         if (!_conn || _closing || _close_event_queued || _lost_close.pending || connection_id != _connection_id
             || ngtcp2_conn_in_draining_period(_conn) != 0)
