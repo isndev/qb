@@ -279,14 +279,14 @@ public:
         std::uint64_t owed = 0;
         if constexpr (requires { typename Derived::call_scope; }) {
             typename Derived::call_scope call{static_cast<Derived &>(*this)};
-            const auto                   epoch    = epoch_of(static_cast<Derived &>(*this));
-            const auto                   admitted = admit_session(connection_id, stream_id, owed);
+            const auto                   epoch = epoch_of(static_cast<Derived &>(*this));
+            const kept_session           admitted{*this, admit_session(connection_id, stream_id, owed)}; // released framed
             if (epoch_of(static_cast<Derived &>(*this)) == epoch) // its hook ended no transport: still this connection's (review 12, m2)
                 give_back_through_facade(connection_id, stream_id, owed);
             call.finish();
             // A close that credit delivered may have forgotten it: what the registry still holds is returned, never a
-            // session only this frame kept alive.
-            return admitted && held(*admitted) == admitted ? admitted.get() : nullptr;
+            // session only this frame kept alive -- its last owner, released under a frame of the endpoint (Huly QB-1284).
+            return admitted.still_registered();
         } else
             return admit_session(connection_id, stream_id, owed).get();
     }
@@ -2009,6 +2009,11 @@ private:
         [[nodiscard]] std::shared_ptr<StreamSession> const &
         shared() const noexcept {
             return _session;
+        }
+        /// The session, when the registry still holds it -- else nullptr.
+        [[nodiscard]] StreamSession *
+        still_registered() const noexcept {
+            return _session && _registry.held(*_session) == _session ? _session.get() : nullptr;
         }
 
     private:
