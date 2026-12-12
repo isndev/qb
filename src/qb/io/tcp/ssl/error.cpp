@@ -34,8 +34,11 @@ namespace qb::io::ssl {
 // 3.5.10 and 4.1.1 (the answer and a read of a reason): 1 with the strings there -- up; on OpenSSL 4 also after an
 // explicit cleanup, which only asks for the deinitialization, and at exit, where its destructor does nothing unless
 // asked --; 0 exactly where they are gone -- on OpenSSL 3 after a cleanup and after its exit handler, on OpenSSL 4 after
-// a cleanup that its destructor then made; the call itself reads nothing freed at any stage. Nothing is registered with
-// OpenSSL: a handler pinned a module that carries qb-io, loaded with dlopen(), in memory for good on OpenSSL 3.
+// a cleanup that its destructor then made; the call itself reads nothing freed at any stage (ASan). Asked once torn down,
+// OpenSSL raises ERR_R_INIT_FAIL: measured on both, 1000 calls on the thread that tore it down and on a thread born
+// after allocate nothing (every malloc zone's blocks and bytes in use unchanged) and queue nothing (ERR_peek_error() 0):
+// the raise finds no error state of the thread to write. Nothing is registered with OpenSSL: a handler pinned a module
+// that carries qb-io, loaded with dlopen(), in memory for good on OpenSSL 3.
 namespace detail {
 namespace {
 [[maybe_unused]] bool // unused without SSL: its readers, "qb.ssl"'s message and a socket's string, are built with it

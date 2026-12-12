@@ -39,6 +39,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <ostream>
+#include <iostream>
 #include <string>
 #include <system_error>
 #include <utility>
@@ -86,6 +87,22 @@ teardown_first() {
     return g_child_said.find("torn down before this read: no") != std::string::npos ? 0 : -1;
 }
 
+/// What the child said, written to the parent's output on every run: a green row is a reading, not a silence.
+void
+show_what_the_child_said() {
+    std::size_t at = 0;
+    while (at < g_child_said.size()) {
+        std::size_t end = g_child_said.find('\n', at);
+        if (end == std::string::npos)
+            end = g_child_said.size();
+        const std::string line = g_child_said.substr(at, end - at);
+        if (!line.empty() && line.front() == '[')
+            std::cout << "[  CHILD   ] " << line << '\n';
+        at = end + 1;
+    }
+    std::cout << std::flush;
+}
+
 /// A piece of the child's text; one marked `numbered` is followed by digits and a quote.
 struct piece {
     std::string text;
@@ -126,8 +143,9 @@ qb::io::tcp::ssl::socket *g_recorded = nullptr;
 void
 read_the_messages(char const *who) {
     const std::error_code certificate(167772294, qb::io::ssl::openssl_category()); // "certificate verify failed"
-    const bool            up = OPENSSL_init_crypto(0, nullptr) == 1;               // the question qb-io asks: are OpenSSL's strings there
-    std::fprintf(stderr, "[%s] OpenSSL torn down before this read: %s\n", who, up ? "no" : "yes");
+    const int             answer = OPENSSL_init_crypto(0, nullptr);                // the question qb-io asks: are OpenSSL's strings there
+    std::fprintf(stderr, "[%s] OPENSSL_init_crypto(0, nullptr) answered %d: OpenSSL torn down before this read: %s\n", who, answer,
+                 answer == 1 ? "no" : "yes");
     std::fprintf(stderr, "[%s] names %s %s\n", who, certificate.category().name(), qb::io::ssl::stream_category().name());
     std::fprintf(stderr, "[%s] qb.ssl.stream \"%s\"\n", who, std::error_code(qb::io::ssl::error::stream_truncated).message().c_str());
     std::fprintf(stderr, "[%s] qb.ssl \"%s\"\n", who, certificate.message().c_str());
@@ -169,6 +187,7 @@ TEST(TlsMessageStaticExit, AStaticDestroyedAfterOpenSslsTeardownReadsTheMessages
             std::exit(0);
         },
         ::testing::ExitedWithCode(0), t::keep_what_the_child_said());
+    t::show_what_the_child_said();
     ASSERT_TRUE(t::said({{"[late] read, no crash"}})) << "the late reader never finished:\n" << t::g_child_said;
     const int first = t::teardown_first();
     ASSERT_NE(first, -1) << "the child said nothing of OpenSSL's teardown:\n" << t::g_child_said;
@@ -196,6 +215,7 @@ TEST(TlsMessageStaticExit, AMessageAskedAfterAnExplicitOpenSslCleanupFollowsWhat
             std::_Exit(0);
         },
         ::testing::ExitedWithCode(0), t::keep_what_the_child_said());
+    t::show_what_the_child_said();
     ASSERT_TRUE(t::said({{"read, no crash"}})) << "the reader never finished:\n" << t::g_child_said;
     const int first = t::teardown_first();
     ASSERT_NE(first, -1) << "the child said nothing of OpenSSL's teardown:\n" << t::g_child_said;
