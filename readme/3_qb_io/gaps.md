@@ -96,7 +96,7 @@ That matters more than it first appears, because the resolution is on the **coro
 
 There is no asynchronous resolver in the tree, so the honest options are:
 
-- Connect to an **endpoint** rather than a hostname where you can. `n_connect(endpoint const&)` performs no lookup (`src/qb/io/tcp/socket.cpp:287`), and `qb::io::endpoint::as_in(host, port)` accepts a numeric address.
+- Connect to an **endpoint** rather than a hostname where you can. `n_connect(endpoint const&)` performs no lookup (`src/qb/io/tcp/socket.cpp:293`), and `qb::io::endpoint::as_in(host, port)` accepts a numeric address.
 - Resolve on the offload pool, then connect to the addresses it returns, with the same fallback -- the lookup blocks a pool thread, not the loop:
 
   ```cpp
