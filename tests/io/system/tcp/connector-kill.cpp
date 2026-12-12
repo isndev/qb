@@ -38,6 +38,8 @@
 
 #include <chrono>
 #include <cstdint>
+#include <ctime>
+#include <iostream>
 #include <memory>
 #include <string>
 #include <system_error>
@@ -433,19 +435,32 @@ TEST_F(ConnectorKill, AnOrdinaryCompletionAndEvUndefAreNoKill) {
         EXPECT_EQ(qb::io::async::listener::current.size(), registered);
     }
     {
-        Mute mute; // a peer that listens: once its connect completed, EV_UNDEF fed reads SO_ERROR 0, connected
+        // A peer that listens: once its connect completed, EV_UNDEF fed reads SO_ERROR 0, connected. The control holds
+        // only where EV_UNDEF was fed -- a connect under way when run() returned; one that completed at once registers no
+        // watcher and feeds nothing. A loopback connect is usually under way: connects are made until one is, and the
+        // case fails if none of 20 was (the line says how many were made).
+        Mute mute;
         ASSERT_NE(mute.port, 0);
-        using C = connector_of<qb::io::tcp::socket>;
-        auto o  = std::make_shared<Outcome>();
-        auto op = std::make_shared<C>(completion<qb::io::tcp::socket>(o), std::vector<endpoint>{loopback(mute.port)}, "", 0.0);
-        op->run();
-        auto *w = door<C>::watcher(*op);
-        if (w != nullptr) // under way, as a loopback connect usually is: the fed EV_UNDEF is its readiness
-            w->feed_event(EV_UNDEF);
-        op.reset();
-        ASSERT_TRUE(qb::io::test::pump_until([&] { return o->calls > 0; }, 2s));
-        EXPECT_EQ(o->calls, 1);
-        EXPECT_TRUE(o->open) << "EV_UNDEF was taken for a kill: " << o->code.message();
+        using C   = connector_of<qb::io::tcp::socket>;
+        int  made = 0;
+        bool fed  = false;
+        for (; made < 20 && !fed; ++made) {
+            auto o  = std::make_shared<Outcome>();
+            auto op = std::make_shared<C>(completion<qb::io::tcp::socket>(o), std::vector<endpoint>{loopback(mute.port)}, "", 0.0);
+            op->run();
+            if (auto *w = door<C>::watcher(*op)) {
+                w->feed_event(EV_UNDEF); // under way: the fed EV_UNDEF is its readiness
+                fed = true;
+            }
+            op.reset();
+            ASSERT_TRUE(qb::io::test::pump_until([&] { return o->calls > 0; }, 2s));
+            EXPECT_EQ(o->calls, 1);
+            EXPECT_TRUE(o->open) << (fed ? "EV_UNDEF was taken for a kill: " : "a connect that completed at once failed: ")
+                                 << o->code.message();
+        }
+        std::cout << "[  UNDEF   ] EV_UNDEF " << (fed ? "fed" : "never fed") << ", " << made << " connect(s) made\n";
+        EXPECT_TRUE(fed) << "no connect of " << made << " was under way when run() returned: EV_UNDEF was never fed, the control "
+                         << "holds nothing";
     }
 }
 
@@ -453,7 +468,15 @@ TEST_F(ConnectorKill, AnOrdinaryCompletionAndEvUndefAreNoKill) {
 // under way -- the backend reports it, `fd_kill()` stops the watcher and feeds the three bits. The planted kill above
 // is that act; here the loop makes it. The error is what asking a closed descriptor answers, EBADF (WSAENOTSOCK on
 // Windows, `refused_descriptor_error()`). Run: kqueue, poll and select on macOS, epoll on CI's Linux rows -- each told
-// it; a backend that tells nothing skips by name.
+// it. With no completion in 2 s the door says which it was: the watcher still active -- the backend told nothing,
+// skipped by name --, or stopped by the loop -- the kill made and the connector told nothing: a failure.
+//
+// The number closed here is still the connector's: it shuts that number down and closes it when it fails. Nothing
+// else of this process may take the number in between -- a descriptor another thread opened there would be asked and
+// closed in its place. The one other thread that opens a file here is the logger's writer, which has the C library
+// read the local time zone at its first line (as CleanLoop's census found): the case asks for that read first (tzset()), so no lazy open
+// is left to land on the number. Were one to land there, the connector would ask a file, not a closed number: it would
+// tell ENOTSOCK, not EBADF -- the error asserted below says it.
 TEST_F(ConnectorKill, TheLoopsOwnKillOfAClosedDescriptorIsAFailure) {
 #ifndef NDEBUG
     GTEST_SKIP() << "a build with the loop's assertions stops at a descriptor closed behind it: the loop's own kill runs "
@@ -469,10 +492,22 @@ TEST_F(ConnectorKill, TheLoopsOwnKillOfAClosedDescriptorIsAFailure) {
     op->run();
     const socket_type fd = door<C>::descriptor(*op);
     ASSERT_TRUE(under_way(fd));
+#if !defined(_WIN32)
+    ::tzset(); // the C library's lazy read of the local time zone, done now: no other thread's open lands on `fd`
+#endif
+    const std::weak_ptr<C> connector = op;
     QB_CLOSESOCKET(fd); // behind the connector and its loop
     op.reset();
-    if (!qb::io::test::pump_until([&] { return o->calls > 0; }, 2s))
-        GTEST_SKIP() << "the backend told nothing of the descriptor closed behind it in 2 s: no kill to tell";
+    if (!qb::io::test::pump_until([&] { return o->calls > 0; }, 2s)) {
+        const auto alive = connector.lock();
+        ASSERT_NE(alive, nullptr) << "the connector is gone and told nothing";
+        auto *const w = door<C>::watcher(*alive);
+        ASSERT_NE(w, nullptr) << "the connector unregistered its watcher and told nothing";
+        if (w->is_active())
+            GTEST_SKIP() << "the backend told nothing of the descriptor closed behind it in 2 s: its watcher is still active, "
+                            "no kill to tell";
+        FAIL() << "the loop stopped the watcher of the descriptor closed behind it (its kill) and the connector told nothing in 2 s";
+    }
     EXPECT_FALSE(qb::io::test::pump_until([&] { return o->calls > 1; }, 50ms));
     EXPECT_EQ(o->calls, 1);
     EXPECT_FALSE(o->open);

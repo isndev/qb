@@ -177,7 +177,12 @@ record_a_failure() {
 } // namespace tls_message_static_exit_test
 
 // A static destroyed after OpenSSL's exit handler reads both categories and a socket's record: exit 0, the messages qb's
-// text with the code where the child saw the teardown run first; where it did not, the entry says so by name.
+// text with the code where the child saw the teardown run first. Its premise is the link order: this object file before
+// qb-io's archive, so the late reader is built before qb-io's initializer starts OpenSSL, and destroyed after OpenSSL's
+// exit handler (registered at that start: exit handlers and destructors run in the reverse order of their
+// registration). Where OpenSSL tears down at exit and is no DLL -- OpenSSL 3, not Windows -- a reader that found it up
+// says the premise broke (the order changed): a failure, never a skip. Where it does not -- OpenSSL 4, a libcrypto DLL
+// that tears down at its detach, after the program's statics --, the entry says by name that its premise does not hold.
 TEST(TlsMessageStaticExit, AStaticDestroyedAfterOpenSslsTeardownReadsTheMessagesWithoutACrash) {
     namespace t = tls_message_static_exit_test;
     EXPECT_EXIT(
@@ -196,6 +201,10 @@ TEST(TlsMessageStaticExit, AStaticDestroyedAfterOpenSslsTeardownReadsTheMessages
         return;
     }
     EXPECT_TRUE(t::said(t::openssls_reason)) << t::g_child_said;
+#if OPENSSL_VERSION_MAJOR < 4 && !defined(_WIN32)
+    FAIL() << "OpenSSL " << OPENSSL_VERSION_MAJOR << " was up at the late reader, where its exit handler should have run "
+           << "first: the premise -- this object file linked before qb-io's archive -- no longer holds here";
+#endif
     GTEST_SKIP() << "observed: the late reader ran before OpenSSL's teardown (OpenSSL " << OPENSSL_VERSION_MAJOR
                  << "; none at exit on OpenSSL 4, a libcrypto DLL's at its detach): the precondition does not hold here -- "
                  << "exit 0, no crash, the messages OpenSSL's";

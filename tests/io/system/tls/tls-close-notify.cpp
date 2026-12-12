@@ -5984,9 +5984,14 @@ TEST_F(TlsCloseNotify, AnAcceptedConnectionWhoseTlsSessionIsRefusedIsAbortedAndT
         }
     });
     ASSERT_EQ(server.accept(served), 0) << "the listener stopped accepting";
-    int step = 0;
-    while ((step = served.handshake_status()) == 0) {
-    }
+    // The served side's handshake, stepped until it ends -- bounded: a client that never answers is a failure with
+    // words, not the entry's timeout.
+    int        step     = 0;
+    const auto deadline = steady::now() + 5s;
+    while ((step = served.handshake_status()) == 0 && steady::now() < deadline)
+        std::this_thread::sleep_for(1ms);
+    if (step == 0)
+        ADD_FAILURE() << "the served connection's handshake did not end in 5 s: the client never answered";
     server_done = true;
     client_side.join();
     EXPECT_EQ(step, 1) << "the next connection was not served";
@@ -6180,8 +6185,9 @@ TEST_F(TlsCloseNotify, ATypedCompletionIsToldWhatTheAwaiterTellsForEveryFailure)
     }
 }
 
-// A name the resolver refuses, through the one-argument completion: the thread's error is EADDRNOTAVAIL on POSIX, as
-// 3.3.0 told -- an EAI_* code cannot travel in errno --; a typed completion is handed the resolver's own. A generic
+// A name the resolver refuses, through the one-argument completion: the thread's error is EADDRNOTAVAIL on POSIX -- an
+// EAI_* code cannot travel in errno; 3.3.0 told no value of its own there (read at its tag) --; a typed completion is handed
+// the resolver's own. A generic
 // lambda, which accepts both shapes, is handed the typed one. A connect that succeeds hands an empty code. The
 // three-argument resolve_endpoints() is unchanged and drops what the four-argument one keeps.
 TEST_F(TlsCloseNotify, TheResolversAnswerIsTypedAndTheOneArgumentFormIsUnchanged) {
