@@ -16,9 +16,10 @@
 namespace qb::io::quic {
 
 enum class disconnect_reason : std::int32_t {
-    none                   = 0,
-    application_close      = 1,  ///< received: the peer's application close (0x1d), with the application's code
-    transport_error        = -1, ///< received: a transport close (0x1c), no alert; code 0, NO_ERROR: closed abruptly, no error (RFC 9000 20.1)
+    none              = 0,
+    application_close = 1,       ///< received: the peer's application close (0x1d), with the application's code
+    transport_error   = -1,      ///< received: a transport close (0x1c), no alert; code 0, NO_ERROR: closed abruptly, no error (RFC 9000 20.1);
+                                 ///< or this side's own transport close, or its socket failed (a system error): `close_code_space` says which
     handshake_failed       = -2, ///< received: a TLS alert, a transport close coded CRYPTO_ERROR + the alert (its low byte)
     idle_timeout           = -3,
     stateless_retry_failed = -4,
@@ -26,6 +27,21 @@ enum class disconnect_reason : std::int32_t {
     backend_unavailable    = -6,
     buffer_overflow        = -7,
     protocol_error         = -8
+};
+
+/// What a `connection_closed`'s `error_code` is a code of: read it before the number (Huly QB-1284). RFC 9000 takes the
+/// two CONNECTION_CLOSE frames' codes from two spaces (19.19), each written by the peer or by this side; a failed socket
+/// tells a number of one more. A `std::error_code` could not carry them: a QUIC code is 62 bits.
+enum class close_code_space : std::uint8_t {
+    none = 0,          ///< no space told: `error_code` is 0 -- no code exchanged --, or a number only its teller can read (a
+                       ///< backend that tells no space; a class's own `fail_transport()`)
+    peer_transport,    ///< the peer's transport CONNECTION_CLOSE (0x1c): a QUIC transport error code (RFC 9000 20.1), CRYPTO_ERROR +
+                       ///< a TLS alert included
+    peer_application,  ///< the peer's application CONNECTION_CLOSE (0x1d): the code of the peer's application
+    local_transport,   ///< this side's transport CONNECTION_CLOSE: the QUIC transport error code it wrote -- CRYPTO_ERROR + its
+                       ///< alert, INTERNAL_ERROR, the code ngtcp2 inferred for a violation of the peer; `reason_phrase` says why
+    local_application, ///< this side's application CONNECTION_CLOSE -- `close_connection()` / `close()`: the code it gave
+    system,            ///< a system error of this side's socket: errno (Winsock's on Windows) -- a failed read or write, the loop's kill
 };
 
 enum class stream_close_reason : std::int32_t {

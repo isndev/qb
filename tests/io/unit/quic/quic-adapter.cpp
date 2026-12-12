@@ -10798,6 +10798,152 @@ TEST(QuicAdapterKill, AClientOrAServerWithNoPeerKilledIsToldItsCloseUnderADrain)
     }
 }
 
+namespace quic_adapter_kill_test {
+
+/// An endpoint that writes each close as "id:reason:code:space".
+class SpaceEndpoint : public qb::io::async::quic::endpoint {
+public:
+    using endpoint::endpoint;
+    std::vector<std::string> closes;
+    void
+    fail_now() {
+        fail_transport(9, "failed by its class");
+    }
+
+protected:
+    void
+    dispatch(connection_closed const &ev) override {
+        closes.push_back(std::to_string(ev.connection_id) + ":" + std::to_string(static_cast<int>(ev.reason)) + ":"
+                         + std::to_string(ev.error_code) + ":" + std::to_string(static_cast<int>(ev.code_space)));
+    }
+};
+
+} // namespace quic_adapter_kill_test
+
+/**
+ * @test The kill's ENOMEM and a peer's transport code of the same number are told apart by the space of their code
+ * @brief Huly QB-1284: `transport_error` carries a peer's transport code, a system error and the backend's own; a peer's
+ *        APPLICATION_ERROR (12, as the native backend reports a close sent inside the handshake) and the loop's kill of a
+ *        valid socket (ENOMEM, 12; WSAENOBUFS on Windows, the same number given the peer here) were told the same
+ *        `{transport_error, 12}`. `code_space` tells them apart: `peer_transport`, `system`.
+ */
+TEST(QuicAdapterCodeSpace, AKillsErrorAndAPeersTransportCodeOfTheSameNumberAreToldApart) {
+    namespace t             = quic_adapter_kill_test;
+    using space             = qb::io::quic::close_code_space;
+    const auto       number = t::kill_of_a_valid_socket();
+    FakeQuicBackend *raw    = nullptr;
+    t::SpaceEndpoint server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    raw->queued_events.push_back({qb::io::quic::backend_event::kind::connected, 5, 0, 0, "h3", {}});
+    qb::io::quic::backend_event peers{qb::io::quic::backend_event::kind::connection_closed, 5, 0, number, "QUIC connection close received", {}};
+    peers.connection_reason = qb::io::quic::disconnect_reason::transport_error;
+    peers.code_space        = space::peer_transport;
+    raw->queued_events.push_back(peers);
+    raw->stats.active_connections = 1;
+    server.poll();
+    ASSERT_TRUE(t::plant_the_kill(server));
+    t::turns();
+    std::string spelled;
+    for (auto const &one : server.closes)
+        spelled += (spelled.empty() ? "" : " ") + one;
+    std::cout << "[  SPACE   ] a peer's transport close and the kill, as id:reason:code:space: " << spelled << '\n';
+    ASSERT_EQ(server.closes.size(), 2u);
+    const auto peer_says = server.closes[0].substr(server.closes[0].find(':')), kill_says = server.closes[1].substr(server.closes[1].find(':'));
+    EXPECT_EQ(peer_says.substr(0, peer_says.rfind(':')), kill_says.substr(0, kill_says.rfind(':')))
+        << "the collision's precondition: one reason, one code";
+    EXPECT_NE(peer_says, kill_says) << "the two closes are told alike: nothing says which space the code is in";
+    EXPECT_EQ(server.closes[0].substr(server.closes[0].rfind(':') + 1), std::to_string(static_cast<int>(space::peer_transport)));
+    EXPECT_EQ(server.closes[1].substr(server.closes[1].rfind(':') + 1), std::to_string(static_cast<int>(space::system)));
+}
+
+/**
+ * @test Every close the endpoint makes or carries tells the space of its code: the kill's and a failed read's `system`,
+ *       a class's own failed transport `none`, a backend event's own space copied (`none` when it tells none), the closes a
+ *       restart makes for its peers the listener close's
+ * @brief Huly QB-1284: over the fake backend -- the endpoint's own sites; the native backend's are held over a native pair
+ *        (quic-handshake).
+ */
+TEST(QuicAdapterCodeSpace, EveryCloseOfTheEndpointTellsTheSpaceOfItsCode) {
+    namespace t     = quic_adapter_kill_test;
+    using space     = qb::io::quic::close_code_space;
+    const auto last = [](t::SpaceEndpoint const &ep) {
+        return ep.closes.empty() ? std::string("none told") : ep.closes.back();
+    };
+    const auto of = [](std::string const &told) {
+        return told.substr(told.rfind(':') + 1);
+    };
+    const auto is = [](space value) {
+        return std::to_string(static_cast<int>(value));
+    };
+    {
+        SCOPED_TRACE("a client killed, and a server's peers and its own at the kill");
+        FakeQuicBackend *raw = nullptr;
+        t::SpaceEndpoint client{make_fake(raw)};
+        ASSERT_TRUE(client.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+        ASSERT_TRUE(t::plant_the_kill(client));
+        t::turns();
+        EXPECT_EQ(of(last(client)), is(space::system)) << last(client);
+        FakeQuicBackend *sraw = nullptr;
+        t::SpaceEndpoint server{make_fake(sraw)};
+        ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+        sraw->queued_events.push_back({qb::io::quic::backend_event::kind::connected, 5, 0, 0, "h3", {}});
+        sraw->stats.active_connections = 1;
+        server.poll();
+        ASSERT_TRUE(t::plant_the_kill(server));
+        t::turns();
+        ASSERT_EQ(server.closes.size(), 2u);
+        EXPECT_EQ(of(server.closes[0]), is(space::system)) << "the peer's close of a failed transport: the failure's space";
+        EXPECT_EQ(of(server.closes[1]), is(space::system));
+    }
+    {
+        SCOPED_TRACE("a class's own failed transport: a number of its own, no space");
+        FakeQuicBackend *raw = nullptr;
+        t::SpaceEndpoint client{make_fake(raw)};
+        ASSERT_TRUE(client.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+        client.fail_now();
+        EXPECT_EQ(last(client), "0:-1:9:" + is(space::none));
+    }
+    {
+        SCOPED_TRACE("a backend event: its space copied, none when it tells none");
+        FakeQuicBackend *raw = nullptr;
+        t::SpaceEndpoint client{make_fake(raw)};
+        ASSERT_TRUE(client.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+        raw->queued_events.push_back({qb::io::quic::backend_event::kind::connection_closed, 0, 0, 77, "a custom backend's number", {}});
+        client.poll();
+        EXPECT_EQ(of(last(client)), is(space::none)) << "a backend that tells no space";
+        FakeQuicBackend            *raw2 = nullptr;
+        t::SpaceEndpoint            other{make_fake(raw2)};
+        qb::io::quic::backend_event told{qb::io::quic::backend_event::kind::connection_closed, 0, 0, 42, "bye", {}};
+        told.connection_reason = qb::io::quic::disconnect_reason::application_close;
+        told.code_space        = space::peer_application;
+        ASSERT_TRUE(other.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+        raw2->queued_events.push_back(told);
+        other.poll();
+        EXPECT_EQ(last(other), "0:1:42:" + is(space::peer_application));
+    }
+    {
+        SCOPED_TRACE("a restart's closes for the peers: the listener close's code and space");
+        FakeQuicBackend *raw = nullptr;
+        t::SpaceEndpoint server{make_fake(raw)};
+        ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+        raw->queued_events.push_back({qb::io::quic::backend_event::kind::connected, 5, 0, 0, "h3", {}});
+        qb::io::quic::backend_event listener{qb::io::quic::backend_event::kind::connection_closed, 0, 0, 7, "the listener closed", {}};
+        listener.connection_reason = qb::io::quic::disconnect_reason::application_close;
+        listener.code_space        = space::local_application;
+        raw->queued_events.push_back(listener);
+        raw->stats.active_connections = 1;
+        server.poll(); // the listener's close told; peer 5's never reported
+        ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+        server.poll();
+        std::string spelled;
+        for (auto const &one : server.closes)
+            spelled += (spelled.empty() ? "" : " ") + one;
+        std::cout << "[  SPACE   ] a restart after a listener's close: " << spelled << '\n';
+        ASSERT_GE(server.closes.size(), 2u) << spelled;
+        EXPECT_EQ(server.closes[1], "5:1:7:" + is(space::local_application)) << "the close a restart made for peer 5";
+    }
+}
+
 /**
  * @test A server with no connected peer, or with datagrams queued to its peers, is told its own close once
  */

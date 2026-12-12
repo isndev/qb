@@ -285,6 +285,7 @@ TEST(QuicHandshakeNativeBackend, EnforcesPreConnectionSendQueueLimits) {
         ASSERT_EQ(events.size(), 1u);
         EXPECT_EQ(events.front().connection_reason, qb::io::quic::disconnect_reason::buffer_overflow);
         EXPECT_EQ(events.front().error_code, 0u) << "no connection wrote a close: no code was exchanged (Huly QB-1284)";
+        EXPECT_EQ(events.front().code_space, qb::io::quic::close_code_space::none) << "no code exchanged: in no space";
         EXPECT_NE(events.front().text.find("byte queue"), std::string::npos);
     }
 
@@ -306,6 +307,7 @@ TEST(QuicHandshakeNativeBackend, EnforcesPreConnectionSendQueueLimits) {
         ASSERT_EQ(events.size(), 1u);
         EXPECT_EQ(events.front().connection_reason, qb::io::quic::disconnect_reason::buffer_overflow);
         EXPECT_EQ(events.front().error_code, 0u) << "no connection wrote a close: no code was exchanged (Huly QB-1284)";
+        EXPECT_EQ(events.front().code_space, qb::io::quic::close_code_space::none) << "no code exchanged: in no space";
         EXPECT_NE(events.front().text.find("frame queue"), std::string::npos);
     }
 
@@ -319,6 +321,7 @@ TEST(QuicHandshakeNativeBackend, EnforcesPreConnectionSendQueueLimits) {
         ASSERT_EQ(events.size(), 1u);
         EXPECT_EQ(events.front().connection_reason, qb::io::quic::disconnect_reason::protocol_error);
         EXPECT_EQ(events.front().error_code, 0u) << "no connection wrote a close: no code was exchanged (Huly QB-1284)";
+        EXPECT_EQ(events.front().code_space, qb::io::quic::close_code_space::none) << "no code exchanged: in no space";
     }
 
     {
@@ -333,6 +336,7 @@ TEST(QuicHandshakeNativeBackend, EnforcesPreConnectionSendQueueLimits) {
         ASSERT_EQ(events.size(), 1u);
         EXPECT_EQ(events.front().connection_reason, qb::io::quic::disconnect_reason::buffer_overflow);
         EXPECT_EQ(events.front().error_code, 0u) << "no connection wrote a close: no code was exchanged (Huly QB-1284)";
+        EXPECT_EQ(events.front().code_space, qb::io::quic::close_code_space::none) << "no code exchanged: in no space";
         EXPECT_NE(events.front().text.find("configured maximum"), std::string::npos);
     }
 
@@ -350,6 +354,7 @@ TEST(QuicHandshakeNativeBackend, EnforcesPreConnectionSendQueueLimits) {
         ASSERT_EQ(events.size(), 1u);
         EXPECT_EQ(events.front().connection_reason, qb::io::quic::disconnect_reason::buffer_overflow);
         EXPECT_EQ(events.front().error_code, 0u) << "no connection wrote a close: no code was exchanged (Huly QB-1284)";
+        EXPECT_EQ(events.front().code_space, qb::io::quic::close_code_space::none) << "no code exchanged: in no space";
         EXPECT_NE(events.front().text.find("frame queue"), std::string::npos);
     }
 
@@ -367,6 +372,7 @@ TEST(QuicHandshakeNativeBackend, EnforcesPreConnectionSendQueueLimits) {
         ASSERT_EQ(events.size(), 1u);
         EXPECT_EQ(events.front().connection_reason, qb::io::quic::disconnect_reason::buffer_overflow);
         EXPECT_EQ(events.front().error_code, 0u) << "no connection wrote a close: no code was exchanged (Huly QB-1284)";
+        EXPECT_EQ(events.front().code_space, qb::io::quic::close_code_space::none) << "no code exchanged: in no space";
         EXPECT_NE(events.front().text.find("byte queue"), std::string::npos);
     }
 }
@@ -829,6 +835,88 @@ TEST(QuicHandshakeNativeBackend, AServersIdZeroNamesItsSoleConnectionForAReaderA
     EXPECT_NO_THROW(static_cast<void>(server->open_stream(0, qb::io::quic::stream_direction::bidirectional))) << "the open of id 0";
     EXPECT_EQ(server->local_streams_left(0, qb::io::quic::stream_direction::bidirectional), by_id.value() - 1)
         << "the open of id 0 was not on the connection its reader names";
+}
+
+/**
+ * @test A close the peer sent is told with the space of its code: a transport close -- an application's close sent inside
+ *       the handshake, APPLICATION_ERROR (12) -- `peer_transport`, an application close `peer_application`; this side's
+ *       own `local_application`
+ * @brief Huly QB-1284: `transport_error` carries a peer's transport code, a system error (the loop's kill: ENOMEM, 12) and
+ *        the backend's own error; `{transport_error, 12}` was told for a peer's APPLICATION_ERROR and for the kill alike.
+ *        `code_space` says which space `error_code` is in. Two native backends, handshaken (or not) by hand.
+ */
+TEST(QuicHandshakeNativeBackend, AReceivedCloseIsToldWithTheSpaceOfItsCode) {
+    ASSERT_TRUE(require_ssl_files());
+    const qb::io::endpoint   server_address{"127.0.0.1", 4433};
+    const qb::io::endpoint   client_address{"127.0.0.1", 54321};
+    qb::io::quic::tls_config server_tls;
+    server_tls.certificate_file = ssl_resource_path("cert.pem");
+    server_tls.private_key_file = ssl_resource_path("key.pem");
+    qb::io::quic::tls_config client_tls;
+    client_tls.server_name = "localhost";
+    client_tls.verify_peer = false;
+    qb::io::quic::settings settings;
+    settings.enable_stateless_retry = false;
+    const auto closed_of            = [](qb::io::quic::backend &side) -> std::optional<qb::io::quic::backend_event> {
+        for (auto &event : side.drain_events())
+            if (event.type == qb::io::quic::backend_event::kind::connection_closed)
+                return event;
+        return std::nullopt;
+    };
+    const auto spelled = [](std::optional<qb::io::quic::backend_event> const &event) {
+        return event ? "reason " + std::to_string(static_cast<int>(event->connection_reason)) + ", code " + std::to_string(event->error_code)
+                           + ", space " + std::to_string(static_cast<int>(event->code_space))
+                     : std::string("no close");
+    };
+    {
+        // Inside the handshake: the client's application close is sent as a transport close, APPLICATION_ERROR (RFC 9000
+        // 10.2.3) -- the server reads a QUIC transport code, 12.
+        auto server = qb::io::quic::make_native_backend();
+        auto client = qb::io::quic::make_native_backend();
+        server->configure(settings);
+        client->configure(settings);
+        server->start_server(server_address, {"h3"}, server_tls);
+        client->start_client(client_address, server_address, {"h3"}, client_tls);
+        qb::io::test::deliver_quic_packets(*client, *server); // its Initial: the server makes its connection
+        client->close(7, "the application leaves");
+        qb::io::test::deliver_quic_packets(*client, *server);
+        const auto server_closed = closed_of(*server), client_closed = closed_of(*client);
+        std::cout << "[  SPACE   ] inside the handshake: the server told " << spelled(server_closed) << "; the client "
+                  << spelled(client_closed) << '\n';
+        ASSERT_TRUE(server_closed && client_closed);
+        EXPECT_EQ(server_closed->connection_reason, qb::io::quic::disconnect_reason::transport_error);
+        EXPECT_EQ(server_closed->error_code, 0x0cu) << "APPLICATION_ERROR";
+        EXPECT_EQ(server_closed->code_space, qb::io::quic::close_code_space::peer_transport);
+        EXPECT_EQ(client_closed->connection_reason, qb::io::quic::disconnect_reason::application_close);
+        EXPECT_EQ(client_closed->error_code, 7u);
+        EXPECT_EQ(client_closed->code_space, qb::io::quic::close_code_space::local_application);
+    }
+    {
+        // After the handshake: an application close, the code the client gave.
+        auto server = qb::io::quic::make_native_backend();
+        auto client = qb::io::quic::make_native_backend();
+        server->start_server(server_address, {"h3"}, server_tls);
+        client->start_client(client_address, server_address, {"h3"}, client_tls);
+        bool          client_connected     = false;
+        std::uint64_t server_connection_id = 0;
+        drive_two_backend_handshake(*client, *server, client_connected, server_connection_id);
+        ASSERT_TRUE(client_connected && server_connection_id != 0) << "the two backends did not handshake";
+        client->close(42, "done");
+        std::optional<qb::io::quic::backend_event> server_closed;
+        const auto                                 deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+        while (!server_closed && std::chrono::steady_clock::now() < deadline) {
+            qb::io::test::deliver_quic_packets(*client, *server);
+            server_closed = closed_of(*server);
+        }
+        const auto client_closed = closed_of(*client);
+        std::cout << "[  SPACE   ] after the handshake: the server told " << spelled(server_closed) << "; the client " << spelled(client_closed)
+                  << '\n';
+        ASSERT_TRUE(server_closed && client_closed);
+        EXPECT_EQ(server_closed->connection_reason, qb::io::quic::disconnect_reason::application_close);
+        EXPECT_EQ(server_closed->error_code, 42u);
+        EXPECT_EQ(server_closed->code_space, qb::io::quic::close_code_space::peer_application);
+        EXPECT_EQ(client_closed->code_space, qb::io::quic::close_code_space::local_application);
+    }
 }
 
 namespace quic_admission_test {
@@ -3499,6 +3587,8 @@ TEST(QuicHandshakeCloseCode, AStreamQueueOverflowClosesWithATransportInternalErr
     EXPECT_EQ(received.second, t::kInternalError) << "code 0x" << std::hex << received.second;
     ASSERT_TRUE(seen.client_closed) << "the client reported no close";
     EXPECT_EQ(seen.client_closed->connection_reason, qb::io::quic::disconnect_reason::buffer_overflow);
+    EXPECT_EQ(seen.client_closed->code_space, qb::io::quic::close_code_space::local_transport)
+        << "a queue limit's close: the transport code this side wrote, INTERNAL_ERROR";
 }
 
 /// @test The same through the byte limit: `max_pending_stream_bytes` overrun is a TRANSPORT INTERNAL_ERROR too (Huly QB-1275).
@@ -3585,6 +3675,11 @@ TEST(QuicHandshakeCloseCode, AClientWhoseServerSelectedNoAlpnClosesWithNoApplica
     ASSERT_TRUE(seen.client_closed) << "the client reported no close";
     EXPECT_EQ(seen.client_closed->connection_reason, qb::io::quic::disconnect_reason::handshake_failed);
     EXPECT_EQ(seen.client_closed->text, "QUIC ALPN negotiation failed");
+    EXPECT_EQ(seen.client_closed->code_space, qb::io::quic::close_code_space::local_transport)
+        << "the ALPN failure's close: the transport code this side writes, CRYPTO_ERROR + no_application_protocol";
+    ASSERT_TRUE(seen.server_closed) << "the server reported no close";
+    EXPECT_EQ(seen.server_closed->code_space, qb::io::quic::close_code_space::peer_transport)
+        << "the server read the client's transport close: a QUIC code, CRYPTO_ERROR + the alert";
 }
 
 /// @test The positive control: a shared ALPN negotiates, and each side's `connected` event carries it (Huly QB-1275).
@@ -4063,15 +4158,17 @@ namespace quic_handshake_credit_test {
 class CreditEndpoint final : public qb::io::async::quic::endpoint {
 public:
     using endpoint::endpoint;
-    int                          closes = 0;
-    int                          reason = 0;
-    std::optional<std::uint64_t> bidi_at_close, uni_at_close;
+    int                            closes = 0;
+    int                            reason = 0;
+    qb::io::quic::close_code_space space  = qb::io::quic::close_code_space::none;
+    std::optional<std::uint64_t>   bidi_at_close, uni_at_close;
 
 protected:
     void
     dispatch(qb::io::async::quic::event::connection_closed const &ev) override {
         ++closes;
         reason        = static_cast<int>(ev.reason);
+        space         = ev.code_space;
         bidi_at_close = bidirectional_streams_left(ev.connection_id);
         uni_at_close  = unidirectional_streams_left(ev.connection_id);
     }
@@ -4153,6 +4250,10 @@ TEST(QuicHandshakeLoopback, AConnectionEndedWithNoConnectionCloseReadsNoCredit) 
             EXPECT_EQ(client.uni_at_close, std::optional<std::uint64_t>{0});
             EXPECT_EQ(bidi_after, std::optional<std::uint64_t>{0}) << "a credit read after the close was told";
             EXPECT_EQ(uni_after, std::optional<std::uint64_t>{0});
+            EXPECT_EQ(client.space, how == t::silent_close::idle_timeout ? qb::io::quic::close_code_space::none
+                                                                         : qb::io::quic::close_code_space::local_transport)
+                << "the space of the close's code: none for the idle timeout -- no code exchanged --, the transport code this "
+                   "side wrote for a refused DATAGRAM and a failed write";
             client.close();
             server.close();
         }

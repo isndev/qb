@@ -553,6 +553,39 @@ policy.
   another error), a failure that printed no error line, a warning, or a severity word in a language it does not
   read.
 
+- **A QUIC connection's close tells the peer's close as it was sent, and what its code is a code of (Huly QB-1284).**
+  3.3.0 told a connection its peer closed with error code 0 and "QUIC connection close received", whatever the peer
+  sent, and a transport close -- a violation the peer found, its own INTERNAL_ERROR -- as `application_close`.
+  `event::connection_closed` tells an application close `application_close` with the peer's application error code; a
+  TLS alert -- a transport close in CRYPTO_ERROR's range, RFC 9001 section 4.8 -- `handshake_failed` with the code the
+  peer sent, CRYPTO_ERROR plus the alert (0x178 for `no_application_protocol`); any other transport close
+  `transport_error` with its QUIC transport error code -- NO_ERROR, 0, included --; and `reason_phrase` the reason the
+  peer sent when it is text, else "QUIC connection close received": text is UTF-8 (RFC 9000 section 19.19) with no
+  control character -- C0, DEL, C1 --, at most the 1024 bytes ngtcp2 keeps of a longer reason, a character that bound
+  cuts left out; a reason that is not text is not told (a log line or a JSON encoder takes the phrase as it is). Read
+  with ngtcp2 1.26.0. A number alone cannot say whose it is: `transport_error` is told for a peer's transport close,
+  for this side's own -- the code it wrote, under Changed -- and for this side's failed socket -- a system error, the
+  loop's kill: ENOMEM, 12 --, so `{transport_error, 12}` was a peer's APPLICATION_ERROR and the kill alike. The close
+  carries `code_space`, a `qb::io::quic::close_code_space` appended to `event::connection_closed` and `backend_event`
+  (default `none`): `peer_transport` and `peer_application` -- the two CONNECTION_CLOSE frames' spaces, RFC 9000 section
+  19.19 --, `local_transport` and `local_application` -- the same two of the CONNECTION_CLOSE this side wrote --,
+  `system`, and `none`: no space told, a code 0 -- none exchanged: an idle timeout, a close no frame carried -- or a
+  number only its teller can read (a custom backend that sets no space; a class's own `fail_transport()`, whose new
+  defaulted parameter tells one). A `std::error_code` could not carry the space: a QUIC code is 62 bits. No reason
+  changes its meaning. `event::connection_closed` grows from 48 to 56 bytes, `backend_event` stays 96 (arm64,
+  measured). qbm-http's HTTP/3 client builds the message of a closed connection from `reason_phrase` and a non-zero
+  `error_code`: it reads the server's own reason and code where it read the constant. Witnessed in
+  `qb-io-test-system-quic-handshake`, each red on the code before it: an application close with its code and phrase,
+  and with no phrase; a transport close, a stream queue overrun's INTERNAL_ERROR; a TLS alert, a server sharing no ALPN;
+  the reasons that are not text; the bound; and `AReceivedCloseIsToldWithTheSpaceOfItsCode` (inside the handshake:
+  APPLICATION_ERROR, `peer_transport`; after it: `peer_application`; this side's own `local_application`), the space
+  asserted where each other close is told (a queue overrun, the ALPN check, a refused DATAGRAM and a failed write
+  `local_transport`, the idle timeout and a close before any connection `none`); in
+  `qb-io-test-system-quic-native-alloc-failure`, the DATAGRAM refusals at both ends, an application close whose event is
+  made after its write or kept, and a kept close of a timeout's failure; in `qb-io-test-unit-quic-adapter`,
+  `AKillsErrorAndAPeersTransportCodeOfTheSameNumberAreToldApart` (the two closes equal on reason and code, told apart by
+  their space) and `EveryCloseOfTheEndpointTellsTheSpaceOfItsCode`; each site's space held by a mutant.
+
 ### Changed
 
 - **`task<void>`'s final awaiter is `void_final_awaiter` (Huly QB-1284).** A local class no user can name, renamed
@@ -568,7 +601,7 @@ policy.
   agree. What an application of 3.3.0 reads differently, on both sides of one close: the side that closed read 0 where
   its close carried INTERNAL_ERROR or an alert, and ngtcp2's error number where a library error closed it -- it now
   reads the code its close wrote; the peer read `application_close`, code 0 and "QUIC connection close received" for
-  every close -- it now reads the close as it was sent (the entry on received closes, under Fixed): the reason the
+  every close -- it now reads the close as it was sent (the entry on received closes, under Added): the reason the
   closing side wrote as its phrase, its type, its code. Both ends read the same `error_code`; their `reason` differs
   where the closing side names its own failure (`buffer_overflow`, `protocol_error`) and the peer the close it received
   (`transport_error`). Site by site:
@@ -4426,22 +4459,6 @@ policy.
   received and the reason each side reported: a stream queue overrun by `max_pending_stream_frames = 1` and by
   `max_pending_stream_bytes = 8`, a server sharing no ALPN, a server that selected none; and a positive control, a
   shared ALPN negotiated and carried by both connected events, no close received.
-- **A QUIC peer's CONNECTION_CLOSE is told as the peer sent it (Huly QB-1284).** A connection its peer closed was told
-  error code 0 and "QUIC connection close received", whatever the peer sent, and a TRANSPORT close -- a violation the
-  peer found, its own INTERNAL_ERROR -- as `application_close`, an application's close; ngtcp2 holds the close as it was
-  received, its type, its code and its reason. `event::connection_closed` now tells an application close
-  `application_close` with the peer's application error code; a TLS alert -- a transport close in CRYPTO_ERROR's range,
-  RFC 9001 section 4.8 -- `handshake_failed` with the code the peer sent, CRYPTO_ERROR plus the alert (0x178 for
-  `no_application_protocol`); any other transport close `transport_error` with its QUIC transport error code --
-  NO_ERROR, 0, included --; and `reason_phrase` the reason the peer sent when it is text, else "QUIC connection close
-  received" as before: text is UTF-8 (RFC 9000 section 19.19) with no control character -- C0, DEL, C1 --, at most the
-  1024 bytes ngtcp2 keeps of a longer reason, a character that bound cuts left out. A reason that is not text -- a
-  control character, a byte no UTF-8 character takes, an overlong form, a surrogate -- is not told: a log line or a JSON
-  encoder takes the phrase as it is. Read with ngtcp2 1.26.0. qbm-http's HTTP/3 client builds the message of a closed
-  connection from `reason_phrase` and a non-zero `error_code`: it now reads the server's own reason and code where it
-  read the constant. Witnessed in `qb-io-test-system-quic-handshake`, each red on the code before it: an application
-  close with its code and phrase, and with no phrase; a transport close, a stream queue overrun's INTERNAL_ERROR; a TLS
-  alert, a server sharing no ALPN; the reasons that are not text; the bound.
 - **qb-core measures an async `onInit()`'s activation deadline and a `Supervisor`'s restart window on the monotonic
   clock (Huly QB-1199).** The activation deadline read the wall clock (`qb::wall_now()`) and the window `Actor::time()`,
   the core's sample of it, so a step of the time of day -- an NTP step, a `settimeofday`, a manual change -- moved them

@@ -366,9 +366,9 @@ protected:
         if (_backend)
             held = _backend->drain_events();
         auto       reason = _listener_close_reason;
-        auto       code   = _listener_close_code;
-        const auto untold = static_cast<std::ptrdiff_t>(_pending_told);          // where the untold ones begin
-        const auto first  = static_cast<std::ptrdiff_t>(_pending_closes.size()); // where this take-out's begin
+        auto       code   = std::pair{_listener_close_code, _listener_close_space}; // and its space (Huly QB-1284)
+        const auto untold = static_cast<std::ptrdiff_t>(_pending_told);             // where the untold ones begin
+        const auto first  = static_cast<std::ptrdiff_t>(_pending_closes.size());    // where this take-out's begin
         bool       own    = std::any_of(_pending_closes.begin() + untold, _pending_closes.end(), [](pending_close const &c) { return c.own; });
         // The batch's rest is older than what the backend still holds: taken first.
         const auto take = [&](qb::io::quic::backend_event &event) noexcept {
@@ -377,7 +377,7 @@ protected:
             if (event.connection_id == 0) { // the endpoint's own: a client's connection, a server's listener
                 if (server) {
                     reason = event.connection_reason;
-                    code   = event.error_code;
+                    code   = {event.error_code, event.code_space};
                 }
                 if (!std::exchange(own, true))
                     _pending_closes.insert(_pending_closes.begin() + first, pending_close{std::move(event), true}); // first
@@ -406,7 +406,7 @@ protected:
             made.type              = qb::io::quic::backend_event::kind::connection_closed;
             made.connection_id     = _connected_peers[i];
             made.connection_reason = reason;
-            made.error_code        = code;
+            set_code(made, code.first, code.second);
             _pending_closes.push_back(pending_close{std::move(made), false});
         }
         _connected_peers.clear();
@@ -462,7 +462,7 @@ protected:
                     close.connection_id,
                     close.connection_reason == qb::io::quic::disconnect_reason::none ? qb::io::quic::disconnect_reason::transport_error
                                                                                      : close.connection_reason,
-                    close.error_code, std::move(close.text)
+                    close.error_code, std::move(close.text), close.code_space
                 });
             } catch (...) {
                 hold("a QUIC endpoint's on(connection_closed) of a close left to tell");
@@ -647,7 +647,7 @@ protected:
     }
 
     void
-    fail_transport(std::uint64_t error_code, std::string_view reason) {
+    fail_transport(std::uint64_t error_code, std::string_view reason, qb::io::quic::close_code_space space = {}) { // space: none
         _transport_failed = true;
         ++_transport_epoch;
         _pending_udp_packets.clear();
@@ -661,8 +661,8 @@ protected:
         // close told it a second time (Huly QB-1283, review 21, F3).
         if (std::exchange(_socket_close_told, false)) [[unlikely]]
             return;
-        const bool listener_told = _server_role && _state == state::closed;          // the backend reported its listener's close: told
-        const auto before        = queue_a_failed_servers_peers(error_code, reason); // a server's peers first (Huly QB-1284)
+        const bool listener_told = _server_role && _state == state::closed;                 // the backend reported its listener's close: told
+        const auto before        = queue_a_failed_servers_peers(error_code, reason, space); // a server's peers first (QB-1284)
         _state                   = state::closed;
         _open                    = false;
         _connected_peers.clear();
@@ -679,9 +679,9 @@ protected:
             bool queued = false;
             try {
                 pending_close failed;
-                failed.own                     = true;
-                failed.event.type              = qb::io::quic::backend_event::kind::connection_closed;
-                failed.event.error_code        = error_code;
+                failed.own        = true;
+                failed.event.type = qb::io::quic::backend_event::kind::connection_closed;
+                set_code(failed.event, error_code, space);
                 failed.event.text              = std::string(reason);
                 failed.event.connection_reason = qb::io::quic::disconnect_reason::transport_error;
                 _pending_closes.push_back(std::move(failed));
@@ -698,7 +698,7 @@ protected:
         // Its own close's allocation failed: connection 0's close alone, told now -- the peers' just queued dropped, never
         // told after it. Or its listener's close was told: nothing of its own, the peers' closes told as above.
         if (!listener_told)
-            dispatch_a_failed_transports_close(error_code, reason);
+            dispatch_a_failed_transports_close(error_code, reason, space);
         call.finish();
         tell_what_a_failed_transport_queued();
     }
@@ -757,7 +757,7 @@ protected:
                     _pending_udp_packets.clear();
                     return;
                 }
-                fail_transport(static_cast<std::uint64_t>(error), "QUIC UDP write failed");
+                fail_its_socket(static_cast<std::uint64_t>(error), "QUIC UDP write failed");
                 return;
             }
             _pending_udp_packets.pop_front();
@@ -1036,7 +1036,7 @@ protected:
                     // a server keeps its connected peers -- each one's close follows its listener's in the batch --,
                     // and what its listener's close was: a close made for a connection carries it (review 14, d2)
                     _listener_close_reason = event.connection_reason;
-                    _listener_close_code   = event.error_code;
+                    keep_the_listeners_close_code(event);
                 }
             } else {
                 const bool told_connected = forget_connected_peer(event.connection_id);
@@ -1052,7 +1052,7 @@ protected:
                 event.connection_id,
                 event.connection_reason == qb::io::quic::disconnect_reason::none ? qb::io::quic::disconnect_reason::transport_error
                                                                                  : event.connection_reason,
-                event.error_code, event.text
+                event.error_code, event.text, event.code_space
             });
         } else if (event.type == qb::io::quic::backend_event::kind::stream_started) {
             dispatch(qb::io::async::quic::event::stream_started{
@@ -1780,7 +1780,7 @@ private:
             flush_udp_packets();
         drain_backend(); // what its packet drain throws is held: the read's own failure below still runs (review 16, 8)
         if (read_error != 0 && _transport_epoch == epoch && _socket.is_open()) [[unlikely]] { // still the transport it came from
-            fail_transport(static_cast<std::uint64_t>(read_error), "QUIC UDP read failed");
+            fail_its_socket(static_cast<std::uint64_t>(read_error), "QUIC UDP read failed");
             drain_what_a_failed_transport_queued(); // the watcher's call drains nothing after this (Huly QB-1284)
         }
     }
@@ -1932,6 +1932,31 @@ private:
     bool                    _native_backend_owned = false;
     detail::endpoint_frame *_frames               = nullptr; ///< the chain of its live frames, the latest first
 
+    /// This side's socket failed -- a failed read or write, the loop's kill: the transport fails with the system's error,
+    /// its space told (`close_code_space::system`, Huly QB-1284).
+    void
+    fail_its_socket(std::uint64_t error, std::string_view words) {
+        fail_transport(error, words, qb::io::quic::close_code_space::system);
+    }
+
+    // What the listener's close carried -- its code's space beside `_listener_close_code` (Huly QB-1284): a close made for
+    // a connection at a restart's take-out carries it.
+    qb::io::quic::close_code_space _listener_close_space = qb::io::quic::close_code_space::none;
+
+    /// A close's code and the space it is a code of (Huly QB-1284).
+    static void
+    set_code(qb::io::quic::backend_event &event, std::uint64_t code, qb::io::quic::close_code_space space) noexcept {
+        event.error_code = code;
+        event.code_space = space;
+    }
+
+    /// The listener's close: its code and the code's space, kept for the closes a restart makes for its peers.
+    void
+    keep_the_listeners_close_code(qb::io::quic::backend_event const &event) noexcept {
+        _listener_close_code  = event.error_code;
+        _listener_close_space = event.code_space;
+    }
+
     // A server's peers told `connected` and not told closed (`_connected_peers`), kept SORTED by id, each once: a
     // `connected` lists its peer at its place, a close forgets it at its place, an open asks for it -- each a search, so
     // a server's open costs what it costs with one peer, as in 3.3.0, whatever the number of its peers (Huly QB-1284).
@@ -1960,10 +1985,10 @@ private:
     /// A server's failed transport (`fail_transport()`, Huly QB-1284): each peer it told `connected` and has not told
     /// closed, its close queued first, in the order of their ids. Returns how many closes waited before them.
     std::size_t
-    queue_a_failed_servers_peers(std::uint64_t error_code, std::string_view reason) noexcept {
+    queue_a_failed_servers_peers(std::uint64_t error_code, std::string_view reason, qb::io::quic::close_code_space space) noexcept {
         const auto before = _pending_closes.size();
         if (_server_role)
-            queue_each_peers_close(error_code, reason);
+            queue_each_peers_close(error_code, reason, space);
         return before;
     }
 
@@ -1996,10 +2021,10 @@ private:
 
     /// A failed transport's own close, told now -- its allocation failed: connection 0's alone (Huly QB-1284).
     void
-    dispatch_a_failed_transports_close(std::uint64_t error_code, std::string_view reason) {
+    dispatch_a_failed_transports_close(std::uint64_t error_code, std::string_view reason, qb::io::quic::close_code_space space) {
         try {
             dispatch(qb::io::async::quic::event::connection_closed{
-                0, qb::io::quic::disconnect_reason::transport_error, error_code, std::string(reason)
+                0, qb::io::quic::disconnect_reason::transport_error, error_code, std::string(reason), space
             });
         } catch (...) {
             hold("a QUIC endpoint's on(connection_closed) for its failed transport");
@@ -2038,14 +2063,14 @@ private:
         constexpr std::string_view words  = "the QUIC endpoint's UDP socket was refused by its event loop";
         const auto                 handle = static_cast<unsigned long long>(_socket.native_handle());
         const auto                 error  = static_cast<std::uint64_t>(::qb::io::async::detail::set_killed_error(handle));
-        fail_transport(error, words); // each peer's close, then its own, queued
+        fail_its_socket(error, words); // each peer's close, then its own, queued
         drain_what_a_failed_transport_queued();
     }
 
     /// Each connected peer's close, queued in the order of their ids -- the endpoint's own follows them. All or none: an
     /// allocation that fails leaves connection 0's close to end them.
     void
-    queue_each_peers_close(std::uint64_t error, std::string_view words) noexcept {
+    queue_each_peers_close(std::uint64_t error, std::string_view words, qb::io::quic::close_code_space space) noexcept {
         const auto before = _pending_closes.size();
         try {
             _pending_closes.reserve(before + _connected_peers.size() + 1); // the endpoint's own too
@@ -2056,6 +2081,7 @@ private:
                 close.event.error_code        = error;
                 close.event.text              = std::string(words);
                 close.event.connection_reason = qb::io::quic::disconnect_reason::transport_error;
+                close.event.code_space        = space; // the failure's
                 _pending_closes.push_back(std::move(close));
             }
         } catch (...) {

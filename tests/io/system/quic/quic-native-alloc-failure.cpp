@@ -733,6 +733,8 @@ TEST(QuicNativeAllocFailure, AnApplicationCloseWhoseEventIsMadeAfterItsWriteTell
                     continue;
                 ++told;
                 EXPECT_EQ(event.error_code, 0u) << "allocation " << n << ": a code past the varint told as passed";
+                EXPECT_EQ(event.code_space, qb::io::quic::close_code_space::local_application)
+                    << "allocation " << n << ": this side's application close, its event made before, after or kept, lost its space";
             }
         }
         ASSERT_LT(n, kBound) << "the sweep never reached the close's last allocation";
@@ -854,6 +856,45 @@ TEST(QuicNativeAllocFailure, AQueueLimitsCloseThatAnAllocationFailedIsToldOnceWi
     EXPECT_GE(refused, 1u) << "no allocation of the limit's close failed it: the sweep proves nothing";
     // At once every time: a record that could not be made is made again once the close is written (review 21, F1).
     EXPECT_EQ(told_at_once, refused) << "a limit's close that failed was told only by the next send";
+}
+
+/**
+ * @test A close no CONNECTION_CLOSE carried tells code 0 in no space, also when its event is made after the write
+ * @brief Huly QB-1284: a queue limit's close before any connection writes nothing -- no code exchanged: 0, `none`. Every
+ *        allocation of it swept: an event that could not be made before the write is made after it with the code and the
+ *        space the write left, never the transport code a frame would have carried.
+ */
+TEST(QuicNativeAllocFailure, ACloseNoFrameCarriedTellsNoCodeInNoSpaceWhereverItsEventIsMade) {
+    if (kStlAllocatesInNoexcept)
+        GTEST_SKIP() << "MSVC's debug STL allocates a container proxy in noexcept moves: an injected failure there terminates in the library";
+    const std::string payload(16, 'p');
+    std::size_t       told = 0, refused = 0;
+    std::size_t       n = 1;
+    for (; n < kBound; ++n) {
+        auto                   backend = qb::io::quic::make_native_backend();
+        qb::io::quic::settings settings;
+        settings.max_pending_stream_frames = 0;
+        settings.max_pending_stream_bytes  = 3; // the payload is past it: the limit's close, no connection to write it
+        backend->configure(settings);
+        arm(n);
+        try {
+            backend->send_stream_data(0, 1, bytes_of(payload), false);
+        } catch (std::bad_alloc const &) {
+            ++refused;
+        }
+        if (!disarm())
+            break; // the close made no n-th allocation
+        for (auto const &event : backend->drain_events()) {
+            if (event.type != qb::io::quic::backend_event::kind::connection_closed)
+                continue;
+            ++told;
+            EXPECT_EQ(event.error_code, 0u) << "allocation " << n << ": a code told that no frame carried";
+            EXPECT_EQ(event.code_space, qb::io::quic::close_code_space::none) << "allocation " << n << ": a space told for no code";
+        }
+    }
+    ASSERT_LT(n, kBound) << "the sweep never reached the close's last allocation";
+    EXPECT_GE(refused, 1u) << "no allocation of the close failed: the sweep proves nothing";
+    EXPECT_GE(told, 1u) << "no close was told: the sweep proves nothing";
 }
 
 /**
@@ -1150,6 +1191,10 @@ TEST(QuicNativeAllocFailure, ACloseWhoseEventCouldNotBeMadeIsToldByTheNextDrainW
     EXPECT_EQ(close.text.rfind("QUIC timeout handling failed: ", 0), 0u)
         << "told with another reason than its own: " << close.text; // then ngtcp2's words (QB-1284)
     EXPECT_EQ(close.connection_reason, qb::io::quic::disconnect_reason::transport_error);
+    std::cout << "[  SPACE   ] the kept close of a timeout's failure: code " << close.error_code << ", space "
+              << static_cast<int>(close.code_space) << '\n';
+    EXPECT_EQ(close.code_space, close.error_code == 0 ? qb::io::quic::close_code_space::none : qb::io::quic::close_code_space::local_transport)
+        << "the kept close lost the space of its code: the transport code its CONNECTION_CLOSE carried, none for no code";
     EXPECT_EQ(client->next_timeout(), std::chrono::steady_clock::time_point::max()) << "once told, a closed connection kept a deadline";
 }
 
@@ -1367,6 +1412,9 @@ TEST(QuicNativeAllocFailure, ACloseKeptWithoutItsEventIsToldWithItsOwnReasonWhat
     ASSERT_EQ(told.count, 1u) << "the connection's close was not told once";
     EXPECT_EQ(told.last.text, "QUIC stream TX frame queue limit exceeded") << "the close made after it took the kept close's place";
     EXPECT_EQ(told.last.connection_reason, qb::io::quic::disconnect_reason::buffer_overflow);
+    EXPECT_EQ(told.last.code_space,
+              told.last.error_code == 0 ? qb::io::quic::close_code_space::none : qb::io::quic::close_code_space::local_transport)
+        << "the kept close was told with the space of the close made after it: code " << told.last.error_code; // Huly QB-1284
 }
 
 /**
@@ -1589,6 +1637,7 @@ TEST(QuicNativeAllocFailure, ADatagramTheConfigurationRefusesClosesTheConnection
         EXPECT_EQ(own.last.text, r.text);
         EXPECT_EQ(own.last.connection_reason, r.reason);
         EXPECT_EQ(own.last.error_code, 0x1u) << "the closing side's code is not the one it wrote: INTERNAL_ERROR (Huly QB-1284)";
+        EXPECT_EQ(own.last.code_space, qb::io::quic::close_code_space::local_transport) << "the code it wrote is a transport code";
         qb::io::test::deliver_quic_packets(*pair.client, *pair.server);
 #ifdef QB_IO_QUIC_TEST_HOOKS // the code the peer read: a transport INTERNAL_ERROR (review 25, d2)
         EXPECT_EQ(qb::io::quic::test::received_close(*pair.server), (std::pair<int, std::uint64_t>{0, 0x1}))
@@ -1600,6 +1649,7 @@ TEST(QuicNativeAllocFailure, ADatagramTheConfigurationRefusesClosesTheConnection
         // closing side's own text as its phrase -- before, the constant "QUIC connection close received".
         EXPECT_EQ(peer.last.connection_reason, qb::io::quic::disconnect_reason::transport_error);
         EXPECT_EQ(peer.last.error_code, 0x1u);
+        EXPECT_EQ(peer.last.code_space, qb::io::quic::close_code_space::peer_transport);
         EXPECT_EQ(peer.last.text, r.text) << "the peer's close was not the one it received";
     }
 }

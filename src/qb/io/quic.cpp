@@ -20,6 +20,7 @@
 #include <qb/system/container/unordered_map.h>
 #include <qb/utility/branch_hints.h>
 #include <stdexcept>
+#include <tuple>
 #include <type_traits>
 #include <utility>
 
@@ -225,6 +226,7 @@ const auto conn_get_ccerr     = &ngtcp2_conn_get_ccerr;
 #endif
 using enum disconnect_reason;                                        // the close paths below name the reasons unqualified
 disconnect_reason received_close_reason(ngtcp2_conn *conn) noexcept; // the end of the file (Huly QB-1275, QB-1284)
+close_code_space  received_close_space(ngtcp2_conn *conn) noexcept;  // the end of the file (Huly QB-1284)
 std::string_view  received_close_phrase(ngtcp2_conn *conn) noexcept; // the peer's reason when it is text: the end of the file
 std::chrono::steady_clock::time_point
 to_time_point(ngtcp2_tstamp ts, std::chrono::steady_clock::time_point base) {
@@ -320,6 +322,7 @@ class native_backend final : public backend {
     struct lost_close {
         disconnect_reason    why     = disconnect_reason::none;
         std::uint64_t        code    = 0;
+        close_code_space     space   = close_code_space::none; ///< what `code` is a code of (Huly QB-1284)
         std::array<char, 96> text    = {};
         std::size_t          length  = 0;
         bool                 pending = false;
@@ -446,7 +449,8 @@ public:
             ++_stats.packets_received;
             _stats.bytes_received += datagram.payload.size();
         } else if (rv == NGTCP2_ERR_CLOSING || rv == NGTCP2_ERR_DRAINING) {
-            queue_close_event(received_close_reason(_conn), conn_get_ccerr(_conn)->error_code, received_close_phrase(_conn)); // as sent
+            queue_close_event(received_close_reason(_conn), conn_get_ccerr(_conn)->error_code, received_close_phrase(_conn), // as sent
+                              received_close_space(_conn));
         } else {
             write_connection_close(rv, "QUIC packet read failed"); // a literal: a text built first could fail before the close (review 22, R4)
         }
@@ -566,7 +570,7 @@ public:
     std::vector<backend_event>
     drain_events() override {
         if (_lost_close.pending) [[unlikely]] // queued before the events go: its failure goes on, the endpoint backs off (review 22, D1)
-            queue_close_event(_lost_close.why, _lost_close.code, _lost_close.view());
+            queue_close_event(_lost_close.why, _lost_close.code, _lost_close.view(), _lost_close.space);
         if (_server_parent) {
             // Retire each closed connection's CID entries through the keys the child already
             // records, not by sweeping the whole index looking for its id. The index holds every
@@ -834,7 +838,8 @@ public:
         // connection closed, its event made again once closed (review 21, F1: made first and thrown, it left every
         // connection open).
         std::exception_ptr failed;
-        auto               told = try_prepare_close_event(application_close, application_code_written(application_error_code), reason, failed);
+        auto               told = try_prepare_close_event(application_close, application_code_written(application_error_code), reason,
+                                                          application_space_written(), failed);
         if (_server_parent) {
             for (auto &entry : _server_connections) {
                 try {
@@ -852,7 +857,8 @@ public:
                     failed = std::current_exception();
             }
         }
-        queue_close_after(std::move(told), application_close, application_code_written(application_error_code), reason, failed);
+        queue_close_after(std::move(told), application_close, application_code_written(application_error_code), reason,
+                          application_space_written(), failed);
         _stats.active_connections = 0;
         _stats.active_streams     = 0;
         _started                  = false;
@@ -1725,12 +1731,12 @@ private:
     /// failure keeps the close (`keep_lost_close()`) and goes on: thrown with nothing kept, the peer's close a read
     /// could not tell was told by the idle expiry ~30 s later, its reason lost (Huly QB-1283, review 23, m3).
     void
-    queue_close_event(disconnect_reason why, std::uint64_t code, std::string_view reason) {
+    queue_close_event(disconnect_reason why, std::uint64_t code, std::string_view reason, close_code_space space = close_code_space::none) {
         _transport_pending = false;
         try {
-            queue_prepared_close(prepare_close_event(why, code, reason));
+            queue_prepared_close(prepare_close_event(why, code, reason, space));
         } catch (...) {
-            keep_lost_close(why, code, reason);
+            keep_lost_close(why, code, reason, space);
             throw;
         }
     }
@@ -1741,7 +1747,7 @@ private:
     /// pass, never as the peer's close a later read in CLOSING made of it, nor as a close the program made after it,
     /// nor by the idle expiry (Huly QB-1283, review 22, D1; review 23, m2).
     void
-    keep_lost_close(disconnect_reason why, std::uint64_t code, std::string_view reason) noexcept {
+    keep_lost_close(disconnect_reason why, std::uint64_t code, std::string_view reason, close_code_space space) noexcept {
         if (_close_event_queued || _lost_close.pending)
             return;
         auto length = std::min(reason.size(), _lost_close.text.size());
@@ -1750,6 +1756,7 @@ private:
                 --length;
         _lost_close.why    = why;
         _lost_close.code   = code;
+        _lost_close.space  = space;
         _lost_close.length = length;
         std::copy_n(reason.data(), length, _lost_close.text.data());
         _lost_close.pending = true;
@@ -1758,12 +1765,13 @@ private:
     /// A close's event, made before what it closes is written -- its text, and room for it among the events --: queued
     /// after the write by `queue_prepared_close()`, which then cannot fail. None when a close is queued already.
     [[nodiscard]] std::optional<backend_event>
-    prepare_close_event(disconnect_reason why, std::uint64_t code, std::string_view reason) {
+    prepare_close_event(disconnect_reason why, std::uint64_t code, std::string_view reason, close_code_space space) {
         if (_close_event_queued)
             return std::nullopt;
         if (_lost_close.pending) [[unlikely]] { // the close that closed the connection first: its own event, whoever closes now
             why    = _lost_close.why;
             code   = _lost_close.code;
+            space  = _lost_close.space;
             reason = _lost_close.view();
         }
         std::optional<backend_event> event{std::in_place};
@@ -1772,6 +1780,7 @@ private:
         event->error_code        = code;
         event->text              = std::string(reason);
         event->connection_reason = why;
+        event->code_space        = space;
         make_room(_events, 1);
         return event;
     }
@@ -1800,16 +1809,17 @@ private:
     /// The first failure goes on.
     template <typename Write>
     void
-    close_with(disconnect_reason why, std::uint64_t code, std::string_view reason, Write &&write) {
+    close_with(disconnect_reason why, std::uint64_t code, std::string_view reason, close_code_space space, Write &&write) {
         std::exception_ptr failed;
-        auto               told = try_prepare_close_event(why, code, reason, failed);
+        auto               told = try_prepare_close_event(why, code, reason, space, failed);
         try {
-            code = write() ? code : unwritten(told, code); // a close nothing carried exchanged no code (Huly QB-1284)
+            if (!write()) // a close nothing carried exchanged no code (Huly QB-1284): none, in no space
+                std::tie(code, space) = unwritten(told, code);
         } catch (...) {
             if (!failed)
                 failed = std::current_exception();
         }
-        queue_close_after(std::move(told), why, code, reason, failed);
+        queue_close_after(std::move(told), why, code, reason, space, failed);
         if (failed)
             std::rethrow_exception(failed);
     }
@@ -1825,9 +1835,10 @@ private:
     /// `prepare_close_event()`, its failure kept as the first in `failed` rather than thrown: a close goes on without
     /// it.
     [[nodiscard]] std::optional<backend_event>
-    try_prepare_close_event(disconnect_reason why, std::uint64_t code, std::string_view reason, std::exception_ptr &failed) noexcept {
+    try_prepare_close_event(disconnect_reason why, std::uint64_t code, std::string_view reason, close_code_space space,
+                            std::exception_ptr &failed) noexcept {
         try {
-            return prepare_close_event(why, code, reason);
+            return prepare_close_event(why, code, reason, space);
         } catch (...) {
             if (!failed)
                 failed = std::current_exception();
@@ -1840,16 +1851,16 @@ private:
     /// the first in `failed`.
     void
     queue_close_after(std::optional<backend_event> &&told, disconnect_reason why, std::uint64_t code, std::string_view reason,
-                      std::exception_ptr &failed) noexcept {
+                      close_code_space space, std::exception_ptr &failed) noexcept {
         try {
             if (told)
                 queue_prepared_close(std::move(told));
             else
-                queue_close_event(why, code, reason);
+                queue_close_event(why, code, reason, space);
         } catch (...) {
             if (!failed)
                 failed = std::current_exception();
-            keep_lost_close(why, code, reason);
+            keep_lost_close(why, code, reason, space);
         }
     }
 
@@ -2138,7 +2149,7 @@ private:
             ngtcp2_conn_set_tls_alert(conn, SSL_AD_NO_APPLICATION_PROTOCOL); // RFC 9001 §8.1: the read that failed writes the close
             self->queue_close_event(handshake_failed,                        // the code the read that fails writes, by the same function
                                     local_failure_error(NGTCP2_ERR_CALLBACK_FAILURE, SSL_AD_NO_APPLICATION_PROTOCOL, {}).error_code,
-                                    "QUIC ALPN negotiation failed");
+                                    "QUIC ALPN negotiation failed", close_code_space::local_transport);
             return NGTCP2_ERR_CALLBACK_FAILURE; // never a CONNECTION_CLOSE from inside a callback (ngtcp2_conn_write_connection_close)
         }
         self->_events.push_back({backend_event::kind::connected, self->_connection_id, 0, 0, self->negotiated_alpn(), {}});
@@ -2151,12 +2162,14 @@ private:
     /// A close whose CONNECTION_CLOSE nothing carried -- ngtcp2 wrote no frame (a close type that writes none, a state
     /// that allows none) or could not -- exchanged no code: its event tells 0 (the pilot's rule on QB-1284: the code of
     /// the CONNECTION_CLOSE that ended the connection, 0 when none was exchanged). A prepared event that is another
-    /// close's -- a lost one, told first -- keeps its own.
-    static std::uint64_t
+    /// close's -- a lost one, told first -- keeps its own. A code not exchanged is in no space: `none`.
+    static std::pair<std::uint64_t, close_code_space>
     unwritten(std::optional<backend_event> &told, std::uint64_t code) noexcept {
-        if (told && told->error_code == code)
+        if (told && told->error_code == code) {
             told->error_code = 0;
-        return 0;
+            told->code_space = close_code_space::none;
+        }
+        return {0, close_code_space::none};
     }
 
     /// An application close's code as its CONNECTION_CLOSE carries it: a QUIC error code is a varint below 2^62 (RFC 9000
@@ -2164,6 +2177,27 @@ private:
     [[nodiscard]] std::uint64_t
     application_code_written(std::uint64_t code) const noexcept {
         return (_server_parent || _conn) && code < (std::uint64_t{1} << 62) ? code : 0;
+    }
+
+    /// The space of the code `application_code_written()` tells: this side's application close where a connection writes
+    /// it, none -- no code exchanged -- where none does (Huly QB-1284).
+    [[nodiscard]] close_code_space
+    application_space_written() const noexcept {
+        return _server_parent || _conn ? close_code_space::local_application : close_code_space::none;
+    }
+
+    /// The space of the code a CONNECTION_CLOSE of this side carries: its frame's (RFC 9000 19.19); a close type that
+    /// writes no frame -- an idle close, a version negotiation -- none (Huly QB-1284).
+    [[nodiscard]] static close_code_space
+    written_close_space(ngtcp2_ccerr const &ccerr) noexcept {
+        switch (ccerr.type) {
+            case NGTCP2_CCERR_TYPE_TRANSPORT:
+                return close_code_space::local_transport;
+            case NGTCP2_CCERR_TYPE_APPLICATION:
+                return close_code_space::local_application;
+            default:
+                return close_code_space::none;
+        }
     }
 
     /// A CONNECTION_CLOSE that `set` fills, `reason` its phrase.
@@ -2190,7 +2224,7 @@ private:
     /// A close of this side: the CONNECTION_CLOSE `ccerr` describes, written, and its event told with the code it carries.
     void
     close_writing(disconnect_reason why, ngtcp2_ccerr const &ccerr, std::string_view reason) {
-        close_with(why, ccerr.error_code, reason, [&] {
+        close_with(why, ccerr.error_code, reason, written_close_space(ccerr), [&] {
             const auto sent = _stats.packets_sent;
             if (_conn && !_closing)
                 write_connection_close_packet(ccerr);
@@ -2439,6 +2473,12 @@ received_close_reason(ngtcp2_conn *conn) noexcept {
     if (received->type == NGTCP2_CCERR_TYPE_APPLICATION)
         return application_close;
     return (received->error_code & ~std::uint64_t{0xff}) == NGTCP2_CRYPTO_ERROR ? handshake_failed : transport_error;
+}
+
+// The space of the code a received close carries: the frame it came in (RFC 9000 19.19; Huly QB-1284).
+close_code_space
+received_close_space(ngtcp2_conn *conn) noexcept {
+    return conn_get_ccerr(conn)->type == NGTCP2_CCERR_TYPE_APPLICATION ? close_code_space::peer_application : close_code_space::peer_transport;
 }
 
 // How many leading bytes of `bytes` are text: whole UTF-8 characters (RFC 3629), none a control -- C0, DEL, C1 --, a

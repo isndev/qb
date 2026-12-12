@@ -65,6 +65,8 @@ struct backend_event {
     /// A `stream_limit_raised`'s direction: the streams the peer lets this side open more of. Its new cumulative limit
     /// is in `error_code`, as a `stream_data_acked`'s bytes are (Huly QB-1284).
     stream_direction direction = stream_direction::bidirectional;
+    /// A `connection_closed`'s: what `error_code` is a code of (`close_code_space`, Huly QB-1284); `none` when it tells none.
+    close_code_space code_space = close_code_space::none;
 };
 
 class backend {
