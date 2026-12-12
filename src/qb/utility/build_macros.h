@@ -163,10 +163,6 @@ typedef intptr_t ssize_t;
 #else
 #define QB__HAS_NS_INLINE 0
 #define QB__NS_INLINE
-#if defined(constexpr)
-#undef constexpr
-#endif
-#define constexpr const
 #endif
 
 // Unix domain socket feature test
