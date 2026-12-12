@@ -1,0 +1,21 @@
+# ubuntu-gcc-cxx20-release-timerfd: measured from a run
+# requires-multicore: needs 5 cores for true cross-core backpressure (qos1-backpressure.cpp:90)
+DeadlockRecovery.QoS1HighBackpressureNoLivelock
+# observed: the module stayed mapped after its dlclose() (macOS keeps an image with thread-local variables): no handler of it could dangle, the exit shows nothing (tls-module-unload.cpp:121)
+TlsModuleUnload.AModuleThatCarriesQbIoClosedLeavesOpenSslNothingToCallAtExit
+# register_type_id's storage-duration assert is Debug + POSIX only (NDEBUG=1); the contract still holds, it is just not diagnosed in this build. (type-id-identity.cpp:426)
+TypeIdIdentity.StorageDurationCheckIsCompiledOutHere
+# skipped by ctest
+ctest:qb-core-test-unit-abi-layout-modes
+# skipped by ctest
+ctest:qb-core-test-unit-abi-layout-modes-refusals-1-of-6
+# skipped by ctest
+ctest:qb-core-test-unit-abi-layout-modes-refusals-2-of-6
+# skipped by ctest
+ctest:qb-core-test-unit-abi-layout-modes-refusals-3-of-6
+# skipped by ctest
+ctest:qb-core-test-unit-abi-layout-modes-refusals-4-of-6
+# skipped by ctest
+ctest:qb-core-test-unit-abi-layout-modes-refusals-5-of-6
+# skipped by ctest
+ctest:qb-core-test-unit-abi-layout-modes-refusals-6-of-6

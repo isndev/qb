@@ -1,0 +1,27 @@
+# macos-clang-cxx20-release: measured from a run
+# this system accepts past a full queue: no address here drops SYNs (connect-fallback.cpp:238)
+ConnectFallback.AnAddressThatDoesNotAnswerGivesWayWithinItsShare
+# this system accepts past a full queue: no address here lets a deadline elapse (connect-fallback.cpp:736)
+ConnectFallbackBlocking.ABlockingConnectWhoseDeadlineElapsesTellsEtimedout
+# no affinity mask on this platform: macOS affinity is a scheduling tag (core-affinity.cpp:406)
+CoreAffinity.DefaultCoresTakeTheInheritedCpusInOrder
+# no affinity mask on this platform: macOS affinity is a scheduling tag (core-affinity.cpp:435)
+CoreAffinity.ExplicitCpusOutsideTheInheritedMaskAreLeftOut
+# this host pins nothing (Apple Silicon): there is nothing to put back (core-affinity.cpp:485)
+CoreAffinity.StartOnTheCallingThreadPutsItsAffinityBack
+# this host pins nothing (Apple Silicon): there is nothing to put back (core-affinity.cpp:500)
+CoreAffinity.StartOnTheCallingThreadPutsItsAffinityBackAfterAFailedInit
+# epoll_pwait2 is not in this build (Linux with glibc >= 2.35 only) (core-park-wake.cpp:361)
+CoreParkWake.ASubMillisecondTimerFiresUnderAMillisecondOnACoreParkedInItsLoop
+# Linux-only: the live sysfs topology (cpu-topology.cpp:329)
+CpuTopology.LinuxPhysicalCoresMatchTheKernelTopology
+# requires-multicore: needs 5 cores for true cross-core backpressure (qos1-backpressure.cpp:90)
+DeadlockRecovery.QoS1HighBackpressureNoLivelock
+# only Linux balances the accept across listeners sharing a port (listen-reuse-port.cpp:116)
+ListenReusePort.TheKernelBalancesTheAcceptAcrossSharedListeners
+# observed: the late reader ran before OpenSSL's teardown (OpenSSL 4; none at exit on OpenSSL 4, a libcrypto DLL's at its detach): the precondition does not hold here -- exit 0, no crash, the messages OpenSSL's (tls-message-static-exit.cpp:208)
+TlsMessageStaticExit.AStaticDestroyedAfterOpenSslsTeardownReadsTheMessagesWithoutACrash
+# observed: the module stayed mapped after its dlclose() (macOS keeps an image with thread-local variables): no handler of it could dangle, the exit shows nothing (tls-module-unload.cpp:121)
+TlsModuleUnload.AModuleThatCarriesQbIoClosedLeavesOpenSslNothingToCallAtExit
+# register_type_id's storage-duration assert is Debug + POSIX only (NDEBUG=1); the contract still holds, it is just not diagnosed in this build. (type-id-identity.cpp:426)
+TypeIdIdentity.StorageDurationCheckIsCompiledOutHere
