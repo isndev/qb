@@ -118,6 +118,7 @@ TEST(TlsModuleUnload, AModuleThatCarriesQbIoClosedLeavesOpenSslNothingToCallAtEx
         << t::g_child_said;
     ASSERT_NE(t::g_child_said.find("exit(0): OpenSSL's exit handler runs"), std::string::npos) << t::g_child_said;
     if (t::g_child_said.find("the module is still mapped") != std::string::npos)
-        GTEST_SKIP() << "observed: the module stayed mapped after its dlclose() (macOS keeps an image with thread-local "
-                     << "variables): no handler of it could dangle, the exit shows nothing";
+        GTEST_SKIP() << "observed: the module stayed mapped after its dlclose() -- its loader kept it (on macOS dyld keeps "
+                     << "any image with thread-local variables, measured) --: no handler of it could dangle, the exit shows "
+                     << "nothing";
 }
