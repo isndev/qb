@@ -361,7 +361,7 @@ class Text:
                     continue
                 i = j
                 continue
-            if c.isdigit() or (c == "." and i + 1 < n and t[i + 1].isdigit()):  # a pp-number, walked forward
+            if c.isdigit():  # a pp-number, walked forward from its first digit (`.5'0`: the dot is no quote)
                 j = i + 1
                 while j < n:
                     d = t[j]
