@@ -28,7 +28,7 @@
 #ifndef QB_IO_TCP_SSL_OPENSSL_REQUIRED_H_
 #define QB_IO_TCP_SSL_OPENSSL_REQUIRED_H_
 #ifndef QB_HAS_SSL
-#error "qb's TLS headers (qb/io/tcp/ssl/*, transport::stcp, transport::saccept) need OpenSSL: build qb with QB_WITH_SSL=ON"
+#error "qb's TLS headers (the headers under qb/io/tcp/ssl/, transport::stcp, transport::saccept) need OpenSSL: build qb with QB_WITH_SSL=ON"
 #else
 #include <openssl/ssl.h>
 #endif
