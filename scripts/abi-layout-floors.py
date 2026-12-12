@@ -10,22 +10,27 @@ configuration that cannot have what it asks fails, never measures another); the 
 standard library's word, read, not asked --, reads the entry each registers (`ctest --show-only=json-v1`: its
 compiler, flags, exclusions and instantiation header, as the build runs it), runs it with its floors lowered to 1,
 reads what it printed, and prints `tests/core/unit/build-contracts/abi-layout/floors.txt`: one row a configuration,
-keyed by the oracle's own function on the entry's own compiler and flags -- the block to paste, nothing to retype. A
-configuration whose compiler names another standard, SSL, compression or logging than the one asked is refused.
+keyed by the oracle's own function on the entry's own compiler and flags -- the rows to paste over those of the same
+keys, nothing to retype. A configuration whose compiler names another standard, SSL, compression or logging than the one
+asked is refused.
 
     python3 scripts/abi-layout-floors.py --work <an empty directory> [--jobs N] [-- <more cmake -D...>]
     python3 scripts/abi-layout-floors.py --compare <committed floors.txt> <its output>
     python3 scripts/abi-layout-floors.py --self-test
 
-`--compare` holds the committed file to a measure: the same rows, the same figures, the comments and the line
-`Measured with` aside -- a stale row, a row typed by hand, a row the command does not make on that host fail it, each
-said, and the measured file is the one to paste (the cmake workflow's abi-layout-floors job runs both).
+`--compare` holds the committed file to a measure, row by row for the rows the measure MAKES: a figure that differs and
+a row missing fail it, each said; a committed row of a key the measure does not make is another platform's (a library
+without `__cpp_lib_jthread`, another standard) -- left as it is, and said in one line; comments are comments. A red
+comparison prints the file to commit -- the measured rows and the other keys' rows kept -- between two marker lines (the
+cmake workflow's abi-layout-floors job runs both, and keeps that file as an artifact). A lot that adds or removes a
+record of the tree moves every row: it re-measures, and the composition of lots re-measures on its own tree.
 
 The configurations are configured, never built: the oracle compiles the headers itself. It takes the cmake, the
 generator and the compiler of the environment (CMAKE_GENERATOR, CC/CXX), as a configure would; anything a configure of
 this host needs (an OpenSSL root, a system GoogleTest) goes after `--`. `--work` must be empty or absent: a cache left
-there would keep a compiler and options this command does not set. Wall time on a 14-core Apple M4 Pro Mac: about 25
-to 70 s a configuration (a configure, then the entry at seven compilers at once).
+there would keep a compiler and options this command does not set. Measured: 1017 s for the sixteen on a 14-core
+Apple M4 Pro Mac (other work on the host), 1811 s on a GitHub-hosted ubuntu runner -- a configure, then the entry at
+the compilers the host has, each configuration.
 """
 
 from __future__ import annotations
@@ -132,8 +137,9 @@ def self_test() -> int:
             return path
         row = "row c++20 ssl=ON compression=ON logging=ON jthread=std expected=qb records %d bodies %d\n"
         other = "row c++23 ssl=ON compression=ON logging=ON jthread=std expected=std records %d bodies %d\n"
+        fallback = "row c++20 ssl=ON compression=ON logging=ON jthread=fallback expected=qb records %d bodies %d\n"
         committed = put("committed.txt", "# a comment\n" + row % (10, 3) + other % (9, 2))
-        measured = put("measured.txt", "# Measured with x, 1 s.\n" + other % (9, 2) + row % (10, 3))
+        measured = put("measured.txt", "# Measured with x.\n" + other % (9, 2) + row % (10, 3))
         nonempty = os.path.join(d, "work")
         os.makedirs(nonempty)
         put("work/left", "")
@@ -141,14 +147,16 @@ def self_test() -> int:
                 ("a --work directory that is not empty is refused", ["--work", nonempty], 2,
                  ("is not an empty directory",)),
                 ("the committed file equal to the measure, comments and order aside, passes",
-                 ["--compare", committed, measured], 0, ("OK -- ", "holds the 2 rows")),
-                ("a figure that differs fails, both said",
-                 ["--compare", put("changed.txt", row % (11, 3) + other % (9, 2)), measured], 1,
-                 ("committed records 11, bodies 3; measured records 10, bodies 3",)),
-                ("a row the measure does not make (typed, stale, another platform's) fails",
-                 ["--compare", put("typed.txt", row % (10, 3) + other % (9, 2) +
-                                   "row c++20 ssl=OFF compression=ON logging=ON jthread=std expected=qb records 5 "
-                                   "bodies 1\n"), measured], 1, ("this host's measure makes no such row",)),
+                 ["--compare", committed, measured], 0, ("OK -- ", "holds the 2 row(s)")),
+                ("a figure that differs fails, both said, the file to commit printed between the markers",
+                 ["--compare", put("changed.txt", row % (11, 3) + other % (9, 2) + fallback % (5, 1)), measured], 1,
+                 ("committed records 11, bodies 3; measured records 10, bodies 3",
+                  MARK_BEGIN + "\n# Measured with x.\n" + (fallback % (5, 1)) + (row % (10, 3)) + (other % (9, 2))
+                  + MARK_END)),
+                ("a committed row of a key the measure does not make is another platform's: left, and said",
+                 ["--compare", put("other.txt", row % (10, 3) + other % (9, 2) + fallback % (5, 1)), measured], 0,
+                 ("1 committed row(s) of a key this measure does not make -- another platform's",
+                  "OK -- ", "holds the 2 row(s)")),
                 ("a row measured and not committed fails",
                  ["--compare", put("short.txt", row % (10, 3)), measured], 1,
                  ("the committed file has no row",)),
@@ -198,27 +206,44 @@ def rows_of(path: str) -> dict[str, tuple[int, int]]:
     return rows
 
 
+MARK_BEGIN = "----- 8< ----- floors.txt, as measured here: commit it whole -----"
+MARK_END = "----- >8 -----"
+
+
 def compare(committed: str, measured: str) -> int:
-    """The committed file against a measure of its tree: 0 when every row is the same, else 1, each difference said."""
+    """The committed file against a measure of its tree, for the rows the measure makes: 0 when each is the same, else
+    1, each difference said and the file to commit printed between two marker lines. A committed row of a key the
+    measure does not make is another platform's: left, said in one line."""
     want, got = rows_of(committed), rows_of(measured)
     wrong = []
-    for key in sorted(set(want) | set(got)):
-        if key not in got:
-            wrong.append("`%s`: committed (records %d, bodies %d), and this host's measure makes no such row -- typed, "
-                         "stale, or another platform's" % ((key,) + want[key]))
-        elif key not in want:
+    for key in sorted(got):
+        if key not in want:
             wrong.append("`%s`: measured here (records %d, bodies %d), and the committed file has no row" % (
                 (key,) + got[key]))
         elif want[key] != got[key]:
             wrong.append("`%s`: committed records %d, bodies %d; measured records %d, bodies %d" % (
                 (key,) + want[key] + got[key]))
+    others = sorted(k for k in want if k not in got)
+    if others:
+        print("abi-layout-floors: %d committed row(s) of a key this measure does not make -- another platform's, left "
+              "as they are: %s" % (len(others), "; ".join("`%s`" % k for k in others)))
     if wrong:
         print("abi-layout-floors: FAIL -- %s is not the measure of this tree (%d row(s)):" % (committed, len(wrong)))
         for w in wrong:
             print("  " + w)
-        print("  the measured file, to paste whole: %s" % measured)
+        print("  a lot that adds or removes a record of the tree moves every row: re-measure, and the composition of "
+              "lots re-measures on its own tree")
+        with open(measured, encoding="utf-8") as f:
+            head = [line.rstrip("\n") for line in f if line.startswith("#")]
+        merged = {**{k: want[k] for k in others}, **got}
+        print(MARK_BEGIN)
+        for line in head:
+            print(line)
+        for key in sorted(merged):
+            print("row %s records %d bodies %d" % ((key,) + merged[key]))
+        print(MARK_END)
         return 1
-    print("abi-layout-floors: OK -- %s holds the %d rows measured here, figure for figure" % (committed, len(want)))
+    print("abi-layout-floors: OK -- %s holds the %d row(s) measured here, figure for figure" % (committed, len(got)))
     return 0
 
 
@@ -233,7 +258,7 @@ def main(argv: list[str]) -> int:
                     help="qb's source tree (default: this script's)")
     ap.add_argument("--jobs", type=int, default=0, help="the entry's compilers at once (default: its own)")
     ap.add_argument("--wait-ctest", action="store_true",
-                    help="on a shared host: before each entry, wait while another ctest runs (`pgrep -x ctest`)")
+                    help="before each entry, wait while a `ctest` runs on the host (`pgrep -x ctest`)")
     ap.add_argument("cmake_args", nargs="*", help="more configure arguments, after --")
     args = ap.parse_args(argv)
     if args.self_test:
@@ -247,7 +272,7 @@ def main(argv: list[str]) -> int:
                  "command does not set" % args.work)
     os.makedirs(args.work, exist_ok=True)
     rows: dict[str, tuple[int, int]] = {}
-    version, start = None, time.monotonic()
+    version = None
     o = oracle(args.source)
     for std, ssl, compression, logging in configurations():
         k = asked(std, ssl, compression, logging)
@@ -284,11 +309,13 @@ def main(argv: list[str]) -> int:
         sys.stderr.write("%s: %d records, %d bodies laid out (%.0f s)\n" % (said, rows[said][0], rows[said][1],
                                                                           time.monotonic() - t0))
     print("# The floors of qb-core-test-unit-abi-layout-modes (Huly QB-1284), MEASURED on this tree by")
-    print("# `python3 scripts/abi-layout-floors.py --work <dir>`, never typed: paste its output whole.")
-    print("# Measured with %s, %.0f s." % (version, time.monotonic() - start))
+    print("# `python3 scripts/abi-layout-floors.py --work <dir>`, never typed: its rows replace those of the same keys.")
+    print("# Measured with %s." % version)
     print("# row <key> records <n> bodies <n>: the records of the project namespaces compared in every mode and the")
     print("# template bodies laid out, in the configuration the key names -- the compiler's and its library's word")
-    print("# (check-abi-layout-modes.py's floors_key), never the configure's. A configuration with no row is not checked.")
+    print("# (check-abi-layout-modes.py's floors_key), never the configure's. A configuration with no row is not checked")
+    print("# (it fails where QB_ABI_LAYOUT_REQUIRE_FLOORS is ON). A floor is a lower bound: a sanitizer's build lays out")
+    print("# one record more (qb/io/async/listener.h under QB_LISTENER_ASAN) and reads the plain build's row.")
     for key in sorted(rows):
         print("row %s records %d bodies %d" % (key, rows[key][0], rows[key][1]))
     return 0

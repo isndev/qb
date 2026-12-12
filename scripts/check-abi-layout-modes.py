@@ -160,12 +160,14 @@ bodies laid out in every mode they are defined in are held to `--body-floor`: a 
 `--floors FILE` gives both floors from a table of MEASURES, one row a configuration (scripts/abi-layout-floors.py
 measures every configuration CMake makes and prints the file): the row is the one of the configuration the COMPILER and
 its standard library name, asked with the release mode's flags of a unit that includes `<version>`, never a build
-system's idea of it -- every fact that moves the measure: the standard (`__cplusplus`), whether QB_HAS_SSL,
+system's idea of it -- the facts that move the measure: the standard (`__cplusplus`), whether QB_HAS_SSL,
 QB_HAS_COMPRESSION and QB_WITH_LOGGING are defined, the jthread qb uses (`__cpp_lib_jthread`, unless
 QB_COMPAT_FORCE_THREAD_FALLBACK) and the `expected` it uses (`__cpp_lib_expected`) --, printed with the measures. A
-floor is a lower bound: the measure may stand above it on another tree. A configuration with no row is not checked --
-the compare and the census give their own verdicts, the run says so, naming the key and the command --; under
-`--require-floors` (a CI build) it fails. The
+floor is a lower bound: the measure may stand above it (a sanitizer's build lays out one record more, and reads the
+plain build's row). A configuration with no row is not checked -- the compare and the census give their own
+verdicts -- and the run says so, in its LAST line where a passing run's output is read; under `--require-floors` it
+fails, naming the key and the command (qb's registration passes it where qb's option QB_ABI_LAYOUT_REQUIRE_FLOORS is
+ON: its own CI lanes and the superproject's release gate). The
 same AST says which specializations the instantiation header's stubs key -- a record it declares, in whatever
 namespace (the whole dump holds them all; review A4-G MINOR 3: the filter's name decided it), named in a template
 argument, by its qualified name -- and which of them have a virtual function: each must be instantiated whole in the
@@ -3844,6 +3846,20 @@ SELF_TEST_HEADERS.update({
                            "row c++20 ssl=ON compression=OFF logging=OFF jthread=fallback expected=qb records 999 bodies 8\n"
                            "row c++20 ssl=OFF compression=OFF logging=ON jthread=fallback expected=qb records 4 bodies 6\n"
                            "row c++26 ssl=ON compression=ON logging=ON jthread=std expected=std records 5 bodies 5\n"),
+    # a `<version>` that provides the two features where the host's library does not (it includes the host's first)
+    "planted/h_version/version": ("#pragma once\n#include_next <version>\n#ifndef __cpp_lib_jthread\n"
+                                  "#define __cpp_lib_jthread 201911L\n#endif\n#ifndef __cpp_lib_expected\n"
+                                  "#define __cpp_lib_expected 202211L\n#endif\n"),
+    "planted/floors_std.txt": ("row c++23 ssl=OFF compression=OFF logging=OFF jthread=std expected=std records 3 bodies 6\n"
+                               "row c++23 ssl=OFF compression=OFF logging=OFF jthread=fallback expected=std records 99 "
+                               "bodies 99\n"
+                               "row c++23 ssl=OFF compression=OFF logging=OFF jthread=std expected=qb records 99 bodies 99\n"),
+    "planted/h_nolay/t.h": _width_tree("h_nolay", "template <class T>\nstruct twin {\n    T t;\n};\n"
+                                                  "inline constexpr std::size_t used = sizeof(twin<int>);\n"
+                                                  "struct plain_rec {\n    int a;\n};\n"),
+    "planted/h_nolayu/t.h": _width_tree("h_nolayu", "template <class T>\nstruct twin {\n    T t;\n};\n"
+                                                    "inline constexpr std::size_t used = sizeof(twin<int>);\n"
+                                                    "struct holder {\n    struct {\n        int a;\n    } p;\n};\n"),
     "planted/floors_high.txt": "row c++20 ssl=OFF compression=OFF logging=OFF jthread=fallback expected=qb records 2 bodies 9\n",
     "planted/floors_bad.txt": "records c++20 ssl=OFF 2\n",
     "planted/g_closure/t.h": _width_tree("g_closure", "template <class T>\nstruct with_closure {\n    T t;\n"
@@ -3903,6 +3919,19 @@ SELF_TEST_HEADERS.update({
 
 class Absent(str):
     """A case's needle that the run must NOT print."""
+
+
+class LastLine(str):
+    """A case's needle that the run's LAST line must begin with."""
+
+
+def _needle_holds(n: str, text: str) -> bool:
+    if isinstance(n, Absent):
+        return n not in text
+    if isinstance(n, LastLine):
+        lines = [line for line in text.splitlines() if line.strip()]
+        return bool(lines) and lines[-1].startswith(n)
+    return n in text
 
 
 # Printed member types and how they read (None: no enumeration held by value). Through any scopes it is printed with --
@@ -4015,7 +4044,8 @@ READ_CASES = (
 # The stand-in compilers of the self-test, one case each (POSIX shell scripts).
 STAND_INS = ("refuses", "silent", "deaf", "blind", "blind_opt", "ast_crash", "ast_flags", "ast_novel", "ast_segv_apple",
              "ast_signal_apple", "ast_crash_llvm", "ast_full", "ast_noroom_apple", "ast_noroom_llvm", "ast_unwritten",
-             "ast_layout", "ast_stray", "lay_rename_local_member", "lay_drop_canary_member")
+             "ast_layout", "ast_stray", "lay_rename_local_member", "lay_drop_canary_member", "lay_drop_named",
+             "lay_drop_unnamed")
 # What a compiler prints, measured: Apple clang 21's two lines when its dumper crashed on qbm-http's unit; the first
 # line of `--version` of Apple clang 21 and of clang 22; what clang 22 prints, and Apple clang 21, when its output
 # cannot be written (`ulimit -f`, run by hand on both: clang 22 its bug-report banner and a stack dump first).
@@ -4201,6 +4231,20 @@ def self_test(compiler: str, flags_file: str | None, jobs: int, shard: tuple[int
                                                           "next } else print h } skip { if ($0 ~ /^[ \\t]*$/) skip = 0; "
                                                           "next } { print }' \"$out\"\nrm -f \"$out\"\nexit $rc\n"
                                                           % shlex.quote(compiler)),
+                               # The real compiler, the layout of one record no template stands above taken out of
+                               # its output: the census must find no layout of it, by its name, by its place.
+                               ("lay_drop_named", ("for a do\n    :\ndone\nout=$(mktemp) || exit 1\n%s \"$@\" > \"$out\"\nrc=$?\n"
+                                                  "awk -v t=%s '/^\\*\\*\\* Dumping AST Record Layout/ { hold = $0; next } "
+                                                  "hold != \"\" { h = hold; hold = \"\"; if (index($0, t)) { skip = 1; next } "
+                                                  "else print h } skip { if ($0 ~ /^[ \\t]*$/) skip = 0; next } { print }' "
+                                                  "\"$out\"\nrm -f \"$out\"\nexit $rc\n"
+                                                  % (shlex.quote(compiler), shlex.quote("| struct qb::h_nolay::plain_rec")))),
+                               ("lay_drop_unnamed", ("for a do\n    :\ndone\nout=$(mktemp) || exit 1\n%s \"$@\" > \"$out\"\nrc=$?\n"
+                                                  "awk -v t=%s '/^\\*\\*\\* Dumping AST Record Layout/ { hold = $0; next } "
+                                                  "hold != \"\" { h = hold; hold = \"\"; if (index($0, t)) { skip = 1; next } "
+                                                  "else print h } skip { if ($0 ~ /^[ \\t]*$/) skip = 0; next } { print }' "
+                                                  "\"$out\"\nrm -f \"$out\"\nexit $rc\n"
+                                                    % (shlex.quote(compiler), shlex.quote("qb::h_nolayu::holder::(unnamed at")))),
                                ("ast_novel", "ast=\nfor a do\n    [ \"$a\" = -ast-dump ] && ast=1\ndone\n"
                                              "[ -z \"$ast\" ] && exec %s \"$@\"\nout=$(mktemp) || exit 1\n"
                                              "%s \"$@\" > \"$out\"\nrc=$?\n"
@@ -4449,6 +4493,18 @@ def self_test(compiler: str, flags_file: str | None, jobs: int, shard: tuple[int
                 "-UQB_HAS_COMPRESSION", "-DQB_COMPAT_FORCE_THREAD_FALLBACK=1", "-UQB_WITH_LOGGING"], 0,
              ("floors of `c++23 ssl=OFF compression=OFF logging=OFF jthread=fallback expected=std`", "(floor 3, the row",
               "(floor 7, the row")),
+            ("the library's jthread and its `expected` read as the library defines them: `std` picks its row", [
+                compiler, "--include-root", inc, "--tree", "planted/b1", "--floors", os.path.join(inc, "planted/floors_std.txt"),
+                "--instantiations", os.path.join(inc, "planted/b1_inst.h"), "--", "-std=c++23", "-UQB_HAS_SSL",
+                "-UQB_HAS_COMPRESSION", "-UQB_WITH_LOGGING", "-I" + os.path.join(inc, "planted/h_version")], 0,
+             ("floors of `c++23 ssl=OFF compression=OFF logging=OFF jthread=std expected=std`", "(floor 3, the row",
+              Absent("NOT checked"))),
+            ("a configuration with no row says so in the run's last line", [
+                compiler, "--include-root", inc, "--tree", "planted/b1", "--floors", os.path.join(inc, "planted/floors.txt"),
+                "--instantiations", os.path.join(inc, "planted/b1_inst.h"), "--", "-std=c++20", "-DQB_HAS_SSL=1",
+                "-DQB_HAS_COMPRESSION=1", "-DQB_COMPAT_FORCE_THREAD_FALLBACK=1", "-UQB_WITH_LOGGING"], 0,
+             LastLine("check-abi-layout-modes: floors NOT checked: no row for `c++20 ssl=ON compression=ON logging=OFF "
+                      "jthread=fallback expected=qb` in floors.txt -- `" + FLOORS_COMMAND)),
             ("logging defined picks its row", [
                 compiler, "--include-root", inc, "--tree", "planted/b1", "--floors", os.path.join(inc, "planted/floors.txt"),
                 "--instantiations", os.path.join(inc, "planted/b1_inst.h"), "--", "-std=c++20", "-UQB_HAS_SSL",
@@ -4479,7 +4535,8 @@ def self_test(compiler: str, flags_file: str | None, jobs: int, shard: tuple[int
                 "--require-floors", "--instantiations", os.path.join(inc, "planted/b1_inst.h"), "--", "-std=c++20",
                 "-DQB_HAS_SSL=1", "-DQB_HAS_COMPRESSION=1", "-DQB_COMPAT_FORCE_THREAD_FALLBACK=1", "-UQB_WITH_LOGGING"], 1,
              ("no floor for `c++20 ssl=ON compression=ON logging=OFF jthread=fallback expected=qb` (the compiler's "
-              "word) in ", "floors are required here", "run `" + FLOORS_COMMAND)),
+              "word) in ", "floors are required here", "QB_ABI_LAYOUT_REQUIRE_FLOORS=ON", "`" + FLOORS_COMMAND,
+              "add its row")),
             ("a line of the floors that is no row fails the run", [
                 compiler, "--include-root", inc, "--tree", "planted/b1", "--floors",
                 os.path.join(inc, "planted/floors_bad.txt"), "--", "-std=c++20"], 1,
@@ -4872,6 +4929,20 @@ def self_test(compiler: str, flags_file: str | None, jobs: int, shard: tuple[int
                     "1", "--instantiations", os.path.join(inc, "planted/b1_inst.h")], 1,
                  ("is not read as expected: its line ", " is no node's line and continues no quoted text of the line "
                                                          "above -- '    stray text' (after line ")),
+                ("a named record no template stands above whose layout the dump does not hold is UNPLACED, by "
+                 "the name looked for", [
+                    stubs["lay_drop_named"], "--include-root", inc, "--tree", "planted/h_nolay", "--floor", "1",
+                    "--body-floor", "1"], 1,
+                 ("planted/h_nolay/t.h:20:8: CXXRecordDecl struct `qb::h_nolay::plain_rec` -- a record definition no "
+                  "template the reader reads stands above: the census looked for its layout as "
+                  "`qb::h_nolay::plain_rec` and the dump holds none of that name",)),
+                ("an unnamed record no template stands above whose layout the dump does not hold is UNPLACED, by the "
+                 "place looked for", [
+                    stubs["lay_drop_unnamed"], "--include-root", inc, "--tree", "planted/h_nolayu", "--floor", "1",
+                    "--body-floor", "1"], 1,
+                 ("planted/h_nolayu/t.h:21:5: CXXRecordDecl struct `qb::h_nolayu::holder` -- a record definition no "
+                  "template the reader reads stands above: the census looked for its layout as `(unnamed at "
+                  "planted/h_nolayu/t.h:21:5)`",)),
                 ("a layout printed inside the AST dump fails the run: the census cannot read it", [
                 stubs["ast_layout"], "--include-root", inc, "--tree", "planted/b1", "--floor", "1", "--body-floor", "1",
                 "--instantiations", os.path.join(inc, "planted/b1_inst.h")], 1,
@@ -4954,12 +5025,13 @@ def self_test(compiler: str, flags_file: str | None, jobs: int, shard: tuple[int
             seconds = time.monotonic() - start
             text = out.getvalue()
             needles = want_text if isinstance(want_text, tuple) else (want_text,)  # every one, in any order
-            ok = rc == want_rc and all((n not in text) if isinstance(n, Absent) else (n in text) for n in needles)
+            ok = rc == want_rc and all(_needle_holds(n, text) for n in needles)
             wrong += not ok
             say("%s: self-test: %s -- %s (exit %d, %.1f s)" % (PROG, name, "ok" if ok else "WRONG", rc, seconds))
             if not ok:
                 say("  wanted exit %d and %s; the run said:" % (want_rc, " and ".join(
-                    ("no " if isinstance(n, Absent) else "") + repr(str(n)) for n in needles)))
+                    ("no " if isinstance(n, Absent) else "a last line " if isinstance(n, LastLine) else "")
+                    + repr(str(n)) for n in needles)))
                 for line in text.splitlines()[-12:]:
                     say("    " + line)
         if not stubs:
@@ -5221,7 +5293,8 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--exclude", action="append", default=[])
     ap.add_argument("--namespace", action="append", default=[])
     ap.add_argument("--require-floors", action="store_true",
-                    help="a configuration --floors has no row for fails the run (a CI build), not only goes unchecked")
+                    help="a configuration --floors has no row for fails the run, not only goes unchecked (qb's "
+                         "registration passes it where QB_ABI_LAYOUT_REQUIRE_FLOORS is ON: qb's own CI lanes)")
     ap.add_argument("--floors", help="the floors measured in each configuration (scripts/abi-layout-floors.py prints "
                     "it); the row is the one the compiler's own preprocessor names")
     ap.add_argument("--dump-dir")
@@ -5302,11 +5375,14 @@ def main(argv: list[str]) -> int:
                 return 1
             if row is None and args.require_floors:
                 say("%s: FAIL -- no floor for `%s` (the compiler's word) in %s, and floors are required here "
-                    "(--require-floors: a CI build): this configuration was not measured -- run `%s` on this tree and "
-                    "paste its output there" % (PROG, key, args.floors, FLOORS_COMMAND))
+                    "(--require-floors: qb's own CI lanes configure QB_ABI_LAYOUT_REQUIRE_FLOORS=ON): this configuration "
+                    "was not measured -- `%s` on this tree measures it; add its row (a row of a key the cmake "
+                    "workflow's job does not make is another platform's, and the job leaves it)"
+                    % (PROG, key, args.floors, FLOORS_COMMAND))
                 return 1
             if row is None:
                 args.floors_row = ", no row of %s for `%s`: not checked" % (os.path.basename(args.floors), key)
+                args.floors_unchecked = key
                 say("%s: floors of `%s`: no row in %s -- the floors are NOT checked in this configuration (the compare "
                     "and the census give their own verdicts; one that reads nothing still fails); `%s` on this tree "
                     "measures it" % (PROG, key, os.path.basename(args.floors), FLOORS_COMMAND))
@@ -5322,6 +5398,10 @@ def main(argv: list[str]) -> int:
             label = (" -arch %s:" % arch_flags[-1]) if len(per_arch) > 1 else ""
             one = check_one(args.compiler, arch_flags, args, namespaces, label)
             rc = one if rc == 0 or one == 1 else rc  # a failure wins over a skip, a skip over a pass
+        if getattr(args, "floors_unchecked", None) and rc != SKIP_STATUS:
+            # said last, where a reader of a passing entry's output looks
+            say("%s: floors NOT checked: no row for `%s` in %s -- `%s` measures it" % (
+                PROG, args.floors_unchecked, os.path.basename(args.floors), FLOORS_COMMAND))
         return rc
     except Skip as exc:
         say("%s: SKIPPED -- %s" % (PROG, exc))

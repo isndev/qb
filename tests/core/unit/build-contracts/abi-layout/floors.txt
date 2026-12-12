@@ -1,9 +1,11 @@
 # The floors of qb-core-test-unit-abi-layout-modes (Huly QB-1284), MEASURED on this tree by
-# `python3 scripts/abi-layout-floors.py --work <dir>`, never typed: paste its output whole.
-# Measured with Ubuntu clang version 22.1.8 (++20260714015917+ca7933e47d3a-1~exp1~20260714135927.17), 1633 s.
+# `python3 scripts/abi-layout-floors.py --work <dir>`, never typed: its rows replace those of the same keys.
+# Measured with Ubuntu clang version 22.1.8 (++20260714015917+ca7933e47d3a-1~exp1~20260714135927.17).
 # row <key> records <n> bodies <n>: the records of the project namespaces compared in every mode and the
 # template bodies laid out, in the configuration the key names -- the compiler's and its library's word
-# (check-abi-layout-modes.py's floors_key), never the configure's. A configuration with no row is not checked.
+# (check-abi-layout-modes.py's floors_key), never the configure's. A configuration with no row is not checked
+# (it fails where QB_ABI_LAYOUT_REQUIRE_FLOORS is ON). A floor is a lower bound: a sanitizer's build lays out
+# one record more (qb/io/async/listener.h under QB_LISTENER_ASAN) and reads the plain build's row.
 row c++20 ssl=OFF compression=OFF logging=OFF jthread=std expected=qb records 1049 bodies 263
 row c++20 ssl=OFF compression=OFF logging=ON jthread=std expected=qb records 1054 bodies 263
 row c++20 ssl=OFF compression=ON logging=OFF jthread=std expected=qb records 1060 bodies 263

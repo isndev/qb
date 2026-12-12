@@ -52,8 +52,9 @@
 # place of FLOOR and BODY_FLOOR, names the floors MEASURED in each configuration (scripts/abi-layout-floors.py prints
 # the file): the script takes the row of the configuration the COMPILER and its standard library say -- the standard,
 # SSL, compression, logging, the jthread and the `expected` the headers use, asked with the release mode's flags --,
-# never the build system's idea of it; a configuration with no row is not checked, and the run says so, unless
-# REQUIRE_FLOORS is true: then it fails, naming the key and the command (qb's registration passes QB_CI).
+# never the build system's idea of it; a configuration with no row is not checked, and the run's last line says so,
+# unless REQUIRE_FLOORS is true: then it fails, naming the key and the command (qb's registration passes its option
+# QB_ABI_LAYOUT_REQUIRE_FLOORS, OFF unless a lane of qb's turns it ON).
 # SELF_TEST registers <module>-test-unit-<name>-refusals-<i>-of-6 beside it, six entries: the script's --self-test
 # --shard i/6, the self-test dealt to six (each a third of its TIMEOUT at most on CI's slowest row), its refusals on
 # planted cases (a missing compiler, a mode that does not compile, a floor not met, an exclusion that excludes nothing,
