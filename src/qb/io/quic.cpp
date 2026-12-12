@@ -890,9 +890,10 @@ public:
 
     std::optional<qb::duration>
     smoothed_rtt(std::uint64_t connection_id) const noexcept override {
-        if (_server_parent) {
-            const auto *child = server_connection(connection_id);
-            return child ? child->smoothed_rtt(connection_id) : std::nullopt;
+        if (_server_parent) { // id 0 names the sole child it holds, as for an open (Huly QB-1284)
+            const auto  named = named_connection(connection_id);
+            const auto *child = server_connection(named);
+            return child ? child->smoothed_rtt(named) : std::nullopt;
         }
         if (!_conn || _closing || connection_id != _connection_id)
             return std::nullopt;
@@ -948,6 +949,13 @@ private:
     server_connection(std::uint64_t connection_id) const noexcept {
         auto it = _server_connections.find(connection_id);
         return it == _server_connections.end() || is_deferred_closed_connection(connection_id) ? nullptr : it->second.get();
+    }
+
+    /// The connection a server's id names: 0 alone names the sole child it holds -- as `open_stream()` reads it, so an
+    /// open and a reader name the same connection (Huly QB-1284) --, never another one.
+    [[nodiscard]] std::uint64_t
+    named_connection(std::uint64_t connection_id) const noexcept {
+        return connection_id == 0 && _server_connections.size() == 1 ? _server_connections.begin()->first : connection_id;
     }
 
     // The secret keys every Retry token this listener mints and verifies. Only a successful CSPRNG
@@ -2192,9 +2200,10 @@ private:
 public:
     std::optional<std::uint64_t>
     local_streams_left(std::uint64_t connection_id, stream_direction direction) const noexcept override {
-        if (_server_parent) { // ngtcp2's credit, told always: a value, 0 when there is no such connection
-            const auto *child = server_connection(connection_id);
-            return child ? child->local_streams_left(connection_id, direction) : std::optional<std::uint64_t>{0};
+        if (_server_parent) { // ngtcp2's credit, told always: a value, 0 when there is no such connection; 0 names the sole one
+            const auto  named = named_connection(connection_id);
+            const auto *child = server_connection(named);
+            return child ? child->local_streams_left(named, direction) : std::optional<std::uint64_t>{0};
         }
         // Not up: none, closing -- this side wrote its close --, draining -- the peer's close was read, and ngtcp2 still
         // answers the credit it had --, or ended with no CONNECTION_CLOSE -- the idle timeout, a DATAGRAM refused, a

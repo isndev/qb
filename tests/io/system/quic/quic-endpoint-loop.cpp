@@ -968,15 +968,57 @@ protected:
     }
 };
 
+class OpeningFacadeServer;
+
+/// A stream session of the facade below: nothing of its own.
+class OpenedSession : public qb::io::use<OpenedSession>::quic::client<OpeningFacadeServer> {
+public:
+    using Base = qb::io::use<OpenedSession>::quic::client<OpeningFacadeServer>;
+    OpenedSession(OpeningFacadeServer &server, std::uint64_t stream_id)
+        : Base(server, stream_id) {}
+};
+
+/// A server facade that opens a stream session from a peer's `connected` and from its `connection_closed`, and writes
+/// what each open answered.
+class OpeningFacadeServer : public qb::io::async::quic::server<OpeningFacadeServer, OpenedSession> {
+public:
+    std::vector<std::string> opened;
+    bool                     closed = false;
+
+    void
+    on(OpenedSession &) {}
+    void
+    open_from(char const *handler, std::uint64_t connection_id) {
+        try {
+            opened.push_back(std::string(handler) + (open_bidirectional_stream_session(connection_id) ? " taken" : " refused"));
+        } catch (std::exception const &e) {
+            opened.push_back(std::string(handler) + " threw: " + e.what());
+        }
+    }
+    void
+    on(qb::io::async::quic::event::connected const &ev) {
+        open_from("connected", ev.connection_id);
+    }
+    void
+    on(qb::io::async::quic::event::connection_closed const &ev) {
+        if (ev.connection_id == 0)
+            return;
+        open_from("connection_closed", ev.connection_id);
+        closed = true;
+    }
+};
+
 } // namespace quic_endpoint_loop_limit_test
 
 /**
  * @test A connection whose close came in the batch that ends its handshake -- its close listed before its `connected` is
- *       told -- still takes an open from each of its handlers, `connected`, `stream_data` and its own
- *       `connection_closed`: the listener holds it, and its ngtcp2 connection, until the drain after that close erases
- *       it; the open is inert, and nothing it touches is freed (run under ASan + UBSan too) (Huly QB-1284).
+ *       told -- takes an open from its `connected` and `stream_data` handlers: the listener holds it, and its ngtcp2
+ *       connection, until the drain after that close; the open is inert, and nothing it touches is freed (run under
+ *       ASan + UBSan too). From its own `connection_closed`, its close told, an open throws "unknown connection" -- and
+ *       a server facade that opens a session there keeps none after the close (it kept one nothing cleared) (Huly
+ *       QB-1284).
  */
-TEST(QuicStreamLimit, AConnectionItsPeerClosedAtOnceTakesAnOpenFromEachOfItsHandlers) {
+TEST(QuicStreamLimit, AConnectionItsPeerClosedAtOnceTakesAnOpenUntilItsCloseIsTold) {
     namespace t = quic_endpoint_loop_limit_test;
     ASSERT_TRUE(require_ssl_files()) << "QUIC build ships its TLS certs";
     qb::io::async::init();
@@ -995,11 +1037,34 @@ TEST(QuicStreamLimit, AConnectionItsPeerClosedAtOnceTakesAnOpenFromEachOfItsHand
         << "the server was told no close: " << t::spelled(server.opened);
     static_cast<void>(pump_until([] { return false; }, std::chrono::milliseconds(50)));
     std::cout << "[  LIMIT   ] the opens of a connection closed at once: " << t::spelled(server.opened) << '\n';
-    for (auto const &one : server.opened)
-        EXPECT_NE(one.find(" taken"), std::string::npos) << one;
+    for (auto const &one : server.opened) {
+        if (one.rfind("connection_closed", 0) == 0)
+            EXPECT_EQ(one, "connection_closed threw: Cannot open a QUIC stream on an unknown connection") << "its close told: " << one;
+        else
+            EXPECT_NE(one.find(" taken"), std::string::npos) << "its close not told yet: " << one;
+    }
     EXPECT_NE(std::find(server.opened.begin(), server.opened.end(), "connected taken"), server.opened.end()) << t::spelled(server.opened);
-    EXPECT_NE(std::find(server.opened.begin(), server.opened.end(), "connection_closed taken"), server.opened.end());
     server.close();
+    qb::io::async::listener::current.clear();
+
+    // The same through a server facade: a session opened at `connected` is cleared by the close that follows, and one
+    // opened at `connection_closed` is never made -- the open throws --, so the facade holds no session after the close.
+    t::OpeningFacadeServer  facade;
+    t::WritingLeavingClient leaving;
+    ASSERT_TRUE(facade.listen(qb::io::uri{"quic://127.0.0.1:0"}, ssl_resource_path("cert.pem"), ssl_resource_path("key.pem"), {"h3"}));
+    ASSERT_TRUE(leaving.connect(qb::io::uri{"quic://127.0.0.1:" + std::to_string(facade.local_endpoint().port())}, client_tls, {"h3"}));
+    ASSERT_TRUE(pump_until([&] { return facade.closed; }, std::chrono::seconds(5)))
+        << "the facade was told no close: " << t::spelled(facade.opened);
+    static_cast<void>(pump_until([] { return false; }, std::chrono::milliseconds(50)));
+    std::cout << "[  LIMIT   ] a facade's opens of a connection closed at once: " << t::spelled(facade.opened) << "; sessions after "
+              << facade.session_count() << '\n';
+    EXPECT_NE(std::find(facade.opened.begin(), facade.opened.end(), "connected taken"), facade.opened.end()) << t::spelled(facade.opened);
+    EXPECT_NE(
+        std::find(facade.opened.begin(), facade.opened.end(), "connection_closed threw: Cannot open a QUIC stream on an unknown connection"),
+        facade.opened.end())
+        << t::spelled(facade.opened);
+    EXPECT_EQ(facade.session_count(), 0u) << "a session is left in the facade after its connection's close";
+    facade.close();
     qb::io::async::listener::current.clear();
 }
 

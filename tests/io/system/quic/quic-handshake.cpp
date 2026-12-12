@@ -480,7 +480,8 @@ TEST(QuicHandshakeNativeBackend, DirectBackendsRouteServerChildOperations) {
     EXPECT_EQ(std::chrono::duration_cast<std::chrono::microseconds>(*server->smoothed_rtt(server_connection_id)).count(),
               server->current_stats().smoothed_rtt_us);
     EXPECT_EQ(std::chrono::duration_cast<std::chrono::microseconds>(*client->smoothed_rtt(0)).count(), client->current_stats().smoothed_rtt_us);
-    EXPECT_FALSE(server->smoothed_rtt(0).has_value());
+    // Id 0 names the sole connection the server holds, for a reader as for an open (Huly QB-1284).
+    EXPECT_EQ(server->smoothed_rtt(0), server->smoothed_rtt(server_connection_id));
     EXPECT_FALSE(server->smoothed_rtt(server_connection_id + 1).has_value());
     EXPECT_FALSE(client->smoothed_rtt(1).has_value());
     EXPECT_FALSE(client->set_accepting_connections(false));
@@ -786,6 +787,49 @@ drive_two_backend_handshake(qb::io::quic::backend &client, qb::io::quic::backend
     }
 }
 } // namespace
+
+/**
+ * @test At a server backend, id 0 names its sole connection for a reader as for an open
+ * @brief Huly QB-1284: `open_stream(0)` took the sole connection the listener holds, while `local_streams_left(0)` and
+ *        `smoothed_rtt(0)` answered none: a direct user of the backend that reads the credit first, as the readers
+ *        say, waited for ever at 0. Two native backends, handshaken by hand: the readers of id 0 answer what those of
+ *        the connection's own id answer, and the open of id 0 is on that connection.
+ */
+TEST(QuicHandshakeNativeBackend, AServersIdZeroNamesItsSoleConnectionForAReaderAsForAnOpen) {
+    ASSERT_TRUE(require_ssl_files());
+    const qb::io::endpoint   server_address{"127.0.0.1", 4433};
+    const qb::io::endpoint   client_address{"127.0.0.1", 54321};
+    qb::io::quic::tls_config server_tls;
+    server_tls.certificate_file = ssl_resource_path("cert.pem");
+    server_tls.private_key_file = ssl_resource_path("key.pem");
+    qb::io::quic::tls_config client_tls;
+    client_tls.server_name = "localhost";
+    client_tls.verify_peer = false;
+    auto server            = qb::io::quic::make_native_backend();
+    auto client            = qb::io::quic::make_native_backend();
+    server->start_server(server_address, {"h3"}, server_tls);
+    client->start_client(client_address, server_address, {"h3"}, client_tls);
+    bool          client_connected     = false;
+    std::uint64_t server_connection_id = 0;
+    drive_two_backend_handshake(*client, *server, client_connected, server_connection_id);
+    ASSERT_TRUE(client_connected && server_connection_id != 0) << "the two backends did not handshake";
+    const auto by_id   = server->local_streams_left(server_connection_id, qb::io::quic::stream_direction::bidirectional);
+    const auto by_zero = server->local_streams_left(0, qb::io::quic::stream_direction::bidirectional);
+    const auto rtt_id  = server->smoothed_rtt(server_connection_id);
+    const auto rtt_0   = server->smoothed_rtt(0);
+    std::cout << "[  ID 0    ] credit by its id " << (by_id ? std::to_string(*by_id) : "none") << ", by 0 "
+              << (by_zero ? std::to_string(*by_zero) : "none") << "; rtt by its id " << (rtt_id ? "a value" : "none") << ", by 0 "
+              << (rtt_0 ? "a value" : "none") << '\n';
+    ASSERT_TRUE(by_id.has_value() && *by_id > 0) << "the connection's own credit";
+    EXPECT_EQ(by_zero, by_id) << "id 0 named another connection, or none, for the credit";
+    EXPECT_EQ(rtt_0.has_value(), rtt_id.has_value()) << "id 0 named another connection, or none, for the RTT";
+    if (rtt_0 && rtt_id) {
+        EXPECT_EQ(*rtt_0, *rtt_id);
+    }
+    EXPECT_NO_THROW(static_cast<void>(server->open_stream(0, qb::io::quic::stream_direction::bidirectional))) << "the open of id 0";
+    EXPECT_EQ(server->local_streams_left(0, qb::io::quic::stream_direction::bidirectional), by_id.value() - 1)
+        << "the open of id 0 was not on the connection its reader names";
+}
 
 namespace quic_admission_test {
 class Refusal : public ::testing::TestWithParam<int> {};

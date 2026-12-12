@@ -72,6 +72,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <functional>
+#include <initializer_list>
 #include <memory>
 #include <ostream>
 #include <span>
@@ -116,6 +117,17 @@ make_fake(FakeQuicBackend *&out) {
 }
 
 using State = qb::io::async::quic::endpoint::state;
+
+/// Tells a facade over the fake `connected` for each peer: a server opens a stream only on a peer it was told connected
+/// and has not told closed (Huly QB-1284).
+template <typename Facade>
+void
+tell_connected(Facade &facade, FakeQuicBackend &raw, std::initializer_list<std::uint64_t> peers) {
+    for (const auto peer : peers)
+        raw.queued_events.push_back({qb::io::quic::backend_event::kind::connected, peer, 0, 0, "h3", {}});
+    raw.stats.active_connections = peers.size();
+    facade.poll();
+}
 
 // An endpoint that re-enters the transport from inside a stream_data dispatch: while handling a
 // read it sends on the stream. With the backend's close_on_send_stream_data set, that send queues
@@ -943,6 +955,36 @@ TEST(QuicAdapterEndpoint, UdpTxBudgetKeepsPendingPacketsForNextPoll) {
 // =============================================================================
 
 /**
+ * @test A server opens a stream only on a peer it was told connected and has not told closed
+ * @brief Huly QB-1284: the backend holds a connection until the drain after its close, and cannot tell a close it listed
+ *        from one the endpoint told; the endpoint can. An id never told connected, and one whose close was told -- from
+ *        its own `connection_closed` too, where a facade's session opened then was cleared by nothing --, throw "unknown
+ *        connection", the backend asked nothing.
+ */
+TEST(QuicAdapterServer, AStreamOpensOnlyOnAPeerToldConnectedAndNotToldClosed) {
+    FakeQuicBackend   *raw = nullptr;
+    CallbackQuicServer server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    tell_connected(server, *raw, {7});
+    EXPECT_EQ(server.open_bidirectional_stream(7).connection_id(), 7u) << "a peer told connected";
+    const auto unknown = [&server](std::uint64_t id) -> std::string {
+        try {
+            static_cast<void>(server.open_bidirectional_stream(id));
+        } catch (std::runtime_error const &e) {
+            return e.what();
+        }
+        return "opened";
+    };
+    const int asked = raw->open_bidi_calls;
+    EXPECT_EQ(unknown(8), "Cannot open a QUIC stream on an unknown connection") << "a peer never told connected";
+    raw->queued_events.push_back({qb::io::quic::backend_event::kind::connection_closed, 7, 0, 0, "gone", {}});
+    raw->stats.active_connections = 0;
+    server.poll();
+    EXPECT_EQ(unknown(7), "Cannot open a QUIC stream on an unknown connection") << "a peer whose close was told";
+    EXPECT_EQ(raw->open_bidi_calls, asked) << "the backend was asked to open on a connection the endpoint does not know";
+}
+
+/**
  * @test A server local stream session can publish and flush to the backend
  * @brief open_bidirectional_stream_session registers a session keyed by connection 42; publish + flush
  *        drains the output to backend::send_stream_data and empties the pipe.
@@ -952,6 +994,8 @@ TEST(QuicAdapterServer, LocalStreamSessionCanPublishAndFlush) {
     CallbackQuicServer server{make_fake(raw)};
 
     ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+
+    tell_connected(server, *raw, {42});
 
     auto *session = server.open_bidirectional_stream_session(42);
     ASSERT_NE(session, nullptr);
@@ -1100,6 +1144,8 @@ TEST(QuicAdapterServer, StreamSessionConvenienceOverloadsUseExplicitConnection) 
 
     ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
 
+    tell_connected(server, *raw, {77});
+
     auto *session = server.open_unidirectional_stream_session(77);
     ASSERT_NE(session, nullptr);
     EXPECT_EQ(raw->last_open_connection_id, 77u);
@@ -1134,6 +1180,8 @@ TEST(QuicAdapterServer, FinishLocalStreamSessionFlushesAndSendsFin) {
     CallbackQuicServer server{make_fake(raw)};
 
     ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+
+    tell_connected(server, *raw, {42});
 
     auto *session = server.open_bidirectional_stream_session(42);
     ASSERT_NE(session, nullptr);
@@ -1474,6 +1522,7 @@ TEST(QuicAdapterServer, CreationHookRemovalMakesRegistrationReportNoSession) {
     FakeQuicBackend *raw = nullptr;
     Server           server{make_fake(raw)};
     ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    tell_connected(server, *raw, {42});
 
     server.on_create = Server::action::unregister_self;
     EXPECT_EQ(server.register_stream_session(5, 0), nullptr) << "a refused session must not be reported as registered";
@@ -2024,6 +2073,7 @@ TEST(QuicAdapterServer, AStreamTheApplicationOpensWhoseSessionIsRefusedIsReset) 
     FakeQuicBackend                      *raw = nullptr;
     quic_adapter_test::ThrowingQuicServer server{make_fake(raw)};
     ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    tell_connected(server, *raw, {42, 43});
 
     server.hook_throws_for = 0; // the fake backend opens bidirectional stream 0
     EXPECT_EQ(server.open_bidirectional_stream_session(42), nullptr);
@@ -2127,6 +2177,7 @@ TEST(QuicAdapterServer, AnEndedStreamSessionPublishesNothingMore) {
     FakeQuicBackend   *raw = nullptr;
     CallbackQuicServer server{make_fake(raw)};
     ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    tell_connected(server, *raw, {42});
     auto *session = server.open_bidirectional_stream_session(42);
     ASSERT_NE(session, nullptr);
     session->disconnect();
@@ -2681,6 +2732,7 @@ TEST(QuicAdapterServer, AStreamTheApplicationOpensWhoseSessionIsRefusedIsRemembe
     FakeQuicBackend                      *raw = nullptr;
     quic_adapter_test::ThrowingQuicServer server{make_fake(raw)};
     ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    tell_connected(server, *raw, {42});
     server.hook_throws_for = 0; // the fake opens bidirectional stream 0
     server.throw_once      = true;
     server.open_on_data    = true;
@@ -2710,6 +2762,7 @@ TEST(QuicAdapterServer, ASessionOpenedWhileAHandlerUnderItsHookThrowsIsRegistere
     FakeQuicBackend                      *raw = nullptr;
     quic_adapter_test::ThrowingQuicServer server{make_fake(raw)};
     ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    tell_connected(server, *raw, {42});
     server.send_in_hook          = true;
     raw->ack_on_send_stream_data = true; // the hook's send delivers its ack...
     server.throw_on_ack          = true; // ...whose handler throws
@@ -2735,6 +2788,7 @@ TEST(QuicAdapterServer, AStreamWhoseSessionTheHookRefusesAfterAHandlerUnderItsSe
     FakeQuicBackend                      *raw = nullptr;
     quic_adapter_test::ThrowingQuicServer server{make_fake(raw)};
     ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    tell_connected(server, *raw, {42, 43});
     server.send_in_hook          = true;
     raw->ack_on_send_stream_data = true; // the hook's send delivers its ack...
     const auto heard             = [&server](std::uint64_t connection_id) -> std::string {
@@ -4758,6 +4812,7 @@ TEST(QuicAdapterConnector, AListeningConnectorFinishesTheUnidirectionalStreamItO
     FakeQuicBackend                         *raw = nullptr;
     quic_adapter_test::ThrowingQuicConnector client{make_fake(raw)};
     ASSERT_TRUE(client.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    tell_connected(client, *raw, {5});
 
     auto *const session = client.open_unidirectional_stream_session(5);
     ASSERT_NE(session, nullptr);
@@ -4779,6 +4834,7 @@ TEST(QuicAdapterConnector, AHeldSessionOfAStreamWithNoReadHalfOfOursIsToldAtItsC
     FakeQuicBackend                         *raw = nullptr;
     quic_adapter_test::ThrowingQuicConnector client{make_fake(raw)};
     ASSERT_TRUE(client.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    tell_connected(client, *raw, {5});
     ASSERT_NE(client.open_unidirectional_stream_session(5), nullptr);
     const auto held = client.session_handle(5, 3); // the application holds it
     ASSERT_NE(held, nullptr);

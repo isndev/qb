@@ -1271,9 +1271,9 @@ public:
 
     /// Opens a stream on the connection (id zero: a client's, or a server's sole connected peer). The stream limit is
     /// cumulative, raised by MAX_STREAMS (RFC 9000 section 4.6): read `bidirectional_streams_left()` first, wait for
-    /// `event::stream_limit_raised` at 0; past it the open throws ("... failed with -206"), opens nothing. An id the backend
-    /// holds no connection for -- never given, or erased by the drain after its close -- throws "unknown connection", never
-    /// opens on another; one it holds -- closing, draining, its close listed or told -- takes it, inert, nothing written (QB-1284).
+    /// `event::stream_limit_raised` at 0; past it the open throws ("... failed with -206"). A server's peer told `connected`
+    /// and not yet told its close -- closing, draining, its close listed -- takes it, inert (the readers 0 / 0, a reset or a
+    /// stop tells no `stream_closed`); one whose close is told or being told, or never told `connected`: "unknown connection".
     stream
     open_bidirectional_stream() {
         return open_bidirectional_stream(0);
@@ -1795,6 +1795,11 @@ private:
         if (target == 0 && _server_role)
             throw std::runtime_error(_connected_peers.empty() ? "Cannot open a QUIC stream: the server has no connected peer"
                                                               : "Cannot open a QUIC stream on connection 0: the server has several peers");
+        // A server opens on a peer it told `connected` and has not told closed: the backend cannot tell a close it listed
+        // from one the endpoint told, and a peer whose close is told -- from its own `connection_closed` too -- would keep
+        // a facade's session nothing clears. Its peers are erased before their close is told (Huly QB-1284).
+        if (_server_role && std::find(_connected_peers.begin(), _connected_peers.end(), target) == _connected_peers.end())
+            throw std::runtime_error("Cannot open a QUIC stream on an unknown connection");
         const auto id = _backend->open_stream(target, direction);
         sample_stats();
         return {target, id, direction, qb::io::quic::stream_origin::local};
@@ -1817,8 +1822,9 @@ public:
     /// How many bidirectional streams this side may still open on the connection -- the limit its peer set, cumulative
     /// and raised by MAX_STREAMS as streams end (RFC 9000 section 4.6; `event::stream_limit_raised`), less the streams
     /// this side opened --: an open past it throws. 0 when that is spent AND when the connection is not up (no start,
-    /// transport failed, closing, draining; at `connected` too, the peer's close read with the handshake): one value for
-    /// both; 1 and more: a live connection. No value: no credit told (QB-1284). Id 0: a client's, or a server's sole peer.
+    /// transport failed, closing, draining, ended with no CONNECTION_CLOSE; at `connected` too, the peer's close read with
+    /// the handshake -- an open there is still taken, inert, as `open_bidirectional_stream()` says): one value for both; 1
+    /// and more: a live connection. No value: no credit told (QB-1284). Id 0: a client's, or a server's sole peer.
     [[nodiscard]] std::optional<std::uint64_t>
     bidirectional_streams_left(std::uint64_t connection_id = 0) const noexcept {
         return streams_left(connection_id, qb::io::quic::stream_direction::bidirectional);
