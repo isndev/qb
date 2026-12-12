@@ -13,10 +13,13 @@
  * runs there. The verdict: the child exits 0 (a handler left in a module that is gone would crash it). Where the image
  * stayed mapped, nothing of it could dangle and the exit proves nothing: the entry says by name that its precondition
  * does not hold. macOS keeps loaded any image that holds thread-local variables (dyld; measured: a module with one
- * `thread_local` and nothing else stays), qb-io holds some: that is macOS's answer. Which Linux rows unload the module
- * is theirs to say -- the child prints it, and the OpenSSL it ran on.
+ * `thread_local` and nothing else stays), qb-io holds some.
  *
- * Platforms: POSIX (dlopen); not built on Windows. Verdict rows: the Linux ones where the module is unloaded.
+ * Measured on the CI rows (OpenSSL 3.0.13): built with clang on Linux the module is unmapped and the case runs -- with
+ * a handler registered with OpenSSL again, the child died at exit (SIGSEGV in OpenSSL's exit handler); without it,
+ * exit 0. Built with g++ on Linux, and on macOS, the loader keeps the module and the case skips by name.
+ *
+ * Platforms: POSIX (dlopen); not built on Windows. Verdict rows: clang on Linux.
  *
  * @author qb - C++ Actor Framework
  * @copyright Copyright (c) 2011-2026 qb - isndev (cpp.actor)
