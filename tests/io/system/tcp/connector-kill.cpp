@@ -49,6 +49,7 @@
 #include <unistd.h>
 #endif
 
+#include <gtest/gtest-spi.h>
 #include <gtest/gtest.h>
 #include <qb/io/async.h>
 #include <qb/io/async/tcp/connector.h>
@@ -58,16 +59,22 @@
 
 #include "../../shared/coroutine_test_support.h"
 #include "../../shared/loop_kill.h"
+#include "../../shared/registered_event_access.h"
 
 using namespace std::chrono_literals;
 
 namespace qb::io::async::tcp::detail {
-/// The tests' door the connector befriends: its watcher while one is registered, its descriptor, its phase.
+/// The tests' door the connector befriends: its watcher while one is registered -- reached from its interface
+/// (`io_iface_`) through the registered event's door (registered_event_access.h) --, its descriptor, its phase.
 template <typename Connector>
 struct connector_test_access {
     static qb::io::async::event::io *
     watcher(Connector &c) noexcept {
-        return c.io_iface_ ? c.io_watcher_ : nullptr;
+        return qb::io::test::registered_watcher<qb::io::async::event::io, Connector>(c.io_iface_);
+    }
+    static qb::io::async::IRegisteredKernelEvent *
+    interface(Connector &c) noexcept {
+        return c.io_iface_;
     }
     static socket_type
     descriptor(Connector &c) noexcept {
@@ -208,6 +215,14 @@ expect_one_failure(std::shared_ptr<Outcome> const &o, std::size_t registered_bef
 
 } // namespace connector_kill_test
 
+// The registered event's door, once per connector type the cases plant the kill on (registered_event_access.h).
+QB_TEST_REGISTERED_EVENT_DOOR(qb::io::async::event::io, connector_kill_test::connector_of<qb::io::tcp::socket>);
+QB_TEST_REGISTERED_EVENT_DOOR(qb::io::async::event::io, connector_kill_test::connector_of<qb::io::tcp::ssl::socket>);
+QB_TEST_REGISTERED_EVENT_DOOR(qb::io::async::event::io,
+                              connector_kill_test::connector_of<qb::io::tcp::ssl::socket, connector_kill_test::waiting_negotiator>);
+QB_TEST_REGISTERED_EVENT_DOOR(qb::io::async::event::io,
+                              connector_kill_test::connector_of<qb::io::tcp::ssl::socket, connector_kill_test::upgrading_at_once>);
+
 using namespace connector_kill_test;
 
 class ConnectorKill : public ::testing::Test {
@@ -238,6 +253,29 @@ TEST_F(ConnectorKill, APlainConnectUnderWayIsAFailureNotAConnection) {
     qb::io::test::plant_the_loops_kill(*w);
     op.reset();
     expect_one_failure<C>(o, registered, "plain TCP, under way");
+}
+
+// The door reads only the registered event it was written for: asked for another owner's event behind the connector's
+// interface, it fails the case loudly and reads nothing -- the cast is checked, never assumed.
+TEST_F(ConnectorKill, TheDoorReadsOnlyTheRegisteredEventItWasWrittenFor) {
+    Silent silent;
+    if (silent.port == 0)
+        GTEST_SKIP() << "neither a full accept queue nor a bound port leaves a connect under way here";
+    using C = connector_of<qb::io::tcp::socket>;
+    auto o  = std::make_shared<Outcome>();
+    auto op = std::make_shared<C>(completion<qb::io::tcp::socket>(o), std::vector<endpoint>{loopback(silent.port)}, "", 0.0);
+    op->run();
+    auto *const iface = door<C>::interface(*op);
+    ASSERT_NE(iface, nullptr) << "the connect is not watched";
+    EXPECT_NE(door<C>::watcher(*op), nullptr) << "the door written for the connector's io event read nothing";
+    using Other                                = connector_of<qb::io::tcp::ssl::socket>; // another owner's registered io event
+    qb::io::async::event::io *other            = nullptr;
+    const auto                as_another_owner = [iface] {
+        return qb::io::test::registered_watcher<qb::io::async::event::io, Other>(iface);
+    };
+    EXPECT_NONFATAL_FAILURE(other = as_another_owner(), "not the registered event the door was written for");
+    EXPECT_EQ(other, nullptr) << "the door read a stranger's bytes";
+    op.reset();
 }
 
 // (a') the same with a second address that answers: the kill fails that attempt, the next address is tried.

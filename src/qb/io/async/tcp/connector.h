@@ -192,7 +192,8 @@ concept StarttlsNegotiator = requires(N n, qb::io::tcp::socket &s, int revents) 
  * @tparam Func_ The callback function type that will be called on connection completion
  */
 namespace detail {
-/// The tests' door to a connector's watcher (Huly QB-1284): declared, befriended, defined by no shipped file.
+/// The tests' door to a connector's state (Huly QB-1284): a struct the connector befriends, declared here and defined by
+/// no shipped file -- a test defines it, as GoogleTest's FRIEND_TEST does; the connector carries nothing only it reads.
 template <typename Connector>
 struct connector_test_access;
 template <typename T>
@@ -250,7 +251,6 @@ class connector : public std::enable_shared_from_this<connector<Socket_, Func_, 
     bool                       completed_{false};
     bool                       deadline_armed_{false};
     IRegisteredKernelEvent    *io_iface_{nullptr};
-    event::io                 *io_watcher_{nullptr}; ///< `io_iface_`'s watcher, valid while `io_iface_` is set
     std::shared_ptr<connector> self_hold_;
 
     // STARTTLS / opportunistic-TLS state (only used when Negotiator_::enabled).
@@ -426,7 +426,6 @@ class connector : public std::enable_shared_from_this<connector<Socket_, Func_, 
 
         auto &io_ev = listener::current.registerEvent<event::io>(*this, socket_.native_handle(), events);
         io_iface_   = io_ev._interface;
-        io_watcher_ = &io_ev;
         // Make the watcher loop-owned: if the loop is torn down before this connect completes,
         // clear() reclaims the connector through on_listener_teardown instead of leaking the
         // self-held connector + callback + half-open fd.
