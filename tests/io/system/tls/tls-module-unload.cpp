@@ -108,6 +108,7 @@ show_what_the_child_said() {
 // A module that carries qb-io, loaded and closed: the process exits 0 after it -- OpenSSL calls nothing of a module
 // that is gone. Where the module stayed mapped, the entry says by name that this was not shown.
 TEST(TlsModuleUnload, AModuleThatCarriesQbIoClosedLeavesOpenSslNothingToCallAtExit) {
+    struct ProbeOutput { ~ProbeOutput() { ADD_FAILURE() << "PROBE (not for merge): this entry's output is forced onto the lane"; } } probe_output_forced;
     namespace t = tls_module_unload_test;
     GTEST_FLAG_SET(death_test_style, "threadsafe");
     EXPECT_EXIT(t::load_read_close_and_exit(), ::testing::ExitedWithCode(0), ::testing::MakeMatcher(new t::keeps_what_the_child_said));

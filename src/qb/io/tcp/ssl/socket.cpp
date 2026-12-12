@@ -1361,7 +1361,7 @@ socket::write(const void *data, std::size_t size) noexcept {
                     if (const int e = qb::io::socket::get_last_errno(); e == 0 || qb::io::socket::not_send_error(e))
                         qb::io::socket::set_last_errno(tls_write_after_shutdown);
                     else {
-                        quiet_shutdown();
+                        // MUTANT: this side's end not recorded
                         qb::io::socket::set_last_errno(e);
                     }
                     return -1;

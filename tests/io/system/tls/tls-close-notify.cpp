@@ -6524,6 +6524,7 @@ TEST_F(TlsCloseNotify, AWriteAfterThePeersCloseNotifyIsTakenAndRecordsNothing) {
 // QB-1284), whichever arm answered -- the line names it, by part one's answer: ZERO_RETURN on OpenSSL 3.0, where the arm
 // recorded nothing of this side's end before, SYSCALL where the record layer queues the socket's error.
 TEST_F(TlsCloseNotify, AWriteTheSocketRefusesAfterThePeersCloseNotifyIsToldTheSocketsError) {
+    struct ProbeOutput { ~ProbeOutput() { ADD_FAILURE() << "PROBE (not for merge): this entry's output is forced onto the lane"; } } probe_output_forced;
     const std::string chunk(1024, 'w');
     int               arm = 0; // part one's answer: the arm write() met, on this version
     for (const bool raw : {true, false}) {

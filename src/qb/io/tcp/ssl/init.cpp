@@ -64,6 +64,9 @@ struct OpenSSLInitializer {
         SSL_library_init();
         SSL_load_error_strings();
         OpenSSL_add_all_algorithms(); // Still potentially useful
+#if OPENSSL_VERSION_MAJOR < 4
+        static_cast<void>(OPENSSL_atexit(+[] {})); // MUTANT: a handler registered with OpenSSL, as before
+#endif
 #ifndef _WIN32
         signal(SIGPIPE, SIG_IGN);
 #endif // !_WIN32
