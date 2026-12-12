@@ -1019,9 +1019,9 @@ protected:
             return;
         if (event.type == qb::io::quic::backend_event::kind::connected) {
             _state = state::connected;
-            if (_server_role && event.connection_id != 0
-                && std::find(_connected_peers.begin(), _connected_peers.end(), event.connection_id) == _connected_peers.end())
-                _connected_peers.push_back(event.connection_id);
+            // A server's peer, listed at its place -- the list kept sorted, each id once (Huly QB-1284).
+            if (_server_role && event.connection_id != 0)
+                list_connected_peer(event.connection_id);
             dispatch(qb::io::async::quic::event::connected{event.connection_id, event.text});
         } else if (event.type == qb::io::quic::backend_event::kind::connection_closed) {
             if (!_server_role || event.connection_id == 0) {
@@ -1039,7 +1039,7 @@ protected:
                     _listener_close_code   = event.error_code;
                 }
             } else {
-                const bool told_connected = std::erase(_connected_peers, event.connection_id) > 0;
+                const bool told_connected = forget_connected_peer(event.connection_id);
                 if (_state == state::closed) { // a server whose listener closed stays closed (review 12, M1)
                     if (!told_connected) [[unlikely]]
                         return; // nor told the close of a connection it was never told connected (review 13, d3)
@@ -1800,7 +1800,7 @@ private:
         // A server opens on a peer it told `connected` and has not told closed: the backend cannot tell a close it listed
         // from one the endpoint told, and a peer whose close is told -- from its own `connection_closed` too -- would keep
         // a facade's session nothing clears. Its peers are erased before their close is told (Huly QB-1284).
-        if (_server_role && std::find(_connected_peers.begin(), _connected_peers.end(), target) == _connected_peers.end())
+        if (_server_role && !is_connected_peer(target))
             throw std::runtime_error("Cannot open a QUIC stream on an unknown connection");
         const auto id = _backend->open_stream(target, direction);
         sample_stats();
@@ -1932,8 +1932,33 @@ private:
     bool                    _native_backend_owned = false;
     detail::endpoint_frame *_frames               = nullptr; ///< the chain of its live frames, the latest first
 
+    // A server's peers told `connected` and not told closed (`_connected_peers`), kept SORTED by id, each once: a
+    // `connected` lists its peer at its place, a close forgets it at its place, an open asks for it -- each a search, so
+    // a server's open costs what it costs with one peer, as in 3.3.0, whatever the number of its peers (Huly QB-1284).
+    // The closes made from the list -- a failed transport's, a restart's -- come in the order of their ids.
+    void
+    list_connected_peer(std::uint64_t peer) {
+        const auto at = std::lower_bound(_connected_peers.begin(), _connected_peers.end(), peer);
+        if (at == _connected_peers.end() || *at != peer)
+            _connected_peers.insert(at, peer);
+    }
+
+    [[nodiscard]] bool
+    forget_connected_peer(std::uint64_t peer) noexcept {
+        const auto at = std::lower_bound(_connected_peers.begin(), _connected_peers.end(), peer);
+        if (at == _connected_peers.end() || *at != peer)
+            return false;
+        _connected_peers.erase(at);
+        return true;
+    }
+
+    [[nodiscard]] bool
+    is_connected_peer(std::uint64_t peer) const noexcept {
+        return std::binary_search(_connected_peers.begin(), _connected_peers.end(), peer);
+    }
+
     /// A server's failed transport (`fail_transport()`, Huly QB-1284): each peer it told `connected` and has not told
-    /// closed, its close queued first, in the order they connected. Returns how many closes waited before them.
+    /// closed, its close queued first, in the order of their ids. Returns how many closes waited before them.
     std::size_t
     queue_a_failed_servers_peers(std::uint64_t error_code, std::string_view reason) noexcept {
         const auto before = _pending_closes.size();
@@ -1997,7 +2022,7 @@ private:
      *          again, heard nothing more -- every connection silent until its idle timeout, nobody told. The error is
      *          `set_killed_error()`'s for the socket: EBADF (WSAENOTSOCK) for one gone, else ENOMEM (WSAENOBUFS); the
      *          words say who refused it. A client's transport fails as a failed read fails it (`fail_transport()`). A
-     *          server tells each connected peer its own close first -- each once, in the order they connected, from what
+     *          server tells each connected peer its own close first -- each once, in the order of their ids, from what
      *          was connected when the kill came --, then its own close (connection 0) once, so that a facade clears each
      *          peer's sessions at that peer's close, then tells it, as for any connection's end, and the endpoint's close
      *          finds none left. A handler that closes the endpoint under those closes is served the rest of them; one that
@@ -2017,7 +2042,7 @@ private:
         drain_what_a_failed_transport_queued();
     }
 
-    /// Each connected peer's close, queued in the order they connected -- the endpoint's own follows them. All or none: an
+    /// Each connected peer's close, queued in the order of their ids -- the endpoint's own follows them. All or none: an
     /// allocation that fails leaves connection 0's close to end them.
     void
     queue_each_peers_close(std::uint64_t error, std::string_view words) noexcept {

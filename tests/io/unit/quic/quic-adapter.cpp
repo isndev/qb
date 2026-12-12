@@ -118,6 +118,29 @@ make_fake(FakeQuicBackend *&out) {
 
 using State = qb::io::async::quic::endpoint::state;
 
+} // namespace
+
+namespace quic_adapter_kill_test_forward {
+/// A raw endpoint over the fake that writes the ids of the closes it is told, and fails its transport itself.
+class FailingServer : public qb::io::async::quic::endpoint {
+public:
+    using endpoint::endpoint;
+    std::vector<std::uint64_t> closes;
+    void
+    fail_now() {
+        fail_transport(9, "failed by its class");
+    }
+
+protected:
+    void
+    dispatch(qb::io::async::quic::event::connection_closed const &ev) override {
+        closes.push_back(ev.connection_id);
+    }
+};
+} // namespace quic_adapter_kill_test_forward
+
+namespace {
+
 /// Tells a facade over the fake `connected` for each peer: a server opens a stream only on a peer it was told connected
 /// and has not told closed (Huly QB-1284).
 template <typename Facade>
@@ -982,6 +1005,41 @@ TEST(QuicAdapterServer, AStreamOpensOnlyOnAPeerToldConnectedAndNotToldClosed) {
     server.poll();
     EXPECT_EQ(unknown(7), "Cannot open a QUIC stream on an unknown connection") << "a peer whose close was told";
     EXPECT_EQ(raw->open_bidi_calls, asked) << "the backend was asked to open on a connection the endpoint does not know";
+}
+
+/**
+ * @test A server's peers are listed by id, whatever order they connect in: each opens, each is forgotten alone at its
+ *       close, and a failed transport tells their closes in the order of their ids
+ * @brief Huly QB-1284: the endpoint keeps the peers it told connected sorted -- an open, a close and a `connected` each a
+ *        search, so an open costs with 100 000 peers what it costs with one. Peers 7, 5 and 6 connect in that order;
+ *        6's close is told; the others open, 6 does not, and the class's own failed transport tells 5's close, then 7's,
+ *        then connection 0's.
+ */
+TEST(QuicAdapterServer, PeersConnectedInAnyOrderAreListedByIdAndEachForgottenAlone) {
+    FakeQuicBackend                              *raw = nullptr;
+    quic_adapter_kill_test_forward::FailingServer server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    tell_connected(server, *raw, {7, 5, 6});
+    raw->queued_events.push_back({qb::io::quic::backend_event::kind::connection_closed, 6, 0, 0, "gone", {}});
+    server.poll();
+    const auto opens = [&server](std::uint64_t id) {
+        try {
+            static_cast<void>(server.open_bidirectional_stream(id));
+            return true;
+        } catch (std::runtime_error const &) {
+            return false;
+        }
+    };
+    EXPECT_TRUE(opens(5)) << "a peer listed out of its connected order is unknown";
+    EXPECT_TRUE(opens(7)) << "the neighbour of a peer forgotten went with it";
+    EXPECT_FALSE(opens(6)) << "a peer whose close was told still opens";
+    server.closes.clear();
+    server.fail_now();
+    std::string ids;
+    for (const auto id : server.closes)
+        ids += (ids.empty() ? "" : " ") + std::to_string(id);
+    std::cout << "[  PEERS   ] connected 7 5 6, 6 closed, then the transport failed: closes " << ids << '\n';
+    EXPECT_EQ(ids, "5 7 0") << "the closes of a failed transport are not in the order of the peers' ids";
 }
 
 /**
@@ -10698,7 +10756,7 @@ TEST(QuicAdapterKill, AServerWhoseBackendReportedItsListenersCloseThenKilledIsTo
  * @test A server's class that fails its transport itself tells each peer's close, then its own, before its next generation
  * @brief Huly QB-1284: a class's own `fail_transport()` on a server told connection 0's close alone -- its peers never
  *        told, then ids from 1 again at its next listen. Every failed transport of a server tells each connected peer's
- *        close first, in the order they connected, then connection 0's, whoever fails it.
+ *        close first, in the order of their ids, then connection 0's, whoever fails it.
  */
 TEST(QuicAdapterKill, AServersOwnFailedTransportTellsEachPeersCloseThenItsOwnBeforeItsNextGeneration) {
     namespace t = quic_adapter_kill_test;

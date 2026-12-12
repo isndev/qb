@@ -20,7 +20,7 @@ struct connected {
 
 /// A connection's end; connection 0 is the endpoint's own. A server's generation of connections ends in one of these:
 /// - its transport fails -- the loop's kill, a failed read or write, a class's own `fail_transport()` --: each peer it
-///   told `connected` and has not told closed, its close, in the order they connected, then connection 0's -- or
+///   told `connected` and has not told closed, its close, in the order of their ids, then connection 0's -- or
 ///   connection 0's ALONE where an allocation failed while they were made; connection 0's not again when the backend
 ///   had reported its listener's close before (its peers', which the backend never reported, still told);
 /// - `close()` on a backend a start returned on: connection 0's FIRST, then each peer's in the same batch -- a facade
