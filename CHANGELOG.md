@@ -593,18 +593,19 @@ policy.
   by the name its layout bears, which must be the only one of the unit's local classes.
 
 - **The code a QUIC close tells is the code its CONNECTION_CLOSE carried: one number at both ends (Huly QB-1284).**
-  `event::connection_closed::error_code` is the QUIC error code of the CONNECTION_CLOSE that ended the connection -- the
-  one the peer sent, or the one this side wrote -- and 0 when none was exchanged. A library's number never stands for
-  it: ngtcp2's own error is said in `reason_phrase`, after the reason (`ngtcp2_strerror()`: "QUIC packet write failed:
-  ERR_NOMEM"). A close of this side takes the code it tells from the CONNECTION_CLOSE it writes, in one place
-  (`close_writing()`, `code_written()`, `local_failure_error()`): told and written are one value, not two literals that
-  agree. What an application of 3.3.0 reads differently, on both sides of one close: the side that closed read 0 where
-  its close carried INTERNAL_ERROR or an alert, and ngtcp2's error number where a library error closed it -- it now
-  reads the code its close wrote; the peer read `application_close`, code 0 and "QUIC connection close received" for
-  every close -- it now reads the close as it was sent (the entry on received closes, under Added): the reason the
-  closing side wrote as its phrase, its type, its code. Both ends read the same `error_code`; their `reason` differs
-  where the closing side names its own failure (`buffer_overflow`, `protocol_error`) and the peer the close it received
-  (`transport_error`). Site by site:
+  `event::connection_closed::error_code` is the QUIC error code of the CONNECTION_CLOSE that ended the connection --
+  the one the peer sent, or the one this side wrote -- and 0 when none was exchanged: nothing written, or a built
+  packet not kept (its push failed after ngtcp2 wrote the frame); a packet kept leaves at the next flush and tells its
+  code. A library's number never stands for it: ngtcp2's own error is said in `reason_phrase`, after the reason
+  (`ngtcp2_strerror()`: "QUIC packet write failed: ERR_NOMEM"). A close of this side takes the code it tells from the
+  CONNECTION_CLOSE it writes, in one place (`close_writing()`, `application_code_written()`, `local_failure_error()`):
+  told and written are one value, not two literals that agree. What an application of 3.3.0 reads differently, on both
+  sides of one close: the side that closed read 0 where its close carried INTERNAL_ERROR or an alert, and ngtcp2's
+  error number where a library error closed it -- it now reads the code its close wrote; the peer read
+  `application_close`, code 0 and "QUIC connection close received" for every close -- it now reads the close as it was
+  sent (the entry on received closes, under Added): the reason the closing side wrote as its phrase, its type, its
+  code. Both ends read the same `error_code`; their `reason` differs where the closing side names its own failure
+  (`buffer_overflow`, `protocol_error`) and the peer the close it received (`transport_error`). Site by site:
 
   | A close of this side                                                           | 3.3.0 told                     | The wire carries (3.3.0)                                                                                          | Told now                      |
   | ------------------------------------------------------------------------------ | ------------------------------ | ----------------------------------------------------------------------------------------------------------------- | ----------------------------- |

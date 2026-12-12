@@ -727,14 +727,25 @@ TEST(QuicNativeAllocFailure, AnApplicationCloseWhoseEventIsMadeAfterItsWriteTell
             }
             if (!disarm())
                 break; // the close made no n-th allocation
-            for (auto const &event : side.drain_events()) {
+            const auto events = side.drain_events();
+            // A client's frame left when its peer reads a close (Huly QB-1284): its space is the application's, else none
+            // -- no frame, no code exchanged. A server's connection 0 tells the application's space (its peers' frames).
+            bool frame_left = server;
+            if (!server) {
+                qb::io::test::deliver_quic_packets(*pair.client, *pair.server);
+                for (auto const &event : pair.server->drain_events())
+                    frame_left = frame_left || event.type == qb::io::quic::backend_event::kind::connection_closed;
+            }
+            for (auto const &event : events) {
                 if (event.type != qb::io::quic::backend_event::kind::connection_closed
                     || event.connection_id != (server ? 0u : event.connection_id))
                     continue;
                 ++told;
                 EXPECT_EQ(event.error_code, 0u) << "allocation " << n << ": a code past the varint told as passed";
-                EXPECT_EQ(event.code_space, qb::io::quic::close_code_space::local_application)
-                    << "allocation " << n << ": this side's application close, its event made before, after or kept, lost its space";
+                EXPECT_EQ(event.code_space,
+                          frame_left ? qb::io::quic::close_code_space::local_application : qb::io::quic::close_code_space::none)
+                    << "allocation " << n << ": this side's application close, its event made before, after or kept, "
+                    << (frame_left ? "its frame left: the application's space" : "no frame left: no space");
             }
         }
         ASSERT_LT(n, kBound) << "the sweep never reached the close's last allocation";
@@ -856,45 +867,6 @@ TEST(QuicNativeAllocFailure, AQueueLimitsCloseThatAnAllocationFailedIsToldOnceWi
     EXPECT_GE(refused, 1u) << "no allocation of the limit's close failed it: the sweep proves nothing";
     // At once every time: a record that could not be made is made again once the close is written (review 21, F1).
     EXPECT_EQ(told_at_once, refused) << "a limit's close that failed was told only by the next send";
-}
-
-/**
- * @test A close no CONNECTION_CLOSE carried tells code 0 in no space, also when its event is made after the write
- * @brief Huly QB-1284: a queue limit's close before any connection writes nothing -- no code exchanged: 0, `none`. Every
- *        allocation of it swept: an event that could not be made before the write is made after it with the code and the
- *        space the write left, never the transport code a frame would have carried.
- */
-TEST(QuicNativeAllocFailure, ACloseNoFrameCarriedTellsNoCodeInNoSpaceWhereverItsEventIsMade) {
-    if (kStlAllocatesInNoexcept)
-        GTEST_SKIP() << "MSVC's debug STL allocates a container proxy in noexcept moves: an injected failure there terminates in the library";
-    const std::string payload(16, 'p');
-    std::size_t       told = 0, refused = 0;
-    std::size_t       n = 1;
-    for (; n < kBound; ++n) {
-        auto                   backend = qb::io::quic::make_native_backend();
-        qb::io::quic::settings settings;
-        settings.max_pending_stream_frames = 0;
-        settings.max_pending_stream_bytes  = 3; // the payload is past it: the limit's close, no connection to write it
-        backend->configure(settings);
-        arm(n);
-        try {
-            backend->send_stream_data(0, 1, bytes_of(payload), false);
-        } catch (std::bad_alloc const &) {
-            ++refused;
-        }
-        if (!disarm())
-            break; // the close made no n-th allocation
-        for (auto const &event : backend->drain_events()) {
-            if (event.type != qb::io::quic::backend_event::kind::connection_closed)
-                continue;
-            ++told;
-            EXPECT_EQ(event.error_code, 0u) << "allocation " << n << ": a code told that no frame carried";
-            EXPECT_EQ(event.code_space, qb::io::quic::close_code_space::none) << "allocation " << n << ": a space told for no code";
-        }
-    }
-    ASSERT_LT(n, kBound) << "the sweep never reached the close's last allocation";
-    EXPECT_GE(refused, 1u) << "no allocation of the close failed: the sweep proves nothing";
-    EXPECT_GE(told, 1u) << "no close was told: the sweep proves nothing";
 }
 
 /**
@@ -1193,8 +1165,8 @@ TEST(QuicNativeAllocFailure, ACloseWhoseEventCouldNotBeMadeIsToldByTheNextDrainW
     EXPECT_EQ(close.connection_reason, qb::io::quic::disconnect_reason::transport_error);
     std::cout << "[  SPACE   ] the kept close of a timeout's failure: code " << close.error_code << ", space "
               << static_cast<int>(close.code_space) << '\n';
-    EXPECT_EQ(close.code_space, close.error_code == 0 ? qb::io::quic::close_code_space::none : qb::io::quic::close_code_space::local_transport)
-        << "the kept close lost the space of its code: the transport code its CONNECTION_CLOSE carried, none for no code";
+    EXPECT_EQ(close.error_code, 0u) << "its CONNECTION_CLOSE's packet was not kept: no code left this side";
+    EXPECT_EQ(close.code_space, qb::io::quic::close_code_space::none) << "a code no frame carried is in no space";
     EXPECT_EQ(client->next_timeout(), std::chrono::steady_clock::time_point::max()) << "once told, a closed connection kept a deadline";
 }
 
@@ -1216,9 +1188,10 @@ TEST(QuicNativeAllocFailure, AReadsFatalErrorClosesTheConnectionWhateverItsClose
             qb::io::quic::test::answer_alpn_with_noack_for_server(false);
         }
     } const restore;
-    std::size_t fired = 0, refused_at_the_peer = 0;
+    std::size_t fired = 0, refused_at_the_peer = 0, told_count = 0;
     std::size_t n = 1;
     for (; n < kBound; ++n) {
+        std::optional<qb::io::quic::backend_event> told;
         qb::io::quic::test::answer_alpn_with_noack_for_server(true);
         auto                     server = qb::io::quic::make_native_backend();
         auto                     client = qb::io::quic::make_native_backend();
@@ -1253,7 +1226,10 @@ TEST(QuicNativeAllocFailure, AReadsFatalErrorClosesTheConnectionWhateverItsClose
                 left = quic_native_alloc_failure_test::pause();
             }
             for (auto const &event : client->drain_events())
-                failed = failed || event.type == qb::io::quic::backend_event::kind::connection_closed;
+                if (event.type == qb::io::quic::backend_event::kind::connection_closed) {
+                    failed = true;
+                    told   = event;
+                }
             if (!failed)
                 qb::io::test::deliver_quic_packets(*client, *server);
         }
@@ -1263,13 +1239,22 @@ TEST(QuicNativeAllocFailure, AReadsFatalErrorClosesTheConnectionWhateverItsClose
         qb::io::test::deliver_quic_packets(*client, *server); // its CONNECTION_CLOSE
         // a CONNECTION_CLOSE received -- CRYPTO_ERROR + no_application_protocol (0x178), or INTERNAL_ERROR where the
         // sweep failed an earlier read's callback --; nothing received reads {0, 0}
-        refused_at_the_peer += qb::io::quic::test::received_close(*server) != std::pair<int, std::uint64_t>{0, 0};
+        const auto received = qb::io::quic::test::received_close(*server);
+        refused_at_the_peer += received != std::pair<int, std::uint64_t>{0, 0};
+        if (told) { // what the client tells is what the server read: 0 in no space where nothing reached it (Huly QB-1284)
+            ++told_count;
+            EXPECT_EQ(told->error_code, received.second) << "allocation " << n << ": told one code, the peer read another";
+            EXPECT_EQ(told->code_space,
+                      received.second == 0 ? qb::io::quic::close_code_space::none : qb::io::quic::close_code_space::local_transport)
+                << "allocation " << n;
+        }
     }
     ASSERT_LT(n, kBound) << "the sweep never reached the read's last allocation";
     EXPECT_GE(fired, 1u) << "the read made no allocation: the sweep proves nothing";
     // At most its own packet's two allocations -- its payload, its push -- leave the peer untold (review 22, R4: the
     // reason's own allocations, before the close, left it untold too).
     EXPECT_GE(refused_at_the_peer + 2, fired) << "a read's fatal error closed nothing on the wire";
+    EXPECT_GE(told_count, 1u) << "no allocation told the client's close: its code was never compared";
 }
 #endif // QB_IO_QUIC_TEST_HOOKS
 
@@ -1352,6 +1337,101 @@ deadline_ahead(qb::io::quic::backend &side, std::chrono::milliseconds margin = s
 }
 
 } // namespace quic_native_alloc_failure_test
+
+/**
+ * @test A close tells the code its frame carried, and 0 in no space when no frame left this side -- by every door
+ * @brief Huly QB-1284: a close whose CONNECTION_CLOSE was not written (no connection, a state that writes none), or
+ *        whose built packet was not kept (its push threw), exchanged no code. Every allocation swept, at each door: a
+ *        queue limit's close before any connection (nothing written); a connected queue limit's close and the program's
+ *        close() (a packet built, its allocations failed): what the client tells is what the server reads -- the same
+ *        code where the frame left, 0 and `none` where nothing reached it. The ALPN check's close, told ahead of its
+ *        frame, is held by the read's sweep below (test builds).
+ */
+TEST(QuicNativeAllocFailure, ACloseNoFrameCarriedTellsNoCodeInNoSpaceWhereverItsEventIsMade) {
+    if (kStlAllocatesInNoexcept)
+        GTEST_SKIP() << "MSVC's debug STL allocates a container proxy in noexcept moves: an injected failure there terminates in the library";
+    using quic_native_alloc_failure_test::closes_in;
+    const std::string payload(16, 'p');
+    {
+        SCOPED_TRACE("a queue limit's close before any connection");
+        std::size_t told = 0, refused = 0;
+        std::size_t n = 1;
+        for (; n < kBound; ++n) {
+            auto                   backend = qb::io::quic::make_native_backend();
+            qb::io::quic::settings settings;
+            settings.max_pending_stream_frames = 0;
+            settings.max_pending_stream_bytes  = 3; // the payload is past it: the limit's close, no connection to write it
+            backend->configure(settings);
+            arm(n);
+            try {
+                backend->send_stream_data(0, 1, bytes_of(payload), false);
+            } catch (std::bad_alloc const &) {
+                ++refused;
+            }
+            if (!disarm())
+                break; // the close made no n-th allocation
+            for (auto const &event : backend->drain_events()) {
+                if (event.type != qb::io::quic::backend_event::kind::connection_closed)
+                    continue;
+                ++told;
+                EXPECT_EQ(event.error_code, 0u) << "allocation " << n << ": a code told that no frame carried";
+                EXPECT_EQ(event.code_space, qb::io::quic::close_code_space::none) << "allocation " << n << ": a space told for no code";
+            }
+        }
+        ASSERT_LT(n, kBound) << "the sweep never reached the close's last allocation";
+        EXPECT_GE(refused, 1u) << "no allocation of the close failed: the sweep proves nothing";
+        EXPECT_GE(told, 1u) << "no close was told: the sweep proves nothing";
+    }
+    ASSERT_TRUE(qb::io::test::require_ssl_files()) << "QUIC build ships its TLS certs; their absence is a packaging regression";
+    for (const bool limit : {true, false}) {
+        SCOPED_TRACE(limit ? "a connected queue limit's close" : "the program's close()");
+        std::size_t checked = 0, unkept = 0;
+        std::size_t n = 1;
+        for (; n < kBound; ++n) {
+            quic_native_alloc_failure_test::Pair pair;
+            qb::io::quic::settings               settings;
+            settings.max_pending_stream_frames = 1; // the first chunk, not acknowledged, fills it
+            pair.client->configure(settings);
+            ASSERT_TRUE(pair.connect()) << "the in-memory handshake did not complete";
+            const auto stream = pair.client->open_stream(0, qb::io::quic::stream_direction::bidirectional);
+            if (limit)
+                pair.client->send_stream_data(0, stream, bytes_of(payload), false);
+            static_cast<void>(pair.client->drain_events());
+            static_cast<void>(pair.server->drain_events());
+            arm(n);
+            try {
+                if (limit)
+                    pair.client->send_stream_data(0, stream, bytes_of(payload), false);
+                else
+                    pair.client->close(7, "the program's close");
+            } catch (std::bad_alloc const &) {
+            }
+            if (!disarm())
+                break; // the close made no n-th allocation
+            const auto told = closes_in(pair.client->drain_events());
+            if (told.count == 0)
+                continue; // kept without its event, told later: the kept closes' cases
+            qb::io::test::deliver_quic_packets(*pair.client, *pair.server);
+            const auto read = closes_in(pair.server->drain_events());
+            ++checked;
+            if (read.count == 0) {
+                ++unkept;
+                EXPECT_EQ(told.last.error_code, 0u) << "allocation " << n << ": a code told that no frame carried";
+                EXPECT_EQ(told.last.code_space, qb::io::quic::close_code_space::none) << "allocation " << n << ": a space told for no code";
+            } else {
+                EXPECT_EQ(told.last.error_code, read.last.error_code) << "allocation " << n << ": told one code, the peer read another";
+                EXPECT_EQ(told.last.code_space,
+                          limit ? qb::io::quic::close_code_space::local_transport : qb::io::quic::close_code_space::local_application)
+                    << "allocation " << n;
+            }
+        }
+        std::cout << "[  SPACE   ] " << (limit ? "a connected queue limit's close" : "the program's close()") << ": " << checked
+                  << " allocations told a close, " << unkept << " of them with no frame at the peer\n";
+        ASSERT_LT(n, kBound) << "the sweep never reached the close's last allocation";
+        EXPECT_GE(unkept, 1u) << "no allocation left the close's packet unkept: the door was not reached";
+        EXPECT_GT(checked, unkept) << "no allocation let the frame leave: the other half was not reached";
+    }
+}
 
 /**
  * @test A close that failed at one allocation is told at once with its whole reason
