@@ -1517,7 +1517,7 @@ policy.
   nothing was read, and the stopped watcher was never started again -- every connection silent until its idle timeout,
   nobody told. The kill is read first now (`killed_by_its_loop()`, the io objects' reader; EV_UNDEF stays readiness), and
   the transport fails: `transport_error`, the error asking the socket answers -- ENOMEM for one still valid, EBADF for
-  one gone --, the phrase "the QUIC endpoint's UDP socket was refused by its event loop". A client is told its
+  one gone; WSAENOBUFS and WSAENOTSOCK on Windows --, the phrase "the QUIC endpoint's UDP socket was refused by its event loop". A client is told its
   connection's close once. A server tells each connected peer's close first -- in the order they connected, each once,
   a facade clearing that peer's sessions before telling it, as for any connection's end --, then its own (connection 0)
   once, which finds no session left; a handler that closes the endpoint under those closes is told the rest, one that
@@ -1554,7 +1554,7 @@ policy.
   (`killed_by_its_loop()`), first: before the TCP connect is up it fails that attempt and the next address is tried, as
   for a descriptor the loop refused when it was armed; past it, and in every STARTTLS phase past the connect, it is the
   connect's one final failure, at once. The error is what asking the descriptor answers -- ENOMEM for one still valid,
-  EBADF for one closed behind the connector --, in the thread's error and the typed completion's code. EV_UNDEF stays no
+  EBADF for one closed behind the connector; WSAENOBUFS and WSAENOTSOCK on Windows --, in the thread's error and the typed completion's code. EV_UNDEF stays no
   kill. Witnessed in `qb-io-test-system-connector-kill`: the loop's kill planted on the connector's own watcher as
   `fd_kill()` makes it -- the watcher stopped, then the three bits -- for a plain connect under way, with a second
   address, a TLS connect before and after its TCP connect (with no deadline and with one), STARTTLS while connecting,
@@ -1621,7 +1621,10 @@ policy.
   `Context::error()` holds it. Every -1 of the TLS socket's public calls leaves an error of its own: ENOTCONN with no
   TLS session (`handshake_status()`, `connected()`, `read()`, `write()`), EADDRNOTAVAIL with no address to try (an empty
   list; a name that resolved to none, where a non-blocking connect told nothing of its own), ENOMEM when the endpoints'
-  list cannot be built. A STARTTLS negotiator makes its own calls: the connector clears the thread's error before each
+  list cannot be built, EBADF for a session whose descriptor is gone -- on Windows WSAENOBUFS and WSAENOTSOCK, the values
+  that say the same in a socket's error there (`qb::io::socket_error_no_memory`, `socket_error_not_a_socket`, one pair
+  for every site; 12 and 9 read there as two unrelated Win32 errors), and a handle past what a socket BIO holds keeps
+  WSAEINVAL. A STARTTLS negotiator makes its own calls: the connector clears the thread's error before each
   `advance()`, and a `fail` is told what the negotiator's own failing call left, else -- a refusal by decision --
   ECONNABORTED (the concept's contract says so). A family refused is EAFNOSUPPORT, as `connect(uri)` tells it. The
   connector clears the thread's error before each connect step: the step's own -1 decides, a would-block it reads is
@@ -1638,6 +1641,7 @@ policy.
   now reads it right after a call that documents its error. Witnessed in `qb-io-test-system-tls-close-notify`, red
   before on OpenSSL 4.1.0 and 3.5.9: `ATlsSetupTheContextRefusesIsToldItsOwnError`,
   `ATlsSetupASettingRefusesIsRecordedWithItsReason`, `EveryFailureOfTheTlsSocketWithNoFailingCallTellsAValueOfItsOwn`,
+  `ASessionWhoseDescriptorIsGoneIsToldTheSocketsNotASocketValue`,
   `AStarttlsNegotiationThatFailsIsToldItsOwnCallsErrorElseARefusal`; and in `qb-io-test-system-connect-fallback`, each
   with the thread's error 0, EAGAIN, ECONNRESET and ETIMEDOUT before, on kqueue, poll and select, red before:
   `AnOpenSocketsFamilyRefusalTellsEafnosupportWhateverTheThreadHeld`,

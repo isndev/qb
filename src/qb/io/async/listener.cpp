@@ -87,14 +87,14 @@ detail::set_killed_error(unsigned long long const handle) noexcept {
     socklen_t  size   = static_cast<socklen_t>(sizeof(type));
 #ifdef _WIN32
     if (::getsockopt(socket, SOL_SOCKET, SO_TYPE, reinterpret_cast<char *>(&type), &size) != 0 && ::WSAGetLastError() == WSAENOTSOCK)
-        return WSAENOTSOCK;        // the socket is gone: the error asking it answered
-    ::WSASetLastError(WSAENOBUFS); // what qb::io::socket::set_last_errno() does there
-    return WSAENOBUFS;
+        return qb::io::socket_error_not_a_socket;      // the socket is gone: the error asking it answered (WSAENOTSOCK)
+    ::WSASetLastError(qb::io::socket_error_no_memory); // what qb::io::socket::set_last_errno() does there
+    return qb::io::socket_error_no_memory;
 #else
     if (::getsockopt(socket, SOL_SOCKET, SO_TYPE, reinterpret_cast<char *>(&type), &size) != 0 && errno == EBADF)
-        return EBADF; // the descriptor is gone: the error asking it answered
-    errno = ENOMEM;
-    return ENOMEM;
+        return qb::io::socket_error_not_a_socket; // the descriptor is gone: the error asking it answered (EBADF)
+    errno = qb::io::socket_error_no_memory;
+    return qb::io::socket_error_no_memory;
 #endif
 }
 

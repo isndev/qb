@@ -422,6 +422,7 @@ using socket_type = int; // Modern C++: using alias
  */
 #define QB_SD_NONE -1
 
+#include <errno.h> // common platform header: ENOMEM, EBADF below
 #include <fcntl.h> // common platform header
 
 // redefine socket error code for posix api
@@ -583,5 +584,21 @@ using socket_type = int; // Modern C++: using alias
 #define OPEN_FD_FROM_SOCKET(sock) QB_OPEN_FD_FROM_SOCKET(sock)
 #endif
 #endif /* QB_LEGACY_SOCKET_MACROS */
+
+#ifdef __cplusplus
+namespace qb::io {
+/// The error a socket ends with when an allocation made for it failed (ENOMEM), and when its descriptor is gone (EBADF):
+/// on Windows the Winsock values that say the same in the slot a socket's error is read from -- WSAENOBUFS and
+/// WSAENOTSOCK --, where 12 and 9 read, through `std::system_category()`, as two unrelated Win32 errors (Huly QB-1284).
+/// One pair for qb-io's sites: `async::detail::set_killed_error()` and the TLS socket's.
+#ifdef _WIN32
+inline constexpr int socket_error_no_memory    = WSAENOBUFS;
+inline constexpr int socket_error_not_a_socket = WSAENOTSOCK;
+#else
+inline constexpr int socket_error_no_memory    = ENOMEM;
+inline constexpr int socket_error_not_a_socket = EBADF;
+#endif
+} // namespace qb::io
+#endif
 
 #endif

@@ -876,7 +876,7 @@ socket::connect_in(int af, std::string const &host, uint16_t port) noexcept {
     try {
         return connect(tcp::resolve_endpoints(af, host, port), host);
     } catch (...) {
-        return fail_with_(ENOMEM); // the endpoints' list could not be built: an allocation
+        return fail_with_(qb::io::socket_error_no_memory); // the endpoints' list could not be built: an allocation
     }
 }
 
@@ -886,7 +886,7 @@ socket::connect_in(int af, std::string const &host, uint16_t port, qb::duration 
     try {
         return connect(tcp::resolve_endpoints(af, host, port), host, wtimeout);
     } catch (...) {
-        return fail_with_(ENOMEM); // the endpoints' list could not be built: an allocation
+        return fail_with_(qb::io::socket_error_no_memory); // the endpoints' list could not be built: an allocation
     }
 }
 
@@ -1000,7 +1000,7 @@ socket::n_connect_in(int af, std::string const &host, uint16_t port) noexcept {
         }
         return ret;
     } catch (...) {
-        return fail_with_(ENOMEM); // the endpoints' list could not be built: an allocation
+        return fail_with_(qb::io::socket_error_no_memory); // the endpoints' list could not be built: an allocation
     }
 }
 
@@ -1912,8 +1912,14 @@ socket::fail_with_(int const error) noexcept {
 
 int
 socket::not_attached_() noexcept {
-    // attach_socket() refused: a descriptor this socket does not hold (EBADF), else the BIO it could not make (ENOMEM).
-    return fail_with_(is_open() ? ENOMEM : EBADF);
+    // attach_socket() refused: a descriptor this socket does not hold (EBADF; WSAENOTSOCK on Windows), else the BIO it
+    // could not make (ENOMEM; WSAENOBUFS) -- on Windows a handle past what a socket BIO holds keeps attach_socket()'s
+    // own WSAEINVAL (Huly QB-1284).
+#if defined(_WIN32)
+    if (is_open() && native_handle() > static_cast<::socket_type>((std::numeric_limits<int>::max)()))
+        return fail_with_(WSAEINVAL);
+#endif
+    return fail_with_(is_open() ? qb::io::socket_error_no_memory : qb::io::socket_error_not_a_socket);
 }
 
 } // namespace qb::io::tcp::ssl

@@ -5705,6 +5705,34 @@ TEST_F(TlsCloseNotify, EveryFailureOfTheTlsSocketWithNoFailingCallTellsAValueOfI
     }
 }
 
+// A TLS session whose descriptor is gone -- close() alone after its setup -- cannot be attached: handshake_status() and
+// connected() tell the socket's "not a socket", EBADF on POSIX and WSAENOTSOCK on Windows (qb::io::socket_error_not_a_socket),
+// whatever the thread held: Windows' slot read 9 as a Win32 error of its own (Huly QB-1284). The line printed says the
+// value told, for the Windows machine to read.
+TEST_F(TlsCloseNotify, ASessionWhoseDescriptorIsGoneIsToldTheSocketsNotASocketValue) {
+    ASSERT_EQ(listener.set_nonblocking(true), 0); // the backlog is drained below
+    for (const bool step : {true, false}) {
+        for (const int before : std::initializer_list<int>{0, ECONNRESET}) {
+            qb::io::tcp::ssl::socket client;
+            client.set_insecure();
+            const int started = client.n_connect(qb::io::endpoint{"127.0.0.1", port}, "localhost");
+            ASSERT_TRUE(started == 0 || qb::io::socket_no_error(qb::io::socket::get_last_errno())) << "the connect did not start";
+            ASSERT_NE(client.ssl_handle(), nullptr) << "the case proves nothing: no session was set up";
+            client.close(); // the descriptor goes, the session stays
+            qb::io::socket::set_last_errno(before);
+            const int ret   = step ? client.handshake_status() : client.connected();
+            const int error = qb::io::socket::get_last_errno();
+            std::cout << "[  SOCKET  ] " << (step ? "handshake_status()" : "connected()") << " of a session whose descriptor is gone: " << ret
+                      << ", the thread's error " << spelled(error) << " (the thread held " << spelled(before) << ")\n";
+            EXPECT_EQ(ret, -1);
+            EXPECT_EQ(error, qb::io::socket_error_not_a_socket) << spelled(error);
+        }
+    }
+    qb::io::tcp::socket raw;
+    while (listener.accept(raw) == qb::io::SocketStatus::Done)
+        raw.close();
+}
+
 // A STARTTLS negotiation that answers `fail` is told its own failing call's error, else -- a refusal by decision --
 // ECONNABORTED (the pilot's rule on L1.6): the connector clears the thread's error before each step, so what an earlier
 // call left -- ETIMEDOUT, EPIPE, another connection's read of a reset, a sleep -- is never read.

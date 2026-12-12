@@ -699,7 +699,7 @@ Better still, do not touch a raw descriptor: a `qb::io::socket` closes itself, a
 `socket::close(int shut_how = QB_SD_BOTH)` is the member that does it explicitly.
 
 If you need the old spellings back while you port, configure with `-DQB_LEGACY_SOCKET_MACROS`
-(`qb/src/qb/io/config.h:560`) — it restores every one of them, and it is meant as a bridge, not a
+(`qb/src/qb/io/config.h:561`) — it restores every one of them, and it is meant as a bridge, not a
 setting to keep.
 
 ### 5.9 qbm-redis: `client_kill()` returns `Reply<long long>`
