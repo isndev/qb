@@ -25,10 +25,14 @@
  */
 
 #include <atomic>
+#include <cerrno>
 #include <chrono>
+#include <cstdlib>
 #include <filesystem>
+#include <memory>
 #include <optional>
 #include <string>
+#include <system_error>
 #include <thread>
 #include <vector>
 
@@ -499,5 +503,325 @@ TEST(ConnectFallbackBlocking, TheBlockingTlsConnectFallsBackPastARefusedAddress)
     EXPECT_TRUE(s.handshake_complete());
     server.rendezvous.client_done();
     EXPECT_TRUE(server.rendezvous.wait_server());
+}
+#endif // QB_HAS_SSL
+
+// ---------------------------------------------------------------------------
+// A -1 with an error of its own (Huly QB-1284): an open socket's family refusal, the connector's step, the deadline
+// ---------------------------------------------------------------------------
+
+namespace connect_fallback_test {
+
+/// What the thread's last error may hold before a connect: nothing, a would-block -- what a loop's thread usually holds
+/// after its last read --, another connection's reset, another wait's deadline.
+constexpr int planted_errors[] = {0, EAGAIN, ECONNRESET, ETIMEDOUT};
+
+[[nodiscard]] endpoint
+loopback_v6(std::uint16_t port) {
+    return endpoint().as_in("::1", port);
+}
+
+[[nodiscard]] char const *
+backend_name() {
+    char const *const name = std::getenv("QB_EV_BACKEND");
+    return name != nullptr ? name : "(the default)";
+}
+
+/// A socket open in AF_INET, bound to the loopback -- its family known on every system: Windows' getsockname() of an
+/// open socket that is not bound fails, and the family then reads as no mismatch (Huly QB-310) --, or not bound where
+/// POSIX reads the family of a socket that is only open.
+template <typename Socket>
+void
+open_in_af_inet(Socket &s, bool bound) {
+    auto &raw = static_cast<qb::io::tcp::socket &>(s);
+    ASSERT_EQ(raw.init(AF_INET), 0);
+    if (bound) {
+        ASSERT_EQ(raw.bind(loopback(0)), 0);
+    }
+}
+
+[[nodiscard]] std::vector<bool>
+bound_shapes() {
+#ifdef _WIN32
+    return {true};
+#else
+    return {true, false};
+#endif
+}
+
+/// What a failed connect handed its completion: the typed form's code, and the thread's error the completion read.
+struct Told {
+    int             calls = 0;
+    bool            open  = true;
+    std::error_code code;
+    int             slot = -1;
+};
+
+/// A socket whose connect step returns -1 and sets no error -- what no call of qb's does, and a socket type of one's
+/// own may: the connector reads the step's own error, and tells a value of its own for none.
+struct SilentRefusalSocket : qb::io::tcp::socket {
+    using qb::io::tcp::socket::socket;
+    int
+    n_connect(endpoint const &) noexcept {
+        return -1;
+    }
+    int
+    n_connect(qb::io::uri const &) noexcept {
+        return -1;
+    }
+};
+
+} // namespace connect_fallback_test
+
+using connect_fallback_test::backend_name;
+using connect_fallback_test::bound_shapes;
+using connect_fallback_test::loopback_v6;
+using connect_fallback_test::open_in_af_inet;
+using connect_fallback_test::planted_errors;
+using connect_fallback_test::SilentRefusalSocket;
+using connect_fallback_test::Told;
+
+/**
+ * @test An open socket's family refusal tells EAFNOSUPPORT, whatever the thread held
+ * @brief Huly QB-1284: `tcp_open_family_refuses()` answered -1 and set nothing -- its getsockname() succeeded --, so the
+ *        blocking, timed and non-blocking connects and the bind of a socket open in another family told 0, a would-block
+ *        or another connection's reset. A family refused is now EAFNOSUPPORT, as `connect(uri)` tells it.
+ */
+TEST(ConnectFallbackBlocking, AnOpenSocketsFamilyRefusalTellsEafnosupportWhateverTheThreadHeld) {
+    PlainServer server;
+    ASSERT_NE(server.port, 0);
+    for (const bool bound : bound_shapes()) {
+        for (const int before : planted_errors) {
+            SCOPED_TRACE(::testing::Message() << (bound ? "bound" : "open, not bound") << ", the thread's error before " << before);
+            const auto refused = [&](char const *what, auto &&call) {
+                qb::io::tcp::socket s;
+                open_in_af_inet(s, bound);
+                qb::io::socket::set_last_errno(before);
+                const int ret   = call(s);
+                const int error = qb::io::socket::get_last_errno();
+                EXPECT_EQ(ret, -1) << what;
+                EXPECT_EQ(error, EAFNOSUPPORT) << what << ": the refusal told what the thread held, not its own error";
+            };
+            refused("connect(endpoint)", [&](qb::io::tcp::socket &s) { return s.connect(loopback_v6(server.port)); });
+            refused("connect(endpoint, deadline)", [&](qb::io::tcp::socket &s) { return s.connect(loopback_v6(server.port), 2s); });
+            refused("n_connect(endpoint)", [&](qb::io::tcp::socket &s) { return s.n_connect(loopback_v6(server.port)); });
+            if (!bound)
+                refused("bind(endpoint)", [&](qb::io::tcp::socket &s) { return s.bind(loopback_v6(0)); });
+        }
+    }
+}
+
+/**
+ * @test The connector tells an open socket's family refusal at once, typed, whatever the thread held
+ * @brief Huly QB-1284: the connector read the thread's error after a -1 with none of its own: 0 delivered an EMPTY code,
+ *        a would-block armed a watcher on a socket no connect was made on -- the deadline told after it --, another
+ *        connection's reset was told as this connect's. The step's own -1 decides now, with the error the step set.
+ */
+TEST_F(ConnectFallback, TheConnectorTellsAnOpenSocketsFamilyRefusalAtOnceWhateverTheThreadHeld) {
+    PlainServer server;
+    ASSERT_NE(server.port, 0);
+    for (const bool typed : {true, false}) {
+        for (const int before : planted_errors) {
+            SCOPED_TRACE(::testing::Message() << "backend " << backend_name() << ", " << (typed ? "typed" : "one-argument")
+                                              << " completion, the thread's error before " << before);
+            qb::io::tcp::socket s;
+            open_in_af_inet(s, true);
+            auto       told = std::make_shared<Told>();
+            const auto t0   = std::chrono::steady_clock::now();
+            qb::io::socket::set_last_errno(before);
+            if (typed)
+                qb::io::async::tcp::connect(
+                    std::move(s), std::vector<endpoint>{loopback_v6(server.port)}, "",
+                    [told](qb::io::tcp::socket &&got, std::error_code const &code) {
+                        told->slot = qb::io::socket::get_last_errno();
+                        ++told->calls;
+                        told->open = got.is_open();
+                        told->code = code;
+                    },
+                    3s);
+            else
+                qb::io::async::tcp::connect(
+                    std::move(s), std::vector<endpoint>{loopback_v6(server.port)}, "",
+                    [told](qb::io::tcp::socket &&got) {
+                        told->slot = qb::io::socket::get_last_errno();
+                        ++told->calls;
+                        told->open = got.is_open();
+                    },
+                    3s);
+            ASSERT_TRUE(qb::io::test::pump_until([&] { return told->calls > 0; }, 6s)) << "no completion";
+            const auto took = std::chrono::steady_clock::now() - t0;
+            EXPECT_EQ(told->calls, 1);
+            EXPECT_FALSE(told->open) << "a socket no connect was made on was handed over connected";
+            EXPECT_LT(took, 1s) << "the connector watched a socket no connect was made on: told at its deadline";
+            EXPECT_EQ(told->slot, EAFNOSUPPORT) << "the thread's error in the completion";
+            if (typed) {
+                EXPECT_EQ(told->code, std::error_code(EAFNOSUPPORT, std::system_category())) << told->code.message();
+            }
+        }
+    }
+}
+
+/**
+ * @test A connect step's -1 that set no error is told ECONNABORTED at once, never the thread's error nor an empty code
+ * @brief Huly QB-1284: a socket type whose step sets none -- no call of qb's, a type of one's own --: the thread's
+ *        error is cleared before the step, and a failure with none is told the connector's own ECONNABORTED.
+ */
+TEST_F(ConnectFallback, AConnectStepThatSetsNoErrorIsToldEconnabortedAtOnce) {
+    for (const int before : planted_errors) {
+        SCOPED_TRACE(::testing::Message() << "backend " << backend_name() << ", the thread's error before " << before);
+        auto       told = std::make_shared<Told>();
+        const auto t0   = std::chrono::steady_clock::now();
+        qb::io::socket::set_last_errno(before);
+        qb::io::async::tcp::connect(
+            SilentRefusalSocket{}, std::vector<endpoint>{loopback(1)}, "",
+            [told](SilentRefusalSocket &&got, std::error_code const &code) {
+                told->slot = qb::io::socket::get_last_errno();
+                ++told->calls;
+                told->open = got.is_open();
+                told->code = code;
+            },
+            3s);
+        ASSERT_TRUE(qb::io::test::pump_until([&] { return told->calls > 0; }, 6s)) << "no completion";
+        EXPECT_LT(std::chrono::steady_clock::now() - t0, 1s) << "a step that failed was watched until the deadline";
+        EXPECT_FALSE(told->open);
+        EXPECT_EQ(told->code, std::error_code(ECONNABORTED, std::system_category())) << "an empty code is no failure: " << told->code.message();
+        EXPECT_EQ(told->slot, ECONNABORTED);
+    }
+}
+
+/**
+ * @test An awaited connect an open socket's family refuses resumes empty, with EAFNOSUPPORT in error()
+ * @brief Huly QB-1284: `co_await connect_with_socket(...)` resumed with an empty optional AND an empty `error()` -- a
+ *        log of `message()` wrote nothing -- or another connection's reset.
+ */
+TEST_F(ConnectFallback, AnAwaitedConnectAnOpenSocketsFamilyRefusesTellsEafnosupport) {
+    PlainServer server;
+    ASSERT_NE(server.port, 0);
+    for (const int before : planted_errors) {
+        SCOPED_TRACE(::testing::Message() << "backend " << backend_name() << ", the thread's error before " << before);
+        qb::io::tcp::socket open_v4;
+        open_in_af_inet(open_v4, true);
+        bool            done = false, engaged = true;
+        std::error_code error;
+        qb::io::socket::set_last_errno(before);
+        qb::io::async::listener::current.coro_scheduler().spawn([&]() -> qb::io::async::task<void> {
+            auto op =
+                qb::io::async::tcp::connect_with_socket(std::move(open_v4), qb::io::uri{"tcp://[::1]:" + std::to_string(server.port)}, 3s);
+            auto socket = co_await op;
+            engaged     = socket.has_value();
+            error       = op.error();
+            done        = true;
+        });
+        ASSERT_TRUE(qb::io::test::pump_until([&] { return done; }, 6s)) << "the awaited connect never resumed";
+        EXPECT_FALSE(engaged);
+        EXPECT_EQ(error, std::error_code(EAFNOSUPPORT, std::system_category())) << error.message();
+    }
+}
+
+/**
+ * @test A blocking connect whose deadline elapses tells ETIMEDOUT, whatever the thread held
+ * @brief Huly QB-1284: the timed connect restores the wait's own error after `set_nonblocking()`, which clears the last
+ *        error on Windows -- a deadline that elapsed told 0 there.
+ */
+TEST(ConnectFallbackBlocking, ABlockingConnectWhoseDeadlineElapsesTellsEtimedout) {
+    PlainServer silent; // a listener whose accept queue is full: Linux and the BSDs drop an incoming SYN
+    ASSERT_NE(silent.port, 0);
+    ASSERT_EQ(::listen(silent.lst.native_handle(), 0), 0);
+    qb::io::tcp::socket filler;
+    ASSERT_EQ(filler.connect(loopback(silent.port)), 0) << "the first connection fills the queue";
+    qb::io::tcp::socket probe;
+    const int           pr = probe.connect(loopback(silent.port), 300ms);
+    probe.disconnect();
+    if (pr == 0)
+        GTEST_SKIP() << "this system accepts past a full queue: no address here lets a deadline elapse";
+    for (const int before : planted_errors) {
+        SCOPED_TRACE(::testing::Message() << "the thread's error before " << before);
+        qb::io::tcp::socket s;
+        qb::io::socket::set_last_errno(before);
+        EXPECT_EQ(s.connect(loopback(silent.port), 300ms), -1);
+        EXPECT_EQ(qb::io::socket::get_last_errno(), ETIMEDOUT);
+    }
+}
+
+#ifdef QB_HAS_SSL
+/**
+ * @test The TLS socket's connects told an open socket's family refusal EAFNOSUPPORT, no TLS session minted
+ * @brief Huly QB-1284: the TLS gates read the thread's error after the TCP connect's -1: a would-block passed the gate,
+ *        an SSL object was minted on a socket no connect was made on, and the stale value was set again.
+ */
+TEST(ConnectFallbackBlocking, TheTlsSocketsConnectsTellAnOpenSocketsFamilyRefusalEafnosupport) {
+    PlainServer server;
+    ASSERT_NE(server.port, 0);
+    for (const bool bound : bound_shapes()) {
+        for (const int before : planted_errors) {
+            SCOPED_TRACE(::testing::Message() << (bound ? "bound" : "open, not bound") << ", the thread's error before " << before);
+            const auto refused = [&](char const *what, auto &&call) {
+                qb::io::tcp::ssl::socket s;
+                s.set_insecure();
+                open_in_af_inet(s, bound);
+                qb::io::socket::set_last_errno(before);
+                const int ret   = call(s);
+                const int error = qb::io::socket::get_last_errno();
+                EXPECT_EQ(ret, -1) << what;
+                EXPECT_EQ(error, EAFNOSUPPORT) << what;
+                EXPECT_EQ(s.ssl_handle(), nullptr) << what << ": a TLS session was minted on a socket no connect was made on";
+            };
+            refused("connect(endpoint, host)", [&](qb::io::tcp::ssl::socket &s) { return s.connect(loopback_v6(server.port), "localhost"); });
+            refused("connect(endpoint, host, deadline)",
+                    [&](qb::io::tcp::ssl::socket &s) { return s.connect(loopback_v6(server.port), "localhost", 2s); });
+            refused("n_connect(endpoint, host)",
+                    [&](qb::io::tcp::ssl::socket &s) { return s.n_connect(loopback_v6(server.port), "localhost"); });
+        }
+    }
+}
+
+/**
+ * @test The TLS connector and its awaiter tell an open socket's family refusal at once, EAFNOSUPPORT
+ * @brief Huly QB-1284: the TLS twin of the plain connector's case -- and of the awaiter's, `connect_with_socket<stcp>`.
+ */
+TEST_F(ConnectFallback, TheTlsConnectorTellsAnOpenSocketsFamilyRefusalAtOnce) {
+    PlainServer server;
+    ASSERT_NE(server.port, 0);
+    for (const int before : planted_errors) {
+        SCOPED_TRACE(::testing::Message() << "backend " << backend_name() << ", the thread's error before " << before);
+        qb::io::tcp::ssl::socket s;
+        s.set_insecure();
+        open_in_af_inet(s, true);
+        auto       told = std::make_shared<Told>();
+        const auto t0   = std::chrono::steady_clock::now();
+        qb::io::socket::set_last_errno(before);
+        qb::io::async::tcp::connect(
+            std::move(s), std::vector<endpoint>{loopback_v6(server.port)}, "localhost",
+            [told](qb::io::tcp::ssl::socket &&got, std::error_code const &code) {
+                told->slot = qb::io::socket::get_last_errno();
+                ++told->calls;
+                told->open = got.is_open();
+                told->code = code;
+            },
+            3s, /*verify_peer*/ false);
+        ASSERT_TRUE(qb::io::test::pump_until([&] { return told->calls > 0; }, 6s)) << "no completion";
+        EXPECT_LT(std::chrono::steady_clock::now() - t0, 1s) << "told at the deadline";
+        EXPECT_FALSE(told->open);
+        EXPECT_EQ(told->code, std::error_code(EAFNOSUPPORT, std::system_category())) << told->code.message();
+        EXPECT_EQ(told->slot, EAFNOSUPPORT);
+
+        qb::io::tcp::ssl::socket open_v4;
+        open_v4.set_insecure();
+        open_in_af_inet(open_v4, true);
+        bool            done = false, engaged = true;
+        std::error_code error;
+        qb::io::socket::set_last_errno(before);
+        qb::io::async::listener::current.coro_scheduler().spawn([&]() -> qb::io::async::task<void> {
+            auto op = qb::io::async::tcp::connect_with_socket<qb::io::transport::stcp>(
+                std::move(open_v4), qb::io::uri{"tcp://[::1]:" + std::to_string(server.port)}, 3s);
+            auto socket = co_await op;
+            engaged     = socket.has_value();
+            error       = op.error();
+            done        = true;
+        });
+        ASSERT_TRUE(qb::io::test::pump_until([&] { return done; }, 6s)) << "the awaited connect never resumed";
+        EXPECT_FALSE(engaged);
+        EXPECT_EQ(error, std::error_code(EAFNOSUPPORT, std::system_category())) << error.message();
+    }
 }
 #endif // QB_HAS_SSL

@@ -857,14 +857,20 @@ socket::connect_n(socket_type s, const endpoint &ep, const qb::duration &wtimeou
     fd_set    writefds;
     const int sel = socket::select(s, &readfds, &writefds, nullptr, remaining);
     if (sel <= 0) {
+        // The deadline (ETIMEDOUT), or the wait's own failure: kept across set_nonblocking(), which clears the last error
+        // on Windows -- a timed connect whose deadline elapsed told 0 there (Huly QB-1284).
+        const int wait_errno = sel == 0 ? ETIMEDOUT : socket::get_last_errno();
         set_nonblocking(s, false);
+        socket::set_last_errno(wait_errno);
         return -1;
     }
 
     int       so_error = 0;
     socklen_t len      = static_cast<socklen_t>(sizeof(so_error));
     if (::getsockopt(s, SOL_SOCKET, SO_ERROR, reinterpret_cast<char *>(&so_error), &len) != 0) {
+        const int getsockopt_errno = socket::get_last_errno(); // kept across set_nonblocking(), as above
         set_nonblocking(s, false);
+        socket::set_last_errno(getsockopt_errno);
         return -1;
     }
     if (so_error != 0) {

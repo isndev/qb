@@ -165,12 +165,14 @@ concept StarttlsNegotiator = requires(N n, qb::io::tcp::socket &s, int revents) 
  * is NEVER open -- the empty one it always was -- and that carries, for a TLS handshake that failed, what the
  * handshake recorded: `tls_failure()` and `tls_failure_message()`. The thread's last error in the callback is the
  * connect's own, kept where the failure is met and set just before the call: the handshake's (the TLS marker,
- * `qb::io::ssl::failure_marker`, for a failure recorded; ECONNRESET for a reset), the refusal, ETIMEDOUT for the
+ * `qb::io::ssl::failure_marker`, for a failure recorded; ECONNRESET for a reset), the refusal -- EAFNOSUPPORT for a
+ * socket handed over open in another family than the address's --, ETIMEDOUT for the
  * deadline and an address's share, for no address the resolver's system code, else EADDRNOTAVAIL; the marker for a TLS setup refused
  * before any handshake, its record `ssl::error::setup_failed` or OpenSSL's reason; for a STARTTLS negotiation that
  * answered `fail`, its own call's error, else ECONNABORTED; over several addresses, that of the attempt that ended the
  * run -- the last's, when each failed. Never the error of the connector's own teardown, nor one an earlier call of the
- * thread left: it is read only right after a call that documents its error (review X-SEAMS-L, m1).
+ * thread left: it is read only right after a call that documents its error (review X-SEAMS-L, m1), and cleared before
+ * each connect step -- a step that sets none, which no call of qb's makes, is told ECONNABORTED. Never 0 (Huly QB-1284).
  *
  * **A completion may take the error, typed (3.4, review X-SEAMS-L, d6).** A `func` invocable with `(Socket_ &&,
  * std::error_code const &)` is called so -- by every callback form, and preferred where a callable accepts both shapes
@@ -278,7 +280,7 @@ class connector : public std::enable_shared_from_this<connector<Socket_, Func_, 
         // `failure_code()` composes, the awaiters' `error()` the same (review X-SEAMS-L, d6). The one-argument form reads
         // the thread's error, set as it always was.
         if constexpr (std::is_invocable_v<Func_ &, Socket_ &&, std::error_code const &>) {
-            const std::error_code code = s.is_open() ? std::error_code{} : failure_code(s);
+            const std::error_code code = s.is_open() ? std::error_code{} : failure_code(s); // never empty for a failure
             func_(std::move(s), code);
         } else
             func_(std::move(s));
@@ -286,7 +288,7 @@ class connector : public std::enable_shared_from_this<connector<Socket_, Func_, 
 
     /// The connect's own error, typed -- the ONE function both a two-argument completion and the awaiters read: what TLS
     /// recorded for a handshake or a setup that failed; else the resolver's answer for no address to try; else the
-    /// system's error of the attempt that ended the run (review X-SEAMS-L, d6).
+    /// system's error of the attempt that ended the run (review X-SEAMS-L, d6), never 0 (`told_error()`).
     [[nodiscard]] std::error_code
     failure_code(Socket_ const &failed) const noexcept {
         if constexpr (requires {
@@ -297,7 +299,18 @@ class connector : public std::enable_shared_from_this<connector<Socket_, Func_, 
         }
         if (resolve_error_)
             return resolve_error_;
-        return {error_, std::system_category()};
+        return {told_error(), std::system_category()};
+    }
+
+    /// `error_` as a failure tells it: ECONNABORTED for one whose call set no error -- a step's -1 with the thread's error
+    /// still 0, which no call of qb's makes (each sets its own) and a socket type of one's own may. Never 0: an
+    /// `std::error_code` of 0 reads as success, its message as "Undefined error: 0", and the one-argument form's caller
+    /// read a failed connect with no error at all (Huly QB-1284). ECONNABORTED is the connector's word for a connect it
+    /// ended with no error of a call -- a STARTTLS negotiation's refusal (`failed_with_the_last_error()`) --: the connect
+    /// was given up here, not refused by a peer or a route.
+    [[nodiscard]] int
+    told_error() const noexcept {
+        return error_ != 0 ? error_ : ECONNABORTED;
     }
 
     /**
@@ -338,7 +351,7 @@ class connector : public std::enable_shared_from_this<connector<Socket_, Func_, 
         Socket_ failed{};
         if constexpr (requires(Socket_ &to, Socket_ const &from) { to.carry_failure_(from); })
             failed.carry_failure_(socket_);
-        qb::io::socket::set_last_errno(error_);
+        qb::io::socket::set_last_errno(told_error());
         deliver(std::move(failed));
     }
 
@@ -528,7 +541,13 @@ class connector : public std::enable_shared_from_this<connector<Socket_, Func_, 
                 break; // AF_UNIX: the one attempt
             }
             ++attempt_;
-            tcp_up_       = false;
+            tcp_up_ = false;
+            // The step's own -1 decides, with the error the step set: the thread's error is cleared before it, so that a
+            // would-block read after it is the step's (its connect under way), never one an earlier call of the thread
+            // left -- a socket on which no connect was made was watched until the deadline, or for ever with none (Huly
+            // QB-1284). Nor is a socket that never began a connect watched: under epoll a TCP socket in that state polls
+            // writable and hung up (Linux's tcp_poll() for TCP_CLOSE), its SO_ERROR 0, and would be handed over connected.
+            qb::io::socket::set_last_errno(0);
             const int ret = connect_step();
             const int err = qb::io::socket::get_last_errno();
             if constexpr (Negotiator_::enabled) {
@@ -543,7 +562,7 @@ class connector : public std::enable_shared_from_this<connector<Socket_, Func_, 
                     arm_attempt_deadline();
                     return;
                 }
-                error_ = socket_no_error(err) ? refused_descriptor_error() : err; // no watcher for its descriptor
+                error_ = !ret || socket_no_error(err) ? refused_descriptor_error() : err; // no watcher for its descriptor
                 continue;
             } else {
                 if (!ret) {

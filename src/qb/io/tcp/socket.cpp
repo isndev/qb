@@ -34,11 +34,17 @@ namespace {
 // An open socket takes `ep` unless its family is KNOWN and different. getsockname() of a socket that is open but
 // not yet bound fails on Windows (WSAEINVAL), so its family reads AF_UNSPEC: that is no mismatch, and taking it
 // for one made the synchronous bind() / connect() refuse an initialised socket (Huly QB-310) -- n_connect()'s rule,
-// now the one rule of the four. A genuine incompatibility is still reported, by the call itself.
+// now the one rule of the four. A genuine incompatibility is still reported, by the call itself. A refusal sets
+// EAFNOSUPPORT, as `connect(uri)` does for a family it does not connect: its getsockname() succeeded, and the -1 told
+// whatever the thread held -- 0, another connection's reset, a would-block on which the connector watched a socket no
+// connect was made on until its deadline (Huly QB-1284).
 bool
 tcp_open_family_refuses(socket const &self, qb::io::endpoint const &ep) noexcept {
     const int local_af = self.local_endpoint().af();
-    return local_af != AF_UNSPEC && local_af != ep.af();
+    if (local_af == AF_UNSPEC || local_af == ep.af())
+        return false;
+    io::socket::set_last_errno(EAFNOSUPPORT);
+    return true;
 }
 } // namespace
 

@@ -1604,10 +1604,13 @@ policy.
 
 - **A failure met with no failing call is told an error of qb's own, set where it is met (Huly QB-1284, review
   X-SEAMS-L, m1).** The connect's error travelled in the thread's last error, a slot every call of the thread writes,
-  and four failures made no call of their own: a TLS setup refused before any handshake (a client `ssl::Context` that is
+  and five failures made no call of their own: a TLS setup refused before any handshake (a client `ssl::Context` that is
   not ok, where the socket fails closed; OpenSSL refusing the session object or a pending setting) returned -1 with the
   thread's error as it was, the socket left open where `socket.h` said closed; a STARTTLS negotiation that answered
-  `fail`; and the TLS socket's public calls with no session, no address to try or a family it does not connect. Measured
+  `fail`; the TLS socket's public calls with no session, no address to try or a family it does not connect; and a
+  socket handed over open in one family to a connect of another -- the plain and the TLS socket's connects and bind, as
+  in 3.3.0: the connector, waiting on a would-block the thread held, watched a socket no connect was made on until its
+  deadline, or for ever with none, and the awaiter resumed with an empty optional and an EMPTY `error()`. Measured
   by the review on macOS: a blocking connect told 0, or an earlier ECONNRESET; the connector EOPNOTSUPP on AF_UNIX (what
   `TCP_NODELAY` left), ECONNABORTED on TCP; a negotiation the peer declined ETIMEDOUT (on macOS a `nanosleep()` that
   succeeds leaves it), EPIPE, or another connection's ECONNRESET. Now: `qb::io::ssl::error::setup_failed` (appended, 5:
@@ -1620,11 +1623,22 @@ policy.
   list; a name that resolved to none, where a non-blocking connect told nothing of its own), ENOMEM when the endpoints'
   list cannot be built. A STARTTLS negotiator makes its own calls: the connector clears the thread's error before each
   `advance()`, and a `fail` is told what the negotiator's own failing call left, else -- a refusal by decision --
-  ECONNABORTED (the concept's contract says so). Every site that reads the thread's error now reads it right after a
-  call that documents its error. Witnessed in `qb-io-test-system-tls-close-notify`, red before on OpenSSL 4.1.0 and
-  3.5.9: `ATlsSetupTheContextRefusesIsToldItsOwnError`, `ATlsSetupASettingRefusesIsRecordedWithItsReason`,
-  `EveryFailureOfTheTlsSocketWithNoFailingCallTellsAValueOfItsOwn`,
-  `AStarttlsNegotiationThatFailsIsToldItsOwnCallsErrorElseARefusal`.
+  ECONNABORTED (the concept's contract says so). A family refused is EAFNOSUPPORT, as `connect(uri)` tells it. The
+  connector clears the thread's error before each connect step: the step's own -1 decides, a would-block it reads is
+  the step's (its connect under way), and a step that set none -- no call of qb's, a socket type of one's own -- is told
+  ECONNABORTED; a failed connect is never handed an empty code. On Windows a timed connect whose deadline elapsed tells
+  ETIMEDOUT -- `set_nonblocking()` cleared the last error there, and it told 0. Every site that reads the thread's error
+  now reads it right after a call that documents its error. Witnessed in `qb-io-test-system-tls-close-notify`, red
+  before on OpenSSL 4.1.0 and 3.5.9: `ATlsSetupTheContextRefusesIsToldItsOwnError`,
+  `ATlsSetupASettingRefusesIsRecordedWithItsReason`, `EveryFailureOfTheTlsSocketWithNoFailingCallTellsAValueOfItsOwn`,
+  `AStarttlsNegotiationThatFailsIsToldItsOwnCallsErrorElseARefusal`; and in `qb-io-test-system-connect-fallback`, each
+  with the thread's error 0, EAGAIN, ECONNRESET and ETIMEDOUT before, on kqueue, poll and select, red before:
+  `AnOpenSocketsFamilyRefusalTellsEafnosupportWhateverTheThreadHeld`,
+  `TheTlsSocketsConnectsTellAnOpenSocketsFamilyRefusalEafnosupport`,
+  `TheConnectorTellsAnOpenSocketsFamilyRefusalAtOnceWhateverTheThreadHeld`,
+  `TheTlsConnectorTellsAnOpenSocketsFamilyRefusalAtOnce`, `AnAwaitedConnectAnOpenSocketsFamilyRefusesTellsEafnosupport`,
+  `AConnectStepThatSetsNoErrorIsToldEconnabortedAtOnce`, and `ABlockingConnectWhoseDeadlineElapsesTellsEtimedout`
+  where a full accept queue drops a SYN.
 
 - **A named connect awaiter awaited twice hands nothing the second time (Huly QB-1284, review X-SEAMS-L, d6).**
   `connect_awaiter`, `connect_with_socket_awaiter` and `starttls_connect_awaiter` returned `std::move()` of their result
