@@ -149,6 +149,7 @@ qb_add_abi_layout_test(MODULE qb-core NAME abi-layout-modes TARGET ${PROJECT_NAM
                        NAMESPACES qb nanolog ska uuids SELF_TEST
                        INSTANTIATIONS "${CMAKE_CURRENT_SOURCE_DIR}/build-contracts/abi-layout/instantiations.h"
                        NOT_LAID_OUT "${CMAKE_CURRENT_SOURCE_DIR}/build-contracts/abi-layout/not-laid-out.txt"
+                       DEFAULT_ARGUMENTS "${CMAKE_CURRENT_SOURCE_DIR}/build-contracts/abi-layout/default-arguments.txt"
                        FLOORS "${CMAKE_CURRENT_SOURCE_DIR}/build-contracts/abi-layout/floors.txt"
                        REQUIRE_FLOORS ${QB_ABI_LAYOUT_REQUIRE_FLOORS})
 unset(_qb_abi_layout_exclude)

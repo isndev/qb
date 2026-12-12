@@ -156,7 +156,17 @@ information corrected in a note when the body moved; where several bodies of tha
 storage (two overloads, a member function of a class template and of its partial specialization), by its line too,
 and an entry whose line is none of theirs fails naming each. One that names no body holding storage fails the run, and
 so does one laid out in some mode, for the modes it is not: a record IS made from it. The
-bodies laid out in every mode they are defined in are held to `--body-floor`: a census that reads nothing fails.
+bodies laid out in every mode they are defined in are held to `--body-floor`: a census that reads nothing fails. A
+class template's DEFAULT template argument chooses for its user, and a default the build mode chose would move no body
+the instantiation header lays out with arguments it spells: `--default-arguments FILE` is the tracked SET of the class
+templates of the tree that carry a default argument in some declaration (a template parameter's own `TemplateArgument`
+child in the dump) and whose body -- its primary's, or a partial specialization's -- holds storage, one a line,
+`<header> <qualified name>` (the header of the primary's definition); the run fails where the AST's set and the file
+differ, naming what to do: a template of the set not listed (add its line, and to the instantiation header a use of it
+with its defaulted arguments left out -- two modes then lay out two specializations, which the compare names), a line
+that names none (remove it), two templates of one qualified name with a default (a line cannot say which: rename one).
+The census does not read how a use is written: an entry promises that use, and whoever reads the diff that adds the
+line reads it.
 `--floors FILE` gives both floors from a table of MEASURES, one row a configuration (scripts/abi-layout-floors.py
 measures every configuration CMake makes and prints the file): the row is the one of the configuration the COMPILER and
 its standard library name, asked with the release mode's flags of a unit that includes `<version>`, never a build
@@ -322,7 +332,11 @@ WHAT IT DOES NOT SEE
     that leaves unguarded is a capture whose type a constant derived from the build-mode macros selects, in a function
     no TU of the run instantiates; a vendored library's bodies, whose headers are not the tree's; without
     `--body-floor`, any body no record is made from; and a width a template's ARGUMENT selects in a specialization no TU
-    lays out: the census asks for a record of each body, not of each argument;
+    lays out -- the census asks for a record of each body, not of each argument --, or that an alias template's or a
+    variable template's DEFAULT argument selects: neither is a body (a record of the tree that names the alias is
+    compared; `check-abi-macro-split.py` refuses a line a build-mode conditional compiles and a returned value under
+    one). A class template's own default is
+    held by `--default-arguments`, above;
   * a probe through a spelling that names one entity in the probe and another in the record (rule 3) when both
     are enumerations of one printed name -- a namesake enumeration of the global namespace and the local class's:
     the probe holds, of the other one; a typedef a FUNCTION declares of a builtin's name (`nullptr_t`,
@@ -1411,6 +1425,7 @@ AST_QUOTED_RE = re.compile(r"'([^']*)'")
 AST_SCOPES = frozenset(("TranslationUnitDecl", "NamespaceDecl", "LinkageSpecDecl", "ExportDecl", "ClassTemplateDecl",
                         "CXXRecordDecl", "ClassTemplatePartialSpecializationDecl", "ClassTemplateSpecializationDecl"))
 AST_RECORDS = frozenset(("CXXRecordDecl", "ClassTemplatePartialSpecializationDecl", "ClassTemplateSpecializationDecl"))
+AST_TEMPLATE_PARMS = frozenset(("TemplateTypeParmDecl", "NonTypeTemplateParmDecl", "TemplateTemplateParmDecl"))
 AST_METHODS = frozenset(("CXXMethodDecl", "CXXDestructorDecl", "CXXConversionDecl"))
 AST_BASES = frozenset(("public", "protected", "private", "virtual"))
 AST_TAGS = frozenset(("struct", "class", "union", "__interface"))
@@ -1474,7 +1489,7 @@ class Made:
 
 class _Frame:
     __slots__ = ("depth", "kind", "name", "role", "body", "inst", "local", "made", "argument_of", "tmpl", "qual",
-                 "spell", "in_record", "pending_key", "addr", "text")
+                 "spell", "in_record", "pending_key", "addr", "text", "at")
 
     def __init__(self, depth: int, kind: str, name: str, role: str, body: Body | None, inst: bool, local: bool,
                  made: Made | None = None, argument_of: Made | None = None, qual: str = "", spell: str = "",
@@ -1488,6 +1503,7 @@ class _Frame:
         self.pending_key = None  # a specialization's injected class name, until read
         self.addr: str | None = None  # the node's own address in this mode's dump
         self.text = ""  # a LambdaExpr's line: the name clang gives its closure, `(lambda at <place>)`
+        self.at = None  # a ClassTemplateDecl's place in the tree, where it has one
 
 
 def _path_key(path: str) -> str:
@@ -1515,6 +1531,9 @@ class Census:
         self.listing: dict[str, dict] = {}
         self.conflicts: dict[tuple, set[str]] = {}  # (place, qualified name) -> the modes two nodes of it share it
         self.local_names: dict[str, dict[str, bool]] = {}  # a named local class's bare name -> {address: made}
+        # a class template of the tree's headers that carries a default template argument, in some declaration ->
+        # the places of its declarations that do
+        self.defaulted: dict[str, set[tuple[str, int, int]]] = {}
         self.scope_names: set[str] = set()  # the records of namespace or class scope the whole dump defines, any header's
         self.inline_scopes: set[str] = set()  # the inline namespaces: a layout's name leaves them out
         self.lines = 0
@@ -1748,6 +1767,10 @@ def read_ast(lines, mode: str, census: Census) -> None:
                     facts.add(FACTS[2])
                 elif kind == "AlignedAttr":
                     facts.add(FACTS[3])
+            if kind == "TemplateArgument" and parent.kind in AST_TEMPLATE_PARMS and len(stack) > 1 \
+                    and stack[-2].kind == "ClassTemplateDecl" and stack[-2].at and not stack[-2].inst:
+                # a template parameter's own default (`inherited from` a declaration before: a default all the same)
+                census.defaulted.setdefault(_join(stack[-2].qual, stack[-2].name), set()).add(stack[-2].at)
             if kind == "DefinitionData" and rest.split(None, 1)[:1] == ["lambda"] and parent.kind == "CXXRecordDecl":
                 # a closure's class wherever clang prints it: under its LambdaExpr, and as a member of the namespace
                 # or the class that holds its declaration (a default argument's, a default member initializer's, a
@@ -1843,6 +1866,7 @@ def read_ast(lines, mode: str, census: Census) -> None:
             frame = _Frame(depth, kind, name, "scope", None, inst, local, qual=enc_qual, spell=enc_spell,
                            in_record=enc_record)
             frame.addr = addr
+            frame.at = where(loc, begin)
             stack.append(frame)
             if addr:
                 addr_scope[addr] = (enc_qual, enc_spell, enc_record)
@@ -2297,6 +2321,75 @@ def read_not_laid_out(path: str) -> dict[tuple[str, int, str], str]:
     return out
 
 
+DEFAULT_ARGUMENTS_RE = re.compile(r"(\S+) ([A-Za-z_][\w:]*)")
+
+
+def read_default_arguments(path: str) -> dict[tuple[str, str], int]:
+    """`--default-arguments`: one class template a line, `<header> <qualified name>`; `#` starts a comment. -> {(header,
+    name): its line}; a line that is no entry, a second entry of one template, a file that is gone are refused."""
+    out: dict[tuple[str, str], int] = {}
+    if not os.path.isfile(path):
+        raise Failure("the list of class templates with default arguments %s cannot be read: the registration names "
+                      "it, the run needs it" % path)
+    with open(path, encoding="utf-8") as f:
+        for n, line in enumerate(f, 1):
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            m = DEFAULT_ARGUMENTS_RE.fullmatch(line)
+            if not m:
+                raise Failure("%s:%d: not `<header> <qualified name>`: %s" % (path, n, line))
+            if (m.group(1), m.group(2)) in out:
+                raise Failure("%s:%d: a second line for `%s`" % (path, n, m.group(2)))
+            out[(m.group(1), m.group(2))] = n
+    return out
+
+
+def defaulted_set(census: Census) -> tuple[dict[tuple[str, str], Body], list[str], set[str]]:
+    """The class templates of the tree that carry a default template argument in some declaration and whose body --
+    its primary's, or a partial specialization's -- holds storage, by (header, qualified name): the header is the
+    primary's definition's. Two templates of one qualified name with a default (a member template of a class template
+    and of its partial specialization) cannot be told apart by a line: named, never merged."""
+    out: dict[tuple[str, str], Body] = {}
+    wrong = []
+    ambiguous: set[str] = set()
+    for qual in sorted(census.defaulted):
+        bodies = [b for b in census.bodies.values() if b.name == qual and b.place[0] != CANARY_HEADER
+                  and b.kind in (BODY_KINDS[0], BODY_KINDS[1], BODY_KINDS[2])]
+        if not any(b.needs() for b in bodies):
+            continue  # holds no storage in any mode (a trait, a selector): no layout a default could move
+        primaries = sorted({b.place: b for b in bodies if b.kind != BODY_KINDS[1]}.values(), key=lambda b: b.place)
+        if len(primaries) > 1:
+            wrong.append("`%s`: %d class templates of one qualified name carry a default template argument (%s) -- a "
+                         "line of the list cannot say which; rename one" % (
+                             qual, len(primaries), ", ".join(b.where() for b in primaries)))
+            ambiguous.add(qual)
+            continue
+        body = primaries[0] if primaries else min(bodies, key=lambda b: b.place)
+        out[(body.place[0], qual)] = body
+    return out, wrong, ambiguous
+
+
+def defaults_wrong(census: Census, listed: dict[tuple[str, str], int], path: str) -> list[str]:
+    """The AST's set against the list: a template of the set not listed, an entry that names none of the set."""
+    found, wrong, ambiguous = defaulted_set(census)
+    name = os.path.basename(path)
+    for key, body in sorted(found.items()):
+        if key not in listed:
+            spelled = body.spelling.replace("<...>", "<...the arguments with no default...>", 1)
+            wrong.append("%s: class template %s carries a default template argument and its body holds storage, and "
+                         "%s does not list it -- add the line `%s %s` to it AND to the instantiation header a use of "
+                         "it with its defaulted arguments left out (`sizeof(%s)`): a default that follows the build "
+                         "mode is then two specializations, which the compare names" % (
+                             body.where(), key[1], name, key[0], key[1], spelled))
+    for key, n in sorted(listed.items(), key=lambda kv: kv[1]):
+        if key not in found and key[1] not in ambiguous:
+            wrong.append("%s:%d: `%s %s` -- no class template of %s by that name carries a default template argument "
+                         "with a body that holds storage: remove the line, or correct it" % (
+                             name, n, key[0], key[1], key[0]))
+    return wrong
+
+
 def census_wrong(census: Census, excused: dict[tuple[str, int, str], str] | None = None,
                  notes: list[str] | None = None) -> list[str]:
     """Every body that holds storage in some mode and has no record made from it in a mode it is defined in, less the
@@ -2556,6 +2649,11 @@ class Canary:
             "struct two_state<T *> {",
             "    QB_ABI_LAYOUT_CANARY_STATE;",
             "};",
+            # a class template with a default template argument, its body holding storage: read as one
+            "template <typename T, int N = 2>",
+            "struct defaulted {",
+            "    T t[N];",
+            "};",
             # a local class of a generic lambda (its call operator a function template) and of a default member
             # initializer's lambda (its closure's class printed as a member of the class): one body each
             "template <typename T>",
@@ -2606,7 +2704,7 @@ class Canary:
             "                            + sizeof(with_spec<int>::inner_t<int>) + sizeof(with_spec<int>::inner_t<char>)",
             "                            + sizeof(two_state<int>) + sizeof(two_state<int *>) + sizeof(multi_line<int>)",
             "                            + in_generic_lambda<int>() + with_nsdmi<int>{}.n",
-            "                            + local_member_in();",
+            "                            + local_member_in() + sizeof(defaulted<int>);",
             "struct stub {};",
             "struct other_stub {};",
             "inline constexpr std::size_t laid[] = {sizeof(nested::held<int>), sizeof(based<stub>),",
@@ -2703,6 +2801,7 @@ class Canary:
                  ns + "::with_spec<...>::inner_t<...>", {data}),
                 ("struct two_state {", "two_state", cls, ns + "::two_state", ns + "::two_state<...>", set()),
                 ("struct multi_line {", "multi_line", cls, ns + "::multi_line", ns + "::multi_line<...>", {data}),
+                ("struct defaulted {", "defaulted", cls, ns + "::defaulted", ns + "::defaulted<...>", {data}),
                 ("        struct generic_local {", "generic_local", local_class, ns + "::in_generic_lambda()::generic_local",
                  ns + "::in_generic_lambda<...>", {data}),
                 ("struct with_nsdmi {", "with_nsdmi", cls, ns + "::with_nsdmi", ns + "::with_nsdmi<...>", {data}),
@@ -2787,6 +2886,8 @@ class Canary:
             out.append("the closures at %s in place of %s" % (
                 ", ".join("%s:%d:%d" % c for c in sorted(closures)) or "none",
                 ", ".join("%s:%d:%d" % c for c in sorted(self.closures))))
+        if census.listing and (self.ns + "::defaulted") not in census.defaulted:
+            out.append("`%s::defaulted` not read as a class template with a default template argument" % self.ns)
         conflicts = {k for k in census.conflicts if k[0][0] == CANARY_HEADER}
         if conflicts != set(self.conflicts):
             out.append("%s said two bodies it cannot tell apart in place of %s" % (
@@ -3860,6 +3961,30 @@ SELF_TEST_HEADERS.update({
     "planted/h_nolayu/t.h": _width_tree("h_nolayu", "template <class T>\nstruct twin {\n    T t;\n};\n"
                                                     "inline constexpr std::size_t used = sizeof(twin<int>);\n"
                                                     "struct holder {\n    struct {\n        int a;\n    } p;\n};\n"),
+    # the class templates of the tree with a default template argument whose body holds storage: a tracked set
+    "planted/h_dflt/t.h": _width_tree("h_dflt", "template <class T, int N = 4>\nstruct ring {\n    T t[N];\n};\n"
+                                                "template <class T, class U = void>\nstruct tag_only {\n"
+                                                "    using type = T;\n};\n"
+                                                "template <class T, int N = 2>\nstruct fwd;\n"
+                                                "template <class T, int N>\nstruct fwd {\n    T t[N];\n};\n"
+                                                "inline constexpr std::size_t used = sizeof(ring<int>) + "
+                                                "sizeof(tag_only<int>) + sizeof(fwd<int>);\n"),
+    "planted/h_dflt_list.txt": "# planted\nplanted/h_dflt/t.h qb::h_dflt::ring\nplanted/h_dflt/t.h qb::h_dflt::fwd\n",
+    # two member templates of one qualified name, each with a default: a line of the list cannot say which
+    "planted/h_dflt2/t.h": _width_tree("h_dflt2", "template <class T>\nstruct outer {\n    template <class U, int N = 2>\n"
+                                                  "    struct inner {\n        U u[N];\n    };\n};\n"
+                                                  "template <class T>\nstruct outer<T *> {\n"
+                                                  "    template <class U, int N = 3>\n    struct inner {\n"
+                                                  "        U u[N];\n    };\n};\n"
+                                                  "inline constexpr std::size_t used = sizeof(outer<int>::inner<int>) + "
+                                                  "sizeof(outer<int *>::inner<int>);\n"),
+    "planted/h_dflt2_list.txt": "planted/h_dflt2/t.h qb::h_dflt2::outer::inner\n",
+    "planted/h_dflt_missing.txt": "planted/h_dflt/t.h qb::h_dflt::ring\n",
+    "planted/h_dflt_stale.txt": ("planted/h_dflt/t.h qb::h_dflt::ring\nplanted/h_dflt/t.h qb::h_dflt::fwd\n"
+                                 "planted/h_dflt/t.h qb::h_dflt::gone\n"),
+    "planted/h_dflt_trait.txt": ("planted/h_dflt/t.h qb::h_dflt::ring\nplanted/h_dflt/t.h qb::h_dflt::fwd\n"
+                                 "planted/h_dflt/t.h qb::h_dflt::tag_only\n"),
+    "planted/h_dflt_hidden.txt": "planted/h_dflt/t.h qb::h_dflt::ring\nplanted/h_other/t.h qb::h_dflt::fwd\n",
     "planted/floors_high.txt": "row c++20 ssl=OFF compression=OFF logging=OFF jthread=fallback expected=qb records 2 bodies 9\n",
     "planted/floors_bad.txt": "records c++20 ssl=OFF 2\n",
     "planted/g_closure/t.h": _width_tree("g_closure", "template <class T>\nstruct with_closure {\n    T t;\n"
@@ -4667,6 +4792,39 @@ def self_test(compiler: str, flags_file: str | None, jobs: int, shard: tuple[int
             ("a local class that is no template's and shares its bare name cannot be placed: the run names them", [
                 compiler, "--include-root", inc, "--tree", "planted/h_plain", "--floor", "1", "--body-floor", "1"], 1,
              ("the census cannot tell apart the records printed `named`",)),
+            ("the class templates with a default argument whose body holds storage are the list's set: it passes", [
+                compiler, "--include-root", inc, "--tree", "planted/h_dflt", "--floor", "1", "--body-floor", "1",
+                "--default-arguments", os.path.join(inc, "planted/h_dflt_list.txt")], 0,
+             ("OK -- ", "default arguments: 2 class template(s) of the tree carry a default template argument")),
+            ("a class template with a default argument the list does not hold fails, named, with what to add", [
+                compiler, "--include-root", inc, "--tree", "planted/h_dflt", "--floor", "1", "--body-floor", "1",
+                "--default-arguments", os.path.join(inc, "planted/h_dflt_missing.txt")], 1,
+             ("class template qb::h_dflt::fwd carries a default template argument and its body holds storage, and "
+              "h_dflt_missing.txt does not list it -- add the line `planted/h_dflt/t.h qb::h_dflt::fwd` to it AND to "
+              "the instantiation header a use of it with its defaulted arguments left out",)),
+            ("an entry of the list that names no such template fails: stale", [
+                compiler, "--include-root", inc, "--tree", "planted/h_dflt", "--floor", "1", "--body-floor", "1",
+                "--default-arguments", os.path.join(inc, "planted/h_dflt_stale.txt")], 1,
+             ("h_dflt_stale.txt:3: `planted/h_dflt/t.h qb::h_dflt::gone` -- no class template",)),
+            ("a template with a default argument whose body holds no storage is not asked for: listing it is stale", [
+                compiler, "--include-root", inc, "--tree", "planted/h_dflt", "--floor", "1", "--body-floor", "1",
+                "--default-arguments", os.path.join(inc, "planted/h_dflt_trait.txt")], 1,
+             ("h_dflt_trait.txt:3: `planted/h_dflt/t.h qb::h_dflt::tag_only` -- no class template",
+              Absent("class template qb::h_dflt::tag_only carries"))),
+            ("a list edited to hide a template behind another header fails both ways", [
+                compiler, "--include-root", inc, "--tree", "planted/h_dflt", "--floor", "1", "--body-floor", "1",
+                "--default-arguments", os.path.join(inc, "planted/h_dflt_hidden.txt")], 1,
+             ("class template qb::h_dflt::fwd carries a default template argument",
+              "h_dflt_hidden.txt:2: `planted/h_other/t.h qb::h_dflt::fwd` -- no class template")),
+            ("two class templates of one qualified name with a default argument cannot be told apart by a line", [
+                compiler, "--include-root", inc, "--tree", "planted/h_dflt2", "--floor", "1", "--body-floor", "1",
+                "--default-arguments", os.path.join(inc, "planted/h_dflt2_list.txt")], 1,
+             ("`qb::h_dflt2::outer::inner`: 2 class templates of one qualified name carry a default template argument "
+              "(planted/h_dflt2/t.h:18, planted/h_dflt2/t.h:25) -- a line of the list cannot say which; rename one",
+              Absent("h_dflt2_list.txt:1: `planted/h_dflt2/t.h qb::h_dflt2::outer::inner` -- no class template"))),
+            ("--default-arguments without the census is a usage error", [
+                compiler, "--header", "planted/clean.h", "--floor", "1", "--default-arguments", "x.txt"], 2,
+             "--default-arguments needs --body-floor"),
             ("a body every token of which an excluded header's macro writes has no place of the tree: not listed", [
                 compiler, "--include-root", inc, "--tree", "planted/h_macx", "--exclude", "h_macx/m\\.h$", "--floor",
                 "1"] + (["--body-floor", "1"]), 0, ("OK -- ", "0 UNPLACED")),
@@ -5102,6 +5260,7 @@ def check_one(compiler: str, flags: list[str], args: argparse.Namespace, namespa
     census = None
     canary = None
     excused = read_not_laid_out(args.not_laid_out) if args.not_laid_out else {}
+    default_listed = read_default_arguments(args.default_arguments) if args.default_arguments else None
     with tempfile.TemporaryDirectory(prefix="abi-layout-canary-") as canary_dir:
         last = ""
         if args.body_floor:  # the census's canary, last in the unit (and in the unit without the instantiation header)
@@ -5199,9 +5358,11 @@ def check_one(compiler: str, flags: list[str], args: argparse.Namespace, namespa
         if census.listing:
             placed = place_listing(census, layout.whole_keys)
             say("  listing (every record definition of the tree's headers in the whole dump of the %s mode): %d -- "
-                "%s; closures: %d defined by the tree's headers, %d laid out by the unit" % (
+                "%s; closures: %d defined by the tree's headers, %d laid out by the unit; a member class of a local "
+                "class printed by its %s, as the canary's is" % (
                     args.whole_mode, placed.nodes, ", ".join("%d %s" % (placed.classes[c], c) for c in LISTING_CLASSES),
-                    len(placed.closures_defined), len(placed.closures_laid)))
+                    len(placed.closures_defined), len(placed.closures_laid),
+                    "whole name" if placed.local_form == "whole" else "local names"))
             listing_wrong += placed.unplaced
             listing_wrong += ["the census cannot tell apart the records printed `%s`: %s -- a layout bears that name "
                               "alone, and no layout says which class it is; rename the one no template holds"
@@ -5213,6 +5374,13 @@ def check_one(compiler: str, flags: list[str], args: argparse.Namespace, namespa
                           for (p, q), modes in sorted(census.conflicts.items()) if p[0] != CANARY_HEADER]
         list_notes: list[str] = []
         reach_wrong = census_wrong(census, excused, list_notes)
+        if default_listed is not None:
+            defaults_found = defaulted_set(census)[0]
+            say("  default arguments: %d class template(s) of the tree carry a default template argument and hold "
+                "storage, each listed in %s with a use that leaves its defaults out (the census holds the set; how the "
+                "use is written is read at the diff that adds the line)" % (
+                    len(defaults_found), os.path.basename(args.default_arguments)))
+            reach_wrong += defaults_wrong(census, default_listed, args.default_arguments)
         for n in list_notes:
             say("  note: " + n)
         reach_wrong += ["%s: a specialization keyed by a stub of the instantiation header has a virtual function and "
@@ -5292,6 +5460,9 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--header", action="append", default=[])
     ap.add_argument("--exclude", action="append", default=[])
     ap.add_argument("--namespace", action="append", default=[])
+    ap.add_argument("--default-arguments", help="the list of the tree's class templates that carry a default template "
+                    "argument and whose body holds storage, `<header> <qualified name>` a line: the AST's set and the "
+                    "list are the same, or the run fails (the census on)")
     ap.add_argument("--require-floors", action="store_true",
                     help="a configuration --floors has no row for fails the run, not only goes unchecked (qb's "
                          "registration passes it where QB_ABI_LAYOUT_REQUIRE_FLOORS is ON: qb's own CI lanes)")
@@ -5350,6 +5521,8 @@ def main(argv: list[str]) -> int:
         ap.error("--instantiations needs --body-floor: the census is what says the header lays out what it must")
     if args.not_laid_out and not args.body_floor:
         ap.error("--not-laid-out needs --body-floor: the census holds each entry to the tree")
+    if args.default_arguments and not args.body_floor:
+        ap.error("--default-arguments needs --body-floor: the census holds the set")
     if args.body_floor < 0:
         ap.error("--body-floor must be at least 1 (0: no census)")
     namespaces = args.namespace or ["qb"]

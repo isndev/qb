@@ -305,6 +305,18 @@ inline constexpr std::size_t laid_out[] = {
     sizeof(qb::io::async::cancellable_operation<int>),
     sizeof(qb::io::async::detail::write_pass<udp_client_stub, write_request_stub>),
     sizeof(qb::protocol::netstring<protocol_io_stub>),
+    // a class template of the tree with a default template argument whose body holds storage, used with its defaulted
+    // arguments left out (default-arguments.txt lists each): a default the build mode chose would be two specializations
+    sizeof(qb::io::async::task<>),
+    sizeof(qb::io::async::event::signal<>),
+    sizeof(qb::io::async::quic::client<quic_void_client_stub>),
+    sizeof(qb::io::async::tcp::client<protocol_io_stub, qb::io::transport::tcp>),
+    sizeof(qb::ring_buffer<int, 4>),
+    sizeof(qb::icase_basic_map<qb::unordered_map<std::string, int>>),
+    sizeof(qb::router::internal::key_table<qb::ActorId, int>),
+    sizeof(qb::router::semh<router_event_stub>),
+    sizeof(qb::lockfree::mpsc::block_ringbuffer<int, 4>),
+    sizeof(qb::index_builder<1>),
     sizeof(quic_void_client_stub),
     sizeof(quic_void_connector_stub),
 #if !QB_COMPAT_HAS_STD_EXPECTED
@@ -410,11 +422,13 @@ template class qb::test::TestProbe<qb_abi_reach::event_stub>;
 template struct qb::test::detail::ScenarioRunnerOf<qb_abi_reach::scenario_stub>;
 template class qb::test::detail::ScenarioDriver<qb_abi_reach::scenario_stub>;
 template class qb::protocol::netstring<qb_abi_reach::protocol_io_stub>;
-template class qb::protocol::base::byte_terminated<qb_abi_reach::protocol_io_stub, '\0'>;
+template class qb::protocol::base::byte_terminated<qb_abi_reach::protocol_io_stub>; // its end byte's default
 template class qb::protocol::base::byte_terminated<qb_abi_reach::tcp_session_stub, '\n'>;
 template class qb::protocol::base::byte_terminated<qb_abi_reach::tcp_client_stub, '\n'>;
 template class qb::protocol::text::basic_text<qb_abi_reach::tcp_session_stub, std::string, '\n'>;
 template class qb::protocol::text::basic_text<qb_abi_reach::tcp_client_stub, std::string, '\n'>;
+// basic_text's separator left to its default (default-arguments.txt)
+template class qb::protocol::text::basic_text<qb_abi_reach::protocol_io_stub, std::string>;
 template class qb::io::async::AProtocol<qb_abi_reach::protocol_io_stub>;
 template class qb::io::async::AProtocol<qb_abi_reach::handshake_io_stub>;
 template class qb::io::async::AProtocol<qb_abi_reach::tcp_session_stub>;

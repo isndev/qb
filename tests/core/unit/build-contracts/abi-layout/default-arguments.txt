@@ -1,0 +1,36 @@
+# qb-core-test-unit-abi-layout-modes's list of the class templates of qb's headers that carry a default template
+# argument and whose body holds storage -- read by scripts/check-abi-layout-modes.py (--default-arguments):
+# `<header> <qualified name>`, the header of the template's definition. The census holds the SET: the run fails on a
+# template with a default it does not find here, and on a line that names none. An entry promises a use of the
+# template in instantiations.h with its defaulted arguments LEFT OUT, so that a default the build mode chose would be
+# two specializations, which the compare names; the census does not read how that use is written -- whoever reads the
+# diff that adds the line does.
+qb/io/async/coroutine/task.h qb::io::async::task
+qb/io/async/event/signal.h qb::io::async::event::signal
+qb/io/async/io_handler.h qb::io::async::inactivity_name_::declared
+qb/io/async/quic/client.h qb::io::async::quic::connector
+qb/io/async/quic/stream.h qb::io::async::quic::client
+qb/io/async/tcp/client.h qb::io::async::tcp::client
+qb/io/async/tcp/connector.h qb::io::async::tcp::connector
+qb/io/protocol/base.h qb::protocol::base::byte_terminated
+qb/io/protocol/base.h qb::protocol::base::size_as_header
+qb/io/protocol/netstring.h qb::protocol::netstring
+qb/io/protocol/text.h qb::protocol::text::basic_binary
+qb/io/protocol/text.h qb::protocol::text::basic_text
+qb/io/protocol/varint.h qb::protocol::varint_binary
+qb/io/protocol/varint.h qb::protocol::varint_prefixed
+qb/string.h qb::string
+qb/system/allocator/segmented_pipe.h qb::allocator::segmented_pipe
+qb/system/container/ring_buffer.h qb::ring_buffer
+qb/system/container/unordered_map.h qb::icase_basic_map
+qb/system/event/router.h qb::router::internal::key_table
+qb/system/event/router.h qb::router::memh
+qb/system/event/router.h qb::router::mesh
+qb/system/event/router.h qb::router::semh
+qb/system/lockfree/mpsc.h qb::lockfree::mpsc::block_ringbuffer
+qb/system/lockfree/mpsc.h qb::lockfree::mpsc::ringbuffer
+qb/utility/type_traits.h qb::has_insert
+qb/utility/type_traits.h qb::has_push_back
+qb/utility/type_traits.h qb::index_builder
+qb/utility/type_traits.h qb::is_inserter
+qb/utility/type_traits.h qb::is_terator
