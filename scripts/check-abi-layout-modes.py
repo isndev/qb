@@ -9,8 +9,9 @@ them -- the 2026-08 `qb::Event::id_type` split moved `Event::dest` from byte 8 t
 of a library's identity: a consumer sets it from its own `CMAKE_BUILD_TYPE`, and nothing makes it agree with
 how the installed archive was built.
 
-`check-abi-macro-split.py` reads the headers' TEXT for the shapes that do that. Five review rounds (Huly
-QB-1284) each found shapes it reads wrongly: a reader of C++ text is not a compiler. This script asks the
+`check-abi-macro-split.py` reads the headers' TEXT: it refuses every line a build-mode conditional compiles in a
+header it scans and every line that names `qb::debug`, unless a reason is pinned. A reader of text is not a compiler,
+and what a line selects through other code it does not follow. This script asks the
 compiler. It compiles ONE translation unit of the given headers once per build mode and compares the layout
 clang computed for every record, record by record, and the underlying type of every enumeration a record of
 every mode holds by value as a member, whatever its spelling. It is the authority for the layouts the TU lays
@@ -322,7 +323,8 @@ WHAT IT DOES NOT SEE
     -femit-all-decls` -- 36 of them for a class of `qb::`, not every one, in 2.7 times the time. A virtual
     function added under a conditional to a class that has no other one adds the vtable pointer, a layout,
     and is seen; one added to a class that already has a vtable moves no byte of the record and is not:
-    `check-abi-macro-split.py`'s rule 5 is that guard for qb's own headers, and none for the vendored ones;
+    `check-abi-macro-split.py` refuses the line that adds it, as any line a build-mode conditional compiles, in qb's
+    own headers, and nothing guards it in the vendored ones;
   * a body outside the first `--namespace` that only another mode's preprocessor arm defines: the whole dump is one
     mode's (qb's tree has none -- the bodies outside `qb` of the release and the plain modes' whole dumps are the same
     sixteen, counted by hand); a CLOSURE of templated code that no instantiation makes: placed as a closure's class,
@@ -1835,8 +1837,14 @@ def read_ast(lines, mode: str, census: Census) -> None:
                 templated = parent is not None and parent.kind == "FunctionTemplateDecl"
                 spell = _join(enc_spell, fname + ("<...>" if templated else ""))
             named = [w for w in rest[pos:].split() if not w.endswith("-linkage")]  # clang 23 prints a linkage last
-            frame = _Frame(depth, kind, named[-1] if kind == "VarTemplateDecl" and named else "", role, None, inst,
-                           local, argument_of=argument_of, qual=qual, spell=spell)
+            if kind == "VarTemplateDecl" and named:
+                own = named[-1]
+            elif kind == "VarDecl":  # a variable's name: the last word before its quoted type
+                words = rest[pos:].split("'", 1)[0].split()
+                own = next((w for w in reversed(words) if not w.endswith("-linkage")), "")
+            else:
+                own = ""
+            frame = _Frame(depth, kind, own, role, None, inst, local, argument_of=argument_of, qual=qual, spell=spell)
             if kind == "LambdaExpr":
                 frame.text = rest
             elif kind in ("FieldDecl", "VarDecl", "TypedefDecl", "TypeAliasDecl") and unnamed_at.get(depth):
@@ -1934,8 +1942,10 @@ def read_ast(lines, mode: str, census: Census) -> None:
                                and not (i > 1 and stack[i - 1].kind == "FunctionTemplateDecl"
                                         and stack[i - 2].role == "closure")), None)
                     vt = next((f for f in reversed(stack) if f.kind == "VarTemplateDecl"), None) if fn is None else None
+                    var = next((f for f in reversed(stack) if f.kind == "VarDecl" and f.name), None) \
+                        if fn is None and vt is None else None
                     enc_spell = fn.spell if fn is not None else _join(vt.qual, vt.name + "<...>") if vt is not None \
-                        else enc_spell
+                        else _join(var.qual, var.name) if var is not None else enc_spell
                 if body_kind:
                     role = "pattern"
                     p = where(loc, begin)
@@ -2242,13 +2252,15 @@ def standard_of(compiler: str, flags: list[str]) -> int:
 
 def floors_key(compiler: str, flags: list[str]) -> str:
     """The configuration a TU is compiled in, as its own compiler and its standard library say it with the release
-    mode's flags (one reader of each fact, never the build system's idea of it), every fact that moves what the census
-    and the compare count: the standard (`__cplusplus`); whether QB_HAS_SSL, QB_HAS_COMPRESSION and QB_WITH_LOGGING
-    are defined; the jthread qb uses (the library's `std::jthread` -- `__cpp_lib_jthread` -- unless
+    mode's flags (one reader of each fact, never the build system's idea of it), the facts measured to move what the
+    census and the compare count: the standard (`__cplusplus`); whether QB_HAS_SSL, QB_HAS_COMPRESSION and
+    QB_WITH_LOGGING are defined; the jthread qb uses (the library's `std::jthread` -- `__cpp_lib_jthread` -- unless
     QB_COMPAT_FORCE_THREAD_FALLBACK, else qb's own: four records more); and the `expected` it uses (the library's --
     `__cpp_lib_expected`, not the standard's word -- else qb's: four bodies more) --
-    `c++20 ssl=ON compression=ON logging=ON jthread=std expected=qb`. scripts/abi-layout-floors.py writes each row
-    under the key this function gives."""
+    `c++20 ssl=ON compression=ON logging=ON jthread=std expected=qb`. Not among them: a sanitizer (one record more,
+    qb/io/async/listener.h under QB_LISTENER_ASAN: its build reads the plain build's row, a floor being a lower bound),
+    and OpenSSL's version (no header of the tree reads it). scripts/abi-layout-floors.py writes each row under the
+    key this function gives."""
     cmd = [compiler, *flags, *mode_flags(WHOLE_MODE), "-dM", "-E", "-x", "c++", "-"]
     try:
         proc = subprocess.run(cmd, input=FLOORS_KEY_UNIT, capture_output=True, text=True, encoding="utf-8",
@@ -4126,11 +4138,11 @@ SELF_TEST_HEADERS.update({
         "namespace qb::h_lnglob {", "struct local_outer {\n    struct nested_in {\n        int b;\n    };\n};\n"
                                     "namespace qb::h_lnglob {"),
     "planted/h_lnper/t.h": _width_tree("h_lnper", "template <class T>\nstruct twin {\n    T t;\n};\ninline constexpr std::size_t used = sizeof(twin<int>);\n" "inline std::size_t plain() {\n    struct local_outer {\n        struct nested_in {\n            int a;\n        };\n        nested_in n;\n    };\n    return sizeof(local_outer);\n}\n"),
-    "planted/h_names/t.h": _width_tree("h_names", "template <class T>\nstd::size_t made() {\n    struct named {\n"
-                                                  "        T t;\n    };\n    return sizeof(named);\n}\n"
-                                                  "template <class T>\nstd::size_t never() {\n    struct named {\n"
-                                                  "        W w;\n        T t;\n    };\n    return sizeof(named);\n}\n"
-                                                  "inline std::size_t called = made<int>() + made<char>();\n"),
+    "planted/h_glvar/t.h": _width_tree("h_glvar", "template <class T>\nstruct twin {\n    T t;\n};\n"
+                                                  "inline constexpr std::size_t used = sizeof(twin<int>);\n"
+                                                  "inline auto pick = [](auto x) {\n    struct in_generic {\n"
+                                                  "        W w;\n        decltype(x) v;\n    };\n"
+                                                  "    return sizeof(in_generic);\n};\n"),
     "planted/h_plain/t.h": _width_tree("h_plain", "template <class T>\nstd::size_t made() {\n    struct named {\n"
                                                   "        T t;\n    };\n    return sizeof(named);\n}\n"
                                                   "inline std::size_t plain() {\n    struct named {\n        W w;\n"
@@ -4718,6 +4730,10 @@ def self_test(compiler: str, flags_file: str | None, jobs: int, shard: tuple[int
             ("a local class of a generic lambda is one body, made by the lambda's call: a sound tree passes", [
                 compiler, "--include-root", inc, "--tree", "planted/h_glok", "--floor", "1", "--body-floor", "1"], 0,
              ("OK -- ", Absent("no record is made"), )),
+            ("a local class of a generic lambda a variable holds: the call to add names the variable", [
+                compiler, "--include-root", inc, "--tree", "planted/h_glvar", "--floor", "1", "--body-floor", "1"], 1,
+             ("local class qb::h_glvar::in_generic holds a data member; no record is made from it -- add to the "
+              "instantiation header a use of `qb::h_glvar::pick` that calls the generic lambda that holds it",)),
             ('a local class of a generic lambda never called is named, with the call to add', [
                 compiler, "--include-root", inc, "--tree", "planted/h_glin", "--floor", "1", "--body-floor", "1"], 1,
              ("local class qb::h_glin::f()::in_generic holds a data member; no record is made from it -- add to the instantiation header a use of `qb::h_glin::f<...>` that calls the generic lambda that holds it", )),

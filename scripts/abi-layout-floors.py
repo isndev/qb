@@ -2,7 +2,7 @@
 """Measure the floors of qb's layout oracle (`qb-core-test-unit-abi-layout-modes`, Huly QB-1284) on the current tree.
 
 The oracle's floors are MEASURES, never figures typed by hand: the records of the project namespaces the compare reaches
-in every mode and the template bodies the census lays out, in each configuration, keyed by every fact that moves them
+in every mode and the template bodies the census lays out, in each configuration, keyed by the facts that move them
 -- the standard, SSL, compression, logging, the jthread and the `expected` qb uses (the oracle's `floors_key`, asked of
 the compiler and its standard library). This command configures qb in each configuration it can make -- QB_CXX_STANDARD
 20 or 23, QB_WITH_SSL, QB_WITH_COMPRESSION and QB_WITH_LOGGING ON or OFF: sixteen, the features REQUIRED (a

@@ -1,12 +1,6 @@
 #!/usr/bin/env python3
 """check-abi-macro-split.py -- refuse every line a build mode alone compiles, unless a reason pinned to it keeps it.
 
-The completeness authority is a compiled fact, `check-abi-layout-modes.py` (ctest
-`qb-core-test-unit-abi-layout-modes`: qb's headers compiled in each build mode, the layout
-clang gives every record compared), and this reader of qb's own text is the early warning,
-line-precise, and a guard of two things no layout shows -- a template no header instantiates,
-a virtual function added to a class that has a vtable; the vendored headers it skips.
-
 WHY THIS EXISTS
 ---------------
 A consumer's NDEBUG comes from its own CMAKE_BUILD_TYPE, and nothing makes it agree with the one the installed qb was

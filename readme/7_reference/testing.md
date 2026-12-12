@@ -156,20 +156,26 @@ function --, and the census reads the compiler's AST of the same
 compile (`-ast-dump`: the declarations of `qb` in six modes, the whole unit in the release mode): every body of qb's
 headers that becomes a record only by
 instantiation, defined in its class or out of it, what it declares in each mode and the complete records made from it
--- a body is the compiler's node within a mode and its place with its qualified name across the modes, never a place
-alone (a name a macro pastes has none of its own, two bodies one macro writes share one). A local class of a
-templated function is a body -- of a member function defined out of its class template too, one body in a lambda --
-(`not-laid-out.txt` lists, with its reason, the one no record can be made from). The census is total: every record
-definition of qb's headers in the whole dump is a body judged, a body that holds no storage, a record made from a
-body, a closure's class or a record the compiler laid out, or the entry fails naming it; the run says how many
-closures the headers define and how many the unit lays out. A
+-- a body is its place with its qualified name, one node however often clang prints it, never a place alone (a name
+a macro pastes has none of its own, two bodies one macro writes share one). A local class of templated code is a body
+-- of a member function defined out of its class template too, of a variable template's initializer, one body in a
+lambda, a generic one's included -- (`not-laid-out.txt` lists, with its reason, the one no record can be made from;
+an entry names one body, its line telling it from another of its name that holds storage). A class template that
+carries a default template argument and whose body holds storage is listed in `default-arguments.txt` and used in the
+instantiation header with its defaults left out: the census holds that set. The census is total over the release
+mode's dump, every line of which it holds to the dump's grammar (a type printed on several lines is joined to its
+node): every record definition of qb's headers is a body judged, a body that holds no storage, a record made from a
+body, a closure's class or a record placed by the name clang gives its layout, or the entry fails, saying what it
+looked for; the run says how many closures the headers define and how many the unit lays out. A
 body that declares a data member, a base, a virtual function or an alignment in some mode and of which no record is
 made in every mode it is defined in fails the entry, by its place, saying what to add; one that declares none of them
 in any mode needs no layout; the records compared and the bodies laid out are held to floors that are MEASURES
 (`build-contracts/abi-layout/floors.txt`, one row a configuration -- the standard, SSL, compression, logging, the
 jthread and the `expected` qb uses --, printed by `scripts/abi-layout-floors.py`; the row is the one the compiler and
-its library name, a configuration with no row not checked but in a CI build, and the cmake workflow's
-`abi-layout-floors` job holds the file to the command's output), so that one body leaving the census fails it;
+its library name; a configuration with no row is not checked, said in the entry's last line, unless qb's option
+`QB_ABI_LAYOUT_REQUIRE_FLOORS` is ON -- its clang CI rows and the release gate turn it ON --; the cmake workflow's
+`abi-layout-floors` job holds the file's rows to the command's output on Linux), so that one body leaving the census
+fails it;
 and every specialization keyed by
 a stub of the header that has a virtual function must be instantiated whole there. Apple clang's AST dumper crash
 (21 on qbm-http's headers) is the one skip: its layouts are compared as ever, and a clean compare ends skipped,

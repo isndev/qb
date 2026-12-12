@@ -19,8 +19,8 @@
 # entry (below); scripts/check-abi-macro-split.py, the reader of qb's own headers' text (not the vendored ones), is the
 # early warning.
 # A vtable is NOT compared: clang lays one out only for code generation, none under -fsyntax-only, and a virtual
-# function added to a class that already has a vtable moves no byte of its record -- the text reader's rule 5 guards it
-# in qb's own headers (the script's docstring says what it does not see).
+# function added to a class that already has a vtable moves no byte of its record -- the text reader refuses the line
+# that adds it under a build-mode conditional in qb's own headers (the script's docstring says what it does not see).
 #
 #   qb_add_abi_layout_test(MODULE <module> NAME <name> TARGET <target> FLOOR <n>
 #                          [HEADERS <header>...] [INCLUDE_ROOT <dir> TREES <subdirectory>...] [EXCLUDE <regex>...]

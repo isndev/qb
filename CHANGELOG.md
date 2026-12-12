@@ -462,272 +462,75 @@ policy.
   `assert` among them), a name made by `##`, a constant initialised from a build-mode fact, a value a build mode
   selects without a `return`, libev's bits read under another name, a file the scan excludes or that is no header.
 
-- **`qb-core-test-unit-abi-layout-modes`: the compiler, not a reader of the text, is the authority on qb's build-mode
-  ABI rule (Huly QB-1284).** `scripts/check-abi-macro-split.py` reads the headers' text, and five review rounds each
-  found shapes it reads wrongly. `scripts/check-abi-layout-modes.py` compiles ONE translation unit of qb's headers --
-  every header of `src/qb`, the five umbrellas first, less the event loop's C headers, the vendored libraries' headers
-  (their records are reached through qb's own) and those of a capability the build lacks -- with `qb-core`'s own
-  flags, read from CMake when the build is generated, in seven modes, each a build: `-DNDEBUG -O2` (CMake's Release
-  and RelWithDebInfo), `-O0` (Debug), `-DNDEBUG -Os` (MinSizeRel), `-D_DEBUG`, `-DDEBUG` and `-D_DEBUG -DDEBUG` at
-  `-O0`, and `-O2` without `NDEBUG` -- the optimizer's level is a build mode too: GCC and Clang define `__OPTIMIZE__`,
-  `__OPTIMIZE_SIZE__` and `__NO_INLINE__` from a consumer's `-O`, its build type, and a width `NDEBUG` and
-  `__OPTIMIZE__` select together differs between Release and Debug alone (review A4-F MINOR 2) --, with
-  clang's `-Xclang -fdump-record-layouts-complete -Xclang -fdump-record-layouts-canonical`, and compares the layouts
-  between the modes record by record: a member's canonical type (an alias counts for the type it names), and, through
-  a second compile that probes every member of a record of every mode whose type may be an enumeration -- its type
-  taken from the member by `decltype`, so a const or volatile member, an enumeration a typedef names and an unnamed
-  one are probed alike, and by its type's spelling too, the only probe of a closure's capture, a local class's member
-  or an enumeration held through `std::atomic` --, that enumeration's underlying type, its size and its signedness: a
-  width the next member's alignment absorbs, which a layout alone does not show, is seen. A probe is trusted only for
-  the record it names, and that covers four shapes: no probe goes through a spelling that names several records (a
-  local class named as a structure, a class or a union of the global namespace), nor names a type in such a scope; a
-  probe whose second compile adds a layout under a key of the first named a stand-in its own spelling declared
-  (`slot<struct key>` at namespace scope declares `::key`), and is dropped; and a member printed `enum ...` counts its
-  probe only when the second compile holds that enumeration's probe in every mode (an alias or a namespace of the
-  local class's name compiles the spelling for another entity); and every probe lays out a record keyed by the type it
-  measured, `qb_abi_member_seen<N, T>`, and counts for a member only when T prints as the member's type in every mode
-  -- a typedef-named enumeration, printed without `enum`, behind an alias, a namespace or an enumeration of its local
-  class's name is measured as the other entity's type, and its probe does not count (review A4-F MINOR 4). A
-  namesake enumeration of the global namespace, of one printed name, is not told apart, and the script says so. A type
-  is read for its declarator after its last `::`, printed `enum ...` or by a typedef's name, through whatever scopes
-  clang prints it -- clang 22 prints a local class of `operator==`, `operator*`, `operator&&`, `operator->*` or of a
-  conversion to a pointer, a reference or a function pointer through the operator, whose `*`, `&` and parentheses are
-  no declarator: review F's 54 kinds of function are each not probed on AppleClang 21, clang 22 and 23, where clang 22
-  skipped five in silence. A member no probe reaches fails the run -- an enumeration whose name C++ cannot spell at
-  namespace scope: one a function or its local class declares, one of a class template's specialization keyed by a local
-  class or a
-  closure --, and the failure says the way out: declare it where C++ can name it, out of the class template, an alias
-  left in place, as qb's own are -- or, for an enumeration whose definition reads the template's parameter, the key
-  out of the function. qb's own three are declared so now: `ask_awaiter`'s outcome is `qb::detail::ask_outcome`,
-  `shared_task`'s state `qb::io::async::detail::shared_task_status` and the QUIC `io_handler`'s ended streams
-  `qb::io::async::quic::detail::ended_stream`, the class templates' `kind`, `status` and `ended_stream` left as
-  aliases of them (`tcp::connector`'s phase was, `qb::io::async::detail::connector_phase`). For code that named the
-  nested ones: two specializations' `kind` (`status`, `ended_stream`) are one type now, so an overload on both is a
-  redefinition, and an elaborated name, `enum qb::detail::ask_awaiter<E>::kind`, is refused (an alias takes no
-  `enum`). A builtin type clang prints by a name a program may declare too (`nullptr_t`, which libstdc++ declares in
-  `std` alone; `char8_t` under C++17 or `-fno-char8_t`) is taken for the builtin only when no probe of it compiles.
-  Every record present in every mode whose layout differs fails it, whoever owns it: qb's, the vendored `uuids` (the
-  public `qb::uuid`), `nanolog` (`NanoLogLine`, built in the consumer by `QB_LOG_*`) and `ska`, the standard
-  library's, a local class or a lambda's closure -- a key that names several records (a local class's name, a
-  closure's place in a template) differs when two modes each hold a layout the other holds fewer of, not when some
-  modes hold more of them (a debug-only copy, an instantiation of their own: counted); so does a record of `qb`,
-  `nanolog`, `ska` or `uuids` that some modes only declare, and a specialization of one of their templates that exists
-  in some modes only: a mode may select it (a static or an inline variable of the type a mode chooses), or only those
-  modes instantiate it (an `assert`, a function body); the run cannot tell them apart and takes the safe side -- the
-  second is cleared by instantiating in every mode, outside the conditional, each record the finding names (a
-  `static_assert(sizeof(T) != 0)`; for a closure a specialization's member initializer declares, the object,
-  `sizeof(T{})`), and the finding says so. A template's body has no layout until a record made from it is laid out,
-  and qb's headers make few: `tests/core/unit/build-contracts/abi-layout/instantiations.h`, included after them,
-  makes the others with stub arguments -- a class template by a `sizeof` of one specialization, a partial
-  specialization by arguments that select it, a member template, a member class by its own explicit instantiation
-  (`template struct qb::batcher<int>::state;`, a private one too) --, and instantiates whole every specialization
-  keyed by its stubs that has a virtual function (a compiler may instantiate a virtual member with its class, clang
-  19 does: a stub that cannot serve it fails under every compiler). The census is the compiler's (review A4-F MAJOR
-  1): the first compile of each mode dumps clang's AST of the declarations of `qb` after the layouts, and the run reads
-  in it every body of the tree's headers that becomes a record only by instantiation -- a class template's
-  definition, a partial specialization, a member template, a member class of one of these at any depth, defined in
-  its class or out of it --, what it declares in that mode, and the complete records made from it. A place is not an
-  identity (review A4-G MAJOR 1): within a mode a body is the compiler's node, which the records made from it name
-  (`instantiated_from 0x..`, or the injected class name's place and qualified name), and across the modes its place
-  and its qualified name together -- the place of its name, or of its declaration where a macro pasted the name
-  (spelled in clang's `<scratch space>`, it had no place: such a body was never read), so that two bodies one macro
-  writes are two; a flag of the dump is read where clang prints flags, never in a name (a class template named
-  `implicit` was no body, a namespace named `used` was unnamed), and a namespace's name is its source's identifier.
-  A local class of a templated function is a body too -- one entity across a program's units as its inline function
-  is, and a coroutine's frame holds its awaiters: a width planted in `channel<T>::recv_for`'s `timed_recv_awaiter`
-  passed both guards. Nineteen in qb's headers, twelve laid out in no mode: the instantiation header now calls each
-  function that holds one, but `DefaultEventResolver::resolve()`'s `destroy_on_exit`, which sits in a branch every
-  event the template accepts discards (all five default events are trivially destructible) -- listed, with that
-  reason, in `not-laid-out.txt` (`NOT_LAID_OUT`), where an entry that names no body holding storage, or one laid out,
-  fails the entry. A closure's class is no body: the run places it in a class of its own and says how many
-  closures the tree's headers define and how many the unit lays out (179 and 98 on qb's unit); a closure no
-  instantiation makes has no layout to compare, one the unit lays out is compared as every record is. The census was read through the dump's filter, a NAME:
-  a body of the tree outside the first namespace was never read -- the fifteen class templates `type_traits.h`'s
-  public macros write in the global namespace, eleven with a base -- nor was a stub of the instantiation header in a
-  namespace whose name does not hold `qb`, so the rule on stubs followed a namespace's name (review A4-G MINOR 3). The
-  release mode's AST is now dumped whole (the six others stay filtered): the census reads every body of the tree's
-  headers in it, whatever its namespace, and every stub of the header -- the eleven are laid out by the instantiation
-  header. Measured before it was written: about 400 MB on qb's unit (531 MB on qbm-http's), 1.2 to 1.6 s more of that
-  mode's compile and about 6 s of reading; each dump is now read as a stream as its compile ends and removed once read
-  (at most `--jobs` on the disk: about 720 MB at peak for qb's entry, 1.2 GB for qbm-http's), never copied whole into
-  the script's memory, which stays near 50 MB. One mode read two ways agrees with itself: on qb's unit the release
-  mode's 280 bodies of `qb` read from the whole dump and from a filtered one are the same, mode by mode, and
-  the self-test reads one tree with the release mode whole, then the plain one. The canary gains bodies outside the
-  first namespace -- in the global namespace, in a namespace whose name does not hold the first one's, one a macro
-  pastes -- and a stub there, whose specialization not instantiated whole the stub check must name. The canary is
-  entered as the tree's headers are, first through another spelling of its path (`<dir>/spelled/../`): a header is
-  printed by the spelling that entered it first (`qb/io/async/../system/sys__socket.h`), and a reader that placed a
-  body by that spelling lost twelve of qb's bodies while the canary read exactly and the floor's 5 % let them go
-  (review A4-G MINOR 2). qb's floors are now MEASURES of the tree, never typed: `floors.txt` holds one row a
-  configuration, the records and the bodies, as `scripts/abi-layout-floors.py` prints them (it configures every
-  configuration CMake makes -- the standard by SSL by compression by logging, the features required -- and runs the
-  entry in each); the script takes the row of the configuration its compiler and its standard library name, every
-  fact that moves the measure, asked with the release mode's flags of a unit that includes `<version>`: the standard,
-  QB_HAS_SSL, QB_HAS_COMPRESSION, QB_WITH_LOGGING (`-DQB_WITH_LOGGING=OFF` laid out five records fewer and failed a
-  floor keyed by three facts), the jthread qb uses (`__cpp_lib_jthread` and QB_COMPAT_FORCE_THREAD_FALLBACK: four
-  records more with qb's own) and the `expected` it uses (`__cpp_lib_expected`, the library's word, not the
-  standard's). A configuration with no row is not checked and the run says so -- a packager's configuration gets no
-  red test for a figure nobody measured --; a CI build (QB_CI) requires its row and fails without one. The cmake
-  workflow's new `abi-layout-floors` job runs the command on Linux and holds the committed file to its output, the
-  comments aside (`--compare`): a stale row, a row typed by hand, a row no lane configures are red there; its control
-  changes one row in a copy. The command refuses a `--work` directory that is not empty, and a floors file or a list
-  that is gone is a named failure. A probe of qb's CI rows found C++23 laying out four bodies fewer -- compat.h's
-  `expected` family, which C++23's `<expected>` provides -- so that one floor from C++20 would have failed that row.
-  `not-laid-out.txt` holds an entry by its header and its qualified name: another edit that adds a line above it
-  moved it and failed the entry twice, the second time advising a line that could not work; the line is now
-  information, corrected in a note. A listed body laid out in some modes only was excused whole: it now fails for the
-  modes it is not laid out in, the list's reason not being true. The canary's names are refused whichever the run
-  uses -- a tree's record in either of its namespaces outside the first one, its global class template by its whole
-  name (a class template whose name merely holds it was dropped from the compare) --, and a first `--namespace`
-  inside the canary's own names is refused by saying so, not blamed on the compiler. Four arms of the census that no
-  case could tell from what remains were removed, nothing changing on any case, the canary or qb's unit: a
-  specialization is made from the body its injected class name's place and name key, not also through its node; a
-  prior declaration's node maps no body and exempts no second node; and the same node printed twice is one body by
-  its key and its node, with no path of its own. The workflow's gate is held on a junit CTest itself wrote of seven
-  skipped entries, not only on planted elements.
-  The census is total: the whole dump is read for EVERY record definition placed in a header of the tree, and each
-  ends in one class -- a body the census judges, a body that holds no storage, a record made from a body, a closure's
-  class, or a record of the unit the compiler laid out (its layout in the dump, by its place or by its name) --, else
-  the entry fails naming its place, its kind and its name ("a record definition the census did not place"): a shape
-  of C++ the reader does not know is a red entry, never a silent pass (a local class of a variable template's lambda
-  is one). The shapes it held are judged: a local class and a closure of a member function defined out of its class
-  template (a function's semantic parent is read as a record's; qb writes fifteen such functions, two closures in
-  them); one macro writing a member class in a class template and in its partial specialization (one place, one
-  name, two records: the run says it cannot tell them apart); an explicit specialization written in its class
-  template (a body, a record once its class is made); a local class of a lambda (one body, however often clang
-  prints the lambda's body: it was read twice, and a sound tree failed); a polymorphic member class that declares no
-  member function of its own (whole once made), or a constructor alone (which says an explicit instantiation as a
-  method does). A local class that no template holds and that shares its bare name with another local class cannot
-  be placed -- the layouts print a local class by its bare name alone --: the run names them, and `task<void>`'s
-  final awaiter is now `void_final_awaiter`. A limit, stated: a body every token of which a macro of a header outside
-  the tree writes has no place of the tree and is not listed.
-  A body that declares a data member, a base, a virtual
-  function or an alignment in some mode and of which no record is made in every mode it is defined in fails the
-  entry, by its place, saying what to add; one that declares none of them in any mode needs no layout, by the
-  compiler's facts; the bodies laid out are held to a floor; a specialization keyed by a stub with a virtual function
-  that the header does not instantiate whole fails it; and the TU failing where the headers alone compile is said as
-  the instantiation header's failure. The census by text it replaces and its list of the templates not laid out are
-  gone: 89 of the 270 bodies of qb's headers had no layout (89 of 261 that become a record only by instantiation, 77
-  of them holding storage), twenty widths planted in them passed both guards, and three class templates
-  (`qb::string`, `qb::protocol::netstring`, `qb::internal::best_size`) were not read at all. The places
-  in a key are normalised (`qb/io/async/../system/sys__socket.h`), so a header entered by another spelling in some
-  modes is one place. Counted and listed, not compared: a record of another namespace that some modes only instantiate
-  (21 on qb's tree: 19 of the standard library's traits and sequences, two of its closures). Several Apple architectures
-  are compared one run each: the driver read the translation unit from stdin for the first one only. Before the headers,
-  a planted fixture must come out named exactly, each record in the modes its conditional holds in by what the compiler
-  predefines there (`-dM -E` of an empty unit, with the caller's flags and the mode's: a `-fno-inline` in a target's
-  flags defines `__NO_INLINE__` at every level, and the conditional is then said not testable on this build, by name,
-  never a broken
-  compare -- review A4-F MINOR 3; a mode whose build-mode macros are not its own fails the run): for each of the three
-  macros, of three conditionals on the optimizer's macros and of `NDEBUG` and `__OPTIMIZE__` together a member, a base,
-  a virtual function, an alignment, an alias and an enumeration whose width the next member absorbs -- held by a member,
-  a const member, a volatile member, an
-  enumeration a typedef names, an unnamed one, one a local class holds and one held by a local class named as a
-  structure of the global namespace --, one held through `std::atomic` whose signedness alone changes, an
-  enumeration's underlying type and one widened by an enumerator, a template, a record and template specializations of
-  one mode -- two a static selects, one whose other side every mode holds anyway, one with a member under the
-  conditional and one with none --, records of another namespace held as a member, as a base, by nothing and
-  instantiated with a fixture type, a local class, two local classes of one name of two layouts and two of one layout,
-  and a lambda's capture; an alias and an enumeration selected through a constant derived from `NDEBUG`, as
-  `qb::debug` is; and a member under `_DEBUG` and `DEBUG` together -- and the twins must not be named (a
-  specialization a `static_assert` instantiates in every mode, an unnamed bit-field of an enumeration type), two
-  closures one mode instantiates more of must be counted. A run under its floor, with a mode that does not compile or
-  with an exclusion that excludes nothing fails, said, and `qb-core-test-unit-abi-layout-modes-refusals-1-of-6` to
-  `-6-of-6` (the script's `--self-test`, dealt to six entries by `--shard i/6`) hold those refusals and its eleven
-  usage errors (each exit 2 with its words, before any compile),
-  an enumeration no probe names -- a function's, a local class's however the
-  compiler prints its scope (`operator==`, `operator[]`, an operator of `*` or `&` and the conversions among the
-  functions), a local class's named as a global structure, class or alias, or beside a structure that declares a
-  namesake enumeration, a typedef-named one behind an alias of its local class's name, a specialization a probe's
-  spelling stands in for, a stand-in still named at the last attempt --, one of an anonymous namespace and ones a
-  typedef names `half` or `char8_t` probed, a builtin type no probe can spell, each price's way out, the census -- a
-  body of each kind no record is made from,
-  named by its place (one behind a comparison in a default argument, one of an inline namespace), passing laid out, a
-  body whose storage one mode declares, a stub's polymorphic specialization not instantiated whole, an instantiation
-  header that does not compile said as its own failure, a body of each storage fact (a data member, a base, a virtual
-  function, an alignment), a body laid out in some modes only, a compiler whose AST dump crashes (said as the
-  compiler's), the body floor --, an instantiation header that lays out a width a derived constant selects, a member
-  the optimizer's level selects (named in the modes of that level), one `NDEBUG` and `__OPTIMIZE__` select together
-  (named in release and Os), `-fno-inline` said not testable and the run passing, a compiler deaf to a mode's
-  macros, never more compilers at once than the modes, and the control's failure under a compiler blind to the `-O`
-  level, typedef-named
-  enumerations, which print without `enum`, through an anonymous namespace, a lambda's call operator and an unnamed
-  structure, a table of printed member types (a type printed `enum ...` through a scope no reader takes is one), qb's
-  own `shared_task`, `ask_awaiter` and QUIC `io_handler` keyed by a function's types, a header entered by two
-  spellings, the control's failure under a compiler blind to the macros and, on macOS, two architectures, on planted
-  headers. Measured on macOS arm64 with the script this entry ships: 156 headers and the instantiation header in seven
-  modes, 23 864 records compared, 1055 of `qb`, `nanolog`, `ska` and `uuids`, 245 probes of members (174 through
-  `decltype`, 71 by a type's spelling) and 50 enumerations among them, 261 bodies of the headers' templates (148
-  class templates, 31 partial specializations, 12 member templates, 70 member classes) of which 232 declare storage,
-  all 232 laid out, none differs, no specialization of some modes only, with AppleClang 21 (Release); 148 headers,
-  1026 records of theirs and 232 of 260 bodies with SSL, compression and QUIC off, 1055 and 232 with clang 22, clang
-  23 and clang 22 over libstdc++ -- the floors are 974, 1026 less 5 %, and 220, 232 less 5 %. As many compilers run at
-  once as the modes, never more than the machine's logical cores, and ctest reserves as many slots. No entry of the
-  oracle runs above a third of its TIMEOUT on CI's slowest row: the self-test, 297.7 s of its 300 on macOS with 82
-  cases, is dealt to six entries (`--shard i/6`: the case that compiles qb's headers alone in the last, the others in
-  turn to the five left; each shard checks the whole deal -- every case in one shard, none empty, a case that compiles
-  qb's headers alone in its own -- and that it ran its own; the slowest near 60 s there); the compare, one run of
-  96.1 s at most (clang C++23), has a TIMEOUT of 360. A name is read past what clang prints around it: clang 23 prints
-  a namespace the TU names `referenced` before its name and every declaration's linkage after it, and read as a name,
-  the first made every qualified name wrong -- the lines to add, and the stubs, so that a stub's specialization not
-  instantiated whole passed (qb's tree under clang 23, one taken out of the header: exit 0 before, named now); a
-  self-test case holds it on every host, through a stand-in that prints the AST so. And the census proves its reader
-  on every run, on the compiler that runs it: the script appends a canary of its own to every unit whose census runs
-  -- a nested, an inline and an anonymous namespace, each fact alone, a partial specialization, a member class and a
-  member template each defined in its class and out of it, a name a macro pastes, one macro writing two bodies (one
-  laid out, one not), class templates named `implicit` and `definition` and a namespace named `used`, two stubs and
-  a polymorphic specialization keyed by each, one instantiated whole -- whose places,
-  names, spellings, kinds, facts and layouts it knows; a census that reads any of them otherwise fails the run, "the
-  AST dump of <compiler> is not read as expected (...): the census cannot be trusted", never a pass nor a skip; and a
-  record of the script's own -- a probe's `qb_abi_member_seen`, the canary's -- that reaches the compare fails the run,
-  read by its name: an instrument, never a record of the TU. Its
-  first run found a namespace named `nested` read as unnamed (clang's `nested` keyword after an inner namespace's
-  name); a stand-in that prints a word no clang prints before a namespace's name makes the run fail by the canary
-  where, without it, a stub's specialization not instantiated whole passed. Apple clang 21's AST
-  dumper crashes printing an unsatisfied requirement with a return-type constraint (`tcp::connector`'s
-  `finalize_transport_connect`, which qbm-http instantiates; clang 22 and 23 do not): the layouts are then compiled
-  without the dump and compared as ever -- a difference fails the run --, and a clean compare ends SKIPPED (exit 77,
-  the registration's skip code), naming the compiler and its version, what it said, the last nodes printed and what
-  runs the census (LLVM clang 22 or later, CI's Linux rows) -- never the headers' failure. That skip is Apple clang's
-  dumper crash alone (review A4-G MINOR 4): it took any dying AST compile on any compiler, and a skip is green to CTest,
-  so a census that did not run passed where it must run. Any other compiler's dying AST compile now fails the run,
-  saying what it said; a dump the compiler could not write ("IO failure on output stream", which clang 22 prints after
-  a bug-report banner and a stack dump that read as a crash) fails it on every compiler, Apple clang's too, saying "no
-  room" (ENOSPC, EDQUOT, EFBIG; a real write under `ulimit -f` in the self-test) or the compiler's words. The two
-  phrases of a crash are the two Apple clang 21 prints, each with its case; "Stack dump:" and "PLEASE submit a bug
-  report", which a failed write prints too, are no longer read as a crash. qb's workflow holds the seven entries
-  executed and not skipped on its four clang rows, as it holds the TLS tests, and plants one removed and one skipped
-  to prove the gate fails.
-  Not seen, and said in the script: a vtable -- clang lays one out only for
-  code generation, none under `-fsyntax-only`; for the five umbrella headers, 128 vtables under
-  `-emit-llvm -femit-all-decls`, not every one, in 2.7 times the time --, so a virtual function added under a
-  conditional to a class that already has one stays the text reader's (its rule 5) for qb's headers; a width a
-  template's argument selects in a specialization that is not laid out; an enumeration held through a pointer, a
-  reference or a heap container (`std::vector<E>`), by a static member or a function's parameter; an enumerator's
-  value; a layout some modes add under a key of several records while keeping every one of the others'; a closure or a
-  local class a mode selects from two places of a function. The vendored headers are read by this entry only: the text
-  reader skips them. On GCC and MSVC both entries skip, saying why -- by the ABI: clang-cl and clang++ on an MSVC
-  target skip too. `qb_add_abi_layout_test()` (`cmake/qbAbiLayout.cmake`) registers the entries and is the hook a qbm
-  module calls for its own headers with its own target; it carries the configuration's `CMAKE_CXX_FLAGS_<CONFIG>` and
-  writes the standard as CMake does. Its first runs found that the `DEBUG` mode did not compile at all (Fixed, below).
-  `tcp::connector` declares the phase of its connect out of the class template,
-  `qb::io::async::detail::connector_phase` (its private `sphase` names it): the member enumeration of a specialization
-  keyed by a closure -- qbm-http's connector -- had no name a probe could spell; measured with qbm-http's headers,
-  1126 records of `qb`/`nanolog`/`ska`/`uuids`, 88 enumerations, none differs (AppleClang 21, without the census; its
-  census, under clang 22, lists the 55 of its 107 bodies holding storage that no record lays out yet).
-  The canary's identifiers cannot meet a tree's macro (review A4-G DETAIL 7): every identifier its declarations use is
-  saved, undefined and given back after it (`#pragma push_macro`, `#undef`, `pop_macro`) -- a tree's `#define member
-  m_` made the compiler read another canary and the run blamed the compiler -- and a record a tree defines in one of
-  the canary's namespaces is refused by its name and place, never dropped from the compare.
-  "Instantiated whole" reaches a polymorphic member class of a specialization keyed by a stub (review A4-G DETAIL 6):
-  it counts as instantiated whole when its methods say `explicit_instantiation_definition`, the one place clang
-  prints a member class's explicit instantiation.
-  The scope fixture plants clang-cl's kind (compiler id Clang, the Microsoft frontend variant) on every host, its C
-  unit given `-Zs --`; the self-test holds a layout printed inside the AST dump, the shard's usage errors and a shard
-  left with no case, and a case whose run raises is that case's failure, by its name, the others still run; the
-  DEBUG check's locks refused fail it, naming the lock; the count of AST dumps removed is read from the disk; the
-  reader's `<Spelling=` arm goes, no clang here printing it after a declaration's place (review A4-G DETAIL 9).
-
+- **`qb-core-test-unit-abi-layout-modes`: the compiler checks that no build mode changes a layout of qb's (Huly
+  QB-1284).** `NDEBUG`, `_DEBUG`, `DEBUG` and the optimizer's level are no part of qb's ABI fingerprint -- a consumer
+  sets them from its own build type --, so no header may change a layout with them. `scripts/check-abi-layout-modes.py`
+  compiles ONE translation unit of qb's headers -- every header of `src/qb`, the five umbrellas first, less the event
+  loop's C headers, the vendored libraries' headers (their records are reached through qb's own) and those of a
+  capability the build lacks -- with `qb-core`'s own flags in seven modes, each a build: `-DNDEBUG -O2` (Release and
+  RelWithDebInfo), `-O0` (Debug), `-DNDEBUG -Os` (MinSizeRel), `-D_DEBUG`, `-DDEBUG` and both at `-O0`, and `-O2`
+  without `NDEBUG` (GCC and Clang define `__OPTIMIZE__`, `__OPTIMIZE_SIZE__` and `__NO_INLINE__` from a consumer's
+  `-O`). clang lays out every complete record (`-fdump-record-layouts-complete`, canonical member types), and the run
+  compares the modes record by record: a record present in every mode whose layout differs fails it, whoever owns it
+  -- qb's, the vendored `uuids` (`qb::uuid`), `nanolog` (`NanoLogLine`, built in the consumer by `QB_LOG_*`) and
+  `ska`, the standard library's, a local class or a closure; so does a record or a specialization of `qb`, `nanolog`,
+  `ska` or `uuids` that some modes only hold -- a mode may select it, or only those modes instantiate it (an `assert`),
+  and the finding says how to tell: instantiate in every mode each record it names. A second compile probes every member
+  of a record of every mode whose type may be an enumeration -- through `decltype` and through its type's spelling --
+  for its underlying type, its size and its signedness, which a layout does not show where the next member's alignment
+  absorbs a width; a member no probe reaches fails the run, saying how to declare it where C++ can name it. Before the
+  headers, a planted fixture must come out named exactly, each record in the modes its conditional holds in by what
+  the compiler predefines there (`-dM -E`); a flag that defines an optimizer's macro at every level makes that
+  conditional "not testable on this build", by name.
+  A template's body has no layout until a record made from it is laid out:
+  `tests/core/unit/build-contracts/abi-layout/instantiations.h`, included after the headers, makes them with stub
+  arguments, and instantiates whole every specialization keyed by its stubs that has a virtual function. The census
+  reads clang's AST of the same compile -- the release mode's dumped whole, the others' filtered to `qb` -- for every
+  body of the tree's headers that becomes a record only by instantiation: a class template, a partial specialization,
+  a member template, a member class, an explicit specialization written in a class template, and a local class of
+  templated code -- a function template's, a member function's of a class template (defined out of its class too), a
+  variable template's initializer's, a lambda's in them, a generic lambda's included. A body is its place and its
+  qualified name; clang prints some nodes twice, and the same node is the same body. A body that declares a data
+  member, a base, a virtual function or an alignment in some mode must be laid out in every mode it is defined in, or
+  the entry fails by its place, saying what to add -- or be listed in `not-laid-out.txt` with the reason no record can
+  be made from it; an entry names one body, by its header and its qualified name, and by its line where several bodies
+  of that name hold storage. A class template that carries a default template argument and whose body holds storage
+  is listed in `default-arguments.txt` and used in the instantiation header with its defaults left out, so that a
+  default a mode chose would make two specializations, which the compare names; the census holds that set, and the
+  diff that adds a line is where its use is read. The census is total over the release mode's dump: every record
+  definition placed in a header of the tree is a body, a record made from one, a closure's class, or a record of the
+  unit placed by the name clang gives its layout (a closure or an unnamed record a macro writes by the expansion's
+  place) -- else the entry fails, saying what it looked for and what the dump holds. Every line of the dump is held to
+  its grammar -- a type that holds a lambda is printed on several lines, joined to its node; any other line fails the
+  run --, and the census proves its reader on every run, on the compiler that runs it: the script appends a canary of
+  its own to the unit, whose bodies it must read exactly, or the run fails, never a pass nor a skip.
+  The floors are measures: `floors.txt` holds one row a configuration -- the records of `qb`, `nanolog`, `ska` and
+  `uuids` compared in every mode and the bodies laid out --, keyed by the facts that move them as the compiler and its
+  standard library say them: the standard, SSL, compression, logging, the jthread and the `expected` qb uses.
+  `scripts/abi-layout-floors.py --work <an empty directory>` configures the sixteen configurations CMake makes of them
+  and prints the rows. A configuration with no row is not checked, and the entry's last line says so; the entry fails
+  for it where qb's option `QB_ABI_LAYOUT_REQUIRE_FLOORS` is ON -- OFF by default: a packager's or a consumer's build,
+  in a CI or not, gets no red test for a figure nobody measured; qb's clang CI rows and the superproject's release gate
+  turn it ON. A floor is a lower bound (a sanitizer's build lays out one record more). The cmake workflow's
+  `abi-layout-floors` job measures the sixteen on Linux and holds the file to the rows it makes, printing the file to
+  commit between two marker lines and keeping it as an artifact when they differ; a row of a key it does not make is
+  another platform's, left.
+  It does not see a vtable (clang lays none out under `-fsyntax-only`; the text reader refuses the line that adds a
+  virtual function under a conditional); a width a template's argument selects in a specialization no unit lays out,
+  or that an alias template's or a variable template's default selects; an enumeration held only through a pointer, a
+  reference or a heap container; an enumerator's value; a closure or a local class a mode picks between two places of
+  a function; a shape the reader does not know, defined under another mode's arm alone; a class in a
+  `noexcept`-specifier's lambda, which the dump does not print -- the script's docstring lists what it does not see.
+  `scripts/check-abi-macro-split.py`, which refuses a line a build-mode conditional compiles in qb's own headers, stays
+  the early warning. `qb_add_abi_layout_test()` (`cmake/qbAbiLayout.cmake`) registers the compare and six entries of
+  the script's self-test (`-refusals-1-of-6` to `-6-of-6`), and is the hook a qbm module calls for its own headers;
+  under GCC and MSVC both skip, saying why, and Apple clang 21's AST dumper crash (on qbm-http's unit) leaves the
+  layouts compared and the entry skipped, naming the compiler. qb's workflow holds the seven entries executed and not
+  skipped on its clang rows. Measured with this entry's script on qb's unit (Apple clang 21, Release, C++20, every
+  feature): 156 headers and the instantiation header, 24 779 records compared in seven modes, 1103 of `qb`,
+  `nanolog`, `ska` and `uuids`, 248 members probed (50 enumerations among them), 262 bodies holding storage -- 261
+  laid out, one listed --, 29 class templates with a default template argument, 1561 record definitions placed;
+  none differs.
 - **`qb_add_build_contract()` (`cmake/qbBuildContract.cmake`): a compile-time refusal held by a ctest entry (Huly
   QB-1248).** The entry builds, on demand, a unit that must not compile, and passes when the build fails with one
   error, the `static_assert`'s message (`cmake/check_build_contract.cmake`, run with `cmake -P`): a unit that
@@ -751,6 +554,10 @@ policy.
   read.
 
 ### Changed
+
+- **`task<void>`'s final awaiter is `void_final_awaiter` (Huly QB-1284).** A local class no user can name, renamed
+  from `final_awaiter`, the name of `task<T>`'s own: the layout oracle places a local class that no template holds
+  by the name its layout bears, which must be the only one of the unit's local classes.
 
 - **The code a QUIC close tells is the code its CONNECTION_CLOSE carried: one number at both ends (Huly QB-1284).**
   `event::connection_closed::error_code` is the QUIC error code of the CONNECTION_CLOSE that ended the connection -- the

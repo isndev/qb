@@ -215,10 +215,10 @@ compares qb's configuration against qb's configuration. It cannot see, and does 
   linker *and* to `find_package`, surfacing as silent memory corruption. Two such splits existed and
   were removed in 3.0 (`qb::unordered_map`/`unordered_set`, and `qb::Event::id_type`). Two guards hold
   it, each for what it reads. [`scripts/check-abi-macro-split.py`](./scripts/check-abi-macro-split.py)
-  reads the text of qb's own headers in CI -- what they write under a conditional on the three
-  macros (the optimizer's are the compiled test's alone), a
-  virtual function added under one, not the vendored headers, nor a width a constant derived from them
-  selects in a template, which it does not follow. Since 3.4 the
+  reads the text of qb's own headers in CI: it refuses every line a conditional on the three
+  macros compiles (the optimizer's are the compiled test's alone) -- a virtual function added under one
+  among them --, and every line that names `qb::debug`, unless a reason is pinned; not the vendored
+  headers, nor a width another constant derived from them selects, which it does not follow. Since 3.4 the
   test `qb-core-test-unit-abi-layout-modes` compiles qb's headers with clang in seven modes, each a
   build (CMake's four configurations, the two debug macros and both at `-O0`, `-O2` without
   `NDEBUG`) and fails
@@ -233,11 +233,12 @@ compares qb's configuration against qb's configuration. It cannot see, and does 
   out through an instantiation header of the test, with stub arguments, and the test's census -- the
   compiler's AST of the same compile -- fails it when a body of qb's headers that can hold storage
   (a data member, a base, a virtual function, an alignment) is laid out in no mode it is defined in
-  (262 bodies holding storage under C++20, 258 under C++23, each laid out but one, listed with the reason none can be). It cannot see a vtable, an enumeration held only through a pointer, a reference or a heap
+  (each laid out but the ones listed with the reason none can be). It cannot see a vtable, an enumeration held only through a pointer, a reference or a heap
   container (`std::vector<E>`), an enumerator's value, or a closure or local class a mode picks
   between two places of a function (the script's docstring lists what it does not see), and GCC and
   MSVC builds skip it. Neither guard holds a width a template's argument selects in a specialization
-  that no translation unit lays out.
+  that no translation unit lays out, or that an alias template's or a variable template's default
+  argument selects (a class template's own default is held: each is used with its defaults left out).
   One residual is **open and stated rather than papered over**: `assert()` sites inside `inline` and
   template bodies in shipped headers mean two translation units that disagree about `NDEBUG` emit two
   bodies under one vague-linkage symbol, and object order alone decides which survives — so a
