@@ -400,8 +400,8 @@ class Text:
                         continue
                 if j < n and t[j] == '"' and name in RAW_PREFIXES:
                     if i == last_literal_end:
-                        self.refuse("a literal followed directly by `%s\"`: GCC reads a suffix and an ordinary string, "
-                                    "clang a raw string" % name)
+                        self.refuse("a literal followed directly by `%s\"` -- put a blank between them: GCC reads a "
+                                    "suffix and an ordinary string, clang a raw string" % name)
                     end = self.raw_string(j)
                     if end is not None:
                         self.literals.append((j, end))
@@ -441,8 +441,8 @@ class Text:
         if end < 0 or (0 <= eol < end):
             return False
         if "/*" in t[at:end + 1]:  # a compiler that skips the group lexes tokens there, and `/*` opens a comment
-            self.refuse("a header-name holds `/*` (line %d): where a compiler does not evaluate it -- a group it "
-                        "skips, a `#define` -- it reads tokens, and `/*` opens a comment the script does not see" %
+            self.refuse("a header-name holds `/*` (line %d) -- write it without `/*`: where a compiler does not "
+                        "evaluate it -- a group it skips, a `#define` -- it reads tokens, and `/*` opens a comment" %
                         (self.physical.count("\n", 0, self.to_physical(at)) + 1))
         self.literals.append((at, end + 1))
         return True
@@ -570,7 +570,8 @@ class Header:
         m = LINE_ENDS.search(text)
         if m:
             self.refused = ("line %d ends with %s, neither a line feed nor a carriage return before one: refused "
-                            "whole, not read -- compilers and editors do not agree where such a line ends" % (
+                            "whole, not read -- compilers and editors do not agree where such a line ends: end every "
+                            "line with a line feed, or a carriage return and a line feed" % (
                                 text.count("\n", 0, m.start()) + 1, "U+%04X" % ord(m.group())))
             return
         self.raw = text.replace("\r\n", "\n").split("\n")
@@ -590,7 +591,8 @@ class Header:
         if m:  # where a compiler's identifier ends is not modelled: such a character is refused, never read
             self.refused = ("line %d holds U+%04X outside every comment and literal: a character in code that is not "
                             "ASCII is not read -- a compiler may continue a name with it where this script ends one: "
-                            "refused whole, not read" % (self.physical_line(tx.to_physical(m.start())), ord(m.group())))
+                            "refused whole, not read: write the name in ASCII (prose goes in a comment, text in a "
+                            "literal)" % (self.physical_line(tx.to_physical(m.start())), ord(m.group())))
             return
         # the logical lines; a directive goes on behind a block comment that crosses a line end (phase 3: one blank)
         crossing = set()
@@ -634,8 +636,8 @@ class Header:
                 return
             if RAW_OPENER.search(written):
                 self.refused = ("line %d: a directive line holds a raw string's opener (`R\"...(`): where a compiler "
-                                "does not evaluate the line it may read another token there -- refused whole, not read"
-                                % lg.first)
+                                "does not evaluate the line it may read another token there -- refused whole, not "
+                                "read: write the string as an ordinary literal, or in code" % lg.first)
                 return
         self.tripwire()
         if self.refused:
@@ -714,8 +716,9 @@ class Header:
             k = bisect.bisect_right(starts, at) - 1
             if k >= 0 and spans[k][0] <= at < spans[k][1]:
                 self.refused = ("line %d begins with a conditional's directive that this reading takes for the inside "
-                                "of a comment or a literal: refused whole, not read" % self.physical_line(
-                                    tx.to_physical(at)))
+                                "of a comment or a literal: refused whole, not read -- begin the line with another "
+                                "character, or rewrite what opens the comment or the literal before it" %
+                                self.physical_line(tx.to_physical(at)))
                 return
 
 
