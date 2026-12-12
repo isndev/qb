@@ -57,11 +57,14 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <iostream>
 #include <map>
 #include <memory>
+#include <optional>
 #include <span>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -4008,4 +4011,110 @@ TEST(QuicHandshakeLoopback, AConnectWhoseFirstFlushQueuedACloseIsToldItByTheLoop
     }
     qb::io::async::listener::current.clear();
 }
+
+#ifdef QB_HAS_QUIC
+namespace quic_handshake_credit_test {
+
+/// An endpoint that keeps its closes and the credit it read inside each `connection_closed`.
+class CreditEndpoint final : public qb::io::async::quic::endpoint {
+public:
+    using endpoint::endpoint;
+    int                          closes = 0;
+    int                          reason = 0;
+    std::optional<std::uint64_t> bidi_at_close, uni_at_close;
+
+protected:
+    void
+    dispatch(qb::io::async::quic::event::connection_closed const &ev) override {
+        ++closes;
+        reason        = static_cast<int>(ev.reason);
+        bidi_at_close = bidirectional_streams_left(ev.connection_id);
+        uni_at_close  = unidirectional_streams_left(ev.connection_id);
+    }
+};
+
+std::string
+spelled(std::optional<std::uint64_t> const &value) {
+    return value ? std::to_string(*value) : std::string("none");
+}
+
+/// The three closes a connection makes with no CONNECTION_CLOSE -- only its close event queued, ngtcp2 neither closing
+/// nor draining.
+enum class silent_close { idle_timeout, datagram_refused, packet_write_failed };
+
+char const *
+name_of(silent_close how) {
+    switch (how) {
+        case silent_close::idle_timeout:
+            return "the idle timeout";
+        case silent_close::datagram_refused:
+            return "a DATAGRAM its configuration refuses";
+        case silent_close::packet_write_failed:
+            return "a packet write that failed";
+    }
+    return "?";
+}
+
+} // namespace quic_handshake_credit_test
+
+/**
+ * @test A connection that ended with no CONNECTION_CLOSE reads no credit: 1 and more come from a live connection alone
+ * @brief Huly QB-1284: the idle timeout, a DATAGRAM the configuration refuses and a packet write that failed queue the
+ *        close event only -- this side never closing, ngtcp2 neither closing nor draining --, and the credit readers
+ *        answered the credit the connection had (100 / 100 for a client of a default server), inside
+ *        `on(connection_closed)` and after it. A client of each, read inside its close's handler and 100 ms after.
+ */
+TEST(QuicHandshakeLoopback, AConnectionEndedWithNoConnectionCloseReadsNoCredit) {
+    namespace t = quic_handshake_credit_test;
+    ASSERT_TRUE(require_ssl_files());
+    qb::io::async::init();
+    for (const auto how : {t::silent_close::idle_timeout, t::silent_close::datagram_refused, t::silent_close::packet_write_failed}) {
+        SCOPED_TRACE(t::name_of(how));
+#ifndef QB_IO_QUIC_TEST_HOOKS
+        if (how == t::silent_close::packet_write_failed)
+            continue; // its failure is the test hook's: compiled out of this build
+#endif
+        qb::io::quic::settings settings;
+        if (how == t::silent_close::idle_timeout)
+            settings.idle_timeout = std::chrono::milliseconds(600);
+        {
+            t::CreditEndpoint server{settings}, client{settings};
+            establish_loopback(server, client);
+            ASSERT_EQ(client.bidirectional_streams_left(), 100u) << "the client's credit before its close";
+            switch (how) {
+                case t::silent_close::idle_timeout:
+                    break; // nothing sent: the 600 ms elapse
+                case t::silent_close::datagram_refused: {
+                    const std::byte payload[] = {std::byte{1}};
+                    client.send_datagram(payload); // DATAGRAMs are off in its settings
+                    break;
+                }
+                case t::silent_close::packet_write_failed: {
+#ifdef QB_IO_QUIC_TEST_HOOKS
+                    auto stream = client.open_bidirectional_stream();
+                    qb::io::quic::test::fail_next_connection_writes(1);
+                    client.send_stream_data(stream.id(), std::string_view{"x"}, false);
+                    qb::io::quic::test::fail_next_connection_writes(0);
+#endif
+                    break;
+                }
+            }
+            ASSERT_TRUE(pump_until([&] { return client.closes > 0; }, std::chrono::seconds(3))) << "the client was told no close";
+            std::cout << "[  CREDIT  ] " << t::name_of(how) << ": reason " << client.reason << ", read inside on(connection_closed) "
+                      << t::spelled(client.bidi_at_close) << " / " << t::spelled(client.uni_at_close);
+            static_cast<void>(pump_until([] { return false; }, std::chrono::milliseconds(100)));
+            const auto bidi_after = client.bidirectional_streams_left(), uni_after = client.unidirectional_streams_left();
+            std::cout << ", 100 ms after " << t::spelled(bidi_after) << " / " << t::spelled(uni_after) << '\n';
+            EXPECT_EQ(client.bidi_at_close, std::optional<std::uint64_t>{0}) << "a credit read inside the close's handler";
+            EXPECT_EQ(client.uni_at_close, std::optional<std::uint64_t>{0});
+            EXPECT_EQ(bidi_after, std::optional<std::uint64_t>{0}) << "a credit read after the close was told";
+            EXPECT_EQ(uni_after, std::optional<std::uint64_t>{0});
+            client.close();
+            server.close();
+        }
+        qb::io::async::listener::current.clear();
+    }
+}
+#endif // QB_HAS_QUIC
+
 #endif // QB_HAS_QUIC && QB_IO_QUIC_TEST_HOOKS
