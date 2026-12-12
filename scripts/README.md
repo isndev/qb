@@ -41,6 +41,7 @@ Verified by grep across all six repositories, not by filename.
 | `check-namespace-scoped-includes.py` | `.github/workflows/format-check.yml` |
 | `check-abi-fingerprint.sh` | `.github/workflows/abi-fingerprint.yml` |
 | `check-cross-compiler-statics.sh` | `.github/workflows/cmake.yml` |
+| `ci-gtest-skips.py` | `.github/workflows/cmake.yml` (every skip and every reading of a row, the skips held against `.github/ci/gtest-skips/<row>.txt`; `--self-test` is the step's negative control) |
 | `check-installed-headers.sh` | `.github/workflows/install-consume.yml`; the superproject's `package-consume.yml` |
 | `check-installed-headers-selftest.sh` | `.github/workflows/install-consume.yml` (negative controls for the above) |
 | `check-installed-quic-openssl.sh` | `.github/workflows/install-consume.yml` (`installed-quic-consumer`, Linux); humans on macOS, against a prefix installed with QUIC |
