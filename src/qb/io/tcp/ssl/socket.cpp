@@ -656,7 +656,7 @@ socket::operator=(socket &&rhs) noexcept {
     release_ssl_();
     tcp::socket::operator=(std::move(rhs));
     _ssl_handle                 = std::move(rhs._ssl_handle);
-    _connected                  = rhs._connected;
+    _connected                  = std::exchange(rhs._connected, false); // the moved-from socket has no session
     _stream_cut                 = rhs._stream_cut;
     _read_wants_write           = rhs._read_wants_write;
     _write_wants_read           = rhs._write_wants_read;
@@ -1010,10 +1010,10 @@ socket::setup_client_ssl(std::string const &hostname) noexcept {
     if (!ensure_client_ssl_())
         return setup_refused_(_ctx.native() != nullptr && !_ctx.ok() ? setup_context_not_ok : setup_session_refused);
     const auto h_ssl = ssl_handle();
-    // A socket BIO is one connection's: it keeps that connection's end of stream and kernel TLS state. A reconnect
-    // that kept this SSL object may get the descriptor number just closed, which attach_socket() would take for
-    // attached (Huly QB-1004): free the last connection's BIO, and its first attach makes a new one.
+    // A socket BIO is one connection's (its end of stream, its kernel TLS state). A reconnect that kept this SSL object may
+    // get the descriptor just closed, which attach_socket() takes for attached (Huly QB-1004): a new BIO at its attach.
     SSL_set_bio(h_ssl, nullptr, nullptr);
+    _connected    = false;        // another connection: no handshake of it yet -- a close() alone left it set (QB-1284)
     _stream_cut   = false;        // another connection, another stream
     _failure_kind = failure_none; // and its own failure
     if (!hostname.empty())

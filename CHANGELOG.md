@@ -1649,6 +1649,14 @@ policy.
   `AHandshakeStepMadeAgainAfterItsFailureTellsTheFirstFailure` and `AReadOfASessionOpenSslEndedIsToldAnErrorNeverACleanEnd`
   (each made again after ECONNRESET, ETIMEDOUT and EPIPE).
 
+- **A TLS socket's handshake is complete for its own connection only (Huly QB-1284).** `ssl::socket` copied its
+  handshake's completion in a move and left it set on the socket moved from, and kept it across `close()`: a socket
+  moved from, with no descriptor and no session, said `handshake_complete()`; a socket closed with `close()` alone and
+  connected again answered `handshake_status()` 1 -- and `handshake_complete()` true -- before its new peer had said a
+  word, which a connector takes for a connected socket. Both as in 3.3.0. The move now leaves the source with none, and a
+  new connection's setup clears it: its handshake is that connection's. Witnessed in `qb-io-test-system-tls-close-notify`
+  (`AHandshakesCompletionEndsWithAMoveAndWithAClose`), red before on OpenSSL 4.1.1 and 3.5.10.
+
 - **A named connect awaiter awaited twice hands nothing the second time (Huly QB-1284, review X-SEAMS-L, d6).**
   `connect_awaiter`, `connect_with_socket_awaiter` and `starttls_connect_awaiter` returned `std::move()` of their result
   on every `await_resume()`: awaited again after a connect that succeeded, the awaiter answered ready and handed back an

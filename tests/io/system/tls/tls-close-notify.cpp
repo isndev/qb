@@ -4753,6 +4753,47 @@ TEST_F(TlsCloseNotify, AReadOfASessionOpenSslEndedIsToldAnErrorNeverACleanEnd) {
     client.close();
 }
 
+// The handshake's completion belongs to a connection: a socket moved from answers it false -- no descriptor, no session
+// --, and a socket closed with close() alone, then connected again, answers 0 to handshake_status() until its new peer
+// has spoken. The move copied the flag and left it; close() kept it, and a connect again was told complete before any
+// handshake -- a connector would have delivered it connected (3.3.0 too, Huly QB-1284).
+TEST_F(TlsCloseNotify, AHandshakesCompletionEndsWithAMoveAndWithAClose) {
+    {
+        RawContext               context{RawContext::role::server};
+        RawPeer                  peer{context, RawContext::role::server};
+        qb::io::tcp::ssl::socket from;
+        ASSERT_NO_FATAL_FAILURE(connect_to(peer, from));
+        ASSERT_TRUE(from.handshake_complete()) << "the case proves nothing: the handshake did not complete";
+        qb::io::tcp::ssl::socket to{std::move(from)};
+        EXPECT_FALSE(from.handshake_complete()) << "a socket moved from, with no descriptor and no session, says its handshake is complete";
+        EXPECT_TRUE(to.handshake_complete()) << "the socket moved to lost the completion";
+        qb::io::tcp::ssl::socket assigned;
+        assigned = std::move(to);
+        EXPECT_FALSE(to.handshake_complete()) << "a socket move-assigned from says its handshake is complete";
+        EXPECT_TRUE(assigned.handshake_complete());
+        assigned.close();
+    }
+    {
+        RawContext               context{RawContext::role::server};
+        RawPeer                  peer{context, RawContext::role::server};
+        qb::io::tcp::ssl::socket client;
+        ASSERT_NO_FATAL_FAILURE(connect_to(peer, client));
+        ASSERT_TRUE(client.handshake_complete()) << "the case proves nothing: the handshake did not complete";
+        client.close(); // the first connection ends: close() alone, no disconnect()
+        const int ret = client.n_connect(qb::io::endpoint{"127.0.0.1", port}, "localhost");
+        ASSERT_TRUE(ret == 0 || qb::io::socket_no_error(qb::io::socket::get_last_errno())) << "the second connect did not start";
+        qb::io::tcp::socket mute; // accepts and says nothing: no TLS at all on this connection
+        ASSERT_EQ(listener.accept(mute), qb::io::SocketStatus::Done);
+        std::this_thread::sleep_for(20ms);
+        const int status = client.handshake_status();
+        EXPECT_EQ(status, 0) << "a handshake no peer answered is told " << (status == 1 ? "complete" : "failed: " + recorded(client));
+        EXPECT_FALSE(client.handshake_complete());
+        client.disconnect();
+        client.close();
+        mute.close();
+    }
+}
+
 // A handshake step made again after the handshake failed -- a certificate refused -- reads no slot it did not write: it
 // tells what the first failure told, whatever the thread held before it (Huly QB-1284).
 TEST_F(TlsCloseNotify, AHandshakeStepMadeAgainAfterItsFailureTellsTheFirstFailure) {
