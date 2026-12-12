@@ -9657,6 +9657,18 @@ public:
     settled() {
         run_once(at_settled);
     }
+
+    /// The registry's two protected helpers, called from the class's own code outside any dispatch -- as a facade of
+    /// one's own calls them: a session's output handed over, a stream's data fed.
+    auto
+    hand_over_from_its_own_code(DoomedSession &session) {
+        return drain_stream_output(session, [this](std::uint64_t connection_id, std::uint64_t stream_id, std::span<const std::byte> data,
+                                                   bool fin) { send_stream_data(connection_id, stream_id, data, fin); });
+    }
+    bool
+    feed_from_its_own_code(qb::io::async::quic::event::stream_data const &ev) {
+        return feed_stream_data(ev);
+    }
 };
 
 /// A client the test owns alone; its class drains its events and fails its transport itself, outside any call of it.
@@ -10164,6 +10176,49 @@ TEST(QuicAdapterLifetimeDeathTest, AServerDestroyedFromASessionsCodeItsFacadeRun
     };
     EXPECT_DEATH(eos(false), t::refused_cleanly()) << "on(eos) under a flush";
     EXPECT_DEATH(eos(true), t::refused_cleanly()) << "on(eos) under a finish";
+}
+
+/**
+ * @test A server destroyed from a session's code that one of the registry's helpers runs, called from the server's own
+ *       code outside any dispatch, is refused
+ * @brief Huly QB-1284: `drain_stream_output()` and `feed_stream_data()` are protected, for a facade of one's own: each
+ *        runs a session's code -- the hand-over's `on(eos)`, the feed's creation hook -- under a frame of the endpoint,
+ *        as every path of the shipped facades does. Called from the class's own code, outside any dispatch: the
+ *        endpoint destroyed there is refused when control returns to the frame (the hand-over read the freed session
+ *        before: a heap-use-after-free in tell_eos, under ASan).
+ */
+TEST(QuicAdapterLifetimeDeathTest, AServerDestroyedUnderAHelperItsOwnCodeCallsIsRefused) {
+    GTEST_FLAG_SET(death_test_style, "threadsafe");
+    namespace t = quic_adapter_lifetime_test;
+    EXPECT_DEATH(([] {
+                     std::unique_ptr<t::DoomedServer> server;
+                     t::a_server(server);
+                     auto *const session = server->register_stream_session(5, 0);
+                     t::require(session != nullptr, "a session is registered");
+                     session->publish("x", std::size_t{1});
+                     session->at_eos = [&server] {
+                         server.reset();
+                     };
+                     static_cast<void>(server->hand_over_from_its_own_code(*session));
+                     t::require(false, "the destruction stopped the process");
+                 }()),
+                 t::refused_cleanly())
+        << "drain_stream_output(): the hand-over's on(eos)";
+    EXPECT_DEATH(([] {
+                     std::unique_ptr<t::DoomedServer> server;
+                     t::a_server(server);
+                     server->at_session = [&server] {
+                         server.reset();
+                     };
+                     qb::io::async::quic::event::stream_data data;
+                     data.connection_id = 5;
+                     data.id            = 0;
+                     data.payload       = "x";
+                     static_cast<void>(server->feed_from_its_own_code(data));
+                     t::require(false, "the destruction stopped the process");
+                 }()),
+                 t::refused_cleanly())
+        << "feed_stream_data(): the admission's creation hook";
 }
 
 /**
