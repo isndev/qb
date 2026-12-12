@@ -5838,23 +5838,32 @@ TEST_F(TlsCloseNotify, AStarttlsNegotiationThatFailsIsToldItsOwnCallsErrorElseAR
     }
 }
 
-// A listener given no context refuses every connection it accepts, and a peer opens them at will: its misconfiguration
-// is one critical line, at its first refusal; every later refusal is a debug line -- one critical line per connection
-// was a line a peer could write at will (Huly QB-1284). Read from the log file itself, the writer joined first.
-// The listener's mark is a plain member: the class stays move-only, as its declarations make it (Huly QB-1284).
-static_assert(!std::is_copy_constructible_v<qb::io::tcp::ssl::listener> && !std::is_copy_assignable_v<qb::io::tcp::ssl::listener>
-              && std::is_move_constructible_v<qb::io::tcp::ssl::listener> && std::is_move_assignable_v<qb::io::tcp::ssl::listener>);
-TEST_F(TlsCloseNotify, AListenerGivenNoContextLogsItsMisconfigurationOnceAtTheCriticalLevel) {
-#ifndef QB_WITH_LOGGING
-    GTEST_SKIP() << "a build without logging writes no line";
-#else
-    qb::io::log::Level found = qb::io::log::Level::CRIT; // the level the process logs at, put back after
-    for (const auto level : {qb::io::log::Level::DEBUG, qb::io::log::Level::VERBOSE, qb::io::log::Level::INFO, qb::io::log::Level::WARN}) {
-        if (nanolog::is_logged(level)) {
-            found = level;
-            break;
-        }
+namespace tls_close_notify_log_test {
+
+/// A child's stderr holds `expected`: read as a substring, never a regular expression (Windows' GoogleTest has its
+/// "simple" ones only).
+class says : public ::testing::MatcherInterface<const std::string &> {
+public:
+    explicit says(std::string expected)
+        : _expected(std::move(expected)) {}
+    bool
+    MatchAndExplain(const std::string &err, ::testing::MatchResultListener *) const override {
+        return err.find(_expected) != std::string::npos;
     }
+    void
+    DescribeTo(std::ostream *os) const override {
+        *os << "holds \"" << _expected << "\"";
+    }
+
+private:
+    std::string _expected;
+};
+
+/// In a child of the case: the process's logger re-opened on a file of the child's own at the debug level, three
+/// connections a listener given no context refuses, the writer joined by a re-open, the file read. Its line says the
+/// counts; it exits 0 for one critical line naming the misconfiguration and two debug lines, else 1.
+[[noreturn]] void
+count_the_refusals_logged() {
     const auto      dir = std::filesystem::temp_directory_path() / ("qb-tls-refusals-" + std::to_string(::getpid()));
     std::error_code ignored;
     std::filesystem::create_directories(dir, ignored);
@@ -5862,16 +5871,20 @@ TEST_F(TlsCloseNotify, AListenerGivenNoContextLogsItsMisconfigurationOnceAtTheCr
     qb::io::log::setLevel(qb::io::log::Level::DEBUG);
     {
         qb::io::tcp::ssl::listener server; // no context: every session is refused
-        ASSERT_EQ(server.listen_v4(0, "127.0.0.1"), qb::io::SocketStatus::Done);
+        if (server.listen_v4(0, "127.0.0.1") != qb::io::SocketStatus::Done)
+            std::_Exit(3);
         const auto at = server.local_endpoint().port();
         for (int i = 0; i < 3; ++i) {
             qb::io::tcp::socket peer;
-            ASSERT_EQ(peer.connect_v4("127.0.0.1", at), qb::io::SocketStatus::Done);
+            if (peer.connect_v4("127.0.0.1", at) != qb::io::SocketStatus::Done)
+                std::_Exit(3);
             if (i % 2 == 0) {
-                EXPECT_FALSE(server.accept().is_open());
+                if (server.accept().is_open())
+                    std::_Exit(4);
             } else {
                 qb::io::tcp::ssl::socket accepted;
-                EXPECT_EQ(server.accept(accepted), -1);
+                if (server.accept(accepted) != -1)
+                    std::_Exit(4);
             }
             peer.close();
         }
@@ -5880,21 +5893,40 @@ TEST_F(TlsCloseNotify, AListenerGivenNoContextLogsItsMisconfigurationOnceAtTheCr
     std::ifstream file(dir / "refusals.1.log");
     std::string   line;
     int           critical = 0, debug = 0;
+    bool          named = true;
     while (std::getline(file, line)) {
         if (line.find("[CRIT]") != std::string::npos && line.find("TLS listener") != std::string::npos) {
             ++critical;
-            EXPECT_NE(line.find("it was given no TLS context"), std::string::npos) << "the critical line names no misconfiguration: " << line;
+            named = named && line.find("it was given no TLS context") != std::string::npos;
         }
         if (line.find("[DEBUG]") != std::string::npos && line.find("the session of an accepted connection was refused") != std::string::npos)
             ++debug;
     }
     file.close();
-    qb::io::log::init("./qb", 512); // LogInitializer's own file and roll size, as the other cases leave it
-    qb::io::log::setLevel(found);
     std::filesystem::remove_all(dir, ignored);
-    std::cout << "[  LOG     ] three refused connections: " << critical << " critical line(s), " << debug << " debug line(s)\n";
-    EXPECT_EQ(critical, 1) << "the misconfiguration is told once at the critical level";
-    EXPECT_EQ(debug, 2) << "each later refusal is a debug line";
+    std::fprintf(stderr, "[  LOG     ] three refused connections: %d critical line(s)%s, %d debug line(s)\n", critical,
+                 named ? "" : " (one names no misconfiguration)", debug);
+    std::fflush(stderr);
+    std::_Exit(critical == 1 && named && debug == 2 ? 0 : 1);
+}
+
+} // namespace tls_close_notify_log_test
+
+// A listener given no context refuses every connection it accepts, and a peer opens them at will: its misconfiguration
+// is one critical line, at its first refusal; every later refusal is a debug line -- one critical line per connection
+// was a line a peer could write at will (Huly QB-1284). Read from the log file itself, the writer joined first -- in a
+// child: the logger, its file's descriptor and its level are the process's, and a case that re-opened them here would
+// leave every later case of this binary on another descriptor than the one it found.
+// The listener's mark is a plain member: the class stays move-only, as its declarations make it (Huly QB-1284).
+static_assert(!std::is_copy_constructible_v<qb::io::tcp::ssl::listener> && !std::is_copy_assignable_v<qb::io::tcp::ssl::listener>
+              && std::is_move_constructible_v<qb::io::tcp::ssl::listener> && std::is_move_assignable_v<qb::io::tcp::ssl::listener>);
+TEST_F(TlsCloseNotify, AListenerGivenNoContextLogsItsMisconfigurationOnceAtTheCriticalLevel) {
+#ifndef QB_WITH_LOGGING
+    GTEST_SKIP() << "a build without logging writes no line";
+#else
+    GTEST_FLAG_SET(death_test_style, "threadsafe");
+    EXPECT_EXIT(tls_close_notify_log_test::count_the_refusals_logged(), ::testing::ExitedWithCode(0),
+                ::testing::MakeMatcher(new tls_close_notify_log_test::says("1 critical line(s), 2 debug line(s)")));
 #endif
 }
 
