@@ -37,6 +37,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <cstring>
+#include <fstream>
 #include <iostream>
 #include <memory>
 #include <string>
@@ -67,6 +69,11 @@
 
 #include "../../shared/close_after_peer_support.h"
 #include "../../shared/coroutine_test_support.h"
+
+#if defined(__APPLE__)
+// After the loop's headers: macOS's <sys/sysctl.h> brings <sys/event.h>, whose EV_ERROR macro the loop's enum would meet.
+#include <sys/sysctl.h>
+#endif
 
 using namespace std::chrono_literals;
 
@@ -269,6 +276,23 @@ protected:
         expect_no_descriptor_left(census); // named, and another thread's told apart (DescriptorCensus)
     }
 };
+
+/// The system's own limit on a listen() backlog -- Linux's net.core.somaxconn, macOS's kern.ipc.somaxconn --, or 0 where
+/// it cannot be read: a backlog asked past it is cut to it.
+[[nodiscard]] inline int
+system_backlog_limit() {
+#if defined(__linux__)
+    std::ifstream limit("/proc/sys/net/core/somaxconn");
+    int           value = 0;
+    return limit >> value && value > 0 ? value : 0;
+#elif defined(__APPLE__)
+    int         value  = 0;
+    std::size_t length = sizeof value;
+    return ::sysctlbyname("kern.ipc.somaxconn", &value, &length, nullptr, 0) == 0 && value > 0 ? value : 0;
+#else
+    return 0;
+#endif
+}
 
 /// What `/dev/null`, opened here, is called by the census: its number, and that it is a character device.
 std::string
@@ -482,17 +506,25 @@ TEST(TheDescriptorCensus, AnEpollSetClosedUnderACaseAndAnEventfdMadeAtItsNumberA
 // and nothing fails. The peer's accepts are the case's premise, not its subject: a connection the peer has not accepted
 // waits in the listener's backlog (SOMAXCONN, 128 on macOS), and a full backlog refuses the next one -- a reset at
 // about #130 on a loaded host, where the peer, which slept 1 ms between two empty accepts, fell behind (Huly QB-1284).
-// The peer now blocks in accept() and tells each accept through a pipe; this side keeps no more than 64 of its
-// SUCCESSFUL connects ahead of it -- a connect that failed is never accepted, so it is never "ahead". A failed connect
-// is judged where it happens: out of descriptors (EMFILE, ENFILE) is the subject -- the case fails at once, with the
-// count --; a refusal or a reset of the backlog is the peer's. What no peer can falsify -- the cap, the descriptors --
-// is asserted before any skip; a skip comes only after, naming what was not established (Huly QB-1284).
+// The peer now blocks in accept() and tells each accept through a pipe; this side keeps no more than HALF the backlog
+// the system grants the listener -- what it asked (SOMAXCONN), capped by the system's own limit (Linux's
+// net.core.somaxconn, macOS's kern.ipc.somaxconn), computed and printed -- of its SUCCESSFUL connects ahead of it: a
+// connect that failed is never accepted, so it is never "ahead". The backlog is then never full, and no connect can be
+// refused or reset by it: every failed connect fails the case, with its errno -- out of descriptors (EMFILE, ENFILE)
+// is the subject, any other an error nobody predicted. What no peer can falsify -- the cap, the descriptors, the
+// connects -- is asserted before any skip; a skip comes only after, naming what was not established (Huly QB-1284).
 TEST_F(CloseAfterPeerPosix, TheLoopHoldsNoMoreThanItsCapUnderALowDescriptorLimit) {
     constexpr int closes         = 600;
-    constexpr int ahead          = 64; // connections not yet accepted by the peer, at most: half the backlog
-    constexpr int could_not_tell = 3;  // the peer's exit status when its write to the pipe failed or was short
-    std::uint16_t port           = 0;
-    pid_t         pid            = -1;
+    constexpr int asked          = SOMAXCONN; // the backlog qb's listener asks for (socket::listen()'s default)
+    constexpr int could_not_tell = 3;         // the peer's exit status when its write to the pipe failed or was short
+    const int     limit          = system_backlog_limit();
+    const int     granted        = limit > 0 ? std::min(asked, limit) : asked;
+    const int     ahead          = std::max(1, granted / 2); // connections not yet accepted by the peer, at most
+    std::cout << "[  PEER    ] the listener asks a backlog of " << asked << ", the system's limit is "
+              << (limit > 0 ? std::to_string(limit) : std::string("unread")) << ": " << granted << " granted, this side keeps at most " << ahead
+              << " successful connects ahead of the peer\n";
+    std::uint16_t port = 0;
+    pid_t         pid  = -1;
     int           told[2]{-1, -1}; // the peer's accepts, a byte each
     ASSERT_EQ(::pipe(told), 0);
     {
@@ -542,8 +574,9 @@ TEST_F(CloseAfterPeerPosix, TheLoopHoldsNoMoreThanItsCapUnderALowDescriptorLimit
     long long longest_ms = 0;
 
     std::size_t max_closing = 0;
-    int         done = 0, failures = 0, first_failure = -1, first_errno = 0;
+    int         done = 0, first_failure = -1, first_errno = 0;
     int         out_of_descriptors = -1; // the connect that met EMFILE / ENFILE: the subject, judged at once
+    int         unpredicted        = -1; // a connect that failed otherwise: no refusal is reachable, none is the peer's
     {
         const DescriptorLimit limit(256);
         ASSERT_TRUE(limit.set()) << "could not set a descriptor limit of 256";
@@ -568,16 +601,13 @@ TEST_F(CloseAfterPeerPosix, TheLoopHoldsNoMoreThanItsCapUnderALowDescriptorLimit
             auto client = std::make_unique<Client>();
             if (client->transport().connect_v4("127.0.0.1", port) != qb::io::SocketStatus::Done) {
                 const int error = errno;
-                if (first_failure < 0) {
-                    first_failure = i;
-                    first_errno   = error;
-                }
-                ++failures;
-                if (qb::io::async::detail::out_of_descriptors(error)) {
+                first_failure   = i;
+                first_errno     = error;
+                if (qb::io::async::detail::out_of_descriptors(error))
                     out_of_descriptors = i; // the subject: the closes this process asked for are holding its descriptors
-                    break;
-                }
-                continue; // a refusal or a reset of the backlog: the peer's
+                else
+                    unpredicted = i; // the backlog is never more than half full: an error nobody predicted
+                break;
             }
             client->start();
             client->publish(LAST);
@@ -592,14 +622,17 @@ TEST_F(CloseAfterPeerPosix, TheLoopHoldsNoMoreThanItsCapUnderALowDescriptorLimit
     }
     hear(0);
     static_cast<void>(::close(told[0]));
-    std::cout << "[  PEER    ] the peer accepted " << accepted << " of " << done + failures << "; this side waited for it " << waits
-              << " times, the longest " << longest_ms << " ms\n";
+    std::cout << "[  PEER    ] the peer accepted " << accepted << " of " << done + (first_failure >= 0 ? 1 : 0) << "; this side waited for it "
+              << waits << " times, the longest " << longest_ms << " ms\n";
     // What no peer can falsify, before any skip: the loop's cap, and this process's descriptors.
     EXPECT_LE(max_closing, qb::io::async::detail::closing_sockets_cap())
         << "the loop held more closing sockets than its cap (" << max_closing << " after " << done << " closes)";
     EXPECT_EQ(out_of_descriptors, -1) << "the process ran out of descriptors at connect #" << out_of_descriptors << " (errno " << first_errno
                                       << ", " << done << " closes done, " << max_closing
                                       << " closing): the closes it had asked for were holding them";
+    EXPECT_EQ(unpredicted, -1) << "connect #" << unpredicted << " failed with errno " << first_errno << " (" << std::strerror(first_errno)
+                               << "), at most " << ahead << " connects waiting in a backlog of " << granted
+                               << ": no refusal is reachable, and none is the peer's";
     if (::testing::Test::HasFailure())
         return;
     if (peer_gone) { // its end is read without reaping it: the Child still kills and reaps the same process
@@ -620,12 +653,6 @@ TEST_F(CloseAfterPeerPosix, TheLoopHoldsNoMoreThanItsCapUnderALowDescriptorLimit
         GTEST_SKIP() << "the cap held and no descriptor ran out, but the peer process accepted " << accepted << " of " << done
                      << " connects in 10 s: not established -- that every one of the " << closes << " connects was made and the "
                      << "closes reached the cap";
-    if (failures > 0)
-        GTEST_SKIP() << "the cap held and no descriptor ran out, but " << failures << " connects were refused or reset by the "
-                     << "peer's backlog (the first at #" << first_failure << ", errno " << first_errno << "): not established -- "
-                     << "that every connect was made and the closes reached the cap";
-    SCOPED_TRACE("first connect failure at #" + std::to_string(first_failure) + " (errno " + std::to_string(first_errno)
-                 + "), the peer had accepted " + std::to_string(accepted));
     EXPECT_EQ(done, closes);
     EXPECT_EQ(max_closing, qb::io::async::detail::closing_sockets_cap())
         << "the peer never closes: the closes must have reached the cap, or the case proves nothing about it";

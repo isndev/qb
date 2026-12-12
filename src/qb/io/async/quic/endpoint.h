@@ -793,7 +793,7 @@ protected:
                 // leaves at the next writable event, and so do what the backend still wants to write and a credit it owes, at
                 // the first failure of a streak; a failure that follows one takes the writable event back, unless datagrams
                 // wait, and leaves the retry to the timer, armed no later than the streak's backoff while anything is due
-                // (Huly QB-1283, reviews 16 to 20). Its drain carries the credit: asked of the writable event, a lasting
+                // (Huly QB-1283). Its drain carries the credit: asked of the writable event, a lasting
                 // failure spun.
                 if (failed && owner._socket.is_open()) {
                     const bool datagrams = !owner._pending_udp_packets.empty();
