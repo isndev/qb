@@ -57,6 +57,7 @@
 #include <system_error>
 #include <thread>
 #include <utility>
+#include <vector>
 #if !defined(_WIN32)
 #include <sys/socket.h>
 #include <unistd.h>
@@ -5434,6 +5435,63 @@ TEST_F(TlsCloseNotify, ATlsSetupTheContextRefusesIsToldItsOwnError) {
         EXPECT_EQ(completion.failure, qb::io::ssl::error::setup_failed) << completion.text();
         qb::io::tcp::socket raw;
         while (listener.accept(raw) == qb::io::SocketStatus::Done)
+            raw.close();
+    }
+}
+
+// A TLS setup refused before any handshake is final over a list of addresses, as a handshake's failure is: the next
+// address would present the same context. Taken for an address refused at once, the run went on to the next, whose own
+// connect cleared the record -- an address refused at once after it (127.0.0.1:0, an AF_UNIX path nobody listens on)
+// was told for the setup's refusal (EADDRNOTAVAIL, ENOENT), the setup's record gone (Huly QB-1284). The code told says
+// which address ended the run: the last one's refusal where the run went on. The typed completion is told
+// `setup_failed`, the one-argument form the marker.
+TEST_F(TlsCloseNotify, ATlsSetupRefusedIsFinalOverAListOfAddresses) {
+    namespace t        = tls_close_notify_l1_test;
+    const auto context = t::a_context_that_is_not_ok();
+    ASSERT_FALSE(context.ok()) << "the case proves nothing: the context is ok";
+    ASSERT_EQ(listener.set_nonblocking(true), 0); // the backlog is drained after each row
+    qb::io::tcp::listener second;                 // a second listening address, before one refused at once
+    ASSERT_EQ(second.listen_v4(0, "127.0.0.1"), qb::io::SocketStatus::Done);
+    ASSERT_EQ(second.set_nonblocking(true), 0);
+    const auto                                                          here    = qb::io::endpoint().as_in("127.0.0.1", port);
+    const auto                                                          refused = qb::io::endpoint().as_in("127.0.0.1", 0);
+    std::vector<std::pair<char const *, std::vector<qb::io::endpoint>>> rows{
+        {"one address, listening", {here}},
+        {"a listening address, then one refused at once (127.0.0.1:0)", {here, refused}},
+        {"three addresses: listening, another listening, one refused at once",
+         {here, qb::io::endpoint().as_in("127.0.0.1", second.local_endpoint().port()), refused}},
+    };
+#ifndef _WIN32
+    const std::string nobody = (std::filesystem::temp_directory_path() / ("qb-setup-final-" + std::to_string(::getpid()))).string();
+    rows.push_back({"a listening address, then an AF_UNIX path nobody listens on", {here, qb::io::endpoint().as_un(nobody.c_str())}});
+#endif
+    for (auto const &[what, addresses] : rows) {
+        SCOPED_TRACE(what);
+        bool            called = false;
+        bool            open   = true;
+        std::error_code code;
+        std::error_code record;
+        qb::io::async::tcp::connect(
+            qb::io::tcp::ssl::socket{context}, addresses, std::string("localhost"),
+            [&](qb::io::tcp::ssl::socket &&got, std::error_code const &told) {
+                called = true;
+                open   = got.is_open();
+                code   = told;
+                record = got.tls_failure();
+            },
+            3s, true);
+        ASSERT_TRUE(pump_while_not([&] { return called; }, 5000ms)) << "the connector never completed";
+        EXPECT_FALSE(open);
+        EXPECT_EQ(code, std::error_code(qb::io::ssl::error::setup_failed)) << "told for the setup's refusal: " << code.message();
+        EXPECT_EQ(record, qb::io::ssl::error::setup_failed) << "the setup's record is gone";
+        Completion completion; // the one-argument form: the marker in the thread's error
+        qb::io::async::tcp::connect(qb::io::tcp::ssl::socket{context}, addresses, std::string("localhost"), complete_into(completion), 3s,
+                                    true);
+        ASSERT_TRUE(pump_while_not([&] { return completion.called; }, 5000ms)) << "the connector never completed";
+        EXPECT_EQ(completion.error, qb::io::ssl::failure_marker) << completion.text();
+        EXPECT_EQ(completion.failure, qb::io::ssl::error::setup_failed) << completion.text();
+        qb::io::tcp::socket raw;
+        while (listener.accept(raw) == qb::io::SocketStatus::Done || second.accept(raw) == qb::io::SocketStatus::Done)
             raw.close();
     }
 }

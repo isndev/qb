@@ -152,8 +152,9 @@ concept StarttlsNegotiator = requires(N n, qb::io::tcp::socket &s, int revents) 
  * refused, does not route, fails later (`SO_ERROR`) or does not answer within its share of the deadline
  * (`tcp::connect_attempt_budget`) is closed and the next is tried; the deadline stays the whole
  * connect's. A failure past the TCP connect -- the TLS handshake, a STARTTLS negotiation -- is final: the
- * next address would present the same server. Only a descriptor the connector opens itself is replaced:
- * a socket handed over already open keeps its one attempt.
+ * next address would present the same server. So is a TLS setup the socket refuses before any handshake (a client
+ * context that is not ok, a setting OpenSSL refuses): the next address would present the same context. Only a
+ * descriptor the connector opens itself is replaced: a socket handed over already open keeps its one attempt.
  *
  * **What each form is handed (3.4, Huly QB-1284).** A callback taking `(Socket_ &&)`: the socket -- never open on a
  * failure, carrying `tls_failure()` for a TLS one -- and the connect's own error in the thread's last error. A callback
@@ -300,6 +301,19 @@ class connector : public std::enable_shared_from_this<connector<Socket_, Func_, 
         if (resolve_error_)
             return resolve_error_;
         return {told_error(), std::system_category()};
+    }
+
+    /// Whether the step's -1 was a TLS setup the socket refused before any handshake -- its record says so (a step's
+    /// connect clears it first): final, as a handshake's failure is, the next address presenting the same context, and
+    /// its connect clearing the record (Huly QB-1284).
+    [[nodiscard]] bool
+    refused_its_tls_setup() const noexcept {
+        if constexpr (requires(Socket_ const &s) {
+                          { s.tls_failure() } -> std::convertible_to<std::error_code>;
+                      })
+            return static_cast<bool>(socket_.tls_failure());
+        else
+            return false;
     }
 
     /// `error_` as a failure tells it: ECONNABORTED for one whose call set no error -- a step's -1 with the thread's error
@@ -597,6 +611,11 @@ class connector : public std::enable_shared_from_this<connector<Socket_, Func_, 
                 }
                 error_ = socket_no_error(err) ? refused_descriptor_error() : err; // refused at once, or no watcher for its descriptor
                 QB_LOG_DEBUG("Failed to connect to " << host_ << " err=" << err);
+                if (refused_its_tls_setup()) [[unlikely]] {
+                    ++attempt_;
+                    deliver_failure_deferred(); // final: the next address would present the same context
+                    return;
+                }
             }
         }
         ++attempt_;

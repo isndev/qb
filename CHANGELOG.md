@@ -1627,7 +1627,10 @@ policy.
   connector clears the thread's error before each connect step: the step's own -1 decides, a would-block it reads is
   the step's (its connect under way), and a step that set none -- no call of qb's, a socket type of one's own -- is told
   ECONNABORTED; a failed connect is never handed an empty code. On Windows a timed connect whose deadline elapsed tells
-  ETIMEDOUT -- `set_nonblocking()` cleared the last error there, and it told 0. Every site that reads the thread's error
+  ETIMEDOUT -- `set_nonblocking()` cleared the last error there, and it told 0. A TLS setup refused before any handshake
+  ends a connect over a list of addresses, as a handshake's failure does: the connector went on to the next address,
+  whose own connect cleared the record, and told that address's refusal (EADDRNOTAVAIL for 127.0.0.1:0, ENOENT for an
+  AF_UNIX path nobody listens on) for the setup's. Every site that reads the thread's error
   now reads it right after a call that documents its error. Witnessed in `qb-io-test-system-tls-close-notify`, red
   before on OpenSSL 4.1.0 and 3.5.9: `ATlsSetupTheContextRefusesIsToldItsOwnError`,
   `ATlsSetupASettingRefusesIsRecordedWithItsReason`, `EveryFailureOfTheTlsSocketWithNoFailingCallTellsAValueOfItsOwn`,
@@ -1638,7 +1641,7 @@ policy.
   `TheConnectorTellsAnOpenSocketsFamilyRefusalAtOnceWhateverTheThreadHeld`,
   `TheTlsConnectorTellsAnOpenSocketsFamilyRefusalAtOnce`, `AnAwaitedConnectAnOpenSocketsFamilyRefusesTellsEafnosupport`,
   `AConnectStepThatSetsNoErrorIsToldEconnabortedAtOnce`, and `ABlockingConnectWhoseDeadlineElapsesTellsEtimedout`
-  where a full accept queue drops a SYN.
+  where a full accept queue drops a SYN; and `ATlsSetupRefusedIsFinalOverAListOfAddresses` (tls-close-notify).
 
 - **A named connect awaiter awaited twice hands nothing the second time (Huly QB-1284, review X-SEAMS-L, d6).**
   `connect_awaiter`, `connect_with_socket_awaiter` and `starttls_connect_awaiter` returned `std::move()` of their result
