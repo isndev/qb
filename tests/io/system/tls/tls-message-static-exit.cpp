@@ -179,6 +179,7 @@ record_a_failure() {
 // A static destroyed after OpenSSL's exit handler reads both categories and a socket's record: exit 0, the messages qb's
 // text with the code where the child saw the teardown run first; where it did not, the entry says so by name.
 TEST(TlsMessageStaticExit, AStaticDestroyedAfterOpenSslsTeardownReadsTheMessagesWithoutACrash) {
+    struct ProbeOutput { ~ProbeOutput() { ADD_FAILURE() << "PROBE (not for merge): this entry's output is forced onto the lane"; } } probe_output_forced;
     namespace t = tls_message_static_exit_test;
     EXPECT_EXIT(
         {
@@ -206,6 +207,7 @@ TEST(TlsMessageStaticExit, AStaticDestroyedAfterOpenSslsTeardownReadsTheMessages
 // for the deinitialization, its destructor making it after exit -- its strings readable until then, measured on 4.1.0
 // and 4.1.1) OpenSSL's own reason. No crash either way: the message follows what OpenSSL says, not its version.
 TEST(TlsMessageStaticExit, AMessageAskedAfterAnExplicitOpenSslCleanupFollowsWhatOpenSslSaysOfItsStrings) {
+    struct ProbeOutput { ~ProbeOutput() { ADD_FAILURE() << "PROBE (not for merge): this entry's output is forced onto the lane"; } } probe_output_forced;
     namespace t = tls_message_static_exit_test;
     EXPECT_EXIT(
         {
