@@ -9700,6 +9700,73 @@ protected:
     }
 };
 
+/// An endpoint whose handler of one event kind runs a step -- each kind the endpoint dispatches, one at a time (Huly
+/// QB-1284): every dispatch site of the endpoint frames its handler, whatever its kind.
+struct DoomedByOneKind : qb::io::async::quic::endpoint {
+    using endpoint::endpoint;
+    qb::io::quic::backend_event::kind kind = qb::io::quic::backend_event::kind::connected;
+    step                              at_handler;
+
+protected:
+    void
+    told(qb::io::quic::backend_event::kind const told_kind) {
+        if (told_kind == kind)
+            run_once(at_handler);
+    }
+    void
+    dispatch(qb::io::async::quic::event::connected const &) override {
+        told(qb::io::quic::backend_event::kind::connected);
+    }
+    void
+    dispatch(qb::io::async::quic::event::connection_closed const &) override {
+        told(qb::io::quic::backend_event::kind::connection_closed);
+    }
+    void
+    dispatch(qb::io::async::quic::event::stream_started const &) override {
+        told(qb::io::quic::backend_event::kind::stream_started);
+    }
+    void
+    dispatch(qb::io::async::quic::event::stream_data const &) override {
+        told(qb::io::quic::backend_event::kind::stream_data);
+    }
+    void
+    dispatch(qb::io::async::quic::event::stream_data_acked const &) override {
+        told(qb::io::quic::backend_event::kind::stream_data_acked);
+    }
+    void
+    dispatch(qb::io::async::quic::event::stream_closed const &) override {
+        told(qb::io::quic::backend_event::kind::stream_closed);
+    }
+    void
+    dispatch(qb::io::async::quic::event::datagram const &) override {
+        told(qb::io::quic::backend_event::kind::datagram);
+    }
+    void
+    dispatch(qb::io::async::quic::event::stream_limit_raised const &) override {
+        told(qb::io::quic::backend_event::kind::stream_limit_raised);
+    }
+};
+
+/// A case's name for the kind it dispatches.
+inline std::string
+kind_name(::testing::TestParamInfo<qb::io::quic::backend_event::kind> const &info) {
+    static constexpr char const *names[] = {"Connected",       "ConnectionClosed", "StreamStarted", "StreamData",
+                                            "StreamDataAcked", "StreamClosed",     "Datagram",      "StreamLimitRaised"};
+    return names[static_cast<int>(info.param)];
+}
+
+/// One backend event of `kind`, on connection 0, stream 4 where it names one.
+inline qb::io::quic::backend_event
+an_event_of(qb::io::quic::backend_event::kind const kind) {
+    qb::io::quic::backend_event event;
+    event.type          = kind;
+    event.connection_id = 0;
+    event.stream_id     = 4;
+    event.text          = "h3";
+    event.payload       = {std::byte{'x'}};
+    return event;
+}
+
 /// A class derived from the endpoint that runs the program's code, then reads its own state -- the rule it lives by: a
 /// `handler_frame` around that call (Huly QB-1284).
 struct RunsTheProgramUnderAFrame : qb::io::async::quic::endpoint {
@@ -9945,6 +10012,47 @@ TEST(QuicAdapterLifetimeDeathTest, AnEndpointDestroyedFromTheHookOfItsBackendsRe
                  }()),
                  t::refused_cleanly());
 }
+
+/**
+ * @test An endpoint destroyed from its handler of each event kind it dispatches is refused
+ * @brief Huly QB-1284: the endpoint's dispatch sites pass the event as a temporary, which binds the frame that wraps the
+ *        handler (`endpoint::dispatch(Event &&)`); a site that passed one it had named would bind the handler bare, with
+ *        no frame: the batch loop then read the freed endpoint, a use-after-free ASan reports before the refusal's line.
+ *        One case per kind -- the eight a backend reports.
+ */
+class QuicAdapterLifetimeByKindDeathTest : public ::testing::TestWithParam<qb::io::quic::backend_event::kind> {
+protected:
+    void
+    SetUp() override {
+        GTEST_FLAG_SET(death_test_style, "threadsafe");
+    }
+};
+
+TEST_P(QuicAdapterLifetimeByKindDeathTest, AnEndpointDestroyedFromItsHandlerOfThisKindIsRefused) {
+    namespace t     = quic_adapter_lifetime_test;
+    const auto kind = GetParam();
+    EXPECT_DEATH(([kind] {
+                     FakeQuicBackend *raw = nullptr;
+                     auto             ep  = std::make_unique<t::DoomedByOneKind>(make_fake(raw));
+                     t::require(ep->connect(qb::io::uri{"quic://127.0.0.1:4433"}), "the endpoint connects");
+                     ep->kind       = kind;
+                     ep->at_handler = [&ep] {
+                         ep.reset();
+                     };
+                     raw->queued_events.push_back(t::an_event_of(kind));
+                     ep->poll();
+                     t::require(false, "the handler of this kind was not told, or the destruction did not stop the process");
+                 }()),
+                 t::refused_cleanly());
+}
+
+INSTANTIATE_TEST_SUITE_P(EveryKind, QuicAdapterLifetimeByKindDeathTest,
+                         ::testing::Values(qb::io::quic::backend_event::kind::connected, qb::io::quic::backend_event::kind::connection_closed,
+                                           qb::io::quic::backend_event::kind::stream_started, qb::io::quic::backend_event::kind::stream_data,
+                                           qb::io::quic::backend_event::kind::stream_data_acked,
+                                           qb::io::quic::backend_event::kind::stream_closed, qb::io::quic::backend_event::kind::datagram,
+                                           qb::io::quic::backend_event::kind::stream_limit_raised),
+                         quic_adapter_lifetime_test::kind_name);
 
 /**
  * @test A class derived from the endpoint that takes a frame around the program's code is refused before it reads itself
