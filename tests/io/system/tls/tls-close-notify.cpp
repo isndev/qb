@@ -4730,18 +4730,62 @@ TEST_F(TlsCloseNotify, AReadOfASessionOpenSslEndedIsToldAnErrorNeverACleanEnd) {
     ASSERT_EQ(ret, -1) << "the case proves nothing: the record was not refused";
     ASSERT_EQ(&client.tls_failure().category(), &qb::io::ssl::openssl_category()) << recorded(client);
     const std::error_code cause = client.tls_failure();
-    qb::io::socket::set_last_errno(0); // what an earlier call of the thread may leave
-    ret             = client.read(&octet, 1);
-    const int error = qb::io::socket::get_last_errno();
-    std::cout << "[  OPENSSL ] " << OpenSSL_version(OPENSSL_VERSION) << ": a read of a session it ended: " << ret << ", the thread's error "
-              << spelled(error) << ", " << recorded(client) << '\n';
-    EXPECT_EQ(ret, -1);
-    EXPECT_NE(error, 0) << "read as a clean end";
-    EXPECT_FALSE(qb::io::socket::not_recv_error(error)) << "read as a try again: " << spelled(error);
-    // The first failure is the cause: the read made again does not replace it (review X-SEAMS-L, d5 -- OpenSSL 3 answers
-    // it SSL_ERROR_SYSCALL with nothing queued, `unspecified_system_error`; OpenSSL 4 keeps it).
-    EXPECT_EQ(client.tls_failure(), cause) << "the second read replaced the cause: " << recorded(client);
+    const int             first = qb::io::socket::get_last_errno();
+    // Made again with what an earlier call of the thread may leave in its error -- another connection's reset, a wait's
+    // deadline, a write's broken pipe, never 0 (the one value both arms replace): the read reads no slot it did not
+    // write, and tells what the first failure told (Huly QB-1284).
+    for (const int before : std::initializer_list<int>{ECONNRESET, ETIMEDOUT, EPIPE}) {
+        qb::io::socket::set_last_errno(before);
+        ret             = client.read(&octet, 1);
+        const int error = qb::io::socket::get_last_errno();
+        std::cout << "[  OPENSSL ] " << OpenSSL_version(OPENSSL_VERSION) << ": a read of a session it ended, the thread's error "
+                  << spelled(before) << " before: " << ret << ", the thread's error " << spelled(error) << " (the first read told "
+                  << spelled(first) << "), " << recorded(client) << '\n';
+        EXPECT_EQ(ret, -1);
+        EXPECT_NE(error, 0) << "read as a clean end";
+        EXPECT_FALSE(qb::io::socket::not_recv_error(error)) << "read as a try again: " << spelled(error);
+        EXPECT_NE(error, before) << "the read made again told the error the thread held before it";
+        EXPECT_EQ(error, first) << "the read made again told another value than the first failure";
+        // The first failure is the cause: the read made again does not replace it (OpenSSL 3 answers it
+        // SSL_ERROR_SYSCALL with nothing queued, `unspecified_system_error`; OpenSSL 4 keeps it).
+        EXPECT_EQ(client.tls_failure(), cause) << "the read made again replaced the cause: " << recorded(client);
+    }
     client.close();
+}
+
+// A handshake step made again after the handshake failed -- a certificate refused -- reads no slot it did not write: it
+// tells what the first failure told, whatever the thread held before it (Huly QB-1284).
+TEST_F(TlsCloseNotify, AHandshakeStepMadeAgainAfterItsFailureTellsTheFirstFailure) {
+    for (const int before : std::initializer_list<int>{ECONNRESET, ETIMEDOUT, EPIPE}) {
+        SCOPED_TRACE("the thread's error before the step made again: " + spelled(before));
+        RawContext               context{RawContext::role::server};
+        RawPeer                  peer{context, RawContext::role::server};
+        qb::io::tcp::ssl::socket client; // verifies: the test's certificate is self-signed
+        const int                ret = client.n_connect(qb::io::endpoint{"127.0.0.1", port}, "localhost");
+        ASSERT_TRUE(ret == 0 || qb::io::socket_no_error(qb::io::socket::get_last_errno()));
+        ASSERT_EQ(listener.accept(peer.tcp), qb::io::SocketStatus::Done);
+        ASSERT_NO_FATAL_FAILURE(peer.attach());
+        int        ours     = 0;
+        const auto deadline = steady::now() + 3s;
+        while ((ours = client.handshake_status()) == 0 && steady::now() < deadline) {
+            static_cast<void>(peer.handshake_step());
+            std::this_thread::sleep_for(1ms);
+        }
+        ASSERT_EQ(ours, -1) << "the case proves nothing: the certificate was not refused";
+        const int  first = qb::io::socket::get_last_errno();
+        const auto cause = client.tls_failure();
+        qb::io::socket::set_last_errno(before);
+        ours            = client.handshake_status();
+        const int error = qb::io::socket::get_last_errno();
+        std::cout << "[  OPENSSL ] " << OpenSSL_version(OPENSSL_VERSION) << ": handshake_status() told " << spelled(first)
+                  << "; made again after " << spelled(before) << ": " << ours << ", the thread's error " << spelled(error) << ", "
+                  << recorded(client) << '\n';
+        EXPECT_EQ(ours, -1);
+        EXPECT_NE(error, before) << "the step made again told the error the thread held before it";
+        EXPECT_EQ(error, first) << "the step made again told another value than the first failure";
+        EXPECT_EQ(client.tls_failure(), cause) << "the step made again replaced the cause: " << recorded(client);
+        client.close();
+    }
 }
 
 namespace tls_close_notify_test {

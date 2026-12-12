@@ -782,12 +782,12 @@ socket::handCheck() noexcept {
         return 1;
     if (!_ssl_handle)
         return -1;
-    // OpenSSL requires an EMPTY thread error queue before an SSL I/O call for
-    // SSL_get_error() to be reliable: a stale entry left by an unrelated op on
-    // this VirtualCore thread (many TLS sessions share one thread) can turn a
-    // benign WANT_READ/WANT_WRITE into SSL_ERROR_SSL and tear down a healthy
-    // handshake. Clear it first.
+    // OpenSSL requires an EMPTY thread error queue before an SSL I/O call for SSL_get_error() to be reliable: a stale
+    // entry left by an unrelated op on this VirtualCore thread (many TLS sessions share one thread) can turn a benign
+    // WANT_READ/WANT_WRITE into SSL_ERROR_SSL and tear down a healthy handshake. Clear it first -- and the system error,
+    // as write() does: what the SYSCALL arm reads is the call's own, or none (a step made again, Huly QB-1284).
     ERR_clear_error();
+    qb::io::socket::set_last_errno(0);
     _handshake_retry = false;
     auto ret         = SSL_do_handshake(ssl_handle());
     if (ret != 1) {
@@ -1212,11 +1212,11 @@ socket::read(void *data, std::size_t size) noexcept {
         size = static_cast<std::size_t>(std::numeric_limits<int>::max());
     auto ret = handCheck();
     if (ret == 1) {
-        ERR_clear_error(); // empty the thread error queue so SSL_get_error is reliable (see handCheck)
+        ERR_clear_error();                 // empty the thread error queue so SSL_get_error is reliable (see handCheck)
+        qb::io::socket::set_last_errno(0); // and the system error: what an arm reads is this read's own (Huly QB-1284)
         ret = SSL_read(ssl_handle(), data, static_cast<int>(size));
-        // Whatever this read answers, data included: set again below when it must write first. Left raised by a read
-        // that brought data, it was "meaningful right after a -1" only; a component whose reading is suspended asks it
-        // later, to tell a read that waits to write from a suspension (io<>::tls_took_nothing(), Huly QB-1270).
+        // Whatever this read answers, data included: set again below when it must write first -- a component whose reading
+        // is suspended asks it later, to tell a read that waits to write from a suspension (io<>::tls_took_nothing()).
         _read_wants_write = false;
         if (ret > 0)
             return ret;
@@ -1274,12 +1274,12 @@ socket::read(void *data, std::size_t size) noexcept {
                     qb::io::socket::set_last_errno(qb::io::ssl::failure_marker);
                     return -1;
                 }
-                // OpenSSL 4 refuses a read of a session it ended -- after an error met elsewhere, as by a lingering close's alert --
-                // with no system call and nothing queued (4.1.0, measured), leaving an earlier call's error: a "try again" would be
-                // read again on every pass, a 0 a clean end. Reported as the session aborted. OpenSSL 3 answers SSL_ERROR_SYSCALL
+                // OpenSSL 4 refuses a read of a session it ended with no system call and nothing queued (4.1.0, measured): the
+                // first failure's value when this socket recorded one -- a read made again tells what the first told --, else
+                // (an error met elsewhere, as by a lingering close's alert) the session aborted. OpenSSL 3 answers SSL_ERROR_SYSCALL
                 // there (3.0.13, 3.5.9: the arm above): dead on 3.x, held on 4 by AReadOfASessionOpenSslEndedIsToldAnErrorNeverACleanEnd.
                 if (const int e = qb::io::socket::get_last_errno(); e == 0 || qb::io::socket::not_recv_error(e))
-                    qb::io::socket::set_last_errno(tls_session_aborted);
+                    qb::io::socket::set_last_errno(tls_failure() ? qb::io::ssl::failure_marker : tls_session_aborted);
                 return -1;
             default:
                 // An answer this read does not handle -- a call OpenSSL suspended for a callback qb never resumes -- is
