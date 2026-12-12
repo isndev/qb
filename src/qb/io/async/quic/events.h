@@ -18,13 +18,20 @@ struct connected {
     std::string   negotiated_alpn;
 };
 
-/// A connection's end; connection 0 is the endpoint's own. A server's generation ends in one of three ways:
-/// - the loop's kill: each connected peer's close, then connection 0's -- or connection 0's ALONE where it could not
-///   queue the peers' (an allocation that failed);
-/// - `close()`: connection 0's FIRST, then each peer's in the same batch -- a facade takes a peer's close after 0's;
-///   in these two, whatever a facade keeps per connection ends at connection 0's close at the latest;
-/// - no close at all: a backend replaced on a live endpoint (`set_backend()`); `backend_replaced()` is the end, where a
-///   facade clears what it keeps per connection id -- the next generation's ids start again at 1 (Huly QB-1284).
+/// A connection's end; connection 0 is the endpoint's own. A server's generation of connections ends in one of these:
+/// - its transport fails -- the loop's kill, a failed read or write, a class's own `fail_transport()` --: each peer it
+///   told `connected` and has not told closed, its close, in the order they connected, then connection 0's -- or
+///   connection 0's ALONE where an allocation failed while they were made; connection 0's not again when the backend
+///   had reported its listener's close before (its peers', which the backend never reported, still told);
+/// - `close()` on a backend a start returned on: connection 0's FIRST, then each peer's in the same batch -- a facade
+///   takes a peer's close after 0's;
+/// - a restart (`listen()` / `connect()` after a close): each peer still listed is told its close before the next
+///   generation's first `connected`;
+/// - two the endpoint does NOT tell: a backend replaced on a live endpoint (`set_backend()`), and `close()` on a
+///   backend handed over STARTED, the caller's to close: `backend_replaced()` at the next start is their end, where a
+///   facade clears what it keeps per connection id -- the next generation's ids start again at 1.
+/// In the first three, whatever a facade keeps per connection ends at connection 0's close at the latest. Every close is
+/// told under a drain, its hooks after it, and nothing of a connection is told after its close (Huly QB-1284).
 struct connection_closed {
     std::uint64_t                   connection_id = 0;
     qb::io::quic::disconnect_reason reason        = qb::io::quic::disconnect_reason::none;

@@ -10409,7 +10409,41 @@ public:
         if (at_close)
             at_close(*this, ev.connection_id);
     }
+    /// The class's own call: its transport failed, as a facade of one's own fails it.
+    void
+    fail_now() {
+        fail_transport(9, "failed by its class");
+    }
 };
+
+/// An endpoint that writes down its closes and the hooks a drain runs after them, in order.
+class HookedEndpoint : public qb::io::async::quic::endpoint {
+public:
+    using endpoint::endpoint;
+    std::vector<std::string> told;
+
+protected:
+    void
+    dispatch(connection_closed const &ev) override {
+        told.push_back("-" + std::to_string(ev.connection_id));
+    }
+    void
+    after_dispatch_events() override {
+        told.push_back("[reap]");
+    }
+    void
+    drained() override {
+        told.push_back("[drained]");
+    }
+};
+
+std::string
+spelled(std::vector<std::string> const &told) {
+    std::string out;
+    for (auto const &one : told)
+        out += (out.empty() ? "" : " ") + one;
+    return out.empty() ? "nothing" : out;
+}
 
 /// A client whose closes are written down with the registry each found.
 class KilledClient : public qb::io::async::quic::connector<KilledClient, DummyQuicStreamSession> {
@@ -10631,6 +10665,79 @@ TEST(QuicAdapterKill, AServerWhoseWatcherTheLoopKilledTellsEachPeersCloseThenIts
         EXPECT_EQ(qb::io::async::listener::current.size(), with);
     }
     EXPECT_EQ(qb::io::async::listener::current.size(), at_start);
+}
+
+/**
+ * @test A server whose backend reported its listener's close, then killed, is told connection 0's close once
+ * @brief Huly QB-1284: the guard "its close was told: nothing told again" was a client's alone; a server whose backend
+ *        reported its listener's close -- a custom backend, or `backend()->close()` -- keeps its socket and watcher,
+ *        and its peer whose own close the backend never reported stays listed. Killed, it was told connection 0's close
+ *        a second time. Now its peer's close is told, and connection 0's is not told again.
+ */
+TEST(QuicAdapterKill, AServerWhoseBackendReportedItsListenersCloseThenKilledIsToldConnectionZerosCloseOnce) {
+    namespace t = quic_adapter_kill_test;
+    std::unique_ptr<t::KilledServer> owner;
+    t::KilledServer                 *server = nullptr;
+    auto *const                      raw    = t::a_server_with_two_peers(server, owner);
+    ASSERT_NE(raw, nullptr);
+    raw->queued_events.push_back({qb::io::quic::backend_event::kind::connection_closed, 0, 0, 0, "listener closed", {}});
+    raw->queued_events.push_back({qb::io::quic::backend_event::kind::connection_closed, 6, 0, 0, "peer closed", {}});
+    server->poll(); // the backend reports its listener's close and peer 6's; peer 5's own close never comes
+    ASSERT_EQ(server->closes.size(), 2u);
+    ASSERT_TRUE(t::plant_the_kill(*server)) << "the watcher a close the backend reported leaves";
+    t::turns();
+    std::string ids;
+    for (auto const &one : server->closes)
+        ids += (ids.empty() ? "" : " ") + std::to_string(one.id);
+    std::cout << "[  KILL    ] a server whose backend reported its listener's close, then killed: closes " << ids << '\n';
+    EXPECT_EQ(ids, "0 6 5") << "connection 0's close told twice, or peer 5's never";
+    EXPECT_EQ(server->closes.back(), t::killed(5, 0));
+}
+
+/**
+ * @test A server's class that fails its transport itself tells each peer's close, then its own, before its next generation
+ * @brief Huly QB-1284: a class's own `fail_transport()` on a server told connection 0's close alone -- its peers never
+ *        told, then ids from 1 again at its next listen. Every failed transport of a server tells each connected peer's
+ *        close first, in the order they connected, then connection 0's, whoever fails it.
+ */
+TEST(QuicAdapterKill, AServersOwnFailedTransportTellsEachPeersCloseThenItsOwnBeforeItsNextGeneration) {
+    namespace t = quic_adapter_kill_test;
+    std::unique_ptr<t::KilledServer> owner;
+    t::KilledServer                 *server = nullptr;
+    auto *const                      raw    = t::a_server_with_two_peers(server, owner);
+    ASSERT_NE(raw, nullptr);
+    server->fail_now();
+    std::string ids;
+    for (auto const &one : server->closes)
+        ids += (ids.empty() ? "" : " ") + std::to_string(one.id) + "(" + std::to_string(one.code) + ")";
+    std::cout << "[  OWN     ] a server's own failed transport: closes " << ids << '\n';
+    EXPECT_EQ(ids, "5(9) 6(9) 0(9)") << "a peer's close was not told before connection 0's, or not at all";
+    EXPECT_EQ(server->closes.front().sessions, 1u) << "peer 5's close found its sessions cleared already";
+    EXPECT_EQ(server->closes.back().sessions, 0u);
+}
+
+/**
+ * @test A client killed, and a server with no peer killed, are told their close under a drain: its hooks after it
+ * @brief Huly QB-1284: the kill's close of a client, and of a server with no connected peer, was told outside any drain:
+ *        no `after_dispatch_events()`, no `drained()`. Every failed transport's close is told under a drain, as every
+ *        other event, its hooks once after it.
+ */
+TEST(QuicAdapterKill, AClientOrAServerWithNoPeerKilledIsToldItsCloseUnderADrain) {
+    namespace t = quic_adapter_kill_test;
+    for (const bool server : {false, true}) {
+        SCOPED_TRACE(server ? "a server with no peer" : "a client");
+        FakeQuicBackend  *raw = nullptr;
+        t::HookedEndpoint endpoint{make_fake(raw)};
+        if (server)
+            ASSERT_TRUE(endpoint.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+        else
+            ASSERT_TRUE(endpoint.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+        endpoint.told.clear();
+        ASSERT_TRUE(t::plant_the_kill(endpoint));
+        t::turns();
+        std::cout << "[  KILL    ] " << (server ? "a server with no peer" : "a client") << " killed: " << t::spelled(endpoint.told) << '\n';
+        EXPECT_EQ(t::spelled(endpoint.told), "-0 [reap] [drained]") << "the close was not told under a drain";
+    }
 }
 
 /**

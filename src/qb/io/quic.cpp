@@ -749,8 +749,8 @@ public:
                 connection->reset_stream(0, stream_id, application_error_code);
             return;
         }
-        if (names_another_connection(connection_id))
-            return; // an id naming no connection of this one acts on nothing (Huly QB-1284)
+        if (names_another_connection(connection_id) || close_told_last())
+            return; // an id naming no connection of this one acts on nothing; nothing is told after its close (Huly QB-1284)
         if (_conn)
             (void) ngtcp2_conn_shutdown_stream(_conn, 0, static_cast<int64_t>(stream_id), application_error_code);
         erase_queued_stream_data(stream_id);
@@ -764,8 +764,8 @@ public:
                 connection->stop_stream(0, stream_id, application_error_code);
             return;
         }
-        if (names_another_connection(connection_id))
-            return; // an id naming no connection of this one acts on nothing (Huly QB-1284)
+        if (names_another_connection(connection_id) || close_told_last())
+            return; // an id naming no connection of this one acts on nothing; nothing is told after its close (Huly QB-1284)
         if (_conn)
             (void) ngtcp2_conn_shutdown_stream_read(_conn, 0, static_cast<int64_t>(stream_id), application_error_code);
         queue_stream_close_event(stream_id, stream_close_reason::stop_sending, application_error_code, "stream stopped",
@@ -971,6 +971,14 @@ private:
     [[nodiscard]] bool
     names_another_connection(std::uint64_t connection_id) const noexcept {
         return connection_id != 0 && connection_id != _connection_id;
+    }
+
+    /// Whether this connection's close is queued (or kept, to be queued): a reset or a stop made after it -- from that
+    /// close's handler, before the listener's drain lists it -- queues nothing behind it; the connection's close releases
+    /// what waits on its streams (Huly QB-1284; 3.3.0 told their `stream_closed` after the connection's close).
+    [[nodiscard]] bool
+    close_told_last() const noexcept {
+        return _close_event_queued || _lost_close.pending;
     }
 
     /// The connection a server's id names: 0 alone names the sole child it holds -- as `open_stream()` reads it, so an

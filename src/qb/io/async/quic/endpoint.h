@@ -661,18 +661,21 @@ protected:
         // close told it a second time (Huly QB-1283, review 21, F3).
         if (std::exchange(_socket_close_told, false)) [[unlikely]]
             return;
-        _state = state::closed;
-        _open  = false;
+        const bool listener_told = _server_role && _state == state::closed;          // the backend reported its listener's close: told
+        const auto before        = queue_a_failed_servers_peers(error_code, reason); // a server's peers first (Huly QB-1284)
+        _state                   = state::closed;
+        _open                    = false;
         _connected_peers.clear();
         // Held, as every dispatch (Huly QB-1283, review 4): reached from the packet drain that leads every call, it
         // unwound before that call's event drain and reap, and nothing drained the events queued after the close.
         call_scope call{*this};
-        if (closes_pending()) [[unlikely]] {
-            // Closes of the generation before wait to be told: this close of the new one follows them, told by whoever
-            // tells them, as the endpoint's own -- superseded by a backend start that returns first (Huly QB-1283,
-            // review 14, d9: a connector that listened, then connected from a handler, heard its new connection's close
-            // first; review 15, 2: telling them here, nested under the handler, refused nothing, and a start from one
-            // of their handlers was then told this close of the attempt before it).
+        if (!listener_told) {
+            // Its own close follows what waits -- closes of the generation before, then its peers' --, told by whoever tells
+            // them, as the endpoint's own -- superseded by a backend start that returns first (Huly QB-1283, review 14, d9:
+            // a connector that listened, then connected from a handler, heard its new connection's close first; review 15,
+            // 2: telling them here, nested under the handler, refused nothing, and a start from one of their handlers was
+            // then told this close of the attempt before it). Always queued: every close is told under a drain (QB-1284),
+            // the hooks after a drain run after it.
             bool queued = false;
             try {
                 pending_close failed;
@@ -684,23 +687,20 @@ protected:
                 _pending_closes.push_back(std::move(failed));
                 queued = true;
             } catch (...) {
-                // its allocation failed: told here, then, as when nothing waits
+                _pending_closes.erase(_pending_closes.begin() + static_cast<std::ptrdiff_t>(before), _pending_closes.end());
             }
             if (queued) {
-                if (_draining_events || _drain_depth > 0)
-                    _drain_events_again = true;
                 call.finish();
+                tell_what_a_failed_transport_queued(); // under a drain: its hooks run after them (Huly QB-1284)
                 return;
             }
         }
-        try {
-            dispatch(qb::io::async::quic::event::connection_closed{
-                0, qb::io::quic::disconnect_reason::transport_error, error_code, std::string(reason)
-            });
-        } catch (...) {
-            hold("a QUIC endpoint's on(connection_closed) for its failed transport");
-        }
+        // Its own close's allocation failed: connection 0's close alone, told now -- the peers' just queued dropped, never
+        // told after it. Or its listener's close was told: nothing of its own, the peers' closes told as above.
+        if (!listener_told)
+            dispatch_a_failed_transports_close(error_code, reason);
         call.finish();
+        tell_what_a_failed_transport_queued();
     }
 
     /// The backend's statistics, sampled for `stats()`. A failed transport's backend never learnt of the failure: its
@@ -1779,8 +1779,10 @@ private:
         if (event._revents & EV_WRITE)
             flush_udp_packets();
         drain_backend(); // what its packet drain throws is held: the read's own failure below still runs (review 16, 8)
-        if (read_error != 0 && _transport_epoch == epoch && _socket.is_open()) [[unlikely]] // still the transport it came from
+        if (read_error != 0 && _transport_epoch == epoch && _socket.is_open()) [[unlikely]] { // still the transport it came from
             fail_transport(static_cast<std::uint64_t>(read_error), "QUIC UDP read failed");
+            drain_what_a_failed_transport_queued(); // the watcher's call drains nothing after this (Huly QB-1284)
+        }
     }
 
     // The handle carries the connection the backend opened on: on a server, connection 0 is resolved to
@@ -1930,6 +1932,55 @@ private:
     bool                    _native_backend_owned = false;
     detail::endpoint_frame *_frames               = nullptr; ///< the chain of its live frames, the latest first
 
+    /// A server's failed transport (`fail_transport()`, Huly QB-1284): each peer it told `connected` and has not told
+    /// closed, its close queued first, in the order they connected. Returns how many closes waited before them.
+    std::size_t
+    queue_a_failed_servers_peers(std::uint64_t error_code, std::string_view reason) noexcept {
+        const auto before = _pending_closes.size();
+        if (_server_role)
+            queue_each_peers_close(error_code, reason);
+        return before;
+    }
+
+    /// The closes a failed transport queued, told under a drain -- the hooks after a drain run after them (Huly QB-1284):
+    /// a drain on the stack tells them after its handler; a call of the endpoint open around this one, whose own event
+    /// drain and reap follow its packet drain, tells them there, its hooks once; with neither -- a class's own call
+    /// outside any call of the endpoint -- a drain of their own, here. The watcher's call drains nothing after the loop's
+    /// kill or a failed read: those drain them themselves (`drain_what_a_failed_transport_queued()`).
+    void
+    tell_what_a_failed_transport_queued() {
+        if (!closes_pending())
+            return;
+        if (_draining_events || _drain_depth > 0) {
+            _drain_events_again = true;
+            return;
+        }
+        if (_call_depth > 0)
+            return; // the call around this one -- its own scope finished -- drains them
+        drain_backend_events();
+    }
+
+    /// The closes a failed transport queued, told here under a drain of their own -- where the call that failed it drains
+    /// nothing after it: the watcher's, on the loop's kill or a failed read (Huly QB-1284) --; a drain on the stack tells
+    /// them after its handler.
+    void
+    drain_what_a_failed_transport_queued() {
+        if (closes_pending() && !_draining_events && _drain_depth == 0)
+            drain_backend_events();
+    }
+
+    /// A failed transport's own close, told now -- its allocation failed: connection 0's alone (Huly QB-1284).
+    void
+    dispatch_a_failed_transports_close(std::uint64_t error_code, std::string_view reason) {
+        try {
+            dispatch(qb::io::async::quic::event::connection_closed{
+                0, qb::io::quic::disconnect_reason::transport_error, error_code, std::string(reason)
+            });
+        } catch (...) {
+            hold("a QUIC endpoint's on(connection_closed) for its failed transport");
+        }
+    }
+
     // The loop's kill of the endpoint's watcher (Huly QB-1284), and the tests' door to that watcher. At the end of the
     // class: the lines other repositories cite above it do not move.
 
@@ -1962,11 +2013,8 @@ private:
         constexpr std::string_view words  = "the QUIC endpoint's UDP socket was refused by its event loop";
         const auto                 handle = static_cast<unsigned long long>(_socket.native_handle());
         const auto                 error  = static_cast<std::uint64_t>(::qb::io::async::detail::set_killed_error(handle));
-        if (_server_role)
-            queue_each_peers_close(error, words);
-        fail_transport(error, words); // closes queued: its own goes behind them
-        if (closes_pending() && !_draining_events && _drain_depth == 0)
-            drain_backend_events(); // told here, in order; a drain on the stack tells them after its handler
+        fail_transport(error, words); // each peer's close, then its own, queued
+        drain_what_a_failed_transport_queued();
     }
 
     /// Each connected peer's close, queued in the order they connected -- the endpoint's own follows them. All or none: an
@@ -1986,8 +2034,8 @@ private:
                 _pending_closes.push_back(std::move(close));
             }
         } catch (...) {
-            // Reached by no case: nothing short of a failing operator new -- which no test binary replaces -- throws here.
-            // Read: connection 0's close then comes alone, and the facades' clearSessions() for it ends every session.
+            // An allocation that failed (quic-native-alloc-failure replaces operator new): connection 0's close then comes
+            // alone, and the facades' clearSessions() for it ends every session.
             _pending_closes.erase(_pending_closes.begin() + static_cast<std::ptrdiff_t>(before), _pending_closes.end());
         }
     }

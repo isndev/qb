@@ -44,7 +44,9 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
+#include <iostream>
 #include <memory>
 #include <new>
 #include <span>
@@ -58,6 +60,7 @@
 #include <qb/io/async/quic.h>
 #include <qb/io/quic.h>
 
+#include "../../shared/loop_kill.h"
 #include "../../shared/quic_test_doubles.h"
 #include "../../shared/ssl_fixtures.h"
 
@@ -1672,3 +1675,90 @@ TEST(QuicNativeAllocFailure, AFatalWriteOfAConnectionsDatagramPacketClosesItOnTh
     EXPECT_EQ(quic_native_alloc_failure_test::closes_in(pair.server->drain_events()).count, 1u) << "the peer received no CONNECTION_CLOSE";
 }
 #endif // QB_IO_QUIC_TEST_HOOKS
+
+namespace qb::io::async::quic::detail {
+/// The tests' door the endpoint befriends: its watcher, while one is registered.
+template <typename Endpoint>
+struct endpoint_test_access {
+    static qb::io::async::event::io *
+    watcher(Endpoint &ep) noexcept {
+        return static_cast<qb::io::async::quic::endpoint &>(ep)._io_event;
+    }
+};
+} // namespace qb::io::async::quic::detail
+
+namespace quic_native_alloc_failure_kill_test {
+
+/// A server that writes the closes it is told into a buffer of its own: its handler allocates nothing.
+class KilledServer final : public qb::io::async::quic::endpoint {
+public:
+    using endpoint::endpoint;
+    std::array<char, 128> told{};
+    std::size_t           length = 0;
+
+protected:
+    void
+    dispatch(qb::io::async::quic::event::connection_closed const &ev) override {
+        const int wrote =
+            std::snprintf(told.data() + length, told.size() - length, " -%llu", static_cast<unsigned long long>(ev.connection_id));
+        if (wrote > 0)
+            length = std::min(told.size() - 1, length + static_cast<std::size_t>(wrote));
+    }
+};
+
+} // namespace quic_native_alloc_failure_kill_test
+
+/**
+ * @test Each allocation of a killed server's closes that fails leaves one of the two documented orders: each peer's close
+ *       then connection 0's, or connection 0's alone -- never connection 0's first and the peers' after it
+ * @brief Huly QB-1284: the kill of a server with peers 5 and 6, every allocation of the loop pass that tells it failed in
+ *        turn. The peers' closes were queued, then the endpoint's own close's text failing told connection 0's close at
+ *        once, ahead of the peers' queued: "-0 -5 -6", an order no text states. Now a failure there drops the peers' this
+ *        failure queued: connection 0's close alone.
+ */
+TEST(QuicNativeAllocFailure, EveryAllocationOfAKilledServersClosesThatFailsLeavesADocumentedOrder) {
+    if (kStlAllocatesInNoexcept)
+        GTEST_SKIP() << "MSVC's debug STL allocates a container proxy in noexcept moves: an injected failure there terminates in the library";
+    namespace t = quic_native_alloc_failure_kill_test;
+    using door  = qb::io::async::quic::detail::endpoint_test_access<qb::io::async::quic::endpoint>;
+    qb::io::async::init();
+    std::size_t fired = 0, alone = 0, all = 0;
+    for (std::size_t n = 1; n < 64; ++n) {
+        qb::io::test::FakeQuicBackend *raw  = nullptr;
+        auto                           fake = std::make_unique<qb::io::test::FakeQuicBackend>();
+        raw                                 = fake.get();
+        t::KilledServer server{std::unique_ptr<qb::io::quic::backend>(std::move(fake))};
+        ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+        raw->queued_events.push_back({qb::io::quic::backend_event::kind::connected, 5, 0, 0, "h3", {}});
+        raw->queued_events.push_back({qb::io::quic::backend_event::kind::connected, 6, 0, 0, "h3", {}});
+        raw->stats.active_connections = 2;
+        server.poll();
+        auto *const watcher = door::watcher(server);
+        ASSERT_NE(watcher, nullptr);
+        qb::io::test::plant_the_loops_kill(*watcher);
+        arm(n);
+        static_cast<void>(qb::io::async::run(EVRUN_NOWAIT));
+        const bool failed = disarm();
+        for (int i = 0; i < 5; ++i)
+            static_cast<void>(qb::io::async::run(EVRUN_NOWAIT));
+        const std::string told(server.told.data(), server.length);
+        if (!failed) {
+            EXPECT_EQ(told, " -5 -6 -0") << "the kill with no allocation failing";
+            break;
+        }
+        ++fired;
+        if (told == " -0")
+            ++alone;
+        else if (told == " -5 -6 -0")
+            ++all;
+        else
+            ADD_FAILURE() << "allocation " << n << " failing: told \"" << told
+                          << "\", neither each peer then connection 0, nor connection 0 alone";
+        server.close();
+        qb::io::async::listener::current.clear();
+    }
+    std::cout << "[  ALLOC   ] a killed server's pass: " << fired << " allocation(s) failed in turn; connection 0's close alone " << alone
+              << ", each peer then connection 0 " << all << '\n';
+    EXPECT_GE(fired, 1u) << "the kill's pass made no allocation: the sweep proves nothing";
+    EXPECT_GE(alone, 1u) << "no failure reached the arm that leaves connection 0's close alone";
+}

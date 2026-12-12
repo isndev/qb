@@ -971,6 +971,80 @@ TEST(QuicStreamLimit, AClientActsOnNoConnectionForAnIdThatIsNotItsOwn) {
     }
 }
 
+namespace quic_endpoint_loop_after_close_test {
+
+/// A server whose handler of a peer's first data closes that connection, then opens a stream on it and resets it, and
+/// resets the peer's stream: what it is told after, in order.
+class ClosingServer : public qb::io::async::quic::endpoint {
+public:
+    std::vector<std::string> told;
+    bool                     act = true;
+
+protected:
+    void
+    dispatch(qb::io::async::quic::event::connected const &ev) override {
+        told.push_back("+" + std::to_string(ev.connection_id));
+    }
+    void
+    dispatch(qb::io::async::quic::event::connection_closed const &ev) override {
+        told.push_back("-" + std::to_string(ev.connection_id));
+    }
+    void
+    dispatch(qb::io::async::quic::event::stream_closed const &ev) override {
+        told.push_back("stream " + std::to_string(ev.id) + " closed on " + std::to_string(ev.connection_id));
+    }
+    void
+    dispatch(qb::io::async::quic::event::stream_data const &ev) override {
+        if (!std::exchange(act, false))
+            return;
+        close_connection(ev.connection_id, 3, "bye");
+        try {
+            const auto stream = open_bidirectional_stream(ev.connection_id);
+            reset_stream(ev.connection_id, stream.id(), 9);
+        } catch (std::exception const &) {
+            // an open refused: nothing to reset
+        }
+        reset_stream(ev.connection_id, ev.id, 9);
+        stop_stream(ev.connection_id, ev.id, 9);
+        told.push_back("[closed, then reset and stopped]");
+    }
+};
+
+} // namespace quic_endpoint_loop_after_close_test
+
+/**
+ * @test Nothing of a connection is told after its `connection_closed`: a reset or a stop made from a handler after its
+ *       close queues no `stream_closed` behind that close
+ * @brief Huly QB-1284 (3.3.0 too): a server's handler closes a peer's connection, then resets a stream of it -- one it
+ *        opened there, inert, and the peer's -- and stops one: the connection, closing, queued each `stream_closed`
+ *        behind its close, and the endpoint told them after it. The connection's close releases what waits on its
+ *        streams.
+ */
+TEST(QuicStreamLimit, NothingOfAConnectionIsToldAfterItsClose) {
+    namespace t = quic_endpoint_loop_after_close_test;
+    ASSERT_TRUE(require_ssl_files()) << "QUIC build ships its TLS certs";
+    qb::io::async::init();
+    t::ClosingServer              server;
+    qb::io::async::quic::endpoint client;
+    establish_loopback(server, client);
+    auto stream = client.open_bidirectional_stream();
+    client.send_stream_data(stream.id(), std::string_view{"hello"}, false);
+    ASSERT_TRUE(pump_until([&] { return std::any_of(server.told.begin(), server.told.end(), [](auto const &one) { return one[0] == '-'; }); },
+                           std::chrono::seconds(3)))
+        << "the server was told no close";
+    static_cast<void>(pump_until([] { return false; }, std::chrono::milliseconds(200)));
+    std::string spelled;
+    for (auto const &one : server.told)
+        spelled += (spelled.empty() ? "" : ", ") + one;
+    std::cout << "[  CLOSED  ] the server told: " << spelled << '\n';
+    const auto close = std::find_if(server.told.begin(), server.told.end(), [](auto const &one) { return one[0] == '-'; });
+    ASSERT_NE(close, server.told.end());
+    EXPECT_EQ(std::next(close), server.told.end()) << "something of the connection was told after its close: " << spelled;
+    client.close();
+    server.close();
+    qb::io::async::listener::current.clear();
+}
+
 namespace quic_endpoint_loop_limit_test {
 
 /// A client that ends its connection from its own `connected`: its close follows its last handshake flight at once.
