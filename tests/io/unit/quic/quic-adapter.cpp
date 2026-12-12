@@ -10583,6 +10583,17 @@ struct counting_peer {
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
         return count() >= n;
     }
+    /// What has come after a quiet wait of 50 ms, reading this socket alone: a loopback datagram written is not always
+    /// readable at once (macOS), so "nothing more was written" is read once a written one would have arrived (Huly QB-1284).
+    int
+    after_a_quiet_wait() {
+        const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(50);
+        while (std::chrono::steady_clock::now() < until) {
+            static_cast<void>(count());
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        return count();
+    }
     qb::io::endpoint
     at() const {
         qb::io::endpoint where;
@@ -10684,7 +10695,7 @@ TEST(QuicAdapterKill, AClientKilledWithDatagramsQueuedToWriteDropsThem) {
     t::turns();
     EXPECT_EQ(client.closes, std::vector<t::told>{t::killed(0, 0)});
     t::turns();
-    EXPECT_EQ(peer.count(), 1) << "a queued datagram was written after the kill";
+    EXPECT_EQ(peer.after_a_quiet_wait(), 1) << "a queued datagram was written after the kill";
 }
 
 /**
@@ -10979,7 +10990,7 @@ TEST(QuicAdapterKill, AServerKilledWithNoPeerOrWithDatagramsQueuedIsToldItsOwnCl
         t::turns();
         EXPECT_EQ(server.closes, (std::vector<t::told>{t::killed(5, 0), t::killed(0, 0)}));
         t::turns();
-        EXPECT_EQ(peer.count(), 1) << "a queued datagram was written after the kill";
+        EXPECT_EQ(peer.after_a_quiet_wait(), 1) << "a queued datagram was written after the kill";
     }
 }
 
