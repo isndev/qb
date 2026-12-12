@@ -5475,8 +5475,9 @@ TEST_F(TlsCloseNotify, ATlsSetupRefusedOnAConnectionItsPeerResetIsToldTheMarkerN
         const int error = qb::io::socket::get_last_errno();
         EXPECT_NE(ret, 0) << "the setup was not refused";
         EXPECT_EQ(client.tls_failure(), qb::io::ssl::error::setup_failed) << recorded(client);
-        if (untellable.empty())
+        if (untellable.empty()) {
             EXPECT_EQ(error, qb::io::ssl::failure_marker) << "the teardown's answer told: " << spelled(error);
+        }
         client.close();
     }
     if (!untellable.empty())
