@@ -311,7 +311,18 @@ public:
         , _next(chain) {
         if (_next)
             _next->_prev = this;
+        // The address of a frame on the stack, stored in its endpoint: g++ 12 and later (-Wdangling-pointer, in -Wall)
+        // cannot see that it leaves when the frame ends -- leave() unlinks it, or stops the process there, and a frame
+        // that never ends never returns to read it. A false positive, silenced at this one store, in every unit that
+        // compiles the header: a consumer's -Werror included.
+#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 12
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wdangling-pointer"
+#endif
         chain = this;
+#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 12
+#pragma GCC diagnostic pop
+#endif
     }
     endpoint_frame(endpoint_frame const &)            = delete;
     endpoint_frame &operator=(endpoint_frame const &) = delete;
