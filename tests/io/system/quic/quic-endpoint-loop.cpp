@@ -857,6 +857,120 @@ TEST(QuicStreamLimit, AConnectionThatIsNotUpReadsNoCredit) {
     }
 }
 
+namespace quic_endpoint_loop_client_id_test {
+
+/// An endpoint -- a client, or a connector that listens then connects -- that keeps what it is told, in one line.
+class TellingEndpoint : public qb::io::async::quic::endpoint {
+public:
+    std::vector<std::string> told;
+    std::uint64_t            last_connected = 0;
+
+protected:
+    void
+    dispatch(qb::io::async::quic::event::connected const &ev) override {
+        last_connected = ev.connection_id;
+        told.push_back("+" + std::to_string(ev.connection_id));
+    }
+    void
+    dispatch(qb::io::async::quic::event::connection_closed const &ev) override {
+        told.push_back("-" + std::to_string(ev.connection_id));
+    }
+    void
+    dispatch(qb::io::async::quic::event::stream_started const &ev) override {
+        told.push_back("stream " + std::to_string(ev.id) + " on " + std::to_string(ev.connection_id));
+    }
+    void
+    dispatch(qb::io::async::quic::event::stream_data const &ev) override {
+        told.push_back("data on " + std::to_string(ev.connection_id) + ": " + std::string(ev.payload));
+    }
+    void
+    dispatch(qb::io::async::quic::event::stream_closed const &ev) override {
+        told.push_back("stream " + std::to_string(ev.id) + " closed on " + std::to_string(ev.connection_id));
+    }
+};
+
+std::string
+spelled(std::vector<std::string> const &told) {
+    std::string out;
+    for (auto const &one : told)
+        out += (out.empty() ? "" : ", ") + one;
+    return out.empty() ? "nothing" : out;
+}
+
+/// Every call of `client` that takes a connection id, with `id`, an id naming no connection of it: the open's answer,
+/// then what the server was told and whether the client's own connection is still up.
+std::string
+act_on(TellingEndpoint &client, std::uint64_t id) {
+    std::string open = "opened";
+    try {
+        static_cast<void>(client.open_bidirectional_stream(id));
+    } catch (std::exception const &e) {
+        open = e.what();
+    }
+    const std::byte one[] = {std::byte{'d'}};
+    client.send_stream_data(id, 0, std::string_view{"x"}, true);
+    client.send_datagram(id, one);
+    client.reset_stream(id, 0, 7);
+    client.stop_stream(id, 0, 7);
+    client.extend_stream_credit(id, 0, 100);
+    client.close_connection(id, 7, "an id naming no connection of the client");
+    return open;
+}
+
+} // namespace quic_endpoint_loop_client_id_test
+
+/**
+ * @test On a client, an id that is neither 0 nor its connection's own names no connection: the open throws "unknown
+ *       connection", and a send, a DATAGRAM, a reset, a stop, a credit and a close act on nothing -- in 3.3.0 each acted
+ *       on the client's one connection (an open there, its close for any id) (Huly QB-1284). And the same for a
+ *       connector that listened, then connected: an id of its server generation names nothing after the role changed.
+ */
+TEST(QuicStreamLimit, AClientActsOnNoConnectionForAnIdThatIsNotItsOwn) {
+    namespace t = quic_endpoint_loop_client_id_test;
+    ASSERT_TRUE(require_ssl_files()) << "QUIC build ships its TLS certs";
+    qb::io::async::init();
+    {
+        t::TellingEndpoint server, client;
+        establish_loopback(server, client);
+        const auto credit = client.bidirectional_streams_left();
+        const auto open   = t::act_on(client, 12345);
+        static_cast<void>(pump_until([] { return false; }, std::chrono::milliseconds(200)));
+        std::cout << "[  CLIENT  ] id 12345 on a client: the open \"" << open << "\"; the server was told " << t::spelled(server.told)
+                  << "; the client " << (client.current_state() == State::connected ? "still connected" : "not connected") << '\n';
+        EXPECT_EQ(open, "Cannot open a QUIC stream on an unknown connection");
+        EXPECT_EQ(client.bidirectional_streams_left(), credit) << "an open for another id spent the client's credit";
+        EXPECT_EQ(client.current_state(), State::connected) << "a close for another id closed the client's connection";
+        EXPECT_EQ(t::spelled(server.told), "+" + std::to_string(server.last_connected)) << "an act for another id reached the server";
+        EXPECT_EQ(t::spelled(client.told), "+" + std::to_string(client.last_connected)) << "a reset or a stop for another id was told";
+        client.close();
+        server.close();
+        qb::io::async::listener::current.clear();
+    }
+    {
+        // A connector of its own server generation first: it listens, a peer connects, its id is kept.
+        t::TellingEndpoint connector, peer, server, client;
+        establish_loopback(connector, peer);
+        const auto generation_id = connector.last_connected;
+        ASSERT_NE(generation_id, 0u);
+        peer.close();
+        connector.close();
+        static_cast<void>(pump_until([] { return false; }, std::chrono::milliseconds(50)));
+        // Then it connects: the id of its server generation names nothing of its client connection.
+        connector.told.clear();
+        establish_loopback(server, connector);
+        const auto open = t::act_on(connector, generation_id);
+        static_cast<void>(pump_until([] { return false; }, std::chrono::milliseconds(200)));
+        std::cout << "[  CLIENT  ] id " << generation_id << " of its server generation on a connector that connected: the open \"" << open
+                  << "\"; the server was told " << t::spelled(server.told) << '\n';
+        EXPECT_EQ(open, "Cannot open a QUIC stream on an unknown connection");
+        EXPECT_EQ(connector.current_state(), State::connected) << "a close for its old peer's id closed its client connection";
+        EXPECT_EQ(t::spelled(server.told), "+" + std::to_string(server.last_connected)) << "an act for its old peer's id reached the server";
+        connector.close();
+        server.close();
+        qb::io::async::listener::current.clear();
+    }
+}
+
 namespace quic_endpoint_loop_limit_test {
 
 /// A client that ends its connection from its own `connected`: its close follows its last handshake flight at once.

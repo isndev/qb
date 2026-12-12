@@ -644,6 +644,8 @@ public:
                 return it->second->open_stream(0, direction);
             throw std::runtime_error("Cannot open a QUIC stream on an unknown connection"); // no child held (Huly QB-1284)
         }
+        if (names_another_connection(connection_id)) // a client's, or a child's: one connection, 0 or its own id names it
+            throw std::runtime_error("Cannot open a QUIC stream on an unknown connection");
         if (!_conn)
             throw std::runtime_error("Cannot open a QUIC stream before a connection exists");
         int64_t    stream_id = -1;
@@ -661,6 +663,8 @@ public:
                 connection->send_stream_data(0, stream_id, data, fin);
             return;
         }
+        if (names_another_connection(connection_id))
+            return; // an id naming no connection of this one acts on nothing (Huly QB-1284)
         if (_closing)
             return;
         if (_config.max_pending_stream_frames > 0 && _queued_stream_frames >= _config.max_pending_stream_frames) {
@@ -717,6 +721,8 @@ public:
                 connection->extend_stream_credit(0, stream_id, bytes);
             return;
         }
+        if (names_another_connection(connection_id))
+            return; // an id naming no connection of this one acts on nothing (Huly QB-1284)
         if (!_conn || bytes == 0)
             return;
         const auto id = static_cast<int64_t>(stream_id);
@@ -743,6 +749,8 @@ public:
                 connection->reset_stream(0, stream_id, application_error_code);
             return;
         }
+        if (names_another_connection(connection_id))
+            return; // an id naming no connection of this one acts on nothing (Huly QB-1284)
         if (_conn)
             (void) ngtcp2_conn_shutdown_stream(_conn, 0, static_cast<int64_t>(stream_id), application_error_code);
         erase_queued_stream_data(stream_id);
@@ -756,6 +764,8 @@ public:
                 connection->stop_stream(0, stream_id, application_error_code);
             return;
         }
+        if (names_another_connection(connection_id))
+            return; // an id naming no connection of this one acts on nothing (Huly QB-1284)
         if (_conn)
             (void) ngtcp2_conn_shutdown_stream_read(_conn, 0, static_cast<int64_t>(stream_id), application_error_code);
         queue_stream_close_event(stream_id, stream_close_reason::stop_sending, application_error_code, "stream stopped",
@@ -769,6 +779,8 @@ public:
                 connection->send_datagram(0, data);
             return;
         }
+        if (names_another_connection(connection_id))
+            return; // an id naming no connection of this one acts on nothing (Huly QB-1284)
         if (_closing || data.empty())
             return;
         // A DATAGRAM the configuration refuses closes the connection as a stream's queue limit does: on the wire
@@ -855,6 +867,8 @@ public:
                 connection->close(application_error_code, reason);
             return;
         }
+        if (names_another_connection(connection_id))
+            return; // an id naming no connection of this one closes nothing (Huly QB-1284)
         close(application_error_code, reason);
     }
 
@@ -949,6 +963,14 @@ private:
     server_connection(std::uint64_t connection_id) const noexcept {
         auto it = _server_connections.find(connection_id);
         return it == _server_connections.end() || is_deferred_closed_connection(connection_id) ? nullptr : it->second.get();
+    }
+
+    /// Whether `connection_id` names another connection than this one -- a client's, or a server's child: 0 and its own id
+    /// name it, any other id nothing; an id of the server generation a connector held before it connected names nothing
+    /// here (Huly QB-1284).
+    [[nodiscard]] bool
+    names_another_connection(std::uint64_t connection_id) const noexcept {
+        return connection_id != 0 && connection_id != _connection_id;
     }
 
     /// The connection a server's id names: 0 alone names the sole child it holds -- as `open_stream()` reads it, so an

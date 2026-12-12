@@ -256,7 +256,7 @@ TEST(QuicHandshakeNativeBackend, PreConnectionOperationsAreStableAndReportFailur
     EXPECT_EQ(events[1].stream_id, 8u);
     EXPECT_EQ(events[1].stream_reason, qb::io::quic::stream_close_reason::stop_sending);
 
-    backend->close_connection(42, 99, "closed before connect");
+    backend->close_connection(0, 99, "closed before connect"); // a client's own connection: id 0 (any other names none)
     events = backend->drain_events();
     ASSERT_EQ(events.size(), 1u);
     EXPECT_EQ(events.front().type, qb::io::quic::backend_event::kind::connection_closed);
@@ -3056,7 +3056,7 @@ TEST_P(QuicPacedExchangeTest, CleanStreamCloseSynthesisesFinOnLocalUnFinnedReadH
 
     // Client FINs its own half (bare zero-length frame). Both halves are now closing, so the stream
     // fully closes on both endpoints and ngtcp2 fires stream_close_cb on each side.
-    client->send_stream_data(server_connection_id, stream, std::span<const std::byte>{}, true);
+    client->send_stream_data(0, stream, std::span<const std::byte>{}, true); // the client's own connection: id 0
 
     bool       server_saw_synthetic_fin    = false;
     bool       server_saw_finished         = false;
