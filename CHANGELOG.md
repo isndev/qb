@@ -1578,20 +1578,22 @@ policy.
   are, but "qb.ssl"'s `message()` and `tls_failure_message()` asked OpenSSL for its reason, and OpenSSL 3 frees its
   error strings and their lock in its teardown (`OPENSSL_cleanup()`): a reader that runs after that teardown -- a
   static the application built before qb-io's initializer, destroyed after OpenSSL's exit handler -- crashed there
-  (SIGSEGV in a read lock OpenSSL freed, measured on 3.5.9). qb-io now registers a handler with `OPENSSL_atexit()`
-  where it initializes OpenSSL (OpenSSL 3; read at the tags 3.0.13 and 3.5.9, by function: `OPENSSL_cleanup()` runs
-  the handlers before `err_cleanup()`); once it ran -- at exit, or at an `OPENSSL_cleanup()` the application calls --
-  the messages are `"qb.ssl error <code>"`, also the text of a code OpenSSL has no reason for (it was `"qb.ssl
-  error"`, the code untold). The guard matters where the teardown runs before the reader; where it does not, the
-  messages are OpenSSL's reasons, as before: OpenSSL 4 removed `OPENSSL_atexit()` and tears nothing down at exit, and
-  its reasons stay readable after an `OPENSSL_cleanup()` the application calls (measured on 4.1.0).
+  (SIGSEGV in a read lock OpenSSL freed, measured on 3.5.9). qb-io now asks OpenSSL whether its strings are there
+  before it reads one -- `OPENSSL_init_crypto()`, which fails once the library is deinitialized, as its manual says
+  (3.5 and 4.1) -- and when they are not, the messages are `"qb.ssl error <code>"`, also the text of a code OpenSSL
+  has no reason for (it was `"qb.ssl error"`, the code untold); `get_last_ssl_error_string()` asks the same. What each
+  major does: OpenSSL 3 frees the strings at an `OPENSSL_cleanup()` the application calls and in its exit handler;
+  OpenSSL 4 keeps them through a cleanup, which only asks for the deinitialization, and frees them in its library
+  destructor after exit, only when a cleanup asked for it -- the answer is 0 exactly there, measured at every stage on
+  3.5.10 and 4.1.1, and the call itself reads nothing freed at any of them. Nothing is registered with OpenSSL: no
+  `OPENSSL_atexit()` handler, which on OpenSSL 3 keeps a module loaded with `dlopen()` in memory for good.
   `X509_verify_cert_error_string()` takes no lock and needs no guard. Witnessed in
-  `qb-io-test-system-tls-message-static-exit`, whose verdict follows what its child observed -- its own
-  `OPENSSL_atexit()` handler says whether the teardown ran before the reader: a static destroyed at exit reads both
-  categories and a socket's record, exit 0, qb's text asserted where the teardown ran first (3.5.9), the precondition
-  said by name not to hold where it did not (4.1.0; a libcrypto whose exit handler runs at its DLL's detach, after the
-  program's statics, would be the same); and a message asked after an explicit `OPENSSL_cleanup()` is asserted on
-  every version, qb's text where the handlers ran, OpenSSL's reason on 4.1.0.
+  `qb-io-test-system-tls-message-static-exit`, whose verdict follows the same question, asked by its child's reader: a
+  static destroyed at exit reads both categories and a socket's record, exit 0, qb's text asserted where OpenSSL says
+  it is down (3.5.9, 3.5.10), the precondition said by name not to hold where it is up (4.1.0, 4.1.1; a libcrypto whose
+  exit handler runs at its DLL's detach, after the program's statics, would be the same); and a message asked after an
+  explicit `OPENSSL_cleanup()` follows what OpenSSL says of its strings on every version (qb's text on 3, OpenSSL's
+  reason on 4).
 
 - **A blocking TLS connect whose handshake meets a socket error kept for a step made again tells that error (Huly
   QB-1284, review X-SEAMS-L, d1).** `handCheck()` answers the io layer a would-block for an error it keeps for a step

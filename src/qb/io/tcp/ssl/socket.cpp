@@ -1449,6 +1449,8 @@ socket::get_last_ssl_error_string() const noexcept {
     if (!_ssl_handle) {
         return "No SSL handle";
     }
+    if (OPENSSL_init_crypto(0, nullptr) != 1) // its strings gone, its queue with them (Huly QB-1284): nothing to read
+        return "OpenSSL is torn down: no error string";
     unsigned long err_code = ERR_peek_last_error();
     if (err_code == 0) {
         return "No SSL error in queue";

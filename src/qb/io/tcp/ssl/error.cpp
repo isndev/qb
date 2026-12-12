@@ -18,32 +18,33 @@
  * @ingroup SSL
  */
 
-#include <atomic>
 #include <concepts>
 #include <string>
 #include "error.h"
 #ifdef QB_HAS_SSL
+#include <openssl/crypto.h> // OPENSSL_init_crypto(): asked whether the strings are there
 #include <openssl/err.h>
 #endif
 
 namespace qb::io::ssl {
 
-// OpenSSL tore itself down (Huly QB-1284): on OpenSSL 3 its exit handler -- or an `OPENSSL_cleanup()` the application
-// called -- frees the error strings and their lock; from there a "qb.ssl" message is qb's own text with the code. Set by
-// the handler init.cpp registers with `OPENSSL_atexit()` (OpenSSL 4 has none: never set there). Internal to qb-io, which
-// is ONE translation unit (io.cpp includes this file before init.cpp): no declaration in a header, no export.
+// Whether OpenSSL's error strings are there to read (Huly QB-1284): OpenSSL itself is asked, as its manual says to --
+// once OPENSSL_cleanup() deinitialized the library, OPENSSL_init_crypto() fails and "error strings will not be
+// available, only an error code" (OPENSSL_init_crypto(3) of 3.5 and 4.1). Measured at every stage of a teardown on
+// 3.5.10 and 4.1.1 (the answer and a read of a reason): 1 with the strings there -- up; on OpenSSL 4 also after an
+// explicit cleanup, which only asks for the deinitialization, and at exit, where its destructor does nothing unless
+// asked --; 0 exactly where they are gone -- on OpenSSL 3 after a cleanup and after its exit handler, on OpenSSL 4 after
+// a cleanup that its destructor then made; the call itself reads nothing freed at any stage. Nothing is registered with
+// OpenSSL: a handler pinned a module that carries qb-io, loaded with dlopen(), in memory for good on OpenSSL 3.
 namespace detail {
 namespace {
-constinit std::atomic<bool> openssl_teardown_seen{false}; // immortal: constant-initialized, trivially destroyed
-
-[[maybe_unused]] bool // unused without SSL: its one reader, "qb.ssl"'s message, is built with it
-openssl_torn_down() noexcept {
-    return openssl_teardown_seen.load(std::memory_order_acquire);
-}
-
-[[maybe_unused]] void // unused on OpenSSL 4, where no handler is registered
-mark_openssl_torn_down() noexcept {
-    openssl_teardown_seen.store(true, std::memory_order_release);
+[[maybe_unused]] bool // unused without SSL: its readers, "qb.ssl"'s message and a socket's string, are built with it
+openssl_strings_available() noexcept {
+#ifdef QB_HAS_SSL
+    return OPENSSL_init_crypto(0, nullptr) == 1;
+#else
+    return false;
+#endif
 }
 } // namespace
 } // namespace detail
@@ -88,7 +89,7 @@ public:
     message([[maybe_unused]] int value) const override {
 #ifdef QB_HAS_SSL
         const auto code = static_cast<unsigned long>(static_cast<unsigned int>(value));
-        if (!detail::openssl_torn_down()) // OpenSSL's reason while it is up: its strings are freed by its teardown
+        if (detail::openssl_strings_available()) // OpenSSL's reason while its strings are there: asked of OpenSSL
             if (const char *reason = ERR_reason_error_string(code))
                 return reason;
 #endif
@@ -99,8 +100,8 @@ public:
 /// A category that is never destroyed, as the standard libraries hold theirs (libc++'s `system_category()` and
 /// libstdc++'s are a union around the category whose destructor does nothing): the object and its name are usable from any
 /// static's constructor or destructor, at any time before or after `main()`, and it allocates nothing (review X-SEAMS-K,
-/// d5); a "qb.ssl" message is OpenSSL's reason while OpenSSL is up, qb's text with the code after OpenSSL 3's teardown
-/// (`detail::openssl_torn_down()`, review X-SEAMS-L, d3), OpenSSL's on OpenSSL 4, which tears nothing down. Constant-
+/// d5); a "qb.ssl" message is OpenSSL's reason while its strings are there, qb's text with the code once OpenSSL says
+/// they are gone (`detail::openssl_strings_available()`: OPENSSL_init_crypto() asked, Huly QB-1284). Constant-
 /// initialized where `std::error_category`'s constructor is `constexpr` (libstdc++, libc++); MSVC's records the
 /// object's address in it, and builds it at the first call, once.
 template <typename Category>

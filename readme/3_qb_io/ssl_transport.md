@@ -45,7 +45,7 @@ flowchart TB
 > **Linking the SSL slice changes one process-wide setting.** `qb/io/tcp/ssl/init.cpp` runs a
 > static initializer that calls `SSL_library_init()`, `SSL_load_error_strings()`,
 > `OpenSSL_add_all_algorithms()` **and `signal(SIGPIPE, SIG_IGN)`**
-> (`src/qb/io/tcp/ssl/init.cpp:62-77`). Ignoring `SIGPIPE` is what stops a write to a
+> (`src/qb/io/tcp/ssl/init.cpp:62-71`). Ignoring `SIGPIPE` is what stops a write to a
 > half-closed socket from killing the process, and it is almost always what you want — but it
 > is an observable side effect of linking, not of calling anything, so a program that relied on
 > the default disposition needs to reinstate it after startup.
@@ -338,7 +338,7 @@ Key behaviors verified in the header:
   the protocol decides — RFC 9112 section 9.8 makes a close-delimited HTTP response complete only
   after a closure alert. An application that sets it on its context gets the clean end it asked
   for once the handshake has completed.
-  <!-- src: qb/src/qb/io/tcp/ssl/socket.cpp:1712-1749 (record_failure_), :1757-1770 (handshake_failed_: the error read before the close, set after), :816 (a handshake that did not complete), :1268-1289 (a TLS error of a read; the read's last arm), :1345-1367 (a write's TLS error, the peer's end, the write's last arm), :1772 (tls_failure), :1823 (tls_failure_message, built when asked); qb/src/qb/io/tcp/ssl/error.h:51-70 (error), :77 (failure_marker), :80 (stream_category), :85 (openssl_category); qb/src/qb/io/async/teardown.h:411-428 (failure_told), :445 (disconnected_of); qb/src/qb/io/tcp/ssl/socket.h:1050 (tls_failure); qb/src/qb/io/async/tcp/connector.h:357 (deliver_failed), :1132 (connect_failure), :1297 (error) -->
+  <!-- src: qb/src/qb/io/tcp/ssl/socket.cpp:1714-1751 (record_failure_), :1759-1772 (handshake_failed_: the error read before the close, set after), :816 (a handshake that did not complete), :1268-1289 (a TLS error of a read; the read's last arm), :1345-1367 (a write's TLS error, the peer's end, the write's last arm), :1774 (tls_failure), :1825 (tls_failure_message, built when asked); qb/src/qb/io/tcp/ssl/error.h:51-70 (error), :77 (failure_marker), :80 (stream_category), :87 (openssl_category); qb/src/qb/io/async/teardown.h:411-428 (failure_told), :445 (disconnected_of); qb/src/qb/io/tcp/ssl/socket.h:1050 (tls_failure); qb/src/qb/io/async/tcp/connector.h:357 (deliver_failed), :1132 (connect_failure), :1297 (error) -->
 - **Read drains less than requested.** Because OpenSSL can hold already-decrypted
   application data internally, generic streaming code should use `transport::stcp`, which
   counts it for the async bases to read (see [The stcp transport](#the-stcp-transport)).
@@ -523,7 +523,7 @@ handle and are silent no-ops without one, which is the trap on this table:
 
 `disable_session_resumption()` and `set_session()` are mutually exclusive when deferred; the last call wins.
 
-<!-- src: qb/src/qb/io/tcp/ssl/socket.cpp:1645-1651 (set_verify_callback needs a handle), :1653-1659 (set_verify_depth), :1633 (sni deferred), :1642 (alpn deferred), :1471-1472 (resumption deferred, drops the session), :1490 (ocsp deferred), :1602-1603 (session deferred), :1464 (the two SSL_OP flags); qb/src/qb/io/tcp/ssl/socket.h:1074 (disable_session_resumption), :1088 (request_ocsp_stapling), :1122 (set_session), :1145 (set_sni_hostname), :1157 (set_alpn_protocols), :1167 (set_verify_callback), :1175 (set_verify_depth), :1196 (set_insecure) -->
+<!-- src: qb/src/qb/io/tcp/ssl/socket.cpp:1647-1653 (set_verify_callback needs a handle), :1655-1661 (set_verify_depth), :1635 (sni deferred), :1644 (alpn deferred), :1473-1474 (resumption deferred, drops the session), :1492 (ocsp deferred), :1604-1605 (session deferred), :1466 (the two SSL_OP flags); qb/src/qb/io/tcp/ssl/socket.h:1074 (disable_session_resumption), :1088 (request_ocsp_stapling), :1122 (set_session), :1145 (set_sni_hostname), :1157 (set_alpn_protocols), :1167 (set_verify_callback), :1175 (set_verify_depth), :1196 (set_insecure) -->
 
 #### Introspection and sessions
 
@@ -533,7 +533,7 @@ After a successful handshake the socket exposes `get_negotiated_cipher_suite()`,
 connected flag and return nothing before that. `get_last_ssl_error_string()` does **not**:
 it needs only an `SSL` handle, which is what makes it the accessor to reach for after a
 *failed* handshake.
-<!-- src: qb/src/qb/io/tcp/ssl/socket.cpp:1385 (cipher suite gates on _connected), :1417, :1426, :1435, :1497, :1448-1450 (error string gates only on the handle) -->
+<!-- src: qb/src/qb/io/tcp/ssl/socket.cpp:1385 (cipher suite gates on _connected), :1417, :1426, :1435, :1499, :1448-1450 (error string gates only on the handle) -->
 
 `get_session()` returns a `qb::io::ssl::Session` for client-side resumption. The caller
 owns it and must release it with `qb::io::ssl::free_session()`. Setting a session does not
