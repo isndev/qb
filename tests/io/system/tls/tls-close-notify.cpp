@@ -6519,9 +6519,13 @@ TEST_F(TlsCloseNotify, AWriteAfterThePeersCloseNotifyIsTakenAndRecordsNothing) {
 // none -- 3.0.13, CI's Linux rows -- answers SSL_ERROR_ZERO_RETURN (6), SSL_get_error()'s last test once the peer's
 // close_notify was read: write()'s ZERO_RETURN label. The socket's error is the code the record layer queued, else the
 // thread's (errno; WSAGetLastError() on Windows, which OpenSSL's socket BIO reports through). Part two asserts what
-// write() tells, whichever answer: -1, the socket's own error for the reset (is_the_peers_reset()), nothing recorded.
+// write() tells, whichever answer: -1, the socket's own error for the reset (is_the_peers_reset()), nothing recorded --
+// and one rule on every version: after a write the socket refused, disconnect() attempts no write into it (Huly
+// QB-1284), whichever arm answered -- the line names it, by part one's answer: ZERO_RETURN on OpenSSL 3.0, where the arm
+// recorded nothing of this side's end before, SYSCALL where the record layer queues the socket's error.
 TEST_F(TlsCloseNotify, AWriteTheSocketRefusesAfterThePeersCloseNotifyIsToldTheSocketsError) {
     const std::string chunk(1024, 'w');
+    int               arm = 0; // part one's answer: the arm write() met, on this version
     for (const bool raw : {true, false}) {
         SCOPED_TRACE(raw ? "OpenSSL's own answer" : "write()'s");
         RawContext               context{RawContext::role::server};
@@ -6573,10 +6577,18 @@ TEST_F(TlsCloseNotify, AWriteTheSocketRefusesAfterThePeersCloseNotifyIsToldTheSo
             EXPECT_EQ(answer, system_queued ? SSL_ERROR_SYSCALL : SSL_ERROR_ZERO_RETURN)
                 << (system_queued ? "the record layer queued the socket's error" : "nothing queued, the peer's close_notify read");
             EXPECT_TRUE(is_the_peers_reset(error)) << "not the socket's error for the reset: " << spelled(error);
+            arm = answer;
         } else {
             EXPECT_EQ(wrote, -1);
             EXPECT_TRUE(is_the_peers_reset(error)) << "not the socket's error for the reset: " << spelled(error);
             EXPECT_FALSE(client.tls_failure()) << "a write refused after the peer's end recorded a failure: " << recorded(client);
+            ASSERT_NO_FATAL_FAILURE(count_write_attempts(client.ssl_handle()));
+            static_cast<void>(client.disconnect());
+            std::cout << "[  ARM     ] " << OPENSSL_VERSION_TEXT << ", write() met "
+                      << (arm == SSL_ERROR_ZERO_RETURN ? "SSL_ERROR_ZERO_RETURN"
+                                                       : (arm == SSL_ERROR_SYSCALL ? "SSL_ERROR_SYSCALL" : "another answer"))
+                      << " (" << arm << "); disconnect() after it attempted " << g_write_attempts << " write(s)\n";
+            EXPECT_EQ(g_write_attempts, 0u) << "disconnect() wrote into a connection whose socket refused the write";
         }
         client.close();
     }

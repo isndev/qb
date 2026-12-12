@@ -969,8 +969,11 @@ policy.
   Where it is not: before the handshake completed; after a fatal TLS error -- a peer's bare EOF is one for OpenSSL 3 and 4;
   after a reset -- a socket error, after which OpenSSL forbids `SSL_shutdown()`: `ssl::socket::read()` and `write()`
   record this side's end when they meet one -- with OpenSSL 4, which ends the session itself there, OpenSSL's state
-  holds it --, and nothing more is written into that connection (measured: no write attempted by a client, a session
-  or a bare socket whose peer reset the connection, no SIGPIPE raised, with OpenSSL 3 and 4); and when
+  holds it; a write the socket refused after the peer's `close_notify` was read too, which OpenSSL 3.0 answers
+  `SSL_ERROR_ZERO_RETURN` where later versions answer `SSL_ERROR_SYSCALL` (Huly QB-1284) --, and nothing more is
+  written into that connection (measured: no write attempted by a client, a session or a bare socket whose peer reset
+  the connection, no SIGPIPE raised, with OpenSSL 3 and 4; none by `disconnect()` after a write refused after the
+  peer's `close_notify`, the arm met printed by `AWriteTheSocketRefusesAfterThePeersCloseNotifyIsToldTheSocketsError`); and when
   the connection ends with output still queued, whoever ended it -- that output is dropped, as
   before, so the stream is cut, and an alert would tell the peer that a truncated reply is whole. Such a peer reads
   the unexpected EOF it read before. What is queued is read before

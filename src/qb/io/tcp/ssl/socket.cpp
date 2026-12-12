@@ -1354,10 +1354,16 @@ socket::write(const void *data, std::size_t size) noexcept {
                     // OpenSSL refuses a write after this side's close_notify, or once it ended the session (OpenSSL 4), before
                     // any system call, with no error of its own: that, and a "try again" written again for ever, is told as a
                     // write after a shutdown, what the socket answered before 3.4 (Huly QB-1270). A socket write refused after
-                    // the PEER's close_notify ends here on OpenSSL 3.0.13 -- its record layer queues no system error, and
-                    // SSL_get_error() then answers ZERO_RETURN --: the socket's error kept, the reset its cause (QB-1284).
+                    // the PEER's close_notify ends here on OpenSSL 3.0 -- its record layer queues no system error, and
+                    // SSL_get_error() then answers ZERO_RETURN --: the socket's error kept, the reset its cause, and this
+                    // side's end recorded as the SYSCALL arm records it -- no alert may follow a write the socket refused,
+                    // whichever arm OpenSSL's version answers it with (QB-1284).
                     if (const int e = qb::io::socket::get_last_errno(); e == 0 || qb::io::socket::not_send_error(e))
                         qb::io::socket::set_last_errno(tls_write_after_shutdown);
+                    else {
+                        quiet_shutdown();
+                        qb::io::socket::set_last_errno(e);
+                    }
                     return -1;
                 default:
                     // An answer this write does not handle -- a call OpenSSL suspended for a callback qb never resumes:
