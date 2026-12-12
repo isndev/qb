@@ -1,6 +1,8 @@
 # qb-core-test-unit-abi-layout-modes's list of the bodies of qb's headers that hold storage and that no record can
-# be made from (Huly QB-1284, review A4-G), each with its reason -- read by scripts/check-abi-layout-modes.py
-# (--not-laid-out): `<header>:<line> <qualified name> -- <reason>`. The census holds every entry to the tree: one that
-# names no body holding storage there, or one that is laid out, fails the entry. A body that can be laid out is laid
-# out by instantiations.h, never listed here.
+# be made from (Huly QB-1284), each with its reason -- read by scripts/check-abi-layout-modes.py (--not-laid-out):
+# `<header>:<line> <qualified name> -- <reason>`. An entry names ONE body: by its header and its qualified name, and,
+# where several bodies of that header bear that name and hold storage, by its line too (otherwise the line is
+# information, corrected in a note when the body moves). The census holds every entry to the tree: one that names no
+# body holding storage there, or one laid out in some mode, fails the entry. A body that can be laid out is laid out
+# by instantiations.h, never listed here.
 qb/core/VirtualCore.h:272 qb::VirtualCore::DefaultEventResolver::resolve()::destroy_on_exit -- DefaultEventResolver<E> takes only qb::default_events_t (its static_assert), whose five events are trivially destructible: the `if constexpr (!std::is_trivially_destructible_v<E>)` branch that declares it is discarded for every type it accepts
