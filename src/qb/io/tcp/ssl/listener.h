@@ -47,10 +47,9 @@ namespace qb::io::tcp::ssl {
  */
 class QB_API listener : public tcp::listener {
     qb::io::ssl::Context _ctx; /**< Value-semantic TLS context shared (by reference count) across every accepted connection. */
-    // Kept for the class layout (no ABI change in a minor): the ALPN accept-list it held since Huly QB-308 lives on the
-    // context's ex-data. Since Huly QB-1284 it says, once set (an empty list), that a listener given no context told its
-    // misconfiguration at the critical level -- at its first refused connection; every later refusal is a debug line.
-    mutable std::unique_ptr<std::vector<unsigned char>> _alpn_wire;
+    // Whether this listener, given no context, told its misconfiguration -- one critical line, at its first refused
+    // connection; every later refusal is a debug line (Huly QB-1284). Moves with the listener.
+    mutable bool _no_context_told = false;
 
 public:
     /** @brief Indicates that this socket implementation is secure */

@@ -20,10 +20,7 @@
  * @ingroup IO
  */
 
-#include <memory>
-#include <new>
 #include <utility>
-#include <vector>
 #include <qb/io.h> // QB_LOG_CRIT, QB_LOG_DEBUG: a refused session's line
 #include <qb/io/tcp/ssl/listener.h>
 #include <openssl/err.h> // a refused session's reason
@@ -69,12 +66,12 @@ namespace {
 /// refusal (`told`); every later one, and a refusal of a connection's own (an allocation, an attach), a debug line
 /// (Huly QB-1284). Returns -1, as 3.3.0 did for a refused session: the value told is the slot's alone.
 int
-abort_accepted(tcp::socket &sock, bool const no_context, std::unique_ptr<std::vector<unsigned char>> &told) noexcept {
+abort_accepted(tcp::socket &sock, bool const no_context, bool &told) noexcept {
     const unsigned long reason = ERR_peek_last_error();
     try {
         const char *const text = reason != 0 ? ERR_reason_error_string(reason) : nullptr;
         if (no_context && !told) {
-            told.reset(new (std::nothrow) std::vector<unsigned char>()); // unset if it failed: told again at the next
+            told = true;
             QB_LOG_CRIT("TLS listener: it was given no TLS context, and refuses every connection it accepts -- each aborted"
                         << (text ? std::string(" (") + text + ")" : std::string()) << "; told once, each later refusal at the debug level");
         } else
@@ -99,12 +96,12 @@ listener::accept() const noexcept {
     ERR_clear_error(); // what OpenSSL queues from here is this session's refusal
     auto *ctx = SSL_new(ssl_handle());
     if (!ctx) {
-        static_cast<void>(abort_accepted(sock, ssl_handle() == nullptr, _alpn_wire));
+        static_cast<void>(abort_accepted(sock, ssl_handle() == nullptr, _no_context_told));
         return {};
     }
     if (!qb::io::ssl::attach_socket(ctx, sock.native_handle())) {
         SSL_free(ctx); // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-        static_cast<void>(abort_accepted(sock, false, _alpn_wire));
+        static_cast<void>(abort_accepted(sock, false, _no_context_told));
         return {};
     }
     SSL_set_accept_state(ctx);
@@ -119,11 +116,11 @@ listener::accept(ssl::socket &ssock) const noexcept {
         ERR_clear_error(); // what OpenSSL queues from here is this session's refusal
         auto *ctx = SSL_new(ssl_handle());
         if (!ctx)
-            return abort_accepted(sock, ssl_handle() == nullptr, _alpn_wire);
+            return abort_accepted(sock, ssl_handle() == nullptr, _no_context_told);
         SSL_set_accept_state(ctx);
         if (!qb::io::ssl::attach_socket(ctx, sock.native_handle())) {
             SSL_free(ctx); // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-            return abort_accepted(sock, false, _alpn_wire);
+            return abort_accepted(sock, false, _no_context_told);
         }
         ssock = ssl::socket{ctx, sock};
     }

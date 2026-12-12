@@ -32,7 +32,7 @@ The whole slice compiles only when the build was configured with OpenSSL availab
 ownership conventions: they are move-only, and the listener holds a **refcounted**
 `ssl::Context` rather than owning the raw `SSL_CTX` outright — `~listener()` frees nothing,
 and the `SSL_CTX` dies when the last `Context` copy *and* the last `SSL` minted from it are
-gone (`src/qb/io/tcp/ssl/listener.cpp:33`; `src/qb/io/tcp/ssl/context.cpp:259`).
+gone (`src/qb/io/tcp/ssl/listener.cpp:30`; `src/qb/io/tcp/ssl/context.cpp:259`).
 
 ```mermaid
 flowchart TB
@@ -577,15 +577,15 @@ public:
     // set_cipher_list, set_supported_alpn_protocols, enable_session_caching, ...
 };
 ```
-<!-- src: qb/src/qb/io/tcp/ssl/listener.h:48 (class listener), :49 (the Context member), :86-97 (move-only), :109 (init), :181 (ssl_handle), :187 (context) -->
+<!-- src: qb/src/qb/io/tcp/ssl/listener.h:48 (class listener), :49 (the Context member), :85-96 (move-only), :108 (init), :180 (ssl_handle), :186 (context) -->
 <!-- src: qb/src/qb/io/tcp/ssl/listener.h:48-384 (the whole class, `class QB_API listener` to its closing brace) -->
 
 - **Two `init` overloads, and the `Context` one is the one to use.** `init(ssl::Context)`
   takes the value-semantic handle and has no lifetime to manage
-  (`src/qb/io/tcp/ssl/listener.h:120`); it is what `async::tcp::acceptor::listen_no_start()`
+  (`src/qb/io/tcp/ssl/listener.h:119`); it is what `async::tcp::acceptor::listen_no_start()`
   calls, and what the TLS round-trip test uses. `init(SSL_CTX*)` is the escape hatch: it
   **adopts** the caller's single reference into the refcounted holder
-  (`_ctx = ssl::Context::adopt(ctx)`, `src/qb/io/tcp/ssl/listener.cpp:41-45`). Neither makes
+  (`_ctx = ssl::Context::adopt(ctx)`, `src/qb/io/tcp/ssl/listener.cpp:38-42`). Neither makes
   `~listener()` free anything — its body is empty; the `SSL_CTX` goes when the last `Context`
   copy and the last minted `SSL` are gone. Call either **before** `listen()`; to replace the context
   of a listener that is accepting, `reload_context()` ([below](#renewing-the-certificate-while-serving)).
@@ -594,7 +594,7 @@ public:
   refuses every session, and `accept()` closes the connection and tells ECONNABORTED (`accept(ssock)` returns -1, as
   in 3.3). `context().ok()` is the check to make before `listen()`. The async acceptor makes it: its `listen()` refuses
   a context that is not `ok()`.
-  <!-- src: qb/src/qb/io/tcp/ssl/listener.cpp:33 (empty destructor), :41-45 (adopt), :47-50 (init(Context)); qb/src/qb/io/async/tcp/acceptor.h:163 (the acceptor's call) -->
+  <!-- src: qb/src/qb/io/tcp/ssl/listener.cpp:30 (empty destructor), :38-42 (adopt), :44-47 (init(Context)); qb/src/qb/io/async/tcp/acceptor.h:163 (the acceptor's call) -->
 - **`adopt` and `share` mark the context client-role.** A raw `SSL_CTX` brought in that way
   is treated as a client context, so a later `.alpn(...)` on it configures the *client offer*,
   not the server's selection list — a server that adopts a raw context and then calls `.alpn()`
@@ -619,7 +619,7 @@ public:
   that outlived the listener selected from freed memory, and the context a reload left
   negotiated the list set on the next one (Huly QB-308). A context has one selection slot:
   this list, `Context::alpn()`'s and `set_alpn_selection_callback()` replace one another.
-  <!-- src: qb/src/qb/io/tcp/ssl/listener.cpp:249-256 (the setter delegates); qb/src/qb/io/tcp/ssl/context.cpp:241-244 (one installer), :656-670 (set_alpn_protos_server) -->
+  <!-- src: qb/src/qb/io/tcp/ssl/listener.cpp:246-253 (the setter delegates); qb/src/qb/io/tcp/ssl/context.cpp:241-244 (one installer), :656-670 (set_alpn_protos_server) -->
 
 ### The stcp transport
 
@@ -814,7 +814,7 @@ connection it holds. Since 3.3 the listener takes a replacement context while it
 (Huly QB-205):
 
 ```cpp
-// src: derived from qb/src/qb/io/tcp/ssl/listener.h:122-150 (reload_context)
+// src: derived from qb/src/qb/io/tcp/ssl/listener.h:121-149 (reload_context)
 // On the server's own thread -- the actor or the loop that accepts -- once the files are renewed:
 auto renewed = qb::io::ssl::Context::server(cert_path, key_path).alpn({"h2", "http/1.1"});
 if (!server.transport().reload_context(renewed))
@@ -844,7 +844,7 @@ if (!server.transport().reload_context(renewed))
 A complete, runnable program lives in the corpus — `examples/02-io/13-tls-certificate-renewal.cpp`:
 it renews a working copy of a certificate in two steps, holds a session open across the renewal,
 and has a client that trusts only the renewed certificate refused before it and accepted after.
-<!-- src: qb/src/qb/io/tcp/ssl/listener.cpp:52-60 (reload_context: refuses a falsy context, then swaps), :100, :120 (each accept overload mints its SSL from the current context); qb/src/qb/io/tcp/ssl/listener.h:129-136 (who keeps which context), :137-140 (the owning thread) -->
+<!-- src: qb/src/qb/io/tcp/ssl/listener.cpp:49-57 (reload_context: refuses a falsy context, then swaps), :97, :117 (each accept overload mints its SSL from the current context); qb/src/qb/io/tcp/ssl/listener.h:128-135 (who keeps which context), :136-139 (the owning thread) -->
 
 ## Building an SSL client
 

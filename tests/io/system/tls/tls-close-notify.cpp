@@ -57,6 +57,7 @@
 #include <string_view>
 #include <system_error>
 #include <thread>
+#include <type_traits>
 #include <utility>
 #include <vector>
 #if !defined(_WIN32)
@@ -5840,6 +5841,9 @@ TEST_F(TlsCloseNotify, AStarttlsNegotiationThatFailsIsToldItsOwnCallsErrorElseAR
 // A listener given no context refuses every connection it accepts, and a peer opens them at will: its misconfiguration
 // is one critical line, at its first refusal; every later refusal is a debug line -- one critical line per connection
 // was a line a peer could write at will (Huly QB-1284). Read from the log file itself, the writer joined first.
+// The listener's mark is a plain member: the class stays move-only, as its declarations make it (Huly QB-1284).
+static_assert(!std::is_copy_constructible_v<qb::io::tcp::ssl::listener> && !std::is_copy_assignable_v<qb::io::tcp::ssl::listener>
+              && std::is_move_constructible_v<qb::io::tcp::ssl::listener> && std::is_move_assignable_v<qb::io::tcp::ssl::listener>);
 TEST_F(TlsCloseNotify, AListenerGivenNoContextLogsItsMisconfigurationOnceAtTheCriticalLevel) {
 #ifndef QB_WITH_LOGGING
     GTEST_SKIP() << "a build without logging writes no line";
