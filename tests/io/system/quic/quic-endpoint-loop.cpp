@@ -1058,22 +1058,32 @@ protected:
     }
 };
 
-/// A server that reads both credits inside its `connected`, and keeps the closes it is told.
+/// A server that reads both credits inside its `connected`, keeps the closes it is told, and counts its drains: a
+/// `connected` and a peer's close told in one drain were read in one batch.
 class ReadingServer : public LimitEndpoint {
 public:
     std::vector<std::pair<std::optional<std::uint64_t>, std::optional<std::uint64_t>>> at_connected;
     std::vector<std::uint64_t>                                                         closed;
+    std::size_t                                                                        drains = 0, drain_of_connected = 0;
+    std::optional<std::size_t>                                                         drain_of_peers_close;
 
 protected:
     using LimitEndpoint::dispatch;
     void
     dispatch(qb::io::async::quic::event::connected const &ev) override {
         LimitEndpoint::dispatch(ev);
+        drain_of_connected = drains;
         at_connected.emplace_back(bidirectional_streams_left(ev.connection_id), unidirectional_streams_left(ev.connection_id));
     }
     void
     dispatch(qb::io::async::quic::event::connection_closed const &ev) override {
         closed.push_back(ev.connection_id);
+        if (ev.connection_id != 0 && !drain_of_peers_close)
+            drain_of_peers_close = drains;
+    }
+    void
+    drained() override {
+        ++drains;
     }
 };
 
@@ -1083,26 +1093,48 @@ protected:
  * @test A peer that closes from its own `connected`: the server reads its credit inside ITS `connected` -- the peer's
  *       close read in the batch that ended the handshake -- and is told 0 / 0, as the readers document: 0 answers "spent"
  *       and "not up" alike (Huly QB-1284).
+ * @brief The shape is the server's: its `connected` and the peer's close told in ONE drain. Two loopback datagrams
+ *        written back to back are not always both readable at the server's read (macOS: 1 attempt in 1500 measured):
+ *        an attempt whose close came in a later drain read a live connection at its `connected`, 1 and more -- held as
+ *        such -- and the next attempt is made, up to 20; one attempt in the shape is required, and holds 0 / 0.
  */
 TEST(QuicStreamLimit, AConnectionItsPeerClosedAtOnceReadsNoCreditAtItsConnected) {
     namespace t = quic_endpoint_loop_limit_test;
     ASSERT_TRUE(require_ssl_files()) << "QUIC build ships its TLS certs";
     qb::io::async::init();
-    t::ReadingServer server;
-    t::LeavingClient client;
-    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, ssl_resource_path("cert.pem"), ssl_resource_path("key.pem"), {"h3"}));
-    qb::io::quic::tls_config client_tls;
-    client_tls.server_name = "localhost";
-    client_tls.verify_peer = false;
-    ASSERT_TRUE(client.connect(qb::io::uri{"quic://127.0.0.1:" + std::to_string(server.local_endpoint().port())}, client_tls, {"h3"}));
-    ASSERT_TRUE(pump_until([&] { return !server.closed.empty(); }, std::chrono::seconds(5))) << "the server was told no close";
-    ASSERT_EQ(server.at_connected.size(), 1u) << "the server was told no connected: " << t::spelled(server.told);
-    std::cout << "[  LIMIT   ] the server's credit at its connected: "
-              << (server.at_connected[0].first ? std::to_string(*server.at_connected[0].first) : "none") << " / "
-              << (server.at_connected[0].second ? std::to_string(*server.at_connected[0].second) : "none") << '\n';
-    EXPECT_EQ(server.at_connected[0].first, std::optional<std::uint64_t>{0});
-    EXPECT_EQ(server.at_connected[0].second, std::optional<std::uint64_t>{0});
-    server.close();
+    const auto spelled = [](std::optional<std::uint64_t> const &value) {
+        return value ? std::to_string(*value) : std::string("none");
+    };
+    int in_shape = 0, apart = 0;
+    for (int attempt = 0; attempt < 20 && in_shape == 0; ++attempt) {
+        t::ReadingServer server;
+        t::LeavingClient client;
+        ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, ssl_resource_path("cert.pem"), ssl_resource_path("key.pem"), {"h3"}));
+        qb::io::quic::tls_config client_tls;
+        client_tls.server_name = "localhost";
+        client_tls.verify_peer = false;
+        ASSERT_TRUE(client.connect(qb::io::uri{"quic://127.0.0.1:" + std::to_string(server.local_endpoint().port())}, client_tls, {"h3"}));
+        ASSERT_TRUE(pump_until([&] { return server.drain_of_peers_close.has_value(); }, std::chrono::seconds(5)))
+            << "the server was told no close of its peer";
+        ASSERT_EQ(server.at_connected.size(), 1u) << "the server was told no connected: " << t::spelled(server.told);
+        const auto [bidirectional, unidirectional] = server.at_connected[0];
+        const bool one_drain                       = *server.drain_of_peers_close == server.drain_of_connected;
+        std::cout << "[  LIMIT   ] attempt " << attempt << ": the server's credit at its connected " << spelled(bidirectional) << " / "
+                  << spelled(unidirectional) << ", the peer's close told " << (one_drain ? "in the same drain" : "in a later drain") << '\n';
+        if (one_drain) {
+            ++in_shape;
+            EXPECT_EQ(bidirectional, std::optional<std::uint64_t>{0}) << "the peer's close was read with the handshake";
+            EXPECT_EQ(unidirectional, std::optional<std::uint64_t>{0});
+        } else {
+            ++apart;
+            EXPECT_GE(bidirectional.value_or(0), 1u) << "read before the peer's close was: a live connection";
+            EXPECT_GE(unidirectional.value_or(0), 1u);
+        }
+        server.close();
+        static_cast<void>(pump_until([] { return false; }, std::chrono::milliseconds(20))); // what the close leaves, read
+    }
+    std::cout << "[  LIMIT   ] attempts in the case's shape: " << in_shape << ", with the close in a later drain: " << apart << '\n';
+    ASSERT_EQ(in_shape, 1) << "no attempt read the peer's close in the batch of its connected: the case's shape never held";
     qb::io::async::listener::current.clear();
 }
 
