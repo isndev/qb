@@ -288,11 +288,64 @@ private:
     }
 };
 
-/// The stop of an endpoint destroyed from inside one of its own frames -- a handler it runs, or one of its calls still
-/// under way (Huly QB-1284): one line on stderr that names the rule and what to write instead, the same line logged at
-/// the critical level where logging is built, then `std::terminate()`, in every build. `frames` is how many of the
-/// endpoint's frames were on the stack. Defined with the loop's other named stops (async/listener.cpp).
-[[noreturn]] void refuse_endpoint_destroyed_under_its_frames(std::uint32_t frames) noexcept;
+/// The stop of an endpoint destroyed under one of its own frames, made by that frame when control returns to it (Huly
+/// QB-1284): one line on stderr that names the rule and what to write instead, the same line logged at the critical level
+/// where logging is built, then `std::terminate()`, in every build. Defined with the loop's other named stops
+/// (async/listener.cpp).
+[[noreturn]] void refuse_endpoint_destroyed_under_its_frames() noexcept;
+
+/**
+ * @brief A frame's node in the chain of its endpoint's live frames (Huly QB-1284): a call (`endpoint::call_scope`), a
+ *        frame around the program's code (`endpoint::handler_frame`), a drain's guard.
+ * @details Linked at the frame's start, on the stack: nothing allocated, nothing sized. The endpoint's destructor marks
+ *          every node of its chain; a frame at its end reads its OWN mark first -- set, the endpoint was destroyed under
+ *          it, and the stop is made there, before anything of the endpoint is read --, else unlinks itself. A frame that
+ *          never ends refuses nothing: `std::exit()` from a handler destroys a static endpoint, a heap one a static owns,
+ *          a thread_local one, under frames that never resume, and the process exits as it was asked to. The frames of
+ *          one endpoint are its thread's; they end in any order (a call's scope is finished under a guard of its own).
+ */
+class endpoint_frame {
+public:
+    explicit endpoint_frame(endpoint_frame *&chain) noexcept
+        : _chain(&chain)
+        , _next(chain) {
+        if (_next)
+            _next->_prev = this;
+        chain = this;
+    }
+    endpoint_frame(endpoint_frame const &)            = delete;
+    endpoint_frame &operator=(endpoint_frame const &) = delete;
+    endpoint_frame(endpoint_frame &&)                 = delete;
+    endpoint_frame &operator=(endpoint_frame &&)      = delete;
+    ~endpoint_frame()                                 = default;
+
+    /// The frame's end: the stop when its endpoint was destroyed under it -- its own mark read, the endpoint never --,
+    /// else out of the chain.
+    void
+    leave() noexcept {
+        if (_ended) [[unlikely]]
+            refuse_endpoint_destroyed_under_its_frames();
+        if (_prev)
+            _prev->_next = _next;
+        else
+            *_chain = _next;
+        if (_next)
+            _next->_prev = _prev;
+    }
+
+    /// The endpoint's destructor, last: every frame it is destroyed under is marked.
+    static void
+    end_every(endpoint_frame *chain) noexcept {
+        for (; chain; chain = chain->_next)
+            chain->_ended = true;
+    }
+
+private:
+    endpoint_frame **_chain;
+    endpoint_frame  *_prev = nullptr;
+    endpoint_frame  *_next;
+    bool             _ended = false;
+};
 
 /// The tests' door to an endpoint's watcher (Huly QB-1284): declared, befriended by `endpoint`, defined by no shipped file.
 template <typename Endpoint>

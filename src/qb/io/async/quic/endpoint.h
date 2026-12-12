@@ -36,6 +36,8 @@
 
 namespace qb::io::async::quic {
 
+/// A QUIC endpoint, destroyed from outside its own frames. A class derived from it that runs the program's code, then
+/// reads its own state, takes a `handler_frame` around that call or says such a destruction is undefined (`handler_frame`).
 class endpoint {
 public:
     enum class state { idle, listening, connecting, connected, closing, closed };
@@ -52,10 +54,8 @@ private:
     state                                  _state       = state::idle;
     bool                                   _server_role = false;
     bool                                   _open        = false;
-    // Non-reentrant event-dispatch guard (see drain_backend_events). `_draining_events` is set
-    // while the dispatch loop is running; a send/credit/reset issued by a user handler re-enters
-    // drain_backend_events, which then only raises `_drain_events_again` so the outermost loop
-    // drains the newly-queued events after the current handler has fully unwound.
+    // Non-reentrant event-dispatch guard (see drain_backend_events): set while the dispatch loop runs, a send, credit or
+    // reset from a handler re-enters it and only raises `_drain_events_again`, for the outermost loop to drain after it.
     bool _draining_events        = false;
     bool _drain_events_again     = false;
     bool _credit_packets_pending = false;
@@ -145,27 +145,24 @@ public:
     /**
      * @brief One call of this endpoint that drains or dispatches: what a dispatch under it throws goes on from its end,
      *        and from the outermost one only (Huly QB-1283, review 4).
-     * @details Every dispatch the endpoint makes -- an event to its handlers, the credit drain, the reap
-     *          (`after_dispatch_events()`), the close a failed transport delivers, the backend's own `drain_events()`
-     *          -- HOLDS what it throws instead of unwinding: the first exception, a later one logged with its own
-     *          label. Unwound at once, it left from the middle of the endpoint's own work -- a drain cut short, a close
-     *          half done, a hand-over between the send and the release of the bytes it sent, which went out twice.
-     *          Every public call that drains or dispatches opens a scope and finishes it last: the outermost one's
-     *          `finish()` lets the held exception go on, once the call's own work is done; a call made under a
-     *          dispatch, or under another call, never does. Under the loop the listener contains it (`listener::on`); a
-     *          call of the program hears it, as qbm-http's HTTP/3 client reads a submission "cut short" (Huly QB-1246).
-     *
-     *          A layer with work of its own after its calls of the endpoint opens a scope around them and finishes it
-     *          after that work (qbm-http's HTTP/3 connection does, around the bytes it hands over and their write
-     *          offset). An outermost scope that is not finished -- the call's own work threw something else, an
-     *          exception already unwinding through it -- logs what it held: one exception goes on, never two. One
-     *          call's scope: an automatic object of the function that makes the call, finished there or not at all.
+     * @details Every dispatch the endpoint makes -- an event to its handlers, the credit drain, the reap, a failed
+     *          transport's close, the backend's own `drain_events()` -- HOLDS what it throws instead of unwinding: the
+     *          first exception, a later one logged; unwound at once, it left the endpoint's own work half done. Every
+     *          public call that drains or dispatches opens a scope and finishes it last: the outermost one's `finish()`
+     *          lets the held exception go on; a call made under a dispatch, or another call, never does. A layer with
+     *          work of its own after its calls opens a scope around them and finishes it after that work (qbm-http's
+     *          HTTP/3 connection does). An outermost scope not finished -- an exception already unwinding through it --
+     *          logs what it held. One call's scope: an automatic object of the function that makes the call. It is a
+     *          frame of the endpoint (`handler_frame` says what that means): at its end it first reads its own mark in the
+     *          endpoint's chain of live frames, and stops the process there if the endpoint was destroyed under it, before
+     *          anything of the endpoint is touched (Huly QB-1284).
      */
     class call_scope {
     public:
         explicit call_scope(endpoint &owner) noexcept
             : _owner(owner)
-            , _outermost(owner._call_depth == 0) {
+            , _outermost(owner._call_depth == 0)
+            , _frame(owner._frames) {
             ++owner._call_depth;
         }
         call_scope(call_scope const &)            = delete;
@@ -176,6 +173,7 @@ public:
         ~call_scope() noexcept {
             if (!_open)
                 return;
+            _frame.leave(); // the stop, if the endpoint was destroyed under it: before anything of it is touched
             --_owner._call_depth;
             if (_outermost && _owner._held) [[unlikely]]
                 _owner.drop_held("logged: the call it was held for ended without it");
@@ -188,6 +186,7 @@ public:
         finish() {
             if (!_open)
                 return;
+            _frame.leave(); // the stop, if the endpoint was destroyed under it: before anything of it is touched
             _open = false;
             --_owner._call_depth;
             if (_outermost && _owner._held) [[unlikely]] {
@@ -208,9 +207,10 @@ public:
         }
 
     private:
-        endpoint  &_owner;
-        const bool _outermost;
-        bool       _open = true;
+        endpoint              &_owner;
+        const bool             _outermost;
+        detail::endpoint_frame _frame; ///< its node in the endpoint's chain of live frames: its mark is read first
+        bool                   _open = true;
     };
 
 private:
@@ -484,7 +484,7 @@ protected:
         _client_close_told     = false; // nor is it the backend whose close was told (review 21, F8)
         _timer_failures        = 0;
         _event_drain_failures  = 0;
-        backend_replaced();
+        tell_backend_replaced();
     }
 
     /// What a closed connection or listener left -- its socket, still bound, its watchers and the packets it had not
@@ -773,7 +773,9 @@ protected:
             qb::io::quic::backend *attached;
             bool                   pending;
             int                    unwinding = std::uncaught_exceptions();
+            detail::endpoint_frame frame{owner._frames}; // its mark read first at its end (Huly QB-1284)
             ~CreditDrainGuard() noexcept {
+                frame.leave(); // the endpoint destroyed under the handlers its packets ran: refused before it is read
                 if (owner._backend.get() != attached)
                     return;
                 const bool failed        = std::uncaught_exceptions() > unwinding;
@@ -786,16 +788,13 @@ protected:
                 // retry obligation only while this is still the backend that received credit.
                 if (pending)
                     owner._credit_packets_pending = true;
-                // And its timer armed all the same: unarmed, a start whose first flush threw never sent its Initial and
-                // no handshake timeout came, a connection whose timeout's flush threw waited for a datagram -- no idle
-                // timeout (Huly QB-1283, review 16, 6). What it queued before the failure leaves at the next writable
-                // event, not at a read or a timeout -- a server's first flight waited a PTO (review 17, 3) --, and so
-                // do what the backend itself still wants to write and a credit it owes, at the first failure of a
-                // streak: a failure that follows a failure takes the writable event back, unless datagrams wait, and
-                // leaves the retry to the timer, whose drain carries the credit -- asked of the writable event, a
-                // lasting failure spun (review 18, 3; 19, 4) --, armed no later than the streak's backoff while
-                // anything is due: at the backend's expiry alone, the idle one when nothing is in flight, the
-                // connection closed with it unsent (review 20, 3).
+                // And its timer armed all the same: unarmed, a start whose first flush threw never sent its Initial, a
+                // connection whose timeout's flush threw had no idle timeout (Huly QB-1283). What it queued before the failure
+                // leaves at the next writable event, and so do what the backend still wants to write and a credit it owes, at
+                // the first failure of a streak; a failure that follows one takes the writable event back, unless datagrams
+                // wait, and leaves the retry to the timer, armed no later than the streak's backoff while anything is due
+                // (Huly QB-1283, reviews 16 to 20). Its drain carries the credit: asked of the writable event, a lasting
+                // failure spun.
                 if (failed && owner._socket.is_open()) {
                     const bool datagrams = !owner._pending_udp_packets.empty();
                     const bool owed      = owner._credit_packets_pending || owner._backend->wants_write();
@@ -862,21 +861,21 @@ protected:
         // A drain a derived class runs itself is a call too: what it holds goes on from its end, unless a call of the
         // endpoint is open under it (Huly QB-1283).
         call_scope call{*this};
-        // RAII, not a bare `_draining_events = false` at the bottom: what a `dispatch()` below throws
-        // is held (Huly QB-1283), but the packet generation of the credit drain still makes an escaping
-        // exception -- a plain `std::bad_alloc` -- reachable. Unwinding past a manual reset would
-        // strand `_draining_events == true` FOREVER, and every later call would bail out at the
-        // guard above: the endpoint keeps reading the socket but silently stops delivering ANY
-        // event (no data, no stream close, no connection close) — a total, invisible wedge of the
-        // connection (or, on a server, of every connection it multiplexes). Mirrors the guards in
-        // `listener::_drain_deferred` and `CoroutineScheduler::run_ready`.
+        // RAII, not a bare `_draining_events = false` at the bottom: an exception escaping the credit drain's packet
+        // generation (a plain `std::bad_alloc`) would strand `_draining_events == true` for ever, every later call bailing
+        // out at the guard above -- the socket read, no event ever delivered again, on a server for every connection.
+        // Mirrors the guards in `listener::_drain_deferred` and `CoroutineScheduler::run_ready`. A frame of the endpoint
+        // too (`handler_frame`): its own mark read first at its end (Huly QB-1284).
         struct DrainGuard {
-            endpoint &owner;
+            endpoint              &owner;
+            detail::endpoint_frame frame; // its mark read first at its end (Huly QB-1284)
             explicit DrainGuard(endpoint &ep) noexcept
-                : owner(ep) {
+                : owner(ep)
+                , frame(ep._frames) {
                 ++owner._drain_depth;
             }
             ~DrainGuard() noexcept {
+                frame.leave();
                 --owner._drain_depth;
                 owner._draining_events = false;
                 owner._batch.clear(); // what an exception left of the batch is told by no one: a start takes nothing from it
@@ -968,13 +967,13 @@ protected:
             if (_backend)
                 sample_stats();
             try { // also after a drain whose backend a start that threw dropped (Huly QB-1283, review 13, d7)
-                after_dispatch_events();
+                tell_after_dispatch_events();
             } catch (...) {
                 hold("a QUIC endpoint's reap (after_dispatch_events())");
             }
             if (_backend) {
                 try {
-                    drained();
+                    tell_drained();
                 } catch (...) {
                     hold("a QUIC endpoint's drained()");
                 }
@@ -1091,13 +1090,13 @@ public:
     endpoint &operator=(endpoint const &) = delete;
     endpoint(endpoint &&)                 = delete;
     endpoint &operator=(endpoint &&)      = delete;
-    /// Destroyed from outside its own frames: a destruction under one of its handlers or calls stops the process with a
-    /// line that says so -- a handler hands the endpoint to `qb::io::async::defer()` instead (`handler_frame`, QB-1284).
+    /// Destroyed from outside its own frames. Destroyed under one, that frame stops the process -- one line, then
+    /// std::terminate() -- when control returns to it; a frame that never returns (`std::exit()`) stops nothing (QB-1284).
     virtual ~endpoint() {
-        refuse_a_destruction_under_its_frames(); // never freed under a frame that reads it after (Huly QB-1284)
-        call_scope call{*this};                  // nothing leaves (Huly QB-1283): close() holds what it meets, the scope logs it
-        close();
-        unregister_watchers();
+        close_as_it_is_destroyed(); // under a call's scope of its own: nothing leaves (Huly QB-1283)
+        unregister_watchers();      // runs no code of the program
+        // Last: the frames it is destroyed under are marked -- each stops the process as control returns to it (handler_frame).
+        detail::endpoint_frame::end_every(_frames);
     }
 
     [[nodiscard]] bool
@@ -1189,7 +1188,7 @@ public:
         _native_backend_owned   = false;
         _backend_started        = false;
         _connected_peers.clear();
-        replaced_backend_under_a_frame(); // the hook it tells runs under a frame of the endpoint (Huly QB-1284)
+        replaced_backend(); // the hook it tells runs under a frame of its own (tell_backend_replaced(), Huly QB-1284)
     }
 
     void
@@ -1843,15 +1842,26 @@ private:
 
 public:
     /**
-     * @brief A frame of the endpoint that is no call of it (`call_scope`) yet runs code of the program -- the hook told
-     *        when its backend is replaced (`backend_replaced()`), and through it a facade's sessions let go --: counted,
-     *        as a call is, so that the endpoint's destruction under it is refused (Huly QB-1284).
-     * @details The endpoint is destroyed from outside its own frames. Its handlers, its hooks and its sessions run under
-     *          frames that read the endpoint once they return -- a drain's batch and its guard, a call's scope, the
-     *          registry of a facade --: destroyed there, it freed what they read next, a use-after-free silent or a crash
-     *          by luck, in 3.3.0 already. Such a destruction now stops the process, in every build, with one line on
-     *          stderr that says so (`detail::refuse_endpoint_destroyed_under_its_frames()`), before anything is freed. A
-     *          handler that ends the endpoint's life hands it over instead:
+     * @brief A frame of the endpoint around code of the program it runs -- a handler, a hook, a session's callback or
+     *        destructor --, ended as that code returns (Huly QB-1284).
+     * @details The endpoint is destroyed from outside its own frames. Every frame of the endpoint -- a call's scope, a
+     *          drain's guard, this one -- is a node of the endpoint's chain of live frames (`detail::endpoint_frame`): the
+     *          destructor marks them, and a frame reads its own mark first when control returns to it -- set, the process
+     *          stops with one line on stderr (`detail::refuse_endpoint_destroyed_under_its_frames()`), in every build,
+     *          before anything of the endpoint is read. In 3.3.0 such a frame read the freed endpoint: a use-after-free,
+     *          silent or a crash by luck. A frame that never returns stops nothing: `std::exit()` from a handler destroys
+     *          a static endpoint, a heap one a static owns or a thread_local one under frames that never resume, and the
+     *          process exits as it was asked to.
+     *
+     *          qb's own frames are tight: nothing of the endpoint is read between the return of the program's code and the
+     *          end of its frame. A class derived from the endpoint that runs the program's code and then reads its own
+     *          state does one of two things: it takes a `handler_frame` around that call --
+     *          `{ const handler_frame frame{*this}; route(request); }` --, and a destruction from that code is refused as
+     *          the frame ends; or it documents that its instances are never destroyed from that code, and such a
+     *          destruction is undefined behaviour, as it was in 3.3.0. A backend's own methods are outside the rule: no
+     *          code of the program runs under them with qb's backend.
+     *
+     *          A handler that ends the endpoint's life hands it over instead:
      *          `qb::io::async::defer([doomed = std::shared_ptr<Endpoint>(std::move(owned))] {})` destroys it at the end
      *          of the loop's turn; or the program holds it by a `std::shared_ptr` that one holder keeps across the
      *          dispatch -- the handler drops its own, the last holder destroys it after the dispatch.
@@ -1859,41 +1869,60 @@ public:
     class handler_frame {
     public:
         explicit handler_frame(endpoint &owner) noexcept
-            : _owner(owner) {
-            ++owner._handler_frames;
-        }
+            : _frame(owner._frames) {}
         handler_frame(handler_frame const &)            = delete;
         handler_frame &operator=(handler_frame const &) = delete;
         handler_frame(handler_frame &&)                 = delete;
         handler_frame &operator=(handler_frame &&)      = delete;
         ~handler_frame() noexcept {
-            --_owner._handler_frames;
+            _frame.leave(); // its own mark first: the endpoint is never read after a destruction under it
         }
 
     private:
-        endpoint &_owner;
+        detail::endpoint_frame _frame;
     };
 
 private:
-    /// `replaced_backend()` for `set_backend()`, which runs under no call of the endpoint: the hook it tells -- the
-    /// program's own, or a facade's that lets its sessions go -- runs under a counted frame (Huly QB-1284). A start after
-    /// a close tells it under the start's own call.
+    /// The destructor's close(), under a call's scope of its own: what close() meets is held, and the scope logs it. Its
+    /// frame ends with it, before the destructor marks the frames it is destroyed under.
     void
-    replaced_backend_under_a_frame() noexcept {
+    close_as_it_is_destroyed() {
+        call_scope call{*this};
+        close();
+    }
+
+protected:
+    /// Every dispatch the endpoint makes of an event it builds runs under a frame of its own, around that handler alone:
+    /// the endpoint destroyed by the handler is refused as the handler returns, before anything of the endpoint is read
+    /// (Huly QB-1284). An event passed as a temporary binds here before it binds the handler's `const &`.
+    template <typename Event>
+    requires(!std::is_lvalue_reference_v<Event>)
+    void
+    dispatch(Event &&event) {
         const handler_frame frame{*this};
-        replaced_backend();
+        dispatch(static_cast<Event const &>(event));
     }
 
-    /// The destructor's first step: a call (`call_scope`, every dispatch's) or a frame (`handler_frame`) of this endpoint
-    /// still on the stack refuses the destruction -- in every build, an assertion compiled out leaving the use-after-free.
+private:
+    /// The hooks a drain runs, and the one a replaced backend tells, each under a frame of its own (Huly QB-1284).
     void
-    refuse_a_destruction_under_its_frames() const noexcept {
-        if (_call_depth != 0 || _handler_frames != 0) [[unlikely]]
-            detail::refuse_endpoint_destroyed_under_its_frames(_call_depth + _handler_frames);
+    tell_after_dispatch_events() {
+        const handler_frame frame{*this};
+        after_dispatch_events();
+    }
+    void
+    tell_drained() {
+        const handler_frame frame{*this};
+        drained();
+    }
+    void
+    tell_backend_replaced() noexcept {
+        const handler_frame frame{*this};
+        backend_replaced();
     }
 
-    bool          _native_backend_owned = false;
-    std::uint32_t _handler_frames       = 0; ///< the `handler_frame`s on the stack
+    bool                    _native_backend_owned = false;
+    detail::endpoint_frame *_frames               = nullptr; ///< the chain of its live frames, the latest first
 
     // The loop's kill of the endpoint's watcher (Huly QB-1284), and the tests' door to that watcher. At the end of the
     // class: the lines other repositories cite above it do not move.

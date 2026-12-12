@@ -365,9 +365,8 @@ public:
             return;
         _is_disposed = true;
 
-        [[maybe_unused]] const auto frame = frame_of_its_server(); // its handler and its server's step, counted (Huly QB-1284)
-
         if constexpr (qb::has_on<_Derived, event::disconnected>) {
+            [[maybe_unused]] const auto frame = frame_of_its_server(); // its handler alone (Huly QB-1284)
             detail::run_teardown_hook("on(event::disconnected)", [this] {
                 if (_system_error != 0) {
                     auto evt = event::disconnected::with_error(_reason, _system_error);
@@ -383,6 +382,7 @@ public:
             if constexpr (_Derived::has_server) {
                 // The server forgets this object -- not whatever it holds under its ids by then: a reconnected QUIC
                 // connector's stream ids start again (Huly QB-1283, review 7, m4).
+                [[maybe_unused]] const auto frame = frame_of_its_server(); // its server told, alone (Huly QB-1284)
                 if constexpr (requires { derived().server().disconnected(derived()); })
                     derived().server().disconnected(derived());
                 else if constexpr (requires { derived().connection_id(); })
@@ -422,15 +422,19 @@ protected:
     }
 
 private:
-    /// A QUIC server's session: its dispose -- its `on(event::disconnected)`, then its server told -- runs under a frame
-    /// of the server's endpoint (`quic::endpoint::handler_frame`), so that the endpoint's destruction from that handler is
-    /// refused (Huly QB-1284). A direct `dispose()` is the program's call, under no other frame. Nothing for another type.
+    /// No frame: what every session whose server has no endpoint frame gets -- a TCP server's, a client's --, empty and
+    /// trivially destructible, so that its dispose is the same instructions as without one.
+    struct no_frame {};
+
+    /// A QUIC server's session: its `on(event::disconnected)`, then its server told, each run under a frame of the
+    /// server's endpoint (`quic::endpoint::handler_frame`) that ends with it: the endpoint destroyed from that code is
+    /// refused as control returns there, before the session or the endpoint is read (Huly QB-1284). Nothing for another.
     [[nodiscard]] auto
     frame_of_its_server() noexcept {
         if constexpr (requires(_Derived &d) { typename std::remove_cvref_t<decltype(d.server())>::handler_frame; })
             return typename std::remove_cvref_t<decltype(derived().server())>::handler_frame{derived().server()};
         else
-            return 0;
+            return no_frame{};
     }
 };
 

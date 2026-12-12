@@ -312,8 +312,8 @@ public:
     /// holder, or at once when nobody else holds it -- is settled after the endpoint's next drain (reviews 9 and 10).
     void
     unregisterSession(std::uint64_t connection_id, std::uint64_t stream_id) {
-        [[maybe_unused]] const auto frame = frame_of_the_endpoint(); // a session let go is destroyed here (Huly QB-1284)
-        const auto                  at    = _sessions.find({connection_id, stream_id});
+        // A session let go is released under a frame of its own (let_go(), Huly QB-1284): its destructor is the program's.
+        const auto at = _sessions.find({connection_id, stream_id});
         if (at == _sessions.end())
             return;
         if constexpr (tracks_stream()) {
@@ -323,7 +323,7 @@ public:
             if (!stream_gone(*at->second) && !disposed(*at->second))
                 remember_taken_out(at->first, at->second, true, unread_of(*at->second));
         }
-        _sessions.erase(at);
+        static_cast<void>(let_go(at));
     }
 
     void
@@ -357,12 +357,12 @@ public:
         } else
             forget_taken_out(key, &session);
         if (const auto at = _sessions.find(key); at != _sessions.end() && at->second.get() == &session)
-            static_cast<Derived &>(*this).disconnected(key.connection_id, key.stream_id);
+            tell_disconnected(key); // the facade's, or an override of the program's: under a frame (Huly QB-1284)
     }
 
     void
     clearSessions() noexcept {
-        [[maybe_unused]] const auto frame = frame_of_the_endpoint(); // the sessions let go are destroyed here (Huly QB-1284)
+        // Each session let go is released under a frame of its own (let_go(), Huly QB-1284): its destructor is the program's.
         for (auto &[key, session] : _sessions)
             set_stream_gone(*session); // one the application still holds: nothing of its stream is ours any more
         for (auto &[key, taken] : _taken_out) {
@@ -371,18 +371,18 @@ public:
                 untrack_notice(*session);
             }
         }
-        _sessions.clear();
+        let_go_every_session();
         _ended_streams.clear();
         _taken_out.clear();
     }
 
     void
     clearSessions(std::uint64_t connection_id) noexcept {
-        [[maybe_unused]] const auto frame = frame_of_the_endpoint(); // the sessions let go are destroyed here (Huly QB-1284)
+        // Each session let go is released under a frame of its own (let_go(), Huly QB-1284): its destructor is the program's.
         for (auto it = _sessions.begin(); it != _sessions.end();) {
             if (it->first.connection_id == connection_id) {
                 set_stream_gone(*it->second);
-                it = _sessions.erase(it);
+                it = let_go(it);
             } else
                 ++it;
         }
@@ -438,23 +438,22 @@ protected:
 
     /**
      * @brief Feeds the stream's session, admitted first; what the session consumed is given back through `credit`.
-     * @return Whether the session took the data and goes on to its hand-over. False folds five outcomes: the stream
-     *         had ended, or is a session's the application took out of the registry -- its data dropped, and given back
-     *         through `credit` (review 5, d1; review 7, m3) --, the admission was refused or the session ended here --
-     *         the stream is to be reset --, or it was disposed of: by a hand-over its handler ran, resetting or
-     *         finishing its stream there, or ended after its handler registered another session for its stream (review
-     *         10).
-     * @details One bool cannot tell "reset it" from "already reset, or finished": the shipped facades, and a custom
-     *          one, call `admit_stream_data()`, which acts on each outcome -- the reset, the stop of a finished stream,
-     *          the credit of what no session took -- and hands the session's output over.
+     * @return Whether the session took the data and goes on to its hand-over. False folds five outcomes: the stream had
+     *         ended, or is a session's the application took out of the registry -- its data dropped, given back through
+     *         `credit` --, the admission was refused or the session ended here -- the stream is to be reset --, or it was
+     *         disposed of: by a hand-over its handler ran, or after its handler registered another session for its stream.
+     * @details One bool cannot tell "reset it" from "already reset, or finished": the shipped facades, and a custom one,
+     *          call `admit_stream_data()`, which acts on each outcome and hands the session's output over. The session's
+     *          code and `credit` run under frames of the endpoint, as every path of the facade's (Huly QB-1284).
      */
     template <typename Credit>
     bool
     feed_stream_data(event::stream_data const &ev, Credit &&credit) {
-        std::uint64_t later = 0;
-        const fed     how   = feed_session(ev, nullptr, credit, later, [] { return true; });
+        auto          framed = framed_call(credit); // the program's own: each call under a frame of the endpoint
+        std::uint64_t later  = 0;
+        const fed     how    = feed_session(ev, nullptr, framed, later, [] { return true; });
         if (later > 0)
-            credit(ev.connection_id, ev.id, later); // no endpoint, no reset: given back at once
+            framed(ev.connection_id, ev.id, later); // no endpoint, no reset: given back at once
         return how == fed::taken;
     }
 
@@ -537,8 +536,8 @@ protected:
                 // facade, and not counted as written (reviews 6 and 7).
                 if (!stream_gone(session) && !fin_already_sent(session)) [[likely]] {
                     try {
-                        send(session.connection_id(), session.id(),
-                             std::span<const std::byte>(reinterpret_cast<const std::byte *>(chunk.begin()), size), false);
+                        // Under a frame of the endpoint: a facade of one's own hands its own send in (Huly QB-1284).
+                        send_under_a_frame(send, session, std::span<const std::byte>(reinterpret_cast<const std::byte *>(chunk.begin()), size));
                     } catch (...) {
                         // The backend refused the chunk -- its own failure: a handler's is held by the call around the
                         // send. Going on, the stream had a hole where the chunk was, what follows read in its place:
@@ -846,7 +845,7 @@ private:
                 if (!disposed(*at->second))
                     remember_taken_out(key, at->second, false);
             }
-            _sessions.erase(at);
+            static_cast<void>(let_go(at)); // under a frame of its own: its destructor is the program's (Huly QB-1284)
             give_back(ep, ev.connection_id, ev.id, unread, server_role);
         } else if (!_taken_out.empty()) [[unlikely]] {
             if (whole)
@@ -929,21 +928,20 @@ private:
         }
         // One admission, and the owner it returns keeps the session alive across the protocol's handlers. What a
         // session taken out of this stream owed is given back once the new one is admitted (review 9, m-1).
-        std::uint64_t owed       = 0;
-        auto          keep_alive = admit_session(ev.connection_id, ev.id, owed);
+        std::uint64_t      owed = 0;
+        const kept_session keep_alive{*this, admit_session(ev.connection_id, ev.id, owed)}; // released under a frame
         if (owed > 0) [[unlikely]]
             credit(ev.connection_id, ev.id, owed);
-        if (!keep_alive) {
-            // Refused here -- the cap, a creation hook that removed it or threw --: the facade resets the stream, so it
-            // is remembered as ended, and what the batch still holds for it is dropped, not refused (reset) again. Not
-            // at stream_started, where nothing resets it: its first data admits it again, as after a hook that removed
-            // it.
+        if (!keep_alive.shared()) {
+            // Refused here -- the cap, a creation hook that removed it or threw --: the facade resets the stream, so it is
+            // remembered as ended, and what the batch still holds for it is dropped, not refused (reset) again. Not at
+            // stream_started, where nothing resets it: its first data admits it again, as after a hook that removed it.
             if (!same()) [[unlikely]]
                 return fed::gone; // its hook ended the transport the read began on (review 12, m1)
             mark_ended({ev.connection_id, ev.id}, ended_stream::reset);
             return fed::refused;
         }
-        auto *session = keep_alive.get();
+        auto *session = keep_alive.shared().get();
         if (disposed(*session)) [[unlikely]] {
             // Disposed of outside its end -- its end marks its stream first, and this one is not marked: a `dispose()`
             // the registry was not told of (a session with no server hands nothing back) --: its stream was left
@@ -953,7 +951,7 @@ private:
             if constexpr (requires(StreamSession &s) { s.pendingRead(); })
                 unread = session->pendingRead();
             const bool finished = fin_left(*session);
-            if (const auto at = _sessions.find({ev.connection_id, ev.id}); at != _sessions.end() && at->second == keep_alive)
+            if (const auto at = _sessions.find({ev.connection_id, ev.id}); at != _sessions.end() && at->second == keep_alive.shared())
                 _sessions.erase(at);
             if (!same()) [[unlikely]]
                 return fed::gone; // its hook ended the transport the read began on (review 12, m1)
@@ -978,8 +976,8 @@ private:
             feed_frame read{session, false, _feeding};
             bool       ok;
             {
-                const feeding_scope reading{*this, read}; // popped on every way out of the read (review 7, m5)
-                ok = session->process();
+                const feeding_scope reading{*this, read};                     // popped on every way out of the read (review 7, m5)
+                ok = under_a_frame([session] { return session->process(); }); // the program's handlers (Huly QB-1284)
             }
             const bool    forgotten = read.forgotten;
             std::uint64_t consumed  = 0; // given back once the read's end is known: after the reset that ends it (review 12, d2)
@@ -1008,7 +1006,7 @@ private:
                         taken_out_read({ev.connection_id, ev.id}, *session, after); // its own handlers took it out
                 }
             }
-            const bool goes_on = stream_goes_on(*session, keep_alive);
+            const bool goes_on = stream_goes_on(*session, keep_alive.shared());
             if (!goes_on && (!ok || reason_of(*session) != 0)) [[unlikely]] {
                 // It ended, and its stream is no longer its own -- it closed whole under the read, a handler cleared
                 // its connection's sessions or registered another session for it, or (a type of one's own) the registry
@@ -1729,11 +1727,11 @@ private:
             if (tracks_stream() ? !stream_gone(session) : registered)
                 mark_ended(key, how);
             if constexpr (requires(StreamSession &s) { s.dispose(); })
-                session.dispose();
+                under_a_frame([&session] { session.dispose(); }); // its on(event::disconnected) (Huly QB-1284)
             if (owed && unread > 0 && !fed)
-                credit(key.connection_id, key.stream_id, unread);
+                under_a_frame([&] { credit(key.connection_id, key.stream_id, unread); }); // a facade of one's own's
         } else if constexpr (requires(StreamSession &s) { s.dispose(); })
-            session.dispose();
+            under_a_frame([&session] { session.dispose(); });
     }
 
     /// Whether the session's own real protocol ended it -- close_after_deliver(), a framing error: not ok(), and no
@@ -1771,14 +1769,14 @@ private:
             const int before = reason_of(session);
             try {
                 auto evt = qb::io::async::event::eos{};
-                session.on(std::move(evt));
+                under_a_frame([&] { session.on(std::move(evt)); }); // the program's handler (Huly QB-1284)
             } catch (...) {
                 qb::io::async::detail::end_on_handler_exception(session_io(session), "a QUIC stream session's on(event::eos)", before);
             }
         } else {
             try {
                 auto evt = qb::io::async::event::eos{};
-                session.on(std::move(evt));
+                under_a_frame([&] { session.on(std::move(evt)); });
             } catch (...) {
                 _in_eos = frame.prev;
                 throw;
@@ -1817,20 +1815,20 @@ private:
         auto it = _sessions.find(key);
         if (it == _sessions.end())
             return;
-        const std::shared_ptr<StreamSession> held = it->second; // alive through its dispose, which may erase the key
-        // A session the hook ended itself before it threw keeps that end and its reason (review 3, d7) -- read on its
-        // io base, as it is ended there (review 4, d8).
-        if constexpr (requires { session_io(*held).disconnect(int{}); }) {
-            if (reason_of(*held) == 0)
-                session_io(*held).disconnect(static_cast<int>(qb::io::async::event::disconnect_reason::handler_error));
+        const kept_session held{*this, it->second}; // alive through its dispose, which may erase the key; released framed
+        // A session the hook ended itself before it threw keeps that end and its reason (review 3, d7) -- read on its io
+        // base, as it is ended there (review 4, d8).
+        if constexpr (requires { session_io(*held.shared()).disconnect(int{}); }) {
+            if (reason_of(*held.shared()) == 0)
+                session_io(*held.shared()).disconnect(static_cast<int>(qb::io::async::event::disconnect_reason::handler_error));
         }
-        // Refused: its stream is not its own -- told so before its disposal, which a server-associated session hands
-        // back to its server: read as a session disposed of outside its end, it was kept to be settled, and the stream
-        // reset a second time, or at its first data after a refusal at stream_started (review 10, m-1).
-        set_stream_gone(*held);
-        if constexpr (requires { held->dispose(); })
-            held->dispose();
-        if (it = _sessions.find(key); it != _sessions.end() && it->second == held)
+        // Refused: its stream is not its own -- told so before its disposal, which a server-associated session hands back
+        // to its server: read as a session disposed of outside its end, it was kept to be settled, and the stream reset a
+        // second time, or at its first data after a refusal at stream_started (review 10, m-1).
+        set_stream_gone(*held.shared());
+        if constexpr (requires { held.shared()->dispose(); })
+            under_a_frame([&held] { held.shared()->dispose(); }); // its on(event::disconnected) (Huly QB-1284)
+        if (it = _sessions.find(key); it != _sessions.end() && it->second == held.shared())
             _sessions.erase(it);
     }
 
@@ -1856,34 +1854,39 @@ private:
                 taken_out_replaced(key, collect_owed); // the stream is the new session's: the one taken out is told so (review 7, m3)
         }
 
-        std::shared_ptr<StreamSession> session;
-        if constexpr (std::is_constructible_v<StreamSession, Derived &, std::uint64_t>)
-            session = std::make_shared<StreamSession>(static_cast<Derived &>(*this), stream_id);
-        else if constexpr (std::is_constructible_v<StreamSession, Derived &>) {
-            session = std::make_shared<StreamSession>(static_cast<Derived &>(*this));
-            assign_stream_id(*session, stream_id);
-        } else if constexpr (std::is_constructible_v<StreamSession, std::uint64_t>)
-            session = std::make_shared<StreamSession>(stream_id);
-        else {
-            session = std::make_shared<StreamSession>();
-            assign_stream_id(*session, stream_id);
-        }
+        std::shared_ptr<StreamSession> session = under_a_frame([&] { // its constructor is the program's (Huly QB-1284)
+            if constexpr (std::is_constructible_v<StreamSession, Derived &, std::uint64_t>)
+                return std::make_shared<StreamSession>(static_cast<Derived &>(*this), stream_id);
+            else if constexpr (std::is_constructible_v<StreamSession, Derived &>)
+                return std::make_shared<StreamSession>(static_cast<Derived &>(*this));
+            else if constexpr (std::is_constructible_v<StreamSession, std::uint64_t>)
+                return std::make_shared<StreamSession>(stream_id);
+            else
+                return std::make_shared<StreamSession>();
+        });
+        if constexpr (!std::is_constructible_v<StreamSession, Derived &, std::uint64_t>
+                      && (std::is_constructible_v<StreamSession, Derived &> || !std::is_constructible_v<StreamSession, std::uint64_t>) )
+            assign_stream_id(*session, stream_id); // a constructor that took no id: the two branches above that assigned it
 
         assign_quic_ids(*session, connection_id, stream_id);
 
         auto [it, inserted] = _sessions.emplace(key, session);
-        if (!inserted)
-            return it->second;
+        if (!inserted) {
+            auto registered = it->second;
+            release_under_a_frame(std::move(session)); // the one made here, never registered: its destructor runs framed
+            return registered;
+        }
 
         if constexpr (qb::has_on<Derived, StreamSession &>) {
             // What the hook throws is contained here (Huly QB-1283): unwound, it left the session registered and half
             // set up, and the backend's batch it was dispatched from lost every event after it. The session ends and
             // the stream is refused: no session.
             try {
-                static_cast<Derived &>(*this).on(*session);
+                under_a_frame([&] { static_cast<Derived &>(*this).on(*session); }); // the program's (Huly QB-1284)
             } catch (...) {
                 forget_taken_out(key, session.get()); // a hook that took it out: refused, no session taken out to keep
                 refuse_on_hook_exception(key);
+                release_under_a_frame(std::move(session)); // the last owner, when the refusal let it go (Huly QB-1284)
                 return nullptr;
             }
             // The hook may unregister this session, clear the registry or install another session
@@ -1892,7 +1895,9 @@ private:
             auto held = _sessions.find(key);
             if (held == _sessions.end() || held->second != session)
                 forget_taken_out(key, session.get());
-            return held == _sessions.end() ? nullptr : held->second;
+            auto kept = held == _sessions.end() ? nullptr : held->second;
+            release_under_a_frame(std::move(session)); // the last owner, when the hook took it out (Huly QB-1284)
+            return kept;
         }
         return session;
     }
@@ -1914,9 +1919,7 @@ private:
         }
     }
 
-    /// The registry lets sessions go -- a session's destructor, the program's code, runs when it held the last owner --
-    /// under a frame of the facade's endpoint (`endpoint::handler_frame`): the endpoint's destruction there is refused as
-    /// one under its handlers is (Huly QB-1284). Nothing for a registry that no endpoint carries.
+    /// A frame of the facade's endpoint (`endpoint::handler_frame`), or nothing for a registry that no endpoint carries.
     [[nodiscard]] auto
     frame_of_the_endpoint() noexcept {
         if constexpr (requires { typename Derived::handler_frame; })
@@ -1924,6 +1927,94 @@ private:
         else
             return 0;
     }
+
+    /// The program's code -- a session's handler or destructor, a creation hook, an override of the facade's, what a
+    /// facade of one's own hands in --, run under a frame of the endpoint that ends as it returns: the endpoint destroyed
+    /// by that code stops the process there, before the registry or anything of the endpoint is read (Huly QB-1284).
+    template <typename Call>
+    decltype(auto)
+    under_a_frame(Call &&call) {
+        [[maybe_unused]] const auto frame = frame_of_the_endpoint();
+        return std::forward<Call>(call)();
+    }
+
+    /// A callable of the program, each of its calls under a frame (`under_a_frame()`).
+    template <typename Call>
+    struct framed_callable {
+        io_handler &registry;
+        Call       &call;
+
+        template <typename... Args>
+        decltype(auto)
+        operator()(Args &&...args) {
+            return registry.under_a_frame([&]() -> decltype(auto) { return call(std::forward<Args>(args)...); });
+        }
+    };
+
+    template <typename Call>
+    [[nodiscard]] framed_callable<Call>
+    framed_call(Call &call) noexcept {
+        return {*this, call};
+    }
+
+    /// A chunk of a session's output handed to `send` -- qb's facades', or a facade of one's own's -- under a frame.
+    template <typename Send>
+    void
+    send_under_a_frame(Send &send, StreamSession &session, std::span<const std::byte> chunk) {
+        under_a_frame([&] { send(session.connection_id(), session.id(), chunk, false); });
+    }
+
+    /// The registry lets a session go: out of the registry first, then its owner released under a frame of its own -- the
+    /// last owner's release runs the session's destructor, the program's code. Returns the entry after it.
+    typename session_map_t::iterator
+    let_go(typename session_map_t::iterator at) noexcept {
+        std::shared_ptr<StreamSession>   session = std::move(at->second);
+        typename session_map_t::iterator next    = _sessions.erase(at);
+        release_under_a_frame(std::move(session));
+        return next;
+    }
+
+    /// Every session of the registry let go, one at a time (`let_go()`).
+    void
+    let_go_every_session() noexcept {
+        for (auto it = _sessions.begin(); it != _sessions.end();)
+            it = let_go(it);
+    }
+
+    /// An owner of a session released under a frame of the endpoint: the session's destructor when it was the last.
+    void
+    release_under_a_frame(std::shared_ptr<StreamSession> &&session) noexcept {
+        std::shared_ptr<StreamSession> last = std::move(session);
+        under_a_frame([&last]() noexcept { last.reset(); });
+    }
+
+    /// The facade told that a session it served was disposed of: its own form, or an override of the program's.
+    void
+    tell_disconnected(stream_key const &key) {
+        under_a_frame([&] { static_cast<Derived &>(*this).disconnected(key.connection_id, key.stream_id); });
+    }
+
+    /// A session kept alive across the program's code, its owner released at the end of its scope under a frame of the
+    /// endpoint (`release_under_a_frame()`): the facade's work after it reads nothing of a destroyed endpoint.
+    class kept_session {
+    public:
+        kept_session(io_handler &registry, std::shared_ptr<StreamSession> session) noexcept
+            : _registry(registry)
+            , _session(std::move(session)) {}
+        kept_session(kept_session const &)            = delete;
+        kept_session &operator=(kept_session const &) = delete;
+        ~kept_session() {
+            _registry.release_under_a_frame(std::move(_session));
+        }
+        [[nodiscard]] std::shared_ptr<StreamSession> const &
+        shared() const noexcept {
+            return _session;
+        }
+
+    private:
+        io_handler                    &_registry;
+        std::shared_ptr<StreamSession> _session;
+    };
 };
 
 } // namespace qb::io::async::quic

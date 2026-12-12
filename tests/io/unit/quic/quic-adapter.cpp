@@ -9551,7 +9551,7 @@ TEST(QuicAdapterConnector, ACloseWhoseEventDrainFailedOnceTellsItsCloseBeforeItR
 }
 
 // =============================================================================
-// HULY QB-1284: AN ENDPOINT DESTROYED FROM INSIDE ONE OF ITS OWN FRAMES IS REFUSED
+// HULY QB-1284: AN ENDPOINT DESTROYED FROM INSIDE ONE OF ITS OWN FRAMES IS REFUSED WHEN CONTROL RETURNS TO THE FRAME
 // =============================================================================
 
 namespace quic_adapter_lifetime_test {
@@ -9580,8 +9580,9 @@ require(bool held, char const *what) {
 /// The one line the refusal writes, the part a death test matches.
 constexpr char const *refused = "a QUIC endpoint was destroyed from inside one of its own handlers or calls";
 
-/// The child's stderr holds the refusal's line and no sanitizer report: the process stopped by the refusal, before any of
-/// what the destruction would have freed was read -- under ASan a use-after-free is reported, and stops the child, first.
+/// The child's stderr holds the refusal's line and no sanitizer report: the frame the endpoint was destroyed under stopped
+/// the process when control returned to it, before it read anything freed -- under ASan a use-after-free is reported, and
+/// stops the child, first.
 class refused_before_any_report : public ::testing::MatcherInterface<const std::string &> {
 public:
     bool
@@ -9699,6 +9700,25 @@ protected:
     }
 };
 
+/// A class derived from the endpoint that runs the program's code, then reads its own state -- the rule it lives by: a
+/// `handler_frame` around that call (Huly QB-1284).
+struct RunsTheProgramUnderAFrame : qb::io::async::quic::endpoint {
+    using endpoint::endpoint;
+    step program;
+    int  depth = 0;
+
+protected:
+    void
+    dispatch(qb::io::async::quic::event::connected const &) override {
+        ++depth;
+        {
+            const handler_frame frame{*this};
+            run_once(program);
+        }
+        --depth; // its own state, read after the program's code
+    }
+};
+
 inline qb::io::quic::backend_event
 closed(std::uint64_t id) {
     return {qb::io::quic::backend_event::kind::connection_closed, id, 0, 0, "the peer closed", {},
@@ -9760,8 +9780,8 @@ a_server(std::unique_ptr<DoomedServer> &owner) {
  * @test A client destroyed from the close its peer's packet brought, read by the loop, is refused
  * @brief Huly QB-1284: the drain's batch loop -- the frame every backend event's handler runs under (a close, a
  *        stream's data or close, a datagram, the handshake's end, a raised credit) -- read the destroyed endpoint at its
- *        next step: a heap-use-after-free under ASan (endpoint.h, the batch loop), a SIGSEGV in Release. The destruction
- *        stops the process with its line, before anything is freed.
+ *        next step: a heap-use-after-free under ASan (endpoint.h, the batch loop), a SIGSEGV in Release. The handler's frame
+ *        stops the process with its line as the handler returns, before the loop reads the endpoint again.
  */
 TEST(QuicAdapterLifetimeDeathTest, AClientDestroyedFromThePeersCloseTheLoopReadIsRefused) {
     GTEST_FLAG_SET(death_test_style, "threadsafe");
@@ -9832,7 +9852,7 @@ TEST(QuicAdapterLifetimeDeathTest, AClientDestroyedFromTheCloseOfItsFailedReadIs
 /**
  * @test A client destroyed from the close of a transport its class failed, and from a close its class drained, is refused
  * @brief Huly QB-1284: a derived class fails its transport, or drains its events, outside any call of the endpoint: the
- *        tell's own scope, and the drain's, are the only frames counted there.
+ *        tell's own scope, and the drain's, are the only frames there.
  */
 TEST(QuicAdapterLifetimeDeathTest, AClientDestroyedUnderAFailureOrADrainItsClassMadeIsRefused) {
     GTEST_FLAG_SET(death_test_style, "threadsafe");
@@ -9927,10 +9947,33 @@ TEST(QuicAdapterLifetimeDeathTest, AnEndpointDestroyedFromTheHookOfItsBackendsRe
 }
 
 /**
+ * @test A class derived from the endpoint that takes a frame around the program's code is refused before it reads itself
+ * @brief Huly QB-1284: qb's frames end where the program's code returns; a derived class that runs the program's code and
+ *        then reads its own state takes `handler_frame` around that call -- the destruction from that code is refused as
+ *        the frame ends, before the class reads its freed state.
+ */
+TEST(QuicAdapterLifetimeDeathTest, ADerivedClassThatTakesAFrameAroundTheProgramsCodeIsRefusedBeforeItReadsItself) {
+    GTEST_FLAG_SET(death_test_style, "threadsafe");
+    namespace t = quic_adapter_lifetime_test;
+    EXPECT_DEATH(([] {
+                     FakeQuicBackend *raw = nullptr;
+                     auto             ep  = std::make_unique<t::RunsTheProgramUnderAFrame>(make_fake(raw));
+                     t::require(ep->connect(qb::io::uri{"quic://127.0.0.1:4433"}), "the endpoint connects");
+                     ep->program = [&ep] {
+                         ep.reset();
+                     };
+                     raw->queued_events.push_back(t::connected(0));
+                     ep->poll();
+                     t::require(false, "the destruction stopped the process");
+                 }()),
+                 t::refused_cleanly());
+}
+
+/**
  * @test A server destroyed by a session its registry lets go, at each place the registry lets one go, is refused
  * @brief Huly QB-1284: the registry's `clearSessions()`, `clearSessions(id)` and `unregisterSession()` -- the program's
- *        calls of the facade -- drop the last owner of a session, whose destructor is the program's code: they run
- *        under a frame of the endpoint.
+ *        calls of the facade -- drop the last owner of a session, whose destructor is the program's code: each session
+ *        is taken out of the registry first, then released under a frame of its own, which ends with the destructor.
  */
 TEST(QuicAdapterLifetimeDeathTest, AServerDestroyedByASessionItsRegistryLetsGoIsRefused) {
     GTEST_FLAG_SET(death_test_style, "threadsafe");
@@ -9958,7 +10001,7 @@ TEST(QuicAdapterLifetimeDeathTest, AServerDestroyedByASessionItsRegistryLetsGoIs
 /**
  * @test A server destroyed from the on(disconnected) of a session the program disposed of is refused
  * @brief Huly QB-1284: a direct `dispose()` -- the program's call of the session -- tells its `on(event::disconnected)`,
- *        then its server: both under a frame of the server's endpoint.
+ *        then its server: each under a frame of the server's endpoint that ends with it.
  */
 TEST(QuicAdapterLifetimeDeathTest, AServerDestroyedFromTheDisconnectOfASessionDisposedOfDirectlyIsRefused) {
     GTEST_FLAG_SET(death_test_style, "threadsafe");
@@ -9980,7 +10023,7 @@ TEST(QuicAdapterLifetimeDeathTest, AServerDestroyedFromTheDisconnectOfASessionDi
 /**
  * @test A server destroyed from a session's creation hook, from its on(eos) under a flush, and under a finish, is refused
  * @brief Huly QB-1284: the facade's calls that run a session's code -- a registration's hook, a hand-over's `on(eos)` --
- *        each under its own call of the endpoint.
+ *        each under a frame of the endpoint that ends as that code returns.
  */
 TEST(QuicAdapterLifetimeDeathTest, AServerDestroyedFromASessionsCodeItsFacadeRunsIsRefused) {
     GTEST_FLAG_SET(death_test_style, "threadsafe");

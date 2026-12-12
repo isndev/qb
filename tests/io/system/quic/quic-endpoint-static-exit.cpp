@@ -34,8 +34,14 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <memory>
 #include <string>
+#include <tuple>
 #include <vector>
+#ifndef _WIN32
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
 
 #include <gtest/gtest.h>
 #include <qb/io/async.h>
@@ -154,9 +160,172 @@ protected:
     }
 };
 
+// ---- exit() from the endpoint's own handler (Huly QB-1284) ---------------------------------------------------------
+//
+// `exit()` destroys the objects with static storage -- and the calling thread's thread_locals -- under the handler's
+// frames, which never resume: nothing reads the endpoint after its destruction, and the process exits with the status
+// it asked for. Every shape of a small program: an endpoint that is a static, one on the heap that a static owns, a
+// thread_local one, and the child a handler fork()s; over the backend double and the native backend. A refusal made at
+// the destruction aborted them all (status 134, the atexit handlers skipped); the frames refuse only when control
+// returns to them.
+
+/// The line the case's atexit handler writes: registered before the endpoint is built, it runs after its destructor.
+constexpr char exit_reached[] = "atexit: the end of exit() reached";
+
+enum class backend_kind { the_double, native };
+enum class storage { a_static, owned_by_a_static, a_thread_local, a_forked_child };
+
+/// A client whose handler ends the process: `on(connected)` calls `exit(0)` -- or, for `a_forked_child`, fork()s and
+/// the child exits from the handler while the parent waits for it, then ends with the child's status.
+class ExitsFromItsHandler : public qb::io::async::quic::endpoint {
+public:
+    using endpoint::endpoint;
+    bool fork_first = false;
+
+protected:
+    void
+    dispatch(qb::io::async::quic::event::connected const &) override {
+        if (!fork_first)
+            std::exit(0);
+#ifndef _WIN32
+        std::fflush(stderr);
+        const pid_t child = ::fork();
+        if (child == 0)
+            std::exit(0); // the child: the endpoint it inherited is destroyed under this handler's frames
+        int status = -1;
+        if (child < 0 || ::waitpid(child, &status, 0) != child)
+            setup_failed("fork() or waitpid() failed");
+        std::fprintf(stderr, "the forked child ended: %s %d\n", WIFEXITED(status) ? "status" : "signal",
+                     WIFEXITED(status) ? WEXITSTATUS(status) : WTERMSIG(status));
+        std::fflush(stderr);
+        std::_Exit(WIFEXITED(status) ? WEXITSTATUS(status) : 1); // the parent: its own atexit handler is not the case's
+#endif
+    }
+};
+
+[[nodiscard]] std::unique_ptr<qb::io::quic::backend>
+a_double(qb::io::test::FakeQuicBackend *&raw) {
+    auto backend = std::make_unique<qb::io::test::FakeQuicBackend>();
+    raw          = backend.get();
+    return backend;
+}
+
+/// Connects `client` and runs the loop until its handler ends the process.
+[[noreturn]] void
+connect_until_its_handler_exits(ExitsFromItsHandler &client, backend_kind const kind, qb::io::test::FakeQuicBackend *const raw) {
+    if (kind == backend_kind::the_double) {
+        if (!client.connect(qb::io::uri{"quic://127.0.0.1:4433"}))
+            setup_failed("connect() started nothing");
+        raw->queued_events.push_back({qb::io::quic::backend_event::kind::connected, 0, 0, 0, "", {}});
+        client.poll();
+    } else {
+        if (!qb::io::test::require_ssl_files())
+            setup_failed("the TLS test certificate is missing");
+        g_server              = new CallbackQuicServer;
+        const std::string uri = listen_on(*g_server);
+        if (uri.empty())
+            setup_failed("the QUIC server did not start");
+        if (!client.connect(qb::io::uri{uri}, client_tls(), {"h3"}))
+            setup_failed("connect() started nothing");
+        pump_for(nullptr, std::chrono::seconds(10));
+    }
+    setup_failed("the handler was never told the connection");
+}
+
+[[noreturn]] void
+exit_from_its_handler(backend_kind const kind, storage const where) {
+    std::atexit([] {
+        std::fprintf(stderr, "%s\n", exit_reached);
+        std::fflush(stderr);
+    });
+    static_cast<void>(qb::io::async::listener::current.size()); // the thread's listener exists before the endpoint
+    qb::io::test::FakeQuicBackend *raw  = nullptr;
+    const auto                     make = [&]() -> std::unique_ptr<ExitsFromItsHandler> {
+        auto made =
+            kind == backend_kind::the_double ? std::make_unique<ExitsFromItsHandler>(a_double(raw)) : std::make_unique<ExitsFromItsHandler>();
+        made->fork_first = where == storage::a_forked_child;
+        return made;
+    };
+    switch (where) {
+        case storage::a_static:
+        case storage::a_forked_child: {
+            static ExitsFromItsHandler object = [&] {
+                if (kind == backend_kind::the_double)
+                    return ExitsFromItsHandler{a_double(raw)};
+                return ExitsFromItsHandler{};
+            }();
+            object.fork_first = where == storage::a_forked_child;
+            connect_until_its_handler_exits(object, kind, raw);
+        }
+        case storage::owned_by_a_static: {
+            static std::unique_ptr<ExitsFromItsHandler> owner;
+            owner = make();
+            connect_until_its_handler_exits(*owner, kind, raw);
+        }
+        case storage::a_thread_local: {
+            thread_local std::unique_ptr<ExitsFromItsHandler> owner = make();
+            connect_until_its_handler_exits(*owner, kind, raw);
+        }
+    }
+    setup_failed("no storage");
+}
+
+/// The child's stderr: the atexit line reached, no refusal, no sanitizer report.
+class exited_cleanly_matcher : public ::testing::MatcherInterface<std::string const &> {
+public:
+    bool
+    MatchAndExplain(std::string const &err, ::testing::MatchResultListener *) const override {
+        return err.find(exit_reached) != std::string::npos && err.find("qb: a QUIC endpoint was destroyed") == std::string::npos
+               && err.find("Sanitizer") == std::string::npos && err.find("runtime error:") == std::string::npos;
+    }
+    void
+    DescribeTo(std::ostream *os) const override {
+        *os << "holds \"" << exit_reached << "\", no refusal and no sanitizer report";
+    }
+};
+
+[[nodiscard]] ::testing::Matcher<std::string const &>
+exited_cleanly() {
+    return ::testing::MakeMatcher(new exited_cleanly_matcher);
+}
+
+class QuicEndpointExitFromItsHandlerDeathTest : public ::testing::TestWithParam<std::tuple<backend_kind, storage>> {
+protected:
+    void
+    SetUp() override {
+        GTEST_FLAG_SET(death_test_style, "threadsafe");
+    }
+};
+
+[[nodiscard]] std::string
+exit_case_name(::testing::TestParamInfo<std::tuple<backend_kind, storage>> const &info) {
+    static constexpr char const *kinds[]  = {"TheDouble", "Native"};
+    static constexpr char const *places[] = {"AStatic", "OwnedByAStatic", "AThreadLocal", "AForkedChild"};
+    return std::string(places[static_cast<int>(std::get<1>(info.param))]) + "Over" + kinds[static_cast<int>(std::get<0>(info.param))];
+}
+
 } // namespace quic_endpoint_static_exit_test
 
 using namespace quic_endpoint_static_exit_test;
+
+/**
+ * @test exit() from the endpoint's own handler exits with its status, the atexit handlers run
+ * @brief Huly QB-1284: a static endpoint, a heap one a static owns, a thread_local one, a forked child's: destroyed by
+ *        `exit()` under the handler's frames, which never resume -- status 0, no refusal, over the double and native.
+ */
+TEST_P(QuicEndpointExitFromItsHandlerDeathTest, ExitsWithItsStatus) {
+#ifdef _WIN32
+    if (std::get<1>(GetParam()) == storage::a_forked_child)
+        GTEST_SKIP() << "no fork() on Windows";
+#endif
+    EXPECT_EXIT(exit_from_its_handler(std::get<0>(GetParam()), std::get<1>(GetParam())), ::testing::ExitedWithCode(0), exited_cleanly());
+}
+
+INSTANTIATE_TEST_SUITE_P(Exit, QuicEndpointExitFromItsHandlerDeathTest,
+                         ::testing::Combine(::testing::Values(backend_kind::the_double, backend_kind::native),
+                                            ::testing::Values(storage::a_static, storage::owned_by_a_static, storage::a_thread_local,
+                                                              storage::a_forked_child)),
+                         exit_case_name);
 
 // close() puts the timer back: the endpoint connects again and its handshake -- which the timer drives when a packet
 // is lost, and whose idle teardown is the timer's alone -- completes on the same registration.
