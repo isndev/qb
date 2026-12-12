@@ -421,47 +421,27 @@ policy.
   unless the line that selects it carries a reason pinned to those lines by a digest; it reads no declaration, only
   lines, comments, literals and directives (Huly QB-1284).** In 3.3.0 it read the declarations at class scope under
   `NDEBUG`, `_DEBUG` or `DEBUG` to tell a data member from a function; a text cannot tell a function's body from a
-  class's, and every reading of C++ written for it in this cycle let a member through somewhere. It now refuses every
-  line of each branch of a conditional that names a build-mode macro -- `#else` and nested conditionals included, and
-  `#define`, `#undef`, `#include`, `#pragma` too: a macro whose definition a build mode selects reaches every consumer
-  that expands it --, and, outside such a branch, a line that names a build-mode macro, a macro derived from one
-  (defined or undefined under such a conditional, or whose replacement names one or `debug`) or the identifier
-  `debug`, which is read as `qb::debug` wherever it stands in code. A macro's name is a macro wherever it is a token,
-  behind `::`, `.` or `->` too, but `DEBUG` there (a logging level's). The build-mode macros are `NDEBUG`, `_DEBUG`,
-  `DEBUG`, GCC's and Clang's `__OPTIMIZE__`, `__NO_INLINE__` and `__OPTIMIZE_SIZE__`, the stack protector's `__SSP__`
-  and `__SSP_STRONG__`, `-ffast-math`'s `__FAST_MATH__`, `__FINITE_MATH_ONLY__` and GCC's family of it, libstdc++'s
-  `_GLIBCXX_ASSERTIONS`, `_GLIBCXX_EXTERN_TEMPLATE` and `_GLIBCXX_DEBUG`, libc++'s `_LIBCPP_HARDENING_MODE`,
-  `_FORTIFY_SOURCE`, MSVC's `__MSVC_RUNTIME_CHECKS`, `_ITERATOR_DEBUG_LEVEL` and `_CONTAINER_DEBUG_LEVEL`, and libev's
-  `EV_FEATURE_CODE` and `EV_FEATURE_DATA`; the script's head says where each comes from, run or read, and that the
-  architecture's feature macros of `QB_ENABLE_NATIVE_ARCH` are out of its scope. A contributor whose change is refused
-  moves the line out of the conditional, or ends the line the run names -- the branch's `#if`, `#elif` or `#else`, or
-  the line itself -- with the comment the run prints, `// abi-lint: allow <digest> <reason>`, its reason written: the
-  digest -- the first 12 hex digits of a SHA-256 the script's head defines line by line -- reads the unit's lines, the
-  directives that select them, the header's path and the definitions of the macros they use, so that a change of any
-  refuses the lines again; it does not read the lines around them, nor whether the reason is true. A governed line
-  that returns a value (`return`, `co_return` or `co_yield` with one, a `#define` whose replacement does) returns the
-  build mode under a name nothing follows: its unit is refused, and no reason answers it -- such a value is named
-  through `qb::debug`, or the conditional moves out of the function. A wrong reason is bounded in qb by the compiled
-  layout check, for the records it lays out in its build modes; in a module's headers nothing compiled bounds it, and
-  the development superproject lists every pinned unit of qb, of the modules and of the examples, so that a reason
-  added, changed or removed is a line of a reviewed change; `--units-to FILE` writes that list for a run. `//
-  abi-lint: allow <reason>` with no digest and `// abi-lint: unfollowed` no longer exist, and the marker anywhere but
-  at its place is an error. A header is read as translation phases 1 to 3 read it, in their order -- line ends, then
-  splices (a backslash and blanks before a line end), then comments, literals, raw strings, numbers and header-names
-  --, and refused whole, not answered, where that reading and a compiler's may part: not UTF-8, a NUL, a `#error` or
-  `#warning` line holding `/*`, a literal followed by a raw string's prefix, a conditional's directive read as inside
-  a comment or a literal, conditionals that do not balance. A directory reached through a symbolic link is read once,
-  named by its real path under the root; the vendored headers (`vendor`, `third_party`) are not read. libev's
-  `src/qb/ev/ev.h`, held byte-identical with qev and a C header, has its fallback's two `#define EV_FEATURES` pinned
-  in the script's own table, and that `EV_FEATURES` derives nothing, by its name. Every run lists each annotated unit
-  with its digest and reason; it exits 0, 1 with the closing count as its last line, or 2 for a usage, input, output
-  or internal error. On qb's `src` it finds 12 units, 22 governed lines: statements of functions' bodies in six
-  headers and the two definitions of `qb::debug` in `qb/io.h`, each annotated in this change with what it is --
-  comments alone, no line added or removed --, and ev.h's two; the headers of the three modules and of the examples
-  hold one between them, in qbm-http's router. Its limits are in its head: a text the reading misreads where none of
-  its refusals sees anything, the lines around a unit, a macro defined outside the scanned paths (the library's
-  `assert` among them), a name made by `##`, a constant initialised from a build-mode fact, a value a build mode
-  selects without a `return`, libev's bits read under another name, a file the scan excludes or that is no header.
+  class's, and every reading of C++ written for it in this cycle let a member through somewhere. Each line of a branch
+  of a conditional that names a build-mode macro or a macro derived from one -- the list, and where each comes from,
+  is in the script's head --, and each line outside such a branch that names one or the identifier `debug` (read as
+  `qb::debug`), is now refused or pinned: the line that selects it ends with the comment the run prints, `// abi-lint:
+  allow <digest> <reason>`, its reason written. The digest reads the lines, the directives that select them, the
+  header's path under its root and every `#define` and `#undef` of each name they hold, so that a change of any
+  refuses them again; it does not say the reason is true. No reason answers a governed line that returns a value, a
+  governed `#pragma`, `#include` or `#line`, or `__COUNTER__` in a governed place: what they do lands outside the
+  lines. A header is refused whole where the script's reading and a compiler's can part: not UTF-8, a line end other
+  than a line feed or a carriage return before one, a character outside comments and literals that is not ASCII, `/*`
+  in a header-name or on a `#pragma`, `#error` or `#warning` line, a raw string's opener on a directive line, a
+  literal followed by a raw string's prefix, a conditional's directive read as inside a comment or a literal,
+  conditionals that do not balance. `--context DIR` reads a directory's definitions without judging it, so that a
+  module is judged with qb's and qb with no module's; `--units-to FILE` writes the pinned units for a list a reviewer
+  reads. `// abi-lint: allow <reason>` with no digest and `// abi-lint: unfollowed` no longer exist. On qb's `src` it
+  pins 12 units: eight statements of functions' bodies in five headers and the two definitions of `qb::debug` in
+  `qb/io.h`, each annotated in this change with comments alone, and libev's fallback in `src/qb/ev/ev.h`, pinned in
+  the script's own table. A pre-C++11 workaround that redefined `constexpr` in `qb/utility/build_macros.h` is gone,
+  and the `#error` of `qb/io/tcp/ssl/openssl_required.h` names its directory in words. What the script does not see is
+  listed in its head; what bounds it is the compiled layout check, for the records it lays out, the macros it varies,
+  on the host that runs it.
 
 - **`qb-core-test-unit-abi-layout-modes`: the compiler checks that no build mode changes a layout of qb's (Huly
   QB-1284).** `NDEBUG`, `_DEBUG`, `DEBUG` and the optimizer's level are no part of qb's ABI fingerprint -- a consumer
