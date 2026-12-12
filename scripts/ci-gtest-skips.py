@@ -11,13 +11,15 @@ against a list committed per row, so that a new skip, or a listed one that runs 
 
 WHAT IT READS
 -------------
-* gtest's XML (`GTEST_OUTPUT=xml:<dir>/`, one file per binary run; a binary run twice -- the per-backend matrix --
-  writes `<name>_1.xml` and so on): every `<testcase>` with a `<skipped>` child is a skipped case, its message the
-  skip's. A case that ran has none.
-* ctest's JUnit (`ctest --output-junit`): an entry ctest itself skipped, and each entry's output (`<system-out>`),
-  kept whole for a passed entry only with `--test-output-size-passed` raised (CTest cuts it at 1024 bytes otherwise).
-  Its readings are the lines that open with a bracketed marker of the case's own -- `[  NAME    ] ` -- never one of
-  GoogleTest's (`RUN`, `OK`, `FAILED`, `SKIPPED`, `PASSED`, `DISABLED`, `DEATH`, `WARNING`, the rules).
+One document: ctest's JUnit (`ctest --output-junit`), each entry's output (`<system-out>`) kept whole for a passed
+entry only with `--test-output-size-passed` raised (CTest cuts it at 1024 bytes otherwise). From a GoogleTest entry's
+output: every case it ran (`[ RUN      ] Suite.Case`), every case it skipped (`[  SKIPPED ] Suite.Case (N ms)`) with
+the message gtest printed before it (after `file:line: Skipped`), and its readings -- the lines that open with a
+bracketed marker of the case's own, `[  NAME    ] `, never one of GoogleTest's (`RUN`, `OK`, `FAILED`, `SKIPPED`,
+`PASSED`, `DISABLED`, `DEATH`, `WARNING`, the rules). An entry ctest itself skipped is one too. A GoogleTest entry
+that passed and whose output does not end with gtest's own end line (`[==========] N tests ... ran`) was cut: its
+skips are unread, and the row fails. gtest's XML (GTEST_OUTPUT) is not read: one document per entry, where a binary
+two entries run at once would write one file over the other.
 
 WHAT IT HOLDS
 -------------
@@ -32,7 +34,6 @@ ran must fail it, a list that matches must pass it, and a reading must be found 
 """
 
 import argparse
-import glob
 import os
 import re
 import sys
@@ -43,41 +44,69 @@ GTEST_MARKERS = {"RUN", "OK", "FAILED", "SKIPPED", "PASSED", "DISABLED", "DEATH"
 MARKER = re.compile(r"^\[ *([^\]]*?) *\] ")
 
 
-def gtest_skips(gtest_dir):
-    """{name: message} of every skipped gtest case, and the set of every case that ran or skipped, by name."""
-    skipped, seen = {}, set()
-    for path in sorted(glob.glob(os.path.join(gtest_dir, "*.xml"))):
-        try:
-            root = ET.parse(path).getroot()
-        except ET.ParseError as error:
-            print(f"::warning::{os.path.basename(path)}: not read ({error})")
-            continue
-        for case in root.iter("testcase"):
-            name = f"{case.get('classname')}.{case.get('name')}"
-            seen.add(name)
-            skip = case.find("skipped")
-            if skip is not None:
-                skipped.setdefault(name, one_line(skip.get("message") or skip.text or ""))
-    return skipped, seen
+RUN = re.compile(r"^\[ RUN      \] (\S+)$", re.M)
+SKIPPED = re.compile(r"^\[  SKIPPED \] (\S+) \(\d+ ms\)$")
+SKIP_AT = re.compile(r"^(.*):(\d+): Skipped$")
+END = re.compile(r"^\[==========\] \d+ tests? from \d+ test suites? ran", re.M)
 
 
-def one_line(message):
-    """A skip's message on one line: gtest writes `file:line` on the first, the message after it."""
-    lines = [line.strip() for line in message.strip().splitlines() if line.strip()]
-    if len(lines) > 1 and re.search(r":\d+$", lines[0]):
-        lines = lines[1:] + [f"({os.path.basename(lines[0])})"]
+def one_line(lines):
+    """A skip's message on one line, gtest's `file:line` at its end."""
+    lines = [line.strip() for line in lines if line.strip()]
+    if lines and SKIP_AT.match(lines[0]):
+        where = SKIP_AT.match(lines[0])
+        lines = lines[1:] + [f"({os.path.basename(where.group(1))}:{where.group(2)})"]
     return " ".join(lines)
 
 
+def entry_skips(output):
+    """{name: message} of the cases an entry's output says it skipped."""
+    skipped, pending = {}, None
+    for line in output.splitlines():
+        if SKIP_AT.match(line):
+            pending = [line]
+            continue
+        match = SKIPPED.match(line)
+        if match:
+            skipped.setdefault(match.group(1), one_line(pending or []))
+            pending = None
+            continue
+        if pending is not None:
+            if RUN.match(line):
+                pending = None
+            else:
+                pending.append(line)
+    return skipped
+
+
 def junit_entries(junit_path):
-    """[(entry, skipped, output)] of every ctest entry."""
+    """[(entry, ctest skipped it, it failed, output)] of every ctest entry."""
     entries = []
-    if not junit_path or not os.path.exists(junit_path):
-        return entries
     for case in ET.parse(junit_path).getroot().iter("testcase"):
         out = case.find("system-out")
-        entries.append((case.get("name"), case.find("skipped") is not None, (out.text or "") if out is not None else ""))
+        failed = case.find("failure") is not None or case.find("error") is not None
+        entries.append((case.get("name"), case.find("skipped") is not None, failed,
+                        (out.text or "") if out is not None else ""))
     return entries
+
+
+def read_suite(entries):
+    """What the entries say: {name: message} skipped, every name that ran or was skipped, the problems of reading."""
+    skipped, seen, problems = {}, set(), []
+    for entry, ctest_skipped, failed, output in entries:
+        seen.add(f"ctest:{entry}")
+        if ctest_skipped:
+            skipped.setdefault(f"ctest:{entry}", "skipped by ctest")
+            continue
+        ran = RUN.findall(output)
+        if not ran:
+            continue  # no GoogleTest entry
+        seen.update(ran)
+        for name, message in entry_skips(output).items():
+            skipped.setdefault(name, message)
+        if not END.search(output) and not failed:
+            problems.append(f"{entry}: its output does not end with gtest's end line -- cut, its skips unread")
+    return skipped, seen, problems
 
 
 def readings(output):
@@ -115,22 +144,21 @@ def compare(skipped, seen, listed):
 
 
 def run(args):
-    skipped, seen = gtest_skips(args.gtest_dir)
     entries = junit_entries(args.junit)
-    for entry, was_skipped, _ in entries:
-        if was_skipped:
-            skipped.setdefault(f"ctest:{entry}", "skipped by ctest")
-        seen.add(f"ctest:{entry}")
-
-    print(f"== {args.row}: {len(seen)} gtest case(s) and ctest entries read, {len(skipped)} skipped")
+    skipped, seen, problems = read_suite(entries)
+    gtest_entries = sum(1 for _, _, _, output in entries if RUN.search(output))
+    print(f"== {args.row}: {len(entries)} ctest entries ({gtest_entries} GoogleTest), {len(seen) - len(entries)} distinct cases "
+          f"run, {len(skipped)} skipped")
     for name in sorted(skipped):
         print(f"[skip] {name}: {skipped[name]}")
     shown = 0
-    for entry, _, output in entries:
+    for entry, _, _, output in entries:
         for line in readings(output):
             print(f"[read] {entry}: {line}")
             shown += 1
     print(f"== {args.row}: {shown} reading line(s)")
+    for problem in problems:
+        print(f"::error::{args.row}: {problem}")
 
     if not os.path.exists(args.list):
         print(f"::warning::{args.row}: no list at {args.list} -- MEASURED, nothing held. The list this row would hold:")
@@ -138,39 +166,47 @@ def run(args):
         for name in sorted(skipped):
             print(f"# {skipped[name]}".rstrip())
             print(name)
-        return 0
-    problems = compare(skipped, seen, read_list(args.list))
-    for problem in problems:
+        return 1 if problems else 0
+    held = compare(skipped, seen, read_list(args.list))
+    for problem in held:
         print(f"::error::{args.row}: {problem}")
-    return 1 if problems else 0
+    return 1 if problems or held else 0
 
 
 def self_test():
     """The negative control: each planted defect must be refused, the clean case accepted."""
     failures = []
+    output = ("Running main() from gtest_main.cc\n[==========] Running 2 tests from 1 test suite.\n"
+              "[ RUN      ] Planted.Ran\n[  WRITE   ] a reading\n[       OK ] Planted.Ran (1 ms)\n"
+              "[ RUN      ] Planted.Skips\ndir/f.cpp:12: Skipped\na premise\n\n[  SKIPPED ] Planted.Skips (0 ms)\n"
+              "[  DEATH   ] a child's line\n[WARNING] gtest's own\n"
+              "[==========] 2 tests from 1 test suite ran. (1 ms total)\n[  PASSED  ] 1 test.\n"
+              "[  SKIPPED ] 1 test, listed below:\n[  SKIPPED ] Planted.Skips\n")
     with tempfile.TemporaryDirectory() as work:
-        gtest_dir = os.path.join(work, "gtest")
-        os.mkdir(gtest_dir)
-        with open(os.path.join(gtest_dir, "planted.xml"), "w", encoding="utf-8") as handle:
-            handle.write('<testsuites><testsuite name="Planted">'
-                         '<testcase name="Ran" classname="Planted" result="completed"/>'
-                         '<testcase name="Skips" classname="Planted" result="skipped"><skipped message="dir/f.cpp:12&#x0A;a premise"/></testcase>'
-                         '</testsuite></testsuites>')
-        skipped, seen = gtest_skips(gtest_dir)
-        if skipped != {"Planted.Skips": "a premise (f.cpp:12)"}:
-            failures.append(f"the planted skip was not read: {skipped}")
-        if compare(skipped, seen, set()) == []:
-            failures.append("a skip not listed passed")
-        if compare(skipped, seen, {"Planted.Skips", "Planted.Ran"}) == []:
-            failures.append("a listed case that ran passed")
-        if compare(skipped, seen, {"Planted.Skips", "Planted.Gone"}) == []:
-            failures.append("a listed case never registered passed")
-        if compare(skipped, seen, {"Planted.Skips"}) != []:
-            failures.append("a list that matches was refused")
-        found = readings("[ RUN      ] A.B\n[  WRITE   ] a reading\n[       OK ] A.B (1 ms)\n[----------] 1 test\n[  DEATH   ] x\n"
-                         "[WARNING] gtest's own\n")
-        if found != ["[  WRITE   ] a reading"]:
-            failures.append(f"the readings are not the case's own lines: {found}")
+        junit = os.path.join(work, "junit.xml")
+        root = ET.Element("testsuite")
+        for name, text in (("planted", output), ("planted-cut", output.split("[==========] 2 tests")[0])):
+            case = ET.SubElement(root, "testcase", name=name)
+            ET.SubElement(case, "system-out").text = text
+        ET.ElementTree(root).write(junit)
+        entries = junit_entries(junit)
+    skipped, seen, problems = read_suite(entries[:1])
+    if skipped != {"Planted.Skips": "a premise (f.cpp:12)"}:
+        failures.append(f"the planted skip was not read: {skipped}")
+    if problems:
+        failures.append(f"a whole output was taken for a cut one: {problems}")
+    if not read_suite(entries[1:])[2]:
+        failures.append("an output cut before gtest's end line passed")
+    if compare(skipped, seen, set()) == []:
+        failures.append("a skip not listed passed")
+    if compare(skipped, seen, {"Planted.Skips", "Planted.Ran"}) == []:
+        failures.append("a listed case that ran passed")
+    if compare(skipped, seen, {"Planted.Skips", "Planted.Gone"}) == []:
+        failures.append("a listed case never registered passed")
+    if compare(skipped, seen, {"Planted.Skips"}) != []:
+        failures.append("a list that matches was refused")
+    if readings(output) != ["[  WRITE   ] a reading"]:
+        failures.append(f"the readings are not the case's own lines: {readings(output)}")
     for failure in failures:
         print(f"::error::ci-gtest-skips self-test: {failure}")
     print(f"ci-gtest-skips self-test: {'FAILED' if failures else 'every planted defect refused, the clean case accepted'}")
@@ -180,15 +216,14 @@ def self_test():
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--self-test", action="store_true")
-    parser.add_argument("--gtest-dir")
     parser.add_argument("--junit")
     parser.add_argument("--row")
     parser.add_argument("--list")
     args = parser.parse_args()
     if args.self_test:
         return self_test()
-    if not (args.gtest_dir and args.row and args.list):
-        parser.error("--gtest-dir, --row and --list are needed")
+    if not (args.junit and args.row and args.list):
+        parser.error("--junit, --row and --list are needed")
     return run(args)
 
 

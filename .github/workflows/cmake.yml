@@ -353,11 +353,8 @@ jobs:
 
       - name: Test
         working-directory: ${{ steps.build.outputs.dir }}
-        # gtest's XML of every binary (a binary run twice writes <name>_1.xml) holds each case's skip; the JUnit file
-        # holds each entry's output, a passed one's kept whole (CTest cuts it at 1024 bytes otherwise): the next step
-        # reads both.
-        env:
-          GTEST_OUTPUT: xml:${{ runner.temp }}/gtest/
+        # The JUnit file holds each entry's output, a passed one's kept whole (CTest cuts it at 1024 bytes otherwise):
+        # the next step reads every skip and every reading from it.
         run: >
           ctest --build-config ${{ matrix.build_type }} --output-on-failure --parallel 4
           --output-junit "${{ runner.temp }}/qb-cmake-results.xml"
@@ -366,15 +363,16 @@ jobs:
       # A GTEST_SKIP() inside an entry whose other cases pass is "Passed" and prints nothing, nor does a line a case
       # prints as its reading: this step prints every skipped case with its message and every reading line of every
       # entry, and holds the skips against the row's list (.github/ci/gtest-skips/<row>.txt): a skip not listed fails
-      # the row, so does a listed case that ran. A row with no list is measured -- the list it would hold printed,
-      # nothing held. The self-test first: a planted skip not listed must fail the comparison (scripts/ci-gtest-skips.py).
+      # the row, so does a listed case that ran, and so does a passed entry whose output was cut before gtest's end line.
+      # A row with no list is measured -- the list it would hold printed, nothing held. The self-test first: a planted
+      # skip not listed, and an output cut, must each fail (scripts/ci-gtest-skips.py).
       - name: Show every skip and every reading, and hold the skips
         if: ${{ !cancelled() }}
         shell: bash
         run: |
           set -euo pipefail
           python3 scripts/ci-gtest-skips.py --self-test
-          python3 scripts/ci-gtest-skips.py --gtest-dir "${{ runner.temp }}/gtest" \
+          python3 scripts/ci-gtest-skips.py \
             --junit "${{ runner.temp }}/qb-cmake-results.xml" --row "${{ matrix.name }}" \
             --list ".github/ci/gtest-skips/${{ matrix.name }}.txt"
 
