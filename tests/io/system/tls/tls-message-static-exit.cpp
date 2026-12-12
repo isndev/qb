@@ -38,8 +38,8 @@
 #include <cctype>
 #include <cstdio>
 #include <cstdlib>
-#include <ostream>
 #include <iostream>
+#include <ostream>
 #include <string>
 #include <system_error>
 #include <utility>

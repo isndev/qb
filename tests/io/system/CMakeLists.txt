@@ -454,6 +454,19 @@ qb_add_test(MODULE qb-io TIER system NAME close-after-peer-tls SOURCES tcp/close
 qb_add_test(MODULE qb-io TIER system NAME tls-close-notify SOURCES tls/tls-close-notify.cpp DEPENDS ${PROJECT_NAME} REQUIRES ssl network)
 # review X-SEAMS-L, d3: the TLS categories read by a static destroyed after OpenSSL's own teardown (a death test's child).
 qb_add_test(MODULE qb-io TIER system NAME tls-message-static-exit SOURCES tls/tls-message-static-exit.cpp DEPENDS ${PROJECT_NAME} REQUIRES ssl network)
+# A module that carries qb-io, loaded with dlopen() and closed: OpenSSL is left nothing of it to call at exit (Huly
+# QB-1284). POSIX: the module is a MODULE library of its own, with qb-io linked in, its path given to the case.
+if (NOT WIN32)
+    qb_add_test(MODULE qb-io TIER system NAME tls-module-unload SOURCES tls/tls-module-unload.cpp DEPENDS ${PROJECT_NAME} REQUIRES ssl)
+    if (TARGET qb-io-test-system-tls-module-unload)
+        add_library(qb-io-test-system-tls-module-unload-module MODULE tls/tls-module-unload-module.cpp)
+        target_link_libraries(qb-io-test-system-tls-module-unload-module PRIVATE ${PROJECT_NAME})
+        add_dependencies(qb-io-test-system-tls-module-unload qb-io-test-system-tls-module-unload-module)
+        target_compile_definitions(qb-io-test-system-tls-module-unload
+                                   PRIVATE QB_TEST_MODULE="$<TARGET_FILE:qb-io-test-system-tls-module-unload-module>")
+        target_link_libraries(qb-io-test-system-tls-module-unload PRIVATE ${CMAKE_DL_LIBS})
+    endif ()
+endif ()
 # A TLS read that must write first -- a ClientHello answering a HelloRequest, a server's answer to a client's
 # renegotiation, a post-handshake Certificate -- goes on when the socket can take that write: the io objects watch
 # writability for it and read again, where they waited for readability and the connection stalled (Huly QB-1270).

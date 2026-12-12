@@ -1,0 +1,123 @@
+/**
+ * @file qb/tests/io/system/tls/tls-module-unload.cpp
+ * @brief A module that carries qb-io, loaded with dlopen() and closed again: OpenSSL keeps nothing of it (Huly QB-1284).
+ *
+ * qb-io registered a handler with OpenSSL's `OPENSSL_atexit()` where it initialized OpenSSL (OpenSSL 3). A module that
+ * carries qb-io registers it when it is loaded. Where OpenSSL pins the handler's module (macOS, OpenSSL 3.5: measured,
+ * the module stays loaded after its dlclose()), that module can never be unloaded; where it does not, the module is
+ * unloaded and OpenSSL's exit handler later calls a function that is no longer mapped. qb-io registers nothing with
+ * OpenSSL now: it asks `OPENSSL_init_crypto()` whether OpenSSL's strings are there.
+ *
+ * The case, in a child: the module is loaded, a "qb.ssl" message read through its own copy of qb-io, the module closed,
+ * whether its image is still mapped read (`dlopen(RTLD_NOLOAD)`) and said, then `std::exit(0)` -- OpenSSL's exit handler
+ * runs there. The verdict: the child exits 0 (a handler left in a module that is gone would crash it). Where the image
+ * stayed mapped, nothing of it could dangle and the exit proves nothing: the entry says by name that its precondition
+ * does not hold. macOS keeps loaded any image that holds thread-local variables (dyld; measured: a module with one
+ * `thread_local` and nothing else stays), qb-io holds some: that is macOS's answer. Which Linux rows unload the module
+ * is theirs to say -- the child prints it, and the OpenSSL it ran on.
+ *
+ * Platforms: POSIX (dlopen); not built on Windows. Verdict rows: the Linux ones where the module is unloaded.
+ *
+ * @author qb - C++ Actor Framework
+ * @copyright Copyright (c) 2011-2026 qb - isndev (cpp.actor)
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *         http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ * @ingroup Tests
+ */
+
+#include <dlfcn.h>
+
+#include <cstdio>
+#include <cstdlib>
+#include <iostream>
+#include <ostream>
+#include <string>
+
+#include <gtest/gtest.h>
+#include <openssl/crypto.h>
+
+namespace tls_module_unload_test {
+
+/// The child's stderr, kept by the matcher below for the parent to read after EXPECT_EXIT.
+std::string g_child_said;
+
+/// Accepts any stderr and keeps it: the case decides by the child's own lines.
+class keeps_what_the_child_said : public ::testing::MatcherInterface<const std::string &> {
+public:
+    bool
+    MatchAndExplain(const std::string &err, ::testing::MatchResultListener *) const override {
+        g_child_said = err;
+        return true;
+    }
+    void
+    DescribeTo(std::ostream *os) const override {
+        *os << "anything, kept for the case to read";
+    }
+};
+
+/// In the child: load the module, read a message through it, close it, say whether its image is still mapped, exit.
+[[noreturn]] void
+load_read_close_and_exit() {
+    void *module = ::dlopen(QB_TEST_MODULE, RTLD_NOW | RTLD_LOCAL);
+    if (module == nullptr) {
+        std::fprintf(stderr, "[child] dlopen: %s\n", ::dlerror());
+        std::_Exit(2);
+    }
+    auto read = reinterpret_cast<void (*)()>(::dlsym(module, "qb_test_module_read_a_message"));
+    if (read == nullptr) {
+        std::fprintf(stderr, "[child] dlsym: %s\n", ::dlerror());
+        std::_Exit(2);
+    }
+    read();
+    std::fprintf(stderr, "[child] dlclose() = %d\n", ::dlclose(module));
+    void *again = ::dlopen(QB_TEST_MODULE, RTLD_NOW | RTLD_NOLOAD);
+    std::fprintf(stderr, "[child] after dlclose() the module is %s\n", again ? "still mapped" : "unmapped");
+    if (again)
+        ::dlclose(again);
+    std::fprintf(stderr, "[child] exit(0): OpenSSL's exit handler runs\n");
+    std::fflush(stderr);
+    std::exit(0);
+}
+
+void
+show_what_the_child_said() {
+    std::size_t at = 0;
+    while (at < g_child_said.size()) {
+        std::size_t end = g_child_said.find('\n', at);
+        if (end == std::string::npos)
+            end = g_child_said.size();
+        const std::string line = g_child_said.substr(at, end - at);
+        if (!line.empty() && line.front() == '[')
+            std::cout << "[  CHILD   ] " << line << '\n';
+        at = end + 1;
+    }
+    std::cout << std::flush;
+}
+
+} // namespace tls_module_unload_test
+
+// A module that carries qb-io, loaded and closed: the process exits 0 after it -- OpenSSL calls nothing of a module
+// that is gone. Where the module stayed mapped, the entry says by name that this was not shown.
+TEST(TlsModuleUnload, AModuleThatCarriesQbIoClosedLeavesOpenSslNothingToCallAtExit) {
+    namespace t = tls_module_unload_test;
+    GTEST_FLAG_SET(death_test_style, "threadsafe");
+    EXPECT_EXIT(t::load_read_close_and_exit(), ::testing::ExitedWithCode(0), ::testing::MakeMatcher(new t::keeps_what_the_child_said));
+    std::cout << "[  OPENSSL ] " << OpenSSL_version(OPENSSL_VERSION) << std::endl;
+    t::show_what_the_child_said();
+    ASSERT_NE(t::g_child_said.find("[module] qb.ssl \"certificate verify failed\""), std::string::npos)
+        << "the module did not read OpenSSL's reason:\n"
+        << t::g_child_said;
+    ASSERT_NE(t::g_child_said.find("exit(0): OpenSSL's exit handler runs"), std::string::npos) << t::g_child_said;
+    if (t::g_child_said.find("the module is still mapped") != std::string::npos)
+        GTEST_SKIP() << "observed: the module stayed mapped after its dlclose() (macOS keeps an image with thread-local "
+                     << "variables): no handler of it could dangle, the exit shows nothing";
+}
