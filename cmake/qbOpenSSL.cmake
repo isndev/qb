@@ -525,6 +525,13 @@ endfunction()
 # (MSVC's FindOpenSSL hands optimized/debug lists, which name no one file, and a DLL's imports do not name the DLL
 # itself).
 #
+# Its arms, one rule (Huly QB-1284): libngtcp2 NOT FOUND -- nothing, or found without what qb needs of it -- turns QUIC
+# off, said: a status line where QUIC is automatic, a degraded feature where QB_WITH_QUIC=ON asks for it. A libngtcp2
+# FOUND AND UNUSABLE -- another OpenSSL major in the process, older than _QB_NGTCP2_FLOOR -- is a degraded feature
+# whatever QB_WITH_QUIC says: an error under QB_REQUIRE_FEATURES, which means that a feature this host could have and
+# does not get is an error; what automatic forgives is absence, not presence in a state qb cannot use. Each message
+# names both ways out (fix the install, or QB_WITH_QUIC=OFF).
+#
 # The files read become inputs of the configure (CMAKE_CONFIGURE_DEPENDS): `cmake --build` re-runs it when a package
 # update rewrites one, removes one, or moves the link that names one (QB-1185), instead of keeping a verdict about
 # libraries that are no longer the ones a binary loads -- each library as found, the file it resolves to, on Mach-O the
