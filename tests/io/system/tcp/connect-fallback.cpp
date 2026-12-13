@@ -744,12 +744,17 @@ TEST(ConnectFallbackBlocking, ABlockingConnectWhoseDeadlineElapsesTellsEtimedout
         } // listened, then closed
         ASSERT_NE(closed, 0);
         qb::io::tcp::socket again;
-        const int           cr = again.connect(loopback(closed), 300ms);
-        const int           ce = qb::io::socket::get_last_errno();
+        const auto          t0     = std::chrono::steady_clock::now();
+        const int           cr     = again.connect(loopback(closed), 300ms);
+        const auto          waited = std::chrono::steady_clock::now() - t0;
+        const int           ce     = qb::io::socket::get_last_errno();
         again.disconnect();
-        if (cr == 0 || ce != ETIMEDOUT)
-            GTEST_SKIP() << "this system accepts past a full queue and answers a closed port at once (error " << ce
-                         << "): no address here lets a deadline elapse";
+        // The port is judged by the wait -- its deadline elapsed --, never by the error this case asserts: a connect
+        // that told the wrong error would make that probe skip the case instead of failing it.
+        if (cr == 0 || waited < 250ms)
+            GTEST_SKIP() << "this system accepts past a full queue and answers a closed port at once (error " << ce << ", after "
+                         << std::chrono::duration_cast<std::chrono::milliseconds>(waited).count()
+                         << " ms): no address here lets a deadline elapse";
         port = closed;
     }
     for (const int before : planted_errors) {
