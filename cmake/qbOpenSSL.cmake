@@ -533,6 +533,34 @@ endfunction()
 # headers, only searched for, where its search produced them. Only files that exist: a missing input re-runs every
 # build.
 set(_QB_NGTCP2_FLOOR 1.16.0) # the oldest libngtcp2 src/qb/io/quic.cpp compiles with (_qb_decide_quic() below)
+
+# _qb_quic_not_found(<out>) -- what a search for libngtcp2 that did not succeed found, said as the first thing to fix
+# (Huly QB-1284): headers older than the floor -- installing the missing OpenSSL helper alone would not do --, else
+# what of a libngtcp2 found is missing (its OpenSSL helper's library or header, its core library), else "not found".
+# Ubuntu 24.04's libngtcp2-dev 0.12.1 ships no OpenSSL helper: its rows read the first.
+function(_qb_quic_not_found out)
+    set(_nf_missing "")
+    foreach(_nf_var IN ITEMS NGTCP2_LIBRARY NGTCP2_CRYPTO_OSSL_LIBRARY NGTCP2_CRYPTO_INCLUDE_DIR NGTCP2_CRYPTO_OSSL_INCLUDE_DIR)
+        if(NOT ${_nf_var})
+            list(APPEND _nf_missing ${_nf_var})
+        endif()
+    endforeach()
+    list(JOIN _nf_missing ", " _nf_missing)
+    if(NOT NGTCP2_INCLUDE_DIR OR "${Ngtcp2_VERSION}" STREQUAL "")
+        set(_nf_text "libngtcp2 not found")
+    elseif(Ngtcp2_VERSION VERSION_LESS _QB_NGTCP2_FLOOR)
+        string(CONCAT _nf_text "libngtcp2 ${Ngtcp2_VERSION} (${NGTCP2_INCLUDE_DIR}) is older than ${_QB_NGTCP2_FLOOR}, the "
+                               "oldest qb's QUIC compiles with -- install libngtcp2 ${_QB_NGTCP2_FLOOR} or later with its "
+                               "OpenSSL helper")
+        if(_nf_missing)
+            string(APPEND _nf_text " (not found beside it: ${_nf_missing})")
+        endif()
+    else()
+        string(CONCAT _nf_text "libngtcp2 ${Ngtcp2_VERSION} (${NGTCP2_INCLUDE_DIR}) was found without ${_nf_missing} -- "
+                               "install its OpenSSL helper (libngtcp2_crypto_ossl)")
+    endif()
+    set(${out} "${_nf_text}" PARENT_SCOPE)
+endfunction()
 macro(_qb_decide_quic)
     set(_qb_quic_conflict "")
     set(_qb_quic_inputs "")
@@ -675,11 +703,13 @@ macro(_qb_decide_quic)
                "install it, point CMAKE_PREFIX_PATH at one, or configure with -DQB_WITH_QUIC=OFF")
         qb_error_message("${_qb_quic_gone}")
     elseif(_qb_quic_required)
-        qb_feature_degraded("libngtcp2 not found - QUIC support disabled")
+        _qb_quic_not_found(_qb_quic_missing)
+        qb_feature_degraded("${_qb_quic_missing} - QUIC support disabled")
         set(QB_HAS_QUIC FALSE)
         set(_QB_HAD_QUIC FALSE CACHE INTERNAL "")
     else()
-        qb_status_message("libngtcp2 not found - QUIC transport auto-disabled")
+        _qb_quic_not_found(_qb_quic_missing)
+        qb_status_message("${_qb_quic_missing} - QUIC transport auto-disabled")
         set(QB_HAS_QUIC FALSE)
         set(_QB_HAD_QUIC FALSE CACHE INTERNAL "")
     endif()
