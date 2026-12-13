@@ -1209,9 +1209,10 @@ def main(argv: list[str]) -> int:
         h = at_path[0]
         digests = {d for p, d, _r in PINNED_IN_SCRIPT if p == pin_path}
         base_units = units_of(h, set(BUILD_MODE_MACROS), defs)
-        if digests <= {u.digest for u in base_units}:
-            exempt |= {id(lg) for u in base_units if u.digest in digests for lg in u.lines
-                       if lg.kind in ("define", "undef") and lg.name in NOT_DERIVED}
+        if digests <= {u.digest for u in base_units}:  # every pin answers a unit; a definition of the macro added
+            # anywhere, in this file or another, is in the digests' fourth item and stops that: the lines below are the
+            # pinned units' own
+            exempt |= {id(lg) for lg in h.lines if lg.kind in ("define", "undef") and lg.name in NOT_DERIVED}
         if h in headers:
             pinned_file[pin_path] = h
     derived = derive(readable, exempt)
