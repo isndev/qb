@@ -85,7 +85,7 @@ Verify with the configuration banner the build prints, or check that `QB_WITH_SS
 
 When `qb-io` builds the client `SSL_CTX` itself — the usual `connect()` / `n_connect()` / async-connector path — it is secure by default: it loads the system trust store, enables `SSL_VERIFY_PEER`, and checks the server certificate against the target hostname (or IP). The `_verify_peer` member starts `true`.
 
-<!-- src: qb/src/qb/io/tcp/ssl/socket.h:380 (_verify_peer = true), :1177-1196 (set_insecure / secure-by-default doc), :1202 (verify_peer) -->
+<!-- src: qb/src/qb/io/tcp/ssl/socket.h:380 (_verify_peer = true), :1182-1201 (set_insecure / secure-by-default doc), :1207 (verify_peer) -->
 
 The production hazard is the opt-out. `set_insecure()` clears verification (it is meant for self-signed certs in tests, externally-handled pinning, or trusted private channels) and removes protection against man-in-the-middle attacks. Audit your codebase before shipping:
 
@@ -96,7 +96,7 @@ grep -rn "set_insecure" your_service/ qbm/
 
 Adopting an externally-created `SSL` handle via `init(SSL*)` transfers ownership but does not freeze its verification policy. On a fresh qb socket, the later client setup still applies qb's secure default: `SSL_VERIFY_PEER` plus hostname verification. qb passes a null callback while setting that mode; by the OpenSSL `SSL_set_verify` contract, this retains any callback already installed on the handle. A socket already bound to a qb `Context` keeps that context's policy.
 
-<!-- src: qb/src/qb/io/tcp/ssl/socket.cpp:687-701 (adoption), :760-778 (policy branches), :1032-1036 (connect-time application), :608-611 (null callback) -->
+<!-- src: qb/src/qb/io/tcp/ssl/socket.cpp:733-747 (adoption), :806-824 (policy branches), :1078-1082 (connect-time application), :654-657 (null callback) -->
 
 ### Server contexts
 
@@ -116,7 +116,7 @@ These functions take `std::filesystem::path` arguments (certificate, key, CA fil
 
 After a handshake completes you can introspect the live connection — `get_negotiated_tls_version()`, `get_negotiated_cipher_suite()`, `get_alpn_selected_protocol()`, `get_peer_certificate_chain()` — to log or assert the negotiated parameters.
 
-<!-- src: qb/src/qb/io/tcp/ssl/socket.h:1015 (cipher suite), :1021 (tls version), :1027 (alpn), :1097 (peer cert chain) -->
+<!-- src: qb/src/qb/io/tcp/ssl/socket.h:1015 (cipher suite), :1021 (tls version), :1027 (alpn), :1102 (peer cert chain) -->
 
 ### Windows server bind: exclusive, not reusable
 

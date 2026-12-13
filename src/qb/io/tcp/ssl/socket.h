@@ -1044,6 +1044,11 @@ public:
      *          it in `event::disconnected` where it tells a call's own error, and the async connector hands it over in
      *          the never-open socket of a failed connect. The value is OpenSSL's packed error code in
      *          `qb::io::ssl::openssl_category()`, a `qb::io::ssl::error`, or a system error OpenSSL queued with none set.
+     *          OpenSSL's code is the SSL library's reason for the failed call: the first entry of OpenSSL's queue that is
+     *          the SSL library's -- not an entry another library queued before it (a store's, a provider's, the
+     *          system's), nor one the application's own callback raised for the same call, nor the wrapper OpenSSL 3.2
+     *          and later raise after it ("record layer failure") --; the queue's first when the SSL library raised none.
+     *          OpenSSL's queue is left as the call left it: an application reads back what its callback raised.
      *          Kept after the end -- after `close()` -- and carried by a move, the moved-from socket answering none;
      *          cleared where a connect begins -- each connect entry, and the async connector's for a STARTTLS one.
      */

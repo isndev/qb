@@ -672,13 +672,15 @@ policy.
   XH-A, F1: `SSL_RECEIVED_SHUTDOWN` does not tell a fatal alert from a `close_notify`; review X-SEAMS-K, m3). Each is
   now told with the error of the call that failed -- never a teardown call's, never nothing --: `error_code` in a
   category of its own and OpenSSL's reason in `message`, on Boost.Asio's precedent, its names kept
-  (`boost::asio::ssl::error`). The error OpenSSL's SSL library raised for the call -- the cause, whatever another
-  library queued before it (OpenSSL 3.0.2 with no default certificate store queues its store's lookup errors before
-  the verification's own; the first queued error where the SSL library raised none) -- in
-  `qb::io::ssl::openssl_category()`,
-  "qb.ssl": "certificate verify failed: self-signed certificate", "tls alert bad record mac", "bad decrypt" (OpenSSL
-  4.1.0; an alert's text differs by version -- 3.5.9 says "ssl/tls alert bad record mac", 3.0.13 "sslv3 alert bad record
-  mac" --: a protocol compares the code, never the text). In "qb.ssl.stream", `qb::io::ssl::error`: a stream cut,
+  (`boost::asio::ssl::error`). The SSL library's reason for the call -- the first error of OpenSSL's queue that is the
+  SSL library's: not another library's entry before it (OpenSSL 3.0.2 with no default certificate store queues its
+  store's lookup errors before the verification's own, 4.1 its provider's "bad decrypt" before an undecryptable
+  record's reason), nor the "record layer failure" OpenSSL 3.2 and later raise after every record-layer fault, nor an
+  entry the application's own callback raised for the call; the queue's first where the SSL library raised none; the
+  queue left as the call left it, for the application to read back -- in `qb::io::ssl::openssl_category()`, "qb.ssl":
+  "certificate verify failed: self-signed certificate", "tls alert bad record mac", "decryption failed or bad record
+  mac" (an alert's text differs by version -- 3.5.9 says "ssl/tls alert bad record mac", 3.0.13 "sslv3 alert bad
+  record mac" --: a protocol compares the code, never the text). In "qb.ssl.stream", `qb::io::ssl::error`: a stream cut,
   `stream_truncated`, "unexpected eof while reading" (`SSL_R_UNEXPECTED_EOF_WHILE_READING`); an `SSL_ERROR_SYSCALL` with
   no system error set, what OpenSSL queued -- a system error as itself --, else `unspecified_system_error`; an answer of
   `SSL_get_error()` qb does not handle, `unexpected_result`, Boost.Asio's third, the answer named in `message`; and qb's

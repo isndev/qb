@@ -363,7 +363,7 @@ llm/qb.llm.md	scheduler.h:736-765	2673fad18211	* @brief Spawn a callable (lambda
 llm/qb.llm.md	scheduler.h:773-773	7dc21eb4cb92	void spawn(std::string_view name, task<void> &&t);
 llm/qb.llm.md	scheduler.h:795-795	d4378b7b6e55	bool set_suspension_tracking(bool on);
 llm/qb.llm.md	scheduler.h:809-809	1ef3f88ff236	[[nodiscard]] std::vector<parked_coroutine> dump() const;
-llm/qb.llm.md	socket.cpp:1206-1213	6710cfd699de	socket::release_handle() noexcept {
+llm/qb.llm.md	socket.cpp:1252-1259	6710cfd699de	socket::release_handle() noexcept {
 llm/qb.llm.md	src/qb/core/ActorId.h:414-420	8cdd532fc651	valid_raw(std::uint64_t raw) noexcept {
 llm/qb.llm.md	src/qb/core/ActorId.h:435-478	4b567f72bffc	static constexpr std::uint64_t NotFound        = 0;
 llm/qb.llm.md	src/qb/core/ActorId.h:479-542	3b459e463b23	[[nodiscard]] constexpr std::uint64_t
@@ -398,7 +398,7 @@ llm/qb.llm.md	ssl/socket.cpp:1291-1302	ca5297345bc3	} else if (ret != 0 || !hand
 llm/qb.llm.md	ssl/socket.cpp:1327-1331	058d1b21221c	case SSL_ERROR_WANT_READ:
 llm/qb.llm.md	ssl/socket.cpp:799-811	645fcfaecfb8	case SSL_ERROR_SYSCALL:
 llm/qb.llm.md	ssl/socket.cpp:908-918	77d302ce8670	if (handshake == 0 && _handshake_retry) {
-llm/qb.llm.md	ssl/socket.h:1196-1196	0e2c7a135bf8	void set_insecure() noexcept;
+llm/qb.llm.md	ssl/socket.h:1201-1201	0e2c7a135bf8	void set_insecure() noexcept;
 llm/qb.llm.md	ssl/socket.h:546-580	206b0d649699	/**
 llm/qb.llm.md	ssl/socket.h:735-735	cec73508a982	[[nodiscard]] bool handshake_wants_write() const noexcept;
 llm/qb.llm.md	ssl/socket.h:759-762	f0075d7662c2	[[nodiscard]] bool

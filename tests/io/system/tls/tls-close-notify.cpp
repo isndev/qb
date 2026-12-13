@@ -3821,7 +3821,7 @@ end_the_stream(RawPeer &peer, PeerEnd how) {
 /// What another library leaves in the thread's OpenSSL queue during the client's verification, before the SSL
 /// library's own reason: nothing; a certificate store's lookup error (OpenSSL 3.0.2 with no default store queues
 /// OSSL_STORE errors so); a system error, the call's errno set with it, as a store's failed open leaves them.
-enum class queued_noise { none, store, system };
+enum class queued_noise { none, store, system, application };
 thread_local queued_noise g_noise = queued_noise::none;
 
 /// The client's verification, unchanged (`ok` is OpenSSL's), with `g_noise` queued on the way.
@@ -3833,6 +3833,10 @@ verify_with_noise(int ok, X509_STORE_CTX *) {
         ERR_raise_data(ERR_LIB_SYS, ENOENT, "planted: no default store");
         qb::io::socket::set_last_errno(ENOENT);
     }
+    if (g_noise == queued_noise::application) { // the application's own word, and its refusal
+        ERR_raise_data(ERR_LIB_USER, 7, "planted: the application's own refusal");
+        return 0;
+    }
     return ok;
 }
 
@@ -3843,9 +3847,10 @@ void
 handshake_that_fails_is_told_what_failed_it(std::uint16_t port, qb::io::tcp::listener &listener, int planted, bool queued,
                                             queued_noise noise = queued_noise::none) {
     SCOPED_TRACE(std::string("planted ") + std::to_string(planted) + (queued ? ", output queued" : ", nothing queued")
-                 + (noise == queued_noise::store    ? ", a store's error queued first"
-                    : noise == queued_noise::system ? ", a system error queued first"
-                                                    : ""));
+                 + (noise == queued_noise::store         ? ", a store's error queued first"
+                    : noise == queued_noise::system      ? ", a system error queued first"
+                    : noise == queued_noise::application ? ", the application's callback raises its own and refuses"
+                                                         : ""));
     RawContext context{RawContext::role::server};
     RawPeer    peer{context, RawContext::role::server};
     TlsClient  client; // verifies: the secure default
@@ -3905,6 +3910,151 @@ TEST_F(TlsCloseNotify, AHandshakeThatFailsIsToldTheSslLibrarysErrorWhateverAnoth
     for (const auto noise : {queued_noise::store, queued_noise::system})
         for (const bool queued : {false, true})
             ASSERT_NO_FATAL_FAILURE(handshake_that_fails_is_told_what_failed_it(port, listener, -1, queued, noise));
+}
+
+// A verify callback that raises an entry of its own and refuses: the SSL library's reason for the call is "certificate
+// verify failed", whatever the application raised before it -- the application's entry is its own word, which it reads
+// back from OpenSSL's queue: the queue is left as the call left it (Huly QB-1284). Driven by hand, the queue read right
+// after the failing step.
+TEST_F(TlsCloseNotify, AVerifyCallbacksOwnErrorIsLeftToTheApplicationAndTheSslLibrarysReasonIsTold) {
+    RawContext               context{RawContext::role::server};
+    RawPeer                  peer{context, RawContext::role::server};
+    qb::io::tcp::ssl::socket client; // verifies: the secure default
+    const int                ret = client.n_connect(qb::io::endpoint{"127.0.0.1", port}, "localhost");
+    ASSERT_TRUE(ret == 0 || qb::io::socket_no_error(qb::io::socket::get_last_errno()));
+    g_noise = queued_noise::application;
+    struct quiet {
+        ~quiet() {
+            g_noise = queued_noise::none;
+        }
+    } const restore;
+    ASSERT_TRUE(client.set_verify_callback(&verify_with_noise, SSL_VERIFY_PEER));
+    ASSERT_EQ(listener.accept(peer.tcp), qb::io::SocketStatus::Done);
+    ASSERT_NO_FATAL_FAILURE(peer.attach());
+    ASSERT_EQ(client.set_nonblocking(true), 0);
+    int        step     = 0;
+    const auto deadline = steady::now() + 5s;
+    while ((step = client.handshake_status()) == 0 && steady::now() < deadline) {
+        static_cast<void>(peer.handshake_step());
+        std::this_thread::sleep_for(1ms);
+    }
+    const int                  err = qb::io::socket::get_last_errno();
+    std::vector<unsigned long> queue;
+    for (unsigned long e = ERR_get_error(); e != 0; e = ERR_get_error())
+        queue.push_back(e);
+    std::string read_back;
+    for (const unsigned long e : queue)
+        read_back += (read_back.empty() ? "" : " -> ") + std::to_string(ERR_GET_LIB(e)) + "/" + std::to_string(ERR_GET_REASON(e));
+    std::cout << "[ CALLBACK ] told " << client.tls_failure().value() << " \"" << client.tls_failure_message()
+              << "\"; the queue read back (lib/reason): " << read_back << '\n';
+    EXPECT_EQ(step, -1);
+    EXPECT_EQ(err, qb::io::ssl::failure_marker);
+    EXPECT_EQ(&client.tls_failure().category(), &qb::io::ssl::openssl_category());
+    EXPECT_EQ(openssl_reason(client.tls_failure()), SSL_R_CERTIFICATE_VERIFY_FAILED) << "the application's own entry was told";
+    ASSERT_FALSE(queue.empty()) << "the record took OpenSSL's queue: the application cannot read back its own entry";
+    EXPECT_EQ(ERR_GET_LIB(queue.front()), ERR_LIB_USER) << "the queue's first is no longer the application's: " << read_back;
+    EXPECT_EQ(ERR_GET_REASON(queue.front()), 7) << read_back;
+}
+
+// A refused certificate whose alert cannot be written -- the client's sending half shut before the step that refuses
+// it, the peer gone for that write: EPIPE --, a store's or a system error queued first or nothing: the SSL library's
+// reason, "certificate verify failed", is told -- never the broken pipe, never nothing recorded (Huly QB-1284: a system
+// error queued first made SSL_get_error() answer SSL_ERROR_SYSCALL, and the handshake's failure told the thread's EPIPE).
+TEST_F(TlsCloseNotify, ARefusedCertificateWhoseAlertCannotBeWrittenIsToldTheVerificationsFailure) {
+    for (const auto noise : {queued_noise::none, queued_noise::store, queued_noise::system})
+        for (const bool alert_fails : {false, true}) {
+            SCOPED_TRACE(std::string(noise == queued_noise::none    ? "nothing queued first"
+                                     : noise == queued_noise::store ? "a store's error first"
+                                                                    : "a system error first")
+                         + (alert_fails ? ", the alert's write fails" : ", the alert is written"));
+            RawContext               context{RawContext::role::server};
+            RawPeer                  peer{context, RawContext::role::server};
+            qb::io::tcp::ssl::socket client;
+            const int                ret = client.n_connect(qb::io::endpoint{"127.0.0.1", port}, "localhost");
+            ASSERT_TRUE(ret == 0 || qb::io::socket_no_error(qb::io::socket::get_last_errno()));
+            g_noise = noise;
+            struct quiet {
+                ~quiet() {
+                    g_noise = queued_noise::none;
+                }
+            } const restore;
+            ASSERT_TRUE(client.set_verify_callback(&verify_with_noise, SSL_VERIFY_PEER));
+            ASSERT_EQ(listener.accept(peer.tcp), qb::io::SocketStatus::Done);
+            ASSERT_NO_FATAL_FAILURE(peer.attach());
+            ASSERT_EQ(client.set_nonblocking(true), 0);
+            ASSERT_EQ(client.handshake_status(), 0) << "the client's first step";
+            const auto deadline = steady::now() + 5s; // the server's flight, whole, before the client reads any of it
+            while (!input_waiting(client.native_handle()) && steady::now() < deadline) {
+                static_cast<void>(peer.handshake_step());
+                std::this_thread::sleep_for(1ms);
+            }
+            ASSERT_TRUE(input_waiting(client.native_handle()));
+            std::this_thread::sleep_for(20ms);
+            if (alert_fails) {
+                ASSERT_EQ(::shutdown(client.native_handle(), SHUT_WR), 0);
+            }
+            int step = 0;
+            for (int i = 0; i < 200 && (step = client.handshake_status()) == 0; ++i)
+                std::this_thread::sleep_for(1ms);
+            const int err = qb::io::socket::get_last_errno();
+            EXPECT_EQ(step, -1);
+            EXPECT_EQ(err, qb::io::ssl::failure_marker) << "the thread's error " << err << ": " << std::strerror(err);
+            EXPECT_EQ(&client.tls_failure().category(), &qb::io::ssl::openssl_category()) << client.tls_failure_message();
+            EXPECT_EQ(openssl_reason(client.tls_failure()), SSL_R_CERTIFICATE_VERIFY_FAILED) << client.tls_failure_message();
+            ERR_clear_error();
+        }
+}
+
+// A record-layer fault after the handshake -- a record the peer writes outside TLS -- is told the SSL library's reason
+// for it, never the "record layer failure" OpenSSL 3.2 and later raise after every one of them (Huly QB-1284; measured
+// on 3.5.10 and 4.1.1, and on 3.0.2, 3.5.7 and 3.6.3 by the other machine): a record no key of the session wrote,
+// "decryption failed or bad record mac"; one longer than TLS allows, "encrypted length too long" -- over TLS 1.2 on
+// OpenSSL 3.0 and 3.1, "packet length too long", the reason those versions raise --; one of another protocol version,
+// "wrong version number". A provider's entry queued before the reason on some lines (4.1.1, 3.5 over TLS 1.2) is never
+// what is told.
+TEST_F(TlsCloseNotify, ARecordLayerFaultIsToldItsReasonNeverOpenSslsWrapper) {
+    std::vector<unsigned char> undecryptable(5 + 32, 0x55);
+    undecryptable[0] = 0x17, undecryptable[1] = 0x03, undecryptable[2] = 0x03, undecryptable[3] = 0x00, undecryptable[4] = 0x20;
+    std::vector<unsigned char> too_long(5 + 8, 0x55);
+    too_long[0] = 0x17, too_long[1] = 0x03, too_long[2] = 0x03, too_long[3] = 0xFF, too_long[4] = 0xFF;
+    std::vector<unsigned char> other_version(5 + 32, 0x55);
+    other_version[0] = 0x17, other_version[1] = 0x09, other_version[2] = 0x09, other_version[3] = 0x00, other_version[4] = 0x20;
+    for (const int version : {0, TLS1_2_VERSION}) {
+        const int too_long_reason =
+            version == TLS1_2_VERSION && OPENSSL_VERSION_NUMBER < 0x30200000L ? SSL_R_PACKET_LENGTH_TOO_LONG : SSL_R_ENCRYPTED_LENGTH_TOO_LONG;
+        const struct {
+            const char                       *what;
+            std::vector<unsigned char> const &octets;
+            int                               reason;
+        } faults[] = {
+            {"a record no key of the session wrote", undecryptable, SSL_R_DECRYPTION_FAILED_OR_BAD_RECORD_MAC},
+            {"a record longer than TLS allows", too_long, too_long_reason},
+            {"a record of another protocol version", other_version, SSL_R_WRONG_VERSION_NUMBER}
+        };
+        for (auto const &fault : faults) {
+            SCOPED_TRACE(std::string(version ? "TLS 1.2, " : "TLS 1.3, ") + fault.what);
+            RawContext               context{RawContext::role::server, version};
+            RawPeer                  peer{context, RawContext::role::server};
+            qb::io::tcp::ssl::socket client;
+            ASSERT_NO_FATAL_FAILURE(connect_to(peer, client));
+            ASSERT_EQ(qb::io::socket::send(peer.tcp.native_handle(), reinterpret_cast<const char *>(fault.octets.data()),
+                                           static_cast<int>(fault.octets.size())),
+                      static_cast<int>(fault.octets.size()));
+            ASSERT_TRUE(wait_for_input(client.native_handle()));
+            char buffer[256];
+            int  n = 0;
+            for (int i = 0; i < 200 && (n = client.read(buffer, sizeof(buffer))) == 0; ++i)
+                std::this_thread::sleep_for(1ms);
+            const int err = qb::io::socket::get_last_errno();
+            std::cout << "[  RECORD  ] " << (version ? "TLS 1.2, " : "TLS 1.3, ") << fault.what << ": told "
+                      << openssl_reason(client.tls_failure()) << " \"" << client.tls_failure_message() << "\"\n";
+            EXPECT_EQ(n, -1);
+            EXPECT_EQ(err, qb::io::ssl::failure_marker);
+            EXPECT_EQ(&client.tls_failure().category(), &qb::io::ssl::openssl_category()) << client.tls_failure_message();
+            EXPECT_EQ(openssl_reason(client.tls_failure()), fault.reason) << client.tls_failure_message();
+            ERR_clear_error();
+        }
+    }
 }
 
 // How a stream the raw server ends is told to qb's client, each end at the READ that meets it -- where the answer is
@@ -4000,8 +4150,9 @@ TEST_F(TlsCloseNotify, APeersFatalAlertIsToldTheAlertNeverACleanEnd) {
 }
 
 // A record the client cannot decrypt -- octets the peer wrote outside TLS, then its FIN -- is told OpenSSL's error, never
-// a clean end (review X-SEAMS-J): its first, the cause -- OpenSSL 4.1 queues its provider's "bad decrypt" before the
-// record layer's "decryption failed or bad record mac" (measured) --, whichever a version queues first.
+// a clean end (review X-SEAMS-J): the SSL library's reason, "decryption failed or bad record mac" -- not the provider's
+// entry some lines queue before it (OpenSSL 4.1.1: "bad decrypt"; 3.5: "cipher operation failed" over TLS 1.2, none
+// over TLS 1.3), nor the "record layer failure" 3.2 and later raise after it (Huly QB-1284).
 TEST_F(TlsCloseNotify, ARecordTheClientCannotDecryptIsToldOpenSslsError) {
     for (const int version : {0, TLS1_2_VERSION}) {
         SCOPED_TRACE(version ? "TLS 1.2" : "TLS 1.3");
@@ -4017,6 +4168,7 @@ TEST_F(TlsCloseNotify, ARecordTheClientCannotDecryptIsToldOpenSslsError) {
         std::cout << "[  OPENSSL ] " << name(PeerEnd::refused_record) << ": " << told(client) << '\n';
         EXPECT_EQ(client.reason, 0) << told(client);
         EXPECT_EQ(&client.code.category(), &qb::io::ssl::openssl_category()) << told(client);
+        EXPECT_EQ(openssl_reason(client.code), SSL_R_DECRYPTION_FAILED_OR_BAD_RECORD_MAC) << told(client);
         EXPECT_NE(client.code, qb::io::ssl::error::stream_truncated) << told(client);
         EXPECT_FALSE(client.message.empty()) << told(client);
         EXPECT_NE(client.message.rfind("qb.ssl error", 0), 0u) << "a code OpenSSL has no reason for: " << told(client);
