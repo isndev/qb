@@ -401,7 +401,7 @@ auto s = co_await qb::io::async::tcp::connect<qb::io::transport::stcp>(std::move
   readability: the peer, waiting for that message, sent nothing more and the connection stalled until a timeout (an
   `ENOBUFS` there ended it); a write waiting for the peer kept writability watched and the loop dispatched it on every
   pass. A TLS 1.3 KeyUpdate the peer requests is answered by the next `write()`, never by a read.
-  _(ssl/socket.h:732-735, :746-749, :762-765; ssl/socket.cpp:1333-1344, :1369-1373, :850-861, :962-969; io.h:4224-4225, :2810-2817, :3049-3073, :3406-3407, :4270-4273, :2877-2881, :3268-3269, :3285-3291)_
+  _(ssl/socket.h:732-735, :746-749, :762-765; ssl/socket.cpp:1338-1349, :1374-1378, :850-861, :962-969; io.h:4224-4225, :2810-2817, :3049-3073, :3406-3407, :4270-4273, :2877-2881, :3268-3269, :3285-3291)_
 
 ### What a parked coroutine waits on — `dump()` (3.3)
 
@@ -1095,7 +1095,7 @@ Introspection: `has_active_coroutines()`, `active_coroutine_count()`, `has_coro_
   the refused connection: its error is returned). A TLS socket detaches its `SSL` object from the
   descriptor it gives away: a `write()` on the transport afterwards fails. To let a peer that is STILL SENDING read
   your last bytes, a session calls `close_after_deliver()` (time-bounded only); `disconnect()` is the abort.
-  _(lingering_close.h:59, :68; lingering_close.cpp:46, :58; socket.cpp:1256-1263)_
+  _(lingering_close.h:59, :68; lingering_close.cpp:46, :58; socket.cpp:1261-1268)_
 - **A TLS failure is told in `event::disconnected`, never a clean end** (3.4, Huly QB-1284), with the error of the call
   that failed -- never a teardown call's: a handshake that failed (a certificate refused, an alert), a fatal alert the
   peer sent, a record refused, an `SSL_ERROR_SYSCALL` with no system error set -- `error_code` OpenSSL's first queued
@@ -1152,7 +1152,7 @@ Introspection: `has_active_coroutines()`, `active_coroutine_count()`, `has_coro_
   after `buffer_overflow` (a write) it reads once first, after `message_too_large` the rest of the oversized message
   is unread and the close resets whatever it does; and it is not destroyed while connected -- `disconnect()`, then a
   loop pass, which hands the descriptor to the loop, before the object dies.
-  _(teardown.h:206-209, :351-356, :259-263, :227-232; io.h:2744, :4390; ssl/socket.cpp:1170-1204, :1207-1211)_
+  _(teardown.h:206-209, :351-356, :259-263, :227-232; io.h:2744, :4390; ssl/socket.cpp:1175-1209, :1212-1216)_
 - **A server's session that ends its own connection (`disconnect()`, a framing error) is released at once and closed
   after its peer too** (Huly QB-1270): disposed at the next dispatch, its watcher stopped (a disposed session somebody still holds — `server.session(id)`
   — is no longer dispatched on every pass), and, when everything it had queued was written, its descriptor given to

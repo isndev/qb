@@ -961,8 +961,13 @@ socket::finish_client_connect_(int ret, int err, const std::string &hostname) no
         return SocketStatus::Error;      // the marker, the record, the socket shut down as a failed handshake leaves it
     if (!qb::io::ssl::attach_socket(ssl_handle(), native_handle()))
         return not_attached_(); // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-    if (ret != 0 && socket_no_error(err))
+    if (ret != 0 && socket_no_error(err)) {
+        // The connect is under way: its own error, set again -- the setup above can leave another in the thread's (a
+        // host with no default certificate file: ENOENT from SSL_CTX_set_default_verify_paths()), and the caller reads
+        // this -1 by that error, as n_connect() says (Huly QB-1284).
+        qb::io::socket::set_last_errno(err);
         return ret;
+    }
     const int handshake = handCheck();
     if (handshake == 0 && _handshake_retry) {
         // A socket error handCheck() kept for a step made again (Huly QB-1270): a blocking connect makes none, its -1 is

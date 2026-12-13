@@ -49,16 +49,21 @@
  */
 
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <fstream>
 #include <string>
 #include <thread>
+#include <vector>
 
 #include <openssl/ssl.h>
 
 #include <gtest/gtest.h>
 
+#include <qb/io/tcp/listener.h>
 #include <qb/io/tcp/ssl/listener.h>
 #include <qb/io/tcp/ssl/socket.h>
 
@@ -285,4 +290,70 @@ TEST(TlsPeerVerification, AGeneratedLeafNamesItsHostInItsSubjectAltName) {
     const int other = name_check_error(leaf.x509(), authority.x509(), "wrong.example.com", name_kind::host);
     EXPECT_EQ(other, X509_V_ERR_HOSTNAME_MISMATCH) << "wrong.example.com: " << name_check_text(other);
     EXPECT_EQ(X509_get_ext_by_NID(authority.x509(), NID_subject_alt_name, -1), -1) << "an authority names no host";
+}
+
+// A connect under way -- the -1 of a non-blocking socket's connect(), to complete later -- is told the connect's own
+// error, the would-block the plain connect answers, whatever the TLS setup it runs after left in the thread's error: a
+// host with no default certificate file (SSL_CERT_FILE naming none) made SSL_CTX_set_default_verify_paths() leave ENOENT,
+// and the caller read a failure (Huly QB-1284; 3.3.0 the same). Both forms that can be under way -- an endpoint, a list
+// of endpoints --, with the host's store, without a default certificate file, and with verification off; the thread's
+// error set before the call to nothing and to an unrelated error. A timed form waits for its connect: never under way.
+TEST(TlsPeerVerification, AConnectUnderWayIsToldItsConnectsOwnErrorWhateverTheStoreLeft) {
+    qb::io::tcp::listener server;
+    ASSERT_EQ(server.listen(qb::io::endpoint().as_in("127.0.0.1", 0)), 0);
+    const auto        port   = server.local_endpoint().port();
+    const std::string absent = "./qb-no-such-certificate-store-" + std::to_string(port) + ".pem"; // named, never created
+    const char *const kept   = std::getenv("SSL_CERT_FILE");
+    const std::string keep   = kept ? kept : "";
+    struct restore {
+        bool        had;
+        std::string value;
+        ~restore() {
+            if (had)
+                ::setenv("SSL_CERT_FILE", value.c_str(), 1);
+            else
+                ::unsetenv("SSL_CERT_FILE");
+        }
+    } const put_back{kept != nullptr, keep};
+    const struct {
+        const char *what;
+        bool        no_store;
+        bool        verify;
+    } rows[] = {
+        {"the host's default store", false, true}, {"no default certificate file", true, true}, {"verification off: no store read", true, false}
+    };
+    for (auto const &row : rows)
+        for (const bool list : {false, true})
+            for (const int before : {0, ECONNRESET}) {
+                SCOPED_TRACE(std::string(row.what) + (list ? ", a list of endpoints" : ", an endpoint") + ", the thread's error "
+                             + std::to_string(before) + " before");
+                if (row.no_store)
+                    ::setenv("SSL_CERT_FILE", absent.c_str(), 1);
+                else if (kept)
+                    ::setenv("SSL_CERT_FILE", keep.c_str(), 1);
+                else
+                    ::unsetenv("SSL_CERT_FILE");
+                qb::io::tcp::socket twin; // the plain connect, to read what it answers here
+                ASSERT_EQ(twin.init(AF_INET), 0);
+                ASSERT_EQ(twin.set_nonblocking(true), 0);
+                qb::io::socket::set_last_errno(before);
+                const int                plain     = twin.connect(qb::io::endpoint().as_in("127.0.0.1", port));
+                const int                plain_err = qb::io::socket::get_last_errno();
+                qb::io::tcp::ssl::socket client;
+                if (!row.verify)
+                    client.set_insecure();
+                ASSERT_EQ(static_cast<qb::io::tcp::socket &>(client).init(AF_INET), 0);
+                ASSERT_EQ(client.set_nonblocking(true), 0);
+                qb::io::socket::set_last_errno(before);
+                const auto ep  = qb::io::endpoint().as_in("127.0.0.1", port);
+                const int  r   = list ? client.connect(std::vector<qb::io::endpoint>{ep}, "localhost") : client.connect(ep, "localhost");
+                const int  err = qb::io::socket::get_last_errno();
+                std::printf("[ UNDERWAY ] %s%s, %d before: plain %d (error %d), TLS %d (error %d: %s)\n", row.what, list ? ", a list" : "",
+                            before, plain, plain_err, r, err, std::strerror(err));
+                ASSERT_TRUE(plain == -1 && qb::io::socket_no_error(plain_err))
+                    << "the plain connect is not under way on this host (" << plain << ", error " << plain_err << "): the case proves nothing";
+                EXPECT_EQ(r, -1);
+                EXPECT_TRUE(qb::io::socket_no_error(err)) << "a connect under way was told " << err << " (" << std::strerror(err) << ")";
+                EXPECT_EQ(err, plain_err);
+            }
 }

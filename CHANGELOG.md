@@ -1530,23 +1530,25 @@ policy.
   list cannot be built, EBADF for a session whose descriptor is gone -- on Windows WSAENOBUFS and WSAENOTSOCK, the values
   that say the same in a socket's error there (`qb::io::socket_error_no_memory`, `socket_error_not_a_socket`, one pair
   for every site; 12 and 9 read there as two unrelated Win32 errors), and a handle past what a socket BIO holds keeps
-  WSAEINVAL. A STARTTLS negotiator makes its own calls: the connector clears the thread's error before each
-  `advance()`, and a `fail` is told what the negotiator's own failing call left, else -- a refusal by decision --
-  ECONNABORTED (the concept's contract says so). A family refused is EAFNOSUPPORT, as `connect(uri)` tells it. The
-  connector clears the thread's error before each connect step: the step's own -1 decides, a would-block it reads is
-  the step's (its connect under way), and a step that set none -- no call of qb's, a socket type of one's own -- is told
-  ECONNABORTED; a failed connect is never handed an empty code. On Windows a timed connect whose deadline elapsed tells
-  ETIMEDOUT -- `set_nonblocking()` cleared the last error there, and it told 0. A TLS setup refused before any handshake
-  ends a connect over a list of addresses, as a handshake's failure does: the connector went on to the next address,
-  whose own connect cleared the record, and told that address's refusal (EADDRNOTAVAIL for 127.0.0.1:0, ENOENT for an
-  AF_UNIX path nobody listens on) for the setup's. A handshake step and a read made again after a failure read no
-  error they did not write: the system error is cleared before `SSL_do_handshake()` and `SSL_read()`, as it was before
-  `SSL_write()`, and a read OpenSSL 4 refuses with nothing queued tells the failure the socket recorded first -- they
-  told whatever the thread held (a handshake step on OpenSSL 3, a read on OpenSSL 4). Every site that reads the
-  thread's error
-  now reads it right after a call that documents its error. Witnessed in `qb-io-test-system-tls-close-notify`, red
-  before on OpenSSL 4.1.0 and 3.5.9: `ATlsSetupTheContextRefusesIsToldItsOwnError`,
-  `ATlsSetupASettingRefusesIsRecordedWithItsReason`, `EveryFailureOfTheTlsSocketWithNoFailingCallTellsAValueOfItsOwn`,
+  WSAEINVAL; a connect under way -- the -1 of a non-blocking socket's blocking `connect()` forms, an endpoint or a
+  list -- tells the connect's own would-block, whatever the TLS setup it runs after left (a host with no default
+  certificate file left ENOENT, and the caller read a failure, as in 3.3.0). A STARTTLS negotiator makes its own
+  calls: the connector clears the thread's error before each `advance()`, and a `fail` is told what the negotiator's
+  own failing call left, else -- a refusal by decision -- ECONNABORTED (the concept's contract says so). A family
+  refused is EAFNOSUPPORT, as `connect(uri)` tells it. The connector clears the thread's error before each connect
+  step: the step's own -1 decides, a would-block it reads is the step's (its connect under way), and a step that set
+  none -- no call of qb's, a socket type of one's own -- is told ECONNABORTED; a failed connect is never handed an
+  empty code. On Windows a timed connect whose deadline elapsed tells ETIMEDOUT -- `set_nonblocking()` cleared the
+  last error there, and it told 0. A TLS setup refused before any handshake ends a connect over a list of addresses,
+  as a handshake's failure does: the connector went on to the next address, whose own connect cleared the record, and
+  told that address's refusal (EADDRNOTAVAIL for 127.0.0.1:0, ENOENT for an AF_UNIX path nobody listens on) for the
+  setup's. A handshake step and a read made again after a failure read no error they did not write: the system error
+  is cleared before `SSL_do_handshake()` and `SSL_read()`, as it was before `SSL_write()`, and a read OpenSSL 4
+  refuses with nothing queued tells the failure the socket recorded first -- they told whatever the thread held (a
+  handshake step on OpenSSL 3, a read on OpenSSL 4). Every site that reads the thread's error now reads it right after
+  a call that documents its error. Witnessed in `qb-io-test-system-tls-close-notify`, red before on OpenSSL 4.1.0 and
+  3.5.9: `ATlsSetupTheContextRefusesIsToldItsOwnError`, `ATlsSetupASettingRefusesIsRecordedWithItsReason`,
+  `EveryFailureOfTheTlsSocketWithNoFailingCallTellsAValueOfItsOwn`,
   `ASessionWhoseDescriptorIsGoneIsToldTheSocketsNotASocketValue`,
   `AStarttlsNegotiationThatFailsIsToldItsOwnCallsErrorElseARefusal`; and in `qb-io-test-system-connect-fallback`, each
   with the thread's error 0, EAGAIN, ECONNRESET and ETIMEDOUT before, on kqueue, poll and select, red before:
