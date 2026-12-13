@@ -23,14 +23,16 @@ two entries run at once would write one file over the other.
 
 WHAT IT HOLDS
 -------------
-`--list <file>`: one name a line -- `Suite.Case` for a gtest case (parameterised names as gtest writes them),
-`ctest:<entry>` for an entry ctest skipped --, `#` lines and blank lines ignored (a `#` reason above each group). A
-skip not listed fails the row; so does a listed name that ran, or that the row never registered. A row whose list
-does not exist is MEASURED: the script prints the list it would hold, in that file's format, and fails nothing -- the
-lists are measured from a run, never typed.
+`--list <file>`: one header line (`# <row>: ...`), then one name a line -- `Suite.Case` for a gtest case
+(parameterised names as gtest writes them), `ctest:<entry>` for an entry ctest skipped. Names only: a reason or a
+`file:line` an edit of the case can make false is printed by the run (`[skip]`), never committed -- a list holding
+another `#` line, or a blank one, is refused. A skip not listed fails the row; so does a listed name that ran, or
+that the row never registered. A row whose list does not exist is MEASURED: the script prints the list it would hold,
+in that file's format, and fails nothing -- the lists are measured from a run, never typed.
 
 `--self-test` is the step's negative control: a planted skip not listed must fail the comparison, a listed case that
-ran must fail it, a list that matches must pass it, and a reading must be found and a gtest marker must not.
+ran must fail it, a list that matches must pass it, a list holding a reason line must be refused and a names-only one
+read, and a reading must be found and a gtest marker must not.
 """
 
 import argparse
@@ -124,13 +126,18 @@ def readings(output):
 
 
 def read_list(path):
-    names = set()
+    """The names a list holds, and its problems: anything but its header line and names -- a reason, a blank line."""
+    names, problems = set(), []
     with open(path, encoding="utf-8") as handle:
-        for line in handle:
-            line = line.strip()
-            if line and not line.startswith("#"):
+        for number, line in enumerate(handle, 1):
+            line = line.rstrip("\n")
+            if number == 1 and line.startswith("# "):
+                continue  # the header
+            if not line or line.startswith("#") or line != line.strip():
+                problems.append(f"{os.path.basename(path)}:{number}: a list holds names only, one a line: {line!r}")
+            else:
                 names.add(line)
-    return names
+    return names, problems
 
 
 def compare(skipped, seen, listed):
@@ -162,12 +169,12 @@ def run(args):
 
     if not os.path.exists(args.list):
         print(f"::warning::{args.row}: no list at {args.list} -- MEASURED, nothing held. The list this row would hold:")
-        print(f"# {args.row}: measured from a run")
+        print(f"# {args.row}: the cases this row skips, measured from a run (each reason: the run's [skip] lines)")
         for name in sorted(skipped):
-            print(f"# {skipped[name]}".rstrip())
             print(name)
         return 1 if problems else 0
-    held = compare(skipped, seen, read_list(args.list))
+    listed, malformed = read_list(args.list)
+    held = malformed + compare(skipped, seen, listed)
     for problem in held:
         print(f"::error::{args.row}: {problem}")
     return 1 if problems or held else 0
@@ -205,6 +212,16 @@ def self_test():
         failures.append("a listed case never registered passed")
     if compare(skipped, seen, {"Planted.Skips"}) != []:
         failures.append("a list that matches was refused")
+    with tempfile.TemporaryDirectory() as work:
+        reasoned, plain = os.path.join(work, "reasoned.txt"), os.path.join(work, "plain.txt")
+        with open(reasoned, "w", encoding="utf-8") as handle:
+            handle.write("# row: measured\n# a premise (f.cpp:12)\nPlanted.Skips\n")
+        with open(plain, "w", encoding="utf-8") as handle:
+            handle.write("# row: measured\nPlanted.Skips\n")
+        if not read_list(reasoned)[1]:
+            failures.append("a list holding a reason line was read")
+        if read_list(plain) != ({"Planted.Skips"}, []):
+            failures.append(f"a names-only list was not read: {read_list(plain)}")
     if readings(output) != ["[  WRITE   ] a reading"]:
         failures.append(f"the readings are not the case's own lines: {readings(output)}")
     for failure in failures:
