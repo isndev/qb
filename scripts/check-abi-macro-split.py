@@ -12,12 +12,12 @@ cores. It happened twice: `qb::unordered_map` picked another container under NDE
 
 WHAT IT IS FOR, AND WHAT BOUNDS IT
 ----------------------------------
-It is a tripwire: it puts every build-mode conditional of a scanned header in front of a reviewer, and it is not a
-proof. A text cannot tell a function's body from a class's -- `struct S<int{1}> : std::true_type {`, a class key a
-macro supplies, a call that may be a macro's -- and every reading of C++ that tried let a member through somewhere. So
-this script reads no declaration: it reads lines, the comments and literals in them, and the directives; where its
-reading and a compiler's can part, it refuses the file whole instead of reading further. A reason it accepts is a
-human's sentence pinned to the lines it was written for; the digest says when those lines change, not whether the
+It is a tripwire: it puts every build-mode conditional of a scanned header in front of whoever reads the change, and it
+is not a proof. A text cannot tell a function's body from a class's -- `struct S<int{1}> : std::true_type {`, a class
+key a macro supplies, a call that may be a macro's -- and every reading of C++ that tried let a member through
+somewhere. So this script reads no declaration: it reads lines, the comments and literals in them, and the directives;
+where its reading and a compiler's can part, it refuses the file whole instead of reading further. A reason it accepts
+is a human's sentence pinned to the lines it was written for; the digest says when those lines change, not whether the
 sentence is true. What bounds a wrong reason, and the limits below, is the compiled layout check, for the records it
 lays out, the macros it varies, on the host that runs it.
 
@@ -114,7 +114,7 @@ of blanks is one space, and none stands at either end. So a changed line, a line
 a header moved or renamed and a changed definition of any name the unit holds change the digest; a comment, a blank
 line and a re-spacing inside a line do not. Every run lists each annotated unit, its digest and its reason, and its
 totals; `--units-to FILE` writes one line a pinned unit (the root, the header's path under it, the digest, the governed
-lines, the reason) for a list a reviewer reads in the change that alters it.
+lines, the reason) for a list read in the change that alters it.
 
 A file that cannot carry the comment -- src/qb/ev/ev.h, libev's C header, held byte-identical with another repository
 -- has its units pinned in this script's own table, PINNED_IN_SCRIPT (its path under the root scanned, the digest, the
