@@ -37,7 +37,9 @@ struct connected {
 /// transport error code (`reason` `transport_error`, or `handshake_failed` for CRYPTO_ERROR + an alert); `peer_application`,
 /// the peer's application close (`application_close`); `local_transport`, this side's transport CONNECTION_CLOSE -- the code
 /// it wrote (`transport_error`, `handshake_failed` for its alert, `buffer_overflow` / `protocol_error` for a local limit);
-/// `local_application`, this side's `close_connection()` / `close()` (`application_close`, the code it wrote); `system`, this
+/// `local_application`, this side's `close_connection()` / `close()` (`application_close`, the code it wrote; on a
+/// server's connection 0 -- its listener, which writes no frame of its own -- the code `close()` gave, whether or not a
+/// peer was there to be sent it, each peer's close telling what its own frame carried); `system`, this
 /// side's socket failed -- errno, Winsock's on Windows (`transport_error`: a failed read or write, the loop's kill); `none`,
 /// no space told -- `error_code` 0, no code exchanged (an idle timeout, a close no frame carried), or a number only its
 /// teller can read (a backend that tells no space, a class's own `fail_transport()`).

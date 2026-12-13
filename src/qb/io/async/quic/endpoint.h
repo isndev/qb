@@ -1271,9 +1271,14 @@ public:
 
     /// Opens a stream on the connection (id zero: a client's, or a server's sole connected peer). The stream limit is
     /// cumulative, raised by MAX_STREAMS (RFC 9000 section 4.6): read `bidirectional_streams_left()` first, wait for
-    /// `event::stream_limit_raised` at 0; past it the open throws ("... failed with -206"). A client's id is 0 or its connection's own; a
-    /// server's peer told `connected` and not yet told its close -- closing, draining, its close listed -- takes it, inert (the readers 0 / 0,
-    /// a reset or a stop tells no `stream_closed`); any other id -- a close told or being told, never told `connected` --: unknown connection.
+    /// `event::stream_limit_raised` at 0; past it the open throws ("... failed with -206"). A client's id is 0 or its
+    /// connection's own; a server's peer told `connected` and not yet told its close -- closing, draining, its close
+    /// listed -- takes it, inert (the readers 0 / 0, a reset or a stop tells no `stream_closed`); any other id -- a close
+    /// told or being told, never told `connected` --: unknown connection. What is sent on an inert stream is never
+    /// written: dropped at once on a connection this side is closing; queued on one its peer closed (draining), up to the
+    /// pending bounds (`settings::max_pending_stream_bytes`, `max_pending_stream_frames`), and freed with the connection
+    /// -- a server's, at the drain after its close -- or, a client's, with its backend: at the next start or the
+    /// endpoint's destruction (Huly QB-1284).
     stream
     open_bidirectional_stream() {
         return open_bidirectional_stream(0);

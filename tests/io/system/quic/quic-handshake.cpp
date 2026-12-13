@@ -722,7 +722,7 @@ TEST(QuicHandshakeNativeBackend, APeerThatClosesInItsHandshakesBatchTakesAnOpenI
 /**
  * @test Stream data for a connection whose peer's close was read -- draining, its close not drained yet -- is taken and
  *       inert: queued up to the bound (`max_pending_stream_frames`), written nowhere, never past the bound, and freed
- *       with the connection when the listener lets it go (Huly QB-1284, the pilot's ruling: inert and bounded).
+ *       with the connection when the listener lets it go (Huly QB-1284: inert and bounded).
  */
 TEST(QuicHandshakeNativeBackend, StreamDataForADrainingConnectionIsQueuedUpToItsBoundWrittenNowhereAndFreedWithIt) {
     namespace t = quic_handshake_unknown_connection_test;
@@ -916,6 +916,81 @@ TEST(QuicHandshakeNativeBackend, AReceivedCloseIsToldWithTheSpaceOfItsCode) {
         EXPECT_EQ(server_closed->error_code, 42u);
         EXPECT_EQ(server_closed->code_space, qb::io::quic::close_code_space::peer_application);
         EXPECT_EQ(client_closed->code_space, qb::io::quic::close_code_space::local_application);
+    }
+}
+
+/**
+ * @test A server's connection 0 tells the code its `close()` gave, with or without a peer; each peer's close tells what
+ *       its own frame carried
+ * @brief Huly QB-1284: connection 0 of a server is its listener, which writes no frame of its own -- the rule "the code
+ *        a frame carried, 0 in no space when none left" does not speak of it. It tells the code `close()` was given and
+ *        `local_application`, as 3.3.0 told the code: a program matching its own shutdown code on that event keeps
+ *        working with no peer connected. A server with no peer, then one with a peer: the peer's close tells the code its
+ *        CONNECTION_CLOSE carried, the code the client reads.
+ */
+TEST(QuicHandshakeNativeBackend, AServersConnectionZeroTellsTheCodeItsCloseGaveWithOrWithoutAPeer) {
+    ASSERT_TRUE(require_ssl_files());
+    const qb::io::endpoint   server_address{"127.0.0.1", 4433};
+    const qb::io::endpoint   client_address{"127.0.0.1", 54321};
+    qb::io::quic::tls_config server_tls;
+    server_tls.certificate_file = ssl_resource_path("cert.pem");
+    server_tls.private_key_file = ssl_resource_path("key.pem");
+    qb::io::quic::tls_config client_tls;
+    client_tls.server_name = "localhost";
+    client_tls.verify_peer = false;
+    const auto closes_of   = [](qb::io::quic::backend &side) {
+        std::vector<qb::io::quic::backend_event> closes;
+        for (auto &event : side.drain_events())
+            if (event.type == qb::io::quic::backend_event::kind::connection_closed)
+                closes.push_back(std::move(event));
+        return closes;
+    };
+    {
+        SCOPED_TRACE("a server with no peer");
+        auto server = qb::io::quic::make_native_backend();
+        server->start_server(server_address, {"h3"}, server_tls);
+        static_cast<void>(server->drain_events());
+        server->close(9, "the server leaves");
+        const auto closes = closes_of(*server);
+        ASSERT_EQ(closes.size(), 1u) << "the listener's close was not told once";
+        EXPECT_EQ(closes[0].connection_id, 0u);
+        EXPECT_EQ(closes[0].error_code, 9u) << "connection 0 did not tell the code close() gave";
+        EXPECT_EQ(closes[0].code_space, qb::io::quic::close_code_space::local_application);
+    }
+    {
+        SCOPED_TRACE("a server with one peer");
+        auto server = qb::io::quic::make_native_backend();
+        auto client = qb::io::quic::make_native_backend();
+        server->start_server(server_address, {"h3"}, server_tls);
+        client->start_client(client_address, server_address, {"h3"}, client_tls);
+        bool          client_connected     = false;
+        std::uint64_t server_connection_id = 0;
+        drive_two_backend_handshake(*client, *server, client_connected, server_connection_id);
+        ASSERT_TRUE(client_connected && server_connection_id != 0) << "the two backends did not handshake";
+        static_cast<void>(server->drain_events());
+        static_cast<void>(client->drain_events());
+        server->close(9, "the server leaves");
+        const auto closes = closes_of(*server);
+        qb::io::test::deliver_quic_packets(*server, *client);
+        const auto  read = closes_of(*client);
+        std::string spelled;
+        for (auto const &one : closes)
+            spelled += (spelled.empty() ? "" : ", ") + std::to_string(one.connection_id) + ":" + std::to_string(one.error_code) + ":"
+                       + std::to_string(static_cast<int>(one.code_space));
+        std::cout << "[  SPACE   ] a server's close with one peer, as id:code:space: " << spelled << "; the client read "
+                  << (read.empty() ? std::string("nothing") : std::to_string(read[0].error_code)) << '\n';
+        bool zero = false, peer = false;
+        for (auto const &one : closes) {
+            EXPECT_EQ(one.error_code, 9u) << "connection " << one.connection_id;
+            EXPECT_EQ(one.code_space, qb::io::quic::close_code_space::local_application) << "connection " << one.connection_id;
+            zero = zero || one.connection_id == 0;
+            peer = peer || one.connection_id == server_connection_id;
+        }
+        EXPECT_TRUE(zero) << "connection 0's close was not told";
+        EXPECT_TRUE(peer) << "the peer's close was not told";
+        ASSERT_EQ(read.size(), 1u) << "the client read no close";
+        EXPECT_EQ(read[0].error_code, 9u) << "the peer's close told a code its frame did not carry";
+        EXPECT_EQ(read[0].code_space, qb::io::quic::close_code_space::peer_application);
     }
 }
 
@@ -3708,7 +3783,7 @@ TEST(QuicHandshakeCloseCode, ASharedAlpnNegotiatesAndTheConnectedEventsCarryIt) 
         << "a close was received on a negotiated connection";
 }
 
-// A peer's CONNECTION_CLOSE is told as the peer sent it (Huly QB-1284, the pilot's decision 2, fourteenth pass): an
+// A peer's CONNECTION_CLOSE is told as the peer sent it (Huly QB-1284): an
 // application close `application_close`, a TLS alert `handshake_failed`, any other transport close `transport_error`,
 // each with the code the peer sent and its reason when it is text. Before, every received close was told code 0 and
 // "QUIC connection close received", and a transport close `application_close`.
@@ -3861,9 +3936,9 @@ TEST(QuicHandshakeCloseCode, APeersLongReasonIsToldUpToTheBoundAtACharacter) {
     EXPECT_EQ(closed->text, sent.substr(0, 1023)) << t::spelled(closed);
 }
 
-// The code a LOCAL close tells is the one its CONNECTION_CLOSE carries, the one the peer reads (the pilot's rule on
-// QB-1284: `error_code` is the QUIC code of the CONNECTION_CLOSE that ended the connection, the peer's or this side's,
-// 0 when none was exchanged; ngtcp2's own error is said in the phrase). Both ends of one close tell one number. Before,
+// The code a LOCAL close tells is the one its CONNECTION_CLOSE carries, the one the peer reads (Huly QB-1284:
+// `error_code` is the QUIC code of the CONNECTION_CLOSE that ended the connection, the peer's or this side's, 0 when
+// none was exchanged; ngtcp2's own error is said in the phrase). Both ends of one close tell one number. Before,
 // a local failure told 0 where the wire carried INTERNAL_ERROR (0x1) or the alert (0x178), and a library error its
 // negative number cast to 64 bits.
 namespace quic_handshake_close_code_test {

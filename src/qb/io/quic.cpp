@@ -2478,7 +2478,7 @@ queued_stream(backend &peer, std::uint64_t connection_id) {
 #ifdef QB_HAS_QUIC
 namespace {
 // The reason this side reports for the close its peer sent, as the peer sent it -- told with the code it sent, which a
-// read in DRAINING takes from the same record (Huly QB-1275; QB-1284, the pilot's decision 2 of the fourteenth pass):
+// read in DRAINING takes from the same record (Huly QB-1275, QB-1284):
 // an application close, `application_close`; a TLS alert -- CRYPTO_ERROR, RFC 9001 §4.8; a server sharing no ALPN sends
 // no_application_protocol --, `handshake_failed`; any other transport close, `transport_error`. ngtcp2 records a
 // received CONNECTION_CLOSE as one of the first two types; its other types are special cases of a transport error.
