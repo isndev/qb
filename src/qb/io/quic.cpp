@@ -2285,12 +2285,11 @@ public:
             const auto *child = server_connection(named);
             return child ? child->local_streams_left(named, direction) : std::optional<std::uint64_t>{0};
         }
-        // Not up: none, closing -- this side wrote its close --, draining -- the peer's close was read, and ngtcp2 still
-        // answers the credit it had --, or ended with no CONNECTION_CLOSE -- the idle timeout, or a close whose frame
-        // could not be written: only its close event queued (or kept, to be queued), ngtcp2 neither closing nor
-        // draining. 1 and more come from a live connection alone.
-        if (!_conn || _closing || _close_event_queued || _lost_close.pending || connection_id != _connection_id
-            || ngtcp2_conn_in_draining_period(_conn) != 0)
+        // Not up: none, closing -- this side wrote its close --, or its close queued (or kept, to be queued): draining
+        // -- the one read that meets the peer's close queues it, and ngtcp2 still answers the credit it had --, or ended
+        // with no CONNECTION_CLOSE -- the idle timeout, or a close whose frame could not be written: ngtcp2 neither
+        // closing nor draining. 1 and more come from a live connection alone.
+        if (!_conn || _closing || _close_event_queued || _lost_close.pending || connection_id != _connection_id)
             return 0;
 #if NGTCP2_VERSION_NUM >= 0x011700 // 1.23.0 adds the readers of a const connection and deprecates the others
         return direction == stream_direction::bidirectional ? ngtcp2_conn_get_streams_bidi_left2(_conn)
