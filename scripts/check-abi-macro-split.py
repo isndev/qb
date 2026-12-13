@@ -261,8 +261,8 @@ DIGEST_LENGTH = 12
 # from, the unit's digest, the reason). src/qb/ev/ev.h alone: libev's header, held byte-identical with another
 # repository, and a C header -- no qb comment belongs in it. A header the repository can edit never uses this table.
 # The pins answer ONE file: two files at the path, among the roots judged and the contexts read, are an error.
-EV_REASON = ("libev's fallback: -Os against -O2 changes EV_FEATURES' CODE and DATA bits alone, read through "
-             "EV_FEATURE_CODE and EV_FEATURE_DATA, build-mode macros by name; EV_FEATURES itself derives nothing")
+EV_REASON = ("libev's fallback: its value differs by mode, -Os against -O2, in EV_FEATURES' CODE and DATA bits alone; "
+             "headers read them only through EV_FEATURE_CODE and EV_FEATURE_DATA, build-mode macros by name")
 PINNED_IN_SCRIPT = (
     ("qb/ev/ev.h", "10ffa63c32ff", EV_REASON),
     ("qb/ev/ev.h", "c87ada198eb7", EV_REASON),

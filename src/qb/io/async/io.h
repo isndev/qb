@@ -754,7 +754,7 @@ class datagram_builder {
     explicit datagram_builder(Base &object) noexcept
         : _object(object)
         , _unwinding(std::uncaught_exceptions()) {
-#ifndef NDEBUG // abi-lint: allow 3ed7c1121d5e a call in datagram_builder's constructor body: nothing is declared
+#ifndef NDEBUG // abi-lint: allow 3ed7c1121d5e bookkeeping only debug checks read (a thread-local table, a mark): no layout, no definition
         keep_its_pass();
 #endif
         if (unlikely(output_access::seal_completes(derived())))
@@ -858,12 +858,12 @@ public:
     ~datagram_builder() {
         if (unlikely(std::uncaught_exceptions() > _unwinding)) {
             unwound();
-#ifndef NDEBUG // abi-lint: allow 47e8d5d30a47 a call in ~datagram_builder()'s body: nothing is declared
+#ifndef NDEBUG // abi-lint: allow 47e8d5d30a47 debug bookkeeping forgotten, read by debug checks alone: no layout, no value, no definition
             forget_its_pass();
 #endif
             return;
         }
-#ifndef NDEBUG // abi-lint: allow cc88a8bf5e59 two calls in ~datagram_builder()'s body: nothing is declared
+#ifndef NDEBUG // abi-lint: allow cc88a8bf5e59 an assert and debug bookkeeping forgotten: nothing returned, no layout, no definition
         ran_no_pass();
         forget_its_pass();
 #endif
@@ -879,7 +879,7 @@ public:
     template <typename T>
     datagram_builder &
     operator<<(T &&operand) {
-#ifndef NDEBUG // abi-lint: allow bad462868931 a call in datagram_builder::operator<<()'s body: nothing is declared
+#ifndef NDEBUG // abi-lint: allow bad462868931 an assert of this builder's pass: nothing returned or stored, no layout, no definition
         ran_no_pass();
 #endif
         if (likely(admits())) {

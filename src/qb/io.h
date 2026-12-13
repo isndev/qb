@@ -42,9 +42,9 @@
 #endif
 
 namespace qb {
-#ifdef NDEBUG // abi-lint: allow 7850dc38a5c0 qb::debug itself, a namespace constant of no record: each line naming debug is refused on its own
+#ifdef NDEBUG // abi-lint: allow 7850dc38a5c0 qb::debug itself: its value differs by mode by design, each use refused on its own
 constexpr static bool debug = false;
-#else // abi-lint: allow f31f65756bae qb::debug itself, a namespace constant of no record: each line naming debug is refused on its own
+#else // abi-lint: allow f31f65756bae qb::debug itself: its value differs by mode by design, each use refused on its own
 constexpr static bool debug = true;
 #endif
 
