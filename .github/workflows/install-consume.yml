@@ -10,6 +10,7 @@ on:
     branches: [ main, develop ]
   pull_request:
     branches: [ main, develop ]
+  workflow_dispatch: # on any branch: no workflow has its first run on a tree as that tree lands (Huly QB-1284)
 
 
 # Least privilege. Nothing in this workflow writes to the repository, so nothing

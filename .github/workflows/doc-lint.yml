@@ -122,6 +122,7 @@ on:
       # SIBLING examples submodule, so qb has no examples/ of its own for a filter to
       # match, and resolve_in_project() SKIPs them (cite-check.py:317). Adding it would
       # guard nothing. Those 112 are validated by no repo -- tracked separately.
+  workflow_dispatch: # on any branch: no workflow has its first run on a tree as that tree lands (Huly QB-1284)
 
 
 # Least privilege. Nothing in this workflow writes to the repository, so nothing
