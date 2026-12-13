@@ -532,6 +532,7 @@ endfunction()
 # stands in for a library nothing reads -- whoever set them, as _qb_find_openssl() says; libngtcp2's core library and
 # headers, only searched for, where its search produced them. Only files that exist: a missing input re-runs every
 # build.
+set(_QB_NGTCP2_FLOOR 1.16.0) # the oldest libngtcp2 src/qb/io/quic.cpp compiles with (_qb_decide_quic() below)
 macro(_qb_decide_quic)
     set(_qb_quic_conflict "")
     set(_qb_quic_inputs "")
@@ -643,6 +644,18 @@ macro(_qb_decide_quic)
                "${_qb_quic_pair}: two OpenSSL majors in one process crash at the first QUIC handshake - QUIC "
                "support disabled. Build ${_qb_quic_fix}, or set QB_WITH_QUIC=OFF")
         qb_feature_degraded("${_qb_quic_majors}")
+        set(QB_HAS_QUIC FALSE)
+        set(_QB_HAD_QUIC FALSE CACHE INTERNAL "")
+    elseif(Ngtcp2_FOUND AND NOT "${Ngtcp2_VERSION}" STREQUAL "" AND Ngtcp2_VERSION VERSION_LESS _QB_NGTCP2_FLOOR)
+        # Found but too old for quic.cpp: refused here, in words, not by a struct member missing deep in a build (Huly
+        # QB-1284). The floor is the newest `version-added` of every ngtcp2 name quic.cpp compiles outside its
+        # version-tested arms -- ngtcp2_conn_info's pkt_lost, 1.16.0 --; the install-consume row on Ubuntu 26.04's
+        # libngtcp2 1.16.0 holds it.
+        string(CONCAT _qb_quic_old
+               "libngtcp2 ${Ngtcp2_VERSION} (${NGTCP2_INCLUDE_DIR}) is older than ${_QB_NGTCP2_FLOOR}, the oldest qb's QUIC "
+               "compiles with - QUIC support disabled. Install libngtcp2 ${_QB_NGTCP2_FLOOR} or later, or set "
+               "QB_WITH_QUIC=OFF")
+        qb_feature_degraded("${_qb_quic_old}")
         set(QB_HAS_QUIC FALSE)
         set(_QB_HAD_QUIC FALSE CACHE INTERNAL "")
     elseif(Ngtcp2_FOUND)

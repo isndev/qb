@@ -372,7 +372,16 @@ find_path(NGTCP2_CRYPTO_OSSL_INCLUDE_DIR
     PATH_SUFFIXES include
 )
 
+# The version the headers carry (ngtcp2/version.h) -- what qb compiles against, and the only one a search without
+# pkg-config (vcpkg, Windows) has --; pkg-config's when they carry none (Huly QB-1284).
 set(Ngtcp2_VERSION "${PC_NGTCP2_VERSION}")
+if(NGTCP2_INCLUDE_DIR AND EXISTS "${NGTCP2_INCLUDE_DIR}/ngtcp2/version.h")
+    file(STRINGS "${NGTCP2_INCLUDE_DIR}/ngtcp2/version.h" _ngtcp2_version_line REGEX "^#define NGTCP2_VERSION \"[^\"]+\"")
+    if(_ngtcp2_version_line MATCHES "\"([^\"]+)\"")
+        set(Ngtcp2_VERSION "${CMAKE_MATCH_1}")
+    endif()
+    unset(_ngtcp2_version_line)
+endif()
 set(Ngtcp2_OPENSSL_MAJOR "")
 set(Ngtcp2_OPENSSL_LIBRARY "")
 set(Ngtcp2_OPENSSL_CRYPTO_MAJOR "")

@@ -79,7 +79,7 @@ qb resolves dependencies in three ways. Most builds need nothing installed beyon
 | zlib             | System first, fetched as a fallback when `QB_DEPS_FETCH_FALLBACK=ON` | `QB_WITH_COMPRESSION`         |
 | OpenSSL          | System only (`find_package`), 3.0 or later                           | `QB_WITH_SSL` (TLS, crypto)   |
 | Argon2           | System only, looked up only when OpenSSL is present                  | Password hashing              |
-| ngtcp2           | System only                                                          | `QB_WITH_QUIC` (requires SSL) |
+| ngtcp2           | System only, 1.16.0 or later                                         | `QB_WITH_QUIC` (requires SSL) |
 | gperftools       | System only                                                          | `QB_WITH_PROFILING`           |
 
 System packages, by platform. **nlohmann/json is the one that is not optional** — `qb::json` *is*
@@ -98,8 +98,10 @@ brew install nlohmann-json openssl argon2 zlib
 vcpkg install nlohmann-json:x64-windows openssl:x64-windows argon2:x64-windows zlib:x64-windows
 ```
 
-Install `libngtcp2` as well when you want QUIC/HTTP3 auto-detection to enable that transport. On
-Ubuntu CI this is `libngtcp2-dev` plus an OpenSSL crypto backend package when the image provides one;
+Install `libngtcp2` as well when you want QUIC/HTTP3 auto-detection to enable that transport: 1.16.0 or later, the
+version its headers carry -- an older one turns QUIC off at configure, saying so, and stops the configure under
+`QB_REQUIRE_FEATURES=ON`. On Ubuntu CI this is `libngtcp2-dev` plus an OpenSSL crypto backend package when the image
+provides one;
 on macOS use `brew install libngtcp2`. Homebrew links libngtcp2 to its newest OpenSSL (`openssl@4` since
 October 2026): build qb against that one, `-DOPENSSL_ROOT_DIR=$(brew --prefix openssl@4)`. qb puts the found
 OpenSSL's include directory ahead of its other dependencies' -- `/opt/homebrew/include`, which a Homebrew
