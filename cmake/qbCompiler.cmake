@@ -596,6 +596,7 @@ endif()
 # Helper Functions
 # -----------------------------------------------------------------------------
 function(qb_apply_compiler_flags target)
+    set_property(TARGET ${target} PROPERTY QB_COMPILER_FLAGS_APPLIED ON) # read by qb_require_tree_flags()
     # Apply base flags
     target_compile_options(${target} PRIVATE ${QB_CXX_FLAGS_BASE})
     
@@ -630,6 +631,7 @@ function(qb_apply_compiler_flags target)
 endfunction()
 
 function(qb_apply_linker_flags target)
+    set_property(TARGET ${target} PROPERTY QB_LINKER_FLAGS_APPLIED ON) # read by qb_require_tree_flags()
     # Sanitizer runtime must be on the link line of every instrumented target.
     if(QB_SANITIZE_LINK_OPTS)
         target_link_options(${target} PRIVATE ${QB_SANITIZE_LINK_OPTS})
@@ -928,3 +930,37 @@ endforeach()
 
 # Mark compiler configuration as loaded
 set(QB_COMPILER_LOADED TRUE CACHE INTERNAL "qb compiler configuration loaded")
+
+# Every target a test tree declares is built with the tree's flags, compile and link, as qb_add_test() builds its own
+# (Huly QB-1284): a raw add_library() / add_executable() escapes both helpers -- its sources compiled without the
+# sanitizers and warnings, its link without the sanitizer runtime, which a MODULE linking the instrumented qb-io needs
+# on macOS (a bundle resolves it at link; a Linux module leaves it to the executable). Called after a test tree is
+# added: a target of it, or of a directory under it, that compiles or links and went through
+# qb_apply_compiler_flags() and qb_apply_linker_flags() -- directly, or by _qb_apply_target_properties() -- passes;
+# any other stops the configure, named.
+function(qb_require_tree_flags dir)
+    set(_qb_dirs "${dir}")
+    set(_qb_missing "")
+    while(_qb_dirs)
+        list(POP_FRONT _qb_dirs _qb_dir)
+        get_property(_qb_subdirs DIRECTORY "${_qb_dir}" PROPERTY SUBDIRECTORIES)
+        list(APPEND _qb_dirs ${_qb_subdirs})
+        get_property(_qb_targets DIRECTORY "${_qb_dir}" PROPERTY BUILDSYSTEM_TARGETS)
+        foreach(_qb_target IN LISTS _qb_targets)
+            get_target_property(_qb_type ${_qb_target} TYPE)
+            if(NOT _qb_type MATCHES "^(EXECUTABLE|STATIC_LIBRARY|SHARED_LIBRARY|MODULE_LIBRARY|OBJECT_LIBRARY)$")
+                continue() # an INTERFACE or a utility target compiles and links nothing
+            endif()
+            get_target_property(_qb_compiled ${_qb_target} QB_COMPILER_FLAGS_APPLIED)
+            get_target_property(_qb_linked ${_qb_target} QB_LINKER_FLAGS_APPLIED)
+            if(NOT _qb_compiled OR NOT _qb_linked)
+                list(APPEND _qb_missing "${_qb_target}")
+            endif()
+        endforeach()
+    endwhile()
+    if(_qb_missing)
+        string(REPLACE ";" ", " _qb_missing "${_qb_missing}")
+        message(FATAL_ERROR "qb: built without the tree's flags (qb_apply_compiler_flags() and qb_apply_linker_flags(), "
+                            "or _qb_apply_target_properties()): ${_qb_missing}")
+    endif()
+endfunction()

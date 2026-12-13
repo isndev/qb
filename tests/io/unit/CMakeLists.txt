@@ -375,6 +375,8 @@ if(WIN32)
                                       OUTPUT_NAME lib${_qb_planted_name}-${_qb_planted_major}-x64)
                 list(APPEND _qb_planted_openssl ${_qb_planted_target})
             endif()
+            _qb_apply_target_properties(${_qb_planted_target}) # the tree's flags, as every target of the test tree
+            qb_apply_test_werror(${_qb_planted_target})
             set_target_properties(${_qb_planted_target} PROPERTIES PREFIX "" IMPORT_PREFIX ""
                                   RUNTIME_OUTPUT_DIRECTORY "${_qb_planted_dir}/bin"
                                   ARCHIVE_OUTPUT_DIRECTORY "${_qb_planted_dir}/lib"

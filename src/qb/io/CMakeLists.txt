@@ -204,4 +204,5 @@ if (QB_BUILD_TESTS OR QB_BUILD_BENCHMARKS)
     # Added from here rather than from the top level so the suite inherits PROJECT_NAME
     # (= qb-io), which every qb_add_test call in it names as its DEPENDS.
     add_subdirectory("${QB_ROOT_DIR}/tests/io" "${CMAKE_CURRENT_BINARY_DIR}/tests")
+    qb_require_tree_flags("${QB_ROOT_DIR}/tests/io") # every target of it built with the tree's flags
 endif ()

@@ -460,6 +460,8 @@ if (NOT WIN32)
     qb_add_test(MODULE qb-io TIER system NAME tls-module-unload SOURCES tls/tls-module-unload.cpp DEPENDS ${PROJECT_NAME} REQUIRES ssl)
     if (TARGET qb-io-test-system-tls-module-unload)
         add_library(qb-io-test-system-tls-module-unload-module MODULE tls/tls-module-unload-module.cpp)
+        _qb_apply_target_properties(qb-io-test-system-tls-module-unload-module) # the tree's flags: compile and link
+        qb_apply_test_werror(qb-io-test-system-tls-module-unload-module)
         target_link_libraries(qb-io-test-system-tls-module-unload-module PRIVATE ${PROJECT_NAME})
         add_dependencies(qb-io-test-system-tls-module-unload qb-io-test-system-tls-module-unload-module)
         target_compile_definitions(qb-io-test-system-tls-module-unload
