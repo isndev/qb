@@ -299,7 +299,7 @@ its first connection. The snippets below are the same shapes, trimmed.
 ### Server
 
 ```cpp
-// src: qb/tests/io/system/quic/quic-handshake.cpp:1004-1008 (stream session), :1015 (listen), :1285 (server) (shape)
+// src: qb/tests/io/system/quic/quic-handshake.cpp:1011-1015 (stream session), :1022 (listen), :1296 (server) (shape)
 #include <qb/io/async.h>
 
 // The per-stream session: a buffered session with its own protocol pipe.
@@ -332,14 +332,14 @@ void run_server(Server& server) {
 
 Both roles turn broadcast off on the socket they bind: `qb::io::udp::socket::init()` asks every socket it opens for it (`SO_BROADCAST`), and QUIC runs between two hosts. A client given a broadcast address therefore cannot start -- the system refuses its first datagram at once, and the endpoint delivers that close inside its own `connect()` --, where Linux, Windows and macOS sent its Initial to every host of the local network (3.4, Huly QB-1246). On macOS that send failed only when the interface it would leave by could not broadcast (`EADDRNOTAVAIL`, which XNU checks before `SO_BROADCAST`).
 
-<!-- src: qb/src/qb/io/async/quic/endpoint.h:583-586 (configure_socket), :1533, :1576; qb/src/qb/io/udp/socket.cpp:90; qb/tests/io/system/quic/quic-handshake.cpp:1406-1435 -->
+<!-- src: qb/src/qb/io/async/quic/endpoint.h:583-586 (configure_socket), :1533, :1576; qb/src/qb/io/udp/socket.cpp:90; qb/tests/io/system/quic/quic-handshake.cpp:1417-1446 -->
 
 <!-- src: qb/src/qb/io/async/quic/endpoint.h:1197-1215,1525-1558 -->
 
 ### Client
 
 ```cpp
-// src: qb/tests/io/system/quic/quic-handshake.cpp:1092-1098 (shape), :1294 (connector)
+// src: qb/tests/io/system/quic/quic-handshake.cpp:1099-1105 (shape), :1305 (connector)
 #include <qb/io/async.h>
 
 class Client : public qb::io::use<Client>::quic::connector<StreamSession> {
@@ -372,7 +372,7 @@ address, and keep the original hostname in `tls.server_name` for certificate ver
 documentation address above is a placeholder; replace it with the resolved peer address.
 
 > **Do not open a stream before `event::connected`.** `connect()` returns as soon as the endpoint reaches `state::connecting`; the peer's `initial_max_streams_bidi` has not arrived yet, so `ngtcp2_conn_open_bidi_stream` answers `NGTCP2_ERR_STREAM_ID_BLOCKED` — and the backend turns **any** non-zero ngtcp2 return into `throw std::runtime_error("ngtcp2 stream open failed with …")`. Every stream-opening call site in the test suite opens only after reaching `connected`. Drive it from the `event::connected` hook, or pump the loop until the endpoint reports `connected` before opening.
-> <!-- src: qb/src/qb/io/async/quic/endpoint.h:1591 (connect returns at state::connecting), :1267-1270 (open_bidirectional_stream); qb/src/qb/io/quic.cpp:658-659 (the throw); qb/tests/io/system/quic/quic-handshake.cpp:1055 (establish_loopback pumps to connected), :1061 (then opens) -->
+> <!-- src: qb/src/qb/io/async/quic/endpoint.h:1591 (connect returns at state::connecting), :1267-1270 (open_bidirectional_stream); qb/src/qb/io/quic.cpp:658-659 (the throw); qb/tests/io/system/quic/quic-handshake.cpp:1062 (establish_loopback pumps to connected), :1068 (then opens) -->
 
 `connect(remote_uri, alpn_protocols = {"h3"})`, its `tls_config` overload, and a third
 `connect(uri, std::initializer_list<std::string>)` disambiguator all init and bind a local UDP

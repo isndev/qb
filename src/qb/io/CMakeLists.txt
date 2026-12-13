@@ -172,8 +172,12 @@ qb_add_library(
         DEFINES ${IO_DEFINITIONS}
 )
 
-# The native QUIC system test needs a peer that sends RESET_STREAM without also
-# closing its read half. Keep the hook out of normal and installable builds.
+# The native QUIC backend's test hooks (QB_IO_QUIC_TEST_HOOKS, Huly QB-1284): qb::io::quic::test's functions compiled
+# into qb-io -- a RESET_STREAM of the write half alone, failing CSPRNG fills and connection writes, the ALPN NOACK, the
+# close a peer received, the chunks it holds queued -- for quic-handshake and quic-native-alloc-failure, which define it
+# too. Only where QUIC and the tests are built and QB_INSTALL is off: an installable build holds no hook, and those
+# suites skip the cases that need one, by name. No shipped header reads the macro (quic.cpp alone): a consumer sees the
+# same headers either way. A tree that add_subdirectory()s qb with its tests on links the hooks into qb-io.
 if (QB_HAS_QUIC AND QB_BUILD_TESTS AND NOT QB_INSTALL)
     target_compile_definitions(${PROJECT_NAME} PRIVATE QB_IO_QUIC_TEST_HOOKS=1)
 endif ()

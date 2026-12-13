@@ -767,6 +767,13 @@ TEST(QuicHandshakeNativeBackend, StreamDataForADrainingConnectionIsQueuedUpToIts
     static_cast<void>(server->drain_events()); // the drain that lets it go
     EXPECT_FALSE(qb::io::quic::test::queued_stream(*server, id).has_value()) << "the connection, and what it queued, still held";
 }
+#else  // the test hooks compiled out (QB_INSTALL on): each case skips by name
+TEST(QuicHandshakeNativeBackend, APeerThatClosesInItsHandshakesBatchTakesAnOpenInertWhileTheListenerHoldsIt) {
+    GTEST_SKIP() << kQuicTestHooksOut;
+}
+TEST(QuicHandshakeNativeBackend, StreamDataForADrainingConnectionIsQueuedUpToItsBoundWrittenNowhereAndFreedWithIt) {
+    GTEST_SKIP() << kQuicTestHooksOut;
+}
 #endif // QB_IO_QUIC_TEST_HOOKS
 
 // =============================================================================
@@ -1237,6 +1244,10 @@ TEST(QuicHandshakeNativeBackend, StatelessRetrySecretFailureFailsClosedThenRecov
     drive_two_backend_handshake(*client, *server, client_connected, server_connection_id);
     EXPECT_TRUE(client_connected) << "the Retry round-trip with the recovered secret must complete the handshake";
     EXPECT_NE(server_connection_id, 0u);
+}
+#else // the test hooks compiled out (QB_INSTALL on): each case skips by name
+TEST(QuicHandshakeNativeBackend, StatelessRetrySecretFailureFailsClosedThenRecovers) {
+    GTEST_SKIP() << kQuicTestHooksOut;
 }
 #endif
 
@@ -1877,6 +1888,10 @@ TEST(QuicHandshakeLoopback, AnEndpointsOwnNativeBackendWhoseStartThrewIsReplaced
     }
 
     qb::io::async::listener::current.clear();
+}
+#else  // the test hooks compiled out (QB_INSTALL on): each case skips by name
+TEST(QuicHandshakeLoopback, AnEndpointsOwnNativeBackendWhoseStartThrewIsReplacedAtTheNextConnect) {
+    GTEST_SKIP() << kQuicTestHooksOut;
 }
 #endif // QB_IO_QUIC_TEST_HOOKS
 /**
@@ -3270,6 +3285,10 @@ class QuicReadHalfRetransmissionTest : public ::testing::TestWithParam<std::tupl
  *        flight, and the peer's RESET_STREAM at the client's.
  */
 TEST_P(QuicReadHalfRetransmissionTest, UnackedBidiWriteSurvivesPacketLoss) {
+#ifndef QB_IO_QUIC_TEST_HOOKS
+    if (std::get<0>(GetParam()) == QuicReadHalfAction::peer_reset)
+        GTEST_SKIP() << kQuicTestHooksOut; // the peer's write-half reset is the test hook's
+#endif
     ASSERT_TRUE(require_ssl_files());
 
     auto                   server = qb::io::quic::make_native_backend();
@@ -3418,18 +3437,12 @@ read_half_case_name(::testing::TestParamInfo<std::tuple<QuicReadHalfAction, Quic
 }
 } // namespace
 
-#ifdef QB_IO_QUIC_TEST_HOOKS
+// One instantiation in every build, its names kept: the peer's reset rows skip where the test hooks are compiled out.
 INSTANTIATE_TEST_SUITE_P(ReadOpenStoppedAndPeerReset, QuicReadHalfRetransmissionTest,
                          ::testing::Combine(::testing::Values(QuicReadHalfAction::none, QuicReadHalfAction::local_stop,
                                                               QuicReadHalfAction::peer_reset),
                                             ::testing::Values(QuicPacedPeer::none, QuicPacedPeer::server, QuicPacedPeer::client)),
                          read_half_case_name);
-#else
-INSTANTIATE_TEST_SUITE_P(ReadOpenAndStopped, QuicReadHalfRetransmissionTest,
-                         ::testing::Combine(::testing::Values(QuicReadHalfAction::none, QuicReadHalfAction::local_stop),
-                                            ::testing::Values(QuicPacedPeer::none, QuicPacedPeer::server, QuicPacedPeer::client)),
-                         read_half_case_name);
-#endif
 
 // =============================================================================
 // Hostname binding of a verify_peer client. The native client context trusts OpenSSL's default verify
@@ -4108,7 +4121,56 @@ TEST(QuicHandshakeCloseCode, TheIdleTimeoutTellsZeroOnBothEnds) {
     EXPECT_EQ(client_closed->error_code, 0u);
     EXPECT_EQ(server_closed->error_code, 0u);
 }
-#endif // QB_HAS_QUIC && QB_IO_QUIC_TEST_HOOKS
+#elif defined(QB_HAS_QUIC) // the test hooks compiled out (QB_INSTALL on): each case skips by name
+TEST(QuicHandshakeCloseCode, AStreamQueueOverflowClosesWithATransportInternalError) {
+    GTEST_SKIP() << kQuicTestHooksOut;
+}
+TEST(QuicHandshakeCloseCode, AStreamByteQueueOverflowClosesWithATransportInternalError) {
+    GTEST_SKIP() << kQuicTestHooksOut;
+}
+TEST(QuicHandshakeCloseCode, AServerSharingNoAlpnRefusesTheHandshakeWithNoApplicationProtocol) {
+    GTEST_SKIP() << kQuicTestHooksOut;
+}
+TEST(QuicHandshakeCloseCode, AClientWhoseServerSelectedNoAlpnClosesWithNoApplicationProtocol) {
+    GTEST_SKIP() << kQuicTestHooksOut;
+}
+TEST(QuicHandshakeCloseCode, ASharedAlpnNegotiatesAndTheConnectedEventsCarryIt) {
+    GTEST_SKIP() << kQuicTestHooksOut;
+}
+TEST(QuicHandshakeCloseCode, APeersApplicationCloseIsToldWithItsCodeAndItsPhrase) {
+    GTEST_SKIP() << kQuicTestHooksOut;
+}
+TEST(QuicHandshakeCloseCode, APeersCloseWithNoReasonIsToldItsCodeAndTheConstantPhrase) {
+    GTEST_SKIP() << kQuicTestHooksOut;
+}
+TEST(QuicHandshakeCloseCode, APeersTransportCloseIsToldATransportErrorWithItsCode) {
+    GTEST_SKIP() << kQuicTestHooksOut;
+}
+TEST(QuicHandshakeCloseCode, APeersTlsAlertIsToldAHandshakeFailureWithTheAlertsCode) {
+    GTEST_SKIP() << kQuicTestHooksOut;
+}
+TEST(QuicHandshakeCloseCode, APeersReasonIsToldWhenItIsTextElseTheConstantPhrase) {
+    GTEST_SKIP() << kQuicTestHooksOut;
+}
+TEST(QuicHandshakeCloseCode, APeersLongReasonIsToldUpToTheBoundAtACharacter) {
+    GTEST_SKIP() << kQuicTestHooksOut;
+}
+TEST(QuicHandshakeCloseCode, ALocalFailureTellsTheCodeItWrote) {
+    GTEST_SKIP() << kQuicTestHooksOut;
+}
+TEST(QuicHandshakeCloseCode, AWritersFailureTellsTheCodeItWrote) {
+    GTEST_SKIP() << kQuicTestHooksOut;
+}
+TEST(QuicHandshakeCloseCode, TheAlpnChecksCloseTellsTheCodeItWrote) {
+    GTEST_SKIP() << kQuicTestHooksOut;
+}
+TEST(QuicHandshakeCloseCode, AnApplicationCloseTellsTheCodeItWrote) {
+    GTEST_SKIP() << kQuicTestHooksOut;
+}
+TEST(QuicHandshakeCloseCode, TheIdleTimeoutTellsZeroOnBothEnds) {
+    GTEST_SKIP() << kQuicTestHooksOut;
+}
+#endif                     // QB_HAS_QUIC && QB_IO_QUIC_TEST_HOOKS
 
 namespace quic_handshake_idle_test {
 
@@ -4225,6 +4287,14 @@ TEST(QuicHandshakeLoopback, AConnectWhoseFirstFlushQueuedACloseIsToldItByTheLoop
     }
     qb::io::async::listener::current.clear();
 }
+#elif defined(QB_HAS_QUIC) // the test hooks compiled out (QB_INSTALL on): each case skips by name
+TEST(QuicHandshakeNativeBackend, ACloseAStartsFirstFlushQueuedIsDueAtOnceUntilDrained) {
+    GTEST_SKIP() << kQuicTestHooksOut;
+}
+TEST(QuicHandshakeLoopback, AConnectWhoseFirstFlushQueuedACloseIsToldItByTheLoop) {
+    GTEST_SKIP() << kQuicTestHooksOut;
+}
+#endif                     // QB_HAS_QUIC && QB_IO_QUIC_TEST_HOOKS
 
 #ifdef QB_HAS_QUIC
 namespace quic_handshake_credit_test {
@@ -4336,5 +4406,3 @@ TEST(QuicHandshakeLoopback, AConnectionEndedWithNoConnectionCloseReadsNoCredit) 
     }
 }
 #endif // QB_HAS_QUIC
-
-#endif // QB_HAS_QUIC && QB_IO_QUIC_TEST_HOOKS

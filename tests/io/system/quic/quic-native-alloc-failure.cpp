@@ -1256,6 +1256,10 @@ TEST(QuicNativeAllocFailure, AReadsFatalErrorClosesTheConnectionWhateverItsClose
     EXPECT_GE(refused_at_the_peer + 2, fired) << "a read's fatal error closed nothing on the wire";
     EXPECT_GE(told_count, 1u) << "no allocation told the client's close: its code was never compared";
 }
+#else  // the test hooks compiled out (QB_INSTALL on): each case skips by name
+TEST(QuicNativeAllocFailure, AReadsFatalErrorClosesTheConnectionWhateverItsClosesAllocationsMeet) {
+    GTEST_SKIP() << kQuicTestHooksOut;
+}
 #endif // QB_IO_QUIC_TEST_HOOKS
 
 namespace quic_native_alloc_failure_test {
@@ -1803,6 +1807,13 @@ TEST(QuicNativeAllocFailure, AFatalWriteOfAConnectionsDatagramPacketClosesItOnTh
     EXPECT_EQ(own.last.text.rfind("QUIC DATAGRAM packet write failed: ", 0), 0u) << own.last.text; // then ngtcp2's words (QB-1284)
     qb::io::test::deliver_quic_packets(*pair.client, *pair.server);
     EXPECT_EQ(quic_native_alloc_failure_test::closes_in(pair.server->drain_events()).count, 1u) << "the peer received no CONNECTION_CLOSE";
+}
+#else  // the test hooks compiled out (QB_INSTALL on): each case skips by name
+TEST(QuicNativeAllocFailure, AFatalWriteOfAConnectionsPacketClosesItOnTheWire) {
+    GTEST_SKIP() << kQuicTestHooksOut;
+}
+TEST(QuicNativeAllocFailure, AFatalWriteOfAConnectionsDatagramPacketClosesItOnTheWire) {
+    GTEST_SKIP() << kQuicTestHooksOut;
 }
 #endif // QB_IO_QUIC_TEST_HOOKS
 
