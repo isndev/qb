@@ -16,8 +16,11 @@
  * `thread_local` and nothing else stays), qb-io holds some.
  *
  * Measured on the CI rows (OpenSSL 3.0.13): built with clang on Linux the module is unmapped and the case runs -- with
- * a handler registered with OpenSSL again, the child died at exit (SIGSEGV in OpenSSL's exit handler); without it,
- * exit 0. Built with g++ on Linux, and on macOS, the loader keeps the module and the case skips by name.
+ * a handler registered with OpenSSL again, the child died at exit (SIGSEGV in OpenSSL's exit handler); without it, exit
+ * 0. Built with g++ on Linux the loader keeps the module: g++ marks a template's static data, an inline function's
+ * static local and an inline variable STB_GNU_UNIQUE, and glibc never unloads an image holding one -- measured under
+ * WSL, 2026-12-12: g++ 14.2.0 gave the module 68 of them and it stayed mapped; built with `-fno-gnu-unique`, or with
+ * clang 19.1.7, it was unloaded. On macOS dyld keeps it (thread-local variables). There the case skips by name.
  *
  * Platforms: POSIX (dlopen); not built on Windows. Verdict rows: clang on Linux.
  *
@@ -121,7 +124,7 @@ TEST(TlsModuleUnload, AModuleThatCarriesQbIoClosedLeavesOpenSslNothingToCallAtEx
         << t::g_child_said;
     ASSERT_NE(t::g_child_said.find("exit(0): OpenSSL's exit handler runs"), std::string::npos) << t::g_child_said;
     if (t::g_child_said.find("the module is still mapped") != std::string::npos)
-        GTEST_SKIP() << "observed: the module stayed mapped after its dlclose() -- its loader kept it (on macOS dyld keeps "
-                     << "any image with thread-local variables, measured) --: no handler of it could dangle, the exit shows "
-                     << "nothing";
+        GTEST_SKIP() << "observed: the module stayed mapped after its dlclose() -- its loader kept it (glibc keeps an image "
+                     << "holding STB_GNU_UNIQUE symbols, which g++ emits and clang does not; macOS's dyld one with thread-local "
+                     << "variables; both measured) --: no handler of it could dangle, the exit shows nothing";
 }
