@@ -1,5 +1,5 @@
 # The floors of qb-core-test-unit-abi-layout-modes (Huly QB-1284), MEASURED on this tree by
-# `python3 scripts/abi-layout-floors.py --work <dir>`, never typed: its rows replace those of the same keys.
+# `python3 scripts/abi-layout-floors.py --work <dir>`, never typed: the rows it makes, no other.
 # Measured with Ubuntu clang version 22.1.8 (++20260714015917+ca7933e47d3a-1~exp1~20260714135927.17).
 # row <key> records <n> bodies <n>: the records of the project namespaces compared in every mode and the
 # template bodies laid out, in the configuration the key names -- the compiler's and its library's word

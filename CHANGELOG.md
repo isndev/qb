@@ -494,44 +494,55 @@ policy.
   qualified name; clang prints some nodes twice, and the same node is the same body. A body that declares a data
   member, a base, a virtual function or an alignment in some mode must be laid out in every mode it is defined in, or
   the entry fails by its place, saying what to add -- or be listed in `not-laid-out.txt` with the reason no record can
-  be made from it; an entry names one body, by its header and its qualified name, and by its line where several bodies
-  of that name hold storage. A class template that carries a default template argument and whose body holds storage
-  is listed in `default-arguments.txt` and used in the instantiation header with its defaults left out, so that a
-  default a mode chose would make two specializations, which the compare names; the census holds that set, and the
-  diff that adds a line is where its use is read. The census is total over the release mode's dump: every record
+  be made from it; an entry excuses the body it was written for, held by its header, its qualified name and the
+  digest of that body's lines: moved, it holds; edited or replaced, it fails, naming the digest to write. A default
+  template argument chooses for its user: every class template and every alias template with one is listed in
+  `default-arguments.txt` with its use, the template with every default left out (`qb::ring_buffer<int,4>`); the run
+  writes each use into the unit, holds that it names that template and writes the arguments without a default, and
+  fails where what it names -- the specialization, every argument as the compiler resolved it -- is not the same in
+  every mode. Four alias templates that name `ska`'s maps and sets, whose specializations the filtered dumps do not
+  hold, are compared by the type as printed, which can hide only a default of `ska`'s own template. A line may end
+  with facts of the floors key (`ssl=ON`) and is judged where they hold; the census holds the set; a variable template
+  with a default is refused; a function template's default is not held, a function's name carrying its arguments. The
+  canary proves both readings on every run. The census is total over the release mode's dump: every record
   definition placed in a header of the tree is a body, a record made from one, a closure's class, or a record of the
   unit placed by the name clang gives its layout (a closure or an unnamed record a macro writes by the expansion's
-  place) -- else the entry fails, saying what it looked for and what the dump holds. Every line of the dump is held to
-  its grammar -- a type that holds a lambda is printed on several lines, joined to its node; any other line fails the
-  run --, and the census proves its reader on every run, on the compiler that runs it: the script appends a canary of
+  place; a member class of a local class by the name its compiler prints, LLVM clang's with the function's parameter
+  types, a closure's call operator and no inline namespace) -- else the entry fails, saying what it looked for and what
+  the dump holds. Every line of the dump is held to its grammar -- a type that holds a lambda is printed on several
+  lines, joined to its node and read whole; any other line fails the run --, and the census proves its reader on every
+  run, on the compiler that runs it: the script appends a canary of
   its own to the unit, whose bodies it must read exactly, or the run fails, never a pass nor a skip.
   The floors are measures: `floors.txt` holds one row a configuration -- the records of `qb`, `nanolog`, `ska` and
   `uuids` compared in every mode and the bodies laid out --, keyed by the facts that move them as the compiler and its
   standard library say them: the standard, SSL, compression, logging, the jthread and the `expected` qb uses.
   `scripts/abi-layout-floors.py --work <an empty directory>` configures the sixteen configurations CMake makes of them
-  and prints the rows. A configuration with no row is not checked, and the entry's last line says so; the entry fails
-  for it where qb's option `QB_ABI_LAYOUT_REQUIRE_FLOORS` is ON -- OFF by default: a packager's or a consumer's build,
-  in a CI or not, gets no red test for a figure nobody measured; qb's clang CI rows and the superproject's release gate
-  turn it ON. A floor is a lower bound (a sanitizer's build lays out one record more). The cmake workflow's
-  `abi-layout-floors` job measures the sixteen on Linux and holds the file to the rows it makes, printing the file to
-  commit between two marker lines and keeping it as an artifact when they differ; a row of a key it does not make is
-  another platform's, left.
+  and prints the file. A configuration with no row is not checked, said among the entry's first lines and in its
+  last (`ctest -V` shows them; a plain `ctest` shows nothing of a passing entry); the entry fails for it where qb's
+  option `QB_ABI_LAYOUT_REQUIRE_FLOORS` is ON -- OFF by default: a packager's or a consumer's build, in a CI or not,
+  gets no red test for a figure nobody measured; qb's clang CI rows turn it ON, and the workflow reads the registered
+  command back: `--require-floors` on a clang row, on no other. A floor is a lower bound (a sanitizer's build lays out
+  one record more). The cmake workflow's `abi-layout-floors` job measures the sixteen on Linux, on a named image, and
+  holds the file to them: a row that differs, one missing, one of a key it does not make, and a measure of fewer rows
+  than the sixteen fail it; the file to commit, printed between two marker lines, is the measured file, kept as the
+  artifact.
   It does not see a vtable (clang lays none out under `-fsyntax-only`; the text reader refuses the line that adds a
-  virtual function under a conditional); a width a template's argument selects in a specialization no unit lays out,
-  or that an alias template's or a variable template's default selects; an enumeration held only through a pointer, a
+  virtual function under a conditional, unless a reason is pinned to it); a width a template's argument selects in a
+  specialization no unit lays out; an enumeration held only through a pointer, a
   reference or a heap container; an enumerator's value; a closure or a local class a mode picks between two places of
   a function; a shape the reader does not know, defined under another mode's arm alone; a class in a
   `noexcept`-specifier's lambda, which the dump does not print -- the script's docstring lists what it does not see.
-  `scripts/check-abi-macro-split.py`, which refuses a line a build-mode conditional compiles in qb's own headers, stays
-  the early warning. `qb_add_abi_layout_test()` (`cmake/qbAbiLayout.cmake`) registers the compare and six entries of
-  the script's self-test (`-refusals-1-of-6` to `-6-of-6`), and is the hook a qbm module calls for its own headers;
-  under GCC and MSVC both skip, saying why, and Apple clang 21's AST dumper crash (on qbm-http's unit) leaves the
-  layouts compared and the entry skipped, naming the compiler. qb's workflow holds the seven entries executed and not
-  skipped on its clang rows. Measured with this entry's script on qb's unit (Apple clang 21, Release, C++20, every
-  feature): 156 headers and the instantiation header, 24 779 records compared in seven modes, 1103 of `qb`,
-  `nanolog`, `ska` and `uuids`, 248 members probed (50 enumerations among them), 262 bodies holding storage -- 261
-  laid out, one listed --, 29 class templates with a default template argument, 1561 record definitions placed;
-  none differs.
+  `scripts/check-abi-macro-split.py`, which refuses each line a build-mode conditional compiles in qb's own headers
+  unless a reason is pinned to it, stays the early warning. `qb_add_abi_layout_test()` (`cmake/qbAbiLayout.cmake`)
+  registers the compare and six entries of the script's self-test (`-refusals-1-of-6` to `-6-of-6`), and is the hook a
+  qbm module calls for its own headers; under GCC and MSVC both skip, saying why, and Apple clang 21's AST dumper crash
+  (on qbm-http's unit) leaves the layouts compared and the entry skipped, naming the compiler. qb's workflow holds the
+  seven entries executed and not skipped on its clang rows. Measured with this entry's script on qb's unit (Apple clang
+  21, Release, C++20, every feature): 156 headers and the instantiation header, 24 633 records compared in seven modes,
+  1077 of `qb`, `nanolog`, `ska` and `uuids`, 246 members probed (50 enumerations among them), 262 bodies holding
+  storage -- 261 laid out, one listed --, 31 class templates and 15 alias templates with a default template argument,
+  their 46 uses compared (42 by the resolved arguments, 4 by the printed type), 22 function templates with one, 1549
+  record definitions placed; none differs.
 - **`qb_add_build_contract()` (`cmake/qbBuildContract.cmake`): a compile-time refusal held by a ctest entry (Huly
   QB-1248).** The entry builds, on demand, a unit that must not compile, and passes when the build fails with one
   error, the `static_assert`'s message (`cmake/check_build_contract.cmake`, run with `cmake -P`): a unit that

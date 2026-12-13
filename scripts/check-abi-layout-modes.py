@@ -9,9 +9,12 @@ them -- the 2026-08 `qb::Event::id_type` split moved `Event::dest` from byte 8 t
 of a library's identity: a consumer sets it from its own `CMAKE_BUILD_TYPE`, and nothing makes it agree with
 how the installed archive was built.
 
-`check-abi-macro-split.py` reads the headers' TEXT: it refuses every line a build-mode conditional compiles in a
-header it scans and every line that names `qb::debug`, unless a reason is pinned. A reader of text is not a compiler,
-and what a line selects through other code it does not follow. This script asks the
+`check-abi-macro-split.py` reads the headers' TEXT: it refuses each line a build-mode conditional compiles unless a
+reason is pinned to it, and, with no reason possible, a value returned, a pragma, an include, a `#line` or
+`__COUNTER__` under one. A reader of text is not a compiler, and what a line selects through other code it does not
+follow -- a default template argument that follows the mode through an `assert` in an unevaluated operand
+(`!noexcept(assert(true))`) has no line under a conditional: this script's uses hold it (`--default-arguments`,
+below). This script asks the
 compiler. It compiles ONE translation unit of the given headers once per build mode and compares the layout
 clang computed for every record, record by record, and the underlying type of every enumeration a record of
 every mode holds by value as a member, whatever its spelling. It is the authority for the layouts the TU lays
@@ -21,8 +24,8 @@ skips the vendored headers (`/vendor/`), which only this script reads, through t
 
 HOW IT READS
 ------------
-Seven modes, each a build (review A4-F MINOR 2), each with the other build-mode macros undefined -- the macros
-`check-abi-macro-split.py` names:
+Seven modes, each a build (review A4-F MINOR 2), each with the other build-mode macros undefined -- `NDEBUG`,
+`_DEBUG`, `DEBUG`:
 
     mode           flags              stands for
     release        -DNDEBUG -O2       CMake's Release (-O3 defines the macros -O2 does) and RelWithDebInfo
@@ -151,23 +154,50 @@ flags of the dump). A body that declares one of the four in some mode can hold o
 every mode it is defined in, or the run fails naming its place, its kind, what it holds and what to add. A body that
 declares none in any mode needs no layout -- the compiler's facts decide, never a reason someone wrote -- and is
 counted; an explicit specialization at namespace scope is a class laid out as any. A body that holds storage and that no record can be
-made from is listed, with that reason, in `--not-laid-out` (one a line, `<header>:<line> <qualified name> -- <reason>`):
-the census holds each entry to the tree, and an entry names ONE body -- by its header and its qualified name, its line
-information corrected in a note when the body moved; where several bodies of that header bear that name and hold
-storage (two overloads, a member function of a class template and of its partial specialization), by its line too,
-and an entry whose line is none of theirs fails naming each. One that names no body holding storage fails the run, and
-so does one laid out in some mode, for the modes it is not: a record IS made from it. The
+made from is listed, with that reason, in `--not-laid-out` (one a line, `<header>:<line> <qualified name> <digest> --
+<reason>`): the census holds each entry to the tree, and an entry excuses the body it was written for and no other --
+by its header, its qualified name (no identity: two overloads, a member function of a class template and of its
+partial specialization give local classes of one name) and the DIGEST of that body's own lines, from its name's line
+to the end of its definition's range as the compiler gives it, each line stripped. Moved, the entry holds, its line
+information corrected in a note; edited or replaced, no body of that name has its digest and the run fails, naming
+each with its digest -- whoever edits it re-reads the reason and writes the digest of the one it is for. One that
+names no body holding storage fails the run, and so does one laid out in some mode, for the modes it is not: a
+record IS made from it. The
 bodies laid out in every mode they are defined in are held to `--body-floor`: a census that reads nothing fails. A
-class template's DEFAULT template argument chooses for its user, and a default the build mode chose would move no body
-the instantiation header lays out with arguments it spells: `--default-arguments FILE` is the tracked SET of the class
-templates of the tree that carry a default argument in some declaration (a template parameter's own `TemplateArgument`
-child in the dump) and whose body -- its primary's, or a partial specialization's -- holds storage, one a line,
-`<header> <qualified name>` (the header of the primary's definition); the run fails where the AST's set and the file
-differ, naming what to do: a template of the set not listed (add its line, and to the instantiation header a use of it
-with its defaulted arguments left out -- two modes then lay out two specializations, which the compare names), a line
-that names none (remove it), two templates of one qualified name with a default (a line cannot say which: rename one).
-The census does not read how a use is written: an entry promises that use, and whoever reads the diff that adds the
-line reads it.
+template's DEFAULT template argument chooses for its user. `--default-arguments FILE` holds this, whatever any layout
+says: for every CLASS template and every ALIAS template of the tree that carries a default template argument in some
+declaration (a template parameter's own `TemplateArgument` child in the dump; whatever the template holds or names),
+the run fails when what its name denotes with the defaulted arguments left out is not the same in every mode. One
+line a template, `<header> <qualified name> <use> [<fact> ...]`: the header of its definition (or of its first
+declaration), the template's qualified name, and the USE -- the template named with the arguments that have no
+default, every default left out, written without a blank (`qb::ring_buffer<int,4>`, `qb::io::async::task<>`). No line
+says its kind: the node tells a class template from an alias template, as C++ declares no two of one qualified name.
+The run writes each use into the unit after the instantiation header (`using u<line> = <use>;`, on the list's line:
+an error in it names the list's line), and reads each mode's dump of it: the template it names must be the line's,
+and the arguments it writes as many as the template's parameters without a default -- both counted on the
+compiler's nodes; what it names is compared mode against mode by the arguments of that specialization's own node,
+every one as the compiler resolved it, addresses and places taken out (the name a record is printed by leaves out an
+argument equal to its default: never that). A specialization of a namespace the filtered dumps do not hold -- the
+alias templates of qb's tree that name `ska`'s maps and sets -- is compared by its type as printed: an alias
+template's own defaults are written there as arguments of the template it names, printed unless equal to that
+template's own default in that mode, so the print can hide only a default of the vendored template itself that
+follows the mode -- a bound, said; a CLASS template of such a namespace is refused, its use not read in the filtered
+modes. The run says how many uses it compared each way, and how many named another specialization in some mode --
+after it compared them. A line may end with facts of the floors key, each as the key
+spells it (`ssl=ON`; several: all must hold; no negation, no alternative -- a token that is no fact, a fact twice and
+two facts of one field are refused): where they hold, the line is judged as any line; where they do not, it is not
+judged (its use not written), the run saying how many lines and the facts that kept them out, and the template must
+not be declared there (one the unit declares where its line is not judged is a template not listed).
+scripts/abi-layout-floors.py fails on a line no configuration it measures judges. The run fails, too, where the
+AST's set and the lines judged differ: a template of the set not listed (the line to add is said), a line that names
+none (remove it), two templates of one qualified name each with a default (two chains of declarations: a line
+cannot say which -- rename one; a template of that name without a default is no second). A VARIABLE template with a
+default template argument is refused, by name: no list holds one (qb's tree declares none). A FUNCTION template's
+default is a bound: it selects a function, whose name -- its mangling -- carries its arguments; the run counts those
+of the tree and asks no use of them. A run given no list says the defaults are not held there. The canary proves both
+readings on every run: a class template declared only, and an alias template of a template of a namespace the
+filtered dumps do not hold, each with a default that follows `NDEBUG` -- the census must read two argument lists of
+the first and two printed types of the second, one with NDEBUG and one without, or the run fails.
 `--floors FILE` gives both floors from a table of MEASURES, one row a configuration (scripts/abi-layout-floors.py
 measures every configuration CMake makes and prints the file): the row is the one of the configuration the COMPILER and
 its standard library name, asked with the release mode's flags of a unit that includes `<version>`, never a build
@@ -176,9 +206,10 @@ QB_HAS_COMPRESSION and QB_WITH_LOGGING are defined, the jthread qb uses (`__cpp_
 QB_COMPAT_FORCE_THREAD_FALLBACK) and the `expected` it uses (`__cpp_lib_expected`) --, printed with the measures. A
 floor is a lower bound: the measure may stand above it (a sanitizer's build lays out one record more, and reads the
 plain build's row). A configuration with no row is not checked -- the compare and the census give their own
-verdicts -- and the run says so, in its LAST line where a passing run's output is read; under `--require-floors` it
-fails, naming the key and the command (qb's registration passes it where qb's option QB_ABI_LAYOUT_REQUIRE_FLOORS is
-ON: its own CI lanes and the superproject's release gate). The
+verdicts -- and the run says so among its first lines and in its last: a JUnit document keeps the head of a passing
+entry's output, `ctest -V` shows it whole, and a plain `ctest` shows nothing of a passing entry. Under
+`--require-floors` it fails, naming the key and the command (qb's registration passes it where qb's option
+QB_ABI_LAYOUT_REQUIRE_FLOORS is ON: qb's clang CI rows, which read the registered command back). The
 same AST says which specializations the instantiation header's stubs key -- a record it declares, in whatever
 namespace (the whole dump holds them all; review A4-G MINOR 3: the filter's name decided it), named in a template
 argument, by its qualified name -- and which of them have a virtual function: each must be instantiated whole in the
@@ -205,15 +236,17 @@ The canary then leaves the figures and the compare.
 
 THE DUMP'S GRAMMAR
 ------------------
-clang's `-ast-dump` is not one node a line: a type is printed as written, and a type that holds a lambda (`decltype`
-of one, a `noexcept`-specifier calling one) is written with the lambda's body, on several lines. The reader holds
-every line to the dump's grammar: a node's line (its tree prefix -- `| ` or two blanks a level -- ending in `|-` or
-`` `- ``, then the node's kind or `<<<NULL>>>`), the root (no prefix), the `Dumping <name>:` line before each block of
-a filtered dump and the blank line after one; or a line that continues the node above while a quote that node's text
-opened is open (strings and a comment's text, double-quoted and escaped, aside) -- joined to it, counted, and read as
-one line. Any other line fails the run, by its number and its text: a line that is no node's never pops a frame or
-adds a fact. The quote is read only before a line that is no node's (none on qb's unit: the check costs about a tenth
-of the reading).
+clang's `-ast-dump` is not one node a line: a type is printed as written, and a type that holds a lambda (`decltype` of
+one, a `noexcept`-specifier calling one) is written with the lambda's body, on several lines. The reader holds every
+line to the dump's grammar: a node's line (its tree prefix -- `| ` or two blanks a level -- ending in `|-` or `` `- ``,
+then the node's kind or `<<<NULL>>>`), the root -- a node's kind and its address, where a root stands: the dump's first
+line, after a block's `Dumping <name>:` line or the blank line after a block --, that `Dumping` line and the blank line;
+or a line that continues the node above while a quote that node's text opened is open (a backslash escapes in every
+quote: `'\\''`, `'\\x00'`) -- joined to it, counted, and read as one line, the words clang prints after a type that
+spans lines read with it. Any other line fails the run, by its number and its text: a line that is no node's never pops
+a frame or adds a fact. clang prints an attribute's string raw: a quote escaped in its source ends it there, and the
+line after is refused. The quote is read only before a line that is no node's (none on qb's unit: the check costs about
+a tenth of the reading).
 
 THE LISTING
 -----------
@@ -229,7 +262,11 @@ or an unnamed record by its place -- the place of its node, and the place in the
 P)`, `(unnamed struct at P)`, the expansion's where a macro writes it --, a named record by its qualified name (its
 arguments and its inline namespaces left out, as the layouts print it), a local class by its bare name, a member
 class of a local class by the ONE name its compiler prints -- its local names (`outer::inner`, Apple clang 21) or its
-whole name (`qb::f()::outer::inner`, LLVM clang 22 and 23), read every run from the canary's own, never either --; or
+whole name (LLVM clang 22 and 23: the function with its parameter types, a closure's call operator as
+`(lambda)::operator()()`, no inline namespace -- `qb::f(int)::(lambda)::operator()()::outer::inner`), read every run
+from the canary's own (a function with a parameter, in a lambda, in an inline namespace), never either; the reader's
+name and the layout's are compared with every parameter list emptied, a closure's call operator taken out and the
+inline namespaces left out (what clang 19 prints there is not known: no clang 19 was run) --; or
 UNPLACED, which fails the run naming its place, its kind, its name, what the census looked for and what the dump holds
 of that name. Two records that print one string cannot be placed -- a layout bears that string alone: two local classes
 of the tree of one local name, or a local class and a record of namespace scope of any header that prints the same --:
@@ -323,8 +360,9 @@ WHAT IT DOES NOT SEE
     -femit-all-decls` -- 36 of them for a class of `qb::`, not every one, in 2.7 times the time. A virtual
     function added under a conditional to a class that has no other one adds the vtable pointer, a layout,
     and is seen; one added to a class that already has a vtable moves no byte of the record and is not:
-    `check-abi-macro-split.py` refuses the line that adds it, as any line a build-mode conditional compiles, in qb's
-    own headers, and nothing guards it in the vendored ones;
+    `check-abi-macro-split.py` refuses each line a build-mode conditional compiles unless a reason is pinned to it,
+    and, with no reason possible, a value returned, a pragma, an include, a `#line` or `__COUNTER__` under one, in
+    qb's own headers; nothing guards it in the vendored ones;
   * a body outside the first `--namespace` that only another mode's preprocessor arm defines: the whole dump is one
     mode's (qb's tree has none -- the bodies outside `qb` of the release and the plain modes' whole dumps are the same
     sixteen, counted by hand); a CLOSURE of templated code that no instantiation makes: placed as a closure's class,
@@ -334,11 +372,11 @@ WHAT IT DOES NOT SEE
     that leaves unguarded is a capture whose type a constant derived from the build-mode macros selects, in a function
     no TU of the run instantiates; a vendored library's bodies, whose headers are not the tree's; without
     `--body-floor`, any body no record is made from; and a width a template's ARGUMENT selects in a specialization no TU
-    lays out -- the census asks for a record of each body, not of each argument --, or that an alias template's or a
-    variable template's DEFAULT argument selects: neither is a body (a record of the tree that names the alias is
-    compared; `check-abi-macro-split.py` refuses a line a build-mode conditional compiles and a returned value under
-    one). A class template's own default is
-    held by `--default-arguments`, above;
+    lays out -- the census asks for a record of each body, not of each argument. A class or an alias template's
+    default is held by `--default-arguments`, a variable template's refused, above; a FUNCTION template's is not held
+    (it selects a function, whose name carries its arguments), and an alias template naming a template of a vendored
+    namespace is held by the type as printed, which can hide only a default of that vendored template that follows the
+    mode;
   * a probe through a spelling that names one entity in the probe and another in the record (rule 3) when both
     are enumerations of one printed name -- a namesake enumeration of the global namespace and the local class's:
     the probe holds, of the other one; a typedef a FUNCTION declares of a builtin's name (`nullptr_t`,
@@ -480,6 +518,7 @@ import concurrent.futures
 import contextlib
 import difflib
 import errno
+import hashlib
 import io
 import os
 import re
@@ -638,9 +677,16 @@ def parse_dump(text: str) -> tuple[dict[str, Layouts], int]:
     return {k: tuple(sorted(v)) for k, v in records.items()}, count
 
 
+# An operator whose name holds `<` or `>` (a local class of one is named through it): its name, never an argument list
+OPERATOR_ANGLES_RE = re.compile(r"operator\s*(<=>|<<=|>>=|<<|>>|<=|>=|->\*|->|<|>)")
+
+
 def own_name(key: str) -> str:
-    """The record's own qualified name: its keyword and every template argument list taken off."""
+    """The record's own qualified name: its keyword and every template argument list taken off (an operator's `<`, `>`
+    -- `operator<(const cls &)` -- is its name's)."""
     name = re.sub(r"^(?:struct|class|union|__interface) ", "", key)
+    ops = OPERATOR_ANGLES_RE.findall(name)
+    name = OPERATOR_ANGLES_RE.sub("operator\x00", name)
     out, depth = [], 0
     for ch in name:
         if ch == "<":
@@ -649,7 +695,45 @@ def own_name(key: str) -> str:
             depth -= 1
         elif not depth:
             out.append(ch)
-    return "".join(out)
+    text = "".join(out)
+    for op in ops:
+        text = text.replace("operator\x00", "operator" + op, 1)
+    return text
+
+
+OWN_NAME_CASES = (  # a record's key -> its own qualified name
+    ("struct qb::ln_op::cls::operator<(const cls &)::local_outer::nested_in",
+     "qb::ln_op::cls::operator<(const cls &)::local_outer::nested_in"),
+    ("struct qb::ln_op::cls::operator>(const cls &)::local_more::nested_more",
+     "qb::ln_op::cls::operator>(const cls &)::local_more::nested_more"),
+    ("struct qb::ln_op::cls::operator<=>(const cls &)::local_cmp", "qb::ln_op::cls::operator<=>(const cls &)::local_cmp"),
+    ("struct qb::ln_op::cls::operator->()::local_arrow", "qb::ln_op::cls::operator->()::local_arrow"),
+    ("struct qb::holder<int, qb::other<char>>::inner<long>", "qb::holder::inner"))
+
+
+def local_print_key(name: str, inline_scopes: set[str] | frozenset[str] = frozenset()) -> str:
+    """A member class of a local class's name, as the reader's and a layout's are compared: every function's parameter
+    list emptied (LLVM clang prints the function with its parameter types), a closure's call operator taken out
+    (`(lambda)::operator()()::`, which the reader names by its function alone), and the inline namespaces left out
+    (a layout's name has none)."""
+    name = name.replace("(lambda)::operator()", "\x01")
+    out, depth = [], 0
+    for ch in name:
+        if ch == "(":
+            depth += 1
+            if depth == 1:
+                out.append(ch)
+        elif ch == ")" and depth:
+            depth -= 1
+            if not depth:
+                out.append(ch)
+        elif not depth:
+            out.append(ch)
+    text = "".join(out).replace("::\x01()", "").replace("\x01()::", "")
+    if inline_scopes:
+        parts = text.split("::")
+        text = "::".join(p for i, p in enumerate(parts) if "::".join(parts[:i + 1]) not in inline_scopes)
+    return text
 
 
 class Ownership:
@@ -1240,9 +1324,14 @@ def lay_out(compiler: str, flags: list[str], tu: str, jobs: int, what: str, cens
                 failed = [m for m in MODE_NAMES if first_runs[m].rc != 0]
                 if failed and run_mode(compiler, flags, failed[0], alone).rc == 0:
                     r = first_runs[failed[0]]
+                    errors = first_errors(r.stderr)
+                    if any(USES_HEADER in line for line in errors):
+                        raise Failure("the %s mode compiles the headers and the instantiation header, and not the uses "
+                                      "the census wrote from --default-arguments (exit status %d): a line's use does "
+                                      "not compile:\n%s" % (failed[0], r.rc, "\n".join("    " + line for line in errors)))
                     raise Failure("the %s mode compiles the headers alone and not the instantiation header after them "
                                   "(exit status %d): the instantiation header's failure:\n%s"
-                                  % (failed[0], r.rc, "\n".join("    " + line for line in first_errors(r.stderr))))
+                                  % (failed[0], r.rc, "\n".join("    " + line for line in errors)))
 
     first = parse_modes(first_runs, what)
     whole_keys = {k: len(v) for k, v in first[whole_mode].items()} if whole_mode in first else {}
@@ -1333,23 +1422,23 @@ AST_NODE_RE = re.compile(r"([| `-]*)([A-Za-z_]\w*)(.*)")
 # `noexcept`-specifier calling one) is written with the lambda's body, on several lines: those lines continue the
 # node above, whose quoted text they close, and are joined to it.
 AST_TREE_LINE_RE = re.compile(r"(?:[| ] )*[|`]-(?:[A-Za-z_]|<<<NULL>>>)")
-AST_ROOT_LINE_RE = re.compile(r"[A-Za-z_]\w*(?: |$)")
+AST_ROOT_LINE_RE = re.compile(r"[A-Za-z_]\w* 0x[0-9a-fA-F]+(?: |$)")  # a root: a node's kind and its address
 
 
 def open_quote(text: str, state: str = "") -> str:
     """The quote a dump line's text leaves open, starting in `state`: '' none, "'" a single quote (a type, a name, a
-    source text), '"' a double one (a string, a comment's text: escaped, `\\"` inside one)."""
+    source text), '"' a double one (a string, a comment's text). A backslash escapes the character after it in every
+    state (`'\\''`, `'\\x00'`, `\\"`)."""
     i, n = 0, len(text)
     while i < n:
         c = text[i]
-        if state == '"':
-            if c == "\\":
-                i += 1
-            elif c == '"':
+        if c == "\\":
+            i += 2
+            continue
+        if state:
+            if c == state:
                 state = ""
-        elif c == state:
-            state = ""
-        elif not state and c in "'\"":
+        elif c in "'\"":
             state = c
         i += 1
     return state
@@ -1375,17 +1464,15 @@ def dump_lines(lines, mode: str, census: "Census"):
             continue
         if held is not None and not known:  # read only before a line that is no node's: none on qb's unit
             state, known = open_quote(held), True
-        if held is not None and state:  # a quoted text a lambda's body continues on this line
-            held += raw
+        if held is not None and state:  # a quoted text a lambda's body continues on this line: one line, read whole
+            held = held.rstrip("\r\n") + " " + raw
             state = open_quote(raw, state)
             census.joined += 1
         elif not raw.strip():  # the blank line after a block
             if held is not None:
                 yield held
             held, state, known = None, "", True
-        elif AST_ROOT_LINE_RE.match(raw):  # the root of the dump, or of a block
-            if held is not None:
-                yield held
+        elif held is None and AST_ROOT_LINE_RE.match(raw):  # the root of the dump, or of a block (after its line)
             held, held_at, state, known = raw, n, "", False
         elif raw.startswith(DUMP_MARK):
             raise Failure("the compiler printed a record's layout inside its AST dump: the census cannot read it")
@@ -1400,6 +1487,7 @@ AST_POINTERS_RE = re.compile(r"(?: (?:(?:prev|parent) )?0x[0-9a-fA-F]+)*")
 AST_ADDR_RE = re.compile(r"(?:(prev|parent) )?(0x[0-9a-fA-F]+)")
 AST_ADDRESSED = frozenset(("CXXRecordDecl", "ClassTemplatePartialSpecializationDecl", "ClassTemplateSpecializationDecl",
                            "ClassTemplateDecl", "NamespaceDecl", "FunctionTemplateDecl", "FunctionDecl",
+                           "TypeAliasTemplateDecl", "VarTemplateDecl",
                            "CXXMethodDecl", "CXXConstructorDecl", "CXXDestructorDecl", "CXXConversionDecl",
                            "CXXDeductionGuideDecl"))
 # A place as clang prints it, each relative to the last one it printed: `<file>:L:C` when the file changed, `line:L:C`
@@ -1428,6 +1516,16 @@ AST_SCOPES = frozenset(("TranslationUnitDecl", "NamespaceDecl", "LinkageSpecDecl
                         "CXXRecordDecl", "ClassTemplatePartialSpecializationDecl", "ClassTemplateSpecializationDecl"))
 AST_RECORDS = frozenset(("CXXRecordDecl", "ClassTemplatePartialSpecializationDecl", "ClassTemplateSpecializationDecl"))
 AST_TEMPLATE_PARMS = frozenset(("TemplateTypeParmDecl", "NonTypeTemplateParmDecl", "TemplateTemplateParmDecl"))
+# The templates whose parameters' defaults the census reads, each into its own set: a class template's, an alias
+# template's (both held by --default-arguments), a variable template's (refused)
+AST_DEFAULTED = {"ClassTemplateDecl": "defaulted", "TypeAliasTemplateDecl": "defaulted_alias",
+                 "VarTemplateDecl": "defaulted_variable", "FunctionTemplateDecl": "defaulted_function"}
+# The namespace, in the first --namespace, the census writes the defaults' uses in: one `using u<N> = <use>;` a line
+USES_NAMESPACE = "abi_layout_default_uses"
+USES_HEADER = "abi-layout-default-uses.h"
+AST_ADDRESS_RE = re.compile(r"0x[0-9a-fA-F]+")
+# What a run moves in a node's text: addresses, places -- taken out of an argument read for the compare
+AST_MOVES_RE = re.compile(r" ?(?:prev |parent )?0x[0-9a-fA-F]+| ?<[^<>]*>| (?:line|col):\d+(?::\d+)?")
 AST_METHODS = frozenset(("CXXMethodDecl", "CXXDestructorDecl", "CXXConversionDecl"))
 AST_BASES = frozenset(("public", "protected", "private", "virtual"))
 AST_TAGS = frozenset(("struct", "class", "union", "__interface"))
@@ -1464,6 +1562,8 @@ class Body:
         self.functions = False  # it declares a member function of its own (a constructor too)
         self.generic = False  # a local class of a generic lambda: its use calls that lambda
         self.variable = False  # a local class of a variable template's initializer: its use names the variable
+        self.end = None  # the last place of its definition's range, as the compiler gives it
+        self.via = None  # its function is no use's to name: ("local", the member of a local class), ("friend", class)
 
     def where(self) -> str:
         return "%s:%d" % self.place[:2]
@@ -1491,7 +1591,7 @@ class Made:
 
 class _Frame:
     __slots__ = ("depth", "kind", "name", "role", "body", "inst", "local", "made", "argument_of", "tmpl", "qual",
-                 "spell", "in_record", "pending_key", "addr", "text", "at")
+                 "spell", "in_record", "pending_key", "addr", "text", "at", "first", "via")
 
     def __init__(self, depth: int, kind: str, name: str, role: str, body: Body | None, inst: bool, local: bool,
                  made: Made | None = None, argument_of: Made | None = None, qual: str = "", spell: str = "",
@@ -1505,7 +1605,9 @@ class _Frame:
         self.pending_key = None  # a specialization's injected class name, until read
         self.addr: str | None = None  # the node's own address in this mode's dump
         self.text = ""  # a LambdaExpr's line: the name clang gives its closure, `(lambda at <place>)`
-        self.at = None  # a ClassTemplateDecl's place in the tree, where it has one
+        self.at = None  # a class, alias or variable template's place in the tree, where it has one
+        self.first = None  # a class template's: the place of the first declaration of its chain in the tree
+        self.via = None  # a function no use names by its spelling: ("local", member) or ("friend", its class)
 
 
 def _path_key(path: str) -> str:
@@ -1518,6 +1620,24 @@ def _join(scope: str, name: str) -> str:
 
 class Census:
     """What the AST of every mode says of the tree's bodies."""
+
+    def body_digest(self, body: "Body") -> str | None:
+        """The digest of a body's own lines: from its name's line to the last line of its definition's range (where
+        that is in its own header), each stripped; None where the header cannot be read."""
+        path = os.path.join(self.root, body.place[0])
+        if path not in self._text:
+            try:
+                with open(path, encoding="utf-8", errors="replace") as f:
+                    self._text[path] = f.read().split("\n")
+            except OSError:
+                self._text[path] = None
+        lines = self._text[path]
+        if lines is None:
+            return None
+        last = body.place[1]
+        if body.end and body.end[0] and _path_key(body.end[0]) == _path_key(path) and body.end[1] >= last:
+            last = body.end[1]
+        return lines_digest(lines[body.place[1] - 1:last])
 
     def __init__(self, tree: dict[str, str], stub_headers: list[str]) -> None:
         self.tree = tree  # a header's normalised path -> its name in the tree
@@ -1534,8 +1654,19 @@ class Census:
         self.conflicts: dict[tuple, set[str]] = {}  # (place, qualified name) -> the modes two nodes of it share it
         self.local_names: dict[str, dict[str, bool]] = {}  # a named local class's bare name -> {address: made}
         # a class template of the tree's headers that carries a default template argument, in some declaration ->
-        # the places of its declarations that do
+        # the places of its declarations that do; an alias template's, a variable template's (no list holds that)
         self.defaulted: dict[str, set[tuple[str, int, int]]] = {}
+        self.defaulted_alias: dict[str, set[tuple[str, int, int]]] = {}
+        self.defaulted_function: dict[str, set[tuple[str, int, int]]] = {}  # counted: a function's name carries them
+        # The defaults' uses (--default-arguments), per mode: each use the census writes -> what the dump says of it;
+        # the full node of every class template specialization -> its arguments; a template's node -> its parameters
+        self.uses_scope = ""  # the namespace the census writes the uses in
+        self.root = ""  # the include root: a body's lines are read there for its digest
+        self._text: dict[str, list[str] | None] = {}
+        self.uses: dict[str, dict[str, dict]] = {}  # `u<line>` a line's, `c<n>` the canary's
+        self.spec_args: dict[str, dict[str, tuple[str, ...]]] = {}
+        self.tparams: dict[str, dict[str, list]] = {}
+        self.defaulted_variable: dict[str, set[tuple[str, int, int]]] = {}
         self.scope_names: set[str] = set()  # the records of namespace or class scope the whole dump defines, any header's
         self.inline_scopes: set[str] = set()  # the inline namespaces: a layout's name leaves them out
         self.lines = 0
@@ -1677,6 +1808,13 @@ def read_ast(lines, mode: str, census: Census) -> None:
     made_keys: list[tuple] = []
     root = ("", "")  # the scope a `Dumping` block's root sits in
     unnamed_at: dict[int, str] = {}  # at a depth, the unnamed record just read: the declarator after it names it
+    chain_first: dict[str, tuple | None] = {}  # a class template's node -> its chain's first declaration's place
+    tparams = census.tparams.setdefault(mode, {})
+    spec_args = census.spec_args.setdefault(mode, {})
+    uses = census.uses.setdefault(mode, {})
+    dflt_seen: set[str] = set()  # the parameters (their nodes' addresses) whose default is counted
+    spec_cap: list[list] = []  # [depth, address, the arguments, an argument open]
+    use_cap: list = []  # [depth, the use's record]
 
     def printed_place(m) -> tuple | None:
         rel = census.rel(m.group(2))
@@ -1690,8 +1828,10 @@ def read_ast(lines, mode: str, census: Census) -> None:
         while stack and stack[-1].depth >= depth:
             stack.pop()
 
+    range_last = None  # the last place of the range `track` read last
+
     def track(text: str, start: int, end: int):
-        nonlocal cur_file, cur_line
+        nonlocal cur_file, cur_line, range_last
         first = None
         for t in AST_LOC_RE.finditer(text, start, end):
             if t.group(4) is not None:
@@ -1706,6 +1846,7 @@ def read_ast(lines, mode: str, census: Census) -> None:
                 here = None
             if first is None:
                 first = here
+            range_last = here
         return first
 
     for raw in dump_lines(lines, mode, census):
@@ -1724,13 +1865,30 @@ def read_ast(lines, mode: str, census: Census) -> None:
         prefix, kind, rest = m.groups()
         depth = len(prefix) // 2
         pos = AST_POINTERS_RE.match(rest).end()
-        addr = semantic = None
-        if kind in AST_ADDRESSED:  # a scope's node: its own address, its semantic parent's
+        addr = semantic = prev = None
+        if kind in AST_ADDRESSED:  # a scope's node: its own address, its semantic parent's, its prior declaration's
             for k, a in AST_ADDR_RE.findall(rest, 0, pos):
                 if not k:
                     addr = a
                 elif k == "parent":
                     semantic = a
+                elif k == "prev":
+                    prev = a
+        # a class template specialization's full node: its arguments, every one its own line and what it holds
+        while spec_cap and depth <= spec_cap[-1][0]:
+            d, a, args, _ = spec_cap.pop()
+            spec_args[a] = tuple(args)
+        if spec_cap:
+            cap = spec_cap[-1]
+            if depth == cap[0] + 1:
+                cap[3] = kind == "TemplateArgument"
+                if cap[3]:
+                    cap[2].append(AST_MOVES_RE.sub("", rest).strip())
+            elif cap[3]:
+                cap[2][-1] += " | %s%s" % (kind, AST_MOVES_RE.sub("", rest).rstrip())
+        if kind == "ClassTemplateSpecializationDecl" and addr:
+            spec_cap.append([depth, addr, [], False])
+
         loc = begin = None
         if rest.startswith(" <", pos):
             end = _balanced(rest, pos + 1)
@@ -1750,6 +1908,28 @@ def read_ast(lines, mode: str, census: Census) -> None:
                     pos = t.end()
         pop_to(depth)
         parent = stack[-1] if stack else None
+        # a use the census wrote: its type as printed, the first template-id's written arguments and template, the
+        # specialization of the record its type is
+        if use_cap and depth <= use_cap[0]:
+            use_cap.clear()
+        if use_cap:
+            u = use_cap[1]
+            if kind == "TemplateSpecializationType" and u["tst"] is None:
+                u["tst"] = depth
+            elif u["tst"] is not None and kind == "TemplateArgument" and depth == u["tst"] + 1:
+                u["written"] += 1
+            elif u["tst"] is not None and depth == u["tst"] + 2 and u["decl"] is None \
+                    and parent is not None and parent.kind == "name" \
+                    and kind in ("ClassTemplateDecl", "TypeAliasTemplateDecl"):
+                u["decl"] = addr
+            elif kind == "RecordType" and u["spec"] is None and u["record"] is None and "'" in rest:
+                # its type as printed, whole: a character argument prints quotes of its own (`'\x00'`)
+                if rest[rest.index("'") + 1:rest.rindex("'")] == u["type"]:
+                    u["record"] = depth
+            elif u["record"] is not None and u["spec"] is None and depth == u["record"] + 1 \
+                    and kind == "ClassTemplateSpecialization":
+                m_addr = AST_ADDRESS_RE.search(rest)
+                u["spec"] = m_addr.group(0) if m_addr else None
         enc_qual, enc_spell = (parent.qual, parent.spell) if parent else root
         enc_record = parent is not None and parent.kind in AST_RECORDS
         if semantic is not None and semantic in addr_scope:  # defined out of its scope: the scope it belongs to
@@ -1769,10 +1949,21 @@ def read_ast(lines, mode: str, census: Census) -> None:
                     facts.add(FACTS[2])
                 elif kind == "AlignedAttr":
                     facts.add(FACTS[3])
+            if kind in AST_TEMPLATE_PARMS and parent.kind in AST_DEFAULTED and parent.addr:
+                tp = tparams.setdefault(parent.addr, [_join(parent.qual, parent.name), parent.kind, 0, 0, False])
+                tp[2] += 1
+                tp[4] = tp[4] or "..." in rest[pos:].split("'", 1)[0].split()
             if kind == "TemplateArgument" and parent.kind in AST_TEMPLATE_PARMS and len(stack) > 1 \
-                    and stack[-2].kind == "ClassTemplateDecl" and stack[-2].at and not stack[-2].inst:
-                # a template parameter's own default (`inherited from` a declaration before: a default all the same)
-                census.defaulted.setdefault(_join(stack[-2].qual, stack[-2].name), set()).add(stack[-2].at)
+                    and stack[-2].kind in AST_DEFAULTED:
+                if stack[-2].addr in tparams and parent.addr and parent.addr not in dflt_seen:
+                    dflt_seen.add(parent.addr)
+                    tparams[stack[-2].addr][3] += 1
+                if stack[-2].at and not stack[-2].inst:
+                    # a template parameter's own default (`inherited from` a declaration before: a default all the
+                    # same), in the set of the template's kind -- the node says it, never a name; a class template's
+                    # by the first declaration of its chain (two templates of one name are two chains)
+                    getattr(census, AST_DEFAULTED[stack[-2].kind]).setdefault(
+                        _join(stack[-2].qual, stack[-2].name), set()).add(stack[-2].first or stack[-2].at)
             if kind == "DefinitionData" and rest.split(None, 1)[:1] == ["lambda"] and parent.kind == "CXXRecordDecl":
                 # a closure's class wherever clang prints it: under its LambdaExpr, and as a member of the namespace
                 # or the class that holds its declaration (a default argument's, a default member initializer's, a
@@ -1822,6 +2013,7 @@ def read_ast(lines, mode: str, census: Census) -> None:
             if kind.endswith("Decl") and AST_INSTANTIATED.intersection(rest.rsplit("'", 1)[-1].split()):
                 inst = True  # an instantiated function: its local classes are made, not bodies
             qual, spell = enc_qual, enc_spell
+            via = None  # a function no use names by its spelling (below)
             if kind in AST_FUNCTIONS and parent is not None and (
                     parent.role == "closure" or (parent.kind == "FunctionTemplateDecl" and len(stack) > 1
                                                  and stack[-2].role == "closure")):
@@ -1836,8 +2028,16 @@ def read_ast(lines, mode: str, census: Census) -> None:
                 qual = _join(enc_qual, fname + "()")
                 templated = parent is not None and parent.kind == "FunctionTemplateDecl"
                 spell = _join(enc_spell, fname + ("<...>" if templated else ""))
+                outer_fn = next((f for i, f in enumerate(stack) if f.kind in AST_FUNCTIONS
+                                 and not (i and stack[i - 1].role == "closure")), None)
+                friend_of = next((f for f in reversed(stack) if f.kind in AST_RECORDS), None) \
+                    if parent is not None and parent.kind == "FriendDecl" else None
+                if outer_fn is not None:  # a member function of a local class: its function is what a use names
+                    spell, via = outer_fn.spell, ("local", fname)
+                elif friend_of is not None:  # a friend defined in its class: no qualified name names it
+                    spell, via = fname, ("friend", friend_of.spell)
             named = [w for w in rest[pos:].split() if not w.endswith("-linkage")]  # clang 23 prints a linkage last
-            if kind == "VarTemplateDecl" and named:
+            if kind in ("VarTemplateDecl", "TypeAliasTemplateDecl", "FunctionTemplateDecl") and named:
                 own = named[-1]
             elif kind == "VarDecl":  # a variable's name: the last word before its quoted type
                 words = rest[pos:].split("'", 1)[0].split()
@@ -1845,6 +2045,24 @@ def read_ast(lines, mode: str, census: Census) -> None:
             else:
                 own = ""
             frame = _Frame(depth, kind, own, role, None, inst, local, argument_of=argument_of, qual=qual, spell=spell)
+            if kind in AST_FUNCTIONS:
+                frame.via = via
+            if kind in ("VarTemplateDecl", "TypeAliasTemplateDecl", "FunctionTemplateDecl"):
+                frame.at = where(loc, begin)
+                frame.addr = addr
+            elif kind in AST_TEMPLATE_PARMS:  # a parameter's own node: its default is counted once
+                m_addr = AST_ADDRESS_RE.match(rest.lstrip())
+                frame.addr = m_addr.group(0) if m_addr else None
+            if kind == "TypeAliasDecl" and parent is not None and parent.kind == "NamespaceDecl" \
+                    and census.uses_scope and parent.qual == census.uses_scope:
+                name = rest[pos:].split("'", 1)[0].split()
+                if "'" in rest and name and name[-1][:1] in ("u", "c") and name[-1][1:].isdigit():
+                    # `'<as written>':'<canonical>'`, or one where they print the same; a character argument prints
+                    # quotes of its own (`'\x00'`): the canonical is what follows the last `':'`
+                    printed = rest[rest.index("'") + 1:rest.rindex("'")].split("':'")[-1]
+                    u = uses[name[-1]] = {"type": printed, "tst": None, "written": 0, "decl": None,
+                                                    "record": None, "spec": None}
+                    use_cap[:] = [depth, u]
             if kind == "LambdaExpr":
                 frame.text = rest
             elif kind in ("FieldDecl", "VarDecl", "TypedefDecl", "TypeAliasDecl") and unnamed_at.get(depth):
@@ -1875,6 +2093,7 @@ def read_ast(lines, mode: str, census: Census) -> None:
                            in_record=enc_record)
             frame.addr = addr
             frame.at = where(loc, begin)
+            frame.first = chain_first[addr] = (chain_first.get(prev) if prev else None) or frame.at
             stack.append(frame)
             if addr:
                 addr_scope[addr] = (enc_qual, enc_spell, enc_record)
@@ -1966,8 +2185,11 @@ def read_ast(lines, mode: str, census: Census) -> None:
                         body = census.bodies.get((p, qual))
                         if body is None:
                             body = census.bodies[(p, qual)] = Body(p, body_kind, qual, spell, tag)
+                            body.end = range_last
                             body.generic = any(f.kind == "FunctionTemplateDecl" and i and stack[i - 1].role == "closure"
                                                for i, f in enumerate(stack))
+                            # the function its spelling names (a closure's call operator is none): how a use reaches it
+                            body.via = fn.via if body_kind == BODY_KINDS[4] and fn is not None else None
                             body.variable = body_kind == BODY_KINDS[4] and not any(
                                 f.kind in AST_FUNCTIONS and not (i and stack[i - 1].role == "closure")
                                 for i, f in enumerate(stack)) and any(f.kind == "VarTemplateDecl" for f in stack)
@@ -2040,6 +2262,9 @@ def read_ast(lines, mode: str, census: Census) -> None:
         for a, e in census.listing.items():
             if e["body"] is None and a in addr_body:
                 e["body"] = addr_body[a]
+    while spec_cap:
+        d, a, args, _ = spec_cap.pop()
+        spec_args[a] = tuple(args)
     # every record made in this mode, to the body it was made from
     for a in made_addrs:
         body = addr_body.get(a)
@@ -2106,13 +2331,14 @@ def place_listing(census: Census, layouts: dict[str, int]) -> Placed:
     # How the compiler prints a member class of a local class: its local names (Apple clang 21) or its whole name (LLVM
     # clang 22, 23) -- the canary's own says it, every run, and that print alone places one (never either).
     ns = census.canary_scopes[0] if census.canary_scopes else ""
+    printed_names = {local_print_key(n) for n in names}
     whole_form, local_form = ns + "::local_member_in()::canary_local_outer::canary_local_member", \
         "canary_local_outer::canary_local_member"
-    if ns and (whole_form in names) == (local_form in names):
+    if ns and (whole_form in printed_names) == (local_form in names):
         raise Failure("the canary's member class of a local class is laid out as %s: the census cannot tell how this "
-                      "compiler prints one" % ("both its whole name and its local names" if whole_form in names
+                      "compiler prints one" % ("both its whole name and its local names" if whole_form in printed_names
                                                else "neither its whole name nor its local names"))
-    out.local_form = "whole" if whole_form in names else "local"
+    out.local_form = "whole" if whole_form in printed_names else "local"
     for a, e in sorted(census.listing.items(), key=lambda x: (x[1]["place"], x[1]["qual"])):
         if e["place"][0] == CANARY_HEADER:
             continue
@@ -2161,11 +2387,15 @@ def place_listing(census: Census, layouts: dict[str, int]) -> Placed:
             others = [x for x in census.local_names.get(bare, {}) if x != a]
             member = "::" in e["chain"]  # a member class of a local class: printed one way per compiler
             printed = own_name(e["qual"]) if member and out.local_form == "whole" else e["chain"]
-            looked = "`%s`" % printed
+            looked = "`%s`" % printed + (" (its parameter lists emptied, a closure's call operator and the inline "
+                                         "namespaces left out, as each name is compared)"
+                                         if member and out.local_form == "whole" else "")
             near = ", ".join(sorted(n for n in names if n.split("::")[-1] == e["name"])[:3]) or "none"
             if others or (printed == e["chain"] and e["chain"] in census.scope_names):
                 out.untold.setdefault(bare, [])
                 laid = None
+            elif member and out.local_form == "whole":
+                laid = local_print_key(printed, census.inline_scopes) in printed_names
             else:
                 laid = printed in names
         else:
@@ -2224,6 +2454,21 @@ FLOORS_ROW_RE = re.compile(r"row (?P<key>c\+\+\S+ ssl=(?:ON|OFF) compression=(?:
                            r"jthread=(?:std|fallback) expected=(?:std|qb)) records (?P<records>[1-9]\d*) "
                            r"bodies (?P<bodies>[1-9]\d*)")
 FLOORS_STANDARDS = {"201703": "c++17", "202002": "c++20", "202101": "c++23", "202302": "c++23"}  # __cplusplus
+# The key's fields in its order and the values each takes; a fact is a field's `name=value`, the standard's its value
+# alone. floors_key writes the key from them; a line of --default-arguments may end with facts, each one of these.
+FLOORS_KEY_FIELDS = (("standard", tuple(sorted(set(FLOORS_STANDARDS.values())))), ("ssl", ("ON", "OFF")),
+                     ("compression", ("ON", "OFF")), ("logging", ("ON", "OFF")), ("jthread", ("std", "fallback")),
+                     ("expected", ("std", "qb")))
+
+
+def key_fact(field: str, value: str) -> str:
+    """A fact of the floors key as the key spells it: `ssl=ON`, the standard's value alone (`c++20`)."""
+    return value if field == "standard" else "%s=%s" % (field, value)
+
+
+def fact_field(token: str) -> str | None:
+    """The field of the floors key a token is a fact of, or None: no fact of the key."""
+    return next((field for field, values in FLOORS_KEY_FIELDS if token in {key_fact(field, v) for v in values}), None)
 DEFINE_RE = re.compile(r"^#define (\w+)(?: (.*))?$", re.M)
 # The unit the key is asked of: the standard library's own word on what it provides (`<version>`), as qb's headers
 # read it (qb/utility/compat.h, qb/utility/abi.h).
@@ -2276,10 +2521,10 @@ def floors_key(compiler: str, flags: list[str]) -> str:
     jthread = "std" if "QB_COMPAT_FORCE_THREAD_FALLBACK" not in macros \
         and _macro_number(macros, "__cpp_lib_jthread") >= 201911 else "fallback"
     expected = "std" if _macro_number(macros, "__cpp_lib_expected") >= 202202 else "qb"
-    return "%s ssl=%s compression=%s logging=%s jthread=%s expected=%s" % (
-        FLOORS_STANDARDS.get(value, "__cplusplus=" + value), "ON" if "QB_HAS_SSL" in macros else "OFF",
-        "ON" if "QB_HAS_COMPRESSION" in macros else "OFF", "ON" if "QB_WITH_LOGGING" in macros else "OFF",
-        jthread, expected)
+    values = ("ON" if "QB_HAS_SSL" in macros else "OFF", "ON" if "QB_HAS_COMPRESSION" in macros else "OFF",
+              "ON" if "QB_WITH_LOGGING" in macros else "OFF", jthread, expected)
+    return " ".join([FLOORS_STANDARDS.get(value, "__cplusplus=" + value)]
+                    + [key_fact(field, v) for (field, _), v in zip(FLOORS_KEY_FIELDS[1:], values)])
 
 
 def read_floors(path: str, key: str) -> tuple[int, int, str] | None:
@@ -2310,14 +2555,21 @@ def read_floors(path: str, key: str) -> tuple[int, int, str] | None:
         key, os.path.basename(path), rows[key][0], rows[key][1]),)
 
 
-NOT_LAID_OUT_RE = re.compile(r"(\S+):(\d+) (\S+) -- (\S.*)")
+NOT_LAID_OUT_RE = re.compile(r"(\S+):(\d+) (\S.*?) ([0-9a-f]{12}) -- (\S.*)")
+BODY_DIGEST_LEN = 12  # hex digits of the sha256 of a body's own lines, each stripped, joined by newlines
 
 
-def read_not_laid_out(path: str) -> dict[tuple[str, int, str], str]:
-    """`--not-laid-out`: one body a line, `<header>:<line> <qualified name> -- <why no record can be made from it>`; `#`
-    starts a comment. The reason is a developer's, and the census holds the entry to the tree: a listed body that is
-    no body, holds nothing, or is laid out fails the run (census_wrong)."""
-    out: dict[tuple[str, int, str], str] = {}
+def lines_digest(lines: list[str]) -> str:
+    """The digest an entry of --not-laid-out holds its body by: of its lines, each stripped, joined by newlines."""
+    return hashlib.sha256("\n".join(line.strip() for line in lines).encode("utf-8")).hexdigest()[:BODY_DIGEST_LEN]
+
+
+def read_not_laid_out(path: str) -> dict[tuple[str, int, str], tuple[str, str]]:
+    """`--not-laid-out`: one body a line, `<header>:<line> <qualified name> <digest> -- <why no record can be made from
+    it>` -- the digest of the body's own lines, which holds the entry to that body; `#` starts a comment. The reason is
+    a developer's, and the census holds the entry to the tree: a listed body that is no body, holds nothing, is laid
+    out, or is no longer the body the digest was written for fails the run (census_wrong)."""
+    out: dict[tuple[str, int, str], tuple[str, str]] = {}
     if not os.path.isfile(path):
         raise Failure("the list of bodies not laid out %s cannot be read: the registration names it, the run needs it"
                       % path)
@@ -2328,110 +2580,273 @@ def read_not_laid_out(path: str) -> dict[tuple[str, int, str], str]:
                 continue
             m = NOT_LAID_OUT_RE.fullmatch(line)
             if not m:
-                raise Failure("%s:%d: not `<header>:<line> <qualified name> -- <reason>`: %s" % (path, n, line))
-            out[(m.group(1), int(m.group(2)), m.group(3))] = m.group(4)
+                raise Failure("%s:%d: not `<header>:<line> <qualified name> <digest> -- <reason>` (the digest: %d hex "
+                              "digits of the body's own lines, the run says it): %s" % (path, n, BODY_DIGEST_LEN, line))
+            out[(m.group(1), int(m.group(2)), m.group(3))] = (m.group(4), m.group(5))
     return out
 
 
 DEFAULT_ARGUMENTS_RE = re.compile(r"(\S+) ([A-Za-z_][\w:]*)")
 
 
-def read_default_arguments(path: str) -> dict[tuple[str, str], int]:
-    """`--default-arguments`: one class template a line, `<header> <qualified name>`; `#` starts a comment. -> {(header,
-    name): its line}; a line that is no entry, a second entry of one template, a file that is gone are refused."""
-    out: dict[tuple[str, str], int] = {}
+def read_default_arguments(path: str) -> dict[tuple[str, str], tuple[int, str, tuple[str, ...]]]:
+    """`--default-arguments`: one class or alias template a line, `<header> <qualified name> <use> [<fact> ...]` -- the
+    use names the template with the arguments that have no default and leaves every default out, written without a
+    blank; each fact one of the floors key's, spelled as the key spells it (`ssl=ON`): the line is judged where all
+    hold --; `#` starts a comment. -> {(header, name): (its line, its use, its facts)}; a line that is no entry, a
+    token that is no fact of the key, a fact written twice, two facts of one field (no line says an alternative), a
+    second entry of one template, a file that is gone are refused."""
+    out: dict[tuple[str, str], tuple[int, str, tuple[str, ...]]] = {}
     if not os.path.isfile(path):
-        raise Failure("the list of class templates with default arguments %s cannot be read: the registration names "
+        raise Failure("the list of templates with default arguments %s cannot be read: the registration names "
                       "it, the run needs it" % path)
     with open(path, encoding="utf-8") as f:
         for n, line in enumerate(f, 1):
             line = line.strip()
             if not line or line.startswith("#"):
                 continue
-            m = DEFAULT_ARGUMENTS_RE.fullmatch(line)
-            if not m:
-                raise Failure("%s:%d: not `<header> <qualified name>`: %s" % (path, n, line))
+            tokens = line.split()
+            m = DEFAULT_ARGUMENTS_RE.fullmatch(" ".join(tokens[:2]))
+            if not m or len(tokens) < 3 or fact_field(tokens[2]) is not None:
+                raise Failure("%s:%d: not `<header> <qualified name> <use> [<fact of the floors key> ...]` -- the use "
+                              "names the template with its defaults left out, written without a blank: %s"
+                              % (path, n, line))
+            use, facts = tokens[2], tuple(tokens[3:])
+            for fact in facts:
+                if fact_field(fact) is None:
+                    raise Failure("%s:%d: `%s` is no fact of the floors key (%s): a line ends with facts the key "
+                                  "spells, and holds where all of them do" % (
+                                      path, n, fact, ", ".join(key_fact(f, v) for f, vs in FLOORS_KEY_FIELDS
+                                                               for v in vs)))
+            twice = sorted({f for f in facts if facts.count(f) > 1})
+            if twice:
+                raise Failure("%s:%d: the fact `%s` written twice" % (path, n, twice[0]))
+            by_field: dict[str, list[str]] = {}
+            for fact in facts:
+                by_field.setdefault(fact_field(fact), []).append(fact)
+            both = next((v for v in by_field.values() if len(v) > 1), None)
+            if both:
+                raise Failure("%s:%d: `%s` and `%s` cannot both hold: a line holds where all its facts do, and none "
+                              "says an alternative -- a template that needs one says why first" % (
+                                  path, n, both[0], both[1]))
             if (m.group(1), m.group(2)) in out:
                 raise Failure("%s:%d: a second line for `%s`" % (path, n, m.group(2)))
-            out[(m.group(1), m.group(2))] = n
+            out[(m.group(1), m.group(2))] = (n, use, facts)
     return out
 
 
-def defaulted_set(census: Census) -> tuple[dict[tuple[str, str], Body], list[str], set[str]]:
-    """The class templates of the tree that carry a default template argument in some declaration and whose body --
-    its primary's, or a partial specialization's -- holds storage, by (header, qualified name): the header is the
-    primary's definition's. Two templates of one qualified name with a default (a member template of a class template
-    and of its partial specialization) cannot be told apart by a line: named, never merged."""
-    out: dict[tuple[str, str], Body] = {}
+class Defaulted:
+    """A template of the set --default-arguments holds: its kind (the node's), its qualified name, its place, how it
+    is spelled with arguments (`qb::x::ring<...>`), as the message asks for its use."""
+    __slots__ = ("kind", "qual", "place", "spelling")
+
+    def __init__(self, kind: str, qual: str, place: tuple[str, int, int], spelling: str) -> None:
+        self.kind, self.qual, self.place, self.spelling = kind, qual, place, spelling
+
+    def where(self) -> str:
+        return "%s:%d" % self.place[:2]
+
+
+def defaulted_set(census: Census) -> tuple[dict[tuple[str, str], Defaulted], list[str], set[str]]:
+    """The templates of the tree that carry a default template argument in some declaration, by (header, qualified
+    name): each class template (the header is its primary's definition's, else its first declaration's) and each alias
+    template, whatever either holds or names. Two templates of one qualified name with a default -- two chains of
+    declarations, each carrying one (a member template of a class template and of its partial specialization) --
+    cannot be told apart by a line: named, never merged; a template of that name without a default is no second."""
+    out: dict[tuple[str, str], Defaulted] = {}
     wrong = []
     ambiguous: set[str] = set()
     for qual in sorted(census.defaulted):
-        bodies = [b for b in census.bodies.values() if b.name == qual and b.place[0] != CANARY_HEADER
-                  and b.kind in (BODY_KINDS[0], BODY_KINDS[1], BODY_KINDS[2])]
-        if not any(b.needs() for b in bodies):
-            continue  # holds no storage in any mode (a trait, a selector): no layout a default could move
-        primaries = sorted({b.place: b for b in bodies if b.kind != BODY_KINDS[1]}.values(), key=lambda b: b.place)
-        if len(primaries) > 1:
+        chains = sorted(p for p in census.defaulted[qual] if p[0] != CANARY_HEADER)
+        if not chains:
+            continue
+        if len(chains) > 1:
             wrong.append("`%s`: %d class templates of one qualified name carry a default template argument (%s) -- a "
                          "line of the list cannot say which; rename one" % (
-                             qual, len(primaries), ", ".join(b.where() for b in primaries)))
+                             qual, len(chains), ", ".join("%s:%d" % p[:2] for p in chains)))
             ambiguous.add(qual)
             continue
-        body = primaries[0] if primaries else min(bodies, key=lambda b: b.place)
-        out[(body.place[0], qual)] = body
+        bodies = sorted((b for b in census.bodies.values() if b.name == qual and b.kind == BODY_KINDS[0]
+                         and b.place[0] != CANARY_HEADER), key=lambda b: (b.place != chains[0], b.place))
+        place = bodies[0].place if bodies else chains[0]
+        spelling = bodies[0].spelling if bodies else qual + "<...>"
+        out[(place[0], qual)] = Defaulted("class template", qual, place, spelling)
+    for qual in sorted(census.defaulted_alias):
+        places = sorted(p for p in census.defaulted_alias[qual] if p[0] != CANARY_HEADER)
+        if len(places) > 1:
+            wrong.append("`%s`: %d alias templates of one qualified name carry a default template argument (%s) -- a "
+                         "line of the list cannot say which; rename one" % (
+                             qual, len(places), ", ".join("%s:%d" % p[:2] for p in places)))
+            ambiguous.add(qual)
+        elif places:
+            out[(places[0][0], qual)] = Defaulted("alias template", qual, places[0], qual + "<...>")
     return out, wrong, ambiguous
 
 
-def defaults_wrong(census: Census, listed: dict[tuple[str, str], int], path: str) -> list[str]:
-    """The AST's set against the list: a template of the set not listed, an entry that names none of the set."""
+def judged_lines(listed: dict[tuple[str, str], tuple[int, str, tuple[str, ...]]],
+                 here: str | None) -> dict[tuple[str, str], tuple[int, str, tuple[str, ...]]]:
+    """The lines of the list judged in this configuration: those with no fact, and those whose facts are all of
+    `here`, the floors key of this configuration."""
+    holds = set((here or "").split())
+    return {key: v for key, v in listed.items() if set(v[2]) <= holds}
+
+
+def defaults_wrong(census: Census, listed: dict[tuple[str, str], tuple[int, str, tuple[str, ...]]], path: str,
+                   here: str | None) -> list[str]:
+    """The AST's set against the lines judged here: a template of the set not listed (or listed by a line not judged
+    here: the template is declared where its facts do not hold), a line judged here that names none of the set."""
     found, wrong, ambiguous = defaulted_set(census)
     name = os.path.basename(path)
-    for key, body in sorted(found.items()):
-        if key not in listed:
-            spelled = body.spelling.replace("<...>", "<...the arguments with no default...>", 1)
-            wrong.append("%s: class template %s carries a default template argument and its body holds storage, and "
-                         "%s does not list it -- add the line `%s %s` to it AND to the instantiation header a use of "
-                         "it with its defaulted arguments left out (`sizeof(%s)`): a default that follows the build "
-                         "mode is then two specializations, which the compare names" % (
-                             body.where(), key[1], name, key[0], key[1], spelled))
-    for key, n in sorted(listed.items(), key=lambda kv: kv[1]):
+    judged = judged_lines(listed, here)
+    for key, d in sorted(found.items()):
+        if key in judged:
+            continue
+        if key in listed:
+            n, use, facts = listed[key]
+            wrong.append("%s: %s %s carries a default template argument here, and its line %s:%d holds only where "
+                         "`%s` -- this configuration is `%s`: the template is declared where its line is not judged; "
+                         "correct the line's facts" % (d.where(), d.kind, key[1], name, n, " ".join(facts), here))
+        else:
+            wrong.append("%s: %s %s carries a default template argument, and %s does not list it -- add the line "
+                         "`%s %s %s`: the run writes that use and fails where what it names is not the same in every "
+                         "mode" % (d.where(), d.kind, key[1], name, key[0], key[1], d.spelling.replace(
+                             "<...>", "<...the arguments with no default, every default left out...>", 1)))
+    for key, (n, use, facts) in sorted(judged.items(), key=lambda kv: kv[1][0]):
         if key not in found and key[1] not in ambiguous:
-            wrong.append("%s:%d: `%s %s` -- no class template of %s by that name carries a default template argument "
-                         "with a body that holds storage: remove the line, or correct it" % (
-                             name, n, key[0], key[1], key[0]))
+            wrong.append("%s:%d: `%s %s` -- no class or alias template of %s by that name carries a default template "
+                         "argument%s: remove the line, or correct it" % (
+                             name, n, key[0], key[1], key[0],
+                             " (its facts, `%s`, hold here)" % " ".join(facts) if facts else ""))
     return wrong
 
 
-def census_wrong(census: Census, excused: dict[tuple[str, int, str], str] | None = None,
+def defaults_unjudged(listed: dict[tuple[str, str], tuple[int, str, tuple[str, ...]]], here: str | None) -> list[str]:
+    """The lines of the list not judged in this configuration, each with the facts that keep it out: `:47 (ssl=ON)`."""
+    holds = set((here or "").split())
+    return ["%d (%s)" % (n, " ".join(f for f in facts if f not in holds))
+            for n, _, facts in sorted(listed.values()) if not set(facts) <= holds]
+
+
+def uses_text(scope: str, judged: dict[tuple[str, str], tuple[int, str, tuple[str, ...]]]) -> str:
+    """The header the census writes after the instantiation header: the use of each line judged here, `using u<n> =
+    <use>;`, ON the line n of the list -- a compiler's error in it names the list's line."""
+    lines = [""] * max([n for n, _, _ in judged.values()] + [1])
+    for n, use, _ in judged.values():
+        lines[n - 1] = "namespace %s { using u%d = %s; }" % (scope, n, use)
+    return "\n".join(lines) + "\n"
+
+
+def use_read(census: Census, mode: str, n: str) -> dict | None:
+    """What one mode's dump says of the use `n` (`u<line>`, `c<n>` the canary's): its type as printed, the template it names (qualified name, kind,
+    parameters, defaults, a pack), the arguments it writes, the arguments of the specialization it names (None where
+    that specialization's node is not in this mode's dump)."""
+    u = census.uses.get(mode, {}).get(n)
+    if u is None:
+        return None
+    tp = census.tparams.get(mode, {}).get(u["decl"]) if u["decl"] else None
+    return {"type": u["type"], "written": u["written"], "template": tp,
+            "args": census.spec_args.get(mode, {}).get(u["spec"]) if u["spec"] else None}
+
+
+def uses_compared(census: Census, judged: dict[tuple[str, str], tuple[int, str, tuple[str, ...]]], path: str,
+                  kinds: dict[str, str]) -> tuple[list[str], int, int]:
+    """Each use the census wrote, held: it names its line's template, writes exactly the arguments that have no
+    default, and names the same specialization in every mode -- by its arguments as the compiler resolved them where
+    every mode's dump holds that specialization's node (a class template's must), by the type as printed elsewhere.
+    -> (what is wrong, the uses compared by their arguments, by their type)."""
+    name = os.path.basename(path)
+    wrong: list[str] = []
+    by_args = by_type = 0
+    for key, (n, use, _) in sorted(judged.items(), key=lambda kv: kv[1][0]):
+        where = "%s:%d: `%s`" % (name, n, use)
+        read = {m: use_read(census, m, "u%d" % n) for m in MODE_NAMES}
+        # not read: its template is no node of that mode's dump (a class template outside the namespace a filtered
+        # dump holds: never compared by its print), or the use is not
+        unread = [m for m, r in read.items() if r is None or r["template"] is None]
+        if unread:
+            wrong.append("%s -- the census did not read the use in the %s mode(s): what it names cannot be compared"
+                         % (where, ",".join(unread)))
+            continue
+        first = read[MODE_NAMES[0]]
+        qual, kind, nparms, ndefault, pack = first["template"]
+        if qual != key[1]:
+            wrong.append("%s names `%s`, not the line's `%s`" % (where, qual, key[1]))
+            continue
+        if pack:
+            wrong.append("%s -- `%s` has a parameter pack: how many arguments leave every default out cannot be told; "
+                         "say how it is held before it is listed" % (where, qual))
+            continue
+        written = {r["written"] for r in read.values()}
+        if written != {nparms - ndefault}:
+            wrong.append("%s writes %s argument(s) of `%s`, which has %d parameter(s), %d with a default: the use writes "
+                         "the %d without one and leaves every default out" % (
+                             where, "/".join(str(w) for w in sorted(written)), qual, nparms, ndefault,
+                             nparms - ndefault))
+            continue
+        if all(r["args"] is not None for r in read.values()):
+            keys = {m: r["args"] for m, r in read.items()}  # each argument whole; said by its own line
+            shown = {m: "<%s>" % ", ".join(a.split(" | ", 1)[0] for a in r["args"]) for m, r in read.items()}
+            by_args += 1
+        else:
+            keys = {m: r["type"] for m, r in read.items()}
+            shown = {m: "`%s`" % r["type"] for m, r in read.items()}
+            by_type += 1
+        groups: dict = {}
+        for m in MODE_NAMES:
+            groups.setdefault(keys[m], []).append(m)
+        if len(groups) > 1:
+            wrong.append("%s -- what it names, `%s` with every default left out, is not the same in every mode: %s -- "
+                         "a default that follows the build mode" % (
+                             where, qual, "; ".join("%s in %s" % (shown[ms[0]], ",".join(ms))
+                                                    for ms in groups.values())))
+    return wrong, by_args, by_type
+
+
+def variables_wrong(census: Census) -> list[str]:
+    """A variable template of the tree with a default template argument: refused, by name -- no list holds one."""
+    return ["%s:%d: variable template %s carries a default template argument: say how it is held before it is "
+            "written -- the census holds a class or an alias template's default by --default-arguments and a use "
+            "that leaves it out, a variable template's by nothing" % (p[0], p[1], qual)
+            for qual, places in sorted(census.defaulted_variable.items())
+            for p in sorted(x for x in places if x[0] != CANARY_HEADER)[:1]]
+
+
+def census_wrong(census: Census, excused: dict[tuple[str, int, str], tuple[str, str]] | None = None,
                  notes: list[str] | None = None) -> list[str]:
     """Every body that holds storage in some mode and has no record made from it in a mode it is defined in, less the
     bodies `excused` lists -- and every entry of it that names no body holding storage, or one laid out in some mode
     (a record IS made from it: the reason is not true, and it fails for the modes it is not laid out in). An entry
-    names ONE body: by its header and its qualified name, which is no identity (two overloads of a function, a member
-    function of a class template and of its partial specialization give local classes of one name) -- so when that
-    pair finds several bodies holding storage, the entry's line chooses one, and an entry whose line is none of theirs
-    fails naming each; when it finds one, its line is information, corrected in `notes` when the body moved."""
+    names ONE body: by its header, its qualified name -- no identity (two overloads of a function, a member function of
+    a class template and of its partial specialization give local classes of one name) -- and the digest of its own
+    lines: the body it was written for, and no other. Moved, it holds, its line corrected in `notes`; edited or
+    replaced, no body of that name has its digest, and the run fails naming each body of that name with its digest
+    (whoever edits it re-reads the reason and writes the one it is for)."""
     wrong = []
     excused = excused or {}
     listed: dict[tuple[str, str], list[Body]] = {}
     for b in census.bodies.values():
         listed.setdefault((b.place[0], b.name), []).append(b)
     held: set[int] = set()  # the bodies the entries hold, each by its identity: never every body of a name
-    for (header, line, name), why in sorted(excused.items()):
+    for (header, line, name), (digest, why) in sorted(excused.items()):
         found = sorted((b for b in listed.get((header, name), []) if b.needs()), key=lambda b: b.place)
         if not found:
             wrong.append("%s:%d: the list of bodies not laid out names %s, which is no body of %s holding storage -- "
                          "correct or remove the entry" % (header, line, name, header))
             continue
-        if len(found) > 1:
-            body = next((b for b in found if b.place[1] == line), None)
-            if body is None:
-                wrong.append("%s:%d: the list of bodies not laid out names %s, and %d bodies of %s bear that name and "
-                             "hold storage, at lines %s -- an entry names one body: write the line of the one it means"
-                             % (header, line, name, len(found), header, ", ".join(str(b.place[1]) for b in found)))
-                continue
-        else:
-            body = found[0]
+        mine = [b for b in found if census.body_digest(b) == digest]
+        several = len(mine) > 1
+        if several:  # two bodies of one text: the line tells them apart
+            mine = [b for b in mine if b.place[1] == line]
+        if len(mine) != 1:
+            wrong.append("%s:%d: the list of bodies not laid out names %s with the digest %s, and %s -- the body the "
+                         "entry was written for was edited or replaced: re-read its reason, and if it is for one of "
+                         "them write that one's line and digest" % (
+                             header, line, name, digest,
+                             "no body of that name holding storage has it now; they are at %s" % ", ".join(
+                                 "line %d (digest %s)" % (b.place[1], census.body_digest(b)) for b in found)
+                             if not several else "several of its text do, none at its line"))
+            continue
+        body = mine[0]
         held.add(id(body))
         if body.place[1] != line and notes is not None:
             notes.append("the list of bodies not laid out names %s at %s:%d; it is at %s:%d -- the line is "
@@ -2469,6 +2884,14 @@ def census_wrong(census: Census, excused: dict[tuple[str, int, str], str] | None
         elif body.kind == BODY_KINDS[4] and body.variable:
             add = ("a use of the variable template `%s`, with arguments for each `...`, in an inline function"
                    % body.spelling)
+        elif body.kind == BODY_KINDS[4] and body.via and body.via[0] == "local":
+            add = ("a call of `%s`, in an inline function, with arguments for each `...` -- its local class's member "
+                   "`%s`, which no use outside it can name, must itself %s" % (
+                       body.spelling, body.via[1], "call the generic lambda that holds it" if body.generic
+                       else "be called there"))
+        elif body.kind == BODY_KINDS[4] and body.via and body.via[0] == "friend":
+            add = ("a call `%s(...)`, in an inline function, with an argument of `%s` -- a friend defined in its class "
+                   "template has no qualified name: the argument's class finds it" % (body.spelling, body.via[1]))
         elif body.kind == BODY_KINDS[4] and body.generic:
             add = ("a use of `%s` that calls the generic lambda that holds it, with arguments for its `auto` "
                    "parameters -- a call, in an inline function, with arguments for each `...`" % body.spelling)
@@ -2500,7 +2923,8 @@ CANARY_SHOWN = 6  # the misreadings a failure names, then their count
 CXX_KEYWORDS = frozenset(("template", "typename", "struct", "class", "union", "namespace", "inline", "constexpr",
                           "virtual", "static", "return", "sizeof", "auto", "int", "unsigned", "long", "char", "bool",
                           "void", "const", "using", "alignas", "define", "include", "once", "pragma", "undef",
-                          "if", "endif", "decltype", "noexcept", "delete", "__cplusplus"))
+                          "if", "endif", "decltype", "noexcept", "delete", "__cplusplus", "ifdef", "else",
+                          "NDEBUG"))  # NDEBUG: the canary reads the mode's own, never one a header defined
 CANARY_SPELLING = "spelled"  # the directory of the canary's other spelling, `<dir>/spelled/../abi-layout-canary.h`
 
 
@@ -2666,6 +3090,21 @@ class Canary:
             "struct defaulted {",
             "    T t[N];",
             "};",
+            # an alias template and a variable template with a default template argument: each read as one
+            "template <typename T, typename U = int>",
+            "using alias_defaulted = defaulted<T>;",
+            "template <typename T, int N = 3>",
+            "inline constexpr int variable_defaulted = N;",
+            # a class template whose default follows the mode, declared only (no layout), and an alias template of a
+            # template the filtered dumps do not hold, its default following the mode: each use names two
+            # specializations, which the census must read as two
+            "#ifdef NDEBUG",
+            "inline constexpr int default_follows_n = 1;",
+            "#else",
+            "inline constexpr int default_follows_n = 2;",
+            "#endif",
+            "template <typename T, int N = default_follows_n>",
+            "struct default_follows;",
             # a local class of a generic lambda (its call operator a function template) and of a default member
             # initializer's lambda (its closure's class printed as a member of the class): one body each
             "template <typename T>",
@@ -2702,21 +3141,39 @@ class Canary:
             "#endif",
             "    T t;",
             "};",
-            # a member class of a local class of a plain function: its layout's name is the compiler's print of one
-            "inline std::size_t local_member_in() {",
-            "    struct canary_local_outer {",
-            "        struct canary_local_member {",
-            "            int a;",
-            "        };",
-            "        canary_local_member m;",
+            # a function template whose own type is printed on several lines, holding a local class, instantiated:
+            # what clang prints after its type -- that the specialization is an instantiation -- is read
+            "#if __cplusplus >= 202002L",
+            "template <typename T>",
+            "std::size_t multi_line_fn(T) noexcept(noexcept([] { return 1; }())) {",
+            "    struct multi_local {",
+            "        T t;",
             "    };",
-            "    return sizeof(canary_local_outer);",
+            "    return sizeof(multi_local);",
             "}",
+            "inline std::size_t called_multi = multi_line_fn(0);",
+            "#endif",
+            # a member class of a local class of a plain function: its layout's name is the compiler's print of one
+            # -- with a parameter, in a lambda, in an inline namespace: three things LLVM clang prints in it
+            "inline namespace canary_inline {",
+            "inline std::size_t local_member_in(int x) {",
+            "    auto in_lambda = [] {",
+            "        struct canary_local_outer {",
+            "            struct canary_local_member {",
+            "                int a;",
+            "            };",
+            "            canary_local_member m;",
+            "        };",
+            "        return sizeof(canary_local_outer);",
+            "    };",
+            "    return in_lambda() + static_cast<std::size_t>(x);",
+            "}",
+            "} // namespace canary_inline",
             "inline std::size_t called = with_local<int>::f() + local_in<int>() + with_ool<int>::f() + in_lambda<int>()",
             "                            + sizeof(with_spec<int>::inner_t<int>) + sizeof(with_spec<int>::inner_t<char>)",
             "                            + sizeof(two_state<int>) + sizeof(two_state<int *>) + sizeof(multi_line<int>)",
             "                            + in_generic_lambda<int>() + with_nsdmi<int>{}.n",
-            "                            + local_member_in() + sizeof(defaulted<int>);",
+            "                            + local_member_in(0) + sizeof(defaulted<int>);",
             "struct stub {};",
             "struct other_stub {};",
             "inline constexpr std::size_t laid[] = {sizeof(nested::held<int>), sizeof(based<stub>),",
@@ -2738,6 +3195,8 @@ class Canary:
             "#define QB_ABI_LAYOUT_CANARY_PASTE_ELSEWHERE(name) template <typename T> struct pasted_##name { T t; }",
             "QB_ABI_LAYOUT_CANARY_PASTE_ELSEWHERE(elsewhere);",
             "struct stub_elsewhere {};",
+            "template <typename T, int N>",
+            "struct default_target;",
             "template <typename T>",
             "struct dynamic_elsewhere {",
             "    virtual ~dynamic_elsewhere() {}",
@@ -2751,6 +3210,15 @@ class Canary:
             "template struct %s::outer<int>::mt<int>;" % ns,
             "template struct %s::outer_ool<int>::member;" % ns,
             "template struct %s::outer_ool<int>::mt<int>;" % ns,
+            "namespace %s {" % ns,
+            "template <typename T, int N = default_follows_n>",
+            "using default_follows_alias = ::%s::default_target<T, N>;" % out,
+            "} // namespace %s" % ns,
+            # the canary's uses, as the census writes a line's
+            "namespace %s::%s {" % (namespace, USES_NAMESPACE),
+            "using c0 = %s::default_follows<int>;" % ns,
+            "using c1 = %s::default_follows_alias<int>;" % ns,
+            "} // namespace %s::%s" % (namespace, USES_NAMESPACE),
         ]
         data, base, virtual, alignment = FACTS
         cls, partial, member_template, member_class, local_class, member_spec = BODY_KINDS
@@ -2813,6 +3281,8 @@ class Canary:
                  ns + "::with_spec<...>::inner_t<...>", {data}),
                 ("struct two_state {", "two_state", cls, ns + "::two_state", ns + "::two_state<...>", set()),
                 ("struct multi_line {", "multi_line", cls, ns + "::multi_line", ns + "::multi_line<...>", {data}),
+                ("    struct multi_local {", "multi_local", local_class, ns + "::multi_line_fn()::multi_local",
+                 ns + "::multi_line_fn<...>", {data}),
                 ("struct defaulted {", "defaulted", cls, ns + "::defaulted", ns + "::defaulted<...>", {data}),
                 ("        struct generic_local {", "generic_local", local_class, ns + "::in_generic_lambda()::generic_local",
                  ns + "::in_generic_lambda<...>", {data}),
@@ -2829,14 +3299,18 @@ class Canary:
                  out + "::pasted_elsewhere", out + "::pasted_elsewhere<...>", {data}),
                 ("struct dynamic_elsewhere {", "dynamic_elsewhere", cls, out + "::dynamic_elsewhere",
                  out + "::dynamic_elsewhere<...>", {virtual})):
+            if text == "    struct multi_local {" and not cxx20:
+                continue
             line = self.lines.index(text) + 1
             modes = set(MODE_NAMES) if qualified.startswith(ns + "::") else {whole_mode} - {None}
             self.bodies[((CANARY_HEADER, line, text.index(name) + 1), qualified)] = (
                 kind, spelling, frozenset(facts), qualified not in laid_none, frozenset(modes))
         self.closures = frozenset((CANARY_HEADER, self.lines.index(line) + 1, line.index("[") + 1) for line in (
             "    auto closure = [] { return 0; };", "    auto ool_closure = [] { return 0; };",
-            "    auto lambda = [] {", "    auto g = [](auto x) {", "    std::size_t n = [] {")
-            + (("    using deleter = decltype([](T *p) {",) if cxx20 else ()))
+            "    auto lambda = [] {", "    auto g = [](auto x) {", "    std::size_t n = [] {",
+            "    auto in_lambda = [] {")
+            + (("    using deleter = decltype([](T *p) {",
+                "std::size_t multi_line_fn(T) noexcept(noexcept([] { return 1; }())) {") if cxx20 else ()))
         self.cxx20 = cxx20
         state_line = "#define QB_ABI_LAYOUT_CANARY_STATE struct state { T t; }"
         self.conflicts = frozenset({((CANARY_HEADER, self.lines.index(state_line) + 1, state_line.index("state {") + 1),
@@ -2898,8 +3372,44 @@ class Canary:
             out.append("the closures at %s in place of %s" % (
                 ", ".join("%s:%d:%d" % c for c in sorted(closures)) or "none",
                 ", ".join("%s:%d:%d" % c for c in sorted(self.closures))))
+        held_at = next(((p, q) for p, q in self.bodies if q == self.ns + "::nested::held"), None)
+        held_body = census.bodies.get(held_at) if held_at else None
+        if held_body is not None and not (held_body.end and census.tree.get(_path_key(held_body.end[0] or "")) == CANARY_HEADER
+                                          and held_body.end[1] == held_body.place[1] + 2):
+            out.append("the end of `%s::nested::held`'s definition read at %s in place of %s:%d: the digest of a "
+                       "body's lines cannot be trusted" % (
+                           self.ns, "%s:%d" % (census.tree.get(_path_key(held_body.end[0] or ""), held_body.end[0]),
+                                               held_body.end[1]) if held_body.end else "nothing",
+                           CANARY_HEADER, held_body.place[1] + 2))
         if census.listing and (self.ns + "::defaulted") not in census.defaulted:
             out.append("`%s::defaulted` not read as a class template with a default template argument" % self.ns)
+        if census.listing:
+            ndebug = [m for m in MODE_NAMES if "NDEBUG" in MODE_MACROS[m]]
+            other = [m for m in MODE_NAMES if m not in ndebug]
+            for use, template, by in (("c0", "default_follows", "args"), ("c1", "default_follows_alias", "type")):
+                read = {m: use_read(census, m, use) for m in MODE_NAMES}
+                held = {m: (r[by] if r else None) for m, r in read.items()}
+                ok = all(r is not None and r["written"] == 1 and r["template"] is not None
+                         and r["template"][0] == "%s::%s" % (self.ns, template) and r["template"][2:4] == [2, 1]
+                         for r in read.values())
+                ok = ok and all(h is not None for h in held.values()) and len({held[m] for m in ndebug}) == 1 \
+                    and len({held[m] for m in other}) == 1 and held[ndebug[0]] != held[other[0]]
+                if not ok:
+                    out.append("the canary's use of `%s::%s<int>`, whose default follows NDEBUG, read as %s: one "
+                               "argument written of a template of two parameters, one defaulted; two %s, one with "
+                               "NDEBUG and one without%s" % (
+                                   self.ns, template, "; ".join(
+                                       "%s: %s" % (m, "nothing" if r is None else "%s, %d written, of %s" % (
+                                           "<%s>" % ", ".join(a.split(" | ", 1)[0] for a in r["args"])
+                                           if r["args"] else "`%s`" % r["type"], r["written"],
+                                           r["template"] and r["template"][0])) for m, r in read.items()),
+                                   "argument lists" if by == "args" else "printed types",
+                                   "" if by == "args" else "; its specialization's node in no filtered mode's dump"))
+        if census.listing and (self.ns + "::alias_defaulted") not in census.defaulted_alias:
+            out.append("`%s::alias_defaulted` not read as an alias template with a default template argument" % self.ns)
+        if census.listing and (self.ns + "::variable_defaulted") not in census.defaulted_variable:
+            out.append("`%s::variable_defaulted` not read as a variable template with a default template argument"
+                       % self.ns)
         conflicts = {k for k in census.conflicts if k[0][0] == CANARY_HEADER}
         if conflicts != set(self.conflicts):
             out.append("%s said two bodies it cannot tell apart in place of %s" % (
@@ -3870,13 +4380,14 @@ SELF_TEST_HEADERS.update({
                                "inline std::size_t call(qb::g_local::with_local<int> &w) { return w.f(); }\n}\n"),
     # the list of bodies no record can be made from: an entry excuses its body; a stale one, one that names no body, a
     # malformed line fail the run
-    "planted/g_local_list.txt": ("# planted\nplanted/g_local/t.h:19 qb::g_local::with_local::f()::loc -- planted: its "
-                                 "function is never called\n"),
-    "planted/g_bad_list.txt": "planted/g_local/t.h:3 qb::g_local::nothing -- planted: no such body\n",
-    "planted/g_malformed_list.txt": "planted/g_local/t.h qb::g_local::with_local::f()::loc\n",
+    "planted/g_local_list.txt": ("# planted\nplanted/g_local/t.h:19 qb::g_local::with_local::f()::loc "
+                                 "@D:planted/g_local/t.h:19@ -- planted: its function is never called\n"),
+    "planted/g_bad_list.txt": "planted/g_local/t.h:3 qb::g_local::nothing 000000000000 -- planted: no such body\n",
+    "planted/g_malformed_list.txt": "planted/g_local/t.h:19 qb::g_local::with_local::f()::loc -- planted: no digest\n",
     # held by its header and its qualified name: a line another edit moved is information, corrected in a note
-    "planted/g_local_moved_list.txt": ("planted/g_local/t.h:7 qb::g_local::with_local::f()::loc -- planted: its "
-                                       "function is never called, its line moved\n"),
+    "planted/g_local_moved_list.txt": ("planted/g_local/t.h:7 qb::g_local::with_local::f()::loc "
+                                       "@D:planted/g_local/t.h:19@ -- planted: its function is never called, its line "
+                                       "moved\n"),
     # a listed body laid out in some modes only: the list's reason is not true there
     "planted/h_part/t.h": _width_tree("h_part", "template <class T>\nstruct holder {\n    W w;\n    T t;\n};\n"
                                                 "#ifdef NDEBUG\ninline constexpr std::size_t laid = sizeof(holder<int>);\n"
@@ -3895,8 +4406,16 @@ SELF_TEST_HEADERS.update({
                                               "    };\n    return sizeof(loc);\n}\ntemplate <class T>\n"
                                               "std::size_t f(T, int) {\n    struct loc {\n        W w;\n        T t;\n"
                                               "    };\n    return sizeof(loc);\n}\n"),
-    "planted/h_nlo_list.txt": "planted/h_nlo/t.h:22 qb::h_nlo::f()::loc -- planted: the first overload is never called\n",
-    "planted/h_nlo_noline_list.txt": "planted/h_nlo/t.h:3 qb::h_nlo::f()::loc -- planted: which of the two?\n",
+    "planted/h_nlo_list.txt": ("planted/h_nlo/t.h:22 qb::h_nlo::f()::loc @D:planted/h_nlo/t.h:22@ -- planted: the "
+                               "first overload is never called\n"),
+    "planted/h_nlo_noline_list.txt": "planted/h_nlo/t.h:3 qb::h_nlo::f()::loc 000000000000 -- planted: which of the two?\n",
+    # the body an entry was written for replaced by another of its header and name: the entry is not the new one's
+    "planted/h_nlob/t.h": _width_tree("h_nlo", "template <class T>\nstruct twin {\n    T t;\n};\n"
+                                               "inline constexpr std::size_t used = sizeof(twin<int>);\n"
+                                               "template <class T>\nstd::size_t f(T, int) {\n    struct loc {\n"
+                                               "        W w;\n        T t;\n    };\n    return sizeof(loc);\n}\n"),
+    "planted/h_nlob_list.txt": ("planted/h_nlob/t.h:22 qb::h_nlo::f()::loc @D:planted/h_nlo/t.h:22@ -- planted: the "
+                                "first overload is never called\n"),
     "planted/h_nlo3/t.h": _width_tree("h_nlo3", "template <class T>\nstruct twin {\n    T t;\n};\n"
                                                 "inline constexpr std::size_t used = sizeof(twin<int>);\n"
                                                 "template <class T>\nstruct outer {\n    T t;\n"
@@ -3907,8 +4426,8 @@ SELF_TEST_HEADERS.update({
                                                 "        return sizeof(loc);\n    }\n};\n"
                                                 "inline constexpr std::size_t outer_used = sizeof(outer<int>) + "
                                                 "sizeof(outer<int *>);\n"),
-    "planted/h_nlo3_list.txt": ("planted/h_nlo3/t.h:24 qb::h_nlo3::outer::f()::loc -- planted: the primary's function "
-                                "is never called\n"),
+    "planted/h_nlo3_list.txt": ("planted/h_nlo3/t.h:24 qb::h_nlo3::outer::f()::loc @D:planted/h_nlo3/t.h:24@ -- "
+                                "planted: the primary's function is never called\n"),
     # a type printed on several lines (a lambda's body in a `noexcept`-specifier) before a data member: the members
     # after it are the class's, read as such (C++20: a lambda in an unevaluated operand)
     "planted/h_noex/t.h": _width_tree("h_noex", "template <class T>\nstruct twin {\n    T t;\n};\n"
@@ -3943,7 +4462,8 @@ SELF_TEST_HEADERS.update({
                                    "        int a;\n    };\n    return int(sizeof(scratch));\n}\n"),
     "planted/h_sysnamew/vend/v.h": ("#pragma once\ninline int vendored_scratch() {\n    struct scratch {\n"
                                     "        int a;\n    };\n    return int(sizeof(scratch));\n}\n"),
-    "planted/h_part_list.txt": "planted/h_part/t.h:16 qb::h_part::holder -- planted: laid out in some modes\n",
+    "planted/h_part_list.txt": ("planted/h_part/t.h:16 qb::h_part::holder @D:planted/h_part/t.h:16@ -- planted: laid "
+                                "out in some modes\n"),
     # the canary's names: a tree's record in the canary's other namespace, a class template whose name holds the
     # canary's global marker
     "planted/h_zz/t.h": _width_tree("h_zz", "template <class T>\nstruct twin {\n    T t;\n};\n"
@@ -3973,7 +4493,7 @@ SELF_TEST_HEADERS.update({
     "planted/h_nolayu/t.h": _width_tree("h_nolayu", "template <class T>\nstruct twin {\n    T t;\n};\n"
                                                     "inline constexpr std::size_t used = sizeof(twin<int>);\n"
                                                     "struct holder {\n    struct {\n        int a;\n    } p;\n};\n"),
-    # the class templates of the tree with a default template argument whose body holds storage: a tracked set
+    # the class templates of the tree with a default template argument, a trait's too: one line each, with its use
     "planted/h_dflt/t.h": _width_tree("h_dflt", "template <class T, int N = 4>\nstruct ring {\n    T t[N];\n};\n"
                                                 "template <class T, class U = void>\nstruct tag_only {\n"
                                                 "    using type = T;\n};\n"
@@ -3981,7 +4501,21 @@ SELF_TEST_HEADERS.update({
                                                 "template <class T, int N>\nstruct fwd {\n    T t[N];\n};\n"
                                                 "inline constexpr std::size_t used = sizeof(ring<int>) + "
                                                 "sizeof(tag_only<int>) + sizeof(fwd<int>);\n"),
-    "planted/h_dflt_list.txt": "# planted\nplanted/h_dflt/t.h qb::h_dflt::ring\nplanted/h_dflt/t.h qb::h_dflt::fwd\n",
+    "planted/h_dflt_list.txt": "# planted\nplanted/h_dflt/t.h qb::h_dflt::ring qb::h_dflt::ring<int>\nplanted/h_dflt/t.h qb::h_dflt::tag_only qb::h_dflt::tag_only<int>\n"
+                               "planted/h_dflt/t.h qb::h_dflt::fwd qb::h_dflt::fwd<int>\n",
+    "planted/h_dflt_missing.txt": "planted/h_dflt/t.h qb::h_dflt::ring qb::h_dflt::ring<int>\nplanted/h_dflt/t.h qb::h_dflt::tag_only qb::h_dflt::tag_only<int>\n",
+    "planted/h_dflt_stale.txt": "planted/h_dflt/t.h qb::h_dflt::ring qb::h_dflt::ring<int>\nplanted/h_dflt/t.h qb::h_dflt::tag_only qb::h_dflt::tag_only<int>\n"
+                                "planted/h_dflt/t.h qb::h_dflt::fwd qb::h_dflt::fwd<int>\nplanted/h_dflt/t.h qb::h_dflt::gone qb::h_dflt::ring<int>\n",
+    "planted/h_dflt_trait.txt": "planted/h_dflt/t.h qb::h_dflt::ring qb::h_dflt::ring<int>\nplanted/h_dflt/t.h qb::h_dflt::fwd qb::h_dflt::fwd<int>\n",
+    "planted/h_dflt_hidden.txt": "planted/h_dflt/t.h qb::h_dflt::ring qb::h_dflt::ring<int>\nplanted/h_dflt/t.h qb::h_dflt::tag_only qb::h_dflt::tag_only<int>\n"
+                                 "planted/h_other/t.h qb::h_dflt::fwd qb::h_dflt::fwd<int>\n",
+    "planted/h_dflt_written.txt": "planted/h_dflt/t.h qb::h_dflt::ring qb::h_dflt::ring<int,4>\nplanted/h_dflt/t.h qb::h_dflt::tag_only qb::h_dflt::tag_only<int>\n"
+                                  "planted/h_dflt/t.h qb::h_dflt::fwd qb::h_dflt::fwd<int>\n",
+    "planted/h_dflt_other.txt": "planted/h_dflt/t.h qb::h_dflt::ring qb::h_dflt::tag_only<int>\nplanted/h_dflt/t.h qb::h_dflt::tag_only qb::h_dflt::tag_only<int>\n"
+                                "planted/h_dflt/t.h qb::h_dflt::fwd qb::h_dflt::fwd<int>\n",
+    "planted/h_dflt_bad.txt": "planted/h_dflt/t.h qb::h_dflt::ring qb::h_dflt::ring<no_such_type>\nplanted/h_dflt/t.h qb::h_dflt::tag_only qb::h_dflt::tag_only<int>\n"
+                              "planted/h_dflt/t.h qb::h_dflt::fwd qb::h_dflt::fwd<int>\n",
+    "planted/h_dflt_nouse.txt": "planted/h_dflt/t.h qb::h_dflt::ring\n",
     # two member templates of one qualified name, each with a default: a line of the list cannot say which
     "planted/h_dflt2/t.h": _width_tree("h_dflt2", "template <class T>\nstruct outer {\n    template <class U, int N = 2>\n"
                                                   "    struct inner {\n        U u[N];\n    };\n};\n"
@@ -3990,13 +4524,157 @@ SELF_TEST_HEADERS.update({
                                                   "        U u[N];\n    };\n};\n"
                                                   "inline constexpr std::size_t used = sizeof(outer<int>::inner<int>) + "
                                                   "sizeof(outer<int *>::inner<int>);\n"),
-    "planted/h_dflt2_list.txt": "planted/h_dflt2/t.h qb::h_dflt2::outer::inner\n",
-    "planted/h_dflt_missing.txt": "planted/h_dflt/t.h qb::h_dflt::ring\n",
-    "planted/h_dflt_stale.txt": ("planted/h_dflt/t.h qb::h_dflt::ring\nplanted/h_dflt/t.h qb::h_dflt::fwd\n"
-                                 "planted/h_dflt/t.h qb::h_dflt::gone\n"),
-    "planted/h_dflt_trait.txt": ("planted/h_dflt/t.h qb::h_dflt::ring\nplanted/h_dflt/t.h qb::h_dflt::fwd\n"
-                                 "planted/h_dflt/t.h qb::h_dflt::tag_only\n"),
-    "planted/h_dflt_hidden.txt": "planted/h_dflt/t.h qb::h_dflt::ring\nplanted/h_other/t.h qb::h_dflt::fwd\n",
+    "planted/h_dflt2_list.txt": "planted/h_dflt2/t.h qb::h_dflt2::outer::inner qb::h_dflt2::outer<int>::inner<int>\n",
+    # two member templates of one qualified name, ONE with a default: one template of the set, never a second
+    "planted/h_dflt3/t.h": _width_tree("h_dflt3", "template <class T>\nstruct outer {\n    template <class U, int N = 2>\n"
+                                                  "    struct inner {\n        U u[N];\n    };\n};\n"
+                                                  "template <class T>\nstruct outer<T *> {\n"
+                                                  "    template <class U>\n    struct inner {\n        U u;\n    };\n};\n"
+                                                  "inline constexpr std::size_t used = sizeof(outer<int>::inner<int>) + "
+                                                  "sizeof(outer<int *>::inner<int>);\n"),
+    "planted/h_dflt3_list.txt": "planted/h_dflt3/t.h qb::h_dflt3::outer::inner qb::h_dflt3::outer<int>::inner<int>\n",
+    # the premise: each default follows the mode -- of a type, of a value, depending on an earlier parameter, of a
+    # member template, of an alias template -- each listed with its use; the bodies laid out with arguments written
+    "planted/h_dprem/t.h": _width_tree("h_dprem", "template <class T, class U = W>\nstruct by_type {\n    T t;\n"
+                                                  "    U u;\n};\n"
+                                                  "template <class T, std::size_t N = (dbg ? 8 : 4)>\n"
+                                                  "struct by_value {\n    T t[N];\n};\n"
+                                                  "template <class T, class U = std::conditional_t<dbg, T *, T>>\n"
+                                                  "struct by_dep {\n    U u;\n};\n"
+                                                  "template <class T>\nstruct holder {\n"
+                                                  "    template <class U, int N = (dbg ? 2 : 1)>\n    struct inner {\n"
+                                                  "        U u[N];\n    };\n};\n"
+                                                  "template <class T, std::size_t N = (dbg ? 6 : 3)>\n"
+                                                  "using by_alias = by_value<T, N>;\n"
+                                                  "template <class T, int N = 2>\nconstexpr int fn() {\n    return N;\n}\n"
+                                                  "inline constexpr std::size_t used = sizeof(by_type<int, int>) + "
+                                                  "sizeof(by_value<int, 1>) + sizeof(by_dep<int, int>) + "
+                                                  "sizeof(holder<int>::inner<int, 1>) + std::size_t(fn<int>());\n"),
+    "planted/h_dprem_list.txt": "planted/h_dprem/t.h qb::h_dprem::by_type qb::h_dprem::by_type<int>\nplanted/h_dprem/t.h qb::h_dprem::by_value qb::h_dprem::by_value<int>\n"
+                                "planted/h_dprem/t.h qb::h_dprem::by_dep qb::h_dprem::by_dep<int>\nplanted/h_dprem/t.h qb::h_dprem::holder::inner qb::h_dprem::holder<int>::inner<int>\n"
+                                "planted/h_dprem/t.h qb::h_dprem::by_alias qb::h_dprem::by_alias<int>\n",
+    # alias templates with a default: one of a class template, one of a trait, one declared only where QB_HAS_SSL is
+    # defined -- its line holds where the floors key says `ssl=ON`
+    "planted/h_dfla/t.h": _width_tree("h_dfla", "template <class T, int N = 4>\nstruct ring {\n    T t[N];\n};\n"
+                                                "template <class T, int N = 2>\nusing ring_of = ring<T, N>;\n"
+                                                "template <class T, class U = void>\nusing trait_of = std::is_same<T, U>;\n"
+                                                "#ifdef QB_HAS_SSL\ntemplate <class T, int N = 3>\n"
+                                                "using secure_of = ring<T, N>;\n#endif\n"
+                                                "inline constexpr std::size_t used = sizeof(ring<int>);\n"),
+    "planted/h_dfla_list.txt": "planted/h_dfla/t.h qb::h_dfla::ring qb::h_dfla::ring<int>\nplanted/h_dfla/t.h qb::h_dfla::ring_of qb::h_dfla::ring_of<int>\n"
+                               "planted/h_dfla/t.h qb::h_dfla::trait_of qb::h_dfla::trait_of<int>\nplanted/h_dfla/t.h qb::h_dfla::secure_of qb::h_dfla::secure_of<int> ssl=ON\n",
+    "planted/h_dfla_plain.txt": "planted/h_dfla/t.h qb::h_dfla::ring qb::h_dfla::ring<int>\nplanted/h_dfla/t.h qb::h_dfla::ring_of qb::h_dfla::ring_of<int>\n"
+                                "planted/h_dfla/t.h qb::h_dfla::trait_of qb::h_dfla::trait_of<int>\nplanted/h_dfla/t.h qb::h_dfla::secure_of qb::h_dfla::secure_of<int>\n",
+    "planted/h_dfla_nossl.txt": "planted/h_dfla/t.h qb::h_dfla::ring qb::h_dfla::ring<int>\nplanted/h_dfla/t.h qb::h_dfla::ring_of qb::h_dfla::ring_of<int>\n"
+                                "planted/h_dfla/t.h qb::h_dfla::trait_of qb::h_dfla::trait_of<int>\n",
+    "planted/h_dfla_missing.txt": "planted/h_dfla/t.h qb::h_dfla::ring qb::h_dfla::ring<int>\nplanted/h_dfla/t.h qb::h_dfla::trait_of qb::h_dfla::trait_of<int>\n"
+                                  "planted/h_dfla/t.h qb::h_dfla::secure_of qb::h_dfla::secure_of<int> ssl=ON\n",
+    "planted/h_dfla_trait.txt": "planted/h_dfla/t.h qb::h_dfla::ring qb::h_dfla::ring<int>\nplanted/h_dfla/t.h qb::h_dfla::ring_of qb::h_dfla::ring_of<int>\n"
+                                "planted/h_dfla/t.h qb::h_dfla::secure_of qb::h_dfla::secure_of<int> ssl=ON\n",
+    "planted/h_dfla_stale.txt": "planted/h_dfla/t.h qb::h_dfla::ring qb::h_dfla::ring<int>\nplanted/h_dfla/t.h qb::h_dfla::ring_of qb::h_dfla::ring_of<int>\n"
+                                "planted/h_dfla/t.h qb::h_dfla::trait_of qb::h_dfla::trait_of<int>\nplanted/h_dfla/t.h qb::h_dfla::secure_of qb::h_dfla::secure_of<int> ssl=ON\n"
+                                "planted/h_dfla/t.h qb::h_dfla::gone_of qb::h_dfla::ring<int>\n",
+    "planted/h_dfla_negative.txt": "planted/h_dfla/t.h qb::h_dfla::ring qb::h_dfla::ring<int>\nplanted/h_dfla/t.h qb::h_dfla::ring_of qb::h_dfla::ring_of<int> ssl=ON\n"
+                                   "planted/h_dfla/t.h qb::h_dfla::trait_of qb::h_dfla::trait_of<int>\nplanted/h_dfla/t.h qb::h_dfla::secure_of qb::h_dfla::secure_of<int> ssl=ON\n",
+    "planted/h_dfla_absent.txt": "planted/h_dfla/t.h qb::h_dfla::ring qb::h_dfla::ring<int>\nplanted/h_dfla/t.h qb::h_dfla::ring_of qb::h_dfla::ring_of<int>\n"
+                                 "planted/h_dfla/t.h qb::h_dfla::trait_of qb::h_dfla::trait_of<int>\nplanted/h_dfla/t.h qb::h_dfla::secure_of qb::h_dfla::ring<int> ssl=OFF\n",
+    "planted/h_dfla_unknown.txt": "planted/h_dfla/t.h qb::h_dfla::ring qb::h_dfla::ring<int>\nplanted/h_dfla/t.h qb::h_dfla::ring_of qb::h_dfla::ring_of<int>\n"
+                                  "planted/h_dfla/t.h qb::h_dfla::trait_of qb::h_dfla::trait_of<int>\nplanted/h_dfla/t.h qb::h_dfla::secure_of qb::h_dfla::secure_of<int> tls=ON\n",
+    "planted/h_dfla_twice.txt": "planted/h_dfla/t.h qb::h_dfla::ring qb::h_dfla::ring<int>\nplanted/h_dfla/t.h qb::h_dfla::ring_of qb::h_dfla::ring_of<int>\n"
+                                "planted/h_dfla/t.h qb::h_dfla::trait_of qb::h_dfla::trait_of<int>\n"
+                                "planted/h_dfla/t.h qb::h_dfla::secure_of qb::h_dfla::secure_of<int> ssl=ON ssl=ON\n",
+    "planted/h_dfla_both.txt": "planted/h_dfla/t.h qb::h_dfla::ring qb::h_dfla::ring<int>\nplanted/h_dfla/t.h qb::h_dfla::ring_of qb::h_dfla::ring_of<int>\n"
+                               "planted/h_dfla/t.h qb::h_dfla::trait_of qb::h_dfla::trait_of<int>\n"
+                               "planted/h_dfla/t.h qb::h_dfla::secure_of qb::h_dfla::secure_of<int> ssl=ON ssl=OFF\n",
+    "planted/h_dfla_std.txt": "planted/h_dfla/t.h qb::h_dfla::ring qb::h_dfla::ring<int>\nplanted/h_dfla/t.h qb::h_dfla::ring_of qb::h_dfla::ring_of<int>\n"
+                              "planted/h_dfla/t.h qb::h_dfla::trait_of qb::h_dfla::trait_of<int>\nplanted/h_dfla/t.h qb::h_dfla::secure_of qb::h_dfla::secure_of<int> c++20 ssl=ON\n",
+    # two member alias templates of one qualified name, each with a default: a line of the list cannot say which
+    "planted/h_dfla2/t.h": _width_tree("h_dfla2", "template <class T>\nstruct outer {\n    template <class U, int N = 2>\n"
+                                                  "    using inner = U[N];\n    inner<T> a;\n};\n"
+                                                  "template <class T>\nstruct outer<T *> {\n"
+                                                  "    template <class U, int N = 3>\n    using inner = U[N];\n"
+                                                  "    inner<T> a;\n};\n"
+                                                  "inline constexpr std::size_t used = sizeof(outer<int>) + "
+                                                  "sizeof(outer<int *>);\n"),
+    "planted/h_dfla2_list.txt": "planted/h_dfla2/t.h qb::h_dfla2::outer::inner qb::h_dfla2::outer<int>::inner<int>\n",
+    # a variable template with a default template argument: no list holds one
+    "planted/h_dflv/t.h": _width_tree("h_dflv", "template <class T, int N = 2>\ninline constexpr int width_of = N;\n"
+                                                "template <class T>\nstruct holder {\n    T t;\n};\n"
+                                                "inline constexpr std::size_t used = sizeof(holder<int>) + "
+                                                "std::size_t(width_of<int>);\n"),
+    # the grammar: a character literal in a lambda in a type (sound); a string with a newline in an attribute, read as
+    # a double-quoted continuation (sound); the same with an escaped quote clang prints raw (refused, by its line)
+    "planted/g_char/t.h": _width_tree("g_char", "using is_quote = decltype([](char c) { return c == '\\''; });\n"
+                                                "struct plain_user {\n    is_quote q;\n    int after;\n};\n"
+                                                "template <class T>\nstruct twin {\n    T t;\n};\n"
+                                                "inline constexpr std::size_t used = sizeof(plain_user) + "
+                                                "sizeof(twin<int>);\n"),
+    "planted/g_dq/t.h": _width_tree("g_dq", "template <class T>\nstruct holder {\n"
+                                            "    [[deprecated(\"the first line\\nthe second one\")]] void old_api();\n"
+                                            "    T t;\n};\n"
+                                            "inline constexpr std::size_t used = sizeof(holder<int>);\n"),
+    "planted/g_dqraw/t.h": _width_tree("g_dqraw", "template <class T>\nstruct holder {\n"
+                                                  "    [[deprecated(\"the 5\\\" API is gone\\nuse the other one\")]] "
+                                                  "void old_api();\n    W w;\n    T t;\n};\n"),
+    # a member class of a local class of a function with a parameter, of a lambda a variable holds, of a lambda in a
+    # function, of a function in an inline namespace, of an operator whose name holds `<`: sound trees
+    "planted/ln_param/t.h": _width_tree("ln_param", "template <class T>\nstruct twin {\n    T t;\n};\ninline constexpr std::size_t used = sizeof(twin<int>);\ninline std::size_t plain(int x) {\n    struct local_outer {\n        struct nested_in {\n            int a;\n        };\n        nested_in n;\n    };\n"
+                                                    "    return sizeof(local_outer) + static_cast<std::size_t>(x);\n}\n"),
+    "planted/ln_lambda/t.h": _width_tree("ln_lambda", "template <class T>\nstruct twin {\n    T t;\n};\ninline constexpr std::size_t used = sizeof(twin<int>);\ninline auto pick = [] {\n    struct local_outer {\n        struct nested_in {\n            int a;\n        };\n        nested_in n;\n    };\n"
+                                                      "    return sizeof(local_outer);\n};\n"
+                                                      "inline std::size_t picked = pick();\n"),
+    "planted/ln_lambda_fn/t.h": _width_tree("ln_lambda_fn", "template <class T>\nstruct twin {\n    T t;\n};\ninline constexpr std::size_t used = sizeof(twin<int>);\ninline std::size_t plain() {\n    auto l = [] {\n"
+                                                            "        struct local_outer {\n"
+                                                            "            struct nested_in {\n                int a;\n"
+                                                            "            };\n            nested_in n;\n        };\n"
+                                                            "        return sizeof(local_outer);\n    };\n"
+                                                            "    return l();\n}\n"),
+    "planted/ln_inline/t.h": _width_tree("ln_inline", "template <class T>\nstruct twin {\n    T t;\n};\ninline constexpr std::size_t used = sizeof(twin<int>);\ninline namespace v1 {\ninline std::size_t plain() {\n    struct local_outer {\n        struct nested_in {\n            int a;\n        };\n        nested_in n;\n    };\n"
+                                                      "    return sizeof(local_outer);\n}\n} // namespace v1\n"),
+    "planted/ln_op/t.h": _width_tree("ln_op", "template <class T>\nstruct twin {\n    T t;\n};\ninline constexpr std::size_t used = sizeof(twin<int>);\nstruct cls {\n    bool operator<(const cls &) const {\n"
+                                              "        struct local_outer {\n            struct nested_in {\n"
+                                              "                int a;\n            };\n            nested_in n;\n"
+                                              "        };\n        return sizeof(local_outer) > 1;\n    }\n"
+                                              "    bool operator>(const cls &) const {\n"
+                                              "        struct local_more {\n            struct nested_more {\n"
+                                              "                long b;\n            };\n            nested_more n;\n"
+                                              "        };\n        return sizeof(local_more) > 1;\n    }\n};\n"),
+    # a local class no use outside names a way to: in a member function of a local class, in a friend
+    "planted/h_locgen/t.h": _width_tree("h_locgen", "template <class T>\nstd::size_t f(T v) {\n    struct local {\n"
+                                                    "        std::size_t run() {\n            auto g = [](auto x) {\n"
+                                                    "                struct in_local_generic {\n"
+                                                    "                    W w;\n                    T t;\n"
+                                                    "                };\n"
+                                                    "                return sizeof(in_local_generic) + sizeof(x);\n"
+                                                    "            };\n            (void) g;\n            return 0;\n"
+                                                    "        }\n        T t;\n    };\n    return local{v}.run();\n}\n"
+                                                    "inline std::size_t called = f(1);\n"),
+    "planted/h_friend/t.h": _width_tree("h_friend", "template <class T>\nstruct outer {\n"
+                                                    "    friend std::size_t probe(outer &) {\n"
+                                                    "        struct in_friend {\n            W w;\n            T t;\n"
+                                                    "        };\n        return sizeof(in_friend);\n    }\n    T t;\n};\n"
+                                                    "inline constexpr std::size_t outer_used = sizeof(outer<int>);\n"),
+    # a class template with a pack and a default; one outside the namespace the filtered dumps hold
+    "planted/h_dpack/t.h": _width_tree("h_dpack", "template <class T, class U = int, class... Rest>\nstruct packed {\n"
+                                                  "    T t;\n    U u;\n};\n"
+                                                  "inline constexpr std::size_t used = sizeof(packed<int>);\n"),
+    "planted/h_dpack_list.txt": "planted/h_dpack/t.h qb::h_dpack::packed qb::h_dpack::packed<int>\n",
+    "planted/h_dside/t.h": ("#pragma once\n#include <cstddef>\nnamespace other_side {\ntemplate <class T, int N = 2>\n"
+                            "struct side {\n    T t[N];\n};\ninline constexpr std::size_t side_used = sizeof(side<int>);\n"
+                            "} // namespace other_side\nnamespace qb::h_dside {\ntemplate <class T>\nstruct twin {\n"
+                            "    T t;\n};\ninline constexpr std::size_t used = sizeof(twin<int>);\n}\n"),
+    "planted/h_dside_list.txt": "planted/h_dside/t.h other_side::side other_side::side<int>\n",
+    # two overloads whose local classes are one text: their digests are one, the entry's line tells them apart
+    "planted/h_nlo2/t.h": _width_tree("h_nlo2", "template <class T>\nstruct twin {\n    T t;\n};\n"
+                                                "inline constexpr std::size_t used = sizeof(twin<int>);\n"
+                                                "template <class T>\nstd::size_t f(T) {\n    struct loc {\n        W w;\n"
+                                                "    };\n    return sizeof(loc);\n}\ntemplate <class T>\n"
+                                                "std::size_t f(T, int) {\n    struct loc {\n        W w;\n    };\n"
+                                                "    return sizeof(loc);\n}\n"),
+    "planted/h_nlo2_list.txt": ("planted/h_nlo2/t.h:22 qb::h_nlo2::f()::loc @D:planted/h_nlo2/t.h:22@ -- planted: the "
+                                "first overload is never called\n"),
+    "planted/h_nlo2_off_list.txt": ("planted/h_nlo2/t.h:3 qb::h_nlo2::f()::loc @D:planted/h_nlo2/t.h:22@ -- planted: "
+                                    "which of the two?\n"),
     "planted/floors_high.txt": "row c++20 ssl=OFF compression=OFF logging=OFF jthread=fallback expected=qb records 2 bodies 9\n",
     "planted/floors_bad.txt": "records c++20 ssl=OFF 2\n",
     "planted/g_closure/t.h": _width_tree("g_closure", "template <class T>\nstruct with_closure {\n    T t;\n"
@@ -4062,12 +4740,19 @@ class LastLine(str):
     """A case's needle that the run's LAST line must begin with."""
 
 
+class FirstLine(str):
+    """A case's needle that the run's FIRST line must begin with."""
+
+
 def _needle_holds(n: str, text: str) -> bool:
     if isinstance(n, Absent):
         return n not in text
     if isinstance(n, LastLine):
         lines = [line for line in text.splitlines() if line.strip()]
         return bool(lines) and lines[-1].startswith(n)
+    if isinstance(n, FirstLine):
+        lines = [line for line in text.splitlines() if line.strip()]
+        return bool(lines) and lines[0].startswith(n)
     return n in text
 
 
@@ -4182,7 +4867,8 @@ READ_CASES = (
 STAND_INS = ("refuses", "silent", "deaf", "blind", "blind_opt", "ast_crash", "ast_flags", "ast_novel", "ast_segv_apple",
              "ast_signal_apple", "ast_crash_llvm", "ast_full", "ast_noroom_apple", "ast_noroom_llvm", "ast_unwritten",
              "ast_layout", "ast_stray", "lay_rename_local_member", "lay_drop_canary_member", "lay_drop_named",
-             "lay_drop_unnamed")
+             "lay_drop_unnamed", "ast_hide_defaulted", "ast_hide_use", "ast_col0", "ast_hide_tree_use",
+             "ast_short_range", "ast_stray_root", "ast_block_stray")
 # What a compiler prints, measured: Apple clang 21's two lines when its dumper crashed on qbm-http's unit; the first
 # line of `--version` of Apple clang 21 and of clang 22; what clang 22 prints, and Apple clang 21, when its output
 # cannot be written (`ulimit -f`, run by hand on both: clang 22 its bug-report banner and a stack dump first).
@@ -4279,6 +4965,23 @@ def local_member_form(compiler: str, flags: list[str]) -> str:
     return "whole" if "f()::probe_outer::probe_inner" in proc.stdout else "local"
 
 
+# In a planted list of bodies not laid out, `@D:<header>:<line>@` is the digest of that planted header's body whose
+# name is on that line, through the brace that closes it -- the lines the compiler's range gives the census.
+PLANTED_DIGEST_RE = re.compile(r"@D:(\S+?):(\d+)@")
+
+
+def planted_digest(rel: str, line: int) -> str:
+    """The digest of a planted body, from its name's line to the brace that closes it."""
+    lines = SELF_TEST_HEADERS[rel].split("\n")
+    depth, end = 0, line - 1
+    for i in range(line - 1, len(lines)):
+        depth += lines[i].count("{") - lines[i].count("}")
+        end = i
+        if depth <= 0 and "}" in lines[i]:
+            break
+    return lines_digest(lines[line - 1:end + 1])
+
+
 def self_test(compiler: str, flags_file: str | None, jobs: int, shard: tuple[int, int] | None = None,
               plant: str | None = None) -> int:
     """Run the script on planted cases; every refusal must refuse, with its words, and the sound cases pass. With a
@@ -4289,7 +4992,7 @@ def self_test(compiler: str, flags_file: str | None, jobs: int, shard: tuple[int
         for rel, text in SELF_TEST_HEADERS.items():
             os.makedirs(os.path.dirname(os.path.join(inc, rel)), exist_ok=True)
             with open(os.path.join(inc, rel), "w", encoding="utf-8") as f:
-                f.write(text)
+                f.write(PLANTED_DIGEST_RE.sub(lambda m: planted_digest(m.group(1), int(m.group(2))), text))
         stubs = {}
         if os.name != "nt":  # a compiler that is a shell script: POSIX only
             for name, body in (("refuses", DUMP_ONLY + "if [ $dump = 1 ]; then\n    echo \"clang: error: unknown argument: "
@@ -4346,6 +5049,61 @@ def self_test(compiler: str, flags_file: str | None, jobs: int, shard: tuple[int
                                               "echo '*** Dumping AST Record Layout'\nexit $rc\n" % shlex.quote(compiler)),
                                # The real compiler, a line that is no node's and continues no quoted text printed
                                # after the first namespace's line of its AST dump: what the reader must refuse.
+                               # The real compiler, the canary's alias and variable templates with a default
+                               # printed as an alias and a variable: the census must say it did not read them.
+                               ("ast_hide_defaulted", "ast=\nfor a do\n    [ \"$a\" = -ast-dump ] && ast=1\ndone\n"
+                                                      "[ -z \"$ast\" ] && exec %s \"$@\"\nout=$(mktemp) || exit 1\n"
+                                                      "%s \"$@\" > \"$out\"\nrc=$?\n"
+                                                      "sed -e '/alias_defaulted/s/TypeAliasTemplateDecl/TypeAliasDecl/' "
+                                                      "-e '/variable_defaulted/s/VarTemplateDecl/VarDecl/' \"$out\"\n"
+                                                      "rm -f \"$out\"\nexit $rc\n"
+                                                      % (shlex.quote(compiler), shlex.quote(compiler))),
+                               # The real compiler, the canary's uses printed by other names: the census must say it
+                               # did not read the canary's default that follows the mode.
+                               ("ast_hide_use", "ast=\nfor a do\n    [ \"$a\" = -ast-dump ] && ast=1\ndone\n"
+                                                "[ -z \"$ast\" ] && exec %s \"$@\"\nout=$(mktemp) || exit 1\n"
+                                                "%s \"$@\" > \"$out\"\nrc=$?\n"
+                                                "sed -e \"/TypeAliasDecl/s/ c\\([01]\\) '/ d\\1 '/\" \"$out\"\n"
+                                                "rm -f \"$out\"\nexit $rc\n" % (shlex.quote(compiler), shlex.quote(compiler))),
+                               # The real compiler, the uses the census writes from a list printed by other names:
+                               # the census must say it did not read them.
+                               ("ast_hide_tree_use", "ast=\nfor a do\n    [ \"$a\" = -ast-dump ] && ast=1\ndone\n"
+                                                     "[ -z \"$ast\" ] && exec %s \"$@\"\nout=$(mktemp) || exit 1\n"
+                                                     "%s \"$@\" > \"$out\"\nrc=$?\n"
+                                                     "sed -e \"/TypeAliasDecl/s/ u\\([0-9]*\\) '/ x\\1 '/\" \"$out\"\n"
+                                                     "rm -f \"$out\"\nexit $rc\n" % (shlex.quote(compiler),
+                                                                                       shlex.quote(compiler))),
+                               # The real compiler, the canary's `held` printed with a range that ends on its first
+                               # line: the census must say it cannot trust the digest of a body's lines.
+                               ("ast_short_range", "ast=\nfor a do\n    [ \"$a\" = -ast-dump ] && ast=1\ndone\n"
+                                                   "[ -z \"$ast\" ] && exec %s \"$@\"\nout=$(mktemp) || exit 1\n"
+                                                   "%s \"$@\" > \"$out\"\nrc=$?\n"
+                                                   "sed -e \"/ struct held definition/s/, line:[0-9]*:[0-9]*>/, col:2>/\" "
+                                                   "\"$out\"\nrm -f \"$out\"\nexit $rc\n" % (shlex.quote(compiler),
+                                                                                         shlex.quote(compiler))),
+                               # The real compiler, every line of its AST dump that is no node's line printed from
+                               # column 0: a continuation is joined wherever it starts.
+                               ("ast_col0", "ast=\nfor a do\n    [ \"$a\" = -ast-dump ] && ast=1\ndone\n"
+                                            "[ -z \"$ast\" ] && exec %s \"$@\"\nout=$(mktemp) || exit 1\n"
+                                            "%s \"$@\" > \"$out\"\nrc=$?\n"
+                                            "sed -E 's/^ +([^ |`])/\\1/' \"$out\"\n"
+                                            "rm -f \"$out\"\nexit $rc\n" % (shlex.quote(compiler), shlex.quote(compiler))),
+                               # The real compiler, a line that is a root's -- a kind and an address -- printed after
+                               # a namespace's node, where no root stands: refused by the grammar, by its number.
+                               ("ast_stray_root", "ast=\nfor a do\n    [ \"$a\" = -ast-dump ] && ast=1\ndone\n"
+                                                  "[ -z \"$ast\" ] && exec %s \"$@\"\nout=$(mktemp) || exit 1\n"
+                                                  "%s \"$@\" > \"$out\"\nrc=$?\n"
+                                                  "awk '{ print } /NamespaceDecl / && !done { print \"RecordDecl "
+                                                  "0x1 stray\"; done = 1 }' \"$out\"\nrm -f \"$out\"\nexit $rc\n"
+                                                  % (shlex.quote(compiler), shlex.quote(compiler))),
+                               # The real compiler, a line of words with no address printed before a filtered
+                               # dump's second block, where a root may stand: refused by the grammar, by its number.
+                               ("ast_block_stray", "ast=\nfor a do\n    [ \"$a\" = -ast-dump ] && ast=1\ndone\n"
+                                                   "[ -z \"$ast\" ] && exec %s \"$@\"\nout=$(mktemp) || exit 1\n"
+                                                   "%s \"$@\" > \"$out\"\nrc=$?\n"
+                                                   "awk '/^Dumping / && ++n == 2 { print \"stray words\" } { print }' "
+                                                   "\"$out\"\nrm -f \"$out\"\nexit $rc\n"
+                                                   % (shlex.quote(compiler), shlex.quote(compiler))),
                                ("ast_stray", "ast=\nfor a do\n    [ \"$a\" = -ast-dump ] && ast=1\ndone\n"
                                              "[ -z \"$ast\" ] && exec %s \"$@\"\nout=$(mktemp) || exit 1\n"
                                              "%s \"$@\" > \"$out\"\nrc=$?\n"
@@ -4585,8 +5343,14 @@ def self_test(compiler: str, flags_file: str | None, jobs: int, shard: tuple[int
             ("an entry whose line is none of the bodies of its name fails naming each", [
                 compiler, "--include-root", inc, "--tree", "planted/h_nlo", "--floor", "1", "--body-floor", "1",
                 "--not-laid-out", os.path.join(inc, "planted/h_nlo_noline_list.txt")], 1,
-             ("planted/h_nlo/t.h:3: the list of bodies not laid out names qb::h_nlo::f()::loc, and 2 bodies of "
-              "planted/h_nlo/t.h bear that name and hold storage, at lines 22, 29 -- an entry names one body",)),
+             ("planted/h_nlo/t.h:3: the list of bodies not laid out names qb::h_nlo::f()::loc with the digest "
+              "000000000000, and no body of that name holding storage has it now; they are at line 22 (digest ",
+              "line 29 (digest ")),
+            ("an entry whose body was replaced by another of its header and name fails, saying the digest to write", [
+                compiler, "--include-root", inc, "--tree", "planted/h_nlob", "--floor", "1", "--body-floor", "1",
+                "--not-laid-out", os.path.join(inc, "planted/h_nlob_list.txt")], 1,
+             ("planted/h_nlob/t.h:22: the list of bodies not laid out names qb::h_nlo::f()::loc with the digest ",
+              "the body the entry was written for was edited or replaced", "they are at line 22 (digest ")),
             ("a listed body laid out in some modes fails for the modes it is not, never excused whole", [
                 compiler, "--include-root", inc, "--tree", "planted/h_part", "--floor", "1", "--body-floor", "1",
                 "--not-laid-out", os.path.join(inc, "planted/h_part_list.txt")], 1,
@@ -4614,7 +5378,7 @@ def self_test(compiler: str, flags_file: str | None, jobs: int, shard: tuple[int
             ("a malformed line of the list fails the run", [
                 compiler, "--include-root", inc, "--tree", "planted/g_local", "--floor", "1", "--body-floor", "1",
                 "--not-laid-out", os.path.join(inc, "planted/g_malformed_list.txt")], 1,
-             ("g_malformed_list.txt:1: not `<header>:<line> <qualified name> -- <reason>`",)),
+             ("g_malformed_list.txt:1: not `<header>:<line> <qualified name> <digest> -- <reason>`",)),
             ("the floors are the row the compiler and its library name, said with the key", [
                 compiler, "--include-root", inc, "--tree", "planted/b1", "--floors", os.path.join(inc, "planted/floors.txt"),
                 "--instantiations", os.path.join(inc, "planted/b1_inst.h"), "--", "-std=c++20", "-UQB_HAS_SSL",
@@ -4636,12 +5400,14 @@ def self_test(compiler: str, flags_file: str | None, jobs: int, shard: tuple[int
                 "-UQB_HAS_COMPRESSION", "-UQB_WITH_LOGGING", "-I" + os.path.join(inc, "planted/h_version")], 0,
              ("floors of `c++23 ssl=OFF compression=OFF logging=OFF jthread=std expected=std`", "(floor 3, the row",
               Absent("NOT checked"))),
-            ("a configuration with no row says so in the run's last line", [
+            ("a configuration with no row says so in the run's first line and in its last", [
                 compiler, "--include-root", inc, "--tree", "planted/b1", "--floors", os.path.join(inc, "planted/floors.txt"),
                 "--instantiations", os.path.join(inc, "planted/b1_inst.h"), "--", "-std=c++20", "-DQB_HAS_SSL=1",
                 "-DQB_HAS_COMPRESSION=1", "-DQB_COMPAT_FORCE_THREAD_FALLBACK=1", "-UQB_WITH_LOGGING"], 0,
-             LastLine("check-abi-layout-modes: floors NOT checked: no row for `c++20 ssl=ON compression=ON logging=OFF "
-                      "jthread=fallback expected=qb` in floors.txt -- `" + FLOORS_COMMAND)),
+             (FirstLine("check-abi-layout-modes: floors of `c++20 ssl=ON compression=ON logging=OFF jthread=fallback "
+                        "expected=qb`: no row in floors.txt -- the floors are NOT checked"),
+              LastLine("check-abi-layout-modes: floors NOT checked: no row for `c++20 ssl=ON compression=ON logging=OFF "
+                       "jthread=fallback expected=qb` in floors.txt -- `" + FLOORS_COMMAND))),
             ("logging defined picks its row", [
                 compiler, "--include-root", inc, "--tree", "planted/b1", "--floors", os.path.join(inc, "planted/floors.txt"),
                 "--instantiations", os.path.join(inc, "planted/b1_inst.h"), "--", "-std=c++20", "-UQB_HAS_SSL",
@@ -4673,7 +5439,7 @@ def self_test(compiler: str, flags_file: str | None, jobs: int, shard: tuple[int
                 "-DQB_HAS_SSL=1", "-DQB_HAS_COMPRESSION=1", "-DQB_COMPAT_FORCE_THREAD_FALLBACK=1", "-UQB_WITH_LOGGING"], 1,
              ("no floor for `c++20 ssl=ON compression=ON logging=OFF jthread=fallback expected=qb` (the compiler's "
               "word) in ", "floors are required here", "QB_ABI_LAYOUT_REQUIRE_FLOORS=ON", "`" + FLOORS_COMMAND,
-              "add its row")),
+              "a configuration it does not make has no floors to require")),
             ("a line of the floors that is no row fails the run", [
                 compiler, "--include-root", inc, "--tree", "planted/b1", "--floors",
                 os.path.join(inc, "planted/floors_bad.txt"), "--", "-std=c++20"], 1,
@@ -4767,8 +5533,8 @@ def self_test(compiler: str, flags_file: str | None, jobs: int, shard: tuple[int
             ("a member class of a local class is placed by the one name its compiler prints, never by the other", [
                 stubs.get("lay_rename_local_member", compiler), "--include-root", inc, "--tree", "planted/h_lnper",
                 "--floor", "1", "--body-floor", "1"], 1 if form == "whole" else 0,
-             ("the census looked for its layout as `qb::h_lnper::plain()::local_outer::nested_in` and the dump holds "
-              "none of that name",) if form == "whole" else ("OK -- ", "0 UNPLACED")),
+             ("the census looked for its layout as `qb::h_lnper::plain()::local_outer::nested_in` (its parameter "
+              "lists emptied", "and the dump holds none of that name") if form == "whole" else ("OK -- ", "0 UNPLACED")),
             ("the canary's member class of a local class laid out under neither name: the run cannot tell the "
              "compiler's print, and fails", [
                 stubs.get("lay_drop_canary_member", compiler), "--include-root", inc, "--tree", "planted/h_lnper",
@@ -4808,36 +5574,167 @@ def self_test(compiler: str, flags_file: str | None, jobs: int, shard: tuple[int
             ("a local class that is no template's and shares its bare name cannot be placed: the run names them", [
                 compiler, "--include-root", inc, "--tree", "planted/h_plain", "--floor", "1", "--body-floor", "1"], 1,
              ("the census cannot tell apart the records printed `named`",)),
-            ("the class templates with a default argument whose body holds storage are the list's set: it passes", [
-                compiler, "--include-root", inc, "--tree", "planted/h_dflt", "--floor", "1", "--body-floor", "1",
-                "--default-arguments", os.path.join(inc, "planted/h_dflt_list.txt")], 0,
-             ("OK -- ", "default arguments: 2 class template(s) of the tree carry a default template argument")),
-            ("a class template with a default argument the list does not hold fails, named, with what to add", [
-                compiler, "--include-root", inc, "--tree", "planted/h_dflt", "--floor", "1", "--body-floor", "1",
-                "--default-arguments", os.path.join(inc, "planted/h_dflt_missing.txt")], 1,
-             ("class template qb::h_dflt::fwd carries a default template argument and its body holds storage, and "
-              "h_dflt_missing.txt does not list it -- add the line `planted/h_dflt/t.h qb::h_dflt::fwd` to it AND to "
-              "the instantiation header a use of it with its defaulted arguments left out",)),
-            ("an entry of the list that names no such template fails: stale", [
-                compiler, "--include-root", inc, "--tree", "planted/h_dflt", "--floor", "1", "--body-floor", "1",
-                "--default-arguments", os.path.join(inc, "planted/h_dflt_stale.txt")], 1,
-             ("h_dflt_stale.txt:3: `planted/h_dflt/t.h qb::h_dflt::gone` -- no class template",)),
-            ("a template with a default argument whose body holds no storage is not asked for: listing it is stale", [
-                compiler, "--include-root", inc, "--tree", "planted/h_dflt", "--floor", "1", "--body-floor", "1",
-                "--default-arguments", os.path.join(inc, "planted/h_dflt_trait.txt")], 1,
-             ("h_dflt_trait.txt:3: `planted/h_dflt/t.h qb::h_dflt::tag_only` -- no class template",
-              Absent("class template qb::h_dflt::tag_only carries"))),
-            ("a list edited to hide a template behind another header fails both ways", [
-                compiler, "--include-root", inc, "--tree", "planted/h_dflt", "--floor", "1", "--body-floor", "1",
-                "--default-arguments", os.path.join(inc, "planted/h_dflt_hidden.txt")], 1,
-             ("class template qb::h_dflt::fwd carries a default template argument",
-              "h_dflt_hidden.txt:2: `planted/h_other/t.h qb::h_dflt::fwd` -- no class template")),
-            ("two class templates of one qualified name with a default argument cannot be told apart by a line", [
-                compiler, "--include-root", inc, "--tree", "planted/h_dflt2", "--floor", "1", "--body-floor", "1",
-                "--default-arguments", os.path.join(inc, "planted/h_dflt2_list.txt")], 1,
-             ("`qb::h_dflt2::outer::inner`: 2 class templates of one qualified name carry a default template argument "
-              "(planted/h_dflt2/t.h:18, planted/h_dflt2/t.h:25) -- a line of the list cannot say which; rename one",
-              Absent("h_dflt2_list.txt:1: `planted/h_dflt2/t.h qb::h_dflt2::outer::inner` -- no class template"))),
+            ("every class template with a default, a trait's too, is the list's set, each used with its defaults left out: it passes, saying what it held", [
+                compiler, "--include-root", inc, "--tree", "planted/h_dflt", "--floor", "1", "--body-floor", "1", "--default-arguments", os.path.join(inc, "planted/h_dflt_list.txt")], 0,
+             ("OK -- ", "default arguments: 3 class template(s) and 0 alias template(s) of the tree carry a default template argument", "3 use(s) the run wrote from its lines", "3 by the arguments the compiler resolved", "0 named another specialization in some mode")),
+            ('a class template with a default argument the list does not hold fails, named, with the line to add', [
+                compiler, "--include-root", inc, "--tree", "planted/h_dflt", "--floor", "1", "--body-floor", "1", "--default-arguments", os.path.join(inc, "planted/h_dflt_missing.txt")], 1,
+             ("class template qb::h_dflt::fwd carries a default template argument, and h_dflt_missing.txt does not list it -- add the line `planted/h_dflt/t.h qb::h_dflt::fwd qb::h_dflt::fwd<...the arguments with no default, every default left out...>`", )),
+            ('a line that names no such template fails: stale', [
+                compiler, "--include-root", inc, "--tree", "planted/h_dflt", "--floor", "1", "--body-floor", "1", "--default-arguments", os.path.join(inc, "planted/h_dflt_stale.txt")], 1,
+             ("h_dflt_stale.txt:4: `planted/h_dflt/t.h qb::h_dflt::gone` -- no class or alias template", )),
+            ('a class template whose body holds no storage is in the set all the same: unlisted, it fails', [
+                compiler, "--include-root", inc, "--tree", "planted/h_dflt", "--floor", "1", "--body-floor", "1", "--default-arguments", os.path.join(inc, "planted/h_dflt_trait.txt")], 1,
+             ("class template qb::h_dflt::tag_only carries a default template argument, and h_dflt_trait.txt does not list it", )),
+            ('a line of another header for a template of the set: not listed, and stale', [
+                compiler, "--include-root", inc, "--tree", "planted/h_dflt", "--floor", "1", "--body-floor", "1", "--default-arguments", os.path.join(inc, "planted/h_dflt_hidden.txt")], 1,
+             ("class template qb::h_dflt::fwd carries a default template argument", "h_dflt_hidden.txt:3: `planted/h_other/t.h qb::h_dflt::fwd` -- no class or alias template")),
+            ('a use that writes a defaulted argument is refused: it leaves every default out', [
+                compiler, "--include-root", inc, "--tree", "planted/h_dflt", "--floor", "1", "--body-floor", "1", "--default-arguments", os.path.join(inc, "planted/h_dflt_written.txt")], 1,
+             ("h_dflt_written.txt:1: `qb::h_dflt::ring<int,4>` writes 2 argument(s) of `qb::h_dflt::ring`, which has 2 parameter(s), 1 with a default", )),
+            ("a use that names another template than its line's is refused", [
+                compiler, "--include-root", inc, "--tree", "planted/h_dflt", "--floor", "1", "--body-floor", "1", "--default-arguments", os.path.join(inc, "planted/h_dflt_other.txt")], 1,
+             ("h_dflt_other.txt:1: `qb::h_dflt::tag_only<int>` names `qb::h_dflt::tag_only`, not the line's `qb::h_dflt::ring`", )),
+            ("a use that does not compile is the uses' failure, said as such", [
+                compiler, "--include-root", inc, "--tree", "planted/h_dflt", "--floor", "1", "--body-floor", "1", "--default-arguments", os.path.join(inc, "planted/h_dflt_bad.txt")], 1,
+             ("not the uses the census wrote from --default-arguments", "a line's use does not compile")),
+            ('a line without its use is refused, by the grammar', [
+                compiler, "--include-root", inc, "--tree", "planted/h_dflt", "--floor", "1", "--body-floor", "1", "--default-arguments", os.path.join(inc, "planted/h_dflt_nouse.txt")], 1,
+             ("h_dflt_nouse.txt:1: not `<header> <qualified name> <use> [<fact of the floors key> ...]`", )),
+            ('two class templates of one qualified name with a default argument cannot be told apart by a line', [
+                compiler, "--include-root", inc, "--tree", "planted/h_dflt2", "--floor", "1", "--body-floor", "1", "--default-arguments", os.path.join(inc, "planted/h_dflt2_list.txt")], 1,
+             ("`qb::h_dflt2::outer::inner`: 2 class templates of one qualified name carry a default template argument (planted/h_dflt2/t.h:18, planted/h_dflt2/t.h:25) -- a line of the list cannot say which; rename one", Absent("h_dflt2_list.txt:1: `planted/h_dflt2/t.h qb::h_dflt2::outer::inner` -- no class"))),
+            ('two member templates of one qualified name, ONE with a default: one template of the set, its use held', [
+                compiler, "--include-root", inc, "--tree", "planted/h_dflt3", "--floor", "1", "--body-floor", "1", "--default-arguments", os.path.join(inc, "planted/h_dflt3_list.txt")], 0,
+             ("OK -- ", "default arguments: 1 class template(s) and 0 alias template(s)", Absent("cannot say which"))),
+            ('a default that follows the mode -- of a type, of a value, depending on an earlier parameter, of a member template, of an alias template -- fails the run, each named with its two argument lists', [
+                compiler, "--include-root", inc, "--tree", "planted/h_dprem", "--floor", "1", "--body-floor", "1", "--default-arguments", os.path.join(inc, "planted/h_dprem_list.txt")], 1,
+             ("h_dprem_list.txt:1: `qb::h_dprem::by_type<int>` -- what it names, `qb::h_dprem::by_type` with every default left out, is not the same in every mode", "h_dprem_list.txt:2: `qb::h_dprem::by_value<int>` -- what it names", "h_dprem_list.txt:3: `qb::h_dprem::by_dep<int>` -- what it names", "h_dprem_list.txt:4: `qb::h_dprem::holder<int>::inner<int>` -- what it names", "h_dprem_list.txt:5: `qb::h_dprem::by_alias<int>` -- what it names", "in release,Os", "1 function template(s) carry one, not held")),
+            ("class and alias templates with a default are the list's set, a line whose facts do not hold not judged: it passes, saying the line", [
+                compiler, "--include-root", inc, "--tree", "planted/h_dfla", "--floor", "1", "--body-floor", "1", "--default-arguments", os.path.join(inc, "planted/h_dfla_list.txt"), "--", '-UQB_HAS_SSL'], 0,
+             ("OK -- ", "and 2 alias template(s) of the tree carry a default template argument", "1 line(s) not judged in this configuration", "their facts not its own: line 4 (ssl=ON)")),
+            ('a line whose facts hold is judged as any line: it passes, every line judged', [
+                compiler, "--include-root", inc, "--tree", "planted/h_dfla", "--floor", "1", "--body-floor", "1", "--default-arguments", os.path.join(inc, "planted/h_dfla_list.txt"), "--", '-DQB_HAS_SSL'], 0,
+             ("OK -- ", "and 3 alias template(s) of the tree carry", "every line judged here")),
+            ('an alias template with a default the list does not hold fails, named, with the line to add', [
+                compiler, "--include-root", inc, "--tree", "planted/h_dfla", "--floor", "1", "--body-floor", "1", "--default-arguments", os.path.join(inc, "planted/h_dfla_missing.txt"), "--", '-UQB_HAS_SSL'], 1,
+             ("planted/h_dfla/t.h:20: alias template qb::h_dfla::ring_of carries a default template argument, and h_dfla_missing.txt does not list it -- add the line `planted/h_dfla/t.h qb::h_dfla::ring_of qb::h_dfla::ring_of<...the arguments with no default, every default left out...>`", )),
+            ('an alias template of a trait (no storage) is listed all the same: unlisted, it fails', [
+                compiler, "--include-root", inc, "--tree", "planted/h_dfla", "--floor", "1", "--body-floor", "1", "--default-arguments", os.path.join(inc, "planted/h_dfla_trait.txt"), "--", '-UQB_HAS_SSL'], 1,
+             ("alias template qb::h_dfla::trait_of carries a default template argument, and h_dfla_trait.txt does not list it", )),
+            ('a line that names no alias template fails: stale', [
+                compiler, "--include-root", inc, "--tree", "planted/h_dfla", "--floor", "1", "--body-floor", "1", "--default-arguments", os.path.join(inc, "planted/h_dfla_stale.txt"), "--", '-UQB_HAS_SSL'], 1,
+             ("h_dfla_stale.txt:5: `planted/h_dfla/t.h qb::h_dfla::gone_of` -- no class or alias template", )),
+            ("a template declared under a feature, its line with no fact: judged where the feature is off, its use does not compile there, said by the list's line", [
+                compiler, "--include-root", inc, "--tree", "planted/h_dfla", "--floor", "1", "--body-floor", "1", "--default-arguments", os.path.join(inc, "planted/h_dfla_plain.txt"), "--", '-UQB_HAS_SSL'], 1,
+             ("a line's use does not compile", "h_dfla_plain.txt:4: the use `qb::h_dfla::secure_of<int>`:", "secure_of")),
+            ('a template declared under a feature, no line for it: not listed where the feature is on', [
+                compiler, "--include-root", inc, "--tree", "planted/h_dfla", "--floor", "1", "--body-floor", "1", "--default-arguments", os.path.join(inc, "planted/h_dfla_nossl.txt"), "--", '-DQB_HAS_SSL'], 1,
+             ("alias template qb::h_dfla::secure_of carries a default template argument, and h_dfla_nossl.txt does not list it", )),
+            ('a line whose facts do not hold, its template declared all the same: not listed here, named', [
+                compiler, "--include-root", inc, "--tree", "planted/h_dfla", "--floor", "1", "--body-floor", "1", "--default-arguments", os.path.join(inc, "planted/h_dfla_negative.txt"), "--", '-UQB_HAS_SSL'], 1,
+             ("alias template qb::h_dfla::ring_of carries a default template argument here, and its line h_dfla_negative.txt:2 holds only where `ssl=ON`", "the template is declared where its line is not judged")),
+            ('a line whose facts hold, its template absent: stale, its facts said', [
+                compiler, "--include-root", inc, "--tree", "planted/h_dfla", "--floor", "1", "--body-floor", "1", "--default-arguments", os.path.join(inc, "planted/h_dfla_absent.txt"), "--", '-UQB_HAS_SSL'], 1,
+             ("h_dfla_absent.txt:4: `planted/h_dfla/t.h qb::h_dfla::secure_of` -- no class or alias template", "(its facts, `ssl=OFF`, hold here)")),
+            ('a token that is no fact of the floors key is refused by name', [
+                compiler, "--include-root", inc, "--tree", "planted/h_dfla", "--floor", "1", "--body-floor", "1", "--default-arguments", os.path.join(inc, "planted/h_dfla_unknown.txt"), "--", '-UQB_HAS_SSL'], 1,
+             ("h_dfla_unknown.txt:4: `tls=ON` is no fact of the floors key", )),
+            ('a fact written twice is refused', [
+                compiler, "--include-root", inc, "--tree", "planted/h_dfla", "--floor", "1", "--body-floor", "1", "--default-arguments", os.path.join(inc, "planted/h_dfla_twice.txt"), "--", '-UQB_HAS_SSL'], 1,
+             ("h_dfla_twice.txt:4: the fact `ssl=ON` written twice", )),
+            ('two facts of one field cannot both hold: refused', [
+                compiler, "--include-root", inc, "--tree", "planted/h_dfla", "--floor", "1", "--body-floor", "1", "--default-arguments", os.path.join(inc, "planted/h_dfla_both.txt"), "--", '-UQB_HAS_SSL'], 1,
+             ("h_dfla_both.txt:4: `ssl=ON` and `ssl=OFF` cannot both hold", )),
+            ("a line's facts, the standard's and a field's, all hold: the line is judged", [
+                compiler, "--include-root", inc, "--tree", "planted/h_dfla", "--floor", "1", "--body-floor", "1", "--default-arguments", os.path.join(inc, "planted/h_dfla_std.txt"), "--", '-DQB_HAS_SSL', '-std=c++20'], 0,
+             ("OK -- ", "and 3 alias template(s) of the tree carry", "every line judged here")),
+            ('two alias templates of one qualified name with a default argument cannot be told apart by a line', [
+                compiler, "--include-root", inc, "--tree", "planted/h_dfla2", "--floor", "1", "--body-floor", "1", "--default-arguments", os.path.join(inc, "planted/h_dfla2_list.txt")], 1,
+             ("`qb::h_dfla2::outer::inner`: 2 alias templates of one qualified name carry a default template argument (planted/h_dfla2/t.h:18, planted/h_dfla2/t.h:24) -- a line of the list cannot say which; rename one", Absent("h_dfla2_list.txt:1: `planted/h_dfla2/t.h qb::h_dfla2::outer::inner` -- no class"))),
+            ("the canary's alias and variable templates with a default not read as such: the run fails by the canary", [
+                stubs.get("ast_hide_defaulted", compiler), "--include-root", inc, "--tree", "planted/h_dfla", "--floor", "1", "--body-floor", "1", "--", '-UQB_HAS_SSL'], 1,
+             ("::alias_defaulted` not read as an alias template with a default template argument", "::variable_defaulted` not read as a variable template with a default template argument")),
+            ("the canary's use, its default following the mode, not read: the run fails by the canary", [
+                stubs.get("ast_hide_use", compiler), "--include-root", inc, "--tree", "planted/h_dfla", "--floor", "1", "--body-floor", "1", "--", '-UQB_HAS_SSL'], 1,
+             ("the canary's use of `", "::default_follows<int>`, whose default follows NDEBUG, read as", "::default_follows_alias<int>`, whose default follows NDEBUG, read as", "not read as expected")),
+            ('a variable template with a default template argument is refused, named', [
+                compiler, "--include-root", inc, "--tree", "planted/h_dflv", "--floor", "1", "--body-floor", "1"], 1,
+             ("planted/h_dflv/t.h:16: variable template qb::h_dflv::width_of carries a default template argument: say how it is held before it is written", )),
+            ('a run given no list of defaults says that it holds none', [
+                compiler, "--include-root", inc, "--tree", "planted/h_dflv", "--floor", "1", "--body-floor", "1"], 1,
+             ("default arguments: NOT held -- the run was given no list (--default-arguments)", )),
+            ("a character literal in a lambda in a type, its quote escaped: a sound tree passes", [
+                compiler, "--include-root", inc, "--tree", "planted/g_char", "--floor", "1", "--body-floor", "1", "--",
+                "-std=c++20"], 0, ("OK -- ", )),
+            ("a string printed on two lines, a double-quoted continuation: joined, a sound tree passes", [
+                compiler, "--include-root", inc, "--tree", "planted/g_dq", "--floor", "1", "--body-floor", "1"], 0,
+             ("OK -- ", )),
+            ("a continuation at column 0: joined as any, a sound tree passes", [
+                stubs.get("ast_col0", compiler), "--include-root", inc, "--tree", "planted/g_dq", "--floor", "1",
+                "--body-floor", "1", "--", "-std=c++20"], 0, ("OK -- ", Absent(" 0 joined"))),
+            ("a quote clang prints raw ends a string early: the line after it is no node's and continues none, refused "
+             "by the grammar, by its number", [
+                compiler, "--include-root", inc, "--tree", "planted/g_dqraw", "--floor", "1", "--body-floor", "1"], 1,
+             ("is not read as expected: its line ", "is no node's line and continues no quoted text of the line above "
+                                                    "-- 'use the other one")),
+            ('a member class of a local class of a function with a parameter: placed by its name as its compiler prints it', [
+                compiler, "--include-root", inc, "--tree", "planted/ln_param", "--floor", "1", "--body-floor", "1"], 0,
+             ("OK -- ", "0 UNPLACED")),
+            ('a member class of a local class of a lambda a variable holds: placed', [
+                compiler, "--include-root", inc, "--tree", "planted/ln_lambda", "--floor", "1", "--body-floor", "1"], 0,
+             ("OK -- ", "0 UNPLACED")),
+            ('a member class of a local class of a lambda in a function: placed', [
+                compiler, "--include-root", inc, "--tree", "planted/ln_lambda_fn", "--floor", "1", "--body-floor", "1"], 0,
+             ("OK -- ", "0 UNPLACED")),
+            ('a member class of a local class of a function in an inline namespace: placed', [
+                compiler, "--include-root", inc, "--tree", "planted/ln_inline", "--floor", "1", "--body-floor", "1"], 0,
+             ("OK -- ", "0 UNPLACED")),
+            ('a member class of a local class of an operator whose name holds `<`, and of one whose name holds `>`: each placed by its own', [
+                compiler, "--include-root", inc, "--tree", "planted/ln_op", "--floor", "1", "--body-floor", "1"], 0,
+             ("OK -- ", "0 UNPLACED")),
+            ("a local class in a member function of a local class: the use to add is a call of its function, that "
+             "member calling the generic lambda", [
+                compiler, "--include-root", inc, "--tree", "planted/h_locgen", "--floor", "1", "--body-floor", "1", "--",
+                "-std=c++20"], 1,
+             ("add to the instantiation header a call of `qb::h_locgen::f<...>`, in an inline function", "its local "
+              "class's member `run`, which no use outside it can name, must itself call the generic lambda that holds "
+              "it", Absent("`qb::h_locgen::f<...>::run`"))),
+            ("a local class of a friend defined in a class template: the use to add is a call its argument finds", [
+                compiler, "--include-root", inc, "--tree", "planted/h_friend", "--floor", "1", "--body-floor", "1"], 1,
+             ("add to the instantiation header a call `probe(...)`, in an inline function, with an argument of "
+              "`qb::h_friend::outer<...>`", Absent("`qb::h_friend::probe`"))),
+            ("a template with a parameter pack and a default is refused: how many arguments leave the defaults out "
+             "cannot be told", [
+                compiler, "--include-root", inc, "--tree", "planted/h_dpack", "--floor", "1", "--body-floor", "1",
+                "--default-arguments", os.path.join(inc, "planted/h_dpack_list.txt")], 1,
+             ("h_dpack_list.txt:1: `qb::h_dpack::packed<int>` -- `qb::h_dpack::packed` has a parameter pack",)),
+            ("a use the census did not read is no use compared: the run says so", [
+                stubs.get("ast_hide_tree_use", compiler), "--include-root", inc, "--tree", "planted/h_dpack", "--floor",
+                "1", "--body-floor", "1", "--default-arguments", os.path.join(inc, "planted/h_dpack_list.txt")], 1,
+             ("h_dpack_list.txt:1: `qb::h_dpack::packed<int>` -- the census did not read the use in the release,",
+              Absent("has a parameter pack"))),
+            ("a class template outside the namespace the filtered dumps hold: its use is not read there, refused", [
+                compiler, "--include-root", inc, "--tree", "planted/h_dside", "--floor", "1", "--body-floor", "1",
+                "--namespace", "qb", "--default-arguments", os.path.join(inc, "planted/h_dside_list.txt")], 1,
+             ("h_dside_list.txt:1: `other_side::side<int>` -- the census did not read the use in the plain,",
+              "what it names cannot be compared")),
+            ("two bodies of one text and one name: the entry's line tells which it excuses, the other judged", [
+                compiler, "--include-root", inc, "--tree", "planted/h_nlo2", "--floor", "1", "--body-floor", "1",
+                "--not-laid-out", os.path.join(inc, "planted/h_nlo2_list.txt")], 1,
+             ("planted/h_nlo2/t.h:29: local class qb::h_nlo2::f()::loc holds a data member; no record is made from it",
+              Absent("planted/h_nlo2/t.h:22: local class"), "1 listed as no record can be made from them")),
+            ("two bodies of one text and one name, the entry's line neither: refused, naming none as its", [
+                compiler, "--include-root", inc, "--tree", "planted/h_nlo2", "--floor", "1", "--body-floor", "1",
+                "--not-laid-out", os.path.join(inc, "planted/h_nlo2_off_list.txt")], 1,
+             ("planted/h_nlo2/t.h:3: the list of bodies not laid out names qb::h_nlo2::f()::loc with the digest ",
+              "several of its text do, none at its line")),
+            ("the canary's body read with a range that ends on its first line: the digest of a body's lines cannot "
+             "be trusted, and the run fails by the canary", [
+                stubs.get("ast_short_range", compiler), "--include-root", inc, "--tree", "planted/g_local", "--floor",
+                "1", "--body-floor", "1", "--not-laid-out", os.path.join(inc, "planted/g_local_list.txt")], 1,
+             ("::nested::held`'s definition read at abi-layout-canary.h:", "the digest of a body's lines cannot be "
+              "trusted", "not read as expected")),
             ("--default-arguments without the census is a usage error", [
                 compiler, "--header", "planted/clean.h", "--floor", "1", "--default-arguments", "x.txt"], 2,
              "--default-arguments needs --body-floor"),
@@ -5103,6 +6000,18 @@ def self_test(compiler: str, flags_file: str | None, jobs: int, shard: tuple[int
                     "1", "--instantiations", os.path.join(inc, "planted/b1_inst.h")], 1,
                  ("is not read as expected: its line ", " is no node's line and continues no quoted text of the line "
                                                          "above -- '    stray text' (after line ")),
+                ("a root's line where no root stands -- after a node, no block begun -- fails the run, by its "
+                 "number and its text", [
+                    stubs["ast_stray_root"], "--include-root", inc, "--tree", "planted/b1", "--floor", "1",
+                    "--body-floor", "1", "--instantiations", os.path.join(inc, "planted/b1_inst.h")], 1,
+                 ("is not read as expected: its line ", " is no node's line and continues no quoted text of the line "
+                                                         "above -- 'RecordDecl 0x1 stray' (after line ")),
+                ("a line of words with no address where a root may stand fails the run, by its number and its "
+                 "text: a root is a node's kind and its address", [
+                    stubs["ast_block_stray"], "--include-root", inc, "--tree", "planted/b1", "--floor", "1",
+                    "--body-floor", "1", "--instantiations", os.path.join(inc, "planted/b1_inst.h")], 1,
+                 ("is not read as expected: its line ", " is no node's line and continues no quoted text of the line "
+                                                         "above -- 'stray words' (after line ")),
                 ("a named record no template stands above whose layout the dump does not hold is UNPLACED, by "
                  "the name looked for", [
                     stubs["lay_drop_named"], "--include-root", inc, "--tree", "planted/h_nolay", "--floor", "1",
@@ -5137,7 +6046,8 @@ def self_test(compiler: str, flags_file: str | None, jobs: int, shard: tuple[int
             "--tree", "planted/b5", "--tree", "planted/g_root", "--floor", "1", "--body-floor", "1", "--census-list",
             "--instantiations",
             os.path.join(inc, "planted/b1_inst.h")], ("release", "plain"))
-        items = [("read", c) for c in READ_CASES] + [("run", c) for c in cases] + [("same", both_ways)]
+        items = [("read", c) for c in READ_CASES] + [("run", c) for c in cases] \
+            + [("own", c) for c in OWN_NAME_CASES] + [("same", both_ways)]
         total = len(items)
         mine = list(range(total))
         if shard is not None:
@@ -5164,6 +6074,13 @@ def self_test(compiler: str, flags_file: str | None, jobs: int, shard: tuple[int
                 wrong += got != want
                 say("%s: self-test: the member type %r reads %r -- %s" % (PROG, typ, got,
                                                                         "ok" if got == want else "WRONG"))
+                continue
+            if kind == "own":
+                key, want = case
+                got = own_name(key)
+                wrong += got != want
+                say("%s: self-test: the record %r's own name reads %r -- %s" % (PROG, key, got,
+                                                                             "ok" if got == want else "WRONG"))
                 continue
             if kind == "same":
                 name, (cxx, *rest), whole = case
@@ -5204,7 +6121,8 @@ def self_test(compiler: str, flags_file: str | None, jobs: int, shard: tuple[int
             say("%s: self-test: %s -- %s (exit %d, %.1f s)" % (PROG, name, "ok" if ok else "WRONG", rc, seconds))
             if not ok:
                 say("  wanted exit %d and %s; the run said:" % (want_rc, " and ".join(
-                    ("no " if isinstance(n, Absent) else "a last line " if isinstance(n, LastLine) else "")
+                    ("no " if isinstance(n, Absent) else "a last line " if isinstance(n, LastLine)
+                     else "a first line " if isinstance(n, FirstLine) else "")
                     + repr(str(n)) for n in needles)))
                 for line in text.splitlines()[-12:]:
                     say("    " + line)
@@ -5277,6 +6195,9 @@ def check_one(compiler: str, flags: list[str], args: argparse.Namespace, namespa
     canary = None
     excused = read_not_laid_out(args.not_laid_out) if args.not_laid_out else {}
     default_listed = read_default_arguments(args.default_arguments) if args.default_arguments else None
+    # the key of this configuration, read by the floors' own reader where a line ends with facts
+    here = floors_key(compiler, flags) if default_listed and any(v[2] for v in default_listed.values()) else None
+    judged = judged_lines(default_listed, here) if default_listed is not None else {}
     with tempfile.TemporaryDirectory(prefix="abi-layout-canary-") as canary_dir:
         last = ""
         if args.body_floor:  # the census's canary, last in the unit (and in the unit without the instantiation header)
@@ -5290,16 +6211,32 @@ def check_one(compiler: str, flags: list[str], args: argparse.Namespace, namespa
             os.makedirs(os.path.join(canary_dir, CANARY_SPELLING), exist_ok=True)
             last = "".join('#include "%s"\n' % p.replace(os.sep, "/") for p in (
                 os.path.join(canary_dir, CANARY_SPELLING, os.pardir, CANARY_HEADER), canary_path))
+            uses_path = os.path.join(canary_dir, USES_HEADER)
+            with open(uses_path, "w", encoding="utf-8") as f:
+                f.write(uses_text("%s::%s" % (namespaces[0], USES_NAMESPACE), judged))
             stub_headers = [canary_path] + ([args.instantiations] if args.instantiations else [])
             census = Census({**{_path_key(os.path.join(args.include_root, h)): h for h in headers},
                              _path_key(canary_path): CANARY_HEADER}, stub_headers)
             census.canary_scopes = canary.scopes
+            census.root = args.include_root
+            census.uses_scope = "%s::%s" % (namespaces[0], USES_NAMESPACE)
         if args.instantiations:  # after the tree: the specializations that lay out the bodies of its templates
             alone = tu + last
             tu += '#include "%s"\n' % os.path.abspath(args.instantiations).replace(os.sep, "/")
+        if census is not None:  # the defaults' uses, after the instantiation header (a use may name its stubs)
+            alone = alone if alone is not None else tu + last
+            tu += '#include "%s"\n' % uses_path.replace(os.sep, "/")
         tu += last
-        layout = lay_out(compiler, flags, tu, args.jobs, "the headers", census, namespaces[0], alone,
-                         args.probe_attempts, args.whole_mode)
+        try:
+            layout = lay_out(compiler, flags, tu, args.jobs, "the headers", census, namespaces[0], alone,
+                             args.probe_attempts, args.whole_mode)
+        except Failure as exc:  # a use's error, said by the list's line (the uses header's line n is the list's)
+            if not args.default_arguments or USES_HEADER not in str(exc):
+                raise
+            uses_by_line = {n: u for n, u, _ in judged.values()}
+            raise Failure(re.sub(r"\S*%s:(\d+):\d+:" % re.escape(USES_HEADER), lambda m: "%s:%s: the use `%s`:" % (
+                os.path.basename(args.default_arguments), m.group(1), uses_by_line.get(int(m.group(1)), "?")),
+                str(exc))) from exc
     for mode in MODE_NAMES:
         recs = layout.per_mode[mode]
         own = sum(1 for k in recs if ownership.owns(k))
@@ -5339,6 +6276,7 @@ def check_one(compiler: str, flags: list[str], args: argparse.Namespace, namespa
     found = compare(layout.per_mode, ownership)
     reach_wrong: list[str] = []
     listing_wrong: list[str] = []
+    defaults_failed: list[str] = []
     laid_bodies = 0
     if census is not None and layout.census_crash:
         say("  census: NOT RUN -- %s" % layout.census_crash)
@@ -5390,13 +6328,33 @@ def check_one(compiler: str, flags: list[str], args: argparse.Namespace, namespa
                           for (p, q), modes in sorted(census.conflicts.items()) if p[0] != CANARY_HEADER]
         list_notes: list[str] = []
         reach_wrong = census_wrong(census, excused, list_notes)
+        functions = len([q for q, ps in census.defaulted_function.items()
+                         if any(p[0] != CANARY_HEADER for p in ps)])
         if default_listed is not None:
             defaults_found = defaulted_set(census)[0]
-            say("  default arguments: %d class template(s) of the tree carry a default template argument and hold "
-                "storage, each listed in %s with a use that leaves its defaults out (the census holds the set; how the "
-                "use is written is read at the diff that adds the line)" % (
-                    len(defaults_found), os.path.basename(args.default_arguments)))
-            reach_wrong += defaults_wrong(census, default_listed, args.default_arguments)
+            unjudged = defaults_unjudged(default_listed, here)
+            set_wrong = defaults_wrong(census, default_listed, args.default_arguments, here)
+            kinds = {q: d.kind for (_, q), d in defaults_found.items()}
+            use_wrong, by_args, by_type = uses_compared(
+                census, {k: v for k, v in judged.items() if k in defaults_found}, args.default_arguments, kinds)
+            defaults_failed += set_wrong + use_wrong
+            # said after it is done: what the run held, and of how many
+            say("  default arguments: %d class template(s) and %d alias template(s) of the tree carry a default "
+                "template argument, the set of %s; %d use(s) the run wrote from its lines, each naming its template "
+                "with every default left out, compared in the %d modes -- %d by the arguments the compiler resolved, "
+                "%d by the type as printed (a specialization of a namespace the filtered dumps do not hold) -- %d "
+                "named another specialization in some mode; %d function template(s) carry one, not held (a "
+                "function's name carries its arguments); %s" % (
+                    sum(1 for d in defaults_found.values() if d.kind == "class template"),
+                    sum(1 for d in defaults_found.values() if d.kind == "alias template"),
+                    os.path.basename(args.default_arguments), by_args + by_type, len(MODE_NAMES), by_args,
+                    by_type, sum(1 for w in use_wrong if "is not the same in every mode" in w), functions,
+                    "%d line(s) not judged in this configuration, `%s`, their facts not its own: line %s" % (
+                        len(unjudged), here, ", line ".join(unjudged)) if unjudged else "every line judged here"))
+        else:
+            say("  default arguments: NOT held -- the run was given no list (--default-arguments): a default template "
+                "argument of the tree's that follows the build mode is not looked for here")
+        defaults_failed += variables_wrong(census)
         for n in list_notes:
             say("  note: " + n)
         reach_wrong += ["%s: a specialization keyed by a stub of the instantiation header has a virtual function and "
@@ -5425,6 +6383,12 @@ def check_one(compiler: str, flags: list[str], args: argparse.Namespace, namespa
              "out):" % len(reach_wrong))
         for w in reach_wrong:
             say("  " + w)
+    if defaults_failed:
+        note("FAIL -- %d default template argument(s) of the tree's templates against the list of defaults (every "
+             "class and alias template with a default listed, its use naming one specialization in every mode; a "
+             "variable template's refused):" % len(defaults_failed))
+        for w in defaults_failed:
+            say("  " + w)
     floors = []
     if found.own_compared < args.floor:
         floors.append("%d records of a project namespace compared in every mode, under the floor of %d%s: the TU does "
@@ -5434,7 +6398,7 @@ def check_one(compiler: str, flags: list[str], args: argparse.Namespace, namespa
                       "census does not read what it must" % (laid_bodies, args.body_floor, getattr(args, "floors_row", "")))
     for f in floors:
         note("FAIL -- " + f)
-    if found.findings or layout.not_probed or reach_wrong or listing_wrong or floors:
+    if found.findings or layout.not_probed or reach_wrong or listing_wrong or defaults_failed or floors:
         if layout.census_crash:
             note("the census did not run either (above): no record was required of the templates' bodies")
         return 1
@@ -5476,12 +6440,14 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--header", action="append", default=[])
     ap.add_argument("--exclude", action="append", default=[])
     ap.add_argument("--namespace", action="append", default=[])
-    ap.add_argument("--default-arguments", help="the list of the tree's class templates that carry a default template "
-                    "argument and whose body holds storage, `<header> <qualified name>` a line: the AST's set and the "
-                    "list are the same, or the run fails (the census on)")
+    ap.add_argument("--default-arguments", help="the list of the tree's class and alias templates that carry a "
+                    "default template argument, `<header> <qualified name> <use> [<fact of the floors key> ...]` a "
+                    "line, judged where its facts hold: the run writes each use, the template with every default left "
+                    "out, and fails where what it names is not the same in every mode, or where the AST's set and the "
+                    "lines judged differ (the census on)")
     ap.add_argument("--require-floors", action="store_true",
                     help="a configuration --floors has no row for fails the run, not only goes unchecked (qb's "
-                         "registration passes it where QB_ABI_LAYOUT_REQUIRE_FLOORS is ON: qb's own CI lanes)")
+                         "registration passes it where QB_ABI_LAYOUT_REQUIRE_FLOORS is ON: qb's clang CI rows)")
     ap.add_argument("--floors", help="the floors measured in each configuration (scripts/abi-layout-floors.py prints "
                     "it); the row is the one the compiler's own preprocessor names")
     ap.add_argument("--dump-dir")
@@ -5564,9 +6530,9 @@ def main(argv: list[str]) -> int:
                 return 1
             if row is None and args.require_floors:
                 say("%s: FAIL -- no floor for `%s` (the compiler's word) in %s, and floors are required here "
-                    "(--require-floors: qb's own CI lanes configure QB_ABI_LAYOUT_REQUIRE_FLOORS=ON): this configuration "
-                    "was not measured -- `%s` on this tree measures it; add its row (a row of a key the cmake "
-                    "workflow's job does not make is another platform's, and the job leaves it)"
+                    "(--require-floors: qb's clang CI rows configure QB_ABI_LAYOUT_REQUIRE_FLOORS=ON): this configuration "
+                    "was not measured -- `%s` on this tree measures it, and the file holds the rows the cmake "
+                    "workflow's job makes, no other: a configuration it does not make has no floors to require"
                     % (PROG, key, args.floors, FLOORS_COMMAND))
                 return 1
             if row is None:

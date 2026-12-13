@@ -125,13 +125,13 @@ qb_add_test(MODULE qb-core TIER unit NAME actor-header-closure SOURCES core/acto
 # build lays out one record more (qb/io/async/listener.h under QB_LISTENER_ASAN) and reads the plain build's row.
 # `python3 scripts/abi-layout-floors.py --work <an empty directory>` configures the sixteen configurations CMake makes
 # of these (the standard by SSL by compression by logging, the features REQUIRED; the jthread and the `expected` are the
-# library's), runs this entry in each with its floors at 1 and prints the rows, which replace those of the same keys. A
-# configuration with no row is not checked, and the run's last line says so; it fails the entry where
-# QB_ABI_LAYOUT_REQUIRE_FLOORS is ON -- an option of qb's, OFF by default, which qb's own CI lanes and the
-# superproject's release gate turn ON: a packager's or a consumer's build, in a CI or not, gets no red test for a figure
-# nobody measured. The cmake workflow's abi-layout-floors job runs the command on Linux and holds this file to its
-# output for the rows it makes: a stale row or a missing one is red there, and the file to commit is printed in its log;
-# a row of a key it does not make is another platform's, left. A lot that adds or removes a record re-measures, and the
+# library's), runs this entry in each with its floors at 1 and prints the file. A configuration with no row is not
+# checked, said among the run's first lines and in its last (`ctest -V` shows them; a plain ctest shows nothing of a
+# passing entry); it fails the entry where QB_ABI_LAYOUT_REQUIRE_FLOORS is ON -- an option of qb's, OFF by default,
+# which qb's clang CI rows turn ON (the workflow reads the registered command back): a packager's or a consumer's build,
+# in a CI or not, gets no red test for a figure nobody measured. The cmake workflow's abi-layout-floors job runs the
+# command on Linux and holds this file to its output: a stale row, a missing one, a row of a key it does not make is
+# red there, the measured file printed in its log to commit. A lot that adds or removes a record re-measures, and the
 # composition re-measures on its own tree. Neither holds one header that compiles to nothing under a macro -- a header's
 # records are a few of the measure -- and nothing checks that each header contributes one.
 option(QB_ABI_LAYOUT_REQUIRE_FLOORS

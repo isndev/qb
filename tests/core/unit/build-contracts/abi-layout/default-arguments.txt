@@ -1,36 +1,61 @@
-# qb-core-test-unit-abi-layout-modes's list of the class templates of qb's headers that carry a default template
-# argument and whose body holds storage -- read by scripts/check-abi-layout-modes.py (--default-arguments):
-# `<header> <qualified name>`, the header of the template's definition. The census holds the SET: the run fails on a
-# template with a default it does not find here, and on a line that names none. An entry promises a use of the
-# template in instantiations.h with its defaulted arguments LEFT OUT, so that a default the build mode chose would be
-# two specializations, which the compare names; the census does not read how that use is written -- whoever reads the
-# diff that adds the line does.
-qb/io/async/coroutine/task.h qb::io::async::task
-qb/io/async/event/signal.h qb::io::async::event::signal
-qb/io/async/io_handler.h qb::io::async::inactivity_name_::declared
-qb/io/async/quic/client.h qb::io::async::quic::connector
-qb/io/async/quic/stream.h qb::io::async::quic::client
-qb/io/async/tcp/client.h qb::io::async::tcp::client
-qb/io/async/tcp/connector.h qb::io::async::tcp::connector
-qb/io/protocol/base.h qb::protocol::base::byte_terminated
-qb/io/protocol/base.h qb::protocol::base::size_as_header
-qb/io/protocol/netstring.h qb::protocol::netstring
-qb/io/protocol/text.h qb::protocol::text::basic_binary
-qb/io/protocol/text.h qb::protocol::text::basic_text
-qb/io/protocol/varint.h qb::protocol::varint_binary
-qb/io/protocol/varint.h qb::protocol::varint_prefixed
-qb/string.h qb::string
-qb/system/allocator/segmented_pipe.h qb::allocator::segmented_pipe
-qb/system/container/ring_buffer.h qb::ring_buffer
-qb/system/container/unordered_map.h qb::icase_basic_map
-qb/system/event/router.h qb::router::internal::key_table
-qb/system/event/router.h qb::router::memh
-qb/system/event/router.h qb::router::mesh
-qb/system/event/router.h qb::router::semh
-qb/system/lockfree/mpsc.h qb::lockfree::mpsc::block_ringbuffer
-qb/system/lockfree/mpsc.h qb::lockfree::mpsc::ringbuffer
-qb/utility/type_traits.h qb::has_insert
-qb/utility/type_traits.h qb::has_push_back
-qb/utility/type_traits.h qb::index_builder
-qb/utility/type_traits.h qb::is_inserter
-qb/utility/type_traits.h qb::is_terator
+# qb-core-test-unit-abi-layout-modes's list of the templates of qb's headers that carry a default template argument
+# -- every class template and every alias template, whatever it holds or names -- read by
+# scripts/check-abi-layout-modes.py (--default-arguments): `<header> <qualified name> <use> [<fact> ...]`, the header
+# of the template's definition. No line says its kind: the census tells a class template from an alias template by
+# its node. The use names the template with the arguments that have no default and leaves every default out, written
+# without a blank: the run writes it into the unit, holds that it names this template and writes as many arguments as
+# the template has parameters without a default, and fails where what it names -- the arguments of the specialization
+# as the compiler resolved them -- is not the same in every mode. A specialization of a namespace the filtered dumps
+# do not hold (the four that name `ska`'s maps and sets) is compared by its type as printed, which can hide only a
+# default of the vendored template itself. A line may end with facts of the floors key, each spelled as the key spells
+# it (`ssl=ON`): it is judged where all of them hold and nowhere else -- a template declared only under a feature --,
+# and where they do not hold the template must not be declared; no negation, no alternative. The census holds the SET:
+# the run fails on a template with a default no line judged here names, and on a line judged here that names none;
+# scripts/abi-layout-floors.py fails on a line no configuration judges. A variable template with a default template
+# argument is refused, by name; a function template's is not held (its name carries its arguments).
+qb/io/async.h qb::io::use::input qb::io::use<qb_abi_reach::input_stub>::input<>
+qb/io/async.h qb::io::use::io qb::io::use<qb_abi_reach::io_stub>::io<>
+qb/io/async.h qb::io::use::output qb::io::use<qb_abi_reach::output_stub>::output<>
+qb/io/async.h qb::io::use::quic::client qb::io::use<qb_abi_reach::quic_void_client_stub>::quic::client<>
+qb/io/async.h qb::io::use::quic::connector qb::io::use<qb_abi_reach::quic_void_connector_stub>::quic::connector<>
+qb/io/async.h qb::io::use::tcp::client qb::io::use<qb_abi_reach::tcp_client_stub>::tcp::client<>
+qb/io/async.h qb::io::use::tcp::ssl::client qb::io::use<qb_abi_reach::tcp_client_stub>::tcp::ssl::client<> ssl=ON
+qb/io/async/coroutine/task.h qb::io::async::task qb::io::async::task<>
+qb/io/async/event/signal.h qb::io::async::event::signal qb::io::async::event::signal<>
+qb/io/async/io_handler.h qb::io::async::inactivity_name_::declared qb::io::async::inactivity_name_::declared<qb_abi_reach::tcp_session_stub>
+qb/io/async/quic/client.h qb::io::async::quic::connector qb::io::async::quic::connector<qb_abi_reach::quic_void_connector_stub>
+qb/io/async/quic/stream.h qb::io::async::quic::client qb::io::async::quic::client<qb_abi_reach::quic_void_client_stub>
+qb/io/async/tcp/client.h qb::io::async::tcp::client qb::io::async::tcp::client<qb_abi_reach::tcp_client_stub,qb::io::transport::tcp>
+qb/io/async/tcp/connector.h qb::io::async::tcp::connector qb::io::async::tcp::connector<qb::io::tcp::socket,qb_abi_reach::connect_completion_stub>
+qb/io/protocol/base.h qb::protocol::base::byte_terminated qb::protocol::base::byte_terminated<qb_abi_reach::protocol_io_stub>
+qb/io/protocol/base.h qb::protocol::base::size_as_header qb::protocol::base::size_as_header<qb_abi_reach::protocol_io_stub>
+qb/io/protocol/netstring.h qb::protocol::netstring qb::protocol::netstring<qb_abi_reach::protocol_io_stub>
+qb/io/protocol/netstring.h qb::protocol::netstring_view qb::protocol::netstring_view<qb_abi_reach::protocol_io_stub>
+qb/io/protocol/text.h qb::protocol::text::basic_binary qb::protocol::text::basic_binary<qb_abi_reach::protocol_io_stub>
+qb/io/protocol/text.h qb::protocol::text::basic_text qb::protocol::text::basic_text<qb_abi_reach::protocol_io_stub,std::string>
+qb/io/protocol/varint.h qb::protocol::varint_binary qb::protocol::varint_binary<qb_abi_reach::protocol_io_stub>
+qb/io/protocol/varint.h qb::protocol::varint_prefixed qb::protocol::varint_prefixed<qb_abi_reach::protocol_io_stub>
+qb/string.h qb::internal::best_size qb::internal::best_size<30>
+qb/string.h qb::string qb::string<>
+qb/system/allocator/segmented_pipe.h qb::allocator::segmented_pipe qb::allocator::segmented_pipe<int>
+qb/system/container/ring_buffer.h qb::ring_buffer qb::ring_buffer<int,4>
+qb/system/container/unordered_map.h qb::icase_basic_map qb::icase_basic_map<qb::unordered_map<std::string,int>>
+qb/system/container/unordered_map.h qb::icase_map qb::icase_map<int>
+qb/system/container/unordered_map.h qb::icase_unordered_map qb::icase_unordered_map<int>
+qb/system/container/unordered_map.h qb::unordered_flat_map qb::unordered_flat_map<int,int>
+qb/system/container/unordered_map.h qb::unordered_map qb::unordered_map<int,int>
+qb/system/container/unordered_set.h qb::unordered_flat_set qb::unordered_flat_set<int>
+qb/system/container/unordered_set.h qb::unordered_set qb::unordered_set<int>
+qb/system/event/router.h qb::router::internal::key_table qb::router::internal::key_table<qb::ActorId,int>
+qb/system/event/router.h qb::router::memh qb::router::memh<qb_abi_reach::router_event_stub>
+qb/system/event/router.h qb::router::mesh qb::router::mesh<qb_abi_reach::router_event_stub,qb_abi_reach::router_handler_stub>
+qb/system/event/router.h qb::router::semh qb::router::semh<qb_abi_reach::router_event_stub>
+qb/system/lockfree/mpsc.h qb::lockfree::mpsc::block_ringbuffer qb::lockfree::mpsc::block_ringbuffer<int,4>
+qb/system/lockfree/mpsc.h qb::lockfree::mpsc::ringbuffer qb::lockfree::mpsc::ringbuffer<int,4>
+qb/utility/type_traits.h qb::has_insert qb::has_insert<int>
+qb/utility/type_traits.h qb::has_push_back qb::has_push_back<int>
+qb/utility/type_traits.h qb::index_builder qb::index_builder<1>
+qb/utility/type_traits.h qb::is_inserter qb::is_inserter<int>
+qb/utility/type_traits.h qb::is_iterator qb::is_iterator<int*>
+qb/utility/type_traits.h qb::is_terator qb::is_terator<int*>
+qb/utility/type_traits.h qb::iterator_type qb::iterator_type<int*>

@@ -20,7 +20,7 @@
 # early warning.
 # A vtable is NOT compared: clang lays one out only for code generation, none under -fsyntax-only, and a virtual
 # function added to a class that already has a vtable moves no byte of its record -- the text reader refuses the line
-# that adds it under a build-mode conditional in qb's own headers (the script's docstring says what it does not see).
+# that adds it under a build-mode conditional in qb's own headers, unless a reason is pinned to it (the docstring).
 #
 #   qb_add_abi_layout_test(MODULE <module> NAME <name> TARGET <target> FLOOR <n>
 #                          [HEADERS <header>...] [INCLUDE_ROOT <dir> TREES <subdirectory>...] [EXCLUDE <regex>...]
@@ -46,18 +46,18 @@
 # fewer such bodies laid out than BODY_FLOOR. INSTANTIATIONS names the header, of the test tree, included after the
 # tree's, that lays them out with stub arguments (qb's call: tests/core/unit/build-contracts/abi-layout/
 # instantiations.h) and instantiates whole every specialization keyed by its stubs that has a virtual function (the
-# census checks that too). DEFAULT_ARGUMENTS names the list of the tree's class templates that carry a default
-# template argument and whose body holds storage (`<header> <qualified name>`): the census holds the set, each entry
-# promising a use in the instantiation header with the defaults left out. NOT_LAID_OUT names the list of the bodies no
-# record can be made from, each with its reason
-# (`<header>:<line> <qualified name> -- <reason>`): an entry that names no body holding storage, or one laid out,
-# fails the entry. It needs INCLUDE_ROOT, where a body's place is read. A module's call gives its own. FLOORS, in
+# census checks that too). DEFAULT_ARGUMENTS names the list of the tree's class and alias templates with a default
+# template argument, `<header> <qualified name> <use> [<fact> ...]`: the run writes each use (the template with every
+# default left out) and fails where what it names differs between modes. NOT_LAID_OUT names the list of the bodies no
+# record can be made from (`<header>:<line> <qualified name> <digest> -- <reason>`): one that names no body holding
+# storage, one laid out, or one whose body's lines lost its digest, fails the entry. It needs INCLUDE_ROOT, where a
+# body's place is read. A module's call gives its own. FLOORS, in
 # place of FLOOR and BODY_FLOOR, names the floors MEASURED in each configuration (scripts/abi-layout-floors.py prints
 # the file): the script takes the row of the configuration the COMPILER and its standard library say -- the standard,
 # SSL, compression, logging, the jthread and the `expected` the headers use, asked with the release mode's flags --,
-# never the build system's idea of it; a configuration with no row is not checked, and the run's last line says so,
-# unless REQUIRE_FLOORS is true: then it fails, naming the key and the command (qb's registration passes its option
-# QB_ABI_LAYOUT_REQUIRE_FLOORS, OFF unless a lane of qb's turns it ON).
+# never the build system's idea of it; a configuration with no row is not checked, said among the run's first lines
+# and in its last, unless REQUIRE_FLOORS is true: then it fails, naming the key and the command (qb's registration
+# passes its option QB_ABI_LAYOUT_REQUIRE_FLOORS, OFF unless qb's clang CI rows turn it ON).
 # SELF_TEST registers <module>-test-unit-<name>-refusals-<i>-of-6 beside it, six entries: the script's --self-test
 # --shard i/6, the self-test dealt to six (each a third of its TIMEOUT at most on CI's slowest row), its refusals on
 # planted cases (a missing compiler, a mode that does not compile, a floor not met, an exclusion that excludes nothing,

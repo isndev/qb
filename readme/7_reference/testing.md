@@ -160,9 +160,12 @@ instantiation, defined in its class or out of it, what it declares in each mode 
 a macro pastes has none of its own, two bodies one macro writes share one). A local class of templated code is a body
 -- of a member function defined out of its class template too, of a variable template's initializer, one body in a
 lambda, a generic one's included -- (`not-laid-out.txt` lists, with its reason, the one no record can be made from;
-an entry names one body, its line telling it from another of its name that holds storage). A class template that
-carries a default template argument and whose body holds storage is listed in `default-arguments.txt` and used in the
-instantiation header with its defaults left out: the census holds that set. The census is total over the release
+an entry excuses the body it was written for, held by the digest of that body's lines: edited or replaced, the entry
+fails). Every class template and alias template with a default template argument is listed in `default-arguments.txt`
+with its use, the template with every default left out: the run writes each use and fails where what it names -- the
+specialization, every argument as the compiler resolved it -- is not the same in every mode (a line may end with
+facts of the floors key, `ssl=ON`, and is judged where they hold); a variable template's default is refused, a
+function template's is not held. The census is total over the release
 mode's dump, every line of which it holds to the dump's grammar (a type printed on several lines is joined to its
 node): every record definition of qb's headers is a body judged, a body that holds no storage, a record made from a
 body, a closure's class or a record placed by the name clang gives its layout, or the entry fails, saying what it
@@ -172,9 +175,10 @@ made in every mode it is defined in fails the entry, by its place, saying what t
 in any mode needs no layout; the records compared and the bodies laid out are held to floors that are MEASURES
 (`build-contracts/abi-layout/floors.txt`, one row a configuration -- the standard, SSL, compression, logging, the
 jthread and the `expected` qb uses --, printed by `scripts/abi-layout-floors.py`; the row is the one the compiler and
-its library name; a configuration with no row is not checked, said in the entry's last line, unless qb's option
-`QB_ABI_LAYOUT_REQUIRE_FLOORS` is ON -- its clang CI rows and the release gate turn it ON --; the cmake workflow's
-`abi-layout-floors` job holds the file's rows to the command's output on Linux), so that one body leaving the census
+its library name; a configuration with no row is not checked, said among the entry's first lines and in its last --
+`ctest -V` shows them, a plain `ctest` nothing of a passing entry --, unless qb's option `QB_ABI_LAYOUT_REQUIRE_FLOORS`
+is ON, as qb's clang CI rows set it; the cmake workflow's `abi-layout-floors` job holds the file to the command's output
+on Linux, its rows and no other), so that one body leaving the census
 fails it;
 and every specialization keyed by
 a stub of the header that has a virtual function must be instantiated whole there. Apple clang's AST dumper crash
@@ -220,8 +224,12 @@ with its own target and qb's namespaces (`NAMESPACES qb nanolog ska uuids`), and
 `BODY_FLOOR`. What the oracle does not see -- a vtable, which is NOT compared (clang lays one out only for code
 generation, none under `-fsyntax-only`), a width a template's argument selects in a specialization that is not laid out,
 an enumeration held only through a pointer or a heap container, an enumerator's value -- is listed in the
-script's docstring; `qb/scripts/check-abi-macro-split.py` reads the text of qb's own headers for the first two (its rule
-5 for the vtable), not the vendored headers.
+script's docstring; `qb/scripts/check-abi-macro-split.py` reads the text of qb's own headers for the vtable: it refuses
+every line a conditional on a build-mode macro of its list, or on a macro derived from one, compiles -- a virtual
+function added under one among them -- and every line that names `qb::debug`, unless a reason is pinned; a value
+returned, a pragma, an include, a `#line` or `__COUNTER__` under such a conditional is refused with no reason possible,
+and a header whose text it cannot read as a compiler would is refused whole; not the vendored headers, nor a width
+another constant derived from them selects, which it does not follow.
 
 ### Running under sanitizers
 

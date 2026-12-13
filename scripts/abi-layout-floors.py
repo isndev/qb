@@ -12,18 +12,20 @@ compiler, flags, exclusions and instantiation header, as the build runs it), run
 reads what it printed, and prints `tests/core/unit/build-contracts/abi-layout/floors.txt`: one row a configuration,
 keyed by the oracle's own function on the entry's own compiler and flags -- the rows to paste over those of the same
 keys, nothing to retype. A configuration whose compiler names another standard, SSL, compression or logging than the one
-asked is refused.
+asked is refused. A line of the entry's default-arguments list that ends with facts of the key is judged where they
+hold: one no configuration measured judges fails the measure, named after the rows -- it holds nothing.
 
     python3 scripts/abi-layout-floors.py --work <an empty directory> [--jobs N] [-- <more cmake -D...>]
     python3 scripts/abi-layout-floors.py --compare <committed floors.txt> <its output>
     python3 scripts/abi-layout-floors.py --self-test
 
-`--compare` holds the committed file to a measure, row by row for the rows the measure MAKES: a figure that differs and
-a row missing fail it, each said; a committed row of a key the measure does not make is another platform's (a library
-without `__cpp_lib_jthread`, another standard) -- left as it is, and said in one line; comments are comments. A red
-comparison prints the file to commit -- the measured rows and the other keys' rows kept -- between two marker lines (the
-cmake workflow's abi-layout-floors job runs both, and keeps that file as an artifact). A lot that adds or removes a
-record of the tree moves every row: it re-measures, and the composition of lots re-measures on its own tree.
+`--compare` holds the committed file to a measure, row by row: a figure that differs, a row missing and a committed row
+of a key the measure does not make fail it, each said -- a floor nobody measures holds nothing, so the file holds the
+rows the cmake workflow's job makes and no other --; a measure of fewer rows than the configurations this command makes
+is refused; comments are comments. A red comparison prints the file to commit -- the measured file itself -- between
+two marker lines (the cmake workflow's abi-layout-floors job runs both, and keeps that same file as its artifact).
+A lot that adds or removes a record of the tree moves every row: it re-measures, and the composition of lots
+re-measures on its own tree.
 
 The configurations are configured, never built: the oracle compiles the headers itself. It takes the cmake, the
 generator and the compiler of the environment (CMAKE_GENERATOR, CC/CXX), as a configure would; anything a configure of
@@ -50,6 +52,38 @@ FLOORS = "tests/core/unit/build-contracts/abi-layout/floors.txt"
 OK_RE = re.compile(r"OK -- \d+ records compared in \d+ modes, (\d+) of a project namespace \(floor \d+[^)]*\), "
                    r"(\d+) bodies of the tree's templates laid out")
 VERSION_RE = re.compile(r"^check-abi-layout-modes: \S+ \((.*)\), \d+ flag\(s\)", re.M)
+# The entry's word on the lines of its default-arguments list it did not judge, each with the facts that kept it out
+UNJUDGED_RE = re.compile(r"^  default arguments: .*?; (?:\d+ line\(s\) not judged in this configuration, `[^`]*`, "
+                         r"their facts not its own: (?P<lines>.*)|every line judged here)$", re.M)
+UNJUDGED_ITEM_RE = re.compile(r"line (\d+) \(([^)]*)\)")
+
+
+def unjudged(stdout: str) -> dict[int, str] | None:
+    """The lines of the default-arguments list an entry's run did not judge -> {line: the facts that kept it out}; None
+    where the run read no list."""
+    m = UNJUDGED_RE.search(stdout)
+    if not m:
+        return None
+    return {int(n): facts for n, facts in UNJUDGED_ITEM_RE.findall(m.group("lines") or "")}
+
+
+def never_judged(runs: list[dict[int, str] | None]) -> dict[int, str]:
+    """The lines no run judged: kept out of every configuration measured, each with its facts."""
+    read = [r for r in runs if r is not None]
+    if not read:
+        return {}
+    out = dict(read[0])
+    for r in read[1:]:
+        out = {n: f for n, f in out.items() if n in r}
+    return out
+
+
+def judged_nowhere(runs: list[dict[int, str] | None], listed: str | None, configurations: int) -> list[str]:
+    """What the measure says of the lines no run judged: each fails it."""
+    return ["%s:%d: judged in none of the %d configurations measured -- its facts `%s` hold in none of them, and a "
+            "line no configuration judges holds nothing: correct its facts" % (
+                listed or "the default-arguments list", n, configurations, facts)
+            for n, facts in sorted(never_judged(runs).items())]
 FLOOR_OPTIONS = ("--floor", "--body-floor", "--floors")  # each with its value
 FLOOR_FLAGS = ("--require-floors",)  # without one
 
@@ -138,8 +172,12 @@ def self_test() -> int:
         row = "row c++20 ssl=ON compression=ON logging=ON jthread=std expected=qb records %d bodies %d\n"
         other = "row c++23 ssl=ON compression=ON logging=ON jthread=std expected=std records %d bodies %d\n"
         fallback = "row c++20 ssl=ON compression=ON logging=ON jthread=fallback expected=qb records %d bodies %d\n"
-        committed = put("committed.txt", "# a comment\n" + row % (10, 3) + other % (9, 2))
-        measured = put("measured.txt", "# Measured with x.\n" + other % (9, 2) + row % (10, 3))
+        # a measure: a row for each configuration this command makes (each its own key, the figures planted)
+        keys = ["%s ssl=%s compression=%s logging=%s jthread=std expected=%s" % (
+            "c++" + std, ssl, comp, log, "qb" if std == "20" else "std") for std, ssl, comp, log in configurations()]
+        rows16 = "".join("row %s records %d bodies %d\n" % (k, 100 + i, 9) for i, k in enumerate(keys))
+        committed = put("committed.txt", "# a comment\n" + rows16)
+        measured = put("measured.txt", "# Measured with x.\n" + "".join(reversed(rows16.splitlines(True))))
         nonempty = os.path.join(d, "work")
         os.makedirs(nonempty)
         put("work/left", "")
@@ -147,23 +185,27 @@ def self_test() -> int:
                 ("a --work directory that is not empty is refused", ["--work", nonempty], 2,
                  ("is not an empty directory",)),
                 ("the committed file equal to the measure, comments and order aside, passes",
-                 ["--compare", committed, measured], 0, ("OK -- ", "holds the 2 row(s)")),
-                ("a figure that differs fails, both said, the file to commit printed between the markers",
-                 ["--compare", put("changed.txt", row % (11, 3) + other % (9, 2) + fallback % (5, 1)), measured], 1,
-                 ("committed records 11, bodies 3; measured records 10, bodies 3",
-                  MARK_BEGIN + "\n# Measured with x.\n" + (fallback % (5, 1)) + (row % (10, 3)) + (other % (9, 2))
-                  + MARK_END)),
-                ("a committed row of a key the measure does not make is another platform's: left, and said",
-                 ["--compare", put("other.txt", row % (10, 3) + other % (9, 2) + fallback % (5, 1)), measured], 0,
-                 ("1 committed row(s) of a key this measure does not make -- another platform's",
-                  "OK -- ", "holds the 2 row(s)")),
+                 ["--compare", committed, measured], 0, ("OK -- ", "holds the %d row(s)" % len(keys))),
+                ("a figure that differs fails, both said, the file to commit -- the measured file itself -- printed "
+                 "between the markers",
+                 ["--compare", put("changed.txt", rows16.replace("records 100 ", "records 99 ")), measured], 1,
+                 ("committed records 99, bodies 9; measured records 100, bodies 9",
+                  MARK_BEGIN + "\n" + open(measured, encoding="utf-8").read().rstrip("\n") + "\n" + MARK_END)),
+                ("a committed row of a key the measure does not make is refused, by name",
+                 ["--compare", put("other.txt", rows16 + fallback % (5, 1)), measured], 1,
+                 ("jthread=fallback expected=qb`: committed (records 5, bodies 1), and no configuration this command "
+                  "makes has that key",)),
+                ("a measure of fewer rows than the configurations made is no measure",
+                 ["--compare", committed, put("half.txt", "".join(rows16.splitlines(True)[:8]))], 1,
+                 ("holds 8 row(s), and a measure makes %d" % len(keys),)),
                 ("a row measured and not committed fails",
-                 ["--compare", put("short.txt", row % (10, 3)), measured], 1,
+                 ["--compare", put("short.txt", "".join(rows16.splitlines(True)[1:])), measured], 1,
                  ("the committed file has no row",)),
                 ("a line that is no row fails", ["--compare", put("bad.txt", "records 1\n"), measured], 1,
                  ("no row: records 1",)),
                 ("a second row of one configuration fails",
-                 ["--compare", put("twice.txt", row % (10, 3) + row % (10, 3)), measured], 1, ("a second row",))):
+                 ["--compare", put("twice.txt", rows16 + rows16.splitlines(True)[0]), measured], 1,
+                 ("a second row",))):
             cases += 1
             rc, text = run(argv)
             if rc != want_rc or not all(n in text for n in needles):
@@ -176,6 +218,25 @@ def self_test() -> int:
         except SystemExit as exc:
             if "measures another row" not in str(exc):
                 wrong.append("a configuration whose compiler names another key is refused: %s" % exc)
+        cases += 1
+        seen = [unjudged("  default arguments: 1 class template(s) ...; 1 line(s) not judged in this configuration, `c++20 "
+                         "ssl=OFF`, their facts not its own: line 4 (ssl=ON)\n"),
+                unjudged("  default arguments: 1 class template(s) ...; every line judged here\n"),
+                unjudged("  default arguments: 1 ...; 2 line(s) not judged in this configuration, `c++23 ssl=ON`, their "
+                         "facts not its own: line 4 (c++20), line 9 (jthread=fallback)\n"), unjudged("no list\n")]
+        if seen != [{4: "ssl=ON"}, {}, {4: "c++20", 9: "jthread=fallback"}, None]:
+            wrong.append("the lines an entry did not judge are read from its words: %r" % seen)
+        cases += 1
+        if never_judged([seen[0], seen[2]]) != {4: "ssl=ON"} or never_judged(seen) != {} \
+                or never_judged([seen[2], None]) != {4: "c++20", 9: "jthread=fallback"}:
+            wrong.append("a line judged in none of the configurations is named, one judged in one is not: %r, %r" % (
+                never_judged([seen[0], seen[2]]), never_judged(seen)))
+        cases += 1
+        said = judged_nowhere([seen[0], seen[2], None], "list.txt", 16)
+        if said != ["list.txt:4: judged in none of the 16 configurations measured -- its facts `ssl=ON` hold in none "
+                    "of them, and a line no configuration judges holds nothing: correct its facts"] \
+                or judged_nowhere(seen, "list.txt", 16):
+            wrong.append("the measure fails naming a line no configuration judged, and only then: %r" % said)
         cases += 1
         cut = unfloored(["python3", "oracle", "--floors", "f.txt", "--require-floors", "--compiler", "c", "--", "-x"])
         if cut != ["python3", "oracle", "--compiler", "c", "--floor", "1", "--body-floor", "1", "--", "-x"]:
@@ -211,10 +272,17 @@ MARK_END = "----- >8 -----"
 
 
 def compare(committed: str, measured: str) -> int:
-    """The committed file against a measure of its tree, for the rows the measure makes: 0 when each is the same, else
-    1, each difference said and the file to commit printed between two marker lines. A committed row of a key the
-    measure does not make is another platform's: left, said in one line."""
+    """The committed file against a measure of its tree: 0 when it holds the measured rows and no other, figure for
+    figure, else 1, each difference said and the file to commit -- the measured file itself, which the job also keeps
+    as its artifact -- printed between two marker lines. A committed row of a key the measure does not make is
+    refused by name: a floor nobody measures holds nothing. A measure of fewer rows than the configurations this
+    command makes is no measure."""
     want, got = rows_of(committed), rows_of(measured)
+    made = len(list(configurations()))
+    if len(got) < made:
+        print("abi-layout-floors: FAIL -- %s holds %d row(s), and a measure makes %d (one a configuration): it is no "
+              "measure of this tree" % (measured, len(got), made))
+        return 1
     wrong = []
     for key in sorted(got):
         if key not in want:
@@ -223,10 +291,10 @@ def compare(committed: str, measured: str) -> int:
         elif want[key] != got[key]:
             wrong.append("`%s`: committed records %d, bodies %d; measured records %d, bodies %d" % (
                 (key,) + want[key] + got[key]))
-    others = sorted(k for k in want if k not in got)
-    if others:
-        print("abi-layout-floors: %d committed row(s) of a key this measure does not make -- another platform's, left "
-              "as they are: %s" % (len(others), "; ".join("`%s`" % k for k in others)))
+    for key in sorted(k for k in want if k not in got):
+        wrong.append("`%s`: committed (records %d, bodies %d), and no configuration this command makes has that key "
+                     "-- a floor nobody measures holds nothing: the file holds the measured rows alone" % (
+                         (key,) + want[key]))
     if wrong:
         print("abi-layout-floors: FAIL -- %s is not the measure of this tree (%d row(s)):" % (committed, len(wrong)))
         for w in wrong:
@@ -234,13 +302,9 @@ def compare(committed: str, measured: str) -> int:
         print("  a lot that adds or removes a record of the tree moves every row: re-measure, and the composition of "
               "lots re-measures on its own tree")
         with open(measured, encoding="utf-8") as f:
-            head = [line.rstrip("\n") for line in f if line.startswith("#")]
-        merged = {**{k: want[k] for k in others}, **got}
+            text = f.read()
         print(MARK_BEGIN)
-        for line in head:
-            print(line)
-        for key in sorted(merged):
-            print("row %s records %d bodies %d" % ((key,) + merged[key]))
+        print(text.rstrip("\n"))  # the measured file itself: what the job keeps as its artifact
         print(MARK_END)
         return 1
     print("abi-layout-floors: OK -- %s holds the %d row(s) measured here, figure for figure" % (committed, len(got)))
@@ -273,6 +337,8 @@ def main(argv: list[str]) -> int:
     os.makedirs(args.work, exist_ok=True)
     rows: dict[str, tuple[int, int]] = {}
     version = None
+    lists: list[dict[int, str] | None] = []
+    listed = None
     o = oracle(args.source)
     for std, ssl, compression, logging in configurations():
         k = asked(std, ssl, compression, logging)
@@ -305,11 +371,14 @@ def main(argv: list[str]) -> int:
                              % (said, run.returncode))
         v = VERSION_RE.search(run.stdout)
         version = version or (v.group(1) if v else "?")
+        lists.append(unjudged(run.stdout))
+        listed = listed or (command[command.index("--default-arguments") + 1]
+                            if "--default-arguments" in command else None)
         rows[said] = (int(m.group(1)), int(m.group(2)))
         sys.stderr.write("%s: %d records, %d bodies laid out (%.0f s)\n" % (said, rows[said][0], rows[said][1],
                                                                           time.monotonic() - t0))
     print("# The floors of qb-core-test-unit-abi-layout-modes (Huly QB-1284), MEASURED on this tree by")
-    print("# `python3 scripts/abi-layout-floors.py --work <dir>`, never typed: its rows replace those of the same keys.")
+    print("# `python3 scripts/abi-layout-floors.py --work <dir>`, never typed: the rows it makes, no other.")
     print("# Measured with %s." % version)
     print("# row <key> records <n> bodies <n>: the records of the project namespaces compared in every mode and the")
     print("# template bodies laid out, in the configuration the key names -- the compiler's and its library's word")
@@ -318,7 +387,10 @@ def main(argv: list[str]) -> int:
     print("# one record more (qb/io/async/listener.h under QB_LISTENER_ASAN) and reads the plain build's row.")
     for key in sorted(rows):
         print("row %s records %d bodies %d" % (key, rows[key][0], rows[key][1]))
-    return 0
+    nowhere = judged_nowhere(lists, listed, len(rows))
+    for line in nowhere:
+        sys.stderr.write("abi-layout-floors: FAIL -- %s\n" % line)
+    return 1 if nowhere else 0
 
 
 if __name__ == "__main__":

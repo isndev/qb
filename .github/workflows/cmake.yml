@@ -351,6 +351,58 @@ jobs:
               sys.exit(1)
           PY
 
+      - name: Assert the layout oracle requires its floors on the clang rows, and only there
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Read back from the registered command, never from the matrix: a renamed option, or a compiler given by its
+          # path that the configure's `case` does not match, would leave a clang row green with its floors not
+          # required. The entry's own --compiler says whether the row is clang's.
+          ctest --test-dir "${{ steps.build.outputs.dir }}" --show-only=json-v1 > "${RUNNER_TEMP}/abi-layout-registered.json"
+          cat > "${RUNNER_TEMP}/abi-layout-requires.py" <<'PY'
+          import json
+          import os
+          import sys
+
+          tests = [t for t in json.load(open(sys.argv[1]))['tests'] if t['name'] == 'qb-core-test-unit-abi-layout-modes']
+          if len(tests) != 1:
+              print(f'::error::layout oracle registration: {len(tests)} entries named qb-core-test-unit-abi-layout-modes')
+              sys.exit(1)
+          command = tests[0].get('command', [])
+          compiler = command[command.index('--compiler') + 1] if '--compiler' in command else ''
+          clang = 'clang' in os.path.basename(compiler)
+          required = '--require-floors' in command
+          print(f'layout oracle registration: compiler {os.path.basename(compiler) or "none"}, '
+                f'floors {"required" if required else "not required"}')
+          if clang != required:
+              print(f'::error::layout oracle registration: a {"clang" if clang else "non-clang"} row registers the '
+                    f'entry with the floors {"not " if clang else ""}required')
+              sys.exit(1)
+          PY
+          python3 "${RUNNER_TEMP}/abi-layout-requires.py" "${RUNNER_TEMP}/abi-layout-registered.json"
+          # The control, both senses: the same registration with --require-floors taken out, or put in, must be refused.
+          python3 - "${RUNNER_TEMP}/abi-layout-registered.json" "${RUNNER_TEMP}/abi-layout-flipped.json" <<'PY'
+          import json
+          import sys
+
+          doc = json.load(open(sys.argv[1]))
+          for t in doc['tests']:
+              if t['name'] == 'qb-core-test-unit-abi-layout-modes':
+                  c = t['command']
+                  t['command'] = [a for a in c if a != '--require-floors'] if '--require-floors' in c \
+                      else c + ['--require-floors']
+          json.dump(doc, open(sys.argv[2], 'w'))
+          PY
+          rc=0
+          python3 "${RUNNER_TEMP}/abi-layout-requires.py" "${RUNNER_TEMP}/abi-layout-flipped.json" \
+            > "${RUNNER_TEMP}/abi-layout-requires-control.out" 2>&1 || rc=$?
+          if [ "$rc" -ne 1 ] || ! grep -q 'registers the entry with the floors' "${RUNNER_TEMP}/abi-layout-requires-control.out"; then
+            sed 's/^::/:: /' "${RUNNER_TEMP}/abi-layout-requires-control.out"
+            echo "::error::layout oracle registration: its control (--require-floors flipped) was not refused (exit $rc)"
+            exit 1
+          fi
+          echo 'layout oracle registration: its control (--require-floors flipped) is refused'
+
       - name: Build
         run: >
           cmake --build "${{ steps.build.outputs.dir }}"
@@ -496,13 +548,14 @@ jobs:
   abi-layout-floors:
     # The layout oracle's floors (tests/core/unit/build-contracts/abi-layout/floors.txt) are MEASURES of this tree, one
     # row a configuration: the command measures every configuration CMake makes here (the standard by SSL by
-    # compression by logging), and the committed file must hold those rows, figure for figure -- a stale row or a
-    # missing one is red here, the file to commit printed in the log between two marker lines and kept as an artifact;
-    # a committed row of a key this host does not make is another platform's, left. The entry of every clang row holds
-    # the floor of its own configuration (Huly QB-1284). The control: one row this host makes, changed in a copy of the
-    # file, must turn the comparison red by its words. Measured on a hosted runner: about 30 minutes.
+    # compression by logging), and the committed file must hold those rows and no other, figure for figure -- a stale
+    # row, a missing one, a row of a key no configuration makes is red here, the file to commit (the measured file)
+    # printed in the log between two marker lines and kept, the same file, as the artifact. The entry of every clang
+    # row holds the floor of its own configuration (Huly QB-1284). Its verdict is an equality with what a toolchain
+    # measures: it runs on a named image, never a floating one. The control: one row, changed in a copy of the file,
+    # must turn the comparison red by its words. Measured on a hosted runner: about 30 minutes.
     name: ubuntu-abi-layout-floors
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 75
     env:
       LLVM_VERSION: "22"
