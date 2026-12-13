@@ -207,8 +207,9 @@ LIMITS
     header;
   * a macro defined outside the paths read -- a compiler's or a library's not in the list, a project's passed by `-D`
     -- is no build-mode macro here. The known instance is the library's own `assert`: it expands differently under
-    NDEBUG and is not seen, and what it can change is not a function's body alone -- `noexcept(assert(...))` is an
-    expression;
+    NDEBUG and is not seen, and what it can change is not a function's body alone -- in an unevaluated operand it
+    selects a type with no line under a conditional and nothing naming `qb::debug` (a default template argument
+    `!noexcept(assert(true))`);
   * a definition in a root that depends on the one judged (a module's `#define` of a macro qb's unit uses) is not in
     the judged root's run, so not in its digests: a module that redefines a qb macro is read by the module's run alone;
   * a name made by `##` (`#define QB_CAT(a, b) a##b`, then `#if QB_CAT(ND, EBUG)`) is not seen;
@@ -276,8 +277,8 @@ COND_OPEN = re.compile(r"\s*#\s*(if|ifdef|ifndef)\b(.*)", re.S)
 COND_ELIF = re.compile(r"\s*#\s*(elif|elifdef|elifndef|else)\b(.*)", re.S)
 COND_CLOSE = re.compile(r"\s*#\s*endif\b")
 CONDITIONAL_LINE = re.compile(r"[ \t\f\v]*(?:#|%:)[ \t\f\v]*(?:if|ifdef|ifndef|elif|elifdef|elifndef|else|endif)\b")
-DEFINE = re.compile(r"\s*#\s*(define|undef)\s+((?:[^\W\d]|\$)(?:\w|\$)*)(.*)", re.S)
-NAME = re.compile(r"(?<![\w$])(?:[^\W\d]|\$)(?:\w|\$)*")  # a name: a letter of any script, `_` or `$`, then digits too
+DEFINE = re.compile(r"\s*#\s*(define|undef)\s+([A-Za-z_$][A-Za-z0-9_$]*)(.*)", re.S)
+NAME = re.compile(r"(?<![A-Za-z0-9_$])[A-Za-z_$][A-Za-z0-9_$]*")  # a name: ASCII alone, as a file read holds in code
 DEBUG_WORD = re.compile(r"(?<![\w$])debug(?![\w$])")
 RETURNS = re.compile(r"(?<![\w$])(?:return|co_return|co_yield)(?![\w$])")  # a value returned, unless `;` follows
 LINE_ENDS = re.compile("\r(?!\n)|[\x85\u2028\u2029]")  # a line end that is neither LF nor CR LF (NUL: refused apart)
@@ -302,12 +303,12 @@ class Unreadable(Exception):
     """A directory or a file the scan cannot read: exit 2, by name."""
 
 
-def is_name_start(ch: str) -> bool:
-    return ch == "_" or ch == "$" or ch.isalpha()
+def is_name_start(ch: str) -> bool:  # ASCII alone: a file whose code holds another character is refused whole
+    return ch == "_" or ch == "$" or ("a" <= ch <= "z") or ("A" <= ch <= "Z")
 
 
 def is_name_char(ch: str) -> bool:
-    return ch == "_" or ch == "$" or ch.isalnum()
+    return is_name_start(ch) or ("0" <= ch <= "9")
 
 
 class Text:
@@ -361,7 +362,7 @@ class Text:
                 line_start, directive, keyword = True, "", ""
                 i += 1
                 continue
-            if c in " \t\f\v\r":
+            if c in " \t\f\v":
                 i += 1
                 continue
             if c == "/" and t.startswith("/", i + 1):
