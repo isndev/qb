@@ -436,7 +436,7 @@ policy.
   conditionals that do not balance. One root is judged a run; `--context DIR` reads a directory's definitions without
   judging it, so that a module is judged with qb's and qb with no module's; `--units-to FILE` writes the pinned units
   for a list a reviewer reads. `// abi-lint: allow <reason>` with no digest and `// abi-lint: unfollowed` no longer
-  exist. On qb's `src` it pins 12 units: eight statements of functions' bodies in five headers and the two definitions
+  exist. On qb's `src` it pins 11 units: seven statements of functions' bodies in four headers and the two definitions
   of `qb::debug` in `qb/io.h`, each annotated in this change with comments alone, and libev's fallback in
   `src/qb/ev/ev.h`, pinned in the script's own table. A pre-C++11 workaround that redefined `constexpr` in
   `qb/utility/build_macros.h` is gone, and the `#error` of `qb/io/tcp/ssl/openssl_required.h` names its directory in
