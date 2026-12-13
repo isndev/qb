@@ -1554,7 +1554,8 @@ constexpr char const *refused_by_its_loop = "the QUIC endpoint's UDP socket was 
  *        more and told nothing -- every connection silent until its idle timeout. Two live clients connected, the kill
  *        planted on the server's own watcher as `fd_kill()` makes it: each client's connection is told closed, then the
  *        server's own, each once, `transport_error`, ENOMEM. Its backend still holds the two connections until the next
- *        start, which replaces the backend the endpoint made itself; a third client then connects to the new listener.
+ *        start, which replaces the backend the endpoint made itself; a third client then connects to the new listener. The
+ *        peers' closes come in the order of their ids, whichever handshake completed first.
  */
 TEST(QuicEndpointKill, ANativeServerKilledTellsEachLivePeersCloseThenItsOwnAndListensAgain) {
     namespace t = quic_endpoint_loop_kill_test;
@@ -1574,7 +1575,11 @@ TEST(QuicEndpointKill, ANativeServerKilledTellsEachLivePeersCloseThenItsOwnAndLi
         ASSERT_NE(watcher, nullptr);
         qb::io::test::plant_the_loops_kill(*watcher);
         ASSERT_TRUE(pump_until([&] { return server.closes.size() >= 3; }, std::chrono::seconds(2))) << "the killed server told nothing";
-        const std::vector<std::uint64_t> order{server.connected[0], server.connected[1], 0};
+        auto peers = server.connected; // the peers' closes come in the order of their ids, whichever connected first
+        std::sort(peers.begin(), peers.end());
+        const std::vector<std::uint64_t> order{peers[0], peers[1], 0};
+        std::cout << "[  ORDER   ] connected " << server.connected[0] << " then " << server.connected[1] << "; closes told "
+                  << server.closes[0].id << ", " << server.closes[1].id << ", " << server.closes[2].id << '\n';
         for (std::size_t i = 0; i < 3; ++i) {
             SCOPED_TRACE(i);
             EXPECT_EQ(server.closes[i].id, order[i]);
