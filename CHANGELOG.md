@@ -433,15 +433,15 @@ policy.
   than a line feed or a carriage return before one, a character outside comments and literals that is not ASCII, `/*`
   in a header-name or on a `#pragma`, `#error` or `#warning` line, a raw string's opener on a directive line, a
   literal followed by a raw string's prefix, a conditional's directive read as inside a comment or a literal,
-  conditionals that do not balance. `--context DIR` reads a directory's definitions without judging it, so that a
-  module is judged with qb's and qb with no module's; `--units-to FILE` writes the pinned units for a list a reviewer
-  reads. `// abi-lint: allow <reason>` with no digest and `// abi-lint: unfollowed` no longer exist. On qb's `src` it
-  pins 12 units: eight statements of functions' bodies in five headers and the two definitions of `qb::debug` in
-  `qb/io.h`, each annotated in this change with comments alone, and libev's fallback in `src/qb/ev/ev.h`, pinned in
-  the script's own table. A pre-C++11 workaround that redefined `constexpr` in `qb/utility/build_macros.h` is gone,
-  and the `#error` of `qb/io/tcp/ssl/openssl_required.h` names its directory in words. What the script does not see is
-  listed in its head; what bounds it is the compiled check of `scripts/check-abi-layout-modes.py`, for the records it
-  lays out, the macros it varies, on the host that runs it.
+  conditionals that do not balance. One root is judged a run; `--context DIR` reads a directory's definitions without
+  judging it, so that a module is judged with qb's and qb with no module's; `--units-to FILE` writes the pinned units
+  for a list a reviewer reads. `// abi-lint: allow <reason>` with no digest and `// abi-lint: unfollowed` no longer
+  exist. On qb's `src` it pins 12 units: eight statements of functions' bodies in five headers and the two definitions
+  of `qb::debug` in `qb/io.h`, each annotated in this change with comments alone, and libev's fallback in
+  `src/qb/ev/ev.h`, pinned in the script's own table. A pre-C++11 workaround that redefined `constexpr` in
+  `qb/utility/build_macros.h` is gone, and the `#error` of `qb/io/tcp/ssl/openssl_required.h` names its directory in
+  words. What the script does not see is listed in its head; what bounds it is the compiled check of
+  `scripts/check-abi-layout-modes.py`, for the records it lays out, the macros it varies, on the host that runs it.
 
 - **`qb-core-test-unit-abi-layout-modes`: the compiler checks that no build mode changes a layout of qb's (Huly
   QB-1284).** `NDEBUG`, `_DEBUG`, `DEBUG` and the optimizer's level are no part of qb's ABI fingerprint -- a consumer

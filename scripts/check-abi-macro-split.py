@@ -124,7 +124,8 @@ error, and so is a unit pinned both there and by a comment. A header the reposit
 
 ROOTS, CONTEXTS AND LANES
 -------------------------
-The paths given are JUDGED, together: their headers' units are refused or pinned. `--context DIR`, repeatable, names a
+The path given is JUDGED: its headers' units are refused or pinned. One root is judged a run: two paths to judge are a
+usage error, since a macro one of them derived would be derived for the other. `--context DIR`, repeatable, names a
 directory READ for what it defines -- its `#define` and `#undef` lines, its conditionals -- for the derivation and for
 the digest's fourth item, and never judged: no unit, no annotation read, its count printed apart. A header under both is
 an error, and so is a context header refused whole (its definitions would go unread). A root is judged with the roots
@@ -182,13 +183,13 @@ test `__SSE2__`, a baseline of every x86-64 target, and no other.
 
 READING A FILE
 --------------
-The headers under each path given whose name ends in `.h`, `.hh`, `.hpp`, `.hxx`, `.tpp`, `.ipp` or `.inl`, outside
-any directory named `vendor`, `modules`, `build`, `tests` or `third_party` under the root; a file given is read whatever
-its name, under its own name (its digests then read that name, not its path under its directory). A directory is named
-under its root by its real path when that lies under the root's real path -- a link named `tests` to a directory of the
-tree does not hide it -- else by the link that reaches it; each is read once, and so is each file, a root given twice
-included. A directory that cannot be listed, an entry that cannot be told a directory or a file (a link to nothing, or
-to what cannot be reached), and a file that cannot be read are errors.
+The headers under the path given whose name ends in `.h`, `.hh`, `.hpp`, `.hxx`, `.tpp`, `.ipp` or `.inl`, outside any
+directory named `vendor`, `modules`, `build`, `tests` or `third_party` under the root; a file given is read whatever its
+name, under its own name (its digests then read that name, not its path under its directory). A directory is named under
+its root by its real path when that lies under the root's real path -- a link named `tests` to a directory of the tree
+does not hide it -- else by the link that reaches it; each is read once, and so is each file. A directory that cannot be
+listed, an entry that cannot be told a directory or a file (a link to nothing, or to what cannot be reached), and a file
+that cannot be read are errors.
 The text is read as translation phases 1 to 3 read it, in their order: UTF-8, its byte order mark dropped, a line ends
 at a line feed or a carriage return before one; then a backslash and the blanks GCC and Clang accept behind it (space,
 tab, form feed, vertical tab) before a line end splice two lines; then comments, string and character literals (an
@@ -1092,8 +1093,8 @@ def collect(root: str, seen: set[str], into: list[tuple[str, str, str]]) -> None
     visit(root, "")
 
 
-USAGE = ("usage: check-abi-macro-split.py [--units-to FILE] [--context DIR ...] [path ...]   (the headers under each "
-         "path judged, `src` by default; a context's read for its definitions, never judged)")
+USAGE = ("usage: check-abi-macro-split.py [--units-to FILE] [--context DIR ...] [path]   (the headers under the path "
+         "judged, `src` by default; a context's read for its definitions, never judged)")
 
 
 def main(argv: list[str]) -> int:
@@ -1119,6 +1120,10 @@ def main(argv: list[str]) -> int:
         print(USAGE + "  -- no other option but -h", file=sys.stderr)
         return 2
     roots = args or ["src"]
+    if len(roots) > 1:  # judged together, a macro one root derives would be derived for the others: one root a run
+        print("check-abi-macro-split: %d paths to judge (%s): one root is judged a run -- read the others with "
+              "--context DIR" % (len(roots), ", ".join(printed(r) for r in roots)), file=sys.stderr)
+        return 2
     for ctx in contexts:
         if not os.path.isdir(ctx):
             print("check-abi-macro-split: no such directory: %s (a context is a directory)" % printed(ctx),
