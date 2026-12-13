@@ -147,8 +147,8 @@ TEST(TlsModuleUnload, AModuleThatCarriesQbIoClosedLeavesOpenSslNothingToCallAtEx
     t::show_what_the_child_said();
     const bool the_child_exited_with_0 = WIFEXITED(t::g_child_status) && WEXITSTATUS(t::g_child_status) == 0;
     ASSERT_TRUE(the_child_exited_with_0) << "the child " << t::how_it_ended(t::g_child_status)
-                                         << " -- a handler left with OpenSSL in a module that is gone "
-                                         << "kills it at exit; it said:\n"
+                                         << " where it should exit 0 -- OpenSSL calls nothing of a module that is gone; "
+                                         << "it said:\n"
                                          << t::g_child_said;
     ASSERT_NE(t::g_child_said.find("[module] qb.ssl \"certificate verify failed\""), std::string::npos)
         << "the module did not read OpenSSL's reason:\n"
