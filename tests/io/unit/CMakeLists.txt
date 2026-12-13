@@ -566,3 +566,30 @@ add_test(NAME qb-io-test-unit-build-contract-verdict
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/build-contracts/contract-verdict/check.cmake")
 set_tests_properties(qb-io-test-unit-build-contract-verdict PROPERTIES LABELS "tier:unit;module:qb-io" TIMEOUT 120
                      ENVIRONMENT "CLICOLOR_FORCE=1" SKIP_REGULAR_EXPRESSION "build-contract-verdict: SKIPPED")
+# no-case-ran (Huly QB-1284): the main() of qb's test binaries (cmake/qbTestMain.cmake) tells apart a binary of which no
+# case ran -- its code, the entries' SKIP_RETURN_CODE --, one that ran, failed, ended badly after its cases or was asked
+# to run nothing; and a binary with its own main() keeps it. Two fixtures, built as every test binary is and never
+# entries of their own, run by build-contracts/no-case-ran.cmake.
+foreach(_qb_ncr fixture own-main)
+    add_executable(qb-io-test-unit-no-case-ran-${_qb_ncr} build-contracts/no-case-ran/${_qb_ncr}.cpp)
+    _qb_apply_target_properties(qb-io-test-unit-no-case-ran-${_qb_ncr})
+    _qb_set_runtime_output_dir(qb-io-test-unit-no-case-ran-${_qb_ncr} "${CMAKE_BINARY_DIR}/bin/tests")
+    _qb_link_test_main(qb-io-test-unit-no-case-ran-${_qb_ncr})
+    qb_apply_test_werror(qb-io-test-unit-no-case-ran-${_qb_ncr})
+    if(WIN32)
+        qb_ensure_runtime_dll_deployer("${CMAKE_BINARY_DIR}/bin/tests" _qb_ncr_deployer)
+        if(_qb_ncr_deployer)
+            add_dependencies(qb-io-test-unit-no-case-ran-${_qb_ncr} ${_qb_ncr_deployer})
+        endif()
+    endif()
+endforeach()
+get_test_property(qb-io-test-unit-uri-parse SKIP_RETURN_CODE _qb_ncr_code)
+add_test(NAME qb-io-test-unit-no-case-ran
+         COMMAND "${CMAKE_COMMAND}" "-DFIXTURE=$<TARGET_FILE:qb-io-test-unit-no-case-ran-fixture>"
+                 "-DOWN_MAIN=$<TARGET_FILE:qb-io-test-unit-no-case-ran-own-main>" "-DCODE=${QB_TEST_NO_CASE_RAN_EXIT_CODE}"
+                 "-DENTRY_CODES=qb-io-test-unit-uri-parse=${_qb_ncr_code}"
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/build-contracts/no-case-ran.cmake")
+set_tests_properties(qb-io-test-unit-no-case-ran PROPERTIES LABELS "tier:unit;module:qb-io" TIMEOUT 60)
+unset(_qb_ncr)
+unset(_qb_ncr_code)
+unset(_qb_ncr_deployer)

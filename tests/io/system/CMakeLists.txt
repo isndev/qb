@@ -595,6 +595,7 @@ if (QB_IO_EV_TEST_BACKENDS)
             foreach (_qb_be ${QB_IO_EV_TEST_BACKENDS})
                 add_test(NAME ${_qb_tgt}-ev-${_qb_be} COMMAND ${_qb_tgt})
                 set_tests_properties(${_qb_tgt}-ev-${_qb_be} PROPERTIES
+                        SKIP_RETURN_CODE "${QB_TEST_NO_CASE_RAN_EXIT_CODE}" # as its base entry (cmake/qbTestMain.cmake)
                         ENVIRONMENT "QB_EV_BACKEND=${_qb_be}"
                         WORKING_DIRECTORY "$<TARGET_FILE_DIR:${_qb_tgt}>"
                         RESOURCE_LOCK "${_qb_lock}"

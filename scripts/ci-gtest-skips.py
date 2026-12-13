@@ -16,7 +16,9 @@ entry only with `--test-output-size-passed` raised (CTest cuts it at 1024 bytes 
 output: every case it ran (`[ RUN      ] Suite.Case`), every case it skipped (`[  SKIPPED ] Suite.Case (N ms)`) with
 the message gtest printed before it (after `file:line: Skipped`), and its readings -- the lines that open with a
 bracketed marker of the case's own, `[  NAME    ] `, never one of GoogleTest's (`RUN`, `OK`, `FAILED`, `SKIPPED`,
-`PASSED`, `DISABLED`, `DEATH`, `WARNING`, the rules). An entry ctest itself skipped is one too. A GoogleTest entry
+`PASSED`, `DISABLED`, `DEATH`, `WARNING`, the rules). An entry ctest itself skipped is one too, and its output is read
+as any other's: a qb test binary of which no case ran exits with the no-case-ran code, which ctest reports Skipped
+(cmake/qbTestMain.cmake), and its cases' skips and their messages are still the row's. A GoogleTest entry
 that passed and whose output does not end with gtest's own end line (`[==========] N tests ... ran`) was cut: its
 skips are unread, and the row fails. gtest's XML (GTEST_OUTPUT) is not read: one document per entry, where a binary
 two entries run at once would write one file over the other.
@@ -98,8 +100,7 @@ def read_suite(entries):
     for entry, ctest_skipped, failed, output in entries:
         seen.add(f"ctest:{entry}")
         if ctest_skipped:
-            skipped.setdefault(f"ctest:{entry}", "skipped by ctest")
-            continue
+            skipped.setdefault(f"ctest:{entry}", "skipped by ctest")  # and its cases are read below, as any entry's
         ran = RUN.findall(output)
         if not ran:
             continue  # no GoogleTest entry
@@ -192,11 +193,18 @@ def self_test():
     with tempfile.TemporaryDirectory() as work:
         junit = os.path.join(work, "junit.xml")
         root = ET.Element("testsuite")
-        for name, text in (("planted", output), ("planted-cut", output.split("[==========] 2 tests")[0])):
+        all_skipped = output.replace("[ RUN      ] Planted.Ran\n[  WRITE   ] a reading\n[       OK ] Planted.Ran (1 ms)\n", "")
+        for name, text in (("planted", output), ("planted-cut", output.split("[==========] 2 tests")[0]),
+                           ("planted-no-case-ran", all_skipped)):
             case = ET.SubElement(root, "testcase", name=name)
             ET.SubElement(case, "system-out").text = text
+            if name == "planted-no-case-ran":
+                ET.SubElement(case, "skipped")  # ctest skipped it: its binary exited with the no-case-ran code
         ET.ElementTree(root).write(junit)
         entries = junit_entries(junit)
+    no_case_ran = read_suite(entries[2:])
+    if set(no_case_ran[0]) != {"ctest:planted-no-case-ran", "Planted.Skips"}:
+        failures.append(f"an entry ctest skipped hid its cases' skips: {no_case_ran[0]}")
     skipped, seen, problems = read_suite(entries[:1])
     if skipped != {"Planted.Skips": "a premise (f.cpp:12)"}:
         failures.append(f"the planted skip was not read: {skipped}")

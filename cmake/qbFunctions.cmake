@@ -605,7 +605,7 @@ function(qb_add_test)
     # Apply common properties
     _qb_apply_target_properties(${TEST_NAME})
     
-    # qb_add_test links gtest_main below; strip it from DEPENDS to avoid duplicate -lgtest_main (ld warning).
+    # qb_add_test links its own main() below (qbTestMain.cmake); gtest_main stripped from DEPENDS: a second main().
     set(_test_depends_filtered ${TEST_DEPENDS})
     if(_test_depends_filtered)
         list(REMOVE_ITEM _test_depends_filtered gtest_main)
@@ -616,13 +616,13 @@ function(qb_add_test)
     # then GoogleTest -- a FETCHED one (the sanitizer presets) must precede that prefix, where a system copy of
     # another version sits --, then the target's dependencies.
     _qb_link_openssl_first(${TEST_NAME})
-    if(TARGET GTest::gtest_main)
-        target_link_libraries(${TEST_NAME} PRIVATE GTest::gtest_main)
-    elseif(TARGET gtest_main)
-        target_link_libraries(${TEST_NAME} PRIVATE gtest_main)
-    else()
-        qb_error_message("qb_add_test: no GTest target (enable QB_BUILD_TESTS and FetchContent/system GTest)")
-    endif()
+    # GoogleTest, and qb's main() in place of gtest_main's -- from an ARCHIVE, so that a test with its own main() keeps
+    # it: a binary of which no case ran exits with QB_TEST_NO_CASE_RAN_EXIT_CODE, the entry's SKIP_RETURN_CODE below,
+    # and is reported Skipped by name, never Passed (cmake/qbTestMain.cmake, Huly QB-1284). A module's tests take it
+    # through qb_register_module_test(), which calls this function; a failure after the cases -- a static destructor,
+    # a sanitizer's report at exit, a crash -- exits otherwise and stays Failed. A filter that matches no case, and
+    # --gtest_list_tests, exit 0 as they did.
+    _qb_link_test_main(${TEST_NAME})
 
     _qb_apply_dependencies(${TEST_NAME} "${_test_depends_filtered}")
     
@@ -749,7 +749,7 @@ function(qb_add_test)
     # and — for REQUIRES live — the skip-regex that makes a daemon-down run report Skipped.
     set_tests_properties(${TEST_NAME} PROPERTIES
         TIMEOUT "${_TC_TIMEOUT}"
-        LABELS "${_TC_LABELS}"
+        LABELS "${_TC_LABELS}" SKIP_RETURN_CODE "${QB_TEST_NO_CASE_RAN_EXIT_CODE}" # no case ran: Skipped (qbTestMain.cmake)
     )
     if(_TC_LOCKS)
         set_tests_properties(${TEST_NAME} PROPERTIES RESOURCE_LOCK "${_TC_LOCKS}")
@@ -1612,3 +1612,6 @@ include(${CMAKE_CURRENT_LIST_DIR}/qbBuildContract.cmake)
 
 # The compiled layout oracle of the build-mode macros (Huly QB-1284), appended for the same reason.
 include(${CMAKE_CURRENT_LIST_DIR}/qbAbiLayout.cmake)
+
+# The main() of qb's test binaries and the no-case-ran code (Huly QB-1284), appended for the same reason.
+include(${CMAKE_CURRENT_LIST_DIR}/qbTestMain.cmake)
