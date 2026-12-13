@@ -172,14 +172,22 @@ qb_add_library(
         DEFINES ${IO_DEFINITIONS}
 )
 
-# The native QUIC backend's test hooks (QB_IO_QUIC_TEST_HOOKS, Huly QB-1284): qb::io::quic::test's functions compiled
-# into qb-io -- a RESET_STREAM of the write half alone, failing CSPRNG fills and connection writes, the ALPN NOACK, the
-# close a peer received, the chunks it holds queued -- for quic-handshake and quic-native-alloc-failure, which define it
-# too. Only where QUIC and the tests are built and QB_INSTALL is off: an installable build holds no hook, and those
-# suites skip the cases that need one, by name. No shipped header reads the macro (quic.cpp alone): a consumer sees the
-# same headers either way. A tree that add_subdirectory()s qb with its tests on links the hooks into qb-io.
-if (QB_HAS_QUIC AND QB_BUILD_TESTS AND NOT QB_INSTALL)
-    target_compile_definitions(${PROJECT_NAME} PRIVATE QB_IO_QUIC_TEST_HOOKS=1)
+# The native QUIC backend's test hooks (QB_IO_QUIC_TEST_HOOKS, Huly QB-1284): qb::io::quic::test's functions -- a
+# RESET_STREAM of the write half alone, failing CSPRNG fills and connection writes, the ALPN NOACK, the close a peer
+# received, the chunks it holds queued -- are compiled into a VARIANT of qb-io, never into qb-io itself: the same
+# sources, dependencies and definitions plus the macro, built only as the dependency of the two suites that call them
+# (quic-handshake, quic-native-alloc-failure), which link it INSTEAD of qb-io. It is in no install or export set and has
+# no alias: in every tree, whatever QB_INSTALL says, qb-io holds no hook and every other suite tests the qb-io that
+# ships. No shipped header reads the macro (quic.cpp alone). A test target that links both stops the configure
+# (qb_require_one_qb_io(), below); a suite that calls a hook and links qb-io does not link.
+if (QB_HAS_QUIC AND QB_BUILD_TESTS)
+    qb_add_library(
+            NAME qb-io-quic-test-hooks
+            SOURCES ${IO_SOURCES}
+            DEPENDS ${IO_DEPENDENCIES}
+            DEFINES ${IO_DEFINITIONS} QB_IO_QUIC_TEST_HOOKS=1
+    )
+    set_target_properties(qb-io-quic-test-hooks PROPERTIES EXCLUDE_FROM_ALL ON)
 endif ()
 
 # Set the export name to io (instead of qb-io)
@@ -205,4 +213,5 @@ if (QB_BUILD_TESTS OR QB_BUILD_BENCHMARKS)
     # (= qb-io), which every qb_add_test call in it names as its DEPENDS.
     add_subdirectory("${QB_ROOT_DIR}/tests/io" "${CMAKE_CURRENT_BINARY_DIR}/tests")
     qb_require_tree_flags("${QB_ROOT_DIR}/tests/io") # every target of it built with the tree's flags
+    qb_require_one_qb_io("${QB_ROOT_DIR}/tests/io") # no target of it links qb-io and its hooks variant both
 endif ()

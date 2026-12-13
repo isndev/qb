@@ -102,4 +102,5 @@ if (QB_BUILD_TESTS OR QB_BUILD_BENCHMARKS)
     # (= qb-core), which every qb_add_test call in it names as its DEPENDS.
     add_subdirectory("${QB_ROOT_DIR}/tests/core" "${CMAKE_CURRENT_BINARY_DIR}/tests")
     qb_require_tree_flags("${QB_ROOT_DIR}/tests/core") # every target of it built with the tree's flags
+    qb_require_one_qb_io("${QB_ROOT_DIR}/tests/core") # no target of it links qb-io and its hooks variant both
 endif ()

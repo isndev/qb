@@ -643,7 +643,6 @@ TEST(QuicHandshakeNativeBackend, AnOpenForAConnectionTheListenerNoLongerHoldsIsR
     EXPECT_EQ(server->local_streams_left(id_b, bidi), std::optional<std::uint64_t>{*b_credit - 1}) << "id 0 opens on B";
 }
 
-#ifdef QB_IO_QUIC_TEST_HOOKS // reads what a connection holds queued
 /**
  * @test A peer that closes in the batch that ends its handshake -- its `connected` and its close told together -- still
  *       takes an open while the listener holds it, alone and beside another peer: inert -- on that connection, no other
@@ -767,14 +766,6 @@ TEST(QuicHandshakeNativeBackend, StreamDataForADrainingConnectionIsQueuedUpToIts
     static_cast<void>(server->drain_events()); // the drain that lets it go
     EXPECT_FALSE(qb::io::quic::test::queued_stream(*server, id).has_value()) << "the connection, and what it queued, still held";
 }
-#else  // the test hooks compiled out (QB_INSTALL on): each case skips by name
-TEST(QuicHandshakeNativeBackend, APeerThatClosesInItsHandshakesBatchTakesAnOpenInertWhileTheListenerHoldsIt) {
-    GTEST_SKIP() << kQuicTestHooksOut;
-}
-TEST(QuicHandshakeNativeBackend, StreamDataForADrainingConnectionIsQueuedUpToItsBoundWrittenNowhereAndFreedWithIt) {
-    GTEST_SKIP() << kQuicTestHooksOut;
-}
-#endif // QB_IO_QUIC_TEST_HOOKS
 
 // =============================================================================
 // Address-validation Retry (RFC 9000 §8.1). With enable_stateless_retry on (the default), the
@@ -1397,7 +1388,6 @@ TEST(QuicHandshakeNativeBackend, StatelessRetryChallengesBeforeAllocatingConnect
     EXPECT_EQ(server->current_stats().active_connections, 1u);
 }
 
-#ifdef QB_IO_QUIC_TEST_HOOKS
 /**
  * @test A CSPRNG failure while generating the Retry secret fails closed, then recovers
  * @brief The listener's Retry secret keys every token it mints and verifies. With the first CSPRNG fill
@@ -1452,11 +1442,6 @@ TEST(QuicHandshakeNativeBackend, StatelessRetrySecretFailureFailsClosedThenRecov
     EXPECT_TRUE(client_connected) << "the Retry round-trip with the recovered secret must complete the handshake";
     EXPECT_NE(server_connection_id, 0u);
 }
-#else // the test hooks compiled out (QB_INSTALL on): each case skips by name
-TEST(QuicHandshakeNativeBackend, StatelessRetrySecretFailureFailsClosedThenRecovers) {
-    GTEST_SKIP() << kQuicTestHooksOut;
-}
-#endif
 
 TEST(QuicHandshakeNativeBackend, DisabledStatelessRetryAcceptsInitialWithoutChallenge) {
     ASSERT_TRUE(require_ssl_files());
@@ -2068,7 +2053,6 @@ TEST(QuicHandshakeLoopback, AServersCloseTellsEachConnectionsCloseAndARelistenAd
 
     qb::io::async::listener::current.clear();
 }
-#ifdef QB_IO_QUIC_TEST_HOOKS // the CSPRNG hook: test builds only (QB_INSTALL off; Huly QB-1283, review 24, M1)
 /**
  * @test An endpoint's own native backend whose start threw is replaced at the next connect()
  * @brief Huly QB-1283, review 12 (m3): a start that threw after the one-start flag left the endpoint's own backend
@@ -2096,11 +2080,6 @@ TEST(QuicHandshakeLoopback, AnEndpointsOwnNativeBackendWhoseStartThrewIsReplaced
 
     qb::io::async::listener::current.clear();
 }
-#else  // the test hooks compiled out (QB_INSTALL on): each case skips by name
-TEST(QuicHandshakeLoopback, AnEndpointsOwnNativeBackendWhoseStartThrewIsReplacedAtTheNextConnect) {
-    GTEST_SKIP() << kQuicTestHooksOut;
-}
-#endif // QB_IO_QUIC_TEST_HOOKS
 /**
  * @test A native backend whose server start its validation refused connects as a client
  * @brief Huly QB-1283, review 12 (d1): the refused start_server() had set the server's state before its validation; a
@@ -3496,10 +3475,6 @@ class QuicReadHalfRetransmissionTest : public ::testing::TestWithParam<std::tupl
  *        flight, and the peer's RESET_STREAM at the client's.
  */
 TEST_P(QuicReadHalfRetransmissionTest, UnackedBidiWriteSurvivesPacketLoss) {
-#ifndef QB_IO_QUIC_TEST_HOOKS
-    if (std::get<0>(GetParam()) == QuicReadHalfAction::peer_reset)
-        GTEST_SKIP() << kQuicTestHooksOut; // the peer's write-half reset is the test hook's
-#endif
     ASSERT_TRUE(require_ssl_files());
 
     auto                   server = qb::io::quic::make_native_backend();
@@ -3576,7 +3551,6 @@ TEST_P(QuicReadHalfRetransmissionTest, UnackedBidiWriteSurvivesPacketLoss) {
     ASSERT_FALSE(lost_packets.empty());
     if (std::get<0>(GetParam()) == QuicReadHalfAction::local_stop)
         server->stop_stream(connection_id, stream, 0x29);
-#ifdef QB_IO_QUIC_TEST_HOOKS
     if (std::get<0>(GetParam()) == QuicReadHalfAction::peer_reset) {
         // The peer only resets its write half. A full reset would also send STOP_SENDING,
         // legitimately cancelling the server's write and masking the TX lifetime bug.
@@ -3600,7 +3574,6 @@ TEST_P(QuicReadHalfRetransmissionTest, UnackedBidiWriteSurvivesPacketLoss) {
         }
         ASSERT_EQ(reset_events, 1u) << "the peer RESET_STREAM must reach stream_reset_cb with server TX unacknowledged";
     }
-#endif
 
     std::string   received;
     std::uint64_t acked_bytes = 0;
@@ -3648,7 +3621,7 @@ read_half_case_name(::testing::TestParamInfo<std::tuple<QuicReadHalfAction, Quic
 }
 } // namespace
 
-// One instantiation in every build, its names kept: the peer's reset rows skip where the test hooks are compiled out.
+// One instantiation: the peer's reset rows drive the write-half reset hook of the suite's qb-io variant.
 INSTANTIATE_TEST_SUITE_P(ReadOpenStoppedAndPeerReset, QuicReadHalfRetransmissionTest,
                          ::testing::Combine(::testing::Values(QuicReadHalfAction::none, QuicReadHalfAction::local_stop,
                                                               QuicReadHalfAction::peer_reset),
@@ -3789,8 +3762,8 @@ TEST(QuicHandshakeNativeBackend, VerifiedClientBindsItsServerNameAndFailsClosedO
 
 #endif // QB_HAS_QUIC
 
-// The closes the native backend writes, read on the peer: QUIC builds with the test hooks only (Huly QB-1275).
-#if defined(QB_HAS_QUIC) && defined(QB_IO_QUIC_TEST_HOOKS)
+// The closes the native backend writes, read on the peer through the received-close hook (Huly QB-1275).
+#ifdef QB_HAS_QUIC
 namespace quic_handshake_close_code_test {
 constexpr int           kTransportClose        = 0;     // NGTCP2_CCERR_TYPE_TRANSPORT
 constexpr std::uint64_t kInternalError         = 0x1;   // RFC 9000 §20.1 INTERNAL_ERROR
@@ -4332,56 +4305,7 @@ TEST(QuicHandshakeCloseCode, TheIdleTimeoutTellsZeroOnBothEnds) {
     EXPECT_EQ(client_closed->error_code, 0u);
     EXPECT_EQ(server_closed->error_code, 0u);
 }
-#elif defined(QB_HAS_QUIC) // the test hooks compiled out (QB_INSTALL on): each case skips by name
-TEST(QuicHandshakeCloseCode, AStreamQueueOverflowClosesWithATransportInternalError) {
-    GTEST_SKIP() << kQuicTestHooksOut;
-}
-TEST(QuicHandshakeCloseCode, AStreamByteQueueOverflowClosesWithATransportInternalError) {
-    GTEST_SKIP() << kQuicTestHooksOut;
-}
-TEST(QuicHandshakeCloseCode, AServerSharingNoAlpnRefusesTheHandshakeWithNoApplicationProtocol) {
-    GTEST_SKIP() << kQuicTestHooksOut;
-}
-TEST(QuicHandshakeCloseCode, AClientWhoseServerSelectedNoAlpnClosesWithNoApplicationProtocol) {
-    GTEST_SKIP() << kQuicTestHooksOut;
-}
-TEST(QuicHandshakeCloseCode, ASharedAlpnNegotiatesAndTheConnectedEventsCarryIt) {
-    GTEST_SKIP() << kQuicTestHooksOut;
-}
-TEST(QuicHandshakeCloseCode, APeersApplicationCloseIsToldWithItsCodeAndItsPhrase) {
-    GTEST_SKIP() << kQuicTestHooksOut;
-}
-TEST(QuicHandshakeCloseCode, APeersCloseWithNoReasonIsToldItsCodeAndTheConstantPhrase) {
-    GTEST_SKIP() << kQuicTestHooksOut;
-}
-TEST(QuicHandshakeCloseCode, APeersTransportCloseIsToldATransportErrorWithItsCode) {
-    GTEST_SKIP() << kQuicTestHooksOut;
-}
-TEST(QuicHandshakeCloseCode, APeersTlsAlertIsToldAHandshakeFailureWithTheAlertsCode) {
-    GTEST_SKIP() << kQuicTestHooksOut;
-}
-TEST(QuicHandshakeCloseCode, APeersReasonIsToldWhenItIsTextElseTheConstantPhrase) {
-    GTEST_SKIP() << kQuicTestHooksOut;
-}
-TEST(QuicHandshakeCloseCode, APeersLongReasonIsToldUpToTheBoundAtACharacter) {
-    GTEST_SKIP() << kQuicTestHooksOut;
-}
-TEST(QuicHandshakeCloseCode, ALocalFailureTellsTheCodeItWrote) {
-    GTEST_SKIP() << kQuicTestHooksOut;
-}
-TEST(QuicHandshakeCloseCode, AWritersFailureTellsTheCodeItWrote) {
-    GTEST_SKIP() << kQuicTestHooksOut;
-}
-TEST(QuicHandshakeCloseCode, TheAlpnChecksCloseTellsTheCodeItWrote) {
-    GTEST_SKIP() << kQuicTestHooksOut;
-}
-TEST(QuicHandshakeCloseCode, AnApplicationCloseTellsTheCodeItWrote) {
-    GTEST_SKIP() << kQuicTestHooksOut;
-}
-TEST(QuicHandshakeCloseCode, TheIdleTimeoutTellsZeroOnBothEnds) {
-    GTEST_SKIP() << kQuicTestHooksOut;
-}
-#endif                     // QB_HAS_QUIC && QB_IO_QUIC_TEST_HOOKS
+#endif // QB_HAS_QUIC
 
 namespace quic_handshake_idle_test {
 
@@ -4448,8 +4372,8 @@ TEST(QuicHandshakeNativeBackend, AConnectionWhoseCloseIsQueuedHasNoDeadline) {
         << "a connection whose close is queued kept a deadline: ngtcp2's, in the past for good";
 }
 #endif // QB_HAS_QUIC
-// the connection-write hook: test builds only (review 23, m6)
-#if defined(QB_HAS_QUIC) && defined(QB_IO_QUIC_TEST_HOOKS)
+// the connection-write hook (review 23, m6)
+#ifdef QB_HAS_QUIC
 /**
  * @test A close a start's own first flush queued is due at once, and nothing more once drained
  * @brief Huly QB-1283, review 21 (F2): round 20's fix of a closed client's spin reported no deadline once a close was
@@ -4498,14 +4422,7 @@ TEST(QuicHandshakeLoopback, AConnectWhoseFirstFlushQueuedACloseIsToldItByTheLoop
     }
     qb::io::async::listener::current.clear();
 }
-#elif defined(QB_HAS_QUIC) // the test hooks compiled out (QB_INSTALL on): each case skips by name
-TEST(QuicHandshakeNativeBackend, ACloseAStartsFirstFlushQueuedIsDueAtOnceUntilDrained) {
-    GTEST_SKIP() << kQuicTestHooksOut;
-}
-TEST(QuicHandshakeLoopback, AConnectWhoseFirstFlushQueuedACloseIsToldItByTheLoop) {
-    GTEST_SKIP() << kQuicTestHooksOut;
-}
-#endif                     // QB_HAS_QUIC && QB_IO_QUIC_TEST_HOOKS
+#endif // QB_HAS_QUIC
 
 #ifdef QB_HAS_QUIC
 namespace quic_handshake_credit_test {
@@ -4567,10 +4484,6 @@ TEST(QuicHandshakeLoopback, AConnectionEndedWithNoConnectionCloseReadsNoCredit) 
     qb::io::async::init();
     for (const auto how : {t::silent_close::idle_timeout, t::silent_close::datagram_refused, t::silent_close::packet_write_failed}) {
         SCOPED_TRACE(t::name_of(how));
-#ifndef QB_IO_QUIC_TEST_HOOKS
-        if (how == t::silent_close::packet_write_failed)
-            continue; // its failure is the test hook's: compiled out of this build
-#endif
         qb::io::quic::settings settings;
         if (how == t::silent_close::idle_timeout)
             settings.idle_timeout = std::chrono::milliseconds(600);
@@ -4587,12 +4500,10 @@ TEST(QuicHandshakeLoopback, AConnectionEndedWithNoConnectionCloseReadsNoCredit) 
                     break;
                 }
                 case t::silent_close::packet_write_failed: {
-#ifdef QB_IO_QUIC_TEST_HOOKS
                     auto stream = client.open_bidirectional_stream();
                     qb::io::quic::test::fail_next_connection_writes(1);
                     client.send_stream_data(stream.id(), std::string_view{"x"}, false);
                     qb::io::quic::test::fail_next_connection_writes(0);
-#endif
                     break;
                 }
             }

@@ -256,8 +256,14 @@ set(_qb_quic_label "")
 if (QB_HAS_QUIC)
     set(_qb_quic_label quic)
 endif ()
+# The two suites that call the native backend's test hooks link qb-io's hooks variant INSTEAD of qb-io (src/qb/io's
+# CMakeLists.txt, Huly QB-1284): every case of theirs runs wherever QUIC and the tests are built.
+set(_qb_io_with_hooks ${PROJECT_NAME})
+if (TARGET qb-io-quic-test-hooks)
+    set(_qb_io_with_hooks qb-io-quic-test-hooks)
+endif ()
 # quic-handshake: without QUIC, its two availability cases (the build says no QUIC; connect() throws).
-qb_add_test(MODULE qb-io TIER system NAME quic-handshake   SOURCES quic/quic-handshake.cpp DEPENDS ${PROJECT_NAME} REQUIRES network LABELS ${_qb_quic_label})
+qb_add_test(MODULE qb-io TIER system NAME quic-handshake   SOURCES quic/quic-handshake.cpp DEPENDS ${_qb_io_with_hooks} REQUIRES network LABELS ${_qb_quic_label})
 qb_add_test(MODULE qb-io TIER system NAME quic-endpoint-loop SOURCES quic/quic-endpoint-loop.cpp DEPENDS ${PROJECT_NAME} REQUIRES quic ssl network)
 # Huly QB-1246: close() no longer arms its timer, so an endpoint with static storage -- closed after its thread's loop -- ends cleanly at exit.
 qb_add_test(MODULE qb-io TIER system NAME quic-endpoint-static-exit SOURCES quic/quic-endpoint-static-exit.cpp DEPENDS ${PROJECT_NAME} REQUIRES quic ssl network LABELS coroutine)
@@ -268,15 +274,9 @@ qb_add_test(MODULE qb-io TIER system NAME quic-endpoint-static-exit SOURCES quic
 # tests ran: review 52, M1; review 53, d6; review 55, m1).
 if (NOT (CMAKE_CXX_COMPILER_ID MATCHES "Clang" AND NOT APPLE
          AND (QB_SANITIZE MATCHES "thread|memory|dataflow" OR (QB_SANITIZE MATCHES "leak" AND NOT QB_SANITIZE MATCHES "address"))))
-    qb_add_test(MODULE qb-io TIER system NAME quic-native-alloc-failure SOURCES quic/quic-native-alloc-failure.cpp DEPENDS ${PROJECT_NAME} REQUIRES quic ssl)
+    qb_add_test(MODULE qb-io TIER system NAME quic-native-alloc-failure SOURCES quic/quic-native-alloc-failure.cpp DEPENDS ${_qb_io_with_hooks} REQUIRES quic ssl)
 endif ()
-if (TARGET qb-io-test-system-quic-handshake AND NOT QB_INSTALL)
-    target_compile_definitions(qb-io-test-system-quic-handshake PRIVATE QB_IO_QUIC_TEST_HOOKS=1)
-endif ()
-# Huly QB-1283, review 22 (R4): the allocation sweep of a read the native backend fails needs the ALPN NOACK hook.
-if (TARGET qb-io-test-system-quic-native-alloc-failure AND NOT QB_INSTALL)
-    target_compile_definitions(qb-io-test-system-quic-native-alloc-failure PRIVATE QB_IO_QUIC_TEST_HOOKS=1)
-endif ()
+unset(_qb_io_with_hooks)
 
 # -----------------------------------------------------------------------------
 # Generate self-signed SSL certificates for the loopback-TLS tests (re-pointed to the

@@ -72,7 +72,9 @@
 #include <qb/io/async.h>
 #include <qb/io/async/quic.h>
 
-#ifdef QB_IO_QUIC_TEST_HOOKS
+#ifdef QB_HAS_QUIC
+// The native backend's test hooks: defined in qb-io's hooks variant (qb-io-quic-test-hooks), which the two suites that
+// call them link instead of qb-io; qb-io holds none -- a suite that calls one and links qb-io does not link (Huly QB-1284).
 namespace qb::io::quic::test {
 void reset_stream_write(backend &peer, std::uint64_t stream_id, std::uint64_t application_error_code);
 // The next `count` CSPRNG fills of the native backend fail as a failing RAND_bytes does.
@@ -91,12 +93,6 @@ void fail_next_connection_writes(std::size_t count);
 // no value when it holds no such child (Huly QB-1284).
 std::optional<std::pair<std::uint64_t, std::uint64_t>> queued_stream(backend &peer, std::uint64_t connection_id);
 } // namespace qb::io::quic::test
-#else
-/// What a case that needs the native backend's test hooks says where they are compiled out, its name kept: qb-io and the
-/// two suites that call them define QB_IO_QUIC_TEST_HOOKS for a build with QUIC and its tests on and QB_INSTALL off --
-/// an installable build holds no hook (Huly QB-1284).
-inline constexpr char kQuicTestHooksOut[] = "the native QUIC backend's test hooks are compiled out of this build "
-                                            "(QB_IO_QUIC_TEST_HOOKS: QUIC and its tests on, QB_INSTALL off)";
 #endif
 
 namespace qb::io::test {

@@ -1170,7 +1170,6 @@ TEST(QuicNativeAllocFailure, ACloseWhoseEventCouldNotBeMadeIsToldByTheNextDrainW
     EXPECT_EQ(client->next_timeout(), std::chrono::steady_clock::time_point::max()) << "once told, a closed connection kept a deadline";
 }
 
-#ifdef QB_IO_QUIC_TEST_HOOKS // the NOACK and received-close hooks: test builds only (QB_INSTALL off -- review 23, m6)
 /**
  * @test A read's fatal error closes the connection whatever its close's allocations meet
  * @brief Huly QB-1283, review 22 (R4): the read path built its reason -- "QUIC packet read failed: " and the error's
@@ -1256,11 +1255,6 @@ TEST(QuicNativeAllocFailure, AReadsFatalErrorClosesTheConnectionWhateverItsClose
     EXPECT_GE(refused_at_the_peer + 2, fired) << "a read's fatal error closed nothing on the wire";
     EXPECT_GE(told_count, 1u) << "no allocation told the client's close: its code was never compared";
 }
-#else  // the test hooks compiled out (QB_INSTALL on): each case skips by name
-TEST(QuicNativeAllocFailure, AReadsFatalErrorClosesTheConnectionWhateverItsClosesAllocationsMeet) {
-    GTEST_SKIP() << kQuicTestHooksOut;
-}
-#endif // QB_IO_QUIC_TEST_HOOKS
 
 namespace quic_native_alloc_failure_test {
 
@@ -1723,10 +1717,8 @@ TEST(QuicNativeAllocFailure, ADatagramTheConfigurationRefusesClosesTheConnection
         EXPECT_EQ(own.last.error_code, 0x1u) << "the closing side's code is not the one it wrote: INTERNAL_ERROR (Huly QB-1284)";
         EXPECT_EQ(own.last.code_space, qb::io::quic::close_code_space::local_transport) << "the code it wrote is a transport code";
         qb::io::test::deliver_quic_packets(*pair.client, *pair.server);
-#ifdef QB_IO_QUIC_TEST_HOOKS // the code the peer read: a transport INTERNAL_ERROR (review 25, d2)
         EXPECT_EQ(qb::io::quic::test::received_close(*pair.server), (std::pair<int, std::uint64_t>{0, 0x1}))
             << "the peer did not read a transport INTERNAL_ERROR";
-#endif
         const auto peer = quic_native_alloc_failure_test::closes_in(pair.server->drain_events());
         EXPECT_EQ(peer.count, 1u) << "the peer received no CONNECTION_CLOSE";
         // The peer tells the close it received as it was sent (Huly QB-1284): a transport close, INTERNAL_ERROR, and the
@@ -1763,7 +1755,6 @@ TEST(QuicNativeAllocFailure, ACreditOfAStreamOpenedOneWayHereClosesNothing) {
     EXPECT_FALSE(pair.closed);
 }
 
-#ifdef QB_IO_QUIC_TEST_HOOKS // the connection-write hook: test builds only (QB_INSTALL off)
 /**
  * @test A fatal write of a connection's packet closes it on the wire
  * @brief Huly QB-1283, review 23 (m3): a writev that failed fatally -- ngtcp2's NOMEM -- queued the connection's close
@@ -1808,14 +1799,6 @@ TEST(QuicNativeAllocFailure, AFatalWriteOfAConnectionsDatagramPacketClosesItOnTh
     qb::io::test::deliver_quic_packets(*pair.client, *pair.server);
     EXPECT_EQ(quic_native_alloc_failure_test::closes_in(pair.server->drain_events()).count, 1u) << "the peer received no CONNECTION_CLOSE";
 }
-#else  // the test hooks compiled out (QB_INSTALL on): each case skips by name
-TEST(QuicNativeAllocFailure, AFatalWriteOfAConnectionsPacketClosesItOnTheWire) {
-    GTEST_SKIP() << kQuicTestHooksOut;
-}
-TEST(QuicNativeAllocFailure, AFatalWriteOfAConnectionsDatagramPacketClosesItOnTheWire) {
-    GTEST_SKIP() << kQuicTestHooksOut;
-}
-#endif // QB_IO_QUIC_TEST_HOOKS
 
 namespace qb::io::async::quic::detail {
 /// The tests' door the endpoint befriends: its watcher, while one is registered.
