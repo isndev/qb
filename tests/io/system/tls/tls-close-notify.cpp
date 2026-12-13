@@ -73,6 +73,7 @@
 
 #include <openssl/err.h>
 #include <openssl/ssl.h>
+#include <openssl/proverr.h>
 #include <openssl/storeerr.h>
 
 #include <qb/io/async.h>
@@ -3954,6 +3955,92 @@ TEST_F(TlsCloseNotify, AVerifyCallbacksOwnErrorIsLeftToTheApplicationAndTheSslLi
     ASSERT_FALSE(queue.empty()) << "the record took OpenSSL's queue: the application cannot read back its own entry";
     EXPECT_EQ(ERR_GET_LIB(queue.front()), ERR_LIB_USER) << "the queue's first is no longer the application's: " << read_back;
     EXPECT_EQ(ERR_GET_REASON(queue.front()), 7) << read_back;
+}
+
+// "Left as the call left it" held entry by entry: a verify callback raises entries of several libraries -- a
+// provider's with a text, a system error with none, the system error with reason 0 OpenSSL 4 queues, the application's
+// own with and without a text -- and refuses; the socket records the failure (its reader pops the queue and raises it
+// again); the queue read back holds each planted entry whole -- library, reason, file, line, function, text and whether
+// the text is a string --, then the SSL library's reason (Huly QB-1284).
+namespace tls_close_notify_test {
+struct planted_entry {
+    unsigned long code;
+    std::string   file, func, data;
+    int           line, flags;
+};
+thread_local std::vector<planted_entry> g_planted;
+
+planted_entry
+last_raised() {
+    const char *file = nullptr, *func = nullptr, *data = nullptr;
+    int         line = 0, flags = 0;
+    const auto  code = ERR_peek_last_error_all(&file, &line, &func, &data, &flags);
+    return {code, file ? file : "", func ? func : "", data ? data : "", line, flags};
+}
+
+int
+verify_raising_entries(int, X509_STORE_CTX *) {
+    g_planted.clear();
+    ERR_raise_data(ERR_LIB_PROV, PROV_R_CIPHER_OPERATION_FAILED, "planted: a provider's entry with a text");
+    g_planted.push_back(last_raised());
+    ERR_raise(ERR_LIB_SYS, ENOENT);
+    g_planted.push_back(last_raised());
+    ERR_raise(ERR_LIB_SYS, 0);
+    g_planted.push_back(last_raised());
+    ERR_raise_data(ERR_LIB_USER, 7, "planted: the application's own, with a text");
+    g_planted.push_back(last_raised());
+    ERR_raise(ERR_LIB_USER, 8);
+    g_planted.push_back(last_raised());
+    return 0;
+}
+} // namespace tls_close_notify_test
+
+TEST_F(TlsCloseNotify, TheQueueATlsFailureReadIsLeftEntryByEntryAsTheCallLeftIt) {
+    RawContext               context{RawContext::role::server};
+    RawPeer                  peer{context, RawContext::role::server};
+    qb::io::tcp::ssl::socket client;
+    const int                ret = client.n_connect(qb::io::endpoint{"127.0.0.1", port}, "localhost");
+    ASSERT_TRUE(ret == 0 || qb::io::socket_no_error(qb::io::socket::get_last_errno()));
+    ASSERT_TRUE(client.set_verify_callback(&verify_raising_entries, SSL_VERIFY_PEER));
+    ASSERT_EQ(listener.accept(peer.tcp), qb::io::SocketStatus::Done);
+    ASSERT_NO_FATAL_FAILURE(peer.attach());
+    ASSERT_EQ(client.set_nonblocking(true), 0);
+    int        step     = 0;
+    const auto deadline = steady::now() + 5s;
+    while ((step = client.handshake_status()) == 0 && steady::now() < deadline) {
+        static_cast<void>(peer.handshake_step());
+        std::this_thread::sleep_for(1ms);
+    }
+    ASSERT_EQ(step, -1);
+    ASSERT_EQ(g_planted.size(), 5u) << "the callback did not run";
+    EXPECT_EQ(openssl_reason(client.tls_failure()), SSL_R_CERTIFICATE_VERIFY_FAILED) << client.tls_failure_message();
+    std::vector<planted_entry> back;
+    for (;;) {
+        const char *file = nullptr, *func = nullptr, *data = nullptr;
+        int         line = 0, flags = 0;
+        const auto  code = ERR_get_error_all(&file, &line, &func, &data, &flags);
+        if (code == 0)
+            break;
+        back.push_back({code, file ? file : "", func ? func : "", data ? data : "", line, flags});
+    }
+    ASSERT_GT(back.size(), g_planted.size()) << "the queue lost entries";
+    for (std::size_t i = 0; i < g_planted.size(); ++i) {
+        SCOPED_TRACE("planted entry " + std::to_string(i));
+        auto const &want = g_planted[i];
+        auto const &got  = back[i];
+        EXPECT_EQ(got.code, want.code);
+        EXPECT_EQ(ERR_GET_LIB(got.code), ERR_GET_LIB(want.code));
+        EXPECT_EQ(ERR_GET_REASON(got.code), ERR_GET_REASON(want.code));
+        EXPECT_EQ(got.file, want.file);
+        EXPECT_EQ(got.line, want.line);
+        EXPECT_EQ(got.func, want.func);
+        EXPECT_EQ(got.data, want.data);
+        EXPECT_EQ(got.flags & ERR_TXT_STRING, want.flags & ERR_TXT_STRING);
+    }
+    const auto ssl_entry = std::find_if(back.begin() + static_cast<std::ptrdiff_t>(g_planted.size()), back.end(),
+                                        [](planted_entry const &e) { return ERR_GET_LIB(e.code) == ERR_LIB_SSL; });
+    ASSERT_NE(ssl_entry, back.end()) << "the SSL library's reason is gone from the queue";
+    EXPECT_EQ(ERR_GET_REASON(ssl_entry->code), SSL_R_CERTIFICATE_VERIFY_FAILED);
 }
 
 // A refused certificate whose alert cannot be written -- the client's sending half shut before the step that refuses

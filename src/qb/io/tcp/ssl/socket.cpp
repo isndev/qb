@@ -547,9 +547,13 @@ ended_by_openssl(SSL *ssl) noexcept {
 // default certificate store, a provider's "bad decrypt", a system error -- and OpenSSL 3.2 and later raise a wrapper
 // after it, SSL_R_RECORD_LAYER_FAILURE, for every record-layer fault: the queue's first names the lower library, its
 // last the wrapper, one code for an undecryptable record, an over-long one and another version's (measured on 3.5.10
-// and 4.1.1; 3.0 raises no wrapper). OpenSSL peeks at its first and last entries only: the queue -- 16 entries at most
-// -- is read whole and raised again as it was, so that get_last_ssl_error_string() and an application reading it after
-// the call find it unchanged.
+// and 4.1.1; 3.0 raises no wrapper). OpenSSL peeks at its first and last entries only: the queue is read whole and
+// raised again as it was -- each entry's library, reason, file, line, function and text --, so that
+// get_last_ssl_error_string() and an application reading it after the call find it unchanged. What cannot be put back:
+// a mark (none is there: the queue is emptied before each of the socket's OpenSSL calls, a caller's marks with it), and a
+// datum that is no string (none of OpenSSL's own entries carries one), put back without it. OpenSSL keeps 16 entries
+// and drops the oldest past that (3.0 to 4.1): a call that raised more leaves a queue whose first is not the call's
+// first, and the rule tells the first SSL-library entry of what is left.
 unsigned long
 ssl_library_reason() noexcept {
     struct entry {
@@ -560,7 +564,7 @@ ssl_library_reason() noexcept {
         bool          has_text;
         char          text[256];
     };
-    entry         queue[16];
+    entry         queue[32]; // OpenSSL's ring holds 16; room past it, so that a larger one loses nothing here
     int           kept   = 0;
     unsigned long reason = 0;
     for (;;) {
@@ -571,7 +575,7 @@ ssl_library_reason() noexcept {
             break;
         if (reason == 0 && !ERR_SYSTEM_ERROR(code) && ERR_GET_LIB(code) == ERR_LIB_SSL)
             reason = code;
-        if (kept < 16) {
+        if (kept < 32) {
             entry &e   = queue[kept++];
             e.code     = code;
             e.file     = file;
