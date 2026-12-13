@@ -196,7 +196,7 @@ if(CMAKE_SCRIPT_MODE_FILE AND DEFINED QB_DEBUG_MACRO_UNITS)
     # directory and keeps it to its end, so a live directory's lock is never free; the system frees a dead check's
     # lock, so what a killed check left is always swept. The START is one check at a time (start.lock, waited for):
     # between a lock file's creation and its lock another check's sweep would see it free -- two checks starting at
-    # once under one directory, one of them refused (review A4-G DETAIL 5: 1 of 1200). The directory's path is made
+    # once under one directory, one of them refused (1 run in 1200). The directory's path is made
     # literal for the glob: `[`, `*` and `?` in it are glob characters (a build under `build[x64]` swept nothing).
     string(RANDOM LENGTH 12 _qb_dm_random)
     set(_dm_cwd "${QB_DEBUG_MACRO_DIR}/cwd-${_qb_dm_random}")
@@ -481,7 +481,7 @@ endfunction()
 # flags of each configuration (per $<CONFIG>), the standard and the toolchain's own flags.
 # _qb_abi_scope_language(<directory> <C|CXX>): in the caller's scope, every CMAKE_<LANG>_* variable this file reads, as
 # <directory> has it -- where the language is enabled: qb configured on its own enables C in src/qb/ev alone
-# (project(qev ... LANGUAGES C)), and a C variable read anywhere else is empty (Huly QB-1284, review A4-C).
+# (project(qev ... LANGUAGES C)), and a C variable read anywhere else is empty (Huly QB-1284).
 macro(_qb_abi_scope_language _sl_dir _sl_lang)
     set(_sl_names COMPILER COMPILER_ID COMPILER_FRONTEND_VARIANT COMPILER_ARG1 FLAGS COMPILER_TARGET
                   COMPILER_EXTERNAL_TOOLCHAIN IMPLICIT_INCLUDE_DIRECTORIES STANDARD_INCLUDE_DIRECTORIES
@@ -647,7 +647,7 @@ endfunction()
 # CMAKE_<LANG>_SOURCE_FILE_EXTENSIONS); its compiler, the compiler's id and frontend variant -- hence -Zs or
 # -fsyntax-only -- and every CMAKE_<LANG>_* variable its flags are written from are read in its TARGET's directory,
 # where the language is enabled: qb configured on its own enables C in src/qb/ev alone, and a C variable read where
-# the check is registered is empty (review A4-C: cl was handed -fsyntax-only, compiled and linked). A unit with no
+# the check is registered is empty (cl was handed -fsyntax-only, compiled and linked). A unit with no
 # compiler id there stops the configure, naming it; a source given as a generator expression stops it too (the check
 # cannot evaluate one at configure), but for `$<TARGET_OBJECTS:lib>` of a library under <dir>, whose units are that
 # library's, checked as its own; a relative source the build generates (GENERATED) is read in the target's binary
@@ -850,7 +850,7 @@ function(_qb_debug_macro_build_units _du_dir _du_root _du_test)
                 continue()
             endif()
             # The compiler of the unit's language, and its kind, as the target's directory has them: where it is
-            # enabled -- C in src/qb/ev alone when qb is configured on its own (review A4-C).
+            # enabled -- C in src/qb/ev alone when qb is configured on its own.
             get_directory_property(_du_compiler DIRECTORY "${_du_source_dir}" DEFINITION CMAKE_${_du_lang}_COMPILER)
             get_directory_property(_du_id DIRECTORY "${_du_source_dir}" DEFINITION CMAKE_${_du_lang}_COMPILER_ID)
             get_directory_property(_du_variant DIRECTORY "${_du_source_dir}"

@@ -24,7 +24,7 @@ skips the vendored headers (`/vendor/`), which only this script reads, through t
 
 HOW IT READS
 ------------
-Seven modes, each a build (review A4-F MINOR 2), each with the other build-mode macros undefined -- `NDEBUG`,
+Seven modes, each a build, each with the other build-mode macros undefined -- `NDEBUG`,
 `_DEBUG`, `DEBUG`:
 
     mode           flags              stands for
@@ -36,8 +36,8 @@ Seven modes, each a build (review A4-F MINOR 2), each with the other build-mode 
     DEBUG          -DDEBUG -O0        a consumer's own macro, as Xcode's Debug configuration has it
     _DEBUG+DEBUG   -D_DEBUG -DDEBUG   both, at -O0
 
- The optimizer's level is a build mode too (round 20,
-review F, d7): GCC and Clang define `__OPTIMIZE__` from `-O1` on, `__OPTIMIZE_SIZE__` at `-Os` and `__NO_INLINE__` at
+ The optimizer's level is a build mode too:
+GCC and Clang define `__OPTIMIZE__` from `-O1` on, `__OPTIMIZE_SIZE__` at `-Os` and `__NO_INLINE__` at
 `-O0`, from the consumer's `-O` -- its `CMAKE_BUILD_TYPE` --, and CMake's optimized configurations define `NDEBUG` with
 them: `NDEBUG` alone shows between release and O2, the level alone between plain and O2, `__OPTIMIZE_SIZE__` alone
 between release and Os, and a width the two select together between release and plain. No mode defines an optimizer's
@@ -84,7 +84,7 @@ a namespace of a local class's name compiles the spelling for another entity, wh
 name. (4) Every probe lays out `qb_abi_member_seen<N, T>` too, keyed by its index and the type T it measured (cv and
 extents off), and counts for a member only when T prints, in every mode, as the member's type does: a typedef-named
 enumeration of a local class, printed without `enum`, behind an alias, a namespace or an enumeration of the local
-class's name is measured as the other entity's type, and that probe does not count (review A4-F MINOR 4); the
+class's name is measured as the other entity's type, and that probe does not count; the
 `qb_abi_member_seen` records are instruments, out of the compare. A member no probe then reaches is NOT PROBED. An
 enumeration held through `_Atomic(E)` (libc++'s
 `std::atomic<E>`) is probed by E's spelling; an unnamed bit-field holds nothing and is no member. A type is read
@@ -131,10 +131,10 @@ generic lambda's too, whose call operator is a function template, and a default 
 class clang prints as a member of the class as well (one class however often clang prints it: the same node printed
 again is the body first read, by its address) --: one entity across the program's translation units, as its inline
 function is, and a coroutine's frame
-holds its awaiters (review A4-G: a width planted in one passed both guards) --, laid out by a use of its function in
+holds its awaiters (a width planted in one passed both guards) --, laid out by a use of its function in
 the instantiation header; what the body declares in that mode -- a non-static data
 member (a bit-field is one), a base, a virtual function (written so, or an override), an alignment of its own --; and
-the complete records the TU made from it. A place is not an identity (review A4-G MAJOR 1): a body is its PLACE and
+the complete records the TU made from it. A place is not an identity: a body is its PLACE and
 its QUALIFIED NAME together, one node of each mode's dump -- a second node of one mode with them both fails the run,
 and the same node printed again is the same body, by its address, whatever name that print computes -- and a record
 made from it carries that place and name (a
@@ -211,7 +211,7 @@ entry's output, `ctest -V` shows it whole, and a plain `ctest` shows nothing of 
 `--require-floors` it fails, naming the key and the command (qb's registration passes it where qb's option
 QB_ABI_LAYOUT_REQUIRE_FLOORS is ON: qb's clang CI rows, which read the registered command back). The
 same AST says which specializations the instantiation header's stubs key -- a record it declares, in whatever
-namespace (the whole dump holds them all; review A4-G MINOR 3: the filter's name decided it), named in a template
+namespace (the whole dump holds them all; the filter's name once decided it), named in a template
 argument, by its qualified name -- and which of them have a virtual function: each must be instantiated whole in the
 header (`template class ...;`). A name is read past what clang prints around it: clang 23 prints a namespace the TU
 names `referenced` before its name and every declaration's linkage after it; read as a name, the first made every
@@ -220,7 +220,7 @@ proves its reader on every run, on the compiler that runs it: the script appends
 census runs (`<first --namespace>::abi_layout_canary`, the instantiation header or none), entered as the tree's headers
 are, first through another spelling of its path (`<dir>/spelled/../abi-layout-canary.h`: clang prints a header by
 the spelling that entered it first, and a reader that placed a body by that spelling lost twelve of qb's bodies with
-the canary read exactly -- review A4-G MINOR 2) -- a class template in a
+the canary read exactly) -- a class template in a
 nested, an inline and an anonymous namespace, each of the four facts alone in a body of its own, a partial
 specialization, a member class and a member template, each of those two defined in its class and out of it, a name a
 macro pastes, one macro writing two bodies in two namespaces (one laid out, one not), a member function defined out
@@ -296,7 +296,7 @@ constraint, which qbm-http instantiates in `tcp::connector`, saying "unable to e
 again without the dump and compared as ever -- a difference fails the run, exit 1 -- and a clean compare ends
 SKIPPED, exit 77, naming the compiler and its version, what it said, the last nodes it printed, and what runs the
 census (LLVM clang 22 or later). Any other compiler's dying AST compile FAILS the run, exit 1, naming what it said:
-the census must run there (review A4-G MINOR 4). CTest counts a skip as passed: qb's workflow holds the oracle's seven
+the census must run there. CTest counts a skip as passed: qb's workflow holds the oracle's seven
 entries executed and not skipped on its clang rows. Its cost, measured on qb's unit before it was written (the
 three compilers here, the release mode): a filtered dump is 53 MB, the whole one about 400 MB (531 MB on qbm-http's
 unit), the whole one adding 1.2 to 1.6 s to that mode's compile and about 6 s of reading. Each dump is read as a stream
@@ -532,7 +532,7 @@ import traceback
 PROG = "check-abi-layout-modes"
 
 # (mode, the build-mode macros it defines, its optimization level); every mode undefines the other macros. A mode is a
-# build, not a macro (review A4-F MINOR 2): GCC and Clang define __OPTIMIZE__ from -O1 on, __OPTIMIZE_SIZE__ at -Os and
+# build, not a macro: GCC and Clang define __OPTIMIZE__ from -O1 on, __OPTIMIZE_SIZE__ at -Os and
 # __NO_INLINE__ at -O0, from the consumer's -O -- its CMAKE_BUILD_TYPE --, and CMake's optimized configurations define
 # NDEBUG with them. release is Release and RelWithDebInfo (-O3 and -O2 define the same macros), plain is Debug, Os is
 # MinSizeRel; the three debug macros are a consumer's own, at -O0; O2 is an optimized build without NDEBUG. NDEBUG alone
@@ -1163,7 +1163,7 @@ class Probe:
 
     def measures(self, typ: str) -> bool:
         """Whether it measured, in every mode, the type a member prints: its spelling named that member's type, not
-        another entity's -- an alias or a namespace of a local class's name, a namesake (review A4-F MINOR 4)."""
+        another entity's -- an alias or a namespace of a local class's name, a namesake."""
         return all(self.measured.get(mode) == typ for mode in MODE_NAMES)
 
 
@@ -3452,7 +3452,7 @@ CONTROL_MACROS = (("ndebug", "#ifndef NDEBUG", (("NDEBUG", False),)),
                   ("optimize", "#ifndef __OPTIMIZE__", (("__OPTIMIZE__", False),)),
                   ("optimize_size", "#ifdef __OPTIMIZE_SIZE__", (("__OPTIMIZE_SIZE__", True),)),
                   ("no_inline", "#ifdef __NO_INLINE__", (("__NO_INLINE__", True),)),
-                  # CMake's optimized configurations against Debug: the two together (review A4-F MINOR 2)
+                  # CMake's optimized configurations against Debug: the two together
                   ("release", "#if defined(NDEBUG) && defined(__OPTIMIZE__)", (("NDEBUG", True), ("__OPTIMIZE__", True))))
 PREDEFINE_RE = re.compile(r"^#define (\w+)(?:[ (]|$)", re.M)
 
@@ -4103,7 +4103,7 @@ _PRICE_CLOSURE = ("#include <cassert>\nnamespace qb {\ntemplate <class T>\nstruc
 def _op_typedef() -> str:
     """A typedef-named enumeration -- printed without `enum` -- of a local class of each operator whose own name holds
     `*` or `&`, and of conversions to a pointer, a reference and a function pointer: never probed, whichever scope the
-    compiler prints its type through (review A4-F MINOR 4)."""
+    compiler prints its type through."""
     holder = ("        struct holder_{k} {{\n            typedef enum {{\n#ifdef NDEBUG\n                lo = -1\n#else\n"
               "                lo = 1\n#endif\n            }} pick_{k};\n            pick_{k} k;\n        }};\n"
               "        static holder_{k} h{{}};\n        (void)h;\n")
@@ -4123,7 +4123,7 @@ OP_TYPEDEF_KINDS = ("star", "amp", "and", "arrow_star", "star_assign", "amp_assi
 SELF_TEST_HEADERS = {
     "planted/op_typedef.h": _op_typedef(),
     # An alias of the local class's name: decltype(g_busy::k) names the alias's int, not the local class's
-    # typedef-named enumeration -- the probe measures `int`, and is not taken for it (review A4-F MINOR 4).
+    # typedef-named enumeration -- the probe measures `int`, and is not taken for it.
     "planted/collide_alias_typedef.h": ("struct g_other {\n    int k;\n};\nusing g_busy = g_other;\nnamespace qb {\n"
                                         "struct g_anchor {\n    int a;\n};\ninline int g_state() {\n"
                                         "    struct g_busy {\n        typedef enum {\n#ifdef NDEBUG\n            lo = -1\n"
@@ -4194,7 +4194,7 @@ SELF_TEST_HEADERS = {
                              "inline std::size_t record_width() {\n#ifdef NDEBUG\n    return sizeof(width<std::uint32_t>);\n"
                              "#else\n    return sizeof(width<std::uint64_t>);\n#endif\n}\n}\n"),
     # qb's own class templates keyed by types a function declares: their enumerations are declared out of them (Huly
-    # QB-1284, review A4-D), so a probe names each; nothing changes with a macro. Needs qb's headers (the flags file).
+    # QB-1284), so a probe names each; nothing changes with a macro. Needs qb's headers (the flags file).
     "planted/qb_keyed_local.h": ("#include <qb/io/async/coroutine/shared_task.h>\n#include <qb/core/Actor.h>\n"
                                  "#include <qb/io/async/quic/io_handler.h>\n"
                                  "namespace qb::planted_keyed {\nstruct anchor {\n    int a;\n};\n"
@@ -4239,9 +4239,9 @@ SELF_TEST_HEADERS = {
                                      "    struct d_busy {\n        enum sign_e {\n#ifdef NDEBUG\n"
                                      "            lo = -1\n#else\n            lo = 1\n#endif\n        } k;\n    };\n"
                                      "    static d_busy b{};\n    return int(b.k);\n}\n}\n"),
-    # Round 20, review F, d7: a member the optimizer's level selects (its OPT-min.h), and one -Os selects.
+    # A member the optimizer's level selects (its OPT-min.h), and one -Os selects.
     # CMake's Release, RelWithDebInfo and MinSizeRel define NDEBUG and __OPTIMIZE__ both, Debug neither: a member under
-    # the two, and one whose width a constant derived from the two selects (review A4-F MINOR 2).
+    # the two, and one whose width a constant derived from the two selects.
     "planted/release_conj.h": ("#include <cstdint>\n#include <type_traits>\nnamespace qb {\n"
                                "#if defined(NDEBUG) && defined(__OPTIMIZE__)\ninline constexpr bool released = true;\n"
                                "#else\ninline constexpr bool released = false;\n#endif\nstruct planted_release {\n"
@@ -4354,7 +4354,7 @@ def _width_tree(ns: str, body: str) -> str:
             % (ns, body))
 
 
-# Review A4-G MAJOR 1: a place is not an identity -- a name a macro pastes has no place of the tree's, one macro writes
+# A place is not an identity -- a name a macro pastes has no place of the tree's, one macro writes
 # two bodies at one place, a member class or a member template is defined out of its class template, a class template
 # or a namespace is named like a word of the dump. Each a body holding a width W selects, no record made from it.
 SELF_TEST_HEADERS.update({
@@ -4682,7 +4682,7 @@ SELF_TEST_HEADERS.update({
                                                       "sizeof(*this); };\n    }\n};\n"
                                                       "inline constexpr std::size_t laid = "
                                                       "sizeof(with_closure<int>);\n"),
-    # outside the first namespace: a body of the global namespace, a stub of another namespace (review A4-G MINOR 3)
+    # outside the first namespace: a body of the global namespace, a stub of another namespace
     "planted/g_global/t.h": ("#pragma once\n#include <cstdint>\n#include <type_traits>\nnamespace qb::g_global {\n"
                              "#ifdef NDEBUG\ninline constexpr bool dbg = false;\n#else\n"
                              "inline constexpr bool dbg = true;\n#endif\n"
@@ -4697,12 +4697,12 @@ SELF_TEST_HEADERS.update({
     "planted/b3_inst_elsewhere.h": ("#include <cstddef>\n#include <planted/b3/t.h>\n"
                                     "namespace planted_b3_elsewhere {\nstruct stub {};\n"
                                     "inline constexpr std::size_t laid = sizeof(qb::b3::dyn<stub>);\n}\n"),
-    # a header first entered through another spelling of its path: placed in the tree all the same (review A4-G MINOR 2)
+    # a header first entered through another spelling of its path: placed in the tree all the same
     "planted/g_spell/a.h": '#pragma once\n#include "sub/../b.h"\n',
     "planted/g_spell/b.h": _width_tree("g_spell", "template <class T>\nstruct spelled {\n    W w;\n    T t;\n};\n"),
     "planted/g_spell/sub/keep.h": "#pragma once\n",
-    # a tree whose macros are words of the canary's, and one that declares a record in the canary's namespace (review
-    # A4-G DETAIL 7)
+    # a tree whose macros are words of the canary's, and one that declares a record in the canary's namespace
+    # (the canary's own names are no tree's)
     "planted/g_macros/t.h": ("#pragma once\n#include <cstddef>\nnamespace qb::g_macros {\ntemplate <class V>\n"
                              "struct kept {\n    V v;\n};\ninline constexpr std::size_t laid = sizeof(kept<int>);\n}\n"
                              "#define member m_\n#define held held_x\n#define aligned(n) __attribute__((aligned(n)))\n"
@@ -4710,7 +4710,7 @@ SELF_TEST_HEADERS.update({
     "planted/g_intrude/t.h": ("#pragma once\n#include <cstddef>\nnamespace qb::g_intrude {\ntemplate <class V>\n"
                               "struct kept {\n    V v;\n};\ninline constexpr std::size_t laid = sizeof(kept<int>);\n}\n"
                               "namespace qb::abi_layout_canary {\nstruct intruder {\n    int a;\n};\n}\n"),
-    # a polymorphic member class of a specialization keyed by a stub (review A4-G DETAIL 6): its virtual function
+    # a polymorphic member class of a specialization keyed by a stub: its virtual function
     # calls what the stub does not have -- clang 19 would instantiate it with the class
     "planted/b6/t.h": ("#pragma once\nnamespace qb::b6 {\nstruct anchor {\n    int a;\n};\ntemplate <class T>\n"
                        "struct outer {\n    struct inner {\n        virtual ~inner() = default;\n"
@@ -4758,7 +4758,7 @@ def _needle_holds(n: str, text: str) -> bool:
 
 # Printed member types and how they read (None: no enumeration held by value). Through any scopes it is printed with --
 # a function's parameter list, `noexcept(true)` included, which the reader of function scopes does not take; an
-# operator's own name, symbols or a conversion to a pointer, a reference or a function pointer (review A4-F MINOR 4) --,
+# operator's own name, symbols or a conversion to a pointer, a reference or a function pointer --,
 # a type is read for its declarator after its last `::` alone, printed `enum ...` or by a typedef's name.
 # The total listing: a member function defined out of its class template, a macro writing a member class in a template
 # and in its partial specialization, an explicit specialization written in its class template, a local class of a
@@ -5178,7 +5178,7 @@ def self_test(compiler: str, flags_file: str | None, jobs: int, shard: tuple[int
              "struct qb::planted_layout -- %s; modes %s" % (OWN, _modes_text(with_ndebug))),
             ("a width NDEBUG and the optimizer select together is named in the optimized modes with NDEBUG", [
                 compiler, "--header", "planted/release_conj.h", "--floor", "1"], 1,
-             # literal: release is NDEBUG at -O2, Os MinSizeRel's NDEBUG at -Os (review A4-F MINOR 2)
+             # literal: release is NDEBUG at -O2, Os MinSizeRel's NDEBUG at -Os
              ("struct qb::planted_release -- %s; modes plain,_DEBUG,DEBUG,_DEBUG+DEBUG,O2 | release,Os" % OWN,
               "struct qb::planted_release_const -- %s; modes plain,_DEBUG,DEBUG,_DEBUG+DEBUG,O2 | release,Os" % OWN)),
             ("-fno-inline defines __NO_INLINE__ in every mode: said not testable, never a broken compare", [
@@ -5268,7 +5268,7 @@ def self_test(compiler: str, flags_file: str | None, jobs: int, shard: tuple[int
               "planted/b1/t.h:39: class template qb::b1::aligned_only holds an alignment; no record",
               "9 bodies of the tree's headers become a record only by instantiation -- class templates: 6, partial "
               "specializations: 1, member templates: 1, member classes: 1", "1 hold none in any mode")),
-            ("a body whose name a macro pastes is read, placed by its declaration (review A4-G MAJOR 1)", [
+            ("a body whose name a macro pastes is read, placed by its declaration", [
                 compiler, "--include-root", inc, "--tree", "planted/g_paste", "--floor", "1", "--body-floor", "1"], 1,
              ("planted/g_paste/t.h:15: class template qb::g_paste::holder_on holds a data member; no record is made "
               "from it -- add to the instantiation header `sizeof(qb::g_paste::holder_on<...>)`",)),
@@ -5290,7 +5290,7 @@ def self_test(compiler: str, flags_file: str | None, jobs: int, shard: tuple[int
                    "instantiation header `sizeof(qb::g_words::%s<...>)`" % (w, w)
                    for w in ("implicit", "definition", "referenced", "imported", "invalid", "used::in_used",
                              "hidden::in_hidden"))),
-            ("a local class of a class template's member function is a body (review A4-G MAJOR 1)", [
+            ("a local class of a class template's member function is a body", [
                 compiler, "--include-root", inc, "--tree", "planted/g_local", "--floor", "1", "--body-floor", "1"], 1,
              ("planted/g_local/t.h:19: local class qb::g_local::with_local::f()::loc holds a data member; no record "
               "is made from it -- add to the instantiation header a use of `qb::g_local::with_local<...>::f` that "
@@ -5741,12 +5741,12 @@ def self_test(compiler: str, flags_file: str | None, jobs: int, shard: tuple[int
             ("a body every token of which an excluded header's macro writes has no place of the tree: not listed", [
                 compiler, "--include-root", inc, "--tree", "planted/h_macx", "--exclude", "h_macx/m\\.h$", "--floor",
                 "1"] + (["--body-floor", "1"]), 0, ("OK -- ", "0 UNPLACED")),
-            ("a body of the global namespace is read in the whole dump (review A4-G MAJOR 1)", [
+            ("a body of the global namespace is read in the whole dump", [
                 compiler, "--include-root", inc, "--tree", "planted/g_global", "--floor", "1", "--body-floor", "1"], 1,
              ("planted/g_global/t.h:16: class template g_global_holder holds a data member; no record is made from it "
               "-- add to the instantiation header `sizeof(g_global_holder<...>)`",)),
-            ("a stub of any namespace keys the rule: its polymorphic specialization not whole fails (review A4-G "
-             "MINOR 3)", [compiler, "--include-root", inc, "--tree", "planted/b3", "--floor", "1", "--body-floor", "1",
+            ("a stub of any namespace keys the rule: its polymorphic specialization not "
+             "whole fails", [compiler, "--include-root", inc, "--tree", "planted/b3", "--floor", "1", "--body-floor", "1",
                           "--instantiations", os.path.join(inc, "planted/b3_inst_elsewhere.h")], 1,
              ("qb::b3::dyn<planted_b3_elsewhere::stub> (planted/b3/t.h:7): a specialization keyed by a stub of the "
               "instantiation header has a virtual function and is not instantiated whole",)),
@@ -5755,12 +5755,12 @@ def self_test(compiler: str, flags_file: str | None, jobs: int, shard: tuple[int
                 "--whole-mode", "none", "--instantiations", os.path.join(inc, "planted/b1_inst.h")], 1,
              ("is not read as expected (", "nothing in place of the class template `abi_layout_canary_global`",
               "): the census cannot be trusted")),
-            ("a body of a header first entered through another spelling of its path is the tree's (review A4-G "
-             "MINOR 2)", [compiler, "--include-root", inc, "--tree", "planted/g_spell", "--floor", "1",
+            ("a body of a header first entered through another spelling of its path is the "
+             "tree's", [compiler, "--include-root", inc, "--tree", "planted/g_spell", "--floor", "1",
                           "--body-floor", "1"], 1,
              ("planted/g_spell/b.h:16: class template qb::g_spell::spelled holds a data member; no record is made "
               "from it",)),
-            ("a tree's macros named like the canary's words leave the canary read exactly (review A4-G DETAIL 7)", [
+            ("a tree's macros named like the canary's words leave the canary read exactly", [
                 compiler, "--include-root", inc, "--tree", "planted/g_macros", "--floor", "1", "--body-floor", "1"], 0,
              ("OK -- ", "canary: the census read its ")),
             ("a record a tree defines in the canary's namespace is refused by its name", [
@@ -5794,8 +5794,8 @@ def self_test(compiler: str, flags_file: str | None, jobs: int, shard: tuple[int
                 "--instantiations", os.path.join(inc, "planted/b3_inst.h")], 1,
              ("qb::b3::dyn<qb_planted_b3::stub> (planted/b3/t.h:7): a specialization keyed by a stub of the "
               "instantiation header has a virtual function and is not instantiated whole",)),
-            ("a polymorphic member class of a specialization keyed by a stub, not instantiated whole, fails the run "
-             "(review A4-G DETAIL 6)", [compiler, "--include-root", inc, "--tree", "planted/b6", "--floor", "1",
+            ("a polymorphic member class of a specialization keyed by a stub, not instantiated whole, "
+             "fails the run", [compiler, "--include-root", inc, "--tree", "planted/b6", "--floor", "1",
                                         "--body-floor", "1", "--instantiations", os.path.join(inc, "planted/b6_inst.h")],
              1, ("qb::b6::outer<qb_planted_b6::stub>::inner (planted/b6/t.h:8): a specialization keyed by a stub of "
                  "the instantiation header has a virtual function and is not instantiated whole",)),
@@ -5937,7 +5937,7 @@ def self_test(compiler: str, flags_file: str | None, jobs: int, shard: tuple[int
                 ("Apple clang's dumper crash, its Segmentation fault line: the same skip", [
                     stubs["ast_segv_apple"], "--include-root", inc, "--tree", "planted/b1", "--floor", "1",
                     "--body-floor", "1"], SKIP_STATUS, ("AST dumper crashed in the release mode (" + APPLE_SEGV,)),
-                ("another compiler's dying AST compile fails the run, saying what it said (review A4-G MINOR 4)", [
+                ("another compiler's dying AST compile fails the run, saying what it said", [
                     stubs["ast_crash_llvm"], "--include-root", inc, "--tree", "planted/b1", "--floor", "1",
                     "--body-floor", "1"], 1,
                  ("the release mode's compile with the AST dump died (exit status 1) where its layouts alone compile: ",
@@ -6037,7 +6037,7 @@ def self_test(compiler: str, flags_file: str | None, jobs: int, shard: tuple[int
                     stubs["blind_opt"], "--header", "planted/optimize.h", "--floor", "1"], 1,
                  "the positive control did not come out exactly"),
             ]
-        # One tree read two ways (the pilot's condition 2 of round A4's pass 11): the census's bodies of the first
+        # One tree read two ways: the census's bodies of the first
         # namespace read with the release mode's dump whole and the plain mode's filtered, then the other way round,
         # must be the same bodies, with the same facts and the same modes laid out, mode by mode.
         both_ways = ("a tree's bodies read from a whole dump and from a filtered one are the same, mode by mode", [

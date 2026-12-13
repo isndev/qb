@@ -1,5 +1,5 @@
 // A unit of a SHARED library whose export symbol the target names (DEFINE_SYMBOL): the check must give it that one, not
-// the default <target>_EXPORTS (review A4-F DETAIL 8, m3).
+// the default <target>_EXPORTS.
 #ifndef scope_custom_api
 #error the unit is not compiled with the export symbol its library names
 #endif

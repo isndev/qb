@@ -28,7 +28,7 @@ jobs:
         qb-io-test-unit-ssl-context-guards
       # The compiled layout oracle (cmake/qbAbiLayout.cmake): the compare and its self-test's six shards. Registered
       # on every row; run where the compiler is clang, and a SKIPPED one there is green to CTest -- a census or a
-      # self-test that did not run (Huly QB-1284, review A4-G MINOR 4). On the gcc rows they are registered as skips.
+      # self-test that did not run (Huly QB-1284). On the gcc rows they are registered as skips.
       QB_ABI_LAYOUT_CTESTS: >-
         qb-core-test-unit-abi-layout-modes
         qb-core-test-unit-abi-layout-modes-refusals-1-of-6

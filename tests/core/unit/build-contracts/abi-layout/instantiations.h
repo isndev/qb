@@ -1,13 +1,13 @@
 /**
  * @file instantiations.h
- * @brief qb-core-test-unit-abi-layout-modes's instantiation header (Huly QB-1284, reviews A4-E MINOR 1, A4-F MAJOR 1).
+ * @brief qb-core-test-unit-abi-layout-modes's instantiation header (Huly QB-1284).
  *
  * A template's body has no layout until a record made from it is laid out, and qb's own headers make few of theirs:
  * included after every header of the tree, this header makes the others, with stub arguments declared here at
  * namespace scope (a probe names them) -- a class template and a member template by a sizeof of one specialization, a
  * partial specialization by arguments that select it, a member class by an explicit instantiation of its own (which
  * names a private one too), a local class of a templated function by a call of that function in an inline function
- * here, or an explicit instantiation of the member that holds it (review A4-G MAJOR 1); a body no record can be made
+ * here, or an explicit instantiation of the member that holds it; a body no record can be made
  * from is listed, with its reason, in not-laid-out.txt. The oracle's census reads the compiler's AST of the same
  * compile: a body of the tree that declares a data member, a base, a virtual function or an alignment in some mode and of which no record is
  * made in every mode it is defined in fails the entry, by its place, saying what to add here; the bodies laid out are held to its floors
@@ -318,7 +318,7 @@ inline constexpr std::size_t laid_out[] = {
 
 // ---- local classes of templated functions: one entity across a program's units, as their inline function is, and a
 // coroutine's frame holds its awaiters -- each function instantiated here (a call in an inline function, or an explicit
-// instantiation of the member below), so that its local class is laid out (review A4-G MAJOR 1)
+// instantiation of the member below), so that its local class is laid out
 // A raw event of semh<_RawEvent, _Handler>: not trivially destructible (route()'s dispose_on_exit), a destination that
 // can be a broadcast (dispatch_event()'s snapshot of the subscribed handlers).
 struct owning_router_event_stub {
@@ -373,7 +373,7 @@ resolve(const char *host) {
     return qb::io::inet::socket::resolve_i([](qb::io::endpoint const &) { return true; }, host);
 }
 
-// ---- outside qb's namespace, read in the release mode's whole dump (review A4-G MAJOR 1): the class templates
+// ---- outside qb's namespace, read in the release mode's whole dump: the class templates
 // qb/utility/type_traits.h's public macros write in the global namespace -- QB_DEFINE_PROPERTY_TRAIT,
 // QB_DEFINE_MEMBER_TRAIT and QB_DEFINE_TYPE_TRAIT, each a std::bool_constant base. QB_DEFINE_METHOD_TRAIT's four hold no
 // storage, and the census says so.
@@ -389,7 +389,7 @@ inline constexpr std::size_t traits_laid[] = {sizeof(::has_member_is_alive<int>)
 // Every specialization keyed by a stub of this header that has a virtual function, instantiated whole -- the census
 // names one that is not: a compiler may instantiate a virtual member with its class (clang 19 does, 22 does not), so a
 // stub that cannot serve such a member's body fails here, under every compiler, and not on one CI row (a protocol laid
-// out over io_stub, Huly QB-1284 pass 9). The bases and the members' own (a protocol's AProtocol<>, a session's
+// out over io_stub). The bases and the members' own (a protocol's AProtocol<>, a session's
 // RegisteredKernelEvent<>) are such specializations too.
 template class qb::protocol::base::byte_terminated<qb_abi_reach::protocol_io_stub, '\n'>;
 template class qb::protocol::base::size_as_header<qb_abi_reach::protocol_io_stub>;

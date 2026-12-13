@@ -110,7 +110,7 @@ qb_add_test(MODULE qb-core TIER unit NAME actor-header-closure SOURCES core/acto
 # class template, a partial specialization by arguments that select it, a member template, a member class through its
 # own explicit instantiation, a local class of a templated function through a call of its function --, and the census
 # (FLOORS) reads the compiler's AST of the same compile: a body that can hold storage and is laid out in no mode it
-# is defined in fails the entry, by its place (reviews A4-F MAJOR 1, A4-G MAJOR 1), unless build-contracts/abi-layout/
+# is defined in fails the entry, by its place, unless build-contracts/abi-layout/
 # not-laid-out.txt lists it with the reason no record can be made from it (NOT_LAID_OUT; one: a local class in a
 # branch every type its template accepts discards). The census reads every namespace: the release mode's AST is dumped
 # whole, and so the fifteen class templates type_traits.h's public macros write in the global namespace are bodies too
@@ -158,16 +158,16 @@ unset(_qb_abi_layout_exclude)
 # flags, DEBUG=1 defined and NDEBUG taken off, as a parent that embeds qb with a directory-scope DEBUG compiles them
 # (cmake/qbAbiLayout.cmake, qb_add_debug_macro_build_test). Under every compiler; no code is generated.
 qb_add_debug_macro_build_test(MODULE qb-core NAME debug-macro-sources LIBRARIES_UNDER "${QB_SOURCE_DIR}")
-# debug-macro-scope (Huly QB-1284, reviews A4-C and A4-D): that check reads a unit's compiler and its kind where the
+# debug-macro-scope (Huly QB-1284): that check reads a unit's compiler and its kind where the
 # unit's language is enabled -- C in src/qb/ev alone when qb is configured on its own -- never where it is registered: a
 # fixture with C in a subdirectory, configured as it is, with that C compiler of the other kind than the C++ compiler's
 # and with no id (a stop); each unit's option is the one its kind takes, -Zs under cl and clang-cl; the derivation's
 # shapes (objects through an ALIAS, a generated unit, a SHARED library's export symbol, an IMPORTED library's objects, a
-# compiler behind a launcher) and a compiler that refuses any definition of NDEBUG (review A4-E). Its C compiler is
+# compiler behind a launcher) and a compiler that refuses any definition of NDEBUG. Its C compiler is
 # read where C is enabled too (the qev target's directory): here, on qb alone, C is the cache's bare name. Each
 # configure of the fixture gets what this build has: the compilers with their argument (`ccache clang++`), the
 # toolchain file, sysroot, generator platform and toolset. Six configures and five checks: TIMEOUT 300 (4.3 s with
-# Ninja on macOS; 28 s with the Xcode generator for three configures, measured by review A4-D).
+# Ninja on macOS; 28 s with the Xcode generator for three configures, measured).
 if(QB_BUILD_TESTS)
     get_target_property(_qb_scope_c_dir qev SOURCE_DIR)
     get_directory_property(_qb_scope_c_compiler DIRECTORY "${_qb_scope_c_dir}" DEFINITION CMAKE_C_COMPILER)

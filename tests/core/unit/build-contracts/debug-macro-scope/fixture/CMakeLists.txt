@@ -3,11 +3,11 @@
 # subdirectory's C compiler the Microsoft kind -- what cl is --, PLANT=gnu the GNU kind, in that directory's scope
 # alone; PLANT=no-id leaves it no id; PLANT=imported gives a library there the objects of an IMPORTED object library.
 # Beside the C++ unit, a part of an amalgamation listed HEADER_FILE_ONLY and a .c given LANGUAGE CXX (beside the C unit,
-# a .cpp given LANGUAGE C, whose code is no C++); and the shapes the check derives units from (review A4-E MINOR 4): a
+# a .cpp given LANGUAGE C, whose code is no C++); and the shapes the check derives units from: a
 # library of an OBJECT library's objects named through its ALIAS, with a header listed through $<BUILD_INTERFACE:..> and
 # $<INSTALL_INTERFACE:..>; a unit the build generates, listed by its relative name; a SHARED library, whose unit needs
-# its export symbol, a MODULE library's, one whose DEFINE_SYMBOL names it and one whose name is no C identifier (review
-# A4-F DETAIL 8). PLANT=outside gives a library under the root the objects of an OBJECT library defined outside it;
+# its export symbol, a MODULE library's, one whose DEFINE_SYMBOL names it and one whose name is no C identifier
+# (CMake's own derivations). PLANT=outside gives a library under the root the objects of an OBJECT library defined outside it;
 # PLANT=abi-refusal calls qb_add_abi_layout_test() with BODY_FLOOR and no INCLUDE_ROOT, which the configure refuses
 # wherever the oracle runs or not; PLANT=abi-floors-both with FLOORS and FLOOR, PLANT=abi-floors-missing with FLOORS
 # naming no file, PLANT=abi-require-alone with REQUIRE_FLOORS and no FLOORS, PLANT=abi-defaults-missing with

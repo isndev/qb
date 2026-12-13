@@ -1640,7 +1640,7 @@ policy.
   the fixture holds a MODULE library's export symbol, a target's own `DEFINE_SYMBOL` and a target name that is no C
   identifier, a library under the root given the objects of one outside it (the configure stops), and the oracle's
   registration given `BODY_FLOOR` without `INCLUDE_ROOT` (the configure refuses it wherever the oracle would run) --
-  review A4-F DETAIL 8, the five mutants of the check that passed it; each of its configures gets what the build has,
+  five shapes the check passed before; each of its configures gets what the build has,
   the compilers' argument, the toolchain file, the sysroot, the generator's platform and toolset. Neither compiled
   before the fix. On a compiler of the Microsoft kind (`cl`, clang-cl) the check's command carries no
   debug-information option -- `/Zi`, `/ZI`, `/Z7`, `/FS` and every `/Fd...`, in either spelling, exact tokens: `/Zs`,
@@ -1660,7 +1660,7 @@ policy.
   first sweeps every `cwd-*` under its own directory whose lock it takes at once -- what a killed check left -- never
   one a live check holds (two entries at once). The START is one check at a time (`start.lock`, waited for): between
   a lock file's creation and its lock another check's sweep saw it free, and one of two checks starting together
-  under one directory was refused (review A4-G DETAIL 5, 1 of 1200 there); the directory's path is made literal for
+  under one directory was refused (1 run in 1200); the directory's path is made literal for
   the glob, so a build under `build[x64]` sweeps too; and a token that is the argument of the option before it
   (`-imsvc /Fdata/...`, the options cl and clang-cl document as taking one separate) is never dropped as `/Fd`. The
   scope test holds them on every host: after all its cases, the failing ones included, no `cwd-*` remains; a stale

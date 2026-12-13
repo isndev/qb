@@ -1,9 +1,9 @@
-# qb-core-test-unit-debug-macro-scope (Huly QB-1284, review A4-C MAJOR 1): the DEBUG build check reads a unit's compiler
+# qb-core-test-unit-debug-macro-scope (Huly QB-1284): the DEBUG build check reads a unit's compiler
 # and its kind where the unit's language is enabled, never where the check is registered. The fixture beside this file
 # enables C in a subdirectory alone, as qb configured on its own does (src/qb/ev), and writes each language's compiler
 # and kind as the directory that enables it has them (kind-<LANG>.txt): a unit's option follows from its kind, -Zs for
 # the Microsoft kind (cl, clang-cl), -fsyntax-only otherwise -- what this test asserts is the scoping, not one
-# compiler's answer (review A4-D MAJOR 1: under cl both units are cl's, -Zs). Every configure of the fixture gets what
+# compiler's answer (under cl both units are cl's, -Zs). Every configure of the fixture gets what
 # this build has: each language's compiler with its argument (CMAKE_<LANG>_COMPILER_ARG1: `ccache clang++`), and when
 # set its toolchain file, sysroot, generator platform and toolset; a configure that fails prints its output. The
 # fixture is configured:
@@ -12,8 +12,8 @@
 #   gives it --, the HEADER_FILE_ONLY part not at all; an OBJECT library's objects named through its ALIAS are
 #   that library's units, a header listed through $<BUILD_INTERFACE:..> no unit, a generated unit the one in the binary
 #   directory; and the check passes on those units (all but the generated one: the fixture is not built), a SHARED
-#   library's needing its export symbol (review A4-E MINOR 4), a MODULE library's too, one whose DEFINE_SYMBOL names
-#   it and one whose target's name is no C identifier (review A4-F DETAIL 8);
+#   library's needing its export symbol, a MODULE library's too, one whose DEFINE_SYMBOL names
+#   it and one whose target's name is no C identifier;
 # - the subdirectory's C compiler given, in its scope alone, the OTHER kind than the C++ compiler's -- the Microsoft
 #   kind under GNU compilers, the GNU kind under cl --: the C unit gets that kind's option, the C++ unit its own. Read
 #   from the top-level directory, where no C variable is set, the C unit's would not follow the plant;
@@ -36,7 +36,7 @@
 # whose paths hold characters beyond ASCII (a Windows profile, a macOS home): the check passes, its lists read whole;
 # and on the C unit, its flags defining NDEBUG every way a flag can, through a compiler that refuses any definition of
 # NDEBUG (a stand-in run by cmake -P, every host): the check passes -- it takes the definitions off, which no compiler
-# whose -U after -D wins would show (review A4-E, P4M16).
+# whose -U after -D wins would show.
 #
 #   cmake -DQB_CMAKE_MODULE_DIR=<qb>/cmake -DWORK_DIR=<scratch> -DGENERATOR=<this build's> [-DMAKE_PROGRAM=..]
 #         [-DC_COMPILER=.. [-DC_COMPILER_ARG1=..]] [-DCXX_COMPILER=.. [-DCXX_COMPILER_ARG1=..]] [-DTOOLCHAIN_FILE=..]
@@ -272,7 +272,7 @@ message("debug-macro-scope: C of the ${_other} kind in the subdirectory -- C uni
         "C++ unit ${_cxx_syntax}")
 
 # 2b. clang-cl's kind in the subdirectory: Clang's id, the Microsoft frontend variant -- -Zs, and `--` before the
-# source (what follows it is a source, never an option): on every host (review A4-G DETAIL 9, P9M26)
+# source (what follows it is a source, never an option): on every host
 _configure(clang-cl _rc _text)
 _unit(clang-cl C _cl_compiler _cl_syntax)
 if(NOT _rc EQUAL 0 OR NOT _cl_syntax STREQUAL "-Zs --")
@@ -308,7 +308,7 @@ endif()
 message("debug-macro-scope: the objects of a library outside the root -- configure exit ${_rc}")
 
 # 3d. the oracle's registration given BODY_FLOOR and no INCLUDE_ROOT: refused by the configure, before the oracle's own
-# skips (another compiler than clang, no Python, tests off), where the script never runs (review A4-F DETAIL 9, P9M29)
+# skips (another compiler than clang, no Python, tests off), where the script never runs
 _configure(abi-refusal _rc _text)
 string(REGEX REPLACE "[ \t\r\n]+" " " _flat "${_text}")
 if(_rc EQUAL 0 OR NOT _flat MATCHES "BODY_FLOOR needs INCLUDE_ROOT")
@@ -371,7 +371,7 @@ endif()
 # 4. a compiler that says it ignored an option, and checks the unit all the same: stand-ins run by cmake -P, on every
 # host, each saying it in one of the four wordings the check reads and running the real compiler (the first argument
 # after --); the check must fail, and for that reason. Then one that accepts every unit: the check must fail, the unit
-# planted to refuse DEBUG having compiled (review A4-F DETAIL 8: m5, m6).
+# planted to refuse DEBUG having compiled.
 if(NOT _plain_c OR NOT _c_flags_files)
     list(APPEND _failures "a compiler that says it ignored an option: no C unit or flags file in the fixture as it is")
 else()
@@ -572,7 +572,7 @@ endif()
 # cwd-*.lock and makes the directory, as a check does, says so (held), and keeps them until the check has ended
 # (release): the check runs while the holder holds, by construction, never by a sleep's luck; it must pass, sweep the
 # stale one and leave the holder's (the holder fails if its directory goes). Under a directory whose path holds `[` and
-# `]`, glob characters (review A4-G DETAIL 5). Then the start lock: a check that finds it held waits for it, and passes.
+# `]`, glob characters. Then the start lock: a check that finds it held waits for it, and passes.
 if(NOT _plain_c)
     list(APPEND _failures "the sweep of the working directories: no C unit in the fixture as it is")
 else()
@@ -705,7 +705,7 @@ endif()
     message("debug-macro-scope: the start lock held, the check waits for it -- exit ${_results}")
 endif()
 
-# 4d. the locks refused (review A4-G DETAIL 9): under a directory a check cannot write in, its start lock is refused;
+# 4d. the locks refused: under a directory a check cannot write in, its start lock is refused;
 # with a start lock that is there, its working directory's lock is -- the check FAILS, naming the lock: by the check's
 # own words where file(LOCK) answers (a lock held past its timeout), by CMake's error on the lock's path where the
 # file cannot be made (measured: CMake fails the script before RESULT_VARIABLE is set). Not where the directory's
