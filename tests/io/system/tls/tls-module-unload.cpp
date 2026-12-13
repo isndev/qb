@@ -41,9 +41,11 @@
  */
 
 #include <dlfcn.h>
+#include <sys/wait.h>
 
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <iostream>
 #include <ostream>
 #include <string>
@@ -55,6 +57,30 @@ namespace tls_module_unload_test {
 
 /// The child's stderr, kept by the matcher below for the parent to read after EXPECT_EXIT.
 std::string g_child_said;
+
+/// The child's wait status, kept by the predicate below. EXPECT_EXIT reads the child's stderr only when its predicate
+/// holds: a predicate that judged the end would leave a child that died unheard, and the case would then say that the
+/// module read nothing. The predicate holds for any end; the case judges the status itself, after the child's lines.
+int g_child_status = -1;
+
+/// Holds for any end of the child, and keeps its wait status.
+bool
+keeps_how_the_child_ended(int status) {
+    g_child_status = status;
+    return true;
+}
+
+/// A wait status in words: "exited with 0", "was killed by signal 11 (Segmentation fault)".
+std::string
+how_it_ended(int status) {
+    if (WIFEXITED(status))
+        return "exited with " + std::to_string(WEXITSTATUS(status));
+    if (WIFSIGNALED(status)) {
+        const char *name = ::strsignal(WTERMSIG(status));
+        return "was killed by signal " + std::to_string(WTERMSIG(status)) + (name ? std::string(" (") + name + ")" : std::string());
+    }
+    return "ended with the wait status " + std::to_string(status);
+}
 
 /// Accepts any stderr and keeps it: the case decides by the child's own lines.
 class keeps_what_the_child_said : public ::testing::MatcherInterface<const std::string &> {
@@ -116,9 +142,14 @@ show_what_the_child_said() {
 TEST(TlsModuleUnload, AModuleThatCarriesQbIoClosedLeavesOpenSslNothingToCallAtExit) {
     namespace t = tls_module_unload_test;
     GTEST_FLAG_SET(death_test_style, "threadsafe");
-    EXPECT_EXIT(t::load_read_close_and_exit(), ::testing::ExitedWithCode(0), ::testing::MakeMatcher(new t::keeps_what_the_child_said));
+    EXPECT_EXIT(t::load_read_close_and_exit(), t::keeps_how_the_child_ended, ::testing::MakeMatcher(new t::keeps_what_the_child_said));
     std::cout << "[  OPENSSL ] " << OpenSSL_version(OPENSSL_VERSION) << std::endl;
     t::show_what_the_child_said();
+    const bool the_child_exited_with_0 = WIFEXITED(t::g_child_status) && WEXITSTATUS(t::g_child_status) == 0;
+    ASSERT_TRUE(the_child_exited_with_0) << "the child " << t::how_it_ended(t::g_child_status)
+                                         << " -- a handler left with OpenSSL in a module that is gone "
+                                         << "kills it at exit; it said:\n"
+                                         << t::g_child_said;
     ASSERT_NE(t::g_child_said.find("[module] qb.ssl \"certificate verify failed\""), std::string::npos)
         << "the module did not read OpenSSL's reason:\n"
         << t::g_child_said;
