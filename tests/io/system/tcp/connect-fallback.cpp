@@ -721,7 +721,10 @@ TEST_F(ConnectFallback, AnAwaitedConnectAnOpenSocketsFamilyRefusesTellsEafnosupp
 /**
  * @test A blocking connect whose deadline elapses tells ETIMEDOUT, whatever the thread held
  * @brief Huly QB-1284: the timed connect restores the wait's own error after `set_nonblocking()`, which clears the last
- *        error on Windows -- a deadline that elapsed told 0 there.
+ *        error on Windows -- a deadline that elapsed told 0 there. The address whose connect outlives the deadline: a
+ *        listener whose accept queue is full, where the system drops an incoming SYN (Linux); where a full queue
+ *        accepts, a CLOSED loopback port where the system answers its reset by sending the SYN again (Windows, for
+ *        about two seconds: measured, WSAETIMEDOUT at 300 ms); where it refuses that port at once too (macOS), none.
  */
 TEST(ConnectFallbackBlocking, ABlockingConnectWhoseDeadlineElapsesTellsEtimedout) {
     PlainServer silent; // a listener whose accept queue is full: Linux and the BSDs drop an incoming SYN
@@ -730,15 +733,30 @@ TEST(ConnectFallbackBlocking, ABlockingConnectWhoseDeadlineElapsesTellsEtimedout
     qb::io::tcp::socket filler;
     ASSERT_EQ(filler.connect(loopback(silent.port)), 0) << "the first connection fills the queue";
     qb::io::tcp::socket probe;
-    const int           pr = probe.connect(loopback(silent.port), 300ms);
+    const int           pr   = probe.connect(loopback(silent.port), 300ms);
+    std::uint16_t       port = silent.port;
     probe.disconnect();
-    if (pr == 0)
-        GTEST_SKIP() << "this system accepts past a full queue: no address here lets a deadline elapse";
+    if (pr == 0) { // a full queue accepts: a port nobody listens on
+        std::uint16_t closed = 0;
+        {
+            PlainServer gone;
+            closed = gone.port;
+        } // listened, then closed
+        ASSERT_NE(closed, 0);
+        qb::io::tcp::socket again;
+        const int           cr = again.connect(loopback(closed), 300ms);
+        const int           ce = qb::io::socket::get_last_errno();
+        again.disconnect();
+        if (cr == 0 || ce != ETIMEDOUT)
+            GTEST_SKIP() << "this system accepts past a full queue and answers a closed port at once (error " << ce
+                         << "): no address here lets a deadline elapse";
+        port = closed;
+    }
     for (const int before : planted_errors) {
-        SCOPED_TRACE(::testing::Message() << "the thread's error before " << before);
+        SCOPED_TRACE(::testing::Message() << "the thread's error before " << before << ", port " << (port == silent.port ? "full" : "closed"));
         qb::io::tcp::socket s;
         qb::io::socket::set_last_errno(before);
-        EXPECT_EQ(s.connect(loopback(silent.port), 300ms), -1);
+        EXPECT_EQ(s.connect(loopback(port), 300ms), -1);
         EXPECT_EQ(qb::io::socket::get_last_errno(), ETIMEDOUT);
     }
 }
