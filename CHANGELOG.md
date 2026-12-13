@@ -587,6 +587,27 @@ policy.
   `AKillsErrorAndAPeersTransportCodeOfTheSameNumberAreToldApart` (the two closes equal on reason and code, told apart by
   their space) and `EveryCloseOfTheEndpointTellsTheSpaceOfItsCode`; each site's space held by a mutant.
 
+- **A QUIC peer's STOP_SENDING is told when it is received (Huly QB-1284).** 3.3.0 set ngtcp2's `stream_stop_sending`
+  -- its notice that THIS side stopped reading -- and not the callback of the peer's frame: an endpoint learnt that its
+  peer asked it to stop sending on a stream only when the stream closed, once the RESET_STREAM ngtcp2 answered with was
+  acknowledged, and kept producing data nobody would read until then. `event::peer_stop_sending { connection_id; id;
+  error_code; }` tells it at its receipt, with the frame's code, once per stream, never after the connection's close
+  (`backend_event::kind::peer_stop_sending`; the endpoint's `dispatch(event::peer_stop_sending const &)`, default
+  nothing; the facades forward it to an `on()` the program declares -- a program whose `on()` is a template taking any
+  event now receives this one as it receives every other). It is a fact of its own: `stream_closed` tells nothing of
+  it, nothing of the stream ends there -- the stream stays open, its session registered, the peer's data still arrives
+  on a bidirectional stream --, what this side sends on the stream from then on is dropped for that stream alone, the
+  connection untouched, and the stream's whole close is told as ever (`reset`, the stop's code). A backend says whether
+  it tells it: `backend::tells_received_stop_sending()` (non-pure, default `false`) -- the native backend with ngtcp2
+  1.24.0 and later, whose `recv_stop_sending` it sets; with an older ngtcp2 the stop is known only at the close. A
+  custom backend rebuilds for the extended vtable. Witnessed in `qb-io-test-system-quic-handshake`:
+  `APeersStopSendingIsToldAtItsReceiptOnceAndTheStreamGoesOn` (each side opening, a bidirectional and a unidirectional
+  stream: `peer_stop_sending` 0x77 at the receipt and no close; 5 x 4000 bytes sent after it reach nothing, the
+  connection intact; never told again), `OnAStreamThePeerStoppedWhatThePeerSendsStillArrives`; in
+  `qb-io-test-unit-quic-adapter`, `APeersStopSendingReachesTheProgramAndTheStreamsSessionGoesOnReading` (the session
+  the same, the peer's later data reaching it), with a compile-time pair holding that a program without the `on()` is
+  told nothing.
+
 ### Changed
 
 - **`task<void>`'s final awaiter is `void_final_awaiter` (Huly QB-1284).** A local class no user can name, renamed
@@ -1369,6 +1390,17 @@ policy.
   free it after the loop, or stop it first. Nothing in qb, the modules or the examples frees one started (audited).
 
 ### Fixed
+
+- **This side's own stop of a QUIC stream's reading is told once, and nothing follows the whole close of its own reset
+  (Huly QB-1284).** ngtcp2 calls `stream_stop_sending` for the code a call of ours passed -- `stop_stream()`, or
+  `reset_stream()` --, and the native backend told it again: a `stream_closed` handler of 3.3.0 received two
+  `stop_sending` events for one `stop_stream()`, and after the whole close a `reset_stream()` told at the call, a
+  `stop_sending`, the peer's answering reset and a second whole close. It now receives one event where 3.3.0 told two
+  for one fact: the stop once, at the call; the reset's whole close once, at the call, and nothing more of that stream.
+  The callback is no longer set; the streams a call of ours reset are remembered until ngtcp2 closes them. Witnessed in
+  `qb-io-test-system-quic-handshake`, `OurOwnStopIsToldOnceAndNothingFollowsTheWholeCloseOfOurReset` (red before: two
+  stops; the reset followed by three events), and `QuicStreamResetTest` now holds that the side that reset tells its
+  whole close once.
 
 - **A QUIC endpoint whose UDP socket the event loop could not watch fails its transport and says so, where it went deaf
   until each connection's idle timeout (Huly QB-1284).** The loop kills such a watcher -- epoll's watch limit or ENOMEM,

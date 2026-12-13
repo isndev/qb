@@ -473,11 +473,17 @@ public:
         return stats;
     }
 
-    std::optional<std::uint64_t>           streams_left_answer     = 0;     ///< what local_streams_left() answers
-    bool                                   keeps_default_credit    = false; ///< answers as a backend that keeps the base's
-    mutable int                            streams_left_calls      = 0;
-    mutable std::uint64_t                  streams_left_connection = 0;
-    mutable qb::io::quic::stream_direction streams_left_direction  = qb::io::quic::stream_direction::bidirectional;
+    std::optional<std::uint64_t>           streams_left_answer       = 0;     ///< what local_streams_left() answers
+    bool                                   tells_stop_sending_answer = true;  ///< what tells_received_stop_sending() answers
+    bool                                   keeps_default_credit      = false; ///< answers as a backend that keeps the base's
+    mutable int                            streams_left_calls        = 0;
+    mutable std::uint64_t                  streams_left_connection   = 0;
+    mutable qb::io::quic::stream_direction streams_left_direction    = qb::io::quic::stream_direction::bidirectional;
+
+    [[nodiscard]] bool
+    tells_received_stop_sending() const noexcept override {
+        return tells_stop_sending_answer;
+    }
 
     std::optional<std::uint64_t>
     local_streams_left(std::uint64_t connection_id, qb::io::quic::stream_direction direction) const noexcept override {

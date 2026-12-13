@@ -11157,3 +11157,92 @@ TEST(QuicAdapterEndpoint, ABackendThatKeepsTheDefaultTellsNoCreditNotZero) {
         EXPECT_EQ(endpoint.bidirectional_streams_left(), std::optional<std::uint64_t>{0}) << "a backend that tells none left";
     }
 }
+
+namespace quic_adapter_stop_test {
+
+using qb::io::test::EchoQuicProtocol;
+using qb::io::test::EchoQuicStreamSession;
+
+/// A server whose sessions echo, keeping what each peer's STOP_SENDING told it.
+class StopHearingServer : public qb::io::async::quic::server<StopHearingServer, EchoQuicStreamSession> {
+public:
+    using server::server;
+    std::vector<std::string> stops;
+
+    void
+    on(EchoQuicStreamSession &session) {
+        session.switch_protocol<EchoQuicProtocol>(session);
+    }
+    void
+    on(qb::io::async::quic::event::peer_stop_sending const &ev) {
+        stops.push_back(std::to_string(ev.connection_id) + ":" + std::to_string(ev.id) + ":" + std::to_string(ev.error_code));
+    }
+};
+
+/// A client that keeps what each peer's STOP_SENDING told it.
+class StopHearingClient : public qb::io::async::quic::connector<StopHearingClient> {
+public:
+    using connector::connector;
+    std::vector<std::string> stops;
+
+    void
+    on(qb::io::async::quic::event::peer_stop_sending const &ev) {
+        stops.push_back(std::to_string(ev.connection_id) + ":" + std::to_string(ev.id) + ":" + std::to_string(ev.error_code));
+    }
+};
+
+// The facades forward the peer's stop to an on() the program declares, and to nothing else: a program without one is a
+// valid facade user (it compiles, and is told nothing), one with it is called (the case below) -- Huly QB-1284.
+template <typename Program>
+constexpr bool hears_a_peers_stop = requires(Program &program, qb::io::async::quic::event::peer_stop_sending const &ev) { program.on(ev); };
+static_assert(!hears_a_peers_stop<qb::io::test::CallbackQuicServer>, "a facade user that declares no on(peer_stop_sending)");
+static_assert(hears_a_peers_stop<StopHearingServer>, "a facade user that declares one");
+
+qb::io::quic::backend_event
+data_on(std::uint64_t connection, std::uint64_t stream, std::string const &text) {
+    qb::io::quic::backend_event data;
+    data.type          = qb::io::quic::backend_event::kind::stream_data;
+    data.connection_id = connection;
+    data.stream_id     = stream;
+    for (const char c : text)
+        data.payload.push_back(static_cast<std::byte>(c));
+    return data;
+}
+
+} // namespace quic_adapter_stop_test
+
+/**
+ * @test A peer's STOP_SENDING reaches the program's on(), with its code; the stream's session stays registered and its
+ *       peer's later data reaches the same session
+ * @brief Huly QB-1284: the peer's stop is a fact of its own (`event::peer_stop_sending`): no `stream_closed`, nothing of
+ *        the registry moves. A server facade over the fake: a peer's bidirectional stream 0 on connection 9 brings "ping"
+ *        to its session; the peer's stop (0x77) is told to the program; the session is the same one, and "pong" reaches
+ *        it. A client facade is told it too.
+ */
+TEST(QuicAdapterServer, APeersStopSendingReachesTheProgramAndTheStreamsSessionGoesOnReading) {
+    namespace t              = quic_adapter_stop_test;
+    FakeQuicBackend     *raw = nullptr;
+    t::StopHearingServer server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    tell_connected(server, *raw, {9});
+    raw->queued_events.push_back(t::data_on(9, 0, "ping"));
+    server.poll();
+    auto *const session = server.stream_session(9, 0);
+    ASSERT_NE(session, nullptr) << "the peer's stream made no session";
+    ASSERT_EQ(session->received, "ping");
+    raw->queued_events.push_back({qb::io::quic::backend_event::kind::peer_stop_sending, 9, 0, 0x77, {}, {}});
+    server.poll();
+    EXPECT_EQ(server.stops, std::vector<std::string>{"9:0:119"}) << "the program was not told the peer's stop with its code";
+    EXPECT_EQ(server.stream_session(9, 0), session) << "the peer's stop let the stream's session go";
+    raw->queued_events.push_back(t::data_on(9, 0, "pong"));
+    server.poll();
+    EXPECT_EQ(server.stream_session(9, 0), session);
+    EXPECT_EQ(session->received, "pingpong") << "the peer's later data did not reach the same session";
+
+    FakeQuicBackend     *craw = nullptr;
+    t::StopHearingClient client{make_fake(craw)};
+    ASSERT_TRUE(client.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+    craw->queued_events.push_back({qb::io::quic::backend_event::kind::peer_stop_sending, 0, 4, 0x78, {}, {}});
+    client.poll();
+    EXPECT_EQ(client.stops, std::vector<std::string>{"0:4:120"}) << "the client facade did not tell its program";
+}

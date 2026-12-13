@@ -1075,6 +1075,8 @@ protected:
             dispatch(qb::io::async::quic::event::datagram{event.connection_id, payload_of(event)});
         } else if (event.type == qb::io::quic::backend_event::kind::stream_limit_raised) {
             dispatch(qb::io::async::quic::event::stream_limit_raised{event.connection_id, event.direction, event.error_code});
+        } else if (event.type == qb::io::quic::backend_event::kind::peer_stop_sending) {
+            dispatch(qb::io::async::quic::event::peer_stop_sending{event.connection_id, event.stream_id, event.error_code});
         }
     }
 
@@ -1824,6 +1826,9 @@ private:
 protected:
     virtual void
     dispatch(event::stream_limit_raised const &) {}
+    /// The peer's STOP_SENDING, at its receipt (`event::peer_stop_sending`, Huly QB-1284). Default: nothing.
+    virtual void
+    dispatch(event::peer_stop_sending const &) {}
 
 public:
     /// How many bidirectional streams this side may still open on the connection -- the limit its peer set, cumulative

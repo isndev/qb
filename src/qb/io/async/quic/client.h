@@ -86,6 +86,12 @@ protected:
         if constexpr (requires(Derived &derived, event::stream_limit_raised const &event) { derived.on(event); })
             static_cast<Derived &>(*this).on(ev);
     }
+
+    void
+    dispatch(event::peer_stop_sending const &ev) override {
+        if constexpr (requires(Derived &derived, event::peer_stop_sending const &event) { derived.on(event); })
+            static_cast<Derived &>(*this).on(ev);
+    }
 };
 
 template <typename Derived, typename StreamSession>
@@ -284,6 +290,12 @@ protected:
     void
     dispatch(event::stream_limit_raised const &ev) override {
         if constexpr (requires(Derived &derived, event::stream_limit_raised const &event) { derived.on(event); })
+            static_cast<Derived &>(*this).on(ev);
+    }
+
+    void
+    dispatch(event::peer_stop_sending const &ev) override {
+        if constexpr (requires(Derived &derived, event::peer_stop_sending const &event) { derived.on(event); })
             static_cast<Derived &>(*this).on(ev);
     }
 };

@@ -47,7 +47,8 @@ struct backend_event {
         stream_data_acked,
         stream_closed,
         datagram,
-        stream_limit_raised
+        stream_limit_raised,
+        peer_stop_sending ///< the peer's STOP_SENDING for `stream_id`, its code in `error_code` (Huly QB-1284)
     };
 
     kind                   type          = kind::connected;
@@ -111,6 +112,11 @@ public:
     /// the two apart; 1 and more come from a live one. No value: this backend tells no credit, nor its raise (Huly QB-1284).
     [[nodiscard]] virtual std::optional<std::uint64_t> local_streams_left(std::uint64_t    connection_id,
                                                                           stream_direction direction) const noexcept;
+
+    /// Whether this backend tells a STOP_SENDING its peer sent when it is received (`kind::peer_stop_sending`, Huly
+    /// QB-1284): the native one does with ngtcp2 1.24.0 and later (its `recv_stop_sending`); older, the peer's stop is
+    /// known only when the stream closes. Default: no.
+    [[nodiscard]] virtual bool tells_received_stop_sending() const noexcept;
 };
 
 [[nodiscard]] std::unique_ptr<backend> make_native_backend();

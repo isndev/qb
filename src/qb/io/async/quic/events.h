@@ -86,6 +86,20 @@ struct datagram {
     std::string_view payload;
 };
 
+/// The peer asked this side to stop sending on stream `id`: its STOP_SENDING, with the code the frame carried (RFC 9000
+/// section 19.5; Huly QB-1284). Told when it is received, once per stream, never after the connection's close was told,
+/// by a backend that hears it (`backend::tells_received_stop_sending()`: the native one with ngtcp2 1.24.0 and later;
+/// older, the stop is known only at the stream's close). Nothing of the stream ends here: it stays open, its session
+/// registered, the peer's data still delivered on a bidirectional stream. The backend answers with RESET_STREAM, and
+/// what this side sends on the stream from here is dropped for that stream alone, the connection untouched -- a facade
+/// can stop the work that feeds it. The stream's whole close is told as ever, by `stream_closed`: `reset` with the
+/// stop's code on this side, once both halves ended.
+struct peer_stop_sending {
+    std::uint64_t connection_id = 0;
+    std::uint64_t id            = 0;
+    std::uint64_t error_code    = 0;
+};
+
 /// The peer raised the limit of the streams of `direction` this side may open on the connection (RFC 9000 section 4.6).
 /// `limit` is the new cumulative limit -- streams of that direction this side may have opened in all --; what is left is
 /// `endpoint::bidirectional_streams_left()` / `unidirectional_streams_left()`. Told by a backend that tells its credit

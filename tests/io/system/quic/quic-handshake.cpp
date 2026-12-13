@@ -1001,6 +1001,213 @@ TEST(QuicHandshakeNativeBackend, AServersConnectionZeroTellsTheCodeItsCloseGaveW
     }
 }
 
+namespace quic_handshake_stop_test {
+
+/// A handshaken native pair: two backends, the server's id of its connection.
+struct pair {
+    std::unique_ptr<qb::io::quic::backend> server     = qb::io::quic::make_native_backend();
+    std::unique_ptr<qb::io::quic::backend> client     = qb::io::quic::make_native_backend();
+    std::uint64_t                          connection = 0;
+
+    bool
+    connect() {
+        qb::io::quic::tls_config server_tls;
+        server_tls.certificate_file = ssl_resource_path("cert.pem");
+        server_tls.private_key_file = ssl_resource_path("key.pem");
+        qb::io::quic::tls_config client_tls;
+        client_tls.server_name = "localhost";
+        client_tls.verify_peer = false;
+        server->start_server(qb::io::endpoint{"127.0.0.1", 4433}, {"h3"}, server_tls);
+        client->start_client(qb::io::endpoint{"127.0.0.1", 54321}, qb::io::endpoint{"127.0.0.1", 4433}, {"h3"}, client_tls);
+        bool client_connected = false;
+        drive_two_backend_handshake(*client, *server, client_connected, connection);
+        static_cast<void>(server->drain_events());
+        static_cast<void>(client->drain_events());
+        return client_connected && connection != 0;
+    }
+};
+
+/// What a side was told of `stream`, in order: "stop:<code>" for a peer's STOP_SENDING, "close:<reason>:<half>" for a
+/// `stream_closed`, "data:<bytes>" for data, "conn-closed" for its connection's close.
+void
+collect(qb::io::quic::backend &side, std::uint64_t stream, std::vector<std::string> &told) {
+    for (auto const &event : side.drain_events()) {
+        if (event.type == qb::io::quic::backend_event::kind::connection_closed)
+            told.push_back("conn-closed");
+        if (event.stream_id != stream)
+            continue;
+        if (event.type == qb::io::quic::backend_event::kind::peer_stop_sending)
+            told.push_back("stop:" + std::to_string(event.error_code));
+        else if (event.type == qb::io::quic::backend_event::kind::stream_closed)
+            told.push_back("close:" + std::to_string(static_cast<int>(event.stream_reason)) + ":" + (event.one_half ? "half" : "whole"));
+        else if (event.type == qb::io::quic::backend_event::kind::stream_data && !event.payload.empty())
+            told.push_back("data:" + std::to_string(event.payload.size()));
+    }
+}
+
+std::string
+spelled(std::vector<std::string> const &told) {
+    std::string out;
+    for (auto const &one : told)
+        out += (out.empty() ? "" : " ") + one;
+    return out.empty() ? "nothing" : out;
+}
+
+std::span<const std::byte>
+bytes(std::string const &text) {
+    return {reinterpret_cast<const std::byte *>(text.data()), text.size()};
+}
+
+} // namespace quic_handshake_stop_test
+
+/**
+ * @test A STOP_SENDING the peer sends is told at its receipt, with its code -- once, as a fact of its own: the stream goes
+ *       on, what is sent there from then on is dropped for that stream alone, the connection untouched
+ * @brief Huly QB-1284: the native backend set ngtcp2's `stream_stop_sending` (a stop of OUR read) and not
+ *        `recv_stop_sending` (the peer's frame): the side whose sending the peer stopped learnt it only at the stream's
+ *        close, once the RESET_STREAM ngtcp2 answered with was acknowledged. Each role opens a stream -- bidirectional and
+ *        unidirectional --, the other stops it (0x77) and its packets are held after: the opener is told
+ *        `peer_stop_sending` 0x77 and no `stream_closed`; it sends 5 x 4000 bytes there: no event, its credit intact, no
+ *        byte of them reaches the stopper; the event is not told again, whatever follows. Where the backend says it cannot
+ *        hear the frame, nothing at all is told at the receipt -- the case holds the reader's word both ways.
+ */
+TEST(QuicHandshakeNativeBackend, APeersStopSendingIsToldAtItsReceiptOnceAndTheStreamGoesOn) {
+    namespace t = quic_handshake_stop_test;
+    ASSERT_TRUE(require_ssl_files());
+    for (const bool server_opens : {true, false}) {
+        for (const auto direction : {qb::io::quic::stream_direction::bidirectional, qb::io::quic::stream_direction::unidirectional}) {
+            SCOPED_TRACE(std::string(server_opens ? "the server opens, the client stops" : "the client opens, the server stops")
+                         + (direction == qb::io::quic::stream_direction::bidirectional ? ", bidirectional" : ", unidirectional"));
+            t::pair p;
+            ASSERT_TRUE(p.connect()) << "the two backends did not handshake";
+            auto      &opener    = server_opens ? *p.server : *p.client;
+            auto      &stopper   = server_opens ? *p.client : *p.server;
+            const auto on_opener = server_opens ? p.connection : 0, on_stopper = server_opens ? 0 : p.connection;
+            const auto stream = opener.open_stream(on_opener, direction);
+            opener.send_stream_data(on_opener, stream, t::bytes("first"), false);
+            qb::io::test::deliver_quic_packets(opener, stopper);
+            static_cast<void>(stopper.drain_events());
+            static_cast<void>(opener.drain_events());
+            stopper.stop_stream(on_stopper, stream, 0x77);
+            static_cast<void>(stopper.drain_events());
+            qb::io::test::deliver_quic_packets(stopper, opener); // the STOP_SENDING reaches the opener; nothing more from here
+            std::vector<std::string> at_receipt;
+            t::collect(opener, stream, at_receipt);
+            const bool hears = opener.tells_received_stop_sending();
+            std::cout << "[  STOP    ] the opener, told at the receipt (it says it hears the frame: " << (hears ? "yes" : "no")
+                      << "): " << t::spelled(at_receipt) << '\n';
+            EXPECT_EQ(at_receipt, hears ? std::vector<std::string>{"stop:119"} : std::vector<std::string>{})
+                << "the peer's stop told otherwise than its reader says, or with another code, or a close of the stream";
+            const std::string more(4000, 'm');
+            for (int i = 0; i < 5; ++i)
+                opener.send_stream_data(on_opener, stream, t::bytes(more), false);
+            auto                     written = opener.drain_packets();
+            std::vector<std::string> after_sends;
+            t::collect(opener, stream, after_sends);
+            EXPECT_EQ(after_sends, std::vector<std::string>{}) << "a send on the stopped stream told something";
+            EXPECT_GT(opener.local_streams_left(on_opener, qb::io::quic::stream_direction::bidirectional).value_or(0), 0u)
+                << "a send on one stopped stream ended the connection";
+            for (auto &packet : written) {
+                qb::io::quic::packet_view view{
+                    packet.remote, packet.local, std::span<const std::byte>{packet.payload.data(), packet.payload.size()}
+                };
+                stopper.on_udp_datagram(view);
+            }
+            std::vector<std::string> stopper_told;
+            t::collect(stopper, stream, stopper_told);
+            EXPECT_EQ(
+                std::count_if(stopper_told.begin(), stopper_told.end(), [](std::string const &one) { return one.rfind("data:", 0) == 0; }), 0)
+                << "bytes sent after the stop reached the stopper: " << t::spelled(stopper_told);
+            std::vector<std::string> later;
+            for (int round = 0; round < 6; ++round) { // every acknowledgement delivered from here: the stream ends as ever
+                std::this_thread::sleep_for(std::chrono::milliseconds(20));
+                const auto now = std::chrono::steady_clock::now();
+                if (opener.next_timeout() <= now)
+                    opener.on_timeout(now);
+                if (stopper.next_timeout() <= now)
+                    stopper.on_timeout(now);
+                qb::io::test::deliver_quic_packets(opener, stopper);
+                qb::io::test::deliver_quic_packets(stopper, opener);
+                t::collect(opener, stream, later);
+            }
+            std::cout << "[  STOP    ] the opener, told after (every acknowledgement delivered): " << t::spelled(later) << '\n';
+            EXPECT_EQ(std::count(later.begin(), later.end(), std::string("stop:119")), 0) << "the peer's stop told again";
+            EXPECT_EQ(std::count(later.begin(), later.end(), std::string("conn-closed")), 0) << "the connection ended";
+        }
+    }
+}
+
+/**
+ * @test On a bidirectional stream the peer stopped, what the peer sends still arrives: its sending half is its own
+ * @brief Huly QB-1284: the peer's STOP_SENDING ends this side's sending, never its reading -- the server opens a
+ *        bidirectional stream, the client stops it, then sends on the same stream: the server reads it.
+ */
+TEST(QuicHandshakeNativeBackend, OnAStreamThePeerStoppedWhatThePeerSendsStillArrives) {
+    namespace t = quic_handshake_stop_test;
+    ASSERT_TRUE(require_ssl_files());
+    t::pair p;
+    ASSERT_TRUE(p.connect()) << "the two backends did not handshake";
+    const auto stream = p.server->open_stream(p.connection, qb::io::quic::stream_direction::bidirectional);
+    p.server->send_stream_data(p.connection, stream, t::bytes("first"), false);
+    qb::io::test::deliver_quic_packets(*p.server, *p.client);
+    static_cast<void>(p.client->drain_events());
+    p.client->stop_stream(0, stream, 0x77);
+    p.client->send_stream_data(0, stream, t::bytes("later"), true);
+    std::vector<std::string> told;
+    for (int round = 0; round < 6; ++round) {
+        qb::io::test::deliver_quic_packets(*p.client, *p.server);
+        qb::io::test::deliver_quic_packets(*p.server, *p.client);
+        t::collect(*p.server, stream, told);
+    }
+    std::cout << "[  STOP    ] the server, told on the stream the client stopped then wrote on: " << t::spelled(told) << '\n';
+    EXPECT_NE(std::find(told.begin(), told.end(), std::string("data:5")), told.end()) << "the peer's later data did not arrive";
+}
+
+/**
+ * @test This side's own stop of reading is told once, at the call; nothing is told of a stream after the whole close a
+ *       call of ours told
+ * @brief Huly QB-1284: ngtcp2 calls `stream_stop_sending` for the code a call of ours passed -- `stop_stream()`, or
+ *        `reset_stream()` --, and the backend told it again: a stop was told twice ("stream stopped", then "stream stop
+ *        sending"); a reset, told whole at the call, was followed by that stop, the peer's answering reset and a second
+ *        whole close. The client stops a stream the server opened, then resets another: one event each, whatever follows.
+ */
+TEST(QuicHandshakeNativeBackend, OurOwnStopIsToldOnceAndNothingFollowsTheWholeCloseOfOurReset) {
+    namespace t = quic_handshake_stop_test;
+    ASSERT_TRUE(require_ssl_files());
+    for (const bool reset : {false, true}) {
+        SCOPED_TRACE(reset ? "the client resets the stream" : "the client stops reading the stream");
+        t::pair p;
+        ASSERT_TRUE(p.connect()) << "the two backends did not handshake";
+        const auto stream = p.server->open_stream(p.connection, qb::io::quic::stream_direction::bidirectional);
+        p.server->send_stream_data(p.connection, stream, t::bytes("first"), false);
+        qb::io::test::deliver_quic_packets(*p.server, *p.client);
+        static_cast<void>(p.client->drain_events());
+        if (reset)
+            p.client->reset_stream(0, stream, 0x66);
+        else
+            p.client->stop_stream(0, stream, 0x77);
+        std::vector<std::string> told;
+        for (int round = 0; round < 8; ++round) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            const auto now = std::chrono::steady_clock::now();
+            if (p.server->next_timeout() <= now)
+                p.server->on_timeout(now);
+            if (p.client->next_timeout() <= now)
+                p.client->on_timeout(now);
+            t::collect(*p.client, stream, told);
+            qb::io::test::deliver_quic_packets(*p.client, *p.server);
+            qb::io::test::deliver_quic_packets(*p.server, *p.client);
+        }
+        t::collect(*p.client, stream, told);
+        std::cout << "[  STOP    ] the client, told of its own " << (reset ? "reset" : "stop") << ": " << t::spelled(told) << '\n';
+        if (reset) {
+            EXPECT_EQ(told, std::vector<std::string>{"close:-1:whole"}) << "something told after the whole close of our reset";
+        } else {
+            EXPECT_EQ(std::count(told.begin(), told.end(), std::string("close:-2:half")), 1) << "our stop told otherwise than once";
+        }
+    }
+}
+
 namespace quic_admission_test {
 class Refusal : public ::testing::TestWithParam<int> {};
 } // namespace quic_admission_test
@@ -2853,11 +3060,13 @@ TEST_P(QuicStreamResetTest, PeerObservesStreamResetFromServer) {
     const std::uint64_t code = std::get<0>(GetParam());
     server->reset_stream(server_connection_id, stream, code);
 
-    // stream_reset_cb's event carries a text; stream_close_cb's, the full close, carries none.
+    // stream_reset_cb's event carries a text; stream_close_cb's, the full close, carries none; the whole close a call
+    // of ours tells at the call carries "stream reset" -- and is the last of that stream told (Huly QB-1284).
     struct Observed {
         bool                              peer_reset      = false;
         std::uint64_t                     peer_reset_code = ~std::uint64_t{0};
         bool                              closed          = false;
+        int                               closes          = 0;
         qb::io::quic::stream_close_reason close_reason    = qb::io::quic::stream_close_reason::none;
         std::uint64_t                     close_code      = ~std::uint64_t{0};
         int                               fins            = 0;
@@ -2873,10 +3082,11 @@ TEST_P(QuicStreamResetTest, PeerObservesStreamResetFromServer) {
             if (event.text == "stream reset by peer") {
                 seen.peer_reset      = true;
                 seen.peer_reset_code = event.error_code;
-            } else if (event.text.empty()) {
+            } else if (event.text.empty() || event.text == "stream reset") {
                 seen.closed       = true;
                 seen.close_reason = event.stream_reason;
                 seen.close_code   = event.error_code;
+                ++seen.closes;
             }
         }
     };
@@ -2899,6 +3109,7 @@ TEST_P(QuicStreamResetTest, PeerObservesStreamResetFromServer) {
     ASSERT_TRUE(server_seen.closed) << "the server never fully closed the stream it reset";
     EXPECT_EQ(server_seen.close_reason, qb::io::quic::stream_close_reason::reset);
     EXPECT_EQ(server_seen.close_code, code);
+    EXPECT_EQ(server_seen.closes, 1) << "the server's own reset told its whole close again when ngtcp2 closed the stream";
     EXPECT_EQ(server_seen.fins, 0);
 }
 

@@ -18,6 +18,7 @@
 #include <memory>
 #include <optional>
 #include <qb/system/container/unordered_map.h>
+#include <qb/system/container/unordered_set.h>
 #include <qb/utility/branch_hints.h>
 #include <stdexcept>
 #include <tuple>
@@ -206,8 +207,9 @@ inline std::uint64_t
 conn_get_max_data_left(const ngtcp2_conn *conn) noexcept {
     return ngtcp2_conn_get_max_data_left2(conn);
 }
-const auto conn_get_tls_alert = &ngtcp2_conn_get_tls_alert2; // not constexpr: a DLL import has no constant address
-const auto conn_get_ccerr     = &ngtcp2_conn_get_ccerr2;
+const auto conn_get_tls_alert        = &ngtcp2_conn_get_tls_alert2; // not constexpr: a DLL import has no constant address
+const auto conn_get_ccerr            = &ngtcp2_conn_get_ccerr2;
+const auto conn_get_stream_user_data = &ngtcp2_conn_get_stream_user_data2;
 #else
 inline std::size_t
 conn_get_scid(ngtcp2_conn *conn, ngtcp2_cid *dest) noexcept {
@@ -221,8 +223,9 @@ inline std::uint64_t
 conn_get_max_data_left(ngtcp2_conn *conn) noexcept {
     return ngtcp2_conn_get_max_data_left(conn);
 }
-const auto conn_get_tls_alert = &ngtcp2_conn_get_tls_alert; // not constexpr: a DLL import has no constant address
-const auto conn_get_ccerr     = &ngtcp2_conn_get_ccerr;
+const auto conn_get_tls_alert        = &ngtcp2_conn_get_tls_alert; // not constexpr: a DLL import has no constant address
+const auto conn_get_ccerr            = &ngtcp2_conn_get_ccerr;
+const auto conn_get_stream_user_data = &ngtcp2_conn_get_stream_user_data;
 #endif
 using enum disconnect_reason;                                        // the close paths below name the reasons unqualified
 disconnect_reason received_close_reason(ngtcp2_conn *conn) noexcept; // the end of the file (Huly QB-1275, QB-1284)
@@ -265,16 +268,17 @@ class native_backend final : public backend {
         std::vector<std::byte> data;
     };
 
-    settings                                                          _config;
-    stats                                                             _stats;
-    std::vector<std::string>                                          _alpn;
-    std::vector<unsigned char>                                        _wire_alpn;
-    std::deque<queued_stream>                                         _pending_streams;
-    std::deque<queued_stream>                                         _inflight_streams;
-    std::deque<queued_datagram>                                       _pending_datagrams;
-    qb::unordered_map<std::uint64_t, std::uint64_t>                   _inflight_datagrams;
-    qb::unordered_map<std::uint64_t, std::uint64_t>                   _next_stream_offsets;
-    qb::unordered_map<std::uint64_t, bool>                            _stream_fin_seen;
+    settings                                        _config;
+    stats                                           _stats;
+    std::vector<std::string>                        _alpn;
+    std::vector<unsigned char>                      _wire_alpn;
+    std::deque<queued_stream>                       _pending_streams;
+    std::deque<queued_stream>                       _inflight_streams;
+    std::deque<queued_datagram>                     _pending_datagrams;
+    qb::unordered_map<std::uint64_t, std::uint64_t> _inflight_datagrams;
+    qb::unordered_map<std::uint64_t, std::uint64_t> _next_stream_offsets;
+    qb::unordered_map<std::uint64_t, bool>          _stream_fin_seen;
+    qb::unordered_set<std::uint64_t>                _reset_here; ///< the streams a call of ours reset, until ngtcp2 closes them (QB-1284)
     qb::unordered_map<std::uint64_t, std::unique_ptr<native_backend>> _server_connections;
     qb::unordered_map<std::string, std::uint64_t>                     _server_cid_index;
     std::vector<ngtcp2_cid>                                           _scid_scratch;    // reused by reconcile_server_cids (no per-packet alloc)
@@ -395,9 +399,10 @@ public:
         _closing               = false;
         _close_event_queued    = false;
         _close_queued_ahead    = false;
-        _lost_close.pending    = false;
-        _transport_pending     = false;
-        _started               = true;
+        _reset_here.clear();
+        _lost_close.pending = false;
+        _transport_pending  = false;
+        _started            = true;
     }
 
     void
@@ -414,9 +419,10 @@ public:
         make_ssl_context(tls, false);
         make_client_connection();
         ngtcp2_conn_set_tls_native_handle(_conn, _crypto_ctx);
-        _closing                  = false;
-        _close_event_queued       = false;
-        _lost_close.pending       = false;
+        _closing            = false;
+        _close_event_queued = false;
+        _lost_close.pending = false;
+        _reset_here.clear();
         _transport_pending        = false;
         _started                  = true;
         _stats.active_connections = 1;
@@ -757,6 +763,14 @@ public:
         }
         if (names_another_connection(connection_id) || close_told_last())
             return; // an id naming no connection of this one acts on nothing; nothing is told after its close (Huly QB-1284)
+        // Its whole close is told below: nothing more of it until ngtcp2 closes it, which erases it -- a stream ngtcp2
+        // holds only (setting its own user data again answers NOT_FOUND for any other id): an id it does not know is
+        // never closed by it, and would stay (Huly QB-1284).
+        if (_conn
+            && ngtcp2_conn_set_stream_user_data(_conn, static_cast<int64_t>(stream_id),
+                                                conn_get_stream_user_data(_conn, static_cast<int64_t>(stream_id)))
+                   == 0)
+            _reset_here.insert(stream_id);
         if (_conn)
             (void) ngtcp2_conn_shutdown_stream(_conn, 0, static_cast<int64_t>(stream_id), application_error_code);
         erase_queued_stream_data(stream_id);
@@ -983,6 +997,12 @@ private:
     [[nodiscard]] bool
     names_another_connection(std::uint64_t connection_id) const noexcept {
         return connection_id != 0 && connection_id != _connection_id;
+    }
+
+    /// Whether a call of ours reset stream `id` -- its whole close told at the call: nothing more is told of it (Huly QB-1284).
+    [[nodiscard]] bool
+    reset_here(std::uint64_t id) const noexcept {
+        return _reset_here.find(id) != _reset_here.end();
     }
 
     /// Whether this connection's close is queued (or kept, to be queued): a reset or a stop made after it -- from that
@@ -1397,11 +1417,15 @@ private:
         callbacks.stream_open              = &guarded<stream_open_cb>::call;
         callbacks.stream_close             = &guarded<stream_close_cb>::call;
         callbacks.stream_reset             = &guarded<stream_reset_cb>::call;
-        callbacks.stream_stop_sending      = &guarded<stream_stop_sending_cb>::call;
-        callbacks.recv_datagram            = &guarded<recv_datagram_cb>::call;
-        callbacks.ack_datagram             = &guarded<ack_datagram_cb>::call;
-        callbacks.lost_datagram            = &guarded<lost_datagram_cb>::call;
-        callbacks.handshake_completed      = &guarded<handshake_completed_cb>::call;
+        // No `stream_stop_sending`: ngtcp2 calls it for the code a call of ours passed (shutdown_stream_read() or
+        // shutdown_stream()), whose call told the stop -- or the whole close -- already (Huly QB-1284: it told it twice).
+#if defined(NGTCP2_VERSION_NUM) && NGTCP2_VERSION_NUM >= 0x011800 // 1.24.0: the peer's STOP_SENDING, at its receipt
+        callbacks.recv_stop_sending = &guarded<recv_stop_sending_cb>::call;
+#endif
+        callbacks.recv_datagram       = &guarded<recv_datagram_cb>::call;
+        callbacks.ack_datagram        = &guarded<ack_datagram_cb>::call;
+        callbacks.lost_datagram       = &guarded<lost_datagram_cb>::call;
+        callbacks.handshake_completed = &guarded<handshake_completed_cb>::call;
         return with_stream_limit_callbacks(callbacks); // the stream limit's two, at the end of the class (Huly QB-1284)
     }
 
@@ -2101,6 +2125,8 @@ private:
         self->_stream_fin_seen.erase(id);
         self->erase_queued_stream_data(id);
         self->_next_stream_offsets.erase(id);
+        if (self->_reset_here.erase(id) != 0)
+            return 0; // a stream a call of ours reset: its whole close was told at the call (Huly QB-1284)
         self->queue_stream_close_event(static_cast<std::uint64_t>(stream_id),
                                        reset ? stream_close_reason::reset : stream_close_reason::finished, app_error_code, {});
         return 0;
@@ -2110,18 +2136,24 @@ private:
     stream_reset_cb(ngtcp2_conn *, int64_t stream_id, uint64_t, uint64_t app_error_code, void *user_data, void *) {
         auto      *self = static_cast<native_backend *>(user_data);
         const auto id   = static_cast<std::uint64_t>(stream_id);
+        if (self->reset_here(id))
+            return 0; // a stream a call of ours reset: its whole close was told (Huly QB-1284)
         // A peer reset ends our read half only. ngtcp2 can still borrow TX data
         // from the other half for retransmission until ACK or stream_close.
         self->queue_stream_close_event(id, stream_close_reason::reset, app_error_code, "stream reset by peer", true);
         return 0;
     }
 
+    // The peer's STOP_SENDING, at its receipt (ngtcp2 1.24.0 and later, at most once a stream): told as a fact of its
+    // own -- nothing of the stream ends here; ngtcp2 answers with RESET_STREAM, and the writer drops what is sent there
+    // from now on, for that stream alone. Nothing after the connection's close, nothing for a stream a call of ours reset.
     static int
-    stream_stop_sending_cb(ngtcp2_conn *, int64_t stream_id, uint64_t app_error_code, void *user_data, void *) {
+    recv_stop_sending_cb(ngtcp2_conn *, int64_t stream_id, uint64_t app_error_code, void *user_data, void *) {
         auto      *self = static_cast<native_backend *>(user_data);
         const auto id   = static_cast<std::uint64_t>(stream_id);
-        // A local read stop does not stop the write half or release its TX data.
-        self->queue_stream_close_event(id, stream_close_reason::stop_sending, app_error_code, "stream stop sending", true);
+        if (self->close_told_last() || self->reset_here(id))
+            return 0;
+        self->_events.push_back({backend_event::kind::peer_stop_sending, self->_connection_id, id, app_error_code, {}, {}});
         return 0;
     }
 
@@ -2278,6 +2310,15 @@ private:
     // above it do not move.
 
 public:
+    [[nodiscard]] bool
+    tells_received_stop_sending() const noexcept override {
+#if defined(NGTCP2_VERSION_NUM) && NGTCP2_VERSION_NUM >= 0x011800
+        return true;
+#else
+        return false; // ngtcp2 before 1.24.0 has no callback for a received STOP_SENDING
+#endif
+    }
+
     std::optional<std::uint64_t>
     local_streams_left(std::uint64_t connection_id, stream_direction direction) const noexcept override {
         if (_server_parent) { // ngtcp2's credit, told always: a value, 0 when there is no such connection; 0 names the sole one
@@ -2376,6 +2417,11 @@ backend::set_accepting_connections(bool) noexcept {
 std::optional<std::uint64_t>
 backend::local_streams_left(std::uint64_t, stream_direction) const noexcept {
     return std::nullopt; // this backend does not tell its credit (Huly QB-1284)
+}
+
+bool
+backend::tells_received_stop_sending() const noexcept {
+    return false; // this backend tells no received STOP_SENDING (Huly QB-1284)
 }
 
 backend_info
