@@ -33,7 +33,6 @@
 #include <openssl/bn.h>     // For BIGNUM, needed for DH parameters file loading if not using PEM_read_bio_DHparams
 #include <openssl/asn1.h>   // For ASN1_INTEGER, ASN1_TIME
 #include <fstream>          // For reading DH parameters file if needed
-#include <cstdio>           // std::snprintf: an error entry's text, kept while the queue is read
 #include <ctime>
 #include <vector>
 #include <iomanip> // For std::hex, std::setw, std::setfill
@@ -548,12 +547,15 @@ ended_by_openssl(SSL *ssl) noexcept {
 // after it, SSL_R_RECORD_LAYER_FAILURE, for every record-layer fault: the queue's first names the lower library, its
 // last the wrapper, one code for an undecryptable record, an over-long one and another version's (measured on 3.5.10
 // and 4.1.1; 3.0 raises no wrapper). OpenSSL peeks at its first and last entries only: the queue is read whole and
-// raised again as it was -- each entry's library, reason, file, line, function and text --, so that
-// get_last_ssl_error_string() and an application reading it after the call find it unchanged. What cannot be put back:
-// a mark (none is there: the queue is emptied before each of the socket's OpenSSL calls, a caller's marks with it), and a
-// datum that is no string (none of OpenSSL's own entries carries one), put back without it. OpenSSL keeps 16 entries
-// and drops the oldest past that (3.0 to 4.1): a call that raised more leaves a queue whose first is not the call's
-// first, and the rule tells the first SSL-library entry of what is left.
+// raised again as it was -- each entry's library, reason, file, line, function and text, the text whole --, so that
+// get_last_ssl_error_string() and an application reading it after the call find it unchanged. No copy: an entry's file,
+// function and text are OpenSSL's own strings, held in the slot of its ring until the slot is taken again; OpenSSL keeps
+// one slot of its 16 free (15 entries), so the entries, raised again in their order, each take the slot of the entry
+// before it -- already raised --, and every string is read before its slot is reused (measured full and wrapped, under
+// the sanitizers). What cannot be put back: a mark (none is there: the queue is emptied before each of the socket's
+// OpenSSL calls, a caller's marks with it), and a datum that is no string (none of OpenSSL's own entries carries one),
+// put back without it. OpenSSL keeps 15 entries and drops the oldest past that (3.0 to 4.1): a call that raised more
+// leaves a queue whose first is not the call's first, and the rule tells the first SSL-library entry of what is left.
 unsigned long
 ssl_library_reason() noexcept {
     struct entry {
@@ -561,10 +563,9 @@ ssl_library_reason() noexcept {
         const char   *file;
         int           line;
         const char   *func;
-        bool          has_text;
-        char          text[256];
+        const char   *text; ///< nullptr: no string datum
     };
-    entry         queue[32]; // OpenSSL's ring holds 16; room past it, so that a larger one loses nothing here
+    entry         queue[32]; // OpenSSL's ring holds 15; room past it, so that a larger one loses nothing here
     int           kept   = 0;
     unsigned long reason = 0;
     for (;;) {
@@ -576,15 +577,12 @@ ssl_library_reason() noexcept {
         if (reason == 0 && !ERR_SYSTEM_ERROR(code) && ERR_GET_LIB(code) == ERR_LIB_SSL)
             reason = code;
         if (kept < 32) {
-            entry &e   = queue[kept++];
-            e.code     = code;
-            e.file     = file;
-            e.line     = line;
-            e.func     = func;
-            e.has_text = data != nullptr && (flags & ERR_TXT_STRING) != 0 && *data != '\0';
-            e.text[0]  = '\0';
-            if (e.has_text)
-                std::snprintf(e.text, sizeof(e.text), "%s", data);
+            entry &e = queue[kept++];
+            e.code   = code;
+            e.file   = file;
+            e.line   = line;
+            e.func   = func;
+            e.text   = data != nullptr && (flags & ERR_TXT_STRING) != 0 && *data != '\0' ? data : nullptr;
         }
     }
     for (int i = 0; i < kept; ++i) {
@@ -592,10 +590,9 @@ ssl_library_reason() noexcept {
         ERR_new();
         ERR_set_debug(e.file, e.line, e.func);
         const int lib = ERR_SYSTEM_ERROR(e.code) ? ERR_LIB_SYS : ERR_GET_LIB(e.code);
-        if (e.has_text)
-            ERR_set_error(lib, ERR_GET_REASON(e.code), "%s", e.text);
-        else
-            ERR_set_error(lib, ERR_GET_REASON(e.code), nullptr);
+        ERR_set_error(lib, ERR_GET_REASON(e.code), nullptr);
+        if (e.text != nullptr)
+            ERR_add_error_data(1, e.text); // appended whole: ERR_set_error()'s format would cut at ERR_MAX_DATA_SIZE
     }
     return reason;
 }
@@ -1832,7 +1829,8 @@ socket::handshake_failed_(int const answer) noexcept {
     int told = qb::io::socket::get_last_errno();
     // A handshake the SSL library refused is told its reason whatever SSL_get_error() made of a system error queued
     // before it, and whatever the alert's own write did (a peer gone: EPIPE) -- a refused certificate is no broken pipe
-    // (Huly QB-1284).
+    // (Huly QB-1284). Read here, then again by record_failure_(): the reader puts the queue back as it was, so the second
+    // read is the first's, never a stale one.
     if (answer == SSL_ERROR_SYSCALL && told != 0 && ssl_library_reason() == 0) {
         if (qb::io::socket::not_send_error(told)) // held by reading: OpenSSL ends no handshake on it here (QB-1284)
             told = tls_session_aborted;

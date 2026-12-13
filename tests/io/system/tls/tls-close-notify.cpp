@@ -4043,6 +4043,101 @@ TEST_F(TlsCloseNotify, TheQueueATlsFailureReadIsLeftEntryByEntryAsTheCallLeftIt)
     EXPECT_EQ(ERR_GET_REASON(ssl_entry->code), SSL_R_CERTIFICATE_VERIFY_FAILED);
 }
 
+// The same, whatever the queue's length: a verify callback raises 15 entries -- the ring's capacity: with OpenSSL's own
+// reason after them, its oldest is dropped -- then 20 -- the ring wrapped --, each with a file, a function and a text of
+// its own, a text of 600 bytes and one of 1500; the queue read back after the failure is the queue left, entry by entry: the newest of
+// the planted ones OpenSSL kept, whole, then the SSL library's reason (Huly QB-1284). Run under the sanitizers too: the
+// strings are OpenSSL's own, freed when a slot is taken again, and the reader keeps no copy of them.
+namespace tls_close_notify_test {
+thread_local int                        g_raise_count = 0;
+thread_local std::vector<planted_entry> g_raised;
+
+std::string const &
+planted_name(char const *kind, int i) {
+    static std::array<std::array<std::string, 20>, 2> names = [] {
+        std::array<std::array<std::string, 20>, 2> all;
+        for (int k = 0; k < 20; ++k) {
+            all[0][static_cast<std::size_t>(k)] = "planted/file-" + std::to_string(k) + ".c";
+            all[1][static_cast<std::size_t>(k)] = "planted_function_" + std::to_string(k);
+        }
+        return all;
+    }();
+    return names[kind[0] == 'f' && kind[1] == 'i' ? 0 : 1][static_cast<std::size_t>(i)];
+}
+
+int
+verify_raising_many(int, X509_STORE_CTX *) {
+    static const std::string long_text   = "planted: a text of 600 bytes " + std::string(571, 'x');
+    static const std::string longer_text = "planted: a text of 1500 bytes " + std::string(1470, 'y');
+    g_raised.clear();
+    for (int i = 0; i < g_raise_count; ++i) {
+        ERR_new();
+        ERR_set_debug(planted_name("file", i).c_str(), 100 + i, planted_name("function", i).c_str());
+        if (i == 3)
+            ERR_set_error(ERR_LIB_USER, 10 + i, "%s", long_text.c_str());
+        else if (i == 5) { // past OpenSSL's own bound for a formatted text (ERR_MAX_DATA_SIZE, 1024): appended, as a store's path is
+            ERR_set_error(ERR_LIB_USER, 10 + i, nullptr);
+            ERR_add_error_data(1, longer_text.c_str());
+        } else
+            ERR_set_error(ERR_LIB_USER, 10 + i, "planted: entry %d", i);
+        g_raised.push_back(last_raised());
+    }
+    return 0;
+}
+} // namespace tls_close_notify_test
+
+TEST_F(TlsCloseNotify, TheQueueATlsFailureReadIsLeftAsItWasWhateverItsLength) {
+    for (const int count : {15, 20}) {
+        SCOPED_TRACE(std::to_string(count) + " entries raised by the callback");
+        RawContext               context{RawContext::role::server};
+        RawPeer                  peer{context, RawContext::role::server};
+        qb::io::tcp::ssl::socket client;
+        const int                ret = client.n_connect(qb::io::endpoint{"127.0.0.1", port}, "localhost");
+        ASSERT_TRUE(ret == 0 || qb::io::socket_no_error(qb::io::socket::get_last_errno()));
+        g_raise_count = count;
+        ASSERT_TRUE(client.set_verify_callback(&verify_raising_many, SSL_VERIFY_PEER));
+        ASSERT_EQ(listener.accept(peer.tcp), qb::io::SocketStatus::Done);
+        ASSERT_NO_FATAL_FAILURE(peer.attach());
+        ASSERT_EQ(client.set_nonblocking(true), 0);
+        int        step     = 0;
+        const auto deadline = steady::now() + 5s;
+        while ((step = client.handshake_status()) == 0 && steady::now() < deadline) {
+            static_cast<void>(peer.handshake_step());
+            std::this_thread::sleep_for(1ms);
+        }
+        ASSERT_EQ(step, -1);
+        ASSERT_EQ(g_raised.size(), static_cast<std::size_t>(count)) << "the callback did not run";
+        EXPECT_EQ(openssl_reason(client.tls_failure()), SSL_R_CERTIFICATE_VERIFY_FAILED) << client.tls_failure_message();
+        std::vector<planted_entry> back;
+        for (;;) {
+            const char *file = nullptr, *func = nullptr, *data = nullptr;
+            int         line = 0, flags = 0;
+            const auto  code = ERR_get_error_all(&file, &line, &func, &data, &flags);
+            if (code == 0)
+                break;
+            back.push_back({code, file ? file : "", func ? func : "", data ? data : "", line, flags});
+        }
+        const auto lead = static_cast<std::size_t>(
+            std::find_if(back.begin(), back.end(), [](planted_entry const &e) { return ERR_GET_LIB(e.code) != ERR_LIB_USER; }) - back.begin());
+        std::cout << "[  QUEUE   ] " << count << " raised: " << back.size() << " read back, " << lead << " of them planted\n";
+        ASSERT_GT(lead, 0u) << "no planted entry is left";
+        ASSERT_LT(lead, back.size()) << "the SSL library's reason is gone from the queue";
+        EXPECT_EQ(ERR_GET_REASON(back[lead].code), SSL_R_CERTIFICATE_VERIFY_FAILED);
+        for (std::size_t i = 0; i < lead; ++i) {
+            auto const &want = g_raised[g_raised.size() - lead + i];
+            auto const &got  = back[i];
+            SCOPED_TRACE("planted entry " + std::to_string(g_raised.size() - lead + i));
+            EXPECT_EQ(got.code, want.code);
+            EXPECT_EQ(got.file, want.file);
+            EXPECT_EQ(got.line, want.line);
+            EXPECT_EQ(got.func, want.func);
+            EXPECT_EQ(got.data.size(), want.data.size());
+            EXPECT_EQ(got.data, want.data);
+            EXPECT_EQ(got.flags & ERR_TXT_STRING, want.flags & ERR_TXT_STRING);
+        }
+    }
+}
+
 // A refused certificate whose alert cannot be written -- the client's sending half shut before the step that refuses
 // it, the peer gone for that write: EPIPE --, a store's or a system error queued first or nothing: the SSL library's
 // reason, "certificate verify failed", is told -- never the broken pipe, never nothing recorded (Huly QB-1284: a system
@@ -4094,7 +4189,7 @@ TEST_F(TlsCloseNotify, ARefusedCertificateWhoseAlertCannotBeWrittenIsToldTheVeri
 
 // A record-layer fault after the handshake -- a record the peer writes outside TLS -- is told the SSL library's reason
 // for it, never the "record layer failure" OpenSSL 3.2 and later raise after every one of them (Huly QB-1284; measured
-// on 3.5.10 and 4.1.1, and on 3.0.2, 3.5.7 and 3.6.3 by the other machine): a record no key of the session wrote,
+// on OpenSSL 3.0.2, 3.5.7, 3.5.10, 3.6.3 and 4.1.1): a record no key of the session wrote,
 // "decryption failed or bad record mac"; one longer than TLS allows, "encrypted length too long" -- over TLS 1.2 on
 // OpenSSL 3.0 and 3.1, "packet length too long", the reason those versions raise --; one of another protocol version,
 // "wrong version number". A provider's entry queued before the reason on some lines (4.1.1, 3.5 over TLS 1.2) is never
