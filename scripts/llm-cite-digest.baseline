@@ -165,21 +165,21 @@ llm/qb.llm.api.md	src/qb/io/async/quic/io_handler.h:806-854	48ae4d33b023	templat
 llm/qb.llm.api.md	src/qb/io/async/quic/server.h:149-158	522b21c0394e	void
 llm/qb.llm.api.md	src/qb/io/async/tcp/client.h:153-167	85d04f79627d	[[nodiscard]] inline std::string
 llm/qb.llm.api.md	src/qb/io/async/tcp/connector.h:537-568	97ec305f77d3	run() try {
-llm/qb.llm.api.md	src/qb/io/quic.cpp:1102-1126	81c56fbcc73e	native_backend *
-llm/qb.llm.api.md	src/qb/io/quic.cpp:1128-1134	8ef02aad85e2	// Keep admission, Retry and TLS setup off the established-connection...
-llm/qb.llm.api.md	src/qb/io/quic.cpp:1329-1330	2fb715b5c05b	params.initial_max_streams_bidi            = _config.max_streams_bidi;
-llm/qb.llm.api.md	src/qb/io/quic.cpp:1578-1586	f4b8ced2987a	if (written == 0) {
-llm/qb.llm.api.md	src/qb/io/quic.cpp:1596-1602	218294b6cd09	if (written == NGTCP2_ERR_STREAM_DATA_BLOCKED) {
-llm/qb.llm.api.md	src/qb/io/quic.cpp:2025-2030	a8b7cba13412	static int
-llm/qb.llm.api.md	src/qb/io/quic.cpp:2032-2059	99362d517b67	static int
+llm/qb.llm.api.md	src/qb/io/quic.cpp:1101-1125	81c56fbcc73e	native_backend *
+llm/qb.llm.api.md	src/qb/io/quic.cpp:1127-1133	8ef02aad85e2	// Keep admission, Retry and TLS setup off the established-connection...
+llm/qb.llm.api.md	src/qb/io/quic.cpp:1328-1329	2fb715b5c05b	params.initial_max_streams_bidi            = _config.max_streams_bidi;
+llm/qb.llm.api.md	src/qb/io/quic.cpp:1577-1585	f4b8ced2987a	if (written == 0) {
+llm/qb.llm.api.md	src/qb/io/quic.cpp:1595-1601	218294b6cd09	if (written == NGTCP2_ERR_STREAM_DATA_BLOCKED) {
+llm/qb.llm.api.md	src/qb/io/quic.cpp:2024-2029	a8b7cba13412	static int
+llm/qb.llm.api.md	src/qb/io/quic.cpp:2031-2058	99362d517b67	static int
 llm/qb.llm.api.md	src/qb/io/quic.cpp:2060-2081	ba101415d704	// A reset or a stop sets the application error code, 0 included; onl...
-llm/qb.llm.api.md	src/qb/io/quic.cpp:2286-2294	99c16e7ef430	std::optional<qb::duration>
-llm/qb.llm.api.md	src/qb/io/quic.cpp:522-537	87eafb98e954	bool
-llm/qb.llm.api.md	src/qb/io/quic.cpp:540-575	a98e25e4519a	drain_packets() override {
-llm/qb.llm.api.md	src/qb/io/quic.cpp:724-745	5e4e78e523b5	extend_stream_credit(std::uint64_t connection_id, std::uint64_t strea...
-llm/qb.llm.api.md	src/qb/io/quic.cpp:888-925	8aae72fcb2bf	aggregate.active_streams     = 0;
-llm/qb.llm.api.md	src/qb/io/quic.cpp:928-933	15193e53649c	bool
-llm/qb.llm.api.md	src/qb/io/quic.cpp:1023-1046	89159f8537f9	// A stateless refusal spends no connection/TLS session state. One re...
+llm/qb.llm.api.md	src/qb/io/quic.cpp:2285-2293	99c16e7ef430	std::optional<qb::duration>
+llm/qb.llm.api.md	src/qb/io/quic.cpp:523-538	87eafb98e954	bool
+llm/qb.llm.api.md	src/qb/io/quic.cpp:541-576	a98e25e4519a	drain_packets() override {
+llm/qb.llm.api.md	src/qb/io/quic.cpp:725-746	5e4e78e523b5	extend_stream_credit(std::uint64_t connection_id, std::uint64_t strea...
+llm/qb.llm.api.md	src/qb/io/quic.cpp:887-924	8aae72fcb2bf	aggregate.active_streams     = 0;
+llm/qb.llm.api.md	src/qb/io/quic.cpp:927-932	15193e53649c	bool
+llm/qb.llm.api.md	src/qb/io/quic.cpp:1022-1045	89159f8537f9	// A stateless refusal spends no connection/TLS session state. One re...
 llm/qb.llm.api.md	src/qb/io/quic/backend.h:68-87	ec2d3314ea37	virtual void on_udp_datagram(packet_view datagram)                 = 0;
 llm/qb.llm.api.md	src/qb/io/quic/backend.h:91-95	19f80fbc9984	/// The named connection's smoothed RTT estimate, or no value when un...
 llm/qb.llm.api.md	src/qb/io/quic/types.h:92-108	a8fbf3a1d458	struct stats {
@@ -374,15 +374,15 @@ llm/qb.llm.md	src/qb/io/async/quic/endpoint.h:1121-1129	a1c4380f4ec5	/// Per-pee
 llm/qb.llm.md	src/qb/io/async/quic/endpoint.h:1320-1337	19e729ef06d2	extend_stream_credit(std::uint64_t connection_id, std::uint64_t strea...
 llm/qb.llm.md	src/qb/io/async/tcp/client.h:153-167	85d04f79627d	[[nodiscard]] inline std::string
 llm/qb.llm.md	src/qb/io/async/tcp/client.h:64-65	483f8a4ae971	using _Transport::max_read_buffer_size;     /**< Import the read-buff...
-llm/qb.llm.md	src/qb/io/quic.cpp:1329-1330	2fb715b5c05b	params.initial_max_streams_bidi            = _config.max_streams_bidi;
-llm/qb.llm.md	src/qb/io/quic.cpp:1578-1586	f4b8ced2987a	if (written == 0) {
-llm/qb.llm.md	src/qb/io/quic.cpp:1596-1602	218294b6cd09	if (written == NGTCP2_ERR_STREAM_DATA_BLOCKED) {
-llm/qb.llm.md	src/qb/io/quic.cpp:2025-2030	a8b7cba13412	static int
-llm/qb.llm.md	src/qb/io/quic.cpp:2032-2059	99362d517b67	static int
-llm/qb.llm.md	src/qb/io/quic.cpp:2286-2294	99c16e7ef430	std::optional<qb::duration>
-llm/qb.llm.md	src/qb/io/quic.cpp:522-537	87eafb98e954	bool
-llm/qb.llm.md	src/qb/io/quic.cpp:724-745	5e4e78e523b5	extend_stream_credit(std::uint64_t connection_id, std::uint64_t strea...
-llm/qb.llm.md	src/qb/io/quic.cpp:913-933	b578f4722994	std::optional<qb::duration>
+llm/qb.llm.md	src/qb/io/quic.cpp:1328-1329	2fb715b5c05b	params.initial_max_streams_bidi            = _config.max_streams_bidi;
+llm/qb.llm.md	src/qb/io/quic.cpp:1577-1585	f4b8ced2987a	if (written == 0) {
+llm/qb.llm.md	src/qb/io/quic.cpp:1595-1601	218294b6cd09	if (written == NGTCP2_ERR_STREAM_DATA_BLOCKED) {
+llm/qb.llm.md	src/qb/io/quic.cpp:2024-2029	a8b7cba13412	static int
+llm/qb.llm.md	src/qb/io/quic.cpp:2031-2058	99362d517b67	static int
+llm/qb.llm.md	src/qb/io/quic.cpp:2285-2293	99c16e7ef430	std::optional<qb::duration>
+llm/qb.llm.md	src/qb/io/quic.cpp:523-538	87eafb98e954	bool
+llm/qb.llm.md	src/qb/io/quic.cpp:725-746	5e4e78e523b5	extend_stream_credit(std::uint64_t connection_id, std::uint64_t strea...
+llm/qb.llm.md	src/qb/io/quic.cpp:912-932	b578f4722994	std::optional<qb::duration>
 llm/qb.llm.md	src/qb/io/quic/backend.h:91-95	19f80fbc9984	/// The named connection's smoothed RTT estimate, or no value when un...
 llm/qb.llm.md	src/qb/io/stream.h:160-165	4d5ad66b89d0	if (_in_buffer.size() >= _max_read_buffer_size) {
 llm/qb.llm.md	src/qb/io/system/sys__socket.h:1220-1231	d3c84ce551f8	/**

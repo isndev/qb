@@ -1199,6 +1199,42 @@ TEST(QuicHandshakeNativeBackend, OurOwnStopIsToldOnceAndNothingFollowsTheWholeCl
     }
 }
 
+/**
+ * @test A reset of a stream the backend does not hold marks nothing: the peer's stream of that id, opened after, is told
+ *       as any other, its close included
+ * @brief Huly QB-1284: a stream a call of ours reset is told nothing more until ngtcp2 closes it -- which it does only
+ *        for a stream it holds. The backend asks ngtcp2 whether it holds the id by writing the stream's user data
+ *        again: qb-io gives none, so writing null changes nothing and answers NOT_FOUND for any other id, in every
+ *        ngtcp2 version. The server resets the client's next unidirectional id before the client opens it; the client
+ *        then opens it, sends one byte and FIN: the server is told its data and its whole close, `finished`.
+ */
+TEST(QuicHandshakeNativeBackend, AResetOfAStreamTheBackendDoesNotHoldMarksNothing) {
+    namespace t = quic_handshake_stop_test;
+    ASSERT_TRUE(require_ssl_files());
+    t::pair p;
+    ASSERT_TRUE(p.connect()) << "the two backends did not handshake";
+    const auto first = p.client->open_stream(0, qb::io::quic::stream_direction::unidirectional);
+    p.client->send_stream_data(0, first, t::bytes("a"), true); // the client's first uni stream: the next id is first + 4
+    for (int round = 0; round < 4; ++round) {
+        qb::io::test::deliver_quic_packets(*p.client, *p.server);
+        qb::io::test::deliver_quic_packets(*p.server, *p.client);
+    }
+    static_cast<void>(p.server->drain_events());
+    const auto next = first + 4;
+    p.server->reset_stream(p.connection, next, 0x9); // no stream of that id yet: ngtcp2 holds none
+    static_cast<void>(p.server->drain_events());
+    ASSERT_EQ(p.client->open_stream(0, qb::io::quic::stream_direction::unidirectional), next);
+    p.client->send_stream_data(0, next, t::bytes("b"), true);
+    std::vector<std::string> told;
+    for (int round = 0; round < 8; ++round) {
+        qb::io::test::deliver_quic_packets(*p.client, *p.server);
+        qb::io::test::deliver_quic_packets(*p.server, *p.client);
+        t::collect(*p.server, next, told);
+    }
+    std::cout << "[  STOP    ] the server, told of the stream it reset before it existed: " << t::spelled(told) << '\n';
+    EXPECT_EQ(told, (std::vector<std::string>{"data:1", "close:1:whole"})) << "the peer's stream of a reset id was told otherwise";
+}
+
 namespace quic_admission_test {
 class Refusal : public ::testing::TestWithParam<int> {};
 } // namespace quic_admission_test

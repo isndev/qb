@@ -207,9 +207,8 @@ inline std::uint64_t
 conn_get_max_data_left(const ngtcp2_conn *conn) noexcept {
     return ngtcp2_conn_get_max_data_left2(conn);
 }
-const auto conn_get_tls_alert        = &ngtcp2_conn_get_tls_alert2; // not constexpr: a DLL import has no constant address
-const auto conn_get_ccerr            = &ngtcp2_conn_get_ccerr2;
-const auto conn_get_stream_user_data = &ngtcp2_conn_get_stream_user_data2;
+const auto conn_get_tls_alert = &ngtcp2_conn_get_tls_alert2; // not constexpr: a DLL import has no constant address
+const auto conn_get_ccerr     = &ngtcp2_conn_get_ccerr2;
 #else
 inline std::size_t
 conn_get_scid(ngtcp2_conn *conn, ngtcp2_cid *dest) noexcept {
@@ -223,9 +222,8 @@ inline std::uint64_t
 conn_get_max_data_left(ngtcp2_conn *conn) noexcept {
     return ngtcp2_conn_get_max_data_left(conn);
 }
-const auto conn_get_tls_alert        = &ngtcp2_conn_get_tls_alert; // not constexpr: a DLL import has no constant address
-const auto conn_get_ccerr            = &ngtcp2_conn_get_ccerr;
-const auto conn_get_stream_user_data = &ngtcp2_conn_get_stream_user_data;
+const auto conn_get_tls_alert = &ngtcp2_conn_get_tls_alert; // not constexpr: a DLL import has no constant address
+const auto conn_get_ccerr     = &ngtcp2_conn_get_ccerr;
 #endif
 using enum disconnect_reason;                                        // the close paths below name the reasons unqualified
 disconnect_reason received_close_reason(ngtcp2_conn *conn) noexcept; // the end of the file (Huly QB-1275, QB-1284)
@@ -278,7 +276,8 @@ class native_backend final : public backend {
     qb::unordered_map<std::uint64_t, std::uint64_t> _inflight_datagrams;
     qb::unordered_map<std::uint64_t, std::uint64_t> _next_stream_offsets;
     qb::unordered_map<std::uint64_t, bool>          _stream_fin_seen;
-    qb::unordered_set<std::uint64_t>                _reset_here; ///< the streams a call of ours reset, until ngtcp2 closes them (QB-1284)
+    qb::unordered_set<std::uint64_t>                _reset_here;  ///< the streams a call of ours reset, until ngtcp2 closes them (QB-1284)
+    qb::unordered_set<std::uint64_t>                _peer_opened; ///< the peer's streams ngtcp2 called stream_open for, until it closes them
     qb::unordered_map<std::uint64_t, std::unique_ptr<native_backend>> _server_connections;
     qb::unordered_map<std::string, std::uint64_t>                     _server_cid_index;
     std::vector<ngtcp2_cid>                                           _scid_scratch;    // reused by reconcile_server_cids (no per-packet alloc)
@@ -400,6 +399,7 @@ public:
         _close_event_queued    = false;
         _close_queued_ahead    = false;
         _reset_here.clear();
+        _peer_opened.clear();
         _lost_close.pending = false;
         _transport_pending  = false;
         _started            = true;
@@ -423,6 +423,7 @@ public:
         _close_event_queued = false;
         _lost_close.pending = false;
         _reset_here.clear();
+        _peer_opened.clear();
         _transport_pending        = false;
         _started                  = true;
         _stats.active_connections = 1;
@@ -764,12 +765,10 @@ public:
         if (names_another_connection(connection_id) || close_told_last())
             return; // an id naming no connection of this one acts on nothing; nothing is told after its close (Huly QB-1284)
         // Its whole close is told below: nothing more of it until ngtcp2 closes it, which erases it -- a stream ngtcp2
-        // holds only (setting its own user data again answers NOT_FOUND for any other id): an id it does not know is
-        // never closed by it, and would stay (Huly QB-1284).
-        if (_conn
-            && ngtcp2_conn_set_stream_user_data(_conn, static_cast<int64_t>(stream_id),
-                                                conn_get_stream_user_data(_conn, static_cast<int64_t>(stream_id)))
-                   == 0)
+        // holds only: an id it does not know is never closed by it, and would stay. qb-io gives no stream user data
+        // (its own set `_peer_opened` marks the streams ngtcp2 opened for the peer), so writing null again changes
+        // nothing and answers NOT_FOUND for any other id -- in every ngtcp2 version (Huly QB-1284).
+        if (_conn && ngtcp2_conn_set_stream_user_data(_conn, static_cast<int64_t>(stream_id), nullptr) == 0)
             _reset_here.insert(stream_id);
         if (_conn)
             (void) ngtcp2_conn_shutdown_stream(_conn, 0, static_cast<int64_t>(stream_id), application_error_code);
@@ -2078,28 +2077,28 @@ private:
     }
 
     static int
-    stream_open_cb(ngtcp2_conn *conn, int64_t stream_id, void *user_data) {
+    stream_open_cb(ngtcp2_conn *, int64_t stream_id, void *user_data) {
         auto *self = static_cast<native_backend *>(user_data);
         // Mark only streams for which ngtcp2 called stream_open. It replenishes
         // implicitly opened streams itself when they close, so extending those
-        // again would grant the peer two slots for one closure.
-        if (ngtcp2_conn_set_stream_user_data(conn, stream_id, self) != 0)
-            return NGTCP2_ERR_CALLBACK_FAILURE;
+        // again would grant the peer two slots for one closure. The mark is
+        // qb-io's own: no stream carries user data (reset_stream() reads that).
+        self->_peer_opened.insert(static_cast<std::uint64_t>(stream_id));
         ++self->_stats.active_streams;
         self->_events.push_back({backend_event::kind::stream_started, self->_connection_id, static_cast<std::uint64_t>(stream_id), 0, {}, {}});
         return 0;
     }
 
     static int
-    stream_close_cb(ngtcp2_conn *conn, uint32_t flags, int64_t stream_id, uint64_t app_error_code, void *user_data, void *stream_user_data) {
+    stream_close_cb(ngtcp2_conn *conn, uint32_t flags, int64_t stream_id, uint64_t app_error_code, void *user_data, void *) {
         auto *self = static_cast<native_backend *>(user_data);
         if (self->_stats.active_streams > 0)
             --self->_stats.active_streams;
         const auto id = static_cast<std::uint64_t>(stream_id);
-        // ngtcp2 does not replenish a peer's quota after stream_open. The tag
+        // ngtcp2 does not replenish a peer's quota after stream_open. The mark
         // excludes implicitly opened streams, whose quota ngtcp2 renews itself,
         // and locally initiated streams, which consume the opposite quota.
-        if (stream_user_data == self && (((id & 0x1u) != 0) != self->_server)) {
+        if (self->_peer_opened.erase(id) != 0 && (((id & 0x1u) != 0) != self->_server)) {
             if ((id & 0x2u) == 0)
                 ngtcp2_conn_extend_max_streams_bidi(conn, 1);
             else
