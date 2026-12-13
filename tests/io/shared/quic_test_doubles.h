@@ -104,76 +104,77 @@ namespace qb::io::test {
 // ---------------------------------------------------------------------------
 class FakeQuicBackend final : public qb::io::quic::backend {
 public:
-    qb::io::quic::settings                last_settings{};
-    qb::io::quic::stats                   stats{};
-    std::vector<std::string>              last_alpn;
-    qb::io::endpoint                      last_local;
-    qb::io::endpoint                      last_remote;
-    qb::io::quic::tls_config              last_tls;
-    int                                   configure_calls             = 0;
-    int                                   start_server_calls          = 0;
-    int                                   start_client_calls          = 0;
-    int                                   open_bidi_calls             = 0;
-    int                                   open_uni_calls              = 0;
-    int                                   close_calls                 = 0;
-    int                                   close_connection_calls      = 0;
-    std::uint64_t                         closed_connection_id        = 0;
-    std::uint64_t                         last_open_connection_id     = 0;
-    int                                   send_stream_data_calls      = 0;
-    std::uint64_t                         sent_connection_id          = 0;
-    std::uint64_t                         sent_stream_id              = 0;
-    std::size_t                           sent_stream_bytes           = 0;
-    bool                                  sent_stream_fin             = false;
-    int                                   fin_calls                   = 0; ///< sends that finished a stream
-    int                                   extend_stream_credit_calls  = 0;
-    std::uint64_t                         extended_connection_id      = 0;
-    std::uint64_t                         extended_stream_id          = 0;
-    std::uint64_t                         extended_bytes              = 0;
-    int                                   send_datagram_calls         = 0;
-    std::uint64_t                         sent_datagram_connection_id = 0;
-    std::size_t                           sent_datagram_bytes         = 0;
-    int                                   reset_stream_calls          = 0;
-    int                                   stop_stream_calls           = 0;
-    std::uint64_t                         reset_connection_id         = 0;
-    std::uint64_t                         stop_connection_id          = 0;
-    std::uint64_t                         reset_stream_id             = 0;
-    std::uint64_t                         reset_stream_code           = 0;
-    std::uint64_t                         stop_stream_id              = 0;
-    std::uint64_t                         stop_stream_code            = 0;
-    std::uint64_t                         close_code                  = 0;
-    std::string                           close_reason;
-    bool                                  close_on_send_stream_data    = false;
-    bool                                  close_on_next_packet_drain   = false;
-    bool                                  throw_on_next_packet_drain   = false;
-    int                                   packet_drain_throws          = 0;     ///< the next N packet drains throw
-    bool                                  throw_on_next_event_drain    = false; ///< drain_events() throws, once
-    bool                                  throw_on_close               = false; ///< close() throws, once
-    bool                                  throw_after_close            = false; ///< close() queues what it queues, then throws, once
-    bool                                  throw_after_close_connection = false; ///< close_connection() queues what it queues, then throws, once
-    bool                                  ack_on_send_stream_data      = false; ///< a send queues its stream's ack
-    bool                                  close_stream_on_send         = false; ///< a send queues its stream's close
-    bool                                  throw_on_fin_send            = false; ///< the next send that finishes a stream throws
-    bool                                  reset_reports_close          = true;  ///< false: a reset reports no close (a backend's choice)
-    bool                                  close_like_native            = false; ///< close() queues a CONNECTION_CLOSE and its close event
-    bool                                  throw_on_data_send           = false; ///< the next send that carries bytes throws
-    bool                                  throw_on_next_reset          = false; ///< the next reset throws, once counted
-    bool                                  throw_on_next_credit         = false; ///< the next credit throws, once counted
-    std::function<void()>                 stop_step;                            ///< run once inside the next stop
-    std::string                           call_log;                             ///< 'r' a reset, 's' a stop, 'c' a credit, in the order made
-    int                                   drain_packets_calls      = 0;
-    bool                                  server_role              = false; ///< start_server() was called last
-    int                                   timeout_calls            = 0;
-    std::chrono::steady_clock::time_point next_timeout_at          = std::chrono::steady_clock::time_point::max(); ///< next_timeout()
-    bool                                  next_timeout_throws      = false; ///< next_timeout() throws while set: its deadline unreadable
-    bool                                  probe_on_timeout         = false; ///< each on_timeout() queues a packet, as a PTO does
-    bool                                  throw_on_timeout         = false; ///< the next on_timeout() throws, once counted
-    int                                   timeout_throws           = 0;     ///< the next N on_timeout() throw, each counted
-    bool                                  close_then_throw_on_call = false; ///< the next connection call queues its close, then throws
-    std::function<void()>                 datagram_step;                    ///< run once inside the next on_udp_datagram() (may throw)
-    int                                   udp_datagrams           = 0;      ///< datagrams the endpoint read and handed over
-    std::size_t                           last_udp_datagram_bytes = 0;      ///< the size of the last one
-    bool                                  throw_on_start          = false;  ///< the next start_client()/start_server() throws, once
-    bool                                  fail_next_start_flush   = false;  ///< the next start_client() queues a datagram the system refuses
+    qb::io::quic::settings   last_settings{};
+    qb::io::quic::stats      stats{};
+    std::vector<std::string> last_alpn;
+    qb::io::endpoint         last_local;
+    qb::io::endpoint         last_remote;
+    qb::io::quic::tls_config last_tls;
+    int                      configure_calls             = 0;
+    int                      start_server_calls          = 0;
+    int                      start_client_calls          = 0;
+    int                      open_bidi_calls             = 0;
+    int                      open_uni_calls              = 0;
+    int                      close_calls                 = 0;
+    int                      close_connection_calls      = 0;
+    std::uint64_t            closed_connection_id        = 0;
+    std::uint64_t            last_open_connection_id     = 0;
+    int                      send_stream_data_calls      = 0;
+    std::uint64_t            sent_connection_id          = 0;
+    std::uint64_t            sent_stream_id              = 0;
+    std::size_t              sent_stream_bytes           = 0;
+    bool                     sent_stream_fin             = false;
+    int                      fin_calls                   = 0; ///< sends that finished a stream
+    int                      extend_stream_credit_calls  = 0;
+    std::uint64_t            extended_connection_id      = 0;
+    std::uint64_t            extended_stream_id          = 0;
+    std::uint64_t            extended_bytes              = 0;
+    int                      send_datagram_calls         = 0;
+    std::uint64_t            sent_datagram_connection_id = 0;
+    std::size_t              sent_datagram_bytes         = 0;
+    int                      reset_stream_calls          = 0;
+    int                      stop_stream_calls           = 0;
+    std::uint64_t            reset_connection_id         = 0;
+    std::uint64_t            stop_connection_id          = 0;
+    std::uint64_t            reset_stream_id             = 0;
+    std::uint64_t            reset_stream_code           = 0;
+    std::uint64_t            stop_stream_id              = 0;
+    std::uint64_t            stop_stream_code            = 0;
+    std::uint64_t            close_code                  = 0;
+    std::string              close_reason;
+    bool                     close_on_send_stream_data    = false;
+    bool                     close_on_next_packet_drain   = false;
+    bool                     throw_on_next_packet_drain   = false;
+    int                      packet_drain_throws          = 0;     ///< the next N packet drains throw
+    bool                     throw_on_next_event_drain    = false; ///< drain_events() throws, once
+    bool                     throw_on_close               = false; ///< close() throws, once
+    bool                     throw_after_close            = false; ///< close() queues what it queues, then throws, once
+    bool                     throw_after_close_connection = false; ///< close_connection() queues what it queues, then throws, once
+    bool                     ack_on_send_stream_data      = false; ///< a send queues its stream's ack
+    bool                     close_stream_on_send         = false; ///< a send queues its stream's close
+    bool                     throw_on_fin_send            = false; ///< the next send that finishes a stream throws
+    bool                     reset_reports_close          = true;  ///< false: a reset reports no close (a backend's choice)
+    bool                     close_like_native            = false; ///< close() queues a CONNECTION_CLOSE and its close event
+    bool                     throw_on_data_send           = false; ///< the next send that carries bytes throws
+    bool                     throw_on_next_reset          = false; ///< the next reset throws, once counted
+    bool                     throw_on_next_credit         = false; ///< the next credit throws, once counted
+    std::function<void()>    stop_step;                            ///< run once inside the next stop
+    std::string              call_log;                             ///< 'r' a reset, 's' a stop, 'c' a credit, in the order made
+    int                      drain_packets_calls = 0;
+    bool                     server_role         = false; ///< start_server() was called last
+    int                      timeout_calls       = 0;
+    std::vector<std::chrono::steady_clock::time_point> timeout_call_times; ///< the instant of each on_timeout() call
+    std::chrono::steady_clock::time_point              next_timeout_at = std::chrono::steady_clock::time_point::max(); ///< next_timeout()
+    bool                                     next_timeout_throws       = false; ///< next_timeout() throws while set: its deadline unreadable
+    bool                                     probe_on_timeout          = false; ///< each on_timeout() queues a packet, as a PTO does
+    bool                                     throw_on_timeout          = false; ///< the next on_timeout() throws, once counted
+    int                                      timeout_throws            = 0;     ///< the next N on_timeout() throw, each counted
+    bool                                     close_then_throw_on_call  = false; ///< the next connection call queues its close, then throws
+    std::function<void()>                    datagram_step;                     ///< run once inside the next on_udp_datagram() (may throw)
+    int                                      udp_datagrams           = 0;       ///< datagrams the endpoint read and handed over
+    std::size_t                              last_udp_datagram_bytes = 0;       ///< the size of the last one
+    bool                                     throw_on_start          = false;   ///< the next start_client()/start_server() throws, once
+    bool                                     fail_next_start_flush   = false; ///< the next start_client() queues a datagram the system refuses
     std::vector<qb::io::quic::backend_event> queued_events;
     std::vector<qb::io::quic::packet>        queued_packets;
 
@@ -226,6 +227,7 @@ public:
     void
     on_timeout(std::chrono::steady_clock::time_point) override {
         ++timeout_calls;
+        timeout_call_times.push_back(std::chrono::steady_clock::now());
         if (std::exchange(throw_on_timeout, false))
             throw std::runtime_error("timeout boom"); // the backend's own failure: an allocation building its probe
         if (timeout_throws > 0) {

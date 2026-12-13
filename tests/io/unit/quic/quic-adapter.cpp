@@ -9065,14 +9065,82 @@ TEST(QuicAdapterConnector, AToldClientsFailedReadTellsItsCloseNoMore) {
 }
 #endif
 
+namespace quic_adapter_timer_test {
+
+// The endpoint's failing-timer streak, read from the test's side: its count (`_timer_failures`) and the instant its
+// backoff set (`_timer_retry_at`) are private members, reached by the rule registered_event_access.h uses -- access
+// checking does not apply to the names of an explicit instantiation ([temp.spec.general]). No shipped file names this.
+template <typename Tag>
+struct private_member {
+    static inline typename Tag::type pointer = nullptr;
+};
+template <typename Tag, typename Tag::type Member>
+struct private_member_door {
+    static inline bool const opened = (private_member<Tag>::pointer = Member, true);
+};
+struct timer_failures {
+    using type = std::uint32_t qb::io::async::quic::endpoint::*;
+};
+struct timer_retry_at {
+    using type = std::chrono::steady_clock::time_point qb::io::async::quic::endpoint::*;
+};
+template struct private_member_door<timer_failures, &qb::io::async::quic::endpoint::_timer_failures>;
+template struct private_member_door<timer_retry_at, &qb::io::async::quic::endpoint::_timer_retry_at>;
+
+[[nodiscard]] std::uint32_t
+failures(qb::io::async::quic::endpoint &ep) {
+    return ep.*private_member<timer_failures>::pointer;
+}
+[[nodiscard]] std::chrono::steady_clock::time_point
+retry_at(qb::io::async::quic::endpoint &ep) {
+    return ep.*private_member<timer_retry_at>::pointer;
+}
+
+/// The clock before and after the loop turn in which the backend's next timer pass ran -- the instant the endpoint read
+/// lies between them --, or nothing when no pass came in `guard` (a hang, never a verdict on timing).
+struct turn {
+    std::chrono::steady_clock::time_point before, after;
+};
+[[nodiscard]] std::optional<turn>
+until_a_pass(FakeQuicBackend const &raw, std::chrono::seconds guard = std::chrono::seconds(5)) {
+    const int  calls = raw.timeout_calls;
+    const auto until = std::chrono::steady_clock::now() + guard;
+    while (std::chrono::steady_clock::now() < until) {
+        const auto before = std::chrono::steady_clock::now();
+        qb::io::async::run(EVRUN_ONCE | EVRUN_NOWAIT);
+        const auto after = std::chrono::steady_clock::now();
+        if (raw.timeout_calls != calls)
+            return turn{before, after};
+    }
+    return std::nullopt;
+}
+
+/// That the pass of `at` armed its retry `wait` after the instant it read: within [before + wait, after + wait].
+::testing::AssertionResult
+armed_after(qb::io::async::quic::endpoint &ep, turn const &at, std::chrono::milliseconds wait) {
+    const auto armed = retry_at(ep);
+    if (armed >= at.before + wait && armed <= at.after + wait)
+        return ::testing::AssertionSuccess();
+    return ::testing::AssertionFailure() << "the retry was armed " << std::chrono::duration<double, std::milli>(armed - at.after).count()
+                                         << " to " << std::chrono::duration<double, std::milli>(armed - at.before).count()
+                                         << " ms after the pass, not " << wait.count() << " ms";
+}
+
+} // namespace quic_adapter_timer_test
+
 /**
  * @test A timer pass that fails is tried again no sooner than a backoff
- * @brief Huly QB-1283, review 21 (F7): a timer pass whose failure lasts -- an allocation building a close's event --
- *        left the backend's deadline in the past, and the timer was re-armed at it: a loop pass, a held exception and a
- *        log line each. A pass that failed is tried again no sooner than a backoff (1 ms, doubled), and one that passes
- *        ends it.
+ * @brief Huly QB-1283: a timer pass whose failure lasts -- an allocation building a close's event -- left the backend's
+ *        deadline in the past, and the timer was re-armed at it: a loop pass, a held exception and a log line each. A
+ *        pass that failed is tried again no sooner than a backoff (1 ms, doubled), and one that passes ends it. Read
+ *        from what the endpoint ARMED, not from how many passes a window of wall time held: after each failing pass,
+ *        the streak's count and its retry instant -- the backoff after the instant the pass read, which lies between the
+ *        clock before and after the loop turn that ran it --, and each next pass at or after that instant; a pass that
+ *        passes leaves the streak at 0 and no pass after it; a failure after it is a first again (1 ms). Load can
+ *        lengthen a turn; it cannot change what was armed.
  */
 TEST(QuicAdapterConnector, ATimerPassThatFailsIsTriedAgainNoSoonerThanABackoff) {
+    namespace t = quic_adapter_timer_test;
     quic_adapter_test::reset_quic_witnesses();
     FakeQuicBackend                                      *raw = nullptr;
     quic_adapter_generation_test::RestartingQuicConnector client{make_fake(raw)};
@@ -9081,29 +9149,33 @@ TEST(QuicAdapterConnector, ATimerPassThatFailsIsTriedAgainNoSoonerThanABackoff) 
     raw->timeout_throws  = 1000;
     raw->next_timeout_at = std::chrono::steady_clock::now() - std::chrono::seconds(1); // due, and left due by every failure
     ep.poll();                                                                         // arms the timer at that deadline
-    const int before = raw->timeout_calls;
-    quic_adapter_leftovers_test::run_for(std::chrono::milliseconds(100));
-    // at 0, then 1, 2, 4, 8, 16, 32 ms after each: a spin is thousands
-    const int failing = raw->timeout_calls - before;
-    EXPECT_LE(failing, 12) << "a timer pass that failed was tried again at every loop pass";
-    EXPECT_GE(failing, 3) << "a timer pass that failed was not tried again";
+    std::chrono::steady_clock::time_point armed{};
+    for (std::uint32_t k = 1; k <= 6; ++k) {
+        SCOPED_TRACE("failing pass " + std::to_string(k));
+        const auto at = t::until_a_pass(*raw);
+        ASSERT_TRUE(at.has_value()) << "a timer pass that failed was not tried again";
+        if (k > 1) {
+            EXPECT_GE(raw->timeout_call_times.back(), armed) << "a timer pass that failed was tried again sooner than its backoff";
+        }
+        EXPECT_EQ(t::failures(ep), k) << "the streak did not count the pass";
+        EXPECT_TRUE(t::armed_after(ep, *at, std::chrono::milliseconds(1 << (k - 1))));
+        armed = t::retry_at(ep);
+    }
     raw->timeout_throws  = 0; // the failure passes
     raw->next_timeout_at = std::chrono::steady_clock::time_point::max();
-    const int  passing   = raw->timeout_calls;
-    const auto deadline  = std::chrono::steady_clock::now() + std::chrono::seconds(3);
-    while (raw->timeout_calls == passing && std::chrono::steady_clock::now() < deadline)
-        qb::io::async::run(EVRUN_ONCE | EVRUN_NOWAIT);
-    EXPECT_EQ(raw->timeout_calls, passing + 1) << "once the failure passed, no pass came";
-    quic_adapter_leftovers_test::run_for(std::chrono::milliseconds(50));
-    EXPECT_EQ(raw->timeout_calls, passing + 1) << "a pass that passed was tried again";
-    // A failure after a pass that passed is a first again: tried at 1, 2, 4 ms -- the streak gone on, at 64 ms and
-    // more.
+    ASSERT_TRUE(t::until_a_pass(*raw).has_value()) << "once the failure passed, no pass came";
+    EXPECT_EQ(t::failures(ep), 0u) << "a pass that passed left the streak on";
+    const int passed = raw->timeout_calls;
+    quic_adapter_leftovers_test::run_for(std::chrono::milliseconds(50)); // a window that load can only shorten in passes
+    EXPECT_EQ(raw->timeout_calls, passed) << "a pass that passed was tried again";
+    // A failure after a pass that passed is a first again: its retry 1 ms after it -- the streak gone on, at 64 ms.
     raw->timeout_throws  = 1000;
     raw->next_timeout_at = std::chrono::steady_clock::now() - std::chrono::seconds(1);
     ep.poll();
-    const int again = raw->timeout_calls;
-    quic_adapter_leftovers_test::run_for(std::chrono::milliseconds(30));
-    EXPECT_GE(raw->timeout_calls - again, 3) << "a failure after a pass that passed waited the streak's backoff";
+    const auto again = t::until_a_pass(*raw);
+    ASSERT_TRUE(again.has_value()) << "the new failure's pass never came";
+    EXPECT_EQ(t::failures(ep), 1u) << "a failure after a pass that passed continued the streak";
+    EXPECT_TRUE(t::armed_after(ep, *again, std::chrono::milliseconds(1))) << "a failure after a pass that passed waited the streak's backoff";
 }
 
 /**
