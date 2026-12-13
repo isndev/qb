@@ -53,6 +53,19 @@
 #include <gtest/gtest.h>
 #include <openssl/crypto.h>
 
+// LeakSanitizer, where it runs (with AddressSanitizer, or alone under clang): the child does not leak-check what the
+// module allocates (load_read_close_and_exit() says why).
+#if defined(__SANITIZE_ADDRESS__)
+#define QB_MODULE_UNLOAD_LSAN 1
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer) || __has_feature(leak_sanitizer)
+#define QB_MODULE_UNLOAD_LSAN 1
+#endif
+#endif
+#ifdef QB_MODULE_UNLOAD_LSAN
+#include <sanitizer/lsan_interface.h>
+#endif
+
 namespace tls_module_unload_test {
 
 /// The child's stderr, kept by the matcher below for the parent to read after EXPECT_EXIT.
@@ -99,6 +112,15 @@ public:
 /// In the child: load the module, read a message through it, close it, say whether its image is still mapped, exit.
 [[noreturn]] void
 load_read_close_and_exit() {
+#ifdef QB_MODULE_UNLOAD_LSAN
+    // Under LeakSanitizer, this child does not leak-check what it allocates from the module's load to its close: the
+    // qb-io the module carries makes its log at its static initialization (nanolog's guaranteed logger) and never
+    // frees it, by design; the pointer that holds it goes with the module's image, and the leak check at exit would
+    // report the log as an orphan. Unloading an image that carries qb is not supported (readme/7_reference/building.md):
+    // the verdict stays on what the case asserts, how the child ends. What this thread allocates in between is ignored,
+    // and what it reaches with it; the parent and the rest of the child are checked as before.
+    __lsan_disable();
+#endif
     void *module = ::dlopen(QB_TEST_MODULE, RTLD_NOW | RTLD_LOCAL);
     if (module == nullptr) {
         std::fprintf(stderr, "[child] dlopen: %s\n", ::dlerror());
@@ -111,6 +133,9 @@ load_read_close_and_exit() {
     }
     read();
     std::fprintf(stderr, "[child] dlclose() = %d\n", ::dlclose(module));
+#ifdef QB_MODULE_UNLOAD_LSAN
+    __lsan_enable();
+#endif
     void *again = ::dlopen(QB_TEST_MODULE, RTLD_NOW | RTLD_NOLOAD);
     std::fprintf(stderr, "[child] after dlclose() the module is %s\n", again ? "still mapped" : "unmapped");
     if (again)
