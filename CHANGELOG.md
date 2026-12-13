@@ -659,7 +659,10 @@ policy.
   XH-A, F1: `SSL_RECEIVED_SHUTDOWN` does not tell a fatal alert from a `close_notify`; review X-SEAMS-K, m3). Each is
   now told with the error of the call that failed -- never a teardown call's, never nothing --: `error_code` in a
   category of its own and OpenSSL's reason in `message`, on Boost.Asio's precedent, its names kept
-  (`boost::asio::ssl::error`). OpenSSL's first queued error -- the cause -- in `qb::io::ssl::openssl_category()`,
+  (`boost::asio::ssl::error`). The error OpenSSL's SSL library raised for the call -- the cause, whatever another
+  library queued before it (OpenSSL 3.0.2 with no default certificate store queues its store's lookup errors before
+  the verification's own; the first queued error where the SSL library raised none) -- in
+  `qb::io::ssl::openssl_category()`,
   "qb.ssl": "certificate verify failed: self-signed certificate", "tls alert bad record mac", "bad decrypt" (OpenSSL
   4.1.0; an alert's text differs by version -- 3.5.9 says "ssl/tls alert bad record mac", 3.0.13 "sslv3 alert bad record
   mac" --: a protocol compares the code, never the text). In "qb.ssl.stream", `qb::io::ssl::error`: a stream cut,

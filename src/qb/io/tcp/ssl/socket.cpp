@@ -541,6 +541,15 @@ ended_by_openssl(SSL *ssl) noexcept {
     return state && std::string_view(state) == "SSLERR";
 }
 
+// The error OpenSSL's SSL library raised for the call that failed, 0 when it raised none (Huly QB-1284). The SSL
+// library raises a call's reason last (SSLfatal()), after whatever another library queued on the way: OpenSSL 3.0.2
+// with no default certificate store queues its OSSL_STORE lookups' errors before the verification's own.
+unsigned long
+ssl_error_raised_last() noexcept {
+    const unsigned long last = ERR_peek_last_error();
+    return last != 0 && ERR_GET_LIB(last) == ERR_LIB_SSL ? last : 0;
+}
+
 bool
 apply_sni_hostname(SSL *ssl_handle, const std::string &hostname) noexcept {
     return hostname.empty() || SSL_set_tlsext_host_name(ssl_handle, hostname.c_str()) == 1;
@@ -1710,13 +1719,13 @@ socket::insecure() noexcept {
 }
 
 // What ended the stream, when TLS did (review X-SEAMS-J; Boost.Asio's mapping). For `SSL_ERROR_SSL` and
-// `SSL_ERROR_SYSCALL`: OpenSSL's first error of the call -- its queue is emptied before each call, and the first is the
-// cause --, a truncation for its "unexpected eof while reading" (OpenSSL 3 reports a stream cut without the peer's
-// close_notify so, unless an application set SSL_OP_IGNORE_UNEXPECTED_EOF, which makes it the clean end it asked for),
-// or, nothing queued, a system error OpenSSL saw with none set. For the peer's proper end inside the handshake
-// (`SSL_ERROR_ZERO_RETURN`), `handshake_not_completed`; for any other answer, `unexpected_result` (review X-SEAMS-K).
-// Three integers, no string: the message is built when asked (`tls_failure_message()`). Its caller leaves the thread's
-// error at the marker once nothing else can change it.
+// `SSL_ERROR_SYSCALL`: the error the SSL library raised for the call, else its first -- the queue is emptied before
+// each call (Huly QB-1284) --, a truncation for its "unexpected eof while reading" (OpenSSL 3 reports a stream cut
+// without the peer's close_notify so, unless an application set SSL_OP_IGNORE_UNEXPECTED_EOF, which makes it the clean
+// end it asked for), or, nothing queued, a system error OpenSSL saw with none set. For the peer's proper end inside the
+// handshake (`SSL_ERROR_ZERO_RETURN`), `handshake_not_completed`; for any other answer, `unexpected_result` (review
+// X-SEAMS-K). Three integers, no string: the message is built when asked (`tls_failure_message()`). Its caller leaves
+// the thread's error at the marker once nothing else can change it.
 QB_NOINLINE QB_COLD void
 socket::record_failure_(int const answer) noexcept {
     if (_failure_kind != failure_none)
@@ -1738,7 +1747,8 @@ socket::record_failure_(int const answer) noexcept {
         _failure_detail = static_cast<std::int16_t>(answer); // a small enumerator of OpenSSL's
         return;
     }
-    const unsigned long first = ERR_peek_error();
+    const unsigned long raised = ssl_error_raised_last(); // the SSL library's, whatever another library queued first
+    const unsigned long first  = raised != 0 ? raised : ERR_peek_error();
     if (first == 0 || (ERR_SYSTEM_ERROR(first) && ERR_GET_REASON(first) == 0)) {
         _failure_value = static_cast<int>(qb::io::ssl::error::unspecified_system_error); // OpenSSL 4 queues a 0 for one (measured)
     } else if (ERR_SYSTEM_ERROR(first)) {

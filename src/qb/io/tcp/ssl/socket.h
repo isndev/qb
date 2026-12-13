@@ -495,10 +495,10 @@ class QB_API socket : public tcp::socket {
 
     /**
      * @brief Records what the call that met `SSL_get_error()`'s `answer` ended the stream with (`tls_failure()`): for
-     *        `SSL_ERROR_SSL` and `SSL_ERROR_SYSCALL`, OpenSSL's first error of the call -- its queue is emptied before
-     *        each --, a truncation for its "unexpected eof while reading", or, nothing queued, a system error it saw
-     *        with none set; for the peer's proper end inside the handshake, `handshake_not_completed`; for any other
-     *        answer, `unexpected_result`. Cold: failure paths alone.
+     *        `SSL_ERROR_SSL` and `SSL_ERROR_SYSCALL`, the error OpenSSL's SSL library raised for the call, else the
+     *        queue's first (emptied before each call), a truncation for "unexpected eof while reading", or, nothing
+     *        queued, a system error it saw with none set; for the peer's proper end inside the handshake,
+     *        `handshake_not_completed`; for any other answer, `unexpected_result`. Cold: failure paths alone.
      * @private
      */
     void record_failure_(int answer) noexcept;

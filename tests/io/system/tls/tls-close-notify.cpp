@@ -73,6 +73,7 @@
 
 #include <openssl/err.h>
 #include <openssl/ssl.h>
+#include <openssl/storeerr.h>
 
 #include <qb/io/async.h>
 #include <qb/io/async/coroutine.h>
@@ -3817,17 +3818,48 @@ end_the_stream(RawPeer &peer, PeerEnd how) {
     return note;
 }
 
+/// What another library leaves in the thread's OpenSSL queue during the client's verification, before the SSL
+/// library's own reason: nothing; a certificate store's lookup error (OpenSSL 3.0.2 with no default store queues
+/// OSSL_STORE errors so); a system error, the call's errno set with it, as a store's failed open leaves them.
+enum class queued_noise { none, store, system };
+thread_local queued_noise g_noise = queued_noise::none;
+
+/// The client's verification, unchanged (`ok` is OpenSSL's), with `g_noise` queued on the way.
+int
+verify_with_noise(int ok, X509_STORE_CTX *) {
+    if (g_noise == queued_noise::store)
+        ERR_raise_data(ERR_LIB_OSSL_STORE, OSSL_STORE_R_UNREGISTERED_SCHEME, "planted: no default store");
+    if (g_noise == queued_noise::system) {
+        ERR_raise_data(ERR_LIB_SYS, ENOENT, "planted: no default store");
+        qb::io::socket::set_last_errno(ENOENT);
+    }
+    return ok;
+}
+
 /// A handshake that FAILS -- the client verifies, the raw server's certificate is self-signed --: what the client is
 /// told. `planted` is what an earlier call of the thread left before each pass (-1: nothing); `queued`, the handshake
-/// driven from the write half too.
+/// driven from the write half too; `noise`, what another library queues during the verification.
 void
-handshake_that_fails_is_told_what_failed_it(std::uint16_t port, qb::io::tcp::listener &listener, int planted, bool queued) {
-    SCOPED_TRACE(std::string("planted ") + std::to_string(planted) + (queued ? ", output queued" : ", nothing queued"));
+handshake_that_fails_is_told_what_failed_it(std::uint16_t port, qb::io::tcp::listener &listener, int planted, bool queued,
+                                            queued_noise noise = queued_noise::none) {
+    SCOPED_TRACE(std::string("planted ") + std::to_string(planted) + (queued ? ", output queued" : ", nothing queued")
+                 + (noise == queued_noise::store    ? ", a store's error queued first"
+                    : noise == queued_noise::system ? ", a system error queued first"
+                                                    : ""));
     RawContext context{RawContext::role::server};
     RawPeer    peer{context, RawContext::role::server};
     TlsClient  client; // verifies: the secure default
     const int  ret = client.transport().n_connect(qb::io::endpoint{"127.0.0.1", port}, "localhost");
     ASSERT_TRUE(ret == 0 || qb::io::socket_no_error(qb::io::socket::get_last_errno()));
+    g_noise = noise;
+    struct quiet {
+        ~quiet() {
+            g_noise = queued_noise::none;
+        }
+    } const restore;
+    if (noise != queued_noise::none) {
+        ASSERT_TRUE(client.transport().set_verify_callback(&verify_with_noise, SSL_VERIFY_PEER)) << "the noise cannot be planted";
+    }
     ASSERT_EQ(listener.accept(peer.tcp), qb::io::SocketStatus::Done);
     ASSERT_NO_FATAL_FAILURE(peer.attach());
     ASSERT_GE(client.transport().handshake_status(), 0) << "the first step of the client's handshake failed";
@@ -3862,6 +3894,17 @@ TEST_F(TlsCloseNotify, AHandshakeThatFailsIsToldWhatFailedItNeverACleanEnd) {
     for (const bool queued : {false, true})
         for (const int planted : {-1, 0, EXDEV, EAGAIN})
             ASSERT_NO_FATAL_FAILURE(handshake_that_fails_is_told_what_failed_it(port, listener, planted, queued));
+}
+
+// A failed TLS call is told the error OpenSSL's SSL library raised for it, whatever another library queued during
+// that call (Huly QB-1284): OpenSSL 3.0.2 with no default certificate store queues its OSSL_STORE lookups' errors before
+// the verification's own, and the client was told the store's error; a system error queued first made
+// `SSL_get_error()` answer SSL_ERROR_SYSCALL, and the client was told that system error. A verify callback plants each,
+// OpenSSL's verdict unchanged: the client is told the verification's failure and its reason, as with nothing queued.
+TEST_F(TlsCloseNotify, AHandshakeThatFailsIsToldTheSslLibrarysErrorWhateverAnotherLibraryQueuedFirst) {
+    for (const auto noise : {queued_noise::store, queued_noise::system})
+        for (const bool queued : {false, true})
+            ASSERT_NO_FATAL_FAILURE(handshake_that_fails_is_told_what_failed_it(port, listener, -1, queued, noise));
 }
 
 // How a stream the raw server ends is told to qb's client, each end at the READ that meets it -- where the answer is
