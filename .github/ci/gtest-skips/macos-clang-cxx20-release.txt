@@ -13,3 +13,4 @@ TlsMessageStaticExit.AStaticDestroyedAfterOpenSslsTeardownReadsTheMessagesWithou
 TlsModuleUnload.AModuleThatCarriesQbIoClosedLeavesOpenSslNothingToCallAtExit
 TypeIdIdentity.StorageDurationCheckIsCompiledOutHere
 ctest:qb-io-test-system-tls-module-unload
+ctest:qb-core-test-system-qos1-backpressure

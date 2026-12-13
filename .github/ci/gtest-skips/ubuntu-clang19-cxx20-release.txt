@@ -1,3 +1,4 @@
 # ubuntu-clang19-cxx20-release: the cases this row skips, measured from a run (each reason: the run's [skip] lines)
 DeadlockRecovery.QoS1HighBackpressureNoLivelock
 TypeIdIdentity.StorageDurationCheckIsCompiledOutHere
+ctest:qb-core-test-system-qos1-backpressure

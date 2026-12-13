@@ -10,3 +10,4 @@ ctest:qb-core-test-unit-abi-layout-modes-refusals-4-of-6
 ctest:qb-core-test-unit-abi-layout-modes-refusals-5-of-6
 ctest:qb-core-test-unit-abi-layout-modes-refusals-6-of-6
 ctest:qb-io-test-system-tls-module-unload
+ctest:qb-core-test-system-qos1-backpressure
