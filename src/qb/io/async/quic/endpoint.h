@@ -1276,9 +1276,9 @@ public:
     /// listed -- takes it, inert (the readers 0 / 0, a reset or a stop tells no `stream_closed`); any other id -- a close
     /// told or being told, never told `connected` --: unknown connection. What is sent on an inert stream is never
     /// written: dropped at once on a connection this side is closing; queued on one its peer closed (draining), up to the
-    /// pending bounds (`settings::max_pending_stream_bytes`, `max_pending_stream_frames`), and freed with the connection
-    /// -- a server's, at the drain after its close -- or, a client's, with its backend: at the next start or the
-    /// endpoint's destruction (Huly QB-1284).
+    /// pending bounds (`settings::max_pending_stream_bytes`, `max_pending_stream_frames`) -- a server's until the drain
+    /// that lists its close, dropped from there and freed with the connection at the next drain; a client's until its
+    /// backend goes: the next start or the endpoint's destruction (Huly QB-1284).
     stream
     open_bidirectional_stream() {
         return open_bidirectional_stream(0);

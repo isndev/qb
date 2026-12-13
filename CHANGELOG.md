@@ -39,14 +39,15 @@ policy.
   try the open again, as `QuicEndpointLoop.RemoteUnidirectionalStreamQuotaRenewsAfterClose` does.
   `endpoint::bidirectional_streams_left(connection_id = 0)` and `unidirectional_streams_left(connection_id = 0)` read
   ngtcp2's count, `[[nodiscard]]` and `noexcept`, a `std::optional<std::uint64_t>`: 0 for a connection that is not up
-  (before a start, after its transport failed, closing, draining, an id naming none) and before the peer's transport
+  (before a start, after its transport failed, closing, draining, ended with no CONNECTION_CLOSE -- an idle timeout
+  --, an id naming none) and before the peer's transport
   parameters arrive; no value when the backend does not tell its credit -- 0 would read as "none left", and a caller
   that waits for a raise at 0 waited for ever over such a backend; and 0 answers two questions -- spent, or not up (at
   `connected` too, when the peer's close came in the read that ended the handshake) --, which the value cannot tell
   apart, where 1 and more always come from a live connection; `event::stream_limit_raised { connection_id; direction;
   limit; }` tells each raise with the new cumulative limit through every facade -- `on(event::stream_limit_raised)` --
-  queued with the other events, never from inside ngtcp2's `extend_max_local_streams_bidi` / `_uni` callbacks. One
-  rule, measured with ngtcp2 1.26.0: ngtcp2 calls them for the limit the peer's transport parameters set, at the
+  queued with the other events, never from inside ngtcp2's `extend_max_local_streams_bidi` / `_uni` callbacks. ngtcp2
+  (1.26.0) calls them for the limit the peer's transport parameters set, at the
   handshake, and that is told, once, right after `connected`, on both sides; then once per MAX_STREAMS that raises the
   limit (ngtcp2 calls only for a strict raise); nothing is told while no stream ends. `open_bidirectional_stream()`
   past the limit is unchanged -- `std::runtime_error` "ngtcp2 stream open failed with -206", nothing opened, the
@@ -561,9 +562,9 @@ policy.
   peer sent, CRYPTO_ERROR plus the alert (0x178 for `no_application_protocol`); any other transport close
   `transport_error` with its QUIC transport error code -- NO_ERROR, 0, included --; and `reason_phrase` the reason the
   peer sent when it is text, else "QUIC connection close received": text is UTF-8 (RFC 9000 section 19.19) with no
-  control character -- C0, DEL, C1 --, at most the 1024 bytes ngtcp2 keeps of a longer reason, a character that bound
-  cuts left out; a reason that is not text is not told (a log line or a JSON encoder takes the phrase as it is). Read
-  with ngtcp2 1.26.0. A number alone cannot say whose it is: `transport_error` is told for a peer's transport close,
+  control character -- C0, DEL, C1 --, at most the 1024 bytes ngtcp2 (1.26.0) keeps of a longer reason, a character
+  that bound cuts left out; a reason that is not text is not told (a log line or a JSON encoder takes the phrase as it
+  is). A number alone cannot say whose it is: `transport_error` is told for a peer's transport close,
   for this side's own -- the code it wrote, under Changed -- and for this side's failed socket -- a system error, the
   loop's kill: ENOMEM, 12 --, so `{transport_error, 12}` was a peer's APPLICATION_ERROR and the kill alike. The close
   carries `code_space`, a `qb::io::quic::close_code_space` appended to `event::connection_closed` and `backend_event`
@@ -1390,18 +1391,33 @@ policy.
   no kill) and `qb-io-test-system-quic-endpoint-loop` (`QuicEndpointKill`: a native server with two live clients, then a
   third after it listens again; a native client).
 
-- **A QUIC endpoint destroyed from inside one of its own handlers stops the process with a line that says so, where it
-  was a use-after-free (Huly QB-1284).** In 3.3.0 as since, the endpoint's frames -- the drain's batch loop and its
-  guard, a call's scope, a failed transport's close, the closes a start kept, the hooks after a drain, the facades'
-  registry -- read the endpoint once a handler returned: an `on(connection_closed)` that destroyed its endpoint was a
-  heap use-after-free, a crash or nothing seen by luck. The destructor now refuses while any of them is on the stack:
-  one line on stderr -- written first, then logged at the critical level where logging is built --, then
-  `std::terminate()`, in every build. The paths that ran the program's code under no frame now count one: the hook
-  `set_backend()` tells, a session the registry lets go (`clearSessions()`, `unregisterSession()`), a session's own
-  `dispose()`. Destroy the endpoint after the handler returns: hand it to `qb::io::async::defer()`, or hold it by a
-  `std::shared_ptr` one holder keeps across the dispatch, as qbm-http's HTTP/3 client does. Witnessed in
-  `qb-io-test-unit-quic-adapter`: a destruction under each kind of frame, red before -- a use-after-free under ASan, a
-  crash or a silent pass in Release --, and the two idioms, clean.
+- **A QUIC endpoint destroyed from inside one of its own handlers stops the process with a line that says so when
+  control returns to the handler's frame, where it was a use-after-free; `exit()` from a handler exits (Huly
+  QB-1284).** In 3.3.0, the endpoint's frames -- the drain's batch loop and its guard, a call's scope, a
+  failed transport's close, the closes a start kept, the hooks after a drain, the facades' registry -- read the
+  endpoint once a handler returned: an `on(connection_closed)` that destroyed its endpoint was a heap use-after-free,
+  a crash or nothing seen by luck. Each frame is now a node, on the stack, of the endpoint's chain of live frames: the
+  destructor marks them, and a frame reads its own mark first when control returns to it -- set, one line on stderr
+  (written first, then logged at the critical level where logging is built), then `std::terminate()`, in every build,
+  before anything of the endpoint is read. The facades' frames end where the program's code returns -- a handler, a
+  hook, a session's handler, constructor or destructor, the registry letting a session go one at a time --, and the
+  paths that ran the program's code under no frame now take one: the hook `set_backend()` tells, the registry's
+  `clearSessions()` and `unregisterSession()`, a session's own `dispose()`, what a facade of one's own hands
+  `feed_stream_data()` and `drain_stream_output()`, and the session's code those two run for it -- a hand-over's
+  `on(eos)`, an admission's creation hook. A backend's own methods are outside: no code of the program runs under them
+  with qb's backend. A frame that never returns stops nothing: `exit()` from a handler destroys a static endpoint, a
+  heap one a static owns or a thread_local one under frames that never resume, and the process exits with its status,
+  its `atexit` handlers run, as in 3.3.0. A class derived from the endpoint that runs the program's code and then
+  reads its own state takes an `endpoint::handler_frame` around that call, or documents that a destruction from that
+  code is undefined behaviour, as it was in 3.3.0. Destroy the endpoint after the handler returns: hand it to
+  `qb::io::async::defer()`, or hold it by a `std::shared_ptr` one holder keeps across the dispatch, as qbm-http's
+  HTTP/3 client does. A TCP server compiles to the same instructions as before. Witnessed in
+  `qb-io-test-unit-quic-adapter` -- a destruction under each kind of frame, red before (a use-after-free under ASan, a
+  crash or a silent pass in Release), a derived class with its frame, the registry's two helpers called from a
+  server's own code (`AServerDestroyedUnderAHelperItsOwnCodeCallsIsRefused`), and the two idioms, clean -- and in
+  `qb-io-test-system-quic-endpoint-static-exit` (`QuicEndpointExitFromItsHandlerDeathTest`: a static, a heap endpoint
+  a static owns, a thread_local one and a forked child, over the double and native, exit 0 with the status asked, as
+  in 3.3.0).
 
 - **A connect whose descriptor the event loop could not watch -- epoll's watch limit or ENOMEM, kqueue's registration
   error, select or poll out of memory -- is a failed attempt, never a connection, and a TLS handshake it meets ends at
