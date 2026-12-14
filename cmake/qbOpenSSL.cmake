@@ -566,9 +566,10 @@ function(_qb_quic_not_found out)
         endif()
     endforeach()
     list(JOIN _nf_missing ", " _nf_missing)
+    _qb_ngtcp2_below_floor("${Ngtcp2_VERSION}" _nf_older)
     if(NOT NGTCP2_INCLUDE_DIR OR "${Ngtcp2_VERSION}" STREQUAL "")
         set(_nf_text "libngtcp2 not found")
-    elseif(Ngtcp2_VERSION VERSION_LESS _QB_NGTCP2_FLOOR)
+    elseif(_nf_older)
         string(CONCAT _nf_text "libngtcp2 ${Ngtcp2_VERSION} (${NGTCP2_INCLUDE_DIR}) is older than ${_QB_NGTCP2_FLOOR}, the "
                                "oldest qb's QUIC compiles with -- install libngtcp2 ${_QB_NGTCP2_FLOOR} or later with its "
                                "OpenSSL helper")
@@ -603,6 +604,7 @@ endfunction()
 macro(_qb_decide_quic)
     set(_qb_quic_conflict "")
     set(_qb_quic_inputs "")
+    _qb_ngtcp2_below_floor("${Ngtcp2_VERSION}" _qb_quic_below_floor)
     if(Ngtcp2_FOUND AND DEFINED Ngtcp2_OPENSSL_MAJOR)
         set(_qb_quic_compared TRUE)
         _ngtcp2_linked_openssl("${OPENSSL_SSL_LIBRARY}" _qb_ssl_major _qb_ssl_path _qb_ssl_crypto_major
@@ -713,7 +715,7 @@ macro(_qb_decide_quic)
         qb_feature_degraded("${_qb_quic_majors}")
         set(QB_HAS_QUIC FALSE)
         set(_QB_HAD_QUIC FALSE CACHE INTERNAL "")
-    elseif(Ngtcp2_FOUND AND NOT "${Ngtcp2_VERSION}" STREQUAL "" AND Ngtcp2_VERSION VERSION_LESS _QB_NGTCP2_FLOOR)
+    elseif(Ngtcp2_FOUND AND NOT "${Ngtcp2_VERSION}" STREQUAL "" AND _qb_quic_below_floor)
         # Found but too old for quic.cpp: refused here, in words, not by a struct member missing deep in a build (Huly
         # QB-1284). The floor is the newest `version-added` of every ngtcp2 name quic.cpp compiles outside its
         # version-tested arms -- ngtcp2_conn_info's pkt_lost, 1.16.0 --; the install-consume row on Ubuntu 26.04's
@@ -937,4 +939,21 @@ function(_qb_openssl_minimum_remedy out_var)
                "-DOPENSSL_ROOT_DIR=<it> <build directory>\nor configure without TLS (-DQB_WITH_SSL=OFF)")
     endif()
     set(${out_var} "${_remedy}" PARENT_SCOPE)
+endfunction()
+# _qb_ngtcp2_below_floor(<version> <out>): whether libngtcp2 <version> is older than _QB_NGTCP2_FLOOR, for the floor's
+# two places above (Huly QB-1284). A development snapshot -- "X.Y.Z-DEV": ngtcp2's main branch carries the release it
+# leads to -- is older than that release: VERSION_LESS alone drops the suffix and takes 1.16.0-DEV for 1.16.0, which an
+# early snapshot of it is not (it may lack ngtcp2_conn_info's pkt_lost, the floor's reason). Conservative: a late
+# snapshot that has it is refused too, since no snapshot says how late it is; no CI image ships one. Any other suffix
+# (a distribution's revision, "1.16.0-1") is the release.
+function(_qb_ngtcp2_below_floor version out)
+    set(_below FALSE)
+    if(version VERSION_LESS _QB_NGTCP2_FLOOR)
+        set(_below TRUE)
+    elseif("${version}" MATCHES "^([0-9]+\\.[0-9]+\\.[0-9]+)-DEV")
+        if(CMAKE_MATCH_1 VERSION_EQUAL _QB_NGTCP2_FLOOR)
+            set(_below TRUE)
+        endif()
+    endif()
+    set(${out} ${_below} PARENT_SCOPE)
 endfunction()

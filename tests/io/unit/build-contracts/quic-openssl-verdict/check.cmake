@@ -6,9 +6,10 @@
 #   and never fail, and an absent libngtcp2 fails only a required QUIC; a parent's FindNgtcp2 module that won the search
 #   is not compared. Planted readings, on every platform.
 # - a libngtcp2 found without a part qb needs is not found, its message naming the entries missing and what to install
-#   for each, or the module that said so with every part set (Huly QB-1284); one older than 1.16.0 is found and
-#   unusable when complete -- an error under QB_REQUIRE_FEATURES=ON, QUIC automatic too -- and read as absent when it
-#   lacks its OpenSSL helper as well, its age named first. Planted headers and libraries, on every platform.
+#   for each, or the module that said so with every part set (Huly QB-1284); one older than 1.16.0, a snapshot of it
+#   (1.16.0-DEV) included, is found and unusable when complete -- an error under QB_REQUIRE_FEATURES=ON, QUIC automatic
+#   too -- and read as absent when it lacks its OpenSSL helper as well, its age named first. Planted headers and
+#   libraries, on every platform.
 # - qb's own headers, libssl and libcrypto not one major -- a half-cleared cache -- stop the configure, QUIC or not, with
 #   the three majors and the remedy, which then works (POSIX: read through a stand-in tool that prints the planted
 #   listing, as the module reads otool or readelf); a static or unread library takes its headers' major; LibreSSL, and
@@ -377,6 +378,35 @@ configure_fixture(older-without-helper "${WORK_DIR}/older-without-helper/on" OK 
 configure_fixture(older-without-helper "${WORK_DIR}/older-without-helper/on-required" FAIL ${_ngtcp2} ${_unread}
                   "-DQB_WITH_QUIC=ON" "-DQB_REQUIRE_FEATURES=ON"
                   MUST "CMake Error" "${_required}" "\\[qb\\] ${_older} - QUIC support disabled")
+# A development snapshot of the floor's release -- "1.16.0-DEV": ngtcp2's main branch carries the release it leads to
+# -- is older than the floor (Huly QB-1284): VERSION_LESS took it for 1.16.0. Complete, it is refused as a complete
+# 1.15.0 is; without its OpenSSL helper, its age is named first. A snapshot of a later release, and a distribution's
+# revision of the floor ("1.16.0-1"), are found.
+foreach(_snapshot "floor-snapshot;1.16.0-DEV" "later-snapshot;1.17.0-DEV" "floor-revision;1.16.0-1")
+    list(GET _snapshot 0 _name)
+    list(GET _snapshot 1 _version)
+    plant_ngtcp2(${_name} _ngtcp2)
+    file(WRITE "${WORK_DIR}/${_name}/root/lib/helper" "")
+    file(WRITE "${WORK_DIR}/${_name}/root/include/ngtcp2/version.h" "#define NGTCP2_VERSION \"${_version}\"\n")
+    escape("${_version}" _version_regex)
+    if(_name STREQUAL "floor-snapshot")
+        set(_checks MUST "CMake Warning" "libngtcp2 ${_version_regex} \\([^)]*\\) is older than 1\\.16\\.0, the oldest qb's QUIC compiles with - QUIC support disabled"
+                    NOT "Found libngtcp2 QUIC transport stack" HAS "QB_HAS_QUIC=FALSE")
+    else()
+        set(_checks MUST "Found libngtcp2 QUIC transport stack: ${_version_regex} \\(" NOT "CMake Warning"
+                    HAS "QB_HAS_QUIC=TRUE")
+    endif()
+    configure_fixture(${_name} "${WORK_DIR}/${_name}/build" OK ${_ngtcp2} ${_unread}
+                      "-DNGTCP2_CRYPTO_OSSL_LIBRARY=${WORK_DIR}/${_name}/root/lib/helper" "-DPLANTED_NGTCP2=3||3|"
+                      "-DQB_WITH_QUIC=AUTO" "-DQB_REQUIRE_FEATURES=OFF" ${_checks})
+endforeach()
+plant_ngtcp2_without(floor-snapshot-without-helper 1.16.0-DEV _ngtcp2 helper ossl_h)
+string(CONCAT _older_snapshot "libngtcp2 1\\.16\\.0-DEV \\([^)]*\\) is older than 1\\.16\\.0, the oldest qb's QUIC compiles "
+                              "with -- install libngtcp2 1\\.16\\.0 or later with its OpenSSL helper \\(not found beside "
+                              "it: NGTCP2_CRYPTO_OSSL_LIBRARY, NGTCP2_CRYPTO_OSSL_INCLUDE_DIR\\)")
+configure_fixture(floor-snapshot-without-helper "${WORK_DIR}/floor-snapshot-without-helper/build" OK ${_ngtcp2}
+                  ${_unread} ${_auto} MUST "-- \\[qb\\] ${_older_snapshot} - QUIC transport auto-disabled"
+                  NOT "CMake Warning" HAS "QB_HAS_QUIC=FALSE")
 # No libngtcp2: a required QUIC is a downgrade, an AUTO one is not.
 file(MAKE_DIRECTORY "${WORK_DIR}/absent-required/root" "${WORK_DIR}/absent-auto/root")
 configure_fixture(absent-required "${WORK_DIR}/absent-required/build" FAIL ${_unread}
