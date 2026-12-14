@@ -60,7 +60,10 @@ what they do lands outside the lines a reason is written about, in one mode only
     later use's value).
 The refusal says what to do: let the statement that differs return nothing, or make the two values equal; define a
 function in both modes (one defined under the conditional is a declaration a build mode selects); drop a conditional
-around an `assert`, which is redundant (the library's `assert` is a limit below); write the directive in both modes.
+around an `assert`, which is redundant (the library's `assert` is a limit below); define above the conditional, in both
+modes, the lambda a debug-only check that is no `assert` calls; write the directive in both modes. One shape has no way
+through, and its refusal says so: a pragma only one mode can hold (MSVC's `#pragma comment(lib, ...)` naming a debug
+library) -- the build selects the library, not a header.
 
 A FILE IS REFUSED WHOLE, not read and not answerable, where this reading and a compiler's can part -- each a rule of
 one line, fixed by rewriting the text it names:
@@ -74,8 +77,9 @@ one line, fixed by rewriting the text it names:
     `/*` (a compiler that does not evaluate it -- a group it skips, a `#define` -- reads tokens and a comment);
   * a header-name of these, `<...>` or `"..."`, holds a backslash (Clang reads the character behind it into the
     name; GCC, and MSVC in C++20, end the name at the next quote or `>`);
-  * a `#pragma`, `#error` or `#warning` line holds `/*`, wherever on the line (Clang reads such a line as written, GCC a
-    comment);
+  * a `#pragma`, `#error` or `#warning` line holds `/*`, wherever on the line (which text a compiler reads as written
+    there is not modelled -- RUN: behind `#pragma mark` Clang 19 reads `/*` as written where GCC 14 opens a comment;
+    behind `#pragma pack` both open one);
   * a directive line holds a raw string's opener, `R"` with or without its encoding prefix, a delimiter and `(`;
   * a literal is followed directly by a raw string's prefix (GCC reads a suffix, Clang a raw string);
   * a physical or a logical line that begins with a conditional's directive is read as the inside of a comment or a
@@ -99,6 +103,8 @@ most annotations of a run are stale at once, the run says first that the root na
 under); one with no reason, or the placeholder for one; one on a line that is no unit's place; `abi-lint:` anywhere
 else -- in a string literal, in a block comment, in a `//` comment a backslash continues, or not at a `//` comment's
 start; the form with no digest, `// abi-lint: allow <reason>`, and `// abi-lint: unfollowed`, which no longer exist.
+A run that fails ends on what answers its findings: the comment to write, where a finding prints one; a rewriting of
+the text, where none is printed -- a header refused whole, a line no reason answers.
 
 THE DIGEST
 ----------
@@ -618,10 +624,12 @@ class Header:
             text = text[1:]
         m = LINE_ENDS.search(text)
         if m:
+            escape = "\\r" if m.group() == "\r" else "\\u%04X" % ord(m.group())
             self.refused = ("line %d ends with %s, neither a line feed nor a carriage return before one: refused "
                             "whole, not read -- compilers and editors do not agree where such a line ends: end every "
-                            "line with a line feed, or a carriage return and a line feed" % (
-                                text.count("\n", 0, m.start()) + 1, "U+%04X" % ord(m.group())))
+                            "line with a line feed, or a carriage return and a line feed; where the character itself "
+                            "is meant, in a literal, write its escape, `%s`" % (
+                                text.count("\n", 0, m.start()) + 1, "U+%04X" % ord(m.group()), escape))
             return
         self.raw = text.replace("\r\n", "\n").split("\n")
         if self.raw and self.raw[-1] == "":
@@ -686,9 +694,11 @@ class Header:
             keyword = KEYWORD.match(DIGRAPH.sub(r"\1#", lg.text))
             keyword = keyword.group(1) if keyword else ""
             if keyword in DIAGNOSTIC_KEYWORDS and "/*" in written:
-                self.refused = ("line %d: a `#%s` line holds `/*`: Clang reads the rest of such a line as it is "
-                                "written, GCC a comment -- refused whole, not read: write the text without `/*`" % (
-                                    lg.first, keyword))
+                self.refused = ("line %d: a `#%s` line holds `/*`: which text a compiler reads as written behind "
+                                "`#pragma`, `#error` or `#warning` is not modelled here -- behind `#pragma mark` Clang "
+                                "reads `/*` as written where GCC opens a comment; behind `#pragma pack` both open one "
+                                "-- refused whole, not read: write the text without `/*`; a comment goes behind `//`, "
+                                "or on a line of its own" % (lg.first, keyword))
                 return
             if RAW_OPENER.search(written):
                 self.refused = ("line %d: a directive line holds a raw string's opener (`R\"...(`): where a compiler "
@@ -950,10 +960,11 @@ def units_of(h: Header, macros: set[str], defs: dict[str, list[str]] | None = No
 
 
 class Finding:
-    __slots__ = ("line", "words", "details")
+    __slots__ = ("line", "words", "details", "rewrite")
 
-    def __init__(self, line: int, words: str, details: list[str]) -> None:
+    def __init__(self, line: int, words: str, details: list[str], rewrite: bool = False) -> None:
         self.line, self.words, self.details = line, words, details
+        self.rewrite = rewrite  # answered by rewriting the text, never by a comment (a line no reason answers)
 
 
 def comment_to_write(unit: Unit) -> str:
@@ -982,8 +993,14 @@ CLOSED_REMEDIES = {
                 "selects: define it in both modes;",
                 "a lambda inside a debug-only `assert(...)`: the conditional around an `assert` is redundant -- "
                 "remove it (the library's `assert` under NDEBUG is a written limit of this script);",
+                "a lambda that returns a value in a debug-only check that is no `assert`: define it above the "
+                "conditional, in both modes, and name it under it (`[[maybe_unused]] const auto ordered = [](int a, "
+                "int b) { return a < b; };`);",
                 "`return` and its `;` on two lines return nothing: they are not refused."],
-    "pragma": ["move it out of the conditional, or write it the same in both modes."],
+    "pragma": ["move it out of the conditional, or write it the same in both modes;",
+               "a pragma only one mode can hold -- MSVC's `#pragma comment(lib, ...)` naming a debug library -- has "
+               "no way through here: select the library where the build links it (CMake's `debug` and `optimized` "
+               "keywords of target_link_libraries), not in a header."],
     "include": ["include the file in both modes, and select inside it."],
     "line": ["remove it, or write it the same in both modes."],
     "counter": ["name `__COUNTER__` outside the conditional, or not at all."],
@@ -1076,7 +1093,7 @@ def check(h: Header, units: list[Unit], macros: set[str], pins: dict[str, tuple[
             line, what = u.closed
             under = ("under %s" % u.selector) if u.selector else "governed on its own"
             findings.append(Finding(u.place, "line %d, %s, %s" % (line, under, CLOSED_WORDS[what]),
-                                    shown(u) + ["  " + r for r in CLOSED_REMEDIES[what]]))
+                                    shown(u) + ["  " + r for r in CLOSED_REMEDIES[what]], rewrite=True))
             continue
         if pin is not None:
             used.add(pin[0])
@@ -1307,16 +1324,19 @@ def main(argv: list[str]) -> int:
     derived = derive(readable, exempt)
     macros = set(BUILD_MODE_MACROS) | derived
     pinned_units = pinned_lines = script_units = annotations = 0
+    comments = rewrites = 0  # the findings a comment answers, and those only a rewriting does
     used: set[int] = set()
     stale: list[int] = []
     listed: list[tuple[str, str, str, int, str]] = []
     for h in context:
         if h.refused:  # never judged; but what it defines is not read, and every derivation may differ: an error
             total += 1
+            rewrites += 1
             out.append("%s: error: %s -- read as a context, so its definitions are not read" % (h.path, h.refused))
     for h in headers:
         if h.refused:
             total += 1
+            rewrites += 1
             out.append("%s: error: %s" % (h.path, h.refused))
             continue
         mine = {}  # the script's pins for this file: the one file read at the pin's path
@@ -1326,6 +1346,8 @@ def main(argv: list[str]) -> int:
         findings, annotated = check(h, units_of(h, macros, defs, holds), macros, mine, used, stale)
         for f in findings:
             total += 1
+            rewrites += f.rewrite
+            comments += not f.rewrite
             out.append("%s:%d: error: %s" % (h.path, f.line, f.words))
             out.extend("    %s" % d for d in f.details)
         for u, reason, in_script in annotated:
@@ -1373,13 +1395,17 @@ def main(argv: list[str]) -> int:
         for line in first + out:
             print(line)
         print()
-        print("A line a build mode alone compiles is refused: no text can tell a function's body from a class's,")
-        print("so whether it changes a layout is a human's decision. Move it out of the conditional, or end the line")
-        print("named with the comment printed under it, its reason written: why nothing these lines do changes a")
-        print("layout, a value or a definition used elsewhere, in either mode. The digest pins the lines, the")
-        print("directives that select them, the header's path and the definitions of every name they hold, through")
-        print("every macro these expand to -- not the lines around them, which the reader of every later change")
-        print("reads again.")
+        if comments:  # a unit to answer, or an annotation that answers none
+            print("A line a build mode alone compiles is refused: no text can tell a function's body from a class's,")
+            print("so whether it changes a layout is a human's decision. Move it out of the conditional, or end the")
+            print("line named with the comment printed under it, its reason written: why nothing these lines do")
+            print("changes a layout, a value or a definition used elsewhere, in either mode. The digest pins the")
+            print("lines, the directives that select them, the header's path and the definitions of every name they")
+            print("hold, through every macro these expand to -- not the lines around them, which the reader of every")
+            print("later change reads again.")
+        if rewrites:  # a header refused whole, a line no reason answers
+            print("A finding that prints no comment to write is answered by none: a header refused whole, a line no")
+            print("reason answers, is rewritten as its finding says.")
         print("check-abi-macro-split: %d finding(s) in %s; %s." % (total, scanned, counted))
         return 1
     for line in out:
