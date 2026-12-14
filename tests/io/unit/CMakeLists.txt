@@ -568,10 +568,11 @@ add_test(NAME qb-io-test-unit-build-contract-verdict
 set_tests_properties(qb-io-test-unit-build-contract-verdict PROPERTIES LABELS "tier:unit;module:qb-io" TIMEOUT 120
                      ENVIRONMENT "CLICOLOR_FORCE=1" SKIP_REGULAR_EXPRESSION "build-contract-verdict: SKIPPED")
 # no-case-ran (Huly QB-1284): the main() of qb's test binaries (cmake/qbTestMain.cmake) tells apart a binary of which no
-# case ran -- its code, the entries' SKIP_RETURN_CODE --, one that ran, failed, ended badly after its cases or was asked
-# to run nothing; and a binary with its own main() keeps it. Two fixtures, built as every test binary is and never
-# entries of their own, run by build-contracts/no-case-ran.cmake.
-foreach(_qb_ncr fixture own-main)
+# case ran -- every case skipped, none registered, every one disabled: its code, the entries' SKIP_RETURN_CODE --, one
+# that ran, failed, ended badly after its cases or was asked for a part that holds no case, a list or a help; and a
+# binary with its own main() keeps it. Four fixtures, built as every test binary is and never entries of their own, run
+# by build-contracts/no-case-ran.cmake.
+foreach(_qb_ncr fixture own-main none-registered all-disabled)
     add_executable(qb-io-test-unit-no-case-ran-${_qb_ncr} build-contracts/no-case-ran/${_qb_ncr}.cpp)
     _qb_apply_target_properties(qb-io-test-unit-no-case-ran-${_qb_ncr})
     _qb_set_runtime_output_dir(qb-io-test-unit-no-case-ran-${_qb_ncr} "${CMAKE_BINARY_DIR}/bin/tests")
@@ -594,7 +595,10 @@ get_test_property(qb-io-test-unit-live-registration SKIP_RETURN_CODE _qb_ncr_liv
 get_test_property(qb-io-test-unit-live-registration SKIP_REGULAR_EXPRESSION _qb_ncr_live_regex)
 add_test(NAME qb-io-test-unit-no-case-ran
          COMMAND "${CMAKE_COMMAND}" "-DFIXTURE=$<TARGET_FILE:qb-io-test-unit-no-case-ran-fixture>"
-                 "-DOWN_MAIN=$<TARGET_FILE:qb-io-test-unit-no-case-ran-own-main>" "-DCODE=${QB_TEST_NO_CASE_RAN_EXIT_CODE}"
+                 "-DOWN_MAIN=$<TARGET_FILE:qb-io-test-unit-no-case-ran-own-main>"
+                 "-DNONE_REGISTERED=$<TARGET_FILE:qb-io-test-unit-no-case-ran-none-registered>"
+                 "-DALL_DISABLED=$<TARGET_FILE:qb-io-test-unit-no-case-ran-all-disabled>"
+                 "-DCODE=${QB_TEST_NO_CASE_RAN_EXIT_CODE}"
                  "-DENTRY_CODES=qb-io-test-unit-uri-parse=${_qb_ncr_code}"
                  "-DLIVE=$<TARGET_FILE:qb-io-test-unit-live-registration>" "-DLIVE_SKIP_CODE=${_qb_ncr_live_code}"
                  "-DLIVE_SKIP_REGEX=${_qb_ncr_live_regex}" "-DCTEST=${CMAKE_CTEST_COMMAND}"
