@@ -429,7 +429,7 @@ struct tuple_element<1, qb::io::async::when_any_result> {
 } // namespace std
 
 namespace qb::io::async::detail {
-// Finding 2.B.14: tuple_size<> exposes index + value as the structured-binding
+// tuple_size<> exposes index + value as the structured-binding
 // surface of when_any_result. The struct also carries a non-binding
 // `exception` field (accessed via `get<T>()`), which is intentionally NOT
 // exposed via tuple_element. This static_assert locks the arity so an
@@ -777,8 +777,8 @@ public:
  *
  * Uses shared_ptr<state_t> so the spawned `run_task` coroutine can still access the
  * shared state after the awaiter is destroyed when the outer coroutine resumes (the
- * inner task keeps running in the background until it finishes naturally — Finding
- * 2.B.4 — its result then dropped). The `ev_timer` lives in state_t (its `data` points
+ * inner task keeps running in the background until it finishes naturally — as
+ * `coro_with_timeout()` says — its result then dropped). The `ev_timer` lives in state_t (its `data` points
  * at the raw state_t, not the awaiter) and is always stopped via `finish()` before the
  * awaiter is destroyed, so the loop never holds a dangling timer pointer past the
  * awaiter's lifetime.
@@ -947,7 +947,7 @@ public:
  * @return Awaiter that returns task result or throws timeout_error
  * @throws timeout_error if operation exceeds timeout
  *
- * Finding 2.B.4 — cancellation semantics:
+ * Cancellation semantics:
  *   When the timeout fires before the task completes, the awaiter throws
  *   `timeout_error` to the caller but **does not interrupt** the inner
  *   task: it keeps running in the background until it finishes naturally
@@ -1127,7 +1127,7 @@ coro_with_timeout(Op &&op, qb::duration timeout) {
  * reclamation fix the losing branches are **torn down** the instant a winner is
  * decided: each loser's spawned `run_one` frame and the inner task it was parked
  * on are destroyed, stopping any libev watcher via the awaiter destructor (rather
- * than letting them run detached to completion — finding 2.B.3, superseded). The
+ * than letting them run detached to completion, as before that fix). The
  * winner's value is unchanged; only the discarded losers' wasted work + lingering
  * frames/watchers are eliminated. A loser is interrupted at its current suspension
  * point — do not rely on a losing branch running to completion for its side effects.
@@ -1143,7 +1143,7 @@ race(Tasks... tasks) {
 /**
  * @brief Race vector of tasks
  *
- * See `race(Tasks...)`. Same loser-reclamation semantics (finding 2.B.3, superseded).
+ * See `race(Tasks...)`. Same loser-reclamation semantics.
  * @ingroup Coroutine
  */
 template <typename T>

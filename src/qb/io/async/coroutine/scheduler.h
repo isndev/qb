@@ -46,7 +46,7 @@ QB_EV_CONFIG_H=<qb/ev/ev_config.h> definition, or the include directory carrying
 // No <mutex>, no atomics: the scheduler is strictly mono-thread. Every
 // caller — libev callbacks, coroutine bodies after `resume()`, awaiters'
 // `await_suspend`, or `schedule_via_current` — runs on the VirtualCore
-// (or listener) thread that owns this scheduler. Finding 2.B.10 replaced
+// (or listener) thread that owns this scheduler. The scheduler once replaced
 // the original lock-free MPSC queue by a plain `std::deque` (no atomics, no
 // cache-line contention, ~2x less overhead on `schedule_resume -> pop`); the
 // deque and the three `std::unordered_set`s beside it are now a ring buffer
@@ -209,7 +209,7 @@ QB_ABI_ANCHOR inline bool                 built_on_this_thread(CoroutineSchedule
  * - Spawned coroutines run to completion even if the original task is destroyed
  * - schedule_resume() does NOT take ownership (used for continuations)
  *
- * Thread Safety (Finding 2.B.9):
+ * Thread Safety:
  * ================================
  * - **Strictly mono-thread.** One `CoroutineScheduler` instance belongs to
  *   exactly one thread: the VirtualCore worker thread or the listener's
@@ -450,7 +450,7 @@ public:
      *     that is not the scheduler's): its coroutines wait on their own thread's loop, which may be running.
      * A fourth line exists for the scheduler that still owns coroutines after the sixteenth pass.
      *
-     * (Finding 2.B.8 abandoned in every order until 3.4. Its reason was the watchers, which the destruction of a
+     * (Until 3.4 it abandoned every parked coroutine in all orders, because of the watchers, which the destruction of a
      * frame stops; what it protected against was the first order above alone -- Huly QB-1246.)
      */
     ~CoroutineScheduler() {
@@ -818,7 +818,7 @@ public:
      * Called by awaiters when their event fires. The coroutine
      * is added to the ready queue and will resume on next run_ready().
      *
-     * Thread Safety (Finding 2.B.9): **must** be called from the thread
+     * Thread Safety: **must** be called from the thread
      * that owns this scheduler — typically the VirtualCore worker or the
      * I/O listener thread. Cross-thread wake-ups are NOT supported: a call
      * made on another thread is `offload(fn, args...)` (offload.h); any other
@@ -848,7 +848,7 @@ public:
     enqueue_for_later(std::coroutine_handle<> handle) {
         if (!handle || handle.done())
             return;
-        // Finding 2.B.1: without this dedup, calling `enqueue_for_later`
+        // Without this dedup, calling `enqueue_for_later`
         // twice for the same handle (e.g. a `yield` loop that re-yields)
         // inserts one entry in `in_flight_` (set is idempotent) but pushes
         // **two** queue nodes — the coroutine would be resumed twice while
@@ -873,7 +873,7 @@ public:
      */
     std::size_t
     run_ready(std::size_t max_count = 0) {
-        // Finding 2.D.1: a drain NESTED in a drain resumes nothing and returns 0.
+        // A drain NESTED in a drain resumes nothing and returns 0.
         // It is reached legitimately: library code that pumps the loop from a
         // coroutine body -- `Redis::await()`, `Transaction::await()` -- runs
         // `listener::run()`, and so this function, under the drain that resumed
@@ -1041,7 +1041,7 @@ public:
      * @brief Get the number of active coroutines tracked by this scheduler
      * @return Ready + suspended frames currently alive in this scheduler.
      *
-     * Finding 2.B.6 — semantics:
+     * Semantics:
      *   `active_count()` counts *ready* frames (pending in the ready queue,
      *   equivalent to `in_flight_.size()`) and *suspended* frames (parked
      *   on an awaiter). Previously it returned `in_flight_.size()
@@ -1218,7 +1218,7 @@ private:
 
     /**
      * @brief The ready queue: a power-of-two ring buffer that grows and never shrinks.
-     * @details Finding 2.B.10 replaced a per-node MPSC queue with `std::deque`, which amortises
+     * @details A per-node MPSC queue was once replaced with `std::deque`, which amortises
      *          allocation on libstdc++/libc++ (512-byte blocks) — but MSVC's deque block is 16
      *          bytes, exactly one `ready_item`, so every `push_back` was a heap allocation and
      *          every `pop_front` a free, on every coroutine resume. A ring buffer allocates only
@@ -1322,7 +1322,7 @@ private:
     // suspended in it), so it queues its handle here instead.
     std::vector<std::coroutine_handle<>> frames_to_destroy_;
 
-    // Finding 2.D.1: re-entrancy guard for run_ready(). Set to true for the
+    // Re-entrancy guard for run_ready(). Set to true for the
     // duration of a `run_ready` call; the body of run_ready() checks this
     // up-front to refuse a nested invocation.
     bool in_run_ready_{false};
@@ -1349,7 +1349,7 @@ current_scheduler_ptr() noexcept {
  * (`detail::bind_thread_scheduler()`, the cold path `CoroutineScheduler::current()`
  * shares), so the handle is drained by `listener::current`. It used to assert in
  * debug and drop the handle in release: a waiter queued that way was never resumed
- * (Finding 2.A.2, Huly QB-271). Once the thread's `listener::current` is destroyed the
+ * (Huly QB-271). Once the thread's `listener::current` is destroyed the
  * wake is DROPPED: nothing pumps that thread any more, and binding then built a scheduler
  * on the destroyed listener (a `channel` with static storage closed at exit, since 3.3.0;
  * Huly QB-1246).

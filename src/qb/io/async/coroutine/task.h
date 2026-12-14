@@ -159,7 +159,7 @@ enum class coroutine_abandon_reason : unsigned char {
 // Defined OUT OF LINE in qb/io/logger.cpp too, for the same reasons. Called from
 // `~CoroutineScheduler` when it leaves `count` coroutines it OWNS undestroyed -- the spawned roots,
 // each with its chain -- for the reason `why` names. A scheduler destroys what it owns; these are
-// the orders in which it cannot (Finding 2.B.8 abandoned in every order until 3.4, Huly QB-1246).
+// the orders in which it cannot (until 3.4 it abandoned them in every order, Huly QB-1246).
 // It adds `count` to the process-wide tally below and prints ONE line on `stderr` (`fputs`), in every
 // build (Huly QB-84: until 3.2 a `fprintf` behind `#ifndef NDEBUG`). Reaching it is a lifecycle
 // misuse -- destroy a scheduler before its thread's listener, on its own thread, and not from one
@@ -173,7 +173,7 @@ void report_abandoned_coroutine_frames(std::size_t count, void const *scheduler,
 [[nodiscard]] std::size_t abandoned_coroutine_frames_total() noexcept;
 
 // ============================================================================
-// Coroutine frame freelist allocator (Finding 2.A.9)
+// Coroutine frame freelist allocator
 // ============================================================================
 //
 // Coroutine frames are churned at very high rate on the hot path
@@ -519,7 +519,7 @@ public:
      * Implements the coroutine protocol for integration with libev.
      */
     struct promise_type {
-        // Finding 2.A.9: pooled frame allocation (see detail::CoroutineFrameAllocator).
+        // Pooled frame allocation (see detail::CoroutineFrameAllocator).
         QB_CORO_PROMISE_POOLED_NEW_DELETE()
 
         /**
@@ -845,7 +845,7 @@ public:
      * @return The return value
      * @throws Any exception thrown by the coroutine
      *
-     * Finding 2.A.3: the variant index is consulted explicitly. The old
+     * The variant index is consulted explicitly. The old
      * path called `value()` → `std::get<1>(result_)`, which would throw
      * `std::bad_variant_access` if the coroutine happened to complete via
      * `unhandled_exception()` **and** the caller forgot to check
@@ -927,7 +927,7 @@ public:
 
     /// Promise type for task<void>
     struct promise_type {
-        // Finding 2.A.9: pooled frame allocation (see detail::CoroutineFrameAllocator).
+        // Pooled frame allocation (see detail::CoroutineFrameAllocator).
         QB_CORO_PROMISE_POOLED_NEW_DELETE()
 
         /**

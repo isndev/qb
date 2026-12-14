@@ -243,7 +243,7 @@ public:
         // subsequent `send` by throwing `channel_closed` from `await_resume`.
         // We take the synchronous fast-path (await_ready returns true) so the
         // throw happens without an intermediate suspension — this mirrors
-        // `try_send` which returns `false` on a closed channel (Finding 2.C.1).
+        // `try_send` which returns `false` on a closed channel.
         [[nodiscard]] QB_GNU_ALWAYS_INLINE bool
         await_ready() {
             if (ch._closed) {
@@ -273,7 +273,7 @@ public:
             if (_completed)
                 return;
             // Resumed without a hand-off: close() woke us, or the channel was destroyed (whose destructor closes it).
-            // Finding 2.C.1: the value must be rejected loudly rather than silently dropped -- the
+            // The value must be rejected loudly rather than silently dropped -- the
             // "@throws channel_closed" of send(), the counterpart of try_send's false.
             throw channel_closed();
         }
@@ -775,7 +775,7 @@ public:
                     _scheduler = &CoroutineScheduler::current();
                 _scheduler->register_suspended(h);
                 // A stale loop clock would compute the expiry in the past and fire at once: refresh it first,
-                // the fix timer_awaiter and async::callback carry (Finding 2.C.3).
+                // the fix timer_awaiter and async::callback carry.
                 ev_now_update(static_cast<struct ev_loop *>(loop));
                 ev_timer_start(loop, &watchdog);
                 _armed = true;
@@ -1208,7 +1208,7 @@ make_channel(size_t capacity = 0) {
 /**
  * @brief Range-based for loop helper for channels — **non-blocking** drain
  *
- * Finding 2.C.9 — scope & naming:
+ * Scope & naming:
  *   This helper does **not** suspend: it calls `try_recv()` and stops at
  *   the first empty slot, so it is really a "drain everything currently
  *   buffered" loop, not a coroutine-aware iteration. It cannot be used

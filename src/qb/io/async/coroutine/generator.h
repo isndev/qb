@@ -241,7 +241,7 @@ public:
 
         const T &
         operator*() const {
-            // Finding 2.A.4: operator* must not dereference a null optional.
+            // operator* must not dereference a null optional.
             // Callers are supposed to check `it != end()` first, but misuse
             // should fail loudly instead of silently returning garbage.
             assert(_handle && detail::promise_of(_handle).current_value.has_value() && "generator::iterator operator* on exhausted iterator");
@@ -658,7 +658,7 @@ collect_to_vector(generator<T> &&gen) {
  * @param range Source range (taken by value — see note)
  * @return Generator yielding range elements
  *
- * Finding 2.A.8 — lifetime contract:
+ * Lifetime contract:
  *   The parameter is taken **by value** so that the range is copied/moved
  *   into the coroutine frame. Taking a forwarding reference here would
  *   dangle: coroutine frames only extend the lifetime of function

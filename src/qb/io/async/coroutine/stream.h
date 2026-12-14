@@ -151,7 +151,7 @@ public:
      *      coroutine that consumes it. Breaking this precondition is
      *      undefined behaviour (use-after-free).
      *
-     * Finding 2.C.8 — lifetime contract:
+     * Lifetime contract:
      *   This overload exists for the performance-critical path where the
      *   caller already guarantees the channel outlives the stream (e.g.
      *   a channel member of the same owning object, or a stack-allocated
@@ -347,14 +347,14 @@ public:
     async_stream
     debounce(qb::duration delay) {
         auto source = _next;
-        // Finding 2.C.6: a truly unbounded channel lets a fast producer race
+        // A truly unbounded channel lets a fast producer race
         // arbitrarily far ahead of a slow debounced consumer, defeating the
         // point of "debounce" and exposing an OOM surface. A small bounded
         // channel + cooperative backpressure from the producer is the right
         // default — the consumer's debounce loop drains what accumulates
         // during each quiet period anyway.
         constexpr size_t kDebounceChannelCapacity = 64;
-        // Finding 2.C.4: the lease's `error` surfaces source-stream exceptions to the consumer
+        // The lease's `error` surfaces source-stream exceptions to the consumer
         // instead of silently turning them into end-of-stream. The lease also ends the producer
         // once the last handle of this stream is gone (Huly QB-289).
         auto lease    = std::make_shared<producer_lease>();
@@ -712,7 +712,7 @@ public:
     // exception is stored so the consumer rethrows it rather than seeing a bare
     // end-of-stream. Mirrors debounce()'s producer.
     //
-    // Finding 2.C.5: the permit acquired for an element that never reached the buffer (EOF, a
+    // The permit acquired for an element that never reached the buffer (EOF, a
     // throwing source, a closed buffer) is released so a caller-supplied, reused semaphore stays
     // balanced. It is held by a destructor (permit_in_flight), so it also goes back when the
     // producer frame is destroyed parked by its lease (Huly QB-289).
@@ -740,7 +740,7 @@ public:
 
     // debounce()'s producer: fn, ch, err are VALUE parameters in the coroutine frame. Closes the
     // channel on every exit (the consumer parked on recv() wakes) and stores a source exception for
-    // the consumer to rethrow (Finding 2.C.4). Ended by its lease once the last handle of the stream
+    // the consumer to rethrow. Ended by its lease once the last handle of the stream
     // is gone (Huly QB-289).
     static task<void>
     debounce_produce_task(std::function<task<std::optional<T>>()> fn, std::shared_ptr<channel<T>> ch, std::shared_ptr<std::exception_ptr> err,
@@ -836,7 +836,7 @@ zip(async_stream<T> a, async_stream<U> b) {
     auto next_b = std::move(b.next_fn());
 
     return async_stream<std::pair<T, U>>([next_a, next_b]() -> task<std::optional<std::pair<T, U>>> {
-        // Finding 2.C.16: short-circuit on the first stream's end-of-stream.
+        // Short-circuit on the first stream's end-of-stream.
         // The previous implementation awaited `b` even after `a` was known
         // to be exhausted, which could block forever on a slow second
         // stream and waste one extra value from `b` (advances its cursor

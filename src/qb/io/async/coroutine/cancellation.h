@@ -808,7 +808,7 @@ public:
             if (token.is_cancelled() && throw_on_cancel) {
                 throw cancelled_error();
             }
-            // Finding 2.B.2: propagate inner-task exceptions. The previous
+            // Propagate inner-task exceptions. The previous
             // version silently discarded them and returned `T{}` — data
             // corruption for every non-void return type.
             if (state->error) {
@@ -945,7 +945,7 @@ public:
         await_resume() {
             if (token.is_cancelled() && throw_on_cancel)
                 throw cancelled_error();
-            // Finding 2.B.2: propagate inner-task exceptions (void overload).
+            // Propagate inner-task exceptions (void overload).
             if (state->error) {
                 std::rethrow_exception(state->error);
             }
@@ -1264,7 +1264,7 @@ with_deadline_owned(task<T> operation, std::chrono::steady_clock::time_point dea
     // resume, the contract is already violated — no point running the
     // operation. Checking the absolute point here (rather than turning it
     // into a duration at factory call) also covers a wrapper stored past its
-    // deadline. Finding 2.B.5
+    // deadline. The rule below
     // is strictly about not reclassifying a *winning* operation after the
     // race has already been resolved; this pre-check runs *before* the
     // race and has a different intent.
@@ -1280,7 +1280,7 @@ with_deadline_owned(task<T> operation, std::chrono::steady_clock::time_point dea
     // holds a pointer to that local lambda object.
     auto res = co_await when_any(std::move(operation), with_deadline_run_timeout(state, deadline, std::move(token)));
 
-    // Finding 2.B.5: the operation branch **won** the race — that is
+    // The operation branch **won** the race — that is
     // authoritative. Do not second-guess it against wall-clock time here:
     // the old code could reclassify a completed result as a timeout under
     // load or at the millisecond boundary, silently discarding a valid
