@@ -44,7 +44,7 @@
 // `qb::io::tcp::ssl::ensure_init()` called from ssl::socket's constructor -- or install with
 // -force_load / --whole-archive / /WHOLEARCHIVE. Note also that `signal`/`SIGPIPE` below reach
 // this file through the amalgamation, not through any #include here: a split needs <csignal>
-// too. See dev/analysis/TEMPLATE-LINKAGE-AUDIT-3.0.md §3.2.
+// too.
 //
 // SCOPE, so the SIG_IGN measurement above is not read as more than it is: io.cpp includes this
 // file inside `#ifdef QB_HAS_SSL`. In an SSL-OFF build (the `feature-gates` preset) this

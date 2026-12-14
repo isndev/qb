@@ -1409,7 +1409,7 @@ inline const ServiceId ServiceActor<Tag>::ServiceIndex = Actor::registerIndex<Ta
 // The structure has existed since 2019-02-26 and has never fired, purely because nobody has
 // added a non-template. Through 2.6.0 the `.tpp` extension was the guard, and it was a social
 // one; 3.0 retired the extension and this banner is what replaces it. The hazard outlives the
-// file name (see dev/analysis/TEMPLATE-LINKAGE-AUDIT-3.0 and TPP-INVESTIGATION). Anything that
+// file name: linkage is a property of the declaration, not of the file it sits in. Anything that
 // must be non-template belongs in Actor.cpp.
 //
 // `inline` is NOT a workaround. It makes the link succeed and leaves N definitions of one

@@ -28,9 +28,9 @@ one -- the compiler never enforced it. 3.0 retired the extension (see
 check-header-extensions.py), which leaves a banner comment. A comment is not a guard. This
 script is.
 
-The rule is not scoped to the merge sites, because the hazard is not either: the audit
-measured every namespace-scope definition across 288 installed headers and found all of them
-template or `inline` (dev/analysis/TEMPLATE-LINKAGE-AUDIT-3.0.md §4.1). That is the invariant
+The rule is not scoped to the merge sites, because the hazard is not either: measured on 3.0.0,
+every namespace-scope definition across 288 installed headers was a template or `inline`.
+That is the invariant
 worth freezing, and freezing it whole costs no more than freezing six files.
 
 WHAT IT FORBIDS  (at NAMESPACE scope, in a scanned header)

@@ -13,7 +13,7 @@ the extension existed did not survive contact with measurement:
     emitted 136 weak external, 150 local and exactly ONE strong external symbol -- the
     probe's own function. 802 commits contain zero `multiple definition` / `duplicate
     symbol` / `LNK2005` occurrences. Linkage is a property of the declaration, not of the
-    file name (dev/analysis/TPP-INVESTIGATION.md §1, §3).
+    file name.
   * They cost real things: three of the eight could not compile alone, so three were named
     exclusions in scripts/check-installed-headers.sh -- installed public files permanently
     outside the self-containment gate. Merging emptied that category.

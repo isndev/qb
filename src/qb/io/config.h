@@ -296,9 +296,9 @@ typedef int socklen_t;      // Note: socklen_t is a POSIX type, kept for compati
 #define QB_CLOSESOCKET closesocket
 #define QB_IOCTLSOCKET ioctlsocket
 // `poll` -> `WSAPoll` is a *function* name taken from every consumer of this header. It is kept
-// unguarded only because it is Windows-only and no Windows toolchain is reachable from this
-// project's development hosts to verify a rename (see dev/analysis/TEMPLATE-LINKAGE-AUDIT-3.0.md
-// section 7); it is recorded as a known leak, together with the ~40 errno macros redefined below.
+// unguarded only because it is Windows-only and no Windows toolchain was reachable from this
+// project's development hosts to verify a rename when this was written; it is recorded as a known
+// leak, together with the ~40 errno macros redefined below.
 #define poll WSAPoll
 #pragma comment(lib, "ws2_32.lib")
 
@@ -552,8 +552,8 @@ using socket_type = int; // Modern C++: using alias
  * spellings, so this costs the tree nothing.
  *
  * KNOWN, NOT FIXED HERE, both Windows-only and both recorded rather than changed blind (no
- * Windows toolchain is reachable from this project's development hosts -- see
- * dev/analysis/TEMPLATE-LINKAGE-AUDIT-3.0.md section 7):
+ * Windows toolchain was reachable from this project's development hosts when they were
+ * recorded):
  *   * `#define poll WSAPoll` above takes a POSIX *function* name.
  *   * the `#ifdef _WIN32` block above redefines 35 unprefixed socket `E*` errno constants
  *     (EWOULDBLOCK, EINPROGRESS, ENOTSOCK, ...) to their WSA equivalents (not EBADF & co: QB-1003).
