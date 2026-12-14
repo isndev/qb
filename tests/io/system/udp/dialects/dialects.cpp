@@ -1,19 +1,19 @@
 /**
  * @file qb/tests/io/system/udp/dialects/dialects.cpp
  * @brief What a datagram object's `publish(data, x)` takes for a count and for a character, in a DIALECT that lacks a
- *        character type (Huly QB-1284, rounds 17 and 18) -- a BUILD witness, never a test: nothing links this unit,
+ *        character type (Huly QB-1284) -- a BUILD witness, never a test: nothing links this unit,
  *        nothing runs it. Its twin in the default dialect is datagram-spellings.cpp.
  *
  * tests/io/system/CMakeLists.txt compiles this file with the tests of every tree, once in each dialect the compiler
  * has a switch for:
- *   -fno-char8_t, /Zc:char8_t-    `char8_t` is no keyword: nothing names it, and the header compiles (round 16's did
- *                                 not: mutant U198, the arm unguarded);
- *   /Zc:wchar_t- (cl, clang-cl)   `wchar_t` IS `unsigned short`: `std::uint16_t` must stay a count -- refused. Round 16
- *                                 read it as a character there: `publish(data, std::uint16_t{n})` was two operands,
- *                                 the text and the count's digits (mutant U199, the arm that asks nothing of what
+ *   -fno-char8_t, /Zc:char8_t-    `char8_t` is no keyword: nothing names it, and the header compiles (the arm
+ *                                 unguarded, it does not: a mutant holds it);
+ *   /Zc:wchar_t- (cl, clang-cl)   `wchar_t` IS `unsigned short`: `std::uint16_t` must stay a count -- refused. Where it
+ *                                 read as a character, `publish(data, std::uint16_t{n})` was two operands,
+ *                                 the text and the count's digits (a mutant, the arm that asks nothing of what
  *                                 `wchar_t` is: the first static_assert below fails).
  * In the default dialect of every tree the guarded concept and the unguarded one are the same tokens: without this
- * unit no suite and no lane reads either guard (review 16, m1).
+ * unit no suite and no lane reads either guard.
  *
  * The class is `async::udp::server`'s own: the refusal is the async base's deleted overload.
  *
@@ -67,7 +67,7 @@ static_assert(publishes<Server, char const *, char16_t>);
 static_assert(publishes<Server, char const *, char32_t>);
 static_assert(publishes<Client, char const *, char>);
 // `wchar_t` is a character exactly where it is a type of its own: under `/Zc:wchar_t-` it is `unsigned short`, the
-// count refused above. No macro tells the two apart here, as none does in the concept (round 18).
+// count refused above. No macro tells the two apart here, as none does in the concept.
 static_assert(publishes<Server, char const *, wchar_t> == !std::is_same_v<wchar_t, unsigned short>,
               "wchar_t reads as a character exactly where it is a type of its own");
 static_assert(publishes<Client, char const *, wchar_t> == !std::is_same_v<wchar_t, unsigned short>);

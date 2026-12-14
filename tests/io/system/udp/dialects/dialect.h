@@ -1,6 +1,6 @@
 /**
  * @file qb/tests/io/system/udp/dialects/dialect.h
- * @brief The dialect a unit of the dialect witnesses is compiled in, ASSERTED (Huly QB-1284, round 18): a unit built
+ * @brief The dialect a unit of the dialect witnesses is compiled in, ASSERTED (Huly QB-1284): a unit built
  *        with a switch that did nothing would read the default dialect and hold no guard.
  *
  * tests/io/system/CMakeLists.txt gives each unit its switch and says which with ONE definition:

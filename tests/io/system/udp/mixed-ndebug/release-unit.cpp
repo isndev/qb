@@ -3,7 +3,7 @@
  * @brief The unit of datagram-mixed-ndebug.cpp's program compiled WITH NDEBUG, whatever the build tree defines -- it
  *        defines it itself, before its first header --, and optimized (tests/io/system/CMakeLists.txt gives this file
  *        its own optimization where the tree's mode has none): a constructor of the builder that keeps nothing and a
- *        destructor that forgets nothing (Huly QB-1284, rounds 16 and 17).
+ *        destructor that forgets nothing (Huly QB-1284).
  *
  * Its two functions are FLATTENED where the compiler has the attribute: the builder's constructor and destructor are
  * weak symbols, and a call this unit left out of line is resolved by the linker to the FIRST definition it met -- the

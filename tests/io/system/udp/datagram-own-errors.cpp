@@ -59,8 +59,8 @@
  *     translation units disagree on NDEBUG;
  *   - and an operand whose PUT touched the object it was put into -- a publish to it, another destination -- had the
  *     record's sizes written where no record was (3.3 and before the same): a build without NDEBUG now stops there, and
- *     the texts say what a put must not do -- at the touch itself (round 17: a raw `out()` append from the put, and a
- *     touch that a throw followed, passed the assert round 16 made once the put had returned; round 18: so did a CUT
+ *     the texts say what a put must not do -- at the touch itself (an assert once the put has returned passes a raw
+ *     `out()` append from the put, a touch that a throw follows, and a CUT
  *     -- a put that fed its own builder once the object had ended, or its queue stood at the cap --, and a read from
  *     a put that delivers nothing is no touch);
  *   - and an object that ended ITSELF -- `disconnect()`, a queue past its cap -- and was started again on the socket it
@@ -138,22 +138,22 @@
 #include "../../shared/log_writer_drain.h"
 #include "../../shared/loop_kill.h"
 
-// ONE source, THREE binaries (Huly QB-1284, round 15; review 13, d5). The cases of this file wait on purpose -- a
+// ONE source, THREE binaries (Huly QB-1284). The cases of this file wait on purpose -- a
 // loop pumped for 150 ms to see that nothing is asked, a read of nothing for 200 ms --, and one binary ran them all: 57
-// s under the sanitizers and 61 s on macOS at round 14, half the system tier's 120 s, and more with each round. Each
+// s under the sanitizers and 61 s on macOS, half the system tier's 120 s, and more with each case added. Each
 // binary registers one part of the cases (`QB_DATAGRAM_CASES`, set by tests/io/system/CMakeLists.txt), all of them the
 // fixtures and the shared bodies above the cases:
 //   1  datagram-own-errors   what concerns ONE datagram never ends the object: the reads, the sends, an AF_UNIX peer's
 //                            queue, what a publish refuses and what a close drops, the raw transport's seals; and
 //                            the socket an object that ended itself keeps, as it is
-//   2  datagram-expression   a datagram of an async object is ONE publish expression, whole or not at all (rounds 12
-//                            and 13)
+//   2  datagram-expression   a datagram of an async object is ONE publish expression, whole or not
+//                            at all
 //   3  datagram-loop         what an expression asks of its loop and what it keeps, the debug check of the loop's
-//                            passes, what a handler queued (rounds 14, 15)
+//                            passes, what a handler queued
 #ifndef QB_DATAGRAM_CASES
 #error "QB_DATAGRAM_CASES=<1|2|3> names the part of this file's cases a binary registers (tests/io/system/CMakeLists.txt)"
 #endif
-// Any other value compiles the fixtures and no case: a binary of no case, which gtest answers 0 for (round 16).
+// Any other value compiles the fixtures and no case: a binary of no case, which gtest answers 0 for.
 #if QB_DATAGRAM_CASES < 1 || QB_DATAGRAM_CASES > 3
 #error "QB_DATAGRAM_CASES is 1, 2 or 3: another value registers no case of this file, and a binary of no case passes"
 #endif
@@ -182,7 +182,7 @@ pump_until(Done &&done, std::chrono::milliseconds budget = 5000ms) {
 }
 
 /// Clears this thread's listener when its scope is left, however it is left: a shape of a case that ends on a fatal
-/// failure leaves the shape after it a clean loop, as one that ends well does (review 8, d7).
+/// failure leaves the shape after it a clean loop, as one that ends well does.
 struct clears_the_listener {
     clears_the_listener()                                       = default;
     clears_the_listener(const clears_the_listener &)            = delete;
@@ -272,7 +272,7 @@ public:
     reset() noexcept final {}
 };
 
-/// What a server's handler awaits before it answers "lookup" (review 12, m2): until `count` datagrams have been handed
+/// What a server's handler awaits before it answers "lookup": until `count` datagrams have been handed
 /// to it -- another peer's among them --, a millisecond at a time, two seconds at most; then the value looked up.
 inline qb::io::async::task<std::string_view>
 looked_up(std::vector<std::string> const *received, std::size_t const count) {
@@ -298,7 +298,7 @@ burst_word(int i) {
 /// with a text past `MaxDatagramSize`; to "past-cap", "HDR:" and a body of 64 octets (the case sets a cap the body
 /// passes). Through the RAW transport (`out() << x`): to "throw", "HDR:" and then it throws. To "throw-early" it throws
 /// before it publishes anything. To "lookup" and "lookup-unsaved" it answers "answer:42" after an await (`look_up()`).
-/// What asks NOTHING of the loop, more than one datagram a handler (round 15): to "notify", `publish_to()` twice --
+/// What asks NOTHING of the loop, more than one datagram a handler: to "notify", `publish_to()` twice --
 /// "ack" to its sender and "note" to `notice_to`, another peer --; to "raw-then", a raw `out()` build, "raw", then
 /// `publish("two", 3)`, which seals it.
 /// It counts the writes the async layer makes (a pass that spins on its queue counts one a pass), the `event::eos` it
@@ -377,8 +377,8 @@ public:
         else if (asked == "lookup" || asked == "lookup-unsaved")
             look_up(asked == "lookup");
     }
-    /// The answer to "lookup" published after an await -- which lasts until another datagram has been read (review 12,
-    /// m2). `saved`: the texts' shape -- `getSource()` saved before the await and made the destination again after it;
+    /// The answer to "lookup" published after an await -- which lasts until another datagram has been read.
+    /// `saved`: the texts' shape -- `getSource()` saved before the await and made the destination again after it;
     /// otherwise the bare one, `auto v = co_await f(); *this << a << v;`, which answers the destination every read that
     /// delivers sets: the sender of the LAST datagram read.
     void
@@ -479,7 +479,7 @@ public:
         this->disconnect_now();
     }
     /// What libev's fd_kill() does to the watcher of a descriptor its backend refused: stops it, and feeds it an error
-    /// with a readability and a writability (review X-SEAMS-C, d1).
+    /// with a readability and a writability.
     void
     killed_as_fd_kill_does() noexcept {
         qb::io::test::plant_the_loops_kill(this->_async_event);
@@ -618,13 +618,13 @@ public:
 
 /// An operand whose PUT -- its `qb::allocator::pipe<char>::put<T>`, the hook the texts name for a type of an
 /// application's own -- publishes "p" to a transport, then writes "x": to ANOTHER object, which a put may do; or to the
-/// very object it is being put into, which it must not (round 16; review 14, d7).
+/// very object it is being put into, which it must not.
 struct PublishesFromItsPut {
     qb::io::transport::udp *transport;
     qb::io::endpoint        to;
 };
 
-/// What an operand's put does to a transport before it writes "x" (round 17; review 15, d1): every touch a put must
+/// What an operand's put does to a transport before it writes "x": every touch a put must
 /// not make of the transport it is being put into -- each stopped WHERE it is made in a build without NDEBUG --, and
 /// what touches nothing of it.
 enum class put_touch {
@@ -634,10 +634,10 @@ enum class put_touch {
     write,                 ///< `write()`
     another_destination,   ///< `setDestination()` to another destination
     close,                 ///< `close()`
-    read,                  ///< a `read()`: a touch when it DELIVERS a datagram, none when it delivers nothing (round 18)
+    read,                  ///< a `read()`: a touch when it DELIVERS a datagram, none when it delivers nothing
     empties_the_queue,     ///< the queue emptied through the BASE type, which no member of the transport sees
     nothing_of_it,         ///< the same destination set again, and a `publish_to()` the transport refuses
-    refused_append,        ///< a raw `out()` append the transport refuses, past `MaxDatagramSize`: its own guard cuts (round 18)
+    refused_append,        ///< a raw `out()` append the transport refuses, past `MaxDatagramSize`: its own guard cuts
 };
 
 /// An operand whose put touches `transport` as `how` says, then writes "x".
@@ -653,7 +653,7 @@ struct TouchesFromItsPut {
 using writer_builder = decltype(std::declval<qb::io::async::output<OutputOnly> &>().publish());
 
 /// An operand whose put FEEDS THE BUILDER IT IS BEING PUT INTO -- a publish to its own object, which a put must not
-/// make -- once that builder's admission can only refuse (round 18; review 16, d1): the object ended (`disconnect()`),
+/// make -- once that builder's admission can only refuse: the object ended (`disconnect()`),
 /// or its queue set at the write-buffer cap. No append is reached: the admission's refusal CUTS the datagram -- the
 /// record the append that runs this put is half-way through. Then the put writes "z" where that record was and, when
 /// asked, throws, so that no line after the put is reached.
@@ -910,7 +910,7 @@ fill_queue_of(qb::io::endpoint const &to, descriptors &fillers, bool &full, std:
 /// Sends their destinations refuse, on a server bound to the loopback or to every address. Each destination is
 /// published and written ALONE first, so that its own outcome -- dropped and counted, or sent -- and the system error
 /// of its refusal are read, and asserted where they are measured; then the four again and a datagram that leaves,
-/// through the loop: the server goes on, and the datagram after them leaves (review 4, d2: one count over one binding
+/// through the loop: the server goes on, and the datagram after them leaves (one count over one binding
 /// said neither which datagram left nor what refused the others).
 inline void
 a_server_goes_on_after_sends_their_destinations_refuse(bool every_address) {
@@ -952,7 +952,7 @@ a_server_goes_on_after_sends_their_destinations_refuse(bool every_address) {
             EXPECT_EQ(server.pendingWrite(), 0u) << what << ": the datagram stayed queued";
         }
 #if defined(__linux__)
-        // Measured for the loopback binding (the mutants of each entry: U11, U21, U20, U30). udp_sendmsg() refuses
+        // Measured for the loopback binding (each entry held by a mutant of its own). udp_sendmsg() refuses
         // another family (EAFNOSUPPORT), a port 0 (EINVAL) and no destination (EDESTADDRREQ) before it looks for a
         // route, whatever the binding; the broadcast is refused once a route is found (EACCES), and a server bound to
         // every address on a host with no route to it is answered ENETUNREACH first.
@@ -979,7 +979,7 @@ a_server_goes_on_after_sends_their_destinations_refuse(bool every_address) {
         // another family's length (EINVAL) and a port 0 (EADDRNOTAVAIL). The broadcast depends on the route: EACCES where
         // it reaches an interface that broadcasts (the lane's loopback binding), EHOSTUNREACH where none does or a
         // policy refuses it (its wildcard binding), EADDRNOTAVAIL on an interface that cannot broadcast, and for the
-        // wildcard binding ENETUNREACH where no route nor interface reaches it (in_pcbladdr(): review 5, m1). No
+        // wildcard binding ENETUNREACH where no route nor interface reaches it (in_pcbladdr()). No
         // destination is sosend()'s EDESTADDRREQ either way.
         EXPECT_TRUE(dropped[family]) << "another family was sent";
         EXPECT_EQ(error[family], every_address ? EINVAL : EHOSTUNREACH);
@@ -1050,9 +1050,9 @@ open_again(Object &object) {
 /// An operand the object's own publish refuses WHOLE -- the first append of its record -- queues nothing and sends
 /// nothing, whatever refused it. Past `MaxDatagramSize` it is that one datagram's refusal: the object goes on, asks
 /// its loop for nothing -- no write pass runs over the queue it left as it was, no `event::eos` is handed for it
-/// (round 10, M-c: the publish asked for writability before it looked at its operands) --, and the datagram published
+/// (they came where the publish asked for writability before it looked at its operands) --, and the datagram published
 /// after it arrives alone. Past the write-buffer cap it is the QUEUE's: the object ends, `buffer_overflow`, as it does
-/// for a queue already at its cap (round 10, M-a: it was dropped in silence, the object connected) -- and started
+/// for a queue already at its cap (it was dropped in silence, the object connected) -- and started
 /// again on a socket opened anew it sends nothing of it. `object` is started, its destination `peer`.
 template <typename Object>
 void
@@ -1102,11 +1102,11 @@ an_operand_its_publish_refuses_leaves_nothing(Object &object, qb::io::transport:
     EXPECT_EQ(object.disconnected_events, 1u) << "the object ended again";
 }
 
-/// Review 8's sequence (m1). A queue that holds two datagrams and has room for no third
+/// A queue that holds two datagrams and has room for no third
 /// -- under its cap by eight octets, so the publish is admitted and the TRANSPORT refuses its operand: the object ends,
 /// `buffer_overflow`, the queue as it was -- nothing queued for the operand, nothing sent for it, now or when the
 /// object is started again, when the two datagrams queued before it leave. Refused in silence, the object stayed
-/// connected, and so was every publish after it (round 10, M-a: red on round 9b at the end that never comes).
+/// connected, and so was every publish after it (red that way, at the end that never comes).
 /// `object` is started, its destination `peer`.
 template <typename Object>
 void
@@ -1142,16 +1142,16 @@ a_datagram_its_queue_has_no_room_for_ends_the_object(Object &object, qb::io::tra
 
 /// The same refusal for a datagram that is ALREADY under construction, in the middle of one expression: it cuts the
 /// WHOLE datagram, and the object ends. `object << "abc" << more`: `more` would grow the datagram past the cap --
-/// refused, the object ends, and nothing of the datagram is left; round 10 kept "abc", which left at the restart, a
-/// datagram cut short. Started again, the object sends what it publishes then alone: round 10 kept the place of "abc"
-/// across the end and the start, and "hello" went into it -- the peer read "abchello" (review 9, m1, sequence 1: red on
-/// round 10 at that line). And `publish(a, b, c)` whose `b` the queue has no room for: nothing of it -- round 10 sent
-/// "ab" at the restart --, and `c` is refused behind the refusal (the builder's admission: a refusal of this builder
-/// refuses the rest; one that went on would read `c`'s refusal, the cut's, and not end the object -- mutant U105).
-/// Round 11 cut "abc" built in a statement of its own, one iteration being one datagram; since round 12 a datagram is
+/// refused, the object ends, and nothing of the datagram is left; a refusal that keeps what its datagram held sends
+/// "abc" at the restart, a datagram cut short. Started again, the object sends what it publishes then alone: with no
+/// seal the place of "abc" stays across the end and the start, and "hello" goes into it -- the peer reads "abchello"
+/// (red there, at that line). And `publish(a, b, c)` whose `b` the queue has no room for: nothing of it -- with no seal
+/// "ab" leaves at the restart --, and `c` is refused behind the refusal (the builder's admission: a refusal of this
+/// builder refuses the rest; one that went on would read `c`'s refusal, the cut's, and not end the object -- a mutant).
+/// An iteration's seal would cut "abc" built in a statement of its own, one iteration being one datagram; a datagram is
 /// ONE publish expression: `object << "abc";` is complete at the end of its statement, the refusal of `object << more;`
-/// cuts its own datagram alone and ends the object, and "abc" leaves at the restart, alone, before "hello" (changed
-/// deliberately: round 11 cut it). `publish` is the async base's (`Base`): a datagram object has the transport's too.
+/// cuts its own datagram alone and ends the object, and "abc" leaves at the restart, alone, before "hello".
+/// `publish` is the async base's (`Base`): a datagram object has the transport's too.
 /// `object` is started, its destination `peer`.
 template <typename Object, typename Base>
 void
@@ -1212,17 +1212,17 @@ drains_to(Object &object, qb::io::transport::udp &peer, std::vector<std::string>
 }
 
 /// A datagram of an async object is what ONE publish expression appends, and it leaves whole or not at all (Huly
-/// QB-1284, round 12, decision E). Two statements are two datagrams, in one iteration with nothing between them --
-/// round 11 read ONE, "ab" (its iteration rule: this control changed deliberately) --, and one expression is one:
+/// QB-1284). Two statements are two datagrams, in one iteration with nothing between them -- under an iteration's
+/// seal they read ONE, "ab" --, and one expression is one:
 /// `object << "a" << "b"`, `publish("c", "d")`, `publish() << "e" << "f"`. An expression begins and ends with a seal:
-/// a raw build after a statement is a datagram of its own (mutant U144), and so is the statement after a raw build
-/// (U143) -- round 11 glued the three, "xab", in one iteration. `publish("head-", <MaxDatagramSize octets>, "-tail")`
-/// cuts its WHOLE datagram: nothing of it leaves -- round 10 sent "head--tail" (review 9, m2, sequence 1) -- and
-/// nothing is asked of the loop, though "head-" was taken before the cut (an empty queue, which no end asks for since
-/// round 14: U107 and U127, which asked here until round 13, are caught where a datagram nobody asked for is queued --
+/// a raw build after a statement is a datagram of its own, and so is the statement after a raw build (a mutant
+/// holds each) -- an iteration's seal glues the three, "xab". `publish("head-", <MaxDatagramSize octets>, "-tail")`
+/// cuts its WHOLE datagram: nothing of it leaves -- with no seal "head--tail" left -- and
+/// nothing is asked of the loop, though "head-" was taken before the cut (an empty queue, which no end asks for: the
+/// mutants of a publish that asks its loop all the same are caught where a datagram nobody asked for is queued --
 /// the `publish_to()` pins); the object goes on; `object << <too long> << "y"`, cut at its first operand, the same. The
-/// statement after a cut is a datagram of its own and leaves, and `publish()` alone queues an EMPTY datagram (round
-/// 10's contract; mutant U87) -- round 11 refused both in the cut's iteration (changed deliberately). `object` is
+/// statement after a cut is a datagram of its own and leaves, and `publish()` alone queues an EMPTY datagram (a
+/// mutant holds it) -- an iteration's seal would refuse both in the cut's iteration. `object` is
 /// started, its destination `peer`, and it watches writability no more; `publish` is the async base's (`Base`).
 template <typename Object, typename Base>
 void
@@ -1274,8 +1274,8 @@ a_datagram_is_one_publish_expression_whole_or_not_at_all(Object &object, qb::io:
     drains_to(object, peer, {"tail", ""}, "the statements after a cut");
     ASSERT_TRUE(idle());
 
-    // Alone on an object that has nothing queued, `publish();` asks the loop for the record it began (round 13: the end
-    // asks for what its builder took -- mutant U157, a record begun that sets nothing).
+    // Alone on an object that has nothing queued, `publish();` asks the loop for the record it began (the end
+    // asks for what its builder took -- a mutant: a record begun that sets nothing).
     static_cast<void>(static_cast<Base &>(object).publish());
     EXPECT_EQ(object.pendingWrite(), queued_size_of(0));
     drains_to(object, peer, {""}, "publish() alone on an idle object");
@@ -1291,20 +1291,20 @@ enum class json_shape {
 };
 
 /// What qb's own `qb::json` put throws part-way -- a member whose string is no UTF-8: `{"k":` written, then `dump()`
-/// throws (nlohmann's type_error 316) -- cuts the datagram it was appended to, and the exception propagates (review 9,
-/// M1). (a) With nothing under construction it left a record of no payload and the five octets the put wrote: an EMPTY
-/// datagram was sent, then those octets read as a record -- the object spun on them, or ended (red on round 10:
+/// throws (nlohmann's type_error 316) -- cuts the datagram it was appended to, and the exception propagates.
+/// (a) With nothing under construction it left a record of no payload and the five octets the put wrote: an EMPTY
+/// datagram was sent, then those octets read as a record -- the object spun on them, or ended (red with no cut:
 /// `pendingWrite()` 141). (b) With "ab" under construction the record said 144 octets where 143 were queued: "ab" was
-/// sent, the queue's beginning moved past its end, and the next write read its record from there (red on round 10 at
-/// its first assertion). Now nothing of either leaves, the object goes on, nothing is asked of its loop -- round 11
-/// built (b) in two statements, and the first one's writability ran a write pass over the cut (changed: one expression
-/// since round 12) --, and the next publish leaves alone (mutant U124: a throw that cuts nothing). (c) The same throw
-/// out of `publish("ab", j)`, the builder's construction: the datagram is cut AND sealed -- a raw build after it is
-/// taken (round 11 refused it until the next seal; mutant U146). Each shape on an object of its own -- the first one's
-/// leftovers broke the object the second ran on, on round 10. `object` is started, its destination `peer`. The json is
-/// published as `object << j` (Huly QB-1284 round 12, P1: MSVC 19.51 read it as ambiguous with pipe.h's free
-/// `operator<<(stream &, const pipe<char> &)` -- error C2666 --, a json being, for it, convertible to a pipe; round 11
-/// published through `Base::publish()` to compile there); `publish` is the async base's (`Base`).
+/// sent, the queue's beginning moved past its end, and the next write read its record from there (red with no cut, at
+/// its first assertion). Now nothing of either leaves, the object goes on, nothing is asked of its loop, and the next
+/// publish leaves alone (a mutant holds it: a throw that cuts nothing). (c) The same throw out of `publish("ab", j)`,
+/// the builder's construction: the datagram is cut AND sealed -- a raw build after it is taken (an iteration's seal
+/// would refuse it until the next seal; a mutant holds it too). Each shape on an object of its own -- with no cut,
+/// the first one's leftovers broke the object the second ran on.
+/// `object` is started, its destination `peer`. The json is published as `object << j` (Huly QB-1284: MSVC 19.51
+/// read it as ambiguous with pipe.h's free `operator<<(stream &, const pipe<char> &)` -- error C2666 --, a json
+/// being, for it, convertible to a pipe);
+/// `publish` is the async base's (`Base`).
 template <typename Object, typename Base>
 void
 a_json_that_throws_cuts_the_datagram_it_was_appended_to(Object &object, qb::io::transport::udp &peer, const json_shape shape) {
@@ -1339,12 +1339,12 @@ a_json_that_throws_cuts_the_datagram_it_was_appended_to(Object &object, qb::io::
 }
 
 /// A datagram built before its object ENDS is sealed with the end, and one built before it STARTS with the start: what
-/// follows begins a datagram of its own (Huly QB-1284, round 11; review 9, m1). Through the RAW transport (`out() <<
-/// x`) on both sides: a publish expression seals at its beginning and at its end (round 12), and would hide the seal
-/// of the end or of the start between two of them -- round 11 published "abc" and the start's "def", sealed by the
-/// iteration's stamp then; changed to raw builds deliberately. The end: "abc" built, the object ended, then -- in the
+/// follows begins a datagram of its own (Huly QB-1284). Through the RAW transport (`out() <<
+/// x`) on both sides: a publish expression seals at its beginning and at its end, and would hide the seal
+/// of the end or of the start between two of them.
+/// The end: "abc" built, the object ended, then -- in the
 /// same iteration -- "def" built and written. The start: a stopped object builds "abc", is started, and builds "def"
-/// in the same iteration. Both read "abcdef" on round 10 (red there); mutants U118 to U121. `object` is started, its
+/// in the same iteration. With no seal both read "abcdef" (red there); four mutants hold it. `object` is started, its
 /// destination `peer`.
 template <typename Object>
 void
@@ -1379,8 +1379,8 @@ a_datagram_built_before_its_object_ends_or_starts_is_sealed_there(Object &object
 
 /// `publish()` with no operand where the record it would begin passes the write-buffer cap: the cap's refusal -- the
 /// object ends (`buffer_overflow`), as for a queue at its cap -- and no record is begun. It began one up to a header
-/// past the cap, and what the caller appended to it was refused in silence (review 9, d2: red on round 10); mutants
-/// U137 (`out()` begins past the cap), U138, U139 (the publish does not end its object). `object` is started, its
+/// past the cap, and what the caller appended to it was refused in silence (red there); three mutants hold it:
+/// `out()` that begins past the cap, and two publishes that do not end their object. `object` is started, its
 /// destination `peer`; `publish` is the async base's (`Base`).
 template <typename Object, typename Base>
 void
@@ -1409,12 +1409,12 @@ a_publish_with_no_operand_at_the_caps_edge_ends_the_object(Object &object, qb::i
     EXPECT_EQ(object.disconnected_events, 1u);
 }
 
-/// Review 10, M1, sequence 1: 700 statements `object << <100 octets>` in ONE iteration -- an actor's events of one core
-/// pass, a loop in a handler -- are 700 datagrams of 100 octets (Huly QB-1284, round 12, decision E). Round 11 made
-/// them ONE datagram, its iteration's: the 656th passed `MaxDatagramSize` and cut the 655 before it, the sentinel
+/// 700 statements `object << <100 octets>` in ONE iteration -- an actor's events of one core
+/// pass, a loop in a handler -- are 700 datagrams of 100 octets (Huly QB-1284). Under an iteration's seal they were
+/// ONE datagram, its iteration's: the 656th passed `MaxDatagramSize` and cut the 655 before it, the sentinel
 /// refused the 44 after -- the peer read NOTHING, nothing counted, the object connected, and an `event::eos` was handed
-/// for a queue nothing had left (red on round 11). Round 10 (1d30c620a) sent ONE datagram of 65 500 octets, messages 1
-/// to 655 glued, and refused the 45 after it one by one. The peer reads while the loop writes -- one datagram a pass
+/// for a queue nothing had left (red there). With no seal (1d30c620a) ONE datagram of 65 500 octets left, messages 1
+/// to 655 glued, the 45 after it refused one by one. The peer reads while the loop writes -- one datagram a pass
 /// --, so that its socket's buffer drops none. `object` is started, its destination `peer`, and it watches writability
 /// no more.
 template <typename Object>
@@ -1453,13 +1453,13 @@ seven_hundred_statements_are_seven_hundred_datagrams(Object &object, qb::io::tra
     EXPECT_EQ(object.disconnected_events, 0u);
 }
 
-/// What an exception unwinds leaves nothing (Huly QB-1284, round 12): `object << "ab" << f()` with `f()` throwing --
+/// What an exception unwinds leaves nothing (Huly QB-1284): `object << "ab" << f()` with `f()` throwing --
 /// "ab" appended, then the operand's evaluation throws, and the expression's datagram is cut as it unwinds -- and a
 /// builder held by name, `auto &&d = publish(); d << "cd"; d << "ef";`, whose scope a throw ends: nothing of either
-/// leaves, nothing is asked of the loop (round 11 kept both, which left at the next write pass: red there; mutant
-/// U145, an end by unwinding that cuts nothing). The same builder whose scope ends well is ONE datagram, "ghij". Last,
+/// leaves, nothing is asked of the loop (an iteration's seal kept both for the next write pass: red there; a mutant
+/// too: an end by unwinding that cuts nothing). The same builder whose scope ends well is ONE datagram, "ghij". Last,
 /// an expression that throws AFTER an operand refused for the write-buffer cap still ends the object -- the cap ends it
-/// for every operand (round 11 ended it at the refusal itself: green there; mutant U150, an end by unwinding that ends
+/// for every operand (an iteration's seal ended it at the refusal itself; a mutant: an end by unwinding that ends
 /// nothing). `object` is started, its destination `peer`; `publish` is the async base's (`Base`).
 template <typename Object, typename Base>
 void
@@ -1502,15 +1502,15 @@ an_expression_that_unwinds_leaves_nothing(Object &object, qb::io::transport::udp
     EXPECT_EQ(datagram_within(peer, 200ms), "<nothing>");
 }
 
-/// Review 10, d4: an operand CHAINED to a publish that the write-buffer cap refuses ends the object, as the first one
-/// does -- `publish() << x`, the record `publish()` began and `x` past the cap: round 11 appended `x` through the raw
-/// proxy, which refused it in silence -- the object connected, and the record's write pass ran over the cut, an
-/// `event::eos` for nothing (red on round 11; mutants U147, the builder that drops the transport's answer for the cap,
-/// and U103). And an expression whose datagram is cut asks NOTHING of its loop: `object << "Response to: " << <too
-/// long> << '\n'` -- round 11's three publishes, the first of which asked for writability: a write pass and an `eos`
-/// for nothing (red on round 11; mutants U107 and U127 until round 13 -- the cut leaves an empty queue, which no end
-/// asks for since round 14: their witnesses are the `publish_to()` pins). `object` is started, its destination `peer`;
-/// `publish` is the async base's (`Base`).
+/// An operand CHAINED to a publish that the write-buffer cap refuses ends the object, as the first one
+/// does -- `publish() << x`, the record `publish()` began and `x` past the cap: appended through the raw proxy, `x`
+/// is refused in silence -- the object stays connected, and the record's write pass runs over the cut, an
+/// `event::eos` for nothing (red there; two mutants, a builder that drops the transport's answer for the cap among
+/// them). And an expression whose datagram is cut asks NOTHING of its loop: `object << "Response to: " << <too
+/// long> << '\n'` -- under an iteration's seal three publishes, the first asking for writability: a write pass
+/// and an `eos` for nothing (red there; the cut leaves an empty queue, which no end asks for: the mutants of a publish
+/// that asks its loop all the same have the `publish_to()` pins for witnesses). `object` is started, its destination
+/// `peer`; `publish` is the async base's (`Base`).
 template <typename Object, typename Base>
 void
 a_chained_operand_is_admitted_as_the_first(Object &object, qb::io::transport::udp &peer) {
@@ -1535,10 +1535,10 @@ a_chained_operand_is_admitted_as_the_first(Object &object, qb::io::transport::ud
     EXPECT_EQ(datagram_within(peer, 200ms), "<nothing>");
 }
 
-/// Review 10, M1, sequence 3: two TIMERS of one iteration publish to one destination -- A a status, B a json that
-/// throws (a string that is no UTF-8) -- and A's status leaves whole: B's throw cuts B's datagram alone (Huly QB-1284,
-/// round 12). Round 11 made them one datagram, the iteration's: B's throw cut A's status with it, or -- B first --
-/// its cut refused A (red on round 11, either order). The two timers are armed for the same time and the loop is run
+/// Two TIMERS of one iteration publish to one destination -- A a status, B a json that
+/// throws (a string that is no UTF-8) -- and A's status leaves whole: B's throw cuts B's datagram alone (Huly
+/// QB-1284). Under an iteration's seal they are one datagram: B's throw cuts A's status with it, or -- B first --
+/// its cut refuses A (red there, either order). The two timers are armed for the same time and the loop is run
 /// once both are due; that they fired in one iteration is asserted, not assumed. `object` is started, its destination
 /// `peer`.
 template <typename Object>
@@ -1579,10 +1579,10 @@ two_timers_of_one_iteration_publish_two_datagrams(Object &object, qb::io::transp
 /// What is published to an object that IS ENDING -- `disconnect()` asked, its teardown still to come -- and to one
 /// that HAS ENDED is refused, and queues nothing: started again on a socket opened anew, the object sends nothing of
 /// it, and serves as before. `object << x`, `publish();` alone and `publish() << x` alike: the record `publish()` with
-/// no operand would begin passes the admission an operand passes (round 12, the builder's begin constructor; without
-/// it `publish();` alone begins a record on the ending object, an EMPTY datagram at the restart -- mutant U153), and
-/// so does the operand chained to it: round 11 appended `x` to the raw output a refused `publish()` returned, with no
-/// admission -- a record queued on the ending object, sent at its restart (red on round 11; U149 holds it now).
+/// no operand would begin passes the admission an operand passes (the builder's begin constructor; without
+/// it `publish();` alone begins a record on the ending object, an EMPTY datagram at the restart -- a mutant), and
+/// so does the operand chained to it: `x` appended to the raw output a refused `publish()` returns, with no
+/// admission, is a record queued on the ending object, sent at its restart (red there; a mutant holds it).
 /// `object` is started, its destination `peer`; `publish` is the async base's (`Base`).
 template <typename Object, typename Base>
 void
@@ -1618,9 +1618,9 @@ an_object_that_ends_queues_nothing_for_what_is_published_to_it(Object &object, q
 /// -- and queues nothing: started again on a socket opened anew, the object sends what was queued before the refusal
 /// and nothing after it. `object` is started, its destination `peer`. What fills the queue is queued WHOLE
 /// (`publish_to()`), so that no datagram is under construction when the refusal comes: `out()` begins none while one
-/// is -- filled by `object << x`, the queue's last datagram was what the refusal's `out()` named, and the case held
-/// on round 9. Then `publish();` with no operand at the cap: the same refusal, the object ends and no record is begun
-/// (round 12, the builder's begin constructor; the edge's test would refuse it the same: a pin, green on round 11).
+/// is -- filled by `object << x`, the queue's last datagram was what the refusal's `out()` named, and the case missed
+/// the defect. Then `publish();` with no operand at the cap: the same refusal, the object ends and no record is begun
+/// (the builder's begin constructor; the edge's test would refuse it the same: a pin).
 /// `publish` is the async base's (`Base`).
 template <typename Object, typename Base>
 void
@@ -1656,7 +1656,7 @@ an_object_at_its_cap_queues_nothing_for_the_publish_that_ends_it(Object &object,
 }
 
 /// `later()` of the case below: asleep until `writer`'s queue has drained -- a millisecond at a time, a second at most
-/// (review 12, d7: a fixed 30 ms trusted the host to run two write passes in them) --, then what it holds queued, and
+/// (a fixed 30 ms trusted the host to run two write passes in them) --, then what it holds queued, and
 /// "tail".
 inline qb::io::async::task<std::string_view>
 later(OutputOnly *writer, std::size_t *queued_when_resumed) {
@@ -1669,7 +1669,7 @@ later(OutputOnly *writer, std::size_t *queued_when_resumed) {
 /// A write-only object started on the IPv4 loopback, its destination a receiver of its own, handed to `body(writer,
 /// peer)`; what a body left suspended is destroyed before the writer, and the thread's loop cleared after. The whole of
 /// a case run under EXPECT_DEBUG_DEATH: in a build without NDEBUG the child that runs it must die on the builder's
-/// check (round 14).
+/// check.
 template <typename Body>
 void
 on_a_write_only_object(Body &&body) {
@@ -1687,21 +1687,21 @@ on_a_write_only_object(Body &&body) {
     qb::io::async::listener::current.clear();
 }
 
-/// What the builder's check prints, in a build without NDEBUG, when an expression was held across a pass of its loop
-/// (round 14): the death tests' pattern -- plain words, which gtest's simple regular expression on Windows reads too.
+/// What the builder's check prints, in a build without NDEBUG, when an expression was held across a pass of its
+/// loop: the death tests' pattern -- plain words, which gtest's simple regular expression on Windows reads too.
 inline constexpr char const *kHeldAcrossAPass = "held across a pass of its loop"; // `inline`: a part's cases may not name it
 
-/// Review 11, M1: a publish expression that holds a `co_await` keeps its builder alive across the suspension -- what
+/// A publish expression that holds a `co_await` keeps its builder alive across the suspension -- what
 /// the texts forbid, and name: the datagram may be split where the loop ran. What its builder took must still LEAVE.
 /// A coroutine on the write-only object publishes `writer << "first-long-message";`, then `writer << "head:" <<
 /// co_await later();`: during the suspension the write passes send the first datagram and "head:" (`write()` seals at
 /// its top) and the queue drains -- the watcher watches nothing, an `event::eos` is handed --; resumed, "tail" begins a
-/// record SMALLER than the first one. Round 12's end asked for writability only for a queue larger than at its
-/// construction: "tail" stayed queued, with no writability nor eos, for ever on an object that only writes (red on
-/// round 12). The end asks for what its builder took (round 13). That the queue had drained when the coroutine resumed
-/// is asserted, not assumed -- under mutant U154 (a take that sets nothing) nothing asks for the first datagram and the
-/// assertion refuses the case: U154's own witnesses are the shared bodies' drains. In a build without NDEBUG the
-/// builder's check stops the program at the resumed operand (round 14: the case is a death test there). `writer` is
+/// record SMALLER than the first one. An end that asks for writability only for a queue larger than at its
+/// construction leaves "tail" queued, with no writability nor eos, for ever on an object that only writes (red
+/// there). The end asks for what its builder took. That the queue had drained when the coroutine resumed
+/// is asserted, not assumed -- under a mutant whose take sets nothing, nothing asks for the first datagram and the
+/// assertion refuses the case: that mutant's own witnesses are the shared bodies' drains. In a build without NDEBUG the
+/// builder's check stops the program at the resumed operand (the case is a death test there). `writer` is
 /// started, its destination `peer`.
 inline void
 an_expression_split_at_a_co_await_leaves_what_it_took(OutputOnly &writer, qb::io::transport::udp &peer) {
@@ -1724,13 +1724,13 @@ an_expression_split_at_a_co_await_leaves_what_it_took(OutputOnly &writer, qb::io
     EXPECT_EQ(writer.disconnected_events, 0u);
 }
 
-/// Review 11, m1: a `pipe<char>` operand goes into the ONE datagram of its expression, wherever it stands. pipe.h's
+/// A `pipe<char>` operand goes into the ONE datagram of its expression, wherever it stands. pipe.h's
 /// free `operator<<(stream &, Pipe const &)` was chosen for a CONST pipe that came first -- it binds the object as it
 /// is, where the object's own `operator<<`, a member of its async base, binds it through a derived-to-base conversion
 /// -- and it published the pipe as an expression of its own: `object << body << "-end"` was two datagrams, "body" and
-/// "-end" (red on round 12 at the first shape). The free operator never takes an async io object since round 13 (mutant
-/// U163). Second: the builder's own `<<`, alone viable for the prvalue. A const pipe third has its case below, with the
-/// shapes no build before round 13 compiled. `object` is started, its destination `peer`.
+/// "-end" (red where that free operator takes it, at the first shape). The free operator never takes an async io
+/// object (a mutant holds it). Second: the builder's own `<<`, alone viable for the prvalue. A const pipe third has
+/// its case below, with the shapes ambiguous with the free operator. `object` is started, its destination `peer`.
 template <typename Object>
 void
 a_const_pipe_operand_goes_into_the_one_datagram(Object &object, qb::io::transport::udp &peer) {
@@ -1747,21 +1747,21 @@ a_const_pipe_operand_goes_into_the_one_datagram(Object &object, qb::io::transpor
     EXPECT_EQ(object.disconnected_events, 0u);
 }
 
-/// The shapes no build compiled before round 13 -- the BUILD witness of the red step, each line marked ambiguous there:
-/// a NON-CONST pipe and a pipe RVALUE first -- the object's `operator<<` better for the pipe, pipe.h's free one for the
-/// object --, and a CONST pipe third, `builder& << pipe` -- the free operator, its stream deduced as the builder, is as
-/// good a template as the builder's own, and g++ 14 read the call as ambiguous (mutant U164). Since round 13 the free
-/// operator never takes an async io object, and the builder takes a const pipe by a non-template `<<`: each is the one
-/// datagram. A non-const pipe and an rvalue third, which the builder's template binds better, compiled already.
+/// The shapes no build compiled while the free operator took an async io object -- the BUILD witness, each line marked
+/// ambiguous there: a NON-CONST pipe and a pipe RVALUE first -- the object's `operator<<` better for the pipe, pipe.h's
+/// free one for the object --, and a CONST pipe third, `builder& << pipe` -- the free operator, its stream deduced as
+/// the builder, is as good a template as the builder's own, and g++ 14 read the call as ambiguous (a mutant holds it).
+/// The free operator never takes an async io object, and the builder takes a const pipe by a non-template `<<`: each is
+/// the one datagram. A non-const pipe and an rvalue third, which the builder's template binds better, compiled already.
 template <typename Object>
 void
 a_pipe_operand_once_ambiguous_goes_into_the_one_datagram(Object &object, qb::io::transport::udp &peer) {
     qb::allocator::pipe<char> pipe;
     pipe << std::string_view("body");
     ASSERT_TRUE(pump_until([&] { return !object.is_writing(); }, 2000ms)) << "the object watches writability with nothing queued";
-    object << pipe << std::string_view("-end");                                      // ambiguous until round 13
-    object << qb::allocator::pipe<char>(pipe) << std::string_view("-moved");         // ambiguous until round 13
-    object << std::string_view("a") << std::string_view("-") << std::as_const(pipe); // ambiguous until round 13
+    object << pipe << std::string_view("-end");                                      // ambiguous with the free <<
+    object << qb::allocator::pipe<char>(pipe) << std::string_view("-moved");         // ambiguous with the free <<
+    object << std::string_view("a") << std::string_view("-") << std::as_const(pipe); // ambiguous with the free <<
     object << std::string_view("b") << std::string_view("-") << pipe;
     object << std::string_view("c") << std::string_view("-") << qb::allocator::pipe<char>(pipe);
     EXPECT_EQ(object.pendingWrite(), queued_size_of(8) + queued_size_of(10) + 3 * queued_size_of(6)) << "an expression is not one datagram";
@@ -1769,18 +1769,18 @@ a_pipe_operand_once_ambiguous_goes_into_the_one_datagram(Object &object, qb::io:
     EXPECT_EQ(object.disconnected_events, 0u);
 }
 
-/// Review 11, m2: the admission refusing a LATER operand of an expression cuts what the expression took before it --
+/// The admission refusing a LATER operand of an expression cuts what the expression took before it --
 /// whole or not at all. (a) The queue reaches its write-buffer cap EXACTLY at an operand: `object << <eight octets> <<
 /// "b"`, the cap one datagram of eight octets -- the eight are taken (its record, payload and padding equal the cap,
 /// not past it), then "b" meets a queue AT the cap: refused, the object ends (`buffer_overflow`), and the eight octets
 /// go with the cut. (b) An operand's EVALUATION ends the object: `object << "ab" << (object.disconnect(), "c")` -- "c"
 /// is refused, and "ab" goes with the cut. Neither expression asks for writability, and started again the object
-/// sends what is published then, alone (U162: a refusal that cuts nothing left "aaaaaaaa" and "ab" queued, sent at the
+/// sends what is published then, alone (a mutant that cuts nothing left "aaaaaaaa" and "ab" queued, sent at the
 /// restart). Every earlier refusal by the admission met a builder that had taken nothing, so the cut cut nothing. (c)
 /// The refusal of (a) where the cut leaves a datagram nobody asked for: `publish_to()` queues "p" first -- it asks
 /// nothing --, the cap is "p" and the eight octets: nothing of the expression stays queued, and nothing is asked for
-/// "p" (mutant U156: a refusal that keeps what was taken asks for it; since round 14 an end asks nothing of an EMPTY
-/// queue, which (a) and (b) leave -- U156's witness is (c) alone). `object` is started, its destination `peer`.
+/// "p" (a mutant: a refusal that keeps what was taken asks for it; an end asks nothing of an EMPTY
+/// queue, which (a) and (b) leave -- that mutant's witness is (c) alone). `object` is started, its destination `peer`.
 template <typename Object>
 void
 an_operand_the_admission_refuses_cuts_what_its_expression_took(Object &object, qb::io::transport::udp &peer) {
@@ -1831,18 +1831,18 @@ an_operand_the_admission_refuses_cuts_what_its_expression_took(Object &object, q
     EXPECT_EQ(object.dropped_writes(), 0u);
 }
 
-/// Round 13: an expression -- or a builder held by name -- whose object BEGINS TO END after the builder took its
+/// An expression -- or a builder held by name -- whose object BEGINS TO END after the builder took its
 /// operand asks the loop for nothing: `(object << "x", object.disconnect());` ends its builder after the disconnect,
-/// and so does the scope `{ auto &&d = publish(); d << "y"; object.disconnect(); }`. Round 12 asked for writability
-/// there -- the queue was larger than at the construction --, and `output<>`'s writability STARTS its watcher, which
-/// drops the end's event (round 10, D5): on a socket that reports no writability the object never ended (the Linux case
-/// below). Here the object is asked nothing (mutant U158: the end asks of an object that is ending), and it ends; what
+/// and so does the scope `{ auto &&d = publish(); d << "y"; object.disconnect(); }`. An end that asks for a queue
+/// larger than at its construction asks for writability there, and `output<>`'s writability STARTS its watcher, which
+/// drops the end's event: on a socket that reports no writability the object never ends (the Linux case
+/// below). Here the object is asked nothing (a mutant: the end asks of an object that is ending), and it ends; what
 /// the builder took is complete -- nothing refused it -- and leaves when the object is started again, before what
 /// follows. Last, the BEGINNING of an expression on an object that is ending: its seal completes a raw build, and asks
-/// nothing for it either (mutant U165, the construction's ask that does not look; green on round 12, which asked
-/// nothing there -- the coverage run of round 13 found that branch never taken). And the end BY UNWINDING of an
-/// expression that kept what a seal not its own completed asks nothing of an object that is ending either (round 14:
-/// mutant U178; the coverage run of round 14 found that branch never taken). `object` is started, its destination
+/// nothing for it either (a mutant: the construction's ask that does not look; green where it asks nothing at all
+/// -- a coverage run found that branch never taken). And the end BY UNWINDING of an
+/// expression that kept what a seal not its own completed asks nothing of an object that is ending either (a
+/// mutant holds it; a coverage run found that branch never taken). `object` is started, its destination
 /// `peer`; `publish` is the async base's (`Base`).
 template <typename Object, typename Base>
 void
@@ -1884,9 +1884,9 @@ an_object_that_begins_to_end_in_an_expression_is_asked_nothing(Object &object, q
     EXPECT_FALSE(object.is_writing()) << "the beginning of an expression asked writability of an object that was ending";
     ASSERT_NO_FATAL_FAILURE(ended_then_restarted_sends(3, "z"));
 
-    // Round 14: the end BY UNWINDING of an expression that kept a take a seal not its own completed -- `publish_to()`
+    // The end BY UNWINDING of an expression that kept a take a seal not its own completed -- `publish_to()`
     // completes "head", the object begins to end, the next operand throws -- cuts nothing of "head" and asks nothing
-    // of an object that is ending (mutant U178: the end by unwinding asks of it all the same).
+    // of an object that is ending (a mutant: the end by unwinding asks of it all the same).
     ASSERT_TRUE(pump_until([&] { return !object.is_writing(); }, 2000ms)) << "the object watches writability with nothing queued";
     const auto throws = []() -> std::string_view {
         throw std::runtime_error("an operand threw once its object was ending");
@@ -1910,11 +1910,11 @@ an_object_that_begins_to_end_in_an_expression_is_asked_nothing(Object &object, q
     EXPECT_EQ(object.disconnected_events, 4u);
 }
 
-/// Round 13: what the seal at the BEGINNING of an expression completes leaves -- a datagram under construction there
+/// What the seal at the BEGINNING of an expression completes leaves -- a datagram under construction there
 /// is complete, and nothing else asks the loop for it: the expression does, whatever becomes of its own. A raw `out()`
-/// build, then an expression the transport refuses whole: the raw build leaves -- round 12 asked only for a queue
-/// larger than at the construction, and the raw build waited for ever (red on round 12; develop asked for writability
-/// at every publish; mutant U159). `object` is started, its destination `peer`.
+/// build, then an expression the transport refuses whole: the raw build leaves -- an end that asks only for a queue
+/// larger than at its construction leaves it waiting for ever (red there; develop asked for writability
+/// at every publish; a mutant holds it). `object` is started, its destination `peer`.
 template <typename Object>
 void
 a_raw_build_an_expression_completes_leaves(Object &object, qb::io::transport::udp &peer) {
@@ -1931,8 +1931,8 @@ a_raw_build_an_expression_completes_leaves(Object &object, qb::io::transport::ud
 /// The same for the head of an expression SPLIT by an operand that publishes (the limit the builder's doc names), the
 /// inner publish refused, and the outer's own next operand refused too: the head -- complete since the inner
 /// expression's construction sealed it, never cut by the outer refusal -- leaves alone. An end that asks only for what
-/// its builder took leaves it with no asker, for ever on an object that only writes (mutant U159); round 12 asked for
-/// the queue's size, and it left (a pin there). `object` is started, its destination `peer`.
+/// its builder took leaves it with no asker, for ever on an object that only writes (a mutant holds it); an end that
+/// asks for the queue's size lets it leave (a pin there). `object` is started, its destination `peer`.
 template <typename Object>
 void
 the_head_a_split_expression_completed_leaves(Object &object, qb::io::transport::udp &peer) {
@@ -1949,11 +1949,11 @@ the_head_a_split_expression_completed_leaves(Object &object, qb::io::transport::
     EXPECT_EQ(object.disconnected_events, 0u);
 }
 
-/// Review 11, m3: a datagram built in a DESTRUCTOR that runs during an exception's unwinding leaves whole --
+/// A datagram built in a DESTRUCTOR that runs during an exception's unwinding leaves whole --
 /// `~goodbye() { object << "bye"; }` of a guard the throw destroys, and the same through a builder held by name in such
 /// a destructor. The builder reads `std::uncaught_exceptions()` at its construction AND at its end: one read at the end
-/// alone (`> 0`) takes that end for an unwinding and cuts the goodbye (mutants U160, `_unwinding(0)`, and U161, the
-/// one-read form). Green on round 12: what the construction's read buys, pinned. `object` is started, its destination
+/// alone (`> 0`) takes that end for an unwinding and cuts the goodbye (two mutants, `_unwinding(0)` and the
+/// one-read form). A pin: what the construction's read buys. `object` is started, its destination
 /// `peer`; `publish` is the async base's (`Base`).
 template <typename Object, typename Base>
 void
@@ -2006,12 +2006,12 @@ too_long_once_another_published(bool *head_taken, bool const *published) {
     co_return std::string(qb::io::udp::socket::MaxDatagramSize + 1u, 'x');
 }
 
-/// Review 12, m1 (c): the shape of the case above, and during the suspension ANOTHER coroutine queues a datagram with
+/// The shape of the case above, and during the suspension ANOTHER coroutine queues a datagram with
 /// `publish_to()` -- a seal: the head the expression took is complete, no longer under construction. Resumed, the
-/// expression's next operand, past `MaxDatagramSize`, is refused and cut alone: the head is not in what is cut. Round
-/// 13's end asked only for what its builder took and no refusal undid: "head:" and the other coroutine's "p" stayed
-/// queued for ever on an object that only writes (red on round 13). The builder keeps what a seal not its own completed
-/// (round 14, `_kept`: mutants U166, U167), and both leave, in order. In a build without NDEBUG the builder's check
+/// expression's next operand, past `MaxDatagramSize`, is refused and cut alone: the head is not in what is cut. An
+/// end that asks only for what its builder took and no refusal undid leaves "head:" and the other coroutine's "p"
+/// queued for ever on an object that only writes (red there). The builder keeps what a seal not its own completed
+/// (`_kept`: two mutants), and both leave, in order. In a build without NDEBUG the builder's check
 /// stops the program at the resumed operand (a death test there). `writer` is started, its destination `peer`.
 inline void
 an_expression_split_at_a_co_await_keeps_what_another_seal_completed(OutputOnly &writer, qb::io::transport::udp &peer) {
@@ -2034,7 +2034,7 @@ an_expression_split_at_a_co_await_keeps_what_another_seal_completed(OutputOnly &
     EXPECT_EQ(writer.disconnected_events, 0u);
 }
 
-/// Round 14 (the pilot's decision 6): an operand that RUNS the loop -- a nested `run()` -- is forbidden in an
+/// An operand that RUNS the loop -- a nested `run()` -- is forbidden in an
 /// expression as a `co_await` is. On an idle write-only object that pass touches nothing of the object: "a" and "b"
 /// stay ONE datagram, and it leaves -- the release behaviour, pinned. In a build without NDEBUG the builder's check
 /// stops the program at the operand after the nested run (a death test there). `writer` is started, its destination
@@ -2057,10 +2057,10 @@ throws_after_a_pass(bool const throws) {
     co_return std::string_view("never");
 }
 
-/// Round 14 (decision 6): an expression held across a pass of its loop that ends BY UNWINDING -- its awaited operand
+/// An expression held across a pass of its loop that ends BY UNWINDING -- its awaited operand
 /// throws after the pass -- is cut and asks nothing, as any expression an exception unwinds, and the builder's check (a
 /// build without NDEBUG) stops nothing there: it looks at the operands and at a normal end, never at an end by
-/// unwinding (mutant U174, a check at that end too: the program stops). The throw reaches the coroutine, nothing of
+/// unwinding (a mutant, a check at that end too: the program stops). The throw reaches the coroutine, nothing of
 /// "head:" leaves, and the object goes on. `writer` is started, its destination `peer`.
 inline void
 an_expression_unwound_after_a_pass_is_cut(OutputOnly &writer, qb::io::transport::udp &peer) {
@@ -2087,14 +2087,14 @@ an_expression_unwound_after_a_pass_is_cut(OutputOnly &writer, qb::io::transport:
     EXPECT_EQ(writer.disconnected_events, 0u);
 }
 
-/// Round 14 (decision 6): the builder's check keeps the pass each builder began in OUTSIDE the builder -- a table of
+/// The builder's check keeps the pass each builder began in OUTSIDE the builder -- a table of
 /// the thread's, sixteen entries, which each end clears of its own -- so that NDEBUG changes no layout. Forty
 /// expressions from ONE call site, each in a pass of its own (the loop runs once between two of them): each is checked
-/// against the pass it began in, none stops the program, and forty datagrams leave, in order. Until round 15 this case
-/// was the witness of an end that keeps its entry (mutant U177: the table full after sixteen, the seventeenth
-/// expression -- at the address of the sixteenth -- read against the sixteenth's pass); since round 15 the construction
-/// drops what the table holds of its own address (review 13, m4), the forty hold under that mutant too, and its witness
-/// is the death test of sixteen builders ended at sixteen addresses, below. A pin in every build. `writer` is started,
+/// against the pass it began in, none stops the program, and forty datagrams leave, in order. The construction drops
+/// what the table holds of its own address, so the forty hold under a mutant whose end keeps its entry too (the
+/// table full after sixteen, the seventeenth expression -- at the address of the sixteenth -- read against the
+/// sixteenth's pass): that mutant's witness is the death test of sixteen builders ended at sixteen addresses, below.
+/// A pin in every build. `writer` is started,
 /// its destination `peer`.
 inline void
 expressions_in_passes_of_their_own_are_held_to_their_own(OutputOnly &writer, qb::io::transport::udp &peer) {
@@ -2113,12 +2113,12 @@ expressions_in_passes_of_their_own_are_held_to_their_own(OutputOnly &writer, qb:
     EXPECT_EQ(writer.disconnected_events, 0u);
 }
 
-/// Round 14 (decision 6): builders that END OUT OF ORDER -- `new auto(publish())`, which only a test does: a builder is
+/// Builders that END OUT OF ORDER -- `new auto(publish())`, which only a test does: a builder is
 /// for an expression or a scope, whose ends come in order -- leave the table of passes right: the first one's entry
 /// goes from under the second's, which moves down and stays its own. `first` takes "a"; `second`'s construction seals
 /// it and takes "b"; `first` ends -- its seal completes "b" --; `second` takes "c" in the same pass, which its check
-/// finds and passes, and ends. Three datagrams leave: "a", "b", "c". A pin in every build (the coverage run of round
-/// 14 found the table's out-of-order removal never run). `writer` is started, its destination `peer`.
+/// finds and passes, and ends. Three datagrams leave: "a", "b", "c". A pin in every build (a coverage run found
+/// the table's out-of-order removal never run). `writer` is started, its destination `peer`.
 inline void
 builders_that_end_out_of_order_are_each_held_to_their_own(OutputOnly &writer, qb::io::transport::udp &peer) {
     using base = qb::io::async::output<OutputOnly>;
@@ -2135,9 +2135,9 @@ builders_that_end_out_of_order_are_each_held_to_their_own(OutputOnly &writer, qb
     EXPECT_EQ(writer.disconnected_events, 0u);
 }
 
-/// Round 14 (decision 6): the case above with a pass of the loop after `first` ended -- `second` is held across it,
+/// The case above with a pass of the loop after `first` ended -- `second` is held across it,
 /// what the texts forbid: in a build without NDEBUG its check, at "c", still finds the pass `second` began in -- the
-/// table moved its entry down -- and stops the program (a death test there; mutant U179: an out-of-order end that moves
+/// table moved its entry down -- and stops the program (a death test there; a mutant: an out-of-order end that moves
 /// nothing loses `second`'s entry, and nothing stops). In a release build the pass sends "a" and "b", and "c" is a
 /// datagram of its own. `writer` is started, its destination `peer`.
 inline void
@@ -2156,12 +2156,12 @@ a_builder_an_earlier_one_ended_under_is_held_to_its_expression(OutputOnly &write
     EXPECT_EQ(writer.disconnected_events, 0u);
 }
 
-/// Round 15 (review 13, m4): each END forgets its pass. The construction drops what the table holds of its OWN address
+/// Each END forgets its pass. The construction drops what the table holds of its OWN address
 /// alone, so what builders that ended at OTHER addresses kept is their ends' to remove -- or the table, sixteen
 /// entries, fills with them, and a builder that finds it full is not checked. Sixteen builders, each at an address of
 /// its own (a test's doing: `new (storage) auto(publish())`), each ended in the pass it began in; then one more, at a
 /// seventeenth address, held across a pass of the loop -- what the texts forbid: in a build without NDEBUG its check,
-/// at "b", finds the pass it began in and stops the program (a death test there; mutant U177: ends that forget nothing
+/// at "b", finds the pass it began in and stops the program (a death test there; a mutant: ends that forget nothing
 /// leave sixteen addresses no construction drops, the seventeenth builder is not kept, and nothing stops). In a release
 /// build that pass writes the first of the sixteen -- a `write()` seals: "a" is complete --, and "b" is a datagram of
 /// its own: eighteen leave, in order. `writer` is started, its destination `peer`.
@@ -2192,7 +2192,7 @@ a_builder_held_across_a_pass_after_sixteen_ended_is_held_to_its_expression(Outpu
     EXPECT_EQ(writer.disconnected_events, 0u);
 }
 
-/// How a seal not the expression's own completes its head in the case below (review 12, m1 (b)).
+/// How a seal not the expression's own completes its head in the case below.
 enum class foreign_seal {
     publish_to,      ///< `object << "head" << (object.publish_to(peer, "p", 1), <too long>)`
     destination,     ///< `object << "head" << (object.setDestination(other), <too long>)`
@@ -2200,14 +2200,14 @@ enum class foreign_seal {
     then_a_raw_build ///< `object << "head" << (object.publish_to(peer, "p", 1), object.out() << "x", <too long>)`
 };
 
-/// Review 12, m1 (b): a seal not the expression's own -- `publish_to()`, another destination -- in the evaluation of
+/// A seal not the expression's own -- `publish_to()`, another destination -- in the evaluation of
 /// an operand completes the head the expression took; what the expression does after it -- an operand past
 /// `MaxDatagramSize`, refused and cut; a throw, which cuts; an operand appended to a raw `out()` build begun after the
 /// seal, refused and cut with it -- never takes that head with it: it is queued, complete, and it LEAVES, with what the
-/// seal queued. Round 13's end asked only for what its builder took and no refusal undid: "head" and "p" stayed queued
-/// for ever on an object that only writes (red on round 13; on a server until its next read). Round 14 keeps it: the
+/// seal queued. An end that asks only for what its builder took and no refusal undid leaves "head" and "p" queued
+/// for ever on an object that only writes (red there; on a server until its next read). The builder keeps it: the
 /// place of the datagram under construction, no longer the one the head went to, tells it (`mind_its_take()`: mutants
-/// U166, the take never minded; U167, the end that forgets it; U168 and U169, an end by unwinding that forgets it or
+/// of the take never minded, of the end that forgets it, and of an end by unwinding that forgets it or
 /// never minds it). `object` is started, its destination `peer`; `other` reads what is sent to the other destination.
 template <typename Object>
 void
@@ -2247,12 +2247,12 @@ what_a_seal_not_its_own_completed_leaves(Object &object, qb::io::transport::udp 
     EXPECT_EQ(object.disconnected_events, 0u);
 }
 
-/// Review 12, d3: an end never asks the loop for an EMPTY queue. A builder held by name whose datagram is gone by
+/// An end never asks the loop for an EMPTY queue. A builder held by name whose datagram is gone by
 /// something that is not a refusal of its own: (a) a raw `out()` append the transport refuses in its scope -- it went
 /// INTO the builder's datagram, and its guard cut it whole, "a" with it; (b) a `write()` in its scope -- the
-/// application's own, which sends "b". Round 13's end asked for what the builder took all the same: a write pass over
+/// application's own, which sends "b". An end asking for what the builder took all the same: a write pass over
 /// nothing, and an `event::eos` for output that never left (a) or that the application's `write()` had sent (b) -- red
-/// on round 13. Mutant U170 (an end that asks for an empty queue). `object` is started, its destination `peer`;
+/// there. A mutant holds it: an end that asks for an empty queue. `object` is started, its destination `peer`;
 /// `publish` is the async base's (`Base`).
 template <typename Object, typename Base>
 void
@@ -2281,9 +2281,9 @@ an_end_never_asks_for_an_empty_queue(Object &object, qb::io::transport::udp &pee
     EXPECT_EQ(object.eos_events, eos) << "an eos was handed for output the application's own write() had sent";
     EXPECT_EQ(datagram_within(peer, 1000ms), "b") << "what the application's write() sent";
     EXPECT_EQ(datagram_within(peer, 200ms), "<nothing>") << "a datagram followed it";
-    // (c), round 15: the same at an end BY UNWINDING -- the scope of (b), and then a throw. The builder keeps what the
-    // write's seal completed of it, and nothing of it is left to ask for (mutant U182: an end by unwinding that asks
-    // for an empty queue -- until round 15 the json cases alone held that test, through a take they no longer keep).
+    // (c): the same at an end BY UNWINDING -- the scope of (b), and then a throw. The builder keeps what the
+    // write's seal completed of it, and nothing of it is left to ask for (a mutant: an end by unwinding that asks
+    // for an empty queue).
     try {
         auto &&datagram = static_cast<Base &>(object).publish();
         datagram << std::string_view("c");
@@ -2300,24 +2300,24 @@ an_end_never_asks_for_an_empty_queue(Object &object, qb::io::transport::udp &pee
     EXPECT_EQ(object.disconnected_events, 0u);
 }
 
-/// Review 12, m1 (a) and the plan's lone shape: `publish_to()` -- and `publish(data, size)`, which calls it -- on an
+/// `publish_to()` -- and `publish(data, size)`, which calls it -- on an
 /// async object asks NOTHING of its loop, as on develop: its datagram leaves with the next write pass -- one an
 /// expression that queues asks for, `ready_to_write()`, the write half after a read. Outside a read, on an idle object,
 /// it WAITS: alone; behind an expression the transport refuses whole, which asks for nothing (the rule an AF_UNIX
 /// destination's pacing rests on: a head kept for a would-block is never tried for a publish that queued nothing --
-/// round 10, M-c; mutants U107 and U155); behind an expression that took an operand and was refused, or unwound, and a
-/// `publish()` whose operand is refused: what each took is cut, and asks for nothing (U171 and U172, a take whose place
-/// is not kept; U175, an end by unwinding that asks for any queue). `ready_to_write()` sends it. A pin of the texts
-/// (round 14): `publish_to()` asks for no pass -- an overload of it on the async bases makes `object.publish_to(...)`
+/// two mutants hold it); behind an expression that took an operand and was refused, or unwound, and a
+/// `publish()` whose operand is refused: what each took is cut, and asks for nothing (three mutants: a take whose place
+/// is not kept, twice; an end by unwinding that asks for any queue). `ready_to_write()` sends it. A pin of the
+/// texts: `publish_to()` asks for no pass -- an overload of it on the async bases makes `object.publish_to(...)`
 /// ambiguous wherever the object derives from a base and the transport itself, as this file's write-only object does.
-/// And behind an operand whose PUT throws (round 15; review 13, m1): qb's own json, a string that is no UTF-8, after
+/// And behind an operand whose PUT throws: qb's own json, a string that is no UTF-8, after
 /// its expression took something -- `object << "a" << j`, `publish("ab", j)`, `publish() << j`. The transport's guard
-/// cut the datagram, what was taken with it: nothing of the expression is queued, and nothing is asked. Round 14's end
-/// by unwinding read that cut as a seal not its own, kept a take it no longer had, and asked -- "p" left (red on round
-/// 14; mutant U180: a put that threw keeps the take's flag). The same throw CAUGHT in the scope of a builder held by
+/// cut the datagram, what was taken with it: nothing of the expression is queued, and nothing is asked. An end by
+/// unwinding that reads that cut as a seal not its own keeps a take it no longer has, and asks -- "p" leaves (red
+/// there; a mutant: a put that threw keeps the take's flag). The same throw CAUGHT in the scope of a builder held by
 /// name: its normal end asks nothing for the cut either, and what follows the throw there is refused, as after any
-/// refusal, even behind a `publish_to()` -- a suffix never leaves alone (U181: a put that threw refuses nothing after
-/// it). `object` is started, its destination `peer`; `publish` is the async base's (`Base`).
+/// refusal, even behind a `publish_to()` -- a suffix never leaves alone (a mutant: a put that threw refuses nothing
+/// after it). `object` is started, its destination `peer`; `publish` is the async base's (`Base`).
 template <typename Object, typename Base>
 void
 publish_to_asks_nothing_of_the_loop(Object &object, qb::io::transport::udp &peer) {
@@ -2392,12 +2392,12 @@ publish_to_asks_nothing_of_the_loop(Object &object, qb::io::transport::udp &peer
     EXPECT_EQ(object.disconnected_events, 0u);
 }
 
-/// Review 13, m2: every datagram a handler queues LEAVES, however it queued them. The write half that follows the
+/// Every datagram a handler queues LEAVES, however it queued them. The write half that follows the
 /// dispatch of a message makes ONE write pass, and the transport writes one datagram a call: a handler that queued more
 /// than one through what asks nothing of the loop -- `publish(data, size)`, `publish_to()`, a raw `out()` build -- had
 /// the first written and the others left with no asker, until the server's next read: for ever on a quiet server (red
-/// on round 14, and on develop as published, at the second datagram). The write half now watches writability for what
-/// it left (mutant U183): the others leave a datagram a pass, and the drain watches readability alone again. Over the
+/// on develop as published, at the second datagram). The write half now watches writability for what it
+/// left (held by a mutant): the others leave a datagram a pass, and the drain watches readability alone again. Over the
 /// IPv4 loopback -- an AF_UNIX head named to its destination is written on in the same pass, which is where the two
 /// "three" cases of this file run. `server` is started; `peer` sends `request` and reads `to_peer`, in order; `other`
 /// reads `to_other` ("notify"'s second datagram).
@@ -2435,12 +2435,12 @@ every_datagram_a_handler_queued_leaves(Server &server, qb::io::transport::udp &p
     EXPECT_EQ(server.disconnected_events, 0u);
 }
 
-/// Review 13, m2, the object that is ENDING: its handler queued three datagrams, and the end of the read ended it
+/// The object that is ENDING: its handler queued three datagrams, and the end of the read ended it
 /// (`LeavesAtTheReadsEnd`) -- before the dispatch's write half. That half writes the first datagram, as it did, and
-/// watches NOTHING for the others: nothing is asked of an object that is ending (round 13's rule; mutant U184: the
+/// watches NOTHING for the others: nothing is asked of an object that is ending (a mutant: the
 /// write half watches writability all the same). The end's event comes, the object ends, and what stayed queued leaves
-/// when it is started again. A pin: green on round 14, which watched nothing there at all -- and a pin of the watcher's
-/// MASK, no witness of harm (round 16; review 14, d3): `io<>` modifies its watcher in place, so a watch made there
+/// when it is started again. A pin, green where nothing at all is watched there -- and a pin of the watcher's
+/// MASK, no witness of harm: `io<>` modifies its watcher in place, so a watch made there
 /// drops nothing -- the event the `disconnect()` fed stays pending, and the object ends in the same pass either way.
 /// What the condition saves is a change of the mask for a write that is never made. `server` is started on the IPv4
 /// loopback; `peer` sends a datagram and reads.
@@ -2467,12 +2467,12 @@ an_object_ended_before_its_write_half_is_asked_nothing(LeavesAtTheReadsEnd &serv
     EXPECT_EQ(server.dropped_writes(), 0u);
 }
 
-/// Review 13, d6 -- `publish_to()`'s rule, for a raw `out()` build: it asks nothing of the loop, and the expression
-/// after it asks for it only when ITS beginning is what seals it (the round-13 case: a raw build an expression finds
+/// `publish_to()`'s rule, for a raw `out()` build: it asks nothing of the loop, and the expression
+/// after it asks for it only when ITS beginning is what seals it (the case above: a raw build an expression finds
 /// open leaves, whatever becomes of that expression). Sealed by something else first -- another destination, a
 /// `publish_to()` --, the raw build is complete, and an expression the transport then refuses whole, or one that
-/// unwinds, asks for nothing: it WAITS on an idle object, until `ready_to_write()`. A pin of the texts, green on round
-/// 14 and before: "a raw build is sealed by its next publish expression, which asks the loop to write it" held only
+/// unwinds, asks for nothing: it WAITS on an idle object, until `ready_to_write()`. A pin of the texts:
+/// "a raw build is sealed by its next publish expression, which asks the loop to write it" held only
 /// where that expression found it open. `object` is started, its destination `peer`; `other` is another destination.
 template <typename Object>
 void
@@ -2509,16 +2509,16 @@ a_raw_build_something_else_sealed_waits_until_asked(Object &object, qb::io::tran
     EXPECT_EQ(object.disconnected_events, 0u);
 }
 
-/// Review 13, m4: the table of passes holds nothing of a builder that never ended as THIS build ends one. In a program
+/// The table of passes holds nothing of a builder that never ended as THIS build ends one. In a program
 /// whose translation units disagree on NDEBUG the linker keeps ONE destructor, and it may be a Release unit's, which
 /// forgets nothing: every expression a Debug unit's constructor kept then leaves its entry, sixteen of them from one
 /// call site fill the table with one address, and the seventeenth -- not kept -- was read against the sixteenth's pass:
 /// a correct program stopped (witnessed by such a program, built outside this suite: two translation units, the one
 /// compiled with NDEBUG first in the link). Here, in ONE build: builders made one after the other at ONE address and
 /// never ended -- each new over the one before, a test's doing --, each in a pass of its own. The construction drops
-/// what the table holds of its address, and since round 16 a builder reads the table only when its OWN constructor kept
-/// it there (review 14, m2): no check ever reads another builder's pass (red on round 14, which stopped at the
-/// seventeenth). A pin in every build since round 16 -- the drop's own witness is the death test below. What each
+/// what the table holds of its address, and a builder reads the table only when its OWN constructor kept
+/// it there: no check ever reads another builder's pass (red where any builder reads it, stopping at the
+/// seventeenth). A pin in every build -- the drop's own witness is the death test below. What each
 /// builder took is complete at the next seal, and leaves. `writer` is started, its destination `peer`.
 inline void
 a_builder_made_where_one_never_ended_is_held_to_its_own_pass(OutputOnly &writer, qb::io::transport::udp &peer) {
@@ -2545,12 +2545,12 @@ a_builder_made_where_one_never_ended_is_held_to_its_own_pass(OutputOnly &writer,
     EXPECT_EQ(writer.disconnected_events, 0u);
 }
 
-/// Round 16 (review 14, m2): what the construction's drop is FOR, now that a builder reads the table only when its own
+/// What the construction's drop is FOR, now that a builder reads the table only when its own
 /// constructor kept it there. Twenty builders made at ONE address and never ended, each in a pass of its own -- what a
 /// program that mixes NDEBUG leaves --: without the drop their entries fill the table, sixteen of one address, and a
 /// builder made afterwards at ANOTHER address finds it full, is not kept, and is not checked. That one is held across a
 /// pass of the loop -- what the texts forbid --: in a build without NDEBUG its check, at "b", stops the program (a
-/// death test there; mutant U190, a construction that drops nothing: nothing stops). In a release build the pass writes
+/// death test there; a mutant, a construction that drops nothing: nothing stops). In a release build the pass writes
 /// a datagram -- a `write()` seals: "a" is complete --, and "b" is a datagram of its own: twenty-two leave, in order.
 /// `writer` is started, its destination `peer`.
 inline void
@@ -2580,7 +2580,7 @@ a_builder_held_across_a_pass_where_others_never_ended_is_held_to_its_expression(
     EXPECT_EQ(writer.disconnected_events, 0u);
 }
 
-/// Round 16 (review 14, m2), the BOUND of the check, in one build: the table of passes holds sixteen builders, and one
+/// The BOUND of the check, in one build: the table of passes holds sixteen builders, and one
 /// made while sixteen are alive is not kept -- so it is not marked, and is never checked: not at its operands, not at
 /// its end, whatever the table holds by then. Sixteen builders alive at once, each with what it took; a seventeenth;
 /// the sixteen end, no pass having run (each is held to its own, and passes); then the seventeenth is held across a
@@ -2624,7 +2624,7 @@ a_builder_made_past_the_sixteenth_alive_is_not_checked(OutputOnly &writer, qb::i
     EXPECT_EQ(writer.disconnected_events, 0u);
 }
 
-/// What an operand's PUT may do (round 16; review 14, d7): publish to ANOTHER object. `writer << "a" << operand`, whose
+/// What an operand's PUT may do: publish to ANOTHER object. `writer << "a" << operand`, whose
 /// put publishes "p" to `other` and writes "x": "ax" is the writer's one datagram, and "p" waits on `other` until it is
 /// asked for -- `publish_to()` asks nothing. A pin in every build. `writer` is started, its destination `peer`.
 inline void
@@ -2649,8 +2649,8 @@ a_put_that_publishes_to_another_object_leaves_both_datagrams(OutputOnly &writer,
 /// the transport's append has released the record's padding and not yet written its sizes, the publish seals the
 /// datagram under construction and queues behind it, and the append then looked for its record at `begin() +
 /// kNoPendingMessage`: the sizes written where no record is, on 3.3 and before the same. A build without NDEBUG stops
-/// the program AT the `publish_to()` (round 17, the death test's body; mutant U203, that assert gone -- round 16
-/// stopped it once the put had returned). Never run in a release build, where the misuse is undefined behaviour and
+/// the program AT the `publish_to()` (the death test's body; a mutant, that assert gone -- an assert after the put
+/// stops it once the put has returned). Never run in a release build, where the misuse is undefined behaviour and
 /// the texts say so.
 inline void
 a_put_that_publishes_to_its_own_object(OutputOnly &writer, qb::io::transport::udp &peer) {
@@ -2658,16 +2658,16 @@ a_put_that_publishes_to_its_own_object(OutputOnly &writer, qb::io::transport::ud
 }
 
 /// What a transport prints, in a build without NDEBUG, where an operand's put touches the transport it is put into
-/// (round 17) is "... put touched the transport it is put into: <the touch>", each touch its own words; and once the
+/// is "... put touched the transport it is put into: <the touch>", each touch its own words; and once the
 /// put has returned, for what no member of the transport saw, "... put touched the datagram it is put into: its record
-/// is no longer where the append began it" (round 16's assert, kept for the queue emptied through the base type). The
+/// is no longer where the append began it" (an assert kept for the queue emptied through the base type). The
 /// death tests' patterns are those words, plain.
 ///
-/// Review 15, d1: each touch a put must not make of its own object, alone -- `writer << operand`, whose put touches
+/// Each touch a put must not make of its own object, alone -- `writer << operand`, whose put touches
 /// `writer` as `how` says. In a build without NDEBUG the program stops where the touch is made (the death test's
-/// bodies): round 16 asserted after the put, which a raw `out()` append passed -- the nested append released the
-/// padding a second time and counted its own as payload: nine octets sent for "yx" -- and which a touch followed by a
-/// throw never reached. Never run in a release build. `writer` is started, its destination `peer`.
+/// bodies): an assert after the put passes a raw `out()` append -- the nested append released the
+/// padding a second time and counted its own as payload: nine octets sent for "yx" --, and a touch followed by a
+/// throw never reaches it. Never run in a release build. `writer` is started, its destination `peer`.
 inline void
 a_put_that_touches_its_own_object(OutputOnly &writer, qb::io::transport::udp &peer, put_touch how) {
     qb::io::transport::udp elsewhere;
@@ -2683,10 +2683,10 @@ a_put_that_touches_its_own_object(OutputOnly &writer, qb::io::transport::udp &pe
     writer << TouchesFromItsPut{&writer, &writer, loopback_of(elsewhere), how};
 }
 
-/// The same through TWO puts, one inside the other (round 17): `writer << operand`, whose put appends to `other` an
+/// The same through TWO puts, one inside the other: `writer << operand`, whose put appends to `other` an
 /// operand whose own put publishes to `writer` -- the transport the outer put is still running for. The touch is
-/// stopped all the same: what a touch asks is whether its transport is ANYWHERE among the puts that run (mutant U209,
-/// which asks the innermost alone: it is `other`'s, and nothing stops).
+/// stopped all the same: what a touch asks is whether its transport is ANYWHERE among the puts that run (a mutant
+/// that asks the innermost alone: it is `other`'s, and nothing stops).
 inline void
 a_put_whose_nested_put_touches_the_first_object(OutputOnly &writer, qb::io::transport::udp &peer) {
     qb::io::transport::udp other;
@@ -2695,13 +2695,13 @@ a_put_whose_nested_put_touches_the_first_object(OutputOnly &writer, qb::io::tran
     writer << PutsIntoAnother{&other, PublishesFromItsPut{&writer, loopback_of(peer)}};
 }
 
-/// Review 16, d1: the touch round 17 named nowhere -- a CUT. `auto &&d = writer.publish(); d << operand;`, whose put
+/// The touch that is a CUT: `auto &&d = writer.publish(); d << operand;`, whose put
 /// feeds `d` itself once `d`'s admission can only refuse (the object ended, or its queue set at the cap): no append's
 /// entry is reached, the admission's `refuse()` cuts the datagram -- the record the append that runs the put released
-/// the padding of, and will write the sizes of. Round 17 stopped that only once the put had returned, with the words
-/// kept for a queue emptied through the base type, and not at all when the put then threw: the record was gone, "z"
-/// stayed queued where no record described it. A build without NDEBUG now stops the program AT the cut (mutant U211,
-/// that assert gone). Never run in a release build. `writer` is started, its destination `peer`.
+/// the padding of, and will write the sizes of. An assert after the put alone stops that once the put has returned,
+/// with the words kept for a queue emptied through the base type, and not at all when the put then throws: the record
+/// is gone, "z" stays queued where no record describes it. A build without NDEBUG now stops the program AT the cut (a
+/// mutant, that assert gone). Never run in a release build. `writer` is started, its destination `peer`.
 inline void
 a_put_that_feeds_the_builder_it_is_put_into(OutputOnly &writer, bool at_the_cap, bool then_throws) {
     auto &&datagram = static_cast<qb::io::async::output<OutputOnly> &>(writer).publish();
@@ -2711,8 +2711,8 @@ a_put_that_feeds_the_builder_it_is_put_into(OutputOnly &writer, bool at_the_cap,
 /// The other polarity, in every build: a put may touch ANOTHER transport in each of those ways -- a raw append to it, a
 /// `write()` of it, another destination for it -- and its own expression's datagram is whole each time; and what
 /// touches NOTHING of its own transport is no touch: the destination it has set again, a `publish_to()` the transport
-/// refuses (mutant U210, a touch that asks whether ANY put runs: the first expression stops a build without NDEBUG).
-/// And a CUT made inside a put is another transport's (round 18): a raw append to `other` that `other` refuses -- its
+/// refuses (a mutant, a touch that asks whether ANY put runs: the first expression stops a build without NDEBUG).
+/// And a CUT made inside a put is another transport's: a raw append to `other` that `other` refuses -- its
 /// own guard cuts its datagram while the writer's put still runs -- stops nothing, and both queues are what they were.
 /// `other` sends its "y" from inside the second put, before any pass of the loop: it arrives first. `writer` is
 /// started, its destination `peer`.
@@ -2737,11 +2737,11 @@ a_put_may_touch_another_transport_and_nothing_of_its_own(OutputOnly &writer, qb:
     EXPECT_EQ(writer.disconnected_events, 0u);
 }
 
-/// Review 16, d4: the contract forbids a put every `read()` of its OWN transport -- a put cannot know whether its read
-/// will deliver --; the assert stops the read that DELIVERS a datagram, and one that delivers nothing touches nothing
-/// (review 17, d3). A read that would block, and one whose datagram is taken off the socket and dropped -- longer than
+/// The contract forbids a put every `read()` of its OWN transport -- a put cannot know whether its read
+/// will deliver --; the assert stops the read that DELIVERS a datagram, and one that delivers nothing touches
+/// nothing. A read that would block, and one whose datagram is taken off the socket and dropped -- longer than
 /// what the read may keep --, seal nothing and move neither the source nor the destination: each expression is its one
-/// datagram, in every build (mutant U212, the assert at `read()`'s entry: the first expression stops a build without
+/// datagram, in every build (a mutant, the assert at `read()`'s entry: the first expression stops a build without
 /// NDEBUG). `writer` is started, its destination `peer`.
 inline void
 a_read_from_a_put_that_delivers_nothing_is_no_touch(OutputOnly &writer, qb::io::transport::udp &peer) {
@@ -2845,7 +2845,7 @@ drain(qb::io::udp::socket &s) {
 #endif
 
 /// A socket type that shows no `release_handle()` -- `native_handle()` and `close()` alone --, as the transport of an
-/// application's datagram object may (review X-SEAMS-A, m1): what `detail::end_transport()` is handed -- an object's
+/// application's datagram object may: what `detail::end_transport()` is handed -- an object's
 /// `transport()` -- for such an object, whose class, not this type, declares the datagram trait.
 class SocketWithoutRelease {
 public:
@@ -2887,7 +2887,7 @@ where_it_came_from(qb::io::transport::udp &peer) {
 /// (measured) and Linux, 128 on Windows --, so a socket opened anew reads another one.
 constexpr int kKeptTtl = 7;
 
-/// What tells the SAME socket from any other, however the other was made (review X-SEAMS-B, d5): where it is
+/// What tells the SAME socket from any other, however the other was made: where it is
 /// (`where_is()`), which a socket opened anew and bound again to that port or path shares; for an IP socket, the IP_TTL
 /// set on it before the end (`mark_as_kept()`), which one opened anew does not have; and on POSIX its inode (`fstat()`),
 /// which no other open socket shares, where the system gives one -- an AF_UNIX socket on macOS (an IP one's is 0 there,
@@ -2940,7 +2940,7 @@ mark_as_kept(socket_type handle) {
 /// What a read of `handle` would meet now, without waiting: `poll(POLLIN)`'s revents on POSIX, 0 for nothing; on Windows
 /// whether `select()` -- what qb's `handle_read_ready()` asks -- reports it readable. A socket shut for receiving
 /// reports a read with nothing sent to it, for ever: an end of file on macOS (POLLIN|POLLHUP on a connected one,
-/// measured), EPOLLIN|EPOLLRDHUP from `datagram_poll()` on Linux, connected or not (read) -- review X-SEAMS-B, m4.
+/// measured), EPOLLIN|EPOLLRDHUP from `datagram_poll()` on Linux, connected or not (read).
 /// Windows: what select() reports for a socket shut for receiving is not measured.
 [[nodiscard]] inline int
 readable_now(socket_type handle) {
@@ -2954,7 +2954,7 @@ readable_now(socket_type handle) {
 
 /// `peer` answers "back" to where the last datagram it read came from -- the socket `object` kept, started again on it
 /// -- and `object` reads that answer, and nothing else, ending no more; then, nothing queued at it, its socket reports
-/// nothing to read: not shut for receiving (review X-SEAMS-A, d2; review X-SEAMS-B, m4 -- Linux reads a datagram on a
+/// nothing to read: not shut for receiving (Linux reads a datagram on a
 /// UDP socket shut for receiving, read, and only `readable_now()` tells it there).
 template <typename Object>
 void
@@ -2974,7 +2974,7 @@ reads_its_peers_answer(Object &object, qb::io::transport::udp &peer) {
 }
 
 /// The system error an object ends with when its loop killed its watcher (`detail::killed_by_its_loop()`): ENOMEM,
-/// WSAENOBUFS on Windows -- never the would-block its read left (review X-SEAMS-D, d1).
+/// WSAENOBUFS on Windows -- never the would-block its read left.
 #ifdef _WIN32
 inline constexpr int kKilledWatcherError = WSAENOBUFS;
 #else
@@ -3105,7 +3105,7 @@ TEST(UdpDatagramOwnErrors, AConnectedSocketsReportOfAnEarlierSendIsDropped) {
 
 // A connected socket -- one converted from a generic socket -- sends a datagram whose destination was never set to its
 // peer: an empty destination names no address. Red before on Linux and on macOS, measured (macOS: a red branch of qb's
-// lane, U29): it was passed as an address of length 0, refused (EINVAL; XNU's getsockaddr refuses a length under 2).
+// lane): it was passed as an address of length 0, refused (EINVAL; XNU's getsockaddr refuses a length under 2).
 // Winsock sent it to the peer before too (measured, win-udp-1284-8).
 TEST(UdpDatagramOwnErrors, AConnectedSocketSendsToItsPeerWhenNoDestinationIsSet) {
     qb::io::transport::udp peer;
@@ -3145,8 +3145,8 @@ TEST(UdpDatagramOwnErrors, AConnectedSocketAnswersTheSourceOfWhatItRead) {
 
 // The same over IPv6 (::1): on macOS and the BSDs the answer is refused named (EISCONN), and the source recvfrom()
 // named is the peer getpeername() names by family, port, address and scope -- never by the whole sockaddr_in6, whose
-// sin6_flowinfo neither call promises (review 4, m2: nothing ran that branch). Where a named destination is refused,
-// the peer's address and port named with ANOTHER scope are another destination: never sent to the peer (mutant U35).
+// sin6_flowinfo neither call promises. Where a named destination is refused, the peer's address and port named with
+// ANOTHER scope are another destination: never sent to the peer (held by a mutant that ignores the scope).
 TEST(UdpDatagramOwnErrors, AConnectedIpv6SocketAnswersTheSourceOfWhatItRead) {
     if (!ipv6_loopback_available())
         GTEST_SKIP() << "IPv6 loopback (::1) is not available on this host";
@@ -3186,8 +3186,8 @@ TEST(UdpDatagramOwnErrors, AConnectedIpv6SocketAnswersTheSourceOfWhatItRead) {
 
 // A connected socket sends a datagram named to ANOTHER destination: never to its peer. Linux and Windows send it to the
 // one named; macOS and the BSDs refuse it (EISCONN) and drop it -- only a datagram named to the peer goes there unnamed
-// (review 3, m2: nothing held the comparison that tells them apart). Another port of the peer's address first, then the
-// peer's PORT at another address (127.0.0.2): the address is compared, never the port alone (review 4, m2; mutant U34).
+// (nothing held the comparison that tells them apart). Another port of the peer's address first, then the peer's PORT
+// at another address (127.0.0.2): the address is compared, never the port alone (held by a mutant).
 TEST(UdpDatagramOwnErrors, AConnectedSocketNeverSendsToItsPeerWhatWasNamedToAnother) {
     qb::io::transport::udp peer;
     ASSERT_NO_FATAL_FAILURE(open_receiver(peer));
@@ -3229,8 +3229,8 @@ TEST(UdpDatagramOwnErrors, AConnectedSocketNeverSendsToItsPeerWhatWasNamedToAnot
 // its datagrams with no sender at all -- the answer's destination is empty, and goes to the connected peer --; XNU and
 // the BSDs report the nameless address they give every unbound socket (sun_noname), refuse it named to a connected
 // socket (EISCONN), and report the same for the peer: it names the peer of a socket bound to no path itself. Red on
-// macOS alone: before the lot that refusal ended the object, and at round 5 the rule refused every nameless destination
-// -- every answer was dropped (review 4, m2; mutant U33).
+// macOS alone: before the lot that refusal ended the object, and under a rule that refuses every nameless destination
+// every answer is dropped (held by the mutant whose nameless destination never names the peer).
 TEST(UdpDatagramOwnErrors, AServerOnOneEndOfASocketPairAnswersTheOther) {
     int pair[2] = {-1, -1};
     ASSERT_EQ(::socketpair(AF_UNIX, SOCK_DGRAM, 0, pair), 0) << "errno " << errno;
@@ -3264,9 +3264,9 @@ TEST(UdpDatagramOwnErrors, AServerOnOneEndOfASocketPairAnswersTheOther) {
 // the whole of a sockaddr_un -- what a program that is not written with qb passes -- is the peer of a socket that
 // names it through `endpoint::as_un()`, and the other way round. macOS and the BSDs refuse a destination named to a
 // connected socket (EISCONN) and report the peer's address as bind() was passed it: compared with their lengths the
-// two addresses were two names, the datagram was not its peer's, and every one named to it was dropped (review 7,
-// m1). Red on macOS alone, on qb's macOS lane: Linux sends to the one named, and meets the same comparison only for
-// a peer that is full -- the padded shapes of the case that waits for it. Mutant U73.
+// two addresses were two names, the datagram was not its peer's, and every one named to it was dropped. Red on macOS
+// alone, on qb's macOS lane: Linux sends to the one named, and meets the same comparison only for a peer that is full
+// -- the padded shapes of the case that waits for it. Held by the mutant that compares a path with its length.
 TEST(UdpDatagramOwnErrors, AConnectedAfUnixObjectNamesItsPeerWhateverLengthItsPathIsPassedWith) {
     for (const path_length bound : {path_length::with_nul, path_length::whole_sockaddr, path_length::sun_len}) {
         for (const path_length named : {path_length::with_nul, path_length::whole_sockaddr, path_length::sun_len}) {
@@ -3290,7 +3290,7 @@ TEST(UdpDatagramOwnErrors, AConnectedAfUnixObjectNamesItsPeerWhateverLengthItsPa
             EXPECT_EQ(ret, 4) << "a datagram named to the object's own peer was not sent, error " << error;
             EXPECT_EQ(object.dropped_writes(), 0u) << "a datagram named to the object's own peer was dropped";
             // No check of a pair ends the case: a red names EVERY pair that fails, each under its trace -- the first
-            // alone while this one was fatal (round 9b, F5). The peer is read only when it has something to read.
+            // alone while this one was fatal. The peer is read only when it has something to read.
             char       buffer[8] = {};
             const bool sent      = qb::io::socket::handle_read_ready(peer, 1000ms) > 0;
             EXPECT_TRUE(sent) << "the peer was sent nothing";
@@ -3308,7 +3308,7 @@ TEST(UdpDatagramOwnErrors, AConnectedAfUnixObjectNamesItsPeerWhateverLengthItsPa
 // A socket pair's end BOUND to a path hears a third socket, which an unbound one never does; that third socket,
 // unbound, is as nameless as the pair's other end. The answer to it is refused (EISCONN, a destination named to a
 // connected socket) and must not go to the pair instead: a nameless destination names the peer only for a socket that
-// is bound to no path itself (review 4, m2). Dropped, counted, and the pair's other end reads nothing. macOS and the
+// is bound to no path itself. Dropped, counted, and the pair's other end reads nothing. macOS and the
 // BSDs only: on Linux a connected AF_UNIX datagram socket hears its peer alone -- the third socket's send is refused
 // (EPERM).
 TEST(UdpDatagramOwnErrors, ABoundEndOfASocketPairNeverAnswersItsPairForAThirdSocket) {
@@ -3342,11 +3342,11 @@ TEST(UdpDatagramOwnErrors, ABoundEndOfASocketPairNeverAnswersItsPairForAThirdSoc
 
 #if defined(__APPLE__) && defined(QB_ENABLE_UDS) && QB__HAS_UDS
 // A sender no endpoint holds -- XNU binds an AF_UNIX path past sun_path, up to SOCK_MAXADDRLEN, reports its whole
-// length and copies what fits -- is never delivered. Cut to what an endpoint holds (round 5), its address named
-// whatever is bound at that prefix: two such senders were one identity, an answer went to a stranger, and nothing
-// NUL-terminated the path inside the endpoint. Its datagram is taken off the socket and dropped, counted, and neither
-// the source nor what is buffered moves; the next sender, of a path an endpoint holds, is delivered (review 4, d1;
-// mutant U32). Red before the lot: the source kept the length reported, past its storage (review 3, m1).
+// length and copies what fits -- is never delivered. Cut to what an endpoint holds, its address names whatever is bound
+// at that prefix: two such senders are one identity, an answer goes to a stranger, and nothing NUL-terminates the path
+// inside the endpoint. Its datagram is taken off the socket and dropped, counted, and neither the source nor what is
+// buffered moves; the next sender, of a path an endpoint holds, is delivered (held by the mutant that delivers it cut).
+// Red before the lot: the source kept the length reported, past its storage.
 TEST(UdpDatagramOwnErrors, ASenderAnEndpointCannotHoldIsDroppedNotDelivered) {
     unix_path              at{"held-at"}, short_path{"held-short"}, long_path{"held-long", 150}; // past sun_path's 104
     qb::io::transport::udp receiver;
@@ -3385,7 +3385,7 @@ TEST(UdpDatagramOwnErrors, ASenderAnEndpointCannotHoldIsDroppedNotDelivered) {
     EXPECT_TRUE(receiver.getSource() == held) << "a delivered datagram's sender is the source";
 
     // What getsockname() and getpeername() report of such a socket is not held either: an empty endpoint, ENAMETOOLONG
-    // -- and a plain read of its datagram empties its peer (review 5, m2: no case asked them).
+    // -- and a plain read of its datagram empties its peer (no case asked them).
     qb::io::socket::set_last_errno(0);
     EXPECT_EQ(qb::io::socket::local_endpoint(sender).len(), 0u) << "getsockname()'s address no endpoint holds was kept";
     EXPECT_EQ(qb::io::socket::get_last_errno(), ENAMETOOLONG);
@@ -3408,8 +3408,8 @@ TEST(UdpDatagramOwnErrors, ASenderAnEndpointCannotHoldIsDroppedNotDelivered) {
     EXPECT_EQ(peer.len(), 0u) << "a plain read left its peer holding an address";
 
     // A path of 105 octets, bound with no NUL: XNU reports 107 octets, one past a sockaddr_un, the last of them its path's
-    // -- never a NUL the system appended: not held, dropped, never delivered under its first 104 octets (review 5, m2:
-    // the NUL test had no witness; mutant U38).
+    // -- never a NUL the system appended: not held, dropped, never delivered under its first 104 octets (the NUL test
+    // had no witness; held by the mutant that cuts what is no NUL).
     unix_path long105{"held-105", 105};
     ASSERT_EQ(long105.path.size(), 105u);
     const int sender105 = raw.add(::socket(AF_UNIX, SOCK_DGRAM, 0));
@@ -3433,8 +3433,8 @@ TEST(UdpDatagramOwnErrors, ASenderAnEndpointCannotHoldIsDroppedNotDelivered) {
 #if defined(__APPLE__) && defined(QB_ENABLE_UDS) && QB__HAS_UDS
 // An AF_UNIX peer that does not read, on macOS: XNU answers a datagram its receive buffer cannot take ENOBUFS (4096
 // octets by default, the datagram freed), and the sender stays writable: retried, the answer came back at once, for
-// ever, and the next peer was never answered. Dropped, counted, and the next peer answered (review 5: the ENOBUFS arm
-// had no witness; red before; mutant U43).
+// ever, and the next peer was never answered. Dropped, counted, and the next peer answered (the ENOBUFS arm had no
+// witness; red before; held by the mutant that keeps ENOBUFS).
 TEST(UdpDatagramOwnErrors, AnAfUnixServerDropsTheAnswersAFullPeerRefusesOnMacOs) {
     unix_path           server_path{"enobufs-srv"}, deaf_path{"enobufs-deaf"}, next_path{"enobufs-next"};
     qb::io::udp::socket deaf, next;
@@ -3478,12 +3478,12 @@ TEST(UdpDatagramOwnErrors, AnAfUnixServerDropsTheAnswersAFullPeerRefusesOnMacOs)
 // measured on qb's macOS lane (2026-12-02, run 46975270465), a socket pair's end and a socket connected one way alike,
 // full after 7 datagrams of 512 octets, the filter fired ~40000 times in 200 ms and every send then was refused; once
 // the peer read one, the next send was taken. A wait for writability would spin a core: the wait for a connected peer
-// is Linux's alone (review 5, M2(b); round 7b, the measure turned into this assertion). Its datagrams go with no
-// destination, to the peer the socket is connected to -- the path that kept ENOBUFS as the socket's own and spun until
-// round 7c (red before; held by U43 and U47). The third shape is a socket BOUND to a path past sun_path before it
-// connects: its own address is one no endpoint holds, so its family is read from the system whole -- asked through
-// local_endpoint(), which answers no address for it, the socket was not an AF_UNIX one, and its peer's ENOBUFS was kept
-// and retried at a full core (review 6, m3: that mutant passed every case; U68).
+// is Linux's alone (the measure turned into this assertion). Its datagrams go with no destination, to the peer the
+// socket is connected to -- the path that kept ENOBUFS as the socket's own and spun (red before; held by two mutants:
+// ENOBUFS kept, an empty destination never an AF_UNIX one). The third shape is a socket BOUND to a path past sun_path
+// before it connects: its own address is one no endpoint holds, so its family is read from the system whole -- asked
+// through local_endpoint(), which answers no address for it, the socket was not an AF_UNIX one, and its peer's ENOBUFS
+// was kept and retried at a full core (a mutant that asks it so passed every case before this shape).
 TEST(UdpDatagramOwnErrors, AnAfUnixObjectConnectedToAFullPeerDropsOnMacOsNeverSpins) {
     enum class shape { pair, one_way, one_way_bound_past_sun_path };
     for (const shape how : {shape::pair, shape::one_way, shape::one_way_bound_past_sun_path}) {
@@ -3575,7 +3575,7 @@ TEST(UdpDatagramOwnErrors, AnAfUnixObjectConnectedToAFullPeerDropsOnMacOsNeverSp
 // address is one the system itself refuses (EINVAL: longer than a sockaddr_un) -- the answer to such a sender ended the
 // server before the lot --, and the endpoint's hash and equality read an octet past the address. Cut by that one NUL
 // the path is whole: the sender is answered, and what getsockname() and getpeername() report of its socket is held the
-// same (review 4, m1: the cut had no Linux witness; mutant U31).
+// same (the cut had no Linux witness; held by a mutant).
 TEST(UdpDatagramOwnErrors, ASenderBoundToTheWholeOfSunPathIsHeldWholeAndAnswered) {
     unix_path server_path{"whole-srv"}, whole{"whole", sizeof(sockaddr_un::sun_path)};
     ASSERT_EQ(whole.path.size(), sizeof(sockaddr_un::sun_path));
@@ -3750,8 +3750,8 @@ TEST(UdpDatagramOwnErrors, AServerGoesOnAfterADatagramLongerThanItsCap) {
 }
 
 // A run of datagrams the server drops does not hold its answers back: a dispatch whose read dropped one is served, and
-// its write half runs. Red before: the server ended at the first; on the fix's first round, a dispatch that dropped its
-// datagram returned before writing, and the answer waited for the run to end.
+// its write half runs. Red before: the server ended at the first; and a dispatch that, having dropped its
+// datagram, returns before writing leaves the answer waiting for the run to end.
 TEST(UdpDatagramOwnErrors, AServerAnswersWhileItDropsARunOfDatagrams) {
     qb::io::async::init();
     {
@@ -3769,7 +3769,7 @@ TEST(UdpDatagramOwnErrors, AServerAnswersWhileItDropsARunOfDatagrams) {
         qb::io::transport::udp peer;
         ASSERT_NO_FATAL_FAILURE(open_receiver(peer));
         // The run is queued at the server before its answer is: the verdict watches the server's own write queue, never
-        // when the loopback delivers the answer (review 3, m4: the peer's readiness raced the run on macOS and Windows).
+        // when the loopback delivers the answer (the peer's readiness raced the run on macOS and Windows).
         ASSERT_GT(qb::io::socket::handle_read_ready(server.transport().native_handle(), std::chrono::seconds(1)), 0)
             << "the run never reached the server";
         ASSERT_NE(server.publish_to(loopback_of(peer), "late", 4), nullptr);
@@ -3881,8 +3881,8 @@ TEST(UdpDatagramOwnErrors, AnOutputOnlyDatagramObjectGoesOnAfterASendItsDestinat
     qb::io::async::listener::current.clear();
 }
 
-// An IP datagram object still writes one datagram a pass: only a head named to an AF_UNIX destination writes on (review
-// 5, M1) -- an IP socket's writability comes back at every pass (held by mutant U42: every family written on).
+// An IP datagram object still writes one datagram a pass: only a head named to an AF_UNIX destination writes on
+// -- an IP socket's writability comes back at every pass (held by a mutant: every family written on).
 TEST(UdpDatagramOwnErrors, AnIpDatagramObjectStillWritesOneDatagramAPass) {
     qb::io::async::init();
     {
@@ -4021,7 +4021,7 @@ TEST(UdpDatagramOwnErrors, AnAfUnixServerGoesOnAfterAnswersItsPeersRefuse) {
 // next peer is answered. The peer's queue is filled here by other sockets, a few datagrams each -- few enough that a
 // refusal is the destination's queue, never the filler's own buffer --, until one is refused: whatever the host's
 // net.unix.max_dgram_qlen, every answer to that peer is then refused, and none sits charged to the server's own buffer.
-// Red before: the answer to the next peer never left (review 4, outside the lot; mutant U36).
+// Red before: the answer to the next peer never left (a mutant holds it too).
 TEST(UdpDatagramOwnErrors, AnAfUnixServerDropsItsAnswersToAPeerThatDoesNotRead) {
     constexpr std::size_t kMostQueued = 4098; // past it the host's queue is one this case does not fill
     constexpr std::size_t kAsked      = 16;
@@ -4066,7 +4066,7 @@ TEST(UdpDatagramOwnErrors, AnAfUnixServerDropsItsAnswersToAPeerThatDoesNotRead) 
         EXPECT_EQ(server.disconnected_events, 0u) << "the server ended, reason " << server.disconnect_reason;
         EXPECT_LE(server.writes, 3 * kAsked) << "the server's writes spun on the peer that does not read";
 
-        // One more, written alone: dropped, and the send's own error left (review 5, d6 of the study's case 6).
+        // One more, written alone: dropped, and the send's own error left.
         ASSERT_NE(server.publish_to(deaf_at, "late", 4), nullptr);
         EXPECT_EQ(server.write(), qb::io::ErrDatagramDropped);
         EXPECT_TRUE(qb::io::socket::get_last_errno() == EAGAIN || qb::io::socket::get_last_errno() == EWOULDBLOCK)
@@ -4078,8 +4078,8 @@ TEST(UdpDatagramOwnErrors, AnAfUnixServerDropsItsAnswersToAPeerThatDoesNotRead) 
 // An AF_UNIX server reported unwritable -- what its peers have not read charged past a quarter of its send buffer, its
 // sends still succeeding -- still drops its answers to a peer whose queue is full, and answers the next peer. Linux
 // answers a full destination with a would-block as it answers the socket's own buffer full: told apart by writability,
-// those answers were kept for a writability that never came, and the next peer was never answered (review 5, M1; red
-// before the lot and at round 6).
+// those answers were kept for a writability that never came, and the next peer was never answered (red
+// before the lot).
 TEST(UdpDatagramOwnErrors, AnAfUnixServerReportedUnwritableStillDropsTheAnswersAFullPeerRefuses) {
     constexpr std::size_t kAsked = 16;
     unix_path             server_path{"band-srv"}, deaf_path{"band-deaf"}, next_path{"band-next"};
@@ -4129,7 +4129,7 @@ TEST(UdpDatagramOwnErrors, AnAfUnixServerReportedUnwritableStillDropsTheAnswersA
 
 // In the same band, an answer that is not the first of its pass leaves in it: a handler that publishes three to a peer
 // that reads -- one request -- has the three delivered. One datagram a pass, the others waited for a writability that
-// never came (review 5, M1: red before the lot and at round 6; mutant U41).
+// never came (red before the lot; a mutant holds it too).
 TEST(UdpDatagramOwnErrors, AnAfUnixServerReportedUnwritableWritesOnInTheSamePass) {
     unix_path           server_path{"on-srv"}, next_path{"on-next"};
     qb::io::udp::socket next;
@@ -4165,8 +4165,8 @@ TEST(UdpDatagramOwnErrors, AnAfUnixServerReportedUnwritableWritesOnInTheSamePass
 
 // The write-only twin: an `async::output` object whose burst charges its socket past a quarter of its buffer -- eight
 // 4 KiB datagrams to a socket that does not read -- then three to one that does: the three are delivered. One datagram
-// a writability event, it stopped where the socket read unwritable (review 5, M1: red before the lot and at round 6;
-// mutant U44).
+// a writability event, it stopped where the socket read unwritable (red before the lot;
+// a mutant holds it too).
 TEST(UdpDatagramOwnErrors, AnOutputOnlyAfUnixObjectWritesOnPastAQuarterOfItsBuffer) {
     if (const long qlen = unix_dgram_qlen(); qlen >= 0 && qlen < 7)
         GTEST_SKIP() << "this host queues " << qlen + 1 << " datagrams at an AF_UNIX socket, and the case holds eight at one";
@@ -4205,19 +4205,19 @@ TEST(UdpDatagramOwnErrors, AnOutputOnlyAfUnixObjectWritesOnPastAQuarterOfItsBuff
 }
 
 // A datagram object made from a socket connected to an AF_UNIX peer waits for that peer when its queue is full, and is
-// woken as it reads: Linux wakes a connected sender's writability for its peer's reads. Never dropped (review 5, M2(b):
-// told apart by a writability test, it was dropped whenever the peer read one between the send and the test). The peer
-// named by its path; no destination, which sends to it (round 7c); and a peer bound to an ABSTRACT name, the object
+// woken as it reads: Linux wakes a connected sender's writability for its peer's reads. Never dropped (told apart
+// by a writability test, it was dropped whenever the peer read one between the send and the test). The peer
+// named by its path; no destination, which sends to it; and a peer bound to an ABSTRACT name, the object
 // bound to a path, the datagram named as recvfrom() reported its sender -- an answer: an abstract name was taken for no
-// name, that peer was not the object's, and the answer was dropped (review 6, m1: red at round 7c). And the peer named
+// name, that peer was not the object's, and the answer was dropped. And the peer named
 // by its path under another length than the one it was bound with -- the whole of a sockaddr_un, or SUN_LEN() with no
 // NUL counted: one name for the system, which sends each to that peer; compared as addresses they were not the
-// peer's, its full queue was a third socket's, and the datagram was dropped where it is waited for (review 7, m1: red
-// at round 8, `write()` answers -3). The object waits while its peer is full -- 200 ms of loop passes --, and the
+// peer's, its full queue was a third socket's, and the datagram was dropped where it is waited for (`write()`
+// answers -3). The object waits while its peer is full -- 200 ms of loop passes --, and the
 // datagram leaves once the peer has read. With no destination it makes a write or two in those 200 ms, the pass its
-// start() asked for among them, and is woken by the kernel's relay alone (review 6, m2: the peer read before the first
-// pass, and nothing ran while it was full); named, it is also tried again later, at a bounded rate (review 7, M1: the
-// case after this one) -- nine writes in 200 ms, the pass of start() and the tries 1, 2, 4 ... 50 ms apart. Under
+// start() asked for among them, and is woken by the kernel's relay alone; named, it is
+// also tried again later, at a bounded rate (the case after this one) -- nine writes in
+// 200 ms, the pass of start() and the tries 1, 2, 4 ... 50 ms apart. Under
 // io_uring one write more follows each refused try, at the loop's next iteration: the send the full peer refuses frees
 // its buffer, and Linux wakes the socket's writability for it (unix_write_space(): the socket's own buffer has room);
 // io_uring's one-shot poll reports that wake as it comes, where epoll asks the socket again and reports nothing
@@ -4226,12 +4226,12 @@ TEST(UdpDatagramOwnErrors, AnOutputOnlyAfUnixObjectWritesOnPastAQuarterOfItsBuff
 // none after a send made from it; nine writes under epoll, sixteen under io_uring -- the pass, the 1 ms try with the
 // report of the pass's refusal (one event, fed to a watcher already pending), then seven tries and seven reports, each
 // one iteration after its try: 1 + 1 + 7 x 2. The bound is twice epoll's, on every backend: a spin makes ten times as many.
-// Held by the mutants of the peer's wait (U40), of the abstract name (U51), of a kept datagram's pass (U61) and of the
-// path's length (U73).
+// Held by the mutants of the peer's wait, of the abstract name, of a kept datagram's pass and of the path's
+// length.
 TEST(UdpDatagramOwnErrors, AnAfUnixObjectConnectedToItsPeerWaitsForItAndIsWokenAsItReads) {
     enum class shape { named, no_destination, abstract_as_reported, named_whole_sockaddr, named_sun_len };
     // Each shape in a call of its own: a fatal failure ends that shape, and the shapes after it are still run -- a red
-    // names EVERY shape that fails, each under its trace, where it named the first alone (round 9b, F5).
+    // names EVERY shape that fails, each under its trace, where it named the first alone.
     const auto waits_for_its_peer = [](const shape how) {
         SCOPED_TRACE(how == shape::named                  ? "the destination named"
                      : how == shape::no_destination       ? "no destination"
@@ -4257,7 +4257,7 @@ TEST(UdpDatagramOwnErrors, AnAfUnixObjectConnectedToItsPeerWaitsForItAndIsWokenA
         if (!full)
             GTEST_SKIP() << "this host queues more datagrams at an AF_UNIX socket than this case fills (net.unix.max_dgram_qlen)";
         qb::io::async::init();
-        const clears_the_listener when_the_shape_ends; // on a fatal failure too: the next shape has a clean loop (review 8, d7)
+        const clears_the_listener when_the_shape_ends; // on a fatal failure too: the next shape has a clean loop
         {
             OutputOnly              writer;
             qb::io::transport::udp &datagrams = writer; // its queue: publish() without a destination, the connected peer
@@ -4321,9 +4321,9 @@ TEST(UdpDatagramOwnErrors, AnAfUnixObjectConnectedToItsPeerWaitsForItAndIsWokenA
 
 // A datagram named to a THIRD socket whose queue is full, by an object connected to a peer that is full too: dropped at
 // that refusal, never waited for as the peer's is. Both are abstract names here, and the object is bound to nothing:
-// at round 7c an abstract name was no name, a destination with none named the peer of a socket that has none itself,
-// and the third socket's datagram was kept for a wake its queue never gives, ahead of every datagram behind it (review
-// 6, m1: red at round 7c; mutant U51). The object's own peer, named, is still waited for; and each gets its datagram
+// where an abstract name is no name, a destination with none names the peer of a socket that has none itself, and the
+// third socket's datagram is kept for a wake its queue never gives, ahead of every datagram behind it (held by the
+// mutant of the abstract name). The object's own peer, named, is still waited for; and each gets its datagram
 // once it has read.
 TEST(UdpDatagramOwnErrors, AnAfUnixObjectNeverWaitsForAThirdSocketAsItDoesForItsPeer) {
     const qb::io::endpoint peer_at = abstract_address("third-peer"), third_at = abstract_address("third");
@@ -4371,9 +4371,9 @@ TEST(UdpDatagramOwnErrors, AnAfUnixObjectNeverWaitsForAThirdSocketAsItDoesForIts
     EXPECT_EQ(object.dropped_writes(), 1u);
 
     // And with paths: a path is the peer's when it is the peer's whole path, octet for octet -- never when it begins
-    // it, nor when the peer's begins it (review 7, m1: the path is compared as the C string it is; mutant U94). The
+    // it, nor when the peer's begins it (the path is compared as the C string it is; held by a mutant). The
     // two abstract names above are such a pair too, "...-third" and "...-third-peer": a name of either kind that
-    // begins the peer's is stopped there (mutant U74), which is why the paths have a mutant of their own.
+    // begins the peer's is stopped there (held by a mutant), which is why the paths have a mutant of their own.
     unix_path           middle_path{"third-near"}, shorter_path{"third-ne"}, longer_path{"third-near-by"};
     qb::io::udp::socket middle, shorter, longer;
     ASSERT_EQ(middle.bind_un(middle_path.path), 0) << "errno " << errno;
@@ -4407,14 +4407,14 @@ TEST(UdpDatagramOwnErrors, AnAfUnixObjectNeverWaitsForAThirdSocketAsItDoesForIts
 }
 
 // A datagram named to a peer that RESTARTED -- the socket the object is connected to closed, another bound at its path,
-// its queue full -- ends the object, never waited for (review X-SEAMS-E, m4; the pilot's seventh-pass decision). What
+// its queue full -- ends the object, never waited for. What
 // the object is connected to is a socket, and its name designates another one now: a new socket bound at the path is
 // not the peer. The datagram named to the peer goes to that socket itself, unnamed -- the object's socket was adopted
 // connected to that name, which `udp::socket` knows --; it answers that it is gone (ECONNREFUSED), and the object ends
 // there, told. Sent by its name and kept on that name's refusal, it was waited for on a socket the system reports
-// writable: a write at every pass, for ever (review 6, m1: red at round 7c; mutants U50 and U72). The sixth pass dropped
-// it, and the socket sent by name from there: to the new socket -- a restarted server's client, its answers refused
-// (EPERM), never told.
+// writable: a write at every pass, for ever (two mutants hold it). Dropped on that
+// refusal instead, it left the socket sending by name: to the new socket -- a
+// restarted server's client, its answers refused (EPERM), never told.
 TEST(UdpDatagramOwnErrors, ADatagramNamedToAPeerThatRestartedEndsTheObjectNeverWaitedFor) {
     unix_path              peer_path{"restart-peer"};
     const qb::io::endpoint peer_at = peer_path.endpoint();
@@ -4461,8 +4461,8 @@ TEST(UdpDatagramOwnErrors, ADatagramNamedToAPeerThatRestartedEndsTheObjectNeverW
 // A peer connected to an AF_UNIX server has no queue limit there: the answers it does not read stay charged to the
 // server until they fill its send buffer, and every send then waits -- whoever it is for, without spinning, never a
 // drop -- until that peer reads; then everything leaves, in order. The server's own buffer, told apart from a full
-// destination by what is charged to it (review 5, M1; the design study's R1: the first case of the kept arm). Held by
-// mutants U39 (the own buffer taken for a destination's) and U60 (a pass asked for a datagram kept: one a pass).
+// destination by what is charged to it (the first case of the kept arm). Held by two mutants: the own buffer taken for
+// a destination's, and a pass asked for a datagram kept -- one a pass.
 TEST(UdpDatagramOwnErrors, AnAfUnixServerWhoseBufferAConnectedPeerHoldsWaitsWithoutSpinning) {
     unix_path server_path{"own-srv"}, hog_path{"own-hog"}, next_path{"own-next"};
     qb::io::async::init();
@@ -4522,15 +4522,15 @@ TEST(UdpDatagramOwnErrors, AnAfUnixServerWhoseBufferAConnectedPeerHoldsWaitsWith
 
 // An answer the server's own buffer refuses is not dropped when a receiver reads a datagram before that refusal is told
 // apart. What is charged to the server falls as its peers read: one reading of it, taken after the refused send, read a
-// buffer a receiver had just read from as a destination's full queue, and dropped an answer for a peer that reads
-// (review 6, M1: a regression of round 7). Here a thread reads one datagram from the hog 500 µs after the request whose
-// answer the buffer refuses; nothing is dropped, and every answer arrives. The window is a system call wide: the case
-// is deterministic -- red at round 7c -- with a 2 ms pause planted where the refusal is told apart (the proof's plant),
-// and it holds without one; the case after this one needs no plant.
+// buffer a receiver had just read from as a destination's full queue, and dropped an answer for a peer that reads. Here
+// a thread reads one datagram from the hog 500 µs after the request whose answer the buffer refuses; nothing is
+// dropped, and every answer arrives. The window is a system call wide: the case is deterministic -- red under that one
+// reading of the charge -- with a 2 ms pause planted where the refusal is told apart (the proof's plant), and it holds
+// without one; the case after this one needs no plant.
 //
-// What this case witnesses and what it does not (review 7, d8). As the tree builds it, it cannot go red: round 7c,
-// which had the defect, passed it five times of five. It is a witness with the plant alone, which no build carries --
-// the proof plants it, on round 7c (red) and on the fix (green).
+// What this case witnesses and what it does not. As the tree builds it, it cannot go red: the defect -- one reading of
+// the charge -- passed it five times of five. It is a witness with the plant alone, which no build carries -- the proof
+// plants it, on the defect (red) and on the fix (green).
 TEST(UdpDatagramOwnErrors, AnAnswerItsOwnBufferRefusedIsNotDroppedWhenAReceiverReadsMeanwhile) {
     unix_path server_path{"race-srv"}, hog_path{"race-hog"};
     qb::io::async::init();
@@ -4595,14 +4595,14 @@ TEST(UdpDatagramOwnErrors, AnAnswerItsOwnBufferRefusedIsNotDroppedWhenAReceiverR
 // The same with no plant, at a load: a peer connected to the server reads its answers from a thread, one each time the
 // server's buffer is full -- a peer that reads, slower than it is written to --, while it asks for more than 200 000 of
 // them, three a request. Every refusal there is the server's own buffer, which that peer empties as the refusal is told
-// apart: not one answer is dropped, and each arrives -- a peer connected to the server has no queue to overflow (review
-// 6, M1: red at round 7c, whose one reading of the charge dropped an answer whenever the reader got in first;
-// mutant U49). A witness on a host of two processors or more (review 7, d8): the reader's thread must read between a
+// apart: not one answer is dropped, and each arrives -- a peer connected to the server has no queue to overflow (red
+// under one reading of the charge, which dropped an answer whenever the reader got in first; held by a mutant too). A
+// witness on a host of two processors or more: the reader's thread must read between a
 // refused send and what tells it apart, and on one processor it runs only once the server's thread is descheduled --
 // there the case may hold on a tree that drops. Its premise, an answer KEPT at least once, is the tree's as it is
 // built: with the 2 ms pause of the case before this one planted, the reader has read by the time a refusal is told
 // apart, each refused answer leaves at that second send, and none is kept unless the reader's thread stalls --
-// measured on round 8 (one run of five) as on round 9 (two of five): those end on that premise alone, nothing dropped.
+// measured on two trees -- one run of five, then two of five: those end on that premise alone, nothing dropped.
 TEST(UdpDatagramOwnErrors, AnAfUnixServerLosesNoAnswerToAPeerThatReadsWhileItsBufferFills) {
     constexpr std::size_t kRequests = 70000, kAnswers = 3 * kRequests;
     constexpr std::size_t kBacklog = 65536; // octets queued at the server past which the peer asks for nothing more
@@ -4671,8 +4671,8 @@ TEST(UdpDatagramOwnErrors, AnAfUnixServerLosesNoAnswerToAPeerThatReadsWhileItsBu
 // `publish_to()` and `ready_to_write()`, by the object's own `publish()` (`<<`), and by a `start()` that finds one
 // queued. Past a quarter of its buffer charged Linux neither reports the socket writable nor wakes it, and those calls
 // only watched for a writability: a datagram queued from a timer, an actor's event or another object's handler waited
-// for the server's next read -- for ever in a protocol that pushes (review 6, M2: red at round 7c, each leg; mutants
-// U52 to U54, and U65: the request never armed).
+// for the server's next read -- for ever in a protocol that pushes (red at each leg; four mutants, the request never
+// armed among them).
 TEST(UdpDatagramOwnErrors, AnAfUnixServerReportedUnwritableWritesWhatIsPublishedOutsideARead) {
     unix_path           server_path{"push-srv"}, next_path{"push-next"};
     qb::io::udp::socket next;
@@ -4718,7 +4718,7 @@ TEST(UdpDatagramOwnErrors, AnAfUnixServerReportedUnwritableWritesWhatIsPublished
         EXPECT_EQ(got, (std::vector<std::string>{"one", "two", "six"}));
 
         // `publish()` with no operand, and the datagram appended to what it returns: its record is made as `publish()`
-        // returns the queue, and the head was looked at before that (review 7, d1: red at round 8; mutant U87).
+        // returns the queue -- a head looked at before that misses it (held by a mutant).
         server.setDestination(next_at);
         static_cast<qb::io::async::io<Server> &>(server).publish() << std::string_view("four");
         EXPECT_TRUE(arrived(4)) << "a datagram appended to what publish() returned, outside a read, never left";
@@ -4733,7 +4733,7 @@ TEST(UdpDatagramOwnErrors, AnAfUnixServerReportedUnwritableWritesWhatIsPublished
 
 // A handler that publishes more than one pass writes, in that band: every datagram arrives. A pass writes 64 datagrams
 // at most; what it left waited for a writability that never came, or for the server's next read -- 65 of 70 arrived
-// (review 6, M2: red at round 7c; mutant U58). The peer is connected to the server, which lifts its queue's limit.
+// (held by a mutant: no pass after a budget). The peer is connected to the server, which lifts its queue's limit.
 TEST(UdpDatagramOwnErrors, AnAfUnixServerReportedUnwritableWritesABurstPastOnePass) {
     if (const long qlen = unix_dgram_qlen(); qlen >= 0 && qlen < 7)
         GTEST_SKIP() << "this host queues " << qlen + 1 << " datagrams at an AF_UNIX socket, and the case holds eight at one";
@@ -4778,7 +4778,7 @@ TEST(UdpDatagramOwnErrors, AnAfUnixServerReportedUnwritableWritesABurstPastOnePa
 // The write-only twin: an `async::output` object whose socket reads unwritable -- eight 4 KiB datagrams written to a
 // socket that does not read -- writes what is published after them: by `publish_to()` and `ready_to_write()`, by its
 // own `publish()` (`<<`), and by a `start()` that finds a datagram queued. It reads nothing, so nothing ever dispatched
-// it again: those datagrams waited for ever (review 6, M2: red at round 7c, each leg; mutants U55 to U57, and U66 for
+// it again: those datagrams waited for ever (red at each leg; four mutants, one of them for
 // the pass that finds its datagram written already).
 TEST(UdpDatagramOwnErrors, AnOutputOnlyAfUnixObjectPastAQuarterOfItsBufferWritesWhatIsPublishedLater) {
     if (const long qlen = unix_dgram_qlen(); qlen >= 0 && qlen < 7)
@@ -4840,7 +4840,7 @@ TEST(UdpDatagramOwnErrors, AnOutputOnlyAfUnixObjectPastAQuarterOfItsBufferWrites
         EXPECT_EQ(writer.writes, writes + 1u) << "the pass asked for a datagram written meanwhile wrote on an empty queue";
         EXPECT_TRUE(arrived(6));
 
-        // `publish()` with no operand, and the datagram appended to what it returns (review 7, d1; mutant U88).
+        // `publish()` with no operand, and the datagram appended to what it returns (held by a mutant).
         writer.setDestination(reader_at);
         static_cast<qb::io::async::output<OutputOnly> &>(writer).publish() << std::string_view("more");
         EXPECT_TRUE(arrived(7)) << "a datagram appended to what publish() returned never left";
@@ -4857,7 +4857,7 @@ TEST(UdpDatagramOwnErrors, AnOutputOnlyAfUnixObjectPastAQuarterOfItsBufferWrites
 // A burst named to an AF_UNIX destination is written 64 datagrams a pass, never more: between two passes the loop
 // serves its other watchers -- here a UDP server is handed a datagram sent after the burst's first pass, long before
 // its last. A pass with no bound wrote the whole queue from one event, and everything else on the loop waited for it
-// (review 6, m3: the budget had no witness; mutant U59). The burst's reader is connected to the writer, which lifts
+// (the budget had no witness; held by a mutant). The burst's reader is connected to the writer, which lifts
 // its queue's limit, and is read between the passes.
 TEST(UdpDatagramOwnErrors, ABurstNamedToAnAfUnixDestinationLeavesTheLoopBetweenItsPasses) {
     constexpr std::size_t kAPass = 64, kPasses = 8, kDatagrams = kAPass * kPasses;
@@ -4918,11 +4918,11 @@ TEST(UdpDatagramOwnErrors, ABurstNamedToAnAfUnixDestinationLeavesTheLoopBetweenI
 // socket unwritable and no longer wakes it; a second peer asks for a burst that fills the rest: about half of it
 // leaves, the next answer is refused and kept. That peer then reads everything it was sent: the buffer has room, and
 // nothing tells the server -- no writability, no wake, no read, no publication. The answers kept waited there for ever
-// (review 7, M1: red at round 8 -- 32 of the 70 arrive). Kept, a head named to an AF_UNIX destination is tried again
+// (red with no later try: 32 of the 70 arrive). Kept, a head named to an AF_UNIX destination is tried again
 // later, at a bounded rate: the rest arrives. And while the buffer is full the server writes nothing: each later try
 // reads what is charged to the socket first -- and a publish the transport refuses whole asks for no pass at all.
-// Mutants U76 (no later try), U79 (a later try that writes into a full buffer), U80 (one that never finds room) and
-// U107 (a publish that queued nothing asks its loop all the same).
+// Mutants: no later try, a later try that writes into a full buffer, one that never finds room, and a publish that
+// queued nothing asks its loop all the same.
 TEST(UdpDatagramOwnErrors, AnAfUnixServerTriesAgainWhatItsOwnBufferRefusedOnceItsPeersHaveRead) {
     unix_path server_path{"again-srv"}, next_path{"again-next"};
     qb::io::async::init();
@@ -4961,9 +4961,9 @@ TEST(UdpDatagramOwnErrors, AnAfUnixServerTriesAgainWhatItsOwnBufferRefusedOnceIt
         EXPECT_GT(server.pendingWrite(), 0u);
 
         // A publish the transport refuses WHOLE -- a datagram past `MaxDatagramSize` -- asks nothing of the loop: no
-        // pass comes for it, and the answer kept is not written into the full buffer for it (round 10, M-c: red on
-        // round 9b -- the pass it asked for wrote once; mutant U107). A later try that came in these three iterations
-        // would write nothing either: the buffer is still full.
+        // pass comes for it, and the answer kept is not written into the full buffer for it (red, and held by a mutant,
+        // where a publish that queued nothing asks its loop all the same: the pass it asks for writes once). A later
+        // try that came in these three iterations would write nothing either: the buffer is still full.
         const std::size_t before_it = server.writes;
         server << std::string(qb::io::udp::socket::MaxDatagramSize + 1u, 'x');
         for (int pass = 0; pass < 3; ++pass)
@@ -4974,9 +4974,9 @@ TEST(UdpDatagramOwnErrors, AnAfUnixServerTriesAgainWhatItsOwnBufferRefusedOnceIt
 
         // Nor does an expression whose operand's PUT throws after it took one -- a status with a json that is no
         // UTF-8, as a timer may publish at every tick: the transport's guard cut its whole datagram, and nothing of it
-        // is queued (round 15; review 13, m1 (c)). Round 14's end by unwinding took that cut for a seal not its own,
-        // kept a take it no longer had and asked: a pass at the next iteration, which wrote the answer kept into the
-        // full buffer -- at every throw (red on round 14: one write more; mutant U180).
+        // is queued. An end by unwinding that takes that cut for a seal not its own keeps a take it no longer has and
+        // asks: a pass at the next iteration, which writes the answer kept into the full buffer -- at every throw (one
+        // write more; held by the mutant whose throwing put keeps the take's flag).
         qb::json no_utf8;
         no_utf8["k"] = std::string("\xff");
         EXPECT_THROW(server << std::string_view("status:") << no_utf8, qb::json::exception) << "the json put did not throw";
@@ -5011,7 +5011,7 @@ TEST(UdpDatagramOwnErrors, AnAfUnixServerTriesAgainWhatItsOwnBufferRefusedOnceIt
 // The same wait for the peer a socket is connected to. Linux wakes the sender that peer's full queue refused as the
 // peer reads -- and reports it writable only then if less than a quarter of its buffer is charged: with more than a
 // quarter held by a third socket that does not read, the wake finds the socket unwritable, nothing is reported, and
-// the datagram kept for the peer waited for ever (review 7, M1, the second flavour: red at round 8). Named to its peer
+// the datagram kept for the peer waited for ever (red with no later try). Named to its peer
 // it is tried again at a bounded rate while it stays kept -- 1 ms after it was kept, the wait doubled at each try, 50
 // ms at most: 25 writes a second as the waits add up, 12 to 26 taken for it here, where a try at every pass would make
 // hundreds -- and leaves within that wait of the peer's read. The waits are the head's own: a datagram that becomes
@@ -5019,9 +5019,9 @@ TEST(UdpDatagramOwnErrors, AnAfUnixServerTriesAgainWhatItsOwnBufferRefusedOnceIt
 // asked with no delay -- a publication -- comes first, and does not wait behind a later try; a publish the transport
 // refuses whole is no publication, and asks for none. And an object that ends with a later try armed leaves nothing on
 // its loop.
-// Mutants U77 (no later try), U78 (a wait that never doubles), U80 (a try that never finds room), U81 (a datagram that
-// leaves keeps the head's tries), U82 (a pass asked waits behind a later try), U83 (a later try armed for a head that
-// has left stands), U108 (a publish that queued nothing asks its loop all the same).
+// Mutants: no later try, a wait that never doubles, a try that never finds room, a datagram that leaves keeps the
+// head's tries, a pass asked waits behind a later try, a later try armed for a head that has left stands, a publish
+// that queued nothing asks its loop all the same.
 TEST(UdpDatagramOwnErrors, AnAfUnixObjectTriesItsFullConnectedPeerAgainAtABoundedRate) {
     unix_path           peer_path{"retry-peer"}, third_path{"retry-third"};
     qb::io::udp::socket peer, third;
@@ -5098,7 +5098,7 @@ TEST(UdpDatagramOwnErrors, AnAfUnixObjectTriesItsFullConnectedPeerAgainAtABounde
         // the watcher is fed, as a writability the loop reports brings one: nobody's request. It is tried again from
         // 1 ms, five times in 40 ms -- three writes are asked for here, that pass and two tries --, where the try
         // armed for the datagram before it comes some 50 ms later, and that pass is the only write. A LOWER bound in
-        // a window of 40 ms: a host that stalls the loop for most of it reads fewer on a correct tree (review 8, d6),
+        // a window of 40 ms: a host that stalls the loop for most of it reads fewer on a correct tree,
         // so the leg is made up to three times, each with the next datagram, and holds when one of them does. A tree
         // that keeps the wait of the head before makes ONE write in that window: its next try is 50 ms away each time.
         left.emplace_back("held");
@@ -5128,10 +5128,10 @@ TEST(UdpDatagramOwnErrors, AnAfUnixObjectTriesItsFullConnectedPeerAgainAtABounde
 
         // (d) A pass asked with no delay comes first. That datagram is kept until its tries are 50 ms apart; one has
         // just been made. First, a publish the transport refuses WHOLE asks for nothing: no pass comes for it, and
-        // the datagram kept is not tried for it (round 10, M-c: red on round 9b -- one write more; mutant U108). A
-        // later try that came in those three passes WOULD write -- the writer's own buffer has room, and the try
-        // finds it --, so the window from the try to the third pass is timed: past 40 ms (the next try is 50 ms after
-        // the last) it says nothing, and the leg is made again, up to three times (review 9, d1). Then the peer
+        // the datagram kept is not tried for it (red where a publish that queued nothing still asks its loop: one write
+        // more). A later try that came in those three passes WOULD write -- the writer's own buffer has room, and the
+        // try finds it --, so the window from the try to the third pass is timed: past 40 ms (the next try is 50 ms
+        // after the last) it says nothing, and the leg is made again, up to three times. Then the peer
         // reads, and a publication asks for a pass: it comes at the loop's next iteration.
         qb::json no_utf8;
         no_utf8["k"] = std::string("\xff"); // a string that is no UTF-8: its put throws part-way
@@ -5144,8 +5144,8 @@ TEST(UdpDatagramOwnErrors, AnAfUnixObjectTriesItsFullConnectedPeerAgainAtABounde
             writes           = writer.writes;
             writer << std::string(qb::io::udp::socket::MaxDatagramSize + 1u, 'x');
             // ... and so does an expression whose operand's PUT throws after it took one: the transport's guard cut
-            // its whole datagram (round 15; review 13, m1 (c): red on round 14, whose end by unwinding took the cut for
-            // a seal not its own and asked -- one write more; mutant U180).
+            // its whole datagram (red where an end by unwinding takes the cut for a seal not its own and asks -- one
+            // write more; held by the mutant whose throwing put keeps the take's flag).
             EXPECT_THROW(writer << std::string_view("status:") << no_utf8, qb::json::exception) << "the json put did not throw";
             for (int pass = 0; pass < 3; ++pass)
                 qb::io::async::run(EVRUN_NOWAIT);
@@ -5185,8 +5185,8 @@ TEST(UdpDatagramOwnErrors, AnAfUnixObjectTriesItsFullConnectedPeerAgainAtABounde
 // A transport closed while its object is started leaves nothing of that object's request on the loop. `close()`
 // empties the queue: the later try armed for the head it held -- a datagram kept for a would-block -- went on waiting,
 // fired after the close, found no head and returned; and the count of that head's tries was zeroed by a line of its
-// own, which no case witnessed (review 8, d3; the pilot's P1). `close()` now withdraws the request, which zeroes the
-// tries itself. Red on round 9b at the timer; mutants U114 (the request left on the loop) and U115 (a withdrawal that
+// own, which no case witnessed. `close()` now withdraws the request, which zeroes the tries itself. Red at the timer
+// where `close()` leaves it on the loop (mutants: the request left on the loop, and a withdrawal that
 // keeps the tries). The object is connected to a peer whose queue is full and its datagram named to that peer: kept,
 // and tried again later, with nothing else on the loop.
 TEST(UdpDatagramOwnErrors, ADatagramTransportClosedWhileItsObjectIsStartedLeavesNoLaterTryOnItsLoop) {
@@ -5233,9 +5233,9 @@ TEST(UdpDatagramOwnErrors, ADatagramTransportClosedWhileItsObjectIsStartedLeaves
 // -- timers and pending events, no poll. Here the interval is an hour and the loop is cold: a datagram sent to the
 // server stays unread, the proof that no pass polls. What is published outside a read leaves all the same, and a burst
 // past one pass too -- 64 datagrams, then the rest, with no poll in between --; and the unread datagram is read once
-// the loop polls again (review 7, m2: every case ran one poll a pass; d3: "its I/O polled in between" was false
-// here). Held by the mutants of the request, by name: U52 (asked by nothing), U58 (no pass after a budget), U65
-// (never armed).
+// the loop polls again (every case ran one poll a pass; "its I/O polled in between" was false
+// here). Held by the mutants of the request: asked by nothing, no pass after a budget, never
+// armed.
 TEST(UdpDatagramOwnErrors, AnAfUnixObjectsWritePassIsServedBetweenTwoPollsOfACoresCadence) {
     unix_path server_path{"cadence-srv"}, next_path{"cadence-next"};
     qb::io::async::init();
@@ -5306,8 +5306,8 @@ TEST(UdpDatagramOwnErrors, AnAfUnixObjectsWritePassIsServedBetweenTwoPollsOfACor
 // the backend for as long as nothing is due. A pass asked is due at once: the turn does not wait, and the datagram
 // published outside a read is written by it -- with the request never armed it waits for its bound, two seconds here,
 // and writes nothing. The later try of an answer kept for the server's own buffer is a deadline too: it ends the park
-// of a loop that has nothing else to wake it, and the answers leave once the peer has read (review 7, m2: no case ran
-// a blocking turn nor a park; M1). Held by the mutants of the request, by name: U52, U65, and U76 for the last leg.
+// of a loop that has nothing else to wake it, and the answers leave once the peer has read (no case ran a blocking turn
+// nor a park). Held by mutants of the request -- asked by nothing, never armed -- and, last leg, no later try.
 TEST(UdpDatagramOwnErrors, AnAfUnixObjectsWritePassEndsTheWaitOfABlockingTurnAndOfAPark) {
     unix_path server_path{"park-srv"}, next_path{"park-next"};
     qb::io::async::init();
@@ -5383,8 +5383,8 @@ TEST(UdpDatagramOwnErrors, AnAfUnixObjectsWritePassEndsTheWaitOfABlockingTurnAnd
 // actor's event, a call the application makes --, the object's dispatch flag raised around their end as it is around a
 // message. Under that flag the object asked its loop for no write pass, on the premise that the write half of a
 // dispatch follows: none follows a destructor, and in the band where the socket reads unwritable what it had queued
-// waited for the server's next read (review 7, d2: red at round 8, each leg). `ready_to_write()`, the object's own
-// `publish()` and `start()` now ask unless the dispatch of a message is on the stack. Mutants U84 to U86.
+// waited for the server's next read (red at each leg). `ready_to_write()`, the object's own
+// `publish()` and `start()` now ask unless the dispatch of a message is on the stack. Three mutants hold it.
 TEST(UdpDatagramOwnErrors, AnAfUnixServerReportedUnwritableWritesWhatARetiredProtocolPublishesAsItEnds) {
     unix_path           server_path{"ending-srv"}, next_path{"ending-next"};
     qb::io::udp::socket next;
@@ -5450,10 +5450,10 @@ TEST(UdpDatagramOwnErrors, AnAfUnixServerReportedUnwritableWritesWhatARetiredPro
 // datagram a would-block refused that has room now leaves; the peer the socket is connected to, full, is waited for --
 // named, and with no destination, which is that peer --; a third socket, full, is its own refusal alone. The cases
 // above hold each through the transport, but for the destination that is empty, which the transport keeps before it
-// asks (mutants U48, and U49 for the datagram that leaves). Asked through a class derived from the socket: the call is
-// the transport's, no application's (review 7, d5). And that second send never waits: on a BLOCKING socket with a send
-// timeout it waited the timeout a second time, for a queue the first send had just waited for (review 7, d5: red at
-// round 8, a second and more; mutant U89).
+// asks (two mutants, one for the datagram that leaves). Asked through a class derived from the socket: the call is
+// the transport's, no application's. And that second send never waits: on a BLOCKING socket with a send timeout it
+// waited the timeout a second time, for a queue the first send had just waited for (a second and more; held by a
+// mutant).
 TEST(UdpDatagramOwnErrors, TheSocketTellsWhoseRefusalAWouldBlockWas) {
     unix_path           peer_path{"again-peer"}, third_path{"again-third"};
     qb::io::udp::socket peer, third;
@@ -5505,7 +5505,7 @@ TEST(UdpDatagramOwnErrors, TheSocketTellsWhoseRefusalAWouldBlockWas) {
 }
 
 // A sender reported with no address -- an AF_UNIX socket bound to nothing, on Linux --: the kernel writes none, and the
-// source is empty, never the previous sender's family and path under a length of 0 (review 5, d3; red before).
+// source is empty, never the previous sender's family and path under a length of 0 (red before).
 TEST(UdpDatagramOwnErrors, AnUnboundAfUnixSenderLeavesAnEmptySourceNeverThePreviousOne) {
     unix_path              at{"unbound-at"}, bound_path{"unbound-bound"};
     qb::io::transport::udp receiver;
@@ -5550,9 +5550,9 @@ read_past_the_fillers(qb::io::udp::socket &peer, Done &&done, std::chrono::milli
 // A server whose head is KEPT for a would-block -- the peer its socket is connected to is full -- answers that peer
 // twice, `*this << "answer"`: two datagrams. The read of the second request kept the place of the first answer for the
 // same peer, and the head kept was never retired: the second answer went into the first's record -- one datagram,
-// "answeranswer" (review 9, m2, sequence 3: red on round 10). Held by four seals -- the read, the beginning and the end
-// of each answer's expression (round 12; the iteration's until then), and the write of each later try --, which no one
-// mutant removes: the raw transport's case holds the read's (U117).
+// "answeranswer" (red where a datagram had no seal). Held by four seals -- the read, the beginning and the end of each
+// answer's expression, and the write of each later try --, which no one mutant removes: the raw transport's case holds
+// the read's.
 TEST(UdpDatagramOwnErrors, AnAfUnixServersTwoAnswersToOnePeerWhileItsHeadIsKeptAreTwoDatagrams) {
     unix_path           peer_path{"two-peer"}, own_path{"two-own"};
     qb::io::udp::socket peer;
@@ -5590,10 +5590,10 @@ TEST(UdpDatagramOwnErrors, AnAfUnixServersTwoAnswersToOnePeerWhileItsHeadIsKeptA
 
 // What a write-only object publishes to one destination in two statements while its queue cannot drain -- the peer its
 // socket is connected to is full, and reports no writability: no write() comes between them -- is two datagrams, in
-// ONE iteration: each expression seals (Huly QB-1284, round 12). Every publish went into the last record while the
-// queue waited: "ab", one datagram (red on round 10); round 11's case published them in two iterations, its stamp's
-// witness on Linux, and two statements of one iteration were "ab" there (red on round 11: changed deliberately; held
-// by the two seals of an expression together, as the every-system case of a stopped server). Renamed from
+// ONE iteration: each expression seals (Huly QB-1284). With no seal every publish goes into the last record while the
+// queue waits: "ab", one datagram; under its former name the case published them in two iterations, the witness of an
+// iteration's seal on Linux, and under that seal two statements of one iteration are "ab" too (held by the two seals of
+// an expression together, as the every-system case of a stopped server). Renamed from
 // AWriteOnlyObjectsPublishesOfTwoIterationsWhileItsPeerIsFullAreTwoDatagrams.
 TEST(UdpDatagramOwnErrors, AWriteOnlyObjectsTwoPublishStatementsWhileItsPeerIsFullAreTwoDatagrams) {
     unix_path           peer_path{"iter-peer"};
@@ -5635,10 +5635,10 @@ TEST(UdpDatagramOwnErrors, AWriteOnlyObjectsTwoPublishStatementsWhileItsPeerIsFu
 // writability and nothing asks a pass of its loop: an AF_UNIX socket with no destination, charged past a quarter of its
 // buffer by a peer that does not read, idle. The end is the event `disconnect()` feeds the watcher; a watcher STARTED
 // again after it -- `output<>`'s writability, `start(fd, events)` -- clears it, and nothing would dispatch the object
-// again. The order of the end and `ready_to_write()` in `publish()` was this case's question (review 9, P4 of the
-// pilot's reading); since round 11 a publish refused never asks writability (since round 13 a builder refused asks
-// nothing: what it took was cut), and the mutant that holds the case asks it after the end (U130: since round 12 in the
-// expression's end, `detail::datagram_builder`). Green on round 10: a mutant's witness.
+// again. The order of the end and `ready_to_write()` in `publish()` was this case's question: a publish refused
+// never asks writability (a builder refused asks nothing: what it took was cut), and the mutant that holds the
+// case asks it after the end -- in the expression's end, `detail::datagram_builder`. The case is that mutant's
+// witness.
 TEST(UdpDatagramOwnErrors, AWriteOnlyObjectPastItsCapEndsOnASocketThatReportsNoWritability) {
     unix_path           reader_path{"cap-reader"};
     qb::io::udp::socket reader;
@@ -5710,12 +5710,12 @@ a_write_only_object_that_reports_no_writability_ends(Ends &&ends, qb::io::async:
     EXPECT_EQ(writer.disconnection_reason(), static_cast<int>(reason));
 }
 
-// Review 11, d5: an operand that publishes a datagram the write-buffer cap refuses, inside an expression whose head it
+// An operand that publishes a datagram the write-buffer cap refuses, inside an expression whose head it
 // split -- `writer << "a" << g()`, `g()` publishing to a queue at its cap: the inner expression's construction seals
 // "a", a datagram of its own; its refusal ends the object (`disconnect()` feeds the end's event); the outer's next
-// operand is refused for that end. Round 12's outer end found the queue larger than at its construction -- "a" -- and
-// asked for writability: `output<>` STARTED its watcher, which dropped the end's event, and on a socket that reports no
-// writability the object never ended (red on round 12). A builder that was refused asks nothing (round 13), and the
+// operand is refused for that end. An outer end that asked for a queue larger than at its construction found one -- "a"
+// -- and asked for writability: `output<>` STARTED its watcher, which dropped the end's event, and on a socket that
+// reports no writability the object never ended. A builder that was refused asks nothing, and the
 // writability the inner one asks for what its seal completed comes before the end it feeds.
 TEST(UdpDatagramOwnErrors, AWriteOnlyObjectEndsWhenANestedPublishPastItsCapSplitsAnExpression) {
     a_write_only_object_that_reports_no_writability_ends(
@@ -5733,10 +5733,10 @@ TEST(UdpDatagramOwnErrors, AWriteOnlyObjectEndsWhenANestedPublishPastItsCapSplit
 }
 
 // An expression, and a builder held by name, whose object BEGINS TO END after the builder took its operand: `(writer <<
-// "x", writer.disconnect());` and `{ auto &&d = publish(); d << "y"; writer.disconnect(); }` -- round 12 asked for
-// writability at their end (the queue was larger than at the construction), which STARTED the watcher and dropped the
-// end's event: the object never ended (red on round 12, each shape). Nothing is asked of an object that is ending
-// (round 13; mutant U158).
+// "x", writer.disconnect());` and `{ auto &&d = publish(); d << "y"; writer.disconnect(); }` -- an end that asked for
+// writability there (the queue was larger than at the construction) STARTED the watcher and dropped the end's event:
+// the object never ended, in each shape. Nothing is asked of an object that is ending (held by a mutant whose end asks
+// of it).
 TEST(UdpDatagramOwnErrors, AWriteOnlyObjectThatBeginsToEndInAnExpressionEndsOnASocketThatReportsNoWritability) {
     {
         SCOPED_TRACE("(writer << x, writer.disconnect())");
@@ -5765,17 +5765,17 @@ TEST(UdpDatagramOwnErrors, AWriteOnlyObjectThatBeginsToEndInAnExpressionEndsOnAS
 
 #if !defined(_WIN32) && defined(QB_ENABLE_UDS) && QB__HAS_UDS
 // The write pass an object asked of its loop ends with the object: disposed, destroyed or stopped, it leaves nothing
-// on the loop -- no watcher that would fire for an object that ended (review 6, M2: the request is the object's own,
-// never a callback that outlives it; mutants U62 and U63; review 7, d4: "nothing stays on its loop" held for dispose()
-// alone -- mutants U91 and U92 for stop()). An async server and a write-only object, each with a datagram queued and a
+// on the loop -- no watcher that would fire for an object that ended (the request is the object's own, never a
+// callback that outlives it; two mutants; "nothing stays on its loop" is held for stop() as for dispose() -- two
+// mutants more). An async server and a write-only object, each with a datagram queued and a
 // pass asked -- a timer of the loop, counted there. And an object that is not started asks nothing of its loop: one
 // that never opened its transport, one that is stopped, one that has ended made the request and armed it, for a fire
-// that fed nothing (review 7, d4: red at round 8, each leg; mutant U90) -- `start()` asks for what is queued. A pass
-// asked comes to a watcher stopped behind the object's back: it writes nothing (mutant U67).
+// that fed nothing (red at each leg; a mutant holds it) -- `start()` asks for what is queued. A pass
+// asked comes to a watcher stopped behind the object's back: it writes nothing (a mutant holds it).
 //
-// What this case witnesses and what it does not (review 7, d8). Its assertions count the loop's timers: on a tree
+// What this case witnesses and what it does not. Its assertions count the loop's timers: on a tree
 // that has no request at all they fail at their premise -- "asked its loop for no write pass" --, which says nothing
-// of the request's end; the mutants named above are what holds each line of it, one at a time.
+// of the request's end; the mutants above are what holds each line of it, one at a time.
 TEST(UdpDatagramOwnErrors, ADatagramObjectThatEndsLeavesNoWritePassAskedOfItsLoop) {
     unix_path           server_path{"ends-srv"}, writer_path{"ends-writer"}, reader_path{"ends-reader"};
     qb::io::udp::socket reader;
@@ -5859,8 +5859,8 @@ TEST(UdpDatagramOwnErrors, ADatagramObjectThatEndsLeavesNoWritePassAskedOfItsLoo
 
 // An object's own `write()` that throws -- an application's override, which the async layer calls -- is contained by
 // its caller from the pass's second datagram as from its first: the object goes on, and its queue leaves. Written on
-// by a function declared `noexcept`, that second call ended the process (review 6, d6: red at round 7c -- the process
-// is terminated; mutant U64).
+// by a function declared `noexcept`, that second call ended the process (red: the process
+// is terminated; a mutant holds it too).
 TEST(UdpDatagramOwnErrors, AnObjectsOwnWriteThatThrowsMidPassIsContainedAsFromItsFirstDatagram) {
     unix_path           reader_path{"throw-reader"};
     qb::io::udp::socket reader;
@@ -5895,16 +5895,16 @@ TEST(UdpDatagramOwnErrors, AnObjectsOwnWriteThatThrowsMidPassIsContainedAsFromIt
 }
 #endif
 
-// ---- what a publish refuses, and what a close drops, leave nothing behind (round 9b; every system) ------------------
+// ---- what a publish refuses, and what a close drops, leave nothing behind every system) -----------------------------
 
 // An operand a server's own publish (`server << x`) refuses whole queues nothing, and no datagram leaves for it. The
 // transport's proxy removed the record it had begun for it (Huly QB-304); `io<>::publish()` then named `out()` a
 // second time, to return it, and that `out()` began another record, with no payload: an EMPTY datagram was sent to
-// the destination. Red on round 9, on Linux and on Windows, at each of the two refusals (mutant U95). And what refused
-// it decides what follows (round 10; red on round 9b, on Linux and on Windows): past `MaxDatagramSize` the server goes
-// on, and no write pass runs nor `eos` comes for a publish that queued nothing (it asked for writability first: mutant
-// U107 until round 13 -- nothing is queued, which no end asks for since round 14); past the write-buffer cap the server
-// ends, `buffer_overflow` (it was dropped in silence: mutants U102, U103).
+// the destination. Red there, on Linux and on Windows, at each of the two refusals (a mutant too). And what refused
+// it decides what follows (red where it did not, on Linux and on Windows): past `MaxDatagramSize` the server goes
+// on, and no write pass runs nor `eos` comes for a publish that queued nothing (it asked for writability first;
+// nothing is queued, which no end asks for); past the write-buffer cap the server
+// ends, `buffer_overflow` (it was dropped in silence: two mutants).
 TEST(UdpDatagramOwnErrors, AnOperandAServersOwnPublishRefusesLeavesNoEmptyDatagram) {
     qb::io::async::init();
     {
@@ -5919,9 +5919,9 @@ TEST(UdpDatagramOwnErrors, AnOperandAServersOwnPublishRefusesLeavesNoEmptyDatagr
     qb::io::async::listener::current.clear();
 }
 
-// The same through a write-only object: `output<>::publish()` named `out()` a second time too (red on round 9;
-// mutant U96), asked for writability before it looked at its operands (mutant U108) and went on past the cap's
-// refusal (mutants U102, U104).
+// The same through a write-only object: `output<>::publish()` named `out()` a second time too (red there; a
+// mutant), asked for writability before it looked at its operands (a mutant) and went on past the cap's
+// refusal (two mutants).
 TEST(UdpDatagramOwnErrors, AnOperandAnOutputOnlyObjectsOwnPublishRefusesLeavesNoEmptyDatagram) {
     qb::io::async::init();
     {
@@ -5940,8 +5940,8 @@ TEST(UdpDatagramOwnErrors, AnOperandAnOutputOnlyObjectsOwnPublishRefusesLeavesNo
 // on the one path that did not follow it. The transport refuses any append that would leave the queue past its cap,
 // so the queue reads AT its cap only on an exact fit: under it by less than a record, `io<>::publish()` admitted the
 // publish, the transport refused its operand, and nothing followed -- nothing queued, nothing counted, no event, the
-// server connected, and the same for every publish after it (review 8, m1). Red on round 9b, on Linux and on Windows
-// (mutants U102: the queue's refusal taken for the datagram's; U103: io<>'s publish goes on past it).
+// server connected, and the same for every publish after it. Red there, on Linux and on Windows
+// (mutants: the queue's refusal taken for the datagram's; io<>'s publish that goes on past it).
 TEST(UdpDatagramOwnErrors, AServerWhoseQueueHasNoRoomForTheDatagramPublishedEnds) {
     qb::io::async::init();
     {
@@ -5956,7 +5956,7 @@ TEST(UdpDatagramOwnErrors, AServerWhoseQueueHasNoRoomForTheDatagramPublishedEnds
     qb::io::async::listener::current.clear();
 }
 
-// The same for a write-only object (red on round 9b; mutants U102, U104).
+// The same for a write-only object (red there; two mutants).
 TEST(UdpDatagramOwnErrors, AnOutputOnlyObjectWhoseQueueHasNoRoomForTheDatagramPublishedEnds) {
     qb::io::async::init();
     {
@@ -5972,11 +5972,11 @@ TEST(UdpDatagramOwnErrors, AnOutputOnlyObjectWhoseQueueHasNoRoomForTheDatagramPu
 }
 
 // The same refusal met by a datagram already under construction, and in the middle of one publish: the server ends,
-// and the WHOLE datagram is cut -- nothing of it leaves at the restart, and what is published then leaves alone. Red on
-// round 9b, on Linux and on Windows, at the first shape (mutants U102, U103; U105: io<>'s publish appends the operands
-// after the one that ends the server). Round 11 changed its expectation, deliberately: round 10 kept what the datagram
-// held, and sent it at the restart -- glued to the next publish ("abchello": review 9, m1, red on round 10); mutant
-// U123 (a refusal that keeps what its datagram held).
+// and the WHOLE datagram is cut -- nothing of it leaves at the restart, and what is published then leaves alone.
+// Red where the refusal is silent, on Linux and on Windows, at the first shape (the two mutants above, and io<>'s
+// publish appending the operands after the one that ends the server). A refusal that keeps what the datagram held
+// -- a mutant -- sends it at the restart, glued to the next publish ("abchello"), and the case is red
+// under it.
 TEST(UdpDatagramOwnErrors, AnOperandPastAServersWriteCapEndsItAndCutsItsWholeDatagram) {
     qb::io::async::init();
     {
@@ -5991,7 +5991,7 @@ TEST(UdpDatagramOwnErrors, AnOperandPastAServersWriteCapEndsItAndCutsItsWholeDat
     qb::io::async::listener::current.clear();
 }
 
-// The same for a write-only object (red on round 9b; mutants U102, U104, U106; changed at round 11, red on round 10).
+// The same for a write-only object (red where the refusal is silent or keeps what was held; three mutants).
 TEST(UdpDatagramOwnErrors, AnOperandPastAnOutputOnlyObjectsWriteCapEndsItAndCutsItsWholeDatagram) {
     qb::io::async::init();
     {
@@ -6010,11 +6010,11 @@ TEST(UdpDatagramOwnErrors, AnOperandPastAnOutputOnlyObjectsWriteCapEndsItAndCuts
 
 #if QB_DATAGRAM_CASES == 2 // datagram-expression
 
-// ---- a datagram is what is appended for one destination between two seals; whole or not at all (round 11) ---------
-// ---- on an async object, what ONE publish expression appends (round 12) --------------------------------------------
+// ---- a datagram is what is appended for one destination between two seals; whole or not at all --------------------
+// ---- on an async object, what ONE publish expression appends -------------------------------------------------------
 
-// A server's datagram is what one publish expression appends, whole or not at all: the shared body above (round 11's
-// AServersDatagramIsWhatOneIterationPublishesWholeOrNotAtAll, renamed: red on round 11 at its changed controls, on
+// A server's datagram is what one publish expression appends, whole or not at all: the shared body above (renamed
+// from AServersDatagramIsWhatOneIterationPublishesWholeOrNotAtAll: red where a datagram is its iteration's, on
 // Linux and on Windows).
 TEST(UdpDatagramOwnErrors, AServersDatagramIsOnePublishExpressionWholeOrNotAtAll) {
     qb::io::async::init();
@@ -6030,8 +6030,8 @@ TEST(UdpDatagramOwnErrors, AServersDatagramIsOnePublishExpressionWholeOrNotAtAll
     qb::io::async::listener::current.clear();
 }
 
-// The same for a write-only object, which reads nothing: only its own expressions seal what it publishes (round 11's
-// AWriteOnlyObjectsDatagramIsWhatOneIterationPublishesWholeOrNotAtAll, renamed).
+// The same for a write-only object, which reads nothing: only its own expressions seal what it publishes (renamed
+// from AWriteOnlyObjectsDatagramIsWhatOneIterationPublishesWholeOrNotAtAll).
 TEST(UdpDatagramOwnErrors, AWriteOnlyObjectsDatagramIsOnePublishExpressionWholeOrNotAtAll) {
     qb::io::async::init();
     {
@@ -6053,8 +6053,8 @@ constexpr std::pair<json_shape, char const *> kJsonShapes[] = {
     {json_shape::in_publish, "publish(\"ab\", j)"},
 };
 
-// A json a server's publish throws in cuts its datagram (review 9, M1: red on round 10, on Linux and on Windows; the
-// third shape and the write pass for nothing red on round 11). Written `object << j`: P1's witness on Windows.
+// A json a server's publish throws in cuts its datagram (red with no cut, on Linux and on Windows; the third
+// shape and the write pass for nothing red under an iteration's seal). Written `object << j`: MSVC's C2666 witness.
 TEST(UdpDatagramOwnErrors, AJsonThatThrowsInAServersPublishCutsItsDatagram) {
     for (const auto &[shape, what] : kJsonShapes) {
         SCOPED_TRACE(what);
@@ -6070,7 +6070,7 @@ TEST(UdpDatagramOwnErrors, AJsonThatThrowsInAServersPublishCutsItsDatagram) {
     }
 }
 
-// The same for a write-only object (review 9, M1: red on round 10, on Linux and on Windows; round 11 as above).
+// The same for a write-only object (red with no cut, on Linux and on Windows; under an iteration's seal as above).
 TEST(UdpDatagramOwnErrors, AJsonThatThrowsInAWriteOnlyObjectsPublishCutsItsDatagram) {
     for (const auto &[shape, what] : kJsonShapes) {
         SCOPED_TRACE(what);
@@ -6086,7 +6086,7 @@ TEST(UdpDatagramOwnErrors, AJsonThatThrowsInAWriteOnlyObjectsPublishCutsItsDatag
     }
 }
 
-// A server's datagram built before its end, and before its start, is sealed there (red on round 10).
+// A server's datagram built before its end, and before its start, is sealed there (red with no seal).
 TEST(UdpDatagramOwnErrors, AServersDatagramBuiltBeforeItEndsOrStartsIsSealedThere) {
     qb::io::async::init();
     {
@@ -6101,7 +6101,7 @@ TEST(UdpDatagramOwnErrors, AServersDatagramBuiltBeforeItEndsOrStartsIsSealedTher
     qb::io::async::listener::current.clear();
 }
 
-// The same for a write-only object (red on round 10).
+// The same for a write-only object (red with no seal).
 TEST(UdpDatagramOwnErrors, AWriteOnlyObjectsDatagramBuiltBeforeItEndsOrStartsIsSealedThere) {
     qb::io::async::init();
     {
@@ -6116,7 +6116,7 @@ TEST(UdpDatagramOwnErrors, AWriteOnlyObjectsDatagramBuiltBeforeItEndsOrStartsIsS
     qb::io::async::listener::current.clear();
 }
 
-// A server's publish() with no operand at the cap's edge ends the server (review 9, d2: red on round 10).
+// A server's publish() with no operand at the cap's edge ends the server (red where it begins a record past the cap).
 TEST(UdpDatagramOwnErrors, AServersPublishWithNoOperandAtTheCapsEdgeEndsIt) {
     qb::io::async::init();
     {
@@ -6131,7 +6131,7 @@ TEST(UdpDatagramOwnErrors, AServersPublishWithNoOperandAtTheCapsEdgeEndsIt) {
     qb::io::async::listener::current.clear();
 }
 
-// The same for a write-only object (review 9, d2: red on round 10).
+// The same for a write-only object (red where it begins a record past the cap).
 TEST(UdpDatagramOwnErrors, AWriteOnlyObjectsPublishWithNoOperandAtTheCapsEdgeEndsIt) {
     qb::io::async::init();
     {
@@ -6159,11 +6159,11 @@ ask_the_server(Server &server, qb::io::transport::udp &peer, std::string_view re
 }
 
 // A handler that THROWS after it began its answer through the raw transport (`out() << "HDR:"`, then a throw): nothing
-// of that answer leaves -- round 10 kept "HDR:" queued, and the dispatch's write half sent it, an answer cut short --
-// the server goes on (Huly QB-1283), and its next answer, to the next datagram, leaves whole (round 11, D3: red on
-// round 10, on Linux and on Windows; mutant U142: the throw's containment does not cut the answer). Round 11 began the
-// answer with `*this << "HDR:"`: since round 12 that statement is a datagram of its own, complete before the throw
-// (the next case) -- what the containment cuts is a raw build left open (changed deliberately).
+// of that answer leaves -- kept queued, "HDR:" would be sent by the dispatch's write half, an answer cut short --
+// the server goes on (Huly QB-1283), and its next answer, to the next datagram, leaves whole (red where the throw's
+// containment does not cut the answer, on Linux and on Windows; a mutant too). An answer begun with `*this << "HDR:"`
+// is a datagram of its own, complete before the throw
+// (the next case) -- what the containment cuts is a raw build left open.
 TEST(UdpDatagramOwnErrors, WhatAServersHandlerBeganBeforeItThrewNeverLeaves) {
     qb::io::async::init();
     {
@@ -6185,9 +6185,9 @@ TEST(UdpDatagramOwnErrors, WhatAServersHandlerBeganBeforeItThrewNeverLeaves) {
 }
 
 // A handler that PUBLISHED, in a statement of its own, and then throws: that statement is a datagram, complete at its
-// end, and it leaves -- the throw concerns what follows it (Huly QB-1284, round 12, decision E: two statements, two
-// datagrams). Round 11 cut it with the rest of its iteration (red there, on Linux and on Windows; mutant U144: a
-// builder that seals nothing at its end leaves it open for the containment's cut).
+// end, and it leaves -- the throw concerns what follows it (Huly QB-1284: two statements, two datagrams). An
+// iteration's seal cuts it with the rest of its iteration (red there, on Linux and on Windows; a mutant: a builder
+// that seals nothing at its end leaves it open for the containment's cut).
 TEST(UdpDatagramOwnErrors, WhatAServersHandlerPublishedBeforeItThrewLeavesWhole) {
     qb::io::async::init();
     {
@@ -6208,7 +6208,7 @@ TEST(UdpDatagramOwnErrors, WhatAServersHandlerPublishedBeforeItThrewLeavesWhole)
     qb::io::async::listener::current.clear();
 }
 
-// Review 10, m3 (b): a handler that throws BEFORE it publishes anything cuts nothing and refuses nothing -- the publish
+// A handler that throws BEFORE it publishes anything cuts nothing and refuses nothing -- the publish
 // of a later event of the same iteration to the same peer leaves whole. One iteration, deterministically: a timer's
 // callback has the request sent and the server's watcher fed its readability -- dispatched in the same iteration, after
 // the callback -- and defers the heartbeat to the tail of that iteration. `published_before`: the callback first
@@ -6258,27 +6258,27 @@ a_handler_that_throws_before_it_publishes_refuses_nothing(bool const published_b
     EXPECT_EQ(server.dropped_writes(), 0u);
 }
 
-// The shape review 10 named (m3 (b)): the throw, then a publish of the same iteration to the same peer -- the
-// heartbeat leaves. It left on round 11 too (green there: round 12's red step): the heartbeat was the iteration's first
-// publish, and its iteration's seal cleared the mark the throw's containment stored.
+// The plain shape: the throw, then a publish of the same iteration to the same peer -- the
+// heartbeat leaves. It leaves under an iteration's seal too (green there): the heartbeat is the iteration's first
+// publish, and its iteration's seal clears the mark the throw's containment stored.
 TEST(UdpDatagramOwnErrors, AHandlerThatThrowsBeforeItPublishesRefusesNothingOfItsIteration) {
     a_handler_that_throws_before_it_publishes_refuses_nothing(false);
 }
 
-// The same, the object having published earlier in that iteration a datagram the transport refused: round 11's stamp
-// kept the mark, nothing queued for the read's dispatch to write -- its write would have sealed --, and the heartbeat
-// was refused (`EMSGSIZE`, in silence; red on round 11, on Linux and on Windows). An earlier publish that QUEUED left
-// the heartbeat whole on round 11: the dispatch wrote it, and `write()` sealed (round 12's first red step: the shape
-// was green there). Since round 12 a publish expression seals at its beginning: nothing outlives the expression that
+// The same, the object having published earlier in that iteration a datagram the transport refused: an iteration's
+// stamp keeps the mark, nothing is queued for the read's dispatch to write -- its write would have sealed --, and the
+// heartbeat is refused (`EMSGSIZE`, in silence; red there, on Linux and on Windows). An earlier publish that QUEUED
+// leaves the heartbeat whole under that stamp: the dispatch writes it, and `write()` seals (the shape is green
+// there). A publish expression seals at its beginning: nothing outlives the expression that
 // cut.
 TEST(UdpDatagramOwnErrors, AHandlerThatThrowsBeforeItPublishesRefusesNothingAfterAPublishOfItsIteration) {
     a_handler_that_throws_before_it_publishes_refuses_nothing(true);
 }
 
 // examples/02-io/04-udp.cpp's answer, `*this << "Response to: " << text << Protocol::end`, with a text past
-// `MaxDatagramSize`: nothing of it leaves -- round 10 sent "Response to: \n", the prefix and the end with no text
-// (review 9, m2, sequence 2: red on round 10, on Linux and on Windows) -- and the server goes on: its next answer
-// leaves whole. The end, published after the text in the same dispatch, is refused by the cut (mutant U125); the read
+// `MaxDatagramSize`: nothing of it leaves -- with no seal "Response to: \n" left, the prefix and the end with no text
+// (red there, on Linux and on Windows) -- and the server goes on: its next answer leaves whole. The end, published
+// after the text in the same dispatch, is refused by the cut (a mutant holds it); the read
 // of the next datagram seals it.
 TEST(UdpDatagramOwnErrors, AnAnswerWhoseTextIsTooLongSendsNothingNotEvenItsEnd) {
     qb::io::async::init();
@@ -6301,8 +6301,8 @@ TEST(UdpDatagramOwnErrors, AnAnswerWhoseTextIsTooLongSendsNothingNotEvenItsEnd) 
 }
 
 // A handler's answer `*this << "HDR:" << body` whose body passes the write-buffer cap: nothing of it leaves, and the
-// server ends (`buffer_overflow`) -- round 10 kept "HDR:", and the dispatch that ended the server sent it first
-// (review 9, m1, sequence 2: red on round 10, on Linux and on Windows; mutant U123).
+// server ends (`buffer_overflow`) -- kept, "HDR:" would leave first, in the dispatch that ended the server
+// (red where a refusal keeps what its datagram held, on Linux and on Windows; a mutant too).
 TEST(UdpDatagramOwnErrors, AnAnswerWhoseBodyPassesTheCapSendsNothingAndEndsTheServer) {
     qb::io::async::init();
     {
@@ -6323,11 +6323,11 @@ TEST(UdpDatagramOwnErrors, AnAnswerWhoseBodyPassesTheCapSendsNothingAndEndsTheSe
 }
 
 // Two statements a server publishes while its queue cannot drain -- the server stopped: no write pass comes -- are two
-// datagrams, in ONE iteration, never glued into one record (Huly QB-1284, round 12, decision E, every system). Round
-// 11's case published them in two iterations, its stamp's witness (red on round 10, "ab"); since the stamp is gone the
-// boundary is the expression, and two statements of one iteration were ONE datagram on round 11 -- "ab", red there, on
-// Linux and on Windows (changed deliberately). Held by the two seals of an expression, at its end and at the next one's
-// beginning, which no one mutant removes (U143 and U144 each have a raw build for witness, in the shared body above).
+// datagrams, in ONE iteration, never glued into one record (Huly QB-1284, every system). Under its former name the
+// case published them in two iterations, the witness of an iteration's stamp (red with no seal, "ab"); the boundary
+// is the expression, and under that stamp two statements of one iteration are ONE datagram -- "ab", red there, on
+// Linux and on Windows. Held by the two seals of an expression, at its end and at the next one's
+// beginning, which no one mutant removes (the mutant of each has a raw build for witness, in the shared body above).
 // Renamed from AStoppedServersPublishesOfTwoIterationsAreTwoDatagrams.
 TEST(UdpDatagramOwnErrors, AStoppedServersTwoPublishStatementsAreTwoDatagrams) {
     qb::io::async::init();
@@ -6355,10 +6355,10 @@ TEST(UdpDatagramOwnErrors, AStoppedServersTwoPublishStatementsAreTwoDatagrams) {
 }
 
 // A write-only object that is STOPPED writes nothing of what is published to it, and starts nothing: it leaves at its
-// start() -- "nothing of a stopped object stays on its loop" (review 7, d4). After an `eos` its watcher watches
+// start() -- "nothing of a stopped object stays on its loop". After an `eos` its watcher watches
 // nothing, started; stop() stops it, and `output<>::publish()` STARTED it again for writability: the datagram left
-// while the object was stopped (review 9, d4: red on round 10, on Linux and on Windows; mutant U131). A server
-// (`io<>`) keeps its watcher's mask and never starts it: the control leg, green on round 10.
+// while the object was stopped (red there, on Linux and on Windows; a mutant holds it). A server
+// (`io<>`) keeps its watcher's mask and never starts it: the control leg, green there.
 TEST(UdpDatagramOwnErrors, AStoppedWriteOnlyObjectWritesNothingOfWhatIsPublishedToItUntilItStarts) {
     qb::io::async::init();
     {
@@ -6401,9 +6401,9 @@ TEST(UdpDatagramOwnErrors, AStoppedWriteOnlyObjectWritesNothingOfWhatIsPublished
     qb::io::async::listener::current.clear();
 }
 
-// ---- review 10: one bad message never takes the messages of its iteration with it (round 12) ----------------------
+// ---- one bad message never takes the messages of its iteration with it --------------------------------------------
 
-// M1, sequence 1, through a write-only object -- the review's own shape (red on round 11, on Linux and on Windows).
+// 700 statements of one iteration through a write-only object (red under an iteration's seal, on Linux and on Windows).
 TEST(UdpDatagramOwnErrors, SevenHundredStatementsOfAWriteOnlyObjectAreSevenHundredDatagrams) {
     qb::io::async::init();
     {
@@ -6418,7 +6418,7 @@ TEST(UdpDatagramOwnErrors, SevenHundredStatementsOfAWriteOnlyObjectAreSevenHundr
     qb::io::async::listener::current.clear();
 }
 
-// The same through a server (red on round 11).
+// The same through a server (red under an iteration's seal).
 TEST(UdpDatagramOwnErrors, SevenHundredStatementsOfAServerAreSevenHundredDatagrams) {
     qb::io::async::init();
     {
@@ -6433,11 +6433,11 @@ TEST(UdpDatagramOwnErrors, SevenHundredStatementsOfAServerAreSevenHundredDatagra
     qb::io::async::listener::current.clear();
 }
 
-// M1, sequence 2 -- examples/02-io/04-udp.cpp's server: ONE request datagram holding two lines, the second's text too
+// examples/02-io/04-udp.cpp's server: ONE request datagram holding two lines, the second's text too
 // long for its answer ("Response to: ", 65 494 octets and the end: one octet past `MaxDatagramSize`), the two answers
-// together past it too. The first answer leaves; nothing of the second (Huly QB-1284, round 12). Round 11 made the two
+// together past it too. The first answer leaves; nothing of the second (Huly QB-1284). An iteration's seal made the two
 // answers one datagram -- no seal between two frames of one datagram --, and the second's text cut the FIRST answer
-// too: nothing left (red there, on Linux and on Windows); round 10 sent the first answer glued to the second's prefix
+// too: nothing left (red there, on Linux and on Windows); unsealed, the first answer left glued to the second's prefix
 // and end. One `event::eos`, the first answer's.
 TEST(UdpDatagramOwnErrors, TheAnswerToALineLeavesWhenTheAnswerToTheNextIsTooLong) {
     qb::io::async::init();
@@ -6468,7 +6468,7 @@ TEST(UdpDatagramOwnErrors, TheAnswerToALineLeavesWhenTheAnswerToTheNextIsTooLong
     EXPECT_EQ(server.eos_events, 1u) << "the eos of the first answer's datagram, and none for the cut";
 }
 
-// M1, sequence 3, through a write-only object (red on round 11, on Linux and on Windows).
+// Two timers of one iteration, through a write-only object (red under an iteration's seal, on Linux and on Windows).
 TEST(UdpDatagramOwnErrors, AWriteOnlyObjectsTwoTimersOfOneIterationPublishTwoDatagrams) {
     qb::io::async::init();
     {
@@ -6483,7 +6483,7 @@ TEST(UdpDatagramOwnErrors, AWriteOnlyObjectsTwoTimersOfOneIterationPublishTwoDat
     qb::io::async::listener::current.clear();
 }
 
-// The same through a server (red on round 11).
+// The same through a server (red under an iteration's seal).
 TEST(UdpDatagramOwnErrors, AServersTwoTimersOfOneIterationPublishTwoDatagrams) {
     qb::io::async::init();
     {
@@ -6498,7 +6498,7 @@ TEST(UdpDatagramOwnErrors, AServersTwoTimersOfOneIterationPublishTwoDatagrams) {
     qb::io::async::listener::current.clear();
 }
 
-// An expression, or a named builder's scope, that an exception unwinds leaves nothing: a server (red on round 11).
+// An expression, or a named builder's scope, an exception unwinds leaves nothing: a server (red under iteration seals).
 TEST(UdpDatagramOwnErrors, AServersExpressionThatUnwindsLeavesNothing) {
     qb::io::async::init();
     {
@@ -6513,7 +6513,7 @@ TEST(UdpDatagramOwnErrors, AServersExpressionThatUnwindsLeavesNothing) {
     qb::io::async::listener::current.clear();
 }
 
-// The same for a write-only object (red on round 11).
+// The same for a write-only object (red under an iteration's seal).
 TEST(UdpDatagramOwnErrors, AWriteOnlyObjectsExpressionThatUnwindsLeavesNothing) {
     qb::io::async::init();
     {
@@ -6531,7 +6531,7 @@ TEST(UdpDatagramOwnErrors, AWriteOnlyObjectsExpressionThatUnwindsLeavesNothing) 
 // The limit `detail::datagram_builder` names: an operand whose EVALUATION publishes to the same object seals the
 // expression's datagram there -- the inner expression's construction seals --, so `object << "a" << f()` with `f()`
 // publishing "z" and returning "b" is three datagrams, "a", "z", "b": what follows such an operand is a datagram of its
-// own (Huly QB-1284, round 12). Round 11 made the three ONE datagram, "azb", its iteration's (red there).
+// own (Huly QB-1284). An iteration's seal makes the three ONE datagram, "azb" (red there).
 TEST(UdpDatagramOwnErrors, AnOperandThatPublishesToItsObjectSplitsTheExpressionThere) {
     qb::io::async::init();
     {
@@ -6554,7 +6554,7 @@ TEST(UdpDatagramOwnErrors, AnOperandThatPublishesToItsObjectSplitsTheExpressionT
     qb::io::async::listener::current.clear();
 }
 
-// Review 10, d4, through a server: a chained operand is admitted as the first (red on round 11).
+// Through a server: a chained operand is admitted as the first (red under an iteration's seal).
 TEST(UdpDatagramOwnErrors, AServersChainedOperandIsAdmittedAsTheFirst) {
     qb::io::async::init();
     {
@@ -6569,7 +6569,7 @@ TEST(UdpDatagramOwnErrors, AServersChainedOperandIsAdmittedAsTheFirst) {
     qb::io::async::listener::current.clear();
 }
 
-// The same for a write-only object (red on round 11).
+// The same for a write-only object (red under an iteration's seal).
 TEST(UdpDatagramOwnErrors, AWriteOnlyObjectsChainedOperandIsAdmittedAsTheFirst) {
     qb::io::async::init();
     {
@@ -6584,13 +6584,13 @@ TEST(UdpDatagramOwnErrors, AWriteOnlyObjectsChainedOperandIsAdmittedAsTheFirst) 
     qb::io::async::listener::current.clear();
 }
 
-// ---- review 11: an expression asks for what its builder took; every operand into its one datagram (round 13) ----
+// ---- an expression asks for what its builder took; every operand into its one datagram --------------------------
 
-// M1: an expression split at a co_await leaves what its builder took -- nothing stalls (red on round 12, on Linux and
-// on Windows). Round 14 (the pilot's decision 6): a death test -- in a build without NDEBUG the builder's check stops
-// the program at the resumed operand, the expression held across a pass of its loop; in a release build the statement
-// runs here, and nothing stalls. The child re-executes the binary ("threadsafe"), as async-bases-framing's death tests
-// do.
+// An expression split at a co_await leaves what its builder took -- nothing stalls (red where the end asks for a
+// queue larger than at its construction, on Linux and on Windows). A death test -- in a build without NDEBUG the
+// builder's check stops the program at the resumed operand, the expression held across a pass of its loop; in a
+// release build the statement runs here, and nothing stalls. The child re-executes the binary ("threadsafe"), as
+// async-bases-framing's death tests do.
 TEST(UdpDatagramOwnErrorsDeathTest, AWriteOnlyObjectsExpressionSplitAtACoAwaitLeavesWhatItTook) {
     GTEST_FLAG_SET(death_test_style, "threadsafe");
 #ifndef NDEBUG
@@ -6599,7 +6599,7 @@ TEST(UdpDatagramOwnErrorsDeathTest, AWriteOnlyObjectsExpressionSplitAtACoAwaitLe
     EXPECT_DEBUG_DEATH(on_a_write_only_object(an_expression_split_at_a_co_await_leaves_what_it_took), kHeldAcrossAPass);
 }
 
-// m1: a const pipe first and second goes into the one datagram -- a server (red on round 12 at the first).
+// A const pipe first and second goes into the one datagram -- a server (red at the first where the free `<<` takes it).
 TEST(UdpDatagramOwnErrors, AConstPipeOperandOfAServersExpressionGoesIntoItsOneDatagram) {
     qb::io::async::init();
     {
@@ -6614,7 +6614,7 @@ TEST(UdpDatagramOwnErrors, AConstPipeOperandOfAServersExpressionGoesIntoItsOneDa
     qb::io::async::listener::current.clear();
 }
 
-// The same for a write-only object (red on round 12 at the first).
+// The same for a write-only object (red at the first where the free `<<` takes it).
 TEST(UdpDatagramOwnErrors, AConstPipeOperandOfAWriteOnlyObjectsExpressionGoesIntoItsOneDatagram) {
     qb::io::async::init();
     {
@@ -6629,8 +6629,8 @@ TEST(UdpDatagramOwnErrors, AConstPipeOperandOfAWriteOnlyObjectsExpressionGoesInt
     qb::io::async::listener::current.clear();
 }
 
-// m1: a non-const pipe and a pipe rvalue first, a pipe of each kind third, go into the one datagram -- a server and a
-// write-only object (ambiguous before round 13 for a non-const or rvalue first and a const third: red as a build).
+// A non-const pipe and a pipe rvalue first, a pipe of each kind third, go into the one datagram -- a server and a
+// write-only object (ambiguous with the free `<<` for a non-const or rvalue first and a const third: red as a build).
 TEST(UdpDatagramOwnErrors, APipeOperandOnceAmbiguousGoesIntoTheOneDatagram) {
     qb::io::async::init();
     {
@@ -6650,7 +6650,7 @@ TEST(UdpDatagramOwnErrors, APipeOperandOnceAmbiguousGoesIntoTheOneDatagram) {
     qb::io::async::listener::current.clear();
 }
 
-// m2: an operand the admission refuses after its expression took one cuts what was taken -- a server (mutant U162).
+// An operand the admission refuses after its expression took one cuts what was taken -- a server (a mutant holds it).
 TEST(UdpDatagramOwnErrors, AnOperandAServersAdmissionRefusesCutsWhatItsExpressionTook) {
     qb::io::async::init();
     {
@@ -6665,7 +6665,7 @@ TEST(UdpDatagramOwnErrors, AnOperandAServersAdmissionRefusesCutsWhatItsExpressio
     qb::io::async::listener::current.clear();
 }
 
-// The same for a write-only object (mutant U162).
+// The same for a write-only object (a mutant holds it).
 TEST(UdpDatagramOwnErrors, AnOperandAWriteOnlyObjectsAdmissionRefusesCutsWhatItsExpressionTook) {
     qb::io::async::init();
     {
@@ -6681,8 +6681,8 @@ TEST(UdpDatagramOwnErrors, AnOperandAWriteOnlyObjectsAdmissionRefusesCutsWhatIts
 }
 
 // An expression whose object begins to end after it took its operand asks nothing -- a server: a PIN of the rule.
-// Round 12 asked it writability (red at the `is_writing()` assertions), but `io<>`'s writability modifies its watcher
-// in place and drops no event fed to it: the server ended all the same, no defect there (review 12, d6).
+// An end asking it writability is red at the `is_writing()` assertions, but `io<>`'s writability modifies its watcher
+// in place and drops no event fed to it: the server ends all the same, no defect there.
 TEST(UdpDatagramOwnErrors, AServerThatBeginsToEndInAnExpressionIsAskedNothing) {
     qb::io::async::init();
     {
@@ -6697,7 +6697,7 @@ TEST(UdpDatagramOwnErrors, AServerThatBeginsToEndInAnExpressionIsAskedNothing) {
     qb::io::async::listener::current.clear();
 }
 
-// The same for a write-only object (red on round 12).
+// The same for a write-only object (red where the end asks it writability).
 TEST(UdpDatagramOwnErrors, AWriteOnlyObjectThatBeginsToEndInAnExpressionIsAskedNothing) {
     qb::io::async::init();
     {
@@ -6712,8 +6712,8 @@ TEST(UdpDatagramOwnErrors, AWriteOnlyObjectThatBeginsToEndInAnExpressionIsAskedN
     qb::io::async::listener::current.clear();
 }
 
-// A raw build that the beginning of an expression completes leaves, the expression refused -- a server (red on round
-// 12; mutant U159).
+// A raw build that the beginning of an expression completes leaves, the expression refused -- a server (red where
+// the end asks for a queue larger than at its construction; a mutant holds it).
 TEST(UdpDatagramOwnErrors, ARawBuildTheBeginningOfAServersExpressionCompletesLeaves) {
     qb::io::async::init();
     {
@@ -6728,7 +6728,7 @@ TEST(UdpDatagramOwnErrors, ARawBuildTheBeginningOfAServersExpressionCompletesLea
     qb::io::async::listener::current.clear();
 }
 
-// The same for a write-only object (red on round 12; mutant U159).
+// The same for a write-only object (red where the end asks for a queue larger than at its construction; a mutant).
 TEST(UdpDatagramOwnErrors, ARawBuildTheBeginningOfAWriteOnlyObjectsExpressionCompletesLeaves) {
     qb::io::async::init();
     {
@@ -6743,8 +6743,8 @@ TEST(UdpDatagramOwnErrors, ARawBuildTheBeginningOfAWriteOnlyObjectsExpressionCom
     qb::io::async::listener::current.clear();
 }
 
-// The head a split expression completed leaves, both expressions refused after it -- a server (green on round 12: a
-// pin; mutant U159).
+// The head a split expression completed leaves, both expressions refused after it -- a server (a pin; a mutant
+// holds it).
 TEST(UdpDatagramOwnErrors, TheHeadASplitServersExpressionCompletedLeaves) {
     qb::io::async::init();
     {
@@ -6759,7 +6759,7 @@ TEST(UdpDatagramOwnErrors, TheHeadASplitServersExpressionCompletedLeaves) {
     qb::io::async::listener::current.clear();
 }
 
-// The same for a write-only object (green on round 12: a pin; mutant U159).
+// The same for a write-only object (a pin; a mutant holds it).
 TEST(UdpDatagramOwnErrors, TheHeadASplitWriteOnlyObjectsExpressionCompletedLeaves) {
     qb::io::async::init();
     {
@@ -6774,8 +6774,8 @@ TEST(UdpDatagramOwnErrors, TheHeadASplitWriteOnlyObjectsExpressionCompletedLeave
     qb::io::async::listener::current.clear();
 }
 
-// m3: a datagram built in a destructor during an unwinding leaves whole -- a server (green on round 12; mutants U160,
-// U161).
+// A datagram built in a destructor during an unwinding leaves whole -- a server (a pin; two mutants hold
+// it).
 TEST(UdpDatagramOwnErrors, AServersDatagramBuiltInADestructorDuringAnUnwindingLeavesWhole) {
     qb::io::async::init();
     {
@@ -6790,7 +6790,7 @@ TEST(UdpDatagramOwnErrors, AServersDatagramBuiltInADestructorDuringAnUnwindingLe
     qb::io::async::listener::current.clear();
 }
 
-// The same for a write-only object (green on round 12; mutants U160, U161).
+// The same for a write-only object (a pin; two mutants hold it).
 TEST(UdpDatagramOwnErrors, AWriteOnlyObjectsDatagramBuiltInADestructorDuringAnUnwindingLeavesWhole) {
     qb::io::async::init();
     {
@@ -6809,11 +6809,11 @@ TEST(UdpDatagramOwnErrors, AWriteOnlyObjectsDatagramBuiltInADestructorDuringAnUn
 
 #if QB_DATAGRAM_CASES == 3 // datagram-loop
 
-// ---- review 12: what a seal not the builder's own completed, the empty queue, publish_to(), the reply target; the
-// ---- pilot's decision 6: a debug build's check of the co_await / nested-run rule (round 14) ------------------------
+// ---- what a seal not the builder's own completed, the empty queue, publish_to(), the reply target; a debug
+// ---- build's check of the co_await / nested-run rule ----------------------------------------------------------------
 
-// m1 (c): another coroutine's publish_to() in the suspension of an expression split at a co_await -- what the
-// expression took before it leaves (red on round 13). A death test in a build without NDEBUG, as the case above.
+// Another coroutine's publish_to() in the suspension of an expression split at a co_await -- what the expression took
+// before it leaves (red without `_kept`). A death test in a build without NDEBUG, as the case above.
 TEST(UdpDatagramOwnErrorsDeathTest, AWriteOnlyObjectsExpressionSplitAtACoAwaitKeepsWhatAnotherSealCompleted) {
     GTEST_FLAG_SET(death_test_style, "threadsafe");
 #ifndef NDEBUG
@@ -6822,7 +6822,7 @@ TEST(UdpDatagramOwnErrorsDeathTest, AWriteOnlyObjectsExpressionSplitAtACoAwaitKe
     EXPECT_DEBUG_DEATH(on_a_write_only_object(an_expression_split_at_a_co_await_keeps_what_another_seal_completed), kHeldAcrossAPass);
 }
 
-// Decision 6: an operand that runs the loop -- a nested run() -- in a build without NDEBUG stops the program at the
+// An operand that runs the loop -- a nested run() -- in a build without NDEBUG stops the program at the
 // operand after it; in a release build an idle object's expression stays one datagram, and leaves.
 TEST(UdpDatagramOwnErrorsDeathTest, AnOperandThatRunsTheLoopOfAWriteOnlyObjectIsHeldToItsExpression) {
     GTEST_FLAG_SET(death_test_style, "threadsafe");
@@ -6832,27 +6832,27 @@ TEST(UdpDatagramOwnErrorsDeathTest, AnOperandThatRunsTheLoopOfAWriteOnlyObjectIs
     EXPECT_DEBUG_DEATH(on_a_write_only_object(an_operand_that_runs_the_loop_in_an_expression), kHeldAcrossAPass);
 }
 
-// Decision 6: an expression held across a pass that ends by unwinding is cut, and the check stops nothing there -- in
-// every build (mutant U174 stops the program in a build without NDEBUG).
+// An expression held across a pass that ends by unwinding is cut, and the check stops nothing there -- in
+// every build (a mutant checking that end too stops the program in a build without NDEBUG).
 TEST(UdpDatagramOwnErrors, AWriteOnlyObjectsExpressionUnwoundAfterAPassIsCut) {
     on_a_write_only_object(an_expression_unwound_after_a_pass_is_cut);
 }
 
-// Decision 6: forty expressions from one call site, each in a pass of its own, are each checked against the pass it
-// began in -- the table of passes, kept outside the builder, cleared by each end; a pin in every build (round 15: the
+// Forty expressions from one call site, each in a pass of its own, are each checked against the pass it
+// began in -- the table of passes, kept outside the builder, cleared by each end; a pin in every build (the
 // construction drops its own address's entries, and an end that forgets nothing is the death test's below to tell).
 TEST(UdpDatagramOwnErrors, AWriteOnlyObjectsExpressionsInPassesOfTheirOwnAreEachHeldToItsOwn) {
     on_a_write_only_object(expressions_in_passes_of_their_own_are_held_to_their_own);
 }
 
-// Decision 6: builders that end out of order -- the table's out-of-order removal, which no expression makes -- are each
+// Builders that end out of order -- the table's out-of-order removal, which no expression makes -- are each
 // held to their own pass; a pin in every build.
 TEST(UdpDatagramOwnErrors, AWriteOnlyObjectsBuildersThatEndOutOfOrderAreEachHeldToTheirOwn) {
     on_a_write_only_object(builders_that_end_out_of_order_are_each_held_to_their_own);
 }
 
-// Decision 6: a builder held across a pass after an earlier one ended out of order is still held to its own pass -- in
-// a build without NDEBUG the program stops (mutant U179: the removal that moves nothing loses its entry).
+// A builder held across a pass after an earlier one ended out of order is still held to its own pass -- in
+// a build without NDEBUG the program stops (a mutant: the removal that moves nothing loses its entry).
 TEST(UdpDatagramOwnErrorsDeathTest, AWriteOnlyObjectsBuilderAnEarlierOneEndedUnderIsHeldToItsExpression) {
     GTEST_FLAG_SET(death_test_style, "threadsafe");
 #ifndef NDEBUG
@@ -6861,8 +6861,8 @@ TEST(UdpDatagramOwnErrorsDeathTest, AWriteOnlyObjectsBuilderAnEarlierOneEndedUnd
     EXPECT_DEBUG_DEATH(on_a_write_only_object(a_builder_an_earlier_one_ended_under_is_held_to_its_expression), kHeldAcrossAPass);
 }
 
-// m4 (round 15): each end forgets its pass -- a builder held across a pass after sixteen others ended, each at an
-// address of its own, is still held to its expression: in a build without NDEBUG the program stops (mutant U177: ends
+// Each end forgets its pass -- a builder held across a pass after sixteen others ended, each at an
+// address of its own, is still held to its expression: in a build without NDEBUG the program stops (a mutant: ends
 // that forget nothing fill the table with addresses no construction drops, and the seventeenth builder is not checked).
 TEST(UdpDatagramOwnErrorsDeathTest, AWriteOnlyObjectsBuilderHeldAcrossAPassAfterSixteenEndedIsHeldToItsExpression) {
     GTEST_FLAG_SET(death_test_style, "threadsafe");
@@ -6872,8 +6872,8 @@ TEST(UdpDatagramOwnErrorsDeathTest, AWriteOnlyObjectsBuilderHeldAcrossAPassAfter
     EXPECT_DEBUG_DEATH(on_a_write_only_object(a_builder_held_across_a_pass_after_sixteen_ended_is_held_to_its_expression), kHeldAcrossAPass);
 }
 
-// m1 (b): what a seal not the expression's own completed leaves, whatever the expression does after it -- a server
-// (red on round 13, each shape on a server of its own: a stalled one would hold the next shape's datagrams).
+// What a seal not the expression's own completed leaves, whatever the expression does after it -- a server
+// (red without `_kept`, each shape on a server of its own: a stalled one would hold the next shape's datagrams).
 TEST(UdpDatagramOwnErrors, WhatASealNotItsExpressionsCompletedLeavesAServer) {
     for (const auto how : {foreign_seal::publish_to, foreign_seal::destination, foreign_seal::then_a_throw, foreign_seal::then_a_raw_build}) {
         SCOPED_TRACE(::testing::Message() << "shape " << static_cast<int>(how));
@@ -6892,7 +6892,7 @@ TEST(UdpDatagramOwnErrors, WhatASealNotItsExpressionsCompletedLeavesAServer) {
     }
 }
 
-// The same for a write-only object (red on round 13).
+// The same for a write-only object (red without `_kept`).
 TEST(UdpDatagramOwnErrors, WhatASealNotItsExpressionsCompletedLeavesAWriteOnlyObject) {
     for (const auto how : {foreign_seal::publish_to, foreign_seal::destination, foreign_seal::then_a_throw, foreign_seal::then_a_raw_build}) {
         SCOPED_TRACE(::testing::Message() << "shape " << static_cast<int>(how));
@@ -6911,7 +6911,7 @@ TEST(UdpDatagramOwnErrors, WhatASealNotItsExpressionsCompletedLeavesAWriteOnlyOb
     }
 }
 
-// d3: an end never asks for an empty queue -- a server (red on round 13; mutant U170).
+// An end never asks for an empty queue -- a server (red where it does; a mutant holds it).
 TEST(UdpDatagramOwnErrors, AServersEndNeverAsksForAnEmptyQueue) {
     qb::io::async::init();
     {
@@ -6926,7 +6926,7 @@ TEST(UdpDatagramOwnErrors, AServersEndNeverAsksForAnEmptyQueue) {
     qb::io::async::listener::current.clear();
 }
 
-// The same for a write-only object (red on round 13; mutant U170).
+// The same for a write-only object (red where it does; a mutant holds it).
 TEST(UdpDatagramOwnErrors, AWriteOnlyObjectsEndNeverAsksForAnEmptyQueue) {
     qb::io::async::init();
     {
@@ -6941,8 +6941,8 @@ TEST(UdpDatagramOwnErrors, AWriteOnlyObjectsEndNeverAsksForAnEmptyQueue) {
     qb::io::async::listener::current.clear();
 }
 
-// m1 (a), the texts' rule: publish_to() asks nothing of a server's loop outside a read -- a pin, green on round 13 and
-// on develop (mutants U107, U155, U171, U172, U175).
+// The texts' rule: publish_to() asks nothing of a server's loop outside a read -- a pin, green on develop too
+// (five mutants hold it).
 TEST(UdpDatagramOwnErrors, PublishToAsksNothingOfAServersLoop) {
     qb::io::async::init();
     {
@@ -6972,12 +6972,12 @@ TEST(UdpDatagramOwnErrors, PublishToAsksNothingOfAWriteOnlyObjectsLoop) {
     qb::io::async::listener::current.clear();
 }
 
-// ---- review 13: every datagram a handler queued leaves; a raw build something else sealed; the table of passes of a
-// ---- program that mixes NDEBUG (round 15; the take a throw cut is in the publish_to() cases above) -----------------
+// ---- every datagram a handler queued leaves; a raw build something else sealed; the table of passes of a
+// ---- program that mixes NDEBUG -------------------------------------------------------------------------------------
 
-// m2: every datagram a server's handler queues leaves, however it queued them -- `publish(data, size)` three times,
-// `publish_to()` to two peers, a raw build and a `publish(data, size)` -- over the IPv4 loopback (red on round 14 and
-// on develop as published, at the second datagram; mutant U183). Each shape on a server of its own: a stalled one
+// Every datagram a server's handler queues leaves, however it queued them -- `publish(data, size)` three times,
+// `publish_to()` to two peers, a raw build and a `publish(data, size)` -- over the IPv4 loopback (red on develop as
+// published, at the second datagram; a mutant holds it). Each shape on a server of its own: a stalled one
 // would hold the next shape's datagrams.
 TEST(UdpDatagramOwnErrors, EveryDatagramAServersHandlerQueuesLeaves) {
     struct shape {
@@ -7001,8 +7001,8 @@ TEST(UdpDatagramOwnErrors, EveryDatagramAServersHandlerQueuesLeaves) {
     }
 }
 
-// m2: a server that ends between its handler and the write half of its dispatch -- that half asks nothing of an
-// object that is ending (a pin, green on round 14; mutant U184).
+// A server that ends between its handler and the write half of its dispatch -- that half asks nothing of an
+// object that is ending (a pin; a mutant holds it).
 TEST(UdpDatagramOwnErrors, AServerEndedBeforeItsWriteHalfIsAskedNothingForWhatItsHandlerQueued) {
     qb::io::async::init();
     {
@@ -7017,8 +7017,8 @@ TEST(UdpDatagramOwnErrors, AServerEndedBeforeItsWriteHalfIsAskedNothingForWhatIt
 }
 
 #if defined(__linux__) && defined(QB_ENABLE_UDS) && QB__HAS_UDS
-// m2: what the write half of a dispatch leaves for its BUDGET, behind a head named to an AF_UNIX destination, has its
-// pass asked of the loop, as before -- never a writability beside it (a pin, green on round 14; mutant U185: the write
+// What the write half of a dispatch leaves for its BUDGET, behind a head named to an AF_UNIX destination, has its
+// pass asked of the loop, as before -- never a writability beside it (a pin; a mutant: the write
 // half watches writability for a head that has its pass -- a pin of the watcher's mask, as the case above: a head kept
 // for a would-block has writability watched for it by that path itself). The socket reads WRITABLE here, where a
 // writability watched would come: the peer is connected to the server, which lifts its queue's limit, and has read
@@ -7073,9 +7073,9 @@ TEST(UdpDatagramOwnErrors, WhatAnAfUnixServersWriteHalfLeavesForItsBudgetHasItsP
 }
 #endif
 
-// d6: a raw build that something else sealed -- another destination, a `publish_to()` -- waits on a server until
-// `ready_to_write()`: the expression after it asks for it only when its own beginning seals it (a pin of the texts,
-// green on round 14).
+// A raw build that something else sealed -- another destination, a `publish_to()` -- waits on a server until
+// `ready_to_write()`: the expression after it asks for it only when its own beginning seals it (a pin of the
+// texts).
 TEST(UdpDatagramOwnErrors, ARawBuildSomethingElseSealedWaitsOnAServerUntilItIsAskedFor) {
     qb::io::async::init();
     {
@@ -7107,19 +7107,19 @@ TEST(UdpDatagramOwnErrors, ARawBuildSomethingElseSealedWaitsOnAWriteOnlyObjectUn
     qb::io::async::listener::current.clear();
 }
 
-// m4: a builder made where one never ended -- what a program that mixes NDEBUG leaves in the table of passes, its
-// Release destructor kept by the linker -- is held to its OWN pass: in a build without NDEBUG round 14 stopped a
-// correct program at the seventeenth (red there); a pin in every build since round 16, whose builders read the table
-// only when their own constructor kept them there.
+// A builder made where one never ended -- what a program that mixes NDEBUG leaves in the table of passes, its
+// Release destructor kept by the linker -- is held to its OWN pass: in a build without NDEBUG a table any builder
+// reads stops a correct program at the seventeenth (red there); a pin in every build: a builder reads the table
+// only when its own constructor kept it there.
 TEST(UdpDatagramOwnErrors, AWriteOnlyObjectsBuilderMadeWhereOneNeverEndedIsHeldToItsOwnPass) {
     on_a_write_only_object(a_builder_made_where_one_never_ended_is_held_to_its_own_pass);
 }
 
-// ---- review 14: what the construction's drop is for; an operand's put that touches its own object (round 16) -------
+// ---- what the construction's drop is for; an operand's put that touches its own object -----------------------------
 
-// m2: a builder held across a pass after twenty others never ended at ONE address is still held to its expression --
+// A builder held across a pass after twenty others never ended at ONE address is still held to its expression --
 // the construction drops what the table holds of its address, or those twenty fill it and nothing is checked any more:
-// in a build without NDEBUG the program stops (mutant U190, a construction that drops nothing: it does not die).
+// in a build without NDEBUG the program stops (a mutant, a construction that drops nothing: it does not die).
 TEST(UdpDatagramOwnErrorsDeathTest, AWriteOnlyObjectsBuilderHeldAcrossAPassWhereOthersNeverEndedIsHeldToItsExpression) {
     GTEST_FLAG_SET(death_test_style, "threadsafe");
 #ifndef NDEBUG
@@ -7129,17 +7129,17 @@ TEST(UdpDatagramOwnErrorsDeathTest, AWriteOnlyObjectsBuilderHeldAcrossAPassWhere
                        kHeldAcrossAPass);
 }
 
-// m2, the check's bound: a builder made while sixteen are alive is not kept, so it is never checked -- held across a
-// pass, nothing stops it, in any build (a pin, green on round 15 too: the side of the check a build of ONE mode
-// reaches for an unmarked builder -- the mutant of the mark's test, U195, is a program's whose units mix NDEBUG).
+// The check's bound: a builder made while sixteen are alive is not kept, so it is never checked -- held across a
+// pass, nothing stops it, in any build (a pin: the side of the check a build of ONE mode
+// reaches for an unmarked builder -- the mutant of the mark's test is a program's whose units mix NDEBUG).
 TEST(UdpDatagramOwnErrors, AWriteOnlyObjectsBuilderMadePastTheSixteenthAliveIsNotChecked) {
     on_a_write_only_object(a_builder_made_past_the_sixteenth_alive_is_not_checked);
 }
 
-// d7: an operand's PUT may publish to another object -- both datagrams whole, in every build --, and must not touch the
-// object it is put into: a build without NDEBUG stops the program at the touch (round 15 and develop wrote the
-// record's sizes where no record is: red there in a build without NDEBUG, which does not die on an assert; round 16
-// stopped it once the put had returned, round 17 at the `publish_to()` itself: mutant U203, that assert gone). A
+// An operand's PUT may publish to another object -- both datagrams whole, in every build --, and must not touch the
+// object it is put into: a build without NDEBUG stops the program at the touch (develop wrote the
+// record's sizes where no record is: red there in a build without NDEBUG, which does not die on an assert; an assert
+// after the put stops it late, the one at the `publish_to()` there: a mutant, that assert gone). A
 // release build compiles no check and the misuse is undefined there: it is not run.
 TEST(UdpDatagramOwnErrorsDeathTest, AnOperandsPutThatTouchesItsOwnObjectStopsABuildWithoutNdebug) {
     on_a_write_only_object(a_put_that_publishes_to_another_object_leaves_both_datagrams);
@@ -7150,16 +7150,16 @@ TEST(UdpDatagramOwnErrorsDeathTest, AnOperandsPutThatTouchesItsOwnObjectStopsABu
 #endif
 }
 
-// d1 (round 17; review 15): EVERY touch a put makes of its own object is stopped where it is made, in a build without
-// NDEBUG -- the two round 16's assert after the put let pass among them: a raw `out()` append (the nested append
+// EVERY touch a put makes of its own object is stopped where it is made, in a build without
+// NDEBUG -- the two an assert after the put lets pass among them: a raw `out()` append (the nested append
 // released the record's padding a second time: nine octets sent for "yx") and a `publish_to()` that a throw follows
 // (no line after the put is reached; the cut freed nothing and the record stayed queued, half-written). Each touch
-// dies at its OWN assert: `failed to die` or another assert's words on round 16 for the first two, and under the
-// mutant that removes that one assert (U201 to U207); the chain's push removed, U200; two puts one inside the other,
-// U209. The last statement is what the assert after the put is kept for -- a queue emptied through the base type,
-// which no member of the transport sees (U196). Then, in EVERY build, the other polarity: a put may touch another
-// transport, and what touches nothing of its own is no touch (U210). The forbidden puts are not run in a release
-// build: undefined behaviour there, said in the texts.
+// dies at its OWN assert: with the assert after the put alone, `failed to die` or another assert's words for the first
+// two, and under the mutant that removes that one assert (seven, one a touch); the chain's push removed, and two puts
+// one inside the other, a mutant each. The last statement is what the assert after the put is kept for -- a queue
+// emptied through the base type, which no member of the transport sees (a mutant). Then, in EVERY build, the other
+// polarity: a put may touch another transport, and what touches nothing of its own is no touch (a mutant). The
+// forbidden puts are not run in a release build: undefined behaviour there, said in the texts.
 TEST(UdpDatagramOwnErrorsDeathTest, AnOperandsPutIsStoppedWhereItTouchesItsOwnObject) {
 #ifndef NDEBUG
     GTEST_FLAG_SET(death_test_style, "threadsafe");
@@ -7176,7 +7176,7 @@ TEST(UdpDatagramOwnErrorsDeathTest, AnOperandsPutIsStoppedWhereItTouchesItsOwnOb
         {put_touch::another_destination, "put touched the transport it is put into: another destination"},
         {put_touch::close, "put touched the transport it is put into: a close"},
         {put_touch::read, "put touched the transport it is put into: a read that delivered"},
-        {put_touch::empties_the_queue, "put touched the datagram it is put into"}, // round 16's assert, kept: the same words there
+        {put_touch::empties_the_queue, "put touched the datagram it is put into"}, // the assert after the put: the same words
     };
     for (const auto &touch : touches) {
         SCOPED_TRACE(touch.where);
@@ -7189,10 +7189,10 @@ TEST(UdpDatagramOwnErrorsDeathTest, AnOperandsPutIsStoppedWhereItTouchesItsOwnOb
         EXPECT_DEATH(on_a_write_only_object(a_put_whose_nested_put_touches_the_first_object),
                      "put touched the transport it is put into: a publish_to");
     }
-    // Review 16, d1 (round 18): a put that feeds the builder it is put into, once that builder's admission refuses,
-    // has its datagram CUT under it -- a touch round 17 named nowhere. With a throw behind it, "threw an exception" on
-    // round 17 (no line after the put was reached); without, death after the put, with the words kept for a queue
-    // emptied through the base type. Each dies AT the cut now (mutant U211).
+    // A put that feeds the builder it is put into, once that builder's admission refuses, has its datagram CUT under it
+    // -- a touch too. Asserted after the put alone, it reads "threw an exception" with a throw behind it (no line after
+    // the put is reached); without, death after the put, with the words kept for a queue emptied through the base type.
+    // Each dies AT the cut now (a mutant holds it).
     struct fed_t {
         bool        at_the_cap, then_throws;
         char const *what;
@@ -7214,15 +7214,15 @@ TEST(UdpDatagramOwnErrorsDeathTest, AnOperandsPutIsStoppedWhereItTouchesItsOwnOb
     on_a_write_only_object(a_put_may_touch_another_transport_and_nothing_of_its_own);
 }
 
-// d4 (round 18; review 16): the texts say "no read" from a put; what is asserted is a read that DELIVERS. One that
+// The texts say "no read" from a put; what is asserted is a read that DELIVERS. One that
 // delivers nothing -- a would-block, a datagram dropped and counted -- touches nothing of the datagram: a pin in every
-// build, each expression its one datagram (mutant U212, the assert moved to `read()`'s entry: a build without NDEBUG
+// build, each expression its one datagram (a mutant, the assert moved to `read()`'s entry: a build without NDEBUG
 // stops at the first).
 TEST(UdpDatagramOwnErrors, AReadFromAnOperandsPutThatDeliversNothingIsNoTouch) {
     on_a_write_only_object(a_read_from_a_put_that_delivers_nothing_is_no_touch);
 }
 
-// m2: on an object that reads, the destination after a suspension is the sender of the LAST datagram read -- every read
+// On an object that reads, the destination after a suspension is the sender of the LAST datagram read -- every read
 // that delivers sets it, as on develop --, so the bare remedy `auto v = co_await f(); *this << a << v;` answers that
 // sender. The texts' shape saves `getSource()` before the await and sets it again after: A reads its answer, B nothing.
 // The bare shape is pinned too: B reads A's answer -- the hazard the texts name, not this lot's to change in code. A's
@@ -7264,14 +7264,14 @@ TEST(UdpDatagramOwnErrors, AServersAnswerAfterAnAwaitGoesToTheSourceItSavedBefor
 
 #if QB_DATAGRAM_CASES == 1 // datagram-own-errors, its last section
 
-// ---- the raw transport keeps D1's seals alone: its caller's write() is its boundary (round 11) ---------------------
+// ---- the raw transport keeps its own seals alone: its caller's write() is its boundary -----------------------------
 
-// Through the raw transport (`out() << x`, no async object): an operand that THROWS cuts its datagram (review 9, M1:
-// red on round 10 -- 141 octets left, an EMPTY datagram sent, then octets no record described), and so does a refusal;
-// the cut datagram is refused -- `out()` named alone begins no record for it (mutant U126), an append begins no
-// datagram (U125), the same destination set again seals nothing (U136) -- until a seal: `write()` (U116), `close()`
-// (U122). The datagrams queued before it are left as they were. And `out()` begins no record past the write-buffer cap
-// (review 9, d2; U137).
+// Through the raw transport (`out() << x`, no async object): an operand that THROWS cuts its datagram (red with no
+// cut -- 141 octets left, an EMPTY datagram sent, then octets no record described), and so does a refusal;
+// the cut datagram is refused -- `out()` named alone begins no record for it, an append begins no datagram, the
+// same destination set again seals nothing -- until a seal: `write()`, `close()` (a mutant holds each of these).
+// The datagrams queued before it are left as they were. And `out()` begins no record past the write-buffer cap
+// (a mutant holds it).
 TEST(UdpDatagramOwnErrors, ARawTransportsCutDatagramIsRefusedUntilItsNextSeal) {
     qb::io::transport::udp receiver;
     ASSERT_NO_FATAL_FAILURE(open_receiver(receiver));
@@ -7340,8 +7340,8 @@ TEST(UdpDatagramOwnErrors, ARawTransportsCutDatagramIsRefusedUntilItsNextSeal) {
 }
 
 // A read that delivers a datagram seals the datagram under construction: the answer to it begins one of its own, even
-// to the same peer -- the second answer went into the first's record, both sent as one datagram (review 9, m2,
-// sequence 3, through the raw transport: red on round 10, on Linux and on Windows; mutant U117).
+// to the same peer -- the second answer went into the first's record, both sent as one datagram (through the raw
+// transport: red with no seal, on Linux and on Windows; a mutant holds it).
 TEST(UdpDatagramOwnErrors, ARawTransportsReadSealsTheDatagramAnEarlierAnswerBegan) {
     qb::io::transport::udp t;
     ASSERT_NO_FATAL_FAILURE(open_receiver(t));
@@ -7369,7 +7369,7 @@ TEST(UdpDatagramOwnErrors, ARawTransportsReadSealsTheDatagramAnEarlierAnswerBega
 // A handler that disconnects its server and THEN publishes: the publish is refused -- nothing is appended once the
 // object is ending (Huly QB-292) --, and nothing leaves for it. `io<>::publish()` returned `out()` for the refusal,
 // which began a record with no payload; the dispatch found output queued, wrote it before it ended the object, and the
-// sender received an EMPTY datagram. Red on round 9, on Linux and on Windows (mutant U97).
+// sender received an EMPTY datagram. Red there, on Linux and on Windows (a mutant holds it).
 TEST(UdpDatagramOwnErrors, WhatAHandlerPublishesAfterItDisconnectedItsServerNeverLeaves) {
     qb::io::async::init();
     {
@@ -7394,9 +7394,9 @@ TEST(UdpDatagramOwnErrors, WhatAHandlerPublishesAfterItDisconnectedItsServerNeve
 
 // What is published to a server that is ending, then to one that has ended, queues nothing: started again, it sends
 // nothing of it. The record `io<>::publish()` began for the refusal stayed queued, and left -- an EMPTY datagram --
-// when the object was started again. Red on round 9, on Linux and on Windows (mutant U97). Since round 12 the
-// builder's admission refuses it (U149), and `publish()` with no operand on the ending object too (U153);
-// `publish() << x` on it was red on round 11 too, on Linux and on Windows (its operand passed no admission).
+// when the object was started again. Red there, on Linux and on Windows (a mutant holds it). The
+// builder's admission refuses it (a mutant), and `publish()` with no operand on the ending object too (another);
+// `publish() << x` on it is red where a chained operand passes no admission, on Linux and on Windows.
 TEST(UdpDatagramOwnErrors, AServerThatEndsQueuesNothingForWhatIsPublishedToIt) {
     qb::io::async::init();
     {
@@ -7411,7 +7411,7 @@ TEST(UdpDatagramOwnErrors, AServerThatEndsQueuesNothingForWhatIsPublishedToIt) {
     qb::io::async::listener::current.clear();
 }
 
-// The same for a write-only object (red on round 9; mutant U99; since round 12 U149 and U153).
+// The same for a write-only object (red there; a mutant, and the admission's two).
 TEST(UdpDatagramOwnErrors, AnOutputOnlyObjectThatEndsQueuesNothingForWhatIsPublishedToIt) {
     qb::io::async::init();
     {
@@ -7428,8 +7428,8 @@ TEST(UdpDatagramOwnErrors, AnOutputOnlyObjectThatEndsQueuesNothingForWhatIsPubli
 
 // The publish that finds a server's queue at its write-buffer cap ends the server (`buffer_overflow`) and queues
 // nothing. `io<>::publish()` returned `out()` for that refusal too: a record with no payload, queued PAST the cap,
-// which left behind what was queued before it once the object was started again. Red on round 9, on Linux and on
-// Windows (mutant U98; since round 12 U148, the builder's admission).
+// which left behind what was queued before it once the object was started again. Red there, on Linux and on
+// Windows (a mutant; and one of the builder's admission).
 TEST(UdpDatagramOwnErrors, AServerAtItsWriteCapQueuesNothingForThePublishThatEndsIt) {
     qb::io::async::init();
     {
@@ -7444,7 +7444,7 @@ TEST(UdpDatagramOwnErrors, AServerAtItsWriteCapQueuesNothingForThePublishThatEnd
     qb::io::async::listener::current.clear();
 }
 
-// The same for a write-only object (red on round 9; mutant U100; since round 12 U148).
+// The same for a write-only object (red there; a mutant, and the admission's).
 TEST(UdpDatagramOwnErrors, AnOutputOnlyObjectAtItsWriteCapQueuesNothingForThePublishThatEndsIt) {
     qb::io::async::init();
     {
@@ -7476,9 +7476,9 @@ enum class emptied_by {
 ///   - "abcdefgh", nothing appended (`out()` alone), and "abcdefgh" behind a datagram queued before it: no padding to
 ///     release -- the octet went to the front of the buffer and the queue held eight octets, no record;
 ///   - "abc", and the next append through a PROXY kept from before the queue was emptied: no `out()` is named, the
-///     proxy's own test of the place is the only one made (mutant U113);
+///     proxy's own test of the place is the only one made (a mutant holds it);
 ///   - "abcdefgh", and `out()` ALONE named next: it begins a datagram, of no octets, which `write()` sends -- believing
-///     the place, it began none (mutant U112).
+///     the place, it began none (a mutant holds it).
 inline void
 a_datagram_begun_goes_with_the_queue_emptied(const emptied_by how, qb::io::transport::udp &receiver) {
     using base                 = qb::io::stream<qb::io::udp::socket>;
@@ -7557,10 +7557,10 @@ a_datagram_begun_goes_with_the_queue_emptied(const emptied_by how, qb::io::trans
 }
 
 // A datagram that was being built when its transport is CLOSED (`transport::udp::close()`) goes with the queue. The
-// first four shapes are red on round 9 under their own traces, on Linux and on Windows (round 9b: `stream::close()`
-// emptied the queue and the transport kept the place; its `close()` forgot it). Since round 10 a place is believed
+// first four shapes are red under their own traces, on Linux and on Windows, where `stream::close()` empties the
+// queue and the transport keeps the place. A place is believed
 // only while a record fits there in the queue, and no close has to forget it: the six shapes are held by the mutant
-// of that test (U111).
+// of that test.
 TEST(UdpDatagramOwnErrors, ADatagramBegunWhenItsTransportIsClosedIsForgottenWithItsQueue) {
     qb::io::transport::udp receiver;
     ASSERT_NO_FATAL_FAILURE(open_receiver(receiver));
@@ -7568,8 +7568,8 @@ TEST(UdpDatagramOwnErrors, ADatagramBegunWhenItsTransportIsClosedIsForgottenWith
 }
 
 // The same when the queue is emptied through the BASE type, which knows nothing of that place: `stream::close()` is
-// not virtual, and `stream<udp::socket>::out()` is the raw buffer. Round 9b's `close()` is not on either path: the
-// six shapes are red on round 9b, each way, on Linux and on Windows (review 8, d2; mutants U111 to U113).
+// not virtual, and `stream<udp::socket>::out()` is the raw buffer. A `close()` that forgets the place is not on
+// either path: the six shapes are red with it alone, each way, on Linux and on Windows (three mutants).
 TEST(UdpDatagramOwnErrors, ADatagramBegunWhenItsQueueIsEmptiedThroughTheBaseTypeIsForgottenWithIt) {
     qb::io::transport::udp receiver;
     ASSERT_NO_FATAL_FAILURE(open_receiver(receiver));
@@ -7584,9 +7584,9 @@ TEST(UdpDatagramOwnErrors, ADatagramBegunWhenItsQueueIsEmptiedThroughTheBaseType
 }
 
 // The same through an async object, by its public calls: a client whose destination is set once ends with a datagram
-// still queued, is closed (`close()`: the queue dropped), opened again, started, and publishes. Red on round 9, on
-// Linux and on Windows: eight octets queued and no record, where one datagram of one octet is. Held since round 10 by
-// the test of the place that `out()` and the proxy both make (mutant U111).
+// still queued, is closed (`close()`: the queue dropped), opened again, started, and publishes. Red where the place
+// is kept, on Linux and on Windows: eight octets queued and no record, where one datagram of one octet is. Held by
+// the test of the place that `out()` and the proxy both make (a mutant).
 TEST(UdpDatagramOwnErrors, AClientClosedWithADatagramBegunPublishesAWholeOneOnceOpenedAgain) {
     qb::io::async::init();
     {
@@ -7631,7 +7631,7 @@ TEST(UdpDatagramOwnErrors, AClientClosedWithADatagramBegunPublishesAWholeOneOnce
 // that was started again read what it was sent and sent nothing, ending again at its first write; every case above
 // opens the socket anew before it starts the object again (`open_again()`). Here it is not: the SAME socket -- where it
 // is bound, its IP_TTL set before the end, its inode where the system gives one (`identity_of()`: a socket opened anew
-// under the same number, even bound again to the same port, has another; review X-SEAMS-A d1, review X-SEAMS-B d5)
+// under the same number, even bound again to the same port, has another)
 // --, a client with a destination set.
 TEST(UdpDatagramOwnErrors, AClientThatEndedItselfSendsAgainOnTheSocketItKept) {
     qb::io::async::init();
@@ -7900,8 +7900,8 @@ TEST(UdpDatagramOwnErrors, AnAfUnixClientThatEndedItselfSendsAgainOnTheSocketItK
 }
 #endif
 
-// `detail::end_transport()` keeps a datagram socket AS IT IS whether or not its type can give its descriptor away (review
-// X-SEAMS-A, m1). An object hands it its `transport()` -- the SOCKET -- with the bound `close_bound()` gives a datagram
+// `detail::end_transport()` keeps a datagram socket AS IT IS whether or not its type can give its descriptor away.
+// An object hands it its `transport()` -- the SOCKET -- with the bound `close_bound()` gives a datagram
 // object that ended itself (`keep_descriptor`); the keep was tested inside the branch of a socket that shows
 // `release_handle()`, and one that shows none took the branch after it, a stream's: shut down for sending and kept. What
 // this case holds is that call alone, on a socket connected to its peer: the socket is left as it was -- it reports
@@ -7929,7 +7929,7 @@ TEST(UdpDatagramOwnErrors, ADatagramSocketThatCannotGiveItsDescriptorAwayIsKeptA
     EXPECT_EQ(datagram_within(peer, 1000ms), "x");
 }
 
-// EPIPE (WSAESHUTDOWN) on a socket CONNECTED to its peer is the socket's, never one datagram's (review X-SEAMS-C, d4):
+// EPIPE (WSAESHUTDOWN) on a socket CONNECTED to its peer is the socket's, never one datagram's:
 // its one peer refuses for good -- on Linux an AF_UNIX peer that shut its receiving side --, or the application shut it
 // down for sending, and every send is refused there. The object ends, as in 3.3 (red while EPIPE was one datagram's on
 // every socket: each send dropped and counted, the object going on for ever). Here the application shuts it: the
@@ -7970,10 +7970,10 @@ TEST(UdpDatagramOwnErrors, AConnectedObjectWhoseSocketTheApplicationShutForSendi
 }
 
 #ifndef _WIN32
-// The same shutdown on a socket that is NOT connected ends the object too (review X-SEAMS-D, m1): EPIPE is the socket
+// The same shutdown on a socket that is NOT connected ends the object too: EPIPE is the socket
 // shut down for sending, which nothing lifts, on every IP socket -- an AF_UNIX destination's own refusal answers it on
-// Linux alone, and only for a datagram NAMED to such a destination (the next cases). The fourth pass dropped each such
-// send and counted it, for ever, the object never told (red then: 0 ends, 2 dropped). The socket is connected, shut down
+// Linux alone, and only for a datagram NAMED to such a destination (the next cases). Fatal to a connected socket
+// alone, EPIPE dropped every such send, never told (red: 0 ends, 2 dropped). The socket is connected, shut down
 // for sending, then disconnected (connect() to AF_UNSPEC): macOS answers that call EAFNOSUPPORT and disconnects all the
 // same, after which a send named to the peer answers EPIPE (measured); Linux keeps the shutdown through it
 // (__udp_disconnect(); measured on Linux 7.0: 0, then getpeername() ENOTCONN, the send EPIPE) -- and marks an
@@ -8014,7 +8014,7 @@ TEST(UdpDatagramOwnErrors, AnUnconnectedObjectWhoseSocketTheApplicationShutForSe
 #endif
 
 #if defined(__linux__)
-// A datagram object whose socket the application shut for RECEIVING still sends what it queues (review X-SEAMS-C, m1).
+// A datagram object whose socket the application shut for RECEIVING still sends what it queues.
 // Linux reports such a socket readable and writable for good -- datagram_poll(): EPOLLIN|EPOLLRDHUP under RCV_SHUTDOWN,
 // EPOLLOUT from its own buffer --, and a read that does not wait answers EAGAIN (measured on Linux 7.0: POLLIN|POLLOUT,
 // recv EAGAIN): io<>'s dispatch returned at
@@ -8046,8 +8046,8 @@ TEST(UdpDatagramOwnErrors, AnObjectWhoseSocketTheApplicationShutForReceivingStil
 }
 #endif
 
-// An error the loop reports with a readability and a writability ends the object, whose read finds nothing (review
-// X-SEAMS-C, d1): libev's fd_kill() -- epoll_ctl refused the descriptor (ENOMEM, ENOSPC past max_user_watches) --
+// An error the loop reports with a readability and a writability ends the object, whose read finds nothing:
+// libev's fd_kill() -- epoll_ctl refused the descriptor (ENOMEM, ENOSPC past max_user_watches) --
 // stops the watcher and feeds it EV_ERROR|EV_READ|EV_WRITE. The read would block, and the dispatch returned there, then
 // went on to the write half and returned: the object never told, its watcher stopped (red before at its end).
 TEST(UdpDatagramOwnErrors, AnErrorTheLoopReportsWithAReadThatWouldBlockEndsTheObject) {
@@ -8065,12 +8065,12 @@ TEST(UdpDatagramOwnErrors, AnErrorTheLoopReportsWithAReadThatWouldBlockEndsTheOb
         EXPECT_TRUE(pump_until([&] { return client.disconnected_events > 0; }, 1000ms))
             << "the object was never told of an error its loop reported with a read that would block";
         EXPECT_EQ(client.disconnected_events, 1u);
-        EXPECT_EQ(client.system_error(), kKilledWatcherError) << "the object ended with its read's would-block (review X-SEAMS-D, d1)";
+        EXPECT_EQ(client.system_error(), kKilledWatcherError) << "the object ended with its read's would-block";
     }
     qb::io::async::listener::current.clear();
 }
 
-// The same error ends the object whatever its read finds (review X-SEAMS-D, m3): the loop kills a VALID descriptor too --
+// The same error ends the object whatever its read finds: the loop kills a VALID descriptor too --
 // epoll_ctl's ENOMEM or ENOSPC, kqueue's errors, select and poll out of memory --, and there the read often delivers.
 // Only a read that would block ended it: a datagram waiting was read and answered, the watcher left stopped, the
 // object deaf for good and never told (red before: 0 ends). Nothing is queued; the peer's answer waits on the socket.
@@ -8100,8 +8100,8 @@ TEST(UdpDatagramOwnErrors, AnErrorTheLoopReportsWithAReadThatDeliversEndsTheObje
     qb::io::async::listener::current.clear();
 }
 
-// The same for a read-only datagram object (`async::input`) (review X-SEAMS-D, m3: its own read that would block
-// returned, the watcher left stopped -- red before: 0 ends). The kill is tested after the read (review X-SEAMS-E, m3):
+// The same for a read-only datagram object (`async::input`) (its own read that would block
+// returned, the watcher left stopped -- red before: 0 ends). The kill is tested after the read:
 // a datagram waiting is read and handed over before the object ends -- tested at the head, it was not.
 TEST(UdpDatagramOwnErrors, AnErrorTheLoopReportsEndsAReadOnlyObject) {
     qb::io::async::init();
@@ -8125,7 +8125,7 @@ TEST(UdpDatagramOwnErrors, AnErrorTheLoopReportsEndsAReadOnlyObject) {
     qb::io::async::listener::current.clear();
 }
 
-// The same error ends a write-only datagram object (`async::output`) after its write (review X-SEAMS-E, m1): it wrote one
+// The same error ends a write-only datagram object (`async::output`) after its write: it wrote one
 // datagram and returned with the second queued, the watcher left stopped -- nothing started it again, every later
 // publication queued behind it (red before: the peer read "a", 0 ends).
 TEST(UdpDatagramOwnErrors, AnErrorTheLoopReportsEndsAWriteOnlyObject) {
@@ -8150,8 +8150,8 @@ TEST(UdpDatagramOwnErrors, AnErrorTheLoopReportsEndsAWriteOnlyObject) {
 
 // A write-only object whose loop killed its watcher in the dispatch whose write delivers its last datagram, and whose
 // `on(event::eos)` then ends it itself (`disconnect()`): the socket the kill refused is closed, whoever ended the object,
-// and the kill's error is told beside the handler's reason (review X-SEAMS-G, m1: it kept that socket, told its reason
-// alone -- red with the eighth pass's lines restored, mutant M-p9-1f).
+// and the kill's error is told beside the handler's reason (it kept that socket, told its reason
+// alone -- red with the lines that did so restored, a mutant).
 TEST(UdpDatagramOwnErrors, AKillUnderAWriteOnlyObjectThatEndsItselfAtItsLastWriteClosesItsSocket) {
     qb::io::async::init();
     {
@@ -8178,7 +8178,7 @@ TEST(UdpDatagramOwnErrors, AKillUnderAWriteOnlyObjectThatEndsItselfAtItsLastWrit
 // A write-only object told to `disconnect()` whose watcher the loop then kills -- the EV_UNDEF the disconnect() fed is
 // cleared by the kill (fd_kill() stops the watcher first), and the dispatch meets the kill under the reason --: the
 // socket its loop killed the watcher of is closed and the kill's error told beside the reason, as `async::io<>` and
-// `async::input<>` do (review X-SEAMS-H, d2; review X-SEAMS-I, d5: it kept the socket, told the reason alone).
+// `async::input<>` do (it kept the socket, told the reason alone).
 TEST(UdpDatagramOwnErrors, AWriteOnlyObjectToldToDisconnectThenKilledClosesItsSocket) {
     qb::io::async::init();
     {
@@ -8200,8 +8200,8 @@ TEST(UdpDatagramOwnErrors, AWriteOnlyObjectToldToDisconnectThenKilledClosesItsSo
 }
 
 // A write-only object whose watcher its loop kills with nothing queued is told no `event::eos` -- nothing was written --,
-// then the kill's error; its twin, a datagram queued: written, ONE `eos`, then the kill's error (review X-SEAMS-I, d4:
-// the kill's writability ran the write, which told `eos` for an empty queue).
+// then the kill's error; its twin, a datagram queued: written, ONE `eos`, then the kill's error (the kill's
+// writability ran the write, which told `eos` for an empty queue).
 TEST(UdpDatagramOwnErrors, AKilledWriteOnlyObjectIsToldEosOnlyForWhatWasQueued) {
     qb::io::async::init();
     {
@@ -8230,7 +8230,7 @@ TEST(UdpDatagramOwnErrors, AKilledWriteOnlyObjectIsToldEosOnlyForWhatWasQueued) 
 
 // A write-only object, nothing queued, whose socket is closed behind it and whose watcher its loop then kills: no read or
 // write of its own fails, so the kill's error is `set_killed_error()`'s answer for a descriptor GONE -- EBADF, WSAENOTSOCK
-// on Windows (by reading) --, never ENOMEM, "a descriptor the backend could not watch" (review X-SEAMS-I: that branch was
+// on Windows (by reading) --, never ENOMEM, "a descriptor the backend could not watch" (that branch was
 // held by no case; the read-only case meets EBADF through its read).
 TEST(UdpDatagramOwnErrors, AKilledWriteOnlyObjectWhoseSocketWasClosedBehindItEndsWithTheGoneError) {
     qb::io::async::init();
@@ -8256,7 +8256,7 @@ TEST(UdpDatagramOwnErrors, AKilledWriteOnlyObjectWhoseSocketWasClosedBehindItEnd
 }
 
 // A descriptor closed behind a read-only object reports its own error, EBADF, as 3.3.0 did -- the kill is tested after
-// the read, whose error wins (review X-SEAMS-E, m3: tested before it, the object ended with ENOMEM, "out of memory").
+// the read, whose error wins (tested before it, the object ended with ENOMEM, "out of memory").
 TEST(UdpDatagramOwnErrors, ADescriptorClosedBehindAReadOnlyObjectReportsEbadf) {
     qb::io::async::init();
     {
@@ -8265,7 +8265,7 @@ TEST(UdpDatagramOwnErrors, ADescriptorClosedBehindAReadOnlyObjectReportsEbadf) {
         ASSERT_EQ(reader.transport().bind(qb::io::endpoint().as_in("127.0.0.1", 0)), 0) << "errno " << errno;
         reader.start();
         // Closed behind the object, through the system's socket close: on Windows `::close()` is the C runtime's, which
-        // a SOCKET is no descriptor of -- its invalid-parameter handler ended the process (0xc0000409, review X-SEAMS-I).
+        // a SOCKET is no descriptor of -- its invalid-parameter handler ended the process (0xc0000409).
         ASSERT_EQ(QB_CLOSESOCKET(reader.transport().native_handle()), 0) << "error " << qb::io::socket::get_last_errno();
         reader.killed_as_fd_kill_does(); // what select's and poll's fd_ebadf() do then
         EXPECT_TRUE(pump_until([&] { return reader.disconnected_events > 0; }, 1000ms));
@@ -8279,8 +8279,8 @@ TEST(UdpDatagramOwnErrors, ADescriptorClosedBehindAReadOnlyObjectReportsEbadf) {
     qb::io::async::listener::current.clear();
 }
 
-// A kill the loop reports in the dispatch whose write delivers the last of a `close_after_deliver()` drain (review
-// X-SEAMS-F, m1): delivered, nothing to linger for -- a datagram object --, the dispatch went to its end straight from
+// A kill the loop reports in the dispatch whose write delivers the last of a `close_after_deliver()` drain:
+// delivered, nothing to linger for -- a datagram object --, the dispatch went to its end straight from
 // the write, past the test of the kill that sets the error, and reported a thread's last error no call of it had set
 // (red at 7c347104: the EDOM the case leaves there; 7909cef8 ended it with 0). It ends with the error a kill sets.
 TEST(UdpDatagramOwnErrors, AKillUnderTheLastWriteOfADrainEndsWithTheKillsErrorNeverAStaleOne) {
@@ -8338,7 +8338,7 @@ public:
 };
 
 // A killed watcher of a VALID descriptor that is no socket -- a pipe -- ends its object with the error of a descriptor
-// the backend could not watch, ENOMEM (review X-SEAMS-F, d1): the system answers the question of its type ENOTSOCK,
+// the backend could not watch, ENOMEM: the system answers the question of its type ENOTSOCK,
 // which was taken for "gone" and reported (red at 7c347104: ENOTSOCK). EBADF alone is a descriptor gone.
 TEST(UdpDatagramOwnErrors, AKilledWatcherOfAValidPipeEndsWithEnomemNeverEnotsock) {
     int fds[2] = {-1, -1};
@@ -8362,7 +8362,7 @@ TEST(UdpDatagramOwnErrors, AKilledWatcherOfAValidPipeEndsWithEnomemNeverEnotsock
 #endif
 
 /// A client whose handler kills its own watcher, as fd_kill() does, then runs the loop: a nested run under its read
-/// pass, which dispatches the error to the client and sees it refused (review X-SEAMS-E, m2).
+/// pass, which dispatches the error to the client and sees it refused.
 class KilledUnderItsReadPass : public qb::io::async::udp::client<KilledUnderItsReadPass> {
 public:
     using Protocol = WholeDatagram<KilledUnderItsReadPass>;
@@ -8385,9 +8385,9 @@ public:
     }
 };
 
-// A kill the object refused under its read pass is not lost (review X-SEAMS-E, m2) -- and nothing keeps it: the event
+// A kill the object refused under its read pass is not lost -- and nothing keeps it: the event
 // a dispatch is handed is its watcher's own, which the nested dispatch rewrote, and io<>'s test after its write half
-// meets the error there (measured: green at 7909cef8, and with the sixth pass's keep of it, since dropped). The case
+// meets the error there (measured: green at 7909cef8, and with a keep of the refused kill, since dropped). The case
 // pins that mechanism: it goes red if a dispatch ever tests a copy of its event, or the refusal stops rewriting it.
 TEST(UdpDatagramOwnErrors, AnErrorTheLoopReportsUnderTheObjectsReadPassEndsIt) {
     qb::io::async::init();
@@ -8475,7 +8475,7 @@ TEST(UdpDatagramOwnErrors, AnErrorTheLoopReportsUnderAReadOnlyObjectsReadPassEnd
 
 // A read-only object whose loop killed its watcher in the dispatch whose handler also ends it (`disconnect()`): the
 // socket the kill refused is closed, whoever ended the object, and the kill's error is told beside the handler's
-// reason (review X-SEAMS-G, m1: an object that ended itself kept the socket its backend could not watch, for a
+// reason (an object that ended itself kept the socket its backend could not watch, for a
 // restart). The read pass's rewritten event carries the kill to the test after the read, as in the case above.
 TEST(UdpDatagramOwnErrors, AKillUnderAReadOnlyObjectWhoseHandlerEndsItClosesItsSocket) {
     qb::io::async::init();
@@ -8499,12 +8499,12 @@ TEST(UdpDatagramOwnErrors, AKillUnderAReadOnlyObjectWhoseHandlerEndsItClosesItsS
     qb::io::async::listener::current.clear();
 }
 
-// qb's own EV_UNDEF carries every bit, EV_ERROR's too: it is never a watcher its loop killed (review X-SEAMS-D, Q2).
+// qb's own EV_UNDEF carries every bit, EV_ERROR's too: it is never a watcher its loop killed.
 // A `disconnect()` whose EV_UNDEF stays pending across a `start()` -- the object stopped, told to disconnect, started
 // again before its loop ran -- breaks the start() contract, which a build without NDEBUG stops there (Huly QB-202). A
 // release build goes on, as 3.3 did: the restarted object, its reason zeroed, takes the event as a readability with
-// nothing to read and a writability, and writes. The fourth pass ended it there, `system_error()` the read's
-// would-block (red then: 1 end, EAGAIN).
+// nothing to read and a writability, and writes. EV_UNDEF read as a kill ended it there, `system_error()` the
+// read's would-block (red that way: 1 end, EAGAIN).
 TEST(UdpDatagramOwnErrorsDeathTest, AnObjectStartedAgainUnderAPendingDisconnectGoesOnInARelease) {
     GTEST_FLAG_SET(death_test_style, "threadsafe");
     qb::io::async::init();
@@ -8532,8 +8532,8 @@ TEST(UdpDatagramOwnErrorsDeathTest, AnObjectStartedAgainUnderAPendingDisconnectG
 }
 
 // The same restart with NOTHING queued: qb's own EV_UNDEF is no kill, so its write half runs and tells `eos` for the
-// empty queue, as 3.3.0 did -- kept: the CHANGELOG's "a write call with an empty queue outside a kill tells `eos`"
-// (review X-SEAMS-J, d6). Under the loop's kill the same empty queue tells none (`AnIdleStreamObjectTheLoopKillsIsToldNoEos`).
+// empty queue, as 3.3.0 did -- kept: the CHANGELOG's "a write call with an empty queue outside a kill tells `eos`".
+// Under the loop's kill the same empty queue tells none (`AnIdleStreamObjectTheLoopKillsIsToldNoEos`).
 TEST(UdpDatagramOwnErrorsDeathTest, AnObjectStartedAgainUnderAPendingDisconnectWithNothingQueuedIsToldEosInARelease) {
     GTEST_FLAG_SET(death_test_style, "threadsafe");
     qb::io::async::init();
@@ -8561,7 +8561,7 @@ TEST(UdpDatagramOwnErrorsDeathTest, AnObjectStartedAgainUnderAPendingDisconnectW
 
 #if !defined(_WIN32) && defined(QB_ENABLE_UDS) && QB__HAS_UDS
 // An AF_UNIX server answers a peer that shut its receiving side -- connected to the server, as XNU takes that shutdown
-// of a connected socket alone -- and goes on serving the other peers (review X-SEAMS-B, d8). Linux refuses the answer
+// of a connected socket alone -- and goes on serving the other peers. Linux refuses the answer
 // with EPIPE (`unix_dgram_sendmsg()`, read, not run): the server ended there, every other peer unserved, while EPIPE was
 // no datagram's own error. macOS refuses it with EINVAL (measured), which was one already: a pin on macOS.
 TEST(UdpDatagramOwnErrors, AnAfUnixServerGoesOnWhenOnePeerShutItsReceivingSide) {
@@ -8608,7 +8608,7 @@ TEST(UdpDatagramOwnErrors, AnAfUnixServerGoesOnWhenOnePeerShutItsReceivingSide) 
 #endif
 
 #if !defined(_WIN32) && defined(QB_ENABLE_UDS) && QB__HAS_UDS
-// A socket pair whose other end shut its receiving side refuses every send for good (review X-SEAMS-D, d2): Linux
+// A socket pair whose other end shut its receiving side refuses every send for good: Linux
 // answers EPIPE (measured, Linux 7.0), macOS EINVAL (measured -- and nothing else measured gives a send that
 // reaches the peer EINVAL there: a size answers EMSGSIZE, a full peer ENOBUFS, the socket's own shutdown EPIPE, a peer
 // gone ECONNRESET then EDESTADDRREQ). The object ends, as on Linux (red on macOS before: each such send dropped).
@@ -8649,7 +8649,7 @@ TEST(UdpDatagramOwnErrors, AnObjectWhosePairShutItsReceivingSideEnds) {
     ::close(pair[1]);
 }
 
-// The same for an answer to what the object read from its pair (review X-SEAMS-D, d2): named to the pair's nameless
+// The same for an answer to what the object read from its pair: named to the pair's nameless
 // address, which macOS refuses on a connected socket (EISCONN) and `udp::socket::write()` then sends unnamed -- the pair
 // refusing it with EINVAL --, while Linux reports an unbound sender with no address at all: an answer with no
 // destination, refused with EPIPE. Either way the datagram reached the peer: the object ends (red on macOS before).
@@ -8677,12 +8677,12 @@ TEST(UdpDatagramOwnErrors, AnObjectWhosePairShutItsReceivingSideEndsAtItsAnswer)
     ::close(pair[1]);
 }
 
-// A client connected to an AF_UNIX server that exited ends at its next send (review X-SEAMS-D, m5; review X-SEAMS-E,
-// m4). Linux answers a send through the association ECONNREFUSED -- disconnecting the socket there -- and every later
+// A client connected to an AF_UNIX server that exited ends at its next send.
+// Linux answers a send through the association ECONNREFUSED -- disconnecting the socket there -- and every later
 // one ENOTCONN, for ever, the server's path bound again or not (measured, Linux 7.0): each was dropped and counted, the
 // client never told, where 3.3.0 ended at the ECONNREFUSED. The client was adopted connected to its AF_UNIX server,
 // which its socket knows: there ECONNREFUSED is that peer gone, never a transient report, and the object ends at once
-// (the fifth pass dropped it and ended at the ENOTCONN that followed -- a client that sent once waited for ever).
+// (dropped, and the end left to the ENOTCONN that followed, a client that sent once would wait for ever).
 // macOS answers ECONNRESET first, then EDESTADDRREQ (measured): it ended there, and does.
 TEST(UdpDatagramOwnErrors, AClientConnectedToAnAfUnixServerThatExitedEnds) {
     const unix_path server_path{"gone-server"};
@@ -8722,12 +8722,12 @@ TEST(UdpDatagramOwnErrors, AClientConnectedToAnAfUnixServerThatExitedEnds) {
 #if defined(__linux__) && defined(QB_ENABLE_UDS) && QB__HAS_UDS
 // A socket pair's other end that took a name AFTER the object adopted its socket -- bound to a path here -- is still its
 // peer: the object answers what it read from that end by that name, and once the end is gone the lookup of the name
-// answers ECONNREFUSED, which disconnects nothing: each answer was dropped for ever, the object never told (review
-// X-SEAMS-F, m2). The object's socket was adopted connected to a peer with no name (`udp::socket` keeps it, unnamed),
+// answers ECONNREFUSED, which disconnects nothing: each answer was dropped for ever, the object never told.
+// The object's socket was adopted connected to a peer with no name (`udp::socket` keeps it, unnamed),
 // and its first answer named to an AF_UNIX destination learns the peer's name from the peer itself (getpeername()):
 // that answer, and every later one, goes through the association, and the object ends at the first after the end is
-// gone (review X-SEAMS-G, m2). The eighth pass's first case bound the name BEFORE the adoption -- a named peer, sent
-// to through the association -- and reached none of this: its two mutants were MISSED on every CI row.
+// gone. A case that binds the name BEFORE the adoption -- a named peer, sent
+// to through the association -- reaches none of this: the rule's two mutants were MISSED by it on every CI row.
 TEST(UdpDatagramOwnErrors, AnObjectWhoseSocketPairPeerTookANameEndsWhenThatPeerIsGone) {
     const unix_path other_path{"pair-named"};
     int             pair[2] = {-1, -1};
@@ -8761,7 +8761,7 @@ TEST(UdpDatagramOwnErrors, AnObjectWhoseSocketPairPeerTookANameEndsWhenThatPeerI
 
 // A socket pair's other end that took a name after the adoption, ALIVE, whose path was unlinked: the object's answer
 // to what it read from that end is named, and reaches it all the same -- through the association, the name learned
-// as the peer's (getpeername()) -- as a peer named at the adoption is reached (review X-SEAMS-G, m2: the name's
+// as the peer's (getpeername()) -- as a peer named at the adoption is reached (the name's
 // failed lookup, ENOENT, was taken for the peer's end, and the object ended, the live peer reading nothing).
 TEST(UdpDatagramOwnErrors, AnObjectWhoseLaterNamedPairPeerIsAliveAndLostItsPathStillReachesIt) {
     const unix_path other_path{"pair-unlinked"};
@@ -8791,7 +8791,7 @@ TEST(UdpDatagramOwnErrors, AnObjectWhoseLaterNamedPairPeerIsAliveAndLostItsPathS
 }
 
 // The same peer GONE, its path unlinked too: the name's lookup answers ENOENT, which is no peer's end; through the
-// association the dead peer answers ECONNREFUSED, and the object ends there, told (review X-SEAMS-G, d1: no case
+// association the dead peer answers ECONNREFUSED, and the object ends there, told (no case
 // held that arm).
 TEST(UdpDatagramOwnErrors, AnObjectWhoseLaterNamedPairPeerIsGoneWithItsPathEnds) {
     const unix_path other_path{"pair-gone-unlinked"};
@@ -8821,8 +8821,8 @@ TEST(UdpDatagramOwnErrors, AnObjectWhoseLaterNamedPairPeerIsGoneWithItsPathEnds)
 
 // The same peer gone, and ANOTHER socket bound at its path before the object answers: the object's datagram goes to its
 // peer through the association -- the name, learned as the peer's at that first named send, compared in memory from
-// there --, where the dead peer answers ECONNREFUSED and the object ends; the new socket receives nothing (review
-// X-SEAMS-G, d6: it went by name to the new socket, whose answers the kernel refused, EPERM, the object told nothing).
+// there --, where the dead peer answers ECONNREFUSED and the object ends; the new socket receives nothing (it
+// went by name to the new socket, whose answers the kernel refused, EPERM, the object told nothing).
 TEST(UdpDatagramOwnErrors, AnObjectWhoseLaterNamedPairPeerIsGoneAndItsNameTakenEndsNeverReachingTheNewSocket) {
     const unix_path other_path{"pair-taken"};
     int             pair[2] = {-1, -1};
@@ -8856,7 +8856,7 @@ TEST(UdpDatagramOwnErrors, AnObjectWhoseLaterNamedPairPeerIsGoneAndItsNameTakenE
 // The same peer named by Linux itself: a socket pair's other end that passes credentials (SO_PASSCRED) is bound to an
 // abstract name at its first send -- an autobind --, which the object reads as the source and answers by. Once that
 // end is gone, the name has no socket: ECONNREFUSED, disconnecting nothing -- each answer dropped for ever, the object
-// never told (review X-SEAMS-F, m2). It ends at its first answer.
+// never told. It ends at its first answer.
 TEST(UdpDatagramOwnErrors, AnObjectWhoseSocketPairPeerWasAutoboundEndsWhenThatPeerIsGone) {
     int pair[2] = {-1, -1};
     ASSERT_EQ(::socketpair(AF_UNIX, SOCK_DGRAM, 0, pair), 0) << "errno " << errno;
@@ -8890,7 +8890,7 @@ TEST(UdpDatagramOwnErrors, AnObjectWhoseSocketPairPeerWasAutoboundEndsWhenThatPe
 #endif
 
 #if !defined(_WIN32) && defined(QB_ENABLE_UDS) && QB__HAS_UDS
-// An object on one end of a socket pair ends at its first send once the other end is gone (review X-SEAMS-F, m2):
+// An object on one end of a socket pair ends at its first send once the other end is gone:
 // Linux reports that end with no name -- unbound --, so the peer the socket was adopted connected to has none, and a
 // send through the association answers ECONNREFUSED as for a named peer. The object ended only at the ENOTCONN of a
 // second send -- a one-shot sender never told --, where 3.3.0 ended at the first. macOS answers ECONNRESET (measured).
@@ -8964,7 +8964,7 @@ inline constexpr int kPeerGoneOnSend = ECONNRESET;
 
 /// A connected UDP datagram client, its socket shut for sending (its sends answer EPIPE) unless `refuse` is false, a
 /// datagram queued and `close_after_deliver()` called -- its watcher killed as fd_kill() does if `killed`: what it
-/// ends with, and its socket after the end (review X-SEAMS-G, W2).
+/// ends with, and its socket after the end.
 void
 a_drain_ends(bool refuse, bool killed, int expected_error) {
     qb::io::async::init();
@@ -8997,21 +8997,21 @@ a_drain_ends(bool refuse, bool killed, int expected_error) {
 }
 
 // A `close_after_deliver()` drain whose write the socket refuses for good (shut for sending: EPIPE) is told that error,
-// and its socket is closed, as at every end a socket error makes (review X-SEAMS-G, m1 and W2: it was told a clean end
+// and its socket is closed, as at every end a socket error makes (it was told a clean end
 // -- reason 0, no error -- with the datagram still queued, and kept the socket, which refuses every send: started
 // again, each send failed for good, the object never told; 3.3.0 told the same clean end).
 TEST(UdpDatagramOwnErrors, ADrainWhoseWriteTheSocketRefusesIsToldThatErrorAndClosesItsSocket) {
     a_drain_ends(true, false, EPIPE);
 }
 
-// The same with its loop's kill in that dispatch: the failed write's own error is told, never the kill's (review
-// X-SEAMS-G, d2: ENOMEM, "a descriptor the backend could not watch", replaced EPIPE).
+// The same with its loop's kill in that dispatch: the failed write's own error is told, never the kill's (its
+// ENOMEM, "a descriptor the backend could not watch", replaced EPIPE).
 TEST(UdpDatagramOwnErrors, AKillUnderADrainWhoseWriteFailsKeepsTheWritesOwnError) {
     a_drain_ends(true, true, EPIPE);
 }
 
-// A kill under a drain whose write succeeds: the kill's error, and the socket closed as at every kill (review
-// X-SEAMS-G, d3: the drain "ended itself" and kept the descriptor its backend could not watch, for a restart).
+// A kill under a drain whose write succeeds: the kill's error, and the socket closed as at every kill (the
+// drain "ended itself" and kept the descriptor its backend could not watch, for a restart).
 TEST(UdpDatagramOwnErrors, AKillUnderADrainClosesItsSocket) {
     a_drain_ends(false, true, kKilledWatcherError);
 }
@@ -9020,7 +9020,7 @@ TEST(UdpDatagramOwnErrors, AKillUnderADrainClosesItsSocket) {
 #if !defined(_WIN32) && defined(QB_ENABLE_UDS) && QB__HAS_UDS
 // A client that answers its server's goodbye and ends itself (`disconnect()` from its handler) in the dispatch whose
 // write meets that server's end: its socket is closed -- the system refused it for good, whoever ended the object --,
-// and the error is told beside the client's own reason (review X-SEAMS-G, m1, sequence 1: it was told its reason
+// and the error is told beside the client's own reason (it was told its reason
 // alone, no error, and kept a socket the system had disconnected; started again on it, each send was dropped for
 // ever, never told).
 TEST(UdpDatagramOwnErrors, AnObjectThatEndsItselfInTheDispatchWhoseWriteMeetsItsPeersEndClosesItsSocket) {
@@ -9056,8 +9056,8 @@ TEST(UdpDatagramOwnErrors, AnObjectThatEndsItselfInTheDispatchWhoseWriteMeetsIts
     }
 }
 
-// A drain whose write meets its connected peer's end is told that end and closes its socket (review X-SEAMS-G, m1,
-// sequence 2: it was told a clean end with its datagram queued, and kept the socket).
+// A drain whose write meets its connected peer's end is told that end and closes its socket (it was told a clean
+// end with its datagram queued, and kept the socket).
 TEST(UdpDatagramOwnErrors, ADrainWhoseWriteMeetsItsPeersEndIsToldThatEndAndClosesItsSocket) {
     const unix_path server_path{"drain-server"};
     const unix_path own_path{"drain-client"};
@@ -9092,7 +9092,7 @@ TEST(UdpDatagramOwnErrors, ADrainWhoseWriteMeetsItsPeersEndIsToldThatEndAndClose
 #ifndef _WIN32
 // A duplex object (`async::io<>`) whose loop killed its watcher in the dispatch where its handler ends it
 // (`disconnect()`, nothing answered): the kill's error is told beside the handler's reason, and the socket is closed
-// (review X-SEAMS-H, d1: no case held io<>'s kill under a reason -- a mutant that left it unread passed every case --;
+// (no case held io<>'s kill under a reason -- a mutant that left it unread passed every case --;
 // e8a62bf7 told the reason alone and kept the socket its loop killed the watcher of).
 TEST(UdpDatagramOwnErrors, AKillUnderADuplexObjectWhoseHandlerEndsItClosesItsSocket) {
     qb::io::async::init();
@@ -9119,7 +9119,7 @@ TEST(UdpDatagramOwnErrors, AKillUnderADuplexObjectWhoseHandlerEndsItClosesItsSoc
     qb::io::async::listener::current.clear();
 }
 
-// The one rule lives in the async base, so it holds on a STREAM object too (review X-SEAMS-H, m1, m2). A TCP client
+// The one rule lives in the async base, so it holds on a STREAM object too. A TCP client
 // (`async::io<>` over `transport::tcp`) that records what it is told at its end, and can answer a line and end itself
 // there.
 class StreamEndingClient : public qb::io::use<StreamEndingClient>::tcp::client<> {
@@ -9194,7 +9194,7 @@ struct LoopbackListener {
 };
 
 // A stream read that fails for the socket -- the peer reset the connection: ECONNRESET -- in the dispatch where the
-// loop killed the watcher is told the READ's own error, as with no kill (review X-SEAMS-H, m1: e26b1eee tested the
+// loop killed the watcher is told the READ's own error, as with no kill (e26b1eee tested the
 // kill first, and the reset was told ENOMEM, "Cannot allocate memory"; e8a62bf7 and 3.3.0 told the read's). The first
 // client, with no kill, pins what the read answers on this host.
 TEST(UdpDatagramOwnErrors, AStreamReadThatFailsUnderTheLoopsKillIsToldTheReadsOwnError) {
@@ -9225,7 +9225,7 @@ TEST(UdpDatagramOwnErrors, AStreamReadThatFailsUnderTheLoopsKillIsToldTheReadsOw
 
 // A stream's end -- the peer's FIN, a read of 0 -- in the dispatch where the loop killed the watcher is the stream's end:
 // told clean, reason 0 and no error, as with no kill, as 3.3.0 and e8a62bf7 told it, the socket closed; and a stale
-// error some earlier call left is never told (review X-SEAMS-I, d3: kept and held -- 1284665f told the kill's ENOMEM).
+// error some earlier call left is never told (kept and held -- 1284665f told the kill's ENOMEM).
 TEST(UdpDatagramOwnErrors, AStreamsEndUnderTheLoopsKillIsToldACleanEnd) {
     qb::io::async::init();
     {
@@ -9253,7 +9253,7 @@ TEST(UdpDatagramOwnErrors, AStreamsEndUnderTheLoopsKillIsToldACleanEnd) {
 }
 
 // An idle stream object -- nothing to read, nothing queued -- whose watcher its loop kills is told the kill's error and
-// NO `event::eos`: nothing was written (review X-SEAMS-I, d4: the kill's writability ran the write half, which told
+// NO `event::eos`: nothing was written (the kill's writability ran the write half, which told
 // `eos` for an empty queue, then the end; at 466d3d55 the object was never told anything).
 TEST(UdpDatagramOwnErrors, AnIdleStreamObjectTheLoopKillsIsToldNoEos) {
     qb::io::async::init();
@@ -9277,7 +9277,7 @@ TEST(UdpDatagramOwnErrors, AnIdleStreamObjectTheLoopKillsIsToldNoEos) {
 
 // A kill whose read delivers a message, its handler queuing nothing, is told no `event::eos` -- nothing was written --,
 // then the kill's error; its twin, the handler queuing an answer: the answer written, ONE `eos`, then the kill's error
-// (review X-SEAMS-I, d4: the kill's writability ran the write half, which told `eos` for an empty queue). The test sits
+// (the kill's writability ran the write half, which told `eos` for an empty queue). The test sits
 // where the write half is called, on the kill's error bit.
 TEST(UdpDatagramOwnErrors, AKillWhoseReadDeliversIsToldEosOnlyForWhatItsHandlerQueued) {
     qb::io::async::init();
@@ -9314,7 +9314,7 @@ TEST(UdpDatagramOwnErrors, AKillWhoseReadDeliversIsToldEosOnlyForWhatItsHandlerQ
 }
 
 // A stream drain whose write the socket refuses (shut for sending: EPIPE) is told that error, never a clean end: it did
-// not deliver (review X-SEAMS-H, m2: the rule lives in the async base and holds on every transport; 3.3.0 and
+// not deliver (the rule lives in the async base and holds on every transport; 3.3.0 and
 // e8a62bf7 told reason 0 and no error, the line still queued).
 TEST(UdpDatagramOwnErrors, AStreamDrainWhoseWriteIsRefusedIsToldTheWritesErrorNotACleanEnd) {
     qb::io::async::init();
@@ -9339,7 +9339,7 @@ TEST(UdpDatagramOwnErrors, AStreamDrainWhoseWriteIsRefusedIsToldTheWritesErrorNo
 }
 
 // A stream object that answers and ends itself (`disconnect()` from its handler) in the dispatch whose write the socket
-// refuses is told its reason AND that error (review X-SEAMS-H, m2: told its reason alone before, as in 3.3.0).
+// refuses is told its reason AND that error (told its reason alone before, as in 3.3.0).
 TEST(UdpDatagramOwnErrors, AStreamObjectThatAnswersAndEndsItselfIsToldTheRefusalOfItsAnswer) {
     qb::io::async::init();
     {
@@ -9365,10 +9365,10 @@ TEST(UdpDatagramOwnErrors, AStreamObjectThatAnswersAndEndsItselfIsToldTheRefusal
 
 #if !defined(_WIN32) && defined(QB_ENABLE_UDS) && QB__HAS_UDS
 // The same for a datagram read: a client connected to an AF_UNIX server that exited reads ECONNRESET on macOS -- the
-// read fails for the socket --, and the loop's kill in that dispatch does not replace it (review X-SEAMS-H, m1: it was
+// read fails for the socket --, and the loop's kill in that dispatch does not replace it (it was
 // told ENOMEM). Linux's read meets no error -- the server's end is told at the next send, ECONNREFUSED --: the dispatch
-// would block, and ends with the kill's own error (measured on the CI rows). Named for what it holds on both (review
-// X-SEAMS-I, d7): the read's error where the read fails, else the kill's.
+// would block, and ends with the kill's own error (measured on the CI rows). Named for what it holds on both:
+// the read's error where the read fails, else the kill's.
 TEST(UdpDatagramOwnErrors, AKilledClientOfAnExitedAfUnixServerIsToldItsReadsErrorElseTheKills) {
     const unix_path server_path{"killed-read-server"};
     const unix_path own_path{"killed-read-client"};
@@ -9401,10 +9401,10 @@ TEST(UdpDatagramOwnErrors, AKilledClientOfAnExitedAfUnixServerIsToldItsReadsErro
 
 #if !defined(_WIN32) && defined(QB_ENABLE_UDS) && QB__HAS_UDS
 // A socket connected behind the object -- its peer unknown to it -- ends the object at its first send once that peer
-// is gone (review X-SEAMS-F, m2: Linux answers that send ECONNREFUSED through the association, and it was one
+// is gone (Linux answers that send ECONNREFUSED through the association, and it was one
 // datagram's: the object ended only at the ENOTCONN of a second send). And an object whose peer ended it closes its
 // socket, as in 3.3.0: a datagram socket is kept only by an object that ended itself on a socket nothing refused --
-// the cases on a drain and on a `disconnect()` answer hold the rest (review X-SEAMS-G, m1). macOS answers ECONNRESET
+// the cases on a drain and on a `disconnect()` answer hold the rest. macOS answers ECONNRESET
 // (measured).
 TEST(UdpDatagramOwnErrors, AnObjectConnectedBehindItsBackEndsAtItsFirstSendOnceItsPeerIsGoneAndClosesItsSocket) {
     const unix_path server_path{"behind-server"};
@@ -9442,7 +9442,7 @@ TEST(UdpDatagramOwnErrors, AnObjectConnectedBehindItsBackEndsAtItsFirstSendOnceI
 #ifndef _WIN32
 // A connected UDP object whose sends meet the ICMP report of an earlier datagram -- a port unreachable, ECONNREFUSED --
 // drops that datagram and goes on: on an IP socket that report is transient, never its peer's end; only an AF_UNIX
-// socket's is (review X-SEAMS-F, m2). Write-only: a read would take the report first.
+// socket's is. Write-only: a read would take the report first.
 TEST(UdpDatagramOwnErrors, AConnectedUdpObjectGoesOnPastThePortUnreachableItsSendsMeet) {
     const auto closed = closed_port_v4();
     ASSERT_NE(closed, 0);
@@ -9462,7 +9462,7 @@ TEST(UdpDatagramOwnErrors, AConnectedUdpObjectGoesOnPastThePortUnreachableItsSen
         }
         EXPECT_EQ(writer.disconnected_events, 0u) << "a port unreachable ended the object, error " << writer.system_error();
         // An assertion where its two siblings skip: this case is the only one a mutant that ends the object at an IP
-        // socket's ECONNREFUSED meets -- a skip would hide it (review X-SEAMS-G, d4).
+        // socket's ECONNREFUSED meets -- a skip would hide it.
         EXPECT_GE(writer.dropped_writes(), 1u)
             << "THIS HOST answered no port unreachable for a closed loopback port within 40 sends 50 ms apart: the case "
                "proves nothing here, and fails rather than skips";
@@ -9474,8 +9474,8 @@ TEST(UdpDatagramOwnErrors, AConnectedUdpObjectGoesOnPastThePortUnreachableItsSen
 // On Linux an AF_UNIX DESTINATION that shut its receiving side answers EPIPE too (measured, Linux 7.0, from a connected
 // socket and from an unconnected one): a
 // datagram NAMED to it, from a socket connected to another peer, is that destination's -- dropped, the object going on
-// and its peer served (review X-SEAMS-D, m2: the fourth pass ended the object because one other socket refused one
-// datagram; red then by reading). Linux-only: a connected socket of macOS refuses any destination named (EISCONN).
+// and its peer served (a rule that ended a connected socket's object at any EPIPE ended it when one other socket
+// refused a datagram; red by reading). Linux-only: a connected socket of macOS refuses any destination named (EISCONN).
 TEST(UdpDatagramOwnErrors, AConnectedAfUnixObjectGoesOnWhenADestinationItNamedShutItsReceivingSide) {
     const unix_path        peer_path{"named-peer"};
     const unix_path        own_path{"named-own"};
@@ -9548,7 +9548,7 @@ TEST(UdpDatagramOwnErrors, AConnectedAfUnixObjectGoesOnWhenADestinationItNamedIs
 #if defined(__linux__) && defined(QB_ENABLE_UDS) && QB__HAS_UDS
 // Its twin: the PEER the socket is connected to shut its receiving side -- every send to it is refused for good, unnamed
 // or named to it (EPIPE both, measured on Linux 7.0): the object ends, as in 3.3 (Linux-only by the shape above; macOS:
-// the socket pair cases). Red on the six Linux rows of the fifth pass's CI probe, and not for the kernel: the datagram
+// the socket pair cases). Red on the six Linux rows of a CI probe, and not for the kernel: the datagram
 // was queued by `publish_to()`, which asks nothing of the loop, and never written (the probe's replay: 0 writes in
 // 500 ms, then, once a publish asked, the end with EPIPE).
 TEST(UdpDatagramOwnErrors, AConnectedAfUnixObjectWhosePeerShutItsReceivingSideEnds) {
@@ -9569,7 +9569,7 @@ TEST(UdpDatagramOwnErrors, AConnectedAfUnixObjectWhosePeerShutItsReceivingSideEn
         client.transport() = qb::io::udp::socket(std::move(generic));
         client.start();
         client.publish_to(qb::io::transport::udp::identity{peer_path.endpoint()}, "x", 1); // named to the peer
-        client.ready_to_write(); // publish_to() asks nothing of the loop (the fifth pass's case: never written, below)
+        client.ready_to_write(); // publish_to() asks nothing of the loop (without this call: never written, below)
         EXPECT_TRUE(pump_until([&] { return client.disconnected_events > 0; }, 2000ms))
             << "the object never ended: a send its peer refused for good was dropped, dropped " << client.dropped_writes();
         EXPECT_EQ(client.disconnected_events, 1u);
@@ -9581,7 +9581,7 @@ TEST(UdpDatagramOwnErrors, AConnectedAfUnixObjectWhosePeerShutItsReceivingSideEn
 
 #if !defined(_WIN32) && defined(QB_ENABLE_UDS) && QB__HAS_UDS
 // A client that READ its server's answer names it -- the source of what it read is its reply target -- and ends when
-// that server exits (review X-SEAMS-E, m4): the datagram named to the peer the socket was adopted connected to goes
+// that server exits: the datagram named to the peer the socket was adopted connected to goes
 // through the association, unnamed, and the dead peer answers ECONNREFUSED (measured, Linux 7.0). Sent by name it met
 // ECONNREFUSED too, and ENOENT once the path was unlinked: each was dropped for ever (red before, by the probe's raw
 // sends), where 3.3.0 ended at the first. macOS: the connected socket refuses a name (EISCONN), `udp::socket::write()`
@@ -9622,13 +9622,13 @@ TEST(UdpDatagramOwnErrors, AClientThatReadItsServersAnswerEndsWhenTheServerExits
     }
 }
 
-// A client whose server restarted -- a server bound at its path again before the client sends -- ends at its next send
-// (review X-SEAMS-E, m4, after a restart; the pilot's seventh-pass decision). Sent by name, the datagram reached the
+// A client whose server restarted -- a server bound at its path again before the client sends -- ends at its next send.
+// Sent by name, the datagram reached the
 // new server, whose answers the kernel refused (EPERM: the client still connected to the one that exited), the client
 // told nothing (measured, Linux 7.0). Now a datagram named to the peer the socket was adopted connected to goes through
 // the association, unnamed: the dead peer answers ECONNREFUSED, and the object ends -- the new server receives nothing.
-// macOS sends it unnamed too (EISCONN, `udp::socket::write()`) and answers ECONNRESET (measured). The sixth pass's pin
-// of the limit was red in CI for its own sake: nothing ran the client's loop before the new server read (`client << x`
+// macOS sends it unnamed too (EISCONN, `udp::socket::write()`) and answers ECONNRESET (measured). Pinned as a limit, it
+// was red in CI for its own sake: nothing ran the client's loop before the new server read (`client << x`
 // only queues).
 TEST(UdpDatagramOwnErrors, AClientWhoseServerRestartedEndsAtItsNextSend) {
     const unix_path server_path{"restarted-server"};
@@ -9675,10 +9675,10 @@ TEST(UdpDatagramOwnErrors, AClientWhoseServerRestartedEndsAtItsNextSend) {
 
 #ifndef _WIN32
 #if !defined(_WIN32) && defined(QB_ENABLE_UDS) && QB__HAS_UDS
-// A client connected to a server ALIVE whose path was unlinked still reaches it (the pilot's seventh-pass decision): an
+// A client connected to a server ALIVE whose path was unlinked still reaches it: an
 // answer to what it read names the server's path, and goes through the association -- unnamed: on Linux because the
 // socket was adopted connected to that peer, on macOS because a connected socket refuses a name (EISCONN) and
-// `udp::socket::write()` sends it unnamed. The sixth pass's Linux rule took ENOENT -- the path gone -- for the peer gone
+// `udp::socket::write()` sends it unnamed. A Linux rule that took ENOENT -- the path gone -- for the peer gone
 // and ended the object (red there, by reading).
 TEST(UdpDatagramOwnErrors, AConnectedClientWhoseServersPathWasUnlinkedStillReachesIt) {
     const unix_path        server_path{"unlinked-server"};
@@ -9742,7 +9742,7 @@ TEST(UdpDatagramOwnErrors, ASocketOpenedAgainForgetsThePeerOfTheOneBefore) {
 }
 #endif
 
-// A documented limit, pinned (review X-SEAMS-E, m5-m7; the fifth pass's widening undone): qb never shuts down a datagram
+// A documented limit, pinned: qb never shuts down a datagram
 // socket it KEEPS -- an object that ended itself (above) --, but closing any socket shuts it down first, as in 3.3.0:
 // `qb::io::socket::close()` (and its destructor) and `udp::socket::disconnect()` -- which shuts it down and leaves it
 // open, as 3.3.0 did. A shutdown reaches every holder of a shared descriptor (dup(), fork(), SCM_RIGHTS, a
@@ -9793,8 +9793,8 @@ TEST(UdpDatagramOwnErrors, ClosingASocketShutsItDownForEveryHolderOfItsDescripto
 // A datagram transport is neither copied nor moved. Its output proxy refers to the transport it was made in, and the
 // write pass an async object asked of its loop refers to that object and to its watcher: a copy, or what a move left,
 // would write through the other one. It never could be: its base's socket is not copied, and that base's own
-// destructor leaves it no move -- review 7 (d9) read a move the compiler does not make, and this case holds on the
-// tree before the round, on every system. The transport now says so itself, and the case pins it, should the base
+// destructor leaves it no move -- a move read into it is one the compiler does not make, and this case holds on the
+// tree that did not say so, on every system. The transport now says so itself, and the case pins it, should the base
 // ever be given a move: no mutant of today's tree makes it red.
 TEST(UdpDatagramOwnErrors, ADatagramTransportIsNeitherCopiedNorMoved) {
     using transport = qb::io::transport::udp;
