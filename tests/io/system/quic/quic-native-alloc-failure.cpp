@@ -2010,3 +2010,151 @@ TEST(QuicNativeAllocFailure, EveryAllocationOfAKilledServersClosesThatFailsLeave
     EXPECT_GE(fired, 1u) << "the kill's pass made no allocation: the sweep proves nothing";
     EXPECT_GE(alone, 1u) << "no failure reached the arm that leaves connection 0's close alone";
 }
+
+namespace quic_native_alloc_failure_test {
+
+/// A native server and seven native clients, each from its own port, handshaken one after the other in memory: what the
+/// server writes is for the client being handshaken, the others idle.
+struct Seven {
+    std::unique_ptr<qb::io::quic::backend>              server = qb::io::quic::make_native_backend();
+    std::vector<std::unique_ptr<qb::io::quic::backend>> clients;
+
+    bool
+    connect() {
+        const qb::io::endpoint   server_endpoint{"127.0.0.1", 4433};
+        qb::io::quic::tls_config server_tls;
+        server_tls.certificate_file = qb::io::test::ssl_resource_path("cert.pem");
+        server_tls.private_key_file = qb::io::test::ssl_resource_path("key.pem");
+        server->start_server(server_endpoint, {"h3"}, server_tls);
+        std::size_t connected = 0;
+        for (std::size_t i = 0; i < 7; ++i) {
+            clients.push_back(qb::io::quic::make_native_backend());
+            qb::io::quic::tls_config client_tls;
+            client_tls.server_name = "localhost";
+            client_tls.verify_peer = false;
+            const qb::io::endpoint client_endpoint{"127.0.0.1", static_cast<std::uint16_t>(54321 + i)};
+            auto                  &client = *clients.back();
+            client.start_client(client_endpoint, server_endpoint, {"h3"}, client_tls);
+            bool       client_connected = false, server_connected = false;
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+            while ((!client_connected || !server_connected) && std::chrono::steady_clock::now() < deadline) {
+                for (auto *const side : {&client, server.get()}) {
+                    const auto now = std::chrono::steady_clock::now();
+                    if (side->next_timeout() <= now)
+                        side->on_timeout(now);
+                }
+                // The others are idle: every packet the server writes is this client's.
+                qb::io::test::deliver_quic_packets(client, *server);
+                qb::io::test::deliver_quic_packets(*server, client);
+                for (auto const &event : client.drain_events())
+                    client_connected = client_connected || event.type == qb::io::quic::backend_event::kind::connected;
+                for (auto const &event : server->drain_events())
+                    server_connected = server_connected || event.type == qb::io::quic::backend_event::kind::connected;
+            }
+            connected += client_connected && server_connected ? 1 : 0;
+        }
+        return connected == 7;
+    }
+};
+
+/// The ids of the closes a drain told, in their order.
+inline std::string
+spelled(std::vector<std::uint64_t> const &ids) {
+    std::string out;
+    for (const auto id : ids)
+        out += " " + std::to_string(id);
+    return out;
+}
+
+/// The events a drain told, in their order: each close by its connection, any other event a dot.
+inline std::string
+spelled_events(std::vector<qb::io::quic::backend_event> const &events) {
+    std::string out;
+    for (auto const &event : events) {
+        const bool closed = event.type == qb::io::quic::backend_event::kind::connection_closed;
+        out += closed ? " -" + std::to_string(event.connection_id) : std::string(" .");
+    }
+    return out;
+}
+
+} // namespace quic_native_alloc_failure_test
+
+/**
+ * @test The peers a server's close ends are told in the order of their ids, connection 0's close first, across a drain
+ *       an allocation refused -- the close made before that drain, or after it
+ * @brief Huly QB-1284: a server's drain moves its connections' events into its list one connection after the other,
+ *        then puts the closes in the order of their ids. A gather an allocation refused at a later connection left the
+ *        earlier connections' events in the list, and the next drain ordered only what it gathered itself. With the
+ *        close() made before the refused drain, the closes it had moved came in the table's order: ` 0 3 1 2 4 5 6 7`
+ *        with libstdc++'s table, ` 0 7 1 2 3 4 5 6` with MSVC's. With the close() made after it, connection 0's close
+ *        came behind the peers' data the refused drain had moved, ` . . -0 ...`: data a closed server is told. The
+ *        whole list is ordered now, connection 0's close moved to its front. Seven native peers; the server's close(),
+ *        or each peer's data; each allocation of the drain that follows refused in turn; in the second shape, the
+ *        server's close() made after it; the drain made again: connection 0's close the first event told, then the
+ *        peers' closes in the order of their ids, each close told once.
+ */
+TEST(QuicNativeAllocFailure, ThePeersAServersCloseEndsAreToldInTheOrderOfTheirIdsAcrossADrainAnAllocationRefused) {
+    if (kStlAllocatesInNoexcept)
+        GTEST_SKIP() << "MSVC's debug STL allocates a container proxy in noexcept moves: an injected failure there "
+                        "terminates in the library";
+    ASSERT_TRUE(qb::io::test::require_ssl_files()) << "the QUIC build ships its TLS certificates";
+    using quic_native_alloc_failure_test::spelled;
+    using kind = qb::io::quic::backend_event::kind;
+    const std::string                payload(1000, 'q');
+    const std::span<const std::byte> bytes{reinterpret_cast<const std::byte *>(payload.data()), payload.size()};
+    for (const bool close_first : {true, false}) {
+        SCOPED_TRACE(close_first ? "close() before the refused drain" : "close() after the refused drain");
+        std::size_t refused = 0;
+        std::size_t n       = 1;
+        for (; n < kBound; ++n) {
+            quic_native_alloc_failure_test::Seven seven;
+            ASSERT_TRUE(seven.connect()) << "the in-memory handshakes did not complete";
+            static_cast<void>(seven.server->drain_events());
+            if (close_first) {
+                seven.server->close(5, "the server's close");
+            } else {
+                for (auto &client : seven.clients) { // what a refused drain can leave in the list: each peer's data
+                    const auto stream = client->open_stream(0, qb::io::quic::stream_direction::bidirectional);
+                    client->send_stream_data(0, stream, bytes, false);
+                    qb::io::test::deliver_quic_packets(*client, *seven.server);
+                }
+            }
+            arm(n);
+            bool                                     threw = false;
+            std::vector<qb::io::quic::backend_event> given; // what the drain gave, else what the next one gives
+            try {
+                given = seven.server->drain_events();
+            } catch (std::bad_alloc const &) {
+                threw = true;
+            }
+            const bool reached = disarm(); // false: the drain made no n-th allocation, the sweep's last iteration
+            refused += threw ? 1 : 0;
+            if (!close_first) {
+                seven.server->close(5, "the server's close"); // behind what the refused drain left, if it left any
+                given = seven.server->drain_events();
+            } else if (threw) {
+                given = seven.server->drain_events();
+            }
+            std::vector<std::uint64_t> closes; // every close told, in its order, connection 0's included
+            for (auto const &event : given)
+                if (event.type == kind::connection_closed)
+                    closes.push_back(event.connection_id);
+            char const *const when = close_first ? "close() first, allocation " : "close() after, allocation ";
+            char const *const how  = threw ? " refused the drain: told" : " refused nothing: told";
+            const auto        told = quic_native_alloc_failure_test::spelled_events(given);
+            std::cout << "[  ORDER   ] " << when << n << how << told << '\n';
+            ASSERT_FALSE(given.empty()) << "allocation " << n << ": nothing told";
+            const bool zero_first = given.front().type == kind::connection_closed && given.front().connection_id == 0;
+            EXPECT_TRUE(zero_first) << "allocation " << n << ": connection 0's close is not the first event told";
+            EXPECT_EQ(closes.size(), 8u) << "allocation " << n << ": not every close was told once:" << spelled(closes);
+            const bool each_once = std::adjacent_find(closes.begin(), closes.end()) == closes.end();
+            EXPECT_TRUE(std::is_sorted(closes.begin(), closes.end()) && each_once)
+                << "allocation " << n << ": the closes were not told once each, by id:" << spelled(closes);
+            if (!reached)
+                break;
+        }
+        ASSERT_LT(n, kBound) << "the sweep never reached the drain's last allocation";
+        // The first allocation refuses before any connection's events moved: a second refusal leaves some behind.
+        EXPECT_GE(refused, close_first ? 1u : 2u) << "too few refusals of the drain: the sweep proves nothing";
+    }
+}
