@@ -109,16 +109,19 @@ The first 12 hex digits of the SHA-256 of these lines, joined by line feeds, in 
      branch's own;
   3. every line of the unit -- of the branch, nested conditionals' directives included, or the line governed on its own
      -- that holds something once comments are blanked; a raw string's inner lines are lines of it;
-  4. for every name the unit holds (its lines, and the directives of its conditional), in the order of the names, every
-     `#define` and `#undef` line of that name in the headers read -- judged and context --, in the order of the
-     headers' paths under their roots, then of the lines.
+  4. for every name the unit holds (its lines, and the directives of its conditional), and every name the replacement
+     of a definition so read holds, and so on to a fixpoint -- a function-like macro's parameters aside, which stand
+     for its arguments --, in the order of the names, every `#define` and `#undef` line of that name in the headers
+     read -- judged and context --, in the order of the headers' paths under their roots, then of the lines.
 Each line is a LOGICAL one: its continuation lines spliced; a directive goes on behind a block comment that crosses a
 line end. In each, every comment is a blank, a literal is kept as written, a directive's `%:` is read as `#`, each run
 of blanks is one space, and none stands at either end. So a changed line, a line added or removed, a changed condition,
-a header moved or renamed and a changed definition of any name the unit holds change the digest; a comment, a blank
-line and a re-spacing inside a line do not. Every run lists each annotated unit, its digest and its reason, and its
-totals; `--units-to FILE` writes one line a pinned unit (the root, the header's path under it, the digest, the governed
-lines, the reason) for a list read in the change that alters it.
+a header moved or renamed and a changed definition of any name the unit holds, or of a macro such a definition expands
+through, however far, change the digest; a comment, a blank line and a re-spacing inside a line do not. The price is
+paid in harmless edits: a parameter renamed, a word changed in the replacement of a macro three expansions away from a
+unit, in any header read, and the unit is refused until its lines are read again. Every run lists each annotated unit,
+its digest and its reason, and its totals; `--units-to FILE` writes one line a pinned unit (the root, the header's path
+under it, the digest, the governed lines, the reason) for a list read in the change that alters it.
 
 A file that cannot carry the comment -- src/qb/ev/ev.h, libev's C header, held byte-identical with another repository
 -- has its units pinned in this script's own table, PINNED_IN_SCRIPT (its path under the root scanned, the digest, the
@@ -212,7 +215,8 @@ LIMITS
     spelled with a comment between `#` and its keyword, inside a span the reading takes for a comment, among them;
   * what no digest reads: the lines around a unit -- a function's head made a class's around a pinned unit, a
     one-line unit inside a longer declaration whose other lines change, the same block pasted elsewhere in the SAME
-    header;
+    header; and what a name that is no macro stands for -- the body of a function the lines call, a constant's value,
+    a type: the fourth item follows `#define` lines, nothing else;
   * a macro defined outside the paths read -- a compiler's or a library's not in the list, a project's passed by `-D`
     -- is no build-mode macro here. The known instance is the library's own `assert`: it expands differently under
     NDEBUG and is not seen, and what it can change is not a function's body alone -- in an unevaluated operand it
@@ -809,15 +813,21 @@ def derive(headers: list[Header], exempt: set[int]) -> set[str]:
     return derived
 
 
-def definitions(headers: list[Header]) -> dict[str, list[str]]:
+def definitions(headers: list[Header]) -> tuple[dict[str, list[str]], dict[str, set[str]]]:
     """Each macro's `#define` and `#undef` lines over every header read (judged or context), as a digest reads them, in
-    the order of the headers' paths under their roots, then of the lines."""
+    the order of the headers' paths under their roots, then of the lines; and, for each macro, the names its
+    replacements hold -- a function-like macro's parameters aside: they stand for its arguments, which the line that
+    uses it holds."""
     found: dict[str, list[tuple[str, int, str]]] = {}
+    holds: dict[str, set[str]] = {}
     for h in headers:
         for lg in h.lines:
             if lg.kind in ("define", "undef"):
                 found.setdefault(lg.name, []).append((h.rel, lg.first, normal(lg.kept)))
-    return {name: [text for _r, _n, text in sorted(lines)] for name, lines in found.items()}
+            if lg.kind == "define":
+                body = replacement(lg.rest)
+                holds.setdefault(lg.name, set()).update(names(body) - names(lg.rest[:len(lg.rest) - len(body)]))
+    return {name: [text for _r, _n, text in sorted(lines)] for name, lines in found.items()}, holds
 
 
 def returns_value(h: Header, k: int) -> bool:
@@ -858,13 +868,20 @@ def closed_by(h: Header, k: int) -> str:
     return ""
 
 
-def units_of(h: Header, macros: set[str], defs: dict[str, list[str]] | None = None) -> list[Unit]:
-    """The units of a header, in the order of their places."""
-    defs = defs or {}
+def units_of(h: Header, macros: set[str], defs: dict[str, list[str]] | None = None,
+             holds: dict[str, set[str]] | None = None) -> list[Unit]:
+    """The units of a header, in the order of their places. `defs` and `holds`: what definitions() read."""
+    defs, holds = defs or {}, holds or {}
     index = {id(lg): k for k, lg in enumerate(h.lines)}
 
-    def uses(named: set[str]) -> list[str]:  # the definitions, in the headers read, of every name a unit holds
-        return [text for name in sorted(named & set(defs)) for text in defs[name]]
+    def uses(named: set[str]) -> list[str]:
+        """The definitions, in the headers read, of every name a unit holds, and of every name the replacement of a
+        definition so read holds -- to a fixpoint: a macro is pinned with all it expands through."""
+        reached = more = set(named)
+        while more:
+            more = {held for name in more for held in holds.get(name, ())} - reached
+            reached = reached | more
+        return [text for name in sorted(reached & set(defs)) for text in defs[name]]
 
     for cond in h.conds:  # in the order they open: an outer one first
         cond.governs = bool(cond.names & macros)
@@ -1009,9 +1026,9 @@ def check(h: Header, units: list[Unit], macros: set[str], pins: dict[str, tuple[
         elif pinned.group("digest") != unit.digest:
             stale.append(n)
             words = ("what this annotation pinned changed since its reason was written -- the lines, the directives "
-                     "that select them, the header's path under the root named, or a definition of a name they hold: "
-                     "if none of these changed, the root named is not the one it was pinned under (scan that one); "
-                     "otherwise read them again and write the new digest")
+                     "that select them, the header's path under the root named, or a definition of a name they hold "
+                     "or of a macro it expands through: if none of these changed, the root named is not the one it "
+                     "was pinned under (scan that one); otherwise read them again and write the new digest")
         elif not any(ch.isalpha() for ch in pinned.group("reason")):
             words = "an annotation with no reason: write %s" % QUESTION
         elif placeholder_in(pinned.group("reason")):
@@ -1217,7 +1234,7 @@ def main(argv: list[str]) -> int:
               file=sys.stderr)
         return 2
     readable = [h for h in headers + context if not h.refused]
-    defs = definitions(readable)
+    defs, holds = definitions(readable)
     out: list[str] = []
     total = 0
     # the script's pins: each path answers ONE file among the headers read; their NOT_DERIVED lines derive nothing
@@ -1236,7 +1253,7 @@ def main(argv: list[str]) -> int:
             continue
         h = at_path[0]
         digests = {d for p, d, _r in PINNED_IN_SCRIPT if p == pin_path}
-        base_units = units_of(h, set(BUILD_MODE_MACROS), defs)
+        base_units = units_of(h, set(BUILD_MODE_MACROS), defs, holds)
         if digests <= {u.digest for u in base_units}:  # every pin answers a unit; a definition of the macro added
             # anywhere, in this file or another, is in the digests' fourth item and stops that: the lines below are the
             # pinned units' own
@@ -1262,7 +1279,7 @@ def main(argv: list[str]) -> int:
         for i, (pin_path, pin_digest, reason) in enumerate(PINNED_IN_SCRIPT):
             if pinned_file.get(pin_path) is h:
                 mine[pin_digest] = (i, reason)
-        findings, annotated = check(h, units_of(h, macros, defs), macros, mine, used, stale)
+        findings, annotated = check(h, units_of(h, macros, defs, holds), macros, mine, used, stale)
         for f in findings:
             total += 1
             out.append("%s:%d: error: %s" % (h.path, f.line, f.words))
@@ -1314,8 +1331,9 @@ def main(argv: list[str]) -> int:
         print("so whether it changes a layout is a human's decision. Move it out of the conditional, or end the line")
         print("named with the comment printed under it, its reason written: why nothing these lines do changes a")
         print("layout, a value or a definition used elsewhere, in either mode. The digest pins the lines, the")
-        print("directives that select them, the header's path and the definitions of every name they hold -- not the")
-        print("lines around them, which the reader of every later change reads again.")
+        print("directives that select them, the header's path and the definitions of every name they hold, through")
+        print("every macro these expand to -- not the lines around them, which the reader of every later change")
+        print("reads again.")
         print("check-abi-macro-split: %d finding(s) in %s; %s." % (total, scanned, counted))
         return 1
     for line in out:
