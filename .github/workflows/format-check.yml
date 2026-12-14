@@ -80,10 +80,12 @@ jobs:
 
       # A review cited by its number, a round by its number, the work's passes by their ordinal, a role of the process
       # (who steered, who read, the other host) -- a numbering nobody outside the process can read; the released tree
-      # held none. Same phase as the lints above: pure Python, no toolchain, the whole tree (every tracked text file,
+      # held none. And the older numbering, which did ship until it was removed: a plan's finding numbers, a defect
+      # list, the work's unit, the test restructure's specification and its notes, the superproject's analysis
+      # documents. Same phase as the lints above: pure Python, no toolchain, the whole tree (every tracked text file,
       # `git ls-files`, rather than the diff). Its negative control first: each pattern planted alone must be caught,
       # each near-miss must not, a vacuous run must be refused (scripts/check-process-words-selftest.py). qb only.
-      - name: Texts - no file cites a review round, a pass number or a role of the process
+      - name: Texts - no file cites a review round, a pass number, a role of the process or an older numbering
         shell: bash
         run: |
           set -euo pipefail
