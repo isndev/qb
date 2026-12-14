@@ -231,7 +231,7 @@ TEST(UDPTransport, ReadAppendsIntoPartiallyFilledInputBuffer) {
     EXPECT_EQ(std::string_view(receiver.in().begin(), receiver.pendingRead()), "headtail");
 }
 
-// An append past the write-buffer cap refuses its WHOLE datagram (Huly QB-1284, round 11): "small", appended to it
+// An append past the write-buffer cap refuses its WHOLE datagram (Huly QB-1284): "small", appended to it
 // before, goes with it -- the queue is left as it was before the datagram began, not before the operand (QB-304's
 // contract, which this replaces: the datagram went out without the operand refused) -- and the datagram stays refused
 // until a seal: a later append is refused too, and after a write() the next one begins a datagram of its own.
@@ -280,7 +280,7 @@ TEST(UDPTransport, ProxyOutRefusedFirstAppendLeavesNoRecordAndSendsNothing) {
     EXPECT_EQ(sender.pendingWrite(), 0u) << "a refused append must not leave the queue above its cap";
 
     // Under a cap that admits it, the next append starts a fresh datagram that arrives whole -- once a seal has come:
-    // until then it is a later append to the datagram the cap cut, refused (Huly QB-1284, round 11).
+    // until then it is a later append to the datagram the cap cut, refused (Huly QB-1284).
     sender.set_max_write_buffer_size(static_cast<std::size_t>(-1));
     sender.out() << std::string("ok");
     EXPECT_EQ(sender.pendingWrite(), 0u) << "an append to the datagram that was cut began one of its own";

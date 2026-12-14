@@ -2,8 +2,8 @@
  * @file qb/tests/io/system/udp/mixed-ndebug/debug-unit.cpp
  * @brief The unit of datagram-mixed-ndebug.cpp's program compiled WITHOUT NDEBUG, whatever the build tree defines: it
  *        undefines it itself, before its first header. Every member of the builder it uses is a build without
- *        NDEBUG's here -- a constructor that keeps its pass, an `operator<<` that checks it (Huly QB-1284, rounds 16
- *        and 17). First in the link: what another unit leaves out of line is this unit's.
+ *        NDEBUG's here -- a constructor that keeps its pass, an `operator<<` that checks it (Huly QB-1284).
+ *        First in the link: what another unit leaves out of line is this unit's.
  *
  * @author qb - C++ Actor Framework
  * @copyright Copyright (c) 2011-2026 qb - isndev (cpp.actor)

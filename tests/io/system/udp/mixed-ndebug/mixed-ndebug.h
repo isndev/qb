@@ -1,7 +1,7 @@
 /**
  * @file qb/tests/io/system/udp/mixed-ndebug/mixed-ndebug.h
  * @brief What the two units of datagram-mixed-ndebug.cpp's program share: ONE datagram object type, and the builders
- *        each unit makes, feeds or ends for the other (Huly QB-1284, rounds 16 and 17).
+ *        each unit makes, feeds or ends for the other (Huly QB-1284).
  *
  * The program is one whose translation units DISAGREE on NDEBUG -- a Release library and a Debug application, or the
  * reverse: a configuration qb supports, since NDEBUG changes no layout. `debug-unit.cpp` is compiled WITHOUT NDEBUG,

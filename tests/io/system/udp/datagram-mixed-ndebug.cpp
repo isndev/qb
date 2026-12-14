@@ -1,19 +1,19 @@
 /**
  * @file qb/tests/io/system/udp/datagram-mixed-ndebug.cpp
  * @brief A datagram builder is checked against its OWN pass or not at all, in a program whose translation units
- *        disagree on NDEBUG (Huly QB-1284, round 16, m2; registered as a test by round 17).
+ *        disagree on NDEBUG (Huly QB-1284).
  *
  * The builder's debug check keeps, outside the builder, the loop pass each builder began in, and asserts at each
  * operand that no pass ran since. Its constructor, its `operator<<` and its destructor are weak symbols: in a program
  * that mixes NDEBUG -- a Release library and a Debug application, which qb supports -- the linker keeps ONE copy of
  * each, and a builder may be made by a Release constructor (which keeps nothing), fed by a Debug `operator<<` (which
- * checks) and ended by a Release destructor (which forgets nothing). Round 15 read such a builder against the entry a
- * Debug-made builder had left at its address: a correct program stopped. Since round 16 a builder carries a MARK that
+ * checks) and ended by a Release destructor (which forgets nothing). A check that read such a builder against the
+ * entry a Debug-made builder had left at its address stopped a correct program. A builder now carries a MARK that
  * only a checking constructor sets, and the check reads the table for a marked builder alone.
  *
  * This binary IS such a program: `mixed-ndebug/debug-unit.cpp` is compiled without NDEBUG and
  * `mixed-ndebug/release-unit.cpp` with it, whatever the build tree's mode -- each says it in its own source, before
- * its first header. The witness is review 14's sequence, each step made by the unit named:
+ * its first header. The witness is this sequence, each step made by the unit named:
  *   the Debug unit makes a builder at an address; the Release unit ends it -- its entry stays, stale;
  *   a pass of the loop;
  *   the Release unit makes a builder at the SAME address; the Debug unit feeds it -- and must not stop the program.
@@ -30,13 +30,13 @@
  * When a probe reads otherwise the test SKIPS and says which: it never passes for a program that is not the one it
  * names -- nor for CTest, which counts a binary that skipped (exit code 0) as passed: the first words of each skip
  * below are this test's SKIP_REGULAR_EXPRESSION (tests/io/system/CMakeLists.txt), and the suite's log says Skipped.
- * (Mutant U195, the mark ignored: the witness stops, where the probes still read the shape.)
+ * (A mutant that ignores the mark: the witness stops, where the probes still read the shape.)
  *
- * A probe READS only two things (round 18; review 16, d2): its child was stopped BY THE BUILDER'S CHECK -- it wrote the
+ * A probe READS only two things: its child was stopped BY THE BUILDER'S CHECK -- it wrote the
  * check's own words, which the death matcher keeps --, or it ran to the end. A child that ends any other way -- a
  * crash, another assert, an exception, a setup that failed -- is a FAILURE of this test, never a reading of the
- * toolchain: CTest's SKIP_REGULAR_EXPRESSION outranks the exit code, so no skip is said once anything failed (round 17
- * took any death for the check's, and said its skip behind a probe that had failed: a failure read as Skipped). And a
+ * toolchain: CTest's SKIP_REGULAR_EXPRESSION outranks the exit code, so no skip is said once anything failed (taking
+ * any death for the check's and saying its skip behind a probe that had failed read a failure as Skipped). And a
  * skip says what was read, nothing of why the toolchain gave it: the three shapes above say that.
  *
  * @author qb - C++ Actor Framework
@@ -201,7 +201,7 @@ struct outcome {
 };
 
 /// What a child wrote on its standard error, KEPT: a matcher for EXPECT_EXIT that accepts every text, so that the test
-/// reads the words itself (round 18; review 16, d2: the matcher was "", and any death read as the check's).
+/// reads the words itself (with "" for a matcher, any death read as the check's).
 class keeps_what_the_child_said : public ::testing::MatcherInterface<const std::string &> {
     probe *_into;
 
@@ -238,16 +238,16 @@ judged(probe const &read) {
 
 using namespace datagram_mixed_ndebug_test;
 
-// m2 (round 16), held by a lane since round 17: in a program whose units disagree on NDEBUG, a builder a Release
+// Held by a lane: in a program whose units disagree on NDEBUG, a builder a Release
 // constructor made where a Debug-made one left its entry is not read against that entry -- a correct program is not
-// stopped (red on round 15, wherever the probes read the shape; mutant U195, the mark ignored).
+// stopped (red without the mark -- a mutant that ignores it --, wherever the probes read the shape).
 TEST(UdpDatagramMixedNdebugDeathTest, ABuilderIsCheckedAgainstItsOwnPassOrNotAtAllWhateverUnitMadeIt) {
     GTEST_FLAG_SET(death_test_style, "threadsafe");
     qb::io::test::drain_log_writer_before_fork();
     ASSERT_FALSE(debug_unit_has_ndebug());
     ASSERT_TRUE(release_unit_has_ndebug());
     // The judgement first, on what a child may have written: only the check's own words make a stop the check's
-    // (mutant U214, a stop that is the check's whatever was written: these lines, in every lane).
+    // (a mutant: a stop that is the check's whatever was written -- these lines, in every lane).
     ASSERT_EQ(judged(
                   {'s', "io.h:724: Assertion `loop_iteration() == kept.at[i].pass && \"a datagram publish expression was held across "
                         "a pass of its loop: a co_await, or a nested run(), in it\"' failed."}),
@@ -269,7 +269,7 @@ TEST(UdpDatagramMixedNdebugDeathTest, ABuilderIsCheckedAgainstItsOwnPassOrNotAtA
                                      << "' and wrote: " << second.said;
         EXPECT_NE(release_ended, '!') << "the third probe's child read nothing: it ended as '" << third.ended << "' and wrote: " << third.said;
         // A probe that failed, however it failed, is a FAILURE of this test: no skip is said behind it -- CTest reads a
-        // skip's words before the exit code, and would report the failure as Skipped (review 16, d2; mutant U213).
+        // skip's words before the exit code, and would report the failure as Skipped (a mutant holds it).
         if (::testing::Test::HasFailure())
             return;
         ::testing::Test::RecordProperty("debug_unit_checks", std::string(1, checks));

@@ -1,37 +1,37 @@
 /**
  * @file qb/tests/io/system/udp/datagram-spellings.cpp
  * @brief Every spelling the texts give for a datagram object's `publish()` compiles where they give it, and a call that
- *        reads as the transport's `publish(data, size)` is refused at compile time (Huly QB-1284, round 15).
+ *        reads as the transport's `publish(data, size)` is refused at compile time (Huly QB-1284).
  *
  * `publish` is a member of both bases of `async::udp::server` / `client` -- the async base's, which publishes ONE
  * datagram an expression, and `transport::udp`'s, `publish(data, size)` -- and of every class over an async base and
  * that transport: a call that names neither base was an ambiguous lookup, whatever its arguments. So `publish(a, b) <<
  * c;`, `publish() << a;` and `auto &&d = publish();`, the spellings every text of the lot gives, did not compile in the
- * members of the classes the texts name (review 13, m3). The two classes now bring the async base's `publish` into
+ * members of the classes the texts name. The two classes now bring the async base's `publish` into
  * their scope, as `async::tcp::client` does, and an application's class over a base and the transport writes the same
  * using-declaration.
  *
  * The transport's `publish(data, size)` is then hidden there. Called unqualified, the pair would be a datagram of two
  * operands -- `publish("abc", 3)` the four octets "abc3" --: a datagram component's `publish()` refuses a pointer to
  * `char` and an integer at compile time, and the transport's is spelled `qb::io::transport::udp::publish(data, size)`
- * -- from `qb::` (round 16; review 14, d1). The reason is the language's (round 17; review 15, d3): the name before a
+ * -- from `qb::`. The reason is the language's: the name before a
  * `::` is looked up among namespaces and types alone -- the member function `transport()` every async class has is no
  * part of that lookup --, so `transport::udp::publish(data, size)` fails in a class of an application's for want of a
  * namespace `transport` in scope there, and compiles, and calls the transport's, where `qb::io` is in scope:
  * `InScope` below, behind a `using namespace qb::io;`.
  *
- * A CHARACTER or a `bool` is no count of octets (round 16; review 14, m1): round 15 refused every integral type, so
+ * A CHARACTER or a `bool` is no count of octets: under a refusal of every integral type as a count,
  * `publish("PONG", Protocol::end)` -- the end byte of qb's own line protocols is a `char` --, `publish(text.c_str(),
  * '\n')` and `publish("on=", true)` selected the deleted overload on a datagram object, where a stream object compiles
  * the same line. They are two operands again; `signed char` and `unsigned char` -- `int8_t`, `uint8_t` -- stay counts.
- * `char8_t` and `wchar_t` are read as characters only where the dialect HAS them as types (round 17; review 15, m1):
+ * `char8_t` and `wchar_t` are read as characters only where the dialect HAS them as types:
  * under `-fno-char8_t` / `/Zc:char8_t-` the first is no keyword, and under MSVC's `/Zc:wchar_t-` the second is
  * `unsigned short` -- `std::uint16_t`, a count, refused in every dialect. Those dialects are compiled with every tree
- * by the units of udp/dialects (round 18; review 16, m1): this file is the default dialect's.
+ * by the units of udp/dialects: this file is the default dialect's.
  *
- * This file is a BUILD witness first: on the tree before round 15 it does not compile (the ambiguous lookups, at the
- * lines of the classes' members), without the refusal its `static_assert`s fail, and on round 15 the lines that pass a
- * character or a `bool` do not compile. Its cases run each spelling, and read the one datagram each must be.
+ * This file is a BUILD witness first: without the using-declarations it does not compile (the ambiguous lookups, in the
+ * classes' members), without the refusal its `static_assert`s fail, and with every integral type refused the lines that
+ * pass a character or a `bool` do not compile. Its cases run each spelling, and read the one datagram each must be.
  *
  * @author qb - C++ Actor Framework
  * @copyright Copyright (c) 2011-2026 qb - isndev (cpp.actor)
@@ -125,7 +125,7 @@ public:
             static_cast<void>(datagram);
         } // "i"
         *this << std::string_view("j") << std::string_view("k"); // "jk"
-        // A text and a CHARACTER, a text and a `bool`: two operands, as on a stream object (round 16: refused).
+        // A text and a CHARACTER, a text and a `bool`: two operands, as on a stream object (as counts: refused).
         publish("no", '!');   // "no!"
         publish("on=", true); // "on=1"
         // The transport's, named IN FULL: `size` octets at `data`, a datagram of its own. It asks nothing of the loop.
@@ -153,7 +153,7 @@ public:
     }
 };
 
-/// A server of LINES (`qb::protocol::text::command`, whose `end` is a `char`): review 14's own line, `publish("PONG",
+/// A server of LINES (`qb::protocol::text::command`, whose `end` is a `char`): the line `publish("PONG",
 /// Protocol::end)`, in a member -- one datagram, the text and its end byte.
 class Lines : public qb::io::async::udp::server<Lines> {
 public:
@@ -219,7 +219,7 @@ public:
     on(qb::io::async::event::disconnected &&) {}
 };
 
-/// The transport's `publish(data, size)` spelled SHORT, where the language finds it (round 17; review 15, d3): a
+/// The transport's `publish(data, size)` spelled SHORT, where the language finds it: a
 /// class of an application's in a namespace that brings `qb::io` into scope. The name before `::` is looked up among
 /// namespaces and types alone, so `transport` is `qb::io::transport` here -- never the member function `transport()`
 /// of the class, which that lookup does not consider -- and the call is the transport's: two octets, a datagram of
@@ -282,7 +282,7 @@ static_assert(!publishes<Server, char const *, std::uint8_t>);       // ... as t
 static_assert(!publishes<Server, char const *, std::int8_t>);
 static_assert(!publishes<Server, char const *, short>);
 static_assert(!publishes<Server, char const *, long long>);
-static_assert(!publishes<Server, char const *, std::uint16_t>);  // ... what `wchar_t` IS under MSVC's `/Zc:wchar_t-` (round 17)
+static_assert(!publishes<Server, char const *, std::uint16_t>);  // ... what `wchar_t` IS under MSVC's `/Zc:wchar_t-`
 static_assert(!publishes<Server, char const *, octets_t>);       // an unscoped enumeration
 static_assert(!publishes<Server, char const *, small_octets_t>); // ... whose underlying type is `char`: a count all the same
 static_assert(!publishes<Client, char const (&)[4], int>);
@@ -292,17 +292,17 @@ static_assert(!publishes<OwnWriter, char const (&)[4], int>);
 static_assert(!publishes<OwnWriter, char const *, std::size_t>);
 static_assert(!publishes<OwnWriter, char const *, std::int8_t>);
 
-// A CHARACTER or a `bool` is no count of octets (round 16; review 14, m1): a text and its protocol's end byte, a text
+// A CHARACTER or a `bool` is no count of octets: a text and its protocol's end byte, a text
 // and a separator, a text and a flag are two OPERANDS -- on a datagram object as on a stream's, which compiled the same
-// line all along (round 15 refused the three: mutant U193, a count that is any integral type).
+// line all along (a count that is any integral type -- a mutant -- refuses the three).
 static_assert(publishes<Server, char const (&)[5], char const &>); // publish("PONG", Protocol::end)
 static_assert(publishes<Server, char const *, char>);              // publish(text.c_str(), '\n')
 static_assert(publishes<Server, char const (&)[4], bool>);         // publish("on=", true)
 static_assert(publishes<Server, char *, char>);                    // a buffer and a character
-// The other character types read as none either -- where the dialect has them as TYPES (round 17; review 15, m1):
+// The other character types read as none either -- where the dialect has them as TYPES:
 // `wchar_t` is `unsigned short` under MSVC's `/Zc:wchar_t-`, a count (refused above as `std::uint16_t`), and `char8_t`
 // is no keyword under `-fno-char8_t` / `/Zc:char8_t-`. This binary is built in the tree's dialect alone; the same
-// assertions are compiled in the other dialects by udp/dialects/dialects.cpp, with every tree (round 18).
+// assertions are compiled in the other dialects by udp/dialects/dialects.cpp, with every tree.
 static_assert(publishes<Server, char const *, wchar_t> == !std::is_same_v<wchar_t, unsigned short>);
 #ifdef __cpp_char8_t
 static_assert(publishes<Server, char const *, char8_t>);
@@ -317,7 +317,7 @@ static_assert(publishes<OwnWriter, char const *, char>);
 static_assert(publishes<OwnWriter, char const (&)[4], bool>);
 static_assert(publishes<Lines, char const (&)[5], decltype((Lines::Protocol::end))>); // the line itself, with the protocol's own member
 static_assert(publishes<qb::io::async::io<Server>, char const (&)[5], char const &>); // ... and through the async base named
-// ... and through the async base named, which compiled the pair as two operands until round 15.
+// ... and through the async base named, which compiles the pair as two operands without the refusal.
 static_assert(!publishes<qb::io::async::io<Server>, char const (&)[4], int>);
 static_assert(!publishes<qb::io::async::output<Unspelled>, char const *, std::size_t>);
 static_assert(publishes<qb::io::async::output<Unspelled>, std::string_view, int>);
@@ -383,8 +383,8 @@ each_spelling_is_one_datagram(Object &object, qb::io::transport::udp &peer, std:
 
 using namespace datagram_spellings_test;
 
-// The spellings of the texts in a server's own members: each is one datagram (a build that fails on round 14 -- the
-// name ambiguous at each line of `spell_every_text()`; mutant U188, the using-declaration gone).
+// The spellings of the texts in a server's own members: each is one datagram (a build that fails, the
+// using-declaration gone -- the name ambiguous at each line of `spell_every_text()`).
 TEST(UdpDatagramSpellings, AServersOwnMembersPublishThroughEverySpellingTheTextsGive) {
     qb::io::async::init();
     {
@@ -399,9 +399,9 @@ TEST(UdpDatagramSpellings, AServersOwnMembersPublishThroughEverySpellingTheTexts
     qb::io::async::listener::current.clear();
 }
 
-// Review 14's own line in a member of a server of lines: `publish("PONG", Protocol::end)` -- the protocol's end byte is
-// a `char` -- is ONE datagram of two operands, as `*this << "PING" << Protocol::end` is (a build that fails on round
-// 15: the deleted overload; mutant U193).
+// A line in a member of a server of lines: `publish("PONG", Protocol::end)` -- the protocol's end byte is
+// a `char` -- is ONE datagram of two operands, as `*this << "PING" << Protocol::end` is (a build that fails where any
+// integral type is a count: the deleted overload).
 TEST(UdpDatagramSpellings, ATextAndItsProtocolsEndByteAreOneDatagramOfTwoOperands) {
     qb::io::async::init();
     {
@@ -416,7 +416,7 @@ TEST(UdpDatagramSpellings, ATextAndItsProtocolsEndByteAreOneDatagramOfTwoOperand
     qb::io::async::listener::current.clear();
 }
 
-// d3 (round 17): where `qb::io` is in scope, `transport::udp::publish(data, size)` IS the transport's -- the name
+// Where `qb::io` is in scope, `transport::udp::publish(data, size)` IS the transport's -- the name
 // before `::` is a namespace's, never the member function's: `size` octets at `data`, one datagram (a BUILD witness of
 // the reason the texts give for spelling it from `qb::` everywhere else; on every compiler of the matrix).
 TEST(UdpDatagramSpellings, TheTransportsPublishSpelledShortWhereItsNamespaceIsInScope) {
@@ -433,7 +433,7 @@ TEST(UdpDatagramSpellings, TheTransportsPublishSpelledShortWhereItsNamespaceIsIn
     qb::io::async::listener::current.clear();
 }
 
-// The same in a client's (mutant U189).
+// The same in a client's (a mutant holds it too).
 TEST(UdpDatagramSpellings, AClientsOwnMembersPublishThroughEverySpellingTheTextsGive) {
     qb::io::async::init();
     {

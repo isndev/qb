@@ -1,16 +1,16 @@
 /**
  * @file qb/tests/io/system/udp/dialects/io-alone.cpp
- * @brief The one line every async header leads to, compiled in a DIALECT that lacks a character type (Huly QB-1284,
- *        rounds 17 and 18) -- a BUILD witness, never a test: nothing links this unit, nothing runs it.
+ * @brief The one line every async header leads to, compiled in a DIALECT that lacks a character type (Huly QB-1284)
+ *        -- a BUILD witness, never a test: nothing links this unit, nothing runs it.
  *
  * Under `-std=c++20 -fno-char8_t` (g++, clang) and `/std:c++20 /Zc:char8_t-` (cl, clang-cl) -- the switches a code
- * base that passes `u8""` literals as `char const *` builds with -- `char8_t` is no keyword. Round 16 named it
+ * base that passes `u8""` literals as `char const *` builds with -- `char8_t` is no keyword. An arm naming it
  * unguarded in `qb::io::async::detail::reads_as_a_character`, a non-dependent name read when the header is parsed:
  * "'char8_t' was not declared in this scope" for EVERY translation unit that includes an async header, a datagram in
- * it or not. Round 17 guarded the arm (`__cpp_char8_t`); in the default dialect of every build tree the guarded
- * concept and the unguarded one are the same tokens, so no suite and no lane read the guard (review 16, m1). This unit
+ * it or not. The arm is guarded (`__cpp_char8_t`); in the default dialect of every build tree the guarded
+ * concept and the unguarded one are the same tokens, so no suite and no lane read the guard. This unit
  * is compiled with the tests in every tree, in the dialect tests/io/system/CMakeLists.txt gives it, and that build
- * fails when the guard goes (mutant U198).
+ * fails when the guard goes.
  *
  * The unit says the dialect it expects, and does not compile in another: a switch that did nothing is no witness.
  *
