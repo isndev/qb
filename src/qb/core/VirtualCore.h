@@ -404,7 +404,7 @@ private:
      * @details
      * Maintained in sync with `_actor_callbacks` on register / unregister so the
      * workflow loop can iterate without rebuilding a thread-local vector on every
-     * iteration (finding 2.6). Each entry pairs the callback pointer (owned by the
+     * iteration. Each entry pairs the callback pointer (owned by the
      * actor instance) with the actor itself and its id, so the workflow loop can skip
      * the callback of an actor that was killed earlier in the *same* dispatch pass by
      * reading `actor->is_alive()` -- `Actor::kill()` is the only writer of that flag,
@@ -689,7 +689,7 @@ private:
      * @brief Dispatch a contiguous batch of events from a raw bucket buffer.
      * @param events A `std::span` view of the event buckets to route.
      * @details Accepts a `std::span` rather than a raw pointer + size pair
-     *          (C++20, finding 2.17) so call sites benefit from bounds-aware
+     *          (C++20) so call sites benefit from bounds-aware
      *          construction and aggregate iteration without any runtime cost.
      */
     void __receive_events__(std::span<EventBucket> events);
@@ -872,7 +872,7 @@ private:
      *          init, and once it has been killed — so a caller never observes a
      *          half-initialized actor. For the sync-init majority `is_active() ==
      *          is_alive()` and this is indistinguishable from a plain liveness check.
-     *          Backs `qb::ActorHandle<T>::get()` (alias `RefActorHandle`, finding 2.9).
+     *          Backs `qb::ActorHandle<T>::get()` (alias `RefActorHandle`).
      */
     template <typename _Actor>
     [[nodiscard]] _Actor *findActor(ActorId id) const noexcept;
@@ -907,7 +907,7 @@ private:
         // One compare picks the bank: every slot above the band marker reads the service bank by its tag. The
         // broadcast slot lands on tag 0xFFFF, past every service row (tags stop at 0xFFFE), and misses; the hit
         // compares the complete identity anyway. MSVC 19.51 stopped inlining this lookup once it chose a bank (24
-        // instructions and a call per lookup, twice per removal, Huly QB-970 perf lot): forced, as before the split.
+        // instructions and a call per lookup, twice per removal, Huly QB-970): forced, as before the split.
         const ActorSlotId slot    = id.slot();
         const bool        service = slot > ActorId::ServiceBand;
         auto const       &bank    = service ? _service_actors : _actors;
@@ -1624,12 +1624,12 @@ void report_unhandled_coroutine_exception(ActorId owner, char const *api, std::e
  * The shared_ptr<atomic> counter is decremented via RAII when the wrapper
  * completes or is destroyed (even if the owning actor has been deleted).
  *
- * Finding 2.D.6 — decision log:
+ * Decision log:
  *   Two coroutine frames per spawn_detached are inherent to the design
  *   (wrapper frame + user body frame). We **intentionally** keep the
  *   wrapper because:
  *     1. Frame allocation cost is already amortised by the thread-local
- *        pooled allocator (Finding 2.A.9) — a steady-state spawn/despawn
+ *        pooled allocator — a steady-state spawn/despawn
  *        cycle burns zero `malloc`/`free`.
  *     2. Removing the wrapper would require either embedding a completion
  *        hook in every `task<void>::promise_type` (taxes all coroutines

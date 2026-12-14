@@ -450,7 +450,7 @@ VirtualCore::__receive__() {
 //    }
 
 // -----------------------------------------------------------------------------
-// __flush_all__ / __flush_pipes__ — structured, deadlock-free outbound pipe drain (finding 2.4).
+// __flush_all__ / __flush_pipes__ — structured, deadlock-free outbound pipe drain.
 // `__flush_all__` (inline, VirtualCore.h) is the pass-time scan of the peer pipes; this is the
 // drain it enters once one of them holds events.
 // -----------------------------------------------------------------------------
@@ -1006,7 +1006,7 @@ VirtualCore::__workflow_loop__() {
         if constexpr (_Timed)
             pass_start = qb::mono_now();
 
-        // Signals, Main::stop() and the C++20 cooperative stop (finding 2.17 -- jthread/stop_token)
+        // Signals, Main::stop() and the C++20 cooperative stop (jthread/stop_token)
         // all advance ONE global generation: the signal handler and stop() after bumping their
         // signal's slot, ~Main after request_stop(). So the steady-state pass reads ONE relaxed load
         // and compares it with a register -- cheaper than before Huly QB-65, which read a pending-signal

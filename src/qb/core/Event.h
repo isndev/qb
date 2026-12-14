@@ -65,7 +65,7 @@ namespace detail {
  * @brief Global, monotonically-increasing counter of distinct C++ types
  *        registered in the event/service system.
  * @details
- * Finding 2.1 — the legacy implementation derived the per-type `TypeId` from
+ * The legacy implementation derived the per-type `TypeId` from
  * the low 16 bits of the address of a static data member. With ASLR that is
  * effectively a random draw from 0..65535, and the birthday paradox makes
  * collisions ~50% likely around ~300 types in a single process. A silent
@@ -337,7 +337,7 @@ struct type {
  * instantiated for `T` within the process. Identity is stable for the entire
  * program lifetime and safe across concurrent first calls (the magic-static
  * init barrier serialises the counter bump). Replaces the address-based
- * narrowing that was subject to ASLR collisions (finding 2.1).
+ * narrowing that was subject to ASLR collisions.
  *
  * @tparam T The type to get an identifier for
  * @return A unique `TypeId` corresponding to the type `T`
@@ -393,7 +393,7 @@ public:
      * @tparam T Type to get the ID for
      * @return Type identifier for the specified type
      * @details Delegates to the collision-free, magic-static counter in
-     *          `qb::detail::type_id_for<T>()` (finding 2.1). The previous
+     *          `qb::detail::type_id_for<T>()`. The previous
      *          ASLR-derived address narrowing is gone; event routing via
      *          `router::memh` is now immune to `EventId` collisions up to
      *          the 65535 distinct-types ceiling.
@@ -764,7 +764,7 @@ struct event_wire {
         // new dest, [16, 32) = the new source and the first 8 payload bytes rewritten unchanged. Each of the copy's
         // first two loads forwards from ONE store of its own size. Scalar 8-byte stores (and the 4-byte bit-field
         // clear) under those 16-byte loads defeat store-to-load forwarding on x86: every reply() stalled its copy
-        // until the stores retired (Huly QB-970 perf lot, MSVC 19.51). The 16-bit codec's header was one 16-byte
+        // until the stores retired (Huly QB-970, MSVC 19.51). The 16-bit codec's header was one 16-byte
         // store for the same reason. reply() already requires its event to occupy its bucket: copy() reads all of it.
         auto *const   p  = reinterpret_cast<__m128i *>(&e);
         const __m128i c0 = _mm_loadu_si128(p);

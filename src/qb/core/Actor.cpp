@@ -779,7 +779,7 @@ Actor::unregisterCallback() const noexcept {
 
 void
 Actor::__resolve_coro_scheduler__() const noexcept {
-    // Finding 2.D.4: revalidate the cached scheduler pointer on every spawn by
+    // Revalidate the cached scheduler pointer on every spawn by
     // comparing it against the current TLS scheduler. Caching alone is unsafe because
     // the listener-owned scheduler can be torn down and rebuilt (tests calling
     // `listener::reset_coro_scheduler()`, or a core destroyed and re-initialized).
@@ -793,7 +793,7 @@ Actor::__resolve_coro_scheduler__() const noexcept {
         // Extremely rare: no TLS scheduler on this thread yet, or a reset left none -- the cached one may be gone.
         coro_scheduler_ = &qb::io::async::CoroutineScheduler::current(); // binds the loop's (Huly QB-1220)
     }
-    // Finding 2.D.5: debug-only guard against cross-thread spawn. The actor system is
+    // Debug-only guard against cross-thread spawn. The actor system is
     // strictly mono-thread per VirtualCore; spawning from another thread is UB. The
     // branch above binds a scheduler on any thread (Huly QB-1220), so the guard checks
     // that the calling thread runs the VirtualCore this actor's id names.
