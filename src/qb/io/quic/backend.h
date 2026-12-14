@@ -114,8 +114,11 @@ public:
                                                                           stream_direction direction) const noexcept;
 
     /// Whether this backend tells a STOP_SENDING its peer sent when it is received (`kind::peer_stop_sending`, Huly
-    /// QB-1284): the native one does with ngtcp2 1.24.0 and later (its `recv_stop_sending`); older, the peer's stop is
-    /// known only when the stream closes. Default: no.
+    /// QB-1284): the native one does when qb was compiled against the headers of ngtcp2 1.24.0 or later, which give it
+    /// `recv_stop_sending`. The headers decide, at qb's build: a newer libngtcp2 loaded changes nothing, and one that
+    /// predates the struct versions those headers pass (1.23 and older, for 1.24 headers) stops the process at its
+    /// first connection. Built against older headers, the peer's stop is known only when the stream closes.
+    /// Default: no.
     [[nodiscard]] virtual bool tells_received_stop_sending() const noexcept;
 };
 

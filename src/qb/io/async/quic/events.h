@@ -108,12 +108,14 @@ struct datagram {
 
 /// The peer asked this side to stop sending on stream `id`: its STOP_SENDING, with the code the frame carried (RFC 9000
 /// section 19.5; Huly QB-1284). Told when it is received, once per stream, never after the connection's close was told,
-/// by a backend that hears it (`backend::tells_received_stop_sending()`: the native one with ngtcp2 1.24.0 and later;
-/// older, the stop is known only at the stream's close). Nothing of the stream ends here: it stays open, its session
-/// registered, the peer's data still delivered on a bidirectional stream. The backend answers with RESET_STREAM, and
-/// what this side sends on the stream from here is dropped for that stream alone, the connection untouched -- a facade
-/// can stop the work that feeds it. The stream's whole close is told as ever, by `stream_closed`: `reset` with the
-/// stop's code on this side, once both halves ended.
+/// by a backend that hears it (`backend::tells_received_stop_sending()`: the native one when qb was compiled against
+/// the headers of ngtcp2 1.24.0 or later -- fixed at qb's build, the libngtcp2 loaded of that release or later --;
+/// otherwise the stop is known only at the stream's close). Nothing of the stream ends here: it stays open, its session
+/// registered, the peer's data still delivered on a bidirectional stream. ngtcp2 answers with RESET_STREAM unless
+/// every byte this side sent on the stream and its FIN were acknowledged already, and what this side sends on the
+/// stream from here is dropped for that stream alone, the connection untouched -- a facade can stop the work that
+/// feeds it. The stream's whole close is told as ever, by `stream_closed`: `reset` on this side once both halves ended,
+/// with the stop's code unless a reset or a stop of the stream set one before (ngtcp2 keeps the first).
 struct peer_stop_sending {
     std::uint64_t connection_id = 0;
     std::uint64_t id            = 0;

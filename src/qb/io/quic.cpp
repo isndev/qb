@@ -2150,9 +2150,9 @@ private:
         return 0;
     }
 
-    // The peer's STOP_SENDING, at its receipt (ngtcp2 1.24.0 and later, at most once a stream): told as a fact of its
-    // own -- nothing of the stream ends here; ngtcp2 answers with RESET_STREAM, and the writer drops what is sent there
-    // from now on, for that stream alone. Nothing after the connection's close, nothing for a stream a call of ours reset.
+    // The peer's STOP_SENDING, at its receipt (qb built against ngtcp2 1.24.0+ headers; once a stream at most), a fact
+    // of its own -- nothing of the stream ends here; ngtcp2 answers with RESET_STREAM unless what we sent and our FIN
+    // were acked, and the writer drops what is sent there, for that stream alone. Not after the close, nor if we reset.
     static int
     recv_stop_sending_cb(ngtcp2_conn *, int64_t stream_id, uint64_t app_error_code, void *user_data, void *) {
         auto      *self = static_cast<native_backend *>(user_data);
