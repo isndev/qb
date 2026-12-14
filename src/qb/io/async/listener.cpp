@@ -23,10 +23,30 @@
  * @ingroup IO
  */
 
+#include <cstddef>
+#include <cstdint>
 #include <cstdio>
 #include <exception>
 #include <qb/io/async/listener.h>
 #include <qb/io/config.h> // the system's socket headers: set_killed_error(), never in listener.h
+#if defined(_WIN32)
+#include <windows.h> // GetCurrentThreadStackLimits(): where a refused frame lies
+#else
+#include <pthread.h> // the calling thread's stack: where a refused frame lies
+#endif
+// ASan's fake stack holds a function's locals when it detects a use after return (by default on Linux): a frame there
+// is on the stack all the same.
+#if defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define QB_IO_REFUSAL_FAKE_STACK 1
+#endif
+#endif
+#if defined(__SANITIZE_ADDRESS__) && !defined(_MSC_VER) && !defined(QB_IO_REFUSAL_FAKE_STACK)
+#define QB_IO_REFUSAL_FAKE_STACK 1
+#endif
+#if defined(QB_IO_REFUSAL_FAKE_STACK)
+#include <sanitizer/asan_interface.h>
+#endif
 
 namespace qb::io::async {
 
@@ -151,13 +171,76 @@ log_pipeline_failure() noexcept {
 // logger, whose exit drain an abort skips. `std::terminate()` is called, not reached by an exception: a noexcept frame on
 // the stack changes nothing.
 namespace quic::detail {
+namespace {
+
+/// Where a refused frame lies, read on the refusal's path alone -- nothing on a call's: on the calling thread's stack, a
+/// frame of a function the endpoint was destroyed under; off it, a frame held in a coroutine's frame across a suspension
+/// -- the endpoint destroyed meanwhile, from anywhere --; unknown where the system does not say. A coroutine's frame the
+/// compiler placed on its caller's stack (its allocation elided, the coroutine's start and end seen by that caller) is on
+/// the stack, and reads as a handler's.
+enum class frame_place { stack, off_stack, unknown };
+
+frame_place
+place_of(void const *frame) noexcept {
+    const auto at = reinterpret_cast<std::uintptr_t>(frame);
+#if defined(QB_IO_REFUSAL_FAKE_STACK)
+    if (void *const fake = __asan_get_current_fake_stack();
+        fake && __asan_addr_is_in_fake_stack(fake, const_cast<void *>(frame), nullptr, nullptr))
+        return frame_place::stack;
+#endif
+    std::uintptr_t low = 0, high = 0;
+#if defined(_WIN32)
+#if defined(_WIN32_WINNT) && _WIN32_WINNT >= 0x0602
+    ULONG_PTR stack_low = 0, stack_high = 0;
+    ::GetCurrentThreadStackLimits(&stack_low, &stack_high);
+    low  = stack_low;
+    high = stack_high;
+#else
+    return frame_place::unknown;
+#endif
+#elif defined(__APPLE__)
+    pthread_t const self = ::pthread_self();
+    high                 = reinterpret_cast<std::uintptr_t>(::pthread_get_stackaddr_np(self));
+    low                  = high - ::pthread_get_stacksize_np(self);
+#elif defined(__linux__)
+    pthread_attr_t attributes;
+    if (::pthread_getattr_np(::pthread_self(), &attributes) != 0)
+        return frame_place::unknown;
+    void       *base = nullptr;
+    std::size_t size = 0;
+    const int   read = ::pthread_attr_getstack(&attributes, &base, &size);
+    ::pthread_attr_destroy(&attributes);
+    if (read != 0)
+        return frame_place::unknown;
+    low  = reinterpret_cast<std::uintptr_t>(base);
+    high = low + size;
+#else
+    return frame_place::unknown;
+#endif
+    return at >= low && at < high ? frame_place::stack : frame_place::off_stack;
+}
+
+} // namespace
+
 [[noreturn]] void
-refuse_endpoint_destroyed_under_its_frames() noexcept {
-    static constexpr char line[] =
+refuse_endpoint_destroyed_under_its_frames(void const *frame) noexcept {
+    static constexpr char under_a_handler[] =
         "qb: a QUIC endpoint was destroyed from inside one of its own handlers or calls, and control returned to one of its "
         "frames, which reads it next: refused there. Destroy it after the handler has returned: hand it to "
         "qb::io::async::defer(), or keep a std::shared_ptr to it across the dispatch (std::exit() from a handler exits: "
         "its frames never return)";
+    static constexpr char across_a_suspension[] =
+        "qb: a QUIC endpoint was destroyed while a coroutine held one of its frames across a suspension -- a handler_frame "
+        "or a call kept in a coroutine's frame over a co_await --, and control returned to that frame, which reads it next: "
+        "refused there. A frame of the endpoint does not span a suspension: end it before the co_await, or keep the "
+        "endpoint alive until the coroutine has resumed past it or been destroyed";
+    static constexpr char either[] =
+        "qb: a QUIC endpoint was destroyed from inside one of its own handlers or calls, or while a coroutine held one of "
+        "its frames across a co_await, and control returned to that frame, which reads it next: refused there. Destroy it "
+        "after the handler has returned -- qb::io::async::defer(), or a std::shared_ptr kept across the dispatch -- and "
+        "end a frame before a co_await";
+    const auto  place = place_of(frame);
+    char const *line  = place == frame_place::stack ? under_a_handler : place == frame_place::off_stack ? across_a_suspension : either;
     std::fputs(line, stderr);
     std::fputs("\n", stderr);
     std::fflush(stderr);

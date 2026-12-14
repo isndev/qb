@@ -289,15 +289,20 @@ private:
 };
 
 /// The stop of an endpoint destroyed under one of its own frames, made by that frame when control returns to it (Huly
-/// QB-1284): one line on stderr that names the rule and what to write instead, the same line logged at the critical level
+/// QB-1284): one line on stderr that names the rule and what to write instead -- the frame's place says which, a
+/// destruction under a handler or a frame held across a suspension --, the same line logged at the critical level
 /// where logging is built, then `std::terminate()`, in every build. Defined with the loop's other named stops
 /// (async/listener.cpp).
-[[noreturn]] void refuse_endpoint_destroyed_under_its_frames() noexcept;
+[[noreturn]] void refuse_endpoint_destroyed_under_its_frames(void const *frame) noexcept;
 
 /**
  * @brief A frame's node in the chain of its endpoint's live frames (Huly QB-1284): a call (`endpoint::call_scope`), a
  *        frame around the program's code (`endpoint::handler_frame`), a drain's guard.
- * @details Linked at the frame's start, on the stack: nothing allocated, nothing sized. The endpoint's destructor marks
+ * @details Linked at the frame's start, on the stack: nothing allocated, nothing sized. A frame is an automatic object of
+ *          a function that does not suspend under it: kept in a coroutine's frame across a `co_await`, it is off the
+ *          stack, and an endpoint destroyed meanwhile -- from outside every handler and call too -- stops the process when
+ *          the frame ends, with the line that says so (a suspension's, not a handler's: the refusal reads the frame's
+ *          place). The endpoint's destructor marks
  *          every node of its chain; a frame at its end reads its OWN mark first -- set, the endpoint was destroyed under
  *          it, and the stop is made there, before anything of the endpoint is read --, else unlinks itself. A frame that
  *          never ends refuses nothing: `std::exit()` from a handler destroys a static endpoint, a heap one a static owns,
@@ -335,7 +340,7 @@ public:
     void
     leave() noexcept {
         if (_ended) [[unlikely]]
-            refuse_endpoint_destroyed_under_its_frames();
+            refuse_endpoint_destroyed_under_its_frames(this); // its place says whose: a handler's, or a suspension's
         if (_prev)
             _prev->_next = _next;
         else

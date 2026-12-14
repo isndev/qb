@@ -63,6 +63,7 @@
  * @ingroup Tests
  */
 
+#include <coroutine>
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -11462,4 +11463,76 @@ TEST(QuicAdapterServer, ThePeersOneActEndsAreToldInTheOrderOfTheirIds) {
         std::cout << "[  ORDER   ]" << server.told << '\n';
         EXPECT_NE(server.told.find(" -5 -6 -7"), std::string::npos) << "the peers' closes were not told 5, 6, 7:" << server.told;
     }
+}
+
+namespace quic_adapter_frame_suspension_test {
+
+/// A coroutine that starts at once and stays suspended at its end: the test destroys it.
+struct Task {
+    struct promise_type {
+        Task
+        get_return_object() {
+            return {std::coroutine_handle<promise_type>::from_promise(*this)};
+        }
+        std::suspend_never
+        initial_suspend() noexcept {
+            return {};
+        }
+        std::suspend_always
+        final_suspend() noexcept {
+            return {};
+        }
+        void
+        return_void() {}
+        void
+        unhandled_exception() {}
+    };
+    std::coroutine_handle<promise_type> handle;
+};
+
+/// A server whose coroutine takes the documented frame around the program's code and suspends under it -- an awaited
+/// route.
+class Routing : public qb::io::async::quic::endpoint {
+public:
+    using endpoint::endpoint;
+
+    // Out of line: a coroutine whose start and destruction a caller sees can be given a frame on that caller's stack
+    // (the allocation elided), where it reads as a handler's frame -- here, the allocation the program's would make.
+    QB_NOINLINE Task
+    route() {
+        const handler_frame frame{*this};
+        co_await std::suspend_always{};
+    }
+};
+
+} // namespace quic_adapter_frame_suspension_test
+
+/**
+ * @test An endpoint destroyed while a coroutine holds one of its frames across a suspension is refused with the line
+ *       that names the suspension
+ * @brief Huly QB-1284: a frame held in a coroutine's frame across a `co_await`, the endpoint destroyed meanwhile from
+ *        outside every handler and call -- a legitimate destruction --, stops the process as the frame ends; the line
+ *        blamed a handler. The refusal reads the frame's place, off the thread's stack: its line names the suspension.
+ *        The coroutine destroyed first, then the endpoint: clean.
+ */
+TEST(QuicAdapterLifetimeDeathTest, AFrameHeldAcrossASuspensionIsRefusedWithTheLineThatNamesIt) {
+    GTEST_FLAG_SET(death_test_style, "threadsafe");
+    namespace t = quic_adapter_frame_suspension_test;
+    {
+        FakeQuicBackend *raw    = nullptr;
+        auto             server = std::make_unique<t::Routing>(make_fake(raw));
+        ASSERT_TRUE(server->listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+        const auto routed = server->route().handle;
+        routed.destroy(); // the coroutine first: its frame ends while the endpoint lives
+        server.reset();
+    }
+    EXPECT_DEATH(([] {
+                     FakeQuicBackend *raw    = nullptr;
+                     auto             server = std::make_unique<t::Routing>(make_fake(raw));
+                     quic_adapter_lifetime_test::require(server->listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""), "the server listens");
+                     const auto routed = server->route().handle;
+                     server.reset(); // from the top level, outside every handler and call
+                     routed.destroy();
+                 }()),
+                 "a QUIC endpoint was destroyed while a coroutine held one of its frames across a suspension");
 }

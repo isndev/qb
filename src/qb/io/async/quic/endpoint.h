@@ -155,7 +155,9 @@ public:
      *          lets the held exception go on; a call made under a dispatch, or another call, never does. A layer with
      *          work of its own after its calls opens a scope around them and finishes it after that work (qbm-http's
      *          HTTP/3 connection does). An outermost scope not finished -- an exception already unwinding through it --
-     *          logs what it held. One call's scope: an automatic object of the function that makes the call. It is a
+     *          logs what it held. One call's scope: an automatic object of the function that makes the call, which does not
+     *          suspend under it -- kept across a `co_await`, the endpoint destroyed meanwhile stops the process as the
+     *          scope ends (`handler_frame`). It is a
      *          frame of the endpoint (`handler_frame` says what that means): at its end it first reads its own mark in the
      *          endpoint's chain of live frames, and stops the process there if the endpoint was destroyed under it, before
      *          anything of the endpoint is touched (Huly QB-1284).
@@ -1884,7 +1886,11 @@ public:
      *          state does one of two things: it takes a `handler_frame` around that call --
      *          `{ const handler_frame frame{*this}; route(request); }` --, and a destruction from that code is refused as
      *          the frame ends; or it documents that its instances are never destroyed from that code, and such a
-     *          destruction is undefined behaviour, as it was in 3.3.0. A backend's own methods are outside the rule: no
+     *          destruction is undefined behaviour, as it was in 3.3.0. The frame spans no suspension: a coroutine that
+     *          takes it around an awaited call keeps it in the coroutine's frame across the `co_await`, and the endpoint
+     *          destroyed meanwhile -- from outside every handler too, a legitimate destruction -- stops the process as the
+     *          frame ends, with its own line; end the frame before the `co_await`, or keep the endpoint alive until the
+     *          coroutine has resumed past it or been destroyed. A backend's own methods are outside the rule: no
      *          code of the program runs under them with qb's backend.
      *
      *          A handler that ends the endpoint's life hands it over instead:

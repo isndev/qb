@@ -1437,15 +1437,19 @@ policy.
   heap one a static owns or a thread_local one under frames that never resume, and the process exits with its status,
   its `atexit` handlers run, as in 3.3.0. A class derived from the endpoint that runs the program's code and then
   reads its own state takes an `endpoint::handler_frame` around that call, or documents that a destruction from that
-  code is undefined behaviour, as it was in 3.3.0. Destroy the endpoint after the handler returns: hand it to
-  `qb::io::async::defer()`, or hold it by a `std::shared_ptr` one holder keeps across the dispatch, as qbm-http's
-  HTTP/3 client does. A TCP server compiles to the same instructions as before. Witnessed in
+  code is undefined behaviour, as it was in 3.3.0. A frame spans no suspension: one kept in a coroutine's frame across
+  a `co_await` -- a `handler_frame` around an awaited call -- stops the process as it ends if the endpoint was
+  destroyed meanwhile, from anywhere, a destruction from the top level included; the line then names the suspension,
+  not a handler (the refusal reads the frame's place: off the thread's stack, ASan's fake stack counted as the stack;
+  a coroutine frame the compiler placed on its caller's stack reads as a handler's). Destroy the endpoint after
+  the handler returns: hand it to `qb::io::async::defer()`, or hold it by a `std::shared_ptr` one holder keeps across
+  the dispatch, as qbm-http's HTTP/3 client does. A TCP server compiles to the same instructions as before. Witnessed in
   `qb-io-test-unit-quic-adapter` -- a destruction under each kind of frame, red before (a use-after-free under ASan, a
-  crash or a silent pass in Release), a derived class with its frame, the registry's two helpers called from a
-  server's own code (`AServerDestroyedUnderAHelperItsOwnCodeCallsIsRefused`), and the two idioms, clean -- and in
-  `qb-io-test-system-quic-endpoint-static-exit` (`QuicEndpointExitFromItsHandlerDeathTest`: a static, a heap endpoint
-  a static owns, a thread_local one and a forked child, over the double and native, exit 0 with the status asked, as
-  in 3.3.0).
+  crash or a silent pass in Release), a derived class with its frame, the registry's two helpers called from a server's
+  own code (`AServerDestroyedUnderAHelperItsOwnCodeCallsIsRefused`), and the two idioms, clean -- and in
+  `qb-io-test-system-quic-endpoint-static-exit` (`QuicEndpointExitFromItsHandlerDeathTest`: a static, a heap endpoint a
+  static owns, a thread_local one and a forked child, over the double and native, exit 0 with the status asked, as in
+  3.3.0).
 
 - **A connect whose descriptor the event loop could not watch -- epoll's watch limit or ENOMEM, kqueue's registration
   error, select or poll out of memory -- is a failed attempt, never a connection, and a TLS handshake it meets ends at
