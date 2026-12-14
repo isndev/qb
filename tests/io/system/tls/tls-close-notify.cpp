@@ -80,6 +80,7 @@
 #include <qb/io/async/coroutine.h>
 #include <qb/io/async/lingering_close.h>
 #include <qb/io/async/tcp/connector.h>
+#include <qb/io/crypto.h>
 #include <qb/io/protocol/text.h>
 #include <qb/io/tcp/listener.h>
 #include <qb/io/tcp/socket.h>
@@ -4253,6 +4254,76 @@ TEST_F(TlsCloseNotify, TheQueueATlsFailureReadPutsADatumThatIsNoStringBackWithou
               << planted->flags << '\n';
     EXPECT_EQ(planted->flags & ERR_TXT_STRING, 0) << "a datum that is no string came back as a string";
     EXPECT_EQ(planted->data, "") << "a datum that is no string came back";
+}
+
+// qb::crypto's hot primitives (crypto_modern.cpp: a decrypt here) name the newest entry of the queue, their own when
+// they queued one, and take nothing off it: a TLS call that failed on the thread leaves its entries in OpenSSL's queue
+// for the application to read, and a CBC decrypt whose padding is bad, made after it on that thread, threw "SSL
+// routines::wrong version number" -- the queue's first entry, the TLS failure's -- and took that entry off the queue
+// (Huly QB-1284). The decrypt throws what it throws from an empty queue, and the TLS failure's entries are where the
+// call left them, its first and its newest whole, before the decrypt's own.
+namespace tls_close_notify_test {
+/// A client handshake against a raw peer that answers in plain text: the last step's answer, -1 once it failed.
+int
+a_handshake_answered_in_plain_text(qb::io::tcp::listener &listener, std::uint16_t port, qb::io::tcp::ssl::socket &client) {
+    const int ret = client.n_connect(qb::io::endpoint{"127.0.0.1", port}, "localhost");
+    EXPECT_TRUE(ret == 0 || qb::io::socket_no_error(qb::io::socket::get_last_errno()));
+    qb::io::tcp::socket peer;
+    EXPECT_EQ(listener.accept(peer), qb::io::SocketStatus::Done);
+    EXPECT_EQ(client.set_nonblocking(true), 0);
+    constexpr char plain[] = "HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n";
+    EXPECT_GT(peer.write(plain, sizeof(plain) - 1), 0);
+    int        step     = 0;
+    const auto deadline = steady::now() + 5s;
+    while ((step = client.handshake_status()) == 0 && steady::now() < deadline)
+        std::this_thread::sleep_for(1ms);
+    return step;
+}
+} // namespace tls_close_notify_test
+
+TEST_F(TlsCloseNotify, ACryptoFailureAfterAFailedTlsCallOnTheThreadNamesItsOwnReason) {
+    const std::vector<unsigned char> key(32, 0x11), iv(16, 0x22), garbage(32, 0x55); // a CBC final whose padding is bad
+    const auto                       said = [&] {
+        try {
+            static_cast<void>(qb::crypto::decrypt(garbage, key, iv, qb::crypto::SymmetricAlgorithm::AES_256_CBC));
+        } catch (std::runtime_error const &e) {
+            return std::string(e.what());
+        }
+        return std::string();
+    };
+    ERR_clear_error();
+    const std::string own = said();
+    ASSERT_FALSE(own.empty()) << "the decrypt did not fail: the case proves nothing";
+    ERR_clear_error();
+    qb::io::tcp::ssl::socket client;
+    ASSERT_EQ(a_handshake_answered_in_plain_text(listener, port, client), -1);
+    ASSERT_TRUE(client.tls_failure()) << "no failure recorded: the case proves nothing";
+    const planted_entry first  = first_queued();
+    const planted_entry newest = last_raised();
+    ASSERT_NE(first.code, 0ul) << "the failed call left nothing in the queue: the case proves nothing";
+    const std::string after = said();
+    std::cout << "[  CRYPTO  ] the TLS call was told \"" << client.tls_failure_message() << "\"; the decrypt then said \"" << after
+              << "\"; from an empty queue \"" << own << "\"\n";
+    EXPECT_EQ(after, own) << "the decrypt named an entry of the failed TLS call";
+    std::vector<planted_entry> back;
+    for (;;) {
+        const char *file = nullptr, *func = nullptr, *data = nullptr;
+        int         line = 0, flags = 0;
+        const auto  code = ERR_get_error_all(&file, &line, &func, &data, &flags);
+        if (code == 0)
+            break;
+        back.push_back({code, file ? file : "", func ? func : "", data ? data : "", line, flags});
+    }
+    std::cout << "[  CRYPTO  ] " << back.size() << " entries in the queue after the decrypt\n";
+    ASSERT_FALSE(back.empty()) << "the failed TLS call's entries are gone from the queue";
+    {
+        SCOPED_TRACE("the queue's first entry, after the decrypt");
+        expect_the_same_entry(back.front(), first);
+    }
+    const auto kept = std::find_if(back.begin(), back.end(), [&newest](planted_entry const &e) {
+        return e.code == newest.code && e.file == newest.file && e.line == newest.line && e.func == newest.func;
+    });
+    EXPECT_NE(kept, back.end()) << "the failed TLS call's newest entry is gone from the queue";
 }
 
 // handshake_complete() speaks of the connection the socket holds: true once its handshake completed, false after a
