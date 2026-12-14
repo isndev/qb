@@ -22,8 +22,8 @@
  *     `do_handshake()` counts its own invocations).
  *
  * Everything here is a pure compile-time assertion or a mock-driven call sequence — NO `async::init`,
- * NO socket, NO bind — so this is a strict `unit` test. Extracted from system/test-io-plan.cpp (spec
- * §2): the live-network contracts (UDP write, DoS-reject, input_drained dispatch, scoped_callback
+ * NO socket, NO bind — so this is a strict `unit` test. Extracted from system/test-io-plan.cpp
+ * as follows: the live-network contracts (UDP write, DoS-reject, input_drained dispatch, scoped_callback
  * timer) stay in the system async suite; only the static contracts + the handshake mock move here.
  * The `event::eof == event::input_drained` static_assert that test-io-plan.cpp stated twice (file
  * scope + inside the dispatch test) is asserted once here.

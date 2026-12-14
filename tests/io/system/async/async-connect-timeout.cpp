@@ -16,7 +16,7 @@
  *     the synchronous TLS upgrade relies on; it must survive `set_nonblocking()` on Windows);
  *   - a UDP receive with a timeout on an idle socket returns no data (it times out, it does not block).
  *
- * Restructured from the dissolved system/test-connection-timeout.cpp. Per the restructure spec: the
+ * Restructured from the dissolved system/test-connection-timeout.cpp. In the move: the
  * three near-identical TEST-NET-1 cases with their "either an exception OR a false endpoint passes"
  * escape hatches, their `std::cout` debug prints, and their `catch(...) {}` swallow are DELETED and
  * replaced with deterministic assertions — the connector timeout is driven to a definite closed-socket

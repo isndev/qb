@@ -15,8 +15,8 @@
  * non-blocking TCP handshake on the qb-io event loop and resumes the coroutine with a
  * `std::optional<socket>` that is engaged iff the kernel actually connected. Every test binds an
  * *ephemeral* (`:0`) v4 loopback listener and reads the OS-assigned port back — there is not a
- * single fixed port, so the whole file is collision-free under `ctest -j` (see the dossier's
- * FIXED-PORT FRAGILITY finding against the legacy `test-io.cpp` CORO_TCP suite). It merges the
+ * single fixed port, so the whole file is collision-free under `ctest -j` (unlike the legacy
+ * `test-io.cpp` CORO_TCP suite, whose FIXED ports were fragile there). It merges the
  * unique real-socket scenarios that were spread across three former monoliths
  * (test-coroutine-tcp-connector.cpp, test-coroutine-tcp-client-integration.cpp,
  * test-coroutine-tcp-client-io.cpp); the connector's *internal* state machine — fake socket,

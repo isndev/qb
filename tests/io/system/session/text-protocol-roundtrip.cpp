@@ -18,7 +18,7 @@
  *
  * Restructured from the dissolved system/test-async-io.cpp (TextProtocolCommunication,
  * DisconnectZeroTriggersDisposal, CloseAfterDeliverSendsDataThenDisconnects, BroadcastToMultipleSessions,
- * MultipleRapidDisconnects). Per the restructure spec: every fixed port becomes ephemeral
+ * MultipleRapidDisconnects). In the move: every fixed port becomes ephemeral
  * `listen_v4(0)` + `local_endpoint().port()`; the destructor-side `EXPECT_EQ(msg_count_*, …)` move into
  * the test body; the hand-rolled poll loops on the SERVER loop are replaced by `qb::io::test::pump_until`;
  * `MultipleRapidDisconnects` asserts the full count. File-global counters are replaced by per-test state

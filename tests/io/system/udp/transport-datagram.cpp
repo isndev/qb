@@ -23,7 +23,7 @@
  * a fixed-port + busy-poll clone of the same publish→read round-trip) as
  * `SmallReadLimitAcceptsSmallDatagram`, now on an ephemeral port via the shared deadline helper.
  *
- * De-flake (per the restructure spec §2): the original fixed-budget busy-wait helpers
+ * De-flake: the original fixed-budget busy-wait helpers
  * (`wait_for_datagram` / `wait_for_zero_length_datagram` — 100 × 2ms polls that surfaced a delayed
  * loopback delivery as a confusing `ASSERT_EQ(count)` mismatch) are replaced by `read_datagram()` /
  * `read_zero_length_datagram()`: a deadline-bounded poll that returns the read result and, on

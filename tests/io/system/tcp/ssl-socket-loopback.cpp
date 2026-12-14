@@ -19,7 +19,7 @@
  * SSL_CTX / SSL-object configuration logic that needs no socket lives in the sibling unit test
  * unit/ssl/ssl-context-config.cpp.
  *
- * Hardening over the original (per the restructure spec §2/§7):
+ * Hardening over the original:
  *   - cert presence is a HARD prerequisite (`ASSERT_TRUE(require_ssl_files())`), not a `GTEST_SKIP`
  *     — the harness ships the cert, so its absence is an environment bug, not a reason to vanish the
  *     positive matrix. The cert locator is the shared `tests/shared/ssl_fixtures.h`.

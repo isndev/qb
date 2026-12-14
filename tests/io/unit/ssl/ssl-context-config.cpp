@@ -20,7 +20,7 @@
  * sentinel: `false` / `nullptr` / `-1` / `0` / empty). The real loopback handshake lives in the
  * sibling system test system/tcp/ssl-socket-loopback.cpp.
  *
- * Cert policy (per the restructure spec §7): the harness *ships* `cert.pem` / `key.pem`, so the
+ * Cert policy: the harness *ships* `cert.pem` / `key.pem`, so the
  * positive-path cases that need a real cert treat its absence as a HARD FAILURE
  * (`ASSERT_TRUE(qb::io::test::require_ssl_files())`) — not a `GTEST_SKIP`. The original four
  * cert-gated `GTEST_SKIP()` masks let the entire positive configuration surface silently vanish in a

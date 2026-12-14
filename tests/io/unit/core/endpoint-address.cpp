@@ -17,7 +17,7 @@
  * setters and getters, and orders/compares by the meaningful sockaddr bytes. This is a pure
  * parse/format value test — NO socket, NO bind, NO event loop — so it is a strict `unit` test.
  *
- * Renamed from system/test-inet-endpoint.cpp (spec §2) and extended with the spec additions:
+ * Renamed from system/test-inet-endpoint.cpp and extended with these cases:
  *   - invalid-IP / empty-string input (the parse leaves the endpoint invalid, no throw);
  *   - `operator==` / `operator!=` (the std-namespace comparators that key ordered containers);
  *   - the default (AF_UNSPEC) endpoint's `to_string()` is empty;
@@ -51,13 +51,13 @@ TEST(EndpointAddress, DefaultIsInvalidAndStringifiesEmpty) {
     endpoint e;
     EXPECT_FALSE(static_cast<bool>(e)) << "operator bool() is is_valid() (af != AF_UNSPEC)";
     EXPECT_EQ(e.af(), AF_UNSPEC);
-    // Spec addition: an unset endpoint has no address to format.
+    // An unset endpoint has no address to format.
     EXPECT_EQ(e.to_string(), "") << "a default (AF_UNSPEC) endpoint must stringify to empty";
 }
 
 /**
  * @test An empty or malformed IP string leaves the endpoint invalid (no throw, no partial state).
- * @brief Spec addition. `endpoint(addr, port)` parses via inet_pton; on failure the family stays
+ * @brief `endpoint(addr, port)` parses via inet_pton; on failure the family stays
  *        AF_UNSPEC, so `operator bool()` is false and there is no exception.
  */
 TEST(EndpointAddress, InvalidOrEmptyAddressLeavesEndpointInvalid) {
@@ -101,7 +101,7 @@ TEST(EndpointAddress, IPv6ToStringKeepsLastChar) {
 
 /**
  * @test An IPv4-mapped IPv6 address (`::ffff:a.b.c.d`) is an AF_INET6 endpoint that formats back.
- * @brief Spec addition. inet_pton recognizes the v4-mapped form as IPv6, so the family is AF_INET6
+ * @brief inet_pton recognizes the v4-mapped form as IPv6, so the family is AF_INET6
  *        and `to_string()` round-trips the canonical mapped representation.
  */
 TEST(EndpointAddress, IPv4MappedIPv6IsInet6AndFormats) {
@@ -217,7 +217,7 @@ TEST(EndpointAddress, CopyConstructPreservesAllFields) {
 
 /**
  * @test Move-construction preserves the address (the value type copies its trivial storage).
- * @brief Spec addition. `endpoint` is a flat sockaddr union, so move and copy are equivalent; this
+ * @brief `endpoint` is a flat sockaddr union, so move and copy are equivalent; this
  *        pins that the moved-into endpoint is fully usable.
  */
 TEST(EndpointAddress, MoveConstructPreservesAddress) {

@@ -16,7 +16,7 @@
  * *invariants and self-consistency* of the API (not host-specific numbers) so it stays portable
  * across every CI runner. `spin_loop_pause()` is the hot-spin yield hint. No engine, no I/O.
  *
- * Split out of system/test-cpu.cpp (spec §2): the CPU/topology cases live here, the RAII helpers
+ * Split out of system/test-cpu.cpp: the CPU/topology cases live here, the RAII helpers
  * (`qb::resource` / `qb::scope_guard`) move to unit/core/raii-helpers.cpp. Strengthened:
  * `SpinLoopPause` now makes a real observable assertion (it forces the function to actually run a
  * bounded number of times and survive) rather than being a bare no-assert smoke loop.

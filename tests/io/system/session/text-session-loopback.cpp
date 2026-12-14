@@ -17,7 +17,7 @@
  * share that file now live in `unit/protocol/quic-protocol-statemachine.cpp`; this file owns only the
  * tests that actually move bytes across a transport.
  *
- * Structure and the de-flake / de-dup work applied (per dossier qbio-c08 §"Improve / add"):
+ * Structure and the de-flake / de-dup work applied:
  *   - The four near-identical `COMMAND_OVER_{TCP,UTCP,SECURE_TCP,SECURE_UTCP}` bodies are collapsed into a
  *     single `TYPED_TEST` over four transport policies. Each policy binds an EPHEMERAL port (TCP/TLS) or a
  *     per-PID Unix path — NO fixed ports anywhere — and knows how to listen/connect; the test body is

@@ -18,7 +18,7 @@
  * (`JSON_MALFORMED_OVER_QUIC`) now lives in `unit/protocol/json-session-parse.cpp`; this file owns only
  * the cases that move bytes across a transport.
  *
- * De-flake / de-dup work applied (per dossier qbio-c15 §"Improve / add"):
+ * De-flake / de-dup work applied:
  *   - NO fixed ports — every server binds an EPHEMERAL port (`:0` / `listen_v*(0)`) and the client reads
  *     it back via `local_endpoint().port()`. This kills the 22991-22993 `EADDRINUSE` collisions and
  *     unblocks parallel `ctest -j`.
