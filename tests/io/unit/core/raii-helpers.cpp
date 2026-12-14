@@ -16,7 +16,7 @@
  * on scope exit unless dismissed, and transfers that obligation on move. Pure value semantics — no
  * engine, no I/O — a strict `unit` test.
  *
- * Split out of system/test-cpu.cpp (spec §2). Strengthened per the spec:
+ * Split out of system/test-cpu.cpp. Strengthened:
  *   - `scope_guard` move semantics are pinned at COMPILE time: it is move-constructible but
  *     move-ASSIGNMENT (and copy) are deleted (static_assert), so the "move transfers the obligation"
  *     runtime test cannot be silently reinterpreted by a future move-assign overload;
@@ -79,7 +79,7 @@ TEST(Resource, WrapsVoidHandleAndInvokesDeleter) {
 
 /**
  * @test The deleter is NOT invoked when the wrapped handle is null.
- * @brief Spec strengthening: a `unique_ptr` with a null pointer must not call its deleter on
+ * @brief A `unique_ptr` with a null pointer must not call its deleter on
  *        destruction. Pins that `qb::resource(nullptr, ...)` is a safe no-op (no spurious free).
  */
 TEST(Resource, NullHandleDoesNotInvokeDeleter) {
@@ -96,7 +96,7 @@ TEST(Resource, NullHandleDoesNotInvokeDeleter) {
 
 /**
  * @test Moving a `resource` transfers ownership exactly once — the deleter fires a single time.
- * @brief Spec strengthening: the moved-from wrapper is emptied, so destroying both the source and
+ * @brief The moved-from wrapper is emptied, so destroying both the source and
  *        the destination must NOT double-delete the handle.
  */
 TEST(Resource, MoveTransfersOwnershipWithoutDoubleDelete) {

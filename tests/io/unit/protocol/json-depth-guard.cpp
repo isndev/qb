@@ -18,7 +18,7 @@
  * `msgpack_depth_within` (a SAX-driven scan for MessagePack, built on `msgpack_depth_sax`). These
  * are pure functions over a byte buffer — NO socket, NO event loop — a strict `unit` test.
  *
- * Migrated from system/test-io.cpp::JsonProtocol.* (spec §2/D4). The boundary contracts are pinned
+ * Migrated from system/test-io.cpp (JsonProtocol.*). The boundary contracts are pinned
  * exactly: nesting inside string literals (and across escaped quotes) does NOT count toward depth;
  * a buffer exactly at `kJsonMaxNestingDepth` is accepted while one level over is rejected; and the
  * `msgpack_depth_sax` scalar callbacks all accept while a depth-1 sax rejects the second container.

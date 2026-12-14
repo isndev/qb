@@ -20,10 +20,10 @@
  *
  * (The original system/test-buffered-io.cpp header framed this as a "QUIC stream" stand-in. That is
  * misleading: nothing here is QUIC-specific — `buffered_io` is the framing base for *every* logical
- * transport. The probe is just a session whose `in()`/`out()` are plain pipes; the spec calls for
+ * transport. The probe is just a session whose `in()`/`out()` are plain pipes; accuracy calls for
  * dropping that false connotation, which this file does.)
  *
- * Split from system/test-buffered-io.cpp (spec §2): the session lifecycle/dispatch/overflow cases
+ * Split from system/test-buffered-io.cpp: the session lifecycle/dispatch/overflow cases
  * live here; the framing-primitive cases (byte/bytes-terminated, size_as_header) move to
  * protocol-base-framing.cpp. Strengthened: the byte counters (`bytes_read`/`bytes_written`/
  * `messages_processed`) are asserted explicitly after a frame drain, not just at zero.
@@ -541,7 +541,7 @@ TEST(BufferedIoSession, InvalidProtocolStopsBeforeParsingWithoutFlushingInput) {
  * @test A multi-frame buffer is parsed frame-by-frame, input is flushed, and the byte/message
  *       counters reflect the drain; a follow-up empty parse fires `eof`.
  * @brief Folded from BufferedIO.ProcessesFramesFlushesInputAndReportsPendingReadThenEof. The
- *        counter assertions (`bytes_read`/`messages_processed`) are the spec's "written-byte
+ *        counter assertions (`bytes_read`/`messages_processed`) are a "written-byte
  *        counters after drain" strengthening: they pin that accounting is driven by the drain, not
  *        left at zero.
  */

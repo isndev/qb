@@ -17,7 +17,7 @@
  * secure client sends, and both sides count exactly `kIterations` framed messages. This is the
  * session-layer proof that the TLS transport carries application data transparently.
  *
- * Hardening over the original (per the restructure spec §2/§7):
+ * Hardening over the original:
  *   - cert presence is a HARD prerequisite (`ASSERT_TRUE(require_ssl_files())`), not a `GTEST_SKIP`
  *     mask — the harness ships the cert; the locator is the shared `tests/shared/ssl_fixtures.h`.
  *   - NO fixed port: the listener binds `:0` and the client connects to the kernel-assigned port.

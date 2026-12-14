@@ -25,7 +25,7 @@
  *   - `IProtocol::kNoMessage == 0`;
  *   - `transport::saccept::flush()` is idempotent on an empty acceptor (TLS-preserving).
  *
- * Restructured from the dissolved system/test-io-plan.cpp. Per the restructure spec: all hard-coded
+ * Restructured from the dissolved system/test-io-plan.cpp. In the move: all hard-coded
  * ports (64324-64330) become ephemeral `listen_v4(0)` + `local_endpoint().port()`; the DoS test now
  * proves the FD is closed via `fcntl`; the doubled `event::eof` static_assert is de-duplicated to a
  * single file-scope assertion; the hand-rolled poll loops are replaced by the shared

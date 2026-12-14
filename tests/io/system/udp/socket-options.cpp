@@ -18,7 +18,7 @@
  * `try_read`/`read_timeout` blocking-mode-preservation + real loopback round-trip with peer
  * reporting. No event loop is required — these are direct socket syscalls over 127.0.0.1 / ::1.
  *
- * Hardening over the original (per the restructure spec §2/§7):
+ * Hardening over the original:
  *   - IPv6 multicast is gated behind a real capability probe (`ipv6_multicast_available()`): where the
  *     platform supports it the join/leave success path is asserted *exactly* (`EXPECT_EQ(..., 0)`)
  *     instead of the old lenient `EXPECT_LE(..., 0)` that passed on benign failure too;

@@ -32,7 +32,7 @@
  * (WriterThenReaderPrefixMatches) that asserts the bytes read are an exact prefix of the bytes
  * written, not merely `total_read > 0`. The per-file main() is dropped in favour of the shared
  * gtest main. `CharPipeTypedPutAndStreamOutput` is intentionally NOT here — it migrates to the
- * pipe/json unit per the spec.
+ * pipe/json unit.
  *
  * @author qb - C++ Actor Framework
  * @copyright Copyright (c) 2011-2026 qb - isndev (cpp.actor)

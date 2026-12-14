@@ -16,7 +16,7 @@
  * socket and complete a real TLS handshake with the shipped local certificate. The mock-driven
  * delegation/dispatch tests are gone — they are pure unit and live in `unit/quic/quic-adapter.cpp`.
  *
- * Two policies from the restructure spec are applied throughout:
+ * Two policies are applied throughout:
  *   - CERT ABSENCE IS A HARD FAILURE in a QUIC build, not a silent skip. The harness ships
  *     `resources/ssl/cert.pem` + `key.pem`; if they are missing the build/packaging is broken and these
  *     tests must say so (`ASSERT_TRUE(require_ssl_files())`), never report green while testing nothing.
@@ -33,7 +33,7 @@
  *   - the two-backend in-process handshake that hand-delivers packets and drives a child connection;
  *   - real loopback handshakes: client→server stream + datagram, ALPN mismatch never connects, one server
  *     demuxing two clients by connection id;
- *   - ADDED per dossier qbio-c16 §"Missing cases": a SERVER-INITIATED stream over the live loopback
+ *   - ADDED: a SERVER-INITIATED stream over the live loopback
  *     (server opens a stream session and pushes to the client), and a GRACEFUL-CLOSE handshake that
  *     asserts the client observes the server's application close end-to-end (typed disconnect_reason).
  *
@@ -1939,7 +1939,7 @@ enum class QuicServerStreamConnection { explicit_id, sole_peer };
 class QuicServerInitiatedStreamTest : public ::testing::TestWithParam<QuicServerStreamConnection> {};
 
 /**
- * @test A server-initiated stream is delivered to the client over the live loopback (ADDED — dossier §"Missing")
+ * @test A server-initiated stream is delivered to the client over the live loopback (ADDED)
  * @brief After the handshake, the SERVER opens a bidirectional stream session on the connection and pushes
  *        "from-server\n"; the client (a connector carrying HandshakeStreamSession) registers the inbound
  *        stream and receives the bytes. The prior native tests only pushed client→server — this proves the
@@ -1999,7 +1999,7 @@ INSTANTIATE_TEST_SUITE_P(QuicHandshakeLoopback, QuicServerInitiatedStreamTest,
                          });
 
 /**
- * @test A graceful server close is observed end-to-end with a typed disconnect reason (ADDED — dossier §"Missing")
+ * @test A graceful server close is observed end-to-end with a typed disconnect reason (ADDED)
  * @brief After the handshake the server closes the connection with an application error code; the client
  *        observes a connection_closed callback carrying disconnect_reason::application_close (the prior
  *        close tests only checked the listener stayed open, never the client-side reason).

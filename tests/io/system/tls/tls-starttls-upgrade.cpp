@@ -18,12 +18,12 @@
  * completed TLS handshake. Both the callback form and the `co_await` form are exercised, and the
  * RFC 5929 `tls-server-end-point` channel-binding hash is asserted non-empty once secure.
  *
- * Added (per the restructure spec §7): a STARTTLS FAILURE path — when the mock server *declines* the
+ * Added: a STARTTLS FAILURE path — when the mock server *declines* the
  * upgrade ('N'), the negotiator must report `fail` and the connector must deliver a non-secure,
  * non-open socket (no spurious TLS). This proves the connector does not silently "succeed" on a
  * refused upgrade.
  *
- * De-flake (per the restructure spec §2): the original used fixed port 64390, an 80ms blind sleep
+ * De-flake: the original used fixed port 64390, an 80ms blind sleep
  * before connecting, and `for (i<600) { async::run(EVRUN_ONCE); sleep_for(5ms); }` budgets. Here the
  * mock server binds `:0` (ephemeral), and every wait is the bounded, loud `qb::io::test::pump_until`.
  *

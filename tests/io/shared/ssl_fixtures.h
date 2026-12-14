@@ -57,7 +57,7 @@
  * So: candidate 1 is the contract, candidate 3 is the source-tree safety net that makes
  * `require_ssl_files()` true even in a checkout that was never built.
  *
- * Per the test-suite spec §7 the harness *ships* the certificate, so a positive TLS test
+ * The harness *ships* the certificate, so a positive TLS test
  * should treat its absence as a hard failure (`ASSERT_TRUE(require_ssl_files())`), not a
  * skip — this header therefore only exposes the predicate + paths and never calls
  * `GTEST_SKIP()` itself, leaving the skip-vs-assert policy to the caller. `require_ssl_files()`

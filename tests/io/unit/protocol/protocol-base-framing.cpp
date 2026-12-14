@@ -18,7 +18,7 @@
  * driven here against a trivial in-memory probe whose `in()` is a plain pipe — NO socket, NO event
  * loop — so it is a strict `unit` test of the parsing arithmetic.
  *
- * Split from system/test-buffered-io.cpp::ProtocolBase.* (spec §2). Strengthened per the spec:
+ * Split from system/test-buffered-io.cpp (ProtocolBase.*). Strengthened:
  *   - the size-as-header coverage spans the 1/2/4-byte widths AND adds an 8-byte (`uint64_t`)
  *     header (which takes base.h's raw, non-byteswapped path);
  *   - at-boundary / one-over framing is pinned: a header arriving exactly across a chunk split, a
@@ -213,13 +213,13 @@ TEST(ProtocolBaseFraming, SizeHeaderHandlesOneAndFourByteWidthsAcrossPartialFram
 }
 
 // =============================================================================
-// size_as_header — 2-byte + 8-byte widths, at-boundary / one-over (spec strengthening)
+// size_as_header — 2-byte + 8-byte widths, at-boundary / one-over
 // =============================================================================
 
 /**
  * @test A 2-byte (network-order) header frames at the exact boundary, and one byte short yields no
  *       frame.
- * @brief Spec strengthening: the 2-byte ntohs path was only exercised via the zero-rejection case;
+ * @brief The 2-byte ntohs path was only exercised via the zero-rejection case;
  *        here it frames a real payload and the at-boundary / one-short edges are pinned.
  */
 TEST(ProtocolBaseFraming, SizeHeaderTwoByteWidthAtBoundaryAndOneShort) {
@@ -242,7 +242,7 @@ TEST(ProtocolBaseFraming, SizeHeaderTwoByteWidthAtBoundaryAndOneShort) {
 /**
  * @test An 8-byte (`uint64_t`) header frames correctly. base.h takes the raw (non-byteswapped) path
  *       for widths other than 2/4, so `Header()` returns the host-order value verbatim.
- * @brief Spec strengthening: adds the 8-byte width that the original suite never covered, pinning
+ * @brief Adds the 8-byte width that the original suite never covered, pinning
  *        base.h's `else` branch (no ntoh/hton). The header and payload are appended together to
  *        prove the frame is produced once the full message is present.
  */

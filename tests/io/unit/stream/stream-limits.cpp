@@ -17,7 +17,7 @@
  * `publish()`'s cap check are exercised, all in memory — so it is a strict `unit` test (no bind, no
  * connect, no event loop).
  *
- * Migrated from system/test-io.cpp::StreamLimits.* (spec §2). Coverage: the default limits match the
+ * Migrated from system/test-io.cpp (StreamLimits.*). Coverage: the default limits match the
  * `QB_MAX_*_BUFFER_SIZE` macros and are a sane non-degenerate range; `set_max_*` round-trips; and
  * `publish()` accepts up to (and exactly at) the cap but rejects (returns nullptr, leaves the queue
  * unchanged) the byte that would cross it.

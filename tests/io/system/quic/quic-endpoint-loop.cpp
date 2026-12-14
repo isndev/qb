@@ -31,7 +31,7 @@
  *   - the destructor's `close()` + `unregister_watchers()` running on a still-connected live endpoint.
  *
  * Every case here needs the native backend (`QB_HAS_QUIC`), a real UDP loopback socket and the shipped
- * TLS cert (cert absence is a HARD failure per the suite spec, never a silent skip). The handshakes are
+ * TLS cert (cert absence is a HARD failure, never a silent skip). The handshakes are
  * de-flaked with the shared deadline-bounded `pump_until`. Ephemeral ports only.
  *
  * @author qb - C++ Actor Framework

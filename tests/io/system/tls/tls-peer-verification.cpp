@@ -26,7 +26,7 @@
  * (`tls_pump.h`); the same leaf served without its intermediate is the control that the verification was
  * not relaxed.
  *
- * De-flake (per the restructure spec §2): the original used a fixed port (64388) and an acceptor that
+ * De-flake: the original used a fixed port (64388) and an acceptor that
  * looped 400×2ms while busy-driving each handshake 200×1ms, then slept a flat 80ms before connecting.
  * Here the listener binds `:0` (ephemeral), the acceptor is deadline-bounded and best-effort drives
  * whichever client connects, and the test waits on an explicit `acceptor_ready` flag rather than a

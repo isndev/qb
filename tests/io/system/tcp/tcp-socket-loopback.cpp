@@ -29,7 +29,7 @@
  * `reserve_free_tcp_port`) is the shared `tests/shared/loopback_fixture.h` — all ephemeral ports, no
  * fixed port anywhere, collision-free under `ctest -j`.
  *
- * Hardening over the original (per the restructure spec §2/§7):
+ * Hardening over the original:
  *   - the IPv6 cases self-gate on a real `::1` bind probe (`ipv6_loopback_available()`) so a host
  *     without IPv6 loopback SKIPS cleanly instead of failing on bind;
  *   - `NonBlockingConnectForcesGenuineEinprogress` drives the actual `EINPROGRESS` path against a

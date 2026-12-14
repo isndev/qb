@@ -26,7 +26,7 @@
  *   - get_optval(SO_ERROR)         : feeds the connector's post-EV_WRITE error check.
  *   - set_insecure()               : counted, to prove the verify_peer=false policy reaches the socket.
  *   - disconnect()                 : counted, to prove failure/deadline paths tear the socket down once.
- * It is kept inline (single consumer, no shared header) per the restructure spec.
+ * It is kept inline (single consumer, no shared header).
  *
  * Contracts asserted (each an exact-count / exact-value oracle, never a tautology):
  *   - InvalidUriResumesEmpty              : an unparseable URI resolves to a disengaged optional.
@@ -491,7 +491,7 @@ TEST_F(TcpConnectorStateMachineTest, MixedCaseUriDefaultPortReachesSocketConnect
 // Direct connect with handshake {-1} (immediate handshake failure) AND
 // verify_peer=false: the failure is delivered from the event loop (deferred), the
 // socket is empty, and the verify_peer=false policy reached the socket exactly
-// once via set_insecure(), with a single disconnect(). This is the dossier's
+// once via set_insecure(), with a single disconnect(). This is the
 // "verify_peer effect on set_insecure" contract.
 // ---------------------------------------------------------------------------
 TEST_F(TcpConnectorStateMachineTest, DirectHandshakeFailureClosesAndVerifyPeerOff) {

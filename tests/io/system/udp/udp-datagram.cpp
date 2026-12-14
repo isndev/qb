@@ -18,7 +18,7 @@
  * covers the `transport::udp` *proxy*, this file is the end-to-end "datagram actually crosses the
  * wire and the payload + peer are correct" probe over all three address families.
  *
- * De-flake (per the restructure spec §2): the original `INET_UDP.NonBlocking` / `UNIX_UDP.NonBlocking`
+ * De-flake: the original `INET_UDP.NonBlocking` / `UNIX_UDP.NonBlocking`
  * "tests" sent from a non-blocking socket after a 3-second sleep and then asserted the receiver read
  * back the *empty* string (`EXPECT_EQ(std::string(buffer), "")`) — a near-vacuous "nothing arrived in
  * the window we slept" check that is both slow and structurally unfalsifiable. They are replaced by a

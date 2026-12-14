@@ -61,7 +61,7 @@
  * `accept_low_level_connections` below was already written this way; these helpers make it the
  * rule rather than the exception.
  *
- * CRITICAL invariant (per the restructure spec): NO fixed ports anywhere — always bind `:0` and read
+ * CRITICAL invariant: NO fixed ports anywhere — always bind `:0` and read
  * the assignment back via `local_endpoint().port()`. This is the only collision-free strategy for a
  * parallel `ctest -j`.
  *
