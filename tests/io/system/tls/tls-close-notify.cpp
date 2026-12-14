@@ -4190,18 +4190,22 @@ TEST_F(TlsCloseNotify, ARefusedCertificateWhoseAlertCannotBeWrittenIsToldTheVeri
 // A record-layer fault after the handshake -- a record the peer writes outside TLS -- is told the SSL library's reason
 // for it, never the "record layer failure" OpenSSL 3.2 and later raise after every one of them (Huly QB-1284; measured
 // on OpenSSL 3.0.2, 3.5.7, 3.5.10, 3.6.3 and 4.1.1): a record no key of the session wrote,
-// "decryption failed or bad record mac"; one longer than TLS allows, "encrypted length too long" -- over TLS 1.2 on
-// OpenSSL 3.0 and 3.1, "packet length too long", the reason those versions raise --; one of another protocol version,
+// "decryption failed or bad record mac"; one longer than TLS allows, one octet past its version's bound and written
+// whole -- 16641 for TLS 1.3, "encrypted length too long" on every line; 18433 for TLS 1.2, "packet length too long" on
+// OpenSSL 3.0 and 3.1 (past their 18432, before the TLS 1.3 bound is read: 3.0.13 tells it for any length past 18432,
+// TLS 1.3 too), "encrypted length too long" from 3.2 --; one of another protocol version,
 // "wrong version number". A provider's entry queued before the reason on some lines (4.1.1, 3.5 over TLS 1.2) is never
 // what is told.
 TEST_F(TlsCloseNotify, ARecordLayerFaultIsToldItsReasonNeverOpenSslsWrapper) {
     std::vector<unsigned char> undecryptable(5 + 32, 0x55);
     undecryptable[0] = 0x17, undecryptable[1] = 0x03, undecryptable[2] = 0x03, undecryptable[3] = 0x00, undecryptable[4] = 0x20;
-    std::vector<unsigned char> too_long(5 + 8, 0x55);
-    too_long[0] = 0x17, too_long[1] = 0x03, too_long[2] = 0x03, too_long[3] = 0xFF, too_long[4] = 0xFF;
     std::vector<unsigned char> other_version(5 + 32, 0x55);
     other_version[0] = 0x17, other_version[1] = 0x09, other_version[2] = 0x09, other_version[3] = 0x00, other_version[4] = 0x20;
     for (const int version : {0, TLS1_2_VERSION}) {
+        const std::size_t          length = version == TLS1_2_VERSION ? 18433 : 16641; // one octet past the version's bound
+        std::vector<unsigned char> too_long(5 + length, 0x55);
+        too_long[0] = 0x17, too_long[1] = 0x03, too_long[2] = 0x03;
+        too_long[3] = static_cast<unsigned char>(length >> 8), too_long[4] = static_cast<unsigned char>(length & 0xFF);
         const int too_long_reason =
             version == TLS1_2_VERSION && OPENSSL_VERSION_NUMBER < 0x30200000L ? SSL_R_PACKET_LENGTH_TOO_LONG : SSL_R_ENCRYPTED_LENGTH_TOO_LONG;
         const struct {
