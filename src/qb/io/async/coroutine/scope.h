@@ -164,7 +164,7 @@ public:
     /**
      * @brief Destructor - applies cleanup policy
      *
-     * Finding 2.B.12/2.B.13:
+     * Per policy:
      *   - `join_all` is *best-effort*: if the caller forgot to `co_await
      *     join_all()` before the scope goes out of scope, spawned tasks
      *     keep running via `scope_impl` (they hold a shared_ptr to it).

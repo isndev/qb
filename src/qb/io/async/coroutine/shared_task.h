@@ -71,7 +71,7 @@ class shared_task {
         std::vector<std::coroutine_handle<>> _waiters;
 
         state() {
-            // Finding 2.A.6: pre-reserve a small capacity so that the
+            // Pre-reserve a small capacity so that the
             // common "1–4 concurrent awaiters" case never reallocates in
             // `await_suspend`, which must be noexcept (throwing after
             // suspension is implementation-defined and unsafe).
@@ -185,7 +185,7 @@ public:
 
         [[nodiscard]] bool
         await_ready() const noexcept {
-            // Finding 2.A.1: reject `co_await` on a default-constructed /
+            // Reject `co_await` on a default-constructed /
             // moved-from shared_task loudly. Returning `true` here would
             // make `await_resume` dereference a null state (UB). We return
             // false so the suspend path can throw instead.
@@ -241,7 +241,7 @@ class shared_task<void> {
         std::vector<std::coroutine_handle<>> _waiters;
 
         state() {
-            // Finding 2.A.6: pre-reserve to keep await_suspend noexcept for
+            // Pre-reserve to keep await_suspend noexcept for
             // the common case (see the non-void specialisation for details).
             _waiters.reserve(4);
         }
@@ -337,7 +337,7 @@ public:
 
         [[nodiscard]] bool
         await_ready() const noexcept {
-            // Finding 2.A.1: same null-state guard as shared_task<T>.
+            // The same null-state guard as shared_task<T>.
             return s ? s->is_done() : false;
         }
         void

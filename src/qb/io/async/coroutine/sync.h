@@ -136,7 +136,7 @@ public:
                 sem.remove_waiter(&node);
         }
 
-        // Finding 2.C.10: fast-path for the uncontended case. In a
+        // Fast-path for the uncontended case. In a
         // mono-thread cooperative scheduler, `_available > 0` at await_ready()
         // time is a stable observation (no other coroutine can mutate state
         // between await_ready() and await_resume() without an intermediate
@@ -545,7 +545,7 @@ public:
     /**
      * @brief Release lock; wakes next waiter if any
      *
-     * Finding 2.C.11: unlocking an unlocked mutex is a programming error;
+     * Unlocking an unlocked mutex is a programming error;
      * debug builds now assert on it to catch missing `scoped_lock()` usage.
      */
     void
@@ -1065,7 +1065,7 @@ public:
         void
         await_suspend(std::coroutine_handle<> h) {
             detail::track_suspension(h.address(), qb_suspension_kind);
-            // Finding 2.C.12: help users spot barriers that were not reset
+            // Help users spot barriers that were not reset
             // between phases — an unexpected await after all arrivals have
             // happened is almost always a missing `reset()`.
             if (b._remaining == 0) {

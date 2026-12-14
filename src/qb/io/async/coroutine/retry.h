@@ -107,14 +107,14 @@ namespace detail {
  *                     least 1; values < 1 are clamped up.
  * @param policy       Retry policy describing strategy, base/max delay.
  *
- * Finding 2.C.2: the original implementation accepted a 0-based attempt
+ * The original implementation accepted a 0-based attempt
  * counter, which made the linear strategy produce a 0 ms delay for the
  * first retry (tight spin). Using a 1-based counter here gives:
  *   - fixed:       base_delay
  *   - linear:      base_delay * retry_number
  *   - exponential: base_delay * 2^(retry_number-1)
  *
- * Finding 2.C.13: compute the exponential scale in a 64-bit integer to
+ * Compute the exponential scale in a 64-bit integer to
  * avoid overflow before the `max_delay` clamp (otherwise `base_delay *
  * (1u << 30)` silently overflows `chrono::milliseconds`' signed rep).
  */
@@ -248,7 +248,7 @@ requires(!std::same_as<typename std::invoke_result_t<F>::value_type, void>)
                 policy.on_retry(current_attempt + 1, e);
             }
         } catch (...) {
-            // Finding 2.C.14: do not let non-std::exception throwables bypass
+            // Do not let non-std::exception throwables bypass
             // retry bookkeeping — capture, notify, and retry exactly as we do
             // for std::exception. The `is_retryable` predicate can only see
             // std::exception, so for unknown exception types we conservatively
@@ -268,7 +268,7 @@ requires(!std::same_as<typename std::invoke_result_t<F>::value_type, void>)
 
         // Wait before retry. `current_attempt` is 1-based here
         // (1 after first failure, 2 after second, …) which matches
-        // `calculate_delay`'s post-fix contract (Finding 2.C.2).
+        // `calculate_delay`'s 1-based contract.
         auto delay = detail::calculate_delay(current_attempt, policy);
         co_await sleep(delay);
     }
@@ -303,7 +303,7 @@ requires std::same_as<std::invoke_result_t<F>, task<void>>
                 policy.on_retry(current_attempt + 1, e);
             }
         } catch (...) {
-            // Finding 2.C.14: see sibling overload above.
+            // Every throwable, as in the sibling overload above.
             last_error = std::current_exception();
         }
 
@@ -316,7 +316,7 @@ requires std::same_as<std::invoke_result_t<F>, task<void>>
             break;
         }
 
-        // current_attempt is now 1-based (Finding 2.C.2).
+        // current_attempt is now 1-based.
         auto delay = detail::calculate_delay(current_attempt, policy);
         co_await sleep(delay);
     }
@@ -374,7 +374,7 @@ with_retry_until(F f, P is_success, retry_policy policy = {}) -> task<typename s
         }
 
         // `attempt` is 0-based here; `calculate_delay` expects 1-based
-        // (Finding 2.C.2).
+        // ones, hence `attempt + 1`.
         auto delay = detail::calculate_delay(attempt + 1, policy);
         co_await sleep(delay);
     }

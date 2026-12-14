@@ -360,7 +360,7 @@ struct timer_awaiter : awaiter_base {
             return;
         }
         register_suspended(); // Track this coroutine as suspended
-        // Finding 2.C.3: libev caches the current monotonic time in `mn_now`
+        // libev caches the current monotonic time in `mn_now`
         // at loop iteration boundaries. If the worker thread has been out of
         // the loop for a while (e.g. a blocking `std::this_thread::sleep_for`
         // from user code, or a synchronous I/O client call), that cache is
