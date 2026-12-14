@@ -79,7 +79,7 @@ constexpr auto kBound = 5000ms;
 /// Runs the loop until `happened()`, or `kBound`: what a case needs to HAVE happened before it goes on -- a read's
 /// handshake write attempted, a record taken in half, a flight out -- is waited for, never given a fixed time. A
 /// `pump(50ms)` stood there, and a host that took longer failed a "the case proves nothing" by its clock (the macOS
-/// CI, Huly QB-1283, review 52, m4). The asserts that follow say which part did not happen. What must NOT have
+/// CI, Huly QB-1283). The asserts that follow say which part did not happen. What must NOT have
 /// happened keeps its fixed window, a `pump()` after this: a quiet window is the right shape for that.
 template <typename Pred>
 void
@@ -1470,8 +1470,8 @@ TEST_F(TlsReadWantsWrite, AReadThatWaitsToWriteBesideAnEmptyArmDoesNotWakeTheLoo
 }
 
 // ...and an empty arm made BEFORE the read waits -- writability watched with nothing queued when the read meets the
-// HelloRequest: the arm is kept aside as the wait drops readability, and still earns its eos (the review's MAJOR on the
-// final diff: watching writability alone had dropped it).
+// HelloRequest: the arm is kept aside as the wait drops readability, and still earns its eos (watching
+// writability alone had dropped it).
 TEST_F(TlsReadWantsWrite, AReadThatWaitsToWriteBesideAnEmptyArmMadeBeforeDoesNotWakeTheLoop) {
     read_waits_while_writability_is_asked("an empty arm made before", [](PingClient &client) { client.publish(); }, [](PingClient &) {});
 }
@@ -2185,7 +2185,7 @@ TEST_F(TlsReadWantsWrite, AReadReachedThroughHeldInputThatMustWriteFirstWaitsFor
     ASSERT_TRUE(peer.write("ping\n"));
     SSL *const ssl = client.transport().ssl_handle();
     // The record is read in its pieces and the read after them meets the HelloRequest and writes, refused: waited for
-    // -- 50 ms were given, and the macOS CI once took longer (review 52, m4). Then the window of what must not have
+    // -- 50 ms were given, and the macOS CI once took longer. Then the window of what must not have
     // happened by then: the connection ended.
     wait_for([&] { return (refuse::attempts >= 1u && SSL_in_init(ssl) == 1) || client.disconnected != 0u; });
     pump(50ms);
