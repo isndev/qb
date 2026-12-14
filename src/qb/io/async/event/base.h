@@ -62,7 +62,7 @@ class listener; // fwd-decl for friendship
  * When a monitored event occurs, the `listener` calls the `invoke()` method
  * of the corresponding `IRegisteredKernelEvent` implementation.
  *
- * **Intrusive bookkeeping (QB_IO_PLAN 2.20):** every registered event is also a
+ * **Intrusive bookkeeping:** every registered event is also a
  * node in the owning `listener`'s doubly-linked list. The list links live in
  * the interface itself to keep `registerEvent` / `unregisterEvent` O(1) without
  * an extra hash-table indirection (the previous `std::unordered_set<void *>`

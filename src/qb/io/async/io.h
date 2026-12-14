@@ -1102,10 +1102,10 @@ write_on(Component &component, event::io &watcher, int written, std::size_t &byt
  * provided callable (function, lambda, functor). It automatically manages its own lifetime,
  * deleting itself after the function is executed or if the timeout is explicitly cancelled.
  *
- * **Allocation strategy (QB_IO_PLAN 2.15):** every `Timeout<F>` instantiation
+ * **Allocation strategy:** every `Timeout<F>` instantiation
  * keeps a thread-local LIFO freelist so that successive `async::callback()`
  * invocations reuse the same storage. Combined with the `RegisteredKernelEvent`
- * slab (QB_IO_PLAN 2.13), a steady-state `callback()` burns exactly zero
+ * slab, a steady-state `callback()` burns exactly zero
  * `malloc`/`free` calls.
  *
  * @tparam _Func The function type (or callable object type) to execute after the timeout -- a VALUE
@@ -1120,7 +1120,7 @@ class Timeout : public with_timeout<Timeout<_Func>> {
     _Func _func; /**< The callable (function, lambda, functor) to execute upon timeout. */
     bool  _delete_only = false;
 
-    // ---- Thread-local freelist (QB_IO_PLAN 2.15) ---------------------------
+    // ---- Thread-local freelist ---------------------------------------------
     // `Timeout<_Func>` is self-deleting (`delete this` on fire), so we can
     // safely intercept `operator new` / `operator delete` on a per-
     // instantiation basis. The listener is thread-local and all
@@ -3700,7 +3700,7 @@ class io : public base<io<_Derived>, event::io> {
      * @brief The drain of a connection that ends: all output flushed and a reason pending, or the protocol marked not-ok by
      *        close_after_deliver(). Out of line, the whole of it: on x86-64 its blocks were laid inside the drain's success
      *        path of `handle_write()`.
-     * @return False to dispose now -- its `_system_error` finalized at `error:` (io-defect-3: a graceful close reports
+     * @return False to dispose now -- its `_system_error` finalized at `error:` (a graceful close reports
      *         none) --; true when the dispatch goes on: a linger begun, or one asked for a write pass.
      * @details The invariant of a lingering close: every dispatch of a lingering session that
      *          returns without ending it has consulted the bound. Its dispatches reach the bound here or in
@@ -5499,7 +5499,7 @@ private:
             // or not, as 3.3.0 told it (tested after the kill, a reset was told
             // ENOMEM). Else the loop's kill, on every other exit that reaches here -- a drain's last write past
             // `dispatched:`, a reason --, never over a failed read's or write's own error,
-            // its socket refused for good too, under a drain as anywhere. Else, io-defect-3: a
+            // its socket refused for good too, under a drain as anywhere. Else, a
             // protocol-initiated graceful close (close_after_deliver() marked the protocol not-ok, all output flushed)
             // is NOT a socket failure: a stale errno some earlier call left is never told.
             if (!_reason && this->_protocol->ok())

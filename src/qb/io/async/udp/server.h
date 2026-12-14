@@ -95,8 +95,8 @@ public:
 // was prototyped historically but never finished. It has been removed to keep the
 // public surface lean. Users needing per-peer state can keep a
 // qb::unordered_map<transport::udp::identity, ...> inside their own _Derived
-// subclass and look it up in on(..., std::size_t size). See
-// qb/QB_IO_PLAN.md finding 2.7 for background.
+// subclass and look it up in
+// on(..., std::size_t size).
 
 } // namespace qb::io::async::udp
 
