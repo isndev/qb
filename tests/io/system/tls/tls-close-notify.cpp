@@ -6965,6 +6965,24 @@ TEST_F(TlsCloseNotify, AWriteTheSocketRefusesAfterThePeersCloseNotifyIsToldTheSo
             EXPECT_EQ(wrote, -1);
             EXPECT_TRUE(is_the_peers_reset(error)) << "not the socket's error for the reset: " << spelled(error);
             EXPECT_FALSE(client.tls_failure()) << "a write refused after the peer's end recorded a failure: " << recorded(client);
+            // What the rule changes, read right after the refused write: this side's end recorded (SSL_SENT_SHUTDOWN) --
+            // by the arm this version meets, SYSCALL or ZERO_RETURN (part one's answer). Without it the disconnect()
+            // below would call SSL_shutdown() on the connection, whatever it then managed to write. Read only where the
+            // session is not in init: OpenSSL 4 ends the session at the refused write (SSL_in_init() true, measured on
+            // 4.1.1), and the end is then recorded by nothing -- the count of writes below holds that version.
+            const bool        in_init  = SSL_in_init(client.ssl_handle()) != 0;
+            const int         shut     = SSL_get_shutdown(client.ssl_handle());
+            const char *const arm_name = arm == SSL_ERROR_ZERO_RETURN ? "SSL_ERROR_ZERO_RETURN"
+                                         : arm == SSL_ERROR_SYSCALL   ? "SSL_ERROR_SYSCALL"
+                                                                      : "another answer";
+            std::cout << "[  SHUT    ] " << OPENSSL_VERSION_TEXT << ", after the write the socket refused (arm " << arm_name
+                      << "): " << ((shut & SSL_SENT_SHUTDOWN) != 0 ? "SENT" : "-") << "|"
+                      << ((shut & SSL_RECEIVED_SHUTDOWN) != 0 ? "RECEIVED" : "-")
+                      << (in_init ? ", the session in init: OpenSSL ended it, nothing to record" : "") << '\n';
+            if (!in_init) {
+                EXPECT_NE(shut & SSL_SENT_SHUTDOWN, 0)
+                    << "the write the socket refused recorded no end of this side (the arm met: " << arm_name << ")";
+            }
             ASSERT_NO_FATAL_FAILURE(count_write_attempts(client.ssl_handle()));
             static_cast<void>(client.disconnect());
             std::cout << "[  ARM     ] " << OPENSSL_VERSION_TEXT << ", write() met "
