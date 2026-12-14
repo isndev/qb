@@ -1,6 +1,6 @@
 /**
  * @file qb/tests/io/system/tls/tls-message-static-exit.cpp
- * @brief The TLS categories read after OpenSSL's own teardown (Huly QB-1284, review X-SEAMS-L, d3).
+ * @brief The TLS categories read after OpenSSL's own teardown (Huly QB-1284).
  *
  * A static of the application built BEFORE qb-io's own initializer -- this object file comes before qb-io's archive on
  * the link line -- may be destroyed AFTER OpenSSL's teardown (`OPENSSL_cleanup()`), which on OpenSSL 3 frees the error

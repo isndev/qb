@@ -371,7 +371,7 @@ TEST(TlsStarttlsUpgrade, AHandDrivenStarttlsConnectKeptAcrossTheResetResumesWith
     qb::io::async::listener::current.clear();
 }
 
-// A named connect awaiter awaited twice hands nothing the second time (review X-SEAMS-L, d6): its result is taken once.
+// A named connect awaiter awaited twice hands nothing the second time: its result is taken once.
 // Awaited again it resumes at once with an empty optional -- a socket is never handed back that is not connected -- and
 // its `error()` answers the first await's failure if it failed, else `std::errc::invalid_argument`. The three awaiters.
 namespace tls_starttls_upgrade_test {

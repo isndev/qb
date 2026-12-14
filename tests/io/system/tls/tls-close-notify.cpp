@@ -882,7 +882,7 @@ namespace inject_once {
 int  fail_write           = 0;     ///< The system error the next write fails with, once; 0: none.
 int  fail_read            = 0;     ///< The same for the next read.
 bool refuse_writes        = false; ///< Every write would block, until cleared.
-bool fail_write_silently  = false; ///< The next write fails, once, with no system error set (review X-SEAMS-J).
+bool fail_write_silently  = false; ///< The next write fails, once, with no system error set.
 bool fail_read_silently   = false; ///< The same for the next read.
 bool fail_write_in_tls    = false; ///< The next write fails, once, with an error on OpenSSL's queue: SSL_ERROR_SSL.
 bool fail_write_with_sys0 = false; ///< The next write fails, once, a system error of 0 on OpenSSL's queue: SSL_ERROR_SYSCALL.
@@ -912,7 +912,7 @@ write(BIO *self, BIO *inner, const char *in, int size) {
     }
     if (const int queued = std::exchange(fail_write_queuing, 0)) {
         // A system error OpenSSL saw and queued while the thread's own was cleared after it: Windows' last error, which a
-        // successful Win32 call may clear (review X-SEAMS-K, d2: K-b).
+        // successful Win32 call may clear.
         ERR_raise(ERR_LIB_SYS, queued);
         qb::io::socket::set_last_errno(0);
         return -1;
@@ -1145,8 +1145,8 @@ protected:
 
     /// `peer`, a raw OpenSSL client, asks qb's TLS server for the lingering close; the session delivers, sends its
     /// close_notify and lingers with a bound of `bound`; `ask` is made of it. With `away`, the test's thread then stays
-    /// away from the loop past the bound: the bound's event and the writability asked for come as ONE dispatch (review
-    /// X-SEAMS-K, m1). With `run_to_end`, the loop then runs until the session ends, 2 s at most.
+    /// away from the loop past the bound: the bound's event and the writability asked for come as ONE dispatch.
+    /// With `run_to_end`, the loop then runs until the session ends, 2 s at most.
     template <typename Ask>
     void
     lingering_session_asked(RawPeer &peer, Ask &&ask, bool away, std::chrono::milliseconds bound = 100ms, bool run_to_end = true) {
@@ -1333,7 +1333,7 @@ settle(RawPeer &peer, qb::io::tcp::ssl::socket &client) {
  *          close of the descriptor; the object's destruction: a shutdown, then the close -- closed a socket with the
  *          peer's octets unread, or about to arrive: a reset where the case asserts the FIN (the macOS CI: "no FIN
  *          followed the close_notify: SSL_ERROR_ZERO_RETURN (6); 17 octets before, 0 after, socket error 54"; Huly
- *          QB-1283, round 53). `set_linger()` documents that reset; what was wrong was the premise that nothing was
+ *          QB-1283). `set_linger()` documents that reset; what was wrong was the premise that nothing was
  *          unread.
  */
 void
@@ -1424,7 +1424,7 @@ TEST_F(TlsCloseNotify, AnAtOnceCloseWithInputUnreadIsAlertedOrReset) {
     client.set_linger(qb::duration::zero());
     client.start();
     // What the handshake left for it read (TLS 1.3: the session tickets), so that the input waited for below is the
-    // peer's bytes and nothing else (review 53, d3: a pump of 20 ms stood here, a guess at when the tickets were read).
+    // peer's bytes and nothing else (a pump of 20 ms stood here, a guess at when the tickets were read).
     ASSERT_NO_FATAL_FAILURE(settle_started(peer, client));
     ASSERT_TRUE(peer.write("unread\n"));
     // It is in the client's socket -- waited for, not slept for: a close before it arrived is another sequence, a FIN
@@ -1772,8 +1772,8 @@ TEST_F(TlsCloseNotify, ASessionPublishedToWhileItLingersIsReleasedAtOnce) {
 }
 
 // What a lingering session published to is TOLD at its end: the refusal of its write -- a write after the end of the
-// stream, EPIPE (WSAESHUTDOWN on Windows) --, never an earlier call's error and never a clean end (review X-SEAMS-I,
-// m1). OpenSSL refuses that write with no system call: the session was told whatever the thread's last socket error
+// stream, EPIPE (WSAESHUTDOWN on Windows) --, never an earlier call's error and never a clean end.
+// OpenSSL refuses that write with no system call: the session was told whatever the thread's last socket error
 // was -- "Operation timed out" in the suite's own shape --, or a clean end when it was 0. `planted` is what an earlier,
 // unrelated call of this thread left (-1: nothing planted); `incomplete_record` the suite's own shape.
 void
@@ -3719,7 +3719,7 @@ TEST_F(TlsCloseNotify, AQbClientReadsAQbServersCloseAsThePeersEnd) {
     EXPECT_TRUE(pump_while_not([&] { return state.destroyed == 1; }, 2000ms)) << "the lingering session outlived its peer's close";
 }
 
-// ─────────────────────────────── a TLS failure is told (review X-SEAMS-J) ───────────────────────────────
+// ─────────────────────────────── a TLS failure is told ──────────────────────────────────────────────────
 
 namespace tls_close_notify_test {
 
@@ -3736,7 +3736,7 @@ openssl_reason(std::error_code const &code) {
     return ERR_GET_REASON(static_cast<unsigned long>(static_cast<unsigned int>(code.value())));
 }
 
-/// How the raw server ends a stream qb's client reads (review X-SEAMS-J; the table of review XH-A, F1).
+/// How the raw server ends a stream qb's client reads.
 enum class PeerEnd {
     close_notify,  ///< its close_notify, then its FIN: the one clean end
     fin,           ///< its FIN alone, no close_notify: the stream cut
@@ -3785,7 +3785,7 @@ end_the_stream(RawPeer &peer, PeerEnd how) {
         case PeerEnd::fatal_alert: {
             // A record no key of this session wrote, read from memory in place of the socket: the peer's OpenSSL refuses
             // it and writes to the socket the FATAL alert the refusal calls for -- a genuine alert of the session, as a
-            // TLS server sends when it aborts a connection (review XH-A's witness). No close_notify follows.
+            // TLS server sends when it aborts a connection. No close_notify follows.
             static unsigned char junk[5 + 32];
             std::fill(std::begin(junk), std::end(junk), static_cast<unsigned char>(0xAA));
             junk[0] = 0x17;
@@ -3901,7 +3901,7 @@ handshake_that_fails_is_told_what_failed_it(std::uint16_t port, qb::io::tcp::lis
 
 // A handshake that FAILS is told what failed it: OpenSSL's error in `qb::io::ssl::openssl_category()`, its reason
 // in `message` with the verification's own -- never a clean end, never an earlier call's error. It was told reason 0
-// and no error, as by 3.3.0, in these eight shapes (review X-SEAMS-J, d1).
+// and no error, as by 3.3.0, in these eight shapes.
 TEST_F(TlsCloseNotify, AHandshakeThatFailsIsToldWhatFailedItNeverACleanEnd) {
     for (const bool queued : {false, true})
         for (const int planted : {-1, 0, EXDEV, EAGAIN})
@@ -4455,7 +4455,7 @@ TEST_F(TlsCloseNotify, ARecordLayerFaultIsToldItsReasonNeverOpenSslsWrapper) {
 // fresh: `SSL_get_error()` says SSL_ERROR_ZERO_RETURN for the peer's close_notify alone, the one clean end; a FIN with
 // no close_notify is a truncation, `qb::io::ssl::error::stream_truncated`; a reset its system error; a FATAL alert the
 // peer sent, and a record the client refuses, OpenSSL's error in `qb::io::ssl::openssl_category()`, its reason
-// in `message` (review X-SEAMS-J; review XH-A, F1: every `SSL_read()` of 0 was taken for the peer's close_notify, and a
+// in `message` (every `SSL_read()` of 0 was taken for the peer's close_notify, and a
 // fatal alert, a refused record and a bare FIN were each told reason 0, no error -- `SSL_RECEIVED_SHUTDOWN` does not
 // tell a fatal alert from a close_notify). Over TLS 1.3 and TLS 1.2; `mid_stream`, a message read first.
 TEST_F(TlsCloseNotify, APeersCloseNotifyThenItsFinIsTheOneCleanEnd) {
@@ -4480,7 +4480,7 @@ TEST_F(TlsCloseNotify, APeersCloseNotifyThenItsFinIsTheOneCleanEnd) {
 // told a truncation: `qb::io::ssl::error::stream_truncated`, OpenSSL's "unexpected eof while reading" in `message`,
 // what came before it delivered. It was a clean end. qb-io tells it; a protocol may tolerate it -- curl and nginx do
 // (`SSL_OP_IGNORE_UNEXPECTED_EOF`) --, and RFC 9112 section 9.8 makes a close-delimited response complete only after a
-// closure alert (review X-SEAMS-J).
+// closure alert.
 TEST_F(TlsCloseNotify, AStreamCutWithoutThePeersCloseNotifyIsToldATruncation) {
     for (const int version : {0, TLS1_2_VERSION})
         for (const bool mid_stream : {true, false}) {
@@ -4544,7 +4544,7 @@ TEST_F(TlsCloseNotify, APeersFatalAlertIsToldTheAlertNeverACleanEnd) {
 }
 
 // A record the client cannot decrypt -- octets the peer wrote outside TLS, then its FIN -- is told OpenSSL's error, never
-// a clean end (review X-SEAMS-J): the SSL library's reason, "decryption failed or bad record mac" -- not the provider's
+// a clean end: the SSL library's reason, "decryption failed or bad record mac" -- not the provider's
 // entry some lines queue before it (OpenSSL 4.1.1: "bad decrypt"; 3.5: "cipher operation failed" over TLS 1.2, none
 // over TLS 1.3), nor the "record layer failure" 3.2 and later raise after it (Huly QB-1284).
 TEST_F(TlsCloseNotify, ARecordTheClientCannotDecryptIsToldOpenSslsError) {
@@ -4590,7 +4590,7 @@ TEST_F(TlsCloseNotify, AStreamCutWithIgnoreUnexpectedEofSetIsTheCleanEndItAskedF
 }
 
 // A write OpenSSL fails with an error of its own on its queue (SSL_ERROR_SSL; this side's close_notify not sent) is told
-// that error (review X-SEAMS-J). Raised here by the socket's BIO, as a TLS layer under OpenSSL's would.
+// that error. Raised here by the socket's BIO, as a TLS layer under OpenSSL's would.
 TEST_F(TlsCloseNotify, AWriteThatFailsWithAnErrorOfOpenSslsOwnIsToldThatError) {
     RawContext context{RawContext::role::server};
     RawPeer    peer{context, RawContext::role::server};
@@ -4610,7 +4610,7 @@ TEST_F(TlsCloseNotify, AWriteThatFailsWithAnErrorOfOpenSslsOwnIsToldThatError) {
 }
 
 // A write -- or a read -- OpenSSL fails with no system error set (SSL_ERROR_SYSCALL, errno 0) is told an error, never a
-// clean end (review X-SEAMS-J): what OpenSSL queued for it, else `qb::io::ssl::error::unspecified_system_error` -- and
+// clean end: what OpenSSL queued for it, else `qb::io::ssl::error::unspecified_system_error` -- and
 // `unspecified_system_error` too for a system error of 0 on its queue, which OpenSSL 3.2's record layer queues for a
 // write (4.1, measured) and 3.0's does not: the third shape queues it itself, so that every version holds that arm.
 TEST_F(TlsCloseNotify, AWriteOrAReadThatFailsWithNoSystemErrorIsToldAnErrorNeverACleanEnd) {
@@ -4655,8 +4655,8 @@ TEST_F(TlsCloseNotify, AWriteOrAReadThatFailsWithNoSystemErrorIsToldAnErrorNever
 // A TLS failure is told only where a call's own error is. A lingering session whose peer read its reply and its
 // close_notify -- nothing left unread, so no reset -- then cut the stream with its FIN alone, or sent a record the
 // session refuses, meets that failure in its linger: its transport RECORDS it (asserted: the case proves something),
-// and the session is told the clean end it told before -- a linger tells no call's error (review X-SEAMS-J; the pilot's
-// rejection of a transport asked unconditionally, mutant 2h). The first form of this case closed the peer with the
+// and the session is told the clean end it told before -- a linger tells no call's error (its transport is never
+// asked unconditionally). The first form of this case closed the peer with the
 // close_notify unread: a reset, a socket error, nothing recorded -- it held nothing.
 TEST_F(TlsCloseNotify, ALingeringSessionThatMeetsATlsFailureIsToldNoFailure) {
     for (const PeerEnd how : {PeerEnd::fin, PeerEnd::refused_record}) {
@@ -4682,7 +4682,7 @@ TEST_F(TlsCloseNotify, ALingeringSessionThatMeetsATlsFailureIsToldNoFailure) {
 }
 
 // A lingering TLS session asked for a write pass with nothing queued -- `ready_to_write()`, a `publish()` with no
-// operand -- is told no second `eos` (review X-SEAMS-J, m1; 3.3.0 told one at every pass of its loop).
+// operand -- is told no second `eos` (3.3.0 told one at every pass of its loop).
 TEST_F(TlsCloseNotify, ALingeringSessionAskedForAWritePassWithNothingQueuedIsToldNoSecondEos) {
     RawContext context{RawContext::role::client};
     RawPeer    peer{context, RawContext::role::client};
@@ -4711,7 +4711,7 @@ TEST_F(TlsCloseNotify, ALingeringSessionAskedForAWritePassWithNothingQueuedIsTol
 }
 
 // A lingering TLS session whose bound elapses while its loop's thread is away ends there, asked for a write pass with
-// nothing queued or not, and tells what the control tells, its bound elapsed with no ask (review X-SEAMS-K, m1).
+// nothing queued or not, and tells what the control tells, its bound elapsed with no ask.
 TEST_F(TlsCloseNotify, ALingeringSessionWhoseBoundElapsesWhileItsLoopIsAwayEndsAskedOrNot) {
     Told control{};
     for (const int shape : {0, 1, 2}) {
@@ -4738,7 +4738,7 @@ TEST_F(TlsCloseNotify, ALingeringSessionWhoseBoundElapsesWhileItsLoopIsAwayEndsA
     EXPECT_EQ(control, (Told{1, 1, 0, 0, 1})) << "the control's end: its bound, reason 0, no error, the delivery's eos";
 }
 
-// A lingering TLS session asked for a write pass at every pass of its loop ends at its bound (review X-SEAMS-K, m1).
+// A lingering TLS session asked for a write pass at every pass of its loop ends at its bound.
 TEST_F(TlsCloseNotify, ALingeringSessionAskedAtEveryPassEndsAtItsBound) {
     for (const int period : {1, 10, 100}) {
         SCOPED_TRACE("asked every " + std::to_string(period) + " pass(es)");
@@ -4762,7 +4762,7 @@ TEST_F(TlsCloseNotify, ALingeringSessionAskedAtEveryPassEndsAtItsBound) {
 }
 
 // A lingering TLS session asked once for a write pass with nothing queued is dispatched NO more until its peer -- its
-// close_notify and its FIN -- or its bound, then ends as it would have unasked (review X-SEAMS-K, d1).
+// close_notify and its FIN -- or its bound, then ends as it would have unasked.
 TEST_F(TlsCloseNotify, ALingeringSessionAskedOnceIsDispatchedNoMoreUntilItsPeerOrItsBound) {
     for (const bool by_peer : {true, false}) {
         SCOPED_TRACE(by_peer ? "ended by its peer" : "ended by its bound");
@@ -4782,11 +4782,11 @@ TEST_F(TlsCloseNotify, ALingeringSessionAskedOnceIsDispatchedNoMoreUntilItsPeerO
     }
 }
 
-// ────────────────── a handshake that does not complete tells why (review X-SEAMS-K, m3) ──────────────────
+// ────────────────── a handshake that does not complete tells why ─────────────────────────────────────────
 
 namespace tls_close_notify_test {
 
-/// How a raw peer -- plain TCP, nothing of TLS -- ends a handshake qb's side has begun (review X-SEAMS-K, m3: its table).
+/// How a raw peer -- plain TCP, nothing of TLS -- ends a handshake qb's side has begun.
 enum class HandshakeEnd {
     close_notify,     ///< a close_notify alert in the clear, the connection left open
     close_notify_fin, ///< the same, then its FIN
@@ -4846,8 +4846,8 @@ end_the_handshake(qb::io::tcp::socket &raw, HandshakeEnd how) {
     }
 }
 
-/// What a handshake ended `how` is told: the error of the call that failed, never the teardown's, never a clean end
-/// (review X-SEAMS-K, m3; the pilot's decision 2).
+/// What a handshake ended `how` is told: the error of the call that failed, never the teardown's,
+/// never a clean end.
 void
 expect_told(std::error_code const &code, std::string const &message, HandshakeEnd how, std::string const &what) {
     switch (how) {
@@ -4943,7 +4943,7 @@ recorded(qb::io::tcp::ssl::socket const &socket) {
 
 // A handshake the peer ends is told why, the error of the call that failed -- never the teardown's (`disconnect()` is a
 // `shutdown()`, which macOS fails with ENOTCONN after the peer's FIN or its reset), never a clean end, whoever ended it
-// (review X-SEAMS-K, m3; the pilot's decision 2): the peer's close_notify, and its FIN when the application set
+// and however: the peer's close_notify, and its FIN when the application set
 // SSL_OP_IGNORE_UNEXPECTED_EOF -- `qb::io::ssl::error::handshake_not_completed`, the message saying which end --; a
 // fatal alert, OpenSSL's error; a reset, ECONNRESET; a FIN alone, a truncation. Each was told reason 0 and no error, or
 // ENOTCONN, at 0db509e7 and in 3.3.0 but the FIN alone. The client's side.
@@ -4967,7 +4967,7 @@ TEST_F(TlsCloseNotify, AHandshakeThePeerEndsIsToldWhyNeverACleanEnd) {
 }
 
 // Under SSL_OP_IGNORE_UNEXPECTED_EOF OpenSSL answers the peer's close_notify and its FIN alike; the socket's BIO tells
-// which (BIO_eof()), its 0 as surely as its 1 (review X-SEAMS-L, d6): a close_notify -- with or without the FIN after it
+// which (BIO_eof()), its 0 as surely as its 1: a close_notify -- with or without the FIN after it
 // -- is named the peer's close_notify, a FIN alone its end of stream. A read BIO that is not a socket's -- a wrapping BIO
 // -- says neither surely: the message keeps both. The client's side; at a1b1e60c a close_notify read the hedge.
 TEST_F(TlsCloseNotify, AHandshakeEndUnderIgnoreUnexpectedEofIsNamedAsTheSocketsBioTellsIt) {
@@ -5033,8 +5033,8 @@ TEST_F(TlsCloseNotify, AHandshakeTheClientEndsIsToldToTheSessionWhyNeverACleanEn
     }
 }
 
-// What a server session is told for the ends a public TLS port meets every day (review X-SEAMS-K, d6: measured by the
-// reviewer, each told reason 0 and no error in 3.3.0): plain HTTP sent to the TLS port, OpenSSL's "http request"; a
+// What a server session is told for the ends a public TLS port meets every day (measured:
+// each told reason 0 and no error in 3.3.0): plain HTTP sent to the TLS port, OpenSSL's "http request"; a
 // client that completes its handshake and leaves without close_notify, a truncation. The others are the case above.
 TEST_F(TlsCloseNotify, AServerSessionIsToldThePlainTextAndTheCutStreamOfItsClients) {
     for (const bool http : {true, false}) {
@@ -5073,7 +5073,7 @@ TEST_F(TlsCloseNotify, AServerSessionIsToldThePlainTextAndTheCutStreamOfItsClien
 
 // A handshake OpenSSL suspends for a callback qb does not resume -- a certificate callback that asks to be called again:
 // SSL_ERROR_WANT_X509_LOOKUP -- is told `qb::io::ssl::error::unexpected_result`, Boost.Asio's name, the answer named in
-// the message; never the clean end or the teardown's error it was told (review X-SEAMS-K, m3; the pilot's addendum).
+// the message; never the clean end or the teardown's error it was told.
 // The client's side (the raw server asks for its certificate) and the session's (its callback runs at the ClientHello).
 TEST_F(TlsCloseNotify, AHandshakeSuspendedForACallbackQbDoesNotResumeIsToldAnUnexpectedResult) {
     for (const bool session : {false, true}) {
@@ -5134,7 +5134,7 @@ TEST_F(TlsCloseNotify, AHandshakeSuspendedForACallbackQbDoesNotResumeIsToldAnUne
 // A READ OpenSSL suspends for a callback qb does not resume -- a renegotiation (TLS 1.2) that asks for the client's
 // certificate, its callback asking to be called again -- returns -1 with the marker and records
 // `qb::io::ssl::error::unexpected_result`: it returned -1 with the thread's error untouched, whatever an earlier call
-// left -- 0 here, read as a clean end (the pilot's addendum).
+// left -- 0 here, read as a clean end.
 TEST_F(TlsCloseNotify, AReadSuspendedForACallbackQbDoesNotResumeIsToldAnUnexpectedResult) {
     RawContext               context{RawContext::role::server, TLS1_2_VERSION};
     RawPeer                  peer{context, RawContext::role::server};
@@ -5164,7 +5164,7 @@ TEST_F(TlsCloseNotify, AReadSuspendedForACallbackQbDoesNotResumeIsToldAnUnexpect
 
 // A WRITE OpenSSL suspends the same way -- the renegotiation's next step made by the write, the request already in the
 // socket -- returns -1 with the marker and records `unexpected_result`: it returned -1 with the error the write
-// cleared before it, 0, a clean end (the pilot's addendum).
+// cleared before it, 0, a clean end.
 TEST_F(TlsCloseNotify, AWriteSuspendedForACallbackQbDoesNotResumeIsToldAnUnexpectedResult) {
     RawContext               context{RawContext::role::server, TLS1_2_VERSION};
     RawPeer                  peer{context, RawContext::role::server};
@@ -5198,9 +5198,9 @@ TEST_F(TlsCloseNotify, AWriteSuspendedForACallbackQbDoesNotResumeIsToldAnUnexpec
     client.close();
 }
 
-// ──────────────────────── the arms of the record, a case each (review X-SEAMS-K, d2) ────────────────────────
+// ──────────────────────── the arms of the record, a case each ───────────────────────────────────────────────
 
-// K-b. A write that fails with a system error OpenSSL queued, the thread's own error cleared after it -- what a Windows
+// A write that fails with a system error OpenSSL queued, the thread's own error cleared after it -- what a Windows
 // host can meet, its last error cleared by a successful Win32 call -- is told that system error, as OpenSSL saw it.
 TEST_F(TlsCloseNotify, AWriteWhoseSystemErrorOnlyOpenSslKeptIsToldThatError) {
     RawContext context{RawContext::role::server};
@@ -5219,7 +5219,7 @@ TEST_F(TlsCloseNotify, AWriteWhoseSystemErrorOnlyOpenSslKeptIsToldThatError) {
     EXPECT_EQ(client.message, std::system_category().message(ECONNRESET)) << told(client);
 }
 
-// K-c. The two categories: their names and every value's message, and OpenSSL's reason for a code in "qb.ssl".
+// The two categories: their names and every value's message, and OpenSSL's reason for a code in "qb.ssl".
 TEST(TlsErrorCategories, NameAndMessageOfEveryValueAndOfAnOpenSslCode) {
     auto const &stream = qb::io::ssl::stream_category();
     EXPECT_STREQ(stream.name(), "qb.ssl.stream");
@@ -5238,8 +5238,8 @@ TEST(TlsErrorCategories, NameAndMessageOfEveryValueAndOfAnOpenSslCode) {
     EXPECT_FALSE(std::error_code(qb::io::ssl::error::stream_truncated) == std::errc::protocol_error) << "no condition is claimed";
 }
 
-// K-d. A socket forgets its last connection's failure when another begins on it: a client connected again (the
-// reviewer's witness: a truncation, then a second life ended by close_notify is told a clean end), and a socket given
+// A socket forgets its last connection's failure when another begins on it: a client connected again (a
+// truncation, then a second life ended by close_notify, is told a clean end), and a socket given
 // another SSL object (`init()`).
 TEST_F(TlsCloseNotify, ASocketForgetsItsLastConnectionsFailureWhenAnotherBegins) {
     TlsClient client;
@@ -5285,7 +5285,7 @@ TEST_F(TlsCloseNotify, ASocketForgetsItsLastConnectionsFailureWhenAnotherBegins)
     }
 }
 
-// K-e. A handshake's read that fails with no system error set (SSL_ERROR_SYSCALL, errno 0) is told an error, never a
+// A handshake's read that fails with no system error set (SSL_ERROR_SYSCALL, errno 0) is told an error, never a
 // clean end: what OpenSSL queued, else `unspecified_system_error`. Injected through the socket's BIO.
 TEST_F(TlsCloseNotify, AHandshakeReadThatFailsWithNoSystemErrorIsToldAnErrorNeverACleanEnd) {
     qb::io::tcp::socket raw;
@@ -5304,7 +5304,7 @@ TEST_F(TlsCloseNotify, AHandshakeReadThatFailsWithNoSystemErrorIsToldAnErrorNeve
     raw.close();
 }
 
-// K-j. A read of a session OpenSSL has ended -- a record it refused --, made again with no system error set: never a
+// A read of a session OpenSSL has ended -- a record it refused --, made again with no system error set: never a
 // clean end, never a "try again". OpenSSL 4 refuses it with SSL_ERROR_SSL and nothing queued (told the session aborted:
 // 4.1.0, measured); OpenSSL 3 with SSL_ERROR_SYSCALL (told `unspecified_system_error`: 3.0.13 and 3.5.9, measured).
 TEST_F(TlsCloseNotify, AReadOfASessionOpenSslEndedIsToldAnErrorNeverACleanEnd) {
@@ -5446,9 +5446,9 @@ expect_moved_from(qb::io::tcp::ssl::socket const &source, char const *how) {
 } // namespace tls_close_notify_test
 
 // The peer's close_notify is the one clean end of a read, whatever error an earlier call of the thread left: the read
-// that meets it reads no slot (review X-SEAMS-L, Q1). The read BIO here leaves ECONNRESET after the read that brought the
+// that meets it reads no slot. The read BIO here leaves ECONNRESET after the read that brought the
 // alert -- as a call that failed before it would; the socket BIO's own read clears the thread's error before its recv,
-// which is why the review's plant under read-ahead stayed clean (measured on OpenSSL 4.1.0 and 3.5.9). At a1b1e60c the
+// which is why a plant under read-ahead stayed clean (measured on OpenSSL 4.1.0 and 3.5.9). At a1b1e60c the
 // arm kept an error that was not a would-block: the clean end read as a reset.
 TEST_F(TlsCloseNotify, ACleanEndIsCleanWhateverErrorAnEarlierCallLeft) {
     RawContext               context{RawContext::role::server};
@@ -5471,8 +5471,8 @@ TEST_F(TlsCloseNotify, ACleanEndIsCleanWhateverErrorAnEarlierCallLeft) {
     client.close();
 }
 
-// K-k. The move constructor and the move assignment carry the record, one owner (the pilot's decision 1, fourteenth
-// pass): the destination answers the failure, the moved-from socket none -- as it holds no descriptor and no SSL
+// The move constructor and the move assignment carry the record, one owner:
+// the destination answers the failure, the moved-from socket none -- as it holds no descriptor and no SSL
 // object. At a1b1e60c the source kept answering it, three integers copied.
 TEST_F(TlsCloseNotify, AMovedSocketCarriesItsFailureItsSourceAnswersNone) {
     RawContext               context{RawContext::role::server};
@@ -5503,7 +5503,7 @@ TEST_F(TlsCloseNotify, AMoveAssignedSocketCarriesItsFailureItsSourceAnswersNone)
     assigned.close();
 }
 
-// ──────────────── the connector tells what failed it (review X-SEAMS-K, m2; the pilot's decision 3) ────────────────
+// ──────────────── the connector tells what failed it ───────────────────────────────────────────────────────────────
 
 namespace tls_close_notify_test {
 
@@ -5569,9 +5569,9 @@ socket_that_cannot_say_hello() {
 
 // A handshake that fails under the async connector -- how a client connects -- hands its callback a socket that is
 // NEVER open and carries the failure: `tls_failure()`, `tls_failure_message()`. It handed an empty socket, the record
-// destroyed with the connector's own, the thread's error the connector's teardown's (ENOTCONN on macOS; review X-SEAMS-K,
-// m2). The thread's error in the callback is the handshake call's own, `qb::io::ssl::failure_marker` -- by decision,
-// where the reviewer's witness asserted the contrary. Its twin, which does not verify, connects: an open socket, nothing
+// destroyed with the connector's own, the thread's error the connector's teardown's (ENOTCONN on macOS).
+// The thread's error in the callback is the handshake call's own, `qb::io::ssl::failure_marker` -- by decision.
+// Its twin, which does not verify, connects: an open socket, nothing
 // recorded.
 TEST_F(TlsCloseNotify, AHandshakeThatFailsUnderTheConnectorHandsBackASocketNeverOpenThatSaysWhy) {
     for (const bool verify : {true, false}) {
@@ -5631,7 +5631,7 @@ TEST_F(TlsCloseNotify, AHandshakeThatCannotBeginUnderTheConnectorSaysWhyOnTheLoo
 
 // A connect whose handshake the peer resets, or whose deadline elapses in the handshake, hands its callback the
 // connect's own error -- ECONNRESET, ETIMEDOUT --, never the connector's teardown's, and a socket that recorded nothing:
-// a socket error is told by the system's error alone (the pilot's decision 3).
+// a socket error is told by the system's error alone.
 TEST_F(TlsCloseNotify, AHandshakeUnderTheConnectorThatIsResetOrTimesOutTellsItsCallbackTheConnectsOwnError) {
     for (const bool reset : {true, false}) {
         SCOPED_TRACE(reset ? "the peer resets inside the handshake" : "the deadline elapses inside the handshake");
@@ -5654,7 +5654,7 @@ TEST_F(TlsCloseNotify, AHandshakeUnderTheConnectorThatIsResetOrTimesOutTellsItsC
 }
 
 // The coroutine form: a handshake that fails resumes the `co_await` with an EMPTY optional, as documented -- and the
-// awaiter tells why: `error()`, what the socket recorded, and `message()`, OpenSSL's reason (the pilot's decision 3).
+// awaiter tells why: `error()`, what the socket recorded, and `message()`, OpenSSL's reason.
 // Unnamed, the form compiles and is empty on failure as before. Its twin connects: engaged, open, no error.
 TEST_F(TlsCloseNotify, AHandshakeThatFailsUnderAnAwaitedConnectIsToldByItsAwaiter) {
     const qb::io::test::coroutine_scope_cleanup cleanup;
@@ -5702,19 +5702,19 @@ TEST_F(TlsCloseNotify, AHandshakeThatFailsUnderAnAwaitedConnectIsToldByItsAwaite
     }
 }
 
-// ─────────── an end told whatever the transport can say of it (review X-SEAMS-K, d4 and d7) ───────────
+// ─────────── an end told whatever the transport can say of it ─────────────────────────────────────────
 
 namespace tls_close_notify_test {
 
 /// A socket of the application's own over qb's TLS socket that forwards neither member of the record: `tls_failure()`
-/// and `tls_failure_message()` are out of reach (review X-SEAMS-K, d4).
+/// and `tls_failure_message()` are out of reach.
 struct socket_forwarding_no_record : qb::io::tcp::ssl::socket {
 private:
     using qb::io::tcp::ssl::socket::tls_failure;
     using qb::io::tcp::ssl::socket::tls_failure_message;
 };
 
-/// One whose message cannot be built: an allocation that fails (review X-SEAMS-K, d7), planted in the transport.
+/// One whose message cannot be built: an allocation that fails, planted in the transport.
 struct socket_whose_message_cannot_be_built : qb::io::tcp::ssl::socket {
     [[nodiscard]] std::string
     tls_failure_message() const {
@@ -5775,9 +5775,9 @@ TEST_F(TlsCloseNotify, AnEndATransportOfOnesOwnCannotNameIsToldAProtocolErrorByN
     EXPECT_TRUE(client.message.empty()) << client.message;
 }
 
-// A plain transport's EPROTO is the system's (review X-SEAMS-L, d2): the marker is read only for a transport that tells
+// A plain transport's EPROTO is the system's: the marker is read only for a transport that tells
 // TLS failures with it -- a TLS one, `is_secure()`, a transport of one's own over the TLS socket included (above). The
-// thirteenth pass read it for every transport, and a plain TCP, UDP or pipe object's EPROTO -- Linux reports one for an
+// marker was once read for every transport, and a plain TCP, UDP or pipe object's EPROTO -- Linux reports one for an
 // ICMP parameter problem -- changed category. ECONNRESET is as it was; a TLS socket that tells the marker with no record is
 // a protocol error by name, and one with a record its record, as before.
 TEST(TlsMarker, APlainTransportsEprotoIsToldInTheSystemsCategory) {
@@ -5811,7 +5811,7 @@ TEST_F(TlsCloseNotify, AnEndWhoseMessageCannotBeBuiltIsToldWithItsCodeAlone) {
     EXPECT_TRUE(client.message.empty()) << client.message;
 }
 
-// ─────────── a record speaks of the connect that carries it (review X-SEAMS-L, m2) ───────────
+// ─────────── a record speaks of the connect that carries it ──────────────────────────────────
 
 namespace tls_close_notify_test {
 
@@ -5946,7 +5946,7 @@ TEST_F(TlsCloseNotify, ASecondConnectsOwnHandshakeFailureIsItsRecord) {
 
 // Every connect entry of the TLS socket clears the record before anything else: a socket that carries an earlier
 // connection's failure, connected again where the connect fails before TLS -- a path nobody listens on, an empty host
-// that resolves to nothing --, answers no TLS failure, whichever entry it took (review X-SEAMS-L, m2: one case per arm;
+// that resolves to nothing --, answers no TLS failure, whichever entry it took (one case per arm;
 // the connector's run() clears for the cases above, and is not on these paths).
 TEST_F(TlsCloseNotify, EveryConnectEntryClearsTheRecordOfAnEarlierConnection) {
     const std::string      nowhere = a_path_nobody_listens_on();
@@ -5977,7 +5977,7 @@ TEST_F(TlsCloseNotify, EveryConnectEntryClearsTheRecordOfAnEarlierConnection) {
     }
 }
 
-// Review X-SEAMS-L, m1 (the pilot's L1): a failure met with no failing call is told an error of qb's own, set where it
+// A failure met with no failing call is told an error of qb's own, set where it
 // is met -- never the error an earlier call of the thread left, another connection's, a sleep's.
 namespace tls_close_notify_l1_test {
 
@@ -6341,7 +6341,7 @@ TEST_F(TlsCloseNotify, EveryFailureOfTheTlsSocketWithNoFailingCallTellsAValueOfI
 // A TLS session whose descriptor is gone -- close() alone after its setup -- cannot be attached: handshake_status() and
 // connected() tell the socket's "not a socket", EBADF on POSIX and WSAENOTSOCK on Windows (qb::io::socket_error_not_a_socket),
 // whatever the thread held: Windows' slot read 9 as a Win32 error of its own (Huly QB-1284). The line printed says the
-// value told, for the Windows machine to read.
+// value told, to be read on Windows.
 TEST_F(TlsCloseNotify, ASessionWhoseDescriptorIsGoneIsToldTheSocketsNotASocketValue) {
     ASSERT_EQ(listener.set_nonblocking(true), 0); // the backlog is drained below
     for (const bool step : {true, false}) {
@@ -6367,7 +6367,7 @@ TEST_F(TlsCloseNotify, ASessionWhoseDescriptorIsGoneIsToldTheSocketsNotASocketVa
 }
 
 // A STARTTLS negotiation that answers `fail` is told its own failing call's error, else -- a refusal by decision --
-// ECONNABORTED (the pilot's rule on L1.6): the connector clears the thread's error before each step, so what an earlier
+// ECONNABORTED: the connector clears the thread's error before each step, so what an earlier
 // call left -- ETIMEDOUT, EPIPE, another connection's read of a reset, a sleep -- is never read.
 TEST_F(TlsCloseNotify, AStarttlsNegotiationThatFailsIsToldItsOwnCallsErrorElseARefusal) {
     namespace t = tls_close_notify_l1_test;
@@ -6561,7 +6561,7 @@ TEST_F(TlsCloseNotify, AListenerGivenNoContextLogsItsMisconfigurationOnceAtTheCr
 #endif
 }
 
-// The server's side (review X-SEAMS-L, m1, the pilot's answer): an accepted connection whose TLS session is refused --
+// The server's side: an accepted connection whose TLS session is refused --
 // here a listener with no context, so `SSL_new()` refuses -- is aborted: the accepted descriptor closed (its peer reads
 // the end), ECONNABORTED told as a value after the close whatever the thread held, OpenSSL's queue left empty, and the
 // listener goes on -- its next connection, the context in place, is served. Both forms of `accept()`.
@@ -6631,7 +6631,7 @@ TEST_F(TlsCloseNotify, AnAcceptedConnectionWhoseTlsSessionIsRefusedIsAbortedAndT
     server.close();
 }
 
-// Review X-SEAMS-L, d6, second (the pilot's L10): the connect's own error, typed. A completion that takes
+// The connect's own error, typed. A completion that takes
 // `(Socket &&, std::error_code const &)` is handed EXACTLY what a coroutine awaiter's `error()` answers for the same
 // failure -- one function composes both --, empty for a connected socket; a name the resolver refuses is the resolver's
 // answer, typed, where the thread's error can only say EADDRNOTAVAIL.
@@ -6880,12 +6880,12 @@ TEST_F(TlsCloseNotify, TheResolversAnswerIsTypedAndTheOneArgumentFormIsUnchanged
 #endif
 }
 
-// Review X-SEAMS-L, d1 (the pilot's L4): a BLOCKING connect whose handshake meets a socket error handCheck() keeps for a
+// A BLOCKING connect whose handshake meets a socket error handCheck() keeps for a
 // step made again (ENOBUFS) makes no step again: its -1 is final, and it tells the error of the call that failed --
 // never the would-block handCheck() answers the io layer. The error is set again over the close, which FAILS on POSIX
 // once the peer has reset the connection (ENOTCONN): a POSIX row tells the two lines from their absence. The plant goes
 // through OpenSSL's info callback, on a context of the test's: at the handshake's start the peer resets, and the first
-// write fails ENOBUFS (the review's witness, renamed).
+// write fails ENOBUFS.
 namespace tls_close_notify_l4_test {
 
 struct blocking_plant {
@@ -6934,8 +6934,8 @@ TEST_F(TlsCloseNotify, ABlockingConnectWhoseHandshakeMeetsAKeptErrorTellsThatErr
 
 // The same refusal met by qb's secure acceptor (transport::saccept): `accept(ssock)` returns -1 as in 3.3.0 and tells
 // ECONNABORTED in the thread's error; the acceptor reads that slot right after the call and goes on with the next
-// connection -- an acceptor that took the -1 for its own end would stop serving the port (review X-SEAMS-L, m1; the
-// return kept after composed CI read 56a1beb1's change of it).
+// connection -- an acceptor that took the -1 for its own end would stop serving the port (the
+// return kept after CI read 56a1beb1's change of it).
 TEST_F(TlsCloseNotify, ASessionTheListenerRefusesLeavesTheSecureAcceptorServing) {
     server = std::make_unique<TlsServer>(); // no context: SSL_new() refuses every session
     ASSERT_EQ(server->transport().listen_v4(0, "127.0.0.1"), 0);
@@ -6973,9 +6973,9 @@ TEST_F(TlsCloseNotify, ASessionTheListenerRefusesLeavesTheSecureAcceptorServing)
     qb::io::async::run(EVRUN_NOWAIT);
 }
 
-// Review X-SEAMS-L, Q2 (the pilot's L14): a client that leaves right after its handshake -- its close_notify, then its
+// A client that leaves right after its handshake -- its close_notify, then its
 // descriptor closed, the session's tickets unread (TLS 1.3) or its Finished just read (TLS 1.2) -- is a clean end to
-// the session: no error told. Twenty times a version (the review: 20 of 20 clean on OpenSSL 4.1.0 and 3.5.9). On
+// the session: no error told. Twenty times a version (measured: 20 of 20 clean on OpenSSL 4.1.0 and 3.5.9). On
 // Windows a session that writes its tickets to a client already gone may be told a reset before it reads the
 // close_notify: there the case PRINTS what each end told and asserts nothing of it, and the row is decided from that.
 TEST_F(TlsCloseNotify, AClientThatLeavesRightAfterItsHandshakeIsACleanEndToTheSession) {
@@ -7003,7 +7003,7 @@ TEST_F(TlsCloseNotify, AClientThatLeavesRightAfterItsHandshakeIsACleanEndToTheSe
         std::cout << "[  ENDS    ] a client that leaves right after its handshake: " << count << " x " << what << '\n';
 }
 
-// Review X-SEAMS-L, m3 (the pilot's L3): a lingering session asked for a write pass at EVERY pass of its loop -- a tick
+// A lingering session asked for a write pass at EVERY pass of its loop -- a tick
 // that calls `ready_to_write()` on every session it holds -- reads its peer as one not asked does: its write pass
 // reads what the peer sent (`linger_drain()`), so its peer's close ends it as it ends the control, well before its bound.
 TEST_F(TlsCloseNotify, ALingeringSessionAskedAtEveryPassEndsAtItsPeersCloseAsTheUnaskedOneDoes) {
@@ -7035,7 +7035,7 @@ TEST_F(TlsCloseNotify, ALingeringSessionAskedAtEveryPassEndsAtItsPeersCloseAsThe
 }
 
 // The same session whose peer is STILL SENDING (the peer the linger exists for, Huly QB-1089): asked at every pass, it
-// reads what the peer sends as the control does -- the review measured 0.5 to 1.2 MB in 400 ms asked, 584 to 602 MB not.
+// reads what the peer sends as the control does -- measured unfixed: 0.5 to 1.2 MB in 400 ms asked, 584 to 602 MB not.
 TEST_F(TlsCloseNotify, ALingeringSessionAskedAtEveryPassReadsAPeerStillSending) {
     std::size_t sent[2] = {0, 0};
     for (const bool asked : {false, true}) {
@@ -7066,7 +7066,7 @@ TEST_F(TlsCloseNotify, ALingeringSessionAskedAtEveryPassReadsAPeerStillSending) 
     EXPECT_GE(sent[1], sent[0] / 10) << "asked at every pass, the session read a tenth of what the control read";
 }
 
-// Huly QB-1284 (the pilot's L1.6 through L10's typed completion): a STARTTLS negotiation that fails hands a typed
+// Huly QB-1284: a STARTTLS negotiation that fails hands a typed
 // completion the same value the thread's error carries -- its own call's error, else ECONNABORTED --, in the system's
 // category: a refusal by decision, a read the peer reset, the peer's end of stream inside the negotiation.
 TEST_F(TlsCloseNotify, AStarttlsNegotiationsFailureIsHandedTypedAsTheThreadsErrorTellsIt) {
@@ -7121,10 +7121,10 @@ TEST_F(TlsCloseNotify, AStarttlsNegotiationsFailureIsHandedTypedAsTheThreadsErro
     }
 }
 
-// Huly QB-1284 (review X-SEAMS-L, d4, letter n): a write after the PEER's close_notify was read. OpenSSL lets this side
+// Huly QB-1284: a write after the PEER's close_notify was read. OpenSSL lets this side
 // write on (TLS 1.3's half-close): measured on 3.0.13 (CI's Linux rows), 3.5.9 and 4.1.0 -- the write is taken, 1 octet,
 // no error. The case prints what the write did and asserts that nothing was recorded, on every version: the reading
-// that 3.0 and 3.1 refuse it with SSL_ERROR_ZERO_RETURN was false (3.0.13 measured, the composed preview's CI run).
+// that 3.0 and 3.1 refuse it with SSL_ERROR_ZERO_RETURN was false (3.0.13 measured, in a CI run).
 TEST_F(TlsCloseNotify, AWriteAfterThePeersCloseNotifyIsTakenAndRecordsNothing) {
     RawContext               context{RawContext::role::server};
     RawPeer                  peer{context, RawContext::role::server};
@@ -7149,7 +7149,7 @@ TEST_F(TlsCloseNotify, AWriteAfterThePeersCloseNotifyIsTakenAndRecordsNothing) {
     client.close();
 }
 
-// Huly QB-1284 (review X-SEAMS-L, d4, letter n, measured): a write whose SOCKET write fails after the peer's close_notify
+// Huly QB-1284 (measured): a write whose SOCKET write fails after the peer's close_notify
 // was read -- the peer sends its close_notify and resets, this side reads it and writes until the socket refuses. Part
 // one asks OpenSSL itself (a raw SSL_write()) and asserts its answer by what tells the record layers apart: one that
 // queues the system error of a failed write -- 3.5.9 and 4.1.0 here -- answers SSL_ERROR_SYSCALL (5); one that queues
