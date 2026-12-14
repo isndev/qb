@@ -19,8 +19,8 @@
 # MESSAGE holds no `;`, `[` or `]` (the verdict reads its output with them replaced, and every backslash as `/`: a
 # MESSAGE that names a path writes it with `/`). An argument that follows no keyword is refused; a word after LINK or
 # LABELS is read as one of their values. The entry runs with CLICOLOR_FORCE=1, so that Ninja keeps the compiler's
-# colours as Make does: in every lane off Windows the verdict reads coloured output (the twenty-second independent
-# review found it read none) -- cl and clang-cl print none into a pipe, and qb asks none of them, so the Windows lanes
+# colours as Make does: in every lane off Windows the verdict reads coloured output (it had read
+# none) -- cl and clang-cl print none into a pipe, and qb asks none of them, so the Windows lanes
 # read plain diagnostics, Ninja's `FAILED:` alone coloured. The nested build compiles the unit and whatever it depends
 # on that is out of date, with CMAKE_BUILD_PARALLEL_LEVEL when it is set, in ctest's environment and LANGUAGE=C (the
 # verdict's header says why) -- an environment which must be the compiler's (a developer prompt on Windows with
@@ -30,7 +30,7 @@
 function(qb_add_build_contract)
     # PARSE_ARGV: a value is read as it was written, a `;` included, so that the refusal below sees it.
     cmake_parse_arguments(PARSE_ARGV 0 BC "" "MODULE;NAME;SOURCE;MESSAGE;CONTROL_DEFINITION" "LINK;LABELS")
-    # DEFINED, never the value: `0` and `OFF` read false (the twenty-third independent review).
+    # DEFINED, never the value: `0` and `OFF` read false.
     if(DEFINED BC_UNPARSED_ARGUMENTS)
         qb_error_message("qb_add_build_contract: arguments that follow no keyword: '${BC_UNPARSED_ARGUMENTS}'")
     endif()

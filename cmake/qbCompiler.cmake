@@ -861,17 +861,17 @@ function(config_compiler_and_linker)
 endfunction()
 
 # -----------------------------------------------------------------------------
-# AddressSanitizer on Windows: what cl and clang-cl need beyond the flag (Huly QB-1283, review 55 m3)
+# AddressSanitizer on Windows: what cl and clang-cl need beyond the flag (Huly QB-1283)
 # -----------------------------------------------------------------------------
 # cl warns C5072 for every object compiled with /fsanitize=address and no debug information -- an error in
 # GoogleTest's own targets, which build with /WX: with QB_SANITIZE=address a Release build stopped there,
 # nothing linked (measured, MSVC 19.51). Debug information is what the warning asks for: /Z7 (kept in the
 # object, no PDB server) where the configuration has none. A report names its frames from the link's PDB, and
 # Release and MinSizeRel link without one (/INCREMENTAL:NO, no /DEBUG): their reports read module+offset for
-# every frame of qb's -- so the link writes one there too, under the sanitizer (review 56 d4), with /OPT:REF and
+# every frame of qb's -- so the link writes one there too, under the sanitizer, with /OPT:REF and
 # /OPT:ICF beside it: /DEBUG alone turns the linker's defaults to /OPT:NOREF /OPT:NOICF, qb's targets restate
-# /OPT:REF alone and GoogleTest's neither, so a binary would be laid out unfolded (review 57 d9). Folded, a frame in
-# a function /OPT:ICF merged with an identical one may name that twin (review 58 d5).
+# /OPT:REF alone and GoogleTest's neither, so a binary would be laid out unfolded. Folded, a frame in
+# a function /OPT:ICF merged with an identical one may name that twin.
 if(QB_COMPILER_MSVC AND NOT QB_COMPILER_CLANG_CL AND QB_SANITIZE MATCHES "address")
     add_compile_options($<$<CONFIG:Release,MinSizeRel>:/Z7>)
     list(APPEND QB_SANITIZE_COMPILE_OPTS $<$<CONFIG:Release,MinSizeRel>:/Z7>)
@@ -895,7 +895,7 @@ endif()
 # not established). The debug C runtime clang-cl refuses outright with -fsanitize=address. cl's own
 # AddressSanitizer runs the same binaries clean, in Release and in Debug. The refusal names what was set: QB_SANITIZE,
 # or QB_DEBUG_MEMORY -- the legacy alias qbConfig.cmake turns into QB_SANITIZE=address,undefined when QB_SANITIZE is
-# empty, the cache entry left empty (review 56 d3).
+# empty, the cache entry left empty.
 if(QB_COMPILER_CLANG_CL AND QB_SANITIZE MATCHES "address")
     if(QB_DEBUG_MEMORY AND "$CACHE{QB_SANITIZE}" STREQUAL "" AND QB_SANITIZE STREQUAL "address,undefined")
         set(_qb_asan_asked "QB_DEBUG_MEMORY=ON (the legacy alias of QB_SANITIZE='${QB_SANITIZE}')")
