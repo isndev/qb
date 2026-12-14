@@ -13,7 +13,7 @@ coroutine parked on it keeps the record of its PREVIOUS wait, and the dump shows
 something it left long ago, for an age that keeps growing. Nothing fails — not the compiler, not
 a test that does not dump that exact awaiter. Measured when the dump landed: qb's own 49
 awaiters were instrumented by the change, and the five of qbm-http, qbm-pgsql and qbm-redis —
-an HTTP request, a query, a command, two connects — were found missing in review, which is the
+an HTTP request, a query, a command, two connects — were found missing, which is the
 shape the next awaiter would take.
 
 WHAT IT CHECKS

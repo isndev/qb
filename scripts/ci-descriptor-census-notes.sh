@@ -2,7 +2,7 @@
 # scripts/ci-descriptor-census-notes.sh <build directory>
 #
 # What the descriptor census of the close-after-peer fixtures NOTED in the ctest run that just ended, and failed
-# nothing for (tests/io/shared/close_after_peer_support.h, `DescriptorCensus`; Huly QB-1283, review 51 m1): another
+# nothing for (tests/io/shared/close_after_peer_support.h, `DescriptorCensus`; Huly QB-1283): another
 # thread's descriptor, open for an instant as a case started or ended, or one closed under a case that the census
 # could not call the process's own. Such a line is the output of a PASSING test: `ctest --output-on-failure` prints it
 # nowhere and the JUnit report of a lane is parsed in the job, never uploaded, so no line of it reached a CI log.
@@ -12,7 +12,7 @@
 # are none. A note is no failure and neither is this step, whatever it finds -- no log, an unreadable one: the count
 # is for a person to read, and a count that grows on one platform is a transient worth naming. Always exits 0. Where it
 # finds no log, or cannot read one, it says so as a GitHub annotation too (`::warning::`, in the run's summary): a lane
-# whose ctest never ran -- its build failed, the suite was skipped -- is not a step that counted nothing (review 52 d8).
+# whose ctest never ran -- its build failed, the suite was skipped -- is not a step that counted nothing.
 set -u
 log="${1:-.}/Testing/Temporary/LastTest.log"
 if [ ! -f "$log" ]; then
