@@ -13,6 +13,15 @@
 
 namespace qb::io::async::quic::event {
 
+/// A connection's handshake completed; `connection_id` names it in every call that takes an id. A server's peer is one
+/// of its peers from its `connected` to its `connection_closed`, and connection 0 -- what the calls without an id pass
+/// -- names a server's sole peer. In one drain qb's native backend tells a server's events in this order: connection
+/// 0's close first when the server's `close()` closed it, then every other event, each connection's in its own order,
+/// then the peers' closes, last and in the order of their ids (Huly QB-1284; 3.3.0 told them in its hash table's
+/// order). A peer whose handshake completes in the drain where another peer closes is therefore told `connected` while
+/// that other peer is still listed: there connection 0 names no sole peer -- the opens without an id throw, a send, a
+/// datagram and `close_connection(0)` reach no connection. Name the peer by the id its `connected` carries. A failed
+/// transport's closes are the endpoint's own, in the order `connection_closed` says: the peers', then connection 0's.
 struct connected {
     std::uint64_t connection_id = 0;
     std::string   negotiated_alpn;

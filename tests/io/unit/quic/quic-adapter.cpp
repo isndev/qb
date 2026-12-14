@@ -11724,3 +11724,109 @@ TEST(QuicAdapterServer, AServerThatClosedListensAgainAndFailsIsToldConnectionZer
     std::cout << "[  AGAIN   ]" << server.told << '\n';
     EXPECT_EQ(server.told, " -0 [listens again] -0") << "no close of connection 0 for the second generation";
 }
+
+namespace quic_adapter_next_peer_test {
+
+/// A server whose handler of peer 2's `connected` makes each call that takes no connection id -- connection 0, a
+/// server's sole peer -- and writes what each did: the connection a stream was opened on, or what the open threw; the
+/// connection the backend was asked to send on or to close.
+class NextPeer : public qb::io::async::quic::endpoint {
+public:
+    using endpoint::endpoint;
+    FakeQuicBackend         *raw = nullptr;
+    std::string              told;
+    std::vector<std::string> did;
+
+protected:
+    void
+    dispatch(qb::io::async::quic::event::connected const &ev) override {
+        told += " +" + std::to_string(ev.connection_id);
+        if (ev.connection_id == 2)
+            each_call_without_an_id();
+    }
+    void
+    dispatch(qb::io::async::quic::event::connection_closed const &ev) override {
+        told += " -" + std::to_string(ev.connection_id);
+    }
+
+private:
+    template <typename Open>
+    static std::string
+    opened(Open &&open) {
+        try {
+            return "on " + std::to_string(open().connection_id());
+        } catch (std::exception const &e) {
+            return std::string("threw: ") + e.what();
+        }
+    }
+
+    static std::string
+    asked(bool reached, std::uint64_t connection_id) {
+        return reached ? "to " + std::to_string(connection_id) : std::string("not asked");
+    }
+
+    void
+    each_call_without_an_id() {
+        did.push_back("open_bidirectional_stream() " + opened([this] { return open_bidirectional_stream(); }));
+        did.push_back("open_unidirectional_stream() " + opened([this] { return open_unidirectional_stream(); }));
+        const int sends = raw->send_stream_data_calls;
+        send_stream_data(4, std::string_view{"x"});
+        did.push_back("send_stream_data() " + asked(raw->send_stream_data_calls > sends, raw->sent_connection_id));
+        const int datagrams = raw->send_datagram_calls;
+        send_datagram(std::string_view{"x"});
+        const bool datagram = raw->send_datagram_calls > datagrams;
+        did.push_back("send_datagram() " + asked(datagram, raw->sent_datagram_connection_id));
+        const int closes = raw->close_connection_calls;
+        close_connection(0);
+        did.push_back("close_connection(0) " + asked(raw->close_connection_calls > closes, raw->closed_connection_id));
+    }
+};
+
+} // namespace quic_adapter_next_peer_test
+
+/**
+ * @test In the `connected` of a server's next peer, the calls without a connection id name no peer while a peer whose
+ *       close comes later in the same batch is still listed
+ * @brief Huly QB-1284: connection 0 names a server's sole peer, and a peer is one of its peers from its `connected` to
+ *        its close. When peer 1's close and peer 2's handshake are read in one drain, qb's native backend tells the
+ *        peers' closes last: the batch is `[connected 2][closed 1]` (quic-handshake's
+ *        APeerWhoseHandshakeCompletesInTheDrainWhereAnotherPeerClosesIsToldConnectedFirst), and the endpoint keeps a
+ *        backend's order. In 2's `connected` the server's peers are 1 and 2: the two opens throw, and the sends and the
+ *        close are asked of connection 0 -- on a server with several peers, no connection. A batch that told 1's close
+ *        first served peer 2. Name the peer by the id its `connected` carries.
+ */
+TEST(QuicAdapterServer, TheCallsWithoutAnIdInTheNextPeersConnectedNameNoPeerWhileAClosingPeerIsListed) {
+    namespace t = quic_adapter_next_peer_test;
+    for (const bool close_first : {false, true}) {
+        SCOPED_TRACE(close_first ? "the batch [closed 1][connected 2]" : "the batch [connected 2][closed 1]");
+        FakeQuicBackend *raw = nullptr;
+        t::NextPeer      server{make_fake(raw)};
+        server.raw = raw;
+        ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+        tell_connected(server, *raw, {1});
+        const qb::io::quic::backend_event connected_2{qb::io::quic::backend_event::kind::connected, 2, 0, 0, "h3", {}};
+        qb::io::quic::backend_event       closed_1;
+        closed_1.type              = qb::io::quic::backend_event::kind::connection_closed;
+        closed_1.connection_id     = 1;
+        closed_1.connection_reason = qb::io::quic::disconnect_reason::application_close;
+        raw->queued_events.push_back(close_first ? closed_1 : connected_2);
+        raw->queued_events.push_back(close_first ? connected_2 : closed_1);
+        server.poll();
+        std::string did;
+        for (auto const &one : server.did)
+            did += " | " + one;
+        std::cout << "[  NEXT    ]" << server.told << " :: in 2's connected" << did << '\n';
+        ASSERT_EQ(server.told, close_first ? " +1 -1 +2" : " +1 +2 -1");
+        const std::string threw = "threw: Cannot open a QUIC stream on connection 0: the server has several peers";
+        const auto        to    = close_first ? std::string("to 2") : std::string("to 0");
+
+        const std::vector<std::string> expected{
+            "open_bidirectional_stream() " + (close_first ? std::string("on 2") : threw),
+            "open_unidirectional_stream() " + (close_first ? std::string("on 2") : threw),
+            "send_stream_data() " + to,
+            "send_datagram() " + to,
+            "close_connection(0) " + to,
+        };
+        EXPECT_EQ(server.did, expected);
+    }
+}
