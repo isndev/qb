@@ -544,7 +544,13 @@ set(_QB_NGTCP2_FLOOR 1.16.0) # the oldest libngtcp2 src/qb/io/quic.cpp compiles 
 # _qb_quic_not_found(<out>) -- what a search for libngtcp2 that did not succeed found, said as the first thing to fix
 # (Huly QB-1284): headers older than the floor -- installing the missing OpenSSL helper alone would not do --, else
 # what of a libngtcp2 found is missing (its OpenSSL helper's library or header, its core library), else "not found".
-# Ubuntu 24.04's libngtcp2-dev 0.12.1 ships no OpenSSL helper: its rows read the first.
+# Ubuntu 24.04's libngtcp2-dev 0.12.1 ships no OpenSSL helper: its rows read the first. What to install follows what is
+# missing: its core library (libngtcp2); its OpenSSL helper, for the helper's library or its own header
+# (ngtcp2_crypto_ossl.h); and ngtcp2/ngtcp2_crypto.h, the header every crypto helper includes, named as a file: ngtcp2
+# installs it beside whichever helper it builds (its crypto/CMakeLists.txt, under HAVE_CRYPTO), Debian ships it in
+# libngtcp2-dev, beside the core library's headers, and not in libngtcp2-crypto-ossl-dev. A module that said not found
+# with every part qb reads set -- a parent project's FindNgtcp2, first on CMAKE_MODULE_PATH -- leaves nothing to
+# install: the sentence names that module instead.
 function(_qb_quic_not_found out)
     set(_nf_missing "")
     foreach(_nf_var IN ITEMS NGTCP2_LIBRARY NGTCP2_CRYPTO_OSSL_LIBRARY NGTCP2_CRYPTO_INCLUDE_DIR NGTCP2_CRYPTO_OSSL_INCLUDE_DIR)
@@ -562,9 +568,28 @@ function(_qb_quic_not_found out)
         if(_nf_missing)
             string(APPEND _nf_text " (not found beside it: ${_nf_missing})")
         endif()
+    elseif("${_nf_missing}" STREQUAL "")
+        string(CONCAT _nf_text "libngtcp2 ${Ngtcp2_VERSION} (${NGTCP2_INCLUDE_DIR}) was reported not found by the "
+                               "FindNgtcp2 module that searched for it, every entry qb reads of it set -- point that "
+                               "module (a parent project's, first on CMAKE_MODULE_PATH) at a complete libngtcp2")
     else()
+        set(_nf_install "")
+        if(NOT NGTCP2_LIBRARY)
+            list(APPEND _nf_install "its core library (libngtcp2)")
+        endif()
+        if(NOT NGTCP2_CRYPTO_OSSL_LIBRARY OR NOT NGTCP2_CRYPTO_OSSL_INCLUDE_DIR)
+            list(APPEND _nf_install "its OpenSSL helper (libngtcp2_crypto_ossl)")
+        endif()
+        if(NOT NGTCP2_CRYPTO_INCLUDE_DIR)
+            list(APPEND _nf_install "the header its crypto helpers share (ngtcp2/ngtcp2_crypto.h)")
+        endif()
+        list(POP_BACK _nf_install _nf_last) # "a, b and c"
+        list(JOIN _nf_install ", " _nf_install)
+        if(NOT "${_nf_install}" STREQUAL "")
+            string(APPEND _nf_install " and ")
+        endif()
         string(CONCAT _nf_text "libngtcp2 ${Ngtcp2_VERSION} (${NGTCP2_INCLUDE_DIR}) was found without ${_nf_missing} -- "
-                               "install its OpenSSL helper (libngtcp2_crypto_ossl)")
+                               "install ${_nf_install}${_nf_last}")
     endif()
     set(${out} "${_nf_text}" PARENT_SCOPE)
 endfunction()

@@ -5,6 +5,9 @@
 #   qb CI lanes configure with -- while one major enables QUIC silently, two copies of one major keep it with a warning
 #   and never fail, and an absent libngtcp2 fails only a required QUIC; a parent's FindNgtcp2 module that won the search
 #   is not compared. Planted readings, on every platform.
+# - a libngtcp2 found without a part qb needs is not found, its message naming the entries missing and what to install
+#   for each, or the module that said so with every part set (Huly QB-1284). Planted headers and libraries, on every
+#   platform.
 # - qb's own headers, libssl and libcrypto not one major -- a half-cleared cache -- stop the configure, QUIC or not, with
 #   the three majors and the remedy, which then works (POSIX: read through a stand-in tool that prints the planted
 #   listing, as the module reads otool or readelf); a static or unread library takes its headers' major; LibreSSL, and
@@ -203,6 +206,34 @@ function(plant_ngtcp2 name out_var)
     set(${out_var} "-DNGTCP2_INCLUDE_DIR=${_root}/include" "-DNGTCP2_LIBRARY=${_root}/lib/libngtcp2.planted"
         "-DNGTCP2_CRYPTO_INCLUDE_DIR=${_root}/include" "-DNGTCP2_CRYPTO_OSSL_INCLUDE_DIR=${_root}/include" PARENT_SCOPE)
 endfunction()
+# plant_ngtcp2_without(<case> <version> <out_var> <part>...): a planted libngtcp2 under <case>/root whose headers carry
+# <version> (ngtcp2/version.h) and which lacks each <part> named -- core (its core library), helper (the OpenSSL
+# helper's library), crypto_h (ngtcp2/ngtcp2_crypto.h), ossl_h (ngtcp2/ngtcp2_crypto_ossl.h) --, as the cache entries
+# that make qb's FindNgtcp2.cmake find the parts there: the search for a part left out finds nothing in the root.
+function(plant_ngtcp2_without name version out_var)
+    set(_root "${WORK_DIR}/${name}/root")
+    file(MAKE_DIRECTORY "${_root}/include/ngtcp2" "${_root}/lib")
+    file(WRITE "${_root}/include/ngtcp2/ngtcp2.h" "")
+    file(WRITE "${_root}/include/ngtcp2/version.h" "#define NGTCP2_VERSION \"${version}\"\n")
+    set(_args "-DNGTCP2_INCLUDE_DIR=${_root}/include")
+    if(NOT "core" IN_LIST ARGN)
+        file(WRITE "${_root}/lib/libngtcp2.planted" "")
+        list(APPEND _args "-DNGTCP2_LIBRARY=${_root}/lib/libngtcp2.planted")
+    endif()
+    if(NOT "helper" IN_LIST ARGN)
+        file(WRITE "${_root}/lib/helper" "")
+        list(APPEND _args "-DNGTCP2_CRYPTO_OSSL_LIBRARY=${_root}/lib/helper")
+    endif()
+    if(NOT "crypto_h" IN_LIST ARGN)
+        file(WRITE "${_root}/include/ngtcp2/ngtcp2_crypto.h" "")
+        list(APPEND _args "-DNGTCP2_CRYPTO_INCLUDE_DIR=${_root}/include")
+    endif()
+    if(NOT "ossl_h" IN_LIST ARGN)
+        file(WRITE "${_root}/include/ngtcp2/ngtcp2_crypto_ossl.h" "")
+        list(APPEND _args "-DNGTCP2_CRYPTO_OSSL_INCLUDE_DIR=${_root}/include")
+    endif()
+    set(${out_var} ${_args} PARENT_SCOPE)
+endfunction()
 
 set(_majors "two OpenSSL majors in one process crash at the first QUIC handshake - QUIC support disabled")
 set(_required "QB_REQUIRE_FEATURES=ON, so this downgrade is an error")
@@ -255,6 +286,68 @@ configure_fixture(version-under-the-floor "${WORK_DIR}/version-under-the-floor/b
                   MUST "libngtcp2 1\\.15\\.0 \\([^)]*\\) is older than 1\\.16\\.0, the oldest qb's QUIC compiles with - QUIC support disabled"
                   NOT "Found libngtcp2 QUIC transport stack"
                   HAS "QB_HAS_QUIC=FALSE")
+# A libngtcp2 found without a part qb needs is not found (Huly QB-1284): its message names the entries missing and what
+# to install for them -- its core library; its OpenSSL helper, for the helper's library or its own header; the header
+# every crypto helper includes, named as a file: ngtcp2 installs it with any of its helpers, and Debian's libngtcp2-dev
+# ships it, not the OpenSSL helper's package. QUIC automatic says it and goes on, QB_REQUIRE_FEATURES or not;
+# QB_WITH_QUIC=ON warns, and stops under QB_REQUIRE_FEATURES=ON, the same words first.
+set(_auto "-DQB_WITH_QUIC=AUTO" "-DQB_REQUIRE_FEATURES=ON")
+set(_found_without "libngtcp2 1\\.26\\.0 \\([^)]*\\) was found without")
+set(_core "its core library \\(libngtcp2\\)")
+set(_helper "its OpenSSL helper \\(libngtcp2_crypto_ossl\\)")
+set(_shared "the header its crypto helpers share \\(ngtcp2/ngtcp2_crypto\\.h\\)")
+plant_ngtcp2_without(without-core 1.26.0 _ngtcp2 core)
+configure_fixture(without-core "${WORK_DIR}/without-core/build" OK ${_ngtcp2} ${_unread} ${_auto}
+                  MUST "-- \\[qb\\] ${_found_without} NGTCP2_LIBRARY -- install ${_core} - QUIC transport auto-disabled"
+                  NOT "CMake Warning" "OpenSSL helper" "ngtcp2_crypto\\.h"
+                  HAS "QB_HAS_QUIC=FALSE" "NGTCP2=FALSE")
+plant_ngtcp2_without(without-helper 1.26.0 _ngtcp2 helper)
+configure_fixture(without-helper "${WORK_DIR}/without-helper/build" OK ${_ngtcp2} ${_unread} ${_auto}
+                  MUST "-- \\[qb\\] ${_found_without} NGTCP2_CRYPTO_OSSL_LIBRARY -- install ${_helper} - QUIC transport auto-disabled"
+                  NOT "CMake Warning" "core library" "ngtcp2_crypto\\.h"
+                  HAS "QB_HAS_QUIC=FALSE" "NGTCP2=FALSE")
+plant_ngtcp2_without(without-helper-header 1.26.0 _ngtcp2 ossl_h)
+configure_fixture(without-helper-header "${WORK_DIR}/without-helper-header/build" OK ${_ngtcp2} ${_unread} ${_auto}
+                  MUST "-- \\[qb\\] ${_found_without} NGTCP2_CRYPTO_OSSL_INCLUDE_DIR -- install ${_helper} - QUIC transport auto-disabled"
+                  NOT "CMake Warning" "core library" "ngtcp2_crypto\\.h"
+                  HAS "QB_HAS_QUIC=FALSE" "NGTCP2=FALSE")
+plant_ngtcp2_without(without-shared-header 1.26.0 _ngtcp2 crypto_h)
+configure_fixture(without-shared-header "${WORK_DIR}/without-shared-header/build" OK ${_ngtcp2} ${_unread} ${_auto}
+                  MUST "-- \\[qb\\] ${_found_without} NGTCP2_CRYPTO_INCLUDE_DIR -- install ${_shared} - QUIC transport auto-disabled"
+                  NOT "CMake Warning" "core library" "OpenSSL helper"
+                  HAS "QB_HAS_QUIC=FALSE" "NGTCP2=FALSE")
+# A libngtcp2 with no crypto helper at all (headers and core library alone): the helper and the shared header, one
+# sentence; with the core library missing too, the three. QB_WITH_QUIC=ON asks for QUIC: a warning, then an error.
+plant_ngtcp2_without(without-crypto 1.26.0 _ngtcp2 helper crypto_h ossl_h)
+string(CONCAT _without_crypto "${_found_without} NGTCP2_CRYPTO_OSSL_LIBRARY, NGTCP2_CRYPTO_INCLUDE_DIR, "
+                              "NGTCP2_CRYPTO_OSSL_INCLUDE_DIR -- install ${_helper} and ${_shared}")
+configure_fixture(without-crypto "${WORK_DIR}/without-crypto/build" OK ${_ngtcp2} ${_unread} ${_auto}
+                  MUST "-- \\[qb\\] ${_without_crypto} - QUIC transport auto-disabled" NOT "CMake Warning" "core library"
+                  HAS "QB_HAS_QUIC=FALSE")
+configure_fixture(without-crypto "${WORK_DIR}/without-crypto/build-on" OK ${_ngtcp2} ${_unread}
+                  "-DQB_WITH_QUIC=ON" "-DQB_REQUIRE_FEATURES=OFF"
+                  MUST "CMake Warning" "\\[qb\\] ${_without_crypto} - QUIC support disabled" NOT "${_required}"
+                  HAS "QB_HAS_QUIC=FALSE")
+plant_ngtcp2_without(without-all 1.26.0 _ngtcp2 core helper crypto_h ossl_h)
+string(CONCAT _without_all "${_found_without} NGTCP2_LIBRARY, NGTCP2_CRYPTO_OSSL_LIBRARY, NGTCP2_CRYPTO_INCLUDE_DIR, "
+                           "NGTCP2_CRYPTO_OSSL_INCLUDE_DIR -- install ${_core}, ${_helper} and ${_shared}")
+configure_fixture(without-all "${WORK_DIR}/without-all/build" FAIL ${_ngtcp2} ${_unread}
+                  "-DQB_WITH_QUIC=ON" "-DQB_REQUIRE_FEATURES=ON"
+                  MUST "CMake Error" "${_required}" "\\[qb\\] ${_without_all} - QUIC support disabled")
+# A parent project's FindNgtcp2 module that won the search and said not found, every entry qb reads of libngtcp2 set:
+# nothing is missing to install, so the sentence names that module and what it must do.
+plant_ngtcp2(parent-module-not-found _ngtcp2)
+file(WRITE "${WORK_DIR}/parent-module-not-found/root/lib/helper" "")
+file(WRITE "${WORK_DIR}/parent-module-not-found/modules/FindNgtcp2.cmake"
+     "set(Ngtcp2_FOUND FALSE)\nset(Ngtcp2_VERSION 1.26.0)\n")
+string(CONCAT _reported "libngtcp2 1\\.26\\.0 \\([^)]*\\) was reported not found by the FindNgtcp2 module that searched "
+                        "for it, every entry qb reads of it set -- point that module \\(a parent project's, first on "
+                        "CMAKE_MODULE_PATH\\) at a complete libngtcp2")
+configure_fixture(parent-module-not-found "${WORK_DIR}/parent-module-not-found/build" OK ${_ngtcp2} ${_unread} ${_auto}
+                  "-DNGTCP2_CRYPTO_OSSL_LIBRARY=${WORK_DIR}/parent-module-not-found/root/lib/helper"
+                  "-DPARENT_MODULE_DIR=${WORK_DIR}/parent-module-not-found/modules"
+                  MUST "-- \\[qb\\] ${_reported} - QUIC transport auto-disabled" NOT "CMake Warning" " -- install"
+                  HAS "QB_HAS_QUIC=FALSE" "NGTCP2=FALSE")
 # No libngtcp2: a required QUIC is a downgrade, an AUTO one is not.
 file(MAKE_DIRECTORY "${WORK_DIR}/absent-required/root" "${WORK_DIR}/absent-auto/root")
 configure_fixture(absent-required "${WORK_DIR}/absent-required/build" FAIL ${_unread}
