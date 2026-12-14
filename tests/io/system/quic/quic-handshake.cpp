@@ -1310,6 +1310,61 @@ TEST(QuicHandshakeNativeBackend, ThePeersAServersCloseEndsAreToldInTheOrderOfThe
     EXPECT_TRUE(std::is_sorted(told.begin(), told.end())) << "the peers' closes were told out of their ids' order:" << t::spelled(told);
 }
 
+/**
+ * @test A connection's close is the last event told of it: what it was told before its close in the same drain is still
+ *       told, in its own order
+ * @brief Huly QB-1284: the closes a drain gathers are put in the order of their ids -- and a connection's close must
+ *        stay after its own events of that drain: placed by swapping, a close that changed places went before its own
+ *        connection's data, which was then told after the connection's close (an open server dispatches it, and lists
+ *        again a peer whose `connected` follows its close). Seven native peers each send 1000 bytes on a stream of their
+ *        own; then, before any drain, the server's close() -- or each peer's own close, read with its data; one drain:
+ *        for each peer, every byte told, then its close, last; the closes in the order of the ids.
+ */
+TEST(QuicHandshakeNativeBackend, AConnectionsCloseIsTheLastEventToldOfItInADrain) {
+    namespace t = quic_handshake_order_test;
+    ASSERT_TRUE(require_ssl_files());
+    for (const bool peers_close : {false, true}) {
+        SCOPED_TRACE(peers_close ? "each peer's own close, read with its data" : "the server's close()");
+        t::peers   p;
+        const auto connected = p.connect(7);
+        ASSERT_EQ(connected.size(), 7u) << "the peers did not all connect:" << t::spelled(connected);
+        const std::string payload(1000, 'q');
+        for (auto &client : p.clients) {
+            const auto stream = client->open_stream(0, qb::io::quic::stream_direction::bidirectional);
+            client->send_stream_data(0, stream, std::span<const std::byte>{reinterpret_cast<const std::byte *>(payload.data()), payload.size()},
+                                     false);
+            if (peers_close)
+                client->close(7, "the peer's close"); // its data and its close in one read of the server
+            qb::io::test::deliver_quic_packets(*client, *p.server);
+        }
+        if (!peers_close)
+            p.server->close(5, "the server's close"); // before any drain: every peer's data waits with its close
+        std::map<std::uint64_t, std::size_t> bytes;
+        std::map<std::uint64_t, bool>        closed;
+        std::vector<std::uint64_t>           closes;
+        std::size_t                          after_close = 0;
+        for (auto const &event : p.server->drain_events()) {
+            if (event.connection_id == 0)
+                continue;
+            if (event.type == qb::io::quic::backend_event::kind::connection_closed) {
+                closed[event.connection_id] = true;
+                closes.push_back(event.connection_id);
+            } else if (closed[event.connection_id]) {
+                ++after_close;
+            } else if (event.type == qb::io::quic::backend_event::kind::stream_data) {
+                bytes[event.connection_id] += event.payload.size();
+            }
+        }
+        std::cout << "[  ORDER   ] closes told" << t::spelled(closes) << "; events told after their connection's close: " << after_close
+                  << '\n';
+        EXPECT_EQ(after_close, 0u) << "a connection was told events after its own close";
+        ASSERT_EQ(closes.size(), 7u);
+        EXPECT_TRUE(std::is_sorted(closes.begin(), closes.end())) << "the closes were told out of their ids' order:" << t::spelled(closes);
+        for (const auto id : connected)
+            EXPECT_EQ(bytes[id], payload.size()) << "peer " << id << ": its bytes were not all told before its close";
+    }
+}
+
 namespace quic_admission_test {
 class Refusal : public ::testing::TestWithParam<int> {};
 } // namespace quic_admission_test
