@@ -614,6 +614,7 @@ public:
             }
             _server_closed_connections.clear();
 
+            const auto gathered = _events.size(); // the connections' events of this drain go from here
             for (auto &entry : _server_connections) {
                 auto events = entry.second->drain_events();
                 if (events.empty())
@@ -639,6 +640,7 @@ public:
                     _events.push_back(std::move(event));
                 }
             }
+            told_in_the_order_of_their_ids(gathered);
         }
         auto out = std::move(_events);
         _events.clear();
@@ -2205,6 +2207,34 @@ private:
 
     // The code a close of this side tells, taken from the CONNECTION_CLOSE it writes (Huly QB-1284). At the end of the
     // class: the lines other repositories cite above it do not move.
+
+    /// The connections' closes a drain gathered from `from` on, put in the order of their ids among the places they
+    /// hold: peers that one act ends -- close(), a restart -- are told in that order whatever the table's (a hash
+    /// table: `3 1 2` under libstdc++, another order under MSVC's hash), and every other event keeps its place (Huly
+    /// QB-1284).
+    void
+    told_in_the_order_of_their_ids(std::size_t from) noexcept {
+        std::size_t closes = 0;
+        for (std::size_t i = from; i < _events.size(); ++i)
+            closes += _events[i].type == backend_event::kind::connection_closed ? 1 : 0;
+        if (closes < 2)
+            return;
+        // An insertion sort over the closes' places, in place -- no allocation; the closes of one drain are few: each
+        // close moves back past the closes of greater ids, swapping places with them only.
+        for (std::size_t i = from; i < _events.size(); ++i) {
+            if (_events[i].type != backend_event::kind::connection_closed)
+                continue;
+            std::size_t at = i;
+            for (std::size_t j = i; j-- > from;) {
+                if (_events[j].type != backend_event::kind::connection_closed)
+                    continue;
+                if (_events[j].connection_id <= _events[at].connection_id)
+                    break;
+                std::swap(_events[j], _events[at]);
+                at = j;
+            }
+        }
+    }
 
     /// A close whose CONNECTION_CLOSE left nothing -- ngtcp2 wrote no frame (a close type that writes none, a state that
     /// allows none), or its packet was not kept (its push threw) -- exchanged no code: its event tells 0, in no space

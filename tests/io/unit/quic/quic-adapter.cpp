@@ -11392,3 +11392,74 @@ TEST(QuicAdapterServer, ListenersCloseIsToldOnceWhenCloseThenAFailedTransportFol
         EXPECT_EQ(zeros, 1u) << "connection 0's close was not told once:" << server.told;
     }
 }
+
+namespace quic_adapter_order_test {
+
+enum class act { close, fail, restart };
+
+/// A server whose peers' closes are written down; the act ends them all.
+class Ender : public qb::io::async::quic::endpoint {
+public:
+    using endpoint::endpoint;
+    std::string told;
+    act         how     = act::close;
+    bool        armed   = false;
+    bool        resumed = false;
+
+    void
+    end_them() {
+        if (how == act::fail) {
+            fail_transport(9, "failed by its class");
+        } else {
+            close(3, "bye");
+            if (how == act::restart)
+                resumed = listen(qb::io::uri{"quic://127.0.0.1:0"}, "", "");
+        }
+    }
+
+protected:
+    void
+    dispatch(qb::io::async::quic::event::connected const &ev) override {
+        told += " +" + std::to_string(ev.connection_id);
+        if (armed && ev.connection_id == 6) {
+            armed = false;
+            end_them();
+        }
+    }
+    void
+    dispatch(qb::io::async::quic::event::connection_closed const &ev) override {
+        if (ev.connection_id != 0)
+            told += " -" + std::to_string(ev.connection_id);
+    }
+};
+
+} // namespace quic_adapter_order_test
+
+/**
+ * @test The peers the endpoint itself tells ended -- its class's failed transport, a restart -- are told in the order
+ *       of their ids, whatever order they connected in
+ * @brief Huly QB-1284: three peers told connected 7, 5, 6 over the fake; the handler of 6's `connected` ends them by
+ *        each act: their closes are told 5, 6, 7. A close()'s peers are told by its backend, in the backend's order,
+ *        which the endpoint keeps: the native backend's -- its table's, a hash table -- is held by quic-handshake's
+ *        ThePeersAServersCloseEndsAreToldInTheOrderOfTheirIds.
+ */
+TEST(QuicAdapterServer, ThePeersOneActEndsAreToldInTheOrderOfTheirIds) {
+    namespace t = quic_adapter_order_test;
+    for (const auto how : {t::act::fail, t::act::restart}) {
+        SCOPED_TRACE(how == t::act::fail ? "a failed transport" : "a restart");
+        FakeQuicBackend *raw = nullptr;
+        t::Ender         server{make_fake(raw)};
+        raw->close_like_native = true;
+        ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+        server.how   = how;
+        server.armed = true;
+        raw->queued_events.push_back({qb::io::quic::backend_event::kind::connected, 7, 0, 0, "h3", {}});
+        raw->queued_events.push_back({qb::io::quic::backend_event::kind::connected, 5, 0, 0, "h3", {}});
+        raw->queued_events.push_back({qb::io::quic::backend_event::kind::connected, 6, 0, 0, "h3", {}});
+        raw->stats.active_connections = 3;
+        for (int i = 0; i < 4; ++i)
+            server.poll();
+        std::cout << "[  ORDER   ]" << server.told << '\n';
+        EXPECT_NE(server.told.find(" -5 -6 -7"), std::string::npos) << "the peers' closes were not told 5, 6, 7:" << server.told;
+    }
+}

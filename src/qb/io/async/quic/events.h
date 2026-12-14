@@ -23,10 +23,11 @@ struct connected {
 ///   told `connected` and has not told closed, its close, in the order of their ids, then connection 0's -- or
 ///   connection 0's ALONE where an allocation failed while they were made; connection 0's not again when the backend
 ///   had reported its listener's close before (its peers', which the backend never reported, still told);
-/// - `close()` on a backend a start returned on: connection 0's FIRST, then each peer's in the same batch -- a facade
-///   takes a peer's close after 0's;
-/// - a restart (`listen()` / `connect()` after a close): each peer still listed is told its close before the next
-///   generation's first `connected`;
+/// - `close()` on a backend a start returned on: connection 0's FIRST, then each peer's in the same batch, in the
+///   order of their ids (qb's native backend; the endpoint keeps a backend's order) -- a facade takes a peer's close
+///   after 0's;
+/// - a restart (`listen()` / `connect()` after a close): each peer still listed is told its close, in the order of
+///   their ids, before the next generation's first `connected`;
 /// - two the endpoint does NOT tell: a backend replaced on a live endpoint (`set_backend()`), and `close()` on a
 ///   backend handed over STARTED, the caller's to close: `backend_replaced()` at the next start is their end, where a
 ///   facade clears what it keeps per connection id -- the next generation's ids start again at 1.

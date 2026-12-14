@@ -1235,6 +1235,81 @@ TEST(QuicHandshakeNativeBackend, AResetOfAStreamTheBackendDoesNotHoldMarksNothin
     EXPECT_EQ(told, (std::vector<std::string>{"data:1", "close:1:whole"})) << "the peer's stream of a reset id was told otherwise";
 }
 
+namespace quic_handshake_order_test {
+
+/// A native server backend and `n` native clients, each from its own port, handshaken one after the other.
+struct peers {
+    std::unique_ptr<qb::io::quic::backend>              server = qb::io::quic::make_native_backend();
+    std::vector<std::unique_ptr<qb::io::quic::backend>> clients;
+
+    /// The ids of the peers the server told connected, in their order.
+    std::vector<std::uint64_t>
+    connect(std::size_t n) {
+        qb::io::quic::tls_config server_tls;
+        server_tls.certificate_file = ssl_resource_path("cert.pem");
+        server_tls.private_key_file = ssl_resource_path("key.pem");
+        server->start_server(qb::io::endpoint{"127.0.0.1", 4433}, {"h3"}, server_tls);
+        std::vector<std::uint64_t> connected;
+        for (std::size_t i = 0; i < n; ++i) {
+            clients.push_back(qb::io::quic::make_native_backend());
+            qb::io::quic::tls_config client_tls;
+            client_tls.server_name = "localhost";
+            client_tls.verify_peer = false;
+            clients.back()->start_client(qb::io::endpoint{"127.0.0.1", static_cast<std::uint16_t>(54321 + i)},
+                                         qb::io::endpoint{"127.0.0.1", 4433}, {"h3"}, client_tls);
+            bool          client_connected = false;
+            std::uint64_t id               = 0;
+            drive_two_backend_handshake(*clients.back(), *server, client_connected, id);
+            if (client_connected && id != 0)
+                connected.push_back(id);
+            static_cast<void>(server->drain_events());
+            static_cast<void>(clients.back()->drain_events());
+        }
+        return connected;
+    }
+
+    /// The ids whose close the server told, in their order -- connection 0's included.
+    std::vector<std::uint64_t>
+    closes() {
+        std::vector<std::uint64_t> told;
+        for (auto const &event : server->drain_events())
+            if (event.type == qb::io::quic::backend_event::kind::connection_closed)
+                told.push_back(event.connection_id);
+        return told;
+    }
+};
+
+std::string
+spelled(std::vector<std::uint64_t> const &ids) {
+    std::string out;
+    for (const auto id : ids)
+        out += " " + std::to_string(id);
+    return out;
+}
+
+} // namespace quic_handshake_order_test
+
+/**
+ * @test The peers a server's close() ends are told in the order of their ids, whatever its table's order
+ * @brief Huly QB-1284: the native server drained its connections' events in the order of its table, a hash table --
+ *        the closes of one close() came out `1 2` here and `[closed 0][closed 2][closed 1]` under MSVC, three peers `3 1
+ *        2` under Linux. One act that ends several peers tells their closes in the order of their ids; the other events
+ *        of a drain keep their order. Seven peers, closed by the server's close().
+ */
+TEST(QuicHandshakeNativeBackend, ThePeersAServersCloseEndsAreToldInTheOrderOfTheirIds) {
+    namespace t = quic_handshake_order_test;
+    ASSERT_TRUE(require_ssl_files());
+    t::peers   p;
+    const auto connected = p.connect(7);
+    ASSERT_EQ(connected.size(), 7u) << "the peers did not all connect:" << t::spelled(connected);
+    p.server->close(5, "the server's close");
+    auto told = p.closes();
+    std::cout << "[  ORDER   ] connected" << t::spelled(connected) << "; closes told" << t::spelled(told) << '\n';
+    told.erase(std::remove(told.begin(), told.end(), std::uint64_t{0}), told.end()); // connection 0's: where it stands
+    ASSERT_EQ(told.size(), 7u) << "not every peer's close was told";
+    EXPECT_TRUE(std::is_sorted(told.begin(), told.end())) << "the peers' closes were told out of their ids' order:" << t::spelled(told);
+}
+
 namespace quic_admission_test {
 class Refusal : public ::testing::TestWithParam<int> {};
 } // namespace quic_admission_test
