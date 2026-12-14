@@ -873,7 +873,7 @@ class TimedServer : public use<TimedServer>::tcp::server<TimedSession> {};
 
 class FinalTimedServer;
 
-/// The same session declared final, naming nothing (the eighteenth independent review): the probe cannot derive from
+/// The same session declared final, naming nothing: the probe cannot derive from
 /// it, the name is looked up in it directly and not found, and its `use<T>::timeout` is found by its type.
 class FinalTimedSession final
     : public use<FinalTimedSession>::tcp::client<FinalTimedServer>
@@ -990,7 +990,7 @@ struct InactivityTimer : async::with_timeout<InactivityTimer<_Self>> {
 };
 
 /// An inactivity timer whose type declares a `setTimeout()` of its own, which sets a timer the type holds, not itself
-/// (the twenty-second independent review): the extraction stops the named type's `with_timeout`, and never calls that
+/// -- the extraction stops the named type's `with_timeout`, and never calls that
 /// `setTimeout()`.
 template <typename _Self>
 struct HidingTimer : async::with_timeout<HidingTimer<_Self>> {
@@ -1087,7 +1087,7 @@ class NamedTimerServer : public use<NamedTimerServer>::tcp::server<NamedTimerSes
 class FinalNamedTimerServer;
 
 /// The same session declared final: the probe cannot derive from it, and the name -- a public alias -- is looked up
-/// in it directly (the seventeenth independent review: no case read that branch).
+/// in it directly.
 class FinalNamedTimerSession final
     : public use<FinalNamedTimerSession>::tcp::client<FinalNamedTimerServer>
     , public InactivityTimer<FinalNamedTimerSession>
@@ -1165,8 +1165,8 @@ DerivedTimedSession::DerivedTimedSession(DerivedTimedServer &server)
 
 } // namespace extracted_timed
 
-// A session somebody still holds once its transport was taken is not timed out either (Huly QB-1248's twelfth
-// independent review): its inactivity timer stayed armed, and at its expiry the session ran its timeout and
+// A session somebody still holds once its transport was taken is not timed out either (Huly QB-1248):
+// its inactivity timer stayed armed, and at its expiry the session ran its timeout and
 // disconnected -- the server told of a session it no longer has, on a connection that goes on under its new owner.
 // The timer is stopped, its duration with it: getTimeout() reads 0.
 TEST_F(SessionRoundtripTest, ASessionHeldPastItsExtractionIsNotTimedOut) {
@@ -1182,7 +1182,7 @@ TEST_F(SessionRoundtripTest, ASessionHeldPastItsExtractionIsNotTimedOut) {
     EXPECT_EQ(g_disconnected, 0) << "a session whose transport was taken was told it disconnected";
 }
 
-// The same for a final session that names nothing (the eighteenth independent review): the probe's final branch finds
+// The same for a final session that names nothing: the probe's final branch finds
 // no name, and the `use<T>::timeout` base is found by its type and stopped.
 TEST_F(SessionRoundtripTest, AFinalSessionHeldPastItsExtractionIsNotTimedOut) {
     using namespace extracted_timed;
@@ -1197,7 +1197,7 @@ TEST_F(SessionRoundtripTest, AFinalSessionHeldPastItsExtractionIsNotTimedOut) {
     EXPECT_EQ(g_disconnected, 0) << "a session whose transport was taken was told it disconnected";
 }
 
-// The same for a session with a second timer of its own as a base (the thirteenth independent review): the inactivity
+// The same for a session with a second timer of its own as a base: the inactivity
 // timer is the `use<T>::timeout` base, found by its type, and stopped; the other is left to run.
 TEST_F(SessionRoundtripTest, ASessionWithATimerOfItsOwnHeldPastItsExtractionIsNotTimedOut) {
     using namespace extracted_timed;
@@ -1219,7 +1219,7 @@ TEST_F(SessionRoundtripTest, ASessionWithATimerOfItsOwnHeldPastItsExtractionIsNo
 }
 
 // A session that names its inactivity timer (`inactivity_timer_t`, as qbm-http's server sessions name theirs) has that
-// one stopped, and a `use<T>::timeout` it keeps of its own left to tick (the fourteenth independent review: found by
+// one stopped, and a `use<T>::timeout` it keeps of its own left to tick (found by
 // its type, the session's own timer was stopped, and the inactivity one left to time the session out).
 TEST_F(SessionRoundtripTest, ASessionThatNamesItsInactivityTimerHasThatOneStoppedAtItsExtraction) {
     using namespace extracted_timed;
@@ -1240,7 +1240,7 @@ TEST_F(SessionRoundtripTest, ASessionThatNamesItsInactivityTimerHasThatOneStoppe
     EXPECT_EQ(g_own_ticks, 1) << "the extraction stopped a timer the session keeps for something of its own";
 }
 
-// The same for the session declared final (the seventeenth independent review): the probe cannot derive from it, the
+// The same for the session declared final: the probe cannot derive from it, the
 // name is looked up in it directly -- a public alias, seen --, and that timer stopped.
 TEST_F(SessionRoundtripTest, AFinalSessionThatNamesItsInactivityTimerHasThatOneStoppedAtItsExtraction) {
     using namespace extracted_timed;
@@ -1262,8 +1262,8 @@ TEST_F(SessionRoundtripTest, AFinalSessionThatNamesItsInactivityTimerHasThatOneS
 }
 
 // A session that names its inactivity timer through a type with a `setTimeout()` of its own -- one that sets a timer
-// that type holds, not itself -- has the named `with_timeout` stopped, and that `setTimeout()` is never called (the
-// twenty-second independent review: no case held it; called by the extraction, it would stop the timer the type holds,
+// that type holds, not itself -- has the named `with_timeout` stopped, and that `setTimeout()` is never called
+// (called by the extraction, it would stop the timer the type holds,
 // and leave the inactivity one to time the session out).
 TEST_F(SessionRoundtripTest, ASessionThatNamesATimerHidingItsSetTimeoutHasItsWithTimeoutStoppedAtItsExtraction) {
     using namespace extracted_timed;
@@ -1286,7 +1286,7 @@ TEST_F(SessionRoundtripTest, ASessionThatNamesATimerHidingItsSetTimeoutHasItsWit
 }
 
 // The same for a session whose inactivity timer belongs to a base it derives from (`use<Base>::timeout`, the session
-// type registered deriving from that base, the fourteenth independent review): found by deduction, and stopped.
+// type registered deriving from that base): found by deduction, and stopped.
 TEST_F(SessionRoundtripTest, ASessionWhoseTimerIsItsBasesHeldPastItsExtractionIsNotTimedOut) {
     using namespace extracted_timed;
     g_timeouts     = 0;
