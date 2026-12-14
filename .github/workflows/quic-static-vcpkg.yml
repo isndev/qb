@@ -1,7 +1,7 @@
-# Link one native QUIC test against the pinned vcpkg x64-linux static archives.
-# The original link failure was met in the maintainers' integration CI, which
-# the public cannot open: undefined SSL_set_quic_tls_cbs and
-# SSL_set_quic_tls_transport_params.
+# Link qb-io's QUIC tests against the pinned vcpkg x64-linux static archives, and run them: the one Linux row of qb
+# that builds QUIC (the hosted image's ngtcp2 is 0.12), so the only one where qb-io's QUIC cases run on Linux. The
+# original link failure was met in the maintainers' integration CI, which the public cannot open: undefined
+# SSL_set_quic_tls_cbs and SSL_set_quic_tls_transport_params.
 name: quic-static-vcpkg
 
 on:
@@ -14,6 +14,11 @@ on:
       - cmake/**
       - src/qb/io/**
       - tests/io/system/quic/**
+      - tests/io/unit/quic/**
+      - tests/io/unit/protocol/quic-*
+      - tests/io/shared/**
+      - tests/shared/**
+      - tests/io/**/CMakeLists.txt
   pull_request:
     branches: [main, develop]
     paths:
@@ -23,6 +28,11 @@ on:
       - cmake/**
       - src/qb/io/**
       - tests/io/system/quic/**
+      - tests/io/unit/quic/**
+      - tests/io/unit/protocol/quic-*
+      - tests/io/shared/**
+      - tests/shared/**
+      - tests/io/**/CMakeLists.txt
   workflow_dispatch:
 
 permissions:
@@ -89,7 +99,27 @@ jobs:
           grep -Fqx "OPENSSL_CRYPTO_LIBRARY:FILEPATH=$libs/libcrypto.a" build-quic-static/CMakeCache.txt
           grep '^QB_COMPILE_DEFINITIONS:INTERNAL=' build-quic-static/CMakeCache.txt | tr ';' '\n' | grep -Fqx 'QB_HAS_QUIC=1'
 
-      - name: Link and run native QUIC endpoint test
+      # qb-io's QUIC cases: the six test binaries labelled quic, built by name (the hooks variant of qb-io two of them
+      # link comes with them), run by that label. The label's two `cmake -P` contracts build no QUIC and run on every
+      # Linux row of cmake.yml: left out here. The step holds its own floor: six executed, none skipped, none failed --
+      # an entry of which no case ran exits 75 and reads Skipped, a red here.
+      - name: Build and run qb-io's QUIC cases
         run: |
-          cmake --build build-quic-static --target qb-io-test-system-quic-endpoint-loop --parallel 2 --verbose
-          ctest --test-dir build-quic-static --no-tests=error --output-on-failure -R '^qb-io-test-system-quic-endpoint-loop$'
+          start=$(date +%s)
+          cmake --build build-quic-static --parallel 2 --target \
+            qb-io-test-unit-quic-protocol-statemachine qb-io-test-unit-quic-adapter \
+            qb-io-test-system-quic-handshake qb-io-test-system-quic-endpoint-loop \
+            qb-io-test-system-quic-endpoint-static-exit qb-io-test-system-quic-native-alloc-failure
+          contracts='^qb-io-test-unit-(quic-openssl-verdict|installed-quic-openssl)$'
+          registered=$(ctest --test-dir build-quic-static -N -L '^quic$' -E "$contracts" | awk '/Total Tests:/{print $3}')
+          set +e
+          ctest --test-dir build-quic-static --no-tests=error --output-on-failure -L '^quic$' -E "$contracts" | tee quic-cases.log
+          rc=${PIPESTATUS[0]}
+          set -e
+          skipped=$(grep -c '\*\*\*Skipped' quic-cases.log || true)
+          failed=$(grep -cE '\*\*\*(Failed|Timeout|Exception|Not Run)' quic-cases.log || true)
+          echo "qb-io's QUIC cases: registered=${registered:-0} executed=$(( ${registered:-0} - skipped )) skipped=$skipped failed=$failed ctest=$rc, $(( $(date +%s) - start )) s"
+          if [ "$rc" -ne 0 ] || [ "${registered:-0}" -ne 6 ] || [ "$skipped" -ne 0 ] || [ "$failed" -ne 0 ]; then
+            echo "::error::qb-io's QUIC cases: six executed, none skipped, none failed -- not held"
+            exit 1
+          fi
