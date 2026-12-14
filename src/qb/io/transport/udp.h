@@ -55,7 +55,7 @@ namespace qb::io::transport {
  * It provides support for identity tracking of remote endpoints, message buffering
  * specific to datagrams, and methods for sending and receiving UDP packets.
  *
- * What a datagram is (Huly QB-1284, rounds 11 and 12): what is appended for ONE destination between two SEALS, and
+ * What a datagram is (Huly QB-1284): what is appended for ONE destination between two SEALS, and
  * it leaves whole or not at all. A seal is every `write()`, whatever it sends or keeps; a `read()` that delivers a
  * datagram -- the answer to it begins a datagram of its own; `setDestination()` to ANOTHER destination (the same one
  * never seals); a `publish_to()` that queues -- a refused one seals nothing --; `close()`; and, for an async object
@@ -71,13 +71,13 @@ namespace qb::io::transport {
  * An operand's PUT -- what writes it into the queue: the pipe's `put`, or a `qb::allocator::pipe<char>::put<T>` of an
  * application's own -- appends to the pipe it is given, and must not touch the transport it is put into, nor the async
  * object over it: no publish to it, no raw `out()` append, no `publish_to()`, no other destination, no `write()`, no
- * read, no `close()` (Huly QB-1284, rounds 16 and 17). While the put runs the record has no padding and its sizes are
+ * read, no `close()` (Huly QB-1284). While the put runs the record has no padding and its sizes are
  * not written yet: a seal made there leaves the append to write them where no record is, a `write()` sends a record
  * that describes no datagram, and an append nested in it releases a padding the record no longer has and counts its
  * own as payload -- on 3.3 and before the same. An operand's EVALUATION may do all of that (it runs before the
  * append: the seal completes what the expression took). A build without NDEBUG asserts the rule WHERE the touch is
- * made (`a_put_runs()`: round 16 asserted once the put had returned, which saw neither a raw append nor a touch a
- * throw followed; round 18: nor the CUT the async object makes for an operand it refuses, when the put feeds the
+ * made (`a_put_runs()`: an assert once the put had returned sees neither a raw append nor a touch a
+ * throw followed; the CUT the async object makes for an operand it refuses is a touch too, when the put feeds the
  * builder it is put into) -- what touches nothing passes: the same destination set again, a `publish_to()` the
  * transport refuses, a `read()` that delivers no datagram, a touch of ANOTHER transport --; a release build checks
  * nothing -- a check there costs every append two to eight instructions, counted --, and the misuse is undefined
@@ -88,7 +88,7 @@ class udp : public stream<io::udp::socket> {
 
 public:
     udp() = default;
-    /// Neither copied nor moved, and said here (Huly QB-1284, review 7 d9): the output proxy refers to the transport
+    /// Neither copied nor moved, and said here (Huly QB-1284): the output proxy refers to the transport
     /// it was made in, and the write pass an async object asked of its loop to that object and to its watcher -- a
     /// copy, or what a move left, would write through the other one. The base forbade both already -- its socket is
     /// not copied, and a destructor of its own leaves it no move --: it no longer rests on that.
@@ -198,9 +198,9 @@ public:
         /// for one of three things, and `operator<<` says `EMSGSIZE` for each: the DATAGRAM, which would pass
         /// `MaxDatagramSize` -- that one datagram's refusal, whatever the queue holds --; the QUEUE, which would pass
         /// the write-buffer cap -- whatever the datagram is --; or a datagram CUT since its last seal, to which
-        /// nothing more is appended (round 11). The async layer's `publish()` reads which
+        /// nothing more is appended. The async layer's `publish()` reads which
         /// (`async::detail::output_access`, befriended for it): an operand refused for the queue ends the object with
-        /// `buffer_overflow`, as a stream object's publish past its cap does (Huly QB-1284, round 10: it was dropped
+        /// `buffer_overflow`, as a stream object's publish past its cap does (Huly QB-1284: it was dropped
         /// in silence, the object connected, and so was every publish after it); the two others let it go on.
         /// Returned, never kept: nothing of one append is left for the next to read.
         struct appended {
@@ -210,7 +210,7 @@ public:
 
         /// Cuts the datagram under construction -- its record and everything appended to it since its last seal --
         /// unless the append that holds it ends with its operand taken: a refusal returns before `taken` is set, and
-        /// a throw (the operand's own `<<`, an allocation of the queue) unwinds through it (Huly QB-1284, round 11:
+        /// a throw (the operand's own `<<`, an allocation of the queue) unwinds through it (Huly QB-1284:
         /// an operand that threw part-way left a record whose sizes no longer described the queue -- an EMPTY
         /// datagram sent, then octets no record described, the object spinning or sending from past the queue).
         struct cut_unless_taken {
@@ -227,7 +227,7 @@ public:
          *        drops what this returns.
          * @return What became of the operand (`appended`). Refused -- `EMSGSIZE` as the system error --, the WHOLE
          *         datagram is removed, as if it had never been begun, and every later append to it is refused until
-         *         its next seal (round 11: a refused operand left its datagram, which went out without it, and the
+         *         its next seal (Huly QB-1284: a refused operand left its datagram, which went out without it, and the
          *         operands after it began a datagram that held the suffix alone). An operand that throws cuts it
          *         the same, and the exception is rethrown as it came, the system error untouched. The datagrams
          *         queued before it are left as they were; a refused or thrown FIRST append leaves no record at all,
@@ -235,10 +235,10 @@ public:
          * @pre The operand's put does not touch this transport's datagram (the class's doc): it runs between the
          *      release of the record's padding and the writing of its sizes. A put that publishes to the same object,
          *      changes its destination or calls its `write()` seals or retires the record there, and the sizes below
-         *      were written at `begin() + kNoPendingMessage` (round 16: on develop too); one that appends to it
+         *      were written at `begin() + kNoPendingMessage`; one that appends to it
          *      through `out()` has this function entered a second time for the same record. A build without NDEBUG
          *      asserts it where the touch is made -- here at the entry, in each member that seals and in the one that
-         *      cuts (`a_put_runs()`, rounds 17 and 18) --, and once more after the put for what no member of this
+         *      cuts (`a_put_runs()`) --, and once more after the put for what no member of this
          *      class sees: a queue emptied under the record through the base type. A release build compiles no check.
          */
         template <typename T>
@@ -284,7 +284,7 @@ public:
             }
             // The put must not have touched the datagram it was put into (the precondition): its record is where it
             // was, and still the one under construction. Every member of this class that touches it asserts that
-            // itself, where the touch is made (round 17; the cut too since round 18); what is left to see here is
+            // itself, where the touch is made (the cut too); what is left to see here is
             // what none of them sees -- the queue emptied under the record through the base type (`stream<>::close()`,
             // its raw buffer).
             assert(proxy._last_pushed_offset == place && proxy.datagram_begun()
@@ -359,8 +359,8 @@ public:
     /**
      * @struct write_pass_request
      * @brief The write passes an async object of this transport asks of its loop, when the head of its queue writes on
-     *        (`head_writes_on()`) and no writability may ever be reported for it (Huly QB-1284, review 6 M2, review 7
-     *        M1).
+     *        (`head_writes_on()`) and no writability may ever be reported for it (Huly
+     *        QB-1284).
      * @details The async layer's own (`qb::io::async::detail::write_pass`: a watcher of the object's loop), kept by the
      *          transport so that an object over a stream transport carries nothing of it, and released with the
      *          transport: nothing of it outlives the object. Not for applications.
@@ -439,20 +439,20 @@ private:
      */
     static constexpr std::size_t kNoPendingMessage = (std::numeric_limits<std::size_t>::max)();
 
-    /// The place of a datagram CUT since its last seal -- an append refused, or whose operand threw (Huly QB-1284,
-    /// round 11): every later append to it is refused, and `out()` begins no record for it, until a seal stores
+    /// The place of a datagram CUT since its last seal -- an append refused, or whose operand threw (Huly QB-1284):
+    /// every later append to it is refused, and `out()` begins no record for it, until a seal stores
     /// `kNoPendingMessage`. Past any queue's size, as that one is: `datagram_begun()` reads false for it, and it is
     /// tested only where a datagram is begun -- an append that continues one tests nothing more.
     static constexpr std::size_t kRefusedDatagram = kNoPendingMessage - 1u;
 
     std::size_t _last_pushed_offset = kNoPendingMessage;
 
-    /// One link of the chain of the transports whose operand PUT is running on this thread (Huly QB-1284, round 17):
+    /// One link of the chain of the transports whose operand PUT is running on this thread (Huly QB-1284):
     /// an append keeps one on its stack around the put, in a build without NDEBUG (`ProxyOut::append()`), and every
     /// member that touches a transport's datagram asserts its transport is in no link (`a_put_runs()`) -- the append at
-    /// its entry, each seal, and since round 18 the cut (`cut_datagram()`) --: the touch is named where it is made, a
-    /// raw `out()` append and a touch that a throw follows included, which an assert after the put never saw (review
-    /// 15, d1). A CHAIN, not one transport: a put into A that publishes to B, whose own put
+    /// its entry, each seal, and the cut (`cut_datagram()`) --: the touch is named where it is made, a
+    /// raw `out()` append and a touch that a throw follows included, which an assert after the put never saw.
+    /// A CHAIN, not one transport: a put into A that publishes to B, whose own put
     /// touches A, is stopped too. Defined in every build mode, and its two members the same in each -- a program whose
     /// translation units disagree on NDEBUG keeps ONE constructor and ONE destructor of it, whichever unit's, and they
     /// pair --; only its use is under `#ifndef NDEBUG`: a release build makes no link and compiles nothing of it.
@@ -493,7 +493,7 @@ private:
     /// second half is what holds when the queue was emptied by something that knows nothing of that place -- the
     /// base's `close()` or its raw buffer, reached through `stream<io::udp::socket>`, and this class's own `close()`:
     /// the place outlived the queue, and the next append took what lay there in the emptied buffer for its record
-    /// (Huly QB-1284, rounds 9b and 10). It never reads false for a datagram that is under construction: its record is
+    /// (Huly QB-1284). It never reads false for a datagram that is under construction: its record is
     /// the LAST of the queue -- begun at the queue's end, grown by the proxy alone, and its place forgotten by whatever
     /// queues behind it (`publish_to()`) or retires a datagram before it (`retire_head()`) --, so it lies whole inside
     /// the queue. `kNoPendingMessage` is past any queue's size: one test covers it. Against the test of the sentinel
@@ -505,13 +505,13 @@ private:
         return _last_pushed_offset <= queued && queued - _last_pushed_offset >= sizeof(pushed_message);
     }
 
-    /// Cuts the datagram under construction (Huly QB-1284, round 11): its record and everything appended to it since
+    /// Cuts the datagram under construction (Huly QB-1284): its record and everything appended to it since
     /// its last seal go -- it is the last of the queue (above), so the queue is left as it was before it began, the
     /// datagrams before it untouched -- and its place reads `kRefusedDatagram` until the next seal. Out of line: the
     /// path of a refusal or of a throw.
     ///
     /// Never while an operand's put into THIS transport runs, and a build without NDEBUG asserts it, as every member
-    /// that touches the record does (round 18; review 16, d1). The async layer's builder cuts for an operand its
+    /// that touches the record does. The async layer's builder cuts for an operand its
     /// admission refuses -- the object has ended, the queue is at its cap --, and a put that feeds the builder it is
     /// being put into reached this from under the append that runs it: the record freed, and the program stopped only
     /// after the put, with another assert's words -- or not at all when the put then threw. The cuts that are no touch
@@ -540,14 +540,14 @@ private:
 
     /// Where the datagram under construction lies in the queue -- `kNoPendingMessage` once sealed, `kRefusedDatagram`
     /// once cut. For the async layer's builder, which keeps the place its last take went to: another place when it
-    /// appends again, is cut or unwinds tells that a seal not its own completed what it took (Huly QB-1284, round 14).
+    /// appends again, is cut or unwinds tells that a seal not its own completed what it took (Huly QB-1284).
     [[nodiscard]] std::size_t
     datagram_place() const noexcept {
         return _last_pushed_offset;
     }
 
     /// Whether the record `out()` would begin passes the write-buffer cap: `out()` begins none there, and the async
-    /// layer's `publish()` with no operand ends its object for it, as for a queue at its cap (review 9, d2: the
+    /// layer's `publish()` with no operand ends its object for it, as for a queue at its cap (Huly QB-1284: the
     /// record was begun up to one header past the cap, and what was appended to it refused in silence).
     [[nodiscard]] bool
     begins_past_the_cap() const noexcept {
@@ -560,8 +560,8 @@ private:
     /// append through the proxy begins one itself. For the async layer's datagram builder, which appends its operands
     /// to it and names no `out()` for an operand it refuses -- an object that has ended or is ending, a queue at its
     /// cap -- (`async::detail::output_access`): the record `out()` began there stayed queued with no payload, and left
-    /// as an empty datagram -- in the dispatch that ended the object, or when it was started again (Huly QB-1284,
-    /// rounds 9b and 12).
+    /// as an empty datagram -- in the dispatch that ended the object, or when it was started again (Huly
+    /// QB-1284).
     [[nodiscard]] ProxyOut &
     out_as_it_stands() noexcept {
         return _out;
@@ -579,13 +579,13 @@ private:
     /// unreachable (ECONNREFUSED), a host or network unreachable or down, a path's MTU (EMSGSIZE), and the other hard
     /// reports Linux delivers there -- a protocol unreachable (ENOPROTOOPT), a host isolated (ENONET), a parameter
     /// problem (EPROTO); over IPv6, a destination administratively prohibited, a policy's or a reject route's refusal
-    /// (EACCES) --; the read that answers it consumes it (Huly QB-1284; review 4 m4: these four ended the object).
+    /// (EACCES) --; the read that answers it consumes it (Huly QB-1284: these four ended the object).
     /// EACCES is also what a security module answers EVERY read with, which no read consumes:
     /// `refused_for_every_read()` tells the two apart. ENAMETOOLONG is `socket::recvfrom()`'s own answer: a datagram
-    /// whose sender no endpoint holds, taken off the socket (review 4, d1). Not IP_RECVERR's: its reports stay on the
+    /// whose sender no endpoint holds, taken off the socket. Not IP_RECVERR's: its reports stay on the
     /// error queue, which only its owner drains (MSG_ERRQUEUE), and readiness would come back for ever. A connected
     /// AF_UNIX socket whose peer closed: macOS reads ECONNRESET and the object ends -- under kqueue at its next
-    /// dispatch, no readability reported (review X-SEAMS-H, d5) --; Linux reads nothing: its next send tells.
+    /// dispatch, no readability reported --; Linux reads nothing: its next send tells.
     [[nodiscard]] static constexpr bool
     a_datagrams_own_read_error(int error) noexcept {
 #ifdef _WIN32
@@ -639,7 +639,7 @@ private:
         // that bound nothing, a reply target never set). EISCONN: a destination other than its peer named to a
         // connected socket of macOS or a BSD (`udp::socket::write()` sends one named to that peer unnamed).
         // ENOPROTOOPT, EPROTO and ENONET: the hard ICMP reports of an earlier datagram that Linux delivers to a
-        // connected socket, met by its next send as its next read would meet them (review 4, m4). A would-block and
+        // connected socket, met by its next send as its next read would meet them. A would-block and
         // ENOBUFS are not one -- the socket's own buffer, or an allocation, retried -- but for an AF_UNIX destination
         // whose queue is full: `refused_by_an_af_unix_destination()`.
         switch (error) {
@@ -676,7 +676,7 @@ private:
 
     /// Whether the send of the datagram at the head of the queue, refused with `error`, was refused for that ONE
     /// datagram -- dropped and counted, the queue going on -- and not for the socket: the object ends then (Huly
-    /// QB-1284; review X-SEAMS-D, m1, m2, m5, d2). `a_datagrams_own_send_error()` decides, but in three places, each
+    /// QB-1284). `a_datagrams_own_send_error()` decides, but in three places, each
     /// where an errno is the socket's for good on one shape and a datagram's on another:
     /// - EPIPE (WSAESHUTDOWN) is the socket shut down for sending, which nothing lifts: the object ends, as in 3.3,
     ///   connected or not -- everywhere but one place. On Linux an AF_UNIX DESTINATION that shut its receiving side
@@ -729,14 +729,14 @@ private:
 
 #if defined(__linux__)
     /// Whether a send refused ECONNREFUSED on Linux was refused by the AF_UNIX peer this socket is connected to, gone --
-    /// the object ends, told -- and not for one datagram (Huly QB-1284; review X-SEAMS-E, m4; review X-SEAMS-F, m2;
-    /// review X-SEAMS-G, m2). Out of line and cold: asked on that refusal alone; the last error left as it was.
+    /// the object ends, told -- and not for one datagram (Huly QB-1284).
+    /// Out of line and cold: asked on that refusal alone; the last error left as it was.
     /// THROUGH THE ASSOCIATION -- a send with no destination, or one named to the peer, which `udp::socket::write()`
     /// sends unnamed, a name the peer took after the adoption learned before it sends (`write()`) --, an AF_UNIX's
     /// ECONNREFUSED comes from its connected peer alone, dead (measured, Linux 7.0: the kernel disconnects the socket
     /// there; an unconnected one answers ENOTCONN): the object ends at that send, whatever the peer -- named, a socket
     /// pair's end, one connected behind the object. A datagram named to another destination is that destination's:
-    /// a failed lookup of a name, ECONNREFUSED or ENOENT, is no peer's end (review X-SEAMS-G, m2: it was taken for its
+    /// a failed lookup of a name, ECONNREFUSED or ENOENT, is no peer's end (Huly QB-1284: it was taken for its
     /// peer's, and a live peer whose path was unlinked ended the object). An IP socket's ECONNREFUSED is an ICMP
     /// report of an earlier datagram: one datagram's. Every later send through a socket the kernel disconnected would
     /// answer ENOTCONN -- one datagram's, for a reply target never set --: the object's end closes that socket
@@ -752,7 +752,7 @@ private:
 
     /// A datagram read whole, of `size` octets (already in the input buffer): its sender becomes the source and the reply
     /// target, and the datagram under construction is sealed -- the answer to this one begins a datagram of its own,
-    /// never appended to one begun before the read, even for the same peer (Huly QB-1284, round 11: a head kept for
+    /// never appended to one begun before the read, even for the same peer (Huly QB-1284: a head kept for
     /// a would-block was never retired, and the next answer to the same peer went into the previous answer's record).
     int
     delivered(int size) noexcept {
@@ -768,12 +768,12 @@ private:
     /// refusal), which the read that answered it consumed; or a security module's refusal of every read, which no read
     /// consumes -- dropped as a report, the socket stayed readable and the loop came back for ever. One peek that does
     /// not wait tells: refused again, the error is the socket's, and the object ends as it did before; anything else --
-    /// a datagram, a read that would block -- and the report is gone (review 4, m4). A second EACCES report met by the
+    /// a datagram, a read that would block -- and the report is gone. A second EACCES report met by the
     /// peek is told apart by nothing: the object ends. Another report of the read list the peek met -- Linux hands a
-    /// pending one to any read, a peek's too, before its queue -- was consumed by it: dropped, and counted (review 5,
-    /// d1). XNU's peek leaves a pending report where it is (soreceive() clears so_error only for a read that is no
+    /// pending one to any read, a peek's too, before its queue -- was consumed by it: dropped, and counted.
+    /// XNU's peek leaves a pending report where it is (soreceive() clears so_error only for a read that is no
     /// peek: read in its source, not measured): a report the peek met there would be met again by the next read, and
-    /// counted twice. Reaching it takes a read that XNU answers EACCES first, of which none is known (review 6, d5).
+    /// counted twice. Reaching it takes a read that XNU answers EACCES first, of which none is known.
     /// The system error is left at EACCES either way.
 #ifdef _WIN32
     [[nodiscard]] static constexpr bool
@@ -843,12 +843,12 @@ private:
 #if defined(__linux__)
         // A destination NAMED. A datagram with none goes to the peer the socket is connected to, and is kept whatever
         // refused it -- the socket's own buffer, or that peer's full queue, for which the kernel registered the wake
-        // on that very send --: at once, no system call (review 6, d3: round 7c asked the socket's name and what is
-        // charged to it at every refused send with no destination, whose answer changed nothing).
+        // on that very send --: at once, no system call (asking the socket's name and what is
+        // charged to it at every refused send with no destination would change nothing).
         return msg.ident.len() != 0 && msg.ident.af() == AF_UNIX;
 #else
         // XNU and the BSDs answer a full destination ENOBUFS, the one answer that decides there. The peer a datagram
-        // with no destination goes to is an AF_UNIX destination too (round 7c): its family is asked of the system for
+        // with no destination goes to is an AF_UNIX destination too: its family is asked of the system for
         // that answer alone, never for another refusal.
         if (qb::io::socket::get_last_errno() != ENOBUFS)
             return false;
@@ -857,15 +857,15 @@ private:
     }
 
     /// A send refused for the datagram at the head of the queue that may be the refusal of an AF_UNIX destination whose
-    /// queue is full -- a peer that does not read --, that destination's alone (Huly QB-1284, reviews 4 to 6): retried,
+    /// queue is full -- a peer that does not read --, that destination's alone (Huly QB-1284): retried,
     /// it came back at once, for ever, and every datagram queued behind it waited.
     ///
     /// Linux answers three things with a would-block: a full destination; this socket's own buffer full -- what its
     /// peers have not read stays charged to it --; and the peer the socket is connected to, full, whose reads the
     /// kernel wakes it for. Whose refusal it was is told by the kernel's own answer to ONE more send, made at once
     /// (`udp::socket::write_again()`): never by the socket's writability -- reported only under a quarter of its buffer
-    /// charged while its sends succeed up to the whole (review 5, M1) --, nor by one reading of what is charged to it
-    /// (review 6, M1: a receiver that read one datagram between the refusal and the reading turned the socket's own
+    /// charged while its sends succeed up to the whole --, nor by one reading of what is charged to it
+    /// (Huly QB-1284: a receiver that read one datagram between the refusal and the reading turned the socket's own
     /// buffer into a destination's queue, and a datagram for a peer that reads was dropped). Taken, the datagram has
     /// left after all: retired, its octets returned as any write's. Refused again for a destination that is not the
     /// connected peer, it is that destination's queue: dropped. Anything else is kept, `-1` and the system error of
@@ -874,7 +874,7 @@ private:
     /// the socket's own failure ends the object as any. `ENOBUFS` is an allocation there: kept, nothing sent again.
     /// The answer is exact for a socket nothing else sends on (`write_again()`'s premise: a descriptor duplicated or
     /// inherited that sends between the two may turn this socket's own buffer into a drop), and the second send never
-    /// waits, whatever the socket's mode (review 7, d5).
+    /// waits, whatever the socket's mode.
     ///
     /// XNU and the BSDs answer a full destination `ENOBUFS`, the connected peer's too -- measured on macOS, whose write
     /// filter reports the socket writable while every send is refused: a wait would spin a core --: dropped.
@@ -949,7 +949,7 @@ public:
 
     /**
      * @brief Whether the datagram at the head of the queue is named to an AF_UNIX destination: the async layer then
-     *        writes without waiting for the socket's writability (Huly QB-1284, review 5 M1, review 6 M2).
+     *        writes without waiting for the socket's writability (Huly QB-1284).
      * @details Linux reports an AF_UNIX datagram socket writable only under a quarter of its send buffer charged --
      *          what its peers have not read yet stays charged to it --, while its sends succeed up to the whole: a
      *          writability that a peer that does not read withholds would never come, and the datagrams queued for the
@@ -970,11 +970,11 @@ public:
      *          send, and the two readings that tell whose refusal it was), five when it is the peer the socket is
      *          connected to that refuses it again --, and the later tries go on from the wait they had reached. An
      *          object that publishes at every iteration while its head stays kept pays that at every iteration; a
-     *          publish the transport refuses whole, or that an operand's throw cut, asks for nothing (round 15: a throw
-     *          out of an operand's put asked). No writability comes past a quarter of the buffer,
+     *          publish the transport refuses whole, or that an operand's throw cut, asks for nothing (Huly QB-1284:
+     *          a throw out of an operand's put asked). No writability comes past a quarter of the buffer,
      *          and it is under that quarter too that Linux wakes the sender its connected peer refused: with more than
      *          a quarter held by a peer that does not read, the peers that filled the rest could read all of it and
-     *          nothing tried the head again -- for ever, for an object that only writes (review 7, M1). A peer that
+     *          nothing tried the head again -- for ever, for an object that only writes. A peer that
      *          reads is now served within those 50 ms. On Linux a later try reads first what is charged to the socket,
      *          and writes nothing while its buffer is still full: two system calls a try, twenty tries a second at
      *          most; with room it writes -- one more for a datagram that leaves, five more for one that the peer the
@@ -987,7 +987,7 @@ public:
      *          the peer has read down to a quarter of the buffer. It may not end when the socket also sends to other
      *          sockets, by name: what one of those leaves unread past a quarter of the buffer withholds that
      *          writability, and a datagram with no destination then waits for that socket to read, or for the
-     *          object's next read (review 7, d7) -- name the peer, and the head writes on. False on Windows and for
+     *          object's next read -- name the peer, and the head writes on. False on Windows and for
      *          every other family: one datagram a pass, as before.
      */
     [[nodiscard]] bool
@@ -1019,7 +1019,7 @@ public:
      * @details If the destination changes from the previously set one, the datagram under construction is sealed: a
      *          new datagram header (`pushed_message`) will be created in the output buffer upon the next write
      *          operation via `out()`. The SAME destination seals nothing -- called between two appends, they are one
-     *          datagram; and a datagram cut since its last seal stays refused (Huly QB-1284, round 11: an empty queue
+     *          datagram; and a datagram cut since its last seal stays refused (Huly QB-1284: an empty queue
      *          sealed it too, so the operands after a refused one that had emptied the queue began a datagram of
      *          their own). A datagram is what is appended for one destination between two seals: the class's doc.
      */
@@ -1039,21 +1039,21 @@ public:
      *          this method initializes a new `pushed_message` header in the output buffer.
      *          Subsequent writes via the returned proxy will append to this datagram. It begins none, and sets
      *          `EMSGSIZE`, for a datagram cut since its last seal -- every append to it is refused until then -- nor
-     *          past the write-buffer cap: no bare record is ever queued, to leave as an empty datagram (Huly QB-1284,
-     *          round 11).
+     *          past the write-buffer cap: no bare record is ever queued, to leave as an empty datagram (Huly
+     *          QB-1284).
      * @note What `out() << x` appends is ONE datagram until the next seal (the class's doc). Through this transport
      *       alone, the caller's `write()` is the boundary: a datagram cut is sealed by the next `write()` -- which
      *       also sends the head of the queue, if one is queued --, by `close()`, a `publish_to()` that queues or
      *       another destination; setting the same destination again seals nothing. On an async object a raw build asks
      *       NOTHING of the loop, as `publish_to()`: the publish expression that finds it OPEN seals it and asks the
-     *       loop to write it, whatever becomes of its own datagram (round 13); sealed by something else first -- a read
+     *       loop to write it, whatever becomes of its own datagram; sealed by something else first -- a read
      *       that delivers, another destination, a `publish_to()`, the object's end or its `start()` --, it leaves with
      *       the next write pass: built by the handler of a message, with that dispatch's write half; anywhere else,
-     *       call `ready_to_write()` (round 15: an expression after it that is refused whole, or unwinds, asks nothing).
+     *       call `ready_to_write()` (an expression after it that is refused whole, or unwinds, asks nothing).
      *       A handler that throws with one open has it cut in `on(message)` alone
      *       (`drop_datagram_on_handler_exception()`), and any other handler's leaves at its next seal. Build a datagram
-     *       through ONE API: a raw build and the publish expression after it are two datagrams (Huly QB-1284, round
-     *       12).
+     *       through ONE API: a raw build and the publish expression after it are two datagrams (Huly
+     *       QB-1284).
      */
     auto &
     out() {
@@ -1082,7 +1082,7 @@ public:
      *          Upon successful read, `_remote_source` is updated with the sender's endpoint,
      *          and `setDestination(_remote_source)` is called to set this as the default reply-to target. A read that
      *          delivers a datagram seals the datagram under construction: the answer to it begins one of its own,
-     *          even to the same peer (Huly QB-1284, round 11).
+     *          even to the same peer (Huly QB-1284).
      *          A read takes any UDP datagram whole: up to `io::udp::socket::MaxReceivedDatagramSize` octets, an IPv6
      *          datagram's largest payload (Huly QB-1284: it took 65507, IPv4's, so an IPv6 datagram past them was
      *          truncated on Linux and macOS and refused on Windows, where that refusal ended the UDP object).
@@ -1182,7 +1182,7 @@ public:
      *
      *          Every call seals the datagram under construction, whatever it sends or keeps: what is appended after
      *          it begins a datagram of its own -- a head kept for a would-block no longer takes the appends that
-     *          follow -- and a datagram cut since its last seal is refused no more (Huly QB-1284, round 11).
+     *          follow -- and a datagram cut since its last seal is refused no more (Huly QB-1284).
      */
     int
     write() noexcept {
@@ -1211,8 +1211,8 @@ public:
 
 #if defined(__linux__)
         // A name the AF_UNIX peer took after the adoption, learned here -- the object's, on its thread -- and not in the
-        // socket's const `write()`, which reads it alone (review X-SEAMS-H, d3): a datagram named to it then goes
-        // through the association (`udp::socket::write()`; review X-SEAMS-G, m2, d6). Nothing for any other socket.
+        // socket's const `write()`, which reads it alone: a datagram named to it then goes
+        // through the association (`udp::socket::write()`). Nothing for any other socket.
         if (transport().connected_to_an_unnamed_peer() && msg.ident.af() == AF_UNIX) [[unlikely]]
             transport().learn_peer_name();
 #endif
@@ -1242,7 +1242,7 @@ public:
         }
 #ifndef _WIN32
         // A would-block or an ENOBUFS answered for an AF_UNIX destination that does not read is that datagram's too --
-        // named, or the peer the socket is connected to, which an empty destination sends to (round 7c: on macOS that
+        // named, or the peer the socket is connected to, which an empty destination sends to (on macOS that
         // peer's ENOBUFS was kept as the socket's own, and retried at every writability XNU reports while it refuses
         // every send -- a core spun until the peer read).
         if (refusal_may_be_an_af_unix_destinations(msg))
@@ -1259,11 +1259,11 @@ public:
      * @details This is a convenience method that calls `publish_to(_remote_dest, data, size)`: the data is queued as
      *          a datagram of its own -- one datagram a call --, never appended to the one being built. On an async
      *          object it asks nothing of the object's loop, as `publish_to()` does. In a class that brings its async
-     *          base's `publish` into its scope -- `async::udp::server` and `client` do (round 15) -- this one is
+     *          base's `publish` into its scope -- `async::udp::server` and `client` do -- this one is
      *          spelled `qb::io::transport::udp::publish(data, size)`, from `qb::` -- the name before a `::` is looked
      *          up among namespaces and types alone, and a class of an application's is outside `qb::io`:
      *          `transport::udp` names this class only where `qb::io` is in scope, inside it or behind a `using
-     *          namespace qb::io;` (round 17) --: unqualified, the pair is refused at compile time.
+     *          namespace qb::io;` --: unqualified, the pair is refused at compile time.
      */
     char *
     publish(char const *data, std::size_t size) noexcept {
@@ -1284,10 +1284,10 @@ public:
      *       object's loop -- a member of the transport, it knows none --, as before 3.4: what it queues leaves with the
      *       next write pass. Called by the handler of a message, that is the write half of its dispatch, which sends
      *       EVERY datagram the handler queued -- the first at once, the others a datagram a pass, writability watched
-     *       for them (Huly QB-1284, round 15: they waited for the object's next read). Anywhere else -- a timer,
+     *       for them (Huly QB-1284: they waited for the object's next read). Anywhere else -- a timer,
      *       another object's handler, an object that only writes -- call `ready_to_write()` after it: an expression
      *       after it asks for what it takes itself, and for nothing when the transport refuses it whole or an operand
-     *       throws (round 14). On `async::udp::server` / `client` the name `publish` is the async base's: this member's
+     *       throws. On `async::udp::server` / `client` the name `publish` is the async base's: this member's
      *       sibling is spelled `qb::io::transport::udp::publish(data, size)` there.
      */
     char *
@@ -1323,12 +1323,12 @@ public:
     /**
      * @brief Close the transport: both buffers emptied and the socket closed, as `stream::close()` does -- and what
      *        described the queue of datagrams goes with it: the datagram that was being built, and on POSIX what an
-     *        async object had asked of its loop for the head of that queue (Huly QB-1284, rounds 9b and 10).
+     *        async object had asked of its loop for the head of that queue (Huly QB-1284).
      * @details `stream::close()` empties the queue and knows nothing of the datagram that was being built in it
      *          (`out() << x`, not yet written). Its place in the queue outlived the queue: on the transport opened
      *          again, the next `out() << x` with no `setDestination()` nor datagram read in between -- an object whose
      *          destination is set once -- took what lay at that place in the emptied buffer for its record. Measured
-     *          on the tree before round 9b: a record with padding -- "abc" -- had it released from the EMPTY
+     *          when it did: a record with padding -- "abc" -- had it released from the EMPTY
      *          queue, whose end moved before its beginning (`pendingWrite()` read 2^64 - 5), and the append threw
      *          `std::bad_alloc`; `write()` then sent "abc", the datagram the close had dropped. With no padding --
      *          eight octets -- nothing threw: the octet appended went to the front of the buffer, over the header of
@@ -1338,13 +1338,13 @@ public:
      *          read empty: an async object made a write at every loop pass, each one dropped. A place is now believed
      *          only while a record fits there in the queue (`datagram_begun()`), and the base's `close()` or its raw
      *          buffer, reached through `stream<io::udp::socket>`, leave nothing of it behind once they have EMPTIED
-     *          the queue (round 10: through the base type those two outcomes were as before) -- a partial edit of
+     *          the queue (this `close()` alone would leave both outcomes to the base type) -- a partial edit of
      *          that raw buffer is outside this class's contract. The datagrams queued are dropped with the queue, as
      *          before; nothing is counted for them (`dropped_writes()` counts what the system refused). And it is a
-     *          seal (the class's doc): a datagram cut before the close is refused no more (round 11).
+     *          seal (the class's doc): a datagram cut before the close is refused no more.
      *
      *          On POSIX the write pass an async object asked of its loop goes too -- the later try armed for a head
-     *          kept for a would-block, with the count of its tries (round 10: the try fired after the close, for a
+     *          kept for a would-block, with the count of its tries (Huly QB-1284: the try fired after the close, for a
      *          queue that no longer held its head). A `stop()` or the object's end had withdrawn it already; this is
      *          for a transport closed while its object is started -- whose watcher is the object's to stop.
      * @note It hides `stream::close()`, which is not virtual: through the base type the queue and the socket are
