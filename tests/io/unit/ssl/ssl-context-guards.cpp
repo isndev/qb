@@ -17,7 +17,11 @@
  *     no-op (each setter early-returns on `!usable()`), leaving `ok()`/`error()` unchanged — proving
  *     the "never silently degrade to an insecure context" contract in context.cpp;
  *   - the documented empty-path / bad-string failures (`trust("")`, bogus cipher/curve/suite lists)
- *     transition a good context to `!ok()` with a meaningful `error()`.
+ *     transition a good context to `!ok()` with a meaningful `error()`;
+ *   - a refused configuration names its own reason, whatever another call left in the thread's OpenSSL
+ *     error queue, and leaves that queue as it found it -- but where OpenSSL empties it itself: identity()
+ *     and Context::server() (its chain loader, before it reads), trust_system() and Context::client() (its
+ *     store loader, once it loaded).
  *
  * @author qb - C++ Actor Framework
  * @copyright Copyright (c) 2011-2026 qb - isndev (cpp.actor)
@@ -25,9 +29,16 @@
  * @ingroup Tests
  */
 
+#include <filesystem>
+#include <functional>
+#include <iostream>
 #include <string>
+#include <utility>
 
 #include <gtest/gtest.h>
+
+#include <openssl/err.h>
+#include <openssl/sslerr.h>
 
 #include <qb/io/tcp/ssl/context.h>
 
@@ -101,4 +112,95 @@ TEST(SslContextGuards, ServerWithMissingKeyFails) {
     Context ctx = Context::server(ssl_resource_path("cert.pem"), "does-not-exist-key.pem");
     EXPECT_FALSE(ctx.ok()) << "a missing private key must yield a falsy server Context";
     EXPECT_FALSE(ctx.error().empty());
+}
+
+// A configuration call OpenSSL refuses names its own reason in error() -- the text it names from an empty queue --,
+// never an entry another call left in the thread's queue: a TLS call that failed on the thread leaves its entries there
+// for the application to read. And the queue is left as the call found it, the application's mark included. OpenSSL
+// refuses an unknown group with nothing queued (3.0.2, 3.5.7, 3.6.3): the context named the queue's newest entry,
+// whoever queued it, and emptied the queue whole (Huly QB-1284). The entries are raised by hand. Each context is built
+// first: building one empties the queue (OpenSSL's default store loader does).
+TEST(SslContextGuards, ARefusedConfigurationNamesItsOwnReasonAndLeavesTheQueueAsItFoundIt) {
+    const std::pair<const char *, std::function<void(Context &)>> rows[] = {
+        {"curves(), an unknown group", [](Context &ctx) { ctx.curves("not-a-curve"); }},
+        {"ciphers(), no cipher matched", [](Context &ctx) { ctx.ciphers("not-a-real-cipher"); }},
+        {"trust(), a file that is not there", [](Context &ctx) { ctx.trust("does-not-exist-ca.pem"); }},
+    };
+    for (auto const &row : rows) {
+        SCOPED_TRACE(row.first);
+        Context alone = Context::client();
+        ASSERT_TRUE(alone.ok());
+        ERR_clear_error();
+        row.second(alone);
+        ASSERT_FALSE(alone.ok()) << "the configuration was not refused: the case proves nothing";
+        EXPECT_EQ(ERR_peek_error(), 0ul) << "the refusal left what it queued";
+        Context after = Context::client();
+        ASSERT_TRUE(after.ok());
+        // What a TLS call that failed on the thread leaves, raised by hand: the application's entry under its mark,
+        // then the SSL library's reason.
+        ERR_clear_error();
+        ERR_raise_data(ERR_LIB_USER, 41, "planted: the application's own");
+        ASSERT_EQ(ERR_set_mark(), 1);
+        ERR_raise(ERR_LIB_SSL, SSL_R_WRONG_VERSION_NUMBER);
+        const unsigned long newest = ERR_peek_last_error();
+        row.second(after);
+        std::cout << "[ CONTEXT  ] " << row.first << ": from an empty queue \"" << alone.error()
+                  << "\"; after entries planted as a failed TLS call leaves them \"" << after.error() << "\"\n";
+        EXPECT_EQ(after.error(), alone.error()) << "the configuration named an entry it did not queue";
+        EXPECT_EQ(ERR_peek_last_error(), newest) << "the newest entry is no longer the one the failed call left";
+        EXPECT_EQ(ERR_pop_to_mark(), 1) << "the application's mark is gone from the queue";
+        EXPECT_EQ(ERR_GET_REASON(ERR_get_error()), 41) << "the application's entry is gone from the queue";
+        EXPECT_EQ(ERR_peek_error(), 0ul);
+        ERR_clear_error();
+    }
+}
+
+// Where OpenSSL empties the thread's queue itself, nothing the call found is left to keep: its chain loader
+// (SSL_CTX_use_certificate_chain_file(), which identity() calls, and so Context::server()) clears the queue before it
+// reads, refused or not; its default store's loader, in trust_system() and so in Context::client(), clears it once it
+// loaded. Each row plants an application's entry under its mark and an SSL-library entry, as a failed TLS call leaves
+// them, and then makes the one call -- identity() on a client context built before the planting --: the queue is empty
+// after it, the mark gone; a refusal still names its own reason (Huly QB-1284).
+TEST(SslContextGuards, IdentityAndAServerContextEmptyTheQueueAsOpenSslsChainLoaderDoes) {
+    ASSERT_TRUE(require_ssl_files()) << "shipped SSL cert/key not found at " << ssl_resource_path("cert.pem");
+    const auto cert = ssl_resource_path("cert.pem"), key = ssl_resource_path("key.pem");
+    struct row {
+        const char           *what;
+        bool                  refused;
+        bool                  on_a_client_context; // identity() on Context::client(), else Context::server()
+        std::filesystem::path key;
+    };
+    const row rows[] = {
+        {"identity(), the shipped cert and key", false, true, key},
+        {"identity(), a key file that is not there", true, true, "does-not-exist-key.pem"},
+        {"Context::server(), the shipped cert and key", false, false, key},
+        {"Context::server(), a key file that is not there", true, false, "does-not-exist-key.pem"},
+    };
+    for (auto const &r : rows) {
+        SCOPED_TRACE(r.what);
+        Context alone = r.on_a_client_context ? Context::client() : Context{};
+        Context after = r.on_a_client_context ? Context::client() : Context{};
+        ERR_clear_error();
+        if (r.on_a_client_context)
+            alone.identity(cert, r.key);
+        else
+            alone = Context::server(cert, r.key);
+        ASSERT_EQ(alone.ok(), !r.refused) << "the call did not end as the row says: the case proves nothing";
+        ERR_clear_error();
+        ERR_raise_data(ERR_LIB_USER, 41, "planted: the application's own");
+        ASSERT_EQ(ERR_set_mark(), 1);
+        ERR_raise(ERR_LIB_SSL, SSL_R_WRONG_VERSION_NUMBER);
+        ASSERT_NE(ERR_peek_error(), 0ul);
+        if (r.on_a_client_context)
+            after.identity(cert, r.key);
+        else
+            after = Context::server(cert, r.key);
+        std::cout << "[ CONTEXT  ] " << r.what << ": ok " << after.ok() << ", \"" << after.error() << "\"; the queue's first after it "
+                  << ERR_peek_error() << '\n';
+        EXPECT_EQ(after.ok(), !r.refused);
+        EXPECT_EQ(after.error(), alone.error()) << "the call named an entry it did not queue";
+        EXPECT_EQ(ERR_peek_error(), 0ul) << "an entry is left: OpenSSL's chain loader no longer empties the queue";
+        EXPECT_EQ(ERR_pop_to_mark(), 0) << "the application's mark is left: OpenSSL's chain loader no longer empties the queue";
+        ERR_clear_error();
+    }
 }
