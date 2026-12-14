@@ -3824,6 +3824,10 @@ end_the_stream(RawPeer &peer, PeerEnd how) {
 /// OSSL_STORE errors so); a system error, the call's errno set with it, as a store's failed open leaves them.
 enum class queued_noise { none, store, system, application };
 thread_local queued_noise g_noise = queued_noise::none;
+/// The oldest and the newest entry of OpenSSL's queue when the application's callback was entered, 0 for an empty
+/// queue: what the call had queued before the callback raised its own -- a store's lookups on a host with no default
+/// certificate store (OpenSSL 3.0 queues them so), nothing elsewhere.
+thread_local std::pair<unsigned long, unsigned long> g_queued_before_the_callback{0, 0};
 
 /// The client's verification, unchanged (`ok` is OpenSSL's), with `g_noise` queued on the way.
 int
@@ -3835,6 +3839,7 @@ verify_with_noise(int ok, X509_STORE_CTX *) {
         qb::io::socket::set_last_errno(ENOENT);
     }
     if (g_noise == queued_noise::application) { // the application's own word, and its refusal
+        g_queued_before_the_callback = {ERR_peek_error(), ERR_peek_last_error()};
         ERR_raise_data(ERR_LIB_USER, 7, "planted: the application's own refusal");
         return 0;
     }
@@ -3916,14 +3921,17 @@ TEST_F(TlsCloseNotify, AHandshakeThatFailsIsToldTheSslLibrarysErrorWhateverAnoth
 // A verify callback that raises an entry of its own and refuses: the SSL library's reason for the call is "certificate
 // verify failed", whatever the application raised before it -- the application's entry is its own word, which it reads
 // back from OpenSSL's queue: the queue is left as the call left it (Huly QB-1284). Driven by hand, the queue read right
-// after the failing step.
+// after the failing step. What the call had queued before the callback -- a store's lookups on a host with no default
+// certificate store, where OpenSSL 3.0 queues them -- stays before the application's entry; where it had queued
+// nothing, that entry is the queue's first.
 TEST_F(TlsCloseNotify, AVerifyCallbacksOwnErrorIsLeftToTheApplicationAndTheSslLibrarysReasonIsTold) {
     RawContext               context{RawContext::role::server};
     RawPeer                  peer{context, RawContext::role::server};
     qb::io::tcp::ssl::socket client; // verifies: the secure default
     const int                ret = client.n_connect(qb::io::endpoint{"127.0.0.1", port}, "localhost");
     ASSERT_TRUE(ret == 0 || qb::io::socket_no_error(qb::io::socket::get_last_errno()));
-    g_noise = queued_noise::application;
+    g_noise                      = queued_noise::application;
+    g_queued_before_the_callback = {0, 0};
     struct quiet {
         ~quiet() {
             g_noise = queued_noise::none;
@@ -3946,22 +3954,34 @@ TEST_F(TlsCloseNotify, AVerifyCallbacksOwnErrorIsLeftToTheApplicationAndTheSslLi
     std::string read_back;
     for (const unsigned long e : queue)
         read_back += (read_back.empty() ? "" : " -> ") + std::to_string(ERR_GET_LIB(e)) + "/" + std::to_string(ERR_GET_REASON(e));
+    const auto [before_first, before_last] = g_queued_before_the_callback;
+    const auto own  = std::find_if(queue.begin(), queue.end(), [](unsigned long e) { return ERR_GET_LIB(e) == ERR_LIB_USER; });
+    const auto lead = static_cast<std::size_t>(own - queue.begin());
     std::cout << "[ CALLBACK ] told " << client.tls_failure().value() << " \"" << client.tls_failure_message()
-              << "\"; the queue read back (lib/reason): " << read_back << '\n';
+              << "\"; the queue read back (lib/reason): " << read_back << "; " << lead << " queued before the callback's own\n";
     EXPECT_EQ(step, -1);
     EXPECT_EQ(err, qb::io::ssl::failure_marker);
     EXPECT_EQ(&client.tls_failure().category(), &qb::io::ssl::openssl_category());
     EXPECT_EQ(openssl_reason(client.tls_failure()), SSL_R_CERTIFICATE_VERIFY_FAILED) << "the application's own entry was told";
-    ASSERT_FALSE(queue.empty()) << "the record took OpenSSL's queue: the application cannot read back its own entry";
-    EXPECT_EQ(ERR_GET_LIB(queue.front()), ERR_LIB_USER) << "the queue's first is no longer the application's: " << read_back;
-    EXPECT_EQ(ERR_GET_REASON(queue.front()), 7) << read_back;
+    ASSERT_NE(own, queue.end()) << "the record took OpenSSL's queue: the application cannot read back its own entry: " << read_back;
+    EXPECT_EQ(ERR_GET_REASON(*own), 7) << read_back;
+    if (before_first == 0) {
+        EXPECT_EQ(lead, 0u) << "the queue's first is no longer the application's: " << read_back;
+    } else { // what the call had queued before the callback, and nothing else, precedes the application's entry
+        ASSERT_GT(lead, 0u) << "what the call queued before the callback is gone from the queue: " << read_back;
+        EXPECT_EQ(queue.front(), before_first) << "the queue's first is no longer the call's first: " << read_back;
+        EXPECT_EQ(queue[lead - 1], before_last) << "the entry before the application's is no longer the call's last: " << read_back;
+    }
 }
 
 // "Left as the call left it" held entry by entry: a verify callback raises entries of several libraries -- a
 // provider's with a text, a system error with none, the system error with reason 0 OpenSSL 4 queues, the application's
 // own with and without a text -- and refuses; the socket records the failure (its reader pops the queue and raises it
 // again); the queue read back holds each planted entry whole -- library, reason, file, line, function, text and whether
-// the text is a string --, then the SSL library's reason (Huly QB-1284).
+// the text is a string --, then the SSL library's reason (Huly QB-1284). What the call had queued before the callback
+// -- a store's lookups on a host with no default certificate store, where OpenSSL 3.0 queues them -- is read back
+// before the planted entries, its oldest and its newest entry whole; where it had queued nothing, the planted entries
+// are the queue's first.
 namespace tls_close_notify_test {
 struct planted_entry {
     unsigned long code;
@@ -3969,6 +3989,8 @@ struct planted_entry {
     int           line, flags;
 };
 thread_local std::vector<planted_entry> g_planted;
+/// The oldest and the newest entry of the queue when the callback was entered, their code 0 for an empty queue.
+thread_local std::pair<planted_entry, planted_entry> g_queued_before;
 
 planted_entry
 last_raised() {
@@ -3978,8 +4000,30 @@ last_raised() {
     return {code, file ? file : "", func ? func : "", data ? data : "", line, flags};
 }
 
+planted_entry
+first_queued() {
+    const char *file = nullptr, *func = nullptr, *data = nullptr;
+    int         line = 0, flags = 0;
+    const auto  code = ERR_peek_error_all(&file, &line, &func, &data, &flags);
+    return {code, file ? file : "", func ? func : "", data ? data : "", line, flags};
+}
+
+/// Every field of an entry read back against the entry as it was raised.
+void
+expect_the_same_entry(planted_entry const &got, planted_entry const &want) {
+    EXPECT_EQ(got.code, want.code);
+    EXPECT_EQ(ERR_GET_LIB(got.code), ERR_GET_LIB(want.code));
+    EXPECT_EQ(ERR_GET_REASON(got.code), ERR_GET_REASON(want.code));
+    EXPECT_EQ(got.file, want.file);
+    EXPECT_EQ(got.line, want.line);
+    EXPECT_EQ(got.func, want.func);
+    EXPECT_EQ(got.data, want.data);
+    EXPECT_EQ(got.flags & ERR_TXT_STRING, want.flags & ERR_TXT_STRING);
+}
+
 int
 verify_raising_entries(int, X509_STORE_CTX *) {
+    g_queued_before = {first_queued(), last_raised()};
     g_planted.clear();
     ERR_raise_data(ERR_LIB_PROV, PROV_R_CIPHER_OPERATION_FAILED, "planted: a provider's entry with a text");
     g_planted.push_back(last_raised());
@@ -4023,21 +4067,35 @@ TEST_F(TlsCloseNotify, TheQueueATlsFailureReadIsLeftEntryByEntryAsTheCallLeftIt)
             break;
         back.push_back({code, file ? file : "", func ? func : "", data ? data : "", line, flags});
     }
-    ASSERT_GT(back.size(), g_planted.size()) << "the queue lost entries";
+    // The planted entries are where the first of them is -- found by its code, file and line, the callback's own raise.
+    const auto first = std::find_if(back.begin(), back.end(), [](planted_entry const &e) {
+        auto const &want = g_planted.front();
+        return e.code == want.code && e.file == want.file && e.line == want.line;
+    });
+    const auto lead  = static_cast<std::size_t>(first - back.begin());
+    std::cout << "[  QUEUE   ] " << back.size() << " entries read back, " << (first == back.end() ? std::size_t{0} : lead)
+              << " queued before the callback's own" << (g_queued_before.first.code == 0 ? " (the queue was empty when it was entered)" : "")
+              << '\n';
+    ASSERT_NE(first, back.end()) << "the first planted entry is not in the queue read back, by its code, file and line";
+    if (g_queued_before.first.code == 0) {
+        EXPECT_EQ(lead, 0u) << "the queue's first is no longer the first planted entry";
+    } else { // what the call had queued before the callback, and nothing else, precedes the planted entries
+        ASSERT_GT(lead, 0u) << "what the call queued before the callback is gone from the queue";
+        {
+            SCOPED_TRACE("the oldest entry the call had queued before the callback");
+            expect_the_same_entry(back.front(), g_queued_before.first);
+        }
+        {
+            SCOPED_TRACE("the newest entry the call had queued before the callback");
+            expect_the_same_entry(back[lead - 1], g_queued_before.second);
+        }
+    }
+    ASSERT_GT(back.size(), lead + g_planted.size()) << "the queue lost entries";
     for (std::size_t i = 0; i < g_planted.size(); ++i) {
         SCOPED_TRACE("planted entry " + std::to_string(i));
-        auto const &want = g_planted[i];
-        auto const &got  = back[i];
-        EXPECT_EQ(got.code, want.code);
-        EXPECT_EQ(ERR_GET_LIB(got.code), ERR_GET_LIB(want.code));
-        EXPECT_EQ(ERR_GET_REASON(got.code), ERR_GET_REASON(want.code));
-        EXPECT_EQ(got.file, want.file);
-        EXPECT_EQ(got.line, want.line);
-        EXPECT_EQ(got.func, want.func);
-        EXPECT_EQ(got.data, want.data);
-        EXPECT_EQ(got.flags & ERR_TXT_STRING, want.flags & ERR_TXT_STRING);
+        expect_the_same_entry(back[lead + i], g_planted[i]);
     }
-    const auto ssl_entry = std::find_if(back.begin() + static_cast<std::ptrdiff_t>(g_planted.size()), back.end(),
+    const auto ssl_entry = std::find_if(back.begin() + static_cast<std::ptrdiff_t>(lead + g_planted.size()), back.end(),
                                         [](planted_entry const &e) { return ERR_GET_LIB(e.code) == ERR_LIB_SSL; });
     ASSERT_NE(ssl_entry, back.end()) << "the SSL library's reason is gone from the queue";
     EXPECT_EQ(ERR_GET_REASON(ssl_entry->code), SSL_R_CERTIFICATE_VERIFY_FAILED);
