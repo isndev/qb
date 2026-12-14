@@ -942,7 +942,7 @@ Main::core(CoreId const index) {
     // Reject `qb::NoAffinity`, overflow values, and anything past the bitset
     // capacity used by `CoreSet` / `CoreIdBitSet`. `qb::MaxCores` is the
     // single source of truth (see `qb/src/qb/core/ActorId.h`), so no
-    // magic number ever shows up at a call site (finding 2.12).
+    // magic number ever shows up at a call site.
     if (index >= static_cast<CoreId>(qb::MaxCores))
         throw std::range_error("Max core id managed by qb is " + std::to_string(qb::MaxCores - 1));
     return _core_initializers.emplace(index, index).first->second;

@@ -112,7 +112,7 @@ public:
         // Silently skip out-of-range CoreIds (notably the public sentinel
         // `qb::NoAffinity = CoreId::max()`) so that `CoreIdSet{NoAffinity}`
         // evaluates to "no pinning" rather than throwing `std::out_of_range`
-        // from `std::bitset::set` (finding 2.11).
+        // from `std::bitset::set`.
         for (const auto id : coreIds) {
             if (id < static_cast<CoreId>(MaxCores))
                 _bits.set(id);
@@ -127,7 +127,7 @@ public:
     CoreIdBitSet(std::initializer_list<CoreId> ids) {
         // Out-of-range ids (notably `qb::NoAffinity`) are silently skipped
         // so the constructor mirrors the runtime filter in
-        // `VirtualCore::__init__` (finding 2.11).
+        // `VirtualCore::__init__`.
         for (const auto id : ids) {
             if (id < static_cast<CoreId>(MaxCores))
                 _bits.set(id);
@@ -532,7 +532,7 @@ public:
     // Every constructor stores 0 or a value of the domain (the raw one through valid_raw(), the named factories by
     // their own checks), so a nonzero value IS a valid one: the domain test runs once, where a value is made, not on
     // every read. On MSVC 19.51 the decoded test was 10-13 instructions at each of the five default-event
-    // registrations of every actor (single-stepped, Huly QB-970 perf lot).
+    // registrations of every actor (single-stepped, Huly QB-970).
     [[nodiscard]] constexpr bool
     is_valid() const noexcept {
         return _value != 0;

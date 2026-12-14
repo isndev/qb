@@ -334,7 +334,7 @@ class Actor : nocopy {
     /**
      * @brief Liveness flag — drives actor destruction in the workflow loop.
      *
-     * @note Thread-ownership model (finding 2.9)
+     * @note Thread-ownership model
      *       - This flag is **single-writer / single-reader**: both sides
      *         always run on the exact same `VirtualCore` worker thread (the
      *         one that hosts this actor). `VirtualCore` is strictly
@@ -349,7 +349,7 @@ class Actor : nocopy {
      *         *const-correct* public API (handlers commonly receive events
      *         by value/ref under a const `this`).
      *       - External observers **must not** read this flag. They should
-     *         use `qb::RefActorHandle<T>` (finding 2.9) which resolves
+     *         use `qb::RefActorHandle<T>` which resolves
      *         liveness through `VirtualCore::findActor<T>()` on the
      *         owning core.
      */
@@ -1652,7 +1652,7 @@ private:
      *
      * @note Allocated on the FIRST `spawn()` / `spawn_detached()`, like `_coro_scope`
      *       below — an actor that never spawns a coroutine pays nothing. It used to be
-     *       eagerly `make_shared`d in the constructor (finding 2.12) to spare the spawn
+     *       eagerly `make_shared`d in the constructor to spare the spawn
      *       path one null check, on the reasoning that a `make_shared` is negligible next
      *       to the rest of actor construction; measured on a dynamic topology
      *       (savina/fib, 57 313 actors born and dead in one window, `perf` on Linux) that
@@ -1684,7 +1684,7 @@ private:
 
     /**
      * @brief Resolve / revalidate the cached coroutine scheduler against the TLS one.
-     * @details Shared hot path of `spawn_detached` / `spawn` (finding 2.D.4).
+     * @details Shared hot path of `spawn_detached` / `spawn`.
      *          `current_ptr()` is a plain thread_local load; the comparison is one cmp+jne.
      */
     void __resolve_coro_scheduler__() const noexcept;

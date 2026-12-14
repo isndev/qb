@@ -3,7 +3,7 @@
  * @brief Process-wide cache of 2 MB memory slabs, obtained from the platform and kept warm
  *
  * `slab_cache` is where `segment_pool` gets the memory it carves event-pipe segments from. It
- * exists because of one measurement (qb-vs-others finding 9.11, then its A/B): with each 256 KB
+ * exists because of one measurement (qb-vs-others docs/TUNING.md 9.11, then its A/B): with each 256 KB
  * segment taken from `malloc`, a 1 M-event one-core burst faulted **15 640 pages per run** —
  * every segment, 4 KB at a time, on every fresh engine — and on WSL2 a minor fault costs ~1 µs,
  * so that alone was 15 ns of the 20 ns cell. The pipe it replaced looked warm only by accident:

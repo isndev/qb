@@ -252,7 +252,7 @@ public:
             if constexpr (partitioned) {
                 // The secondary bank answers out of line. Inline beside the primary one, it made this lookup too
                 // big for MSVC 19.51 to inline into the resolvers: one call and 22 instructions per routed event
-                // where the unpartitioned table was 12 inline (single-stepped, Huly QB-970 perf lot).
+                // where the unpartitioned table was 12 inline (single-stepped, Huly QB-970).
                 if (dense_index<Key>::secondary(key)) [[unlikely]]
                     return find_secondary(key);
                 return find_primary(key);
@@ -400,7 +400,7 @@ public:
         if constexpr (partitioned) {
             // A leaf for the primary bank, the secondary one out of line: with both inline MSVC 19.51 saved six
             // registers on every call, and every actor removal calls this once per event type the core routes
-            // (a miss, 29 instructions, where the unpartitioned table took 4 -- Huly QB-970 perf lot).
+            // (a miss, 29 instructions, where the unpartitioned table took 4 -- Huly QB-970).
             if (dense_index<Key>::secondary(key)) [[unlikely]] {
                 erase_secondary(key);
                 return;
@@ -735,7 +735,7 @@ public:
  * @tparam _RawEvent The event type
  *
  * @details
- * **Dispatch strategy (finding 2.7):** instead of storing a virtual
+ * **Dispatch strategy:** instead of storing a virtual
  * `IHandlerResolver` per subscribed handler — which costs one heap allocation
  * per subscription and one vtable lookup per dispatch — this implementation
  * stores a pair `{ void* handler, trampoline_fn }`. The trampoline is a
@@ -932,7 +932,7 @@ public:
         const std::size_t end = bcast_snapshot.end;
         for (std::size_t i = base; i < end; ++i) {
             // `subscribe()` always sets both fields atomically, so the function pointer is
-            // never null for a live entry (finding 2.17, C++23 `[[assume]]`); load into
+            // never null for a live entry (C++23 `[[assume]]`); load into
             // locals so the predicate is side-effect-free.
             const auto  dispatch = bcast_snapshot.slots[i].dispatch;
             auto *const target   = bcast_snapshot.slots[i].handler;
@@ -1494,7 +1494,7 @@ public:
             // Every entry inserted via `subscribe()` owns a valid resolver:
             // materialise the raw pointer into a local so `QB_ASSUME` sees a
             // side-effect-free predicate and can elide the null check around
-            // the virtual call (finding 2.17).
+            // the virtual call.
             auto *const resolver = entry->get();
             QB_ASSUME(resolver != nullptr);
             resolver->resolve(event);

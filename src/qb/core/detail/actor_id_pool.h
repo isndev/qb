@@ -96,7 +96,7 @@ class ActorIdPool {
     // A pool whose core the codec cannot carry has no row. The service band, the broadcast slot and the band
     // marker take the full decode out of line. The answers are the full decode's for every id. Out of line, the
     // decode alone was 36 instructions per call on MSVC 19.51, five calls per actor lifetime (single-stepped,
-    // Huly QB-970 perf lot).
+    // Huly QB-970).
     [[nodiscard]] QB_MSVC_FORCEINLINE Entry *
     entry(ActorId const id) noexcept {
         const std::uint64_t raw  = id.raw64();
