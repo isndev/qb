@@ -6,7 +6,7 @@
  * `publish` is a member of both bases of `async::udp::server` / `client` -- the async base's, which publishes ONE
  * datagram an expression, and `transport::udp`'s, `publish(data, size)` -- and of every class over an async base and
  * that transport: a call that names neither base was an ambiguous lookup, whatever its arguments. So `publish(a, b) <<
- * c;`, `publish() << a;` and `auto &&d = publish();`, the spellings every text of the lot gives, did not compile in the
+ * c;`, `publish() << a;` and `auto &&d = publish();`, the spellings every text gives, did not compile in the
  * members of the classes the texts name. The two classes now bring the async base's `publish` into
  * their scope, as `async::tcp::client` does, and an application's class over a base and the transport writes the same
  * using-declaration.
