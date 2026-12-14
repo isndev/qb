@@ -197,15 +197,15 @@ foreach(_case IN LISTS _accepted _refused ITEMS built)
     endif()
 endforeach()
 # Every output planted was judged, and every case judged was planted: a case dropped from the lists above, its output
-# and its reason kept, would otherwise go unnoticed (the third review of this entry).
+# and its reason kept, would otherwise go unnoticed.
 # The directory's own `[`, `*` and `?` -- a build path may hold them -- are escaped, or the glob reads them as a pattern
-# and finds nothing (the fourth review: a binary directory holding `[x]`). The path globbed is the one the outputs were
+# and finds nothing (a binary directory holding `[x]`). The path globbed is the one the outputs were
 # written through, as the system resolved it (on POSIX the directory's physical path), which a child cmake run in it
 # reads as its working directory and writes to a file (cwd.cmake): nothing of it is decoded on the way (a console code
-# page mangled a path holding `é` read from the child's output: the seventh review). file(TO_CMAKE_PATH) splits a POSIX
-# path at `:` (the fifth); the glob walks no `.` or `..` that follows a pattern character; cmake_path(NORMALIZE), and
+# page mangled a path holding `é` read from the child's output). file(TO_CMAKE_PATH) splits a POSIX
+# path at `:`; the glob walks no `.` or `..` that follows a pattern character; cmake_path(NORMALIZE), and
 # file(REAL_PATH) under the policies of 3.24 (CMP0152 is 3.28's), collapse a `<symlink>/..` before resolving the
-# symlink, elsewhere than the kernel (the sixth).
+# symlink, elsewhere than the kernel.
 execute_process(COMMAND "${CMAKE_COMMAND}" -E env --unset=PWD --
                         "${CMAKE_COMMAND}" "-DFILE=${WORK_DIR}/out.path" -P "${CMAKE_CURRENT_LIST_DIR}/cwd.cmake"
                 WORKING_DIRECTORY "${_out}" RESULT_VARIABLE _rc OUTPUT_VARIABLE _log ERROR_VARIABLE _log)
@@ -231,7 +231,7 @@ endif()
 # The verdict's --config: a multi-config fixture (Ninja Multi-Config) whose `configured` target prints the expected
 # error in the configuration asked, Wanted, and another error in the default one, Plain (the first listed): asked
 # Wanted, the verdict must accept it; asked nothing, it must refuse it for that other error -- the premise, without
-# which a verdict that dropped --config would pass (the second and third reviews of this entry). The Ninja is this
+# which a verdict that dropped --config would pass. The Ninja is this
 # tree's own under a Ninja generator, else one found on the PATH; one that does not run, older than Ninja
 # Multi-Config's 1.10, or none, leaves the configuration not held, which the last line says.
 set(_mc_ninja "")

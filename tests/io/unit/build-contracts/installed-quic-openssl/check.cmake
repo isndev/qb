@@ -222,7 +222,7 @@ endfunction()
 # A reading is compared with qb's release on a system whose library file names carry their release's major -- Darwin,
 # Linux and, since QB-1184, Windows, as qbConfig.cmake.in says -- and only there is the side off qb's major known, its
 # remedy alone printed: the case names such a system rather than taking the host's (taking the host's, it went red on
-# every Windows host, europa's five presets, while Windows printed both sides' remedies). The Windows consumer's own
+# every Windows host, in all five presets, while Windows printed both sides' remedies). The Windows consumer's own
 # case is below the OpenSSL ones.
 consume("libngtcp2 moved onto OpenSSL 4 after the install" 3 4 FALSE QUIC SYSTEM Linux
         MUST "links OpenSSL 4, and this project links the libssl of OpenSSL 3 " "Point Ngtcp2_ROOT at a libngtcp2 built against OpenSSL 3 "

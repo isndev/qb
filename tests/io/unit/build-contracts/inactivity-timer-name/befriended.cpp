@@ -13,7 +13,7 @@
  *        the `io_handler` that extracts it (Huly QB-1248).
  *
  * The rule is a public name, on every compiler: read from the `io_handler` a session befriends, g++ and clang took the
- * private name for a usable one where MSVC refused it (the twenty-first independent review); the name's access is now
+ * private name for a usable one where MSVC refused it; the name's access is now
  * checked from a class template of qb-io's, never from the friend. This unit is built on demand by the ctest entry
  * `qb-io-test-unit-inactivity-timer-befriended`, which passes when the build fails with the static_assert's message as
  * its only error. Built with `QB_CONTRACT_CONTROL`, the name is public: that unit is the target of the entry's name,
