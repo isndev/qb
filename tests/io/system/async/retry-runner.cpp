@@ -446,7 +446,7 @@ TEST_F(RetryRunner, VoidOverloadRetries) {
 }
 
 /**
- * @regression Finding 2.C.14: a NON-`std::exception` throwable (`throw 42`) must not bypass retry
+ * @regression A NON-`std::exception` throwable (`throw 42`) must not bypass retry
  * bookkeeping — it is captured and retried like any other failure, ending in `retry_exhausted`.
  */
 TEST_F(RetryRunner, CatchesNonStdExceptionThrowable) {

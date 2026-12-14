@@ -14,7 +14,7 @@
  * `with_deadline` (qb/io/async/coroutine/cancellation.h) runs an inner task in a `when_any` race
  * against a single self-stopping deadline timer, optionally cancellable by a `cancellation_token`:
  *   - the operation finishes first  → its value is returned verbatim (the race result is
- *     authoritative — never reclassified as a timeout, Finding 2.B.5);
+ *     authoritative — never reclassified as a timeout);
  *   - the deadline fires first       → `timeout_error`;
  *   - the token is cancelled first   → `cancelled_error`;
  *   - the deadline is already past on entry → `timeout_error` thrown synchronously.

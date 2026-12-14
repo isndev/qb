@@ -1508,8 +1508,8 @@ TEST_F(AsyncIoBaseTest, OutputStartSendsWhatWasPublishedBeforeIt) {
 }
 
 // A STOPPED output writes nothing of what is published to it until its start() -- "nothing of a stopped object stays on
-// its loop" -- on every transport (Huly QB-1284, review 9 d4): once an eos had left its watcher watching nothing, a
-// publish STARTED that watcher again for writability, and the stopped output wrote (red on round 10; mutant U131). What
+// its loop" -- on every transport (Huly QB-1284): once an eos had left its watcher watching nothing, a
+// publish STARTED that watcher again for writability, and the stopped output wrote. What
 // is published to an output never started still leaves when the system reports writability (the case above).
 TEST_F(AsyncIoBaseTest, AStoppedOutputWritesNothingOfWhatIsPublishedToItUntilItStarts) {
     auto            pair = make_stream_pair();
@@ -1924,7 +1924,7 @@ TEST_F(AsyncIoBaseTest, DuplexChainedInsertionAdmitsEveryOperand) {
     EXPECT_EQ(std::string_view(session.out().begin(), session.out().size()), "abcd") << "nothing is appended once refused";
 }
 
-// Huly QB-1284, round 13 (review 11, m1) -- pipe.h's free `operator<<(stream &, Pipe const &)` never takes an async io
+// Huly QB-1284 -- pipe.h's free `operator<<(stream &, Pipe const &)` never takes an async io
 // object: the object's own `operator<<` publishes a pipe operand, and a stream's octets are what they were -- the free
 // operator, chosen for a CONST pipe that came first, published them as a string view through that same member (a pin,
 // green before).
@@ -1949,7 +1949,7 @@ TEST_F(AsyncIoBaseTest, OutputAndDuplexPublishAConstPipeOperandAsItsOctets) {
 }
 
 // The same for a NON-CONST pipe and a pipe RVALUE, which were ambiguous between the two operators and compiled nowhere
-// (red as a build before round 13): the object's own operator takes them, the same octets.
+// (red as a build): the object's own operator takes them, the same octets.
 TEST_F(AsyncIoBaseTest, OutputAndDuplexPublishANonConstPipeOperandAsItsOctets) {
     qb::allocator::pipe<char> pipe;
     pipe << std::string_view{"body"};
@@ -1957,15 +1957,15 @@ TEST_F(AsyncIoBaseTest, OutputAndDuplexPublishANonConstPipeOperandAsItsOctets) {
     auto            output_pair = make_stream_pair();
     PipeOutputProbe output{output_pair.probe};
     output.base().start();
-    output << pipe << std::string_view{"-ref"};                            // ambiguous until round 13
-    output << qb::allocator::pipe<char>(pipe) << std::string_view{"-tmp"}; // ambiguous until round 13
+    output << pipe << std::string_view{"-ref"};                            // was ambiguous
+    output << qb::allocator::pipe<char>(pipe) << std::string_view{"-tmp"}; // was ambiguous
     EXPECT_EQ(std::string_view(output.out().begin(), output.out().size()), "body-refbody-tmp");
 
     auto            duplex_pair = make_stream_pair();
     PipeDuplexProbe session{duplex_pair.probe};
     session.base().start();
-    session << pipe << std::string_view{"-ref"};                            // ambiguous until round 13
-    session << qb::allocator::pipe<char>(pipe) << std::string_view{"-tmp"}; // ambiguous until round 13
+    session << pipe << std::string_view{"-ref"};                            // was ambiguous
+    session << qb::allocator::pipe<char>(pipe) << std::string_view{"-tmp"}; // was ambiguous
     EXPECT_EQ(std::string_view(session.out().begin(), session.out().size()), "body-refbody-tmp");
 }
 
@@ -2668,7 +2668,7 @@ TEST_F(AsyncIoBaseTest, InputAReadPassThatRunsUnderAPassLeavesTheClearedProtocol
     EXPECT_EQ(life.destroyed, 1u) << "destroyed once";
 }
 
-// ---- A pass and a handler that re-arms its component (the first independent review's finding) ----------------------
+// ---- A pass and a handler that re-arms its component ---------------------------------------------------------------
 //
 // A handler that ends its protocols and re-arms its component -- clear_protocols(), then start() or
 // reset_io_state(), the order a client's reconnect code uses -- is still under the read loop's onMessage(). The
@@ -2777,7 +2777,7 @@ TEST_F(AsyncIoBaseTest, InputAPassOpenedAfterAClearAndAStartFromAHandlerLeavesTh
     EXPECT_TRUE(one_frame_ends_its_protocol_after_its_dispatch<PipeInputProbe>(&clear_and_start_then_a_pass_in_handler<PipeInputProbe>));
 }
 
-// ---- The dispatch flag is the read pass's own (the second independent review's finding) ---------------------------
+// ---- The dispatch flag is the read pass's own ---------------------------------------------------------------------
 //
 // A handler that re-arms its component -- start(), reset_io_state() -- used to zero the dispatch flag, which is also
 // the guard that keeps the loop from dispatching a component under its own onMessage(). When that handler, or a
@@ -2934,7 +2934,7 @@ TEST_F(AsyncIoBaseTest, InputAHandlerThatResetsItsStateThenRunsTheLoopUnderAPass
         a_rearmed_component_is_not_dispatched_under_its_own_dispatch<PipeInputProbe>(&reset_then_run_the_loop_under_a_pass<PipeInputProbe>));
 }
 
-// ---- A protocol's destructor that resumes the reading (the third independent review's finding) --------------------
+// ---- A protocol's destructor that resumes the reading -------------------------------------------------------------
 //
 // Retired protocols end with the component's dispatch flag raised -- what their destructors saw when a clear destroyed
 // at once -- and resume_reading() read that flag as "the handler that suspended is still in its read pass, which goes
@@ -3071,7 +3071,7 @@ TEST_F(AsyncIoBaseTest, InputAResumeFromTheDestructorOfAProtocolAClearEndedDeliv
         ended_by::a_clear_outside_any_pass, &suspend_at_the_first_frame<PipeInputProbe>, &hand_over_in_the_destructor_input));
 }
 
-// ---- ...and a destructor that then runs the loop (the fourth independent review's finding) -------------------------
+// ---- ...and a destructor that then runs the loop -------------------------------------------------------------------
 //
 // What a destructor asks of the LOOP for its component while the retired protocols end -- the slice a resume owes, the
 // teardown a disconnect() fed -- is dispatched to a component whose flag is raised: on(event::io&) returns at once, as
@@ -3675,7 +3675,7 @@ TEST_F(AsyncIoBaseTest, InputReadyToReadReadsWhatItsTransportHolds) {
     EXPECT_FALSE(probe.runaway);
 }
 
-// ---- A dispatch refused while the protocols end is asked again (the fifth independent review's findings) -------------
+// ---- A dispatch refused while the protocols end is asked again -------------------------------------------------------
 //
 // What the component refuses under its raised flag while its retired protocols end is kept, and handed back once the
 // ending is over: the slice a resume owes and the teardown a disconnect() fed (above), and the feed start() and
@@ -4018,10 +4018,10 @@ TEST_F(AsyncIoBaseTest, InputARefusedReadinessDoesNotBringBackADisconnectionASto
         &run_the_loop_then_disconnect_and_stop_in_the_destructor_input));
 }
 
-// ---- What "more than a readiness" covers (the seventh independent review's findings) --------------------------------
+// ---- What "more than a readiness" covers ----------------------------------------------------------------------------
 
 // The loop's error is kept apart from the event a disconnect() feeds -- a fourth bit --, so that it is handed back as
-// itself, never as qb's EV_UNDEF, which carries EV_ERROR's bit too (review X-SEAMS-E, m2: folded into "more", the
+// itself, never as qb's EV_UNDEF, which carries EV_ERROR's bit too (folded into "more", the
 // error came back as EV_UNDEF, which a dispatch no longer takes for a killed watcher).
 TEST_F(AsyncIoBaseTest, WhatARefusedDispatchWasForIsKeptInFourBits) {
     using qb::io::async::detail::refused_for;
@@ -4056,7 +4056,7 @@ the_descriptor_dies_then_run_the_loop_in_the_destructor_input(PipeInputProbe &io
 
 /// The same with the descriptor ALIVE: the backend could not watch it (epoll_ctl's ENOMEM, or ENOSPC past
 /// max_user_watches) -- nothing reads to find out. The error is handed back as itself, never as EV_UNDEF, and ends the
-/// component (review X-SEAMS-E, m2: the hand-back read, would block, and returned -- the component deaf for good).
+/// component (as EV_UNDEF, the hand-back read, would block, and returned -- the component deaf for good).
 void
 the_watcher_is_killed_then_run_the_loop_in_the_destructor_duplex(PipeDuplexProbe &io) {
     (void) io.base().switch_protocol<FourByteDuplexProtocol>(io);

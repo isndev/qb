@@ -21,7 +21,7 @@
  *     without busy-spinning at 100% CPU when nothing is ready (it must wait, not poll);
  *   - `run_sync(task<void>)` runs the coroutine to completion and propagates its side effects;
  *   - `run_sync` rethrows an exception thrown inside the coroutine;
- *   - `active_count()` counts BOTH ready and *suspended* frames (Finding 2.B.6) — a coroutine parked
+ *   - `active_count()` counts BOTH ready and *suspended* frames — a coroutine parked
  *     on a libev-watcher awaiter (timer/socket) is still active. Only the watcher-backed awaiters in
  *     awaiter.h call CoroutineScheduler::register_suspended(); the in-memory sync primitives in
  *     sync.h (async_event, mutex, latch, …) park their waiter in their OWN list and are deliberately

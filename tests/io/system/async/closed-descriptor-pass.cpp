@@ -16,8 +16,8 @@
  * test-loops and test-linux-internals hold it). Every case runs under whichever backend the run selects. The ready case
  * holds the other half of io_uring's fix: a completion that tells something still ends the pass at once. On epoll a
  * watcher stopped on a descriptor that stays open and ready ended the next blocking pass at once: epoll takes such a
- * descriptor out of the kernel's set only at the event that follows the stop, and that event fed nobody (review 52,
- * m3; a pipe left readable, a regular file on epoll's EPERM list -- the stopped-ready cases). The kill
+ * descriptor out of the kernel's set only at the event that follows the stop, and that event fed nobody (a pipe left
+ * readable, a regular file on epoll's EPERM list -- the stopped-ready cases). The kill
  * cases, compiled in a build without assertions, hold the cut of a pass that killed a descriptor (epoll's waited its
  * timeout until the loop cut it; kqueue's retry must not wait after a kill) and the restart: a killed watcher started
  * again was never asked for again on epoll, kqueue and io_uring until fd_kill asked for it -- poll and select told it
@@ -140,7 +140,7 @@ TEST(ClosedDescriptorPass, ADescriptorNumberTakenAgainIsReportedByTheNextPass) {
 
 /**
  * @test A blocking pass after a watched descriptor was closed waits for its timer
- * @brief Review 35 (m3): nothing ready, a 100 ms timer, one `EVRUN_ONCE` pass. On kqueue the failed removal made the
+ * @brief Nothing ready, a 100 ms timer, one `EVRUN_ONCE` pass. On kqueue the failed removal made the
  *        kevent() return at once, nothing waited for: the pass ended at once, its timer unfired. What is asserted is
  *        the wait, not the timer's firing: a wait may end a hair before a deadline, which leaves the timer to the next
  *        pass (seen on a hosted Windows VM by qev's own suite).
@@ -159,7 +159,7 @@ TEST(ClosedDescriptorPass, ABlockingPassAfterAWatchedDescriptorWasClosedWaitsFor
     ::close(closed);
     ev::timer  timer(handler.loop());
     auto const began = std::chrono::steady_clock::now();
-    handler.loop().now_update(); // the timer counts from now, not from the loop time of the pass above (review 36, d2)
+    handler.loop().now_update(); // the timer counts from now, not from the loop time of the pass above
     timer.set<Told, &Told::on_timer>(&fired);
     timer.start(0.1, 0.);
     handler.loop().run(EVRUN_ONCE); // one blocking pass: it waits for the timer, the one thing it has to wait for
@@ -175,7 +175,7 @@ TEST(ClosedDescriptorPass, ABlockingPassAfterAWatchedDescriptorWasClosedWaitsFor
 
 /**
  * @test A ready descriptor ends a blocking pass at once
- * @brief Review 37 (m3): on io_uring a blocking wait woken by completions that change nothing waits again; a completion
+ * @brief On io_uring a blocking wait woken by completions that change nothing waits again; a completion
  *        that tells something -- an event fed -- must end it. A byte in a pipe before the pass, a 0.5 s timer: the
  *        pass tells the read and returns, on every backend.
  */
@@ -230,7 +230,7 @@ blocking_pass_after_a_stop(qb::io::async::listener &handler, ev::io &stopped, To
 
 /**
  * @test A blocking pass after a watcher was stopped on a descriptor that stays open and ready waits for its timer
- * @brief Review 52 (m3): epoll defers the removal of a stopped watcher's descriptor -- epoll_modify() ignores it, on
+ * @brief epoll defers the removal of a stopped watcher's descriptor -- epoll_modify() ignores it, on
  *        the assumption that the descriptor is gone --, so a descriptor that stays open and READY stayed in the
  *        kernel's set: the next blocking wait returned at once with its event, which the backend answered with the
  *        removal and fed to nobody, and the pass ended there, its timer unfired -- once per such stop (upstream
@@ -263,7 +263,7 @@ TEST(ClosedDescriptorPass, ABlockingPassAfterAWatcherStoppedOnAReadyDescriptorWa
 
 /**
  * @test A blocking pass after a watcher was stopped on a regular file waits for its timer
- * @brief Review 52 (m3), the same on the descriptors epoll refuses (EPERM: a regular file, always ready): the backend
+ * @brief The same on the descriptors epoll refuses (EPERM: a regular file, always ready): the backend
  *        keeps such a descriptor on a list whose events it makes up at each pass, and while the list is not empty a
  *        pass does not wait. A watcher stopped there left it on the list until the next pass, which took it off and
  *        ended, not waiting -- its timer unfired. A file holding one octet, at its start: ready to read on every
@@ -362,7 +362,7 @@ refused_removal_pass(qb::io::async::listener &handler, bool reopened) {
 
 /**
  * @test A removal the kernel refuses ends an epoll pass after one wait, never the wait made again on the same event
- * @brief Review 53 (m2): a watcher stopped on a pipe's read end epoll's set holds, the descriptor then closed while a
+ * @brief A watcher stopped on a pipe's read end epoll's set holds, the descriptor then closed while a
  *        dup keeps its file open -- or another file put at its number: the set still holds the old file's entry, ready
  *        once a byte is in the pipe, and its removal is refused (EBADF; ENOENT). The backend asks for the kernel's
  *        state to be made again (its postfork), and the pass ends there; were the wait made again -- the event fed
@@ -388,11 +388,11 @@ TEST(ClosedDescriptorPass, ARemovalTheKernelRefusesEndsAnEpollPassAfterOneWait) 
 #ifdef NDEBUG
 /**
  * @test A pass whose changes killed a descriptor tells it without waiting -- under the run's backend
- * @brief Review 35 (m1), review 37 (m2): a watcher started on a descriptor number that is not open -- the loop's
+ * @brief A watcher started on a descriptor number that is not open -- the loop's
  *        contract broken, which a build with assertions stops at -- is refused (kqueue's EV_ADD, epoll's EPOLL_CTL_ADD,
  *        linux aio's io_submit, io_uring's poll, poll's POLLNVAL, select's EBADF), killed: its watcher stopped and told
  *        EV_ERROR. The pass must tell it without waiting its timeout -- the 0.5 s timer --: kqueue's retry waited after
- *        the kill (round 35), epoll's wait ignored what its reify had fed, linux aio waited after a kill at submission.
+ *        the kill, epoll's wait ignored what its reify had fed, linux aio waited after a kill at submission.
  */
 TEST(ClosedDescriptorPass, AKilledDescriptorIsToldWithoutWaiting) {
     qb::io::async::listener handler;
@@ -440,7 +440,7 @@ struct StartsAgain {
 
 /**
  * @test A killed watcher its callback starts again is asked for again at the next pass -- under the run's backend
- * @brief Review 39 (m4): started again with start() alone -- the same descriptor, the same events --, the watcher left
+ * @brief Started again with start() alone -- the same descriptor, the same events --, the watcher left
  *        the next reify nothing that changed, and the backend that had refused it was never asked again: active and
  *        silent for good on Linux epoll, kqueue and io_uring, where this case fails without the fix (poll and select
  *        kept the descriptor in their sets and told it again: under them it is a control). The loop now asks again

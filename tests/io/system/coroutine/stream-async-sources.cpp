@@ -262,7 +262,7 @@ TEST_F(StreamAsyncSources, BackpressureBufferPreservesAllValues) {
 }
 
 TEST_F(StreamAsyncSources, BackpressureReleasesPermitOnEofAcrossPasses) {
-    // Re-homed regression (finding 2.C.5): an EXTERNAL shared semaphore must not leak a
+    // Re-homed regression: an EXTERNAL shared semaphore must not leak a
     // permit at end-of-stream — a second drain pass would hang forever on the missing slot.
     std::atomic<bool> finished{false};
     coro_scheduler().spawn([&finished]() -> task<void> {
