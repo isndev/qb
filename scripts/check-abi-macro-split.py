@@ -150,8 +150,9 @@ THE BUILD-MODE MACROS
 Each with where it comes from, RUN on the host that wrote this list (Apple clang 21, GCC 16.2, CMake 4.5.1; `-dM -E`
 of a translation unit that includes <version>) or READ in the source named:
   NDEBUG                 CMake's Release, RelWithDebInfo and MinSizeRel flags (`-DNDEBUG`): RUN.
-  _DEBUG                 MSVC's /MDd and /MTd, the runtime library CMake's Debug selects: READ (Microsoft's
-                         documentation of /MD, /MT; CMake's Modules/Platform/Windows-MSVC.cmake).
+  _DEBUG                 MSVC's /MDd, /MTd and /LDd, the runtime library CMake's Debug selects: READ (Microsoft's
+                         documentation of /MD, /MT, /LD and of predefined macros; CMake's
+                         Modules/Platform/Windows-MSVC.cmake).
   DEBUG                  defined by no compiler and by no CMake default (RUN); a project's own debug flags may.
   __OPTIMIZE__           GCC and Clang from -O1 on: RUN.
   __NO_INLINE__          GCC and Clang at -O0: RUN.
@@ -167,16 +168,22 @@ of a translation unit that includes <version>) or READ in the source named:
   _GLIBCXX_FAST_MATH, __NO_MATH_ERRNO__, __NO_SIGNED_ZEROS__, __NO_TRAPPING_MATH__, __RECIPROCAL_MATH__,
   __ASSOCIATIVE_MATH__, __GCC_IEC_559, __GCC_IEC_559_COMPLEX
                          GCC's -ffast-math family (each defined, undefined or valued otherwise under it): RUN, GCC 16.
-  _M_FP_FAST, _M_FP_PRECISE  MSVC's /fp:fast, which QB_ENABLE_FAST_MATH adds to MSVC's Release
-                         (cmake/qbCompiler.cmake), defines the first and not the second: READ (Microsoft's documentation
-                         of predefined macros).
+  _M_FP_FAST, _M_FP_PRECISE, _M_FP_CONTRACT  MSVC's /fp:fast, which QB_ENABLE_FAST_MATH adds to MSVC's Release
+                         (cmake/qbCompiler.cmake), defines the first and the third and not the second: READ
+                         (Microsoft's documentation of predefined macros; the third since Visual Studio 2022, and
+                         under /fp:contract).
   __MSVC_RUNTIME_CHECKS  any /RTC option; CMake's and qb's Debug flags for MSVC hold /RTC1: READ (Microsoft's
                          documentation of /RTC; CMake's module; cmake/qbCompiler.cmake).
   _ITERATOR_DEBUG_LEVEL  MSVC's library: 2 by default in Debug, 0 in Release: READ (Microsoft's documentation).
+  _HAS_ITERATOR_DEBUGGING, _SECURE_SCL  MSVC's library, the two it derives _ITERATOR_DEBUG_LEVEL from: the first 1
+                         under _DEBUG and 0 otherwise, the second following the first: READ (<yvals.h> of MSVC 14.44
+                         and 14.51).
   _CONTAINER_DEBUG_LEVEL MSVC's library: 0 where _ITERATOR_DEBUG_LEVEL is 0, 1 otherwise: READ (microsoft/STL's
                          <yvals.h> at vs-2022-17.0; today's refuses it, STL1006, superseded by _MSVC_STL_HARDENING).
   _FORTIFY_SOURCE        the C library's checked functions: READ (the macOS SDK's <_types.h> sets 2 by default, in every
                          mode); that a distribution's compiler defines it when optimizing is not verified here.
+  _MSVC_STL_HARDENING    MSVC's library's hardening, 0 by default in both modes, a -D otherwise: READ (<yvals.h> of
+                         MSVC 14.44 and 14.51); as libc++'s below, a header that tests it may change a layout.
   _GLIBCXX_DEBUG         libstdc++'s debug mode, which "changes the sizes and behavior" of its containers: READ (its
                          manual, "Using the Debug Mode").
   _LIBCPP_HARDENING_MODE libc++'s hardening mode, a vendor's default or a -D: READ (its documentation: the mode itself
@@ -277,7 +284,8 @@ BUILD_MODE_MACROS = ("NDEBUG", "_DEBUG", "DEBUG", "__OPTIMIZE__", "__NO_INLINE__
                      "__NO_TRAPPING_MATH__", "__RECIPROCAL_MATH__", "__ASSOCIATIVE_MATH__", "__GCC_IEC_559",
                      "__GCC_IEC_559_COMPLEX", "__MSVC_RUNTIME_CHECKS", "_ITERATOR_DEBUG_LEVEL",
                      "_CONTAINER_DEBUG_LEVEL", "_FORTIFY_SOURCE", "_GLIBCXX_DEBUG", "_LIBCPP_HARDENING_MODE",
-                     "EV_FEATURE_CODE", "EV_FEATURE_DATA", "__ARM_FP_FAST", "_M_FP_FAST", "_M_FP_PRECISE")
+                     "EV_FEATURE_CODE", "EV_FEATURE_DATA", "__ARM_FP_FAST", "_M_FP_FAST", "_M_FP_PRECISE",
+                     "_M_FP_CONTRACT", "_HAS_ITERATOR_DEBUGGING", "_SECURE_SCL", "_MSVC_STL_HARDENING")
 MEMBER_NAMED = ("DEBUG",)  # the one build-mode macro whose name behind `::`, `.` or `->` is no macro (see the head)
 NOT_DERIVED = ("EV_FEATURES",)  # derives nothing by a `#define` or `#undef` that stands in a unit the script pins
 HEADER_SUFFIXES = (".h", ".hh", ".hpp", ".hxx", ".tpp", ".ipp", ".inl")
