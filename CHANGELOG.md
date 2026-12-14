@@ -496,12 +496,13 @@ policy.
   connection untouched; and the stream's whole close is told as before (`stream_closed`, `reset`, the stop's code).
   A backend says whether it tells it: `backend::tells_received_stop_sending()` (non-pure, default `false`) -- the
   native backend does when qb is built against the headers of ngtcp2 1.24.0 or later, whose `recv_stop_sending` it
-  then sets; built against older headers, the stop is known only at the close, whatever libngtcp2 is loaded at run
-  time. A custom backend rebuilds for the extended vtable. Witnessed in
-  `qb-io-test-system-quic-handshake` (`APeersStopSendingIsToldAtItsReceiptOnceAndTheStreamGoesOn`: each side opening,
-  a bidirectional and a unidirectional stream, `peer_stop_sending` 0x77 at the receipt and no close, 5 x 4000 bytes
-  sent after it reaching nothing, the connection intact, never told again;
-  `OnAStreamThePeerStoppedWhatThePeerSendsStillArrives`) and in `qb-io-test-unit-quic-adapter`
+  then sets; built against older headers, the stop is known only at the close. The headers decide it, not the
+  library a program loads, which must be a release at least as recent as those headers. A custom backend rebuilds for
+  the extended vtable. Witnessed in `qb-io-test-system-quic-handshake`
+  (`APeersStopSendingIsToldAtItsReceiptOnceAndTheStreamGoesOn`: each side opening, a bidirectional and a unidirectional
+  stream, `peer_stop_sending` 0x77 at the receipt and no close, 5 x 4000 bytes sent after it reaching nothing, the
+  connection intact, never told again; `OnAStreamThePeerStoppedWhatThePeerSendsStillArrives`) and in
+  `qb-io-test-unit-quic-adapter`
   (`APeersStopSendingReachesTheProgramAndTheStreamsSessionGoesOnReading`).
 
 ### Changed
