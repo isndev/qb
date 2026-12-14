@@ -120,14 +120,15 @@ The first 12 hex digits of the SHA-256 of these lines, joined by line feeds, in 
      for its arguments --, in the order of the names, every `#define` and `#undef` line of that name in the headers
      read -- judged and context --, in the order of the headers' paths under their roots, then of the lines.
 Each line is a LOGICAL one: its continuation lines spliced; a directive goes on behind a block comment that crosses a
-line end. In each, every comment is a blank, a literal is kept as written, a directive's `%:` is read as `#`, each run
-of blanks is one space, and none stands at either end. So a changed line, a line added or removed, a changed condition,
-a header moved or renamed and a changed definition of any name the unit holds, or of a macro such a definition expands
-through, however far, change the digest; a comment, a blank line and a re-spacing inside a line do not. The price is
-paid in harmless edits: a parameter renamed, a word changed in the replacement of a macro three expansions away from a
-unit, in any header read, and the unit is refused until its lines are read again. Every run lists each annotated unit,
-its digest and its reason, and its totals; `--units-to FILE` writes one line a pinned unit (the root, the header's path
-under it, the digest, the governed lines, the reason) for a list read in the change that alters it.
+line end. In each, every comment is a blank, a literal is kept as written but for its blanks, a directive's `%:` is
+read as `#`, each run of blanks is one space -- inside a literal too --, and none stands at either end. So a changed
+line, a line added or removed, a changed condition, a header moved or renamed and a changed definition of any name the
+unit holds, or of a macro such a definition expands through, however far, change the digest; a comment, a blank line
+and a re-spacing inside a line do not. The price is paid in harmless edits: a parameter renamed, a word changed in the
+replacement of a macro three expansions away from a unit, in any header read, and the unit is refused until its lines
+are read again. Every run lists each annotated unit, its digest and its reason, and its totals; `--units-to FILE`
+writes one line a pinned unit (the root, the header's path under it, the digest, the governed lines, the reason) for a
+list read in the change that alters it.
 
 A file that cannot carry the comment -- src/qb/ev/ev.h, libev's C header, held byte-identical with another repository
 -- has its units pinned in this script's own table, PINNED_IN_SCRIPT (its path under the root scanned, the digest, the
@@ -238,8 +239,9 @@ LIMITS
     spelled with a comment between `#` and its keyword, inside a span the reading takes for a comment, among them;
   * what no digest reads: the lines around a unit -- a function's head made a class's around a pinned unit, a
     one-line unit inside a longer declaration whose other lines change, the same block pasted elsewhere in the SAME
-    header; and what a name that is no macro stands for -- the body of a function the lines call, a constant's value,
-    a type: the fourth item follows `#define` lines, nothing else;
+    header; what a name that is no macro stands for -- the body of a function the lines call, a constant's value,
+    a type: the fourth item follows `#define` lines, nothing else; and a run of blanks inside a literal, which a
+    digest reads as one space as it does outside (`' '` and a tab between two quotes are one digest: 32 against 9);
   * a macro defined outside the paths read -- a compiler's or a library's not in the list, a project's passed by `-D`
     -- is no build-mode macro here. The known instance is the library's own `assert`: it expands differently under
     NDEBUG and is not seen, and what it can change is not a function's body alone -- in an unevaluated operand it
