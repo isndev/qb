@@ -50,13 +50,25 @@ needs, the OpenSSL the package manager installs --, and its message says so, and
 from the row's list. A row whose list does not exist is MEASURED: the script prints the list it would hold, in that
 file's format, and fails nothing -- the lists are measured from a run, never typed.
 
+WHAT A LIST CANNOT SAY
+----------------------
+A list is one set of names per row, and two things follow, by design:
+- The entries of a row are merged: a name is skipped on the row when one of its entries skipped it. A binary
+  registered once per event-loop backend (QB_IO_EV_TEST_BACKENDS, tests/io/system/CMakeLists.txt) is several entries
+  of one row, and a list cannot say "skips under io_uring, runs under epoll": a listed case that skipped under one of
+  them and now skips under every one holds as before, and so does the reverse.
+- A listed case is held by its name, never by its reason or its site: a second, new skip inside a listed case --
+  another premise, another line -- holds as the first did. Its `[skip]` line prints the message the run gave, and
+  nothing compares that message with an earlier run's.
+
 `--self-test` is the step's negative control: a planted skip not listed must fail the comparison, a listed case that
 ran must fail it and be told as a runner's change with what to do, a list that matches must pass it, a list holding a
 reason line, no header or another row's, or a name twice must be refused and a names-only one read (the one the
 measuring mode prints among them), an output cut before its end line or after a nested run's must fail and a whole
 one holding a nested run must not, a skip line after a partial line or without its time must be read and a name of
 the closing summary must not, a disabled case gtest names, the disabled cases it only counts (an entry of nothing else
-among them) and an entry ctest disabled must each be held, and a reading must be found and a gtest marker must not.
+among them) and an entry ctest disabled must each be held, what a list cannot say must hold as this doc says and be
+said here, and a reading must be found and a gtest marker must not.
 """
 
 import argparse
@@ -412,6 +424,28 @@ def self_test():
         measured = read_list(written("measured.txt", list_header("row") + "\nPlanted.Skips\n"), "row")
         if measured != ({"Planted.Skips"}, []):
             failures.append(f"the list the measuring mode prints was refused: {measured}")
+    # What a list cannot say, by design: the entries of a row are merged -- a case skipped under one backend's entry
+    # and run under another's holds as one skipped under every entry -- and a listed case is held by its name -- a
+    # second skip inside it, another message at another line, holds as the first did. The doc must say both, and the
+    # code must do what the doc says.
+    runs = output.replace("dir/f.cpp:12: Skipped\na premise\n\n[  SKIPPED ] Planted.Skips (0 ms)\n",
+                          "[       OK ] Planted.Skips (1 ms)\n").replace(
+        "[  PASSED  ] 1 test.\n[  SKIPPED ] 1 test, listed below:\n[  SKIPPED ] Planted.Skips\n", "[  PASSED  ] 2 tests.\n")
+    elsewhere = output.replace("dir/f.cpp:12: Skipped\na premise\n", "dir/f.cpp:99: Skipped\nanother premise\n")
+    if "[  SKIPPED ]" in runs or elsewhere == output:
+        failures.append("a plant of what a list cannot say did not land")
+    for what, merged in (("under one entry of two", [("planted", None, False, runs), ("planted-ev-b", None, False, output)]),
+                         ("under every entry", [("planted", None, False, output), ("planted-ev-b", None, False, output)]),
+                         ("at another line, for another reason", [("planted", None, False, elsewhere)])):
+        held = read_suite(merged)
+        if compare(held[0], held[1], {"Planted.Skips"}):
+            failures.append(f"a listed case that skips {what} no longer holds as the doc says a list does (one set of "
+                            f"names per row, names only): {compare(held[0], held[1], {'Planted.Skips'})}")
+    said = " ".join(__doc__.split()).lower()
+    missing = [words for words in ("what a list cannot say", "the entries of a row are merged",
+                                   "held by its name, never by its reason or its site") if words not in said]
+    if missing:
+        failures.append(f"the doc does not say what a list cannot say: {missing}")
     if readings(output) != ["[  WRITE   ] a reading"]:
         failures.append(f"the readings are not the case's own lines: {readings(output)}")
     for failure in failures:
