@@ -540,6 +540,22 @@ policy.
   (`ALocalFailureTellsTheCodeItWrote`, `TheAlpnChecksCloseTellsTheCodeItWrote`, `AnApplicationCloseTellsTheCodeItWrote`,
   `TheIdleTimeoutTellsZeroOnBothEnds`), and in `qb-io-test-system-quic-native-alloc-failure`.
 
+- **A QUIC server tells its peers' closes last in a drain, in the order of their connection ids (Huly QB-1284).** In
+  3.3.0 a server's drain told each connection's events in the order of its table, a hash table, each close where it
+  fell among them: the closes of three peers that one `close()` ended came out `3 1 2` with libstdc++, and those of
+  two peers `2 1` with MSVC, whose `std::hash` differs. qb's native backend now tells the other events of a drain in
+  the order it gathered them -- still the table's --, then the peers' closes, sorted by connection id: a connection's
+  close is the last event told of it. The server's own close (connection 0) is told where it was, before them. A peer
+  whose handshake completes in the drain where another peer closes is therefore told `connected` before that close,
+  on every platform; 3.3.0 told the two in its table's order, which with g++ put the close first when peer 1 closed as
+  peer 2 completed its handshake. In that `connected` handler the closing peer is still one of the server's peers:
+  `open_bidirectional_stream()` and `open_unidirectional_stream()` without a connection id -- connection 0, the sole
+  peer -- throw "Cannot open a QUIC stream on connection 0: the server has several peers", and `send_datagram()`
+  without an id or `close_connection(0)` acts on no connection, where 3.3.0, in that case, acted on the new peer. Name
+  the peer by the id its `connected` event carries. The order of the closes is witnessed in
+  `qb-io-test-system-quic-handshake` (`ThePeersAServersCloseEndsAreToldInTheOrderOfTheirIds`,
+  `AConnectionsCloseIsTheLastEventToldOfItInADrain`).
+
 - **`socket::set_nonblocking()` is one system call on POSIX (Huly QB-1284).** It sets the mode with one
   `ioctl(FIONBIO)` where 3.3.0 made two `fcntl()` calls (`F_GETFL`, `F_SETFL`), as libuv and nginx set it; `fcntl()`
   stays for a descriptor that answers `ENOTTY`. `test_nonblocking()` reads the mode as before, and Windows is
@@ -981,6 +997,23 @@ policy.
   `INSTALL.md`, `building.md`'s platform notes, `README.md`'s options table, `ssl_transport.md`,
   `cmake_dependencies.md` and `qb.llm.md` say the minimum.
 
+- **qb's configure turns QUIC off for a libngtcp2 older than 1.16.0, the oldest its QUIC compiles with, and names the
+  version it found (Huly QB-1284).** `quic.cpp` reads `ngtcp2_conn_info::pkt_lost`, which libngtcp2 1.16.0 added.
+  In 3.3.0 the configure enabled QUIC on any libngtcp2 it found, saying "Found libngtcp2 QUIC transport stack", and
+  an older one failed in the compile of `quic.cpp`. Such a libngtcp2 now disables QUIC at configure with the reason
+  -- "libngtcp2 <version> (<its include directory>) is older than 1.16.0, the oldest qb's QUIC compiles with - QUIC
+  support disabled. Install libngtcp2 1.16.0 or later, or set QB_WITH_QUIC=OFF" --, a warning, and a configure error
+  under `QB_REQUIRE_FEATURES=ON`, with QUIC asked for or left automatic. A search that found headers older than the
+  floor but not their OpenSSL helper names the version first -- installing the helper alone would not do -- where
+  3.3.0 said "libngtcp2 not found": a status line where QUIC is automatic, a warning (an error under
+  `QB_REQUIRE_FEATURES=ON`) where `QB_WITH_QUIC=ON`. One at or past the floor that lacks a part of it names what is
+  missing -- "libngtcp2 <version> (<its include directory>) was found without <the entries> -- install its OpenSSL
+  helper (libngtcp2_crypto_ossl)" -- where 3.3.0 said "libngtcp2 not found" too. The version is read from
+  `ngtcp2/version.h`, or from pkg-config, and a libngtcp2 found is said with it ("Found libngtcp2 QUIC transport
+  stack: 1.23.0 (<its include directory>)"); one whose version neither gives is said so, the floor not checked.
+  Witnessed in `qb-io-test-unit-quic-openssl-verdict` (a planted 1.15.0 refused, a planted 1.20.0 said). `INSTALL.md`
+  says the minimum.
+
 - **An installed qb whose consumer finds OpenSSL, or a libngtcp2, on another major than qb's reports qb not found, with
   the remedy (Huly QB-1256).** In 3.3.0 the generated `qbConfig.cmake` warned on an OpenSSL major other than qb's and
   went on -- a qb built against OpenSSL 3 then linked a libssl 4, across OpenSSL types in qb's public API (`SSL_CTX*` is
@@ -1000,6 +1033,24 @@ policy.
   newer minor included), and a consumer project that takes each printed command from the output and runs it as
   printed on the build directory the report stopped -- it finds what it names, and qb. `INSTALL.md`,
   `quic_transport.md` and `qb.llm.md` say so.
+
+- **A qb test binary of which every case skipped itself exits 75, and its ctest entry reads Skipped, where it read
+  Passed (Huly QB-1284).** ctest counts an entry Passed when its binary exits 0, and a GoogleTest binary whose every
+  case skipped itself exits 0: in 3.3.0 such an entry read Passed and proved nothing, unless it was registered
+  `REQUIRES live` and its skip printed `QBM_INTEGRATION_SKIP_DAEMON_UNREACHABLE`, which its `SKIP_REGULAR_EXPRESSION`
+  reads as Skipped, as before. Every binary `qb_add_test()` builds -- qb's own, and a module's through
+  `qb_register_module_test()` -- now links `qb-test-main`, an archive whose `main()` takes the place of
+  `gtest_main`'s. It returns `QB_TEST_NO_CASE_RAN_EXIT_CODE` (75) when every case the binary was asked to run skipped
+  itself and none failed, and prints a line that says so; otherwise what `RUN_ALL_TESTS()` returned. Each entry sets
+  that code as its `SKIP_RETURN_CODE`: ctest reports it Skipped, by name. A process that fails after its cases -- a
+  static destructor or an exit handler that ends it, a sanitizer that sets its own exit code at exit, a crash -- exits
+  otherwise and stays Failed. A binary asked to run no case -- none registered, a filter that matches none,
+  `--gtest_list_tests` -- exits 0 as before. A test whose own unit defines `main()` keeps it, the archive's member
+  never pulled, and can return `qb::test::no_case_ran_or(RUN_ALL_TESTS())` itself
+  (`tests/shared/qb_test_no_case_ran.h`, on its include path through `qb-test-main`). Witnessed in
+  `qb-io-test-unit-no-case-ran`: every case skipped, one case passed or failed, an exit code or an abort after the
+  cases, a filter that matches none, the list of the cases, a binary with its own `main()`, and a qb entry's
+  `SKIP_RETURN_CODE`.
 
 - **A `CoroutineScheduler` destroys the coroutines it owns when it is destroyed, and abandons them only in the
   orders where it cannot (Huly QB-1246).** Each spawned root goes with its chain down to the awaiter parked on a
