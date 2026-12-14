@@ -1539,8 +1539,8 @@ policy.
   that say the same in a socket's error there (`qb::io::socket_error_no_memory`, `socket_error_not_a_socket`, one pair
   for every site), and a handle past what a socket BIO holds keeps
   WSAEINVAL; a connect under way -- the -1 of a non-blocking socket's blocking `connect()` forms, an endpoint or a
-  list -- tells the connect's own would-block, whatever the TLS setup it runs after left (a host with no default
-  certificate file left ENOENT, and the caller read a failure, as in 3.3.0). A STARTTLS negotiator makes its own
+  list -- tells the connect's own would-block, whatever the TLS setup left (ENOENT with no default certificate file,
+  203 on Windows for every client that verifies: read as a failure, as in 3.3.0). A STARTTLS negotiator makes its own
   calls: the connector clears the thread's error before each `advance()`, and a `fail` is told what the negotiator's
   own failing call left, else -- a refusal by decision -- ECONNABORTED (the concept's contract says so). A family
   refused is EAFNOSUPPORT, as `connect(uri)` tells it. The connector clears the thread's error before each connect
