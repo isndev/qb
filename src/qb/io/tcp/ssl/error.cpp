@@ -37,8 +37,10 @@ namespace qb::io::ssl {
 // a cleanup that its destructor then made; the call itself reads nothing freed at any stage (ASan). Asked once torn down,
 // OpenSSL raises ERR_R_INIT_FAIL: measured on both, 1000 calls on the thread that tore it down and on a thread born
 // after allocate nothing (every malloc zone's blocks and bytes in use unchanged) and queue nothing (ERR_peek_error() 0):
-// the raise finds no error state of the thread to write. Nothing is registered with OpenSSL: a handler pinned a module
-// that carries qb-io, loaded with dlopen(), in memory for good on OpenSSL 3.
+// the raise finds no error state of the thread to write. This reader registers nothing with OpenSSL: an OPENSSL_atexit()
+// handler pins a module that carries qb-io, loaded with dlopen(), in memory for good on OpenSSL 3. An ssl::Context
+// registers one ex-data index for the life of the process (context.cpp), as in 3.3.0: unloading an image that built one
+// stays unsupported.
 namespace detail {
 namespace {
 [[maybe_unused]] bool // unused without SSL: its readers, "qb.ssl"'s message and a socket's string, are built with it

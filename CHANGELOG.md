@@ -1385,6 +1385,28 @@ policy.
   writes to those watchers, so a raw watcher that is started when its loop is destroyed must still be allocated then:
   free it after the loop, or stop it first. Nothing in qb, the modules or the examples frees one started (audited).
 
+- **What qb-io reads of OpenSSL's error strings after OpenSSL's own teardown is qb's text with the code (Huly
+  QB-1284).** OpenSSL 3 frees its error strings and their lock in its teardown (`OPENSSL_cleanup()`): a reader that
+  runs after it -- a static the application built before qb-io's initializer, destroyed after OpenSSL's exit handler
+  -- reads what was freed. `get_last_ssl_error_string()`, which in 3.3.0 read OpenSSL's string whatever OpenSSL's
+  state, and the 3.4 "qb.ssl" category's `message()` and `tls_failure_message()` ask OpenSSL whether its strings are
+  there before they read one -- `OPENSSL_init_crypto()`, which fails once the library is deinitialized, as its manual
+  says (3.5 and 4.1) --; when they are not, the text is `"qb.ssl error <code>"`, also the text of a code OpenSSL has
+  no reason for. What each major does: OpenSSL 3 frees the strings at an `OPENSSL_cleanup()` the application calls and
+  in its exit handler; OpenSSL 4 keeps them through a cleanup, which only asks for the deinitialization, and frees
+  them in its library destructor after exit, only when a cleanup asked for it -- the answer is 0 exactly there,
+  measured at every stage on 3.5.10 and 4.1.1, and the call itself reads nothing freed at any of them. The reader
+  registers nothing with OpenSSL: no `OPENSSL_atexit()` handler, which on OpenSSL 3 keeps a module loaded with
+  `dlopen()` in memory for good. An `ssl::Context` registers one ex-data index with OpenSSL for the life of the
+  process, as in 3.3.0: unloading an image that built one stays unsupported (`readme/7_reference/building.md`).
+  `X509_verify_cert_error_string()` takes no lock and needs no guard. Witnessed in
+  `qb-io-test-system-tls-message-static-exit`, whose verdict follows the same question, asked by its child's reader: a
+  static destroyed at exit reads both categories and a socket's record, exit 0, qb's text asserted where OpenSSL says
+  it is down (3.5.9, 3.5.10), the precondition said by name not to hold where it is up (4.1.0, 4.1.1; a libcrypto
+  whose exit handler runs at its DLL's detach, after the program's statics, would be the same); and a message asked
+  after an explicit `OPENSSL_cleanup()` follows what OpenSSL says of its strings on every version (qb's text on 3,
+  OpenSSL's reason on 4).
+
 ### Fixed
 
 - **This side's own stop of a QUIC stream's reading is told once, and nothing follows the whole close of its own reset
@@ -1468,28 +1490,6 @@ policy.
   negotiating and handshaking, red before; the controls (an ordinary completion, EV_UNDEF); and, in a build without the
   loop's assertions, the loop's own kill of a descriptor closed behind the connect.
 
-- **A "qb.ssl" message asked after OpenSSL's own teardown is qb's text with the code, not a crash (Huly QB-1284,
-  review X-SEAMS-L, d3).** The categories were said usable from a static's destructor; the objects and their names
-  are, but "qb.ssl"'s `message()` and `tls_failure_message()` asked OpenSSL for its reason, and OpenSSL 3 frees its
-  error strings and their lock in its teardown (`OPENSSL_cleanup()`): a reader that runs after that teardown -- a
-  static the application built before qb-io's initializer, destroyed after OpenSSL's exit handler -- crashed there
-  (SIGSEGV in a read lock OpenSSL freed, measured on 3.5.9). qb-io now asks OpenSSL whether its strings are there
-  before it reads one -- `OPENSSL_init_crypto()`, which fails once the library is deinitialized, as its manual says
-  (3.5 and 4.1) -- and when they are not, the messages are `"qb.ssl error <code>"`, also the text of a code OpenSSL
-  has no reason for (it was `"qb.ssl error"`, the code untold); `get_last_ssl_error_string()` asks the same. What each
-  major does: OpenSSL 3 frees the strings at an `OPENSSL_cleanup()` the application calls and in its exit handler;
-  OpenSSL 4 keeps them through a cleanup, which only asks for the deinitialization, and frees them in its library
-  destructor after exit, only when a cleanup asked for it -- the answer is 0 exactly there, measured at every stage on
-  3.5.10 and 4.1.1, and the call itself reads nothing freed at any of them. Nothing is registered with OpenSSL: no
-  `OPENSSL_atexit()` handler, which on OpenSSL 3 keeps a module loaded with `dlopen()` in memory for good.
-  `X509_verify_cert_error_string()` takes no lock and needs no guard. Witnessed in
-  `qb-io-test-system-tls-message-static-exit`, whose verdict follows the same question, asked by its child's reader: a
-  static destroyed at exit reads both categories and a socket's record, exit 0, qb's text asserted where OpenSSL says
-  it is down (3.5.9, 3.5.10), the precondition said by name not to hold where it is up (4.1.0, 4.1.1; a libcrypto whose
-  exit handler runs at its DLL's detach, after the program's statics, would be the same); and a message asked after an
-  explicit `OPENSSL_cleanup()` follows what OpenSSL says of its strings on every version (qb's text on 3, OpenSSL's
-  reason on 4).
-
 - **A blocking TLS connect whose handshake meets a socket error kept for a step made again tells that error (Huly
   QB-1284, review X-SEAMS-L, d1).** `handCheck()` answers the io layer a would-block for an error it keeps for a step
   made again (ENOBUFS, an EINTR), and the blocking `connect()` -- which makes no step again: its -1 is final -- told
@@ -1513,7 +1513,7 @@ policy.
   (`AnAcceptedConnectionWhoseTlsSessionIsRefusedIsAbortedAndTheListenerGoesOn`: a listener with no context, both forms,
   after ETIMEDOUT and ECONNRESET; the peer reads the end; the next connection, a context reloaded, is served), red
   before on OpenSSL 4.1.0 and 3.5.9; and `AListenerGivenNoContextLogsItsMisconfigurationOnceAtTheCriticalLevel` (three
-  refused connections, read from the log file: one critical line and two debug lines, where each was critical).
+  refused connections, read from the log file: one critical line and two debug lines).
 
 - **A failure met with no failing call is told an error of qb's own, set where it is met (Huly QB-1284, review
   X-SEAMS-L, m1).** The connect's error travelled in the thread's last error, a slot every call of the thread writes,
@@ -1536,7 +1536,7 @@ policy.
   list; a name that resolved to none, where a non-blocking connect told nothing of its own), ENOMEM when the endpoints'
   list cannot be built, EBADF for a session whose descriptor is gone -- on Windows WSAENOBUFS and WSAENOTSOCK, the values
   that say the same in a socket's error there (`qb::io::socket_error_no_memory`, `socket_error_not_a_socket`, one pair
-  for every site; 12 and 9 read there as two unrelated Win32 errors), and a handle past what a socket BIO holds keeps
+  for every site), and a handle past what a socket BIO holds keeps
   WSAEINVAL; a connect under way -- the -1 of a non-blocking socket's blocking `connect()` forms, an endpoint or a
   list -- tells the connect's own would-block, whatever the TLS setup it runs after left (a host with no default
   certificate file left ENOENT, and the caller read a failure, as in 3.3.0). A STARTTLS negotiator makes its own
@@ -1547,7 +1547,7 @@ policy.
   none -- no call of qb's, a socket type of one's own -- is told ECONNABORTED; a failed connect is never handed an
   empty code. On Windows a timed connect whose deadline elapsed tells ETIMEDOUT -- `set_nonblocking()` cleared the
   last error there, and it told 0. A TLS setup refused before any handshake ends a connect over a list of addresses,
-  as a handshake's failure does: the connector went on to the next address, whose own connect cleared the record, and
+  as a handshake's failure does: the connector went on to the next address and
   told that address's refusal (EADDRNOTAVAIL for 127.0.0.1:0, ENOENT for an AF_UNIX path nobody listens on) for the
   setup's. A handshake step and a read made again after a failure read no error they did not write: the system error
   is cleared before `SSL_do_handshake()` and `SSL_read()`, as it was before `SSL_write()`, and a read OpenSSL 4

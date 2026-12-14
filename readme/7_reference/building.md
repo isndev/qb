@@ -344,7 +344,10 @@ static caches an id owned by `qb::detail::_type_id_registry`, one shared list ke
 `typeid(T).name()`. That also covers two separate copies of `libqb-core.a` in one process.
 
 Unloading an image that has used qb (`dlclose`) remains unsupported: its watchers live in
-`listener::current`, its actors in the engine's routers, and its type-id slots in the registry. Built with g++ under
+`listener::current`, its actors in the engine's routers, its type-id slots in the registry, an `ssl::Context` it built
+leaves an ex-data index registered with OpenSSL, with the image's own free function, for the life of the process, and
+qb-io's logger, where logging is built (`QB_WITH_LOGGING`), holds 8 520 096 bytes in four allocations, never freed by
+design, which an unloaded image leaves behind -- a leak detector reports them. Built with g++ under
 glibc, such an image is not unloaded at all unless built with `-fno-gnu-unique`: glibc keeps an image that holds a
 `STB_GNU_UNIQUE` symbol, which g++ gives a template's static data, an inline function's static local and an
 inline variable.
