@@ -358,10 +358,6 @@ private:
     bool             _ended = false;
 };
 
-/// The tests' door to an endpoint's watcher (Huly QB-1284): declared, befriended by `endpoint`, defined by no shipped file.
-template <typename Endpoint>
-struct endpoint_test_access;
-
 } // namespace detail
 
 template <typename Derived, typename Server>

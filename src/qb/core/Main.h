@@ -52,9 +52,6 @@
 #include "detail/actor_id_pool.h"
 
 namespace qb {
-namespace detail {
-struct actor_id_pool_test_access;
-}
 
 class Main;
 class VirtualCore;
@@ -125,7 +122,6 @@ constexpr const CoreId NoAffinity = std::numeric_limits<CoreId>::max();
  * Instances are typically obtained via `Main::core(core_id)`.
  */
 class CoreInitializer : nocopy {
-    friend struct detail::actor_id_pool_test_access;
     friend class Main;
     friend class VirtualCore;
 

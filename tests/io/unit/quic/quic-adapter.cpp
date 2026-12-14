@@ -94,6 +94,7 @@
 #include <qb/io/async.h>
 #include <qb/io/async/quic.h>
 
+#include "../../shared/private_member.h"
 #include "../../shared/coroutine_test_support.h"
 #include "../../shared/loop_kill.h"
 
@@ -10492,21 +10493,24 @@ TEST(QuicAdapterLifetime, TheHeadersIdiomsDestroyTheEndpointAfterItsFrames) {
 // HULY QB-1284: THE EVENT LOOP'S KILL OF THE ENDPOINT'S WATCHER FAILS ITS TRANSPORT
 // =============================================================================
 
-namespace qb::io::async::quic::detail {
-/// The tests' door the endpoint befriends: its watcher, while one is registered.
-template <typename Endpoint>
-struct endpoint_test_access {
+namespace quic_adapter_kill_test {
+/// The tests' door to an endpoint's watcher, while one is registered: its private member read through
+/// private_member.h's door, opened below; nothing in a shipped header names it (Huly QB-1284).
+struct endpoint_io_event {
+    using type = qb::io::async::event::io *qb::io::async::quic::endpoint::*;
+};
+struct door {
     static qb::io::async::event::io *
-    watcher(Endpoint &ep) noexcept {
-        return static_cast<qb::io::async::quic::endpoint &>(ep)._io_event;
+    watcher(qb::io::async::quic::endpoint &ep) noexcept {
+        return ep.*qb::io::test::private_member<endpoint_io_event>::pointer;
     }
 };
-} // namespace qb::io::async::quic::detail
+} // namespace quic_adapter_kill_test
+template struct qb::io::test::private_member_door<quic_adapter_kill_test::endpoint_io_event, &qb::io::async::quic::endpoint::_io_event>;
 
 namespace quic_adapter_kill_test {
 
 using qb::io::async::quic::event::connection_closed;
-using door = qb::io::async::quic::detail::endpoint_test_access<qb::io::async::quic::endpoint>;
 using qb::io::test::DummyQuicStreamSession;
 
 /// The words a kill's close carries.

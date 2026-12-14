@@ -7,7 +7,7 @@
  * stopped (`fd_kill()`). 3.3.0's connector tested a kill as "EV_ERROR alone", never true: a kill was read as readiness,
  * SO_ERROR of a connect still under way read 0, and the connect was delivered connected; past the TCP connect, the
  * handshake waited on a watcher nobody would start again -- with no deadline, for ever. The kill is planted on the
- * connector's own watcher through the tests' door the header declares (`detail::connector_test_access`), both steps
+ * connector's own watcher through the test's door to its private members (private_member.h), both steps
  * of the loop's act (`qb::io::test::plant_the_loops_kill()`); a build without the loop's assertions also kills a
  * descriptor closed behind the loop for real, the loop's own `fd_kill()`.
  *
@@ -61,33 +61,10 @@
 
 #include "../../shared/coroutine_test_support.h"
 #include "../../shared/loop_kill.h"
+#include "../../shared/private_member.h"
 #include "../../shared/registered_event_access.h"
 
 using namespace std::chrono_literals;
-
-namespace qb::io::async::tcp::detail {
-/// The tests' door the connector befriends: its watcher while one is registered -- reached from its interface
-/// (`io_iface_`) through the registered event's door (registered_event_access.h) --, its descriptor, its phase.
-template <typename Connector>
-struct connector_test_access {
-    static qb::io::async::event::io *
-    watcher(Connector &c) noexcept {
-        return qb::io::test::registered_watcher<qb::io::async::event::io, Connector>(c.io_iface_);
-    }
-    static qb::io::async::IRegisteredKernelEvent *
-    interface(Connector &c) noexcept {
-        return c.io_iface_;
-    }
-    static socket_type
-    descriptor(Connector &c) noexcept {
-        return c.socket_.native_handle();
-    }
-    static bool
-    tcp_up(Connector &c) noexcept {
-        return c.tcp_up_;
-    }
-};
-} // namespace qb::io::async::tcp::detail
 
 namespace connector_kill_test {
 
@@ -149,8 +126,43 @@ completion(std::shared_ptr<Outcome> const &o) {
 template <typename Socket, typename Negotiator = qb::io::async::tcp::no_negotiation>
 using connector_of = qb::io::async::tcp::connector<Socket, decltype(completion<Socket>(nullptr)), Negotiator>;
 
+/// The tests' door to a connector's state -- its watcher while one is registered (through the registered event's door,
+/// registered_event_access.h), its descriptor, its phase --: private members read through private_member.h's doors,
+/// opened below for each connector type the cases use; nothing in a shipped header names it (Huly QB-1284).
 template <typename C>
-using door = qb::io::async::tcp::detail::connector_test_access<C>;
+struct connector_io_iface {
+    using type = qb::io::async::IRegisteredKernelEvent *C::*;
+};
+template <typename C, typename S>
+struct connector_socket {
+    using type = S C::*;
+};
+template <typename C>
+struct connector_tcp_up {
+    using type = bool C::*;
+};
+template <typename>
+struct door;
+template <typename S, typename F, typename N>
+struct door<qb::io::async::tcp::connector<S, F, N>> {
+    using C = qb::io::async::tcp::connector<S, F, N>;
+    static qb::io::async::IRegisteredKernelEvent *
+    interface(C &c) noexcept {
+        return c.*qb::io::test::private_member<connector_io_iface<C>>::pointer;
+    }
+    static qb::io::async::event::io *
+    watcher(C &c) noexcept {
+        return qb::io::test::registered_watcher<qb::io::async::event::io, C>(interface(c));
+    }
+    static socket_type
+    descriptor(C &c) noexcept {
+        return (c.*qb::io::test::private_member<connector_socket<C, S>>::pointer).native_handle();
+    }
+    static bool
+    tcp_up(C &c) noexcept {
+        return c.*qb::io::test::private_member<connector_tcp_up<C>>::pointer;
+    }
+};
 
 /// The connect under way: SO_ERROR reads 0 and its descriptor is not writable.
 ::testing::AssertionResult
@@ -224,6 +236,42 @@ QB_TEST_REGISTERED_EVENT_DOOR(qb::io::async::event::io,
                               connector_kill_test::connector_of<qb::io::tcp::ssl::socket, connector_kill_test::waiting_negotiator>);
 QB_TEST_REGISTERED_EVENT_DOOR(qb::io::async::event::io,
                               connector_kill_test::connector_of<qb::io::tcp::ssl::socket, connector_kill_test::upgrading_at_once>);
+
+// The connector's own doors, once per connector type (private_member.h).
+namespace connector_kill_test {
+using tcp_connector       = connector_of<qb::io::tcp::socket>;
+using tls_connector       = connector_of<qb::io::tcp::ssl::socket>;
+using waiting_connector   = connector_of<qb::io::tcp::ssl::socket, waiting_negotiator>;
+using upgrading_connector = connector_of<qb::io::tcp::ssl::socket, upgrading_at_once>;
+} // namespace connector_kill_test
+template struct qb::io::test::private_member_door<connector_kill_test::connector_io_iface<connector_kill_test::tcp_connector>,
+                                                  &connector_kill_test::tcp_connector::io_iface_>;
+template struct qb::io::test::private_member_door<
+    connector_kill_test::connector_socket<connector_kill_test::tcp_connector, qb::io::tcp::socket>,
+    &connector_kill_test::tcp_connector::socket_>;
+template struct qb::io::test::private_member_door<connector_kill_test::connector_tcp_up<connector_kill_test::tcp_connector>,
+                                                  &connector_kill_test::tcp_connector::tcp_up_>;
+template struct qb::io::test::private_member_door<connector_kill_test::connector_io_iface<connector_kill_test::tls_connector>,
+                                                  &connector_kill_test::tls_connector::io_iface_>;
+template struct qb::io::test::private_member_door<
+    connector_kill_test::connector_socket<connector_kill_test::tls_connector, qb::io::tcp::ssl::socket>,
+    &connector_kill_test::tls_connector::socket_>;
+template struct qb::io::test::private_member_door<connector_kill_test::connector_tcp_up<connector_kill_test::tls_connector>,
+                                                  &connector_kill_test::tls_connector::tcp_up_>;
+template struct qb::io::test::private_member_door<connector_kill_test::connector_io_iface<connector_kill_test::waiting_connector>,
+                                                  &connector_kill_test::waiting_connector::io_iface_>;
+template struct qb::io::test::private_member_door<
+    connector_kill_test::connector_socket<connector_kill_test::waiting_connector, qb::io::tcp::ssl::socket>,
+    &connector_kill_test::waiting_connector::socket_>;
+template struct qb::io::test::private_member_door<connector_kill_test::connector_tcp_up<connector_kill_test::waiting_connector>,
+                                                  &connector_kill_test::waiting_connector::tcp_up_>;
+template struct qb::io::test::private_member_door<connector_kill_test::connector_io_iface<connector_kill_test::upgrading_connector>,
+                                                  &connector_kill_test::upgrading_connector::io_iface_>;
+template struct qb::io::test::private_member_door<
+    connector_kill_test::connector_socket<connector_kill_test::upgrading_connector, qb::io::tcp::ssl::socket>,
+    &connector_kill_test::upgrading_connector::socket_>;
+template struct qb::io::test::private_member_door<connector_kill_test::connector_tcp_up<connector_kill_test::upgrading_connector>,
+                                                  &connector_kill_test::upgrading_connector::tcp_up_>;
 
 using namespace connector_kill_test;
 

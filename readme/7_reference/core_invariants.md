@@ -19,7 +19,7 @@ This page consolidates the invariants you must respect (the contract you owe the
 - **Actors never migrate between cores.** An actor created on core *N* lives, receives events and is destroyed on core *N*. Its state is dereferenceable only on that thread. Ordinary/service registry banks and incarnation metadata are exclusively owned by that worker and use no synchronization. Source: `src/qb/core/VirtualCore.h` (`ActorMap`, `_actors`, `_service_actors`, `_ids`), `src/qb/core/detail/actor_id_pool.h` (`ActorIdPool`).
 - Cross-actor APIs (`to()`, `push<>()`, `send<>()`, `broadcast<>()`, `qb::Pipe`) never touch the destination actor directly. They enqueue an event into the destination core's mailbox; that core's worker dequeues and dispatches it **on its own thread**.
 
-The common unparked enqueue path uses SPSC atomics and fences without a mutex. When the consumer is parked, mailbox `notify()` takes its mutex to coordinate the wake; `_parked` and the ring cursors are atomic (`src/qb/core/Main.h:514-527`, `:667-700`). Service-id registration and the engine-wide `qb::stop_source` add separate synchronization. See [Memory ordering](#memory-ordering-cheat-sheet) for the full accounting.
+The common unparked enqueue path uses SPSC atomics and fences without a mutex. When the consumer is parked, mailbox `notify()` takes its mutex to coordinate the wake; `_parked` and the ring cursors are atomic (`src/qb/core/Main.h:510-523`, `:663-696`). Service-id registration and the engine-wide `qb::stop_source` add separate synchronization. See [Memory ordering](#memory-ordering-cheat-sheet) for the full accounting.
 
 ## Actor lifecycle
 

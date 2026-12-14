@@ -261,7 +261,7 @@ Key behaviors verified in the header:
   asynchronous equivalent of calling `set_insecure()` yourself. The `qbm`
   PostgreSQL (`ssl_root_cert`/`ssl_cert`/`ssl_key`) and Redis (`set_ssl_root_cert` /
   `set_ssl_client_certificate`) clients drive exactly this path.
-  <!-- src: qb/src/qb/io/async/tcp/connector.h:897-900 (starttls_connect, Negotiator_ not deducible), :783 (connect verify_peer), :807 (connect with existing socket), :541-544 (verify_peer applies set_insecure) -->
+  <!-- src: qb/src/qb/io/async/tcp/connector.h:888-891 (starttls_connect, Negotiator_ not deducible), :774 (connect verify_peer), :798 (connect with existing socket), :532-535 (verify_peer applies set_insecure) -->
 - **Return convention.** `connect*` and `n_connect*` return `int`: `0` on success — the
   value of `qb::io::SocketStatus::Done` — and non-zero on failure, generically
   `SocketStatus::Error` (`-1`). `n_connect*` returns the underlying non-blocking TCP
@@ -288,7 +288,7 @@ Key behaviors verified in the header:
   do exactly that on all three paths (a direct connect, the turn that completes an
   in-progress one, a STARTTLS upgrade); until 3.3 they watched both, and every client
   handshake spun the loop for a round trip (Huly QB-301).
-  <!-- src: qb/src/qb/io/tcp/ssl/socket.cpp:1134-1138 (handshake_wants_write); qb/src/qb/io/async/tcp/connector.h:335-342 (pending_handshake_events), :438, :602, :744 (the three paths) -->
+  <!-- src: qb/src/qb/io/tcp/ssl/socket.cpp:1134-1138 (handshake_wants_write); qb/src/qb/io/async/tcp/connector.h:326-333 (pending_handshake_events), :429, :593, :735 (the three paths) -->
 - **`read()`'s return convention is not the plain socket's.** It returns the number of
   decrypted bytes on success; **`-1` on an orderly peer shutdown** (OpenSSL's
   `SSL_ERROR_ZERO_RETURN` — the peer sent `close_notify`), so the framework's error path
@@ -338,7 +338,7 @@ Key behaviors verified in the header:
   the protocol decides — RFC 9112 section 9.8 makes a close-delimited HTTP response complete only
   after a closure alert. An application that sets it on its context gets the clean end it asked
   for once the handshake has completed.
-  <!-- src: qb/src/qb/io/tcp/ssl/socket.cpp:1735-1773 (record_failure_), :1781-1794 (handshake_failed_: the error read before the close, set after), :872 (a handshake that did not complete), :1329-1350 (a TLS error of a read; the read's last arm), :1406-1434 (a write's TLS error, the peer's end, the write's last arm), :1846 (tls_failure), :1897 (tls_failure_message, built when asked); qb/src/qb/io/tcp/ssl/error.h:51-70 (error), :77 (failure_marker), :80 (stream_category), :87 (openssl_category); qb/src/qb/io/async/teardown.h:411-428 (failure_told), :445 (disconnected_of); qb/src/qb/io/tcp/ssl/socket.h:1058 (tls_failure); qb/src/qb/io/async/tcp/connector.h:357 (deliver_failed), :1132 (connect_failure), :1297 (error) -->
+  <!-- src: qb/src/qb/io/tcp/ssl/socket.cpp:1735-1773 (record_failure_), :1781-1794 (handshake_failed_: the error read before the close, set after), :872 (a handshake that did not complete), :1329-1350 (a TLS error of a read; the read's last arm), :1406-1434 (a write's TLS error, the peer's end, the write's last arm), :1846 (tls_failure), :1897 (tls_failure_message, built when asked); qb/src/qb/io/tcp/ssl/error.h:51-70 (error), :77 (failure_marker), :80 (stream_category), :87 (openssl_category); qb/src/qb/io/async/teardown.h:411-428 (failure_told), :445 (disconnected_of); qb/src/qb/io/tcp/ssl/socket.h:1058 (tls_failure); qb/src/qb/io/async/tcp/connector.h:348 (deliver_failed), :1123 (connect_failure), :1288 (error) -->
 - **Read drains less than requested.** Because OpenSSL can hold already-decrypted
   application data internally, generic streaming code should use `transport::stcp`, which
   counts it for the async bases to read (see [The stcp transport](#the-stcp-transport)).

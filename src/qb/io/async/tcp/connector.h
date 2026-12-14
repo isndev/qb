@@ -192,10 +192,6 @@ concept StarttlsNegotiator = requires(N n, qb::io::tcp::socket &s, int revents) 
  * @tparam Func_ The callback function type that will be called on connection completion
  */
 namespace detail {
-/// The tests' door to a connector's state (Huly QB-1284): a struct the connector befriends, declared here and defined by
-/// no shipped file -- a test defines it, as GoogleTest's FRIEND_TEST does; the connector carries nothing only it reads.
-template <typename Connector>
-struct connector_test_access;
 template <typename T>
 inline constexpr bool is_a_duration = false;
 template <typename Rep, typename Period>
@@ -214,11 +210,6 @@ concept completion_candidate = !detail::is_a_duration<std::remove_cvref_t<Func_>
 
 template <typename Socket_, typename Func_, typename Negotiator_ = no_negotiation>
 class connector : public std::enable_shared_from_this<connector<Socket_, Func_, Negotiator_>> {
-    // The tests' door (Huly QB-1284): the loop's kill of a descriptor still valid -- a backend that cannot watch it --
-    // cannot be provoked from outside (`feed_fd_event()` masks its EV_ERROR, a descriptor closed behind the loop trips
-    // the loop's assertion), so a test plants it on this watcher as `fd_kill()` does. No shipped file defines it.
-    template <typename>
-    friend struct detail::connector_test_access;
     Func_ func_; /**< Callback function to call when connection completes */
     static_assert(std::is_invocable_v<Func_ &, Socket_ &&, std::error_code const &> || std::is_invocable_v<Func_ &, Socket_ &&>,
                   "a connect's completion takes (Socket &&) or (Socket &&, std::error_code const &)");

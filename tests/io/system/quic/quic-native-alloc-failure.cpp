@@ -60,6 +60,7 @@
 #include <qb/io/async/quic.h>
 #include <qb/io/quic.h>
 
+#include "../../shared/private_member.h"
 #include "../../shared/loop_kill.h"
 #include "../../shared/quic_test_doubles.h"
 #include "../../shared/ssl_fixtures.h"
@@ -1800,16 +1801,21 @@ TEST(QuicNativeAllocFailure, AFatalWriteOfAConnectionsDatagramPacketClosesItOnTh
     EXPECT_EQ(quic_native_alloc_failure_test::closes_in(pair.server->drain_events()).count, 1u) << "the peer received no CONNECTION_CLOSE";
 }
 
-namespace qb::io::async::quic::detail {
-/// The tests' door the endpoint befriends: its watcher, while one is registered.
-template <typename Endpoint>
-struct endpoint_test_access {
+namespace quic_native_alloc_failure_kill_test {
+/// The tests' door to an endpoint's watcher, while one is registered: its private member read through
+/// private_member.h's door, opened below; nothing in a shipped header names it (Huly QB-1284).
+struct endpoint_io_event {
+    using type = qb::io::async::event::io *qb::io::async::quic::endpoint::*;
+};
+struct door {
     static qb::io::async::event::io *
-    watcher(Endpoint &ep) noexcept {
-        return static_cast<qb::io::async::quic::endpoint &>(ep)._io_event;
+    watcher(qb::io::async::quic::endpoint &ep) noexcept {
+        return ep.*qb::io::test::private_member<endpoint_io_event>::pointer;
     }
 };
-} // namespace qb::io::async::quic::detail
+} // namespace quic_native_alloc_failure_kill_test
+template struct qb::io::test::private_member_door<quic_native_alloc_failure_kill_test::endpoint_io_event,
+                                                  &qb::io::async::quic::endpoint::_io_event>;
 
 namespace quic_native_alloc_failure_kill_test {
 
@@ -1844,7 +1850,7 @@ TEST(QuicNativeAllocFailure, EveryAllocationOfAKilledServersClosesThatFailsLeave
     if (kStlAllocatesInNoexcept)
         GTEST_SKIP() << "MSVC's debug STL allocates a container proxy in noexcept moves: an injected failure there terminates in the library";
     namespace t = quic_native_alloc_failure_kill_test;
-    using door  = qb::io::async::quic::detail::endpoint_test_access<qb::io::async::quic::endpoint>;
+    using door  = quic_native_alloc_failure_kill_test::door;
     qb::io::async::init();
     std::size_t fired = 0, alone = 0, all = 0;
     for (std::size_t n = 1; n < 64; ++n) {

@@ -2041,13 +2041,8 @@ private:
         }
     }
 
-    // The loop's kill of the endpoint's watcher (Huly QB-1284), and the tests' door to that watcher. At the end of the
-    // class: the lines other repositories cite above it do not move.
-
-    // The tests' door (Huly QB-1284): the loop's kill of a descriptor still valid -- a backend that cannot watch it --
-    // cannot be provoked from outside, so a test plants it on this watcher as `fd_kill()` does. No shipped file defines it.
-    template <typename>
-    friend struct detail::endpoint_test_access;
+    // The loop's kill of the endpoint's watcher (Huly QB-1284). At the end of the class: the lines other repositories
+    // cite above it do not move.
 
     /**
      * @brief The loop killed this endpoint's watcher: its transport fails -- never readiness (Huly QB-1284).

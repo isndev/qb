@@ -108,7 +108,7 @@ Server-side TLS is built explicitly. `qb::io::ssl::create_server_context(method,
 
 Since 3.4 a TLS connection's end is told with the error of the call that failed — never as the clean end it was not, never with a teardown call's error (see the SSL transport page). A server sees it first, at the ends a public TLS port meets every day, each told reason 0 and no error by 3.3.0: plain HTTP sent to the TLS port, `error_code` in "qb.ssl" ("http request"); a connect and a FIN with no octet — a load balancer's health check — and a client that leaves without `close_notify`, `qb::io::ssl::error::stream_truncated`; a client that resets, ECONNRESET; a client that ends the handshake with its `close_notify`, `handshake_not_completed`. Log them at the level that suits the port: a server has nothing to recover from a truncation — its peer left. Compare `error_code` with the named values, never its text: an alert's text differs by OpenSSL version. A client that connects through the async connector reads why a connect failed in the never-open socket its callback is handed (`tls_failure()`), or in its awaiter's `error()`; the thread's last error there is the connect's own.
 
-<!-- src: qb/src/qb/io/tcp/ssl/error.h:51-70 (error), qb/src/qb/io/tcp/ssl/socket.cpp:1781-1794 (handshake_failed_), qb/src/qb/io/async/tcp/connector.h:357 (deliver_failed), :1297 (error) -->
+<!-- src: qb/src/qb/io/tcp/ssl/error.h:51-70 (error), qb/src/qb/io/tcp/ssl/socket.cpp:1781-1794 (handshake_failed_), qb/src/qb/io/async/tcp/connector.h:348 (deliver_failed), :1288 (error) -->
 
 These functions take `std::filesystem::path` arguments (certificate, key, CA file, CA directory, DH parameters, client certificate). Each filesystem path is resolved through `qb::io::sys::resolve_resource()`: an absolute path is used unchanged, while a relative path is looked up first against the current working directory and then against the running executable's own directory. A binary shipped with its certificates next to it therefore finds them from any working directory, while an absolute deploy path is honoured verbatim. (URL/URI and wire paths are unaffected — those remain `std::string`.)
 
@@ -170,7 +170,7 @@ Each `VirtualCore` runs a busy loop by default. `CoreInitializer::setLatency(qb:
 - `qb::duration::zero()` (the default) — low-latency mode: the core spins, consuming a full CPU on its assigned core.
 - `latency > 0` — the core may sleep up to that duration when idle, a second at most per park (since 3.4: a `Main::stop()` lands within it), cutting CPU use at the cost of worst-case event-handling latency. A core that owns active qb-io watchers sleeps inside its io loop, so sockets and io timers still wake it at poll latency and `latency` only caps the park; a core with no io watchers sleeps on its mailbox condition variable and wakes only for a producer's event or the timeout.
 
-<!-- src: qb/src/qb/core/Main.h:296-319 -->
+<!-- src: qb/src/qb/core/Main.h:292-315 -->
 
 ```cpp
 // src: derived from qb/src/qb/core/Main.h (CoreInitializer API)

@@ -49,20 +49,37 @@
 #include <qb/core/detail/actor_id_pool.h>
 #include <qb/main.h>
 
+#include "../../../io/shared/private_member.h"
 #include "../../../io/shared/quiet_log.h"
 
-namespace qb::detail {
-struct actor_id_pool_test_access {
+// The tests' door to a core's id pool: CoreInitializer's private members read through private_member.h's doors, opened
+// below; nothing in a shipped header names it (Huly QB-1284).
+namespace actor_add_door {
+struct core_factories {
+    using type = std::vector<std::unique_ptr<qb::IActorFactory>> qb::CoreInitializer::*;
+};
+struct core_ids {
+    using type = qb::detail::ActorIdPool qb::CoreInitializer::*;
+};
+struct core_index {
+    using type = const qb::CoreId qb::CoreInitializer::*;
+};
+struct actor_id_pool {
     static void
-    limit(CoreInitializer &core, ActorSlotId ordinary_limit, std::uint32_t generation_limit = ActorId::MaxGeneration) {
-        if (!core._actor_factories.empty()) {
+    limit(qb::CoreInitializer &core, qb::ActorSlotId ordinary_limit, std::uint32_t generation_limit = qb::ActorId::MaxGeneration) {
+        using qb::io::test::private_member;
+        if (!(core.*private_member<core_factories>::pointer).empty()) {
             ADD_FAILURE() << "pool limits must be installed before creating factory promises";
             std::abort();
         }
-        core._ids = ActorIdPool(core._index, ordinary_limit, generation_limit);
+        core.*private_member<core_ids>::pointer =
+            qb::detail::ActorIdPool(core.*private_member<core_index>::pointer, ordinary_limit, generation_limit);
     }
 };
-} // namespace qb::detail
+} // namespace actor_add_door
+template struct qb::io::test::private_member_door<actor_add_door::core_factories, &qb::CoreInitializer::_actor_factories>;
+template struct qb::io::test::private_member_door<actor_add_door::core_ids, &qb::CoreInitializer::_ids>;
+template struct qb::io::test::private_member_door<actor_add_door::core_index, &qb::CoreInitializer::_index>;
 
 namespace actor_add_test {
 
@@ -1233,7 +1250,7 @@ TEST(AddReferencedActor, FailedAdmissionsReturnCapacityWithDistinctFullIdentitie
     g_failed_payloads.store(0);
     g_after_failures_id.store(0);
     qb::Main main;
-    qb::detail::actor_id_pool_test_access::limit(main.core(0), 16);
+    actor_add_door::actor_id_pool::limit(main.core(0), 16);
     main.addActor<FailureReuseDriver>(0);
     main.start(false);
     main.join();
@@ -1519,7 +1536,7 @@ TEST(AddReferencedActor, ASpentIdPoolRefusesTheActorBeforeItsOnInitRuns) {
     g_spent_driver_ran.store(false);
 
     qb::Main main;
-    qb::detail::actor_id_pool_test_access::limit(main.core(0), 64);
+    actor_add_door::actor_id_pool::limit(main.core(0), 64);
     main.addActor<SpentDriver>(0);
     main.start(false);
     main.join();
@@ -2532,7 +2549,7 @@ public:
 TEST(AddReferencedActor, AdmissionAndRetirementSurviveNestedRegistryGrowth) {
     auto     probe = std::make_shared<Probe>();
     qb::Main main;
-    qb::detail::actor_id_pool_test_access::limit(main.core(0), 512, 2);
+    actor_add_door::actor_id_pool::limit(main.core(0), 512, 2);
     main.addActor<Driver>(0, probe);
     main.start(false);
     main.join();
@@ -2644,7 +2661,7 @@ check_generation_exhaustion() {
     qb::Main main;
     // Keep the driver alive in slot one. An ordinary target has exactly one usable
     // slot; a service has its independent tag row, with the same generation limit.
-    qb::detail::actor_id_pool_test_access::limit(main.core(0), qb::service_type<Target> ? 1 : 2, 2);
+    actor_add_door::actor_id_pool::limit(main.core(0), qb::service_type<Target> ? 1 : 2, 2);
     ASSERT_TRUE(main.addActor<ExhaustionDriver<Target>>(0, probe).is_valid());
     main.start(false);
     main.join();
@@ -2787,7 +2804,7 @@ check_service_bank_growth(bool grow_during_init) {
     auto probe              = std::make_shared<ServiceGrowthProbe>();
     probe->grow_during_init = grow_during_init;
     qb::Main main;
-    qb::detail::actor_id_pool_test_access::limit(main.core(0), 1, 2);
+    actor_add_door::actor_id_pool::limit(main.core(0), 1, 2);
     ASSERT_TRUE(main.addActor<ServiceGrowthDriver>(0, probe, entries[0].admit, entries[1].admit).is_valid());
     main.start(false);
     main.join();

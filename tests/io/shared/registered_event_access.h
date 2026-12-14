@@ -12,7 +12,7 @@
  * @brief A test's door to the watcher behind a registered event's interface (Huly QB-1284).
  *
  * An object of qb-io keeps, for a watcher the loop owns, only its interface: `IRegisteredKernelEvent *` (the TCP
- * connector's `io_iface_`, which its own door, `tcp::detail::connector_test_access`, reads). The watcher itself is
+ * connector's `io_iface_`, which the test reads through private_member.h). The watcher itself is
  * the private member `_event` of `listener::RegisteredKernelEvent<Event, Owner>`, which befriends the listener alone:
  * a connector carries no member a test alone would read. A test reaches `_event` by the one rule C++ gives for it --
  * the usual access checking does not apply to the names used to specify an explicit instantiation
