@@ -4538,6 +4538,84 @@ TEST(QuicHandshakeNativeBackend, AConnectionWhoseCloseIsQueuedHasNoDeadline) {
     EXPECT_EQ(backend->next_timeout(), std::chrono::steady_clock::time_point::max())
         << "a connection whose close is queued kept a deadline: ngtcp2's, in the past for good";
 }
+
+/**
+ * @test A handshake that times out is told a transport close of INTERNAL_ERROR, the code its CONNECTION_CLOSE carries
+ * @brief Huly QB-1284: ngtcp2 ends a handshake that did not complete in time with NGTCP2_ERR_HANDSHAKE_TIMEOUT, and its
+ *        documentation has the caller write the terminal packet: one CONNECTION_CLOSE, of INTERNAL_ERROR (1) -- ngtcp2's
+ *        mapping. This side tells `transport_error`, code 1 in `local_transport`, "QUIC timeout handling failed:
+ *        ERR_HANDSHAKE_TIMEOUT"; 3.3.0 told 236, ngtcp2's error number, which no frame carried. Against a peer that reads
+ *        and never answers -- which reads that close as sent: `transport_error`, 1, `peer_transport` -- and against no
+ *        peer at all. One packet is written at the pass that closes.
+ */
+TEST(QuicHandshakeNativeBackend, AHandshakeThatTimesOutIsToldTheInternalErrorItsCloseCarries) {
+    ASSERT_TRUE(require_ssl_files());
+    for (const bool peer_reads : {true, false}) {
+        SCOPED_TRACE(peer_reads ? "a peer that reads and never answers" : "no peer at all");
+        qb::io::quic::settings settings;
+        settings.handshake_timeout      = std::chrono::milliseconds(300);
+        settings.enable_stateless_retry = false; // the client's Initial makes the peer's connection at once
+        auto client                     = qb::io::quic::make_native_backend();
+        auto server                     = qb::io::quic::make_native_backend();
+        client->configure(settings);
+        server->configure(settings);
+        const qb::io::endpoint server_address{"127.0.0.1", 4433};
+        if (peer_reads) {
+            qb::io::quic::tls_config server_tls;
+            server_tls.certificate_file = ssl_resource_path("cert.pem");
+            server_tls.private_key_file = ssl_resource_path("key.pem");
+            server->start_server(server_address, {"h3"}, server_tls);
+        }
+        qb::io::quic::tls_config tls;
+        tls.server_name = "localhost";
+        tls.verify_peer = false;
+        client->start_client(qb::io::endpoint{"127.0.0.1", 54330}, server_address, {"h3"}, tls);
+        const auto give = [&](std::vector<qb::io::quic::packet> const &packets) {
+            if (peer_reads)
+                for (auto const &p : packets)
+                    server->on_udp_datagram({p.remote, p.local, std::span<const std::byte>{p.payload.data(), p.payload.size()}});
+            static_cast<void>(server->drain_packets()); // what the peer writes back never reaches the client
+        };
+        give(client->drain_packets());
+        std::optional<qb::io::quic::backend_event> told;
+        std::vector<qb::io::quic::packet>          closing;
+        const auto guard = std::chrono::steady_clock::now() + std::chrono::seconds(5); // against a hang, not a verdict
+        while (!told && std::chrono::steady_clock::now() < guard) {
+            const auto now = std::chrono::steady_clock::now();
+            if (client->next_timeout() > now) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                continue;
+            }
+            client->on_timeout(now);
+            auto written = client->drain_packets();
+            for (auto &event : client->drain_events())
+                if (event.type == qb::io::quic::backend_event::kind::connection_closed)
+                    told = std::move(event);
+            if (told)
+                closing = std::move(written);
+            else
+                give(written);
+        }
+        ASSERT_TRUE(told.has_value()) << "the handshake did not time out";
+        EXPECT_EQ(told->connection_reason, qb::io::quic::disconnect_reason::transport_error);
+        EXPECT_EQ(told->error_code, 0x1u) << "INTERNAL_ERROR, the code the CONNECTION_CLOSE carries";
+        EXPECT_EQ(told->code_space, qb::io::quic::close_code_space::local_transport);
+        EXPECT_EQ(told->text, "QUIC timeout handling failed: ERR_HANDSHAKE_TIMEOUT");
+        ASSERT_EQ(closing.size(), 1u) << "the pass that closed wrote no CONNECTION_CLOSE, or more than one packet";
+        if (!peer_reads)
+            continue;
+        static_cast<void>(server->drain_events());
+        give(closing);
+        std::optional<qb::io::quic::backend_event> read;
+        for (auto &event : server->drain_events())
+            if (event.type == qb::io::quic::backend_event::kind::connection_closed)
+                read = std::move(event);
+        ASSERT_TRUE(read.has_value()) << "the peer read no close from the packet of the pass that closed";
+        EXPECT_EQ(read->connection_reason, qb::io::quic::disconnect_reason::transport_error);
+        EXPECT_EQ(read->error_code, 0x1u);
+        EXPECT_EQ(read->code_space, qb::io::quic::close_code_space::peer_transport);
+    }
+}
 #endif // QB_HAS_QUIC
 // the connection-write hook (review 23, m6)
 #ifdef QB_HAS_QUIC

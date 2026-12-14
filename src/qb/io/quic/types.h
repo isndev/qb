@@ -39,7 +39,8 @@ enum class close_code_space : std::uint8_t {
                        ///< a TLS alert included
     peer_application,  ///< the peer's application CONNECTION_CLOSE (0x1d): the code of the peer's application
     local_transport,   ///< this side's transport CONNECTION_CLOSE: the QUIC transport error code it wrote -- CRYPTO_ERROR + its
-                       ///< alert, INTERNAL_ERROR, the code ngtcp2 inferred for a violation of the peer; `reason_phrase` says why
+                       ///< alert, INTERNAL_ERROR (a local failure, a handshake that timed out), the code ngtcp2 inferred for a
+                       ///< violation of the peer; `reason_phrase` says why
     local_application, ///< this side's application CONNECTION_CLOSE -- `close_connection()` / `close()`: the code it gave;
                        ///< a server's connection 0, its listener: the code `close()` gave, with or without a peer
     system,            ///< a system error of this side's socket: errno (Winsock's on Windows) -- a failed read or write, the loop's kill

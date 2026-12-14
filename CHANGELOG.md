@@ -617,11 +617,12 @@ policy.
   CONNECTION_CLOSE it writes, in one place (`close_writing()`, `application_code_given()`, `local_failure_error()`):
   told and written are one value, not two literals that agree. What an application of 3.3.0 reads differently, on both
   sides of one close: the side that closed read 0 where its close carried INTERNAL_ERROR or an alert, and ngtcp2's
-  error number where a library error closed it -- it now reads the code its close wrote; the peer read
-  `application_close`, code 0 and "QUIC connection close received" for every close -- it now reads the close as it was
-  sent (the entry on received closes, under Added): the reason the closing side wrote as its phrase, its type, its
-  code. Both ends read the same `error_code`; their `reason` differs where the closing side names its own failure
-  (`buffer_overflow`, `protocol_error`) and the peer the close it received (`transport_error`). Site by site:
+  error number where a library error closed it (a handshake that timed out: 236) -- it now reads the code its close
+  wrote (there INTERNAL_ERROR, 1); the peer read `application_close`, code 0 and "QUIC connection close received" for
+  every close -- it now reads the close as it was sent (the entry on received closes, under Added): the reason the
+  closing side wrote as its phrase, its type, its code. Both ends read the same `error_code`; their `reason` differs
+  where the closing side names its own failure (`buffer_overflow`, `protocol_error`) and the peer the close it received
+  (`transport_error`). Site by site:
 
   | A close of this side                                                           | 3.3.0 told                     | The wire carries (3.3.0)                                                                                          | Told now                      |
   | ------------------------------------------------------------------------------ | ------------------------------ | ----------------------------------------------------------------------------------------------------------------- | ----------------------------- |

@@ -11,7 +11,7 @@
 QUIC in `qb-io` is transport infrastructure only. The layer owns UDP sockets, timers, connection-id routing, streams, stream credit, resets, stop-sending, datagrams, and typed lifecycle events. Request/response semantics such as HTTP/3 framing and QPACK belong to higher modules such as `qbm/http`, not to `qb-io`. The default Application-Layer Protocol Negotiation (ALPN) identifier is `h3`, so an endpoint is wired for HTTP/3 out of the box, but the transport itself carries opaque stream bytes.
 
 The feature is gated at build time, and it is worth being precise about *what* the gate removes. **The QUIC types always compile**: `quic.cpp` is unconditionally in the library's sources, all six headers are unconditional, and `use<_Derived>::quic` sits inside no `#ifdef` — unlike `use<>::tcp::ssl`. What `QB_HAS_QUIC` gates is the **native backend's body** and what `make_native_backend()` returns. An endpoint declared in a QUIC-off build compiles and links; `listen` or `connect` throws on a default endpoint with no backend, while a backend supplied through `set_backend()` bypasses that availability check. Branch on `qb::io::quic::available()` before **native** use, or on `QB_HAS_QUIC` at compile time — and note that `available()` is a compile-time constant: for whether the OpenSSL crypto helper actually initialised at process start, ask `qb::io::quic::native_backend_ready()`.
-<!-- src: qb/src/qb/io/CMakeLists.txt:85 (quic.cpp unconditional), qb/src/qb/io/async.h:147 (use<>::quic is not #ifdef'd), qb/src/qb/io/quic.cpp:2308-2315 (make_native_backend), qb/src/qb/io/async/quic/endpoint.h:301-311,1163-1190 (injected backend), qb/src/qb/io/quic/types.h:120 (available), :139 (native_backend_ready) -->
+<!-- src: qb/src/qb/io/CMakeLists.txt:85 (quic.cpp unconditional), qb/src/qb/io/async.h:147 (use<>::quic is not #ifdef'd), qb/src/qb/io/quic.cpp:2308-2315 (make_native_backend), qb/src/qb/io/async/quic/endpoint.h:301-311,1163-1190 (injected backend), qb/src/qb/io/quic/types.h:121 (available), :140 (native_backend_ready) -->
 
 ## Build
 
@@ -78,7 +78,7 @@ cmake -DQB_WITH_QUIC=ON ...
 QUIC requires SSL. If `QB_HAS_SSL` is false, QUIC is disabled regardless of `QB_WITH_QUIC`; under `AUTO` the disable is silent, under `ON` it warns. libngtcp2 is resolved through `find_package` only and is never fetched; the custom `FindNgtcp2.cmake` module creates the imported targets `Ngtcp2::ngtcp2` and `Ngtcp2::crypto_ossl`. A successful detection defines the `QB_HAS_QUIC` compile macro that guards all QUIC code. The native backend currently targets the ngtcp2 OpenSSL helper APIs; the GnuTLS helper package is a different backend, not a link-compatible substitute.
 
 ```cpp
-// src: qb/src/qb/io/quic/types.h:120-136
+// src: qb/src/qb/io/quic/types.h:121-137
 #include <qb/io/quic.h>
 
 if (!qb::io::quic::available()) {
@@ -124,7 +124,7 @@ encoded packets and advance during packet generation, before the endpoint attemp
 A `current_stats()` snapshot between receiving and draining can therefore precede generation of the
 pending output. During a credit-only endpoint handler, `stats().packets_sent` and `bytes_sent`
 also precede deferred credit encoding; the final packet drain refreshes that snapshot (`sample_stats()`).
-<!-- src: qb/src/qb/io/quic/types.h:92-108; qb/src/qb/io/async/quic/endpoint.h:704-713,765-839,941-967 -->
+<!-- src: qb/src/qb/io/quic/types.h:93-109; qb/src/qb/io/async/quic/endpoint.h:704-713,765-839,941-967 -->
 
 A **stream session** (`qb::io::async::quic::client` / `detail::session_base`) is a logical, per-stream buffered session with its own protocol and in/out pipes. Unlike a TCP session, it is not a movable kernel socket. A TCP session owns one file descriptor and can be extracted and moved to another `io_handler`; a QUIC connection owns one UDP descriptor plus shared congestion, ACK/loss recovery, TLS, timer, and connection-id state for every stream it carries. Moving a single stream to another thread would split that shared state, so streams stay on the endpoint owner.
 
@@ -201,7 +201,7 @@ A server derives from `server<Derived, StreamSession>`; a client that manages st
 | `enable_datagrams`          | `bool`          | `false`              |
 | `enable_keylog`             | `bool`          | `false`              |
 
-<!-- src: qb/src/qb/io/quic/types.h:62-83 -->
+<!-- src: qb/src/qb/io/quic/types.h:63-84 -->
 
 `handshake_timeout` bounds how long the QUIC/TLS handshake may take before failing; it maps to `ngtcp2_settings.handshake_timeout`. `idle_timeout` is the inactivity ceiling after which the connection closes with `disconnect_reason::idle_timeout`; it maps to the QUIC `max_idle_timeout` transport parameter. Both are converted to milliseconds and multiplied by `NGTCP2_MILLISECONDS` when the native settings are built, so any sub-millisecond precision is truncated.
 
@@ -279,7 +279,7 @@ Active migration is enabled at the transport-parameter level (`disable_active_mi
 
 `qb::io::quic::tls_config` carries `certificate_file`, `private_key_file`, `server_name`, and `verify_peer` (default `true`).
 
-<!-- src: qb/src/qb/io/quic/types.h:85-90 -->
+<!-- src: qb/src/qb/io/quic/types.h:86-91 -->
 
 A server requires `certificate_file` and `private_key_file`. For a client, `verify_peer` validates the certificate chain, but chain validation alone accepts any CA-trusted certificate for any host. The backend binds OpenSSL hostname verification only when `verify_peer` is true **and** `server_name` is set: an IP literal through `X509_VERIFY_PARAM_set1_ip_asc`, any other name through `X509_VERIFY_PARAM_set1_host` (what `SSL_set1_host`, deprecated by OpenSSL 4.0, did), and a name OpenSSL refuses to install fails the handshake rather than leaving the chain check alone — OpenSSL 4.0 validates it (no single-character name, no label over 63 bytes, no trailing dot). **Every `connect` overload fills `server_name` from the URI host when it is empty** — the `tls_config` one included, since it takes its config by value and mutates the copy — so a hand-built `tls_config` still gets hostname verification. What defeats it is a `server_name` you set to something *wrong*, one you cleared deliberately, or a URI with no host at all.
 <!-- src: qb/src/qb/io/async/quic/endpoint.h:1589-1590 (server_name filled when empty); qb/src/qb/io/quic.cpp:1296-1304 (X509_VERIFY_PARAM_set1_host gated on verify_peer + server_name, fail closed) -->
@@ -531,7 +531,7 @@ QUIC DATAGRAMs are off by default: `settings.enable_datagrams` is `false` and `m
 
 Two precisions on that paragraph, both worth knowing before you debug a datagram problem. **The per-payload size check is itself gated on `max_datagram_frame_size > 0`**, so `enable_datagrams = true` with the size left at its `0` default gives you no ceiling at this layer at all. And **every datagram-path refusal closes the connection on the wire**, as the stream path's queue limits do (`quic.cpp:685-690`): `close_on_local_failure()` writes a transport INTERNAL_ERROR, so your endpoint sees `connection_closed` and the peer is told (`quic.cpp:1819-1821`). Until 3.4 the datagram path queued the close alone, nothing went on the wire, and the peer learnt of the end by its idle timeout (Huly QB-1283, review 23).
 
-<!-- src: qb/src/qb/io/quic/types.h:72 (max_datagram_frame_size), :81 (enable_datagrams) -->
+<!-- src: qb/src/qb/io/quic/types.h:73 (max_datagram_frame_size), :82 (enable_datagrams) -->
 <!-- src: qb/src/qb/io/quic.cpp:793-834 (the datagram send path), :801 (the size check is gated on max_datagram_frame_size > 0), :802 (the payload's refusal, closed on the wire), :685-690 (the stream path's), :1819-1821 (close_on_local_failure) -->
 
 A stream-session read-buffer overflow is fatal to the stream. Appending past `max_read_buffer_size` ends the session (`buffer_overflow`): it is disposed of -- told `on(event::disconnected)` -- and the `server` / `connector` facade resets its stream with error code `1`, giving back what the session's input held and what the data carried. Publishing past `max_write_buffer_size` returns `nullptr` and ends the session with the same reason; it is not on the read path, and its stream is reset at the session's next hand-over -- the dispatch it published in, a flush, a finish. Both limits are per session and settable with `set_max_read_buffer_size` / `set_max_write_buffer_size`.
