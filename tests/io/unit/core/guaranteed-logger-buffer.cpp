@@ -67,7 +67,7 @@ std::atomic<int> buffers_destroyed{0};
 // the parent does -- before the join of a thread the child does not have. Exits 4 there, on every C library.
 std::atomic<long> fork_test_parent{0};
 
-// The allocations nanolog survives (Huly QB-1283, review 29, m4), each announced by `allocating` with its kind -- 0 a
+// The allocations nanolog survives (Huly QB-1283), each announced by `allocating` with its kind -- 0 a
 // Buffer, 1 its records, 2 a record's growth, 3 the next log file's stream: while its kind is armed, the next `count`
 // of them throw std::bad_alloc, as the allocation would, on whatever thread makes it. Each one thrown is counted.
 constexpr unsigned int    a_buffer = 1u << 0, its_records = 1u << 1, a_log_file = 1u << 3;
@@ -87,7 +87,7 @@ std::atomic<void (*)()> once_rotated{nullptr};
 
 // Whatever a case that arms these hooks ends with -- an ASSERT that returns, an exception out of its body --, they are
 // disarmed when it ends: armed, they would fail the next case's allocations, or run its step from another case's
-// rotation, on a queue gone with the case's frame (review 31, m3).
+// rotation, on a queue gone with the case's frame.
 struct hooks_disarmed_at_exit {
     hooks_disarmed_at_exit()                                          = default;
     hooks_disarmed_at_exit(hooks_disarmed_at_exit const &)            = delete;
@@ -323,7 +323,7 @@ text_of(nanolog::NanoLogLine &record) {
 }
 
 /**
- * @test A rotation that cannot allocate the next Buffer loses a line, never the queue (Huly QB-1283, review 29, m4).
+ * @test A rotation that cannot allocate the next Buffer loses a line, never the queue (Huly QB-1283).
  * @brief The record that fills a Buffer rotates to the next one. That allocation threw std::bad_alloc out of its push,
  *        the index left past the Buffer's end and no next Buffer made: every later push, on any thread, spun for ever
  *        waiting for a reset that never came -- a core thread inside its log line, and Main::join() never returned.
@@ -379,7 +379,7 @@ TEST(GuaranteedLoggerBuffer, ARotationThatCannotAllocateLosesALineNeverTheQueue)
 
 /**
  * @test Producers that meet failing rotations lose only the lines that were dropped, and those are counted; none waits
- *       for ever (Huly QB-1283, review 29, m4).
+ *       for ever (Huly QB-1283).
  * @brief Four producers cross the first rollover while 40 rotations in a row cannot allocate their records (the Buffer
  *        itself allocated, then freed): the push that filled the Buffer keeps its record, each of the 39 later attempts
  *        drops its own, then one succeeds and writes the count. Every record is read once, or counted once.
@@ -446,7 +446,7 @@ nanolog::QueueBuffer *count_case_queue = nullptr;
 }
 
 /**
- * @test A count line that cannot be queued keeps its count (Huly QB-1283, review 30, m1)
+ * @test A count line that cannot be queued keeps its count (Huly QB-1283)
  * @brief Two lines are dropped while rotations fail. The rotation that then succeeds writes their count; before it
  *        does, other records fill the new Buffer, whose own rotation fails: the count line finds the rotation pending,
  *        tries it, fails, and is dropped. Dropped, it counted ONE -- and the two lines it reported were never said. It
@@ -773,7 +773,7 @@ TEST(GuaranteedLoggerReplacement, LogFileOpenedOnAnotherThreadRacesNoInitialize)
 
 /**
  * @test A roll of the log file that cannot allocate its next stream writes on into the current file, and rolls at the
- *       next line (Huly QB-1283, review 29, m4).
+ *       next line (Huly QB-1283).
  * @brief The roll closed the current file, then allocated the next stream: std::bad_alloc out of the writer thread
  *        ended the program -- its entry is noexcept. The next stream is allocated first now, and the current file kept
  *        when it cannot be: every line is written once, and the roll happens.

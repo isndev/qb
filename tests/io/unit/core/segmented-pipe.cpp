@@ -625,7 +625,7 @@ TEST(SegmentedPipeStagger, TooSmallToStaggerMeansNoStagger) {
  * @test A pool carves its standard segments out of one 2 MB slab from the process-wide
  *       `slab_cache`, hands the slab back WHOLE when it is destroyed, and the next pool gets that
  *       same slab from the cache without a new mapping. This is the warm-across-engines half of
- *       finding 9.11's A/B: the second engine of a process must not re-fault its pipes.
+ *       an A/B measurement: the second engine of a process must not re-fault its pipes.
  */
 TEST(SegmentedPipeSlab, PoolCarvesFromASlabAndReturnsItToTheCache) {
     using cache = qb::allocator::slab_cache;

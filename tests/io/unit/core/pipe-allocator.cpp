@@ -15,7 +15,7 @@
  * at the back, releases consumed bytes from the front (`free_front`), and reorders/grows on demand.
  * Pure in-memory data structure — NO socket, NO event loop — so this is a strict `unit` test.
  *
- * Migrated wholesale from system/test-io.cpp::PipeRegression.* and PipeRobustness.* (spec D4):
+ * Migrated wholesale from system/test-io.cpp::PipeRegression.* and PipeRobustness.*:
  *   - the regression cluster pins the `free_front`-offset bugs (copy/assign/multi-free copied from
  *     the wrong base offset, leaking the freed prefix);
  *   - the robustness cluster covers the empty pipe, swap, resize grow/shrink, reorder-after-free,

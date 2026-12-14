@@ -16,7 +16,7 @@
  * query map, and exposes static encode/decode/normalize helpers. None of it touches a socket or
  * the event loop, so this is a strict `unit` test — NO `qb::Main`, NO wall clock, NO sleeps.
  *
- * Consolidated from three previously-overlapping sources (spec D4 + §2):
+ * Consolidated from three previously-overlapping sources:
  *   - the URI half of system/test-uri-json.cpp (authority/IPv6/query/fragment, relative + unix,
  *     malformed rejection, encode/decode/validate/normalize);
  *   - test-io.cpp::URI.Resolving (the ~22 scheme×host×port permutation cases) collapsed into a
@@ -27,7 +27,7 @@
  *     encode/decode roundtrip, query parsing edges, is_valid, port out-of-range truncation).
  *
  * Strengthened over the originals: every `EXPECT_TRUE(a == b)` becomes `EXPECT_EQ`; the
- * roundtrip corpus is a TEST_P; and the spec D4 additions are pinned — `/../`-escape normalize,
+ * roundtrip corpus is a TEST_P; and three additions are pinned — `/../`-escape normalize,
  * Windows drive-letter / backslash normalize, and an IDN/punycode host (the parser is byte-level,
  * so it carries the already-encoded `xn--` label through verbatim rather than transcoding it).
  */
@@ -704,7 +704,7 @@ TEST(UriParse, SchemeAndHostValidators) {
 }
 
 // =============================================================================
-// PATH NORMALIZATION — `.`/`..` resolution, slash standardization (spec D4 additions)
+// PATH NORMALIZATION — `.`/`..` resolution, slash standardization
 // =============================================================================
 
 namespace {
@@ -733,9 +733,9 @@ INSTANTIATE_TEST_SUITE_P(DotSegments, UriNormalize,
                              NormalizeCase{"/a/b/../c/./d//", "/a/c/d"},
                              // relative path: leading `..` are retained (cannot escape above the relative root)
                              NormalizeCase{"../a/./b/../../c", "../c"},
-                             // spec D4: a `/../`-escape attempt at the absolute root is clamped (no traversal above /)
+                             // a `/../`-escape attempt at the absolute root is clamped (no traversal above /)
                              NormalizeCase{"/../../../etc/passwd", "/etc/passwd"}, NormalizeCase{"/a/../../b", "/b"},
-                             // spec D4: Windows backslashes are standardized to '/', and a drive-letter-style
+                             // Windows backslashes are standardized to '/', and a drive-letter-style
                              // path normalizes its separators + dot segments like any other.
                              NormalizeCase{"a\\b\\..\\c", "a/c"}, NormalizeCase{"C:\\Users\\.\\qb\\..\\io", "C:/Users/io"}));
 
@@ -915,7 +915,7 @@ TEST(UriParse, MutableQueriesAccessorAllowsInPlaceEdit) {
 }
 
 // =============================================================================
-// IDN / PUNYCODE host (spec D4 addition)
+// IDN / PUNYCODE host
 // =============================================================================
 
 /**
@@ -1493,7 +1493,7 @@ namespace uri_parse_test {
 
 // At namespace scope, not in a member function: there a qualified call considers the private members as candidates,
 // and a private `parse(bool)` -- a `const char *` converts to `bool` by a standard conversion, to `std::string const &`
-// only by a user-defined one -- would win and make the call ill-formed (Huly QB-1177, its first review). clang lets
+// only by a user-defined one -- would win and make the call ill-formed (Huly QB-1177). clang lets
 // the same call compile inside a gtest body, a member function of another class: the test must be made here.
 static_assert(requires { qb::io::uri::parse("http://h/p"); }, "uri::parse(\"...\") must name the public factory");
 
@@ -1537,7 +1537,7 @@ expect_authority(authority const &row) {
 // An authority whose host is empty and whose port is not has an EMPTY host and that port (RFC 3986 section 3.2:
 // authority = [ userinfo "@" ] host [ ":" port ], and a reg-name may be empty). The colon was looked for after the
 // host's first byte only, so "qbt://:443" read the host ":443" and no port -- as 3.3.0 read it --, and a consumer that
-// refuses an empty host could not tell it (Huly QB-1284, fourteenth pass, found by qbm-http's lot).
+// refuses an empty host could not tell it (Huly QB-1284).
 TEST(UriParse, AnEmptyHostBeforeAPortIsAnEmptyHostAndThatPort) {
     using uri_parse_test::authority;
     for (auto const &row :

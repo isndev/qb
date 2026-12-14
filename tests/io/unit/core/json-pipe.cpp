@@ -15,7 +15,7 @@
  * `qb::json` (nlohmann) value and emits its wire bytes straight into the output pipe. This is a
  * pure in-memory transform — NO socket, NO event loop — so it is a strict `unit` test.
  *
- * Consolidated (spec D4 + §2) from:
+ * Consolidated from:
  *   - the JSON half of system/test-uri-json.cpp (primitive/empty/composite serialization, the
  *     discarded sentinel, and the uuid json round-trip);
  *   - the `CharPipe` typed-`put<T>` case lifted out of system/test-file-operations.cpp
@@ -222,7 +222,7 @@ TEST(JsonPipe, SerializesBinaryValuesAsDumpDoes) {
 }
 
 // =============================================================================
-// THE WHOLE VALUE OR NOTHING (Huly QB-1284, round 11)
+// THE WHOLE VALUE OR NOTHING (Huly QB-1284)
 // =============================================================================
 
 /**
@@ -230,8 +230,8 @@ TEST(JsonPipe, SerializesBinaryValuesAsDumpDoes) {
  * @brief `put<json>` wrote piece by piece: a member's string that is no UTF-8 makes `dump()` throw (nlohmann's
  *        type_error 316) after `{"k":` -- or more, for a member after others, a nested one, an array's element --
  *        was written, and those octets stayed: a stream's peer read a frame cut in the middle, a datagram transport's
- *        record no longer described its queue (review 9, M1). Each shape here is red on round 10 with what was left
- *        (and under mutant U129, the rollback removed).
+ *        record no longer described its queue. Each shape here is red with what was left
+ *        when the rollback is removed.
  *        A KEY that is no UTF-8 throws the same, from `json(key).dump()`.
  */
 TEST(JsonPipe, AValueWhosePutThrowsLeavesThePipeAsItFoundIt) {
@@ -271,7 +271,7 @@ TEST(JsonPipe, AValueWhosePutThrowsLeavesThePipeAsItFoundIt) {
 
 /**
  * @test A put that MOVES the pipe before it throws -- compacts it to the front, then grows it -- leaves it as it found
- *       it (Huly QB-1284, round 12; review 10, d6).
+ *       it (Huly QB-1284).
  * @brief The rollback takes back `size()` less the size before the put: it reads no address, so a put that
  *        reorders the live octets (`allocate_back()` with room at the front only) or moves them to a larger allocation
  *        before a later piece throws must still leave the octets the pipe held, in order, and nothing more. The pipe
@@ -303,7 +303,7 @@ TEST(JsonPipe, AValueWhosePutMovesThePipeBeforeItThrowsLeavesThePipeAsItFoundIt)
 }
 
 // =============================================================================
-// pipe.h's free operator<< and a json: no conversion reaches it (Huly QB-1284, round 14)
+// pipe.h's free operator<< and a json: no conversion reaches it (Huly QB-1284)
 // =============================================================================
 
 namespace {
@@ -326,12 +326,12 @@ struct derived_appender : appends_to_a_pipe {};
 /**
  * @test A json streamed into a class whose `operator<<` is its base's member reaches that member.
  * @brief pipe.h's free `operator<<(stream &, Pipe const &)` takes its pipe as a DEDUCED parameter constrained to
- *        `pipe<char>` (round 12, P1): no implicit conversion reaches it. With the parameter non-deduced -- `pipe<char>
- *        const &`, mutant U152 --, MSVC takes the json for convertible to a pipe and reads `sink << value` as ambiguous
+ *        `pipe<char>`: no implicit conversion reaches it. With the parameter non-deduced -- `pipe<char>
+ *        const &` --, MSVC takes the json for convertible to a pipe and reads `sink << value` as ambiguous
  *        (C2666: the free operator the better for the object, the base's member for the json); g++ and clang see no
- *        such conversion. P1's own shape -- `object << j` on an async object -- no longer reaches the free operator
- *        since round 13 (its exclusion of the async objects, mutant U163): this case is the deduced parameter's own
- *        witness, a build of MSVC's (round 14).
+ *        such conversion. The shape on an async object -- `object << j` -- no longer reaches the free operator
+ *        (it excludes the async objects): this case is the deduced parameter's own
+ *        witness, a build of MSVC's.
  */
 TEST(JsonPipe, AJsonStreamedIntoAClassThroughItsBasesOperatorReachesThatOperator) {
     qb::json         value = {{"k", 1}};
