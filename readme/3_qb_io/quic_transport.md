@@ -450,7 +450,18 @@ that peer's real connection id, so the later flush, FIN and single-argument send
 `std::runtime_error` when the server has no connected peer or several — name the connection then, from
 `event::connected::connection_id`. A send, reset, stop, credit or close addressed to `0` with no sole peer reaches no
 connection, exactly like one addressed to a connection that has closed.
-<!-- src: qb/src/qb/io/async/quic/endpoint.h:292-299 (connection_for), :1782-1795 (open_stream resolves, then throws), :1014-1044 (the connected peers follow connected / connection_closed) -->
+<!-- src: qb/src/qb/io/async/quic/endpoint.h:295-302 (connection_for), :1807-1825 (open_stream resolves, throws, or opens on the peer it names), :1025-1056 (the connected peers follow connected / connection_closed) -->
+
+A server's peer is one of its peers from its `connected` to its `connection_closed`. In one drain, qb's native backend
+tells a server's events in this order: connection `0`'s close first when the server's `close()` closed it, then every
+other event -- each connection's in its own order --, then the peers' closes, last and in the order of their ids (3.4,
+Huly QB-1284; 3.3.0 told them in its hash table's order). A peer whose handshake completes in the drain where another
+peer closes is therefore told `connected` while that other peer is still listed: in that handler `0` names no sole
+peer -- `open_bidirectional_stream()` and `open_unidirectional_stream()` throw, and `send_stream_data(stream, data)`,
+`send_datagram(data)` and `close_connection(0)` reach no connection. Name the peer by the id its `connected` carries.
+A failed transport's closes are the endpoint's own, in the order `event::connection_closed` says: the peers', then
+connection `0`'s.
+<!-- src: qb/src/qb/io/quic.cpp:2211-2245 (the order of a server's drain), qb/src/qb/io/async/quic/endpoint.h:295-302 (connection 0 names the sole peer) -->
 
 ## Lifecycle events
 
@@ -468,7 +479,7 @@ The endpoint dispatches eight typed events to derived `on(event::...)` overloads
 | `stream_limit_raised` | `connection_id`, `direction`, `limit`                    |
 | `peer_stop_sending`   | `connection_id`, `id`, `error_code`                      |
 
-<!-- src: qb/src/qb/io/async/quic/events.h:16-79 -->
+<!-- src: qb/src/qb/io/async/quic/events.h:25-88 -->
 
 The peer's STOP_SENDING for a stream is told when it is received, with the code the frame carried (3.4, Huly QB-1284): `peer_stop_sending`, a fact of its own -- `stream_closed` tells nothing of it. Nothing of the stream ends there: it stays open, its session registered, and on a bidirectional stream the peer's data still arrives; the backend answers with RESET_STREAM, and what this side sends on the stream from then on is dropped for that stream alone, the connection untouched -- a facade can stop the work that feeds the stream. Its whole close is told as ever, `stream_closed` `reset` with the stop's code. A backend tells it when `backend::tells_received_stop_sending()` says so: the native backend with ngtcp2 1.24.0 and later; with an older ngtcp2 the peer's stop is known only at the stream's close. The facades forward it to an `on(event::peer_stop_sending const &)` the program declares; a program that declares none is told nothing. This side's own stop of its reading (`stop_stream()`) is told once, at the call -- `stream_closed` `stop_sending`, `one_half` --, and a stream this side reset (`reset_stream()`) is told its whole close at the call and nothing more (3.3.0 told a stop twice, and a reset's close was followed by a stop, the peer's answering reset and a second close).
 

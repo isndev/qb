@@ -4817,4 +4817,70 @@ TEST(QuicHandshakeNativeBackend, AServersCloseTellsConnectionZerosCloseFirstInIt
     ASSERT_EQ(zeros, 1u) << "connection 0's close was not told once:" << told;
     EXPECT_EQ(zero_at, 0u) << "connection 0's close is not the drain's first event:" << told;
 }
+
+/**
+ * @test A peer whose handshake completes in the drain where another peer closes is told `connected` before that close
+ * @brief Huly QB-1284: in one drain the native backend tells a server's events in the order events.h says -- connection
+ *        0's close first when the server closed, then every other event, then the peers' closes, last and in the order
+ *        of their ids. Peer A closes; then peer B starts and completes its handshake; the server reads both before one
+ *        drain: B's `connected` is told before A's close, on every platform (3.3.0 told the two in its hash table's
+ *        order). In B's `connected` A is still one of the server's peers: a call without a connection id names no sole
+ *        peer there (quic-adapter's TheCallsWithoutAnIdInTheNextPeersConnectedNameNoPeerWhileAClosingPeerIsListed).
+ */
+TEST(QuicHandshakeNativeBackend, APeerWhoseHandshakeCompletesInTheDrainWhereAnotherPeerClosesIsToldConnectedFirst) {
+    namespace t = quic_handshake_unknown_connection_test;
+    ASSERT_TRUE(require_ssl_files());
+    const qb::io::endpoint   server_address{"127.0.0.1", 4433};
+    qb::io::quic::tls_config tls;
+    tls.certificate_file = ssl_resource_path("cert.pem");
+    tls.private_key_file = ssl_resource_path("key.pem");
+    auto server          = qb::io::quic::make_native_backend();
+    server->start_server(server_address, {"h3"}, tls);
+    auto a             = t::a_client(server_address, 54321, {});
+    auto b             = t::a_client(server_address, 54322, {});
+    using client_at    = std::pair<std::uint16_t, qb::io::quic::backend *>;
+    const auto clients = std::vector<client_at>{{54321, a.get()}, {54322, b.get()}};
+    const auto id_a    = t::handshake(*server, *a, 54321, clients);
+    ASSERT_NE(id_a, 0u) << "A never connected";
+    a->close(7, "A leaves");
+    qb::io::test::deliver_quic_packets(*a, *server); // A's close, read: it waits in the server, nothing drained
+    // B's handshake, the server's events not drained: its packets alone move.
+    bool       b_connected = false;
+    const auto deadline    = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    while (!b_connected && std::chrono::steady_clock::now() < deadline) {
+        deliver_ready_quic_packets(*b, *server);
+        t::deliver_to_clients(*server, clients);
+        for (auto const &event : b->drain_events())
+            b_connected = b_connected || event.type == qb::io::quic::backend_event::kind::connected;
+    }
+    ASSERT_TRUE(b_connected) << "B's handshake did not complete";
+    // Its last handshake flight, read, nothing of the server drained: delivered until B has nothing left to send now --
+    // a flight its pacing holds back would leave the server's handshake unfinished.
+    const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(50);
+    while (std::chrono::steady_clock::now() < until) {
+        if (b->wants_write())
+            qb::io::test::deliver_quic_packets(*b, *server);
+        else if (b->next_timeout() <= std::chrono::steady_clock::now())
+            b->on_timeout(std::chrono::steady_clock::now());
+        else
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    std::string told;
+    int         close_at = -1, connected_at = -1, at = 0;
+    for (auto const &event : server->drain_events()) {
+        if (event.type == qb::io::quic::backend_event::kind::connection_closed) {
+            told += " -" + std::to_string(event.connection_id);
+            if (event.connection_id == id_a)
+                close_at = at;
+        } else if (event.type == qb::io::quic::backend_event::kind::connected) {
+            told += " +" + std::to_string(event.connection_id);
+            connected_at = at;
+        }
+        ++at;
+    }
+    std::cout << "[  ORDER   ] one drain told" << told << " (A is " << id_a << ")\n";
+    ASSERT_GE(close_at, 0) << "A's close is not in this drain: the case's premise";
+    ASSERT_GE(connected_at, 0) << "B's connected is not in this drain: the case's premise";
+    EXPECT_LT(connected_at, close_at) << "B's connected was not told before A's close:" << told;
+}
 #endif // QB_HAS_QUIC
