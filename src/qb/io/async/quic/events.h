@@ -53,8 +53,12 @@ struct connection_closed {
     std::uint64_t                   connection_id = 0;
     qb::io::quic::disconnect_reason reason        = qb::io::quic::disconnect_reason::none;
     std::uint64_t                   error_code    = 0;
-    std::string                     reason_phrase;
-    qb::io::quic::close_code_space  code_space = qb::io::quic::close_code_space::none; ///< what `error_code` is a code of
+    /// Why, in words: a received close's, the reason its peer sent when that is text; this side's, the reason the
+    /// application gave to `close_connection()` / `close()`, or -- a close this side composes itself -- a fixed phrase
+    /// and, where ngtcp2 reported an error, that error's name (`ngtcp2_strerror()`): nothing else of this host. Where
+    /// this side writes a CONNECTION_CLOSE, these are the words it carries (Huly QB-1284).
+    std::string                    reason_phrase;
+    qb::io::quic::close_code_space code_space = qb::io::quic::close_code_space::none; ///< what `error_code` is a code of
 };
 
 struct stream_started {
