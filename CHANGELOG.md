@@ -485,8 +485,8 @@ policy.
 
 - **A QUIC peer's STOP_SENDING is told when it is received (Huly QB-1284).** 3.3.0 set ngtcp2's `stream_stop_sending`
   -- its notice that THIS side stopped reading -- and not the callback of the peer's frame: an endpoint learnt that its
-  peer asked it to stop sending on a stream only when the stream closed, once the RESET_STREAM ngtcp2 answered with
-  was acknowledged, and kept producing data nobody would read until then.
+  peer asked it to stop sending on a stream only when the stream closed, and kept producing data nobody would read
+  until then.
   `event::peer_stop_sending { connection_id; id; error_code; }` tells it at its receipt, with the frame's code, once
   per stream, never after the connection's close (`backend_event::kind::peer_stop_sending`; the endpoint's
   `dispatch(event::peer_stop_sending const &)`, default nothing; the facades forward it to an `on()` the program
@@ -495,8 +495,9 @@ policy.
   bidirectional stream; what this side sends on the stream from then on is dropped for that stream alone, the
   connection untouched; and the stream's whole close is told as before (`stream_closed`, `reset`, the stop's code).
   A backend says whether it tells it: `backend::tells_received_stop_sending()` (non-pure, default `false`) -- the
-  native backend does with ngtcp2 1.24.0 and later, whose `recv_stop_sending` it sets; with an older ngtcp2 the stop
-  is known only at the close. A custom backend rebuilds for the extended vtable. Witnessed in
+  native backend does when qb is built against the headers of ngtcp2 1.24.0 or later, whose `recv_stop_sending` it
+  then sets; built against older headers, the stop is known only at the close, whatever libngtcp2 is loaded at run
+  time. A custom backend rebuilds for the extended vtable. Witnessed in
   `qb-io-test-system-quic-handshake` (`APeersStopSendingIsToldAtItsReceiptOnceAndTheStreamGoesOn`: each side opening,
   a bidirectional and a unidirectional stream, `peer_stop_sending` 0x77 at the receipt and no close, 5 x 4000 bytes
   sent after it reaching nothing, the connection intact, never told again;
