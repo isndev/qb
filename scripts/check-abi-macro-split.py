@@ -143,7 +143,9 @@ digests whichever run reads it:
     the examples:    the same, with qb's and the three modules' `src` as contexts
 qb's own lane runs the first line; the development superproject's verify leg runs the five, one run each, and is today
 the only run that judges a module's or the examples' headers -- the second line is the command a module's own lane
-would run, not one any of them runs yet.
+would run, not one any of them runs yet. The script cannot tell that a root depends on another: its last line says
+what it read -- the headers judged, then those read as context, each root with its count, or `no context read` --, so
+that a module judged alone, where no macro qb derives is one, says so itself.
 
 THE BUILD-MODE MACROS
 ---------------------
@@ -1347,6 +1349,8 @@ def main(argv: list[str]) -> int:
     if contexts:
         scanned += ", %d read as context (%s)" % (len(context), ", ".join(
             "%s: %d" % (printed(ctx), count) for ctx, count in zip(contexts, per_context)))
+    else:  # said at every run: a root that depends on another, judged alone, reads nothing of what that one derives
+        scanned += ", no context read"
     counted = "%d unit(s) pinned (%d in the script), %d governed line(s); %d derived macro(s)%s" % (
         pinned_units, script_units, pinned_lines, len(derived), (": " + ", ".join(sorted(derived))) if derived else "")
     if total:
