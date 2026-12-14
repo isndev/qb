@@ -11609,3 +11609,91 @@ TEST(QuicAdapterLifetimeDeathTest, AFrameHeldAcrossASuspensionIsRefusedWithTheLi
                  }()),
                  "a QUIC endpoint was destroyed while a coroutine held one of its frames across a suspension");
 }
+
+namespace quic_adapter_failed_twice_test {
+
+/// An endpoint that writes the connections it is told connected and closed, and fails its transport itself -- at the
+/// top level, or once more from the handler of connection 0's close: a class's error path that runs after the failure
+/// it reported.
+class FailsTwice : public qb::io::async::quic::endpoint {
+public:
+    using endpoint::endpoint;
+    std::string told;
+    bool        again_from_the_close = false;
+
+    void
+    fail_now() {
+        fail_transport(9, "failed by its class");
+    }
+
+protected:
+    void
+    dispatch(qb::io::async::quic::event::connected const &ev) override {
+        told += " +" + std::to_string(ev.connection_id);
+    }
+    void
+    dispatch(qb::io::async::quic::event::connection_closed const &ev) override {
+        told += " -" + std::to_string(ev.connection_id);
+        if (ev.connection_id == 0 && std::exchange(again_from_the_close, false)) {
+            told += " [failed again]";
+            fail_now();
+        }
+    }
+};
+
+/// How many times connection 0's close was told.
+inline std::size_t
+zeros(std::string const &told) {
+    std::size_t n = 0;
+    for (std::size_t at = 0; (at = told.find(" -0", at)) != std::string::npos; at += 3)
+        ++n;
+    return n;
+}
+
+} // namespace quic_adapter_failed_twice_test
+
+/**
+ * @test A transport failed a second time -- the class's own `fail_transport()` called again, at the top level or from
+ *       the handler of connection 0's close -- tells connection 0's close once, on a server and on a client
+ * @brief Huly QB-1284: nothing of a connection is told after its close. A second call queued connection 0's close
+ *        again: that this close was told was recorded only for a close the backend reported -- a server's listener
+ *        close, a client's connection close --, never for the close a failed transport queues itself, and nothing read
+ *        that the transport had failed already (3.3.0 told the close at each call). A transport fails once: until a
+ *        start returns, a failure after the first releases what it holds, tells nothing and moves no epoch. A server
+ *        with peers 5 and 6, and a client, each failed, then failed again.
+ */
+TEST(QuicAdapterEndpoint, ATransportFailedTwiceTellsConnectionZerosCloseOnce) {
+    namespace t = quic_adapter_failed_twice_test;
+    for (const bool server_role : {true, false}) {
+        for (const bool from_the_close : {false, true}) {
+            std::string shape = server_role ? "a server" : "a client";
+            shape += from_the_close ? ", failed again from connection 0's close" : ", failed again at the top level";
+            SCOPED_TRACE(shape);
+            FakeQuicBackend *raw = nullptr;
+            t::FailsTwice    endpoint{make_fake(raw)};
+            if (server_role) {
+                ASSERT_TRUE(endpoint.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+                raw->queued_events.push_back({qb::io::quic::backend_event::kind::connected, 5, 0, 0, "h3", {}});
+                raw->queued_events.push_back({qb::io::quic::backend_event::kind::connected, 6, 0, 0, "h3", {}});
+                raw->stats.active_connections = 2;
+            } else {
+                ASSERT_TRUE(endpoint.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+                raw->queued_events.push_back({qb::io::quic::backend_event::kind::connected, 0, 0, 0, "h3", {}});
+            }
+            endpoint.poll();
+            endpoint.again_from_the_close = from_the_close;
+            const auto epoch              = endpoint.transport_epoch();
+            endpoint.fail_now();
+            if (!from_the_close) {
+                endpoint.told += " [failed again]";
+                endpoint.fail_now();
+            }
+            for (int i = 0; i < 3; ++i)
+                endpoint.poll();
+            std::cout << "[  TWICE   ] " << shape << ":" << endpoint.told << '\n';
+            EXPECT_EQ(t::zeros(endpoint.told), 1u) << "connection 0's close was not told once:" << endpoint.told;
+            EXPECT_EQ(endpoint.told, server_role ? " +5 +6 -5 -6 -0 [failed again]" : " +0 -0 [failed again]");
+            EXPECT_EQ(endpoint.transport_epoch(), epoch + 1) << "the epoch moved again: one transport, one end";
+        }
+    }
+}

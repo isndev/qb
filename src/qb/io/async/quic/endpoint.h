@@ -653,8 +653,9 @@ protected:
 
     void
     fail_transport(std::uint64_t error_code, std::string_view reason, qb::io::quic::close_code_space space = {}) { // space: none
-        _transport_failed = true;
-        ++_transport_epoch;
+        const bool failed_before = std::exchange(_transport_failed, true); // it fails once, until a start returns
+        if (!failed_before)
+            ++_transport_epoch;
         _pending_udp_packets.clear();
         if (_io_event)
             _io_event->stop();
@@ -662,9 +663,8 @@ protected:
             _timer_event->stop();
         if (_socket.is_open())
             _socket.close();
-        // A client whose close was told: its transport released, and nothing told again -- a failed read after that
-        // close told it a second time (Huly QB-1283, review 21, F3).
-        if (std::exchange(_socket_close_told, false)) [[unlikely]]
+        // Released, and nothing told again: a client whose close was told, a transport that failed before (QB-1284).
+        if (std::exchange(_socket_close_told, false) || failed_before) [[unlikely]]
             return;
         const bool listener_told = _server_role && _listener_close_told;                    // the backend's listener close was told
         const auto before        = queue_a_failed_servers_peers(error_code, reason, space); // a server's peers first (QB-1284)

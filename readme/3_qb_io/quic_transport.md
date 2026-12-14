@@ -468,7 +468,7 @@ The endpoint dispatches eight typed events to derived `on(event::...)` overloads
 | `stream_limit_raised` | `connection_id`, `direction`, `limit`                    |
 | `peer_stop_sending`   | `connection_id`, `id`, `error_code`                      |
 
-<!-- src: qb/src/qb/io/async/quic/events.h:16-78 -->
+<!-- src: qb/src/qb/io/async/quic/events.h:16-79 -->
 
 The peer's STOP_SENDING for a stream is told when it is received, with the code the frame carried (3.4, Huly QB-1284): `peer_stop_sending`, a fact of its own -- `stream_closed` tells nothing of it. Nothing of the stream ends there: it stays open, its session registered, and on a bidirectional stream the peer's data still arrives; the backend answers with RESET_STREAM, and what this side sends on the stream from then on is dropped for that stream alone, the connection untouched -- a facade can stop the work that feeds the stream. Its whole close is told as ever, `stream_closed` `reset` with the stop's code. A backend tells it when `backend::tells_received_stop_sending()` says so: the native backend with ngtcp2 1.24.0 and later; with an older ngtcp2 the peer's stop is known only at the stream's close. The facades forward it to an `on(event::peer_stop_sending const &)` the program declares; a program that declares none is told nothing. This side's own stop of its reading (`stop_stream()`) is told once, at the call -- `stream_closed` `stop_sending`, `one_half` --, and a stream this side reset (`reset_stream()`) is told its whole close at the call and nothing more (3.3.0 told a stop twice, and a reset's close was followed by a stop, the peer's answering reset and a second close).
 
