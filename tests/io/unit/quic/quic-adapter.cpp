@@ -11697,3 +11697,30 @@ TEST(QuicAdapterEndpoint, ATransportFailedTwiceTellsConnectionZerosCloseOnce) {
         }
     }
 }
+
+/**
+ * @test A server that closed and listens again is told connection 0's close again when it then fails its transport
+ * @brief Huly QB-1284: that the listener's close was told is a fact of one generation -- recorded where the backend's
+ *        close of connection 0 is dispatched, cleared at each start. A server that closed (its listener's close told),
+ *        listens again and fails its transport is told connection 0's close of the second generation: the first
+ *        generation's fact, left standing, took it for told already. No case held the start's clearing. Over the fake,
+ *        which reports a close() as the native backend does.
+ */
+TEST(QuicAdapterServer, AServerThatClosedListensAgainAndFailsIsToldConnectionZerosCloseAgain) {
+    namespace t          = quic_adapter_failed_twice_test;
+    FakeQuicBackend *raw = nullptr;
+    t::FailsTwice    server{make_fake(raw)};
+    raw->close_like_native = true; // close() queues connection_closed{0}, as the native listener does
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    server.close(3, "bye");
+    for (int i = 0; i < 2; ++i)
+        server.poll();
+    ASSERT_EQ(t::zeros(server.told), 1u) << "the first generation's close was not told once:" << server.told;
+    server.told += " [listens again]";
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    server.fail_now();
+    for (int i = 0; i < 2; ++i)
+        server.poll();
+    std::cout << "[  AGAIN   ]" << server.told << '\n';
+    EXPECT_EQ(server.told, " -0 [listens again] -0") << "no close of connection 0 for the second generation";
+}
