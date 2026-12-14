@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""check-process-words.py -- no tracked file cites a review round, a pass number or a role of the development process.
+"""check-process-words.py -- no tracked file cites a review round, a pass number or a role of the development process,
+nor the older numbering of its plans and lists or a document of the development superproject.
 
 WHY THIS EXISTS
 ---------------
@@ -8,15 +9,21 @@ again, and the people and machines doing it have names inside the process (who s
 Those numbers and names leaked into the files: a comment that says where a finding came from by its round, a test that
 says which pass of the work fixed it, a CHANGELOG entry that says which role decided. None of it can be read by anyone
 outside the process -- the numbering is private, its gaps say more than they should, and the file outlives the
-numbering. The released tree had none of it (the tag v3.3.0 reads zero, every pattern below); the work after it put
-2366 hits in 112 files by the commit this guard landed on -- `src/` 756, `tests/` 1338, the CHANGELOG and the other
-files at the root 153, `scripts/` 105, `cmake/` 11, `readme/` 2, `llm/` 1. A rule written down is advice; this is the
-check.
+numbering. The released tree had none of it (the tag v3.3.0 reads zero, every pattern of the first eight below); the
+work after it put 2366 hits in 112 files by the commit this guard landed on -- `src/` 756, `tests/` 1338, the CHANGELOG
+and the other files at the root 153, `scripts/` 105, `cmake/` 11, `readme/` 2, `llm/` 1. A rule written down is advice;
+this is the check.
+
+The older work left the same kind of text, and that one shipped: a finding of the I/O plan cited by its dotted number,
+the plan file by its name, a defect list's entries, the unit of the work, the test suite restructure's specification,
+its sections and its per-file notes, and the analysis documents of the development superproject -- none of them in the
+repository, none of them readable by its reader. The five last patterns below hold that numbering; it is older than
+the eight, so the v3.3.0 tree does NOT read zero on them (CENSUS below), and the tree after them was cleaned to zero.
 
 WHAT IT CATCHES
 ---------------
-Eight patterns, each derived from the corpus (every form below was read in the tree, none imagined), each holding zero
-on the v3.3.0 tree, each named in the output of a census:
+Thirteen patterns, each derived from the corpus (every form below was read in the tree, none imagined), each named in
+the output of a census. The first eight hold zero on the v3.3.0 tree:
 
   review-number   the word review (or reviews) followed by an identifier: a number (with any suffix, `64-B`), a
                   named set of capitals with hyphens (`X-...`), or one capital letter before `)`, `,`, `;` or `:`;
@@ -32,6 +39,22 @@ on the v3.3.0 tree, each named in the output of a census:
   implementer     the role noun implementer after the definite article, or in the possessive.
   machine         a machine named by its place in the process: the definite article, then other, Windows, Linux,
                   macOS or WSL, then machine; or the definite article before Mac.
+
+The five of the older numbering:
+
+  plan-finding    the word finding followed by a dotted number (2.7, 2.B.5, 2.C.14), a hash before it allowed; a
+                  finding by hash and number alone; and the I/O plan's file name, in capitals as the tree wrote it.
+  defect-list     a defect list's entry: a lowercase name, then -defect- and a number.
+  work-unit       the unit of the work, the word lot: after perf; after the or this when before, outside or of comes
+                  first; after this, in the possessive; and lots after composition of.
+  suite-spec      the test suite restructure's specification, the word spec: after restructure, suite or test-suite;
+                  before a section sign; before addition or strengthening (a plural allowed); after per the; after the,
+                  in the possessive or before calls for. And a per-file note of that work, by its word or by its name
+                  (qbio-c or qbcore-c, then a number). The word spec is read in lowercase, a capital only where a
+                  sentence starts with it: an identifier `spec` in code is the usual reading, and it never stands
+                  beside these words.
+  superproject-doc  a path under the superproject's analysis or tests-audit directory, read to its end: a document of
+                  the development superproject, which a reader of this repository cannot open.
 
 The words are read in any case (a heading in capitals cites as much as a sentence); an identifier is read in its own,
 and Mac keeps its capital -- the MAC of a record is a message authentication code. A phrase is read across ONE line
@@ -60,6 +83,25 @@ Every word above has an innocent use in this tree, and the patterns are as wide 
   * role as an HTTP or a database word, pass by value, pass through, passes the test, two-pass: none matches.
   * the identifiers that sit beside a citation -- a finding's `m3`, `d7`, `M1`, a decision's number, a mutant's name
     -- are not caught alone: they are read when the citation they belong to is removed.
+  * finding as a verb ("finding it", "each finding the peer's consumer index") and as a guard's or a test's result
+    ("a finding", "the record the finding names"): no dotted number follows. A class named Finding is code.
+  * a numbered defect defined in its own file: the scaffold workflow numbers its three defects in its header and says
+    "defect 2" after; no list name joins them.
+  * a lot as an amount ("sleep a lot longer", "a lot of extra syscalls", "lots of weird code"): upstream libev's
+    words and ordinary English.
+  * spec as an identifier (`spec`, `specs`, `module_from_spec`, a CMake parameter), a specification the text names
+    (the llms.txt one: "the spec requires", "the spec gives"; an interface's: "when the spec is empty"), the C++
+    standard's labels (`[temp.spec.general]`), and the section sign after an RFC, a named standard, a public guide or
+    a page's own sections ("RFC 9000 §8.1", "docs/TUNING.md §21.8", "(§1, §2)"). A section sign alone is therefore
+    never read: a restructure section cited with no spec before it is missed (none in the tree measured).
+  * the superproject's tools, hooks and gates named as what runs a check (`dev/agent/...`, `dev/githooks/...`), and
+    its other directories: a tool is run, not read, and the scope of this guard is the documents.
+
+CENSUS OF THE OLDER NUMBERING
+-----------------------------
+Read by this guard, `--census --rev`: the v3.3.0 tree holds 211 hits of the five (plan-finding 124, defect-list 2,
+work-unit 6, suite-spec 56, superproject-doc 23) and 0 of the first eight; the tree the cleaning started from held 229
+of the five (128, 2, 21, 56, 22) beside 2365 of the eight; the cleaned tree reads 0 of all thirteen.
 
 SCOPE
 -----
@@ -144,6 +186,18 @@ PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("implementer", re.compile(r"(?i)\bthe" + B + r"implementer\b|(?<![\w-])implementer" + APOS + r"s\b")),
     ("machine", re.compile(r"\b(?i:the" + B + r"(?:other|windows|linux|macos|wsl)" + B + r"machine)\b|\b[Tt]he" + B +
                            r"Mac\b")),
+    # The older numbering. The plan file's name and the per-file notes' word are assembled from pieces, so that this
+    # file's own text holds neither.
+    ("plan-finding", re.compile(r"\b(?i:finding)" + B + r"#?\d+(?:\.[A-Z0-9]+)+|\b(?i:finding)[ \t]*#[ \t]*\d+\b|\b" +
+                                "QB_IO" + r"_PLAN\b")),
+    ("defect-list", re.compile(r"\b[a-z]+-defect-\d+\b")),
+    ("work-unit", re.compile(r"(?i)\bperf" + B + r"lot\b|\b(?:before|outside|of)" + B + r"(?:the|this)" + B + r"lot\b"
+                             r"|\bthis" + B + r"lot" + APOS + r"s\b|\bcomposition" + B + r"of" + B + r"lots\b")),
+    ("suite-spec", re.compile(r"\b(?:[Rr]estructure|[Ss]uite|[Tt]est-suite)" + B + r"spec\b|\bspec" + B + r"§"
+                              r"|\b[Ss]pec" + B + r"(?:addition|strengthening)s?\b|\b[Pp]er" + B + r"the" + B +
+                              r"spec\b|\bthe" + B + r"spec(?:" + APOS + r"s\b|" + B + r"calls" + B + r"for\b)"
+                              r"|\b(?i:" + "dossi" + r"er)s?\b|(?<![/\w-])qb(?:io|core)-c\d+\b")),
+    ("superproject-doc", re.compile(r"\bdev/(?:analysis|tests-audit)/[\w./-]*")),
 ]
 PATTERN_NAMES = [name for name, _ in PATTERNS]
 
@@ -158,6 +212,11 @@ LIVE_EXAMPLES = [
     ("reviewer", "the " + "reviewer" + "'s witness"),
     ("implementer", "told to " + "the" + " implementer"),
     ("machine", "for " + "the" + " other machine"),
+    ("plan-finding", "(" + "Finding" + " 2.B.5)"),
+    ("defect-list", "red (" + "io-defect" + "-3)"),
+    ("work-unit", "red before " + "the" + " lot"),
+    ("suite-spec", "(per the " + "restructure" + " spec)"),
+    ("superproject-doc", "see " + "dev/" + "analysis/a.md"),
 ]
 NEAR_MISSES = [
     "a code review", "peer review", "pass by value", "the first pass of the loop", "a second pass over the buffer",
@@ -165,6 +224,10 @@ NEAR_MISSES = [
     "round 1 below", "a round trip", "pass 0", "past the sixteenth pass", "the compiler is the reviewer",
     "a reviewer should know", "istio-pilot", "other machines", "the machine that built it", "the MAC of a record",
     "X-Forwarded-For",
+    "finding it", "each finding the peer's index", "the record the finding names", "class Finding:",
+    "defect 2 is back", "sleep a lot longer", "a lot of extra syscalls", "lots of weird code", "module_from_spec(spec)",
+    "the spec requires it", "when the spec is empty", "[temp.spec.general]", "RFC 9000 §8.1", "docs/TUNING.md §21.8",
+    "dev/agent/verify.sh", "dev/githooks/pre-push",
 ]
 
 # The leader of a continuation line: its indentation and one comment marker.
@@ -261,7 +324,8 @@ def main() -> int:
     except AttributeError:  # pragma: no cover - a stream that cannot be reconfigured
         pass
     ap = argparse.ArgumentParser(prog=PROG, description="No tracked file cites a review round, a pass number or a "
-                                 "role of the development process (see the docstring).")
+                                 "role of the development process, nor the older numbering of its plans and lists or "
+                                 "a document of the development superproject (see the docstring).")
     ap.add_argument("--root", help="a directory of the repository to read (default: the repository of this script)")
     ap.add_argument("--rev", help="read this revision's tree instead of the working tree")
     ap.add_argument("--census", action="store_true", help="print the count per top-level directory and per pattern, "
@@ -358,8 +422,9 @@ def main() -> int:
         for path, line_no, _, words in hits:
             print(f"{path}:{line_no}: {words}")
         print(f"\n{summary}. No file of this repository may cite a review round, a pass number or a role of the "
-              f"development process: say what the code does and why, never who said it or in which round "
-              f"(see {PROG}).")
+              f"development process, nor the older numbering of its plans and lists or a document of the development "
+              f"superproject: say what the code does and why, never who said it, in which round or where else it is "
+              f"written (see {PROG}).")
         return 1
     print(f"OK -- {summary}; every pattern proven live first.")
     return 0

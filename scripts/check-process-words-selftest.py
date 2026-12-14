@@ -77,6 +77,44 @@ PLANTS = [
     ("machine", "// value told, for " + "the" + " Windows machine to read.", "the" + " Windows machine"),
     ("machine", "// measured again on " + "the" + " other machine", "the" + " other machine"),
     ("machine", "on " + "the" + " Mac where the ticket was found", "the" + " Mac"),
+    # The older numbering, each form as the tree wrote it before it was removed.
+    ("plan-finding", "// deadline. " + "Finding" + " 2.B.5", "Finding" + " 2.B.5"),
+    ("plan-finding", "// post-fix contract (" + "Finding" + " 2.C.14).", "Finding" + " 2.C.14"),
+    ("plan-finding", "// qb's notes, " + "finding" + " 2.7 for background.", "finding" + " 2.7"),
+    ("plan-finding", "// the same guard (" + "finding" + " #12)", "finding" + " #12"),
+    ("plan-finding", " * **Intrusive bookkeeping (" + "QB_IO" + "_PLAN 2.20):** every registered event",
+     "QB_IO" + "_PLAN"),
+    ("defect-list", "// its _system_error finalized at error: (" + "io" + "-defect-3: a graceful close",
+     "io" + "-defect-3"),
+    ("work-unit", "// registrations of every actor (single-stepped, Huly QB-970 " + "perf" + " lot).",
+     "perf" + " lot"),
+    ("work-unit", "// Red " + "before" + " the lot: the source kept the length reported", "before" + " the lot"),
+    ("work-unit", "// the hazard the texts name, not " + "this" + " lot's to change in code", "this" + " lot's"),
+    ("work-unit", " * the spellings every text " + "of" + " the lot gives, did not compile", "of" + " the lot"),
+    ("work-unit", "// a case " + "outside" + " this lot", "outside" + " this lot"),
+    ("work-unit", '    "re-measure, and the ' + "composition" + ' of lots re-measures on its own tree")',
+     "composition" + " of lots"),
+    ("suite-spec", " * CRITICAL invariant (per the " + "restructure" + " spec): NO fixed ports anywhere",
+     "restructure" + " spec"),
+    ("suite-spec", " * Per the " + "test-suite" + " spec" + " §7 the harness ships the certificate",
+     "test-suite" + " spec"),
+    ("suite-spec", " * Split out of system/test-cpu.cpp (" + "spec" + " §2): the CPU cases live here",
+     "spec" + " §"),
+    ("suite-spec", "// " + "Spec" + " addition: an unset endpoint has no address", "Spec" + " addition"),
+    ("suite-spec", " * @brief " + "Spec" + " strengthening: a null pointer never calls its deleter",
+     "Spec" + " strengthening"),
+    ("suite-spec", " * pipe/json unit " + "per" + " the spec.", "per" + " the spec"),
+    ("suite-spec", " *        counter assertions are " + "the" + " spec's \"written-byte\" check",
+     "the" + " spec's"),
+    ("suite-spec", " * plain pipes; " + "the" + " spec calls for a probe", "the" + " spec calls for"),
+    ("suite-spec", " * collision-free under ctest -j (see the " + "dossi" + "er's notes)", "dossi" + "er"),
+    ("suite-spec", "// the notes of " + "qbio" + "-c15 say so", "qbio" + "-c15"),
+    ("superproject-doc", "# convention args (see " + "dev/" + "tests-audit/_CONVENTIONS.md §4). They are parsed",
+     "dev/" + "tests-audit/_CONVENTIONS.md"),
+    ("superproject-doc", " * Hardening over the original (see " + "dev/" + "tests-audit/qb-core/qbcore-c10.md):",
+     "dev/" + "tests-audit/qb-core/qbcore-c10.md"),
+    ("superproject-doc", "// see " + "dev/" + "analysis/TEMPLATE-LINKAGE-AUDIT-3.0.md §3.2 for the census",
+     "dev/" + "analysis/TEMPLATE-LINKAGE-AUDIT-3.0.md"),
 ]
 PATTERNS = sorted({p for p, _, _ in PLANTS})
 # The first plant of a pattern, for the cases below that need one hit of a known pattern.
@@ -89,6 +127,12 @@ SPLITS = [
     ("pass-ordinal", "    // the " + "thirteenth" + "\n    // pass read it for every transport",
      "thirteenth" + " pass"),
     ("reviewer", "# measured by the\n# " + "reviewer" + ", each told reason 0", "by the" + " reviewer"),
+    ("plan-finding", " * its result then dropped naturally -- " + "Finding" + "\n * 2.B.4 -- once the race is lost",
+     "Finding" + " 2.B.4"),
+    ("suite-spec", " * Split from system/test-buffered-io.cpp (" + "spec" + "\n * §2): the session lifecycle",
+     "spec" + " §"),
+    ("work-unit", "    # it re-measures, and the " + "composition" + "\n    # of lots re-measures on its own tree",
+     "composition" + " of lots"),
 ]
 
 # Not targets: the brief's near-misses, then the innocent uses the corpus holds. Literal on purpose -- they must not
@@ -118,6 +162,18 @@ NEAR_MISSES = [
     "// a reviewer can act on it -- it compiles",
     "// the MAC of the record is checked before anything reads it",
     "// X-Forwarded-For and X-Request-Id are read, and X-API-KEY",
+    "// each finding the peer's consumer index, finding it, finding nothing",
+    "# a finding, the record the finding names; class Finding:",
+    "# `set -e` cannot see defect 2 -- no command failed; defect 2 is back",
+    "/* sleep a lot longer when we can reliably detect timejumps */",
+    "// a lot of extra syscalls and lots of weird code",
+    "    module = importlib.util.module_from_spec(spec)",
+    "That region holds the blockquote the spec requires; the spec gives that title its meaning",
+    "// Returns 0 (\"any interface\") when the spec is empty or cannot be resolved.",
+    "// [temp.spec.general]/2 and [expr.await]/5.1",
+    "// RFC 9000 §8.1, MQTT 5.0 §1.5.5, docs/TUNING.md §21.8, the page's own (§1, §2)",
+    "# run by dev/agent/verify.sh and refused by dev/githooks/pre-push",
+    "// unix:///tmp/qb-dev/socket/service.sock; the dev/docs-overhaul/ tree moved",
 ]
 
 
@@ -326,7 +382,10 @@ def main() -> int:
                 ("the role noun's word no longer read", r'r"pilot\b|(?<![\w-])pilot" + APOS',
                  r'r"pil0t\b|(?<![\w-])pil0t" + APOS'),
                 ("a number after the word no longer read", r'"(?:\d+[\w-]*|X[A-Z]*', r'"(?:\d{9}[\w-]*|X[A-Z]*'),
-                ("the first round read, a near-miss", r'(?:[3-9]|[1-9]\d+)', r'(?:[1-9]|[1-9]\d+)'))):
+                ("the first round read, a near-miss", r'(?:[3-9]|[1-9]\d+)', r'(?:[1-9]|[1-9]\d+)'),
+                ("the plan's dotted number no longer read", r'#?\d+(?:\.[A-Z0-9]+)+', r'#?\d{9}(?:\.[A-Z0-9]+)+'),
+                ("a tool of the superproject read, a near-miss", r'dev/(?:analysis|tests-audit)/',
+                 r'dev/(?:analysis|tests-audit|agent)/'))):
             if src.count(old) != 1:
                 r.verdict(False, "CAUGHT", label, f"the mutation did not land: {old!r} occurs {src.count(old)} time(s)")
                 continue
