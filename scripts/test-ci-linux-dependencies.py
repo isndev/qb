@@ -1172,7 +1172,7 @@ def main() -> int:
           run(script, state_file("candidate-none")),
           ok=False, updates=1, list=False, says=[rf"^::error::clang-{VERSION}: its candidate is not {re.escape(uri)} {suite}'s"])
     check("the suite's index held by another source of apt.llvm.org alone (a host in capitals): told at once -- the "
-          "suite's name is not the pinned source (review 61 m3)",
+          "suite's name is not the pinned source",
           run(script, state_file("candidate-other-uri")),
           ok=False, updates=1, list=False, says=[rf"^::error::.*{suite} arrived and names no clang-{VERSION}: not asked again"])
     check("lldb's candidate held by another source of apt.llvm.org alone, clang's by the source: refused by name",
@@ -1347,7 +1347,7 @@ def main() -> int:
           **dict(ok, says=[r"^::notice::.*off\.sources names apt\.llvm\.org too"], never=[r"^::warning::"]))
     inline_pin = "".join(f" {line}\n" if line else " .\n" for line in key_file.read_text().splitlines())
     check("a deb822 stanza whose Signed-By holds the pinned key itself: reused, the copy's key a file apt's verifier "
-          "(_apt) reads -- review 59 m3",
+          "(_apt) reads",
           run(script, write("inline.sources", f"Types: deb\nURIs: {uri}\nSuites: {suite}\nComponents: main\n"
                                               f"Signed-By:\n{inline_pin}")),
           **dict(reused, says=[host_says("notice", r"inline\.sources:1") + r"signed-by a key written in its Signed-By "
@@ -1809,7 +1809,7 @@ def main() -> int:
           **dict(told_before, says=[r"^::error::the host lists .* deb-src only or flat, its key written in its Signed-By "
                                     r"field: .* refused"]))
     check(f"POSITIVE CONTROL, the probe's control as the twin: https://apt.llvm.org//{code}/ {suite} (another source to apt, "
-          f"measured in round 64 and by the probe) signed-by a keyring of another key: said, not refused, the source added",
+          f"measured, by the probe too) signed-by a keyring of another key: said, not refused, the source added",
           run(script, spelled_by(f"https://apt.llvm.org//{code}/", other_ring)),
           **dict(ok, says=[rf"^::notice::.*other\.list:1 lists https://apt\.llvm\.org//{code}/ {suite} \(deb\): another "
                            r"source to apt"],
@@ -1880,7 +1880,7 @@ def main() -> int:
                  never=[r"reused", r"apt-cache policy cannot read", r"failed three times"]))
     check("a file apt refuses whole at a line naming no host, then an entry of the source trusted=yes in it: an error at "
           "once naming the refused line -- the entry never judged (apt reads none of the file), never a refusal of it by "
-          "name (review 64-B i4 d)",
+          "name",
           run(script, write("llvm-22.list", f"deb [trusted] http://other.invalid/ x main\ndeb [trusted=yes] {uri} {suite} main\n")),
           **dict(told_before, says=[r"^::error::.*/llvm-22\.list:1: a deb entry with the option trusted, not an "
                                     r"assignment: " + file_refused],
@@ -1963,7 +1963,7 @@ def main() -> int:
     check("POSITIVE CONTROL: an empty option block `[ ]` (apt reads no option): llvm.sh's line, read on",
           run(script, both(global_pin, state_file("apt2"), write("llvm-22.list", f"deb [ ] {uri} {suite} main\n"))),
           **dict(no_signed_by, never=[r"^::error::"]))
-    check("POSITIVE CONTROL: a `#` inside an entry's option block (apt keeps it: lab 2) and a comment after the entry: read "
+    check("POSITIVE CONTROL: a `#` inside an entry's option block (apt keeps it: measured) and a comment after the entry: read "
           "as apt reads them -- reused",
           run(script, both(host_entry(pinned_ring, file=None),
                            lambda etc, state: write("llvm-22.list", f"deb [signed-by={ring_of(etc)} arch=amd64#x] {uri} {suite} "
