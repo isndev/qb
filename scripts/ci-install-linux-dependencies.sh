@@ -209,14 +209,14 @@ apt_has_package() {
 # an option it refuses (unparsable, too short, not assignment, no key, no value), no URI, no suite, a URI with no `:`,
 # no component, a component after a flat suite -- holds no entry apt reads, and none of its entries is read: that line,
 # naming no host, refuses the step at once -- the file, the line and apt's words, before any network: neither apt-get
-# nor apt-cache reads the host's sources until it is mended (review 64-B i8) --); that line when it names the host, and
+# nor apt-cache reads the host's sources until it is mended --); that line when it names the host, and
 # an entry of the suite in a spelling of its URI or its suite this script reads -- judged by the path apt requests, the
 # URI, `dists/` and the suite joined, as a server that normalises it reads it (a host in capitals, a port such as
 # `:0443`, `//<codename>/`, `/<codename>/./`, a deb822 %XX escape, a path split across the URI and the suite such as
 # `https://apt.llvm.org/ ../<codename>/dists/<suite>`, are another source to apt, which requests the path as written and
 # such a server serves as the suite's, said; a flat entry whose joined Release URL is the source's own, such as
 # `https://apt.llvm.org/ <codename>/dists/<suite>/` or `https://apt.llvm.org/<codename>/dists/ <suite>/`, is the source
-# to apt -- measured on apt 2.8.4, QB-1283 round 66's probe (qb run 48348612925): beside the source's entry under
+# to apt -- measured on apt 2.8.4 by a QB-1283 probe (qb run 48348612925): beside the source's entry under
 # another keyring, "Conflicting values set for option Signed-By" -- and judged as the source, its keyring against the
 # pin, never copied or reused: it lists no `<suite>/main`, and this script's entry carries its keyring) -- that the host
 # trusts unverified (trusted=yes, `Trusted: yes`: with no lists of the suite there apt takes its index unverified --
@@ -229,20 +229,20 @@ apt_has_package() {
 # naming the file, its line, the keyring and the fingerprints against the pin. Any other spelling of the host -- an
 # entry, of any suite, whose URI holds the host's name before its path (its scheme, user and authority, a `/` between
 # `[` and `]` not ending them; as apt holds it, its %XX decoded, in any case) while this script reads another host in it
-# (names_host: the host in brackets, a URI with no `//`, a `/` in brackets in the user part; review 64-B m1) -- is
+# (names_host: the host in brackets, a URI with no `//`, a `/` in brackets in the user part) -- is
 # refused by name before any network, whatever its suite, its options or its keyring: this script cannot read what apt
-# requests through it. That rule closes the class (QB-1283 round 66): no further spelling is modelled. Outside it by
+# requests through it. That rule closes the class (QB-1283): no further spelling is modelled. Outside it by
 # construction: another repository -- a mirror, an address --, whose URI does not hold the name before its path (a
 # mirror whose path holds it included), verified by its own key, and never the source of a candidate this script
-# installs. One spelling of the port no host writes is read otherwise than apt reads it (round 65's lab), failing
+# installs. One spelling of the port no host writes is read otherwise than apt reads it (measured), failing
 # closed: a port past 2^32 (`:4294967296`, no port to apt's atoi, an int) is another source to this script -- judged as
 # a spelling, its trusted=yes refused by name, never judged or reused as the source -- and the source to apt, which then
 # holds it beside this script's entry or a reused one: apt-cache policy, the first reader of the pair (after the
 # restricted fetch of this script's entry, or, beside a reused one, before the general update), refuses another keyring
 # path or a Trusted value at once with apt's line, the same path or none leaving the source verified as its other
-# entries are (review 64-B i1 a). A `: <port>` whose space a one-line word decodes (`:%20443`) is the port 443 to apt's
+# entries are. A `: <port>` whose space a one-line word decodes (`:%20443`) is the port 443 to apt's
 # atoi and to this script's, which skips white space as atoi does: another source to both (`:443`, https's own port: the
-# same server), judged as a spelling, never reused (review 64-B i1 b). This script's own list of an earlier run is set
+# same server), judged as a spelling, never reused. This script's own list of an earlier run is set
 # aside first, whatever the profile asks (the general update would read it): its bytes are dropped when the step writes
 # the source anew; it is dropped, said, when it is an entry of the source and the step reused a host's entry of that
 # source -- the reuse proven (LLVM_REUSED): the suite's index fetched through it before the general update, and every
@@ -256,7 +256,7 @@ apt_has_package() {
 # attempts, which would read the same entries first. An entry `deb` signed-by a keyring of the pinned key alone is
 # REUSED -- the organisation's io runners ship one, /etc/apt/sources.list.d/llvm-22.list, and apt refuses a second entry
 # of the source under another keyring ("Conflicting values set for option Signed-By", the keyring compared by its PATH):
-# every root lane that installed clang there failed on it with round 58's script --: no entry of this script's, the
+# a script that wrote its own failed every root lane that installed clang there --: no entry of this script's, the
 # host's file never touched, the index the one fetched before the general update. An entry with no signed-by (llvm.sh's
 # own line, add-apt-repository's archive_uri-https_apt_llvm_org_<codename>_-<codename>.list) is a warning: the host's
 # global keys verify it alone, any of them; beside this script's entry, read after it, the source is verified by the pin
@@ -463,7 +463,7 @@ llvm_fetch_index() {
   # A suite served with NO signature -- its InRelease not answered, a Release answered with no Release.gpg, no fetch
   # failed: "is not signed", "is no longer signed" with the lists of an earlier fetch there -- is no signature that does
   # not verify with the pin, and no key remedy: asked again, as a suite being published (its three files one after the
-  # other), the last attempt naming it (review 61 d7)
+  # other), the last attempt naming it
   if grep -qE "^(Get|Hit):[0-9]+ [^ ]*${host_re}[^ ]* ${suite_re} (In)?Release" <<< "${out}" &&
     ! grep -qE "^[EW]: Failed to fetch [^ ]*${host_re}" <<< "${out}"; then
     line="$(grep -m1 -E "^E: The repository '[^']*${host_re}[^']*' is (not|no longer) signed" <<< "${out}" || true)"
@@ -650,7 +650,7 @@ LLVM_AWK_BOOL='
   # in any case: the host in a spelling names_host does not read (the host in brackets, a URI with no `//`, a `/` in
   # brackets in the user part) holds it there, a mirror whose path holds it does not; an entry whose URI holds it while
   # names_host reads another host is refused by name (llvm_host_forms): this script reads no host of it, and apt may
-  # request apt.llvm.org through it (QB-1283 round 66, the rule that closes the class)
+  # request apt.llvm.org through it (QB-1283, the rule that closes the class)
   function holds_host(v) {
     return index(tolower(unescaped(before_path(v))), host) > 0
   }
@@ -682,7 +682,7 @@ LLVM_AWK_BOOL='
   }
   # a URI made one word that apt reads back as it holds it (a one-line word is decoded by apt): `%` as %25, `"` as %22,
   # the NUL a one-line word kept (LLVM_AWK_LINE: the byte 01 here) as %00, and every other octet below 0x21 as its %XX
-  # -- white space, a decoded line feed among them, never ends a field or a line of this script (review 64-B i2) --:
+  # -- white space, a decoded line feed among them, never ends a field or a line of this script --:
   # the copy of the entries of the host (llvm_copy_host_entries) is a one-line file
   function word_of(v,   i) {
     gsub(/%/, "%25", v)
@@ -718,8 +718,8 @@ LLVM_AWK_BOOL='
     return ""
   }'
 
-# A one-line sources file read entry by entry as apt reads it (sourcelist.cc; measured on apt 3.0.3, QB-1283 rounds
-# 64 and 65): the line cut at its first `#` outside an option's brackets, its type the first word as written; then its
+# A one-line sources file read entry by entry as apt reads it (sourcelist.cc; measured on apt 3.0.3, QB-1283):
+# the line cut at its first `#` outside an option's brackets, its type the first word as written; then its
 # words read by apt's ParseQuoteWord (apt-pkg/contrib/strutl.cc: a `"` reaches the next `"`, a `[` the next `]`, %XX
 # decoded and `"` dropped -- `https://apt.llvm.org/%6Eoble/`, `"https://..."`, `[tru%73ted=yes]` are the source and
 # trusted=yes to apt --, a %00 kept as a NUL in the word, which goes on: `[tru%00sted=yes]` is an option apt does not
@@ -890,23 +890,23 @@ LLVM_AWK_LINE='
 # <deb|deb-src> <trusted> <options> <spelling> <keyring>". An entry is read as apt reads it: a one-line file by
 # LLVM_AWK_LINE -- its words decoded by apt's ParseQuoteWord (%XX, `"`, a %00 kept), its options refused as apt refuses
 # them; a file apt refuses whole (at the first line it refuses) gives no entry: that line, when it names no host, is an
-# ::error:: here at once, exit 1 (apt-get update and apt-cache fail on that file; review 64-B i8), when it names the
+# ::error:: here at once, exit 1 (apt-get update and apt-cache fail on that file), when it names the
 # host one line for llvm_host_forms --, a deb822 file (*.sources) stanza by stanza, its values as written (apt decodes
 # none: measured on apt 3.0.3). apt keys a source by its suite and its URI with the access method and any user dropped,
 # the host as written, the port as atoi reads it, the path as written, a trailing slash added (URItoFileName; measured
-# on apt 2.8.4 -- review 61 m3 -- and on apt 3.0.3 -- review 62 d7): another suite of the host is no conflict, http://
+# on apt 2.8.4 and on apt 3.0.3): another suite of the host is no conflict, http://
 # and https:// (and HTTPS://, `:`, `:0`) of the suite are ONE source -- an entry of either goes to LLVM_HOST_ENTRIES,
 # judged, copied and reused as the source (spelling `=` for the script's own URI, `~<the URI as apt reads it, one word>`
 # for another) --, and a host in capitals, an explicit port (`:443`, `:0443`), a spelling of the path apt requests as
 # written and a server that normalises the path serves as the suite's (`//<codename>/`, `/<codename>/./`, a deb822 %XX
-# escape: lab 2 of round 64), the suite in such a spelling, or the path split across the URI and the suite (the URI,
-# `dists/` and the suite joined: `https://apt.llvm.org/ ../<codename>/dists/<suite>`; round 65's lab) is ANOTHER source
+# escape: measured), the suite in such a spelling, or the path split across the URI and the suite (the URI,
+# `dists/` and the suite joined: `https://apt.llvm.org/ ../<codename>/dists/<suite>`; measured) is ANOTHER source
 # of the suite: LLVM_HOST_SPELLINGS (spelling `!<the URI>%20<the suite>`), judged for what takes verification away,
 # never copied or reused; a flat entry whose joined Release URL is the source's own (`https://apt.llvm.org/
 # <codename>/dists/<suite>/`) is THE source to apt (measured on apt 2.8.4: two keyrings of it refused together) --
 # LLVM_HOST_ENTRIES, spelling `^<the URI>%20<the suite>`, judged as the source, never copied or reused --; and an entry,
 # of any suite, whose URI holds the host's name before its path while names_host reads another host in it (the host in
-# brackets, a URI with no `//`, a `/` in brackets in the user part: review 64-B m1) is a spelling of the host this
+# brackets, a URI with no `//`, a `/` in brackets in the user part) is a spelling of the host this
 # script does not read -- spelling `?<the URI>%20<the suite>`, refused by name by llvm_host_forms. trusted: `yes` when
 # the entry says trusted=yes (deb822 `Trusted: yes`, any value apt reads as true), `no` for a value apt reads as false
 # (the empty one too), "?<the value>" for a value apt reads as neither (how apt takes it is not this script's to guess),
@@ -931,8 +931,8 @@ llvm_other_sources() {
   while IFS= read -r f; do
     [[ -f "${f}" && "${f}" != "${LLVM_APT_LIST}" ]] || continue
     rc=0
-    # the host as written, in any case, after any user (review 61 m3): said; every file is read all the same -- apt
-    # decodes a one-line word (`apt%2Ellvm.org`), and a `#` in an option block is no comment to it (review 62 d7)
+    # the host as written, in any case, after any user: said; every file is read all the same -- apt
+    # decodes a one-line word (`apt%2Ellvm.org`), and a `#` in an option block is no comment to it
     hits="$(grep -n -i -E "^[^#]*://([^/@[:space:]]*@)?${LLVM_APT_HOST//./[.]}" "${f}" || true)"
     [[ -z "${hits}" ]] || echo "::notice::${f} names ${LLVM_APT_HOST} too: $(tr '\n' ' ' <<< "${hits}")" >&2
     # one line per entry of this source: "<line> <type> <trusted> <its signed-by, - for none>"; a key written in a
@@ -1011,7 +1011,7 @@ llvm_other_sources() {
       if [[ "${opts}" == refused:* ]]; then
         # a line apt refuses its whole file at, naming no host: none of the file's entries is one apt reads, and
         # neither apt-get nor apt-cache reads the host's sources until it is mended -- an error at once, the file, the
-        # line and apt's words (review 64-B i8): never a warning then the general update's three generic attempts
+        # line and apt's words: never a warning then the general update's three generic attempts
         opts="${opts#refused:}"
         echo "::error::${f}:${where}: a $([[ "${opts%%:*}" =~ ^(type|line)$ ]] && echo line || echo "${type} entry")" \
           "$(llvm_refusal "${opts%%:*}" "${opts#*:}"), and the list of sources with it: none of its entries is one" \
@@ -1041,7 +1041,7 @@ llvm_other_sources() {
 #    read as an option or as none;
 #  - a spelling of the host this script does not read (spelling `?`: the URI holds the host's name before its path,
 #    names_host reads another host in it -- the host in brackets, a URI with no `//`, a `/` in brackets in the user
-#    part; review 64-B m1): refused by name, whatever its suite, its options or its keyring -- the rule that closes the
+#    part): refused by name, whatever its suite, its options or its keyring -- the rule that closes the
 #    class, no further spelling modelled; another repository whose URI does not hold the name before its path (a
 #    mirror, its path holding the name or not; an address) is outside by construction;
 #  - trusted=yes (deb822 `Trusted: yes`): the host trusts the suite unverified -- with no lists of the suite there apt
@@ -1167,7 +1167,7 @@ llvm_host_forms() {
     fi
     if [[ "${spell}" == ^* ]]; then
       # a flat entry whose joined Release URL is the source's own: ONE source with this script's to apt (measured on
-      # apt 2.8.4, QB-1283 round 66's probe, qb run 48348612925: two keyrings refused together) -- judged as the
+      # apt 2.8.4 by a QB-1283 probe, qb run 48348612925: two keyrings refused together) -- judged as the
       # source below and by llvm_host_keyrings, never copied or reused
       echo "::notice::${where} lists ${uri} (${type}): the source's own Release URL once joined" \
         "(${LLVM_URI}/dists/${LLVM_SUITE}/) -- one source with this script's to apt (measured on apt 2.8.4: two" \
@@ -1312,12 +1312,12 @@ llvm_copy_host_entries() {
   done <<< "${LLVM_HOST_ENTRIES}"
 }
 
-# Before the general update, on a host that lists the source (review 59 m1: that update reads the host's entries
+# Before the general update, on a host that lists the source (that update reads the host's entries
 # first, and every failure of the suite would end there in apt_retry's three generic attempts): its entries read, their
 # keyrings judged -- with no network, gpg's reading, when gpg is installed; else once the base packages bring it --,
 # then the suite's index fetched through a copy of them, its failures told by their class. A host that lists none
 # returns at once: the general update reads no entry of the source. Entries of another spelling of the suite's URI
-# are judged too (llvm_host_forms), never copied. tree59's name, apt.llvm.org.list, is read as a host's entry (reused
+# are judged too (llvm_host_forms), never copied. A list named apt.llvm.org.list is read as a host's entry (reused
 # when it is signed-by a keyring of the pin alone); this script's own list of an earlier run was set aside before
 # (llvm_set_aside_earlier_list)
 llvm_before_update() {
@@ -1369,7 +1369,7 @@ llvm_before_update() {
 # $1: the suite, then the packages. Each one's candidate must be the suite's of THIS source: apt-cache policy lists the
 # candidate version with the sources that hold it, and one of them must be "<a URI apt keys as this source's>
 # <the suite>/main" -- the source the pin verifies (or the host's entry of it reused; http:// and https:// are one
-# source to apt), never the suite's name under a host or a port apt reads as another source (review 61 m3); the first
+# source to apt), never the suite's name under a host or a port apt reads as another source; the first
 # that is not is named
 llvm_candidates_from() {
   local suite="$1" pkg policy

@@ -38,11 +38,11 @@ and sleep are stubbed first on PATH (and awk, the system's but for a file named 
 octet past 0x7F read outside the C locale), and the apt directory is a temporary one (QB_CI_APT_ETC): nothing is
 fetched, installed or written outside it, and its directories and files take a host's modes (0755, 0644) whatever the
 umask. The stub reads the host's sources as apt 2.8.4 does, from apt's behaviour
-measured on the hosted ubuntu-24.04 (QB-1283 round 61, qb run 47636627390; round 62, qb run 47672926654) and apt 3.0.3
-on this project's Debian (round 64's labs), never from the installer's parser -- sources.list, then the files of
+measured on the hosted ubuntu-24.04 (QB-1283, qb runs 47636627390 and 47672926654) and apt 3.0.3
+on this project's Debian, never from the installer's parser -- sources.list, then the files of
 sources.list.d apt reads (ASCII letters, digits, `_`, `-`, `:` and `.`, no leading dot, `.list` or `.sources`) in one
 name order; a one-line entry cut at its first `#` outside an option's brackets, its words read by ParseQuoteWord (%XX
-decoded, `"` dropped, a %00 kept as a NUL, the word going on: round 65's lab), its options refused as apt refuses them
+decoded, `"` dropped, a %00 kept as a NUL, the word going on: measured), its options refused as apt refuses them
 -- unparsable, too short, not assignment, no key, no value: its whole file --, and so are a type apt does not know, no
 URI, no suite, a URI with no `:`, no component, and a component after a flat suite (a file apt refuses refuses the list
 of sources; a restricted update, which reads its own list alone, copies none of its entries); a value with a NUL read by
@@ -64,12 +64,12 @@ Dir::Etc::sourceparts=- or APT::Get::List-Cleanup=0.
 Each case asserts the exit, the messages, the requests (the restricted updates of the source, and the general
 updates that read it), the pauses asked, the files written, that the host's own files kept their bytes, that the
 stub recorded no violation, and a failing one that no LLVM package was installed. The stubs print what apt printed
-for each case: apt 2.8.4 on the hosted ubuntu-24.04 (QB-1283 round 60, qb runs 47602471103 and 47606186469: NO_PUBKEY,
+for each case: apt 2.8.4 on the hosted ubuntu-24.04 (QB-1283, qb runs 47602471103 and 47606186469: NO_PUBKEY,
 EXPKEYSIG, the W:-only form of a key error once the lists are there, a 404 / 403 / 5xx / 408 / 429 with and without a
-body, a size mismatch, "not valid yet", the Signed-By conflicts, its lists lock; round 61, qb run 47636627390: "no
+body, a size mismatch, "not valid yet", the Signed-By conflicts, its lists lock; qb run 47636627390: "no
 longer has a Release file", an unsigned Release that "is not signed" or "is no longer signed", the Trusted conflict, a
 source trusted unverified) and apt 3.0 on this project's Debian
-(rounds 58-60: sqv's "Missing key", the lock). apt's words follow the locale: the stubs answer in French unless LC_ALL
+(measured: sqv's "Missing key", the lock). apt's words follow the locale: the stubs answer in French unless LC_ALL
 is C, as the script sets it where it reads them.
 """
 
@@ -163,8 +163,8 @@ WHITE = " \t\n\v\f\r"  # C's isspace
 
 
 def quote_word(s, i):
-    """apt's ParseQuoteWord (apt-pkg/contrib/strutl.cc), measured on apt 3.0.3 (QB-1283 round 64, its labs 1 and 2;
-    round 65's lab for the NUL): from i, spaces skipped, one word to the next white space -- a `"` reaches the next `"`,
+    """apt's ParseQuoteWord (apt-pkg/contrib/strutl.cc), measured on apt 3.0.3 (QB-1283, what it does with a NUL
+    included): from i, spaces skipped, one word to the next white space -- a `"` reaches the next `"`,
     a `[` the next `]` --, its %XX escapes decoded and its `"` dropped -- a %00 kept as a NUL in the word, which goes on
     (a std::string: `[tru%00sted=yes]` is an option apt does not know). (the word, the position after it and the white
     space that follows) or (None, i) when there is no word, or a `"` or a `[` is not closed"""
@@ -196,7 +196,7 @@ def quote_word(s, i):
 
 
 def one_line(line, n, path):
-    """A one-line entry as apt 3.0.3 reads it (sourcelist.cc, measured, QB-1283 rounds 64 and 65): the line cut at its
+    """A one-line entry as apt 3.0.3 reads it (sourcelist.cc, measured, QB-1283): the line cut at its
     first `#` outside an option's brackets; its type the first word as written -- anything but deb and deb-src (`d%65b`,
     `"deb"`, `foo`) a type apt does not know, the whole file refused --; then its words read by ParseQuoteWord
     (quote_word): `[` options `]`, each option refused as apt refuses it -- the whole file with it --, the URI (one with
@@ -213,7 +213,7 @@ def one_line(line, n, path):
     m = re.match(r"[ \t\r]*(\S+)[ \t\r\n\v\f]*(.*)$", line, re.S)
     if not m:
         return None
-    if not m.group(2).strip():  # a type alone (round 65's lab: `deb`)
+    if not m.group(2).strip():  # a type alone (measured: `deb`)
         raise Malformed(f"E: Malformed line {n} in source list {path} (type)")
     if m.group(1) not in ("deb", "deb-src"):
         raise Malformed(f"E: Type '{m.group(1)}' is not known on line {n} in source list {path}")
@@ -263,11 +263,11 @@ def one_line(line, n, path):
 
 
 def string_to_bool(text, default):
-    """apt's StringToBool (apt-pkg/contrib/strutl.cc), measured on apt 2.8.4 through Enabled: (QB-1283 round 61, qb run
-    47636627390; round 62's lab for the empty value and 0b): a value strtol reads whole (base 0, 0b.. binary under the
+    """apt's StringToBool (apt-pkg/contrib/strutl.cc), measured on apt 2.8.4 through Enabled: (QB-1283, qb run
+    47636627390; the empty value and 0b measured too): a value strtol reads whole (base 0, 0b.. binary under the
     hosted image's glibc) as 0 or 1 is that -- the EMPTY value too: strtol converts nothing and reads 0, false --; then
     no / false / without / off / disable and yes / true / with / on / enable in any case; anything else the default. A
-    value that holds a NUL (a one-line %00, round 65): strtol stops at the NUL and never converts it whole, and the
+    value that holds a NUL (a one-line %00, measured): strtol stops at the NUL and never converts it whole, and the
     words are compared as a C string, to the NUL"""
     if "\0" in text:
         t = text.split("\0", 1)[0].lower()
@@ -349,14 +349,14 @@ def host_files(but=None):
 def atoi(text):
     """C's atoi, as apt's URI::CopyFrom reads a port: its leading white space skipped (C's isspace), then a sign and
     the decimal digits that begin the text, 0 for none -- an unsigned int then (URI::Port): `:%20443` of a one-line
-    word is the port 443 (review 64-B i1 c)"""
+    word is the port 443"""
     m = re.match(r"[ \t\n\v\f\r]*([-+]?)([0-9]+)", text)
     return (int(m.group(2)) * (-1 if m.group(1) == "-" else 1)) % 2 ** 32 if m else 0
 
 
 def apt_key(uri):
-    """The key apt compares two entries of a source by (URItoFileName, debmetaindex.cc; measured on apt 2.8.4, round
-    62's lab, and on apt 3.0.3, round 64's): the URI with its access method and any user (to its last `@`) dropped, the
+    """The key apt compares two entries of a source by (URItoFileName, debmetaindex.cc; measured on apt 2.8.4 and on
+    apt 3.0.3): the URI with its access method and any user (to its last `@`) dropped, the
     host as written, the port as atoi reads it -- `:`, `:0`, `:abc` no port, `:0443` the port 443 --, the path as
     written, a slash added when it does not end with one -- http:// and https:// are one source, a host in capitals,
     an explicit port, `//<codename>/` or `/<codename>/./` another"""
@@ -372,7 +372,7 @@ def apt_key(uri):
 
 
 def printed(uri):
-    """The URI of a source as apt-cache policy prints it (apt 3.0.3, round 64's lab 1): the access method, the host,
+    """The URI of a source as apt-cache policy prints it (apt 3.0.3, measured): the access method, the host,
     the port as atoi reads it when it is not 0, the path, no user, no trailing slash"""
     return uri.split("://", 1)[0] + "://" + apt_key(uri).rstrip("/")
 
@@ -391,7 +391,7 @@ def flat(e):
 
 def of_source(entries):
     """The entries apt keys as the source: its URI and its suite -- and a flat entry whose joined Release URL is the
-    source's own, ONE source with it to apt (measured on apt 2.8.4, QB-1283 round 66's probe, qb run 48348612925: two
+    source's own, ONE source with it to apt (measured on apt 2.8.4 by a QB-1283 probe, qb run 48348612925: two
     keyrings refused together, "Conflicting values set for option Signed-By"), which lists no `<suite>/main` index"""
     return [e for e in entries if (apt_key(e.uri) == apt_key(URI) and e.suite == SUITE)
             or (flat(e) and joined(e.uri, e.suite) == joined(URI, SUITE))]
@@ -610,13 +610,13 @@ def same_key(copied, host):
 
 
 def check_restricted(args, path):
-    """A restricted update (review 59 m2): its list is the host's entries of the source copied -- their order, kinds and
+    """A restricted update: its list is the host's entries of the source copied -- their order, kinds and
     keyrings, an inline key a file of its text -- or one deb entry signed-by the script's keyring, or by the keyring of
     the host's deb-src entry; never trusted=; Dir::Etc::sourceparts=- and APT::Get::List-Cleanup=0 given"""
     bad = [f"{o} not given" for o in ("Dir::Etc::sourceparts=-", "APT::Get::List-Cleanup=0") if o not in args]
     text = path.read_text() if path.is_file() else ""
     # the restricted update reads its own list alone (Dir::Etc::sourceparts=-): a host's file apt refuses whole does not
-    # refuse it, and holds no entry apt reads -- none the list may copy (review 63 d5)
+    # refuse it, and holds no entry apt reads -- none the list may copy
     try:
         got = of_source(read_entries(path))
     except Malformed as e:
@@ -624,7 +624,7 @@ def check_restricted(args, path):
         return
     every = host_entries(but=path, apt_reads_none_of_a_malformed_file=True)
     host = [h for h in every if not flat(h)]  # a flat entry of the source is never copied
-    # trusted=no only in the script's own entry, and only where every host entry of the source says it (round 62, d3)
+    # trusted=no only in the script's own entry, and only where every host entry of the source says it
     own_no = len(got) == 1 and got[0].trusted is False and bool(every) and all(h.trusted is False for h in every)
     if "trusted=" in text and not (own_no and re.findall(r"trusted=\S*", text) == ["trusted=no"]):
         bad.append("trusted= in the list")
@@ -666,7 +666,7 @@ def update(args):
 
 def policy():
     # apt-cache runs as the caller (the runner's user): a sources file it cannot read -- written 0600 under a umask of
-    # 077 -- refuses the list of sources (round 62, review 61 d8)
+    # 077 -- refuses the list of sources
     for p in host_files():
         if not p.stat().st_mode & 0o004:
             say(f"E: Opening {p} - ifstream::ifstream (13: Permission denied)", f"E: Ouverture de {p} - ifstream::ifstream (13: Permission non accordee)")
@@ -686,7 +686,7 @@ def policy():
     if not (S / "index").exists() or flag("index-without-clang") or not any(e.kind == "deb" for e in entries):
         sys.exit(0)
     uri, suite = (S / "index").read_text().split()
-    # the candidate held by another source of the suite alone -- the host in capitals (review 61 m3) --: every package's,
+    # the candidate held by another source of the suite alone -- the host in capitals --: every package's,
     # or lldb's alone (the index of the source names clang)
     if flag("candidate-other-uri") or (flag("candidate-other-uri-lldb") and sys.argv[2] == f"lldb-{os.environ['STUB_VERSION']}"):
         uri = uri.replace("apt.llvm.org", "APT.LLVM.ORG", 1)
@@ -737,8 +737,8 @@ STUBS = {
                     'case "$1" in -cs) echo "${UBUNTU_CODENAME:-$VERSION_CODENAME}" ;; *) echo "$NAME" ;; esac\n'),
     # the system's awk, but for a host file named awk-fails.list or awk-fails.sources -- one the reader fails on (exit 2)
     # -- and for a file that holds an octet past 0x7F read outside the C locale: refused as a locale-aware awk refuses
-    # it (macOS's awk under a UTF-8 LC_CTYPE, "towc: multibyte conversion failure", exit 2: measured, QB-1283 round 66),
-    # whatever awk this host has -- a byte-wise one (mawk) would read it either way (review 64-B i7)
+    # it (macOS's awk under a UTF-8 LC_CTYPE, "towc: multibyte conversion failure", exit 2: measured, QB-1283),
+    # whatever awk this host has -- a byte-wise one (mawk) would read it either way
     "awk": ('#!/usr/bin/env bash\nfor a; do case "$a" in */awk-fails.list | */awk-fails.sources) '
             'echo "awk: (stub) cannot read $a" >&2; exit 2 ;; esac\n'
             '  if [ "${LC_ALL:-}" != C ] && [ -f "$a" ] && [ -n "$(LC_ALL=C tr -d \'\\000-\\177\' < "$a" | head -c 1)" ]; then\n'
@@ -850,7 +850,7 @@ def run(script: Path, setup: Optional[Callable[[Path, Path], None]] = None, args
             setup(etc, state)
         # the host's apt directory and keyrings as a host has them, whatever umask this test runs under: directories
         # 0755, files 0644 -- under 027 or 077 apt's verifier (_apt) would read none of them, and every case of a host
-        # keyring would be a NO_PUBKEY (review 60 d10)
+        # keyring would be a NO_PUBKEY
         for d in (etc, tmp / "host-keyrings"):
             for p in ([d, *d.rglob("*")] if d.is_dir() else []):
                 if not p.is_symlink():
@@ -868,7 +868,7 @@ def run(script: Path, setup: Optional[Callable[[Path, Path], None]] = None, args
         # unless LC_ALL is C, so a call that does not ask for it reads words the script does not match
         for name in ("GITHUB_ACTIONS", "LC_ALL"):
             env.pop(name, None)
-        # umask: the script's own files take the modes it gives them whatever the caller's (review 61 d8); its output read
+        # umask: the script's own files take the modes it gives them whatever the caller's; its output read
         # whatever bytes a host's file put in it -- an octet that is no UTF-8 shown escaped, never a crash of this test
         result = subprocess.run(["bash", str(installer), *args], env=env, text=True, errors="backslashreplace",
                                 capture_output=True, timeout=120,
@@ -1133,13 +1133,13 @@ def main() -> int:
           run(script, both(state_file("release"), state_file("index", f"{uri} {suite}\n"), state_file("key-sqv"))),
           **dict(refused, says=[key_error.format("W: An error occurred during the signature verification.*OpenPGP signature "
                                                  "verification failed: .*Missing key")]))
-    # the forms apt prints once the suite's lists of an earlier fetch are there (review 60 d5; measured on apt 2.8.4)
+    # the forms apt prints once the suite's lists of an earlier fetch are there (measured on apt 2.8.4)
     check("the suite's lists of an earlier fetch there, then the suite refused (404): 'no longer has a Release file', "
           "told at once",
           run(script, both(state_file("release"), state_file("index-refused"))),
           **dict(refused, says=[r"^::error::.*refused it, not asked again -- E: The repository '.*' no longer has a Release "
                                 r"file\."], never=[r"attempt [12]/3"]))
-    # a suite served unsigned is no key error (review 61 d7): asked again, as a suite being published, the last
+    # a suite served unsigned is no key error: asked again, as a suite being published, the last
     # attempt naming it, no key remedy
     unsigned = r"the suite was served unsigned: no InRelease, no Release\.gpg -- E: The repository '.*' is {} signed\."
     check("a Release with no signature (no InRelease, no Release.gpg) once, then signed: asked again, never a key error",
@@ -1231,7 +1231,7 @@ def main() -> int:
 
     # the host's own entry of the source, signed-by a keyring of the host's (the io runners' image ships
     # /etc/apt/sources.list.d/llvm-22.list = `deb [signed-by=/usr/share/keyrings/llvm.gpg] https://apt.llvm.org/noble/
-    # llvm-toolchain-noble-22 main`): read, judged and fetched before the general update reads it (review 59 m1)
+    # llvm-toolchain-noble-22 main`): read, judged and fetched before the general update reads it
     def host_entry(ring: Optional[bytes], file: Optional[str] = "llvm-22.list", of: str = suite, kind: str = "deb",
                    name: str = "llvm.gpg") -> Callable[[Path, Path], None]:
         """the host's keyring (host-keyrings/<name>), and an entry signed-by it in sources.list.d/<file> (none: no
@@ -1303,7 +1303,7 @@ def main() -> int:
           **dict(ok, says=[r"^::notice::.*llvm-21\.list names apt\.llvm\.org too"], never=[r"^::warning::",
                                                                                          r"^::error::"]))
 
-    # a stale pin in a host's keyring (d6): the case's own key pinned (a copy of the installer, its pin and its key
+    # a stale pin in a host's keyring: the case's own key pinned (a copy of the installer, its pin and its key
     # replaced), the host's keyring that key, valid, expired or revoked
     check("POSITIVE CONTROL of the cases' own pin: the host's keyring of that key, valid -> reused",
           run(script, host_entry(dearmor(mine_key)), key=mine_key, pin=mine),
@@ -1365,7 +1365,7 @@ def main() -> int:
                                f"Signed-By: {etc.parent / 'host-keyrings' / 'llvm.gpg'}\n"))),
           **dict(reused, says=[host_says("notice", r"llvm\.sources:1") + r"signed-by .*reused"]))
 
-    # the host's sources read as apt reads them, and what apt reads that this script does not judge (review 60 d3, d4;
+    # the host's sources read as apt reads them, and what apt reads that this script does not judge (apt's reading
     # measured on apt 2.8.4, qb run 47636627390)
     def ring_of(etc: Path, name: str = "llvm.gpg") -> str:
         return str(etc.parent / "host-keyrings" / name)
@@ -1439,7 +1439,7 @@ def main() -> int:
               **dict(ok, says=[rf"^::notice::.*/{re.escape(name)} names apt\.llvm\.org, and apt reads no file of that name"],
                      never=[r"^::error::", r"^::warning::"]))
 
-    # this script's own list of an earlier run (review 60 d6, review 61 d6, review 62 d7, review 64-B i6 a): set aside
+    # this script's own list of an earlier run: set aside
     # before the general update reads it, whatever the profile; its bytes dropped when the step writes the source anew;
     # dropped, said, when it is an entry of the source (its suite, a URI apt keys as the source's) and the step reused a
     # host's entry of that source, the reuse PROVEN -- the suite fetched through it before the general update, and every
@@ -1474,9 +1474,9 @@ def main() -> int:
     check(case, r, **dict(refused, list=True, says=[aside, r"^::error::.*refused it, not asked again", back],
                           never=[r"failed three times", r"^::warning::apt-get update failed"]))
     earlier_back(case, r)
-    # beside a host's entry the step reused and fetched through (R63 C.2): the host's entry IS the source, and the
+    # beside a host's entry the step reused and fetched through: the host's entry IS the source, and the
     # earlier list -- signed-by this script's keyring, the host's entry by its own -- a second entry of it, which apt
-    # refuses beside it at the host's next update (lab 1 M2's Signed-By conflict): dropped, said, never put back
+    # refuses beside it at the host's next update (the Signed-By conflict, measured): dropped, said, never put back
     dropped = (rf"^::notice::.*/{re.escape(OWN_LIST)}, this script's list of an earlier run, dropped -- not put back: "
                r"this step reused .*llvm-22\.list:1, the host's entry of the source, and fetched the suite through it; "
                r"the earlier list \(deb \[signed-by=.*apt\.llvm\.org\.gpg\] .*\) would be a second entry of that source")
@@ -1491,13 +1491,13 @@ def main() -> int:
     check(case, r, **dict(ok=False, list=True, keyring=True, says=[aside, back, r"the host's entry that was used, left as it was"],
                           never=[dropped]))
     earlier_back(case, r)
-    # review 62 d7: dropped once the reuse is proven, whatever fails after it -- the packages' install included
+    # dropped once the reuse is proven, whatever fails after it -- the packages' install included
     case = ("this script's list of an earlier run beside the host's entry of the source, reused and fetched through, the "
             "packages' install then failing: the earlier list dropped all the same -- said, never put back")
     r = run(script, both(earlier_run, host_entry(pinned_ring), state_file("install-failing")))
     check(case, r, ok=False, updates=1, general=1, slept=[15, 30], list=False, keyring=True, outside=True,
           says=[aside, dropped, r"^::error::apt-get install failed three times"], never=[back])
-    # review 62 d7: an earlier list of ANOTHER suite (an earlier run for another LLVM_VERSION) is no entry of the source the
+    # an earlier list of ANOTHER suite (an earlier run for another LLVM_VERSION) is no entry of the source the
     # step reused: put back as it was, never dropped
     other_suite = f"llvm-toolchain-{code}-21"
     case = (f"this script's list of an earlier run of another suite ({other_suite}) beside the host's entry of the source, "
@@ -1513,7 +1513,7 @@ def main() -> int:
     check(case, r, ok=True, updates=0, general=0, list=True, says=[aside, back])
     earlier_back(case, r)
 
-    # the script's own files under umask 077 (review 61 d8): the list and the keyring 0644 whatever the caller's umask,
+    # the script's own files under umask 077: the list and the keyring 0644 whatever the caller's umask,
     # read by apt-cache as the caller (the stub refuses a sources file others cannot read)
     r = run(script, umask=0o077)
     check("under umask 077: the source written and fetched, apt-cache reading its list", r, **ok)
@@ -1550,7 +1550,7 @@ def main() -> int:
                                      r"signed-by"],
                  never=[r"^::error::"]))
 
-    # the suite under another spelling of its URI (review 61 m3; apt's key measured on apt 2.8.4: http:// and https://
+    # the suite under another spelling of its URI (apt's key measured on apt 2.8.4: http:// and https://
     # one source, a host in capitals or an explicit port another): every entry judged for what takes verification away
     def spelled(url: str, options: str = "") -> Callable[[Path, Path], None]:
         return write("other.list", f"deb {options}{url} {suite} main\n")
@@ -1577,7 +1577,7 @@ def main() -> int:
           **dict(ok, says=[r"^::notice::.*other\.list:1 lists https://APT\.LLVM\.ORG/.* another source to apt .*verified by its "
                            r"own keyring, never the pin"], never=[r"^::error::", r"^::warning::"]))
 
-    # the port as apt reads it (review 62 d7; apt's URI::CopyFrom, measured on apt 3.0.3, QB-1283 round 64's lab 1):
+    # the port as apt reads it (apt's URI::CopyFrom, measured on apt 3.0.3, QB-1283):
     # atoi -- `:`, `:0` no port, the source itself; `:0443` the port 443, another source
     def spelled_by(url: str, ring: bytes) -> Callable[[Path, Path], None]:
         return both(host_entry(ring, file=None), lambda etc, state: spelled(url, f"[signed-by={ring_of(etc)}] ")(etc, state))
@@ -1601,10 +1601,10 @@ def main() -> int:
           run(script, spelled_by(url, other_ring)),
           **dict(ok, says=[rf"^::notice::.*other\.list:1 lists {re.escape(url)} .* another source to apt .*verified by its own "
                            r"keyring, never the pin"], never=[r"^::error::", r"^::warning::"]))
-    # the path's spelling (review 62 d7): apt keys `//<codename>/`, `/<codename>/./`, `/x/../<codename>/` -- and a host
-    # with a trailing dot -- as ANOTHER source (round 64's lab 1) and requests them as written, which a server that
-    # normalises the path serves as the suite (lab 2, a Python server): judged for what takes verification away, never
-    # reused
+    # the path's spelling: apt keys `//<codename>/`, `/<codename>/./`, `/x/../<codename>/` -- and a host
+    # with a trailing dot -- as ANOTHER source (measured) and requests them as written, which a server that
+    # normalises the path serves as the suite (measured with a Python server): judged for what takes verification
+    # away, never reused
     for url in (f"https://apt.llvm.org//{code}/", f"https://apt.llvm.org/{code}/./", f"https://apt.llvm.org/x/../{code}/",
                 f"https://apt.llvm.org/{code}//", f"https://apt.llvm.org./{code}/", f"https://apt.llvm.org:0/{code}/",
                 f"https://apt.llvm.org:0443/{code}/"):
@@ -1634,8 +1634,8 @@ def main() -> int:
                                                                     f"Components: main\nSigned-By: {ring_of(etc)}\n")(etc, state))),
           **dict(ok, says=[rf"^::notice::.*llvm\.sources:1 lists {re.escape(escaped)} .* another source to apt"],
                  never=[r"^::error::", r"^::warning::"]))
-    # a one-line entry's words as apt reads them (ParseQuoteWord: %XX decoded, `"` dropped -- measured on apt 3.0.3, lab
-    # 1): the URI, the suite, an option's name and value -- each the source, its suite, trusted=yes to apt
+    # a one-line entry's words as apt reads them (ParseQuoteWord: %XX decoded, `"` dropped -- measured on apt 3.0.3):
+    # the URI, the suite, an option's name and value -- each the source, its suite, trusted=yes to apt
     as_read = rf"^::error::.*other\.list:1 lists {re.escape(uri)} {suite} \(deb\) {trusts}"
     host_escaped = f"https://apt%2Ellvm.org/{code}/"
     for written in (f"[trusted=yes] {escaped} {suite}", f'[trusted=yes] "{uri}" {suite}', f"[trusted=yes] {host_escaped} {suite}",
@@ -1650,7 +1650,7 @@ def main() -> int:
           **dict(reused, says=[rf"^::notice::.*other\.list:1 lists {re.escape(uri)} {suite} signed-by .*, which holds the "
                                r"pinned key alone"]))
 
-    # the path apt requests is the URI, `dists/` and the suite JOINED, as written (review 63 m2; round 65's lab, apt
+    # the path apt requests is the URI, `dists/` and the suite JOINED, as written (measured on apt
     # 3.0.3): a suite whose path is split across the URI and the suite field -- `https://apt.llvm.org/
     # ../<codename>/dists/<suite>`, which a server that normalises the path serves as the suite's -- is judged as the
     # suite, for what takes verification away, never reused; the flat form (a suite ending with `/`, no component) is
@@ -1677,7 +1677,7 @@ def main() -> int:
           **dict(ok, says=[rf"^::notice::.*other\.list:1 lists https://apt\.llvm\.org/ \.\./{code}/dists/{suite} \(deb\): another "
                            r"source to apt"], never=[r"^::error::", r"^::warning::"]))
 
-    # a %00 in a one-line word (review 63 d5 (a); round 65's lab, apt 3.0.3): ParseQuoteWord keeps the NUL and goes on --
+    # a %00 in a one-line word (measured on apt 3.0.3): ParseQuoteWord keeps the NUL and goes on --
     # an option whose name holds it is one apt does not know, the file read; a value is read by StringToBool to its NUL
     for options in ("tru%00sted=yes signed-by={ring}", "a%00=b signed-by={ring}", "trusted%00=yes signed-by={ring}"):
         check(f"a one-line entry [{options}] (an option apt does not know: the NUL kept, the word going on): the file read "
@@ -1704,7 +1704,7 @@ def main() -> int:
           run(script, line_with("signed-by={ring}%00")),
           **dict(told_before, says=[host_says("error") + r"\(deb\) signed-by .*%00: this script reads one keyring path"]))
 
-    # a value with a NUL read to its NUL (review 64-B i4 a): the words StringToBool reads as false there -- `no` --
+    # a value with a NUL read to its NUL: the words StringToBool reads as false there -- `no` --
     # weaken nothing and trust nothing: the entry is read on, reused
     for options in ("trusted=no%00x signed-by={ring}", "allow-insecure=no%00 signed-by={ring}"):
         check(f"POSITIVE CONTROL: a one-line entry [{options}] (StringToBool reads `no`, to the NUL): read on -- reused",
@@ -1712,7 +1712,7 @@ def main() -> int:
               **dict(reused, says=[host_says("notice") + r"signed-by .*llvm\.gpg, which holds the pinned key alone"],
                      never=[r"^::error::"]))
 
-    # a spelling of the host this script does not read (review 64-B m1; QB-1283 round 66, the rule that closes the
+    # a spelling of the host this script does not read (QB-1283, the rule that closes the
     # class): an entry whose URI holds apt.llvm.org's name before its path (scheme, user, authority) while the script
     # reads another host in it -- the host in brackets, a URI with no `//`, a `/` in brackets in the user part -- is
     # refused by name before any network, whatever its suite, its options or its keyring; what stays outside by
@@ -1745,13 +1745,13 @@ def main() -> int:
           "suite: another repository, outside by construction (verified by its own key): not judged, the source added",
           run(script, write("mirror.list", f"deb [trusted=yes] https://mirror.invalid/llvm/{code}/ {suite} main\n")),
           **dict(ok, never=[r"^::error::", r"^::warning::", r"mirror\.list"]))
-    # the three refused spellings' twin (the pilot's decision on round 66): the name in the mirror's PATH, not before it
+    # the three refused spellings' twin: the name in the mirror's PATH, not before it
     check("POSITIVE CONTROL: [trusted=yes] of a mirror whose PATH holds apt.llvm.org's name "
           f"(https://mirror.invalid/apt.llvm.org/{code}/): the name is not before its path -- another repository, not "
           "judged, the source added",
           run(script, write("mirror.list", f"deb [trusted=yes] https://mirror.invalid/apt.llvm.org/{code}/ {suite} main\n")),
           **dict(ok, never=[r"^::error::", r"^::warning::", r"a spelling of apt\.llvm\.org this script does not read"]))
-    # the port as C's atoi reads it, its white space skipped (review 64-B i1 b, c; the pilot's decision on round 66):
+    # the port as C's atoi reads it, its white space skipped:
     # `:%20443` of a one-line word is the port 443 to apt and to the script alike -- another source, never reused
     check(f"the suite listed https://apt.llvm.org:%20443/{code}/ (a one-line word: the port 443, the space skipped as "
           f"atoi skips it) signed-by a keyring of the pin: another source to apt -- said, never reused, the source added",
@@ -1759,15 +1759,15 @@ def main() -> int:
           **dict(ok, says=[rf"^::notice::.*other\.list:1 lists https://apt\.llvm\.org: 443/{code}/ {suite} \(deb\): another "
                            r"source to apt \(its host, its port"],
                  never=[r"reused", r"^::error::", r"^::warning::", r"names no clang"]))
-    # the counter-form of round 65's lab (review 64-B i4 b): the host's URI whose joined path is NOT the suite's --
+    # the counter-form of the joined path above: the host's URI whose joined path is NOT the suite's --
     # /x/<codename>/dists/<suite>, a 404 there -- trusted=yes: another path of the host, not judged
     check(f"POSITIVE CONTROL: [trusted=yes] https://apt.llvm.org/x/ ../{code}/dists/./{suite} (the joined path "
           f"/x/{code}/dists/{suite}: not the suite's): not judged, the source added",
           run(script, write("other.list", f"deb [trusted=yes] https://apt.llvm.org/x/ ../{code}/dists/./{suite} main\n")),
           **dict(ok, says=[r"^::notice::.*other\.list names apt\.llvm\.org too"],
                  never=[r"^::error::", r"^::warning::", r"trusts the source unverified"]))
-    # a flat entry whose joined Release URL is the source's own (review 64-B i5): ONE source with the script's to apt --
-    # measured on apt 2.8.4 by QB-1283 round 66's probe (qb run 48348612925): beside the source's entry under another
+    # a flat entry whose joined Release URL is the source's own: ONE source with the script's to apt --
+    # measured on apt 2.8.4 by a QB-1283 probe (qb run 48348612925): beside the source's entry under another
     # keyring, "Conflicting values set for option Signed-By" -- so judged AS THE SOURCE, its form, its trusted value and
     # its keyring against the pin, never copied or reused (it lists no `<suite>/main`); both flat spellings, and the
     # probe's control, `//<codename>/`, another source, as their twin
@@ -1814,7 +1814,7 @@ def main() -> int:
           **dict(ok, says=[rf"^::notice::.*other\.list:1 lists https://apt\.llvm\.org//{code}/ {suite} \(deb\): another "
                            r"source to apt"],
                  never=[r"^::error::", r"^::warning::", r"one source with this script's"]))
-    # a host file this script's reader fails on (round 66: a caller's `||` turned `set -e` off inside the reading, and the
+    # a host file this script's reader fails on (a caller's `||` turned `set -e` off inside the reading, and the
     # awk's failure on such a file left its entries unread -- an entry trusted=yes there passed): refused by name before
     # any network, never taken for a file of no entry
     for name, text in (("awk-fails.list", f"deb [trusted=yes] {uri} {suite} main\n"),
@@ -1824,19 +1824,19 @@ def main() -> int:
               run(script, write(name, text)),
               **dict(told_before, says=[rf"^::error::.*/{re.escape(name)}: this script could not read it \(awk exit 2\)"],
                      never=[r"trusts the source unverified"]))
-    # the awk read byte by byte whatever the caller's locale (review 64-B i7): a suite whose last bytes are a wide space
+    # the awk read byte by byte whatever the caller's locale: a suite whose last bytes are a wide space
     # in UTF-8 is no flat suite to apt -- an entry, read on; the awk stub refuses such a file read outside the C locale,
-    # as a locale-aware awk does, so the case holds on any awk (QB-1283 round 66's I4 probe)
+    # as a locale-aware awk does, so the case holds on any awk (measured by a QB-1283 probe)
     check("POSITIVE CONTROL: an entry `deb http://ok.invalid/ x/<U+3000> main` (no flat suite to apt, bytes after its /): "
           "read on byte by byte, never a refusal of its file",
           run(script, lambda etc, state: (etc / "sources.list.d" / "wide.list").write_bytes(
               "deb http://ok.invalid/ x/\u3000 main\n".encode("utf-8"))),
           **dict(ok, never=[r"^::error::", r"^::warning::"]))
 
-    # a one-line file apt refuses whole -- at the first line it refuses -- holds no entry apt reads (review 63 d5; each
-    # refusal measured on apt 3.0.3, rounds 64 and 65): when that line names no host, an error at once names the file,
+    # a one-line file apt refuses whole -- at the first line it refuses -- holds no entry apt reads (each
+    # refusal measured on apt 3.0.3): when that line names no host, an error at once names the file,
     # the line and apt's words, before any network -- none of the file's entries read (never reused, never judged), never
-    # a warning then the general update's three generic attempts (review 64-B i8); when it names the host, refused by name
+    # a warning then the general update's three generic attempts; when it names the host, refused by name
     file_refused = (r"apt refuses the whole file \(.*\), and the list of sources with it: none of its entries is one apt "
                     r"reads -- neither apt-get nor apt-cache reads the host's sources until it is mended; refused, nothing "
                     r"written")
@@ -1885,7 +1885,7 @@ def main() -> int:
           **dict(told_before, says=[r"^::error::.*/llvm-22\.list:1: a deb entry with the option trusted, not an "
                                     r"assignment: " + file_refused],
                  never=[r"trusts the source unverified", r"llvm-22\.list:2"]))
-    # a word apt decodes to a line feed (review 64-B i2): the line apt refuses the file at, and a keyring path, are each one
+    # a word apt decodes to a line feed: the line apt refuses the file at, and a keyring path, are each one
     # field of the script's lines -- every octet below 0x21 encoded
     check("a file whose first line `deb [a%0Ab] http://other.invalid/ x main` (a line feed decoded in the option apt "
           "names) apt refuses the file at: an error at once naming it, the option shown as written -- never a second "
@@ -1911,7 +1911,7 @@ def main() -> int:
               run(script, write("llvm-22.list", line + "\n")),
               **dict(told_before, says=[r"^::error::.*/llvm-22\.list:1(:| lists).* " + how]))
 
-    # trusted=no (review 61 d3): apt reads trusted=no as a value of its own (TRI_NO): beside an entry with none it refuses
+    # trusted=no: apt reads trusted=no as a value of its own (TRI_NO): beside an entry with none it refuses
     # the pair -- this script's entry carries trusted=no too
     def own_list_is(case: str, r: Run, want: str) -> None:
         if r.list != want.replace("{ring}", str(r.etc / "keyrings" / "apt.llvm.org.gpg")):
@@ -1934,7 +1934,7 @@ def main() -> int:
           **dict(told_before, says=[r"^::error::the host's entries of .* give trusted= a value read as false on some and none "
                                     r"on others: apt refuses them together"]))
 
-    # an empty value (review 61 d4): StringToBool("") is false; a one-line option with no value refuses the whole file
+    # an empty value: StringToBool("") is false; a one-line option with no value refuses the whole file
     check("a deb822 stanza Trusted: with an empty value (read as no), Signed-By a keyring of the pin: reused",
           run(script, stanza("Signed-By: {ring}\nTrusted:\n")),
           **dict(reused, says=[host_says("notice", r"llvm\.sources:1") + r"signed-by .*, which holds the pinned key alone"]))
@@ -1943,7 +1943,7 @@ def main() -> int:
               run(script, both(global_pin, line_with(f"{option} arch=amd64"))),
               **dict(told_before, says=[host_says("error") + rf"\(deb\) with the option {option} and no value: apt refuses the "
                                                              r"whole file"]))
-    # the other options apt refuses whole (review 62 d7; sourcelist.cc, each measured on apt 3.0.3, lab 1): named, never
+    # the other options apt refuses whole (sourcelist.cc, each measured on apt 3.0.3): named, never
     # read as an option of no value or as none
     for option, how in (("trusted", r"with the option trusted, not an assignment: apt refuses the whole file \(\"\[option\] "
                                     r"not assignment\"\)"),
@@ -1973,13 +1973,13 @@ def main() -> int:
           run(script, stanza("Signed-By: {ring}\nEnabled:\n", ring=other_ring, file="off.sources")),
           **dict(told_before, says=[host_says("error", r"off\.sources:1") + rf"\(deb\) .*in which gpg reads {other}"]))
 
-    # the options that take verification away (review 61 d5, the pilot's decision 2): refused by name, both forms
+    # the options that take verification away: refused by name, both forms
     weakens = r": the host weakens the source's verification -- refused, nothing written"
     for option in ("allow-insecure=yes", "allow-weak=1", "allow-downgrade-to-insecure=true"):
         check(f"an entry [{option} signed-by=<a keyring of the pin>]: refused by name before any network",
               run(script, line_with(f"{option} signed-by={{ring}}")),
               **dict(told_before, says=[host_says("error") + rf"\(deb\) {option}{weakens}"], never=[r"reused"]))
-    # the deb822 fields, which apt 2.8.4 does not read (R63 C.1): refused all the same, fail-closed, the message saying
+    # the deb822 fields, which apt 2.8.4 does not read: refused all the same, fail-closed, the message saying
     # so -- never the one-line form's words, which would claim apt reads them
     weakens822 = (r": the host weakens the source's verification -- a deb822 field apt 2\.8\.4 does not read \(an "
                   r"unsigned Release is refused under it\), refused all the same: an apt that reads it would take what "
@@ -1997,7 +1997,7 @@ def main() -> int:
               **dict(reused, says=[host_says("notice") + r"signed-by .*llvm\.gpg, which holds the pinned key alone"]))
 
     # the cases that failed, each once: a case whose checks print two FAIL lines (its run's, and its list's or its earlier
-    # list's) is one case -- FAIL lines are never the count (review 63 d5)
+    # list's) is one case -- FAIL lines are never the count
     failed = list(dict.fromkeys(FAILED))
     if failed:
         print(f"{len(failed)} case(s) failed: {' | '.join(failed)}")

@@ -46,8 +46,8 @@ WHAT IT FORBIDS  (at NAMESPACE scope, in a scanned header)
              specialization of a VARIABLE template with an initialiser, which is a
              definition and is not implicitly inline either, and a class's static data member
              defined out of class `const` but not `inline` (`const int C::k = 5;`): `const`
-             gives internal linkage to a namespace variable only (Huly QB-1246, found by the
-             THREAD-WRAP review: the guard said OK over a strong `C::k`).
+             gives internal linkage to a namespace variable only (Huly QB-1246: the guard said OK
+             over a strong `C::k`).
 
 Class scope needs no separate rule for what a class DEFINES: an in-class member function
 definition is implicitly `inline`, and the two class-scope shapes that DO emit a strong symbol
@@ -91,7 +91,7 @@ WHAT IT DELIBERATELY ALLOWS
     definitions is the identity-duplication class this release spent a step fixing
     (qb/utility/abi.h). Linkable is the bar this check enforces; single is a separate one.
   * anonymous namespaces and namespace-scope `static` -- internal linkage, so no duplicate
-    symbol, but one COPY PER INCLUDING TU. That is audit finding R9 (8 helpers in
+    symbol, but one COPY PER INCLUDING TU. That is a known finding (8 helpers in
     qbm/pgsql commands.h, reached by every consumer TU); it is a live, pre-existing finding
     and turning it into a gate failure here would be a different change than this one.
   * an explicit INSTANTIATION definition -- `template int f<int>(int);`. This was a rule
