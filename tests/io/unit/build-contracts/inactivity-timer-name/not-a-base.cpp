@@ -13,8 +13,8 @@
  *        conversion operator, no base -- does not compile where it is extracted (Huly QB-1248).
  *
  * Accepted, the extraction stopped that member in place of the session's inactivity timer -- a session that had one
- * kept it armed, and was timed out, held past its extraction, on a connection its next owner has (the twentieth
- * independent review; this unit's session has no inactivity timer: the refusal alone is read). The name must be a
+ * kept it armed, and was timed out, held past its extraction, on a connection its next owner has (this unit's
+ * session has no inactivity timer: the refusal alone is read). The name must be a
  * public base, which a pointer to the session converts to. This unit is built on demand by the ctest entry
  * `qb-io-test-unit-inactivity-timer-not-a-base`, which passes when the build fails with the static_assert's message as
  * its only error. Built with `QB_CONTRACT_CONTROL`, the timer is a public base: that unit is the target of the entry's

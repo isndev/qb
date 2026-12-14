@@ -1467,7 +1467,7 @@ TEST(ProtocolListDeathTest, AComponentDestroyedUnderAPassStopsOnAnAssertion) {
 }
 #endif
 
-// ---- A pass and a handler that resets its component (the first independent review's finding) -----------------------
+// ---- A pass and a handler that resets its component ----------------------------------------------------------------
 //
 // A handler that ends its protocols and resets its component -- `clear_protocols()`, then
 // `reset_buffered_io_state()` -- is still under `process_input()`, which ends what it retired once it has returned;
@@ -1547,7 +1547,7 @@ TEST(BufferedIoSession, AProcessInputThatRunsUnderAPassLeavesTheClearedProtocolT
     EXPECT_TRUE(ended_once_after_its_dispatch(life));
 }
 
-// ---- The dispatch flag is process_input()'s own (the second independent review's finding) -------------------------
+// ---- The dispatch flag is process_input()'s own -------------------------------------------------------------------
 //
 // A handler that resets its component (`reset_buffered_io_state()`) used to zero the dispatch flag, which is also
 // the guard that keeps `process_input()` from dispatching under its own `onMessage()`: a second `process_input()`

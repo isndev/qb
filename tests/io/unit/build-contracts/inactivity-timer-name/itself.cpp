@@ -12,11 +12,11 @@
  * @brief A session whose `inactivity_timer_t` names the session itself -- here through an alias of a reference to it
  *        -- does not compile where it is extracted (Huly QB-1248).
  *
- * The name must be a public base of the session; the session itself is none (the twentieth independent review), with
+ * The name must be a public base of the session; the session itself is none, with
  * its reference and its cv-qualifiers removed. This unit is built on demand by the ctest entry
  * `qb-io-test-unit-inactivity-timer-itself`, which passes when the build fails with the static_assert's message as its
  * only error. Built with `QB_CONTRACT_CONTROL`, the name is an alias of a reference to the session's
- * `use<T>::timeout` base, which counts as the base itself (the twenty-first independent review): that unit is the
+ * `use<T>::timeout` base, which counts as the base itself: that unit is the
  * target of the entry's name, built and linked with the suite.
  */
 

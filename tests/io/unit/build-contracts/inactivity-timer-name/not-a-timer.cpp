@@ -13,8 +13,8 @@
  *        whose own `setTimeout()` forwards to a timer it holds -- does not compile where it is extracted (Huly QB-1248).
  *
  * Accepted, the extraction called that `setTimeout()`, which stopped the member it holds and left the session's
- * inactivity timer armed: the session, held past its extraction, was timed out on a connection its next owner has (the
- * twenty-first independent review). The named base must be a `with_timeout`, or have one, stopped through it. This
+ * inactivity timer armed: the session, held past its extraction, was timed out on a connection its next owner has.
+ * The named base must be a `with_timeout`, or have one, stopped through it. This
  * unit is built on demand by the ctest entry `qb-io-test-unit-inactivity-timer-not-a-timer`, which passes when the
  * build fails with the static_assert's message as its only error. Built with `QB_CONTRACT_CONTROL`, the name is the
  * session's `use<T>::timeout` base: that unit is the target of the entry's name, built and linked with the suite.
