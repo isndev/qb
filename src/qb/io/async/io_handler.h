@@ -40,8 +40,8 @@ template <typename _Derived>
 class with_timeout; // io.h: the inactivity timer a session may have (`use<T>::timeout`)
 
 namespace inactivity_name_ {
-/// Whether a session has a member NAMED `inactivity_timer_t`, whatever its access or kind (Huly QB-1248's sixteenth
-/// independent review): lookup of the name in a class deriving from the session and from a fallback that declares it
+/// Whether a session has a member NAMED `inactivity_timer_t`, whatever its access or kind (Huly QB-1248):
+/// lookup of the name in a class deriving from the session and from a fallback that declares it
 /// is ambiguous exactly when the session has one -- lookup precedes access checking. A final session cannot be
 /// derived from: the name is looked up in it directly, and only a public member type of that name is seen there --
 /// refused unless it names a usable public base; any other member of that name is ignored (the seventeenth
@@ -68,7 +68,7 @@ template <typename _Session>
 struct declared<_Session, true> : std::bool_constant<names_it_publicly<_Session>> {};
 /// The `with_timeout` a named type is, or has as its one base, found by deduction: the timer the extraction stops,
 /// through that base -- never a `setTimeout()` the named type declares of its own, which may reach another timer, or
-/// none (the twenty-first independent review).
+/// none.
 template <typename _Derived>
 with_timeout<_Derived> &
 as_timer(with_timeout<_Derived> &timer) noexcept {
@@ -76,8 +76,8 @@ as_timer(with_timeout<_Derived> &timer) noexcept {
 }
 /// The name a session declares is usable: it names a public base of the session -- an accessible, unambiguous one,
 /// which a pointer to the session converts to (an alias of a reference to it too): never a type the session only
-/// converts to, whose timer was stopped in place of the inactivity timer, nor the session itself (the twentieth
-/// independent review) -- that is a `with_timeout`, or has exactly one as a base.
+/// converts to, whose timer was stopped in place of the inactivity timer, nor the session itself
+/// -- that is a `with_timeout`, or has exactly one as a base.
 template <typename _Session>
 concept usable =
     requires { typename _Session::inactivity_timer_t; }
@@ -86,8 +86,8 @@ concept usable =
            inactivity_name_::as_timer(static_cast<typename _Session::inactivity_timer_t &>(timed)).setTimeout(qb::duration::zero());
        };
 /// The concept read through a class template: every compiler checks the name's access from here, never from the
-/// `io_handler` a session may befriend -- g++ and clang accepted a private name there, MSVC refused it (the twenty-first
-/// independent review).
+/// `io_handler` a session may befriend -- g++ and clang accepted a private name there, MSVC
+/// refused it.
 template <typename _Session>
 struct usable_t : std::bool_constant<usable<_Session>> {};
 } // namespace inactivity_name_
@@ -318,8 +318,8 @@ public:
                                                              "the session ends (handler_error), registration returns nullptr");
                 // The base's own disconnect(int), by name, as take_transport_() calls its stop(): a session may declare
                 // a `disconnect()` of its own that means something else, or has another signature -- and so its
-                // reason, read on the same base (review 4, d8). A hook that ended it before it threw keeps that end
-                // and its reason (review 3, d7).
+                // reason, read on the same base. A hook that ended it before it threw keeps that end
+                // and its reason.
                 auto &session_io = static_cast<typename _Session::base_io_t &>(registered);
                 if (session_io.disconnection_reason() == 0)
                     session_io.disconnect(static_cast<int>(qb::io::async::event::disconnect_reason::handler_error));
@@ -414,7 +414,7 @@ private:
         if constexpr (requires { static_cast<typename _Session::base_io_t &>(session).stop(); })
             static_cast<typename _Session::base_io_t &>(session).stop();
         // Its inactivity timer too: held past its extraction, its timeout ran and disconnected -- and told the server of
-        // -- a session whose connection goes on under its next owner (Huly QB-1248's twelfth independent review). The
+        // -- a session whose connection goes on under its next owner (Huly QB-1248). The
         // one the session names first (`inactivity_timer_t`: qbm-http's server sessions name their base template's, so
         // that a `use<S>::timeout` a session type keeps of its own is not taken for it -- the fourteenth), then the
         // `use<T>::timeout` base by its type, then the one a base template has, by deduction. Any other `with_timeout`

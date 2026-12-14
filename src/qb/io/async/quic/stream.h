@@ -93,13 +93,13 @@ class session_base : public qb::io::async::buffered_io<Derived> {
     std::size_t               _max_read_buffer_size  = QB_MAX_READ_BUFFER_SIZE;
     std::size_t               _max_write_buffer_size = QB_MAX_WRITE_BUFFER_SIZE;
     bool                      _open                  = false;
-    // What only the registry knows of its stream, written by the facade's io_handler (Huly QB-1283, review 6): a
+    // What only the registry knows of its stream, written by the facade's io_handler (Huly QB-1283): a
     // session the application holds past its registry's entry is told by none of its own handlers.
     bool _stream_gone = false; ///< Its stream closed, or its connection's sessions were cleared: nothing to reset or finish
     bool _fin_sent    = false; ///< Its stream's FIN went out: one FIN, whoever sends it, and nothing written after it
     bool _fin_went    = false; ///< Its FIN's send returned: it left (a refused one did not) -- the stream is finished, never reset
     // While the registry keeps it taken out (`io_handler::_taken_out`): its destruction is counted there, and the
-    // registry settles the stream it leaves after its endpoint's next drain (review 9, m-2 and m-3; review 10).
+    // registry settles the stream it leaves after its endpoint's next drain.
     std::weak_ptr<std::atomic<std::size_t>> _taken_out_notice;
 
     template <typename, typename>
@@ -109,7 +109,7 @@ public:
     using base_io_t = base_t;
 
     /// The io base's `publish(args...)`, refused as `publish(char const *, std::size_t)` refuses: once the session was
-    /// closed, its stream's FIN went out or its stream is gone (Huly QB-1283, reviews 7 and 8) -- nothing of it would
+    /// closed, its stream's FIN went out or its stream is gone (Huly QB-1283) -- nothing of it would
     /// leave (the hand-over drops it), and it is not taken. Returns the output, as the base does.
     template <typename... Args>
     auto &
@@ -247,9 +247,9 @@ public:
 
     char *
     publish(char const *data, std::size_t size) {
-        // Nothing more once the session has ended or been disposed of, as buffered_io::publish() refuses it (review 3,
-        // d6), nor once its stream's FIN went out or its stream is gone: nothing of it leaves after its end (review 6,
-        // d2, d3).
+        // Nothing more once the session has ended or been disposed of, as buffered_io::publish() refuses it,
+        // nor once its stream's FIN went out or its stream is gone: nothing of it leaves after its
+        // end.
         if (!_open || _fin_sent || _stream_gone || !this->is_connected()) [[unlikely]]
             return nullptr;
         const auto max_write = max_write_buffer_size();

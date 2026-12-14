@@ -127,7 +127,7 @@ struct no_negotiation {
  *
  * The connector clears the thread's last error before each `advance()`; a negotiator that answers `fail` because a
  * call of its own failed leaves that call's error there, and the connect is told it; one that refuses by decision (the
- * peer declined) leaves none, and the connect is told ECONNABORTED (since 3.4, review X-SEAMS-L).
+ * peer declined) leaves none, and the connect is told ECONNABORTED (since 3.4).
  */
 template <typename N>
 concept StarttlsNegotiator = requires(N n, qb::io::tcp::socket &s, int revents) {
@@ -162,7 +162,7 @@ concept StarttlsNegotiator = requires(N n, qb::io::tcp::socket &s, int revents) 
  * `co_await`: an optional, empty on a failure, and on a named awaiter `error()` -- the typed callback's code -- and
  * `message()`. The two paragraphs below say what each carries.
  *
- * **What a failed connect tells (3.4, Huly QB-1284, review X-SEAMS-K, m2).** The completion is handed a socket that
+ * **What a failed connect tells (3.4, Huly QB-1284).** The completion is handed a socket that
  * is NEVER open -- the empty one it always was -- and that carries, for a TLS handshake that failed, what the
  * handshake recorded: `tls_failure()` and `tls_failure_message()`. The thread's last error in the callback is the
  * connect's own, kept where the failure is met and set just before the call: the handshake's (the TLS marker,
@@ -172,10 +172,10 @@ concept StarttlsNegotiator = requires(N n, qb::io::tcp::socket &s, int revents) 
  * before any handshake, its record `ssl::error::setup_failed` or OpenSSL's reason; for a STARTTLS negotiation that
  * answered `fail`, its own call's error, else ECONNABORTED; over several addresses, that of the attempt that ended the
  * run -- the last's, when each failed. Never the error of the connector's own teardown, nor one an earlier call of the
- * thread left: it is read only right after a call that documents its error (review X-SEAMS-L, m1), and cleared before
+ * thread left: it is read only right after a call that documents its error, and cleared before
  * each connect step -- a step that sets none, which no call of qb's makes, is told ECONNABORTED. Never 0 (Huly QB-1284).
  *
- * **A completion may take the error, typed (3.4, review X-SEAMS-L, d6).** A `func` invocable with `(Socket_ &&,
+ * **A completion may take the error, typed (3.4).** A `func` invocable with `(Socket_ &&,
  * std::error_code const &)` is called so -- by every callback form, and preferred where a callable accepts both shapes
  * (a generic lambda) --: the code is empty for a connected socket, else EXACTLY what a coroutine awaiter's `error()`
  * answers for the same failure (one function composes both): what TLS recorded, the resolver's answer for a name that
@@ -200,7 +200,7 @@ inline constexpr bool is_a_duration<std::chrono::duration<Rep, Period>> = true;
 
 /**
  * @brief What a callback form of `connect()` / `starttls_connect()` takes as its completion: anything but a duration
- *        (since 3.4, review X-SEAMS-L, d6). A duration is the coroutine form's timeout -- `co_await
+ *        (since 3.4). A duration is the coroutine form's timeout -- `co_await
  *        connect<transport::stcp>(uri, 5s)` -- and must not make the callback form viable; anything else is a
  *        completion, and the connector refuses at compile time, naming the two shapes, one that takes neither
  *        `(Socket &&)` nor `(Socket &&, std::error_code const &)`.
@@ -231,9 +231,9 @@ class connector : public std::enable_shared_from_this<connector<Socket_, Func_, 
     bool                          tcp_up_{false}; ///< the running attempt's TCP connect is up: what fails from here is final
     /// The connect's own error, of the attempt that ended the run: kept where the failure is met -- before the connector's
     /// own teardown, which may leave another (`disconnect()` is a `shutdown()`) -- and set as the thread's last error just
-    /// before a failed completion is called (review X-SEAMS-K, m2).
+    /// before a failed completion is called.
     int             error_{0};
-    std::error_code resolve_error_; ///< the resolver's answer when it gave no address to try (review X-SEAMS-L, d6)
+    std::error_code resolve_error_; ///< the resolver's answer when it gave no address to try
 
     /// A socket the connector can point at one address: `n_connect(endpoint)`. One without it (a custom
     /// socket type) resolves its URI itself and gets the single `n_connect(uri)` attempt it always had.
@@ -269,7 +269,7 @@ class connector : public std::enable_shared_from_this<connector<Socket_, Func_, 
     deliver(Socket_ &&s) {
         auto guard = std::exchange(self_hold_, nullptr);
         // A completion that takes the error is handed it -- preferred where a callable accepts both shapes --: the code
-        // `failure_code()` composes, the awaiters' `error()` the same (review X-SEAMS-L, d6). The one-argument form reads
+        // `failure_code()` composes, the awaiters' `error()` the same. The one-argument form reads
         // the thread's error, set as it always was.
         if constexpr (std::is_invocable_v<Func_ &, Socket_ &&, std::error_code const &>) {
             const std::error_code code = s.is_open() ? std::error_code{} : failure_code(s); // never empty for a failure
@@ -280,7 +280,7 @@ class connector : public std::enable_shared_from_this<connector<Socket_, Func_, 
 
     /// The connect's own error, typed -- the ONE function both a two-argument completion and the awaiters read: what TLS
     /// recorded for a handshake or a setup that failed; else the resolver's answer for no address to try; else the
-    /// system's error of the attempt that ended the run (review X-SEAMS-L, d6), never 0 (`told_error()`).
+    /// system's error of the attempt that ended the run, never 0 (`told_error()`).
     [[nodiscard]] std::error_code
     failure_code(Socket_ const &failed) const noexcept {
         if constexpr (requires {
@@ -348,7 +348,7 @@ class connector : public std::enable_shared_from_this<connector<Socket_, Func_, 
     /**
      * @brief Invokes the user callback with a failed connect: a socket that is NEVER open -- as the empty one it always
      *        was -- and carries what TLS recorded of a handshake that failed (`tls_failure()`, `tls_failure_message()`),
-     *        the connect's own error the thread's last error (review X-SEAMS-K, m2; the pilot's decision 3).
+     *        the connect's own error the thread's last error.
      * @private
      */
     void
@@ -367,8 +367,8 @@ class connector : public std::enable_shared_from_this<connector<Socket_, Func_, 
         return ::qb::io::async::detail::set_killed_error(static_cast<unsigned long long>(socket_.native_handle()));
     }
 
-    /// The connect's own error from the thread's, right after a call that documents its error (every site: review
-    /// X-SEAMS-L, m1) -- the TLS marker, a socket error --, or `fallback` when it left none (a negotiation's refusal).
+    /// The connect's own error from the thread's, right after a call that documents its error (every site)
+    /// -- the TLS marker, a socket error --, or `fallback` when it left none (a negotiation's refusal).
     void
     failed_with_the_last_error(int fallback = ECONNABORTED) noexcept {
         const int error = qb::io::socket::get_last_errno();
@@ -701,7 +701,7 @@ public:
             endpoints_ = qb::io::tcp::resolve_endpoints(remote_.af(), host_, remote_.u_port(), resolve_error_);
         if (by_endpoints && endpoints_.empty()) {
             QB_LOG_DEBUG("No address to connect to for " << host_);
-            // No address to try: the resolver's answer kept, typed (review X-SEAMS-L, d6); the thread's error a system
+            // No address to try: the resolver's answer kept, typed; the thread's error a system
             // value -- an `EAI_*` code cannot travel in errno (on macOS EAI_NONAME is 8, ENOEXEC): EAI_SYSTEM's error, or
             // on Windows the resolver's own, else EADDRNOTAVAIL (3.3.0 told none of its own); a list given empty, EADDRNOTAVAIL.
             error_ = resolve_error_ && resolve_error_.category() == std::system_category() ? resolve_error_.value() : EADDRNOTAVAIL;
@@ -894,7 +894,7 @@ public:
         if (sphase_ == sphase::negotiating) {
             // The negotiator makes its own calls: the thread's error is cleared before each step, so that what a `fail`
             // leaves there is its own failing call's -- never an earlier call's, another connection's, a sleep's
-            // (review X-SEAMS-L, m1; the concept's contract says it).
+            // (the concept's contract says it).
             qb::io::socket::set_last_errno(0);
             switch (neg_.advance(static_cast<qb::io::tcp::socket &>(socket_), event._revents)) {
                 case starttls_action::want_write:
@@ -1123,7 +1123,7 @@ starttls_connect(Socket_ &&existing, uri const &remote, Func_ &&func, qb::durati
 namespace detail {
 
 /**
- * @brief What an awaited connect that failed tells its awaiter (the pilot's decision 3 on review X-SEAMS-K, m2): the
+ * @brief What an awaited connect that failed tells its awaiter: the
  *        connect's failure, not TLS's alone. After a suspension the thread's last error is no one's to rely on -- other
  *        work ran --: the awaiter keeps it.
  */
@@ -1157,7 +1157,7 @@ struct connect_failure {
 };
 
 /**
- * @brief A connect awaiter's result, handed back once (review X-SEAMS-L, d6): the first `await_resume()` takes it and
+ * @brief A connect awaiter's result, handed back once: the first `await_resume()` takes it and
  *        leaves the optional disengaged. Awaited again, the awaiter resumes at once with an EMPTY optional -- a socket is
  *        never handed back that is not connected -- and its `error()` answers the first await's failure if it failed,
  *        else `std::errc::invalid_argument`: a result taken once, as `pthread_join()` on a thread already joined answers.
@@ -1194,7 +1194,7 @@ class connect_awaiter {
         // (no scheduler cached for the resume: Huly QB-1234)
         bool ready{false};
         bool active{true};
-        bool taken{false}; ///< the result was handed back once: awaited again, nothing is (review X-SEAMS-L, d6)
+        bool taken{false}; ///< the result was handed back once: awaited again, nothing is
     };
 
     uri                           _remote;
@@ -1283,7 +1283,7 @@ public:
 
     /**
      * @brief The connect's failure, once the `co_await` resumed with an empty optional -- which it does on every failure,
-     *        as documented: a socket is never handed back that is not connected (the pilot's decision 3).
+     *        as documented: a socket is never handed back that is not connected.
      * @return For a TLS handshake that failed, what the socket recorded (`tls_failure()`); for a name with no address,
      *         the resolver's answer (`qb::io::resolver_category()`, or a system code); else the system's error of the
      *         attempt that ended the run (a refusal, ETIMEDOUT, ECONNRESET). Empty when it connected, or before it was
@@ -1358,7 +1358,7 @@ class connect_with_socket_awaiter {
         // (no scheduler cached for the resume: Huly QB-1234)
         bool ready{false};
         bool active{true};
-        bool taken{false}; ///< the result was handed back once: awaited again, nothing is (review X-SEAMS-L, d6)
+        bool taken{false}; ///< the result was handed back once: awaited again, nothing is
     };
 
     Socket_                  _socket;
@@ -1431,7 +1431,7 @@ public:
 
     /**
      * @brief The connect's failure, once the `co_await` resumed with an empty optional -- which it does on every failure,
-     *        as documented: a socket is never handed back that is not connected (the pilot's decision 3).
+     *        as documented: a socket is never handed back that is not connected.
      * @return For a TLS handshake that failed, what the socket recorded (`tls_failure()`); for a name with no address,
      *         the resolver's answer (`qb::io::resolver_category()`, or a system code); else the system's error of the
      *         attempt that ended the run (a refusal, ETIMEDOUT, ECONNRESET). Empty when it connected, or before it was
@@ -1486,7 +1486,7 @@ class starttls_connect_awaiter {
         // (no scheduler cached for the resume: Huly QB-1234)
         bool ready{false};
         bool active{true};
-        bool taken{false}; ///< the result was handed back once: awaited again, nothing is (review X-SEAMS-L, d6)
+        bool taken{false}; ///< the result was handed back once: awaited again, nothing is
     };
 
     uri                      _remote;
@@ -1558,7 +1558,7 @@ public:
 
     /**
      * @brief The connect's failure, once the `co_await` resumed with an empty optional -- which it does on every failure,
-     *        as documented: a socket is never handed back that is not connected (the pilot's decision 3).
+     *        as documented: a socket is never handed back that is not connected.
      * @return For a TLS handshake that failed, what the socket recorded (`tls_failure()`); for a name with no address,
      *         the resolver's answer (`qb::io::resolver_category()`, or a system code); else the system's error of the
      *         attempt that ended the run (a refusal, ETIMEDOUT, ECONNRESET). Empty when it connected, or before it was

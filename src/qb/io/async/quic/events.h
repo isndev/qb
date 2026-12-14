@@ -87,7 +87,7 @@ struct stream_closed {
     qb::io::quic::stream_close_reason reason        = qb::io::quic::stream_close_reason::none;
     std::uint64_t                     error_code    = 0;
     /// One half only closed -- the peer's reset of its sending half, a stop of our reading --: our sending half goes
-    /// on. False for a close of the whole stream, whatever its reason (Huly QB-1283, review 8).
+    /// on. False for a close of the whole stream, whatever its reason (Huly QB-1283).
     bool one_half = false;
 };
 

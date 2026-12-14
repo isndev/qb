@@ -381,7 +381,7 @@ public:
         if constexpr (requires { _Derived::has_server; }) {
             if constexpr (_Derived::has_server) {
                 // The server forgets this object -- not whatever it holds under its ids by then: a reconnected QUIC
-                // connector's stream ids start again (Huly QB-1283, review 7, m4).
+                // connector's stream ids start again (Huly QB-1283).
                 [[maybe_unused]] const auto frame = frame_of_its_server(); // its server told, alone (Huly QB-1284)
                 if constexpr (requires { derived().server().disconnected(derived()); })
                     derived().server().disconnected(derived());

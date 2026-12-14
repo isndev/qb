@@ -64,7 +64,7 @@ public:
      * distinguishes a real user override from the one merely inherited from
      * this acceptor through CRTP — the naive `qb::has_on` would always be
      * `true` and cause infinite recursion). Otherwise the event is logged at
-     * `QB_LOG_CRIT` severity, with its error when one is set (review X-SEAMS-I, d6), as `tcp::server` does. It used to throw
+     * `QB_LOG_CRIT` severity, with its error when one is set, as `tcp::server` does. It used to throw
      * `std::runtime_error` "so the listener can propagate the fatal condition
      * upward", but the listener contains what a handler throws: nothing went
      * upward, and the throw left `dispose()` before it stopped the listening
