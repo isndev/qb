@@ -8,11 +8,11 @@
  */
 
 /**
- * @file shared/registered_event_access.h
+ * @file shared/qb_test_registered_event_access.h
  * @brief A test's door to the watcher behind a registered event's interface (Huly QB-1284).
  *
  * An object of qb-io keeps, for a watcher the loop owns, only its interface: `IRegisteredKernelEvent *` (the TCP
- * connector's `io_iface_`, which the test reads through private_member.h). The watcher itself is
+ * connector's `io_iface_`, which the test reads through qb_test_private_member.h). The watcher itself is
  * the private member `_event` of `listener::RegisteredKernelEvent<Event, Owner>`, which befriends the listener alone:
  * a connector carries no member a test alone would read. A test reaches `_event` by the one rule C++ gives for it --
  * the usual access checking does not apply to the names used to specify an explicit instantiation
@@ -25,8 +25,8 @@
  * been written for that owner; otherwise the case fails loudly and nothing is read.
  */
 
-#ifndef QB_IO_TEST_REGISTERED_EVENT_ACCESS_H
-#define QB_IO_TEST_REGISTERED_EVENT_ACCESS_H
+#ifndef QB_TEST_REGISTERED_EVENT_ACCESS_H
+#define QB_TEST_REGISTERED_EVENT_ACCESS_H
 
 #include <gtest/gtest.h>
 #include <qb/io/async.h>
@@ -75,4 +75,4 @@ registered_watcher(qb::io::async::IRegisteredKernelEvent *iface) {
     template struct qb::io::test::registered_event_door<Event, __VA_ARGS__, \
                                                         &qb::io::async::listener::RegisteredKernelEvent<Event, __VA_ARGS__>::_event>
 
-#endif // QB_IO_TEST_REGISTERED_EVENT_ACCESS_H
+#endif // QB_TEST_REGISTERED_EVENT_ACCESS_H

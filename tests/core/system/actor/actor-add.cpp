@@ -49,10 +49,10 @@
 #include <qb/core/detail/actor_id_pool.h>
 #include <qb/main.h>
 
-#include "../../../io/shared/private_member.h"
+#include "qb_test_private_member.h"
 #include "../../../io/shared/quiet_log.h"
 
-// The tests' door to a core's id pool: CoreInitializer's private members read through private_member.h's doors, opened
+// The tests' door to a core's id pool: CoreInitializer's private members read through qb_test_private_member.h's doors, opened
 // below; nothing in a shipped header names it (Huly QB-1284).
 namespace actor_add_door {
 struct core_factories {

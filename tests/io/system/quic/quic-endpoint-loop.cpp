@@ -67,7 +67,7 @@
 #include <qb/io/async.h>
 #include <qb/io/async/quic.h>
 
-#include "../../shared/private_member.h"
+#include "qb_test_private_member.h"
 #include "../../shared/coroutine_test_support.h"
 #include "../../shared/loop_kill.h"
 #include "../../shared/quic_test_doubles.h"
@@ -1481,7 +1481,7 @@ TEST(QuicEndpointGeneration, ABackendReplacedOnALiveServerTellsNoCloseItsHookIsT
 
 namespace quic_endpoint_loop_kill_test {
 /// The tests' door to an endpoint's watcher, while one is registered: its private member read through
-/// private_member.h's door, opened below; nothing in a shipped header names it (Huly QB-1284).
+/// qb_test_private_member.h's door, opened below; nothing in a shipped header names it (Huly QB-1284).
 struct endpoint_io_event {
     using type = qb::io::async::event::io *qb::io::async::quic::endpoint::*;
 };

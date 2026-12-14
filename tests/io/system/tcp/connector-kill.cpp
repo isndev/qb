@@ -7,7 +7,7 @@
  * stopped (`fd_kill()`). 3.3.0's connector tested a kill as "EV_ERROR alone", never true: a kill was read as readiness,
  * SO_ERROR of a connect still under way read 0, and the connect was delivered connected; past the TCP connect, the
  * handshake waited on a watcher nobody would start again -- with no deadline, for ever. The kill is planted on the
- * connector's own watcher through the test's door to its private members (private_member.h), both steps
+ * connector's own watcher through the test's door to its private members (qb_test_private_member.h), both steps
  * of the loop's act (`qb::io::test::plant_the_loops_kill()`); a build without the loop's assertions also kills a
  * descriptor closed behind the loop for real, the loop's own `fd_kill()`.
  *
@@ -61,8 +61,8 @@
 
 #include "../../shared/coroutine_test_support.h"
 #include "../../shared/loop_kill.h"
-#include "../../shared/private_member.h"
-#include "../../shared/registered_event_access.h"
+#include "qb_test_private_member.h"
+#include "qb_test_registered_event_access.h"
 
 using namespace std::chrono_literals;
 
@@ -127,7 +127,7 @@ template <typename Socket, typename Negotiator = qb::io::async::tcp::no_negotiat
 using connector_of = qb::io::async::tcp::connector<Socket, decltype(completion<Socket>(nullptr)), Negotiator>;
 
 /// The tests' door to a connector's state -- its watcher while one is registered (through the registered event's door,
-/// registered_event_access.h), its descriptor, its phase --: private members read through private_member.h's doors,
+/// qb_test_registered_event_access.h), its descriptor, its phase --: private members read through qb_test_private_member.h's doors,
 /// opened below for each connector type the cases use; nothing in a shipped header names it (Huly QB-1284).
 template <typename C>
 struct connector_io_iface {
@@ -229,7 +229,7 @@ expect_one_failure(std::shared_ptr<Outcome> const &o, std::size_t registered_bef
 
 } // namespace connector_kill_test
 
-// The registered event's door, once per connector type the cases plant the kill on (registered_event_access.h).
+// The registered event's door, once per connector type the cases plant the kill on (qb_test_registered_event_access.h).
 QB_TEST_REGISTERED_EVENT_DOOR(qb::io::async::event::io, connector_kill_test::connector_of<qb::io::tcp::socket>);
 QB_TEST_REGISTERED_EVENT_DOOR(qb::io::async::event::io, connector_kill_test::connector_of<qb::io::tcp::ssl::socket>);
 QB_TEST_REGISTERED_EVENT_DOOR(qb::io::async::event::io,
@@ -237,7 +237,7 @@ QB_TEST_REGISTERED_EVENT_DOOR(qb::io::async::event::io,
 QB_TEST_REGISTERED_EVENT_DOOR(qb::io::async::event::io,
                               connector_kill_test::connector_of<qb::io::tcp::ssl::socket, connector_kill_test::upgrading_at_once>);
 
-// The connector's own doors, once per connector type (private_member.h).
+// The connector's own doors, once per connector type (qb_test_private_member.h).
 namespace connector_kill_test {
 using tcp_connector       = connector_of<qb::io::tcp::socket>;
 using tls_connector       = connector_of<qb::io::tcp::ssl::socket>;

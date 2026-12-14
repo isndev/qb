@@ -95,7 +95,7 @@
 #include <qb/io/async.h>
 #include <qb/io/async/quic.h>
 
-#include "../../shared/private_member.h"
+#include "qb_test_private_member.h"
 #include "../../shared/coroutine_test_support.h"
 #include "../../shared/loop_kill.h"
 
@@ -9071,7 +9071,7 @@ namespace quic_adapter_timer_test {
 
 // The endpoint's failing-timer streak and its timer, read from the test's side: the streak's count (`_timer_failures`),
 // the instant its backoff set (`_timer_retry_at`) and the timer's watcher (`_timer_event`) are private members, reached
-// through private_member.h's doors. No shipped file names this.
+// through qb_test_private_member.h's doors. No shipped file names this.
 using qb::io::test::private_member;
 struct timer_failures {
     using type = std::uint32_t qb::io::async::quic::endpoint::*;
@@ -10569,7 +10569,7 @@ TEST(QuicAdapterLifetime, TheHeadersIdiomsDestroyTheEndpointAfterItsFrames) {
 
 namespace quic_adapter_kill_test {
 /// The tests' door to an endpoint's watcher, while one is registered: its private member read through
-/// private_member.h's door, opened below; nothing in a shipped header names it (Huly QB-1284).
+/// qb_test_private_member.h's door, opened below; nothing in a shipped header names it (Huly QB-1284).
 struct endpoint_io_event {
     using type = qb::io::async::event::io *qb::io::async::quic::endpoint::*;
 };

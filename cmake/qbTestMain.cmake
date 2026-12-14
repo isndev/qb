@@ -15,7 +15,9 @@
 # sanitizer that reports at exit and sets its own code, a crash -- does not exit with that code and stays Failed.
 #
 # An archive, as gtest_main is: a test whose own unit defines main() keeps it -- the archive's member is never pulled
-# -- and may return qb::test::no_case_ran_or() itself (the header is on its include path through qb-test-main).
+# -- and may return qb::test::no_case_ran_or() itself (the header is on its include path through qb-test-main). The same
+# directory holds the tests' doors to a private member of qb (qb_test_private_member.h, qb_test_registered_event_access.h):
+# a module's test reaches one as qb's own tests do, with nothing in a shipped header.
 #
 # The code is written here, ONCE: QB_TEST_NO_CASE_RAN_EXIT_CODE, a cache variable a module reads as well, given to the
 # entries' property and, as a compile definition the header requires (no default), to qb-test-main and to whatever
