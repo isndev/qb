@@ -194,7 +194,7 @@ public:
             _event.stop();
         }
 
-        // ---- Thread-local freelist (QB_IO_PLAN 2.13) -----------------------
+        // ---- Thread-local freelist -----------------------------------------
         // Each RegisteredKernelEvent<E, A> instantiation gets its own
         // thread-local LIFO pool. Because the listener itself is thread-local
         // and every registration is routed through it, allocator contention
@@ -487,7 +487,7 @@ private:
         return pending != 0;
     }
 
-    // ---- Registered events (QB_IO_PLAN 2.20) --------------------------------
+    // ---- Registered events --------------------------------------------------
     // Intrusive doubly-linked list of every `IRegisteredKernelEvent *` this
     // listener currently owns. Was a `qb::unordered_set<void *>` previously,
     // which cost one extra heap allocation + one hash computation per
