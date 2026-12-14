@@ -21,6 +21,7 @@
 #include <qb/io/tcp/ssl/context.h>
 #include <qb/io/tcp/ssl/socket.h> // qb::io::ssl::Certificate (for VerifyContext::current_certificate)
 #include <qb/io/system/file.h>    // qb::io::sys::resolve_resource
+#include <qb/io/crypto.h>         // qb::detail::openssl_error_scope
 #include <openssl/err.h>
 #include <openssl/x509v3.h>
 #include <cstring>
@@ -31,16 +32,15 @@ namespace qb::io::ssl {
 
 namespace {
 
-// The reason OpenSSL queued for the call that just failed, appended to `what` -- "SSL_CTX_use_PrivateKey_file
-// failed for key.pem: key values mismatch" says what a renewal got wrong, where "failed for key.pem" alone sends
-// the reader to check a file that is there -- and the thread's error queue emptied, so the entries of a refused
-// configuration are not left behind on the thread that goes on serving.
+// The reason OpenSSL queued for the call that just failed -- the newest entry since `errors` began, the call's own --,
+// appended to `what` ("SSL_CTX_use_PrivateKey_file failed for key.pem: key values mismatch"). The scope's end removes
+// what the call queued and keeps what it found (crypto.h) -- but OpenSSL empties the queue whole in identity()'s chain
+// loader before it reads, and in trust_system()'s store loader once it loaded: so in Context::server() and client().
 std::string
-ctx_with_reason(std::string what) {
-    const unsigned long code = ERR_peek_last_error();
+ctx_with_reason(qb::detail::openssl_error_scope const &errors, std::string what) {
+    const unsigned long code = errors.code();
     if (const char *reason = code != 0 ? ERR_reason_error_string(code) : nullptr)
         what.append(": ").append(reason);
-    ERR_clear_error();
     return what;
 }
 
@@ -405,15 +405,17 @@ Context::share(SSL_CTX *raw) noexcept {
 
 Context &
 Context::min_version(TlsVersion v) {
+    const qb::detail::openssl_error_scope errors;
     if (usable() && SSL_CTX_set_min_proto_version(_ctx.get(), ctx_ossl_version(v)) != 1)
-        fail(ctx_with_reason("SSL_CTX_set_min_proto_version failed"));
+        fail(ctx_with_reason(errors, "SSL_CTX_set_min_proto_version failed"));
     return *this;
 }
 
 Context &
 Context::max_version(TlsVersion v) {
+    const qb::detail::openssl_error_scope errors;
     if (usable() && SSL_CTX_set_max_proto_version(_ctx.get(), ctx_ossl_version(v)) != 1)
-        fail(ctx_with_reason("SSL_CTX_set_max_proto_version failed"));
+        fail(ctx_with_reason(errors, "SSL_CTX_set_max_proto_version failed"));
     return *this;
 }
 
@@ -430,6 +432,7 @@ Context::verify(VerifyMode mode) {
 
 Context &
 Context::trust(std::filesystem::path ca_file_or_dir) {
+    const qb::detail::openssl_error_scope errors;
     if (!usable())
         return *this;
     if (ca_file_or_dir.empty()) {
@@ -441,19 +444,21 @@ Context::trust(std::filesystem::path ca_file_or_dir) {
     const bool      is_dir = std::filesystem::is_directory(resolved, ec);
     const auto      s      = resolved.string();
     if (SSL_CTX_load_verify_locations(_ctx.get(), is_dir ? nullptr : s.c_str(), is_dir ? s.c_str() : nullptr) != 1)
-        fail(ctx_with_reason("SSL_CTX_load_verify_locations failed for " + s));
+        fail(ctx_with_reason(errors, "SSL_CTX_load_verify_locations failed for " + s));
     return *this;
 }
 
 Context &
 Context::trust_system() {
+    const qb::detail::openssl_error_scope errors;
     if (usable() && SSL_CTX_set_default_verify_paths(_ctx.get()) != 1)
-        fail(ctx_with_reason("SSL_CTX_set_default_verify_paths failed"));
+        fail(ctx_with_reason(errors, "SSL_CTX_set_default_verify_paths failed"));
     return *this;
 }
 
 Context &
 Context::identity(std::filesystem::path cert, std::filesystem::path key) {
+    const qb::detail::openssl_error_scope errors;
     if (!usable())
         return *this;
     const auto cert_s = qb::io::sys::resolve_resource(cert).string();
@@ -461,16 +466,17 @@ Context::identity(std::filesystem::path cert, std::filesystem::path key) {
     // The whole PEM chain -- the leaf, then the intermediates the peer needs to reach its trust anchor
     // (Huly QB-611): a leaf-only load presents a chain no client can verify.
     if (SSL_CTX_use_certificate_chain_file(_ctx.get(), cert_s.c_str()) != 1)
-        fail(ctx_with_reason("SSL_CTX_use_certificate_chain_file failed for " + cert_s));
+        fail(ctx_with_reason(errors, "SSL_CTX_use_certificate_chain_file failed for " + cert_s));
     else if (SSL_CTX_use_PrivateKey_file(_ctx.get(), key_s.c_str(), SSL_FILETYPE_PEM) <= 0)
-        fail(ctx_with_reason("SSL_CTX_use_PrivateKey_file failed for " + key_s));
+        fail(ctx_with_reason(errors, "SSL_CTX_use_PrivateKey_file failed for " + key_s));
     else if (SSL_CTX_check_private_key(_ctx.get()) <= 0)
-        fail(ctx_with_reason("SSL_CTX_check_private_key failed (cert/key mismatch)"));
+        fail(ctx_with_reason(errors, "SSL_CTX_check_private_key failed (cert/key mismatch)"));
     return *this;
 }
 
 Context &
 Context::alpn(std::vector<std::string> protocols) {
+    const qb::detail::openssl_error_scope errors;
     if (!usable())
         return *this;
     auto wire = ctx_serialize_alpn(protocols);
@@ -488,62 +494,66 @@ Context::alpn(std::vector<std::string> protocols) {
     } else {
         // Client: offer the protocol list (SSL_CTX_set_alpn_protos returns 0 on success).
         if (SSL_CTX_set_alpn_protos(_ctx.get(), wire.data(), static_cast<unsigned int>(wire.size())) != 0)
-            fail(ctx_with_reason("SSL_CTX_set_alpn_protos failed"));
+            fail(ctx_with_reason(errors, "SSL_CTX_set_alpn_protos failed"));
     }
     return *this;
 }
 
 Context &
 Context::ciphers(std::string tls12_list) {
+    const qb::detail::openssl_error_scope errors;
     if (usable() && SSL_CTX_set_cipher_list(_ctx.get(), tls12_list.c_str()) != 1)
-        fail(ctx_with_reason("SSL_CTX_set_cipher_list failed"));
+        fail(ctx_with_reason(errors, "SSL_CTX_set_cipher_list failed"));
     return *this;
 }
 
 Context &
 Context::ciphersuites(std::string tls13_list) {
+    const qb::detail::openssl_error_scope errors;
     if (usable() && SSL_CTX_set_ciphersuites(_ctx.get(), tls13_list.c_str()) != 1)
-        fail(ctx_with_reason("SSL_CTX_set_ciphersuites failed"));
+        fail(ctx_with_reason(errors, "SSL_CTX_set_ciphersuites failed"));
     return *this;
 }
 
 Context &
 Context::curves(std::string groups) {
+    const qb::detail::openssl_error_scope errors;
     if (usable() && SSL_CTX_set1_curves_list(_ctx.get(), groups.c_str()) != 1)
-        fail(ctx_with_reason("SSL_CTX_set1_curves_list failed"));
+        fail(ctx_with_reason(errors, "SSL_CTX_set1_curves_list failed"));
     return *this;
 }
 
 Context &
 Context::dh_params(std::filesystem::path pem) {
+    const qb::detail::openssl_error_scope errors;
     if (!usable())
         return *this;
     const auto native = qb::io::sys::resolve_resource(pem).string();
     BIO       *bio    = BIO_new_file(native.c_str(), "r");
     if (!bio) {
-        fail(ctx_with_reason("dh_params: cannot open " + native));
+        fail(ctx_with_reason(errors, "dh_params: cannot open " + native));
         return *this;
     }
 #if OPENSSL_VERSION_NUMBER >= 0x30000000L
     EVP_PKEY *pkey = PEM_read_bio_Parameters(bio, nullptr);
     BIO_free(bio);
     if (!pkey) {
-        fail(ctx_with_reason("dh_params: PEM_read_bio_Parameters failed for " + native));
+        fail(ctx_with_reason(errors, "dh_params: PEM_read_bio_Parameters failed for " + native));
         return *this;
     }
     if (SSL_CTX_set0_tmp_dh_pkey(_ctx.get(), pkey) != 1) {
         EVP_PKEY_free(pkey);
-        fail(ctx_with_reason("dh_params: SSL_CTX_set0_tmp_dh_pkey failed")); // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+        fail(ctx_with_reason(errors, "dh_params: SSL_CTX_set0_tmp_dh_pkey failed")); // LCOV_EXCL_LINE GCOVR_EXCL_LINE
     }
 #else
     DH *dh = PEM_read_bio_DHparams(bio, nullptr, nullptr, nullptr);
     BIO_free(bio);
     if (!dh) {
-        fail(ctx_with_reason("dh_params: PEM_read_bio_DHparams failed for " + native));
+        fail(ctx_with_reason(errors, "dh_params: PEM_read_bio_DHparams failed for " + native));
         return *this;
     }
     if (SSL_CTX_set_tmp_dh(_ctx.get(), dh) != 1)
-        fail(ctx_with_reason("dh_params: SSL_CTX_set_tmp_dh failed"));
+        fail(ctx_with_reason(errors, "dh_params: SSL_CTX_set_tmp_dh failed"));
     DH_free(dh);
 #endif
     return *this;

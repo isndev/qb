@@ -142,7 +142,7 @@ three read the leaf only, so a certificate an intermediate issued failed every v
 not already hold that intermediate (Huly QB-611); a file that holds only the leaf is served as before,
 and the verification itself is unchanged.
 
-<!-- src: qb/src/qb/io/tcp/ssl/context.cpp:463-464 (identity loads the chain), qb/src/qb/io/tcp/ssl/socket.cpp:204 (create_server_context), :305 (configure_client_certificate) -->
+<!-- src: qb/src/qb/io/tcp/ssl/context.cpp:468-469 (identity loads the chain), qb/src/qb/io/tcp/ssl/socket.cpp:204 (create_server_context), :305 (configure_client_certificate) -->
 
 Configuration is a fluent chain (`min_version`/`max_version`, `verify`, `trust`/`trust_system`,
 `identity`, `alpn`, `ciphers`/`ciphersuites`/`curves`, `dh_params`, `session_cache`/
@@ -197,7 +197,7 @@ auto client_ctx = qb::io::ssl::Context::client().on_ocsp_response([](qb::io::ssl
 - **A callback that throws fails closed.** It is caught where OpenSSL calls it: a verify or an OCSP
   check rejects the handshake, an SNI router aborts it, a stapler staples nothing, a keylog line is
   lost. Before 3.3 the exception crossed OpenSSL's C frames and the process terminated.
-<!-- src: qb/src/qb/io/tcp/ssl/context.cpp:184-217 (one status trampoline, by role; the staple handed to OpenSSL; the check's verdict), :633-648 (on_ocsp_response asks for the staple); qb/src/qb/io/tcp/ssl/context.h:220-228 (the shared slots, failing closed) -->
+<!-- src: qb/src/qb/io/tcp/ssl/context.cpp:184-217 (one status trampoline, by role; the staple handed to OpenSSL; the check's verdict), :643-658 (on_ocsp_response asks for the staple); qb/src/qb/io/tcp/ssl/context.h:220-228 (the shared slots, failing closed) -->
 
 ### `qb::io::tcp::ssl::socket`
 
@@ -619,7 +619,7 @@ public:
   that outlived the listener selected from freed memory, and the context a reload left
   negotiated the list set on the next one (Huly QB-308). A context has one selection slot:
   this list, `Context::alpn()`'s and `set_alpn_selection_callback()` replace one another.
-  <!-- src: qb/src/qb/io/tcp/ssl/listener.cpp:246-253 (the setter delegates); qb/src/qb/io/tcp/ssl/context.cpp:241-244 (one installer), :656-670 (set_alpn_protos_server) -->
+  <!-- src: qb/src/qb/io/tcp/ssl/listener.cpp:246-253 (the setter delegates); qb/src/qb/io/tcp/ssl/context.cpp:241-244 (one installer), :666-680 (set_alpn_protos_server) -->
 
 ### The stcp transport
 

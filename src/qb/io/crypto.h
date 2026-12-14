@@ -1168,6 +1168,11 @@ namespace detail {
  * `decrypt()`); ECIES, both (its key agreement a key operation, its cipher a hot primitive); `qb::jwt`'s signatures
  * and checks (`hmac()`, or a key operation). The PBKDF2 helpers and `hmac_sha256()` name no reason of OpenSSL's.
  * Defined at the end of crypto_asymmetric.cpp.
+ *
+ * `qb::io::ssl::Context`'s configuration calls open one too (context.cpp): a refused call names the newest entry it
+ * queued, and every call removes what it queued and keeps what it found -- but OpenSSL empties the queue whole in the
+ * chain loader `Context::identity()` calls, before it reads (and so in `Context::server()`), and in the store loader
+ * `Context::trust_system()` calls, once it loaded (and so in `Context::client()`).
  */
 class openssl_error_scope {
 public:

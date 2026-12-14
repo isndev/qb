@@ -386,7 +386,7 @@ llm/qb.llm.md	src/qb/io/quic.cpp:918-938	b578f4722994	std::optional<qb::duration
 llm/qb.llm.md	src/qb/io/quic/backend.h:91-95	19f80fbc9984	/// The named connection's smoothed RTT estimate, or no value when un...
 llm/qb.llm.md	src/qb/io/stream.h:160-165	4d5ad66b89d0	if (_in_buffer.size() >= _max_read_buffer_size) {
 llm/qb.llm.md	src/qb/io/system/sys__socket.h:1220-1231	d3c84ce551f8	/**
-llm/qb.llm.md	ssl/context.cpp:463-463	6a5ed66e2196	if (SSL_CTX_use_certificate_chain_file(_ctx.get(), cert_s.c_str()) != 1)
+llm/qb.llm.md	ssl/context.cpp:468-468	6a5ed66e2196	if (SSL_CTX_use_certificate_chain_file(_ctx.get(), cert_s.c_str()) != 1)
 llm/qb.llm.md	ssl/context.h:157-157	3b96c5ab4fe6	class QB_API Context {
 llm/qb.llm.md	ssl/context.h:220-228	77b1eca342a4	// --- typed callbacks (no raw C function pointer, no void* arg) ---
 llm/qb.llm.md	ssl/context.h:237-248	8f8ec340851e	/**
