@@ -274,7 +274,7 @@ linuxaio_fd_rearm(EV_P_ int fd) {
     fd_change(EV_A_ fd, EV_ANFD_REIFY);
 }
 
-/* qev (qb Huly QB-1283, review 53 d4): the descriptors io_submit refuses -- a terminal polled for input -- are watched
+/* qev (qb Huly QB-1283): the descriptors io_submit refuses -- a terminal polled for input -- are watched
  * in the embedded epoll set, and the set through its own descriptor's poll here. A watcher stopped on one of them has
  * it taken out of the set by its reify (linuxaio_modify()), but a completion of the set's poll posted before -- the
  * descriptor became ready while its watcher was active -- was found by the next blocking pass, which it ended at once
@@ -389,8 +389,8 @@ linuxaio_ringbuf_valid(EV_P) {
  * ring as the pass begins, or ending its sleep, as the scheduler has it) tell nothing: the pass goes on to its sleep,
  * or sleeps again for the time it has left. The blocking pass after every stopped or changed watcher ended at once,
  * its timer unfired, where epoll, poll and select wait. An interrupted wait ends the wait, as before. And on a blocking
- * pass the embedded epoll set's poll, the one completion that told, tells as the set's drain says (review 53 d4:
- * linuxaio_epoll_tells()). */
+ * pass the embedded epoll set's poll, the one completion that told, tells as the set's drain says
+ * (linuxaio_epoll_tells()). */
 inline_size void
 linuxaio_get_events(EV_P_ ev_tstamp timeout) {
     struct timespec ts;
@@ -401,7 +401,7 @@ linuxaio_get_events(EV_P_ ev_tstamp timeout) {
     int             interrupted   = 0;
     ev_tstamp const whole         = timeout;
     /* whether this wait has a deadline -- a flag, never the deadline's own value: a wall clock at or before the epoch
-       gives one of 0 or less (review 50 d10) */
+       gives one of 0 or less */
     int const       timed         = timeout > 0.;
     ev_tstamp       deadline      = 0.;
     /* a blocking pass, the embedded epoll set's watcher not pending as it begins: a parse that told one completion and
@@ -423,7 +423,7 @@ linuxaio_get_events(EV_P_ ev_tstamp timeout) {
         /* no ringbuffer, request slightly larger batch */
         want = sizeof(ioev) / sizeof(ioev[0]);
 
-    /* the wait is made from here, and its deadline taken here: a pass the ring answered read no clock (review 50 d1).
+    /* the wait is made from here, and its deadline taken here: a pass the ring answered read no clock.
        The loop's own time -- no clock read more, but whenever an io collect interval is set, its sleep taken or not
        (wait_deadline()) --, moved by wait_left() alone, when a wall clock stepped back */
     if (timed)
