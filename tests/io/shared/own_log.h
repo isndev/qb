@@ -8,7 +8,7 @@
 
 /**
  * @file shared/own_log.h
- * @brief A log file of a case's own, to read what qb logged (Huly QB-1283, review 28, m4). In tests/io/shared because
+ * @brief A log file of a case's own, to read what qb logged (Huly QB-1283). In tests/io/shared because
  *        the logger is qb-io's; qb-core's tests include it from here.
  */
 
@@ -35,7 +35,7 @@ namespace qb::io::test {
 /// engine-io-smoke reads its own) -- and returns everything logged since the case began, so a second call reads the
 /// lines the first one did and those logged since. The destructor points the logger at a sink OUTSIDE the directory
 /// before it removes the directory (on Windows a file the logger holds open cannot be deleted, nor its directory), and
-/// puts the level back (review 29, d2).
+/// puts the level back.
 class own_log {
 public:
     own_log() {
