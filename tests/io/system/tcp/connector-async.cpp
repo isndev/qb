@@ -426,7 +426,7 @@ TEST_F(ConnectorAsyncTest, AcceptTransportAcceptsClientAndClosesListener) {
     EXPECT_FALSE(server.transport().is_open()) << "accept transport close() must shut the listening socket";
 }
 
-// ─────────── a connect that fails tells its own error (review X-SEAMS-K, m2; the pilot's decision 3) ───────────
+// ─────────── a connect that fails tells its own error ──────────────────────────────────────────────────────────
 
 namespace {
 
@@ -458,7 +458,7 @@ static_assert(!std::is_copy_constructible_v<qb::io::async::tcp::connect_awaiter<
 } // namespace
 
 // A connect that is refused hands its callback the refusal as the thread's error -- the connect's own, never what the
-// connector's teardown or a deferred delivery left (the pilot's decision 3). No deadline: on Windows a refusal can take
+// connector's teardown or a deferred delivery left. No deadline: on Windows a refusal can take
 // two seconds to come, and a deadline would answer first.
 TEST_F(ConnectorAsyncTest, ARefusedConnectTellsItsCallbackTheRefusal) {
     const auto port = reserve_free_tcp_port();

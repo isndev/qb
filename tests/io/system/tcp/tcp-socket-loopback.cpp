@@ -537,7 +537,7 @@ TEST(TCPSocket, ReadReportsPeerCloseWithoutStaleErrno) {
 // and refused SHUT_RDWR with ENOTCONN, shutting nothing, once the peer's FIN had arrived -- read or not: the peer then
 // waited for a FIN until the descriptor was closed (measured on macOS 26, Huly QB-1270). disconnect() is that shutdown.
 // The call it then makes for the sending side succeeds, and leaves the thread's error as it found it: XNU's refusal
-// stayed there, the error a TLS handshake that failed was told for its own (review X-SEAMS-K, m3). POSIX: a Winsock
+// stayed there, the error a TLS handshake that failed was told for its own. POSIX: a Winsock
 // call that succeeds may clear the last error.
 TEST(TCPSocket, AShutdownOfBothDirectionsAfterThePeersFinSendsOurs) {
     for (const bool read_the_fin : {true, false}) {
