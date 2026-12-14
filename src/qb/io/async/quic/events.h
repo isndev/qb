@@ -31,14 +31,19 @@ struct connected {
 /// - two the endpoint does NOT tell: a backend replaced on a live endpoint (`set_backend()`), and `close()` on a
 ///   backend handed over STARTED, the caller's to close: `backend_replaced()` at the next start is their end, where a
 ///   facade clears what it keeps per connection id -- the next generation's ids start again at 1.
-/// In the first three, whatever a facade keeps per connection ends at connection 0's close at the latest. Every close is
-/// told under a drain, its hooks after it, and nothing of a connection is told after its close (Huly QB-1284).
+/// In the first three, whatever a facade keeps per connection ends at connection 0's close at the latest -- but for a
+/// start made from the handler of one of a failed transport's peer closes: connection 0's close is then superseded by
+/// that start, never told, `backend_replaced()` is the generation's end, and the peers' closes not yet told are told
+/// after it, before the next generation's first `connected`. Every close is told under a drain, its hooks after it, and
+/// nothing of a connection is told after its close (Huly QB-1284).
 ///
 /// `error_code` is read with `code_space` (Huly QB-1284): `peer_transport`, the peer's transport CONNECTION_CLOSE -- a QUIC
 /// transport error code (`reason` `transport_error`, or `handshake_failed` for CRYPTO_ERROR + an alert); `peer_application`,
 /// the peer's application close (`application_close`); `local_transport`, this side's transport CONNECTION_CLOSE -- the code
 /// it wrote (`transport_error`, `handshake_failed` for its alert, `buffer_overflow` / `protocol_error` for a local limit);
-/// `local_application`, this side's `close_connection()` / `close()` (`application_close`, the code it wrote; on a
+/// `local_application`, this side's `close_connection()` / `close()` (`application_close`, the code it gave, told when
+/// its CONNECTION_CLOSE was written -- its peer reads that number once the handshake is confirmed, and before that the
+/// transport's APPLICATION_ERROR, 0x0c, in its transport space (RFC 9000 section 10.2.3); on a
 /// server's connection 0 -- its listener, which writes no frame of its own -- the code `close()` gave, whether or not a
 /// peer was there to be sent it, each peer's close telling what its own frame carried); `system`, this
 /// side's socket failed -- errno, Winsock's on Windows (`transport_error`: a failed read or write, the loop's kill); `none`,

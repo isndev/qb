@@ -868,7 +868,8 @@ TEST(QuicHandshakeNativeBackend, AReceivedCloseIsToldWithTheSpaceOfItsCode) {
     };
     {
         // Inside the handshake: the client's application close is sent as a transport close, APPLICATION_ERROR (RFC 9000
-        // 10.2.3) -- the server reads a QUIC transport code, 12.
+        // 10.2.3) -- the server reads a QUIC transport code, 12, while the client tells the code it gave: two numbers,
+        // pinned both, because that is where the application's code survives and the peer's reading differs.
         auto server = qb::io::quic::make_native_backend();
         auto client = qb::io::quic::make_native_backend();
         server->configure(settings);

@@ -859,8 +859,8 @@ public:
         // connection open).
         std::exception_ptr failed;
         const bool         own  = !_lost_close.pending; // the event prepared is this close's, not a kept one's
-        auto               told = try_prepare_close_event(application_close, application_code_written(application_error_code), reason,
-                                                          application_space_written(), failed);
+        auto               told = try_prepare_close_event(application_close, application_code_given(application_error_code), reason,
+                                                          application_space_given(), failed);
         if (_server_parent) {
             for (auto &entry : _server_connections) {
                 try {
@@ -871,7 +871,7 @@ public:
                 }
             }
         }
-        auto [code, space] = std::pair{application_code_written(application_error_code), application_space_written()};
+        auto [code, space] = std::pair{application_code_given(application_error_code), application_space_given()};
         if (!_server_parent && _conn) {
             const auto sent = _stats.packets_sent;
             try {
@@ -1698,7 +1698,7 @@ private:
     void
     write_application_close(std::uint64_t code, std::string_view reason) {
         // A QUIC error code is a varint below 2^62 (RFC 9000 §16) and ngtcp2 aborts encoding more: such a code goes as 0.
-        write_close(&ngtcp2_ccerr_set_application_error, application_code_written(code), reason);
+        write_close(&ngtcp2_ccerr_set_application_error, application_code_given(code), reason);
     }
 
     /// A CONNECTION_CLOSE that `set` fills: an application code, or -- qb's own failures -- a transport one or a TLS alert.
@@ -2247,17 +2247,19 @@ private:
         return {0, close_code_space::none};
     }
 
-    /// An application close's code as its CONNECTION_CLOSE carries it: a QUIC error code is a varint below 2^62 (RFC 9000
-    /// §16) and ngtcp2 aborts encoding more, such a code goes as 0; 0 when no connection writes it.
+    /// The code an application close of this side tells: the code given, as a QUIC varint can carry it (below 2^62, RFC
+    /// 9000 §16; ngtcp2 aborts encoding more: such a code goes as 0), 0 when no connection writes a CONNECTION_CLOSE.
+    /// The peer reads that number once the handshake is confirmed; before that ngtcp2 writes the transport's
+    /// APPLICATION_ERROR (RFC 9000 §10.2.3), and the application's code survives on this side alone.
     [[nodiscard]] std::uint64_t
-    application_code_written(std::uint64_t code) const noexcept {
+    application_code_given(std::uint64_t code) const noexcept {
         return (_server_parent || _conn) && code < (std::uint64_t{1} << 62) ? code : 0;
     }
 
-    /// The space of the code `application_code_written()` tells: this side's application close where a connection writes
+    /// The space of the code `application_code_given()` tells: this side's application close where a connection writes
     /// it, none -- no code exchanged -- where none does (Huly QB-1284).
     [[nodiscard]] close_code_space
-    application_space_written() const noexcept {
+    application_space_given() const noexcept {
         return _server_parent || _conn ? close_code_space::local_application : close_code_space::none;
     }
 
