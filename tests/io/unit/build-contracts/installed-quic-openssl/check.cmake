@@ -13,6 +13,13 @@
 # qb's configure reads its own -- off Windows, planted libraries read through a stand-in tool: what they read wins over
 # the headers' version, and a libcrypto of another major than its libssl is two majors; so is a libngtcp2 whose
 # libcrypto is not its libssl's major. Libraries read off qb's major, where the headers are on it, are refused too.
+# A libngtcp2 older than the release qb was built against within its major -- by major and minor, a development
+# snapshot (-DEV) older than the release it precedes, as qb's configure reads one against its floor -- or of another
+# major makes qb not found too, and no rebuild is offered against one that floor refuses; where that release was
+# not recorded, the floor qb's configure holds stands in (read from qbOpenSSL.cmake), any major. Its remedy, a
+# libngtcp2 that recent, run as printed finds one, and the OpenSSL check's remedy names that release too; a newer patch
+# or release of the major is found, and one whose version nothing tells, or that is no release number, is said and
+# found (Huly QB-1284).
 #
 #   cmake -DQB_CMAKE_MODULE_DIR=<qb>/cmake -DWORK_DIR=<scratch directory> -P check.cmake
 
@@ -62,6 +69,12 @@ endif()
 
 file(REMOVE_RECURSE "${WORK_DIR}")
 include(CMakePackageConfigHelpers)
+# The libngtcp2 floor of qb's configure, as an install substitutes it into qbConfig.cmake: read from its one definition.
+file(STRINGS "${QB_CMAKE_MODULE_DIR}/qbOpenSSL.cmake" _floor REGEX "^set\\(_QB_NGTCP2_FLOOR [0-9.]+\\)")
+if(NOT "${_floor}" MATCHES "^set\\(_QB_NGTCP2_FLOOR ([0-9.]+)\\)")
+    message(FATAL_ERROR "installed-quic-openssl: no set(_QB_NGTCP2_FLOOR <version>) in qbOpenSSL.cmake")
+endif()
+set(_QB_NGTCP2_FLOOR "${CMAKE_MATCH_1}")
 set(QB_FRAMEWORK_VERSION 0.0.0)
 set(QB_FRAMEWORK_VERSION_MAJOR 0)
 set(QB_FRAMEWORK_VERSION_MINOR 0)
@@ -87,19 +100,41 @@ configure_package_config_file("${QB_CMAKE_MODULE_DIR}/qbConfig.cmake.in"
                               "${WORK_DIR}/prefix-nover/lib/cmake/qb/qbConfig.cmake"
                               INSTALL_DESTINATION lib/cmake/qb INSTALL_PREFIX "${WORK_DIR}/prefix-nover")
 set(OPENSSL_VERSION 3.5.9)
+# A third, of a qb built against libngtcp2 1.22.1: the release a libngtcp2 found is measured against (the two above
+# recorded none, so the floor stands in for it); a fourth, of a qb built against a development snapshot of 1.24.0
+# (ngtcp2's main branch numbers its snapshots after the release they precede), which one of those snapshots meets; a
+# fifth, of one built against a snapshot of a patch release (1.22.1-DEV), which a snapshot of 1.22.0 does not meet; and
+# a sixth generated with neither a release nor the floor, which compares nothing.
+foreach(_built "prefix-ngtcp2;1.22.1" "prefix-ngtcp2-snapshot;1.24.0-DEV" "prefix-ngtcp2-patch-snapshot;1.22.1-DEV"
+               "prefix-nofloor;")
+    list(GET _built 0 _prefix)
+    list(GET _built 1 Ngtcp2_VERSION)
+    set(_floor "${_QB_NGTCP2_FLOOR}")
+    if(_prefix STREQUAL "prefix-nofloor")
+        unset(_QB_NGTCP2_FLOOR)
+    endif()
+    configure_package_config_file("${QB_CMAKE_MODULE_DIR}/qbConfig.cmake.in"
+                                  "${WORK_DIR}/${_prefix}/lib/cmake/qb/qbConfig.cmake"
+                                  INSTALL_DESTINATION lib/cmake/qb INSTALL_PREFIX "${WORK_DIR}/${_prefix}")
+    set(_QB_NGTCP2_FLOOR "${_floor}")
+endforeach()
+unset(Ngtcp2_VERSION)
 # qbFoundLibraries.cmake, which an install puts beside qbConfig.cmake for its searches (Huly QB-1201), and the
 # FindNgtcp2.cmake it puts there: here its functions, and the readings planted for the case (a real one reads them from
-# libngtcp2_crypto_ossl, which no lane is guaranteed to have).
-foreach(_prefix prefix prefix-nover)
+# libngtcp2_crypto_ossl, which no lane is guaranteed to have) -- its version (CASE_NGTCP2_VERSION, none by default) as
+# its headers would tell it, and the include directory they are in.
+foreach(_prefix prefix prefix-nover prefix-ngtcp2 prefix-ngtcp2-snapshot prefix-ngtcp2-patch-snapshot prefix-nofloor)
     file(COPY "${QB_CMAKE_MODULE_DIR}/qbFoundLibraries.cmake" DESTINATION "${WORK_DIR}/${_prefix}/lib/cmake/qb")
     file(WRITE "${WORK_DIR}/${_prefix}/lib/cmake/qb/FindNgtcp2.cmake"
          "set(NGTCP2_FIND_FUNCTIONS_ONLY ON)\ninclude(\"${QB_CMAKE_MODULE_DIR}/FindNgtcp2.cmake\")\n"
          "unset(NGTCP2_FIND_FUNCTIONS_ONLY)\nset(Ngtcp2_FOUND TRUE)\nset(NGTCP2_CRYPTO_OSSL_LIBRARY /planted/libngtcp2_crypto_ossl)\n"
          "set(Ngtcp2_OPENSSL_MAJOR \"\${CASE_NGTCP2}\")\nset(Ngtcp2_OPENSSL_LIBRARY \"\")\n"
-         "set(Ngtcp2_OPENSSL_CRYPTO_MAJOR \"\${CASE_NGTCP2_CRYPTO}\")\nset(Ngtcp2_OPENSSL_CRYPTO_LIBRARY \"\")\n")
+         "set(Ngtcp2_OPENSSL_CRYPTO_MAJOR \"\${CASE_NGTCP2_CRYPTO}\")\nset(Ngtcp2_OPENSSL_CRYPTO_LIBRARY \"\")\n"
+         "set(Ngtcp2_VERSION \"\${CASE_NGTCP2_VERSION}\")\nset(NGTCP2_INCLUDE_DIR /planted/ngtcp2/include)\n")
 endforeach()
-# A consumer's own FindNgtcp2, first on its module path: it finds libngtcp2 and reads nothing.
-file(WRITE "${WORK_DIR}/consumer-own/FindNgtcp2.cmake" "set(Ngtcp2_FOUND TRUE)\n")
+# A consumer's own FindNgtcp2, first on its module path: it finds libngtcp2 and reads nothing -- but the version the case
+# gives it (CASE_NGTCP2_VERSION, none by default), as such a module may tell one.
+file(WRITE "${WORK_DIR}/consumer-own/FindNgtcp2.cmake" "set(Ngtcp2_FOUND TRUE)\nset(Ngtcp2_VERSION \"\${CASE_NGTCP2_VERSION}\")\n")
 # The consumer's OpenSSL: CASE_SSL as its headers' version, and the libraries CASE_SSL_LIB / CASE_CRYPTO_LIB -- by
 # default none a reader could open.
 file(WRITE "${WORK_DIR}/consumer-modules/FindOpenSSL.cmake"
@@ -133,16 +168,18 @@ if(WIN32)
     set(_ssl_remedy "${_ssl_remedy_windows}")
 endif()
 set(_ngtcp2_remedy " +cmake -U NGTCP2_INCLUDE_DIR -U NGTCP2_LIBRARY -U NGTCP2_CRYPTO_OSSL_LIBRARY -U NGTCP2_CRYPTO_INCLUDE_DIR -U NGTCP2_CRYPTO_OSSL_INCLUDE_DIR -DNgtcp2_ROOT=<it> <build directory>")
-# consume(<label> <consumer's headers> <libngtcp2's libssl major, "" read nothing> <own FindNgtcp2> FOUND|SSL|QUIC|LIBS
-#         [NGTCP2_CRYPTO <major>] [SSL_LIB <file>] [CRYPTO_LIB <file>] [WIN32 | SYSTEM <CMAKE_SYSTEM_NAME>]
-#         [NAME <package name>] [PREFIX prefix-nover] [COMPONENTS <optional component>...] [MUST <regex>...]
+# consume(<label> <consumer's headers> <libngtcp2's libssl major, "" read nothing> <own FindNgtcp2>
+#         FOUND|SSL|QUIC|LIBS|NGTCP2 [NGTCP2_CRYPTO <major>] [NGTCP2_VERSION <version>] [SSL_LIB <file>]
+#         [CRYPTO_LIB <file>] [WIN32 | SYSTEM <CMAKE_SYSTEM_NAME>] [NAME <package name>]
+#         [PREFIX prefix-nover|prefix-ngtcp2] [COMPONENTS <optional component>...] [MUST <regex>...]
 #         [LINE <regex>...] [NOTLINE <regex>...] [NOT <regex>...]): qb found, or not found for OpenSSL's major (SSL) or
-# for QUIC's two majors (QUIC) or for this project's libraries read off qb's major (LIBS), under the name asked for; MUST and NOT read the joined output, LINE and NOTLINE a whole
+# for QUIC's two majors (QUIC) or for this project's libraries read off qb's major (LIBS) or for a libngtcp2 older than
+# qb needs (NGTCP2), under the name asked for; MUST and NOT read the joined output, LINE and NOTLINE a whole
 # line of it as printed (the remedy, which CMake prints unwrapped, and the prose around it, which it wraps). Either way
 # the consumer's module path is as it was, and none of the variables qbConfig.cmake sets is left behind.
 function(consume label ssl ngtcp2 own want)
-    cmake_parse_arguments(_c "WIN32" "NGTCP2_CRYPTO;SSL_LIB;CRYPTO_LIB;NAME;SYSTEM;PREFIX" "COMPONENTS;MUST;LINE;NOTLINE;NOT"
-                          ${ARGN})
+    cmake_parse_arguments(_c "WIN32" "NGTCP2_CRYPTO;NGTCP2_VERSION;SSL_LIB;CRYPTO_LIB;NAME;SYSTEM;PREFIX"
+                          "COMPONENTS;MUST;LINE;NOTLINE;NOT" ${ARGN})
     if(NOT _c_PREFIX)
         set(_c_PREFIX prefix)
     endif()
@@ -160,6 +197,7 @@ function(consume label ssl ngtcp2 own want)
     endif()
     execute_process(COMMAND "${CMAKE_COMMAND}" "-DQB_CMAKE_MODULE_DIR=${QB_CMAKE_MODULE_DIR}" "-DWORK_DIR=${WORK_DIR}"
                             "-DCASE_SSL=${ssl}" "-DCASE_NGTCP2=${ngtcp2}" "-DCASE_NGTCP2_CRYPTO=${_c_NGTCP2_CRYPTO}"
+                            "-DCASE_NGTCP2_VERSION=${_c_NGTCP2_VERSION}"
                             "-DCASE_SSL_LIB=${_c_SSL_LIB}" "-DCASE_CRYPTO_LIB=${_c_CRYPTO_LIB}" "-DCASE_TOOL=${_tool}"
                             "-DOWN_FINDNGTCP2=${own}" "-DCASE_WIN32=${_c_WIN32}" "-DCASE_NAME=${_c_NAME}"
                             "-DCASE_SYSTEM=${_c_SYSTEM}" "-DCASE_PREFIX=${_c_PREFIX}" "-DCASE_COMPONENTS=${_c_COMPONENTS}"
@@ -177,6 +215,8 @@ function(consume label ssl ngtcp2 own want)
             set(_got QUIC)
         elseif("${_flat}" MATCHES "this qb was built against OpenSSL 3\\.5\\.9, and this project's OpenSSL libraries are another major")
             set(_got LIBS)
+        elseif("${_flat}" MATCHES "this qb's QUIC needs libngtcp2 [0-9.]+(-[A-Z]+)? or later")
+            set(_got NGTCP2)
         endif()
     elseif(NOT "${_flat}" MATCHES "qb found: \\[(1|TRUE)\\]")
         set(_got "nothing said")
@@ -225,7 +265,8 @@ endfunction()
 # every Windows host, europa's five presets, while Windows printed both sides' remedies). The Windows consumer's own
 # case is below the OpenSSL ones.
 consume("libngtcp2 moved onto OpenSSL 4 after the install" 3 4 FALSE QUIC SYSTEM Linux
-        MUST "links OpenSSL 4, and this project links the libssl of OpenSSL 3 " "Point Ngtcp2_ROOT at a libngtcp2 built against OpenSSL 3 "
+        MUST "links OpenSSL 4, and this project links the libssl of OpenSSL 3 "
+             "Point Ngtcp2_ROOT at a libngtcp2 built against OpenSSL 3, 1\\.16\\.0 or later, with this one's five entries removed:"
         LINE "${_ngtcp2_remedy}" NOT "OPENSSL_ROOT_DIR=" "Ngtcp2_ROOT=<it> <build directory> .*Ngtcp2_ROOT=<it>")
 consume("libngtcp2 and the consumer on the OpenSSL qb was built against" 3 3 FALSE FOUND)
 consume("a newer minor of the OpenSSL qb was built against" 3.6.1 3 FALSE FOUND)
@@ -244,7 +285,8 @@ consume("the consumer on OpenSSL 4 on Windows" 4 "" FALSE SSL WIN32 LINE "${_ssl
 # major, so the readings are measured against qb's, as on Linux and macOS: libngtcp2's remedy alone, the consumer's
 # OpenSSL being on qb's major -- and nothing is said when they agree.
 consume("libngtcp2 moved onto OpenSSL 4, the consumer on Windows" 3 4 FALSE QUIC WIN32
-        MUST "links OpenSSL 4, and this project links the libssl of OpenSSL 3 " "Point Ngtcp2_ROOT at a libngtcp2 built against OpenSSL 3 "
+        MUST "links OpenSSL 4, and this project links the libssl of OpenSSL 3 "
+             "Point Ngtcp2_ROOT at a libngtcp2 built against OpenSSL 3, 1\\.16\\.0 or later, with this one's five entries removed:"
         LINE "${_ngtcp2_remedy}" NOT "OPENSSL_ROOT_DIR=" "LIB_EAY" "Ngtcp2_ROOT=<it> <build directory> .*Ngtcp2_ROOT=<it>")
 consume("libngtcp2 and the consumer on Windows on the OpenSSL qb was built against" 3 3 FALSE FOUND WIN32)
 # QB, on a file system that ignores case: reported under the name asked for.
@@ -259,6 +301,108 @@ consume("libngtcp2's libcrypto on another major than its libssl" 3 3 FALSE QUIC 
         LINE "${_ngtcp2_remedy}")
 consume("libngtcp2's libssl unread, its libcrypto on another major" 3 "" FALSE QUIC NGTCP2_CRYPTO 4
         MUST "links OpenSSL 4, and this project" LINE "${_ngtcp2_remedy}")
+# The libngtcp2 found against the release qb was built against (Huly QB-1284), within its major: one older -- by its
+# major and minor, a development snapshot counting as older than the release it precedes -- or of another major, older
+# or newer, makes qb not found, its remedy a libngtcp2 of that release or later within that major, and a rebuild against
+# the one found where that one is not older than the floor; a newer patch or release of the major is found; one whose
+# version nothing tells, or that is no release number, is said, and found; a leading v is read past. A qb whose release
+# was not recorded is measured against the floor, any major; one generated with neither compares nothing. A FindNgtcp2
+# module of the consumer's own that tells a version is compared, its remedy that module. One major of OpenSSL on each
+# side throughout.
+string(CONCAT _needs_122 "this qb's QUIC needs libngtcp2 1\\.22\\.0 or later within major 1 -- this qb was built against "
+                         "1\\.22\\.1 --, and this project found libngtcp2")
+set(_planted_at "\\(NGTCP2_INCLUDE_DIR /planted/ngtcp2/include\\)")
+set(_older "within one major, libngtcp2 runs what an older release of it built, not what a newer one did")
+string(CONCAT _another "another major: libngtcp2 keeps the calls of a binary built against an older release within one "
+                       "major only, and a new major may drop what the last one deprecated")
+set(_point_122 "Point Ngtcp2_ROOT at a libngtcp2 1\\.22\\.0 or later within major 1 with this one's five entries removed:")
+consume("libngtcp2 older than the release qb was built against" 3 3 FALSE NGTCP2 PREFIX prefix-ngtcp2
+        NGTCP2_VERSION 1.20.0
+        MUST "${_needs_122} 1\\.20\\.0 ${_planted_at}: ${_older}" "${_point_122}"
+             "<build directory> +or rebuild qb against libngtcp2 1\\.20\\.0\\."
+        LINE "${_ngtcp2_remedy}" NOT "two OpenSSL majors" "OPENSSL_ROOT_DIR=" "another major")
+consume("libngtcp2 older than the floor, qb built against a newer" 3 3 FALSE NGTCP2 PREFIX prefix-ngtcp2
+        NGTCP2_VERSION 1.15.0 MUST "${_needs_122} 1\\.15\\.0 ${_planted_at}: ${_older}" LINE "${_ngtcp2_remedy}"
+        NOT "rebuild qb")
+consume("libngtcp2 of the next major" 3 3 FALSE NGTCP2 PREFIX prefix-ngtcp2 NGTCP2_VERSION 2.0.0
+        MUST "${_needs_122} 2\\.0\\.0 ${_planted_at}, ${_another}" "${_point_122}"
+             "<build directory> +or rebuild qb against libngtcp2 2\\.0\\.0\\."
+        LINE "${_ngtcp2_remedy}" NOT "two OpenSSL majors")
+consume("libngtcp2 of the major before" 3 3 FALSE NGTCP2 PREFIX prefix-ngtcp2 NGTCP2_VERSION 0.12.1
+        MUST "${_needs_122} 0\\.12\\.1 ${_planted_at}, ${_another}" "${_point_122}" LINE "${_ngtcp2_remedy}"
+        NOT "rebuild qb")
+consume("libngtcp2 an older patch of the release qb was built against" 3 3 FALSE FOUND PREFIX prefix-ngtcp2
+        NGTCP2_VERSION 1.22.0 NOT "\\[qb\\] the libngtcp2 found")
+consume("libngtcp2 newer than the release qb was built against, in its major" 3 3 FALSE FOUND PREFIX prefix-ngtcp2
+        NGTCP2_VERSION 1.26.0 NOT "\\[qb\\] the libngtcp2 found")
+consume("libngtcp2 a development snapshot before the release of qb's minor" 3 3 FALSE NGTCP2 PREFIX prefix-ngtcp2
+        NGTCP2_VERSION 1.22.0-DEV MUST "${_needs_122} 1\\.22\\.0-DEV ${_planted_at}: ${_older}"
+        "<build directory> +or rebuild qb against libngtcp2 1\\.22\\.0-DEV\\." LINE "${_ngtcp2_remedy}")
+consume("libngtcp2 a development snapshot of a later minor" 3 3 FALSE FOUND PREFIX prefix-ngtcp2
+        NGTCP2_VERSION 1.23.0-DEV NOT "\\[qb\\] the libngtcp2 found")
+consume("libngtcp2 told with a leading v, older" 3 3 FALSE NGTCP2 PREFIX prefix-ngtcp2 NGTCP2_VERSION v1.20.0
+        MUST "${_needs_122} v1\\.20\\.0 ${_planted_at}: ${_older}" "<build directory> +or rebuild qb against libngtcp2 v1\\.20\\.0\\."
+        LINE "${_ngtcp2_remedy}")
+consume("libngtcp2 told with a leading v, newer" 3 3 FALSE FOUND PREFIX prefix-ngtcp2 NGTCP2_VERSION v1.26.0
+        NOT "\\[qb\\] the libngtcp2 found")
+set(_untold "-- \\[qb\\] the libngtcp2 found tells no version: not compared with")
+consume("libngtcp2 telling no version, qb built against 1.22.1" 3 3 FALSE FOUND PREFIX prefix-ngtcp2
+        MUST "${_untold} 1\\.22\\.0 -- this qb was built against 1\\.22\\.1 ")
+consume("libngtcp2 telling no release number, qb built against 1.22.1" 3 3 FALSE FOUND PREFIX prefix-ngtcp2
+        NGTCP2_VERSION unknown
+        MUST "-- \\[qb\\] the libngtcp2 found tells no release number \\(Ngtcp2_VERSION \"unknown\"\\): not compared with 1\\.22\\.0 ")
+consume("the consumer's own FindNgtcp2, qb built against 1.22.1" 3 3 TRUE FOUND PREFIX prefix-ngtcp2
+        MUST "${_untold} 1\\.22\\.0 ")
+consume("the consumer's own FindNgtcp2 telling an older version" 3 3 TRUE NGTCP2 PREFIX prefix-ngtcp2
+        NGTCP2_VERSION 1.20.0
+        MUST "${_needs_122} 1\\.20\\.0: ${_older}"
+             "Point the FindNgtcp2 module of this project's own that found it at a libngtcp2 1\\.22\\.0 or later within major 1, or rebuild qb against libngtcp2 1\\.20\\.0\\."
+        NOT "Ngtcp2_ROOT" "cmake -U")
+set(_needs_dev "this qb's QUIC needs libngtcp2 1\\.24\\.0-DEV or later within major 1 -- this qb was built against 1\\.24\\.0-DEV --")
+consume("libngtcp2 the development snapshot qb was built against" 3 3 FALSE FOUND PREFIX prefix-ngtcp2-snapshot
+        NGTCP2_VERSION 1.24.0-DEV NOT "\\[qb\\] the libngtcp2 found")
+consume("libngtcp2 the release a snapshot qb was built against precedes" 3 3 FALSE FOUND PREFIX prefix-ngtcp2-snapshot
+        NGTCP2_VERSION 1.24.0)
+consume("libngtcp2 older than the snapshot qb was built against" 3 3 FALSE NGTCP2 PREFIX prefix-ngtcp2-snapshot
+        NGTCP2_VERSION 1.23.1 MUST "${_needs_dev}, and this project found libngtcp2 1\\.23\\.1 ")
+consume("libngtcp2 a snapshot of the minor's first release, qb built against a snapshot of a patch" 3 3 FALSE NGTCP2
+        PREFIX prefix-ngtcp2-patch-snapshot NGTCP2_VERSION 1.22.0-DEV
+        MUST "this qb's QUIC needs libngtcp2 1\\.22\\.0 or later within major 1 -- this qb was built against 1\\.22\\.1-DEV --")
+consume("libngtcp2 the minor's first release, qb built against a snapshot of a patch" 3 3 FALSE FOUND
+        PREFIX prefix-ngtcp2-patch-snapshot NGTCP2_VERSION 1.22.0)
+set(_unrecorded "the oldest qb's QUIC compiles with \\(the release this qb was built against was not recorded\\)")
+set(_needs_floor "this qb's QUIC needs libngtcp2 1\\.16\\.0 or later -- ${_unrecorded} --, and this project found libngtcp2")
+# A snapshot of the floor's release is below the floor, as qb's own configure reads it: refused, and no rebuild is
+# offered against it, which that configure would refuse; a distribution's revision ("1.22.0-1", which a FindNgtcp2 of
+# the consumer's own may tell) is the release.
+consume("libngtcp2 a snapshot of the floor's release, qb's release not recorded" 3 3 FALSE NGTCP2
+        NGTCP2_VERSION 1.16.0-DEV MUST "${_needs_floor} 1\\.16\\.0-DEV ${_planted_at}: ${_older}" LINE "${_ngtcp2_remedy}"
+        NOT "rebuild qb")
+consume("libngtcp2 a snapshot of the floor's release, qb built against 1.22.1" 3 3 FALSE NGTCP2 PREFIX prefix-ngtcp2
+        NGTCP2_VERSION 1.16.0-DEV MUST "${_needs_122} 1\\.16\\.0-DEV ${_planted_at}: ${_older}" LINE "${_ngtcp2_remedy}"
+        NOT "rebuild qb")
+consume("libngtcp2 a distribution's revision, told by the consumer's own module" 3 3 TRUE FOUND PREFIX prefix-ngtcp2
+        NGTCP2_VERSION 1.22.0-1 NOT "\\[qb\\] the libngtcp2 found")
+consume("libngtcp2 older than the floor, qb's release not recorded" 3 3 FALSE NGTCP2 NGTCP2_VERSION 1.15.0
+        MUST "${_needs_floor} 1\\.15\\.0 ${_planted_at}: ${_older}"
+             "Point Ngtcp2_ROOT at a libngtcp2 1\\.16\\.0 or later with this one's five entries removed:"
+        LINE "${_ngtcp2_remedy}" NOT "rebuild qb" "within major")
+consume("libngtcp2 at the floor, qb's release not recorded" 3 3 FALSE FOUND NGTCP2_VERSION 1.16.0)
+consume("libngtcp2 of the next major, qb's release not recorded" 3 3 FALSE FOUND NGTCP2_VERSION 2.0.0)
+consume("libngtcp2 telling no version, qb's release not recorded" 3 3 FALSE FOUND
+        MUST "${_untold} 1\\.16\\.0 -- ${_unrecorded}")
+consume("libngtcp2 older than the floor, on Windows" 3 3 FALSE NGTCP2 WIN32 NGTCP2_VERSION 0.12.1
+        MUST "${_needs_floor} 0\\.12\\.1 " LINE "${_ngtcp2_remedy}" NOT "LIB_EAY" "rebuild qb")
+consume("a qb generated with neither a release nor the floor, no version told" 3 3 FALSE FOUND PREFIX prefix-nofloor
+        NOT "\\[qb\\] the libngtcp2 found")
+consume("a qb generated with neither a release nor the floor, an old version told" 3 3 FALSE FOUND
+        PREFIX prefix-nofloor NGTCP2_VERSION 0.1.0 NOT "\\[qb\\] the libngtcp2 found")
+# The OpenSSL check's remedy for libngtcp2 names the release this qb needs, so that following it does not meet the
+# check above next: a qb built against 1.22.1 whose consumer's libngtcp2 moved onto OpenSSL 4.
+consume("libngtcp2 moved onto OpenSSL 4, qb built against libngtcp2 1.22.1" 3 4 FALSE QUIC SYSTEM Linux
+        PREFIX prefix-ngtcp2 NGTCP2_VERSION 1.26.0
+        MUST "Point Ngtcp2_ROOT at a libngtcp2 built against OpenSSL 3, 1\\.22\\.0 or later within major 1, with this one's five entries removed:"
+        LINE "${_ngtcp2_remedy}")
 if(_posix)
     plant("${WORK_DIR}/libs/libssl.3" ssl 3)
     plant("${WORK_DIR}/libs/libcrypto.3" crypto 3)
@@ -316,7 +460,7 @@ if(_posix)
     consume("the consumer's libcrypto and libngtcp2 on another major than qb's" 3 4 FALSE QUIC
             SSL_LIB "${WORK_DIR}/libs/libssl.3" CRYPTO_LIB "${WORK_DIR}/libs/libcrypto.4"
             LINE "${_ssl_remedy}" "${_ngtcp2_remedy}"
-            NOTLINE " *Point Ngtcp2_ROOT at a libngtcp2 built against OpenSSL 3 with this one's five entries removed:")
+            NOTLINE " *Point Ngtcp2_ROOT at a libngtcp2 built against OpenSSL 3, 1\\.16\\.0 or later, with this one's five entries removed:")
 endif()
 
 # The remedies, run as printed (QB-1256): the consumer project beside this file, configured against an installed prefix
@@ -332,6 +476,13 @@ if(_posix)
                                   INSTALL_DESTINATION lib/cmake/qb INSTALL_PREFIX "${_real}/prefix")
     file(COPY "${QB_CMAKE_MODULE_DIR}/FindNgtcp2.cmake" "${QB_CMAKE_MODULE_DIR}/qbFoundLibraries.cmake"
          DESTINATION "${_real}/prefix/lib/cmake/qb")
+    set(Ngtcp2_VERSION 1.22.1) # a qb built against libngtcp2 1.22.1, for the version's remedy
+    configure_package_config_file("${QB_CMAKE_MODULE_DIR}/qbConfig.cmake.in"
+                                  "${_real}/prefix-ngtcp2/lib/cmake/qb/qbConfig.cmake"
+                                  INSTALL_DESTINATION lib/cmake/qb INSTALL_PREFIX "${_real}/prefix-ngtcp2")
+    unset(Ngtcp2_VERSION)
+    file(COPY "${QB_CMAKE_MODULE_DIR}/FindNgtcp2.cmake" "${QB_CMAKE_MODULE_DIR}/qbFoundLibraries.cmake"
+         DESTINATION "${_real}/prefix-ngtcp2/lib/cmake/qb")
     set(QB_HAS_QUIC FALSE) # a qb without QUIC, for the Windows remedy: nothing to read there
     configure_package_config_file("${QB_CMAKE_MODULE_DIR}/qbConfig.cmake.in"
                                   "${_real}/prefix-ssl/lib/cmake/qb/qbConfig.cmake"
@@ -369,10 +520,15 @@ if(_posix)
         plant_listing("${prefix}/lib/libssl${_ext}" "${ssl}" "${crypto}")
         plant_listing("${prefix}/lib/libcrypto${_ext}" "" "${crypto}")
     endfunction()
-    function(plant_ngtcp2 prefix major) # a libngtcp2 whose crypto helper links OpenSSL <major>
+    # plant_ngtcp2(<prefix> <major> [<version>]): a libngtcp2 whose crypto helper links OpenSSL <major>, its headers
+    # carrying <version> (ngtcp2/version.h) when one is given
+    function(plant_ngtcp2 prefix major)
         foreach(_header ngtcp2.h ngtcp2_crypto.h ngtcp2_crypto_ossl.h)
             file(WRITE "${prefix}/include/ngtcp2/${_header}" "")
         endforeach()
+        if(ARGC GREATER 2)
+            file(WRITE "${prefix}/include/ngtcp2/version.h" "#define NGTCP2_VERSION \"${ARGV2}\"\n")
+        endif()
         file(WRITE "${prefix}/lib/libngtcp2${_ext}" "")
         plant_listing("${prefix}/lib/libngtcp2_crypto_ossl${_ext}" ${major} ${major})
     endfunction()
@@ -507,6 +663,20 @@ if(_posix)
     printed_command(${_name} /n3 "${_real}/${_name}/build" _printed)
     consumer_project(${_name} "${_real}/${_name}/build" OK AS_PRINTED ${_printed} NOT "CMake Warning"
                      HAS "${_found}" "NGTCP2_CRYPTO_OSSL_LIBRARY=.*/n3/lib/libngtcp2_crypto_ossl[^/]*" "POLICY_CMP0074=")
+    # A libngtcp2 older than the release qb was built against (Huly QB-1284), its version read from its headers by the
+    # installed FindNgtcp2.cmake: qb not found; the remedy run as printed finds the one that recent, and qb.
+    set(_name "ngtcp2-older")
+    set(_root "${_real}/${_name}/root")
+    plant_openssl("${_root}/usr/local" 3.5.9 3 3)
+    plant_ngtcp2("${_root}/usr/local" 3 1.20.0)
+    plant_ngtcp2("${_root}/n122" 3 1.22.1)
+    consumer_project(${_name} "${_real}/${_name}/build" FAIL "-DQB_DIR=${_real}/prefix-ngtcp2/lib/cmake/qb"
+                     MUST "${_needs_122} 1\\.20\\.0 \\(NGTCP2_INCLUDE_DIR [^,]*/usr/local/include, NGTCP2_LIBRARY [^)]*/usr/local/lib/libngtcp2[^)]*\\)"
+                     LINE "${_ngtcp2_remedy}" NOT "two OpenSSL majors")
+    printed_command(${_name} /n122 "${_real}/${_name}/build" _printed)
+    consumer_project(${_name} "${_real}/${_name}/build" OK AS_PRINTED ${_printed} NOT "CMake Warning" "NOT FOUND"
+                     HAS "${_found}" "NGTCP2_VERSION=1\\.22\\.1"
+                         "NGTCP2_CRYPTO_OSSL_LIBRARY=.*/n122/lib/libngtcp2_crypto_ossl[^/]*")
     # This project's libcrypto on another major than qb's, its headers on qb's: the remedy is its OpenSSL entries.
     set(_name "libcrypto-major")
     set(_root "${_real}/${_name}/root")

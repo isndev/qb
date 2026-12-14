@@ -89,7 +89,10 @@ macro(_qb_installed_cleanup)
         endforeach()
     endif()
     foreach(_qb_installed_var IN ITEMS gone spec probe file zlib zlib_forgot zlib_forgot_said links index transitive
-                                       components)
+                                       components ngtcp2_built ngtcp2_floor ngtcp2_least ngtcp2_least_snapshot
+                                       ngtcp2_major ngtcp2_minor ngtcp2_patch ngtcp2_snapshot ngtcp2_parsed ngtcp2_shown
+                                       ngtcp2_why ngtcp2_wanted ngtcp2_need ngtcp2_found ngtcp2_found_major
+                                       ngtcp2_number ngtcp2_verdict ngtcp2_said ngtcp2_where ngtcp2_entry)
         unset(_qb_installed_${_qb_installed_var})
     endforeach()
     unset(_qb_installed_entry)
@@ -332,14 +335,79 @@ if(@QB_HAS_QUIC@)
     endif()
     _qb_installed_cleanup()
     find_dependency(Ngtcp2)
+    # The libngtcp2 release this qb needs (Huly QB-1284), read first: the OpenSSL check below names it too.
+    # Within one major, libngtcp2 runs a binary built against an older release of its own, not one built against a
+    # newer: a qb::io compiled against 1.23.0's headers calls the readers 1.23.0 added (ngtcp2_conn_get_scid2() and the
+    # other `*2` ones, src/qb/io/quic.cpp), which an older libngtcp2 lacks at link or at load, and hands it settings and
+    # callbacks of its headers' struct versions, which an older one may not know (ngtcp2 1.23.0's
+    # ngtcp2_settingslen_version() aborts on a version it does not have). Across a major nothing is kept: a new major
+    # may drop what the last one deprecated, as 1.23.0 deprecated the readers a qb built against an older release calls.
+    # So the need is the release this qb was built against -- its major and minor, the granularity the version arms of
+    # quic.cpp select on -- within that major; a development snapshot (ngtcp2's main branch carries the next release's
+    # number with -DEV) precedes its release, as qb's configure reads one against its floor; another suffix (a
+    # distribution's revision, "1.22.0-1") is the release. Where no release was recorded (qb's configure read no
+    # version), the need is the floor qb's configure holds, and no major; a qbConfig.cmake generated with neither
+    # compares nothing.
+    # _qb_installed_ngtcp2_release(<version> <out>): <version> as "<major>;<minor>;<patch>;<snapshot>" -- a leading v
+    # read past, a missing patch 0, <snapshot> TRUE for a "-DEV" suffix --, or empty for no release number ("unknown").
+    function(_qb_installed_ngtcp2_release version out)
+        set(_release "")
+        if("${version}" MATCHES "^[vV]?([0-9]+)\\.([0-9]+)(\\.([0-9]+))?(.*)$")
+            set(_major "${CMAKE_MATCH_1}")
+            set(_minor "${CMAKE_MATCH_2}")
+            set(_patch "${CMAKE_MATCH_4}")
+            set(_rest "${CMAKE_MATCH_5}")
+            if("${_patch}" STREQUAL "")
+                set(_patch 0)
+            endif()
+            set(_snapshot FALSE)
+            if("${_rest}" MATCHES "^-DEV")
+                set(_snapshot TRUE)
+            endif()
+            set(_release "${_major};${_minor};${_patch};${_snapshot}")
+        endif()
+        set(${out} "${_release}" PARENT_SCOPE)
+    endfunction()
+    set(_qb_installed_ngtcp2_built "@Ngtcp2_VERSION@")
+    set(_qb_installed_ngtcp2_floor "@_QB_NGTCP2_FLOOR@")
+    set(_qb_installed_ngtcp2_least "${_qb_installed_ngtcp2_floor}") # the release number a found one is compared with
+    set(_qb_installed_ngtcp2_least_snapshot FALSE) # a snapshot of <least> meets it: qb was built against one
+    set(_qb_installed_ngtcp2_major "")
+    set(_qb_installed_ngtcp2_shown "${_qb_installed_ngtcp2_floor}")
+    string(CONCAT _qb_installed_ngtcp2_why "the oldest qb's QUIC compiles with (the release this qb was built against "
+                                           "was not recorded)")
+    _qb_installed_ngtcp2_release("${_qb_installed_ngtcp2_built}" _qb_installed_ngtcp2_parsed)
+    if(_qb_installed_ngtcp2_parsed)
+        list(GET _qb_installed_ngtcp2_parsed 0 _qb_installed_ngtcp2_major)
+        list(GET _qb_installed_ngtcp2_parsed 1 _qb_installed_ngtcp2_minor)
+        list(GET _qb_installed_ngtcp2_parsed 2 _qb_installed_ngtcp2_patch)
+        list(GET _qb_installed_ngtcp2_parsed 3 _qb_installed_ngtcp2_snapshot)
+        set(_qb_installed_ngtcp2_least "${_qb_installed_ngtcp2_major}.${_qb_installed_ngtcp2_minor}.0")
+        set(_qb_installed_ngtcp2_shown "${_qb_installed_ngtcp2_least}")
+        if(_qb_installed_ngtcp2_snapshot AND _qb_installed_ngtcp2_patch EQUAL 0) # built against a snapshot of M.m.0
+            set(_qb_installed_ngtcp2_least_snapshot TRUE)
+            set(_qb_installed_ngtcp2_shown "${_qb_installed_ngtcp2_built}")
+        endif()
+        set(_qb_installed_ngtcp2_why "this qb was built against ${_qb_installed_ngtcp2_built}")
+    endif()
+    set(_qb_installed_ngtcp2_wanted "")
+    set(_qb_installed_ngtcp2_need "") # the need, as the OpenSSL check's remedy names it
+    if(NOT "${_qb_installed_ngtcp2_least}" STREQUAL "")
+        set(_qb_installed_ngtcp2_wanted "${_qb_installed_ngtcp2_shown} or later")
+        if(NOT "${_qb_installed_ngtcp2_major}" STREQUAL "")
+            string(APPEND _qb_installed_ngtcp2_wanted " within major ${_qb_installed_ngtcp2_major}")
+        endif()
+        set(_qb_installed_ngtcp2_need ", ${_qb_installed_ngtcp2_wanted},")
+    endif()
     # libngtcp2_crypto_ossl calls the OpenSSL it was built against, qb::io the one this project found above: two majors
     # in one process crash at the first QUIC handshake (Huly QB-1179), and a libngtcp2 updated after qb was installed
     # brings them back (QB-1183). qb's configure refused that pair; here the same verdict compares the readings of the
     # FindNgtcp2.cmake installed beside this file with the OpenSSL this project links -- not the one qb was built
     # against: the OpenSSL-major check above holds that one. Two majors make qb not found, as that check does (Huly
     # QB-1256): QUIC is compiled into qb, a consumer cannot turn it off. The remedy points the side that is not on qb's
-    # OpenSSL major -- this project's libraries or libngtcp2 -- at one that is. A FindNgtcp2 module of the consumer's
-    # own that won the search reads nothing: nothing to say.
+    # OpenSSL major -- this project's libraries or libngtcp2 -- at one that is, libngtcp2's at one of the release this
+    # qb needs too (above), not to meet that check next. A FindNgtcp2 module of the consumer's own that won the search
+    # reads nothing: nothing to say.
     if(NOT "${Ngtcp2_OPENSSL_MAJOR}${Ngtcp2_OPENSSL_CRYPTO_MAJOR}" STREQUAL ""
        AND COMMAND _ngtcp2_linked_openssl AND COMMAND _ngtcp2_openssl_conflict)
         _ngtcp2_linked_openssl("${OPENSSL_SSL_LIBRARY}" _qb_have_ssl _qb_have_ssl_path _qb_have_unused
@@ -411,7 +479,8 @@ if(@QB_HAS_QUIC@)
                    AND (NOT _qb_have_numbered OR NOT "${_qb_have_major}" STREQUAL "${_qb_have_built}")
                    AND NOT _qb_have_remedy MATCHES "Ngtcp2_ROOT")
                     string(APPEND _qb_have_remedy "Point Ngtcp2_ROOT at a libngtcp2 built against OpenSSL "
-                                  "${_qb_have_built} with this one's five entries removed:\n  cmake -U "
+                                  "${_qb_have_built}${_qb_installed_ngtcp2_need} with this one's five entries "
+                                  "removed:\n  cmake -U "
                                   "NGTCP2_INCLUDE_DIR -U NGTCP2_LIBRARY -U NGTCP2_CRYPTO_OSSL_LIBRARY -U "
                                   "NGTCP2_CRYPTO_INCLUDE_DIR -U NGTCP2_CRYPTO_OSSL_INCLUDE_DIR -DNgtcp2_ROOT=<it> "
                                   "<build directory>\n")
@@ -459,6 +528,90 @@ if(@QB_HAS_QUIC@)
         unset(_qb_have_ngtcp2)
         unset(_qb_have_ssl_shown)
         unset(_qb_have_crypto_shown)
+    endif()
+    # The libngtcp2 found against that need: of another major, or older within the major -- a snapshot of a release
+    # older than it --, it makes qb not found, as the OpenSSL checks above do (QUIC is compiled into qb, a consumer
+    # cannot turn it off), the remedy on a line of its own. A version nothing tells -- no ngtcp2/version.h, no
+    # pkg-config, a FindNgtcp2 module of this project's own that sets no Ngtcp2_VERSION -- or that is no release number
+    # is said, and not compared. One that such a module of this project's own tells is compared, and its remedy is that
+    # module: only qb's FindNgtcp2 defines Ngtcp2_OPENSSL_MAJOR, and only its entries are known here.
+    _qb_installed_ngtcp2_release("${Ngtcp2_VERSION}" _qb_installed_ngtcp2_found)
+    set(_qb_installed_ngtcp2_verdict "")
+    if("${_qb_installed_ngtcp2_least}" STREQUAL "")
+        # generated with neither a release nor the floor: nothing to compare with
+    elseif(NOT _qb_installed_ngtcp2_found)
+        set(_qb_installed_ngtcp2_said "tells no version")
+        if(NOT "${Ngtcp2_VERSION}" STREQUAL "")
+            set(_qb_installed_ngtcp2_said "tells no release number (Ngtcp2_VERSION \"${Ngtcp2_VERSION}\")")
+        endif()
+        message(STATUS "[qb] the libngtcp2 found ${_qb_installed_ngtcp2_said}: not compared with "
+                       "${_qb_installed_ngtcp2_shown} -- ${_qb_installed_ngtcp2_why}")
+    else()
+        list(GET _qb_installed_ngtcp2_found 0 _qb_installed_ngtcp2_found_major)
+        list(GET _qb_installed_ngtcp2_found 1 _qb_installed_ngtcp2_minor)
+        list(GET _qb_installed_ngtcp2_found 2 _qb_installed_ngtcp2_patch)
+        list(GET _qb_installed_ngtcp2_found 3 _qb_installed_ngtcp2_snapshot)
+        set(_qb_installed_ngtcp2_number
+            "${_qb_installed_ngtcp2_found_major}.${_qb_installed_ngtcp2_minor}.${_qb_installed_ngtcp2_patch}")
+        if(NOT "${_qb_installed_ngtcp2_major}" STREQUAL ""
+           AND NOT _qb_installed_ngtcp2_found_major EQUAL _qb_installed_ngtcp2_major)
+            set(_qb_installed_ngtcp2_verdict MAJOR)
+        elseif(_qb_installed_ngtcp2_number VERSION_LESS _qb_installed_ngtcp2_least
+               OR (_qb_installed_ngtcp2_number VERSION_EQUAL _qb_installed_ngtcp2_least
+                   AND _qb_installed_ngtcp2_snapshot AND NOT _qb_installed_ngtcp2_least_snapshot))
+            set(_qb_installed_ngtcp2_verdict OLDER)
+        endif()
+    endif()
+    if(_qb_installed_ngtcp2_verdict)
+        set(_qb_installed_ngtcp2_where "")
+        foreach(_qb_installed_ngtcp2_entry IN ITEMS NGTCP2_INCLUDE_DIR NGTCP2_LIBRARY)
+            if(NOT "${${_qb_installed_ngtcp2_entry}}" STREQUAL "")
+                if(NOT "${_qb_installed_ngtcp2_where}" STREQUAL "")
+                    string(APPEND _qb_installed_ngtcp2_where ", ")
+                endif()
+                string(APPEND _qb_installed_ngtcp2_where
+                       "${_qb_installed_ngtcp2_entry} ${${_qb_installed_ngtcp2_entry}}")
+            endif()
+        endforeach()
+        if(NOT "${_qb_installed_ngtcp2_where}" STREQUAL "")
+            set(_qb_installed_ngtcp2_where " (${_qb_installed_ngtcp2_where})")
+        endif()
+        string(CONCAT _qb_installed_gone
+               "this qb's QUIC needs libngtcp2 ${_qb_installed_ngtcp2_wanted} -- ${_qb_installed_ngtcp2_why} --, and "
+               "this project found libngtcp2 ${Ngtcp2_VERSION}${_qb_installed_ngtcp2_where}")
+        if(_qb_installed_ngtcp2_verdict STREQUAL "MAJOR")
+            string(APPEND _qb_installed_gone ", another major: libngtcp2 keeps the calls of a binary built against an "
+                          "older release within one major only, and a new major may drop what the last one deprecated,")
+        else()
+            string(APPEND _qb_installed_gone ": within one major, libngtcp2 runs what an older release of it built, "
+                          "not what a newer one did,")
+        endif()
+        string(APPEND _qb_installed_gone " which can fail at link, at load or at the first QUIC connection (Huly "
+                      "QB-1284). ")
+        set(_qb_installed_ngtcp2_said "") # the rebuild offered: against the one found, where qb's configure takes it
+        if(NOT "${_qb_installed_ngtcp2_floor}" STREQUAL ""
+           AND NOT _qb_installed_ngtcp2_number VERSION_LESS _qb_installed_ngtcp2_floor
+           AND NOT (_qb_installed_ngtcp2_number VERSION_EQUAL _qb_installed_ngtcp2_floor
+                    AND _qb_installed_ngtcp2_snapshot)) # a snapshot of the floor's release is below it
+            set(_qb_installed_ngtcp2_said "rebuild qb against libngtcp2 ${Ngtcp2_VERSION}")
+        endif()
+        if(DEFINED Ngtcp2_OPENSSL_MAJOR) # qb's FindNgtcp2 found it: its five entries, and Ngtcp2_ROOT
+            string(APPEND _qb_installed_gone "Point Ngtcp2_ROOT at a libngtcp2 ${_qb_installed_ngtcp2_wanted} with "
+                          "this one's five entries removed:\n  cmake -U NGTCP2_INCLUDE_DIR -U NGTCP2_LIBRARY -U "
+                          "NGTCP2_CRYPTO_OSSL_LIBRARY -U NGTCP2_CRYPTO_INCLUDE_DIR -U NGTCP2_CRYPTO_OSSL_INCLUDE_DIR "
+                          "-DNgtcp2_ROOT=<it> <build directory>")
+            if(NOT "${_qb_installed_ngtcp2_said}" STREQUAL "")
+                string(APPEND _qb_installed_gone "\nor ${_qb_installed_ngtcp2_said}.")
+            endif()
+        else() # a FindNgtcp2 module of this project's own found it: what it reads is its own
+            string(APPEND _qb_installed_gone "Point the FindNgtcp2 module of this project's own that found it at a "
+                          "libngtcp2 ${_qb_installed_ngtcp2_wanted}")
+            if(NOT "${_qb_installed_ngtcp2_said}" STREQUAL "")
+                string(APPEND _qb_installed_gone ", or ${_qb_installed_ngtcp2_said}")
+            endif()
+            string(APPEND _qb_installed_gone ".")
+        endif()
+        _qb_installed_lost(_qb_installed_gone) # its cleanup unsets this block's variables
     endif()
 endif()
 
