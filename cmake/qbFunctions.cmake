@@ -361,11 +361,11 @@ endfunction()
 # -----------------------------------------------------------------------------
 
 # Internal: translate the convention args (TIER/MODULE/LABELS/REQUIRES) into the concrete
-# CTest properties (labels, timeout, resource locks, skip-regex) and a skip-registration
-# decision. Implements dev/tests-audit/_CONVENTIONS.md §4.3/§4.5.
+# CTest properties (labels, timeout, resource locks) and a skip-registration decision.
+# Implements dev/tests-audit/_CONVENTIONS.md §4.3/§4.5.
 #
 #   out_prefix  - results are returned as ${out_prefix}_LABELS / _TIMEOUT / _LOCKS / _RUN_SERIAL /
-#                 _SKIP_REGEX / _SKIP_REGISTER (TRUE if a compile-gated feature is absent).
+#                 _SKIP_REGISTER (TRUE if a compile-gated feature is absent).
 # Reads (one/multi-value): TIER MODULE LABELS REQUIRES TIMEOUT RESOURCE_LOCK.
 function(_qb_test_conventions out_prefix)
     set(oneValueArgs TIER MODULE TIMEOUT)
@@ -375,7 +375,6 @@ function(_qb_test_conventions out_prefix)
     set(_labels "")
     set(_locks "${C_RESOURCE_LOCK}")
     set(_skip_register FALSE)
-    set(_skip_regex "")
 
     # Per-tier default timeout (overridable via TIMEOUT).
     set(_timeout "")
@@ -398,7 +397,7 @@ function(_qb_test_conventions out_prefix)
 
     # REQUIRES tokens: each adds its label; ssl/quic/compression compile-gate on the
     # matching QB_HAS_* feature (absent → skip registration, never a build failure);
-    # live wires the skip-not-fail contract (label + integration lock + skip-regex).
+    # live: its label and the module's integration lock.
     foreach(_req IN LISTS C_REQUIRES)
         if(_req STREQUAL "ssl")
             list(APPEND _labels "ssl")
@@ -432,12 +431,11 @@ function(_qb_test_conventions out_prefix)
             if(C_MODULE)
                 list(APPEND _locks "${C_MODULE}-integration")
             endif()
-            # A REQUIRES-live binary skips every case when its daemon is unreachable. gtest
-            # still exits 0, so make CTest report *Skipped* (not Passed/Failed) when the shared
-            # integration fixture prints this exact sentinel. It is intentionally specific (NOT
-            # the generic "[ SKIPPED ]") so a per-case capability skip does not mark the whole
-            # binary Skipped — only a daemon-down full-skip does.
-            set(_skip_regex "QBM_INTEGRATION_SKIP_DAEMON_UNREACHABLE")
+            # A REQUIRES-live binary whose daemon is unreachable skips every case: no case ran, qb's main() exits
+            # QB_TEST_NO_CASE_RAN_EXIT_CODE and the entry reads Skipped by its SKIP_RETURN_CODE (below). No printed
+            # phrase decides (Huly QB-1284): CTest's SKIP_REGULAR_EXPRESSION outranks the exit code, and the daemon's
+            # phrase -- set here until 3.4 -- made a binary whose cases ran read Skipped, a failure among them too. An
+            # entry is Skipped when no case of it ran, Failed when one failed, Passed otherwise.
         else()
             # Unknown REQUIRES token: treat as a plain capability label.
             list(APPEND _labels "${_req}")
@@ -533,7 +531,6 @@ function(_qb_test_conventions out_prefix)
     set(${out_prefix}_TIMEOUT "${_timeout}" PARENT_SCOPE)
     set(${out_prefix}_LOCKS "${_locks}" PARENT_SCOPE)
     set(${out_prefix}_RUN_SERIAL "${_run_serial}" PARENT_SCOPE)
-    set(${out_prefix}_SKIP_REGEX "${_skip_regex}" PARENT_SCOPE)
     set(${out_prefix}_SKIP_REGISTER "${_skip_register}" PARENT_SCOPE)
 endfunction()
 
@@ -745,8 +742,8 @@ function(qb_add_test)
 
     set_property(GLOBAL APPEND PROPERTY QB_TEST_TARGETS ${TEST_NAME})
 
-    # CTest integration: labels (tier:/module:/feature), per-tier timeout, resource locks,
-    # and — for REQUIRES live — the skip-regex that makes a daemon-down run report Skipped.
+    # CTest integration: labels (tier:/module:/feature), per-tier timeout, resource locks, and the
+    # no-case-ran code as the skip -- never a skip regex: what a binary prints decides no verdict.
     set_tests_properties(${TEST_NAME} PROPERTIES
         TIMEOUT "${_TC_TIMEOUT}"
         LABELS "${_TC_LABELS}" SKIP_RETURN_CODE "${QB_TEST_NO_CASE_RAN_EXIT_CODE}" # no case ran: Skipped (qbTestMain.cmake)
@@ -756,9 +753,6 @@ function(qb_add_test)
     endif()
     if(_TC_RUN_SERIAL)
         set_tests_properties(${TEST_NAME} PROPERTIES RUN_SERIAL TRUE)
-    endif()
-    if(_TC_SKIP_REGEX)
-        set_tests_properties(${TEST_NAME} PROPERTIES SKIP_REGULAR_EXPRESSION "${_TC_SKIP_REGEX}")
     endif()
 
     # IDE folder grouping mirrors the on-disk tier tree when MODULE/TIER are supplied.

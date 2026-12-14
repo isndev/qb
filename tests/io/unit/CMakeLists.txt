@@ -584,12 +584,24 @@ foreach(_qb_ncr fixture own-main)
     endif()
 endforeach()
 get_test_property(qb-io-test-unit-uri-parse SKIP_RETURN_CODE _qb_ncr_code)
+# live-registration (Huly QB-1284): a `REQUIRES live` entry as qb_add_test() registers it. Its binary prints the phrase
+# the modules' live fixtures print, in a case that skips, and runs another: the entry reads Passed in every suite. The
+# no-case-ran contract runs it again under CTest with the properties the function gave this entry: the phrase beside a
+# failure is Failed, every case skipped is Skipped -- what it printed decides nothing.
+qb_add_test(MODULE qb-io TIER unit NAME live-registration SOURCES build-contracts/live-registration/fixture.cpp REQUIRES live)
+get_test_property(qb-io-test-unit-live-registration SKIP_RETURN_CODE _qb_ncr_live_code)
+get_test_property(qb-io-test-unit-live-registration SKIP_REGULAR_EXPRESSION _qb_ncr_live_regex)
 add_test(NAME qb-io-test-unit-no-case-ran
          COMMAND "${CMAKE_COMMAND}" "-DFIXTURE=$<TARGET_FILE:qb-io-test-unit-no-case-ran-fixture>"
                  "-DOWN_MAIN=$<TARGET_FILE:qb-io-test-unit-no-case-ran-own-main>" "-DCODE=${QB_TEST_NO_CASE_RAN_EXIT_CODE}"
                  "-DENTRY_CODES=qb-io-test-unit-uri-parse=${_qb_ncr_code}"
+                 "-DLIVE=$<TARGET_FILE:qb-io-test-unit-live-registration>" "-DLIVE_SKIP_CODE=${_qb_ncr_live_code}"
+                 "-DLIVE_SKIP_REGEX=${_qb_ncr_live_regex}" "-DCTEST=${CMAKE_CTEST_COMMAND}"
+                 "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/no-case-ran-live"
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/build-contracts/no-case-ran.cmake")
 set_tests_properties(qb-io-test-unit-no-case-ran PROPERTIES LABELS "tier:unit;module:qb-io" TIMEOUT 60)
 unset(_qb_ncr)
 unset(_qb_ncr_code)
+unset(_qb_ncr_live_code)
+unset(_qb_ncr_live_regex)
 unset(_qb_ncr_deployer)

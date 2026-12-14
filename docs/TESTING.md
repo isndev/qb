@@ -54,14 +54,16 @@ A `REQUIRES live` test derives from the module's shared skip-not-fail fixture
 (`qbm/redis/tests/shared/redis_integration_fixture.h`,
 `qbm/pgsql/tests/shared/pg_integration_fixture.hpp`). The endpoint is env-overridable
 (`REDIS_URI`, `QB_PG_DSN`); if the daemon is unreachable the fixture `GTEST_SKIP`s with the
-sentinel `QBM_INTEGRATION_SKIP_DAEMON_UNREACHABLE`, which the CMake helper wires into CTest's
-`SKIP_REGULAR_EXPRESSION` so the run reports **Skipped, not Failed**. Never `throw` / `ASSERT`
-on a missing daemon. The expression is the whole BINARY's: CTest reports it Skipped whatever its
-exit code once the sentinel is printed, so a case that FAILS beside one that printed it reads
-Skipped. Print it only where the binary's daemon is unreachable -- never streamed into an
-assertion, never for a second connection after the fixture's connected (a failure with its own
-message), never for a condition of one case that is not the daemon (a plain `GTEST_SKIP`: gtest
-reports it and CTest reads the binary's own verdict) -- and carry the client's own error in it.
+sentinel `QBM_INTEGRATION_SKIP_DAEMON_UNREACHABLE` and the client's own error. Every case of the
+binary skips: no case ran, qb's `main()` exits `QB_TEST_NO_CASE_RAN_EXIT_CODE` (75), the entry's
+`SKIP_RETURN_CODE`, and the run reports **Skipped, not Failed** -- by the exit code. Never `throw` /
+`ASSERT` on a missing daemon. The sentinel decides no verdict: `REQUIRES live` sets no
+`SKIP_REGULAR_EXPRESSION` (since 3.4: the expression outranked the exit code, and a case that
+FAILED beside one that printed the sentinel read Skipped). A binary some of whose cases run without
+the daemon reads Passed, or Failed, on them. Print the sentinel only where the binary's daemon is
+unreachable -- never streamed into an assertion, never for a second connection after the
+fixture's connected (a failure with its own message), never for a condition of one case that is
+not the daemon (a plain `GTEST_SKIP`).
 "Unreachable" is the PROCESS's: once a connection of the binary reached a DSN, a later fixture
 that cannot is a FAILURE with the client's error (the daemon went away mid-binary, or it refuses
 this connection), never the sentinel -- both fixtures keep a process-wide record per DSN

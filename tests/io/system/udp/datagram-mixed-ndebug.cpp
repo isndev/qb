@@ -28,14 +28,14 @@
  *       feeds across a pass is NOT stopped: the sixteen entries are still there -- the Release unit's destructor
  *       forgot nothing --, the table is full, and a builder it cannot keep is not checked.
  * When a probe reads otherwise the test SKIPS and says which: it never passes for a program that is not the one it
- * names -- nor for CTest, which counts a binary that skipped (exit code 0) as passed: the first words of each skip
- * below are this test's SKIP_REGULAR_EXPRESSION (tests/io/system/CMakeLists.txt), and the suite's log says Skipped.
+ * names -- nor for CTest: its one case skipped, no case of the binary ran, and qb's main() exits the no-case-ran code,
+ * the entry's SKIP_RETURN_CODE: the suite's log says Skipped, by the exit code, never by the skip's words.
  * (Mutant U195, the mark ignored: the witness stops, where the probes still read the shape.)
  *
  * A probe READS only two things (round 18; review 16, d2): its child was stopped BY THE BUILDER'S CHECK -- it wrote the
  * check's own words, which the death matcher keeps --, or it ran to the end. A child that ends any other way -- a
  * crash, another assert, an exception, a setup that failed -- is a FAILURE of this test, never a reading of the
- * toolchain: CTest's SKIP_REGULAR_EXPRESSION outranks the exit code, so no skip is said once anything failed (round 17
+ * toolchain: no skip is said once anything failed -- a case that failed, then skipped, is a failure, its exit 1 (round 17
  * took any death for the check's, and said its skip behind a probe that had failed: a failure read as Skipped). And a
  * skip says what was read, nothing of why the toolchain gave it: the three shapes above say that.
  *

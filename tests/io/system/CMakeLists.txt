@@ -228,9 +228,9 @@ if (TARGET qb-io-test-system-datagram-mixed-ndebug)
         set_source_files_properties(udp/mixed-ndebug/release-unit.cpp PROPERTIES COMPILE_OPTIONS "${_qb_release_unit_options}")
     endif ()
     unset(_qb_release_unit_options)
-    # The test's skip is CTest's too: a GTEST_SKIP() ends the binary with exit code 0, which CTest counts as PASSED --
-    # a pass for a program the toolchain did not build. Its own words make it a Skipped line of the suite's log.
-    set_tests_properties(qb-io-test-system-datagram-mixed-ndebug PROPERTIES SKIP_REGULAR_EXPRESSION "NOT THE PROGRAM THIS TEST NAMES")
+    # The test's skip is CTest's too, by its exit code: its one case skipped, no case ran, qb's main() exits the
+    # no-case-ran code and the entry reads Skipped (its SKIP_RETURN_CODE) -- never by its words, which would read a
+    # failure printed beside them as Skipped (Huly QB-1284).
 endif ()
 
 # --- tls (loopback TLS text / peer verification / starttls upgrade) ---
@@ -553,8 +553,8 @@ if (QB_IO_EV_TEST_BACKENDS)
     #   quic-handshake, quic-endpoint-static-exit: out, no case of theirs moves an endpoint's watcher to writability.
     #   transport-datagram, udp-datagram, socket-options: out, they drive the transport or the socket themselves and
     #     no case runs a loop (transport-datagram's one async case makes two objects it never starts).
-    #   datagram-mixed-ndebug: out, it runs the loop but a variant copies LABELS and TIMEOUT alone: without its
-    #     SKIP_REGULAR_EXPRESSION, a program its toolchain did not build -- Skipped by the test -- would pass in each.
+    #   datagram-mixed-ndebug: out, as it was when a variant could not carry its skip; a variant carries the
+    #     no-case-ran code now (below), and whether it joins is not decided here.
     #   qb-core's actor-udp-datagrams runs a datagram object on a core's loop: this file's matrix reaches no other's.
     # close-after-peer, close-after-peer-loop and session-close-after-peer (Huly QB-1270): the loop closes a
     # descriptor number that the system hands out again at once, and a second watcher is started on a number

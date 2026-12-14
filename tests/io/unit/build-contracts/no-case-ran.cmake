@@ -1,16 +1,24 @@
 # no-case-ran.cmake -- the verdict of qb's test main() (cmake/qbTestMain.cmake, Huly QB-1284), run with `cmake -P`:
 #   cmake -DFIXTURE=<fixture> -DOWN_MAIN=<own-main> -DCODE=<QB_TEST_NO_CASE_RAN_EXIT_CODE>
-#         -DENTRY_CODES=<the SKIP_RETURN_CODE of each entry named in the list> -P <this file>
+#         -DENTRY_CODES=<the SKIP_RETURN_CODE of each entry named in the list>
+#         -DLIVE=<the live-registration binary> -DLIVE_SKIP_CODE=<its entry's SKIP_RETURN_CODE>
+#         -DLIVE_SKIP_REGEX=<its entry's SKIP_REGULAR_EXPRESSION, NOTFOUND when none> -DCTEST=<ctest> -DWORK_DIR=<dir>
+#         -P <this file>
 # The fixture's exit under each condition its code must tell apart, the own-main binary's, and the entries' property:
 #   every case skipped                          -> CODE, and its line;
 #   one case ran, passed                        -> 0;            one case ran, failed -> 1;
 #   every case skipped, then 23 at exit         -> 23 (Failed);  every case skipped, then an abort -> neither 0 nor CODE;
 #   a filter that matches no case, a list       -> 0;
 #   a binary with its own main()                -> its own (42), the archive's never run;
-#   the entries named                           -> SKIP_RETURN_CODE == CODE.
+#   the entries named                           -> SKIP_RETURN_CODE == CODE;
+# and a `REQUIRES live` entry as qb_add_test() registers it, run by CTest with that entry's own properties: its binary
+# prints the modules' daemon phrase in a case that skips --
+#   its other case passed                       -> Passed;       its other case failed -> Failed;
+#   its other case skipped too (no case ran)    -> Skipped, by the exit code.
+# What a binary prints decides no verdict: a skip expression on the entry reads the failure as Skipped (Huly QB-1284).
 # Each condition is a plant of its own: a device that returned CODE for every exit, or 0 for every exit, or a link that
 # lost the binary's own main(), fails a line here.
-foreach(_v FIXTURE OWN_MAIN CODE ENTRY_CODES)
+foreach(_v FIXTURE OWN_MAIN CODE ENTRY_CODES LIVE LIVE_SKIP_CODE CTEST WORK_DIR)
     if(NOT DEFINED ${_v} OR "${${_v}}" STREQUAL "")
         message(FATAL_ERROR "no-case-ran: ${_v} is required")
     endif()
@@ -66,6 +74,41 @@ foreach(_entry_code IN LISTS ENTRY_CODES)
         list(APPEND _failed "${_entry}")
     else()
         message(STATUS "no-case-ran: ${_entry}: SKIP_RETURN_CODE ${_code}")
+    endif()
+endforeach()
+# The live registration under CTest: three entries of a CTest directory written here, each with the properties the
+# function gave the live entry, run by ctest, each verdict read from its line.
+file(REMOVE_RECURSE "${WORK_DIR}")
+file(MAKE_DIRECTORY "${WORK_DIR}")
+set(_live_props "SKIP_RETURN_CODE [==[${LIVE_SKIP_CODE}]==]")
+if(NOT "${LIVE_SKIP_REGEX}" STREQUAL "" AND NOT "${LIVE_SKIP_REGEX}" STREQUAL "NOTFOUND")
+    string(APPEND _live_props " SKIP_REGULAR_EXPRESSION [==[${LIVE_SKIP_REGEX}]==]")
+endif()
+set(_live_file "")
+foreach(_shape IN ITEMS passed fail skip)
+    set(_plant "${_shape}")
+    if(_shape STREQUAL "passed")
+        set(_plant "")
+    endif()
+    string(APPEND _live_file "add_test(live-${_shape} [==[${LIVE}]==])\n"
+           "set_tests_properties(live-${_shape} PROPERTIES ${_live_props} ENVIRONMENT [==[QB_LIVE_REGISTRATION_PLANT=${_plant}]==])\n")
+endforeach()
+file(WRITE "${WORK_DIR}/CTestTestfile.cmake" "${_live_file}")
+execute_process(COMMAND "${CTEST}" --output-on-failure WORKING_DIRECTORY "${WORK_DIR}" OUTPUT_VARIABLE _live_out
+                ERROR_VARIABLE _live_err)
+foreach(_pair IN ITEMS "passed|Passed|the phrase printed, its other case passed"
+                       "fail|\\*\\*\\*Failed|the phrase printed, its other case failed"
+                       "skip|\\*\\*\\*Skipped|every case skipped, no case ran")
+    string(REPLACE "|" ";" _p "${_pair}")
+    list(GET _p 0 _shape)
+    list(GET _p 1 _verdict)
+    list(GET _p 2 _what)
+    if(_live_out MATCHES "live-${_shape} [ .]+${_verdict}")
+        message(STATUS "no-case-ran: live entry, ${_what}: ${CMAKE_MATCH_0}")
+    else()
+        message(STATUS "no-case-ran: live entry, ${_what}: FAILED -- not ${_verdict} (SKIP_REGULAR_EXPRESSION "
+                       "\"${LIVE_SKIP_REGEX}\")\n${_live_out}${_live_err}")
+        list(APPEND _failed "live entry: ${_what}")
     endif()
 endforeach()
 list(REMOVE_ITEM _failed "")
