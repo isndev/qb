@@ -407,8 +407,10 @@ qb_add_test(MODULE qb-io TIER system NAME handler-throws SOURCES tcp/handler-thr
 
 # A connect falls back through a list of addresses (Huly QB-164): the async connector, callback and coroutine
 # forms, past a refused address and within an attempt's share of the deadline past a silent one; a socket handed
-# over open gets one attempt; TLS falls back on TCP only and a TLS failure is final; the blocking twins.
-qb_add_test(MODULE qb-io TIER system NAME connect-fallback SOURCES tcp/connect-fallback.cpp DEPENDS ${PROJECT_NAME} REQUIRES network)
+# over open gets one attempt; TLS falls back on TCP only and a TLS failure is final; the blocking twins. Serial: the
+# deadline case connects to a loopback port it closed, which a sibling binding port 0 could be handed meanwhile (Huly
+# QB-1284).
+qb_add_test(MODULE qb-io TIER system NAME connect-fallback SOURCES tcp/connect-fallback.cpp DEPENDS ${PROJECT_NAME} REQUIRES network LABELS serial)
 
 # A listener's TLS context replaced while it serves (Huly QB-205): the next accept presents the new certificate,
 # a connection accepted before keeps its own, a context that failed to load is refused.

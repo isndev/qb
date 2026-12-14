@@ -741,7 +741,7 @@ TEST(ConnectFallbackBlocking, ABlockingConnectWhoseDeadlineElapsesTellsEtimedout
         {
             PlainServer gone;
             closed = gone.port;
-        } // listened, then closed
+        } // listened, then closed -- free until the connects: the entry runs alone (serial), nothing else is handed it
         ASSERT_NE(closed, 0);
         qb::io::tcp::socket again;
         const auto          t0     = std::chrono::steady_clock::now();
