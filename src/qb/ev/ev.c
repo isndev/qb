@@ -3004,8 +3004,8 @@ get_clock(void) {
 
 /* The deadline of the blocking wait a backend begins: the loop's own time, which ev_run sized the wait against, plus
  * the wait -- or, under an io collect interval (ev_set_io_collect_interval: ev_run sleeps first, mn_now left where it
- * was, and sizes the wait that follows from the clock), the clock read as the wait begins (qb Huly QB-1283, review 49
- * m1). select, kqueue, linux aio, and the timerfd io_uring arms for its wait (review 50 m2). */
+ * was, and sizes the wait that follows from the clock), the clock read as the wait begins (qb Huly QB-1283).
+ * select, kqueue, linux aio, and the timerfd io_uring arms for its wait. */
 inline_size ev_tstamp
 wait_deadline(EV_P_ ev_tstamp timeout) {
     return (ecb_expect_false(io_blocktime) ? get_clock() : mn_now) + timeout;
@@ -3016,9 +3016,9 @@ wait_deadline(EV_P_ ev_tstamp timeout) {
  * a monotonic clock the loop's time is the wall clock, and one stepped back leaves more than the whole wait: the step
  * is absorbed, once per step -- the deadline moved to the whole wait from now --, so that the pass ends at most one
  * whole wait past the retry that saw the step, whatever interrupts it afterwards, short of another step (the deadline
- * left where it was, every retry was the whole wait again until the stepped clock caught up; qb Huly QB-1283, review
- * 48 m1, review 49 d1, review 50 d3). select, kqueue, linux aio -- and ev_run, for what an io collect interval's sleep
- * left of the wait it planned (review 50 d2). */
+ * left where it was, every retry was the whole wait again until the stepped clock caught up; qb Huly QB-1283).
+ * select, kqueue, linux aio -- and ev_run, for what an io collect interval's sleep
+ * left of the wait it planned. */
 inline_size ev_tstamp
 wait_left(ev_tstamp *deadline, ev_tstamp whole) {
     ev_tstamp const now  = get_clock();
@@ -5105,7 +5105,7 @@ ev_run(EV_P_ int flags) {
                         sleeptime = waittime - backend_mintime;
 
                     if (ecb_expect_true(sleeptime > EV_TS_CONST(0.))) {
-                        /* qev (qb Huly QB-1283, review 50 d2): the wait that follows the sleep is what the clock
+                        /* qev (qb Huly QB-1283): the wait that follows the sleep is what the clock
                          * leaves of the planned one. The sleep ASKED for was subtracted, whatever it took: one a
                          * signal cut short ended the pass that much early, its timer unfired, and one that overran
                          * ended it that much late. None left, no wait; under the backend's minimum, that minimum, as
@@ -5121,7 +5121,7 @@ ev_run(EV_P_ int flags) {
 
                         sleeptime = planned - waittime; /* with waittime, the planned block: time_update's below */
                     } else {
-                        /* qev (qb Huly QB-1283, review 51 d2): a sleep not taken is none. It was left as computed --
+                        /* qev (qb Huly QB-1283): a sleep not taken is none. It was left as computed --
                          * under 0 by the time the pass began past the interval --, and time_update below took the wait
                          * plus that: a block SHORTER than the wait made. Without a monotonic clock a pass that began
                          * more than MIN_TIMEJUMP past the interval read its own wait as a clock jump, and moved every

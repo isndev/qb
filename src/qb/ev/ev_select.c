@@ -126,7 +126,7 @@ select_poll(EV_P_ ev_tstamp timeout) {
        loop's own time, which the wait was sized against -- no clock read more, but whenever an io collect interval is
        set, its sleep taken or not (wait_deadline()) --, moved by wait_left() alone, when a wall clock stepped back.
        Whether the wait has one is a flag, never the deadline's own value: a wall clock at or before the epoch gives a
-       deadline of 0 or less, and read as "none" it made every retry the whole timeout again (review 50 d10) */
+       deadline of 0 or less, and read as "none" it made every retry the whole timeout again */
     ev_tstamp const whole    = timeout;
     int const       timed    = timeout > 0.;
     ev_tstamp       deadline = timed ? wait_deadline(EV_A_ timeout) : 0.;

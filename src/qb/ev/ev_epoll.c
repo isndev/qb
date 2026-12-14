@@ -184,9 +184,9 @@ dec_egen:
 /* Both paths of epoll_poll() inline the one wait below: a non-blocking pass is then upstream's and a test of its
  * timeout, the count of what it fed and the verdict dead code there. Written as one function with the wait made
  * again, the deadline and the whole wait kept across the system call, it cost the NOWAIT pass over a quiet socket 3 %
- * (qb Huly QB-1283, round 53: 98 ns against 101, g++-14, measured in a shuffled order). Forced for clang too: libecb's
- * ECB_GCC_VERSION is 0 under clang, which made it a hint there (review 53 m1); clang-cl, which defines _MSC_VER as
- * well, takes the attribute. The pass measured with g++-14 (round 53) and clang 19 (round 54): qev's CHANGELOG. */
+ * (qb Huly QB-1283: 98 ns against 101, g++-14, measured in a shuffled order). Forced for clang too: libecb's
+ * ECB_GCC_VERSION is 0 under clang, which made it a hint there; clang-cl, which defines _MSC_VER as
+ * well, takes the attribute. The pass measured with g++-14 and clang 19: qev's CHANGELOG. */
 #if ECB_GCC_VERSION(3, 1) || ECB_CLANG_VERSION(2, 8)
 #define EV_EPOLL_WAIT_INLINE static inline __attribute__((__always_inline__))
 #elif defined(_MSC_VER)
@@ -196,11 +196,11 @@ dec_egen:
 #endif
 
 /* One wait of the kernel's set, and what it fed (upstream's epoll_poll, the events it feeds counted). Returns 1 when
- * the wait may be made again (qb Huly QB-1283, review 52 m3): it fed nothing -- every event for a descriptor no
+ * the wait may be made again (qb Huly QB-1283): it fed nothing -- every event for a descriptor no
  * watcher wants, its removal made by that event --, and events ended it or it was not made at all (the epoll_eperms
  * list made it non-blocking, and lost there what no watcher wants any more); never after an interruption, nor once
  * the kernel's state must be made again (postfork). *told says whether the wait fed a watcher, or asked for that
- * state to be made again: what linux aio's drain of its embedded set reads (review 53 d4; dead in epoll_poll's
+ * state to be made again: what linux aio's drain of its embedded set reads (dead in epoll_poll's
  * copies, which read the verdict alone). */
 EV_EPOLL_WAIT_INLINE int
 epoll_wait_once(EV_P_ ev_tstamp timeout, int *told) {
@@ -337,7 +337,7 @@ epoll_wait_once(EV_P_ ev_tstamp timeout, int *told) {
 
 static void
 epoll_poll(EV_P_ ev_tstamp timeout) {
-    /* qev (qb Huly QB-1283, review 52 m3): a BLOCKING wait whose events fed nothing waits again, for the time left to
+    /* qev (qb Huly QB-1283): a BLOCKING wait whose events fed nothing waits again, for the time left to
      * its deadline. epoll_modify() ignores a removal, so a watcher stopped on a descriptor that stays open and ready
      * -- a reading suspended, a size guard -- left it in the kernel's set: the next wait returned at once with that
      * descriptor's event, which epoll_wait_once() answers with the removal and feeds to nobody, and the pass ended
@@ -347,7 +347,7 @@ epoll_poll(EV_P_ ev_tstamp timeout) {
      * the one every backend sizes a wait made again against (wait_deadline(), wait_left(): never more than the whole
      * wait); the clock is read on that path alone, and whenever an io collect interval is set. A non-blocking pass
      * waits once, as upstream's did; an interrupted wait still ends the pass. Under EV_RELEASE_CB another thread may
-     * start a watcher while the wait runs (review 53 d8): its descriptor's mask is the reify's to change, so a stale
+     * start a watcher while the wait runs: its descriptor's mask is the reify's to change, so a stale
      * event of it is answered with the removal -- the descriptor's kernel mask left empty, the reify that follows the
      * pass an EPOLL_CTL_ADD -- and the wait goes on until what libev's threading contract asks of that thread wakes it
      * (ev_async_send(), whose event is fed); upstream's pass ended at that stale event, by accident. */

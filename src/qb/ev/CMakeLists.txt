@@ -929,13 +929,13 @@ endif ()
 # QB-1283). ev.c compiled in, gettimeofday() routed to a double the test steps back -- while the pass waits, and in an
 # io collect interval's sleep -- and puts before the epoch; and the block ev_run hands time_update() around that sleep,
 # one that overran and one not taken (a pass that took long is no clock jump); every host but Windows. On Linux, the
-# clock stepped back by another thread: io_uring's poll(2) timeout ends its wait (review 52 m2, review 53 m3).
+# clock stepped back by another thread: io_uring's poll(2) timeout ends its wait.
 if (QB_EV_BUILD_TESTS AND TARGET qev AND NOT WIN32 AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test-wallclock.c")
     add_executable(qev-test-wallclock tests/test-wallclock.c)
     target_include_directories(qev-test-wallclock PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_BINARY_DIR}/include)
     target_compile_definitions(qev-test-wallclock PRIVATE QB_EV_CONFIG_H=${QB_EV_CONFIG_INCLUDE} QB_EV_BUILDING_LIBRARY=1)
     target_link_libraries(qev-test-wallclock PRIVATE ${PLATFORM_LIBS})
-    # io_uring's leg runs on a thread of its own, and another thread steps the clock (qb Huly QB-1283, review 52 m2)
+    # io_uring's leg runs on a thread of its own, and another thread steps the clock (qb Huly QB-1283)
     find_package(Threads QUIET)
     if (TARGET Threads::Threads)
         target_link_libraries(qev-test-wallclock PRIVATE Threads::Threads)
