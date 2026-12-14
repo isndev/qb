@@ -530,7 +530,14 @@ endfunction()
 # FOUND AND UNUSABLE -- another OpenSSL major in the process, older than _QB_NGTCP2_FLOOR -- is a degraded feature
 # whatever QB_WITH_QUIC says: an error under QB_REQUIRE_FEATURES, which means that a feature this host could have and
 # does not get is an error; what automatic forgives is absence, not presence in a state qb cannot use. Each message
-# names both ways out (fix the install, or QB_WITH_QUIC=OFF).
+# names both ways out (fix the install, or QB_WITH_QUIC=OFF). Found is FindNgtcp2's verdict -- every part qb needs of
+# libngtcp2 there -- and only what is found is judged on its age: a libngtcp2 older than the floor AND without a part
+# qb needs (its OpenSSL helper, as a rule) is not found, its message naming its age first (_qb_quic_not_found()), so
+# QUIC automatic says it and goes on, QB_REQUIRE_FEATURES or not. Incomplete, no libngtcp2 is one qb's QUIC can use, at
+# any version: that is the absence automatic forgives, and the floor's error is for an install that is complete and
+# too old. The overlap is Ubuntu 24.04's shape (0.12.1, no helper on that image), on which the Linux rows of qb's cmake
+# lane configure QUIC automatic with QB_REQUIRE_FEATURES=ON: an error there would stop each of them for a QUIC that
+# image cannot have.
 #
 # The files read become inputs of the configure (CMAKE_CONFIGURE_DEPENDS): `cmake --build` re-runs it when a package
 # update rewrites one, removes one, or moves the link that names one (QB-1185), instead of keeping a verdict about

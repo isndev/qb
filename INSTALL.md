@@ -100,8 +100,10 @@ vcpkg install nlohmann-json:x64-windows openssl:x64-windows argon2:x64-windows z
 
 Install `libngtcp2` as well when you want QUIC/HTTP3 auto-detection to enable that transport: 1.16.0 or later, the
 version its headers carry -- an older one turns QUIC off at configure, saying so, and stops the configure under
-`QB_REQUIRE_FEATURES=ON`. On Ubuntu CI this is `libngtcp2-dev` plus an OpenSSL crypto backend package when the image
-provides one;
+`QB_REQUIRE_FEATURES=ON`. One that also lacks its OpenSSL helper (Ubuntu 24.04's 0.12.1) is read as absent, as any
+libngtcp2 without it is: the configure names its age and goes on with QUIC automatic, `QB_REQUIRE_FEATURES` or not,
+and only `QB_WITH_QUIC=ON` makes it a downgrade. On Ubuntu CI this is `libngtcp2-dev` plus an OpenSSL crypto backend
+package when the image provides one;
 on macOS use `brew install libngtcp2`. Homebrew links libngtcp2 to its newest OpenSSL (`openssl@4` since
 October 2026): build qb against that one, `-DOPENSSL_ROOT_DIR=$(brew --prefix openssl@4)`. qb puts the found
 OpenSSL's include directory ahead of its other dependencies' -- `/opt/homebrew/include`, which a Homebrew
