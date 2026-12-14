@@ -38,7 +38,8 @@ file over the other.
 
 WHAT IT HOLDS
 -------------
-`--list <file>`: one header line (`# <row>: ...`), then one name a line -- `Suite.Case` for a gtest case
+`--list <file>`: one header line naming the row it is read for (`# <row>: ...`, the `--row` given; a list with no
+header, or with another row's, is refused), then one name a line, each once -- `Suite.Case` for a gtest case
 (parameterised names as gtest writes them; a disabled case gtest names, `Suite.DISABLED_Case`, the same),
 `disabled:<entry>:<n>` for the n disabled cases of an entry that gtest counts and names nowhere, `ctest:<entry>` for an
 entry ctest skipped or disabled. Names only: a reason or a `file:line` an edit of the case can make false is printed by
@@ -48,11 +49,12 @@ MEASURED: the script prints the list it would hold, in that file's format, and f
 from a run, never typed.
 
 `--self-test` is the step's negative control: a planted skip not listed must fail the comparison, a listed case that
-ran must fail it, a list that matches must pass it, a list holding a reason line must be refused and a names-only one
-read, an output cut before its end line or after a nested run's must fail and a whole one holding a nested run must
-not, a skip line after a partial line or without its time must be read and a name of the closing summary must not, a
-disabled case gtest names, the disabled cases it only counts (an entry of nothing else among them) and an entry ctest
-disabled must each be held, and a reading must be found and a gtest marker must not.
+ran must fail it, a list that matches must pass it, a list holding a reason line, no header or another row's, or a
+name twice must be refused and a names-only one read (the one the measuring mode prints among them), an output cut
+before its end line or after a nested run's must fail and a whole one holding a nested run must not, a skip line
+after a partial line or without its time must be read and a name of the closing summary must not, a disabled case
+gtest names, the disabled cases it only counts (an entry of nothing else among them) and an entry ctest disabled must
+each be held, and a reading must be found and a gtest marker must not.
 """
 
 import argparse
@@ -73,6 +75,7 @@ START = re.compile(r"^\[==========\] Running (\d+) tests? from (\d+) test suites
 END = re.compile(r"^\[==========\] (\d+) tests? from (\d+) test suites? ran")
 DISABLED = re.compile(r"\[ DISABLED \] (\S+)$")
 DISABLED_COUNT = re.compile(r"YOU HAVE (\d+) DISABLED TESTS?$")
+HEADER = re.compile(r"^# (\S+):")
 
 
 def one_line(lines):
@@ -198,18 +201,32 @@ def readings(output):
     return lines
 
 
-def read_list(path):
-    """The names a list holds, and its problems: anything but its header line and names -- a reason, a blank line."""
+def list_header(row):
+    """The first line of a row's list, as the measuring mode prints it."""
+    return f"# {row}: the cases this row skips, measured from a run (each reason: the run's [skip] lines)"
+
+
+def read_list(path, row):
+    """The names a list holds, and its problems: a first line that is not the header of the row it is read for
+    (`# <row>: ...`), and anything but names after it -- a reason, a blank line, a name listed twice."""
     names, problems = set(), []
+    base = os.path.basename(path)
     with open(path, encoding="utf-8") as handle:
-        for number, line in enumerate(handle, 1):
-            line = line.rstrip("\n")
-            if number == 1 and line.startswith("# "):
-                continue  # the header
-            if not line or line.startswith("#") or line != line.strip():
-                problems.append(f"{os.path.basename(path)}:{number}: a list holds names only, one a line: {line!r}")
-            else:
-                names.add(line)
+        lines = [line.rstrip("\n") for line in handle]
+    header = HEADER.match(lines[0]) if lines else None
+    if header is None:
+        problems.append(f"{base}:1: no header line -- a list opens with `# {row}: ...`, the row it is read for")
+    elif header.group(1) != row:
+        problems.append(f"{base}:1: the header of another row, {header.group(1)} -- this list is read for {row}")
+    for number, line in enumerate(lines, 1):
+        if number == 1 and (header is not None or line.startswith("#")):
+            continue  # the header, or the line that stands in its place (refused above)
+        if not line or line.startswith("#") or line != line.strip():
+            problems.append(f"{base}:{number}: a list holds names only, one a line: {line!r}")
+        elif line in names:
+            problems.append(f"{base}:{number}: {line} is listed twice")
+        else:
+            names.add(line)
     return names, problems
 
 
@@ -242,11 +259,11 @@ def run(args):
 
     if not os.path.exists(args.list):
         print(f"::warning::{args.row}: no list at {args.list} -- MEASURED, nothing held. The list this row would hold:")
-        print(f"# {args.row}: the cases this row skips, measured from a run (each reason: the run's [skip] lines)")
+        print(list_header(args.row))
         for name in sorted(skipped):
             print(name)
         return 1 if problems else 0
-    listed, malformed = read_list(args.list)
+    listed, malformed = read_list(args.list, args.row)
     held = malformed + compare(skipped, seen, listed)
     for problem in held:
         print(f"::error::{args.row}: {problem}")
@@ -362,15 +379,27 @@ def self_test():
     if compare(skipped, seen, {"Planted.Skips"}) != []:
         failures.append("a list that matches was refused")
     with tempfile.TemporaryDirectory() as work:
-        reasoned, plain = os.path.join(work, "reasoned.txt"), os.path.join(work, "plain.txt")
-        with open(reasoned, "w", encoding="utf-8") as handle:
-            handle.write("# row: measured\n# a premise (f.cpp:12)\nPlanted.Skips\n")
-        with open(plain, "w", encoding="utf-8") as handle:
-            handle.write("# row: measured\nPlanted.Skips\n")
-        if not read_list(reasoned)[1]:
+        def written(name, text):
+            path = os.path.join(work, name)
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write(text)
+            return path
+        reasoned = written("reasoned.txt", "# row: measured\n# a premise (f.cpp:12)\nPlanted.Skips\n")
+        plain = written("plain.txt", "# row: measured\nPlanted.Skips\n")
+        if not read_list(reasoned, "row")[1]:
             failures.append("a list holding a reason line was read")
-        if read_list(plain) != ({"Planted.Skips"}, []):
-            failures.append(f"a names-only list was not read: {read_list(plain)}")
+        if read_list(plain, "row") != ({"Planted.Skips"}, []):
+            failures.append(f"a names-only list was not read: {read_list(plain, 'row')}")
+        # The list is the row's: its header names the row it is read for, and a name is held once.
+        for name, text, what in (("headless.txt", "Planted.Skips\n", "a list with no header line"),
+                                 ("empty.txt", "", "an empty list"),
+                                 ("another.txt", "# another-row: measured\nPlanted.Skips\n", "a list headed for another row"),
+                                 ("twice.txt", "# row: measured\nPlanted.Skips\nPlanted.Skips\n", "a name listed twice")):
+            if not read_list(written(name, text), "row")[1]:
+                failures.append(f"{what} was read: {read_list(written(name, text), 'row')}")
+        measured = read_list(written("measured.txt", list_header("row") + "\nPlanted.Skips\n"), "row")
+        if measured != ({"Planted.Skips"}, []):
+            failures.append(f"the list the measuring mode prints was refused: {measured}")
     if readings(output) != ["[  WRITE   ] a reading"]:
         failures.append(f"the readings are not the case's own lines: {readings(output)}")
     for failure in failures:
