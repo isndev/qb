@@ -190,8 +190,9 @@ test `__SSE2__`, a baseline of every x86-64 target, and no other.
 
 READING A FILE
 --------------
-The headers under the path given whose name ends in `.h`, `.hh`, `.hpp`, `.hxx`, `.tpp`, `.ipp` or `.inl`, outside any
-directory named `vendor`, `modules`, `build`, `tests` or `third_party` under the root; a file given is read whatever its
+The headers under the path given whose name ends in `.h`, `.hh`, `.hpp`, `.hxx`, `.tpp`, `.ipp` or `.inl` -- in any
+case: a file system that folds case opens `LAYOUT.H` for `#include "layout.h"` --, outside any directory named
+`vendor`, `modules`, `build`, `tests` or `third_party` under the root; a file given is read whatever its
 name, under its own name (its digests then read that name, not its path under its directory). A directory is named under
 its root by its real path when that lies under the root's real path -- a link named `tests` to a directory of the tree
 does not hide it -- else by the link that reaches it; each is read once, and so is each file. A directory that cannot be
@@ -1091,6 +1092,11 @@ def printed(path: str) -> str:
     return path.replace(os.sep, "/") if os.sep != "/" else path
 
 
+def is_header(name: str) -> bool:
+    """Whether a file's name is a header's: its suffix compared without regard to case."""
+    return name.lower().endswith(HEADER_SUFFIXES)
+
+
 def collect(root: str, seen: set[str], into: list[tuple[str, str, str]]) -> None:
     """The headers under a directory root: (the path printed, the path under the root, the real path). A directory is
     named under the root by its REAL path when that lies under the root's real path, else by the path that reaches it;
@@ -1124,9 +1130,9 @@ def collect(root: str, seen: set[str], into: list[tuple[str, str, str]]) -> None
                 raise Unreadable("cannot tell what %s is: %s" % (printed(child), exc.strerror or exc))
             if is_dir:
                 visit(child, child_rel)
-            elif is_file and e.name.endswith(HEADER_SUFFIXES):
+            elif is_file and is_header(e.name):
                 into.append((child, child_rel, os.path.realpath(child)))
-            elif not is_dir and not is_file and (link or e.name.endswith(HEADER_SUFFIXES)):
+            elif not is_dir and not is_file and (link or is_header(e.name)):
                 raise Unreadable("cannot read %s: a link to nothing, or to what cannot be reached, or no file" %
                                  printed(child))
 
