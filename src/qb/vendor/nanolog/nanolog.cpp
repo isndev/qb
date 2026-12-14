@@ -74,7 +74,7 @@ current_fork_generation() noexcept {
     return fork_generation.load(std::memory_order_relaxed);
 }
 
-/* Returns microseconds since epoch -- qb fork (Huly QB-1283, review 51 d6): a SIGNED count, under 0 for a clock before
+/* Returns microseconds since epoch -- qb fork (Huly QB-1283): a SIGNED count, under 0 for a clock before
  * 1970, carried in the record's unsigned field as its two's complement; format_timestamp() reads it back as signed. */
 uint64_t
 timestamp_now() noexcept {
@@ -88,7 +88,7 @@ format_timestamp(std::ostream &os, uint64_t timestamp) {
     // auto duration = std::chrono::microseconds(timestamp);
     // std::chrono::high_resolution_clock::time_point time_point(duration);
     // std::time_t time_t = std::chrono::high_resolution_clock::to_time_t(time_point);
-    // qb fork (Huly QB-1283, review 51 d6): the count is the two's complement of a signed one (timestamp_now()), and
+    // qb fork (Huly QB-1283): the count is the two's complement of a signed one (timestamp_now()), and
     // the second that CONTAINS the instant is a floor, the microseconds what is left of it, never under 0. Divided as
     // unsigned, a clock one microsecond before 1970 printed [586524-01-19 08:01:49.551615] -- and through strftime(),
     // before, the Microsoft C library ended the process on that year (it takes none past 9999).
@@ -99,7 +99,7 @@ format_timestamp(std::ostream &os, uint64_t timestamp) {
         microsecond += 1000000;
         --seconds;
     }
-    // qb fork (Huly QB-1283, review 52 d7): exact on every platform qb supports -- x86-64 and arm64 Linux, macOS and
+    // qb fork (Huly QB-1283): exact on every platform qb supports -- x86-64 and arm64 Linux, macOS and
     // Windows, whose time_t is 64 bits (Microsoft's unless _USE_32BIT_TIME_T, which no qb build defines); a 32-bit one
     // would cut the seconds of years past 2038 or before 1901 here.
     std::time_t const time_t = static_cast<std::time_t>(seconds); // qb fork (Huly QB-1207), with the next lines
@@ -107,11 +107,11 @@ format_timestamp(std::ostream &os, uint64_t timestamp) {
     // logger's writer -- so the breakdown is qb's re-entrant one: std::gmtime returns one static object on glibc.
     std::tm gmtime{};
     (void) qb::safe_gmtime(time_t, gmtime);
-    // qb fork (Huly QB-1283, review 50 M1): the breakdown's fields are printed here -- the bytes strftime()'s
+    // qb fork (Huly QB-1283): the breakdown's fields are printed here -- the bytes strftime()'s
     // "%Y-%m-%d %T." gives them for the years 1970 to 9999, where every C library writes the same, and outside them
     // the text qb-io-test-unit-nanolog-record pins as written. strftime() is the C library's door to the time zone: on
     // macOS this writer thread's first one opened /etc/localtime and /var/db/timezone/zoneinfo/posixrules and closed
-    // them (an open() interposer in qb's macOS CI, round 53; Apple's strftime() calls tzset(), read in its source),
+    // them (an open() interposer in qb's macOS CI; Apple's strftime() calls tzset(), read in its source),
     // for a line that prints UTC and needs none of it. The text is 23 characters at most (the year -290308,
     // the first a signed count of microseconds names); the buffer holds what six ints can print at their widest,
     // which is all a compiler can be told (-Wformat-truncation), and the microseconds' what a long long can.
@@ -591,7 +591,7 @@ public:
 
 private:
     // qb fork (Huly QB-1283): push(), for a record that stands for `lines` lines if it is dropped -- a log line for
-    // one, the line that reports a count for that count: dropped, it puts the count back (review 30, m1: it counted
+    // one, the line that reports a count for that count: dropped, it puts the count back (it counted
     // one, and the lines it reported were never said).
     void
     push_standing_for(NanoLogLine &&logline, std::uint64_t const lines) noexcept {
@@ -635,7 +635,7 @@ private:
     // leaves the rotation pending. Its allocation is made by one thread at a time: the writer that filled the Buffer,
     // or the one that took the pending rotation. A rotation that succeeds then writes how many records were dropped
     // since the last one, as one of the new Buffer's first records -- a push like any other, beside the other threads'
-    // (review 30, d1).
+    // pushes.
     bool
     rotate() noexcept {
         try {
