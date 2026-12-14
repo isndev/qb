@@ -24,8 +24,8 @@ so nobody later mistakes it for a spec artefact.
 
 WHY GENERATED, AND WHY THE CHECK IS THE POINT
 ---------------------------------------------
-`dev/analysis/DISTRIBUTION-3.0.md` §7.5 states the risk in one line: every publication
-channel is "a copy of a guarded original living where the guard cannot see it", and this
+The risk, in one line: every publication
+channel is a copy of a guarded original living where the guard cannot see it, and this
 project's `llm/` surface measured 10.1% wrong the last time anybody counted.  So nothing
 here is hand-written.  `llms-full.txt` is a byte concatenation of the `llm/` docs, and
 every prose line of `llms.txt` is lifted verbatim out of the `<!-- llms-txt:lead -->`
@@ -152,7 +152,7 @@ FLOORS = {
     "qbm/redis/":   (30,      80000,       2000),   # 33 /  88_711 / 2748
 }
 
-# The published ref.  Every AI-docs channel measured in DISTRIBUTION-3.0.md §5.1 (GitMCP,
+# The published ref.  Every AI-docs channel (GitMCP,
 # DeepWiki, Context7) reads the repository's DEFAULT branch, and all five public repos have
 # `default_branch = main`.  Pinning the links to `main` is therefore what makes them
 # resolve for a consumer.  Until the 2026-08-11 release merge that also meant the links ran one

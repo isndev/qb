@@ -28,7 +28,7 @@
 # eight-term blacklist (tests|readme|docs|scripts|cmake|examples|benchmarks|not-qb) that
 # existed only because test fixtures, the readme books and a vendored fork's build
 # material all sat inside the thing being installed. Putting the modules on the same
-# src/-is-the-include-root rule as qb (dev/analysis/SOURCE-LAYOUT-3.0.md) is what deleted
+# src/-is-the-include-root rule as qb is what deleted
 # the blacklist, the re-rooting and the second implementation together.
 # -----------------------------------------------------------------------------
 

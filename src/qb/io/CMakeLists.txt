@@ -76,7 +76,7 @@ project(qb-io
 #     Items 1 and 2 are unchanged and were re-measured the same day: file.cpp still fails
 #     standalone with 13 errors and crypto.cpp with 5 -- the "18 between them" above.
 #
-# Full measurement in dev/analysis/TEMPLATE-LINKAGE-AUDIT-3.0.md §3.2 and §6(a)(b).
+#
 # -----------------------------------------------------------------------------
 # Define the library using the new qb framework functions
 set(IO_SOURCES

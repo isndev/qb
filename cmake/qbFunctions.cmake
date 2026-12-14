@@ -1041,7 +1041,7 @@ function(qb_register_module)
             "qbm-${MOD_NAME}: expected the module's public headers under "
             "${CMAKE_CURRENT_SOURCE_DIR}/src/qbm/${MOD_NAME}/ -- src/ IS the include root, so "
             "<qbm/${MOD_NAME}/...> is the same string in this tree and in an installed prefix. "
-            "See dev/analysis/SOURCE-LAYOUT-3.0.md.")
+            "Put them there: the header included as <qbm/${MOD_NAME}/x.h> is src/qbm/${MOD_NAME}/x.h.")
         qb_error_message("${_qbm_layout_err}")
     endif()
 

@@ -388,8 +388,8 @@ QB_ABI_USED QB_ABI_RETAIN inline const void *const abi_fingerprint_actor64[] = {
 // main.obj`, i.e. it names BOTH sides, which no ELF/Mach-O linker will do for an undefined
 // symbol. Verified to be an inert no-op under Apple clang on Mach-O (compiles, emits no
 // linker-option load command, does not fail a mismatched link), hence the guard: it is a bonus
-// where it works, never the mechanism. MSVC was unavailable in the historical 3.0 audit
-// (dev/analysis/TEMPLATE-LINKAGE-AUDIT-3.0.md section 7). Current ActorId64 mixed-layout
+// where it works, never the mechanism. MSVC was unavailable in the historical 3.0 audit.
+// Current ActorId64 mixed-layout
 // rejection still requires its own native verification; a homogeneous package link is not that proof.
 //
 // It goes through `_Pragma`, not `#pragma`, and that is load-bearing rather than stylistic: a

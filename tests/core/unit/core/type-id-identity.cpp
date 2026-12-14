@@ -294,8 +294,8 @@ TEST(TypeId, EventLayoutIsIndependentOfBuildMode) {
     // Read dest/source out of a known byte pattern rather than out of offsetof(): qb::Event has
     // private members, so a derived probe is not standard-layout and offsetof() is only
     // conditionally supported (-Winvalid-offsetof is fatal under QB_TESTS_WERROR). This is the
-    // ABI demo from dev/analysis/EVENT-ID-ABI-3.0.md turned into an assertion — byte[i] == i is
-    // exactly what a mismatched consumer used to read wrong.
+    // demonstration of 2.x's NDEBUG split (one TU built with and without NDEBUG, reading the same bytes)
+    // turned into an assertion — byte[i] == i is exactly what a mismatched consumer used to read wrong.
     Probe                                    probe{};
     std::array<unsigned char, sizeof(Probe)> wire{};
     for (std::size_t i = 0; i < wire.size(); ++i)

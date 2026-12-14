@@ -15,8 +15,8 @@
  * this replaced was O(number of registered types) per lookup and inlined a pointer-chasing walk
  * into `VirtualCore::__receive_events__`'s unroutable-event branch. Measured on this machine,
  * the direct-indexed lookup contributes 9 instructions to that branch; the steady-state hit path
- * of `__receive_events__` and the enqueue site `Pipe::push<T>()` are unchanged from 2.x — see
- * `dev/analysis/EVENT-ID-ABI-3.0.md`.
+ * of `__receive_events__` and the enqueue site `Pipe::push<T>()` are unchanged from 2.x, the same
+ * instructions at -O2 and -O3.
  *
  * The table lives here rather than in `Event.h` on purpose. A header definition is a *weak*
  * definition, and Mach-O will not place weak data in zero-fill: measured on this machine, an

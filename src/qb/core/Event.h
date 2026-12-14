@@ -94,7 +94,7 @@ namespace detail {
  *
  *          A user event aliased onto `KillEvent` was delivered to the kill handler. Widening the
  *          counter is not an option (`sizeof(Event::Header) == 4` is asserted, and the name table
- *          holds one slot per possible id). See dev/analysis/TEMPLATE-LINKAGE-AUDIT-3.0.md §3.6.
+ *          holds one slot per possible id).
  */
 QB_ABI_ANCHOR inline std::atomic<TypeId> _type_id_counter{0};
 
