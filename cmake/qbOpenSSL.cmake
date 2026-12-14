@@ -694,7 +694,14 @@ macro(_qb_decide_quic)
         set(QB_HAS_QUIC FALSE)
         set(_QB_HAD_QUIC FALSE CACHE INTERNAL "")
     elseif(Ngtcp2_FOUND)
-        qb_status_message("Found libngtcp2 QUIC transport stack")
+        # Its version said when all is well -- the one the floor above was read against, its headers' (ngtcp2/version.h)
+        # or pkg-config's --, so that a configure log names what QUIC is built on (Huly QB-1284). A libngtcp2 that tells
+        # none is said so: the floor was not read against it.
+        if("${Ngtcp2_VERSION}" STREQUAL "")
+            qb_status_message("Found libngtcp2 QUIC transport stack (its version is told by no ngtcp2/version.h under ${NGTCP2_INCLUDE_DIR} and by no pkg-config: the ${_QB_NGTCP2_FLOOR} floor is not checked)")
+        else()
+            qb_status_message("Found libngtcp2 QUIC transport stack: ${Ngtcp2_VERSION} (${NGTCP2_INCLUDE_DIR})")
+        endif()
         list(APPEND QB_EXTERNAL_LIBRARIES
             Ngtcp2::ngtcp2
             Ngtcp2::crypto_ossl

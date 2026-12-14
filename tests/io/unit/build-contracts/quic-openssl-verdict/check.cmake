@@ -233,7 +233,28 @@ configure_fixture(one-major "${WORK_DIR}/one-major/build" OK ${_ngtcp2} ${_unrea
                   "-DNGTCP2_CRYPTO_OSSL_LIBRARY=${WORK_DIR}/one-major/root/lib/helper" "-DPLANTED_NGTCP2=3||3|"
                   "-DQB_REQUIRE_FEATURES=ON"
                   NOT "CMake Warning" "OpenSSL majors"
+                  MUST "Found libngtcp2 QUIC transport stack \\(its version is told by no ngtcp2/version\\.h under "
                   HAS "QB_HAS_QUIC=TRUE" HAS "VERDICT=" HAS "LIBRARIES=Ngtcp2::ngtcp2.Ngtcp2::crypto_ossl")
+# The version of the libngtcp2 found is said when all is well -- the one its headers carry, which the floor is read
+# against (Huly QB-1284): a configure log names what QUIC is built on. One older than the floor is refused in words, and
+# the line that says QUIC was found is not printed; one whose headers carry no version (above) says so.
+plant_ngtcp2(version-told _ngtcp2)
+file(WRITE "${WORK_DIR}/version-told/root/lib/helper" "")
+file(WRITE "${WORK_DIR}/version-told/root/include/ngtcp2/version.h" "#define NGTCP2_VERSION \"1.20.0\"\n")
+configure_fixture(version-told "${WORK_DIR}/version-told/build" OK ${_ngtcp2} ${_unread}
+                  "-DNGTCP2_CRYPTO_OSSL_LIBRARY=${WORK_DIR}/version-told/root/lib/helper" "-DPLANTED_NGTCP2=3||3|"
+                  "-DQB_REQUIRE_FEATURES=ON"
+                  MUST "Found libngtcp2 QUIC transport stack: 1\\.20\\.0 \\(" NOT "CMake Warning" "its version is told by no"
+                  HAS "QB_HAS_QUIC=TRUE")
+plant_ngtcp2(version-under-the-floor _ngtcp2)
+file(WRITE "${WORK_DIR}/version-under-the-floor/root/lib/helper" "")
+file(WRITE "${WORK_DIR}/version-under-the-floor/root/include/ngtcp2/version.h" "#define NGTCP2_VERSION \"1.15.0\"\n")
+configure_fixture(version-under-the-floor "${WORK_DIR}/version-under-the-floor/build" OK ${_ngtcp2} ${_unread}
+                  "-DNGTCP2_CRYPTO_OSSL_LIBRARY=${WORK_DIR}/version-under-the-floor/root/lib/helper"
+                  "-DPLANTED_NGTCP2=3||3|" "-DQB_REQUIRE_FEATURES=OFF"
+                  MUST "libngtcp2 1\\.15\\.0 \\([^)]*\\) is older than 1\\.16\\.0, the oldest qb's QUIC compiles with - QUIC support disabled"
+                  NOT "Found libngtcp2 QUIC transport stack"
+                  HAS "QB_HAS_QUIC=FALSE")
 # No libngtcp2: a required QUIC is a downgrade, an AUTO one is not.
 file(MAKE_DIRECTORY "${WORK_DIR}/absent-required/root" "${WORK_DIR}/absent-auto/root")
 configure_fixture(absent-required "${WORK_DIR}/absent-required/build" FAIL ${_unread}
