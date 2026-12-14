@@ -11322,3 +11322,73 @@ TEST(QuicAdapterServer, APeersStopSendingReachesTheProgramAndTheStreamsSessionGo
     client.poll();
     EXPECT_EQ(client.stops, std::vector<std::string>{"0:4:120"}) << "the client facade did not tell its program";
 }
+
+namespace quic_adapter_listener_told_test {
+
+/// A server whose handler of peer 7's `connected` closes the endpoint, then fails its transport itself -- the class's own
+/// error path -- before the drain tells that close; or makes the same two calls at the top level.
+class CloseThenFail : public qb::io::async::quic::endpoint {
+public:
+    using endpoint::endpoint;
+    std::string told;
+    bool        from_a_handler = false;
+
+    void
+    close_then_fail() {
+        close(3, "bye");
+        told += " [close() returned]";
+        fail_transport(9, "failed by its class");
+        told += " [fail_transport() returned]";
+    }
+
+protected:
+    void
+    dispatch(qb::io::async::quic::event::connected const &ev) override {
+        told += " +" + std::to_string(ev.connection_id);
+        if (from_a_handler && ev.connection_id == 7)
+            close_then_fail();
+    }
+    void
+    dispatch(qb::io::async::quic::event::connection_closed const &ev) override {
+        told += " -" + std::to_string(ev.connection_id);
+    }
+};
+
+} // namespace quic_adapter_listener_told_test
+
+/**
+ * @test Connection 0's close is told once when close() and the class's own failed transport follow each other in a
+ *       handler
+ * @brief Huly QB-1284: fail_transport() took connection 0's close for told by the state -- `_server_role && _state ==
+ *        closed` --, which close() under a dispatch sets before its close is told (the dispatch's drain tells it after
+ *        the handler): the transport failed, the drain dropped the backend's close of connection 0, and connection 0's
+ *        close was told 0 times. "Told" is now a fact recorded when the close is dispatched. A server with peers 5 and
+ *        6; the handler of 7's `connected` calls close() then fail_transport(); and the same two calls at the top level.
+ */
+TEST(QuicAdapterServer, ListenersCloseIsToldOnceWhenCloseThenAFailedTransportFollowInAHandler) {
+    namespace t = quic_adapter_listener_told_test;
+    for (const bool from_a_handler : {true, false}) {
+        SCOPED_TRACE(from_a_handler ? "from 7's handler" : "at the top level");
+        FakeQuicBackend *raw = nullptr;
+        t::CloseThenFail server{make_fake(raw)};
+        raw->close_like_native = true; // close() queues connection_closed{0}, as the native listener does
+        ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+        raw->queued_events.push_back({qb::io::quic::backend_event::kind::connected, 5, 0, 0, "h3", {}});
+        raw->queued_events.push_back({qb::io::quic::backend_event::kind::connected, 6, 0, 0, "h3", {}});
+        raw->stats.active_connections = 2;
+        server.poll();
+        if (from_a_handler) {
+            server.from_a_handler = true;
+            raw->queued_events.push_back({qb::io::quic::backend_event::kind::connected, 7, 0, 0, "h3", {}});
+            server.poll();
+        } else
+            server.close_then_fail();
+        for (int i = 0; i < 3; ++i)
+            server.poll();
+        std::cout << "[  TOLD    ]" << server.told << '\n';
+        std::size_t zeros = 0;
+        for (std::size_t at = 0; (at = server.told.find(" -0", at)) != std::string::npos; at += 3)
+            ++zeros;
+        EXPECT_EQ(zeros, 1u) << "connection 0's close was not told once:" << server.told;
+    }
+}

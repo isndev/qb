@@ -63,6 +63,9 @@ private:
     // and close() closes nothing of the backend again -- its CONNECTION_CLOSE, written on the closed socket, failed the
     // transport again and told the close a second time, and the backend's own close event a third.
     bool _transport_failed = false;
+    // A server's listener close -- connection 0's -- was told: a fact recorded where it is dispatched, never inferred
+    // from the state, which close() sets before its close is told (Huly QB-1284). Cleared at each start.
+    bool _listener_close_told = false;
     // A backend start returned on the backend in place since it was put there or its generation began: close() closes
     // only such a backend -- closed after a start that did not start, a fresh native one reported the close of a
     // connection it never had (Huly QB-1283, review 16, 7).
@@ -661,7 +664,7 @@ protected:
         // close told it a second time (Huly QB-1283, review 21, F3).
         if (std::exchange(_socket_close_told, false)) [[unlikely]]
             return;
-        const bool listener_told = _server_role && _state == state::closed;                 // the backend reported its listener's close: told
+        const bool listener_told = _server_role && _listener_close_told;                    // the backend's listener close was told
         const auto before        = queue_a_failed_servers_peers(error_code, reason, space); // a server's peers first (QB-1284)
         _state                   = state::closed;
         _open                    = false;
@@ -1036,6 +1039,7 @@ protected:
                     // a server keeps its connected peers -- each one's close follows its listener's in the batch --,
                     // and what its listener's close was: a close made for a connection carries it (review 14, d2)
                     _listener_close_reason = event.connection_reason;
+                    _listener_close_told   = true; // told below, in this dispatch
                     keep_the_listeners_close_code(event);
                 }
             } else {
@@ -1566,10 +1570,11 @@ private:
         }
         _backend_started = true;
         supersede_own_closes(); // the backend started (review 15, 1 and detail 6)
-        _state            = state::listening;
-        _server_role      = true;
-        _open             = true;
-        _transport_failed = false;
+        _state               = state::listening;
+        _server_role         = true;
+        _open                = true;
+        _transport_failed    = false;
+        _listener_close_told = false;
         register_io_watcher();
         register_timer_watcher();
         _stats = _backend->current_stats();
@@ -1608,10 +1613,11 @@ private:
         }
         _backend_started = true;
         supersede_own_closes(); // the backend started (review 15, 1 and detail 6)
-        _state            = state::connecting;
-        _server_role      = false;
-        _open             = true;
-        _transport_failed = false;
+        _state               = state::connecting;
+        _server_role         = false;
+        _open                = true;
+        _transport_failed    = false;
+        _listener_close_told = false;
         register_io_watcher();
         register_timer_watcher();
         _stats = _backend->current_stats();
