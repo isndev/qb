@@ -4772,4 +4772,49 @@ TEST(QuicHandshakeLoopback, AConnectionEndedWithNoConnectionCloseReadsNoCredit) 
         qb::io::async::listener::current.clear();
     }
 }
+
+/**
+ * @test A server's close() tells connection 0's close first in its drain -- before the events of its peers read with
+ *       it, and before their closes
+ * @brief Huly QB-1284: events.h -- a server's `close()` tells connection 0's close FIRST, then each peer's. The
+ *        endpoint drops every event a closed server's batch carries after that close but the peers' closes: told after
+ *        the peers' data, connection 0's close let that data through to a server that had closed. The order cases
+ *        above leave connection 0 out of what they compare. Three peers send 1000 bytes each; the server's close()
+ *        before any drain; one drain: its first event is connection 0's close, told once, and it holds events that are
+ *        no close (the case's premise).
+ */
+TEST(QuicHandshakeNativeBackend, AServersCloseTellsConnectionZerosCloseFirstInItsDrain) {
+    namespace t = quic_handshake_order_test;
+    ASSERT_TRUE(require_ssl_files());
+    t::peers   p;
+    const auto connected = p.connect(3);
+    ASSERT_EQ(connected.size(), 3u) << "the peers did not all connect:" << t::spelled(connected);
+    const std::string                payload(1000, 'q');
+    const std::span<const std::byte> bytes{reinterpret_cast<const std::byte *>(payload.data()), payload.size()};
+    for (auto &client : p.clients) {
+        const auto stream = client->open_stream(0, qb::io::quic::stream_direction::bidirectional);
+        client->send_stream_data(0, stream, bytes, false);
+        qb::io::test::deliver_quic_packets(*client, *p.server);
+    }
+    p.server->close(5, "the server's close");
+    std::string told;
+    std::size_t at = 0, zero_at = 0, zeros = 0, others = 0;
+    for (auto const &event : p.server->drain_events()) {
+        if (event.type == qb::io::quic::backend_event::kind::connection_closed) {
+            told += " -" + std::to_string(event.connection_id);
+            if (event.connection_id == 0) {
+                zero_at = at;
+                ++zeros;
+            }
+        } else {
+            told += " .";
+            ++others;
+        }
+        ++at;
+    }
+    std::cout << "[  ORDER   ] one drain after the server's close():" << told << "   (. an event that is no close)\n";
+    ASSERT_GT(others, 0u) << "the drain holds no event but the closes: the case's premise";
+    ASSERT_EQ(zeros, 1u) << "connection 0's close was not told once:" << told;
+    EXPECT_EQ(zero_at, 0u) << "connection 0's close is not the drain's first event:" << told;
+}
 #endif // QB_HAS_QUIC
