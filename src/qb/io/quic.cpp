@@ -614,7 +614,7 @@ public:
             }
             _server_closed_connections.clear();
 
-            const auto gathered = _events.size(); // the connections' events of this drain go from here
+            // After what the list holds -- connection 0's close, a refused gather's events --, the whole ordered below
             for (auto &entry : _server_connections) {
                 auto events = entry.second->drain_events();
                 if (events.empty())
@@ -640,7 +640,7 @@ public:
                     _events.push_back(std::move(event));
                 }
             }
-            told_in_the_order_of_their_ids(gathered);
+            told_in_the_order_of_their_ids();
         }
         auto out = std::move(_events);
         _events.clear();
@@ -2208,21 +2208,37 @@ private:
     // The code a close of this side tells, taken from the CONNECTION_CLOSE it writes (Huly QB-1284). At the end of the
     // class: the lines other repositories cite above it do not move.
 
-    /// The connections' closes a drain gathered from `from` on, told last and in the order of their ids: peers that one
-    /// act ends -- close(), a restart -- are told in that order whatever the table's (a hash table: `3 1 2` under
+    /// The order a server's drain tells its list in (Huly QB-1284): connection 0's close -- the server's own -- first,
+    /// every other event in its order, then the connections' closes, last and in the order of their ids. Peers that
+    /// one act ends -- close(), a restart -- are told in that order whatever the table's (a hash table: `3 1 2` under
     /// libstdc++, another order under MSVC's hash), and a connection's close stays the last event told of it -- each
-    /// close leaves its place for the end of the range, every other event keeping its order (a close swapped into
-    /// another's place went before its own connection's data, told after it), then the closes are sorted there. In
-    /// place, by rotations and swaps: no allocation, and the closes of one drain are few (Huly QB-1284).
+    /// close leaves its place for the end of the list, every other event keeping its order (a close swapped into
+    /// another's place went before its own connection's data, told after it), then the closes are sorted there. The
+    /// whole list, not only what one gather added: a gather an allocation refused leaves in the list what it moved
+    /// before the refusal, which the next drain tells ahead of its own gather -- ordered from that gather's start, the
+    /// refused drain's closes went first whatever their ids --, and a close() made in between queues connection 0's
+    /// close after them. In place, by rotations and swaps: no allocation, and the closes of one drain are few.
     void
-    told_in_the_order_of_their_ids(std::size_t from) noexcept {
-        std::size_t tail = _events.size(); // the closes moved so far lie in [tail, end)
-        for (std::size_t i = tail; i-- > from;)
-            if (_events[i].type == backend_event::kind::connection_closed) {
-                std::rotate(_events.begin() + static_cast<std::ptrdiff_t>(i), _events.begin() + static_cast<std::ptrdiff_t>(i) + 1,
-                            _events.begin() + static_cast<std::ptrdiff_t>(tail));
+    told_in_the_order_of_their_ids() noexcept {
+        const auto at = [this](std::size_t i) {
+            return _events.begin() + static_cast<std::ptrdiff_t>(i);
+        };
+        std::size_t lead = 0;              // connection 0's closes moved so far lie in [0, lead)
+        std::size_t tail = _events.size(); // the connections' closes moved so far lie in [tail, end)
+        std::size_t next = tail;           // [lead, next) is not read yet
+        while (next > lead) {
+            const std::size_t i = next - 1;
+            if (_events[i].type != backend_event::kind::connection_closed) {
+                next = i;
+            } else if (_events[i].connection_id == 0) {
+                std::rotate(at(lead), at(i), at(i + 1)); // first: what lay before it -- left to read -- one place on
+                ++lead;
+            } else {
+                std::rotate(at(i), at(i + 1), at(tail));
                 --tail;
+                next = i;
             }
+        }
         for (std::size_t i = tail + 1; i < _events.size(); ++i) // the closes, by id: an insertion sort
             for (std::size_t j = i; j > tail && _events[j - 1].connection_id > _events[j].connection_id; --j)
                 std::swap(_events[j - 1], _events[j]);
