@@ -13,11 +13,15 @@ WHAT IT READS
 -------------
 One document: ctest's JUnit (`ctest --output-junit`), each entry's output (`<system-out>`) kept whole for a passed
 entry only with `--test-output-size-passed` raised (CTest cuts it at 1024 bytes otherwise). From a GoogleTest entry's
-output: every case it ran (`[ RUN      ] Suite.Case`), every case it skipped (`[  SKIPPED ] Suite.Case (N ms)`) with
-the message gtest printed before it (after `file:line: Skipped`), and its readings -- the lines that open with a
-bracketed marker of the case's own, `[  NAME    ] `, never one of GoogleTest's (`RUN`, `OK`, `FAILED`, `SKIPPED`,
-`PASSED`, `DISABLED`, `DEATH`, `WARNING`, the rules). An entry ctest itself skipped is one too, and its output is read
-as any other's: a qb test binary of which no case ran exits with the no-case-ran code, which ctest reports Skipped
+output: every case it ran (`[ RUN      ] Suite.Case`), every case it skipped with the message gtest printed before it
+(after `file:line: Skipped`), and its readings -- the lines that open with a bracketed marker of the case's own,
+`[  NAME    ] `, never one of GoogleTest's (`RUN`, `OK`, `FAILED`, `SKIPPED`, `PASSED`, `DISABLED`, `DEATH`, `WARNING`,
+the rules). A case's skip is its own line, `[  SKIPPED ] Suite.Case (N ms)`, read wherever it starts in a line
+(another writer can leave a partial line before it: stdout and stderr share CTest's pipe) and with or without its
+elapsed time (GTEST_PRINT_TIME=0 prints none). gtest's closing summary repeats every skipped name with no time either
+(`[  SKIPPED ] N tests, listed below:`, then one name a line); it follows the binary's own end line, and nothing after
+that line is read as a case's skip. An entry ctest itself skipped is one too, and its output is read as any other's:
+a qb test binary of which no case ran exits with the no-case-ran code, which ctest reports Skipped
 (cmake/qbTestMain.cmake), and its cases' skips and their messages are still the row's. A GoogleTest entry
 that passed and whose output holds no end line of the binary's own was cut: its skips are unread, and the row fails.
 The binary's own end line (`[==========] N tests from M test suites ran.`) is the LAST end line of the output,
@@ -38,7 +42,8 @@ in that file's format, and fails nothing -- the lists are measured from a run, n
 `--self-test` is the step's negative control: a planted skip not listed must fail the comparison, a listed case that
 ran must fail it, a list that matches must pass it, a list holding a reason line must be refused and a names-only one
 read, an output cut before its end line or after a nested run's must fail and a whole one holding a nested run must
-not, and a reading must be found and a gtest marker must not.
+not, a skip line after a partial line or without its time must be read and a name of the closing summary must not,
+and a reading must be found and a gtest marker must not.
 """
 
 import argparse
@@ -53,7 +58,7 @@ MARKER = re.compile(r"^\[ *([^\]]*?) *\] ")
 
 
 RUN = re.compile(r"^\[ RUN      \] (\S+)$", re.M)
-SKIPPED = re.compile(r"^\[  SKIPPED \] (\S+) \(\d+ ms\)$")
+SKIPPED = re.compile(r"\[  SKIPPED \] (\S+)(?: \(\d+ ms\))?$")
 SKIP_AT = re.compile(r"^(.*):(\d+): Skipped$")
 START = re.compile(r"^\[==========\] Running (\d+) tests? from (\d+) test suites?\.$")
 END = re.compile(r"^\[==========\] (\d+) tests? from (\d+) test suites? ran")
@@ -68,14 +73,17 @@ def one_line(lines):
     return " ".join(lines)
 
 
-def entry_skips(output):
-    """{name: message} of the cases an entry's output says it skipped."""
+def entry_skips(lines):
+    """{name: message} of the cases an entry's output lines say they skipped: a case's own `[  SKIPPED ]` line, read
+    wherever it starts in a line -- another writer can leave a partial line before it -- and with or without its
+    elapsed time. Given the lines BEFORE the binary's own end line: gtest's closing summary after it repeats the skipped
+    names, with no time either, and is no case's own line."""
     skipped, pending = {}, None
-    for line in output.splitlines():
+    for line in lines:
         if SKIP_AT.match(line):
             pending = [line]
             continue
-        match = SKIPPED.match(line)
+        match = SKIPPED.search(line)
         if match:
             skipped.setdefault(match.group(1), one_line(pending or []))
             pending = None
@@ -125,9 +133,11 @@ def read_suite(entries):
         if not ran:
             continue  # no GoogleTest entry
         seen.update(ran)
-        for name, message in entry_skips(output).items():
+        lines = output.splitlines()
+        end = own_end(lines)
+        for name, message in entry_skips(lines[:end]).items():  # the whole output when it holds no end line of its own
             skipped.setdefault(name, message)
-        if own_end(output.splitlines()) is None and not failed:
+        if end is None and not failed:
             problems.append(f"{entry}: its output holds no end line of the binary's own -- cut, its skips unread")
     return skipped, seen, problems
 
@@ -252,6 +262,27 @@ def self_test():
              + "[==========] 3 tests from 1 test suite ran. (2 ms total)\n[  PASSED  ] 3 tests.\n")
     if cut(whole):
         failures.append(f"a whole output holding a nested run was taken for a cut one: {cut(whole)}")
+    # A case's own skip line after a partial line another writer left (stdout and stderr share CTest's pipe), and one
+    # without its elapsed time (GTEST_PRINT_TIME=0); gtest's closing summary, after the binary's own end line, repeats
+    # the skipped names with no time either and is no case's own line.
+    def read(text):
+        return read_suite([("planted-lines", False, False, text)])
+    two = "[==========] Running 2 tests from 1 test suite.\n[ RUN      ] Planted.Ran\n"
+    glued = read(two + "[       OK ] Planted.Ran (1 ms)\n[ RUN      ] Planted.Glued\ndir/f.cpp:12: Skipped\na premise\n\n"
+                 "progress 3/7...[  SKIPPED ] Planted.Glued (0 ms)\n"
+                 "[==========] 2 tests from 1 test suite ran. (1 ms total)\n[  PASSED  ] 1 test.\n")
+    if glued[0] != {"Planted.Glued": "a premise (f.cpp:12)"} or glued[2]:
+        failures.append(f"a skip line that follows a partial line was not read: {glued[0]} {glued[2]}")
+    untimed = read(two + "[       OK ] Planted.Ran\n[ RUN      ] Planted.Untimed\ndir/f.cpp:12: Skipped\na premise\n\n"
+                   "[  SKIPPED ] Planted.Untimed\n[==========] 2 tests from 1 test suite ran.\n[  PASSED  ] 1 test.\n"
+                   "[  SKIPPED ] 1 test, listed below:\n[  SKIPPED ] Planted.Untimed\n")
+    if untimed[0] != {"Planted.Untimed": "a premise (f.cpp:12)"} or untimed[2]:
+        failures.append(f"a skip line printed without its elapsed time was not read: {untimed[0]} {untimed[2]}")
+    summary = read(two + "[       OK ] Planted.Ran (1 ms)\n[ RUN      ] Planted.Skips\n[  SKIPPED ] Planted.Skips (0 ms)\n"
+                   "[==========] 2 tests from 1 test suite ran. (1 ms total)\n[  PASSED  ] 1 test.\n"
+                   "[  SKIPPED ] 2 tests, listed below:\n[  SKIPPED ] Planted.Skips\n[  SKIPPED ] Planted.OnlyListed\n")
+    if set(summary[0]) != {"Planted.Skips"}:
+        failures.append(f"a name of gtest's closing summary was read as a case's own skip: {sorted(summary[0])}")
     if compare(skipped, seen, set()) == []:
         failures.append("a skip not listed passed")
     if compare(skipped, seen, {"Planted.Skips", "Planted.Ran"}) == []:
