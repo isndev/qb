@@ -5496,7 +5496,7 @@ private:
         if (_system_error == 0) {
             // A write the socket refused set its own error (`refused_for_good()`), whatever else ended the object -- a
             // reason, a drain. A read that failed comes here with no reason and its protocol ok: its own error, a kill
-            // or not, as e8a62bf7 and 3.3.0 told it (tested after the kill, a reset was told
+            // or not, as 3.3.0 told it (tested after the kill, a reset was told
             // ENOMEM). Else the loop's kill, on every other exit that reaches here -- a drain's last write past
             // `dispatched:`, a reason --, never over a failed read's or write's own error,
             // its socket refused for good too, under a drain as anywhere. Else, io-defect-3: a

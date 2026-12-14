@@ -1317,7 +1317,7 @@ llvm_copy_host_entries() {
 # keyrings judged -- with no network, gpg's reading, when gpg is installed; else once the base packages bring it --,
 # then the suite's index fetched through a copy of them, its failures told by their class. A host that lists none
 # returns at once: the general update reads no entry of the source. Entries of another spelling of the suite's URI
-# are judged too (llvm_host_forms), never copied. A list named apt.llvm.org.list is read as a host's entry (reused
+# are judged too (llvm_host_forms), never copied. apt.llvm.org.list, once this script's own, is a host's entry (reused
 # when it is signed-by a keyring of the pin alone); this script's own list of an earlier run was set aside before
 # (llvm_set_aside_earlier_list)
 llvm_before_update() {
