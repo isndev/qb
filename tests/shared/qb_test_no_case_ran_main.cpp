@@ -8,8 +8,9 @@
 
 /**
  * @file shared/qb_test_no_case_ran_main.cpp
- * @brief qb-test-main's main(): GoogleTest's, returning the no-case-ran code when every case skipped itself (Huly
- *        QB-1284; cmake/qbTestMain.cmake). An archive member: a test whose own unit defines main() keeps its own.
+ * @brief qb-test-main's main(): GoogleTest's, returning the no-case-ran code when no case ran (Huly QB-1284;
+ *        cmake/qbTestMain.cmake, qb_test_no_case_ran.h). An archive member: a test whose own unit defines main() keeps
+ *        its own.
  */
 
 #include <gtest/gtest.h>

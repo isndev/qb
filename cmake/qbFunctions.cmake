@@ -605,7 +605,7 @@ function(qb_add_test)
     # Apply common properties
     _qb_apply_target_properties(${TEST_NAME})
     
-    # qb_add_test links its own main() below (qbTestMain.cmake); gtest_main stripped from DEPENDS: a second main().
+    # qb_add_test links its own main() below (qbTestMain.cmake); gtest_main stripped: of two mains, the first met wins.
     set(_test_depends_filtered ${TEST_DEPENDS})
     if(_test_depends_filtered)
         list(REMOVE_ITEM _test_depends_filtered gtest_main)
@@ -620,8 +620,8 @@ function(qb_add_test)
     # it: a binary of which no case ran exits with QB_TEST_NO_CASE_RAN_EXIT_CODE, the entry's SKIP_RETURN_CODE below,
     # and is reported Skipped by name, never Passed (cmake/qbTestMain.cmake, Huly QB-1284). A module's tests take it
     # through qb_register_module_test(), which calls this function; a failure after the cases -- a static destructor,
-    # a sanitizer's report at exit, a crash -- exits otherwise and stays Failed. A filter that matches no case, and
-    # --gtest_list_tests, exit 0 as they did.
+    # a sanitizer's report at exit, a crash -- exits otherwise and stays Failed. A filter or a shard that holds no
+    # case, --gtest_list_tests and --help exit 0 as they did.
     _qb_link_test_main(${TEST_NAME})
 
     _qb_apply_dependencies(${TEST_NAME} "${_test_depends_filtered}")

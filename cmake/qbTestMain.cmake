@@ -4,15 +4,15 @@
 # Included from qbFunctions.cmake, last, beside qbRuntimeDlls.cmake, qbSymbolPrefix.cmake, qbBuildContract.cmake and
 # qbAbiLayout.cmake: appending keeps every line of qbFunctions.cmake that the docs cite where it was.
 #
-# ctest counts an entry Passed when its binary exits 0, and a GoogleTest binary whose every case skipped itself exits 0:
-# such an entry read green and proved nothing -- a fact of the host it ran on (a module the loader keeps mapped, a
-# single core, a missing daemon), so no list of binaries can hold it. Every binary qb_add_test() builds -- qb's own, and
-# a module's through qb_register_module_test() -- links qb-test-main, an ARCHIVE whose main() runs the cases and returns
-# qb::test::no_case_ran_or(RUN_ALL_TESTS()) (tests/shared/qb_test_no_case_ran.h): the no-case-ran code when every case
-# the binary was asked to run skipped itself and none failed, RUN_ALL_TESTS()'s result otherwise. Every entry
-# qb_add_test() registers sets that code as its SKIP_RETURN_CODE: the entry is reported Skipped, by name. The verdict
-# rides on the exit code, never on a line: a process that fails AFTER its cases -- a static destructor that ends it, a
-# sanitizer that reports at exit and sets its own code, a crash -- does not exit with that code and stays Failed.
+# ctest counts an entry Passed when its binary exits 0, and a GoogleTest binary of which no case ran exits 0: every case
+# skipped itself (a fact of its host: a module the loader keeps mapped, a single core, a missing daemon), or it had none
+# to run (every case compiled out by a condition, or DISABLED_). Such an entry read green and proved nothing. Every
+# binary qb_add_test() builds -- qb's own, and a module's through qb_register_module_test() -- links qb-test-main, an
+# ARCHIVE whose main() returns qb::test::no_case_ran_or(RUN_ALL_TESTS()) (tests/shared/qb_test_no_case_ran.h): the
+# no-case-ran code when no case ran and none failed, RUN_ALL_TESTS()'s result otherwise -- 0 for a part asked for that
+# holds no case (a filter, a shard), a list or a help. Every entry qb_add_test() registers sets that code as its
+# SKIP_RETURN_CODE: the entry is reported Skipped, by name. The verdict rides on the exit code: a process that fails
+# AFTER its cases -- a static destructor that ends it, a sanitizer's report at exit, a crash -- stays Failed.
 #
 # An archive, as gtest_main is: a test whose own unit defines main() keeps it -- the archive's member is never pulled
 # -- and may return qb::test::no_case_ran_or() itself (the header is on its include path through qb-test-main). The same
