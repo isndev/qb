@@ -84,7 +84,7 @@ public:
                 break; // actor killed mid-rollback — abort the remaining compensations.
             } catch (...) {
                 // best-effort rollback: keep unwinding the remaining compensations -- and say which failed (Huly
-                // QB-1283, review 28, m5: dropped without a word, a rollback ended incomplete in silence).
+                // QB-1283: dropped without a word, a rollback ended incomplete in silence).
                 log_failed_compensation();
             }
         }
@@ -92,7 +92,7 @@ public:
 
 private:
     /// The line a compensation that threw leaves, with its `what()`; called from a `catch` only. A log line never
-    /// throws (Huly QB-1283, review 29, m4): nothing leaves the rollback.
+    /// throws (Huly QB-1283): nothing leaves the rollback.
     static void
     log_failed_compensation() noexcept {
         try {
