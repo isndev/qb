@@ -523,7 +523,8 @@ set_tests_properties(qb-io-test-unit-found-libraries PROPERTIES LABELS "tier:uni
 unset(_qb_found_libraries_args)
 # installed-quic-openssl (Huly QB-1183, QB-1256): qbConfig.cmake, generated from cmake/qbConfig.cmake.in as an install
 # does with a QUIC build's values, reports qb not found to a consumer whose OpenSSL, or whose libngtcp2's, is another
-# major than qb's, with a remedy that, run as printed, finds one that is -- and says nothing when they agree.
+# major than qb's, with a remedy that, run as printed, finds one that is -- and says nothing when they agree; and so for
+# a libngtcp2 older than the release qb was built against, or of another major (Huly QB-1284).
 add_test(NAME qb-io-test-unit-installed-quic-openssl
          COMMAND "${CMAKE_COMMAND}" "-DQB_CMAKE_MODULE_DIR=${QB_ROOT_DIR}/cmake" "-DGENERATOR=${CMAKE_GENERATOR}"
                  "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/installed-quic-openssl" "-DMAKE_PROGRAM=${CMAKE_MAKE_PROGRAM}"

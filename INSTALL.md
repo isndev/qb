@@ -213,7 +213,16 @@ which recorded nothing: reconfigure that build directory with `--fresh` once, or
 OpenSSL the consumer's libngtcp2 links with the one the consumer links, as qb's own configure did, and
 two majors make qb not found -- they crash at the first QUIC handshake, and QUIC is in the installed qb
 -- as an OpenSSL of another major than qb's does, each reason printing the remedy (an OpenSSL, or a
-libngtcp2, on qb's major) on a line of its own (Huly QB-1183, QB-1256).
+libngtcp2, on qb's major) on a line of its own (Huly QB-1183, QB-1256). So does a libngtcp2 older than
+the release qb was built against, or of another major -- 1.22.0 or later within major 1 for a qb built
+against 1.22.1, a development snapshot (X.Y.Z-DEV) counting as older than the release it precedes, as at
+qb's own configure, and no rebuild offered against one its floor refuses; the 1.16.0 floor, any major,
+where that release was not recorded --, its remedy a libngtcp2 that recent through `Ngtcp2_ROOT`, which
+the OpenSSL-major remedy names too: within one major, libngtcp2 runs what an older release of it built,
+not what a newer one did (a qb built against 1.23.0 calls functions 1.23.0 added), and a new major may
+drop what the last one deprecated. One whose version nothing tells, or that is no release number, is
+said and not compared; one a FindNgtcp2 module of the project's own tells is compared, its remedy that
+module (Huly QB-1284).
 
 ### What was this prefix built with?
 

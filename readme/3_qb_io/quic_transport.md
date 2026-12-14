@@ -67,9 +67,15 @@ major of the headers in `OPENSSL_INCLUDE_DIR` when qb's libssl is static or cann
 compiled are the found OpenSSL's is `qb-io-test-unit-openssl-headers`' (Huly QB-1180). An installed qb built with
 QUIC compares again at `find_package(qb)` -- the libngtcp2 the consumer finds against the OpenSSL the consumer links
 -- and two majors make qb not found, with the remedy: QUIC is compiled in, the consumer cannot turn it off (Huly QB-1183, QB-1256).
+So does a libngtcp2 older than the release qb was built against within its major, or of another major (its major and
+minor, a development snapshot older than the release it precedes; the 1.16.0 floor, any major, where that release was
+not recorded): within one major, libngtcp2 runs what an older release of it built, not what a newer one did, and a new
+major may drop what the last one deprecated. One whose version nothing tells, or that is no release number, is said,
+and not compared (Huly QB-1284).
 
 <!-- src: qb/cmake/qbConfig.cmake:168-169 -->
 <!-- src: qb/cmake/qbDependencies.cmake:276-303, qb/cmake/qbOpenSSL.cmake:52-152, qb/cmake/qbOpenSSL.cmake:604-764 -->
+<!-- src: qb/cmake/qbConfig.cmake.in:338-401 (the release an installed qb needs of libngtcp2), qb/cmake/qbConfig.cmake.in:532-615 (the one found, compared) -->
 
 ```sh
 cmake -DQB_WITH_QUIC=ON ...
