@@ -516,8 +516,10 @@ TEST_F(ConnectorKill, AnOrdinaryCompletionAndEvUndefAreNoKill) {
 // under way -- the backend reports it, `fd_kill()` stops the watcher and feeds the three bits. The planted kill above
 // is that act; here the loop makes it. The error is what asking a closed descriptor answers, EBADF (WSAENOTSOCK on
 // Windows, `refused_descriptor_error()`). Run: kqueue, poll and select on macOS, epoll on CI's Linux rows -- each told
-// it. With no completion in 2 s the door says which it was: the watcher still active -- the backend told nothing,
-// skipped by name --, or stopped by the loop -- the kill made and the connector told nothing: a failure.
+// it, at the first loop pass after the close (measured: kqueue, poll and select). The loop is stepped a bounded number
+// of passes, each a poll of the backend -- not a span of wall time a loaded host shortens --; with no completion the
+// door says which it was, a failure either way: the watcher still active -- the case's premise, the backend's report
+// of the closed descriptor, not met --, or stopped by the loop -- the kill made and the connector told nothing.
 //
 // The number closed here is still the connector's: it shuts that number down and closes it when it fails. Nothing
 // else of this process may take the number in between -- a descriptor another thread opened there would be asked and
@@ -546,15 +548,19 @@ TEST_F(ConnectorKill, TheLoopsOwnKillOfAClosedDescriptorIsAFailure) {
     const std::weak_ptr<C> connector = op;
     QB_CLOSESOCKET(fd); // behind the connector and its loop
     op.reset();
-    if (!qb::io::test::pump_until([&] { return o->calls > 0; }, 2s)) {
+    constexpr int passes = 1000; // each a poll of the backend; every backend measured tells it at the first
+    for (int pass = 0; pass < passes && o->calls == 0; ++pass)
+        qb::io::async::run(EVRUN_NOWAIT);
+    if (o->calls == 0) {
         const auto alive = connector.lock();
         ASSERT_NE(alive, nullptr) << "the connector is gone and told nothing";
         auto *const w = door<C>::watcher(*alive);
         ASSERT_NE(w, nullptr) << "the connector unregistered its watcher and told nothing";
         if (w->is_active())
-            GTEST_SKIP() << "the backend told nothing of the descriptor closed behind it in 2 s: its watcher is still active, "
-                            "no kill to tell";
-        FAIL() << "the loop stopped the watcher of the descriptor closed behind it (its kill) and the connector told nothing in 2 s";
+            FAIL() << "the backend told nothing of the descriptor closed behind it in " << passes << " loop passes: its watcher is "
+                   << "still active -- the case's premise, the backend's report of a closed descriptor, is not met";
+        FAIL() << "the loop stopped the watcher of the descriptor closed behind it (its kill) and the connector told nothing in " << passes
+               << " loop passes";
     }
     EXPECT_FALSE(qb::io::test::pump_until([&] { return o->calls > 1; }, 50ms));
     EXPECT_EQ(o->calls, 1);

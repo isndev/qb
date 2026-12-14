@@ -545,9 +545,16 @@ TEST_F(CloseAfterPeerPosix, TheLoopHoldsNoMoreThanItsCapUnderALowDescriptorLimit
             if (const int flags = ::fcntl(listening, F_GETFL); flags >= 0) // blocking: no sleep a loaded host stretches
                 static_cast<void>(::fcntl(listening, F_SETFL, flags & ~O_NONBLOCK));
             const char accepted = 1;
-            for (;;)
-                if (::accept(listening, nullptr, nullptr) >= 0 && ::write(told[1], &accepted, 1) != 1)
+            for (;;) {
+                if (::accept(listening, nullptr, nullptr) < 0)
+                    continue;
+                ssize_t wrote = -1;
+                do // a signal interrupts a write: written again -- one byte to a blocking pipe is never short
+                    wrote = ::write(told[1], &accepted, 1);
+                while (wrote < 0 && errno == EINTR);
+                if (wrote != 1)
                     ::_exit(could_not_tell); // an accept it cannot tell: the parent's count would fall behind for good
+            }
         }
         // The child shares the listening socket: this side closes its copy, never shuts it down.
         static_cast<void>(::close(static_cast<int>(listener.release_handle())));
@@ -569,7 +576,7 @@ TEST_F(CloseAfterPeerPosix, TheLoopHoldsNoMoreThanItsCapUnderALowDescriptorLimit
             timeout_ms = 0;
         }
     };
-    bool      behind     = false; // the peer did not catch up: no verdict
+    bool      behind     = false; // the peer did not catch up in 10 s: a stalled peer, a failure
     int       waits      = 0;     // the times this side waited for the peer, and the longest wait
     long long longest_ms = 0;
 
@@ -642,17 +649,19 @@ TEST_F(CloseAfterPeerPosix, TheLoopHoldsNoMoreThanItsCapUnderALowDescriptorLimit
             waited = ::waitid(P_PID, static_cast<id_t>(pid), &ended, WEXITED | WNOWAIT);
         while (waited != 0 && errno == EINTR);
         ASSERT_EQ(waited, 0) << "the peer's end could not be read (errno " << errno << ")";
+        // Its write retried on a signal, a 1-byte write to a blocking pipe the parent reads fails for no load: a failure that
+        // names the premise, never a skip a host decides.
         if (ended.si_code == CLD_EXITED && ended.si_status == could_not_tell)
-            GTEST_SKIP() << "the peer process could not tell an accept through its pipe (its write failed or was short) and "
-                         << "ended after " << accepted << " accepts: the case's premise -- the peer's accepts kept ahead of the "
-                         << "connects -- cannot be established here";
+            FAIL() << "the peer process could not tell an accept through its pipe (its write failed) and ended after " << accepted
+                   << " accepts: the case's premise -- the peer's accepts told as they are made -- is not met";
         FAIL() << "the peer process ended (si_code " << ended.si_code << ", status " << ended.si_status << ") after " << accepted
                << " accepts: the case's premise, its accepts, is gone";
     }
+    // The peer is a blocking accept loop with nothing else to do: 10 s without one accept is a stalled peer, a failure that
+    // names the premise -- never a skip a loaded host decides.
     if (behind)
-        GTEST_SKIP() << "the cap held and no descriptor ran out, but the peer process accepted " << accepted << " of " << done
-                     << " connects in 10 s: not established -- that every one of the " << closes << " connects was made and the "
-                     << "closes reached the cap";
+        FAIL() << "the cap held and no descriptor ran out, but the peer process accepted " << accepted << " of " << done
+               << " connects in 10 s: the case's premise -- the peer's accepts kept ahead of the connects -- is not met";
     EXPECT_EQ(done, closes);
     EXPECT_EQ(max_closing, qb::io::async::detail::closing_sockets_cap())
         << "the peer never closes: the closes must have reached the cap, or the case proves nothing about it";
