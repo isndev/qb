@@ -7,8 +7,8 @@
 #
 # A build contract's verdict (Huly QB-1248): the target must not build, and its build must fail with ONE error, the one
 # MESSAGE matches -- a unit that compiles has lost the refusal; one refused for another reason, or for that reason and
-# another, no longer reads as the refusal it holds (Huly QB-1248: an error printed beside the
-# message twice, each a defect of the refusal's own).
+# another, no longer reads as the refusal it holds (Huly QB-1248: twice an error printed beside the
+# message, each a defect of the refusal's own).
 #
 #   cmake -DBUILD_DIR=<build tree> -DTARGET=<refused target> [-DCONFIG=<config>] -DMESSAGE=<regex>
 #         -P check_build_contract.cmake

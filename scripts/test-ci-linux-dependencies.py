@@ -1808,8 +1808,8 @@ def main() -> int:
                                             f"Signed-By:\n{inline_pin}")),
           **dict(told_before, says=[r"^::error::the host lists .* deb-src only or flat, its key written in its Signed-By "
                                     r"field: .* refused"]))
-    check(f"POSITIVE CONTROL, the probe's control as the twin: https://apt.llvm.org//{code}/ {suite} (another source to apt, "
-          f"measured, by the probe too) signed-by a keyring of another key: said, not refused, the source added",
+    check(f"POSITIVE CONTROL, the flat entries' twin: https://apt.llvm.org//{code}/ {suite} (another source to apt, "
+          f"measured on apt 3.0.3 and 2.8.4) signed-by a keyring of another key: said, not refused, the source added",
           run(script, spelled_by(f"https://apt.llvm.org//{code}/", other_ring)),
           **dict(ok, says=[rf"^::notice::.*other\.list:1 lists https://apt\.llvm\.org//{code}/ {suite} \(deb\): another "
                            r"source to apt"],

@@ -44,8 +44,8 @@ namespace inactivity_name_ {
 /// lookup of the name in a class deriving from the session and from a fallback that declares it
 /// is ambiguous exactly when the session has one -- lookup precedes access checking. A final session cannot be
 /// derived from: the name is looked up in it directly, and only a public member type of that name is seen there --
-/// refused unless it names a usable public base; any other member of that name is ignored (the seventeenth
-/// and eighteenth). A session whose destructor is `final` is declared `final` itself (its destructor's `final` is then
+/// refused unless it names a usable public base; any other member of that name is ignored.
+/// A session whose destructor is `final` is declared `final` itself (its destructor's `final` is then
 /// redundant): the probe derives from it.
 struct fallback {
     struct inactivity_timer_t {};
@@ -416,15 +416,15 @@ private:
         // Its inactivity timer too: held past its extraction, its timeout ran and disconnected -- and told the server of
         // -- a session whose connection goes on under its next owner (Huly QB-1248). The
         // one the session names first (`inactivity_timer_t`: qbm-http's server sessions name their base template's, so
-        // that a `use<S>::timeout` a session type keeps of its own is not taken for it -- the fourteenth), then the
+        // that a `use<S>::timeout` a session type keeps of its own is not taken for it), then the
         // `use<T>::timeout` base by its type, then the one a base template has, by deduction. Any other `with_timeout`
         // the session keeps, for something of its own, is left alone; a private one is out of reach, and stays armed.
         // Any other member of that name -- a private alias, a data member, a name inherited twice -- is a compile error:
-        // ignored, it let another timer be stopped, or none (the fifteenth and sixteenth). So is a name for the session
-        // itself, or for a type it only converts to: no base, a conversion reached another timer (the twentieth); and a
-        // base that is no `with_timeout` and has none: its own `setTimeout()` reached another timer, or none (the
-        // twenty-first) -- the named one is stopped through its `with_timeout`. A final session is out of the probe's
-        // reach: there a public member type alone is seen (the seventeenth and eighteenth).
+        // ignored, it let another timer be stopped, or none. So is a name for the session
+        // itself, or for a type it only converts to: no base, a conversion reached another timer; and a
+        // base that is no `with_timeout` and has none: its own `setTimeout()` reached another timer, or none
+        // -- the named one is stopped through its `with_timeout`. A final session is out of the probe's
+        // reach: there a public member type alone is seen.
         if constexpr (inactivity_name_::declared<_Session>::value) {
             static_assert(inactivity_name_::usable_t<_Session>::value,
                           "inactivity_timer_t must name a public base of the session that is a with_timeout, or has exactly one: "
