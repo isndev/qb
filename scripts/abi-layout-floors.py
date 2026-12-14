@@ -24,8 +24,8 @@ of a key the measure does not make fail it, each said -- a floor nobody measures
 rows the cmake workflow's job makes and no other --; a measure of fewer rows than the configurations this command makes
 is refused; comments are comments. A red comparison prints the file to commit -- the measured file itself -- between
 two marker lines (the cmake workflow's abi-layout-floors job runs both, and keeps that same file as its artifact).
-A lot that adds or removes a record of the tree moves every row: it re-measures, and the composition of lots
-re-measures on its own tree.
+A change that adds or removes a record of the tree moves every row: it re-measures, and a merge re-measures on
+its own tree.
 
 The configurations are configured, never built: the oracle compiles the headers itself. It takes the cmake, the
 generator and the compiler of the environment (CMAKE_GENERATOR, CC/CXX), as a configure would; anything a configure of
@@ -299,8 +299,8 @@ def compare(committed: str, measured: str) -> int:
         print("abi-layout-floors: FAIL -- %s is not the measure of this tree (%d row(s)):" % (committed, len(wrong)))
         for w in wrong:
             print("  " + w)
-        print("  a lot that adds or removes a record of the tree moves every row: re-measure, and the composition of "
-              "lots re-measures on its own tree")
+        print("  a change that adds or removes a record of the tree moves every row: re-measure, and a merge "
+              "re-measures on its own tree")
         with open(measured, encoding="utf-8") as f:
             text = f.read()
         print(MARK_BEGIN)
