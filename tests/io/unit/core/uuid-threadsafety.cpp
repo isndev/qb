@@ -16,7 +16,7 @@
  * contention. This drives raw `std::thread`s only — NO `qb::Main`, NO socket, NO event loop — so
  * despite the threading it is a `unit` test (the `threadsafe` label marks the contention intent).
  *
- * Migrated from system/test-io.cpp::SocketUtils.UUIDThreadSafety (spec D4). It is daemon-free and
+ * Migrated from system/test-io.cpp::SocketUtils.UUIDThreadSafety. It is daemon-free and
  * deterministic in its oracle: N threads each generate a fixed count, and the assertion is that the
  * total set of stringified UUIDs has exactly N*count distinct elements — a single collision (or a
  * torn/duplicated value from a data race) drops the set size and fails loudly. No sleeps, no wall

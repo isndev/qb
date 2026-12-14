@@ -23,19 +23,19 @@
  *  - A NonGuaranteedLogger ring is never empty (Huly QB-368). Its capacity, `MB * 4096` items, was computed in 32 bits
  *    and wrapped to 0 at 1 048 576 MB; the writer thread then computed `index % 0`. A capacity its 32-bit indices
  *    cannot count is refused before its slots are allocated or its writer thread started.
- *  - A record never throws (Huly QB-1283, review 29, m4). A field it cannot hold -- its growth on the heap fails -- or
+ *  - A record never throws (Huly QB-1283). A field it cannot hold -- its growth on the heap fails -- or
  *    format -- its operator<< threw, or left its stream failed -- cuts the line there and says why; the growth
  *    is made to fail through nanolog's allocation hook, as guaranteed-logger-buffer does.
- *  - A line's timestamp is printed by nanolog itself (Huly QB-1283, review 50, M1). It went through `strftime()`, the C
+ *  - A line's timestamp is printed by nanolog itself (Huly QB-1283). It went through `strftime()`, the C
  *    library's door to the time zone: on macOS the writer thread's first `strftime()` opened `/etc/localtime` and
  *    `/var/db/timezone/zoneinfo/posixrules` and closed them (an `open()` interposer saw both, once a process, on a
- *    thread other than the main one, in each of the 18 processes of 20 whose lines qb's macOS CI printed, round 53;
+ *    thread other than the main one, in each of the 18 processes of 20 whose lines qb's macOS CI printed;
  *    none in 20 with this printing; Apple's `strftime()` calls `tzset()`, read in its source), for a
  *    timestamp that is UTC. Those descriptors, open for an instant on another thread, were read as a leak by a test
  *    that counts the process's descriptors (three reds of the macOS CI), and every line paid the call. The fields of
  *    qb's own UTC breakdown are printed instead: the same bytes wherever every C library's `strftime()` writes the same
  *    -- the years 1970 to 9999 --, and nanolog.cpp goes through no door of the C library to the time zone at all: here
- *    it is compiled with each of them a name nothing declares. The count is signed (review 51, d6): a clock before 1970
+ *    it is compiled with each of them a name nothing declares. The count is signed: a clock before 1970
  *    prints its date -- read as unsigned it printed a year near 586 524, the one the Microsoft `strftime()` had ended
  *    the process on.
  *
@@ -92,8 +92,8 @@ hook(int phase, unsigned int index) {
 } // namespace nanolog_record_test
 
 #define NANOLOG_TEST_HOOK(phase, index) ::nanolog_record_test::hook(::nanolog_record_test::phase, index)
-// nanolog.cpp reaches the time zone through no name (Huly QB-1283, review 50, M1; review 51, d6; review 52, d4; review
-// 53, d5; review 54, d2; review 55, d1): in the file included below, each name below is a name nothing declares -- a
+// nanolog.cpp reaches the time zone through no name (Huly QB-1283): in the file included below, each name below
+// is a name nothing declares -- a
 // call of it, its address, any spelling of it does not compile: object-like macros. The C library's formatters (glibc's
 // wcsftime_l() among them, strftime_l()'s wide twin), its local-time conversions (glibc's and Apple's timelocal() among
 // them) and its UTC ones too, which glibc runs through its time-zone setup the first time; its parsers that convert
@@ -384,14 +384,14 @@ TEST(NanoLogRecord, ATextFieldKeepsItsInnerNulAndTheFieldsAfterIt) {
 }
 
 // =============================================================================
-// A RECORD NEVER THROWS (Huly QB-1283, review 29, m4)
+// A RECORD NEVER THROWS (Huly QB-1283)
 // =============================================================================
 
 namespace nanolog_record_test {
-// A field whose operator<< fails its stream, as a standard inserter does with what it catches (review 30, d2).
+// A field whose operator<< fails its stream, as a standard inserter does with what it catches.
 struct FailsItsStream {};
 
-// A streambuf whose every read throws: the streambuf inserter catches it, and fails its stream (review 32, m3).
+// A streambuf whose every read throws: the streambuf inserter catches it, and fails its stream.
 struct Unreadable : std::streambuf {
     int_type
     underflow() override {
@@ -424,7 +424,7 @@ operator<<([[maybe_unused]] std::ostream &os, Throws const &field) {
 /**
  * @test A field the record cannot hold cuts the line there, and the line says why; a record moved keeps its cut.
  * @brief A record grows past its own buffer on the heap; that allocation threw std::bad_alloc out of the log statement
- *        -- from a noexcept frame, the end of the process (review 29, m4). Now the field is not recorded, nor any after
+ *        -- from a noexcept frame, the end of the process. Now the field is not recorded, nor any after
  *        it -- the literal and the integer would fit the buffer, and a line with a hole would read as whole --, and the
  *        line ends with the cause. The record had also set its new capacity before the allocation that threw.
  */
@@ -447,7 +447,7 @@ TEST(NanoLogRecord, AFieldTheRecordCannotHoldCutsTheLineAndSaysWhy) {
 /**
  * @test A field whose operator<< throws cuts the line there, and the line says why -- a std::bad_alloc as memory
  *       exhausted --; no later field is formatted.
- * @brief The field's exception went out of the log statement (review 29, m4: a noexcept frame ended the process).
+ * @brief The field's exception went out of the log statement (a noexcept frame ended the process).
  */
 TEST(NanoLogRecord, AFieldWhoseFormattingThrowsCutsTheLineAndSaysWhy) {
     nanolog_record_test::Throws const field;
@@ -462,14 +462,14 @@ TEST(NanoLogRecord, AFieldWhoseFormattingThrowsCutsTheLineAndSaysWhy) {
     EXPECT_EQ(nanolog_record_test::payload_of(short_of_memory), "kept  [cut: memory exhausted]");
 
     // An inserter that fails its stream -- a standard one does, on an exception it catches -- cuts the line as a
-    // throw does: the text it wrote before failing is not recorded (review 30, d2: recorded, and the line went on).
+    // throw does: the text it wrote before failing is not recorded (it was recorded, and the line went on).
     auto failed = nanolog_record_test::record();
     failed << "kept " << nanolog_record_test::FailsItsStream{} << " after";
     EXPECT_EQ(nanolog_record_test::payload_of(failed), "kept  [cut: a field could not be formatted]");
 
     // A failbit is the stream's verdict too: a streambuf whose read throws is caught by the inserter, which sets
-    // failbit -- not badbit -- for it, as for one with nothing to insert (the standard's rule). Both cut (review 32,
-    // m3: on badbit alone the first was recorded, empty, and the line went on).
+    // failbit -- not badbit -- for it, as for one with nothing to insert (the standard's rule). Both cut (with a
+    // cut on badbit alone the first was recorded, empty, and the line went on).
     nanolog_record_test::Unreadable unreadable;
     auto                            read_failed = nanolog_record_test::record();
     read_failed << "kept " << &unreadable << " after";
@@ -482,7 +482,7 @@ TEST(NanoLogRecord, AFieldWhoseFormattingThrowsCutsTheLineAndSaysWhy) {
 
 /**
  * @test A scalar field the record cannot hold cuts the line there too
- * @brief Review 30 (d7): the scalar's own path out of line, `encode_scalar()`, cuts the record when its growth fails --
+ * @brief The scalar's own path out of line, `encode_scalar()`, cuts the record when its growth fails --
  *        no case made it fail. Single characters fill the record until one needs it to grow, which is made to fail.
  */
 TEST(NanoLogRecord, AScalarTheRecordCannotHoldCutsTheLineToo) {
@@ -546,7 +546,7 @@ TEST(NonGuaranteedLoggerRing, AnOrdinaryRingWritesItsRecords) {
 }
 
 // =============================================================================
-// A LINE'S TIMESTAMP IS PRINTED BY NANOLOG ITSELF (Huly QB-1283, review 50, M1)
+// A LINE'S TIMESTAMP IS PRINTED BY NANOLOG ITSELF (Huly QB-1283)
 // =============================================================================
 
 namespace nanolog_record_test {
@@ -577,7 +577,7 @@ strftime_stamp_of(std::int64_t count) {
 
 // 9999-12-31 23:59:59.999999, the last instant of a four-digit year -- and the last the sweep compares with strftime():
 // the years 1970 to 9999 are where the C libraries this ran on write the same text (glibc, Apple's and the Microsoft
-// one: round 51's runs). Past 9999 the Microsoft one refuses the year as an invalid parameter, which ends the process,
+// one). Past 9999 the Microsoft one refuses the year as an invalid parameter, which ends the process,
 // and another may write it its own way (a sign before a year of more than four digits is said of musl's: not
 // verified, and nothing here depends on it); before 1970 none was compared. Outside those years the text is pinned as
 // written, in the cases below.

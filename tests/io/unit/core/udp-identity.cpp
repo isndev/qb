@@ -17,7 +17,7 @@
  * loop (the datagram round-trip lives in system/udp/) — so it is a strict `unit` test.
  *
  * Migrated from system/test-io.cpp::UDPTransport.{IdentityEquality,IdentityHashConsistency,
- * IdentityInUnorderedSet} (spec D4). The equality and hash contracts are asserted together so the
+ * IdentityInUnorderedSet}. The equality and hash contracts are asserted together so the
  * type's container-key invariant (equal ⇒ equal-hash, distinct address/port ⇒ distinct identity)
  * is pinned in one place.
  */
