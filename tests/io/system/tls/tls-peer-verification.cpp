@@ -169,6 +169,20 @@ verifying_pair(const generated_identity &anchor) {
     return tls_pair{qb::io::tcp::ssl::socket{qb::io::ssl::Context::client().trust(anchor.cert())}};
 }
 
+// SSL_CERT_FILE of this process, in the C library's environment OpenSSL reads it from: setenv() and unsetenv() where
+// POSIX gives them; on Windows _putenv_s(), where an empty value removes the name. A null @p value removes it.
+void
+assign_ssl_cert_file(char const *value) {
+#ifdef _WIN32
+    static_cast<void>(::_putenv_s("SSL_CERT_FILE", value ? value : ""));
+#else
+    if (value)
+        ::setenv("SSL_CERT_FILE", value, 1);
+    else
+        ::unsetenv("SSL_CERT_FILE");
+#endif
+}
+
 } // namespace
 
 TEST(TlsPeerVerification, SecureByDefaultRejectsSelfSignedAndInsecureOptsOut) {
@@ -309,10 +323,7 @@ TEST(TlsPeerVerification, AConnectUnderWayIsToldItsConnectsOwnErrorWhateverTheSt
         bool        had;
         std::string value;
         ~restore() {
-            if (had)
-                ::setenv("SSL_CERT_FILE", value.c_str(), 1);
-            else
-                ::unsetenv("SSL_CERT_FILE");
+            assign_ssl_cert_file(had ? value.c_str() : nullptr);
         }
     } const put_back{kept != nullptr, keep};
     const struct {
@@ -324,15 +335,10 @@ TEST(TlsPeerVerification, AConnectUnderWayIsToldItsConnectsOwnErrorWhateverTheSt
     };
     for (auto const &row : rows)
         for (const bool list : {false, true})
-            for (const int before : {0, ECONNRESET}) {
+            for (const int before : {0, static_cast<int>(ECONNRESET)}) { // Winsock's codes are long constants
                 SCOPED_TRACE(std::string(row.what) + (list ? ", a list of endpoints" : ", an endpoint") + ", the thread's error "
                              + std::to_string(before) + " before");
-                if (row.no_store)
-                    ::setenv("SSL_CERT_FILE", absent.c_str(), 1);
-                else if (kept)
-                    ::setenv("SSL_CERT_FILE", keep.c_str(), 1);
-                else
-                    ::unsetenv("SSL_CERT_FILE");
+                assign_ssl_cert_file(row.no_store ? absent.c_str() : kept ? keep.c_str() : nullptr);
                 qb::io::tcp::socket twin; // the plain connect, to read what it answers here
                 ASSERT_EQ(twin.init(AF_INET), 0);
                 ASSERT_EQ(twin.set_nonblocking(true), 0);
