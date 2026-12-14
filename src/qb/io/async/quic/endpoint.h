@@ -776,30 +776,28 @@ protected:
         struct CreditDrainGuard {
             endpoint              &owner;
             qb::io::quic::backend *attached;
-            bool                   pending;
-            int                    unwinding = std::uncaught_exceptions();
+            const bool             pending;              // the credit it took over: a drain that fails keeps it
+            bool                   completed = false;    // set by each return below: unset, the drain threw
             detail::endpoint_frame frame{owner._frames}; // its mark read first at its end (Huly QB-1284)
             ~CreditDrainGuard() noexcept {
                 frame.leave(); // the endpoint destroyed under the handlers its packets ran: refused before it is read
                 if (owner._backend.get() != attached)
                     return;
-                const bool failed        = std::uncaught_exceptions() > unwinding;
+                const bool failed        = !completed;
                 const bool first_failure = failed && owner._packet_drain_failures == 0;
                 if (!failed)
                     owner._packet_drain_failures = 0;
                 else if (owner._packet_drain_failures < std::numeric_limits<std::uint32_t>::max())
                     ++owner._packet_drain_failures;
-                // Allocation or a throwing backend may leave the drain incomplete. Keep its
-                // retry obligation only while this is still the backend that received credit.
-                if (pending)
+                // A drain an exception left keeps the credit it took over: this is still the backend that received it.
+                if (failed && pending)
                     owner._credit_packets_pending = true;
                 // And its timer armed all the same: unarmed, a start whose first flush threw never sent its Initial, a
                 // connection whose timeout's flush threw had no idle timeout (Huly QB-1283). What it queued before the failure
                 // leaves at the next writable event, and so do what the backend still wants to write and a credit it owes, at
                 // the first failure of a streak; a failure that follows one takes the writable event back, unless datagrams
                 // wait, and leaves the retry to the timer, armed no later than the streak's backoff while anything is due
-                // (Huly QB-1283). Its drain carries the credit: asked of the writable event, a lasting
-                // failure spun.
+                // (Huly QB-1283). Its drain carries the credit: asked of the writable event, a lasting failure spun.
                 if (failed && owner._socket.is_open()) {
                     const bool datagrams = !owner._pending_udp_packets.empty();
                     const bool owed      = owner._credit_packets_pending || owner._backend->wants_write();
@@ -828,15 +826,17 @@ protected:
         for (auto &pkt : packets)
             _pending_udp_packets.push_back(std::move(pkt));
         flush_udp_packets();
-        if (!_backend)
+        if (!_backend) {
+            credit_guard.completed = true; // every return sets it; unread here: the backend is not the one attached
             return;
+        }
         sample_stats();
         if (!_socket.is_open()) {
             // The flush failed the transport, or a handler under it closed the endpoint (a close() from the close's own
             // handler): its watchers stay stopped and its timer unarmed, and nothing is left to credit. Re-armed, the
             // backend's next timeout -- a PTO probe -- wrote on the closed socket, failed the transport again and told
             // its close again, at every PTO until the handshake's or the idle timeout (Huly QB-1283, review 6, m2).
-            credit_guard.pending = false;
+            credit_guard.completed = true;
             return;
         }
         if ((!_pending_udp_packets.empty() || _backend->wants_write()) && _io_event)
@@ -844,7 +844,7 @@ protected:
         else if (_io_event)
             _io_event->set(EV_READ);
         arm_timer();
-        credit_guard.pending = false;
+        credit_guard.completed = true;
     }
 
     void
