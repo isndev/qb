@@ -437,7 +437,7 @@ endif()
     message("debug-macro-scope: a compiler that accepts every unit -- the check exit ${_rc}")
 endif()
 
-# 4b. a compiler of the Microsoft kind (the europa gate's Debug presets, C1041): a stand-in run by cmake -P, on every
+# 4b. a compiler of the Microsoft kind (the Windows gate's Debug presets, C1041): a stand-in run by cmake -P, on every
 # host, given a unit of the Microsoft kind (`-Zs`) whose flags carry every debug-information option -- /Zi, /ZI, /Z7,
 # /FS, /Fd<..>, each in both spellings -- beside the options whose names begin alike, which the check keeps (/Zc:..,
 # /Zp<n>, /Zl, /Zo, /Fo, /FI, /FA). (a) None of the first reaches the compile and every one of the second does. (b) Two

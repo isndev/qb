@@ -990,7 +990,7 @@ TEST(SpawnOn, ATimeoutOfMaxIsNoDeadlineNotAnOverflow) {
 
 TEST(SpawnOn, TheCoresActivationDeadlineStillBoundsAZeroTimeout) {
     // A zero timeout sets no deadline of the Spawner's, and the caller has none; the target core still fails an onInit() that
-    // outlasts its activation deadline, and the answer is not_ready (the second review: the docs said "no deadline").
+    // outlasts its activation deadline, and the answer is not_ready (the docs said "no deadline").
     qb::test::ScopedDeadline deadline{300u * 1000u * 1000u}; // 300 ms, before start(), restored after the run
     qb::test::TestKit        kit;
     (void) kit.add<qb::Spawner>(1);

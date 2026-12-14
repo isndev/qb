@@ -57,8 +57,8 @@
 // Not under clang's Thread-, Memory- or DataFlowSanitizer, nor its LeakSanitizer alone: each runtime is a static
 // archive that defines the scalar forms beside the array ones, strong, so replacing the scalar forms is a duplicate
 // definition at link (clang-22, libclang_rt.tsan_cxx; clang 19, libclang_rt.msan_cxx, libclang_rt.dfsan and
-// libclang_rt.lsan -- with Address- or HWAddressSanitizer, LeakSanitizer is theirs, whose forms are weak: review 55,
-// m1). There the probe counts nothing and the bound below is not asserted; the release, ASan and MSVC builds assert it,
+// libclang_rt.lsan -- with Address- or HWAddressSanitizer, LeakSanitizer is theirs, whose forms are weak).
+// There the probe counts nothing and the bound below is not asserted; the release, ASan and MSVC builds assert it,
 // and gcc's sanitizers (shared runtimes) still do.
 #if defined(__clang__) && defined(__has_feature)
 #if __has_feature(thread_sanitizer) || __has_feature(memory_sanitizer) || __has_feature(dataflow_sanitizer) \
@@ -1111,7 +1111,7 @@ TEST_F(StringAlgorithmTest, AnEmptyNeedleIsFoundUpToTheSize) {
     EXPECT_FALSE(empty.contains("x"));
 }
 
-// Huly QB-1002 (decision 2): every other member that takes a C string -- compare, find, rfind, append, +=,
+// Huly QB-1002: every other member that takes a C string -- compare, find, rfind, append, +=,
 // starts_with, ends_with, contains, the six comparisons, == and != with the array on the left, operator+ on either
 // side -- took a char array as `const char *` and read it with strlen, past the end of an array that has no NUL. Each
 // has a bounded array form now. Two witnesses per operation: `adjacent.raw`, an unterminated array followed by more

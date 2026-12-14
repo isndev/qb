@@ -1577,7 +1577,7 @@ TEST(TestKit, AKitRunsOnce) {
 TEST(TestKit, AbandonedExpectationsAreWithdrawnSoTheNextGetsTheEventAtOnce) {
     // Waiters abandoned by when_any losers stayed on the probe: each was lent the event in turn -- for two seconds,
     // while a loan still timed out -- so a live expectation behind three of them waited 6 s, and expect_none saw
-    // "absent" while the event sat with a dead waiter (the second review).
+    // "absent" while the event sat with a dead waiter.
     qb::test::TestKit kit;
     const auto        probe = kit.probe<Filled>(0);
     const auto        desk  = kit.add<Desk>(0, probe);
@@ -1600,8 +1600,8 @@ TEST(TestKit, AbandonedExpectationsAreWithdrawnSoTheNextGetsTheEventAtOnce) {
 
 TEST(TestKit, AKilledAskersWaitersAreLetGoOfAtOnce) {
     // A killed asker withdraws nothing (its scope is cancelled first): its two waiters stayed on the probe, each next
-    // event lent to them -- the starvation of abandoned expectations, on the kill path (the third
-    // review). The probe watches its askers: at the asker's death its waiters are dropped.
+    // event lent to them -- the starvation of abandoned expectations, on the kill path.
+    // The probe watches its askers: at the asker's death its waiters are dropped.
     qb::test::TestKit kit;
     const auto        probe   = kit.probe<Filled>(0);
     const auto        desk    = kit.add<Desk>(0, probe);
@@ -1628,7 +1628,7 @@ TEST(TestKit, AKilledAskersWaitersAreLetGoOfAtOnce) {
 
 TEST(TestKit, WhatADeadAskerWasLentComesBackAtOnce) {
     // The asker took the answer and died before it acknowledged it: the event came back two seconds later, when its
-    // loan timed out (the third review). Its DownEvent gives the loan back, at its rank -- and nothing else would.
+    // loan timed out. Its DownEvent gives the loan back, at its rank -- and nothing else would.
     qb::test::TestKit kit;
     const auto        probe   = kit.probe<Filled>(0);
     const auto        desk    = kit.add<Desk>(0, probe);
@@ -1658,7 +1658,7 @@ TEST(TestKit, WhatADeadAskerWasLentComesBackAtOnce) {
 
 TEST(TestKit, LoansGivenBackTogetherComeBackInArrivalOrder) {
     // Two expectations answered (1 and 2 lent) then withdrawn together, 3 recorded behind them: each loan returned
-    // to the head of the queue put them back as [2, 1, 3] (the second review). Each goes back to its rank.
+    // to the head of the queue put them back as [2, 1, 3]. Each goes back to its rank.
     qb::test::TestKit kit;
     const auto        probe = kit.probe<Filled>(0);
     const auto        desk  = kit.add<Desk>(0, probe);
@@ -1684,7 +1684,7 @@ TEST(TestKit, LoansGivenBackTogetherComeBackInArrivalOrder) {
 
 TEST(TestKit, AProbeThatRecordsDownEventRecordsTheOnesItIsSent) {
     // A probe of qb::DownEvent -- the destination of a supervisor's reports -- recorded none: the watch of its
-    // askers took every DownEvent, and one naming a live asker dropped its waiters (the fourth review). Only the
+    // askers took every DownEvent, and one naming a live asker dropped its waiters. Only the
     // core's answer to the probe's own watch is the probe's.
     qb::test::TestKit kit;
     const auto        probe    = kit.probe<qb::DownEvent>(0);
@@ -1702,7 +1702,7 @@ TEST(TestKit, AProbeThatRecordsDownEventRecordsTheOnesItIsSent) {
 
 TEST(TestKit, TheAnswerToTheProbesOwnWatchIsNotRecorded) {
     // A probe that records qb::DownEvent kept the core's answer to its own watch of a killed asker out of the queue
-    // only by accident of its branch: nothing pinned it (the fifth review).
+    // only by accident of its branch: nothing pinned it.
     qb::test::TestKit kit;
     const auto        probe   = kit.probe<Filled, qb::DownEvent>(0);
     const auto        told    = kit.probe<Cancelled>(0);
@@ -1767,7 +1767,7 @@ TEST(TestKit, AKilledAskerOnAnotherCoreIsLetGoOfAtOnce) {
 
 TEST(TestKit, ADeadAskersLoansReachAParkedWaiterInArrivalOrder) {
     // The hoarder holds 2, then 1 (given back by a withdrawal and lent to it again) when it dies, and the driver
-    // waits on the probe: the loans went back in the order they were lent, 2 first (the fourth review).
+    // waits on the probe: the loans went back in the order they were lent, 2 first.
     qb::test::TestKit kit;
     const auto        probe   = kit.probe<Filled>(0);
     const auto        desk    = kit.add<Desk>(0, probe);

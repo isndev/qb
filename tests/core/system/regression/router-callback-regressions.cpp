@@ -11,10 +11,10 @@
  * @file system/regression/router-callback-regressions.cpp
  * @brief Two regression pins from the engine audit, plus a positive-control delivery case.
  *
- *   - Finding #4: an event type NO actor subscribes to must be dropped+warned, NOT crash the
+ *   - An event type NO actor subscribes to must be dropped+warned, NOT crash the
  *     destination core (the bug threw std::out_of_range in router::memh::route's onError disposer
  *     path; start_thread caught it and flagged ExceptionThrown). The assertion is preserved VERBATIM.
- *   - Finding #C: an actor killed during the callback dispatch pass (by another actor's tick) must
+ *   - An actor killed during the callback dispatch pass (by another actor's tick) must
  *     NOT receive another on(LoopEvent) tick in that same pass. The assertion is preserved VERBATIM.
  *   - Positive control: a registered event IS delivered — so a green run of the two pins cannot be
  *     "nothing ran". If the engine silently dropped everything, this control would fail.
@@ -33,7 +33,7 @@
 #include <qb/main.h>
 
 // ===========================================================================
-// Finding #4 repro: an event type that NO actor anywhere subscribes to.
+// Repro: an event type that NO actor anywhere subscribes to.
 // Sending it must NOT kill the destination core — it should be dropped+warned.
 // A follow-up *registered* event (Probe) is delivered after it, proving the core survived AND
 // giving the run a completion-driven stop (no 300ms thread).
@@ -93,7 +93,7 @@ TEST(AuditRepro, UnregisteredEventTypeMustNotKillCore) {
 }
 
 // ===========================================================================
-// Finding #C: an actor killed during the callback dispatch pass (by another
+// An actor killed during the callback dispatch pass (by another
 // actor's tick) must NOT receive another on(LoopEvent) tick in that same pass.
 // ===========================================================================
 static std::atomic<int> g_victim_ticks{0};

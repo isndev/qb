@@ -131,8 +131,8 @@ qb_add_test(MODULE qb-core TIER unit NAME actor-header-closure SOURCES core/acto
 # which qb's clang CI rows turn ON (the workflow reads the registered command back): a packager's or a consumer's build,
 # in a CI or not, gets no red test for a figure nobody measured. The cmake workflow's abi-layout-floors job runs the
 # command on Linux and holds this file to its output: a stale row, a missing one, a row of a key it does not make is
-# red there, the measured file printed in its log to commit. A lot that adds or removes a record re-measures, and the
-# composition re-measures on its own tree. Neither holds one header that compiles to nothing under a macro -- a header's
+# red there, the measured file printed in its log to commit. A change that adds or removes a record re-measures, and
+# a merge re-measures on its own tree. Neither holds one header that compiles to nothing under a macro -- a header's
 # records are a few of the measure -- and nothing checks that each header contributes one.
 option(QB_ABI_LAYOUT_REQUIRE_FLOORS
        "qb-core-test-unit-abi-layout-modes fails a configuration floors.txt has no row for (qb's own CI lanes)" OFF)
