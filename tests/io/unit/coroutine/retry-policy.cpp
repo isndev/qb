@@ -18,7 +18,7 @@
  * system/async/retry-runner.cpp). Everything in THIS file is a deterministic, allocation-only
  * computation — no scheduler, no `sleep`, no `run_for` — hence true UNIT tier.
  *
- * The `calculate_delay` contract (1-based `retry_number`, Findings 2.C.2 / 2.C.13):
+ * The `calculate_delay` contract (1-based `retry_number`):
  *   - fixed:       base_delay (constant)
  *   - linear:      base_delay * retry_number  (retry #1 = base_delay, NOT 0ms)
  *   - exponential: base_delay * 2^(retry_number-1)
@@ -63,7 +63,7 @@ TEST(RetryBackoffMath, LinearGrowsByRetryNumber) {
 }
 
 /**
- * @regression Finding 2.C.2: linear backoff's first retry must wait base_delay (1-based
+ * @regression Linear backoff's first retry must wait base_delay (1-based
  * retry_number), not 0ms — a 0ms first delay tight-spins.
  */
 TEST(RetryBackoffMath, LinearFirstRetryUsesBaseDelayNotZero) {

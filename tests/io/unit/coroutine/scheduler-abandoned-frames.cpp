@@ -4,7 +4,7 @@
  *        whatever it is parked on, whatever its coroutines' destructors spawn, wake or cancel on it -- and moves
  *        no tally; a frame a task driven by hand owns is that task's, and is never reported (Huly QB-84, QB-1246).
  *
- * Until 3.4 the destructor abandoned every suspended frame (Finding 2.B.8: "their watchers still reference them"):
+ * Until 3.4 the destructor abandoned every suspended frame ("their watchers still reference them"):
  * one line on the standard error, the frame counted in `abandoned_coroutine_frames_total()`, and the frame leaked --
  * its locals never destroyed, its chain never freed, a mutex waiter left queued to run on under whichever
  * scheduler drained the mutex next. The destruction of a frame stops its watchers (each awaiter's destructor
@@ -18,7 +18,7 @@
  *   - T1c: a frame a task driven by hand owns, registered as suspended with a directly-owned scheduler, is not
  *     the scheduler's: it is neither destroyed nor counted when that scheduler goes, and its task destroys it
  *     afterwards (the base counted it: +1).
- *   - T1, one case per family of what a root can be parked on (the families of the design's probe, plus a timed
+ *   - one case per family of what a root can be parked on (the families of the design's probe, plus a timed
  *     send): a root spawned on a directly-owned scheduler -- made current, run to its park -- is destroyed with
  *     it while the thread's loop lives. Its local's destructor has run, nothing it waited on wakes it afterwards,
  *     the tally does not move, and once the helpers some families spawn on the LISTENER's scheduler are gone too
@@ -34,7 +34,7 @@
  *   - A frame parked on a TEMPORARY listener's loop, destroyed after that listener: by its scheduler (the base
  *     abandoned it, tally +1 and a leak) and by its task (the base stopped the frame's timer on the freed loop:
  *     a heap-use-after-free in `ev_timer_stop` under AddressSanitizer). `ev_loop_destroy` detaches the watchers
- *     still on a loop it destroys (E5), so the late stop returns before it reads that loop.
+ *     still on a loop it destroys, so the late stop returns before it reads that loop.
  *   - The paths the framework drives itself (the listener's teardown, a teardown while another scheduler is
  *     current, a clean teardown) report nothing, as before.
  *
@@ -179,7 +179,7 @@ hold_a_parked_task_then_yield() {
     co_await sleep(0ms);      // back of the current scheduler's ready queue
 }
 
-// ---- T1: the families ------------------------------------------------------------------------------------------
+// ---- The families ----------------------------------------------------------------------------------------------
 
 using chan = std::shared_ptr<channel<int>>;
 
@@ -735,7 +735,7 @@ TEST_F(SchedulerAbandonedFrames, ACleanTeardownReportsNothing) {
 }
 
 /**
- * @test T1, one case per family. A root spawned on a directly-owned scheduler, made current and run to its park
+ * @test One case per family. A root spawned on a directly-owned scheduler, made current and run to its park
  *       (the helpers its awaitable spawns on the LISTENER's scheduler run to theirs too, with that scheduler still
  *       current, as a coroutine's would), is DESTROYED when the scheduler is destroyed while the thread's loop
  *       lives: its local's destructor has run, the tally has not moved, and releasing what it waited on -- a

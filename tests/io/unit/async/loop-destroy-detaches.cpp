@@ -3,7 +3,7 @@
  * @brief `ev_loop_destroy` detaches every watcher still started on the loop or pending in it, on every backend this
  *        build has: each reads inactive and not pending, a stop that comes after the loop returns before it reads
  *        the freed loop, a signal the loop watched is back to its default action, and the watcher starts again on
- *        another loop (Huly QB-1246, E5).
+ *        another loop (Huly QB-1246).
  *
  * Through qev 5.2 a destroyed loop left its watchers "active" -- libev's documented contract ("None of the active
  * event watchers will be stopped"; "signal and child watchers would need to be stopped manually") -- and the stop

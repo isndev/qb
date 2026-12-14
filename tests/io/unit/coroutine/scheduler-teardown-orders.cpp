@@ -210,7 +210,7 @@ static_scheduler() {
     return sched;
 }
 
-// ---- T2: after the thread's loop -----------------------------------------------------------------------------------
+// ---- After the thread's loop ---------------------------------------------------------------------------------------
 
 void
 judge_two_schedulers() {
@@ -369,7 +369,7 @@ a_thread_local_scheduler_outlives_its_thread_loop() {
 }
 #endif
 
-// ---- F2: what a scheduler holds QUEUED after the loop --------------------------------------------------------------
+// ---- What a scheduler holds QUEUED after the loop ------------------------------------------------------------------
 
 void
 judge_queued_and_parked() {
@@ -461,7 +461,7 @@ a_static_scheduler_built_on_a_worker_goes_on_the_main_thread() {
     std::exit(3);
 }
 
-// ---- F6 and change 7a: from inside one of its own coroutines -------------------------------------------------------
+// ---- From inside one of its own coroutines -------------------------------------------------------------------------
 
 void
 judge_exit_from_body_two() {
@@ -649,7 +649,7 @@ destructors_keep_spawning_on_a_dying_scheduler() {
     end_child(g_respawn == 16 && moved == 1);
 }
 
-// ---- F10: a static destructor finishes a spawned coroutine ---------------------------------------------------------
+// ---- A static destructor finishes a spawned coroutine --------------------------------------------------------------
 
 /// Resumes, from its destructor, a coroutine spawned on a scheduler with static storage and never run.
 struct finisher {
@@ -786,7 +786,7 @@ parked_resetting(channel<int> &ch) {
 using namespace scheduler_teardown_orders_test;
 
 /**
- * @test T2. Two schedulers with static storage, destroyed after the main thread's `listener::current`, abandon the
+ * @test Two schedulers with static storage, destroyed after the main thread's `listener::current`, abandon the
  *       roots they own and count each once: one parked on `recv()`, which registers nothing, and one on an awaiter
  *       that registers it as suspended -- the tally moves by exactly two, neither frame's local is destroyed, and
  *       the line names the order. Base (g++ and clang, sanitized and Release): the tally moved by one -- it counted
@@ -837,7 +837,7 @@ TEST(SchedulerTeardownOrdersDeathTest, AResetAskedByACoroutineTheSchedulerIsResu
 
 #if !defined(_WIN32)
 /**
- * @test T2, the thread_local order (Linux and macOS: MSVC builds every thread's `listener::current` at the thread's
+ * @test The thread_local order (Linux and macOS: MSVC builds every thread's `listener::current` at the thread's
  *       start, before any thread_local of a function). A scheduler held by a thread_local built before its thread's
  *       listener is destroyed after it, at the thread's exit: both roots abandoned and counted, none destroyed.
  *       Base: the tally moved by one, as above.
@@ -849,7 +849,7 @@ TEST(SchedulerTeardownOrdersDeathTest, AThreadLocalSchedulerBuiltBeforeItsThread
 #endif
 
 /**
- * @test F2. A scheduler destroyed after the loop destroys NOTHING it holds, queued frames included: a root sitting in
+ * @test A scheduler destroyed after the loop destroys NOTHING it holds, queued frames included: a root sitting in
  *       its ready queue and one parked on `recv()` are both abandoned (tally +2) and no coroutine local is destroyed
  *       after the loop. Base: the destructor's drain destroyed the queued frame after the loop (one local) and the
  *       tally did not move.
@@ -862,7 +862,7 @@ TEST(SchedulerTeardownOrdersDeathTest, AFrameQueuedInAStaticSchedulerIsNotDestro
 
 #if !defined(_WIN32)
 /**
- * @test F2, with a watcher: the queued frame's io watcher fired on the main thread's loop before the exit. Nothing
+ * @test The same with a watcher: the queued frame's io watcher fired on the main thread's loop before the exit. Nothing
  *       is destroyed after the loop, the tally moves by one. Base: the destructor's drain destroyed the frame, whose
  *       awaiter stopped its watcher on the freed loop -- heap-use-after-free in `ev_io_stop` (g++ and clang under
  *       AddressSanitizer), SIGSEGV in a g++ Release build.
@@ -886,7 +886,7 @@ TEST(SchedulerTeardownOrdersDeathTest, ASchedulerDestroyedOnAnotherThreadAbandon
 }
 
 /**
- * @test F6. `exit(0)` from a coroutine body, under its scheduler's `run_ready()` drain: the thread's scheduler,
+ * @test `exit(0)` from a coroutine body, under its scheduler's `run_ready()` drain: the thread's scheduler,
  *       destroyed from inside one of its own coroutines, destroys nothing -- no local of the executing frame or of
  *       the finished sender -- and says so; the channel with static storage is then destroyed with no report.
  *       Base: the listener's teardown destroyed the executing frame under it, then `~channel` read it --
@@ -946,7 +946,7 @@ TEST(SchedulerTeardownOrdersDeathTest, DestructorsThatKeepSpawningEndTheTeardown
 }
 
 /**
- * @test F10. A static destructor resumes, after the loop, a coroutine that only finishes: it runs to its end, the
+ * @test A static destructor resumes, after the loop, a coroutine that only finishes: it runs to its end, the
  *       hand-over of its finished frame is dropped -- the frame stays with the scheduler that owns it, which counts
  *       it (tally +1) -- and no scheduler is bound. Base: a scheduler was built inside the destroyed listener to take
  *       the frame (current bound) and the tally did not move.

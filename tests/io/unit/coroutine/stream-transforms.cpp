@@ -489,7 +489,7 @@ TEST_F(StreamTransforms, ZipStopsAtShorterStreamSecond) {
 }
 
 TEST_F(StreamTransforms, ZipShortCircuitsWhenFirstStreamEndsFirst) {
-    // Re-homed regression (finding 2.C.16): when the FIRST stream is the shorter one, zip
+    // Re-homed regression: when the FIRST stream is the shorter one, zip
     // bails as soon as it ends and never blocks pulling the (longer) second stream further.
     std::vector<std::pair<int, int>> result;
     std::atomic<bool>                done{false};
