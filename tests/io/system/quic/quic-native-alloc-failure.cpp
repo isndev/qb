@@ -12,8 +12,8 @@
  * @brief A native QUIC send whose allocations fail says what it did: refused -- nothing taken, nothing counted -- or
  *        taken, its data delivered.
  *
- * The native backend's send queues the data and counts it, then drains its transport (Huly QB-1283, review 11, details
- * 7 and 8; review 12, d6). This binary replaces the global operator new with one that can be told to fail the N-th
+ * The native backend's send queues the data and counts it, then drains its transport (Huly QB-1283).
+ * This binary replaces the global operator new with one that can be told to fail the N-th
  * allocation of the thread that arms it, once; a send is armed for each N in turn, until it makes no N-th allocation.
  * - Before any connection the backend only queues: a send that an allocation refused counted nothing, and the queue's
  *   one frame is still free for the next one (counted before it was queued, the next send overflowed the queue).
@@ -309,7 +309,7 @@ using quic_native_alloc_failure_test::kStlAllocatesInNoexcept;
 
 /**
  * @test A queued send that an allocation refused counts nothing: the queue's frames stay free
- * @brief Huly QB-1283, review 11 (detail 8), review 12 (d6), review 16: the native send counted a chunk before it
+ * @brief Huly QB-1283: the native send counted a chunk before it
  *        queued it, and an allocation that failed in between left a frame counted that was never queued -- the queue's
  *        cap reached one send early, that send refused as an overflow (`max_pending_stream_frames`). The queue is a
  *        deque: libstdc++'s allocates its first node when it is built, so the push that can fail is one that crosses a
@@ -356,7 +356,7 @@ TEST(QuicNativeAllocFailure, AQueuedSendThatAnAllocationRefusedCountsNothing) {
 
 /**
  * @test Every allocation of a connected native send that fails leaves the send's word true
- * @brief Huly QB-1283, review 11 (details 7 and 8), review 12 (d6): a send that threw delivered nothing; one that
+ * @brief Huly QB-1283: a send that threw delivered nothing; one that
  *        returned delivered its data -- also when its drain failed after the data was taken, a failure logged and
  *        retried at the next drain -- unless one of the connection's own callbacks failed, which ends the connection.
  */
@@ -411,7 +411,7 @@ TEST(QuicNativeAllocFailure, EveryAllocationOfAConnectedSendThatFailsLeavesTheSe
 
 /**
  * @test Every allocation of a connected native DATAGRAM send that fails gives it once at most
- * @brief Huly QB-1283, review 13 (m4): the drain's reorder has a DATAGRAM half -- its ledger entry made before the
+ * @brief Huly QB-1283: the drain's reorder has a DATAGRAM half -- its ledger entry made before the
  *        write -- that the stream sweep never reached. A DATAGRAM is not sent again when its packet is lost: taken by
  *        the write, it is ngtcp2's, in flight until its loss is told, and ours agrees (before the reorder it stayed
  *        queued and was written again under the same id, two of it in flight). What a program sees either way: a
@@ -460,7 +460,7 @@ TEST(QuicNativeAllocFailure, EveryAllocationOfAConnectedDatagramThatFailsGivesIt
 
 /**
  * @test A queued native DATAGRAM that an allocation refused counts nothing
- * @brief Huly QB-1283, review 14 (d6): a DATAGRAM was counted before it was queued -- its bytes and its frame -- and a
+ * @brief Huly QB-1283: a DATAGRAM was counted before it was queued -- its bytes and its frame -- and a
  *        queue that could not take it (an allocation) left them counted for ever: with the frame limit reached, every
  *        later DATAGRAM overflowed. The queue allocates when it needs a block -- MSVC's at every push, libstdc++'s at
  *        the 16th of a fresh queue (libc++'s at the first: there the sweep reaches only the payload's copy) -- so the
@@ -503,12 +503,12 @@ TEST(QuicNativeAllocFailure, AQueuedDatagramThatAnAllocationRefusedCountsNothing
 
 /**
  * @test Datagrams queued before a packet drain failed leave at the next writable event
- * @brief Huly QB-1283, review 17 (3): an allocation refused in the queueing of a drain's packets -- a node of the
+ * @brief Huly QB-1283: an allocation refused in the queueing of a drain's packets -- a node of the
  *        endpoint's datagram queue -- left the ones queued before it waiting for the next read or timeout of the
  *        endpoint: a server's first flight waited a PTO. The drain's guard asks for a writable event when datagrams
  *        wait. An endpoint over the fake backend, every allocation of its poll swept: what was queued reaches its peer
  *        with no further call of the endpoint. Forty packets, so that a push crosses a block of every standard
- *        library's deque (libc++ holds 17 of them, libstdc++ 2, MSVC 1 -- review 18, 1).
+ *        library's deque (libc++ holds 17 of them, libstdc++ 2, MSVC 1).
  */
 TEST(QuicNativeAllocFailure, DatagramsQueuedBeforeAPacketDrainFailedLeaveAtTheNextWritableEvent) {
     if (kStlAllocatesInNoexcept)
@@ -577,7 +577,7 @@ TEST(QuicNativeAllocFailure, DatagramsQueuedBeforeAPacketDrainFailedLeaveAtTheNe
 
 /**
  * @test A drain that failed leaves its attempt due
- * @brief Huly QB-1283, review 19 (2): the native drain consumed its due attempt on entry and left it consumed when it
+ * @brief Huly QB-1283: the native drain consumed its due attempt on entry and left it consumed when it
  *        threw -- a failure before its first packet left wants_write() false: no writable event was asked, and nothing
  *        but a datagram or ngtcp2's expiry -- the idle one on an idle connection -- tried again. A send whose own drain
  *        failed, then a drain that failed: the attempt is still due.
@@ -606,22 +606,22 @@ TEST(QuicNativeAllocFailure, ADrainThatFailedLeavesItsAttemptDue) {
                 break;
             }
             // Past its pacing: drained at once after the send, the next packet was paced out -- the drain built
-            // nothing, made no allocation, and the sweep proved nothing one run in seven (Huly QB-1283, round 23). The
+            // nothing, made no allocation, and the sweep proved nothing one run in seven (Huly QB-1283). The
             // pacer's instant is the client's next timeout (ngtcp2's expiry holds it): waited for when it is near -- a
-            // fixed 2 ms fell short of it after a handshake the scheduler slowed (review 48 d10); a loss or
+            // fixed 2 ms fell short of it after a handshake the scheduler slowed; a loss or
             // acknowledgement timer, farther, is not.
             if (const auto due = pair.client->next_timeout(); due < std::chrono::steady_clock::now() + std::chrono::milliseconds(20))
                 std::this_thread::sleep_until(due);
             // That timeout is ngtcp2's EARLIEST timer, and the pacer's instant is only one of them: an earlier one
             // already due returns that wait at once with the pacer still holding, and an instant farther than 20 ms is
             // not waited for. A drain that then made no allocation at all built nothing, and ended this send's sweep in
-            // silence -- measured on Linux: the first drain of 8 pairs of 3000, in 200 runs (review 49 d10). Such a
+            // silence -- measured on Linux: the first drain of 8 pairs of 3000, in 200 runs. Such a
             // drain is made again in the same pair at the client's next timeout -- or 100 us on, while that one stays
             // due: on_timeout() would take it and write the packets itself, unarmed --, for 200 ms at most; a pair in
             // which no drain built anything by then is said, by name.
             // A drain made AGAIN ends the sweep as a first attempt does: one that built less at that later timer would
-            // read as "no m-th allocation", and end this send's sweep before the drain's last allocation, in silence
-            // (review 50 d8). It does not build less -- measured on Linux, with every pair whose drain made again said
+            // read as "no m-th allocation", and end this send's sweep before the drain's last allocation,
+            // in silence. It does not build less -- measured on Linux, with every pair whose drain made again said
             // the sweep's end made once more until a first attempt spoke: 7 such drains in 300 runs, 67 in 320 runs
             // made eight at once, 14 906 in 200 runs with the wait above taken out, and each had made the 2
             // allocations a first attempt makes there; the first attempt heard after it said the same end, but 3 of
@@ -681,7 +681,7 @@ own_closes(std::vector<qb::io::quic::backend_event> const &events) {
 
 /**
  * @test A close that failed tells its close once, at once when it can
- * @brief Huly QB-1283, review 19 (6): the close event was marked queued before its push -- a push that failed left it
+ * @brief Huly QB-1283: the close event was marked queued before its push -- a push that failed left it
  *        marked and never queued, told by no later close --; a client's close() that failed building its
  *        CONNECTION_CLOSE queued no close at all; a server's close() that failed at one of its connections left the
  *        rest open and its listener's close unqueued. Every allocation of the close swept: the close is told exactly
@@ -723,10 +723,10 @@ TEST(QuicNativeAllocFailure, ACloseThatFailedTellsItsCloseOnceAtOnceWhenItCan) {
         ASSERT_LT(n, kBound) << "the sweep never reached the close's last allocation";
         EXPECT_GE(refused, 1u) << "no allocation of the close failed it: the sweep proves nothing";
         // At once every time: whatever failed -- its record, its CONNECTION_CLOSE, a connection's -- the close goes on
-        // and is queued (review 21, F1).
+        // and is queued.
         EXPECT_EQ(told_at_once, refused) << "a close that failed was told only by the next close";
         // Written but for a failure of its own packet -- its payload, its push: one whose record failed closes all the
-        // same (review 21, F1: made first and thrown, nothing was written).
+        // same (made first and thrown, nothing was written).
         if (!server) {
             EXPECT_GE(written + 2, refused) << "a close whose record could not be made wrote no CONNECTION_CLOSE";
         }
@@ -852,7 +852,7 @@ struct Trio {
 
 /**
  * @test A queue limit's close that an allocation failed is told once, with its reason
- * @brief Huly QB-1283, review 20 (2): round 20 marked a connection closing as soon as ngtcp2 wrote its CONNECTION_CLOSE
+ * @brief Huly QB-1283: a connection was once marked closing as soon as ngtcp2 wrote its CONNECTION_CLOSE
  *        -- and the send-limit closes, as write_connection_close(), queued their close after that write: an allocation
  *        that failed at its packet left the connection closing with no close queued, every later close returning at the
  *        mark. Told only by the peer's next datagram, as a close it received, or by the idle timeout. Every allocation
@@ -895,13 +895,13 @@ TEST(QuicNativeAllocFailure, AQueueLimitsCloseThatAnAllocationFailedIsToldOnceWi
     }
     ASSERT_LT(n, kBound) << "the sweep never reached the close's last allocation";
     EXPECT_GE(refused, 1u) << "no allocation of the limit's close failed it: the sweep proves nothing";
-    // At once every time: a record that could not be made is made again once the close is written (review 21, F1).
+    // At once every time: a record that could not be made is made again once the close is written.
     EXPECT_EQ(told_at_once, refused) << "a limit's close that failed was told only by the next send";
 }
 
 /**
  * @test A server's close that failed at one connection closes the other at once
- * @brief Huly QB-1283, review 20 (9, c): the server close sweep had one connection -- a close that stopped at the
+ * @brief Huly QB-1283: the server close sweep had one connection -- a close that stopped at the
  *        connection whose close failed was not witnessed. Two connections, every allocation of the server's close
  *        swept: whenever the close told anything, a client got its CONNECTION_CLOSE at once.
  */
@@ -936,7 +936,7 @@ TEST(QuicNativeAllocFailure, AServersCloseThatFailedAtOneConnectionClosesTheOthe
             for (auto const &event : client->drain_events())
                 clients_closed += event.type == qb::io::quic::backend_event::kind::connection_closed;
         // At most the connection whose own CONNECTION_CLOSE failed is left unclosed -- the listener's record failing
-        // included: made first and thrown, it left every connection open (review 21, F1).
+        // included: made first and thrown, it left every connection open.
         EXPECT_GE(clients_closed, trio.clients.size() - 1) << "allocation " << n << ": the close stopped where its failure was";
     }
     ASSERT_LT(n, kBound) << "the sweep never reached the close's last allocation";
@@ -945,7 +945,7 @@ TEST(QuicNativeAllocFailure, AServersCloseThatFailedAtOneConnectionClosesTheOthe
 
 /**
  * @test A server's events that an allocation refused are given again, whole
- * @brief Huly QB-1283, review 20 (4): the server pushed a connection's events one by one -- a push that failed lost the
+ * @brief Huly QB-1283: the server pushed a connection's events one by one -- a push that failed lost the
  *        rest of them: received bytes, a close. Room is made for all of them first, and a failure gives them back.
  */
 TEST(QuicNativeAllocFailure, AServersEventsThatAnAllocationRefusedAreGivenAgainWhole) {
@@ -964,7 +964,7 @@ TEST(QuicNativeAllocFailure, AServersEventsThatAnAllocationRefusedAreGivenAgainW
         // Its data leaves before its close: a write the pacer holds waits for the client's timer, and a close discards
         // what was not written -- the server received the close alone then (red on macOS once: this case's own
         // precondition, never the drain's). The server opens the stream as its one STREAM frame arrives, read without
-        // draining an event. That says a first frame arrived, not that the 500 octets did (review 49 d10) -- and here
+        // draining an event. That says a first frame arrived, not that the 500 octets did -- and here
         // the first frame is the whole payload: ngtcp2 writes a stream's data up to the room its packet has, a packet
         // of 1200 octets, and the 500 leave in one write beside what else that packet carries. Nothing in the backend's
         // public surface says more exactly that they left: it counts packets and their octets, never a stream's, and a
@@ -979,7 +979,7 @@ TEST(QuicNativeAllocFailure, AServersEventsThatAnAllocationRefusedAreGivenAgainW
             qb::io::test::deliver_quic_packets(*pair.client, *pair.server);
         }
         ASSERT_EQ(pair.server->current_stats().active_streams, 1u) << "allocation " << n << ": the client's data never reached the server";
-        pair.client->close(0, {}); // its close too: the room for the closes recorded is made (review 21, F5)
+        pair.client->close(0, {}); // its close too: the room for the closes recorded is made
         qb::io::test::deliver_quic_packets(*pair.client, *pair.server);
         arm(n);
         bool                                     threw = false;
@@ -994,7 +994,7 @@ TEST(QuicNativeAllocFailure, AServersEventsThatAnAllocationRefusedAreGivenAgainW
             ++refused;
             given = pair.server->drain_events(); // given again, whole
         }
-        // The data and the close in every iteration: a drain that did not fail gave them too (review 48 d10).
+        // The data and the close in every iteration: a drain that did not fail gave them too.
         std::string received;
         std::size_t closes = 0;
         for (auto const &event : given) {
@@ -1018,7 +1018,7 @@ TEST(QuicNativeAllocFailure, AServersEventsThatAnAllocationRefusedAreGivenAgainW
 
 /**
  * @test A stream parked for credit that an allocation refused keeps its bytes, in order
- * @brief Huly QB-1283, review 20 (5): the chunks of a stream its peer's credit stopped were moved one by one into their
+ * @brief Huly QB-1283: the chunks of a stream its peer's credit stopped were moved one by one into their
  *        parked list -- a push that failed left moved-from chunks in the writer's queue (the first one half sent: a
  *        length below zero, written from no data), and the first push failing (libc++, MSVC) left an empty list that
  *        later sends joined ahead of the stream's older chunks. The congestion window filled first with DATAGRAMs not
@@ -1080,7 +1080,7 @@ TEST(QuicNativeAllocFailure, AStreamParkedForCreditThatAnAllocationRefusedKeepsI
         }
         std::string   received;
         std::uint64_t connection = 0;
-        bool          followed   = false; // a chunk sent right after the failure: behind every older one (review 21, F4)
+        bool          followed   = false; // a chunk sent right after the failure: behind every older one
         arm(n);
         std::size_t left   = pause(); // counted only inside the client's calls below
         const auto  phase  = std::chrono::steady_clock::now() + std::chrono::seconds(3);
@@ -1147,7 +1147,7 @@ TEST(QuicNativeAllocFailure, AStreamParkedForCreditThatAnAllocationRefusedKeepsI
 
 /**
  * @test A close whose event could not be made is told by the next drain, with its own reason
- * @brief Huly QB-1283, review 21 (F1), review 22 (D1, D2): a close whose event cannot be made closes all the same --
+ * @brief Huly QB-1283: a close whose event cannot be made closes all the same --
  *        its CONNECTION_CLOSE written, the connection closing -- and makes it again; a failure that lasts through both
  *        left the connection closing with no close queued: told only at a handshake timeout's next failure, else by the
  *        peer's next datagram as a close it received, or by the idle expiry. It is kept without allocating, due at
@@ -1202,7 +1202,7 @@ TEST(QuicNativeAllocFailure, ACloseWhoseEventCouldNotBeMadeIsToldByTheNextDrainW
 
 /**
  * @test A read's fatal error closes the connection whatever its close's allocations meet
- * @brief Huly QB-1283, review 22 (R4): the read path built its reason -- "QUIC packet read failed: " and the error's
+ * @brief Huly QB-1283: the read path built its reason -- "QUIC packet read failed: " and the error's
  *        number -- before the close: that allocation failing, nothing was written, and ngtcp2 was driven on after it
  *        reported a fatal error. The client of a server that answers its ALPN offer with nothing (the NOACK hook) fails
  *        its read of the server's flight; every allocation of that read swept: its CONNECTION_CLOSE reaches the server
@@ -1280,7 +1280,7 @@ TEST(QuicNativeAllocFailure, AReadsFatalErrorClosesTheConnectionWhateverItsClose
     }
     ASSERT_LT(n, kBound) << "the sweep never reached the read's last allocation";
     EXPECT_GE(fired, 1u) << "the read made no allocation: the sweep proves nothing";
-    // At most its own packet's two allocations -- its payload, its push -- leave the peer untold (review 22, R4: the
+    // At most its own packet's two allocations -- its payload, its push -- leave the peer untold (the
     // reason's own allocations, before the close, left it untold too).
     EXPECT_GE(refused_at_the_peer + 2, fired) << "a read's fatal error closed nothing on the wire";
     EXPECT_GE(told_count, 1u) << "no allocation told the client's close: its code was never compared";
@@ -1347,9 +1347,9 @@ give(std::vector<qb::io::quic::packet> &packets, qb::io::quic::backend &to) {
 /// ngtcp2's own next deadline ahead of now by `margin`: what a "due at once" assertion needs to tell anything. Every
 /// write sets ngtcp2's pacing instant microseconds ahead (`ngtcp2_conn_update_pkt_tx_time()`), its expiry includes it,
 /// and only a write attempt once it passed, or the expiry's handling, clears it -- so after any drain the connection's
-/// own deadline is in the past by the next assertion, a close kept or not (Huly QB-1283, review 24, m1). Each pass
-/// serves what is due -- a stall past a probe timeout leaves the loss timer in the past, which no drain moves (review
-/// 25, m1) --, then drains.
+/// own deadline is in the past by the next assertion, a close kept or not (Huly QB-1283). Each pass
+/// serves what is due -- a stall past a probe timeout leaves the loss timer in the past, which no drain moves --,
+/// then drains.
 inline bool
 deadline_ahead(qb::io::quic::backend &side, std::chrono::milliseconds margin = std::chrono::milliseconds(5)) {
     const auto budget = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
@@ -1463,7 +1463,7 @@ TEST(QuicNativeAllocFailure, ACloseNoFrameCarriedTellsNoCodeInNoSpaceWhereverIts
 
 /**
  * @test A close that failed at one allocation is told at once with its whole reason
- * @brief Huly QB-1283, review 23 (the round-23 mutant run, E374): a close's event has its room made before what it
+ * @brief Huly QB-1283: a close's event has its room made before what it
  *        closes is written, so that queueing it allocates nothing. Without that room the queueing could fail, and the
  *        close was kept without its event, its text cut to 96 bytes -- told at once all the same, by the next drain:
  *        the sweep that counts closes could not tell the two apart. A reason past 96 bytes does: a failure that passes
@@ -1502,7 +1502,7 @@ TEST(QuicNativeAllocFailure, ACloseThatFailedAtOneAllocationIsToldAtOnceWithItsW
 
 /**
  * @test A close kept without its event is told with its own reason, whatever closes after it
- * @brief Huly QB-1283, review 23 (m2): a close whose event could not be made even once closed is kept (review 22, D1)
+ * @brief Huly QB-1283: a close whose event could not be made even once closed is kept
  *        -- but the next close's event was made without a look at it: the program's close() after the failure passed
  *        queued its own, and the drain found the connection's close told and dropped the kept one. The close that
  *        closed the connection is told, once, with its reason.
@@ -1616,10 +1616,10 @@ TEST(QuicNativeAllocFailure, AKeptCloseIsToldWithItsOwnCodeWhateverCodeTheCloseA
 
 /**
  * @test A close kept without its event on an established connection is due at once
- * @brief Huly QB-1283, review 23 (m5): the kept close's case ran on a handshake that never completed, whose expiry
- *        stays in the past -- `next_timeout() <= now` held whether the kept close was reported due or not (E411
- *        survived). On an established connection ngtcp2's next deadline is ahead once its pacing instant passed (review
- *        24, m1: every write sets it microseconds ahead, and it stayed in the past here): only the kept close makes it
+ * @brief Huly QB-1283: the kept close's case ran on a handshake that never completed, whose expiry
+ *        stays in the past -- `next_timeout() <= now` held whether the kept close was reported due or not, so a
+ *        mutant that did not report it survived. On an established connection ngtcp2's next deadline is ahead once
+ *        its pacing instant passed (every write sets it microseconds ahead): only the kept close makes it
  *        due at once.
  */
 TEST(QuicNativeAllocFailure, ACloseKeptWithoutItsEventOnAnEstablishedConnectionIsDueAtOnce) {
@@ -1641,10 +1641,10 @@ TEST(QuicNativeAllocFailure, ACloseKeptWithoutItsEventOnAnEstablishedConnectionI
 
 /**
  * @test A peer's close the read could not tell is kept, due at once, and told by the next drain
- * @brief Huly QB-1283, review 23 (m3): a close queued straight from the read -- the peer's CONNECTION_CLOSE, which puts
+ * @brief Huly QB-1283: a close queued straight from the read -- the peer's CONNECTION_CLOSE, which puts
  *        the connection in DRAINING -- kept nothing when its event could not be made: the peer sends nothing more, and
  *        the close was told by the idle expiry, its reason lost. Every allocation of that read swept, the client's own
- *        deadline ahead first: "due at once" is the kept close's alone (review 24, d4).
+ *        deadline ahead first: "due at once" is the kept close's alone.
  */
 TEST(QuicNativeAllocFailure, APeersCloseTheReadCouldNotTellIsKeptAndToldByTheNextDrain) {
     if (kStlAllocatesInNoexcept)
@@ -1684,7 +1684,7 @@ TEST(QuicNativeAllocFailure, APeersCloseTheReadCouldNotTellIsKeptAndToldByTheNex
 
 /**
  * @test A listener's close kept without its event is due at once
- * @brief Huly QB-1283, review 23 (d3): a server's next_timeout() answered with its connections' deadlines before it
+ * @brief Huly QB-1283: a server's next_timeout() answered with its connections' deadlines before it
  *        looked at a close it kept: a listener with no connection whose close could not be made reported no deadline,
  *        and the close waited for whatever drained the server next.
  */
@@ -1716,7 +1716,7 @@ TEST(QuicNativeAllocFailure, AListenersCloseKeptWithoutItsEventIsDueAtOnce) {
 
 /**
  * @test A close kept without its event keeps its reason cut at a UTF-8 sequence's start
- * @brief Huly QB-1283, review 23 (d4): the kept reason was cut at 96 bytes wherever they fell -- inside a UTF-8
+ * @brief Huly QB-1283: the kept reason was cut at 96 bytes wherever they fell -- inside a UTF-8
  *        sequence, the text told was no longer UTF-8. Cut before the sequence the 97th byte would have split.
  */
 TEST(QuicNativeAllocFailure, ACloseKeptWithoutItsEventKeepsItsReasonCutAtAUtf8SequencesStart) {
@@ -1744,7 +1744,7 @@ TEST(QuicNativeAllocFailure, ACloseKeptWithoutItsEventKeepsItsReasonCutAtAUtf8Se
 
 /**
  * @test A server's timeout that fails at one connection serves the others
- * @brief Huly QB-1283, review 23: the listener's on_timeout() served its connections one by one and stopped at the
+ * @brief Huly QB-1283: the listener's on_timeout() served its connections one by one and stopped at the
  *        first that threw -- the connections after it waited for the next pass. Two connections idle out in one pass;
  *        every allocation of that pass swept: both closes are told by the next drain.
  */
@@ -1785,10 +1785,10 @@ TEST(QuicNativeAllocFailure, AServersTimeoutThatFailsAtOneConnectionServesTheOth
 
 /**
  * @test A DATAGRAM the configuration refuses closes the connection on the wire
- * @brief Huly QB-1283, review 23: the DATAGRAM limits, and a DATAGRAM with DATAGRAMs off, queued the connection's close
+ * @brief Huly QB-1283: the DATAGRAM limits, and a DATAGRAM with DATAGRAMs off, queued the connection's close
  *        and nothing else -- no CONNECTION_CLOSE: the peer learnt of the end by its idle timeout. They close as a
  *        stream's queue limit does, with a transport INTERNAL_ERROR the peer receives -- each of the four refusals
- *        (review 24, d2: only the payload's had a case).
+ *        (a case each).
  */
 TEST(QuicNativeAllocFailure, ADatagramTheConfigurationRefusesClosesTheConnectionOnTheWire) {
     ASSERT_TRUE(qb::io::test::require_ssl_files()) << "QUIC build ships its TLS certs; their absence is a packaging regression";
@@ -1851,7 +1851,7 @@ TEST(QuicNativeAllocFailure, ADatagramTheConfigurationRefusesClosesTheConnection
 
 /**
  * @test A credit of a stream opened one-way here closes nothing
- * @brief Huly QB-1283, review 23: ngtcp2 refuses to credit a locally opened unidirectional stream (INVALID_ARGUMENT: it
+ * @brief Huly QB-1283: ngtcp2 refuses to credit a locally opened unidirectional stream (INVALID_ARGUMENT: it
  *        receives nothing), and the native backend answered that refusal by closing the whole connection. It credits
  *        nothing -- the stream's nor the connection's -- and owes no write.
  */
@@ -1864,7 +1864,7 @@ TEST(QuicNativeAllocFailure, ACreditOfAStreamOpenedOneWayHereClosesNothing) {
     static_cast<void>(pair.client->drain_packets());
     ASSERT_FALSE(pair.client->wants_write()) << "a write was due before the credit: the case proves nothing";
     pair.client->extend_stream_credit(0, one_way, 4096);
-    EXPECT_FALSE(pair.client->wants_write()) << "a credit of a stream that receives nothing made a write due (review 25, d1)";
+    EXPECT_FALSE(pair.client->wants_write()) << "a credit of a stream that receives nothing made a write due";
     EXPECT_EQ(quic_native_alloc_failure_test::closes_in(pair.client->drain_events()).count, 0u)
         << "crediting a stream that receives nothing closed the connection";
     const auto stream = pair.client->open_stream(0, qb::io::quic::stream_direction::bidirectional);
@@ -1876,7 +1876,7 @@ TEST(QuicNativeAllocFailure, ACreditOfAStreamOpenedOneWayHereClosesNothing) {
 
 /**
  * @test A fatal write of a connection's packet closes it on the wire
- * @brief Huly QB-1283, review 23 (m3): a writev that failed fatally -- ngtcp2's NOMEM -- queued the connection's close
+ * @brief Huly QB-1283: a writev that failed fatally -- ngtcp2's NOMEM -- queued the connection's close
  *        and wrote nothing: ngtcp2 asks for a CONNECTION_CLOSE then, as the read path writes one. The peer receives it.
  */
 TEST(QuicNativeAllocFailure, AFatalWriteOfAConnectionsPacketClosesItOnTheWire) {
@@ -1898,8 +1898,8 @@ TEST(QuicNativeAllocFailure, AFatalWriteOfAConnectionsPacketClosesItOnTheWire) {
 
 /**
  * @test A fatal write of a connection's DATAGRAM packet closes it on the wire
- * @brief Huly QB-1283, review 23 (m3), the DATAGRAM path's own write (review 24, d2: only the stream path's had a
- *        case): a writev of a DATAGRAM that failed fatally queued the connection's close and wrote nothing. The peer
+ * @brief Huly QB-1283, the DATAGRAM path's own write (the stream path's is the case
+ *        above): a writev of a DATAGRAM that failed fatally queued the connection's close and wrote nothing. The peer
  *        receives it.
  */
 TEST(QuicNativeAllocFailure, AFatalWriteOfAConnectionsDatagramPacketClosesItOnTheWire) {
