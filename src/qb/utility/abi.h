@@ -85,7 +85,7 @@
  * Deliberately **excluded**, each for a reason that must be re-argued before it changes:
  *
  * - **`NDEBUG`** — measured to change **no** record layout, nor do `_DEBUG`, `DEBUG` and the optimizer's level, by two guards:
- *   `qb/scripts/check-abi-macro-split.py` refuses a line of qb's own headers a build-mode conditional compiles unless a reason is pinned;
+ *   `qb/scripts/check-abi-macro-split.py` refuses each line of qb's headers a build-mode conditional compiles that no pinned reason answers;
  *   ctest `qb-core-test-unit-abi-layout-modes` (clang) compares every record one TU lays out in seven modes, each body of qb's headers holding
  *   storage laid out but those listed (no vtable), and what a class or alias template names with defaults left out. Neither holds a width in a
  *   specialization no TU lays out. A Debug consumer of a Release archive is *supported, CI-tested*: `.github/workflows/install-consume.yml`
