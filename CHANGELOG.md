@@ -420,27 +420,31 @@ policy.
 - **`scripts/check-abi-macro-split.py` refuses every line a build-mode conditional compiles in a scanned header,
   unless the line that selects it carries a reason pinned to those lines by a digest; it reads no declaration, only
   lines, comments, literals and directives (Huly QB-1284).** In 3.3.0 it read the declarations at class scope under
-  `NDEBUG`, `_DEBUG` or `DEBUG` to tell a data member from a function; a text cannot tell a function's body from a
-  class's, and every reading of C++ written for it in this cycle let a member through somewhere. Each line of a branch
-  of a conditional that names a build-mode macro or a macro derived from one -- the list, and where each comes from,
-  is in the script's head --, and each line outside such a branch that names one or the identifier `debug` (read as
-  `qb::debug`), is now refused or pinned: the line that selects it ends with the comment the run prints, `// abi-lint:
-  allow <digest> <reason>`, its reason written. The digest reads the lines, the directives that select them, the
-  header's path under its root and every `#define` and `#undef` of each name they hold, so that a change of any
-  refuses them again; it does not say the reason is true. No reason answers a governed line that returns a value, a
-  governed `#pragma`, `#include` or `#line`, or `__COUNTER__` in a governed place: what they do lands outside the
-  lines. A header is refused whole where the script's reading and a compiler's can part: not UTF-8, a line end other
-  than a line feed or a carriage return before one, a character outside comments and literals that is not ASCII, `/*`
-  in a header-name or on a `#pragma`, `#error` or `#warning` line, a raw string's opener on a directive line, a
-  literal followed by a raw string's prefix, a conditional's directive read as inside a comment or a literal,
-  conditionals that do not balance. One root is judged a run; `--context DIR` reads a directory's definitions without
-  judging it, so that a module is judged with qb's and qb with no module's; `--units-to FILE` writes the pinned units
-  for a list read with each change. `// abi-lint: allow <reason>` with no digest and `// abi-lint: unfollowed` no
-  longer exist. On qb's `src` it pins 11 units: seven statements of functions' bodies in four headers and the two
-  definitions of `qb::debug` in `qb/io.h`, each annotated in this change with comments alone, and libev's fallback in
-  `src/qb/ev/ev.h`, pinned in the script's own table. A pre-C++11 workaround that redefined `constexpr` in
-  `qb/utility/build_macros.h` is gone, and the `#error` of `qb/io/tcp/ssl/openssl_required.h` names its directory in
-  words. What the script does not see is listed in its head; what bounds it is the compiled check of
+  `NDEBUG`, `_DEBUG` or `DEBUG` to tell a data member from a function, which a text cannot do: it cannot tell a
+  function's body from a class's. Each line of a branch of a conditional that names a build-mode macro or a macro
+  derived from one -- the list, and where each comes from, is in the script's head --, and each line outside such a
+  branch that names one or the identifier `debug` (read as `qb::debug`), is now refused or pinned: the line that
+  selects it ends with the comment the run prints, `// abi-lint: allow <digest> <reason>`, its reason written. The
+  digest reads the lines, the directives that select them, the header's path under its root and every `#define` and
+  `#undef` of each name they hold, through every macro those definitions expand to, so that a change of any refuses
+  them again; it does not say the reason is true. No reason answers a governed line that returns a value, a governed
+  `#pragma`, `#include` or `#line`, or `__COUNTER__` in a governed place: what they do lands outside the lines. A
+  header is refused whole where the script's reading and a compiler's are known to part -- its head lists these
+  texts, and what it may misread without refusing --: not UTF-8, a line end other than a line feed or a carriage
+  return before one, a backslash and blanks before a line end, a character outside comments and literals that is not
+  ASCII, `/*` or a backslash in a header-name, `/*` on a `#pragma`, `#error` or `#warning` line, a raw string's
+  opener on a directive line, a literal followed by a raw string's prefix, a conditional's directive read as inside a
+  comment or a literal, conditionals that do not balance; each refusal says what to rewrite. A header's suffix is
+  read in any case, and a template a build writes a header from (`src/qb/ev/config.h.cmakein`) is read as the text
+  it is. One root is judged a run; `--context DIR` reads a directory's definitions without judging it, so that a
+  module is judged with qb's and qb with no module's, and a run's last line says which contexts it read, or that it
+  read none; `--units-to FILE` writes the pinned units for a list read with each change. `// abi-lint: allow
+  <reason>` with no digest no longer exists. On qb's `src` it pins 11 units: seven statements of functions' bodies in
+  four headers and the two definitions of `qb::debug` in `qb/io.h`, each annotated in this change with comments
+  alone, and libev's fallback in `src/qb/ev/ev.h`, pinned in the script's own table. `qb/io/async/listener.h` lost
+  the `#ifndef NDEBUG` that wrapped one `assert` and nothing else, a pre-C++11 workaround that redefined `constexpr`
+  in `qb/utility/build_macros.h` is gone, and the `#error` of `qb/io/tcp/ssl/openssl_required.h` names its directory
+  in words. What the script does not see is listed in its head; what bounds it is the compiled check of
   `scripts/check-abi-layout-modes.py`, for the records it lays out, the macros it varies, on the host that runs it.
 
 - **`qb-core-test-unit-abi-layout-modes`: the compiler checks that no build mode changes a layout of qb's (Huly
