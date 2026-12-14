@@ -44,17 +44,19 @@ header, or with another row's, is refused), then one name a line, each once -- `
 `disabled:<entry>:<n>` for the n disabled cases of an entry that gtest counts and names nowhere, `ctest:<entry>` for an
 entry ctest skipped or disabled. Names only: a reason or a `file:line` an edit of the case can make false is printed by
 the run (`[skip]`), never committed -- a list holding another `#` line, or a blank one, is refused. A skip not listed
-fails the row; so does a listed name that ran, or that the row never registered. A row whose list does not exist is
-MEASURED: the script prints the list it would hold, in that file's format, and fails nothing -- the lists are measured
-from a run, never typed.
+fails the row; so does a listed name that ran, or that the row never registered. A listed case that ran on a tree that
+did not change is the designed signal that the RUNNER changed: a list holds facts about runners -- the cores a case
+needs, the OpenSSL the package manager installs --, and its message says so, and says what to do: remove the name
+from the row's list. A row whose list does not exist is MEASURED: the script prints the list it would hold, in that
+file's format, and fails nothing -- the lists are measured from a run, never typed.
 
 `--self-test` is the step's negative control: a planted skip not listed must fail the comparison, a listed case that
-ran must fail it, a list that matches must pass it, a list holding a reason line, no header or another row's, or a
-name twice must be refused and a names-only one read (the one the measuring mode prints among them), an output cut
-before its end line or after a nested run's must fail and a whole one holding a nested run must not, a skip line
-after a partial line or without its time must be read and a name of the closing summary must not, a disabled case
-gtest names, the disabled cases it only counts (an entry of nothing else among them) and an entry ctest disabled must
-each be held, and a reading must be found and a gtest marker must not.
+ran must fail it and be told as a runner's change with what to do, a list that matches must pass it, a list holding a
+reason line, no header or another row's, or a name twice must be refused and a names-only one read (the one the
+measuring mode prints among them), an output cut before its end line or after a nested run's must fail and a whole
+one holding a nested run must not, a skip line after a partial line or without its time must be read and a name of
+the closing summary must not, a disabled case gtest names, the disabled cases it only counts (an entry of nothing else
+among them) and an entry ctest disabled must each be held, and a reading must be found and a gtest marker must not.
 """
 
 import argparse
@@ -230,13 +232,18 @@ def read_list(path, row):
     return names, problems
 
 
-def compare(skipped, seen, listed):
+def compare(skipped, seen, listed, where="the row's list"):
     """The problems: a skip not listed, a listed name that ran, a listed name never registered."""
     problems = []
     for name in sorted(set(skipped) - listed):
         problems.append(f"skipped and not listed: {name}")
     for name in sorted(listed - set(skipped)):
-        problems.append(f"listed and ran: {name}" if name in seen else f"listed and never registered on this row: {name}")
+        if name in seen:
+            problems.append(f"listed and ran: {name} -- it no longer skips on this row: a change of the tree, or, with "
+                            f"none, the designed signal that the RUNNER changed (its cores, the OpenSSL its package "
+                            f"manager installs); remove the name from {where}")
+        else:
+            problems.append(f"listed and never registered on this row: {name}")
     return problems
 
 
@@ -264,7 +271,7 @@ def run(args):
             print(name)
         return 1 if problems else 0
     listed, malformed = read_list(args.list, args.row)
-    held = malformed + compare(skipped, seen, listed)
+    held = malformed + compare(skipped, seen, listed, args.list)
     for problem in held:
         print(f"::error::{args.row}: {problem}")
     return 1 if problems or held else 0
@@ -374,6 +381,11 @@ def self_test():
         failures.append("a skip not listed passed")
     if compare(skipped, seen, {"Planted.Skips", "Planted.Ran"}) == []:
         failures.append("a listed case that ran passed")
+    # A listed case that ran on a tree that did not change is a fact of the runner: the message says so, and what to do.
+    told = [problem for problem in compare(skipped, seen, {"Planted.Skips", "Planted.Ran"}) if "Planted.Ran" in problem]
+    if not told or "RUNNER" not in told[0] or "remove the name" not in told[0]:
+        failures.append(f"a listed case that ran is not told as the designed signal of a runner's change, with what to do: "
+                        f"{told}")
     if compare(skipped, seen, {"Planted.Skips", "Planted.Gone"}) == []:
         failures.append("a listed case never registered passed")
     if compare(skipped, seen, {"Planted.Skips"}) != []:
