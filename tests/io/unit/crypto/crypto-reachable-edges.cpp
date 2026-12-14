@@ -24,6 +24,12 @@
  *     iterations, and the result must still equal the one-shot string digest of the same
  *     bytes for MD5 / SHA-1 / SHA-256 / SHA-512 — a real divergence in the chunk-boundary
  *     handling would be caught here.
+ *   - the thread's OpenSSL error queue as an operation finds it: a TLS call that failed on the thread leaves its
+ *     entries there for the application to read, under the application's own marks (Huly QB-1284). A hot primitive
+ *     that fails (crypto_modern.cpp) names the queue's newest entry -- the reason it queued itself, the text it names
+ *     from an empty queue, when it queued one -- and takes nothing off the queue; a key operation
+ *     (crypto_asymmetric.cpp) opens `qb::detail::openssl_error_scope`: it names only what its own call queued, and
+ *     removes it, leaving what it found. The scope alone names only what was queued since it began, and removes it.
  *
  * No event loop, no socket, no daemon: a `unit` test (libcrypto is a link-time dependency).
  *
@@ -43,12 +49,21 @@
  * @ingroup Tests
  */
 
+#include <functional>
+#include <iostream>
 #include <set>
 #include <sstream>
+#include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <gtest/gtest.h>
+
+#include <openssl/err.h>
+#include <openssl/evperr.h>
+#include <openssl/sslerr.h>
+
 #include <qb/io/crypto.h>
 
 namespace {
@@ -196,6 +211,217 @@ TEST(CryptoReachableEdgesTest, IteratedStreamDigestMatchesOneShotForLargeInput) 
         std::istringstream stream(data);
         EXPECT_EQ(qb::crypto::sha512(stream, 5), qb::crypto::sha512(data, 5));
     }
+}
+
+// =============================================================================
+// The thread's OpenSSL error queue: what an operation names, and what it leaves
+// =============================================================================
+
+/// OpenSSL's text for an error code, as an exception names it after its "Failed to ...: " (0: no error).
+std::string
+openssl_text(unsigned long code) {
+    char text[256];
+    ERR_error_string_n(code, text, sizeof(text));
+    return std::string(text);
+}
+
+/// The thread's queue read whole, its oldest entry first, every entry taken off it.
+std::vector<unsigned long>
+take_the_queue() {
+    std::vector<unsigned long> queue;
+    for (unsigned long code = ERR_get_error(); code != 0; code = ERR_get_error())
+        queue.push_back(code);
+    return queue;
+}
+
+/// Entries raised by hand as a TLS call that failed on the thread leaves them for the application to read, under the
+/// application's own: the application's entry and a mark it set on it, then the SSL library's reason for the failed
+/// call and a mark on that one too -- so that what an operation queues after them can be popped, and what was found
+/// read back. Returns that reason, the queue's newest entry.
+unsigned long
+leave_entries_as_a_failed_tls_call_leaves() {
+    ERR_clear_error();
+    ERR_raise_data(ERR_LIB_USER, 41, "planted: the application's own");
+    EXPECT_EQ(ERR_set_mark(), 1);
+    ERR_raise(ERR_LIB_SSL, SSL_R_WRONG_VERSION_NUMBER);
+    EXPECT_EQ(ERR_set_mark(), 1);
+    return ERR_peek_last_error();
+}
+
+/// What leave_entries_as_a_failed_tls_call_leaves() left is in the queue, whole, under whatever was queued after it:
+/// popping to the newer mark reads the SSL library's entry back, popping to the older one the application's, each mark
+/// where it was set. Empties the queue.
+void
+expect_the_entries_found(unsigned long found) {
+    EXPECT_EQ(ERR_pop_to_mark(), 1) << "the mark on the failed call's entry is gone from the queue";
+    EXPECT_EQ(ERR_peek_last_error(), found) << "the failed call's entry is gone from the queue";
+    EXPECT_EQ(ERR_pop_to_mark(), 1) << "the application's mark is gone from the queue";
+    const auto left = take_the_queue();
+    ASSERT_EQ(left.size(), 1u) << "the queue under the application's mark is not the one it set the mark on";
+    EXPECT_EQ(ERR_GET_LIB(left.front()), ERR_LIB_USER);
+    EXPECT_EQ(ERR_GET_REASON(left.front()), 41);
+}
+
+/// What `operation` threw, "" when it threw nothing.
+std::string
+thrown_by(std::function<void()> const &operation) {
+    try {
+        operation();
+    } catch (std::runtime_error const &e) {
+        return std::string(e.what());
+    }
+    return std::string();
+}
+
+// A hot primitive of qb::crypto (crypto_modern.cpp: the symmetric ciphers, hash(), hmac(), generate_random_bytes())
+// that OpenSSL fails names the newest entry of the thread's queue -- the reason it queued itself, the text it names
+// from an empty queue, when it queued one, as the decrypt does -- and takes nothing off the queue: the entries and the
+// marks it found stay, under what it queued, which stays too. It named the queue's FIRST entry, whoever queued it, and
+// took that entry off the queue -- here the application's own, its mark with it (Huly QB-1284). A call that queues
+// nothing is named by the newest entry another call left: what a reading made on the failure alone cannot tell.
+TEST(CryptoOpensslErrorQueue, AHotPrimitiveFailureNamesTheNewestEntryAndTakesNothingOffTheQueue) {
+    using crypto   = qb::crypto;
+    const auto cbc = crypto::SymmetricAlgorithm::AES_256_CBC;
+    // A CBC final whose padding is bad.
+    const std::vector<unsigned char> key(32, 0x11), iv(16, 0x22), garbage(32, 0x55), data{'q', 'b'};
+    const auto                       decrypt = [&] {
+        static_cast<void>(crypto::decrypt(garbage, key, iv, cbc));
+    };
+    ERR_clear_error();
+    const std::string   own    = thrown_by(decrypt);
+    const unsigned long queued = ERR_peek_last_error(); // its own newest entry
+    ERR_clear_error();
+    ASSERT_FALSE(own.empty()) << "the decrypt did not fail: the case proves nothing";
+    ASSERT_EQ(own.find(openssl_text(0)), std::string::npos) << "the decrypt named no OpenSSL reason: the case proves nothing";
+    EXPECT_NE(queued, 0ul) << "the decrypt took its own entry off the queue";
+    const unsigned long found = leave_entries_as_a_failed_tls_call_leaves();
+    const std::string   after = thrown_by(decrypt);
+    std::cout << "[  QUEUE   ] decrypt(), AES-256-CBC: from an empty queue \"" << own << "\"; after entries planted as a failed TLS "
+              << "call leaves them \"" << after << "\"\n";
+    EXPECT_EQ(after, own) << "the decrypt named an entry it did not queue";
+    EXPECT_EQ(ERR_peek_last_error(), queued) << "the queue's newest entry is not the decrypt's own: " << openssl_text(ERR_peek_last_error());
+    expect_the_entries_found(found);
+    // A hot primitive that succeeds takes nothing off the queue either.
+    const unsigned long kept = leave_entries_as_a_failed_tls_call_leaves();
+    EXPECT_EQ(crypto::decrypt(crypto::encrypt(data, key, iv, cbc), key, iv, cbc), data);
+    EXPECT_EQ(crypto::generate_random_bytes(32).size(), 32u);
+    EXPECT_EQ(ERR_peek_last_error(), kept) << "a primitive that succeeded left " << openssl_text(ERR_peek_last_error());
+    expect_the_entries_found(kept);
+}
+
+// A key operation of qb::crypto (crypto_asymmetric.cpp: PEM conversion, key pairs, Ed25519, X25519, RSA and EC
+// signatures) opens qb::detail::openssl_error_scope in each member that names OpenSSL's reason: a failure names the
+// newest entry its own call queued, whatever another call left in the thread's queue, and every call -- failed,
+// refused or done -- removes what it queued and leaves what it found, marks included. Each named the queue's FIRST
+// entry, whoever queued it, and took it off the queue -- here the application's own, its mark with it --, its own
+// entries left behind (Huly QB-1284). The rows reach each member whose scope is the only one around the OpenSSL call
+// that queues: a refused RSA signature (digest_verify_pem(): "invalid padding"; an EC one, "provider signature
+// failure", on 3.5.7 and 3.6.3, nothing on 3.0.2), a refused Ed25519 one in PEM form (ed25519_verify_with(): "provider
+// signature failure" on 3.5.7 and 3.6.3, nothing on 3.0.2), an X25519 exchange with a low-order peer in PEM form
+// (derive_shared_secret(): "failed during derivation").
+TEST(CryptoOpensslErrorQueue, AKeyOperationNamesItsOwnReasonAndLeavesTheQueueAsItFoundIt) {
+    using crypto = qb::crypto;
+    // Half an Ed25519 key, half an X25519 key, a PEM that does not parse, an X25519 public key of order 1 (all zero).
+    const std::vector<unsigned char> short_key(16, 0x33), zero_key(32, 0), data{'q', 'b'};
+    const std::string                not_a_pem  = "-----BEGIN PRIVATE KEY-----\nnot base64\n";
+    const std::string                low_order  = "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VuAyEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\n"
+                                                  "-----END PUBLIC KEY-----\n";
+    const auto                       ed         = crypto::generate_ed25519_keypair_bytes(); // private, public
+    const auto                       ed_pem     = crypto::generate_ed25519_keypair();
+    const auto                       x          = crypto::generate_x25519_keypair_bytes();
+    const auto                       x_pem      = crypto::generate_x25519_keypair();
+    const auto                       rsa        = crypto::generate_rsa_keypair(2048);
+    const auto                       ec         = crypto::generate_ec_keypair("prime256v1");
+    std::vector<unsigned char>       forged     = crypto::ed25519_sign(data, ed.first);
+    std::vector<unsigned char>       forged_pem = crypto::ed25519_sign(data, ed_pem.first);
+    std::vector<unsigned char>       rsa_forged = crypto::rsa_sign(data, rsa.first);
+    std::vector<unsigned char>       ec_forged  = crypto::ec_sign(data, ec.first);
+    forged[0] ^= 0x01;
+    forged_pem[0] ^= 0x01;
+    rsa_forged[0] ^= 0x01;
+    ec_forged[ec_forged.size() / 2] ^= 0x01;
+    const std::pair<const char *, std::function<void()>> failures[] = {
+        {"rsa_sign(), a PEM that does not parse", [&] { static_cast<void>(crypto::rsa_sign(data, not_a_pem)); }},
+        {"ed25519_sign(), a raw key of 16 octets", [&] { static_cast<void>(crypto::ed25519_sign(data, short_key)); }},
+        {"ed25519_verify(), a raw public key of 16 octets", [&] { static_cast<void>(crypto::ed25519_verify(data, forged, short_key)); }},
+        {"x25519_key_exchange(), a raw key of 16 octets", [&] { static_cast<void>(crypto::x25519_key_exchange(short_key, short_key)); }},
+        {"x25519_key_exchange(), PEM, a low-order peer", [&] { static_cast<void>(crypto::x25519_key_exchange(x_pem.first, low_order)); }},
+        {"x25519_key_exchange(), raw, a low-order peer", [&] { static_cast<void>(crypto::x25519_key_exchange(x.first, zero_key)); }},
+    };
+    for (auto const &row : failures) {
+        SCOPED_TRACE(row.first);
+        ERR_clear_error();
+        const std::string own = thrown_by(row.second);
+        ASSERT_FALSE(own.empty()) << "the operation did not fail: the case proves nothing";
+        ASSERT_EQ(own.find(openssl_text(0)), std::string::npos) << "the operation named no OpenSSL reason: the case proves nothing";
+        EXPECT_EQ(ERR_peek_error(), 0ul) << "the failure left what it queued: " << openssl_text(ERR_peek_error());
+        const unsigned long found = leave_entries_as_a_failed_tls_call_leaves();
+        const std::string   after = thrown_by(row.second);
+        std::cout << "[  QUEUE   ] " << row.first << ": from an empty queue \"" << own << "\"; after entries planted as a failed TLS call "
+                  << "leaves them \"" << after << "\"\n";
+        EXPECT_EQ(after, own) << "the operation named an entry it did not queue";
+        EXPECT_EQ(ERR_peek_last_error(), found) << "the queue's newest entry is not the one found: " << openssl_text(ERR_peek_last_error());
+        expect_the_entries_found(found);
+    }
+    // Calls that do not throw: forged signatures refused, and a key pair, a signature and its check that succeed. The
+    // Ed25519 check in raw form holds its own scope around ed25519_verify_with()'s: that row shows the call leaves
+    // nothing; the PEM form, where ed25519_verify_with()'s scope is alone, shows that scope removes what was queued.
+    const std::pair<const char *, std::function<void()>> others[] = {
+        {"rsa_verify(), a forged signature", [&] { EXPECT_FALSE(crypto::rsa_verify(data, rsa_forged, rsa.second)); }},
+        {"ec_verify(), a forged signature", [&] { EXPECT_FALSE(crypto::ec_verify(data, ec_forged, ec.second)); }},
+        {"ed25519_verify(), PEM, a forged signature", [&] { EXPECT_FALSE(crypto::ed25519_verify(data, forged_pem, ed_pem.second)); }},
+        {"ed25519_verify(), raw, a forged signature", [&] { EXPECT_FALSE(crypto::ed25519_verify(data, forged, ed.second)); }},
+        {"a key pair, a signature, its check", [&] {
+             const auto [priv, pub] = crypto::generate_ed25519_keypair_bytes();
+             EXPECT_TRUE(crypto::ed25519_verify(data, crypto::ed25519_sign(data, priv), pub));
+         }},
+    };
+    for (auto const &row : others) {
+        SCOPED_TRACE(row.first);
+        ERR_clear_error();
+        row.second();
+        const unsigned long left = ERR_peek_error();
+        std::cout << "[  QUEUE   ] " << row.first << ": from an empty queue it left " << (left != 0 ? openssl_text(left) : "nothing") << '\n';
+        EXPECT_EQ(left, 0ul) << "the call left what it queued: " << openssl_text(left);
+        const unsigned long found = leave_entries_as_a_failed_tls_call_leaves();
+        row.second();
+        EXPECT_EQ(ERR_peek_last_error(), found) << "the queue's newest entry is not the one found: " << openssl_text(ERR_peek_last_error());
+        expect_the_entries_found(found);
+    }
+}
+
+// The scope a call opens first (qb::detail::openssl_error_scope, crypto.h; qb::crypto's key operations open it)
+// names the newest entry queued since it began -- never the entry it found, not even one of the same code -- and
+// removes what was queued since, leaving the entries and the marks it found; scopes nest.
+TEST(CryptoOpensslErrorQueue, AScopeNamesOnlyWhatWasQueuedSinceItBeganAndRemovesIt) {
+    const unsigned long found = leave_entries_as_a_failed_tls_call_leaves();
+    const std::string   none  = openssl_text(0);
+    {
+        const qb::detail::openssl_error_scope outer;
+        EXPECT_EQ(outer.reason(), none) << "nothing was queued since the scope began";
+        {
+            const qb::detail::openssl_error_scope inner;
+            EXPECT_EQ(inner.reason(), none) << "nothing was queued since the inner scope began";
+            ERR_raise(ERR_LIB_EVP, EVP_R_BAD_DECRYPT);
+            EXPECT_EQ(inner.reason(), openssl_text(ERR_PACK(ERR_LIB_EVP, 0, EVP_R_BAD_DECRYPT)));
+            EXPECT_EQ(outer.reason(), openssl_text(ERR_PACK(ERR_LIB_EVP, 0, EVP_R_BAD_DECRYPT)));
+        }
+        EXPECT_EQ(ERR_peek_last_error(), found) << "the inner scope left what was queued within it";
+        EXPECT_EQ(outer.reason(), none);
+        ERR_raise(ERR_LIB_SSL, SSL_R_WRONG_VERSION_NUMBER); // the code of the entry the scope found, queued since
+        EXPECT_EQ(outer.reason(), openssl_text(found)) << "an entry of the same code, queued since, is the call's own";
+        ERR_raise(ERR_LIB_EVP, EVP_R_DECODE_ERROR);
+        EXPECT_EQ(outer.reason(), openssl_text(ERR_PACK(ERR_LIB_EVP, 0, EVP_R_DECODE_ERROR))) << "the newest is named";
+    }
+    EXPECT_EQ(ERR_peek_last_error(), found) << "the scope left what was queued within it";
+    expect_the_entries_found(found);
+    {
+        const qb::detail::openssl_error_scope errors; // from an empty queue
+        EXPECT_EQ(errors.reason(), none);
+        ERR_raise(ERR_LIB_EVP, EVP_R_BAD_DECRYPT);
+        EXPECT_EQ(errors.reason(), openssl_text(ERR_PACK(ERR_LIB_EVP, 0, EVP_R_BAD_DECRYPT)));
+    }
+    EXPECT_EQ(ERR_peek_error(), 0ul) << "the scope left what was queued within it";
 }
 
 } // namespace

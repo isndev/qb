@@ -1139,6 +1139,64 @@ private:
                                                                            const std::vector<unsigned char> &aad);
 #endif // QB_HAS_SSL
 };
+
+#ifdef QB_HAS_SSL
+namespace detail {
+
+/**
+ * @brief What a call of qb's leaves in the thread's OpenSSL error queue, and the reason it names when OpenSSL fails
+ *        it (Huly QB-1284).
+ *
+ * The queue may hold entries when a call begins: a TLS call that failed on the thread leaves its own there for the
+ * application to read (`qb::io::tcp::ssl::socket::tls_failure()`), and an application leaves its own, under its marks.
+ * Declared first in a call that names OpenSSL's reason when it fails, a scope makes that reason the call's own:
+ * `code()` and `reason()` read the newest entry queued since the scope began, never one it found; and the end of the
+ * scope removes what was queued since it began, whether the call returned or threw, leaving the entries the scope
+ * found, and their marks, as they were -- unless OpenSSL drops them itself: its ring keeps 15 entries and drops the
+ * oldest past them, and some of its calls empty the queue whole.
+ *
+ * A scope's start and end each look OpenSSL's thread state up, some 445 instructions together, so `qb::crypto` gives
+ * two contracts. Its key operations (crypto_asymmetric.cpp: PEM conversion, the RSA, EC, Ed25519 and X25519 key pairs,
+ * Ed25519 signatures, X25519 key exchange, RSA and EC signatures) open one in every member that names OpenSSL's
+ * reason: the contract above, the scopes a call opens under 0.3 % of it (measured, a lone X25519 exchange included; an
+ * EC signature, some 508 thousand instructions, is the cheapest). Its hot primitives (crypto_modern.cpp: `encrypt()`,
+ * `decrypt()`, `decrypt_authenticated()`, `hash()`, `hmac()`, `generate_random_bytes()`), 4 to 7 thousand
+ * instructions, where a scope would cost up to 12 %, open none: a failure names the queue's newest entry -- its own
+ * when it queued one, another call's when it queued none -- and the queue is left as it is, the call's own entries in
+ * it. A member built on these keeps its callee's contract: `hkdf()` and `derive_key()`'s HKDF path (`hmac()`);
+ * `generate_token()`, `verify_token()`, `encrypt_with_metadata()` and `decrypt_with_metadata()` (`encrypt()`,
+ * `decrypt()`); ECIES, both (its key agreement a key operation, its cipher a hot primitive); `qb::jwt`'s signatures
+ * and checks (`hmac()`, or a key operation). The PBKDF2 helpers and `hmac_sha256()` name no reason of OpenSSL's.
+ * Defined at the end of crypto_asymmetric.cpp.
+ */
+class openssl_error_scope {
+public:
+    openssl_error_scope() noexcept;
+    ~openssl_error_scope();
+    openssl_error_scope(openssl_error_scope const &)            = delete;
+    openssl_error_scope &operator=(openssl_error_scope const &) = delete;
+
+    /// The newest entry queued since the scope began, OpenSSL's packed code; 0 when none was queued since.
+    [[nodiscard]] unsigned long code() const noexcept;
+    /// OpenSSL's text for code() ("error:0A0000B9:SSL routines::no cipher match"), or its text for no error
+    /// ("error:00000000:lib(0)::reason(0)") when none was queued since the scope began.
+    [[nodiscard]] std::string reason() const;
+
+private:
+    // The newest entry the scope found -- code 0: the queue was empty --, told from an entry queued after it by every
+    // field OpenSSL returns of an entry: each slot of OpenSSL's ring holds its own copy of an entry's file and function
+    // (one with neither reads OpenSSL's one empty string for both), so two entries alive at once that carry them never
+    // share their addresses. The addresses are compared as numbers, never read.
+    unsigned long  _code  = 0;
+    std::uintptr_t _file  = 0;
+    std::uintptr_t _func  = 0;
+    std::uintptr_t _data  = 0;
+    int            _line  = 0;
+    int            _flags = 0;
+};
+
+} // namespace detail
+#endif // QB_HAS_SSL
 } // namespace qb
 
 #endif // QB_IO_CRYPTO_H

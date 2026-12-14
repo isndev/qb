@@ -29,12 +29,12 @@
 
 namespace qb {
 
-// Helper for OpenSSL error handling
+// On a failure alone, the newest entry of the thread's OpenSSL queue -- the call's own when it queued one --, and the
+// queue left as it is (Huly QB-1284): a scope costs up to 12 % of these calls (crypto_asymmetric.cpp's open one).
 static std::string
 get_openssl_error() {
-    char          err_buf[256];
-    unsigned long err = ERR_get_error();
-    ERR_error_string_n(err, err_buf, sizeof(err_buf));
+    char err_buf[256];
+    ERR_error_string_n(ERR_peek_last_error(), err_buf, sizeof(err_buf));
     return std::string(err_buf);
 }
 
