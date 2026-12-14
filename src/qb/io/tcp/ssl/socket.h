@@ -735,7 +735,9 @@ public:
     [[nodiscard]] bool handshake_wants_write() const noexcept;
 
     /**
-     * @brief Whether the TLS handshake has completed successfully.
+     * @brief Whether the TLS handshake of the connection this socket holds has completed: false once the connection is
+     *        ended -- `close()`, `disconnect()` --, the socket moved from or set up for another connection, until that
+     *        connection's own handshake completes (Huly QB-1284).
      */
     [[nodiscard]] bool handshake_complete() const noexcept;
 

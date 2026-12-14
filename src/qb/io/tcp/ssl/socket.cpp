@@ -1149,7 +1149,7 @@ socket::handshake_wants_write() const noexcept {
 
 bool
 socket::handshake_complete() const noexcept {
-    return _connected;
+    return _connected && is_open(); // a close() leaves the flag to the next setup: the descriptor says it (Huly QB-1284)
 }
 
 int

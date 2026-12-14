@@ -401,7 +401,7 @@ auto s = co_await qb::io::async::tcp::connect<qb::io::transport::stcp>(std::move
   readability: the peer, waiting for that message, sent nothing more and the connection stalled until a timeout (an
   `ENOBUFS` there ended it); a write waiting for the peer kept writability watched and the loop dispatched it on every
   pass. A TLS 1.3 KeyUpdate the peer requests is answered by the next `write()`, never by a read.
-  _(ssl/socket.h:732-735, :746-749, :762-765; ssl/socket.cpp:1335-1346, :1371-1375, :847-858, :959-966; io.h:4224-4225, :2810-2817, :3049-3073, :3406-3407, :4270-4273, :2877-2881, :3268-3269, :3285-3291)_
+  _(ssl/socket.h:732-735, :748-751, :764-767; ssl/socket.cpp:1335-1346, :1371-1375, :847-858, :959-966; io.h:4224-4225, :2810-2817, :3049-3073, :3406-3407, :4270-4273, :2877-2881, :3268-3269, :3285-3291)_
 
 ### What a parked coroutine waits on — `dump()` (3.3)
 
@@ -1013,7 +1013,7 @@ Introspection: `has_active_coroutines()`, `active_coroutine_count()`, `has_coro_
   auto-creates a secure client one). The auto/Context client verifies the chain + hostname; `set_insecure()`
   (before connect) disables MITM protection. Raw `create_client_context`/`create_server_context` (caller-owned,
   free with `SSL_CTX_free`) stay as an advanced escape hatch. _(ssl/context.h:157; ssl/socket.h:546-580, :85, :97)_
-  `socket::set_insecure()` is declared at `ssl/socket.h:1202`.
+  `socket::set_insecure()` is declared at `ssl/socket.h:1204`.
   A certificate file is a CHAIN -- the leaf, then the intermediates a peer needs: since 3.3 every loader
   (`Context::server` / `identity`, `create_server_context`, `configure_client_certificate`) presents all it
   holds (Huly QB-611). _(ssl/context.cpp:463)_

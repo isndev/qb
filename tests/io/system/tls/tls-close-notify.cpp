@@ -4138,6 +4138,26 @@ TEST_F(TlsCloseNotify, TheQueueATlsFailureReadIsLeftAsItWasWhateverItsLength) {
     }
 }
 
+// handshake_complete() speaks of the connection the socket holds: true once its handshake completed, false after a
+// close() of the socket -- which left the flag set until the next setup, a socket with no descriptor answering true --
+// and after a disconnect() (Huly QB-1284).
+TEST_F(TlsCloseNotify, AHandshakeIsCompleteOnlyWhileItsConnectionIsOpen) {
+    for (const bool by_close : {true, false}) {
+        SCOPED_TRACE(by_close ? "close()" : "disconnect()");
+        RawContext               context{RawContext::role::server};
+        RawPeer                  peer{context, RawContext::role::server};
+        qb::io::tcp::ssl::socket client;
+        ASSERT_NO_FATAL_FAILURE(connect_to(peer, client));
+        ASSERT_TRUE(client.handshake_complete()) << "the case proves nothing: no handshake completed";
+        if (by_close)
+            client.close();
+        else
+            static_cast<void>(client.disconnect());
+        EXPECT_EQ(client.is_open(), !by_close); // disconnect() shuts the connection down and keeps the descriptor
+        EXPECT_FALSE(client.handshake_complete()) << "an ended connection answered its handshake complete";
+    }
+}
+
 // A refused certificate whose alert cannot be written -- the client's sending half shut before the step that refuses
 // it, the peer gone for that write: EPIPE --, a store's or a system error queued first or nothing: the SSL library's
 // reason, "certificate verify failed", is told -- never the broken pipe, never nothing recorded (Huly QB-1284: a system

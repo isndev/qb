@@ -85,7 +85,7 @@ Verify with the configuration banner the build prints, or check that `QB_WITH_SS
 
 When `qb-io` builds the client `SSL_CTX` itself — the usual `connect()` / `n_connect()` / async-connector path — it is secure by default: it loads the system trust store, enables `SSL_VERIFY_PEER`, and checks the server certificate against the target hostname (or IP). The `_verify_peer` member starts `true`.
 
-<!-- src: qb/src/qb/io/tcp/ssl/socket.h:380 (_verify_peer = true), :1183-1202 (set_insecure / secure-by-default doc), :1208 (verify_peer) -->
+<!-- src: qb/src/qb/io/tcp/ssl/socket.h:380 (_verify_peer = true), :1185-1204 (set_insecure / secure-by-default doc), :1210 (verify_peer) -->
 
 The production hazard is the opt-out. `set_insecure()` clears verification (it is meant for self-signed certs in tests, externally-handled pinning, or trusted private channels) and removes protection against man-in-the-middle attacks. Audit your codebase before shipping:
 
@@ -116,7 +116,7 @@ These functions take `std::filesystem::path` arguments (certificate, key, CA fil
 
 After a handshake completes you can introspect the live connection — `get_negotiated_tls_version()`, `get_negotiated_cipher_suite()`, `get_alpn_selected_protocol()`, `get_peer_certificate_chain()` — to log or assert the negotiated parameters.
 
-<!-- src: qb/src/qb/io/tcp/ssl/socket.h:1015 (cipher suite), :1021 (tls version), :1027 (alpn), :1103 (peer cert chain) -->
+<!-- src: qb/src/qb/io/tcp/ssl/socket.h:1017 (cipher suite), :1023 (tls version), :1029 (alpn), :1105 (peer cert chain) -->
 
 ### Windows server bind: exclusive, not reusable
 
@@ -347,7 +347,7 @@ qb does not bundle a metrics exporter; instrument these signals from your applic
 | Shutdown latency | Time from signal to `join()` return | A drain that exceeds the orchestrator grace period gets SIGKILLed; tune `setLatency`. |
 | Log volume / level | The log file and roll behavior | `DEBUG`/`VERBOSE` left on in production inflates I/O and obscures real `WARN`/`ERROR` events. |
 
-<!-- src: qb/src/qb/core/Main.cpp:895-897 (LOG_CRIT/stderr on init failure), :901-904 (hasError), qb/src/qb/io/async/io.h:1626-1629,3930-3933 (disconnect reason -2), qb/src/qb/io/tcp/ssl/socket.h:988,994,1007 (introspection + get_last_ssl_error_string), qb/src/qb/io/async/io_handler.h:228 (set_max_sessions), qb/src/qb/io/system/ev_config.h:82 (MAX_CONNECTIONS hint) -->
+<!-- src: qb/src/qb/core/Main.cpp:895-897 (LOG_CRIT/stderr on init failure), :901-904 (hasError), qb/src/qb/io/async/io.h:1626-1629,3930-3933 (disconnect reason -2), qb/src/qb/io/tcp/ssl/socket.h:990,996,1009 (introspection + get_last_ssl_error_string), qb/src/qb/io/async/io_handler.h:228 (set_max_sessions), qb/src/qb/io/system/ev_config.h:82 (MAX_CONNECTIONS hint) -->
 
 **Checklist**
 
