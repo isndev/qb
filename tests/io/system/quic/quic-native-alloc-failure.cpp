@@ -51,6 +51,7 @@
 #include <new>
 #include <span>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -77,6 +78,10 @@ thread_local bool t_lasting = false;
 /// 0: no size fails. s > 0: every allocation of exactly `s` bytes fails while set -- one string's buffer, whatever else
 /// allocates around it.
 thread_local std::size_t t_fail_size = 0;
+/// While set, the size of the first allocation made is kept in `t_first_size` (0: none yet): what this standard library
+/// asks for an object, read rather than written.
+thread_local bool        t_record_size = false;
+thread_local std::size_t t_first_size  = 0;
 
 void
 arm(std::size_t const nth) noexcept {
@@ -114,6 +119,8 @@ resume(std::size_t const left) noexcept {
 
 void *
 allocate(std::size_t const size) {
+    if (t_record_size && t_first_size == 0)
+        t_first_size = size;
     if (t_fail_size != 0 && size == t_fail_size) {
         t_fired = true;
         throw std::bad_alloc{};
@@ -137,6 +144,21 @@ constexpr bool kStlAllocatesInNoexcept =
 #else
     false;
 #endif
+
+/// The size this standard library allocates for a `std::string` made from `text`, as the backend makes a close's event
+/// text (`std::string(reason)`): libc++ and MSVC's library round a buffer up (80 bytes for 77 characters), libstdc++
+/// asks for the characters and their terminator (78) -- read from the library, never a constant one of them decides.
+inline std::size_t
+string_buffer_size(std::string_view text) {
+    t_first_size  = 0;
+    t_record_size = true;
+    {
+        const std::string made(text);
+        static_cast<void>(made);
+    }
+    t_record_size = false;
+    return t_first_size;
+}
 
 /// The sweep's bound: a send makes far fewer allocations; reaching it means the sweep never found the end.
 constexpr std::size_t kBound = 4096;
@@ -1515,8 +1537,9 @@ TEST(QuicNativeAllocFailure, ACloseKeptWithoutItsEventIsToldWithItsOwnReasonWhat
  *        found by its CODE: a kept close whose code equals the later close's was taken for that close's own event and
  *        told 0 in no space, although its frame left and the peer read the code (A), or although it was the peer's (B).
  *        An event is zeroed only when it is the event of the close whose packet was not kept, by identity. A: the
- *        client's close(7) whose event's text cannot be allocated (every 80-byte allocation fails: the 77-byte reason's
- *        buffer) -- its packet built and kept --, then close(7) or close(9). B: the server's close(7) that the client's
+ *        client's close(7) whose event's text cannot be allocated (every allocation of the size this standard library
+ *        gives the 77-character reason's buffer fails -- 80 bytes on libc++ and MSVC's, 78 on libstdc++, read from the
+ *        library) -- its packet built and kept --, then close(7) or close(9). B: the server's close(7) that the client's
  *        read cannot tell (the same allocation), then the client's close(7) or close(9). Each tells the kept close.
  */
 TEST(QuicNativeAllocFailure, AKeptCloseIsToldWithItsOwnCodeWhateverCodeTheCloseAfterItGives) {
@@ -1524,7 +1547,9 @@ TEST(QuicNativeAllocFailure, AKeptCloseIsToldWithItsOwnCodeWhateverCodeTheCloseA
         GTEST_SKIP() << "MSVC's debug STL allocates a container proxy in noexcept moves: an injected failure there terminates in the library";
     ASSERT_TRUE(qb::io::test::require_ssl_files()) << "QUIC build ships its TLS certs; their absence is a packaging regression";
     namespace t = quic_native_alloc_failure_test;
-    const std::string reason(77, 'r'); // its buffer, 80 bytes: the allocation this side's close fails
+    const std::string reason(77, 'r');
+    const std::size_t reason_buffer = t::string_buffer_size(reason); // the allocation this side's close fails
+    ASSERT_GT(reason_buffer, reason.size()) << "a 77-character string was made without a buffer of its own";
     for (const bool peers : {false, true})
         for (const std::uint64_t later : {std::uint64_t{7}, std::uint64_t{9}}) {
             SCOPED_TRACE(std::string(peers ? "the peer's close(7) untold" : "this side's close(7) kept") + ", then close("
@@ -1534,13 +1559,13 @@ TEST(QuicNativeAllocFailure, AKeptCloseIsToldWithItsOwnCodeWhateverCodeTheCloseA
             static_cast<void>(pair.client->drain_events());
             static_cast<void>(pair.server->drain_events());
             if (!peers) {
-                t::t_fail_size = 80;
+                t::t_fail_size = reason_buffer;
                 try {
                     pair.client->close(7, reason);
                 } catch (std::bad_alloc const &) {
                 }
                 t::t_fail_size = 0;
-                ASSERT_TRUE(t::disarm()) << "no 80-byte allocation failed: the case proves nothing";
+                ASSERT_TRUE(t::disarm()) << "no allocation of " << reason_buffer << " bytes failed: the case proves nothing";
                 ASSERT_FALSE(pair.client->drain_packets().empty()) << "the first close kept no packet: its frame never left";
             } else { // the first allocation whose failure makes the client's read of the peer's close throw: kept
                 pair.server->close(7, reason);
