@@ -1966,13 +1966,14 @@ socket::begin_connect_() noexcept {
 int
 socket::setup_refused_(setup_refusal const how) noexcept {
     if (_failure_kind == failure_none) { // the first failure is the cause (review X-SEAMS-L, d5)
-        // A refused session object or setting: OpenSSL's reason when it queued one, as a handshake's record is.
-        const unsigned long queued = how == setup_context_not_ok ? 0 : ERR_peek_last_error();
+        // A refused session object or setting: OpenSSL's reason when it queued one -- the entry a handshake's record
+        // names, kept in "qb.ssl" whatever its library --, the queue left as the refusing call left it.
+        const unsigned long raised = how == setup_context_not_ok ? 0 : ssl_library_reason();
+        const unsigned long queued = (raised != 0 || how == setup_context_not_ok) ? raised : ERR_peek_error();
         _failure_kind              = queued != 0 ? failure_openssl : failure_stream;
         _failure_value = queued != 0 ? static_cast<int>(static_cast<unsigned int>(queued)) : static_cast<int>(qb::io::ssl::error::setup_failed);
         _failure_detail = how;
     }
-    ERR_clear_error();
     disconnect();                                                // as a failed handshake ends it: shut down, the descriptor kept
     qb::io::socket::set_last_errno(qb::io::ssl::failure_marker); // after the teardown, whose answer is never read
     return -1;
