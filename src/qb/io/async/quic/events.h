@@ -19,10 +19,10 @@ struct connected {
 };
 
 /// A connection's end; connection 0 is the endpoint's own. A server's generation of connections ends in one of these:
-/// - its transport fails -- the loop's kill, a failed read or write, a class's own `fail_transport()` --: each peer it
-///   told `connected` and has not told closed, its close, in the order of their ids, then connection 0's -- or
-///   connection 0's ALONE where an allocation failed while they were made; connection 0's not again when the backend
-///   had reported its listener's close before (its peers', which the backend never reported, still told);
+/// - its transport fails -- the loop's kill or a class's own `fail_transport()`; a read or a write that failed fails a
+///   client's transport only --: each peer it told `connected` and has not told closed, its close, in the order of
+///   their ids, then connection 0's -- or connection 0's ALONE where an allocation failed while they were made; not
+///   connection 0's when the backend had reported its listener's close (the peers' it never reported, still told);
 /// - `close()` on a backend a start returned on: connection 0's FIRST, then each peer's in the same batch, in the
 ///   order of their ids (qb's native backend; the endpoint keeps a backend's order) -- a facade takes a peer's close
 ///   after 0's;
@@ -35,7 +35,8 @@ struct connected {
 /// start made from the handler of one of a failed transport's peer closes: connection 0's close is then superseded by
 /// that start, never told, `backend_replaced()` is the generation's end, and the peers' closes not yet told are told
 /// after it, before the next generation's first `connected`. Every close is told under a drain, its hooks after it, and
-/// nothing of a connection is told after its close (Huly QB-1284).
+/// nothing of a connection is told after its close (Huly QB-1284). A transport fails once: `fail_transport()` called
+/// again before a start returns tells nothing, on a client as on a server -- connection 0's close is told once.
 ///
 /// `error_code` is read with `code_space` (Huly QB-1284): `peer_transport`, the peer's transport CONNECTION_CLOSE -- a QUIC
 /// transport error code (`reason` `transport_error`, or `handshake_failed` for CRYPTO_ERROR + an alert); `peer_application`,
