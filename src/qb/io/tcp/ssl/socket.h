@@ -1046,14 +1046,14 @@ public:
      *          it in `event::disconnected` where it tells a call's own error, and the async connector hands it over in
      *          the never-open socket of a failed connect. The value is OpenSSL's packed error code in
      *          `qb::io::ssl::openssl_category()`, a `qb::io::ssl::error`, or a system error OpenSSL queued with none set.
-     *          OpenSSL's code is the SSL library's reason for the failed call: the first entry of OpenSSL's queue that is
-     *          the SSL library's -- not an entry another library queued before it (a store's, a provider's, the
-     *          system's, the application's own callback's under its library), nor the wrapper OpenSSL 3.2 and later
-     *          raise after it ("record layer failure") --; the queue's first when the SSL library raised none. OpenSSL
-     *          keeps 15 entries: a call that raised more is told the first SSL-library entry of what is left. OpenSSL's
-     *          queue is left as the call left it, entry by entry: an application reads back what its callback raised.
-     *          Kept after the end -- after `close()` -- and carried by a move, the moved-from socket answering none;
-     *          cleared where a connect begins -- each connect entry, and the async connector's for a STARTTLS one.
+     *          OpenSSL's code is the SSL library's reason for the failed call: the first entry of OpenSSL's queue that
+     *          is the SSL library's -- not an entry another library queued before it (a store's, a provider's, the
+     *          system's, an application callback's), nor the wrapper OpenSSL 3.2 and later raise after it ("record
+     *          layer failure") --; the queue's first when the SSL library raised none; past the 15 entries OpenSSL
+     *          keeps, the first SSL-library entry of those left. OpenSSL's queue is left as the call left it, entry by
+     *          entry -- an application reads back what its callback raised --, but for its marks, and for a datum that
+     *          is no string (no `ERR_TXT_STRING`), put back without it. Kept after `close()`, carried by a move (the
+     *          moved-from socket answers none); cleared where a connect begins, STARTTLS's in the async connector.
      */
     [[nodiscard]] std::error_code tls_failure() const noexcept;
 

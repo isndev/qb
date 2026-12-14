@@ -4196,6 +4196,65 @@ TEST_F(TlsCloseNotify, TheQueueATlsFailureReadIsLeftAsItWasWhateverItsLength) {
     }
 }
 
+// An entry whose datum is no string -- raised with `ERR_set_error_data(datum, 0)`: octets as far as OpenSSL knows,
+// which no reader may take for text -- is put back without it: the reader raises each entry again with its text, and
+// such a datum has none (Huly QB-1284). A verify callback raises one and refuses; the entry read back after the failure
+// keeps its library and reason, with no datum and no `ERR_TXT_STRING`. Taken for a string, the octets came back as its
+// text, for whoever prints the queue to read as one.
+namespace tls_close_notify_test {
+thread_local bool g_octets_planted = false;
+
+/// Raises an entry of the application's whose datum is no string -- its octets NUL-terminated all the same, so that a
+/// reader taking them for a string reads no further than they go --, and refuses the certificate.
+int
+verify_raising_a_datum_that_is_no_string(int, X509_STORE_CTX *) {
+    static char octets[] = "planted: octets, not a string";
+    ERR_raise(ERR_LIB_USER, 9);
+    ERR_set_error_data(octets, 0);
+    g_octets_planted = true;
+    return 0;
+}
+} // namespace tls_close_notify_test
+
+TEST_F(TlsCloseNotify, TheQueueATlsFailureReadPutsADatumThatIsNoStringBackWithoutIt) {
+    RawContext               context{RawContext::role::server};
+    RawPeer                  peer{context, RawContext::role::server};
+    qb::io::tcp::ssl::socket client;
+    const int                ret = client.n_connect(qb::io::endpoint{"127.0.0.1", port}, "localhost");
+    ASSERT_TRUE(ret == 0 || qb::io::socket_no_error(qb::io::socket::get_last_errno()));
+    g_octets_planted = false;
+    ASSERT_TRUE(client.set_verify_callback(&verify_raising_a_datum_that_is_no_string, SSL_VERIFY_PEER));
+    ASSERT_EQ(listener.accept(peer.tcp), qb::io::SocketStatus::Done);
+    ASSERT_NO_FATAL_FAILURE(peer.attach());
+    ASSERT_EQ(client.set_nonblocking(true), 0);
+    int        step     = 0;
+    const auto deadline = steady::now() + 5s;
+    while ((step = client.handshake_status()) == 0 && steady::now() < deadline) {
+        static_cast<void>(peer.handshake_step());
+        std::this_thread::sleep_for(1ms);
+    }
+    ASSERT_EQ(step, -1);
+    ASSERT_TRUE(g_octets_planted) << "the callback did not run";
+    EXPECT_EQ(openssl_reason(client.tls_failure()), SSL_R_CERTIFICATE_VERIFY_FAILED) << client.tls_failure_message();
+    std::vector<planted_entry> back;
+    for (;;) {
+        const char *file = nullptr, *func = nullptr, *data = nullptr;
+        int         line = 0, flags = 0;
+        const auto  code = ERR_get_error_all(&file, &line, &func, &data, &flags);
+        if (code == 0)
+            break;
+        back.push_back({code, file ? file : "", func ? func : "", data ? data : "", line, flags});
+    }
+    // The planted entry, wherever it stands: a host with no default certificate store queues its lookups before it.
+    const auto planted = std::find_if(
+        back.begin(), back.end(), [](planted_entry const &e) { return ERR_GET_LIB(e.code) == ERR_LIB_USER && ERR_GET_REASON(e.code) == 9; });
+    ASSERT_NE(planted, back.end()) << "the planted entry is not in the queue read back";
+    std::cout << "[  QUEUE   ] " << back.size() << " entries read back; the planted one: datum \"" << planted->data << "\", flags "
+              << planted->flags << '\n';
+    EXPECT_EQ(planted->flags & ERR_TXT_STRING, 0) << "a datum that is no string came back as a string";
+    EXPECT_EQ(planted->data, "") << "a datum that is no string came back";
+}
+
 // handshake_complete() speaks of the connection the socket holds: true once its handshake completed, false after a
 // close() of the socket -- which left the flag set until the next setup, a socket with no descriptor answering true --
 // and after a disconnect() (Huly QB-1284).
