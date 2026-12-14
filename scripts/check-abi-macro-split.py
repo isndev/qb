@@ -67,9 +67,13 @@ one line, fixed by rewriting the text it names:
   * it is not UTF-8, or holds a NUL;
   * a line ends otherwise than with a line feed or a carriage return before one (a carriage return alone, U+0085,
     U+2028, U+2029);
+  * a line ends with a backslash and blanks -- space, tab, form feed, vertical tab -- (GCC and Clang join it with the
+    next line, MSVC only from C++23 on: in C++20 a `//` comment ends there for one and goes on for the others);
   * a character outside every comment and literal is not ASCII (where a compiler's identifier ends is not modelled);
-  * a header-name (`#include <...>`, `#include_next`, `#import`, `__has_include(<...>)`, `__has_include_next`) holds
+  * a header-name `<...>` (of `#include`, `#include_next`, `#import`, `__has_include`, `__has_include_next`) holds
     `/*` (a compiler that does not evaluate it -- a group it skips, a `#define` -- reads tokens and a comment);
+  * a header-name of these, `<...>` or `"..."`, holds a backslash (Clang reads the character behind it into the
+    name; GCC, and MSVC in C++20, end the name at the next quote or `>`);
   * a `#pragma`, `#error` or `#warning` line holds `/*`, wherever on the line (Clang reads such a line as written, GCC a
     comment);
   * a directive line holds a raw string's opener, `R"` with or without its encoding prefix, a delimiter and `(`;
@@ -191,13 +195,16 @@ does not hide it -- else by the link that reaches it; each is read once, and so 
 listed, an entry that cannot be told a directory or a file (a link to nothing, or to what cannot be reached), and a file
 that cannot be read are errors.
 The text is read as translation phases 1 to 3 read it, in their order: UTF-8, its byte order mark dropped, a line ends
-at a line feed or a carriage return before one; then a backslash and the blanks GCC and Clang accept behind it (space,
-tab, form feed, vertical tab) before a line end splice two lines; then comments, string and character literals (an
-encoding prefix, a raw string -- its prefix a token of its own, its splices undone between its quotes), numbers (a
-digit separator and an exponent's sign are in a number), and the header-name of `#include`, `#include_next`, `#import`,
-`__has_include` and `__has_include_next`. A directive written `%:` is a directive; a trigraph is read as written. Where
-this reading and a compiler's can part, the file is refused whole (above); the reading is held by the forms of this
-script's negative control.
+at a line feed or a carriage return before one; then a backslash before a line end splices two lines (blanks between
+the two: refused whole, above); then comments, string and character literals (an encoding prefix, a raw string -- its
+prefix a token of its own, its splices undone between its quotes), numbers (a digit separator and an exponent's sign
+are in a number), and the header-name, `<...>` or `"..."`, of `#include`, `#include_next`, `#import`, `__has_include`
+and `__has_include_next`, which ends at the next `>` or quote. A directive written `%:` is a directive; a trigraph is
+read as written. Where this reading and a compiler's can part, the file is refused whole (above); the reading is held
+by the forms of this script's negative control. The two rules that name MSVC were RUN on their texts under GCC 14.2,
+Clang 19.1 and MSVC 19.51 (`/std:c++20`; under `/std:c++latest` it joins the lines as the two others do, and reads a
+quoted name as Clang does); MSVC's reading of any other text -- Ctrl+Z as an end of file, what it reads on a `#pragma`
+or an `#error` line -- is not verified.
 
 LIMITS
 ------
@@ -271,7 +278,8 @@ PINNED_IN_SCRIPT = (
 PLACEHOLDER = "<why nothing these lines do changes a layout, a value or a definition used elsewhere>"
 QUESTION = "why nothing these lines do changes a layout, a value or a definition used elsewhere, in either mode"
 
-SPLICE = re.compile(r"\\[ \t\f\v]*\n")  # translation phase 2: a backslash, the blanks GCC and clang accept, a line end
+SPLICE = re.compile(r"\\\n")  # translation phase 2: a backslash before a line end joins two lines
+SPLICE_BEHIND_BLANKS = re.compile(r"\\[ \t\f\v]+$", re.M)  # a splice for GCC and Clang, for MSVC only from C++23 on
 DIRECTIVE = re.compile(r"[ \t\f\v]*(?:#|%:)")
 DIGRAPH = re.compile(r"^([ \t\f\v]*)%:")
 COND_OPEN = re.compile(r"\s*#\s*(if|ifdef|ifndef)\b(.*)", re.S)
@@ -293,8 +301,8 @@ BLANKS = re.compile(r"\s+")
 MARKER = re.compile(r"abi-lint\s*:")
 PLACED = re.compile(r"//[ \t]*abi-lint[ \t]*:[ \t]*(?P<verb>[A-Za-z_]*)(?P<rest>.*)", re.S)
 PINNED = re.compile(r"[ \t]+(?P<digest>[0-9a-f]{%d})(?![0-9A-Za-z_])(?P<reason>.*)" % DIGEST_LENGTH, re.S)
-HEADER_NAME_AFTER = re.compile(r"[ \t\f\v]*<")  # `#include <...>`: a header-name, no code
-HEADER_NAME_IN_PARENS = re.compile(r"[ \t\f\v]*\([ \t\f\v]*<")  # `__has_include(<...>)`
+HEADER_NAME_AFTER = re.compile(r"[ \t\f\v]*[<\"]")  # `#include <...>`, `#include "..."`: a header-name, no code
+HEADER_NAME_IN_PARENS = re.compile(r"[ \t\f\v]*\([ \t\f\v]*[<\"]")  # `__has_include(<...>)`, `__has_include("...")`
 RAW_DELIMITER = re.compile(r'"([^()\\ \t\f\v\n]{0,16})\(')
 RAW_PREFIXES = ("R", "u8R", "uR", "UR", "LR")
 NOT_A_NEWLINE = re.compile(r"[^\n]")
@@ -436,16 +444,24 @@ class Text:
             i += 1
 
     def header_name(self, at: int) -> bool:
-        """A header-name `<...>` at `at`, closed on its line: recorded as a literal."""
+        """A header-name at `at`, `<...>` or `"..."`, closed on its line by the next `>` or quote -- no character
+        escapes another in it: recorded as a literal."""
         t = self.logical
-        end = t.find(">", at)
+        end = t.find(">" if t[at] == "<" else '"', at + 1)
         eol = t.find("\n", at)
         if end < 0 or (0 <= eol < end):
             return False
-        if "/*" in t[at:end + 1]:  # a compiler that skips the group lexes tokens there, and `/*` opens a comment
+        line = self.physical.count("\n", 0, self.to_physical(at)) + 1
+        if t[at] == "<" and "/*" in t[at:end + 1]:  # a compiler that skips the group lexes tokens there, and `/*`
+            # opens a comment; between quotes every compiler reads a string
             self.refuse("a header-name holds `/*` (line %d) -- write it without `/*`: where a compiler does not "
                         "evaluate it -- a group it skips, a `#define` -- it reads tokens, and `/*` opens a comment" %
-                        (self.physical.count("\n", 0, self.to_physical(at)) + 1))
+                        line)
+        if "\\" in t[at:end + 1]:  # measured: `"q\"` and `<q\>` end at that quote and that `>` for GCC 14 and for MSVC
+            # 19.51 in C++20, one character later for Clang 19
+            self.refuse("a header-name holds a backslash (line %d) -- write `/` between its names: Clang reads the "
+                        "character behind a backslash into the name, GCC and MSVC end the name at the next quote or "
+                        "`>`, so what follows is a comment or a directive for one compiler alone" % line)
         self.literals.append((at, end + 1))
         return True
 
@@ -580,6 +596,13 @@ class Header:
         if self.raw and self.raw[-1] == "":
             self.raw.pop()
         self.joined = "\n".join(self.raw)
+        m = SPLICE_BEHIND_BLANKS.search(self.joined)
+        if m:  # measured: MSVC 19.51 in C++20 ends the line there (warning C5333), GCC 14 and Clang 19 join the two
+            self.refused = ("line %d ends with a backslash and blanks: refused whole, not read -- GCC and Clang join "
+                            "such a line with the next, MSVC only from C++23 on: remove the blanks behind the "
+                            "backslash, or end the line with another character" % (
+                                self.joined.count("\n", 0, m.start()) + 1))
+            return
         for line in self.raw:
             self.line_starts.append(self.line_starts[-1] + len(line) + 1)
         tx = self.text = Text(self.joined)
