@@ -87,7 +87,7 @@ bool retry_secret_zeroed(backend &server);
 std::pair<int, std::uint64_t> received_close(backend &peer);
 // A native server answers an ALPN offer it shares nothing with by NOACK, letting the handshake complete without one.
 void answer_alpn_with_noack_for_server(bool on);
-// The next `count` writes of a native connection fail as ngtcp2's NGTCP2_ERR_NOMEM (Huly QB-1283, review 21, F2).
+// The next `count` writes of a native connection fail as ngtcp2's NGTCP2_ERR_NOMEM (Huly QB-1283).
 void fail_next_connection_writes(std::size_t count);
 // The stream chunks `peer` holds queued as {frames, bytes} -- a listener: its child `connection_id`, whatever its state;
 // no value when it holds no such child (Huly QB-1284).

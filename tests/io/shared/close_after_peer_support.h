@@ -68,7 +68,7 @@
 // descriptor and reports such a look as a data race with the other thread's close() -- fstat() against close(), nothing
 // ordering them: the report the lane would give for the very transient the census exists to tell apart. Under it the
 // census's looks are not recorded (`look_at()` brackets them with the runtime's own annotations), so that the lane
-// reports the program's races and none of the census's (Huly QB-1283, round 52). gcc defines __SANITIZE_THREAD__;
+// reports the program's races and none of the census's (Huly QB-1283). gcc defines __SANITIZE_THREAD__;
 // clang answers __has_feature.
 #if defined(__SANITIZE_THREAD__)
 #define QB_TEST_CENSUS_UNDER_TSAN 1
@@ -139,15 +139,15 @@ scan_descriptors() {
  * @details The file is what `fstat()` reports of it -- the device, the inode and the type -- and, on Linux, the kind of
  *          an anonymous inode: the system hands a freed number out again at once, and the same number naming another
  *          file is another descriptor. It is an identity of the FILE, as fine as the system makes it, and never of the
- *          descriptor (review 51, d5; review 52, d1):
- *            - Linux (measured on 6.6, round 52): a file, a device, a pipe and a socket have an inode each -- two
+ *          descriptor:
+ *            - Linux (measured on 6.6): a file, a device, a pipe and a socket have an inode each -- two
  *              pipes, two sockets differ; the two ends of one pipe, and two descriptors of one file (`/dev/null`
  *              opened twice), share theirs --; an epoll set, an eventfd and a timerfd all report ONE anonymous inode
  *              and no type, and are told apart by the kind `/proc/self/fd` names for it (`anon_inode:[eventpoll]`,
  *              `anon_inode:[eventfd]`, `anon_inode:[timerfd]`), read when the type is none: an epoll set made again at
  *              its number as an eventfd is another descriptor, one made again as an epoll set is not (an io_uring
  *              ring has an inode of its own);
- *            - macOS (measured by a probe on qb's macOS CI runner, round 52): a TCP socket, a UDP socket and a
+ *            - macOS (measured by a probe on qb's macOS CI runner): a TCP socket, a UDP socket and a
  *              kqueue report device 0 and inode 0 -- a socket by its type, a kqueue as a FIFO of mode 10000 --, so a
  *              TCP socket, a UDP socket or a kqueue made again at its number reads as the one that was there, and so
  *              does `/dev/null` opened again there (it is the same file); a unix-domain socket and a pipe end have an
@@ -182,7 +182,7 @@ struct Descriptor {
  *          `S_IFIFO`), which the type alone reads as a pipe; on Linux an epoll set and an eventfd have no file type at
  *          all. A socket without a peer says why `getpeername()` refused: not connected (never, a listener, or a
  *          connection that ended), or shut down -- XNU answers EINVAL for a socket shut down both ways, the state of
- *          one closed after its peer, which read as a listener (review 50, d5).
+ *          one closed after its peer, which read as a listener.
  */
 inline Descriptor
 look_at(int fd, bool described = true) {
@@ -215,10 +215,10 @@ look_at(int fd, bool described = true) {
         std::snprintf(proc_entry, sizeof proc_entry, "/proc/self/fd/%d", fd);
         const auto n   = ::readlink(proc_entry, kind, sizeof kind - 1);
         const int  why = n < 0 ? errno : 0;
-        // `/proc/self/fd` names every open one: this one closed between the two reads (review 53 d2) when the readlink
+        // `/proc/self/fd` names every open one: this one closed between the two reads when the readlink
         // answers ENOENT, procfs's own answer for a number that is not open -- the descriptor fstat() saw is gone, even
-        // if another thread's open takes its number the next instant (review 55 d3). Any other failure says nothing of
-        // it (review 54 d6): fcntl() asks the number again, and EBADF is the same answer, a number not open; its
+        // if another thread's open takes its number the next instant. Any other failure says nothing of
+        // it: fcntl() asks the number again, and EBADF is the same answer, a number not open; its
         // success says only that the number is open -- this descriptor, or one made at its number since, which no
         // read here tells apart: open, its kind unread, said in its text.
         if ((n < 0 && why == ENOENT) || (n <= 0 && why != ENOENT && ::fcntl(fd, F_GETFD) == -1 && errno == EBADF)) {
@@ -228,7 +228,7 @@ look_at(int fd, bool described = true) {
         }
         if (n > 0)
             seen.kind.assign(kind, static_cast<std::size_t>(n));
-        else // open, its entry unreadable -- an LSM's denial, ENOMEM: a kind of its own, said in its text (review 54 d6)
+        else // open, its entry unreadable -- an LSM's denial, ENOMEM: a kind of its own, said in its text
             seen.kind = "its kind unread: readlink " + (why ? "errno " + std::to_string(why) : std::string("read nothing"));
     }
 #endif
@@ -292,7 +292,7 @@ look_at(int fd, bool described = true) {
     char path[PATH_MAX] = {};
     if (::fcntl(fd, F_GETPATH, path) == 0 && path[0] != '\0')
         seen.text += std::string(", ") + path;
-    else // named by no path (a pipe end): its inode, as Linux names a pipe `pipe:[inode]` (review 55 d2)
+    else // named by no path (a pipe end): its inode, as Linux names a pipe `pipe:[inode]`
         seen.text += ", inode " + std::to_string(seen.inode);
 #else
     if (!seen.kind.empty()) {
@@ -359,15 +359,15 @@ inline ProcessDescriptors process_descriptors;
  *              thread, and a C library may open and close a file there -- macOS's `strftime()` opened
  *              `/etc/localtime` and `/var/db/timezone/zoneinfo/posixrules` on another thread than the main one, once a
  *              process, seen by an `open()` interposer in qb's macOS CI in each of the 18 processes of 20 whose lines
- *              the CI step printed (round 53), and in none of 20 once nanolog stopped calling it: three reds of the
- *              CI, each at the first case that logged (review 50, M1). Not the case's, and never a failure.
+ *              the CI step printed, and in none of 20 once nanolog stopped calling it: three reds of the
+ *              CI, each at the first case that logged. Not the case's, and never a failure.
  *          So each moment is ONE scan -- a count from one scan and the numbers from the next disagreed whenever a
  *          descriptor closed between the two, and the failure named nothing -- and a descriptor is looked at as it is
  *          first seen, at the start too: one gone by the end still has its name. A descriptor more at the end is
  *          looked at again, 1 ms later and twice as long each time, for a quarter of a second: one that closed
  *          meanwhile was another thread's, said in a line; one that stays is left open, and fails.
  *          A descriptor open at the start and closed at the end is no descriptor left open. It is one of two things,
- *          and the process's own descriptors tell them apart (`ProcessDescriptors`; review 51, m1): one that every
+ *          and the process's own descriptors tell them apart (`ProcessDescriptors`): one that every
  *          census of the process saw since its first was CLOSED UNDER THE CASE -- a close of a wrong number, 0 from
  *          an empty handle; a teardown that closes the loop's wake or backend descriptor, or the log's file -- and
  *          fails, named; one that only later censuses saw may be another thread's, caught open by a start's scan --
@@ -375,7 +375,7 @@ inline ProcessDescriptors process_descriptors;
  *          once per process; what the rule cannot see is a descriptor opened after the process's first census and
  *          closed under a later case: noted, not judged. One of the process's own gone BETWEEN two censuses -- a plain
  *          test of the binary, a fixture member's destructor after the end, a case that failed first -- is said by the
- *          next census's note, and judged by no one (review 52, d2).
+ *          next census's note, and judged by no one.
  *          A number is not a descriptor: the same number naming another file at the end (`Descriptor::same_file_as`)
  *          is one gone and one opened -- a descriptor another thread closed frees the lowest number, which the case's
  *          next socket takes.
@@ -413,7 +413,7 @@ public:
                 _at_start.push_back(std::move(seen));
         if (_process->taken) {
             // one of the list this scan no longer shows, the same file, went where no census looked: said by end()'s
-            // note, judged by no one (review 52, d2)
+            // note, judged by no one
             _process->keep([this](Descriptor const &own) {
                 const Descriptor *const seen = at_start(own.fd);
                 if (seen && seen->same_file_as(own))
@@ -434,7 +434,7 @@ public:
     /// The end: one scan, and what it shows more than the start looked at again before it is called left open. Ended
     /// twice -- a case that ends its fixture's census, and the TearDown that ends it again --, a census says each of
     /// its notes, and judges each descriptor the start saw gone, once: a later end judges what is left open, and says
-    /// only what no end of it said (Huly QB-1283, round 53: review 53 d1, the pilot's P2).
+    /// only what no end of it said (Huly QB-1283).
     [[nodiscard]] Verdict
     end() const {
         Verdict verdict;
@@ -548,8 +548,8 @@ expect_no_descriptor_left(DescriptorCensus const &census, const char *what = "th
 
 /// Runs the loop without blocking for `how_long`, a millisecond between passes -- and one pass at least: every caller
 /// is a window, "let it happen" or "what must not happen did not", and a window in which no pass ran proves nothing
-/// either way. A host that stalled past `how_long` before the first look at the clock ran none (Huly QB-1283, round
-/// 53: the pilot's reading, P1).
+/// either way. A host that stalled past `how_long` before the first look at the clock ran none
+/// (Huly QB-1283).
 inline void
 pump(std::chrono::milliseconds how_long) {
     const auto until = steady::now() + how_long;
