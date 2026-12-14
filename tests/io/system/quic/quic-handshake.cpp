@@ -2107,12 +2107,12 @@ TEST(QuicHandshakeLoopback, AnEndpointNeverAsksForBroadcast) {
 
 /**
  * @test A client whose first datagram the system refuses is closed once, and arms no timer after it
- * @brief Huly QB-1283, review 6, m2 (pre-existing): connect() failed its transport -- the broadcast address, which its
+ * @brief Huly QB-1283 (pre-existing): connect() failed its transport -- the broadcast address, which its
  *        socket may not send to (EACCES) -- and the packet drain around the failure re-armed the backend's timer: at
  *        the first PTO, about a second for a client that never heard its peer, ngtcp2's probe was written on the closed
  *        socket, the write failed (EBADF; WSAENOTSOCK on Windows), the transport failed again and on(connection_closed)
  *        was told again -- at every PTO until the handshake's timeout. Past the first PTO, it was told once. Then the
- *        program closes it (review 7, m1): the backend's CONNECTION_CLOSE went to the closed socket, failed the
+ *        program closes it: the backend's CONNECTION_CLOSE went to the closed socket, failed the
  *        transport again and told the close a second time, and the backend's own close event a third -- it is told
  *        once.
  */
@@ -2145,7 +2145,7 @@ TEST(QuicHandshakeLoopback, AClientWhoseFirstDatagramIsRefusedIsClosedOnceAndArm
 
 /**
  * @test A native backend the caller attached refuses a second start, and the next connect() binds again
- * @brief Huly QB-1283, review 11 (pre-existing): close() lets the endpoint refresh a native backend it made itself; one
+ * @brief Huly QB-1283 (pre-existing): close() lets the endpoint refresh a native backend it made itself; one
  *        the caller attached (set_backend()) it reuses, and the native backend's start_client() built a new ngtcp2
  *        connection over the first -- which leaked -- keeping the first one's queues, offsets and events. It refuses a
  *        second start, and connect() closes the socket it bound before the refusal goes on: a fresh backend connects.
@@ -2177,7 +2177,7 @@ TEST(QuicHandshakeLoopback, ANativeBackendTheCallerAttachedRefusesASecondStart) 
 
 /**
  * @test A server's close tells each connection's close, and a re-listen admits the next client's streams afresh
- * @brief Huly QB-1283, review 12 (M1): round 12 stopped the close()'s batch at the listener's own close, which the
+ * @brief Huly QB-1283: the close()'s batch once stopped at the listener's own close, which the
  *        native backend reports first: no connection's close was told, and their sessions stayed registered. The
  *        re-listen's backend numbers its connections from 1 again: the next client's first stream went to the closed
  *        server's session of that connection -- its creation hook never ran.
@@ -2222,7 +2222,7 @@ TEST(QuicHandshakeLoopback, AServersCloseTellsEachConnectionsCloseAndARelistenAd
 }
 /**
  * @test An endpoint's own native backend whose start threw is replaced at the next connect()
- * @brief Huly QB-1283, review 12 (m3): a start that threw after the one-start flag left the endpoint's own backend
+ * @brief Huly QB-1283: a start that threw after the one-start flag left the endpoint's own backend
  *        started; the endpoint refreshes it only after a close, and a failed connect() leaves it idle -- every later
  *        connect() threw std::logic_error, whose message tells to let the endpoint make its own.
  */
@@ -2249,7 +2249,7 @@ TEST(QuicHandshakeLoopback, AnEndpointsOwnNativeBackendWhoseStartThrewIsReplaced
 }
 /**
  * @test A native backend whose server start its validation refused connects as a client
- * @brief Huly QB-1283, review 12 (d1): the refused start_server() had set the server's state before its validation; a
+ * @brief Huly QB-1283: the refused start_server() had set the server's state before its validation; a
  *        client start on that backend -- the docs let a refused start be followed by another -- routed its reads to the
  *        server's accept path: its handshake never completed.
  */
@@ -2282,7 +2282,7 @@ TEST(QuicHandshakeLoopback, ANativeBackendWhoseServerStartItsValidationRefusedCo
 
 /**
  * @test A listen() whose backend's start threw leaves its port free for the next one
- * @brief Huly QB-1283, review 11 (pre-existing), review 12 (m6): listen() closes the socket it bound when the backend's
+ * @brief Huly QB-1283 (pre-existing): listen() closes the socket it bound when the backend's
  *        start throws -- connect()'s half had a witness, listen()'s none.
  */
 TEST(QuicHandshakeLoopback, AListenWhoseStartThrewLeavesItsPortFreeForTheNext) {
@@ -2353,7 +2353,7 @@ private:
 
 /**
  * @test A server that listens again from a handler is told the close of its connection after it
- * @brief Huly QB-1283, review 13 (m2): a close() under a dispatch leaves its closes to the dispatch's drain; the
+ * @brief Huly QB-1283: a close() under a dispatch leaves its closes to the dispatch's drain; the
  *        listen() after it replaced the native backend and destroyed them -- no close told, and what was built on that
  *        connection (qbm-http's HTTP/3 connections, whose ids the next backend gives again) stayed. The connection's
  *        close is told after the handler; the listener's own close is superseded by the start.
@@ -2386,7 +2386,7 @@ TEST(QuicHandshakeLoopback, AServerThatListensAgainFromAHandlerIsToldTheCloseOfI
 
 /**
  * @test A server that listens again from its listener's close is told the close of its connection after it
- * @brief Huly QB-1283, review 13 (m2): a close() under a dispatch, its batch told by the drain after: the listener's
+ * @brief Huly QB-1283: a close() under a dispatch, its batch told by the drain after: the listener's
  *        close first, then the connection's. A listen() from the listener's close's handler replaced the backend under
  *        that batch, and the drain stopped there -- the connection's close never told. The start takes it from the rest
  *        of the batch, and the next drain tells it.
@@ -2718,7 +2718,7 @@ TEST_P(QuicPacedExchangeTest, RemoteStreamQuotaRenewsAfterResetAndStop) {
 
 /**
  * @test The peer's reset of a stream is told as one half first, and the stream's close as whole
- * @brief Huly QB-1283, review 8: ngtcp2's close of a stream after any reset or stop carries an application error code,
+ * @brief Huly QB-1283: ngtcp2's close of a stream after any reset or stop carries an application error code,
  *        which the backend reports as `reset` -- the reason alone cannot tell the peer's reset of its own half from the
  *        stream's whole close, and a session held past the first was never told of the second. The backend says it:
  *        the peer's RESET_STREAM closes one half (`one_half`), ngtcp2's close the whole stream -- the peer's
@@ -4493,7 +4493,7 @@ protected:
 
 /**
  * @test A DATAGRAM sent before any start acts on nothing
- * @brief Huly QB-1283, review 18 (4): the endpoint made its native backend for the send, unconfigured -- DATAGRAMs off
+ * @brief Huly QB-1283: the endpoint made its native backend for the send, unconfigured -- DATAGRAMs off
  *        whatever its settings said --, and the backend refused it as its connection's close: an endpoint never started
  *        was told its connection closed and went closed. Before a start an operation that addresses a connection acts
  *        on nothing, and makes no backend.
@@ -4510,7 +4510,7 @@ TEST(QuicHandshakeLoopback, ADatagramSentBeforeAnyStartActsOnNothing) {
 #ifdef QB_HAS_QUIC // a native backend: QUIC builds only (qb's cmake lane, clang 19 and arm64 without ngtcp2: it threw)
 /**
  * @test A connection whose close is queued has no deadline
- * @brief Huly QB-1283, review 20 (pre-existing): ngtcp2's expiry stays in the past once a connection timed out -- its
+ * @brief Huly QB-1283 (pre-existing): ngtcp2's expiry stays in the past once a connection timed out -- its
  *        handshake or its idle timeout --, and the native backend reported it: an endpoint whose client the backend
  *        closed re-armed its timer at it after every drain and spun its loop. Once its close is queued, on_timeout()
  *        has nothing left to do: no deadline.
@@ -4617,11 +4617,11 @@ TEST(QuicHandshakeNativeBackend, AHandshakeThatTimesOutIsToldTheInternalErrorIts
     }
 }
 #endif // QB_HAS_QUIC
-// the connection-write hook (review 23, m6)
+// the connection-write hook
 #ifdef QB_HAS_QUIC
 /**
  * @test A close a start's own first flush queued is due at once, and nothing more once drained
- * @brief Huly QB-1283, review 21 (F2): round 20's fix of a closed client's spin reported no deadline once a close was
+ * @brief Huly QB-1283: the first fix of a closed client's spin reported no deadline once a close was
  *        queued -- and a close the start's own first flush queued, which no drain follows, was then told by nothing: no
  *        timer, no datagram. It is due at once until drained.
  */
@@ -4643,7 +4643,7 @@ TEST(QuicHandshakeNativeBackend, ACloseAStartsFirstFlushQueuedIsDueAtOnceUntilDr
 
 /**
  * @test A connect whose first flush queued a close is told it by the loop
- * @brief Huly QB-1283, review 21 (F2): the endpoint's start drains the packets of its first flush and not its events; a
+ * @brief Huly QB-1283: the endpoint's start drains the packets of its first flush and not its events; a
  *        close that flush queued is told by the loop, the backend due at once.
  */
 TEST(QuicHandshakeLoopback, AConnectWhoseFirstFlushQueuedACloseIsToldItByTheLoop) {

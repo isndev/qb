@@ -612,7 +612,7 @@ public:
 
 /**
  * @test What a stream brings after its session ended is given back over ngtcp2: the connection's window is not lost
- * @brief Huly QB-1283 (review 4, M1; review 5 asked for it over the native backend): the server's session on stream 0
+ * @brief Huly QB-1283: the server's session on stream 0
  *        ends by its own protocol at its first frame -- "ack!", then its stream finished -- while the client goes on
  *        sending more than the stream's and the connection's initial windows on it. The server drops what follows,
  *        stops the stream (the client hears it closed) and forgets it once that stop has closed it. ngtcp2 credits
