@@ -662,9 +662,9 @@ set(QB_ABI_UNORDERED_MAP "ska" CACHE INTERNAL "qb::unordered_map/set implementat
 # one of a flag the USER put in the tree's flags (`-DCMAKE_CXX_FLAGS=-falign-jumps=64` under clang:
 # "optimization flag '-falign-jumps=64' is not supported"; `-Wstrict-prototypes` under g++: "valid for C/ObjC but not
 # for C++"). So a no is a check that failed, and never "the compiler does not support the switch": that sentence blamed
-# the compiler for the user's flag -- in the dialect witnesses of tests/io/system (Huly QB-1284, rounds 19 and 20), and
+# the compiler for the user's flag -- in the dialect witnesses of tests/io/system (Huly QB-1284), and
 # in the warnings of QB_ENABLE_NATIVE_ARCH and QB_ENABLE_LTO ("neither -march=native nor -mcpu=native is supported",
-# "LTO requested but not supported by compiler": round 20, second pass), where the build then lacked what was asked
+# "LTO requested but not supported by compiler"), where the build then lacked what was asked
 # and the one line that said why was wrong.
 #
 # `qb_failed_flag_check(<out> <switch> <cache entry> <asked>)` gives the words of ONE failed check, for every call
