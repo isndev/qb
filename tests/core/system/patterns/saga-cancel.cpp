@@ -187,7 +187,7 @@ TEST(SagaCancel, CompensationAbortsOnKillMidRollback) {
 
 /**
  * @test A compensation that throws is logged, and the rollback goes on
- * @brief Huly QB-1283, review 28 (m5): `SagaScope::compensate()` contained a compensation's exception without a word --
+ * @brief Huly QB-1283: `SagaScope::compensate()` contained a compensation's exception without a word --
  *        a rollback could end incomplete with nothing said. The compensations registered before it still run (LIFO),
  *        and its `what()` reaches the log.
  */

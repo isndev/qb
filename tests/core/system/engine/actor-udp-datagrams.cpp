@@ -1,13 +1,13 @@
 /**
  * @file qb/tests/core/system/engine/actor-udp-datagrams.cpp
  * @brief An actor that IS a UDP object, on a VirtualCore: one datagram an event, however many events one pass of its
- *        core delivers (Huly QB-1284, round 12; P3 of the pilot's reading of round 11).
+ *        core delivers (Huly QB-1284).
  *
  * A core runs its loop once a pass, at most -- under its io cadence (`setIoPollInterval`, one microsecond by default)
  * a pass with nothing pending runs none -- and then dispatches every actor event the pass received, with no loop
- * between them. Round 11 made a datagram what an async object publishes in one ITERATION of its loop: the events of
+ * between them. A datagram was once what an async object publishes in one ITERATION of its loop: the events of
  * one pass published ONE datagram, and one message too long cut every other message of the pass, in silence, an
- * `event::eos` handed for a queue nothing had left (review 10, M1). A datagram of an async object is now what one
+ * `event::eos` handed for a queue nothing had left. A datagram of an async object is now what one
  * publish expression appends: one event, one statement, one datagram -- the message too long is refused alone.
  *
  * @author qb - C++ Actor Framework
@@ -188,7 +188,7 @@ using namespace actor_udp_datagrams_test;
 // The events of one core pass -- 64, in one iteration of the core's loop, its io cadence the default one -- each
 // publish one datagram: 63 leave, each alone and in order; the one too long is refused alone; one write a datagram and
 // one `event::eos`, for the queue the 63 emptied. Then a message too long published ALONE in its pass: nothing is
-// written and no `eos` handed for it. Round 11 made the 64 one datagram, cut by the 18th: the peer read NOTHING, one
+// written and no `eos` handed for it. Sent as one datagram, the 64 were cut by the 18th: the peer read NOTHING, one
 // write ran over the empty queue, and the `eos` it handed was for nothing (red there).
 TEST(ActorUdpDatagrams, TheEventsOfOneCorePassPublishOneDatagramEach) {
     reset_counters();

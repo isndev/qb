@@ -15,23 +15,23 @@
  * `qb/io/async/listener.h` is in every qb-core translation unit, and every user's. A `#include <qb/io/config.h>` there
  * (f1835ecc, Huly QB-1284, for one function's getsockopt) brought the system's socket headers into all of them -- on
  * Windows `<winsock2.h>` and `<windows.h>`, whose macros (`far`, `near`, `small`, `min`, `max`...) break ordinary
- * code: the first Windows build of the composed train failed in qb-core's own `actor-id.cpp`, whose
+ * code: the first Windows build with it failed in qb-core's own `actor-id.cpp`, whose
  * `probe_slot ... far{far_slot}` met `far`, an empty macro of `<minwindef.h>` (root run 48443537651, MSVC 19.52).
  *
  * `<qb/core/Actor.h>` comes FIRST, under every arm: no `config.h`, no `<winsock2.h>` or `<windows.h>` on Windows
  * (`actor-id.cpp` built there before), no `<sys/socket.h>` on macOS. Then EVERY other header whose inclusion alone
  * reached neither `config.h` nor `<sys/socket.h>` at 466d3d55, under the `config.h` arm and the macOS one: that include
  * reached 32 of the 156 headers under `src/qb`, 20 of them outside `<qb/core/Actor.h>`'s closure -- `qb/main.h`,
- * `VirtualCore.h`, `TestKit.h`, the patterns -- which this file's first version did not hold (review X-SEAMS-H, d4).
+ * `VirtualCore.h`, `TestKit.h`, the patterns -- which this file's first version did not hold.
  * The list was derived, not chosen: 112 headers (vendor and ev apart) whose inclusion alone, at 466d3d55 with every
  * feature on, defined neither `QB_IO_CONFIG_HPP` nor `_SYS_SOCKET_H_` -- guards, not paths: six protocol headers reach
  * `config.h` as `qb/io/protocol/../config.h` --, measured on macOS (`clang -E -dM` per header). A header that is an
  * `#error` without its feature stands under that feature's macro, as the census ran it with every feature off, with SSL
- * alone and with compression alone: 4 of them (review X-SEAMS-I, M1: listed bare, the unit stopped every build with
+ * alone and with compression alone: 4 of them (listed bare, the unit stopped every build with
  * OpenSSL or zlib off, the `feature-gates` preset's). The list is FROZEN as that census measured it on 2026-12-10, by
  * scripts kept outside the repository -- the census, and a generator that refused a header that, in a configuration it
  * is listed for, did not preprocess or reached either header, at 466d3d55 or then --: this file's compilation is the
- * guard (review X-SEAMS-J, d4). No qb header in their closure includes another under a platform's condition (measured:
+ * guard. No qb header in their closure includes another under a platform's condition (measured:
  * every qb include of the 124 files of that closure is taken on macOS), so the `config.h` arm holds on Linux and
  * Windows too. The Windows arms stay `<qb/core/Actor.h>`'s alone: `VirtualCore.h` includes `<windows.h>` on Windows, as
  * 3.3.0 did. A header added since is not in the list.
