@@ -101,8 +101,8 @@ class connector
     using handler_type = io_handler<Derived, StreamSession>;
 
     /// The endpoint the shared handling calls (`io_handler`), with its role -- `endpoint::server_role()`, the
-    /// endpoint's own: which half of a stream is ours depends on who listens, and a connector may listen (review 5,
-    /// d5).
+    /// endpoint's own: which half of a stream is ours depends on who listens, and a connector may
+    /// listen.
     [[nodiscard]] endpoint &
     as_endpoint() noexcept {
         return *this;
@@ -111,8 +111,8 @@ class connector
 protected:
     /// After each drain of the endpoint's events -- a read, the timer, a call that sends, credits, resets or stops --:
     /// the streams sessions taken out of the registry left unended are settled, not only at another stream's event
-    /// (Huly QB-1283, review 10). `final`: a derived class cannot replace the settlement by declaring a drained() of
-    /// its own (review 11); its own work after a drain, sends included, goes in `settled()` (review 12, m5).
+    /// (Huly QB-1283). `final`: a derived class cannot replace the settlement by declaring a drained() of
+    /// its own; its own work after a drain, sends included, goes in `settled()`.
     void
     drained() final {
         handler_type::settle_taken_out_streams(as_endpoint(), this->server_role());
@@ -121,12 +121,12 @@ protected:
 
     /// After each drain of the endpoint's events, once the facade settled what sessions taken out of its registry left
     /// unended: a derived class's work after a drain goes here, sends included -- `after_dispatch_events()` may not
-    /// send, and runs before the settlement (Huly QB-1283, review 12, m5). What it throws is held as the reap's.
+    /// send, and runs before the settlement (Huly QB-1283). What it throws is held as the reap's.
     virtual void
     settled() {}
 
     /// The backend was replaced, or is started again after its close: every stream session, and every stream remembered
-    /// as ended, named its connections -- cleared (Huly QB-1283, review 12, m1; review 13, m2). `final`, as drained().
+    /// as ended, named its connections -- cleared (Huly QB-1283). `final`, as drained().
     void
     backend_replaced() noexcept final {
         handler_type::clearSessions();
@@ -196,7 +196,7 @@ public:
     /// reset --, its protocol ended it -- its output delivered, its stream finished --, it had been disposed of
     /// already, or its stream is gone -- closed whole, a close its own send delivered included, or its connection's
     /// sessions cleared: nothing is reset or finished on it then; a close of one half leaves our sending half to it. A
-    /// session taken out of the registry goes on while its stream does (Huly QB-1283, reviews 5 to 7).
+    /// session taken out of the registry goes on while its stream does (Huly QB-1283).
     bool
     flush_stream_session(StreamSession &session) {
         return handler_type::flush_session(as_endpoint(), session, this->server_role());
@@ -217,8 +217,8 @@ public:
     /// Hands the session's output over, then finishes its stream (FIN). @return Whether a FIN was sent for it in this
     /// call: false when the session had ended -- its stream reset -- or been disposed of already, when its stream is
     /// gone, when it was finished already, and for a stream with no half of ours. One FIN, whoever sends it -- one the
-    /// backend refuses ends the session, its stream reset --, and nothing written after it leaves (Huly QB-1283,
-    /// reviews 5 to 9).
+    /// backend refuses ends the session, its stream reset --, and nothing written after it leaves (Huly
+    /// QB-1283).
     bool
     finish_stream_session(StreamSession &session) {
         return handler_type::finish_session(as_endpoint(), session, this->server_role());
@@ -235,7 +235,7 @@ protected:
     dispatch(event::connection_closed const &ev) override {
         // The close of connection 0 -- a server's listener, a client's one connection -- ends every connection of the
         // endpoint: the native backend's close() reports the listener's before each connection's, and a backend that
-        // reports none of theirs leaves none behind (Huly QB-1283, review 12, M1; review 13).
+        // reports none of theirs leaves none behind (Huly QB-1283).
         if (ev.connection_id == 0)
             handler_type::clearSessions();
         else
@@ -250,7 +250,7 @@ protected:
         if (ev.origin == qb::io::quic::stream_origin::remote)
             (void) handler_type::ensure_stream_session(ev.connection_id, ev.id);
         if (this->transport_epoch() != epoch) [[unlikely]]
-            return; // its creation hook ended the transport: the event is the old connection's (Huly QB-1283, review 12, m1)
+            return; // its creation hook ended the transport: the event is the old connection's (Huly QB-1283)
         if constexpr (requires(Derived &derived, event::stream_started const &event) { derived.on(event); })
             static_cast<Derived &>(*this).on(ev);
     }
@@ -276,7 +276,7 @@ protected:
         const auto epoch = this->transport_epoch();
         handler_type::forget_stream(as_endpoint(), ev, this->server_role()); // its session, and its end (Huly QB-1283)
         if (this->transport_epoch() != epoch) [[unlikely]]
-            return; // a stop or a reset under it ended the transport: the event is the old connection's (review 13, m1)
+            return; // a stop or a reset under it ended the transport: the event is the old connection's
         if constexpr (requires(Derived &derived, event::stream_closed const &event) { derived.on(event); })
             static_cast<Derived &>(*this).on(ev);
     }

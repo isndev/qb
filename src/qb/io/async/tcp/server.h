@@ -76,7 +76,7 @@ public:
      * `on(event::disconnected ...)` (detected via `qb::has_own_on`, which
      * distinguishes a true user override from the handler inherited from this
      * server through CRTP). Otherwise the event is logged at `QB_LOG_CRIT`
-     * severity as a terminal notice, with its error when one is set (a listening socket its loop killed: review X-SEAMS-I, d6) —
+     * severity as a terminal notice, with its error when one is set (a listening socket its loop killed) —
      * the plain `qb::has_on` was causing
      * infinite recursion because the inherited overload was always visible.
      *

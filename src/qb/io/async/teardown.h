@@ -113,11 +113,11 @@ template <typename Io>
 QB_NOINLINE QB_COLD void
 end_on_handler_exception(Io &io, char const *handler, int reason_before = 0) noexcept {
     // An object that had ended before its handler threw -- the handler ended it itself, with a reason of its own --:
-    // that end, and its reason, stand, as a datagram object's does (review 3, d7). Overwritten, on(event::disconnected)
+    // that end, and its reason, stand, as a datagram object's does. Overwritten, on(event::disconnected)
     // read handler_error for an end the handler had chosen. The reason the object had when qb-io called the handler is
-    // not the handler's: the throw ends it with handler_error (review 4, m5). Reasons are compared, not who set them: a
+    // not the handler's: the throw ends it with handler_error. Reasons are compared, not who set them: a
     // handler that sets the very reason qb-io had set (protocol_error, on a QUIC stream session's on(eos)) and then
-    // throws cannot be told apart, and ends with handler_error too (review 5, d7).
+    // throws cannot be told apart, and ends with handler_error too.
     if constexpr (requires { io.disconnection_reason(); }) {
         if (const int reason = io.disconnection_reason(); reason != 0 && reason != reason_before) {
             log_handler_exception(handler, "the object ends: it had ended before its handler threw");
@@ -380,7 +380,7 @@ end_transport(Transport &transport, bool ended_by_peer, [[maybe_unused]] bool co
 }
 
 /// Whether a transport is a TLS one, which tells its failures with the marker: its `is_secure()` -- a transport of the
-/// application's own that wraps the TLS socket says so too, whether it forwards the record or not (review X-SEAMS-K, d4).
+/// application's own that wraps the TLS socket says so too, whether it forwards the record or not.
 template <typename Transport>
 concept tells_tls_failures = requires {
     { Transport::is_secure() } -> std::convertible_to<bool>;
@@ -391,8 +391,8 @@ concept tells_tls_failures = requires {
  *        `tls_failure()` and OpenSSL's reason, `tls_failure_message()` -- where it gives one; else
  *        `std::errc::protocol_error` in `std::generic_category()`, a protocol error by name on every platform -- a
  *        transport of the application's own that wraps the TLS socket and forwards neither member, a TLS socket with no
- *        record (review X-SEAMS-K, d4). Never throws: a message that cannot be built leaves the event with its `error_code`
- *        and an empty `message`, and the end is told all the same (d7). Out of line: failure paths alone.
+ *        record. Never throws: a message that cannot be built leaves the event with its `error_code`
+ *        and an empty `message`, and the end is told all the same. Out of line: failure paths alone.
  */
 template <typename Transport>
 QB_NOINLINE QB_COLD auto
@@ -416,7 +416,7 @@ failure_told([[maybe_unused]] Transport const &transport, int reason) noexcept -
 
 /**
  * @brief The event that tells a connection's end: its reason, and the error of the call that ended it -- the system's,
- *        or, over TLS, what TLS recorded (Huly QB-1284, reviews X-SEAMS-J and K).
+ *        or, over TLS, what TLS recorded (Huly QB-1284).
  * @details A TLS transport that recorded a failure -- a handshake that did not complete, a TLS error, a stream cut
  *          without the peer's `close_notify` (`ssl::error::stream_truncated`) -- left the thread's error at its marker in
  *          the call that met it (`ssl::failure_marker`), and the io object kept that as the call's own error where it
@@ -425,12 +425,12 @@ failure_told([[maybe_unused]] Transport const &transport, int reason) noexcept -
  *          (`failure_told()`): never for a lingering close or an end a reason made, which tell no call's error. A
  *          transport tells its record through two members, `tls_failure()` and `tls_failure_message()`; only a TLS one
  *          (`tells_tls_failures`) is asked: any other error, and any of a plain transport -- its EPROTO the system's
- *          (review X-SEAMS-L, d2) --: `with_error()`, as before -- no reason and no error, the peer's clean end.
+ *          --: `with_error()`, as before -- no reason and no error, the peer's clean end.
  */
 template <typename Transport>
 [[nodiscard]] event::disconnected
 disconnected_of([[maybe_unused]] Transport const &transport, int reason, int system_error) {
-    if constexpr (detail::tells_tls_failures<Transport>) { // a plain transport's EPROTO is the system's (review X-SEAMS-L, d2)
+    if constexpr (detail::tells_tls_failures<Transport>) { // a plain transport's EPROTO is the system's
         if (system_error == qb::io::ssl::failure_marker) [[unlikely]]
             return failure_told(transport, reason);
     }

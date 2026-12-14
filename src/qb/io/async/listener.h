@@ -828,7 +828,7 @@ private:
                     // Runs inside the loop: an escaping exception would unwind through
                     // libev's C frames (UB). Contained, and said -- as a watcher's handler's is (`on()`):
                     // dropped without a word, a deferred start's failure left its object closed in
-                    // silence (Huly QB-1283, review 27, m1).
+                    // silence (Huly QB-1283).
                     try {
                         fn();
                     } catch (...) {
@@ -1310,7 +1310,7 @@ public:
 private:
     /// The line `on()` logs for an exception a watcher's handler threw -- and the deferred-call drain for a deferred
     /// callable's --, called from its `catch (...)`: rethrown here to read its `what()` (Huly QB-1283: the line said
-    /// only that one escaped). Out of line and cold. A log line never throws (nanolog, Huly QB-1283, review 29, m4):
+    /// only that one escaped). Out of line and cold. A log line never throws (nanolog, Huly QB-1283):
     /// nothing leaves this `noexcept` frame.
     QB_NOINLINE QB_COLD static void
     log_contained_exception([[maybe_unused]] char const *what_threw = "an event handler") noexcept {
@@ -2339,20 +2339,20 @@ feed_own_watcher(_Watcher &watcher, int const revents) noexcept {
 
 /// Whether the loop reported an error for a watcher it stopped: libev's fd_kill() -- a backend that could not watch the
 /// descriptor (epoll_ctl's ENOMEM or ENOSPC, kqueue's errors, select and poll out of memory) or found it closed --
-/// feeds EV_ERROR, a readability and a writability. Never qb's EV_UNDEF, every bit of a fed `disconnect()` (review
-/// X-SEAMS-D, Q2); a dispatch refused for it comes back as those three bits (`detail::refused_error`; X-SEAMS-E, m2).
-/// The limit (review X-SEAMS-H, d2, measured): a kill pending when a `disconnect()` is fed merges into its EV_UNDEF,
+/// feeds EV_ERROR, a readability and a writability. Never qb's EV_UNDEF, every bit of a fed `disconnect()`;
+/// a dispatch refused for it comes back as those three bits (`detail::refused_error`).
+/// The limit (measured): a kill pending when a `disconnect()` is fed merges into its EV_UNDEF,
 /// and the three bases keep the socket, telling the reason alone. In the other order, which qb's loop does not make,
-/// the three close it (X-SEAMS-I, d5). Pure: `set_killed_error()` sets the error the object ends with (QB-1284).
+/// the three close it. Pure: `set_killed_error()` sets the error the object ends with (QB-1284).
 [[nodiscard]] constexpr bool
 killed_by_its_loop(int const revents) noexcept {
     return revents != EV_UNDEF && (revents & EV_ERROR) != 0;
 }
 
 /// Whether a dispatch the loop killed has nothing queued to write -- `pending` the component's `pendingWrite()` --: its
-/// write half then writes nothing and tells no `eos` (review X-SEAMS-I, d4). Out of line and cold, called once the error
+/// write half then writes nothing and tells no `eos`. Out of line and cold, called once the error
 /// bit is seen: kept inline, on x86-64 it laid `io<>`'s read block out of line and saved one more register in
-/// `output<>`'s prologue (review X-SEAMS-J, d3; clang, measured).
+/// `output<>`'s prologue (clang, measured).
 [[nodiscard]] QB_NOINLINE QB_COLD inline bool
 killed_with_nothing_queued(int const revents, std::size_t const pending) noexcept {
     return killed_by_its_loop(revents) && pending == 0;
@@ -2362,19 +2362,19 @@ killed_with_nothing_queued(int const revents, std::size_t const pending) noexcep
 /// or a write that failed reported its own error first): EBADF (WSAENOTSOCK on Windows) -- what asking the descriptor
 /// its type answers -- for one closed behind the object; for a descriptor still valid, one the backend could not watch
 /// (out of memory, or past a watch limit -- the backend's own errno is gone by the dispatch): ENOMEM (WSAENOBUFS on
-/// Windows), never the would-block a read left (review X-SEAMS-E, m3). Only that answer means "gone", on POSIX: a valid
+/// Windows), never the would-block a read left. Only that answer means "gone", on POSIX: a valid
 /// descriptor that is no socket -- a pipe, a pty, a device under a file transport -- answers ENOTSOCK, and is still
-/// valid (review X-SEAMS-F, d1). Winsock answers WSAENOTSOCK for every handle that is no socket, closed or not: such a
-/// handle ends with it (read, not run; review X-SEAMS-G, d5). Out of line and cold: a kill is rare. Defined in
+/// valid. Winsock answers WSAENOTSOCK for every handle that is no socket, closed or not: such a
+/// handle ends with it (read, not run). Out of line and cold: a kill is rare. Defined in
 /// listener.cpp, the handle passed as an integer wide enough for a SOCKET: its body needs the system's socket headers,
 /// which this header -- in every qb-core translation unit, and every user's -- must not pull. On Windows they bring
-/// <windows.h> and its macros (`far`, `near`, `small`, `min`, `max`...): the first Windows build of the composed train
-/// failed in qb-core's own `actor-id.cpp` (`far`; root run 48443537651). Answers the error set.
+/// <windows.h> and its macros (`far`, `near`, `small`, `min`, `max`...): a Windows build that pulled them failed
+/// in qb-core's own `actor-id.cpp` (`far`). Answers the error set.
 [[nodiscard]] QB_COLD int set_killed_error(unsigned long long handle) noexcept;
 
 /// `set_killed_error()` for a component's own descriptor, out of line and cold: the dispatch that tests the kill keeps
-/// nothing live for it -- its success path is one test of the event (review X-SEAMS-F, d3). Answers the error set,
-/// which the component ends with: its socket refused for good, whatever else ended it (review X-SEAMS-G, m1, d3).
+/// nothing live for it -- its success path is one test of the event. Answers the error set,
+/// which the component ends with: its socket refused for good, whatever else ended it.
 template <typename Component>
 QB_NOINLINE QB_COLD int
 set_killed_error_of(Component &component) noexcept {

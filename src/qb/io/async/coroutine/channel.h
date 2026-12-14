@@ -1397,7 +1397,7 @@ make_pipeline(F f, size_t buffer_size = 10) {
 }
 
 namespace detail {
-/// What a pipeline's transform -- or its send -- threw, said at WARN with its `what()` (Huly QB-1283, review 28, m5: it
+/// What a pipeline's transform -- or its send -- threw, said at WARN with its `what()` (Huly QB-1283: it
 /// was dropped without a word). Called from the worker's `catch (...)` only; out of line (async/listener.cpp), so that
 /// this header needs no logger.
 void log_pipeline_failure() noexcept;
@@ -1410,14 +1410,14 @@ task<void>
 pipeline_worker(F fn, std::shared_ptr<channel<T>> in, std::shared_ptr<channel<U>> out, detail::worker_lease::slot_guard self = {}) {
     detail::worker_lease::slot_guard ends_the_slot{std::move(self)}; // first: clears the slot however this frame ends
     // Close BOTH channels on every exit: `out`, so the consumer is never stranded; `in`, so its producers are not
-    // either -- a worker gone with `in` open left them parked for ever once its buffer filled (Huly QB-1283, review 28,
-    // m5).
+    // either -- a worker gone with `in` open left them parked for ever once its buffer filled (Huly
+    // QB-1283).
     try {
         while (true) {
             auto val = co_await in->recv();
             if (!val)
                 break;
-            auto result = fn(*val); // the transform's own throw -- a `channel_closed` too -- is a failure (review 29, d3)
+            auto result = fn(*val); // the transform's own throw -- a `channel_closed` too -- is a failure
             try {
                 co_await out->send(std::move(result));
             } catch (const channel_closed &) {

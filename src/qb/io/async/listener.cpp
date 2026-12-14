@@ -148,7 +148,7 @@ detail::report_refused_scheduler_reset(void const *const scheduler) noexcept {
 }
 
 // What a pipeline's transform or its send threw (coroutine/channel.h): said, never thrown on -- a log line never throws
-// (Huly QB-1283, review 29, m4).
+// (Huly QB-1283).
 namespace detail {
 void
 log_pipeline_failure() noexcept {
