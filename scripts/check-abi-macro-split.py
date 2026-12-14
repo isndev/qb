@@ -1172,7 +1172,8 @@ def collect(root: str, seen: set[str], into: list[tuple[str, str, str]]) -> None
 
 
 USAGE = ("usage: check-abi-macro-split.py [--units-to FILE] [--context DIR ...] [path]   (the headers under the path "
-         "judged, `src` by default; a context's read for its definitions, never judged)")
+         "judged, `src` by default; a context's read for its definitions, never judged; an option stands before the "
+         "path or behind it)")
 
 
 def main(argv: list[str]) -> int:
@@ -1185,19 +1186,24 @@ def main(argv: list[str]) -> int:
         return 0
     units_to = None
     contexts: list[str] = []
-    while args[:1] in (["--units-to"], ["--context"]):
-        if len(args) < 2 or not args[1] or (args[0] == "--units-to" and units_to is not None):
-            print(USAGE, file=sys.stderr)
+    paths: list[str] = []
+    while args:  # an option stands before the path or behind it
+        if args[0] in ("--units-to", "--context"):
+            if len(args) < 2 or not args[1] or (args[0] == "--units-to" and units_to is not None):
+                print(USAGE, file=sys.stderr)
+                return 2
+            if args[0] == "--units-to":
+                units_to = args[1]
+            else:
+                contexts.append(args[1])
+            args = args[2:]
+        elif args[0].startswith("-") or not args[0]:
+            print(USAGE + "  -- no other option but -h", file=sys.stderr)
             return 2
-        if args[0] == "--units-to":
-            units_to = args[1]
         else:
-            contexts.append(args[1])
-        args = args[2:]
-    if any(a.startswith("-") or not a for a in args):
-        print(USAGE + "  -- no other option but -h", file=sys.stderr)
-        return 2
-    roots = args or ["src"]
+            paths.append(args[0])
+            args = args[1:]
+    roots = paths or ["src"]
     if len(roots) > 1:  # judged together, a macro one root derives would be derived for the others: one root a run
         print("check-abi-macro-split: %d paths to judge (%s): one root is judged a run -- read the others with "
               "--context DIR" % (len(roots), ", ".join(printed(r) for r in roots)), file=sys.stderr)
