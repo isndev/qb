@@ -155,7 +155,7 @@ TEST(SessionJson, JsonOverTcp) {
 }
 
 // =============================================================================
-// JSON PUBLISHED THROUGH operator<< OVER PLAIN TCP (Huly QB-1284, round 12, P1)
+// JSON PUBLISHED THROUGH operator<< OVER PLAIN TCP (Huly QB-1284)
 // =============================================================================
 
 namespace {
@@ -203,7 +203,7 @@ public:
  *        free `operator<<(stream &, const pipe<char> &)`: it takes a `qb::json` for convertible to a pipe (nlohmann's
  *        conversion operator, whose array gate reads `pipe<char>::value_type` through its private base where g++ and
  *        clang deny the access). The free operator's pipe is now a deduced parameter, which no conversion reaches (Huly
- *        QB-1284, round 12, P1): red on MSVC as a BUILD of this file before it.
+ *        QB-1284): red on MSVC as a BUILD of this file before it.
  */
 TEST(SessionJson, JsonPublishedThroughTheOperatorOverTcp) {
     async::init();

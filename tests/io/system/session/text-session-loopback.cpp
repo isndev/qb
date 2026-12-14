@@ -1029,7 +1029,7 @@ start_ticking(TickingUdpServer &server, TickingUdpServer::first before_it_throws
  * @test A datagram server whose own timer throws goes on serving, and its timer goes on (Huly QB-1283)
  * @brief The timer of an io object is one of its handlers, and a datagram server serves every peer: the throw is
  *        logged and the server is not ended. Its timer is armed again: the handler that threw had not -- a periodic
- *        sweep stopped for good after one throw (review 3, m5; review 4, m6: the test stopped at the first tick).
+ *        sweep stopped for good after one throw.
  */
 TEST(TextSessionUdp, ADatagramServerWhoseTimerThrowsGoesOn) {
     using text_session_udp_timer_test::TickingUdpServer;
@@ -1051,7 +1051,7 @@ TEST(TextSessionUdp, ADatagramServerWhoseTimerThrowsGoesOn) {
 
 /**
  * @test A datagram server whose timer handler ended it, then threw, is not armed again
- * @brief Review 4, d7: the server "goes on" only when its handler did not end it. One that disconnect()ed it ends with
+ * @brief The server "goes on" only when its handler did not end it. One that disconnect()ed it ends with
  *        that reason, disposed of at its next dispatch, and its timer is not armed again -- it fired on the ended
  *        server, and its handler ran again, every 20 ms.
  */
@@ -1069,7 +1069,7 @@ TEST(TextSessionUdp, ADatagramServerWhoseTimerEndedItThenThrewIsNotArmedAgain) {
 
 /**
  * @test A datagram server whose timer handler disarmed it, then threw, is not armed again
- * @brief Review 4, m6: the re-arm's `_timeout > 0` had no witness. A timeout of zero is "no timer" (setTimeout()):
+ * @brief The witness of the re-arm's `_timeout > 0`. A timeout of zero is "no timer" (setTimeout()):
  *        armed with it, the timer fired at once, every pass.
  */
 TEST(TextSessionUdp, ADatagramServerWhoseTimerHandlerDisarmedItIsNotArmedAgain) {
@@ -1084,7 +1084,7 @@ TEST(TextSessionUdp, ADatagramServerWhoseTimerHandlerDisarmedItIsNotArmedAgain) 
 
 /**
  * @test A datagram server whose timer handler armed its watcher itself, then threw, keeps what the handler armed
- * @brief Review 4, m6: the re-arm's "the handler did not re-arm it" had no witness: armed again with its timeout over
+ * @brief The witness of the re-arm's "the handler did not re-arm it": armed again with its timeout over
  *        the handler's own arming, the timer fired after 20 ms instead of 10 s.
  */
 TEST(TextSessionUdp, ADatagramServerWhoseTimerHandlerArmedItKeepsThatArming) {
