@@ -36,7 +36,7 @@
  *     "ack!" back, so a test can prove the full remote-stream-data → session → response → flush
  *     round-trip through the facade.
  *
- * Spec §7.4 fix (carried here as the single source of truth): the original `CallbackQuicClient`
+ * One field per quantity (carried here as the single source of truth): the original `CallbackQuicClient`
  * multiplexed two unrelated quantities through one `last_error_code` member — the acked byte
  * count from `stream_data_acked` *and* the close error code from `connection_closed`. That made
  * an ack silently clobber a previously-recorded close code (and vice-versa), so an assertion on
@@ -49,7 +49,7 @@
  * against each other for the `system/quic/quic-handshake` live tests and are compiled only under
  * `QB_HAS_QUIC`; the mock doubles above never touch them.
  *
- * Hoisted verbatim (modulo the §7.4 split) from the former `test-quic.cpp` anonymous namespace so
+ * Hoisted verbatim (modulo that split) from the former `test-quic.cpp` anonymous namespace so
  * the `unit/quic` and `system/quic` split targets share a single source of truth.
  */
 
@@ -498,7 +498,7 @@ public:
 // `connector<…, void>` probe: tallies every event callback and records the last
 // close / stream metadata. The universal event-dispatch double.
 //
-// §7.4: ack-byte count and close error code are SEPARATE members
+// Ack-byte count and close error code are SEPARATE members
 // (`last_acked_bytes` vs `last_close_error_code`) — never one multiplexed field.
 // ---------------------------------------------------------------------------
 class CallbackQuicClient : public qb::io::async::quic::connector<CallbackQuicClient> {

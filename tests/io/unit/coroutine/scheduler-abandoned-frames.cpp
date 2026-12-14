@@ -15,7 +15,7 @@
  * sanitize lane: nothing may leak, and nothing does.
  *
  * WHAT IS PINNED
- *   - T1c: a frame a task driven by hand owns, registered as suspended with a directly-owned scheduler, is not
+ *   - A frame a task driven by hand owns, registered as suspended with a directly-owned scheduler, is not
  *     the scheduler's: it is neither destroyed nor counted when that scheduler goes, and its task destroys it
  *     afterwards (the base counted it: +1).
  *   - one case per family of what a root can be parked on (the families of the design's probe, plus a timed
@@ -25,7 +25,7 @@
  *     (`when_any` / `when_all` branches, a timeout's runner, a scope's worker, a shared task's runner),
  *     `detail::CoroutineFrameAllocator::live_frames` is back where it started. The base abandoned every family:
  *     the local never destroyed, the tally +0, +1 or +2 depending on what the root awaited.
- *   - T1b: a mutex waiter destroyed with its scheduler does not run to its end when the mutex is released (the
+ *   - A mutex waiter destroyed with its scheduler does not run to its end when the mutex is released (the
  *     base left it queued in the mutex, and the next unlock ran it under the listener's scheduler).
  *   - The re-entrant teardowns, loop alive: a coroutine local's destructor that spawns on the dying scheduler,
  *     that spawns AND pumps it (the new coroutine parks after the pass that ran the destructor took its
@@ -693,7 +693,7 @@ sleep_on(ev::loop_ref const loop) {
 using namespace scheduler_abandoned_frames_test;
 
 /**
- * @test T1c. A frame a task driven by hand owns, parked on a directly-owned scheduler -- registered there as
+ * @test A frame a task driven by hand owns, parked on a directly-owned scheduler -- registered there as
  *       suspended, exactly what a watcher awaiter does -- is not that scheduler's: its teardown neither destroys
  *       nor counts it, and the task destroys it afterwards, once (no leak, no double free). On the base the
  *       teardown counted it: tally +1.
@@ -780,7 +780,7 @@ INSTANTIATE_TEST_SUITE_P(Families, SchedulerDestroysWhatItOwns, ::testing::Value
                          [](::testing::TestParamInfo<family> const &info) { return name_of(info.param); });
 
 /**
- * @test T1b. A coroutine parked on an `async_mutex` the test holds is destroyed with its scheduler: it leaves the
+ * @test A coroutine parked on an `async_mutex` the test holds is destroyed with its scheduler: it leaves the
  *       mutex's waiter list, and releasing the mutex then runs nothing -- the mutex is simply free. On the base the
  *       abandoned waiter stayed in the list: the unlock handed it the lock and queued it on the listener's
  *       scheduler, which ran it to its end (and it unlocked the mutex behind it).

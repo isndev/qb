@@ -189,7 +189,7 @@ using namespace actor_udp_datagrams_test;
 // publish one datagram: 63 leave, each alone and in order; the one too long is refused alone; one write a datagram and
 // one `event::eos`, for the queue the 63 emptied. Then a message too long published ALONE in its pass: nothing is
 // written and no `eos` handed for it. Sent as one datagram, the 64 were cut by the 18th: the peer read NOTHING, one
-// write ran over the empty queue, and the `eos` it handed was for nothing (red there).
+// write ran over the empty queue, and the `eos` it handed was for nothing (red on that code).
 TEST(ActorUdpDatagrams, TheEventsOfOneCorePassPublishOneDatagramEach) {
     reset_counters();
     qb::io::udp::socket peer;

@@ -488,7 +488,7 @@ TEST_F(SessionCloseAfterPeer, ASessionThatLingeredToItsBoundIsNotHandedToTheLoop
 
 // A lingering session whose watcher its loop kills is told ONE `event::eos` -- the drain's -- and the kill's error, and is
 // released; the kill's writability ran the drain's end again, which told a second `eos` for nothing written (that
-// second `eos` is 466d3d55's too, where the session was then never released).
+// second `eos` was told too before a killed watcher ended its object: the session was then never released).
 TEST_F(SessionCloseAfterPeer, ALingeringSessionTheLoopKillsIsToldOneEosAndTheKillsError) {
     state.linger = 5s;
     ASSERT_NO_FATAL_FAILURE(open());

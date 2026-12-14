@@ -4816,7 +4816,7 @@ recorded(qb::io::tcp::ssl::socket const &socket) {
 // and however: the peer's close_notify, and its FIN when the application set
 // SSL_OP_IGNORE_UNEXPECTED_EOF -- `qb::io::ssl::error::handshake_not_completed`, the message saying which end --; a
 // fatal alert, OpenSSL's error; a reset, ECONNRESET; a FIN alone, a truncation. Each was told reason 0 and no error, or
-// ENOTCONN, at 0db509e7 and in 3.3.0 but the FIN alone. The client's side.
+// ENOTCONN, before this fix and in 3.3.0 but the FIN alone. The client's side.
 TEST_F(TlsCloseNotify, AHandshakeThePeerEndsIsToldWhyNeverACleanEnd) {
     for (const HandshakeEnd how :
          {HandshakeEnd::close_notify, HandshakeEnd::close_notify_fin, HandshakeEnd::fatal_alert_fin, HandshakeEnd::reset, HandshakeEnd::fin,
@@ -4839,7 +4839,7 @@ TEST_F(TlsCloseNotify, AHandshakeThePeerEndsIsToldWhyNeverACleanEnd) {
 // Under SSL_OP_IGNORE_UNEXPECTED_EOF OpenSSL answers the peer's close_notify and its FIN alike; the socket's BIO tells
 // which (BIO_eof()), its 0 as surely as its 1: a close_notify -- with or without the FIN after it
 // -- is named the peer's close_notify, a FIN alone its end of stream. A read BIO that is not a socket's -- a wrapping BIO
-// -- says neither surely: the message keeps both. The client's side; at a1b1e60c a close_notify read the hedge.
+// -- says neither surely: the message keeps both. The client's side; before this fix a close_notify read the hedge.
 TEST_F(TlsCloseNotify, AHandshakeEndUnderIgnoreUnexpectedEofIsNamedAsTheSocketsBioTellsIt) {
     struct row {
         HandshakeEnd how;
@@ -5318,7 +5318,7 @@ expect_moved_from(qb::io::tcp::ssl::socket const &source, char const *how) {
 // The peer's close_notify is the one clean end of a read, whatever error an earlier call of the thread left: the read
 // that meets it reads no slot. The read BIO here leaves ECONNRESET after the read that brought the
 // alert -- as a call that failed before it would; the socket BIO's own read clears the thread's error before its recv,
-// which is why a plant under read-ahead stayed clean (measured on OpenSSL 4.1.0 and 3.5.9). At a1b1e60c the
+// which is why a plant under read-ahead stayed clean (measured on OpenSSL 4.1.0 and 3.5.9). Before this fix the
 // arm kept an error that was not a would-block: the clean end read as a reset.
 TEST_F(TlsCloseNotify, ACleanEndIsCleanWhateverErrorAnEarlierCallLeft) {
     RawContext               context{RawContext::role::server};
@@ -5343,7 +5343,7 @@ TEST_F(TlsCloseNotify, ACleanEndIsCleanWhateverErrorAnEarlierCallLeft) {
 
 // The move constructor and the move assignment carry the record, one owner:
 // the destination answers the failure, the moved-from socket none -- as it holds no descriptor and no SSL
-// object. At a1b1e60c the source kept answering it, three integers copied.
+// object. Before this fix the source kept answering it, three integers copied.
 TEST_F(TlsCloseNotify, AMovedSocketCarriesItsFailureItsSourceAnswersNone) {
     RawContext               context{RawContext::role::server};
     RawPeer                  peer{context, RawContext::role::server};
@@ -5625,7 +5625,7 @@ public:
 
 } // namespace tls_close_notify_test
 
-// d4. A transport of the application's own that wraps the TLS socket and forwards neither `tls_failure()` nor
+// A transport of the application's own that wraps the TLS socket and forwards neither `tls_failure()` nor
 // `tls_failure_message()`: the end its socket recorded -- a stream cut -- is told `std::errc::protocol_error` in
 // `std::generic_category()`, a protocol error by name on every platform; it was the system category's text for the
 // marker (EPROTO here, the C runtime's 134 on Windows, which `system_category()` reads as a Win32 error).
@@ -5664,7 +5664,7 @@ TEST(TlsMarker, APlainTransportsEprotoIsToldInTheSystemsCategory) {
     EXPECT_EQ(no_record.error_code, std::errc::protocol_error);
 }
 
-// d7. An end whose message cannot be built -- an allocation that fails while the event is made, planted in a transport
+// An end whose message cannot be built -- an allocation that fails while the event is made, planted in a transport
 // of one's own -- is told all the same, with its `error_code` and an empty `message`: the hook that built it inside
 // `on(event::disconnected&&)`'s teardown threw, and the end was never told.
 TEST_F(TlsCloseNotify, AnEndWhoseMessageCannotBeBuiltIsToldWithItsCodeAlone) {
@@ -5738,7 +5738,7 @@ a_refused_first_life(qb::io::tcp::listener &listener, std::uint16_t port, qb::io
 
 // A connect that fails before TLS began -- refused at once on a path nobody listens on -- tells its own failure, never the
 // record of an earlier connection the socket carried: the callback's socket answers no TLS failure, the awaiter's error()
-// is ENOENT (WSAECONNREFUSED on Windows). The record is cleared where a connect BEGINS. At a1b1e60c both told the
+// is ENOENT (WSAECONNREFUSED on Windows). The record is cleared where a connect BEGINS. Before this fix both told the
 // earlier certificate refusal.
 TEST_F(TlsCloseNotify, AConnectThatFailsBeforeTlsTellsNoEarlierLifesFailure) {
     const qb::io::test::coroutine_scope_cleanup cleanup;
@@ -6763,7 +6763,7 @@ TEST_F(TlsCloseNotify, ABlockingConnectWhoseHandshakeMeetsAKeptErrorTellsThatErr
 // The same refusal met by qb's secure acceptor (transport::saccept): `accept(ssock)` returns -1 as in 3.3.0 and tells
 // ECONNABORTED in the thread's error; the acceptor reads that slot right after the call and goes on with the next
 // connection -- an acceptor that took the -1 for its own end would stop serving the port (the
-// return kept after CI read 56a1beb1's change of it).
+// return kept after CI read a change of it).
 TEST_F(TlsCloseNotify, ASessionTheListenerRefusesLeavesTheSecureAcceptorServing) {
     server = std::make_unique<TlsServer>(); // no context: SSL_new() refuses every session
     ASSERT_EQ(server->transport().listen_v4(0, "127.0.0.1"), 0);

@@ -1788,7 +1788,7 @@ TEST(QuicNativeAllocFailure, AServersTimeoutThatFailsAtOneConnectionServesTheOth
  * @brief Huly QB-1283: the DATAGRAM limits, and a DATAGRAM with DATAGRAMs off, queued the connection's close
  *        and nothing else -- no CONNECTION_CLOSE: the peer learnt of the end by its idle timeout. They close as a
  *        stream's queue limit does, with a transport INTERNAL_ERROR the peer receives -- each of the four refusals
- *        (a case each).
+ *        (a row each of the table below).
  */
 TEST(QuicNativeAllocFailure, ADatagramTheConfigurationRefusesClosesTheConnectionOnTheWire) {
     ASSERT_TRUE(qb::io::test::require_ssl_files()) << "QUIC build ships its TLS certs; their absence is a packaging regression";
