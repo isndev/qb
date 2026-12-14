@@ -77,7 +77,7 @@ same way, with the same remedy, naming the angle includes it did not follow: Bor
 BoringSSL's or AWS-LC's marker in a file read refuses whatever version it says. A file of that chain that cannot be
 read decides nothing, and a warning names it.
 
-<!-- src: qb/cmake/qbOpenSSL.cmake:226-382, :780-922 (_qb_openssl_carries_version, _qb_openssl_read_version) -->
+<!-- src: qb/cmake/qbOpenSSL.cmake:226-382, :782-924 (_qb_openssl_carries_version, _qb_openssl_read_version) -->
 
 | Symbol | Meaning |
 | --- | --- |
