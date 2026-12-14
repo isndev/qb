@@ -1,29 +1,29 @@
 /**
  * @file system/async/async-io-plan-contracts.cpp
- * @brief Regression guards for the QB_IO_PLAN findings on the async I/O layer.
+ * @brief Regression guards for contracts of the async I/O layer.
  *
- * Each test pins the behaviour of a specific finding from `qb/QB_IO_PLAN.md` so a future refactor
+ * Each test pins the behaviour of a specific fix so a future refactor
  * cannot silently undo the fix. The contracts are a mix of compile-time `static_assert`s (transport
  * security flags, ABI-stable disconnect reasons, event aliases) and loop-driven behaviour over real
  * loopback sockets and the in-process libev loop — so the file as a whole is a SYSTEM test
  * (`async::init()` + `async::run()`).
  *
- * Findings covered:
- *   - 2.1  — `transport::udp` write consumes the whole datagram (no leftover partial-send offset);
- *   - 2.2  — `is_secure()` is `static constexpr` for every shipped transport;
- *   - 2.9  — `event::eof` is a backward-compatible alias of `event::input_drained` and the latter is
+ * Contracts covered:
+ *   - `transport::udp` write consumes the whole datagram (no leftover partial-send offset);
+ *   - `is_secure()` is `static constexpr` for every shipped transport;
+ *   - `event::eof` is a backward-compatible alias of `event::input_drained` and the latter is
  *            dispatched once the read buffer drains (the connection is NOT closed);
- *   - 2.11 — `io_handler::registerSession` rejects past `_max_sessions` BEFORE allocating, and CLOSES
+ *   - `io_handler::registerSession` rejects past `_max_sessions` BEFORE allocating, and CLOSES
  *            the incoming socket (proven here with `fcntl(F_GETFD) == -1 && errno == EBADF`, the
  *            stronger guarantee the old test conceded it skipped);
- *   - 2.12 — `io_handler::stream()` reuses its broadcast scratch buffer with no corruption across calls;
- *   - 2.14 — `scoped_callback` fires exactly once and is cancellable by destroying the handle, and
+ *   - `io_handler::stream()` reuses its broadcast scratch buffer with no corruption across calls;
+ *   - `scoped_callback` fires exactly once and is cancellable by destroying the handle, and
  *            (Huly QB-295) takes a named callable, keeping its own copy;
- *   - 2.17 — `disconnect_reason` keeps its int-backed ABI values;
- *   - 2.18 — `acceptor::listen()` auto-starts the accept watcher;
- *   - 2.19 — `handshake::onMessage()` consumes the cached size without re-driving the SSL machine;
- *   - 2.21 — `IProtocol::kNoMessage == 0`;
- *   - 2.4  — `transport::saccept::flush()` is idempotent on an empty acceptor (TLS-preserving).
+ *   - `disconnect_reason` keeps its int-backed ABI values;
+ *   - `acceptor::listen()` auto-starts the accept watcher;
+ *   - `handshake::onMessage()` consumes the cached size without re-driving the SSL machine;
+ *   - `IProtocol::kNoMessage == 0`;
+ *   - `transport::saccept::flush()` is idempotent on an empty acceptor (TLS-preserving).
  *
  * Restructured from the dissolved system/test-io-plan.cpp. Per the restructure spec: all hard-coded
  * ports (64324-64330) become ephemeral `listen_v4(0)` + `local_endpoint().port()`; the DoS test now
@@ -85,17 +85,17 @@ using qb::io::test::reset_async_context;
 // Compile-time contracts (double as documentation of the ABI promises).
 // -----------------------------------------------------------------------------
 
-// Finding 2.2 — is_secure() must be static constexpr for every shipped transport.
+// is_secure() must be static constexpr for every shipped transport.
 static_assert(transport::tcp::is_secure() == false, "transport::tcp::is_secure() must be a static constexpr");
-static_assert(transport::udp::is_secure() == false, "transport::udp::is_secure() must be a static constexpr (finding 2.2)");
+static_assert(transport::udp::is_secure() == false, "transport::udp::is_secure() must be a static constexpr");
 static_assert(transport::accept::is_secure() == false, "transport::accept::is_secure() must be a static constexpr");
 #ifdef QB_HAS_SSL
 static_assert(transport::saccept::is_secure() == true, "transport::saccept::is_secure() must be a static constexpr");
 #endif
 
-// Finding 2.17 — disconnect_reason is int-backed with stable values.
+// disconnect_reason is int-backed with stable values.
 static_assert(std::is_same_v<std::underlying_type_t<async::event::disconnect_reason>, int>,
-              "disconnect_reason must remain ABI-compatible with int (finding 2.17)");
+              "disconnect_reason must remain ABI-compatible with int");
 static_assert(static_cast<int>(async::event::disconnect_reason::peer_closed) == 0,
               "disconnect_reason::peer_closed must keep value 0 for ABI compat");
 static_assert(static_cast<int>(async::event::disconnect_reason::user_initiated) == 1,
@@ -105,10 +105,10 @@ static_assert(static_cast<int>(async::event::disconnect_reason::protocol_error) 
 static_assert(static_cast<int>(async::event::disconnect_reason::message_too_large) == -2,
               "disconnect_reason::message_too_large must keep value -2 for ABI compat");
 
-// Finding 2.21 — IProtocol::kNoMessage is a named constant equal to 0.
+// IProtocol::kNoMessage is a named constant equal to 0.
 static_assert(async::IProtocol::kNoMessage == 0, "IProtocol::kNoMessage must equal 0 for caller compatibility");
 
-// Finding 2.9 — event::eof is a backward-compatible alias for event::input_drained
+// event::eof is a backward-compatible alias for event::input_drained
 // (asserted ONCE here at file scope — the old monolith duplicated this in a test body too).
 static_assert(std::is_same_v<async::event::eof, async::event::input_drained>,
               "event::eof must be a backward-compatible alias for event::input_drained");
@@ -130,7 +130,7 @@ protected:
 } // namespace
 
 // =============================================================================
-// Finding 2.1 — UDP write consumes the whole datagram (no leftover offset)
+// UDP write consumes the whole datagram (no leftover offset)
 // =============================================================================
 
 TEST_F(IoPlanContractsTest, UdpWriteDrainsTheWholeDatagram) {
@@ -156,7 +156,7 @@ TEST_F(IoPlanContractsTest, UdpWriteDrainsTheWholeDatagram) {
     const int written = sender.write();
     EXPECT_EQ(static_cast<std::size_t>(written), kPayload) << "UDP is all-or-nothing: write() must report the whole datagram";
 
-    // The regression guard for finding 2.1: a successful write fully drains the queue.
+    // The regression guard: a successful write fully drains the queue.
     EXPECT_EQ(sender.pendingWrite(), 0u) << "after a successful write() the output queue must be drained (no partial-send dead code)";
 
     // Round-trip so the receiver actually drains it (no closed-loop race).
@@ -196,7 +196,7 @@ TEST_F(IoPlanContractsTest, UdpBackToBackDatagramsDrainOneByOne) {
 }
 
 // =============================================================================
-// Finding 2.9 — input_drained dispatch on a live (un-closed) connection
+// input_drained dispatch on a live (un-closed) connection
 // =============================================================================
 
 namespace plan_test {
@@ -256,7 +256,7 @@ TEST_F(IoPlanContractsTest, InputDrainedDispatchesOnLiveConnection) {
 
     EXPECT_TRUE(pump_until([&] { return messages_seen.load() == 1; })) << "the session should have parsed exactly one message";
     // input_drained fires once the buffer empties — the connection is NOT closed.
-    EXPECT_GE(drained_counter.load(), 1) << "input_drained must dispatch after the buffer drains (finding 2.9)";
+    EXPECT_GE(drained_counter.load(), 1) << "input_drained must dispatch after the buffer drains";
 
     client.disconnect();
     // Best-effort drain of the session on teardown — not the assertion of record.
@@ -264,7 +264,7 @@ TEST_F(IoPlanContractsTest, InputDrainedDispatchesOnLiveConnection) {
 }
 
 // =============================================================================
-// Finding 2.11 — registerSession rejects before allocation AND closes the FD
+// registerSession rejects before allocation AND closes the FD
 // =============================================================================
 
 namespace plan_test {
@@ -309,7 +309,7 @@ TEST_F(IoPlanContractsTest, RegisterSessionRejectsBeyondCapAndClosesTheFd) {
             ++rejected;
             EXPECT_EQ(handler.session_count(), kCap) << "a rejected attempt must not perturb session_count";
 #ifndef _WIN32
-            // Finding 2.11 (strengthened): the socket we handed in must already be
+            // Strengthened: the socket we handed in must already be
             // CLOSED — probing its fd must fail with EBADF (no leaked descriptor).
             errno               = 0;
             const int probe     = ::fcntl(fd, F_GETFD);
@@ -326,7 +326,7 @@ TEST_F(IoPlanContractsTest, RegisterSessionRejectsBeyondCapAndClosesTheFd) {
 }
 
 // =============================================================================
-// Finding 2.12 — stream() broadcast scratch reuse is corruption-free
+// stream() broadcast scratch reuse is corruption-free
 // =============================================================================
 
 TEST_F(IoPlanContractsTest, BroadcastScratchReuseHasNoCorruption) {
@@ -343,7 +343,7 @@ TEST_F(IoPlanContractsTest, BroadcastScratchReuseHasNoCorruption) {
 }
 
 // =============================================================================
-// Finding 2.14 — scoped_callback fires exactly once / is cancellable
+// scoped_callback fires exactly once / is cancellable
 // =============================================================================
 
 TEST_F(IoPlanContractsTest, ScopedCallbackFiresOnce) {
@@ -404,7 +404,7 @@ TEST_F(IoPlanContractsTest, ScopedCallbackTakesANamedCallableAndOwnsACopy) {
 }
 
 // =============================================================================
-// Finding 2.18 — acceptor::listen() auto-starts the accept watcher
+// acceptor::listen() auto-starts the accept watcher
 // =============================================================================
 
 namespace plan_test {
@@ -447,7 +447,7 @@ TEST_F(IoPlanContractsTest, AcceptorListenAutoStartsWatcher) {
 }
 
 // =============================================================================
-// Finding 2.19 — handshake::onMessage() consumes the cached size, no re-drive
+// handshake::onMessage() consumes the cached size, no re-drive
 // =============================================================================
 
 #ifdef QB_HAS_SSL
@@ -500,7 +500,7 @@ TEST_F(IoPlanContractsTest, HandshakeGetMessageSizeIsCachedAcrossOnMessage) {
     EXPECT_EQ(before_calls, 2);
 
     proto.onMessage(reported);
-    EXPECT_EQ(io._t.do_handshake_calls, before_calls) << "onMessage() must not re-drive the SSL state machine (finding 2.19)";
+    EXPECT_EQ(io._t.do_handshake_calls, before_calls) << "onMessage() must not re-drive the SSL state machine";
     EXPECT_EQ(io.handshake_events, 1);
 
     // Third probe: done → short-circuits to 0 without poking the transport again.
@@ -516,7 +516,7 @@ TEST_F(IoPlanContractsTest, HandshakeGetMessageSizeIsCachedAcrossOnMessage) {
 }
 
 // =============================================================================
-// Finding 2.4 — saccept::flush() is idempotent on an empty acceptor
+// saccept::flush() is idempotent on an empty acceptor
 // =============================================================================
 
 TEST_F(IoPlanContractsTest, SacceptFlushIsIdempotentOnEmptyAcceptor) {

@@ -146,7 +146,7 @@ TEST_F(ChannelLifetime, DestroyChannelWhileSendParkedThrowsChannelClosedNoUAF) {
     EXPECT_TRUE(threw_closed.load()) << "a send parked on a freed channel must throw channel_closed (no UAF)";
 }
 
-// Huly QB-273: the destructors the lot made channel-touching -- a timed receiver's (its watchdog and its node), a
+// Huly QB-273: the destructors that touch a channel -- a timed receiver's (its watchdog and its node), a
 // select's (one node per channel, each gated on that channel's liveness token) -- against a channel destroyed while
 // they are parked, and a registration whose own wake throws.
 

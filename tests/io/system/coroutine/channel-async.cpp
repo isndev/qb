@@ -514,9 +514,9 @@ TEST_F(ChannelAsync, MakePipelineThrowingTransformClosesOutputInsteadOfHanging) 
 
 // A make_pipeline transform that throws ends the pipeline for its producers too: `in` is closed with `out`, so a
 // producer blocked on the full input is woken -- its send throws channel_closed -- instead of parking for ever. Red
-// before (Huly QB-1283, review 28, m5): the worker closed `out` alone, and a producer past the input's buffer never
+// before (Huly QB-1283): the worker closed `out` alone, and a producer past the input's buffer never
 // resumed. The worker throws on the first value: by then the producer has filled the input's two slots with 2 and 3 and
-// PARKED on 4 -- the send the close wakes (review 29, m3: thrown later, the parked send was taken in by a receive, and
+// PARKED on 4 -- the send the close wakes (thrown later, the parked send was taken in by a receive, and
 // the one refused was a later send, at await_ready on a channel already closed). The transform reads the park itself,
 // where it throws.
 TEST_F(ChannelAsync, MakePipelineThrowingTransformReleasesItsProducers) {
@@ -525,7 +525,7 @@ TEST_F(ChannelAsync, MakePipelineThrowingTransformReleasesItsProducers) {
     auto [in, out] = make_pipeline<int, int>(
         [&input, &parked_when_thrown](int v) -> int {
             if (v == 1) {
-                parked_when_thrown.store(input->waiter_census().senders); // review 30, d1: the park, read where it is
+                parked_when_thrown.store(input->waiter_census().senders); // the park, read where it is
                 throw std::runtime_error("transform boom");
             }
             return v * 10;
@@ -565,7 +565,7 @@ TEST_F(ChannelAsync, MakePipelineThrowingTransformReleasesItsProducers) {
 
 // A consumer that closes the pipeline's output ends it for its producers too: the worker meets the closed `out` at its
 // next send -- the value it holds then is dropped --, closes `in`, and a producer past the input's buffer is refused
-// instead of parking for ever (Huly QB-1283, review 29, m3: no case closed `out` downstream, so a worker that skipped
+// instead of parking for ever (Huly QB-1283: no case closed `out` downstream, so a worker that skipped
 // `in` there -- returning from that catch, say -- passed every case).
 TEST_F(ChannelAsync, MakePipelineOutputClosedDownstreamReleasesItsProducers) {
     auto [in, out] = make_pipeline<int, int>([](int v) { return v * 10; }, 2);

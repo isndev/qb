@@ -456,7 +456,7 @@ timing_half_of(Child const &control, ChildRun const &run) {
 /// keeps (sys__socket.cpp), or "" when it holds: where the system answers the class, the timer bit is in the control
 /// mask -- written there by qb-io, its state bit cleared, or set by a launcher before the process ran and kept as it
 /// was. The state bit is the launcher's choice then (set: its timer requests IGNORED on purpose) and this process
-/// cannot know its launcher's: the bit there is said by the caller, never judged (review 64-A d4 c) -- the children,
+/// cannot know its launcher's: the bit there is said by the caller, never judged -- the children,
 /// whose launcher is this case, hold it.
 std::string
 opt_out_problem(Throttling const &self) {
@@ -471,7 +471,7 @@ opt_out_problem(Throttling const &self) {
 /// Whether a child whose launcher's choice was set before it ran (eco_preset, ignore_preset) is judged: when its choice
 /// was set and its state is answered; else a failure where this process's state is answered and its control mask holds
 /// the timer bit -- the system answers the class and knows the bit, so the choice can be set and read back, and a case
-/// green without it would rest on a premise that does not hold (review 64-A d4 d) --; else skipped, said.
+/// green without it would rest on a premise that does not hold --; else skipped, said.
 enum class Premise { judged, skipped, failed };
 
 Premise
@@ -642,7 +642,7 @@ control_run(std::string const &fields) {
     return run;
 }
 
-// The first case's judgements, fed what no host gives on demand (review 64-A d4 c, d, e): the control's verdict from a
+// The first case's judgements, fed what no host gives on demand: the control's verdict from a
 // line it could print -- LIVE, VACUOUS, NOT KNOWN --, this process's state against the rule, and whether a child whose
 // launcher's choice was set is judged, skipped or a failure. Pure functions: no child, no wait.
 TEST(TimerResolution, ItsJudgementsReadWhatTheyAreGiven) {

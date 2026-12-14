@@ -1,10 +1,10 @@
 /**
  * @file system/async/contained-exception-log.cpp
  * @brief What the event loop contains, it says: a deferred callable's exception, a callback's on its timer and inline,
- *        a pipeline transform's -- each one WARN line with its `what()` (Huly QB-1283, review 28, m4).
+ *        a pipeline transform's -- each one WARN line with its `what()` (Huly QB-1283).
  *
  * The loop contains what these callables throw -- an exception unwinding through libev's C frames is undefined -- and
- * contained it WITHOUT A WORD: a deferred start that failed left its object closed in silence (review 27, m1). The line
+ * contained it WITHOUT A WORD: a deferred start that failed left its object closed in silence. The line
  * is the whole observable effect, so this binary reads it: the logger is pointed at a file of the case's own, the
  * callables run, the logger is replaced -- which drains the old one's queue to disk -- and the file is searched for
  * each line, as qb-core's engine-io-smoke reads its own. Without logging (`QB_WITH_LOGGING` off) there is no line to
@@ -62,8 +62,8 @@ pump(Done &&done) {
  * @test Each exception the loop contains is logged with its what()
  * @brief A deferred callable (std and non-std), a callback on its timer, a scoped callback on its timer and inline, a
  *        Timeout built with no delay, and a pipeline transform each throw a tagged exception: each tag reaches the log
- *        in its own line, with what followed; so does a transform that throws a `channel_closed` of its own (review 29,
- *        d3: taken for a downstream close, it said nothing). Red before (review 28, m4): every one was contained
+ *        in its own line, with what followed; so does a transform that throws a `channel_closed` of its own (taken for
+ *        a downstream close, it said nothing). Red before: every one was contained
  *        without a word -- the defer drain's `catch (...) {}`, the timeouts' `catch (...) {}`, the pipeline worker's.
  */
 TEST(ContainedExceptionLog, EachExceptionTheLoopContainsIsLoggedWithItsWhat) {
