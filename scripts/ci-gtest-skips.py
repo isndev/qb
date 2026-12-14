@@ -19,9 +19,12 @@ bracketed marker of the case's own, `[  NAME    ] `, never one of GoogleTest's (
 `PASSED`, `DISABLED`, `DEATH`, `WARNING`, the rules). An entry ctest itself skipped is one too, and its output is read
 as any other's: a qb test binary of which no case ran exits with the no-case-ran code, which ctest reports Skipped
 (cmake/qbTestMain.cmake), and its cases' skips and their messages are still the row's. A GoogleTest entry
-that passed and whose output does not end with gtest's own end line (`[==========] N tests ... ran`) was cut: its
-skips are unread, and the row fails. gtest's XML (GTEST_OUTPUT) is not read: one document per entry, where a binary
-two entries run at once would write one file over the other.
+that passed and whose output holds no end line of the binary's own was cut: its skips are unread, and the row fails.
+The binary's own end line (`[==========] N tests from M test suites ran.`) is the LAST end line of the output,
+counting what its FIRST start line counted (`[==========] Running N tests from M test suites.`), with no case started
+after it: a run nested in a case -- the binary run again from inside one, a child printing its own run -- has end
+lines of its own, and an output cut after one of them is cut all the same. gtest's XML (GTEST_OUTPUT) is not read: one
+document per entry, where a binary two entries run at once would write one file over the other.
 
 WHAT IT HOLDS
 -------------
@@ -34,7 +37,8 @@ in that file's format, and fails nothing -- the lists are measured from a run, n
 
 `--self-test` is the step's negative control: a planted skip not listed must fail the comparison, a listed case that
 ran must fail it, a list that matches must pass it, a list holding a reason line must be refused and a names-only one
-read, and a reading must be found and a gtest marker must not.
+read, an output cut before its end line or after a nested run's must fail and a whole one holding a nested run must
+not, and a reading must be found and a gtest marker must not.
 """
 
 import argparse
@@ -51,7 +55,8 @@ MARKER = re.compile(r"^\[ *([^\]]*?) *\] ")
 RUN = re.compile(r"^\[ RUN      \] (\S+)$", re.M)
 SKIPPED = re.compile(r"^\[  SKIPPED \] (\S+) \(\d+ ms\)$")
 SKIP_AT = re.compile(r"^(.*):(\d+): Skipped$")
-END = re.compile(r"^\[==========\] \d+ tests? from \d+ test suites? ran", re.M)
+START = re.compile(r"^\[==========\] Running (\d+) tests? from (\d+) test suites?\.$")
+END = re.compile(r"^\[==========\] (\d+) tests? from (\d+) test suites? ran")
 
 
 def one_line(lines):
@@ -83,6 +88,21 @@ def entry_skips(output):
     return skipped
 
 
+def own_end(lines):
+    """The index of the binary's own end line among an entry's output lines, None when there is none (cut, a crash):
+    the LAST end line, counting the cases and suites the FIRST start line counted, no case started after it. An end
+    line followed by a case's start, or counting what another start line counted, closes a nested run -- the binary
+    run again from inside a case, a child printing its own run -- and an output cut after it is cut all the same."""
+    start = next((match for match in map(START.match, lines) if match), None)
+    for index in range(len(lines) - 1, -1, -1):
+        if RUN.match(lines[index]):
+            return None
+        end = END.match(lines[index])
+        if end:
+            return index if start is not None and end.groups() == start.groups() else None
+    return None
+
+
 def junit_entries(junit_path):
     """[(entry, ctest skipped it, it failed, output)] of every ctest entry."""
     entries = []
@@ -107,8 +127,8 @@ def read_suite(entries):
         seen.update(ran)
         for name, message in entry_skips(output).items():
             skipped.setdefault(name, message)
-        if not END.search(output) and not failed:
-            problems.append(f"{entry}: its output does not end with gtest's end line -- cut, its skips unread")
+        if own_end(output.splitlines()) is None and not failed:
+            problems.append(f"{entry}: its output holds no end line of the binary's own -- cut, its skips unread")
     return skipped, seen, problems
 
 
@@ -212,6 +232,26 @@ def self_test():
         failures.append(f"a whole output was taken for a cut one: {problems}")
     if not read_suite(entries[1:])[2]:
         failures.append("an output cut before gtest's end line passed")
+    # A run nested in a case -- the binary run again from inside one, a child printing its own run -- has start and end
+    # lines of its own: an output cut after such an end line is cut all the same.
+    def cut(text):
+        return read_suite([("planted-nested", False, False, text)])[2]
+    start = "[==========] Running 3 tests from 1 test suite.\n[----------] Global test environment set-up.\n"
+    child = ("[==========] Running 1 test from 1 test suite.\n[ RUN      ] Planted.Child\n"
+             "[       OK ] Planted.Child (0 ms)\n[==========] 1 test from 1 test suite ran. (0 ms total)\n"
+             "[  PASSED  ] 1 test.\n")
+    again = (start + "".join(f"[ RUN      ] Planted.{c}\n[       OK ] Planted.{c} (0 ms)\n" for c in "ABC")
+             + "[==========] 3 tests from 1 test suite ran. (1 ms total)\n[  PASSED  ] 3 tests.\n")
+    if not cut(start + "[ RUN      ] Planted.Parent\n" + again + "[       OK ] Planted.Parent (1 ms)\n"
+               "[ RUN      ] Planted.Next\n"):
+        failures.append("an output cut after a nested run's end line, a case started after it, passed")
+    if not cut(start + "[ RUN      ] Planted.Parent\n" + child):
+        failures.append("an output cut after a nested end line counting other cases than its start line passed")
+    whole = (start + "[ RUN      ] Planted.Parent\n" + child + "[       OK ] Planted.Parent (1 ms)\n"
+             + "".join(f"[ RUN      ] Planted.{c}\n[       OK ] Planted.{c} (0 ms)\n" for c in "BC")
+             + "[==========] 3 tests from 1 test suite ran. (2 ms total)\n[  PASSED  ] 3 tests.\n")
+    if cut(whole):
+        failures.append(f"a whole output holding a nested run was taken for a cut one: {cut(whole)}")
     if compare(skipped, seen, set()) == []:
         failures.append("a skip not listed passed")
     if compare(skipped, seen, {"Planted.Skips", "Planted.Ran"}) == []:
