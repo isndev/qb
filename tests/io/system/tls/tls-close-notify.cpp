@@ -4193,7 +4193,7 @@ TEST_F(TlsCloseNotify, ARefusedCertificateWhoseAlertCannotBeWrittenIsToldTheVeri
             ASSERT_TRUE(input_waiting(client.native_handle()));
             std::this_thread::sleep_for(20ms);
             if (alert_fails) {
-                ASSERT_EQ(::shutdown(client.native_handle(), SHUT_WR), 0);
+                ASSERT_EQ(::shutdown(client.native_handle(), QB_SD_SEND), 0);
             }
             int step = 0;
             for (int i = 0; i < 200 && (step = client.handshake_status()) == 0; ++i)
