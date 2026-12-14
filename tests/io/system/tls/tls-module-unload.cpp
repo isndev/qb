@@ -162,9 +162,11 @@ show_what_the_child_said() {
 
 } // namespace tls_module_unload_test
 
-// A module that carries qb-io, loaded and closed: the process exits 0 after it -- OpenSSL calls nothing of a module
-// that is gone. Where the module stayed mapped, the entry says by name that this was not shown.
-TEST(TlsModuleUnload, AModuleThatCarriesQbIoClosedLeavesOpenSslNothingToCallAtExit) {
+// A module that reads a TLS error text through its copy of qb-io -- it builds no TLS context --, loaded and closed: the
+// process exits 0 after it -- OpenSSL calls nothing of a module that is gone. Where the module stayed mapped, the entry
+// says by name that this was not shown. A module that built a context leaves an ex-data index registered with OpenSSL:
+// unloading it stays unsupported (readme/7_reference/building.md).
+TEST(TlsModuleUnload, AModuleThatReadsATlsErrorTextClosedLeavesOpenSslNothingToCallAtExit) {
     namespace t = tls_module_unload_test;
     GTEST_FLAG_SET(death_test_style, "threadsafe");
     EXPECT_EXIT(t::load_read_close_and_exit(), t::keeps_how_the_child_ended, ::testing::MakeMatcher(new t::keeps_what_the_child_said));

@@ -1,6 +1,6 @@
 # ubuntu-gcc-cxx20-release: the cases this row skips, measured from a run (each reason: the run's [skip] lines)
 DeadlockRecovery.QoS1HighBackpressureNoLivelock
-TlsModuleUnload.AModuleThatCarriesQbIoClosedLeavesOpenSslNothingToCallAtExit
+TlsModuleUnload.AModuleThatReadsATlsErrorTextClosedLeavesOpenSslNothingToCallAtExit
 TypeIdIdentity.StorageDurationCheckIsCompiledOutHere
 ctest:qb-core-test-unit-abi-layout-modes
 ctest:qb-core-test-unit-abi-layout-modes-refusals-1-of-6
