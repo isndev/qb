@@ -468,7 +468,7 @@ TEST_F(ConnectorClock, ADeadlinePastWhenTheAttemptArmsItFailsFromTheLoopNotInsid
         EXPECT_EQ(r.ended_in_run, 0) << "the completion ran inside run(), inside the caller's connect()";
         EXPECT_EQ(r.completions, 1) << "the expired deadline did not end the connect exactly once";
         EXPECT_FALSE(r.open);
-        EXPECT_EQ(r.error, ETIMEDOUT) << "the expired deadline was not told as the connect's own error (review X-SEAMS-L, d4, letter d)";
+        EXPECT_EQ(r.error, ETIMEDOUT) << "the expired deadline was not told as the connect's own error";
     }
 }
 

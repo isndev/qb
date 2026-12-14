@@ -246,8 +246,8 @@ TEST_F(CloseAfterPeerTls, ATlsClientThatEndsItsConnectionIsClosedAfterItsPeer) {
 }
 
 // The TLS end of a connection its object STARTED: the alert is written on the descriptor the start made non-blocking,
-// and neither the alert nor the loop's closer sets the mode again (Huly QB-1284, the pilot's decision 3a, fourteenth
-// pass). Counted by the mode itself: the application made the socket blocking again after the start, which the object
+// and neither the alert nor the loop's closer sets the mode again (Huly QB-1284).
+// Counted by the mode itself: the application made the socket blocking again after the start, which the object
 // cannot know -- the descriptor the loop holds stays blocking when no call is made. The peer reads the close_notify, and
 // a peer that never ends holds no pass of the loop.
 TEST_F(CloseAfterPeerTls, AStartedTlsObjectsEndSetsNoModeAgain) {

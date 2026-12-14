@@ -216,7 +216,7 @@ using namespace close_after_peer_test;
 
 // The fixtures' pump() is a window -- "let it happen", or "what must not happen did not" --, and a window in which no
 // loop pass ran proves nothing either way: a host that stalled past it before its first look at the clock ran none
-// (Huly QB-1283, round 53: the pilot's reading, P1). A pump of no time at all is that host: a timer due at once is
+// (Huly QB-1283). A pump of no time at all is that host: a timer due at once is
 // fired by its one pass (the loop's iteration count cannot tell: qb's run() makes no libev pass with nothing due).
 TEST_F(CloseAfterPeer, APumpOfNoTimeRunsOneLoopPass) {
     Fired     fired;
@@ -757,7 +757,7 @@ TEST_F(CloseAfterPeer, ATransportNeverStartedIsTakenByTheLoopWithoutBlocking) {
 }
 
 // An object that STARTED made its descriptor non-blocking there, and knows it: its close sets the mode no second time
-// (Huly QB-1284, the pilot's decision 3a, fourteenth pass: two fcntl() a connection, counted against 3.3.0). Counted by
+// (Huly QB-1284: two fcntl() a connection, counted against 3.3.0). Counted by
 // the mode itself: the application made the socket blocking again after the start -- what the object cannot know --,
 // so the descriptor the loop holds is still blocking if no call was made, non-blocking if one was. And the loop's
 // closer reads it without blocking (MSG_DONTWAIT) against a peer that never ends: only a thread's close at 3 s would

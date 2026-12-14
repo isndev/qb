@@ -204,7 +204,7 @@ public:
 class OwnReasonServer;
 
 /// A session that declares a `disconnection_reason()` of its own, which says something else than its io's: what a hook
-/// that throws is read and ended by must be its io base's (review 4, d8).
+/// that throws is read and ended by must be its io base's.
 class OwnReasonSession : public qb::io::use<OwnReasonSession>::tcp::client<OwnReasonServer> {
 public:
     using Protocol = qb::protocol::text::command<OwnReasonSession>;
@@ -239,7 +239,7 @@ OwnReasonSession::on(qb::io::async::event::disconnected &&event) {
 }
 
 /// A type with a member named as an acceptor's, which serves ONE peer: never taken for an object that serves every
-/// peer -- only a transport that declares `accepts_connections` makes one (review 3, d12).
+/// peer -- only a transport that declares `accepts_connections` makes one.
 struct HasAnAcceptorsMember {
     qb::io::tcp::socket &getAccepted();
 };
@@ -293,8 +293,8 @@ protected:
 
 using namespace handler_throws_test;
 
-// An acceptor serves every peer by its transport's declaration, never by a member's name (review 3, d12; review 4, m6:
-// these had no witness).
+// An acceptor serves every peer by its transport's declaration,
+// never by a member's name.
 static_assert(qb::io::transport::accept::accepts_connections, "an acceptor's transport declares that it serves every peer");
 #ifdef QB_HAS_SSL
 static_assert(qb::io::transport::saccept::accepts_connections, "a TLS acceptor's transport declares that it serves every peer");
@@ -418,7 +418,7 @@ TEST_F(HandlerThrows, AnAcceptorWhoseOwnTimerThrowsGoesOnAccepting) {
     EXPECT_TRUE(qb::io::test::pump_until([&] { return acceptor.kept.size() == 1u; })) << "the acceptor whose timer threw stopped accepting";
     EXPECT_TRUE(acceptor.reasons.empty()) << "the acceptor whose timer threw was ended";
     EXPECT_TRUE(acceptor.is_connected());
-    // It goes on, and its timer with it (review 3, m5): the handler that threw had not armed it again -- a periodic
+    // It goes on, and its timer with it: the handler that threw had not armed it again -- a periodic
     // sweep stopped for good after one throw.
     EXPECT_TRUE(qb::io::test::pump_until([&] { return acceptor.ticks >= 2u; })) << "the timer of the acceptor that goes on stopped";
 }
@@ -450,7 +450,7 @@ TEST_F(HandlerThrows, RegisterSessionEndsTheSessionWhoseHookThrewAndReturnsNull)
 }
 
 TEST_F(HandlerThrows, AnEndTheHandlerMadeBeforeItThrewKeepsItsReason) {
-    // Review 3, d7: the handler ended its connection with a code of its own, then threw. A datagram object kept that
+    // The handler ended its connection with a code of its own, then threw. A datagram object kept that
     // reason; a connection's was overwritten with handler_error -- on(event::disconnected) read -4 for an end the
     // handler had chosen. It stands now, for every object.
     EchoServer server;
@@ -467,7 +467,7 @@ TEST_F(HandlerThrows, AnEndTheHandlerMadeBeforeItThrewKeepsItsReason) {
 }
 
 TEST_F(HandlerThrows, RegisterSessionKeepsTheReasonAHookEndedItsSessionWithBeforeItThrew) {
-    // Review 3, d7, the hook's form: it ended the session with a code of its own, then threw.
+    // The same in the hook's form: it ended the session with a code of its own, then threw.
     EchoServer server;
     server.throw_in_hook = true;
     server.end_in_hook   = true;
@@ -485,7 +485,7 @@ TEST_F(HandlerThrows, RegisterSessionKeepsTheReasonAHookEndedItsSessionWithBefor
 }
 
 TEST_F(HandlerThrows, RegisterSessionReadsAndEndsASessionWithItsOwnReasonAccessorThroughItsIoBase) {
-    // Review 4, d8: the hook's containment read the reason on the session -- whose own disconnection_reason() said 42
+    // The hook's containment read the reason on the session -- whose own disconnection_reason() said 42
     // --, took it for an end the hook had made, and left the session registered, started and serving.
     OwnReasonServer server;
 

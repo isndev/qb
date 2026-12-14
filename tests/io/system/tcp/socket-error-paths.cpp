@@ -338,8 +338,8 @@ TEST(SocketErrorPaths, ShutdownAndNonblockingFailOnClosedDescriptor) {
     EXPECT_EQ(closed.test_nonblocking(), -1) << "test_nonblocking on a closed socket must fail";
 }
 
-// set_nonblocking() is one system call where fcntl() takes two (Huly QB-1284, the pilot's decision 3b, fourteenth
-// pass): FIONBIO, as libuv and nginx set it. It sets the descriptor's O_NONBLOCK, which test_nonblocking() reads back
+// set_nonblocking() is one system call where fcntl() takes two (Huly QB-1284):
+// FIONBIO, as libuv and nginx set it. It sets the descriptor's O_NONBLOCK, which test_nonblocking() reads back
 // with F_GETFL, as before: set, then cleared, on a TCP, a UDP and a UNIX socket, through the member and the static.
 TEST(SocketErrorPaths, TheModeSetAndClearedIsReadBackOnATcpAUdpAndAUnixSocket) {
     struct kind {

@@ -248,8 +248,8 @@ protected:
 
     /// The session lingers with a bound of `bound`; `ask` is made of it -- nothing, `ready_to_write()`, an empty
     /// `publish()`. With `away`, the test's thread then stays away from the loop past the bound -- a handler that takes
-    /// long, a loaded host --: the bound's event and the writability asked for come as ONE dispatch (review X-SEAMS-K,
-    /// m1). With `run_to_end`, the loop then runs until the session ends, 2 s at most.
+    /// long, a loaded host --: the bound's event and the writability asked for come as ONE dispatch.
+    /// With `run_to_end`, the loop then runs until the session ends, 2 s at most.
     template <typename Ask>
     void
     lingering_session_asked(Ask &&ask, bool away, std::chrono::milliseconds bound = 100ms, bool run_to_end = true) {
@@ -487,8 +487,8 @@ TEST_F(SessionCloseAfterPeer, ASessionThatLingeredToItsBoundIsNotHandedToTheLoop
 }
 
 // A lingering session whose watcher its loop kills is told ONE `event::eos` -- the drain's -- and the kill's error, and is
-// released; the kill's writability ran the drain's end again, which told a second `eos` for nothing written (review
-// X-SEAMS-I, d4; that second `eos` is 466d3d55's too, where the session was then never released).
+// released; the kill's writability ran the drain's end again, which told a second `eos` for nothing written (that
+// second `eos` is 466d3d55's too, where the session was then never released).
 TEST_F(SessionCloseAfterPeer, ALingeringSessionTheLoopKillsIsToldOneEosAndTheKillsError) {
     state.linger = 5s;
     ASSERT_NO_FATAL_FAILURE(open());
@@ -511,7 +511,7 @@ TEST_F(SessionCloseAfterPeer, ALingeringSessionTheLoopKillsIsToldOneEosAndTheKil
 // A lingering session asked for a write pass with nothing queued -- `ready_to_write()`, the documented call after a raw
 // `out()` build, or a `publish()` with no operand -- writes nothing and is told no second `eos`: it was told one when it
 // delivered. It was told one at EVERY pass of its loop, which it woke at every pass, until its linger ended: 84 in
-// 100 ms, as 3.3.0 did (review X-SEAMS-J, m1). Not timed: the passes are counted -- a pass a millisecond.
+// 100 ms, as 3.3.0 did. Not timed: the passes are counted -- a pass a millisecond.
 TEST_F(SessionCloseAfterPeer, ALingeringSessionAskedForAWritePassWithNothingQueuedIsToldNoSecondEos) {
     ASSERT_NO_FATAL_FAILURE(lingering_session_asked_for_a_write_pass(false));
 }
@@ -524,7 +524,7 @@ TEST_F(SessionCloseAfterPeer, ALingeringSessionPublishedNothingIsToldNoSecondEos
 // A lingering session whose bound elapses while its loop's thread is away ends there, asked for a write pass with
 // nothing queued or not -- `ready_to_write()`, an empty `publish()` --, and tells what the control tells, its bound
 // elapsed with no ask: the bound's one event served by a write pass that wrote nothing was lost, and the session never
-// ended (review X-SEAMS-K, m1; 3.3.0's never ended asked at all).
+// ended (3.3.0's never ended asked at all).
 TEST_F(SessionCloseAfterPeer, ALingeringSessionWhoseBoundElapsesWhileItsLoopIsAwayEndsAskedOrNot) {
     Told control{};
     for (const int shape : {0, 1, 2}) {
@@ -549,7 +549,7 @@ TEST_F(SessionCloseAfterPeer, ALingeringSessionWhoseBoundElapsesWhileItsLoopIsAw
 }
 
 // An application that asks every lingering session for a write pass between two passes of its loop -- a tick -- has
-// the window open whenever the bound falls: the session ends at its bound all the same (review X-SEAMS-K, m1: 5 of 5
+// the window open whenever the bound falls: the session ends at its bound all the same (unfixed, 5 of 5
 // never ended, asked at every pass).
 TEST_F(SessionCloseAfterPeer, ALingeringSessionAskedAtEveryPassEndsAtItsBound) {
     for (const int period : {1, 10, 100}) {
@@ -576,7 +576,7 @@ TEST_F(SessionCloseAfterPeer, ALingeringSessionAskedAtEveryPassEndsAtItsBound) {
 }
 
 // A lingering session asked once for a write pass with nothing queued is dispatched NO more until its peer or its bound:
-// readability alone again, its peer silent -- not a write pass at every pass of its loop (review X-SEAMS-K, d1: the
+// readability alone again, its peer silent -- not a write pass at every pass of its loop (without this case, the
 // branch without its `set(EV_READ)` passed every case). Then it ends at its peer's close, or at its bound, as it would
 // have unasked.
 TEST_F(SessionCloseAfterPeer, ALingeringSessionAskedOnceIsDispatchedNoMoreUntilItsPeerOrItsBound) {
@@ -784,7 +784,7 @@ TEST_F(HeldBaseSession, AHeldOutputSessionIsNotDispatchedAfterItsDispose) {
     EXPECT_EQ(registry.released, 1u);
 }
 
-// Huly QB-1284 (review X-SEAMS-L, m3; the pilot's L3), on plain TCP: a lingering session asked for a write pass at every
+// Huly QB-1284, on plain TCP: a lingering session asked for a write pass at every
 // pass of its loop reads its peer as one not asked does -- its peer's close ends it as it ends the control, well before
 // its bound, and a peer still sending is read.
 TEST_F(SessionCloseAfterPeer, ALingeringSessionAskedAtEveryPassEndsAtItsPeersCloseAsTheUnaskedOneDoes) {

@@ -302,7 +302,7 @@ named(int fd) {
 
 /// A pipe's read end, its write end closed: a descriptor the census tells from any other at its number, and whose text
 /// names it whole -- the pipe's inode (Linux's `pipe:[inode]`, macOS's inode) --, where `/dev/null` made again at its
-/// number by another thread is the same file and the same text (review 55 d2). -1 when no pipe could be made.
+/// number by another thread is the same file and the same text. -1 when no pipe could be made.
 int
 pipe_end() {
     int ends[2];
@@ -318,7 +318,7 @@ pipe_end() {
 using namespace close_after_peer_posix_test;
 
 // =============================================================================
-// THE CENSUS ITSELF (Huly QB-1283, review 51, m1): each case gives it a list of "the process's own descriptors" of its
+// THE CENSUS ITSELF (Huly QB-1283): each case gives it a list of "the process's own descriptors" of its
 // own, so that the first census of that list is one the case makes. No fixture: what a case opens and closes here
 // lies between two censuses of the process's list, which never see it.
 // =============================================================================
@@ -351,15 +351,15 @@ TEST(TheDescriptorCensus, ADescriptorOfTheProcessClosedUnderACaseFailsNamed) {
         << "closed: [" << verdict.closed << "] note: [" << verdict.note << ']';
     EXPECT_NE(verdict.closed.find("open at every census of this process since its first"), std::string::npos) << verdict.closed;
     EXPECT_TRUE(verdict.left.empty()) << verdict.left;
-    // Judged once (review 52, d3): a census ended twice -- a case that ends its fixture's census and the TearDown that
+    // Judged once: a census ended twice -- a case that ends its fixture's census and the TearDown that
     // ends it again (close-after-peer.cpp) -- fails the close once; its second end finds the list without it. And says
-    // nothing of it (review 53, d1): it called the descriptor its first end failed "open at the case's start and closed
+    // nothing of it, where it once called the descriptor its first end failed "open at the case's start and closed
     // since, another thread's".
     const auto again = second.end();
     EXPECT_TRUE(again.closed.empty()) << "a descriptor closed under the case was judged twice: " << again.closed;
     EXPECT_TRUE(again.left.empty()) << again.left;
     // what its first end told, never again: `kept` named whole, its inode with it -- another thread's descriptor caught
-    // by this end is a note of its own, at `kept`'s number too, the lowest free one (review 54 d7, review 55 d2)
+    // by this end is a note of its own, at `kept`'s number too, the lowest free one
     EXPECT_EQ(again.note.find(kept_text), std::string::npos) << "a census ended twice said again what its first end told: " << again.note;
     EXPECT_EQ(again.note.find("gone between two censuses"), std::string::npos) << again.note;
 
@@ -434,7 +434,7 @@ TEST(TheDescriptorCensus, ADescriptorOpenedAfterTheFirstCensusAndClosedUnderACas
 
 /**
  * @test One of the process's own descriptors gone BETWEEN two censuses is said, by the next census's note, and judged
- *       by no one (review 52, d2).
+ *       by no one.
  * @brief Closed where no census looked -- a plain TEST of the binary, a fixture member's destructor after TearDown, a
  *        case that failed before its own end --, it was dropped from the process's list by the next start in silence.
  *        That start's drop is now the note's, which qb's CI counts; the census after it finds the list without it.
@@ -458,9 +458,9 @@ TEST(TheDescriptorCensus, ADescriptorOfTheProcessGoneBetweenTwoCensusesIsNoted) 
     EXPECT_TRUE(verdict.left.empty()) << verdict.left;
     EXPECT_NE(verdict.note.find("gone between two censuses"), std::string::npos) << "note: [" << verdict.note << ']';
     EXPECT_NE(verdict.note.find(kept_text), std::string::npos) << verdict.note;
-    const auto again = second.end(); // said once by this census too (review 53, d1): a TearDown that ends it again
+    const auto again = second.end(); // said once by this census too: a TearDown that ends it again
     // what its first end said, never again: `kept` named whole, its inode with it -- another thread's descriptor caught
-    // by this end is a note of its own, at `kept`'s number too, the lowest free one (review 54 d7, review 55 d2)
+    // by this end is a note of its own, at `kept`'s number too, the lowest free one
     EXPECT_EQ(again.note.find("gone between two censuses"), std::string::npos) << "a census ended twice said its note twice: " << again.note;
     EXPECT_EQ(again.note.find(kept_text), std::string::npos) << again.note;
     DescriptorCensus third(process); // said once: the list no longer holds it
@@ -471,7 +471,7 @@ TEST(TheDescriptorCensus, ADescriptorOfTheProcessGoneBetweenTwoCensusesIsNoted) 
 
 #if defined(__linux__)
 /**
- * @test An epoll set closed under a case and an eventfd that took its number are two descriptors (review 52, d1).
+ * @test An epoll set closed under a case and an eventfd that took its number are two descriptors.
  * @brief On Linux an epoll set, an eventfd and a timerfd report one anonymous inode and no type: a teardown that
  *        closed the loop's backend and a wake made at its number read as "nothing changed". Their kind, which
  *        `/proc/self/fd` names, tells them apart: the set the process's list holds is closed under the case, named, and
