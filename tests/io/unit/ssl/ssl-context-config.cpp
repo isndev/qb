@@ -337,7 +337,7 @@ TEST(SSLSocketConfig, DefaultStateAndPreHandshakeConfiguration) {
     // create_client_context() contract: the CALLER owns the SSL_CTX. Drop our reference now — the
     // socket's SSL keeps its own (SSL_new up-ref'd the context), so it lives until the socket frees
     // that SSL. (Under the pre-refcount-fix code the socket ALSO freed the context on teardown, so a
-    // caller honouring this contract double-freed it: this line is a negative-proof of finding #4.)
+    // caller honouring this contract double-freed it: this line is a negative-proof of that double free.)
     SSL_CTX_free(ctx);
     EXPECT_NE(socket.ssl_handle(), nullptr);
     EXPECT_TRUE(socket.disable_session_resumption());
@@ -420,7 +420,7 @@ TEST(SSLSocketConfig, OcspRequestIsWithdrawnOnALiveHandleButNeverTheContexts) {
     }
 }
 
-// Regression (finding #4 — SSL_CTX reference counting): two ssl::sockets sharing ONE client SSL_CTX
+// Regression (SSL_CTX reference counting): two ssl::sockets sharing ONE client SSL_CTX
 // must each drop only their OWN reference on teardown, never SSL_CTX_free the shared context. The
 // pre-fix `!SSL_is_server` heuristic freed the context for every client-mode SSL, so the first
 // socket to die tore the shared context out from under the second (double-free / UAF). With the

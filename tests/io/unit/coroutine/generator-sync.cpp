@@ -211,7 +211,7 @@ TEST(GeneratorSync, FromRangeCopiesContainerElements) {
 }
 
 TEST(GeneratorSync, FromRangeWithTemporaryDoesNotDangle) {
-    // Regression (finding 2.A.8): from_range takes the range BY VALUE so a temporary
+    // Regression: from_range takes the range BY VALUE so a temporary
     // container is copied into the coroutine frame and does not dangle at the first suspend.
     auto gen = qb::io::async::from_range(std::vector<int>{1, 2, 3, 4, 5});
     int  sum = 0;

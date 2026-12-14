@@ -181,7 +181,7 @@ plain_sleep_int(qb::duration const d, int const v) {
     co_return v;
 }
 
-// ---- T3 and its kin: a wake after the loop binds nothing -----------------------------------------------------------
+// ---- A wake after the loop binds nothing, and its kin --------------------------------------------------------------
 
 void
 judge_nothing_bound() {
@@ -318,7 +318,7 @@ a_static_mutex_with_a_parked_waiter() {
     std::exit(3);
 }
 
-// ---- T4: a task with static storage, per watcher family ------------------------------------------------------------
+// ---- A task with static storage, per watcher family ----------------------------------------------------------------
 
 enum class family {
     sleep,
@@ -508,7 +508,7 @@ a_static_task_parked_on(family const f) {
 
 class ListenerAfterLoopFamilyDeathTest : public ::testing::TestWithParam<family> {};
 
-// ---- T5: an io object ----------------------------------------------------------------------------------------------
+// ---- An io object --------------------------------------------------------------------------------------------------
 
 int g_io_destroyed = 0;
 
@@ -893,7 +893,7 @@ request_an_armed_wake() {
     listener::current.arm_wake();
 }
 
-// ---- T6: the lane guard's own control ------------------------------------------------------------------------------
+// ---- The lane guard's own control ----------------------------------------------------------------------------------
 
 #ifdef LISTENER_AFTER_LOOP_ASAN
 /// Reads, from its destructor, a member a core calls on every pass and that is not guarded on purpose.
@@ -955,10 +955,10 @@ threads_one_after_another() {
 
 using namespace listener_after_loop_test;
 
-// ======================================================================================================== T3: wakes
+// ============================================================================================================ wakes
 
 /**
- * @test T3. A channel with static storage, closed by its destructor at exit on a parked receiver, wakes nobody and
+ * @test A channel with static storage, closed by its destructor at exit on a parked receiver, wakes nobody and
  *       binds nothing: the wake is dropped, no scheduler is bound, the receiver never runs. Base (g++ and clang,
  *       sanitized and Release): a scheduler was built inside the destroyed listener and bound, the wake queued in it
  *       (since 3.3.0) -- the judge read `current` bound.
@@ -1017,10 +1017,10 @@ TEST(ListenerAfterLoopDeathTest, AStaticMutexWithAParkedWaiterWakesNobody) {
     EXPECT_EXIT(a_static_mutex_with_a_parked_waiter(), ::testing::ExitedWithCode(0), "judge: current scheduler none");
 }
 
-// ========================================================================================= T4: frames, T5: io objects
+// ================================================================================================= frames, io objects
 
 /**
- * @test T4. A task with static storage, driven by hand and parked on one watcher family, is destroyed after the main
+ * @test A task with static storage, driven by hand and parked on one watcher family, is destroyed after the main
  *       thread's listener by its task: its awaiter stops a watcher that the destroyed loop detached, so nothing
  *       touches freed memory and the child reaches its judge. Base: heap-use-after-free in every family under
  *       AddressSanitizer, g++ and clang (`ev_io_stop` for `wait_readable`, `ev_timer_stop` for the nine others). In a
@@ -1035,7 +1035,7 @@ TEST_P(ListenerAfterLoopFamilyDeathTest, ATaskWithStaticStorageParkedOnItIsDestr
 INSTANTIATE_TEST_SUITE_P(EveryWatcherFamily, ListenerAfterLoopFamilyDeathTest, ::testing::ValuesIn(kEveryFamily), family_name);
 
 /**
- * @test T5. An io object with static storage is destroyed after the loop: its registration, which `clear()` detached
+ * @test An io object with static storage is destroyed after the loop: its registration, which `clear()` detached
  *       in the listener's destructor, is released without reaching the destroyed listener. Green on the base, which
  *       read the destroyed listener's list in silence (its storage is the thread's, still mapped); red on the base
  *       with the lane guard laid over it alone: use-after-poison in `listener::_unlink` (g++ `-O0` and clang).
@@ -1310,10 +1310,10 @@ TEST(ListenerAfterLoopDeathTest, AWakeArmedAfterTheLoopStopsByName) {
 }
 
 #ifdef LISTENER_AFTER_LOOP_ASAN
-// ===================================================================================== T6: the lane guard, controlled
+// ========================================================================================= the lane guard, controlled
 
 /**
- * @test T6. In an AddressSanitizer build a read of `listener::current` after its destructor is reported: a static
+ * @test In an AddressSanitizer build a read of `listener::current` after its destructor is reported: a static
  *       destructor calls `has_work()` -- a member a core calls on every pass, deliberately not guarded -- and dies of a
  *       use-after-poison. clang and MSVC report it at every optimisation level; g++ only at `-O0`, where the access
  *       is not folded into a direct reference to the thread-local. Base (no guard): heap-use-after-free on the freed

@@ -897,7 +897,7 @@ TEST_F(ScopeStructuredConcurrency, MoveAssignedScopeOwnsTheTasks) {
 // and both timers are armed in one unbudgeted pass (`run_for`'s initial `run_ready()` runs the
 // coordinator to its sleep, then the worker to its own), and only then does `pump_until` start
 // its clock. With that write inside the budget, a stderr consumer stalled for the budget's length
-// read as a worker that never ran: feature-gates on europa, 1 run in 10, `counter` still 0 after
+// read as a worker that never ran: feature-gates on Windows, 1 run in 10, `counter` still 0 after
 // 2.5 s of pumping (Huly QB-1150) -- reproduced on macOS by handing the test a full stderr pipe
 // drained 2.4 s later, and cleared by this ordering.
 TEST_F(ScopeStructuredConcurrency, JoiningScopeDestroyedWithActiveTasksIsBestEffort) {

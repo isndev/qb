@@ -28,7 +28,7 @@
  *     `RaceIsWhenAnyAlias` check;
  *   - ADDED: a void `when_all` task that throws (only value-task throw was covered), a vector
  *     `when_all` where one element throws, and `coro_with_timeout` where the timeout fires and
- *     the slow inner operation is left running (abandoned, not interrupted — finding 2.B.4);
+ *     the slow inner operation is left running (abandoned, not interrupted);
  *   - every spawned-body test gates on a real `done` flag through `qb::io::test::pump_until`;
  *     all fixtures share one `reset_async_context()` SetUp and the same teardown; the
  *     file-local `main()` is removed (shared gtest_main).
@@ -630,7 +630,7 @@ TEST_F(CoroutineCombinators, TimeoutVoidThrowsWhenOperationTooSlow) {
 }
 
 TEST_F(CoroutineCombinators, TimeoutAbandonsButDoesNotInterruptSlowOperation) {
-    // ADDED (finding 2.B.4): when the timeout fires, the caller gets timeout_error but the
+    // ADDED: when the timeout fires, the caller gets timeout_error but the
     // inner operation is NOT cancelled — it keeps running in the background to completion and
     // its result is dropped. We observe that the inner side-effect still fires after the
     // throw, proving "abandoned, not interrupted".

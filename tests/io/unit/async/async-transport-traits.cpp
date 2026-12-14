@@ -11,7 +11,7 @@
  * @file unit/async/async-transport-traits.cpp
  * @brief Compile-time transport/event contracts + the handshake protocol's no-side-effect probe.
  *
- * These are the QB_IO_PLAN findings that can be proven WITHOUT a live socket or the event loop:
+ * These are the contracts that can be proven WITHOUT a live socket or the event loop:
  *   - the four shipped transports expose `is_secure()` as a `static constexpr` (so generic code can
  *     branch on security at compile time without instantiating a transport);
  *   - `async::event::disconnect_reason` stays an `int`-backed enum with its ABI-frozen reason codes;
@@ -52,7 +52,7 @@ using namespace qb::io;
 // COMPILE-TIME CONTRACTS (the 11 static_asserts, de-duplicated)
 // =============================================================================
 
-// Finding 2.2 — every shipped transport's `is_secure()` is a static constexpr so security can be
+// Every shipped transport's `is_secure()` is a static constexpr so security can be
 // probed at compile time without instantiating a transport object.
 static_assert(transport::tcp::is_secure() == false, "transport::tcp::is_secure() must be static constexpr false");
 static_assert(transport::udp::is_secure() == false, "transport::udp::is_secure() must be static constexpr false");
@@ -61,7 +61,7 @@ static_assert(transport::accept::is_secure() == false, "transport::accept::is_se
 static_assert(transport::saccept::is_secure() == true, "transport::saccept::is_secure() must be static constexpr true");
 #endif
 
-// Finding 2.16/2.17 — `disconnect_reason` is int-backed with ABI-frozen reason codes so callers
+// `disconnect_reason` is int-backed with ABI-frozen reason codes so callers
 // storing reason codes as plain `int` keep working across versions.
 static_assert(std::is_same_v<std::underlying_type_t<async::event::disconnect_reason>, int>,
               "disconnect_reason must remain ABI-compatible with int");
@@ -71,10 +71,10 @@ static_assert(static_cast<int>(async::event::disconnect_reason::protocol_error) 
 static_assert(static_cast<int>(async::event::disconnect_reason::message_too_large) == -2,
               "disconnect_reason::message_too_large must keep value -2");
 
-// Finding 2.21 — `IProtocol::kNoMessage` must be the named 0 sentinel.
+// `IProtocol::kNoMessage` must be the named 0 sentinel.
 static_assert(async::IProtocol::kNoMessage == 0, "IProtocol::kNoMessage must equal 0");
 
-// Finding 2.22 — `event::eof` is a backward-compatible alias of `event::input_drained`
+// `event::eof` is a backward-compatible alias of `event::input_drained`
 // (asserted ONCE here; test-io-plan.cpp restated it twice).
 static_assert(std::is_same_v<async::event::eof, async::event::input_drained>, "event::eof must be an alias for event::input_drained");
 
@@ -130,7 +130,7 @@ struct fake_handshake_io {
  * @test `getMessageSize()` drives `do_handshake()` once per probe; `onMessage()` consumes the cached
  *       size WITHOUT re-driving it; after completion `getMessageSize()` short-circuits; `reset()`
  *       re-arms.
- * @brief Finding 2.19. This is the contract that keeps `getMessageSize()` a pure-query in the
+ * @brief This is the contract that keeps `getMessageSize()` a pure-query in the
  *        protocol dispatch loop — re-driving the SSL machine from `onMessage()` would double-step
  *        the handshake. Mock-driven, so no SSL socket and no event loop are needed.
  */

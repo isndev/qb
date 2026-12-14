@@ -715,7 +715,7 @@ TEST_F(CoroutineSchedulerTests, SchedulerIsThreadLocal) {
 }
 
 /**
- * @test current_ptr() reflects a listener reset (regression — Finding 2.D.4)
+ * @test current_ptr() reflects a listener reset (regression)
  * @brief After resetting the TLS scheduler, current_ptr() is null until the next access, and the freshly
  *        created scheduler is the one reachable through current_ptr().
  *
@@ -2762,7 +2762,7 @@ fill_the_table() {
  * @brief The root's channel woke it while `beyond` -- its thread's 17th scheduler, which the table has no slot for -- was
  *        current, and `beyond` is still current when the owner's reset destroys it: only a scrub of the current
  *        scheduler reaches that queue. The base reached it through forget_frame_if_current(); the reclaim's own pass over
- *        the table did not (a regression the focused review of QB-1245's optimisation found).
+ *        the table did not (a regression of QB-1245's optimisation).
  */
 TEST_F(CoroutineSchedulerTests, ASpawnedRootQueuedInACurrentSchedulerBeyondTheTableLeavesItWhenItsOwnerDestroysIt) {
     const long          baseline = detail::CoroutineFrameAllocator::live_frames;
