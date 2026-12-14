@@ -1263,10 +1263,10 @@ private:
     /// Which part of the TLS setup was refused: the record's detail for `ssl::error::setup_failed` (review X-SEAMS-L, m1).
     enum setup_refusal : int { setup_context_not_ok = 1, setup_session_refused = 2, setup_setting_refused = 3 };
 
-    /// The TLS setup refused before any handshake (`how`): recorded -- OpenSSL's reason when it queued one, in "qb.ssl" as
-    /// a handshake's is, else `ssl::error::setup_failed` --, the socket ended as a failed handshake ends it
-    /// (`disconnect()`: shut down, its descriptor kept), THEN the thread's error set to the marker, so the teardown's
-    /// answer is never what the caller reads. Returns -1.
+    /// The TLS setup refused before any handshake (`how`), recorded -- OpenSSL's reason when it queued one, the entry
+    /// a handshake's failure names, in "qb.ssl" whatever its library, the queue left as the refusing call left it; else
+    /// `ssl::error::setup_failed` --; the socket ended as a failed handshake ends it (shut down, its descriptor kept),
+    /// THEN the thread's error set to the marker: the teardown's answer is never what the caller reads. Returns -1.
     int setup_refused_(setup_refusal how) noexcept;
 
     /// -1 with `error` as the thread's last error: a public call that fails with no call of its own failing tells a value
