@@ -8852,6 +8852,109 @@ TEST(QuicAdapterConnector, ACreditUnderALastingFailureIsRetriedByTheTimerNeverAt
     EXPECT_EQ(raw->drain_packets_calls, failing + 1) << "the credit was carried, and tried again";
 }
 
+namespace quic_adapter_drain_streak_test {
+
+// The packet drains that failed since one last completed, and the credit a drain owes, read from the test's side:
+// private members of the endpoint (`_packet_drain_failures`, `_credit_packets_pending`), reached through
+// qb_test_private_member.h's doors. No shipped file names this.
+struct drain_failures_member {
+    using type = std::uint32_t qb::io::async::quic::endpoint::*;
+};
+struct credit_owed_member {
+    using type = bool qb::io::async::quic::endpoint::*;
+};
+
+} // namespace quic_adapter_drain_streak_test
+
+template struct qb::io::test::private_member_door<quic_adapter_drain_streak_test::drain_failures_member,
+                                                  &qb::io::async::quic::endpoint::_packet_drain_failures>;
+template struct qb::io::test::private_member_door<quic_adapter_drain_streak_test::credit_owed_member,
+                                                  &qb::io::async::quic::endpoint::_credit_packets_pending>;
+
+namespace quic_adapter_drain_streak_test {
+
+/// The packet drains that failed since one last completed: the streak a failed drain's retry reads.
+[[nodiscard]] std::uint32_t
+drain_failures(qb::io::async::quic::endpoint &ep) {
+    return ep.*qb::io::test::private_member<drain_failures_member>::pointer;
+}
+
+/// Whether a credit waits for a packet drain to carry it.
+[[nodiscard]] bool
+credit_owed(qb::io::async::quic::endpoint &ep) {
+    return ep.*qb::io::test::private_member<credit_owed_member>::pointer;
+}
+
+} // namespace quic_adapter_drain_streak_test
+
+/**
+ * @test A packet drain that fails is counted, and a drain that reaches one of its ends ends the count
+ * @brief Huly QB-1284: the packet drain tells a drain an exception left from one that completed by a mark each of its
+ *        returns sets. The drains that failed since one last completed are what its retry reads -- the first failure
+ *        of a streak asks for the writable event, one that follows it leaves the retry to the timer, at a backoff the
+ *        count lengthens --: read after each call, a failure counts on, and a drain that ends -- its timer armed, or
+ *        on the socket its own flush closed -- ends the count. A drain that failed owing no credit owes none after it.
+ */
+TEST(QuicAdapterConnector, APacketDrainThatFailsIsCountedAndADrainThatReachesAnEndEndsTheCount) {
+    namespace s = quic_adapter_drain_streak_test;
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                                      *raw = nullptr;
+    quic_adapter_generation_test::RestartingQuicConnector client{make_fake(raw)};
+    auto                                                 &ep = static_cast<qb::io::async::quic::endpoint &>(client);
+    ASSERT_TRUE(client.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+    ASSERT_EQ(s::drain_failures(ep), 0u) << "the start's drain completed, and was counted as a failure";
+    raw->packet_drain_throws = 2;
+    for (const std::uint32_t failures : {1u, 2u}) {
+        ASSERT_EQ(quic_adapter_held_test::what_throws([&] { ep.poll(); }), "packet drain boom");
+        ASSERT_EQ(s::drain_failures(ep), failures) << "a drain that failed was not counted";
+        EXPECT_FALSE(s::credit_owed(ep)) << "a drain that failed owing no credit left one owed";
+    }
+    ep.poll(); // its drain ends with its timer armed
+    ASSERT_EQ(s::drain_failures(ep), 0u) << "a drain that completed left the count on";
+    raw->throw_on_next_packet_drain = true;
+    ASSERT_EQ(quic_adapter_held_test::what_throws([&] { ep.poll(); }), "packet drain boom");
+    ASSERT_EQ(s::drain_failures(ep), 1u) << "a failure after a drain that completed was not a first";
+    raw->queued_packets.push_back(quic_adapter_held_test::oversized_packet(*raw)); // its flush fails the transport
+    EXPECT_EQ(quic_adapter_held_test::what_throws([&] { ep.poll(); }), "");
+    EXPECT_FALSE(client.is_open()) << "the flush did not fail the transport";
+    EXPECT_EQ(s::drain_failures(ep), 0u) << "a drain that ended on the socket its flush closed left the count on";
+}
+
+/**
+ * @test A packet drain made while another exception unwinds completes
+ * @brief Huly QB-1284: a drain fails when an exception leaves it, never because one is in flight around it. A send made
+ *        by a destructor during an unwinding drains the backend: that drain completes. Read as failed, it counted a
+ *        failure that never happened, and the next one was read as a failure that follows another: no writable event
+ *        asked for it, its retry left to the timer.
+ */
+TEST(QuicAdapterConnector, APacketDrainMadeWhileAnotherExceptionUnwindsCompletes) {
+    namespace s = quic_adapter_drain_streak_test;
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                                      *raw = nullptr;
+    quic_adapter_generation_test::RestartingQuicConnector client{make_fake(raw)};
+    auto                                                 &ep = static_cast<qb::io::async::quic::endpoint &>(client);
+    ASSERT_TRUE(client.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+    ASSERT_EQ(s::drain_failures(ep), 0u) << "the start's drain completed, and was counted as a failure";
+    struct sends_at_its_end {
+        qb::io::async::quic::endpoint &owner;
+        ~sends_at_its_end() {
+            // Under the unwinding below: an exception is in flight, and none leaves the send's drain.
+            owner.send_stream_data(0, 4, std::string_view{"last"});
+        }
+    };
+    const int sends = raw->send_stream_data_calls;
+    EXPECT_THROW(([&] {
+                     sends_at_its_end const sender{ep};
+                     throw std::runtime_error("unwinding");
+                 }()),
+                 std::runtime_error);
+    EXPECT_EQ(raw->send_stream_data_calls, sends + 1) << "the send never reached the backend";
+    EXPECT_EQ(s::drain_failures(ep), 0u) << "a drain made while another exception unwound was counted as a failure";
+    raw->throw_on_next_packet_drain = true;
+    ASSERT_EQ(quic_adapter_held_test::what_throws([&] { ep.poll(); }), "packet drain boom");
+    EXPECT_EQ(s::drain_failures(ep), 1u) << "the next failure was read as one that follows another";
+}
+
 // =============================================================================
 // Huly QB-1283, review 20: a told client's leftovers, a lasting failure's retry, the close's backend, a connection's
 // close that threw, a closed client's timer
