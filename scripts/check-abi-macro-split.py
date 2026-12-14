@@ -181,8 +181,12 @@ of a translation unit that includes <version>) or READ in the source named:
                          manual, "Using the Debug Mode").
   _LIBCPP_HARDENING_MODE libc++'s hardening mode, a vendor's default or a -D: READ (its documentation: the mode itself
                          changes no ABI; a header that tests it may change a layout).
-  EV_FEATURE_CODE        libev's two bits of EV_FEATURES that -Os and -O2 set differently (src/qb/ev/ev.h): READ,
-  EV_FEATURE_DATA        and held by name.
+  EV_FEATURE_CODE        libev's two bits of EV_FEATURES that -Os and -O2 set differently in ev.h's fallback, which is
+  EV_FEATURE_DATA        compiled only where no configuration defined EV_FEATURES first (src/qb/ev/ev.h): READ, and held
+                         by name. Where qb's CMake target is linked the configuration does: the target's QB_EV_CONFIG_H
+                         is PUBLIC (src/qb/ev/CMakeLists.txt) and names the header written from
+                         src/qb/ev/config.h.cmakein, 0x7f in every mode: READ -- no build was configured, no tree
+                         installed to see it.
 Not in the list, not verified: what clang-cl defines under /RTC1. A sanitizer's macros are out of scope: a sanitizer
 build is one whole build, with no consumer's CMAKE_BUILD_TYPE of its own. So are the architecture's feature macros
 (`__AVX2__`, `__ARM_FEATURE_*`) that QB_ENABLE_NATIVE_ARCH adds to Release alone through -march=native: qb's headers
@@ -191,8 +195,11 @@ test `__SSE2__`, a baseline of every x86-64 target, and no other.
 READING A FILE
 --------------
 The headers under the path given whose name ends in `.h`, `.hh`, `.hpp`, `.hxx`, `.tpp`, `.ipp` or `.inl` -- in any
-case: a file system that folds case opens `LAYOUT.H` for `#include "layout.h"` --, outside any directory named
-`vendor`, `modules`, `build`, `tests` or `third_party` under the root; a file given is read whatever its
+case: a file system that folds case opens `LAYOUT.H` for `#include "layout.h"` --, and the templates a build writes a
+header from, named as a header with `.in` or `.cmakein` behind (src/qb/ev/config.h.cmakein, from which CMake writes the
+`ev_config.h` every unit includes before ev.h's own defaults), outside any directory named `vendor`, `modules`,
+`build`, `tests` or `third_party` under the root. A template is read as the text it is, before the build writes it: a
+limit below; a file given is read whatever its
 name, under its own name (its digests then read that name, not its path under its directory). A directory is named under
 its root by its real path when that lies under the root's real path -- a link named `tests` to a directory of the tree
 does not hide it -- else by the link that reaches it; each is read once, and so is each file. A directory that cannot be
@@ -235,6 +242,12 @@ LIMITS
     only where it is asked to;
   * libev's bits read under another name than the two above (`#if (EV_FEATURES) & 2`) where EV_FEATURES is the one
     src/qb/ev/ev.h defines, its two units pinned: that macro is not derived there;
+  * a header's template is read as its text stands, not as the header a build writes from it: a `#cmakedefine` or
+    `#cmakedefine01` line is a directive that defines nothing here -- the macro it will define is not derived, and no
+    digest reads it --, and `@VAR@` is read as written, not as what CMake puts there. A line of these under a
+    build-mode conditional is governed, and refused or pinned, as any line is; in src/qb/ev/config.h.cmakein, the one
+    template of qb's `src`, they write the `EV_USE_*` and `HAVE_*` answers, the watcher families and the link names,
+    under no build-mode macro;
   * a file the scan excludes, or that is no header, is not read: what an unconditional `#include` brings from such a
     file -- enumerators into an enumeration, members into a class (qb/io/system/sys__socket.h includes a `.cpp` under
     QB_HEADER_ONLY) -- is not seen;
@@ -268,17 +281,20 @@ BUILD_MODE_MACROS = ("NDEBUG", "_DEBUG", "DEBUG", "__OPTIMIZE__", "__NO_INLINE__
 MEMBER_NAMED = ("DEBUG",)  # the one build-mode macro whose name behind `::`, `.` or `->` is no macro (see the head)
 NOT_DERIVED = ("EV_FEATURES",)  # derives nothing by a `#define` or `#undef` that stands in a unit the script pins
 HEADER_SUFFIXES = (".h", ".hh", ".hpp", ".hxx", ".tpp", ".ipp", ".inl")
+TEMPLATE_SUFFIXES = (".in", ".cmakein")  # behind a header's name: the template a build writes that header from
 EXCLUDED_NAMES = ("vendor", "modules", "build", "tests", "third_party")
 DIGEST_LENGTH = 12
 # Units of a file that cannot carry an annotation, each answered here: (the file's path under the root it is scanned
 # from, the unit's digest, the reason). src/qb/ev/ev.h alone: libev's header, held byte-identical with another
 # repository, and a C header -- no qb comment belongs in it. A header the repository can edit never uses this table.
 # The pins answer ONE file: two files at the path, among the roots judged and the contexts read, are an error.
-EV_REASON = ("libev's fallback: its value differs by mode, -Os against -O2, in EV_FEATURES' CODE and DATA bits alone; "
-             "headers read them only through EV_FEATURE_CODE and EV_FEATURE_DATA, build-mode macros by name")
+EV_REASON = ("libev's fallback, dead where qb's CMake target is linked: ev.h first includes the configuration written "
+             "from config.h.cmakein, whose EV_FEATURES is 0x7f in every mode (a line of this digest); with no "
+             "configuration its value differs by mode, -Os against -O2, in the CODE and DATA bits alone, read only "
+             "through EV_FEATURE_CODE and EV_FEATURE_DATA, build-mode macros by name")
 PINNED_IN_SCRIPT = (
-    ("qb/ev/ev.h", "10ffa63c32ff", EV_REASON),
-    ("qb/ev/ev.h", "c87ada198eb7", EV_REASON),
+    ("qb/ev/ev.h", "48ea5afe4dcc", EV_REASON),
+    ("qb/ev/ev.h", "67ec4b211f52", EV_REASON),
 )
 PLACEHOLDER = "<why nothing these lines do changes a layout, a value or a definition used elsewhere>"
 QUESTION = "why nothing these lines do changes a layout, a value or a definition used elsewhere, in either mode"
@@ -1093,8 +1109,14 @@ def printed(path: str) -> str:
 
 
 def is_header(name: str) -> bool:
-    """Whether a file's name is a header's: its suffix compared without regard to case."""
-    return name.lower().endswith(HEADER_SUFFIXES)
+    """Whether a file's name is a header's, or that of a header's template (`config.h.cmakein`): compared without
+    regard to case."""
+    name = name.lower()
+    for suffix in TEMPLATE_SUFFIXES:
+        if name.endswith(suffix):
+            name = name[:-len(suffix)]
+            break
+    return name.endswith(HEADER_SUFFIXES)
 
 
 def collect(root: str, seen: set[str], into: list[tuple[str, str, str]]) -> None:
