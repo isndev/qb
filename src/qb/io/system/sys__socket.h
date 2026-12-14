@@ -410,7 +410,7 @@ public:
         // The whole object is copied, so there is nothing to clear first -- and `e = e` must
         // not clear its own source (Huly QB-322: it left the endpoint AF_UNSPEC). A memcpy: noexcept,
         // so what holds endpoints moves without throwing -- a vector of QUIC packets moves them when it
-        // grows instead of copying each payload (Huly QB-1283, review 20, 6).
+        // grows instead of copying each payload (Huly QB-1283).
         if (this != &rhs)
             ::memcpy(reinterpret_cast<void *>(this), &rhs, sizeof(rhs));
         return *this;

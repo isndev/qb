@@ -87,19 +87,19 @@ namespace {
 // nothing). Every cut is marked, as nanolog marks a line it cuts: an unended line is ended there with ` [cut]` and a
 // newline -- left unended, the next line written would continue it --, and a cut that left no line unended -- before
 // anything was written, or right after a newline -- is the line `[cut]` of its own. Nothing is lost without a trace;
-// the crash reporters write through cerr when something already went wrong (reviews 33 d7, 34 m2).
+// the crash reporters write through cerr when something already went wrong.
 // The text and its mark are ONE string, written by ONE insertion -- one write of the standard stream's buffer: written
 // in two, another writer of that stream outside qb's lock (printf, a direct std::cerr, the runtime's terminate message)
-// could land between a line and its mark and continue the unended line the mark is there to end (review 35, m4). What
+// could land between a line and its mark and continue the unended line the mark is there to end. What
 // writes to the descriptor itself (a sanitizer's report), or a C library that writes an unbuffered stream in pieces (a
-// line longer than one of them), can still split it (review 36, d4). The text is read out of the stream's buffer into a
+// line longer than one of them), can still split it. The text is read out of the stream's buffer into a
 // string sized for it -- and for the longest mark when the writer was cut short, decided first: an uncut line is the
 // one allocation the copy `ss.str()` was, held inline when short, and a cut one grows nothing on the path where a
-// stream fails because its own growth could not be had (reviews 34 m1, 36 d1). Read to the high-water mark, as `str()`
-// reads: all the stream holds, whatever a caller's seekp left the put position at (review 36, m2). The count of
+// stream fails because its own growth could not be had. Read to the high-water mark, as `str()`
+// reads: all the stream holds, whatever a caller's seekp left the put position at. The count of
 // exceptions in flight is the thread's: a statement a coroutine left mid-way -- its frame destroyed while suspended --,
 // or a writer that lives across a suspension and dies under another unwinding than the one it was built under, is not
-// told apart (review 34, d4).
+// told apart.
 std::string
 line_to_write(std::stringstream &ss, int const unwinding) {
     constexpr std::string_view marked = " [cut]\n";

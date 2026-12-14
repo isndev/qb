@@ -61,7 +61,7 @@ struct backend_event {
     stream_close_reason    stream_reason     = stream_close_reason::none;
     /// A `stream_closed` of one half only -- the peer's reset of its sending half, a stop of our reading -- that leaves
     /// our sending half open; false for a close of the whole stream. Its reason alone cannot tell: a whole close after
-    /// any reset or stop reports `reset` too (Huly QB-1283, review 8).
+    /// any reset or stop reports `reset` too (Huly QB-1283).
     bool one_half = false;
     /// A `stream_limit_raised`'s direction: the streams the peer lets this side open more of. Its new cumulative limit
     /// is in `error_code`, as a `stream_data_acked`'s bytes are (Huly QB-1284).

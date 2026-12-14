@@ -104,8 +104,8 @@ public:
 
 /// A category that is never destroyed, as the standard libraries hold theirs (libc++'s `system_category()` and
 /// libstdc++'s are a union around the category whose destructor does nothing): the object and its name are usable from any
-/// static's constructor or destructor, at any time before or after `main()`, and it allocates nothing (review X-SEAMS-K,
-/// d5); a "qb.ssl" message is OpenSSL's reason while its strings are there, qb's text with the code once OpenSSL says
+/// static's constructor or destructor, at any time before or after `main()`, and it allocates nothing;
+/// a "qb.ssl" message is OpenSSL's reason while its strings are there, qb's text with the code once OpenSSL says
 /// they are gone (`detail::openssl_strings_available()`: OPENSSL_init_crypto() asked, Huly QB-1284). Constant-
 /// initialized where `std::error_category`'s constructor is `constexpr` (libstdc++, libc++); MSVC's records the
 /// object's address in it, and builds it at the first call, once.
@@ -119,7 +119,7 @@ union immortal {
 };
 
 // The enumeration is scoped: an `int` -- `event.reason` -- does not compare with one of its values, where an unscoped
-// one compared a reason code with 1, silently; an `std::error_code` does (the pilot's decision 9).
+// one compared a reason code with 1, silently; an `std::error_code` does.
 template <typename A, typename B>
 concept compares = requires(A const &a, B const &b) {
     { a == b } -> std::convertible_to<bool>;

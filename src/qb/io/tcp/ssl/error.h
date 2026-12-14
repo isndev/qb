@@ -2,8 +2,8 @@
  * @file qb/io/tcp/ssl/error.h
  * @brief The errors a TLS connection ends with: its stream cut, and OpenSSL's own.
  *
- * A TLS failure is TOLD in `event::disconnected` -- `error_code` and `message` --, never a clean end (Huly QB-1284,
- * review X-SEAMS-J): a handshake that fails (certificate verification, an alert), a TLS error after it, and a stream
+ * A TLS failure is TOLD in `event::disconnected` -- `error_code` and `message` --, never a clean end (Huly
+ * QB-1284): a handshake that fails (certificate verification, an alert), a TLS error after it, and a stream
  * that ended without the peer's `close_notify`. Boost.Asio's precedent, its names kept: `stream_truncated` in a
  * category of its own (`boost::asio::ssl::error`), OpenSSL's errors in another whose value is OpenSSL's packed error
  * code. qb-io tells; the protocol above decides: a truncation is an error OpenSSL 3 reports itself unless an
@@ -62,7 +62,7 @@ enum class error : int {
     /// The peer ended the stream properly -- its `close_notify`, or its FIN where the application set
     /// `SSL_OP_IGNORE_UNEXPECTED_EOF` -- before the handshake completed: never a clean end. The message says which.
     handshake_not_completed = 4,
-    /// The TLS setup was refused before any handshake (since 3.4, review X-SEAMS-L): the socket's `ssl::Context` is not
+    /// The TLS setup was refused before any handshake (since 3.4): the socket's `ssl::Context` is not
     /// usable -- a configuration step failed, and the socket fails closed --, or OpenSSL refused the session object or a
     /// pending setting with no reason queued (one queued is the record itself, in "qb.ssl"). The message says which.
     /// Appended: 1 to 4 keep their numbers.
