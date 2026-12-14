@@ -78,6 +78,18 @@ jobs:
       - name: Awaiters - every awaiter with a destructor deletes its copy
         run: ./scripts/check-awaiter-copy.py
 
+      # A review cited by its number, a round by its number, the work's passes by their ordinal, a role of the process
+      # (who steered, who read, the other host) -- a numbering nobody outside the process can read; the released tree
+      # held none. Same phase as the lints above: pure Python, no toolchain, the whole tree (every tracked text file,
+      # `git ls-files`, rather than the diff). Its negative control first: each pattern planted alone must be caught,
+      # each near-miss must not, a vacuous run must be refused (scripts/check-process-words-selftest.py). qb only.
+      - name: Texts - no file cites a review round, a pass number or a role of the process
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./scripts/check-process-words-selftest.py
+          ./scripts/check-process-words.py
+
       - name: Install LLVM tools
         run: |
           ./scripts/ci-install-linux-dependencies.sh --profile format-check

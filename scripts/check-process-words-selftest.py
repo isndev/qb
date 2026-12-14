@@ -1,0 +1,351 @@
+#!/usr/bin/env python3
+"""check-process-words-selftest.py -- NEGATIVE CONTROLS for check-process-words.py.
+
+A guard that has never been seen to refuse anything is indistinguishable from no guard, and one whose target count is
+zero is the easiest kind to break unseen: a pattern that stopped matching reads exactly like a clean tree. Every case
+below builds a scratch git repository, plants ONE thing, runs the real guard over it the way CI runs it (a child
+process, `--root`), and requires its verdict:
+
+  * each pattern, each of its forms, planted alone -- the hit, at the line it was planted on, under that pattern's
+    name in the census, and nothing else;
+  * a phrase split across a comment's line break -- one hit, on the line where it starts;
+  * each near-miss -- code review, pass by value, the loop's own passes, a round trip, role as an HTTP or a database
+    word, and the innocent uses the corpus holds -- planted alone and NOT caught;
+  * the vacuous runs refused (exit 2): an empty repository, a tree under its floor, a binary file alone, a floor of
+    zero, a directory git does not know;
+  * a CRLF file read exactly as its LF twin, a binary file skipped, a path printed with `/` on every platform, a
+    revision's tree read with nothing checked out;
+  * the guard's own files -- its patterns, its docstring, this control and the workflow that runs both -- read clean;
+  * a guard whose pattern no longer reads its own example, or reads a near-miss, refused before it reads a file.
+
+Each plant is assembled from pieces at run time, so this file holds none of the phrases it plants (the self case
+proves it), and each is asserted LANDED -- the file holds it, git tracks it -- before the guard is allowed an opinion.
+
+USAGE
+-----
+    ./scripts/check-process-words-selftest.py                 # the guard beside this file
+    ./scripts/check-process-words-selftest.py --guard PATH    # another copy of it (a mutant, to see this fail)
+
+Exit status: 0 every case came out as required, 1 one did not (MISSED), 2 the control could not run.
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+PROG = os.path.basename(__file__)
+GUARD_NAME = "check-process-words.py"
+WORKFLOW = os.path.join(os.path.dirname(HERE), ".github", "workflows", "format-check.yml")
+
+# (pattern, the line to plant, the words the guard must print). Pieces joined at run time: see the docstring.
+PLANTS = [
+    ("review-number", "// a mechanical fix (Huly QB-1, " + "review" + " 8)", "review" + " 8"),
+    ("review-number", "/// " + "Review" + " 13, m4: the table of passes", "Review" + " 13"),
+    ("review-number", "# found there (" + "reviews" + " 6 and 7)", "reviews" + " 6"),
+    ("review-number", "// read as apt reads it (" + "review" + " 64-B i4 a)", "review" + " 64-B"),
+    ("review-number", "// the told failure (" + "review" + " X-" + "AB-C, m2)", "review" + " X-" + "AB-C"),
+    ("review-number", "// QB-1, " + "REVIEW" + " 13 (m2): A START AFTER A CLOSE", "REVIEW" + " 13"),
+    ("review-number", "/// the three close it (" + "X-" + "SEAMS-I, d5).", "X-" + "SEAMS-I"),
+    ("review-number", "  " + "XH" + "-A, F1: the alert", "XH" + "-A"),
+    ("review-number", "// a clean end (the addendum to " + "review" + " K).", "review" + " K"),
+    ("review-ordinal", "A " + "second" + " review found the docs promising more.", "second" + " review"),
+    ("review-ordinal", "// the " + "twenty-first independent" + " review", "twenty-first independent" + " review"),
+    ("review-ordinal", "// (the " + "fourth focused" + " review's finding)", "fourth focused" + " review"),
+    ("round-number", "// red on " + "round" + " 10, on Linux", "round" + " 10"),
+    ("round-number", "* (Huly QB-1, " + "rounds" + " 12 to 15)", "rounds" + " 12"),
+    ("round-number", "// on the tree before " + "round" + " 9b: a record", "round" + " 9b"),
+    ("round-number", "/// " + "Round" + " 11 made them one datagram", "Round" + " 11"),
+    ("round-number", "// since " + "round" + " 3 the free operator", "round" + " 3"),
+    ("round-number", "// ---- " + "ROUND" + " 12: THE BUILDER", "ROUND" + " 12"),
+    ("pass-ordinal", "where the " + "twelfth" + " pass's record took 200", "twelfth" + " pass's"),
+    ("pass-ordinal", "// the " + "seventh" + "-pass decision", "seventh" + "-pass"),
+    ("pass-ordinal", "// The " + "Fourth" + " pass dropped each such send", "Fourth" + " pass"),
+    ("pilot", "// as documented (the " + "pilot" + "'s decision 3).", "the " + "pilot"),
+    ("pilot", "// ---- " + "pilot" + "'s decision 6: a debug build", "pilot" + "'s"),
+    ("pilot", "// re-run by " + "the" + " pilot on the commit itself", "the" + " pilot"),
+    ("pilot", "// " + "THE" + " PILOT" + "'S DECISION 2", "THE" + " PILOT"),
+    ("reviewer", "// where the " + "reviewer" + "'s witness asserted the contrary", "reviewer" + "'s"),
+    ("reviewer", "// d6: measured " + "by the" + " reviewer, each told reason 0", "by the" + " reviewer"),
+    ("implementer", "// the case " + "the" + " implementer added", "the" + " implementer"),
+    ("implementer", "// an " + "implementer" + "'s own reading", "implementer" + "'s"),
+    ("machine", "// value told, for " + "the" + " Windows machine to read.", "the" + " Windows machine"),
+    ("machine", "// measured again on " + "the" + " other machine", "the" + " other machine"),
+    ("machine", "on " + "the" + " Mac where the ticket was found", "the" + " Mac"),
+]
+PATTERNS = sorted({p for p, _, _ in PLANTS})
+# The first plant of a pattern, for the cases below that need one hit of a known pattern.
+FIRST = {p: next(x for x in PLANTS if x[0] == p) for p in PATTERNS}
+
+# A phrase wrapped by a comment's line break: the hit is on the first line, once.
+SPLITS = [
+    ("pilot", "// this case's question (P4 of the\n// " + "pilot" + "'s reading); since then", "the " + "pilot"),
+    ("review-number", " * left where it was (qb Huly QB-1, " + "review" + "\n * 48 m1).", "review" + " 48"),
+    ("pass-ordinal", "    // the " + "thirteenth" + "\n    // pass read it for every transport",
+     "thirteenth" + " pass"),
+    ("reviewer", "# measured by the\n# " + "reviewer" + ", each told reason 0", "by the" + " reviewer"),
+]
+
+# Not targets: the brief's near-misses, then the innocent uses the corpus holds. Literal on purpose -- they must not
+# trip the guard, here as anywhere.
+NEAR_MISSES = [
+    "// sent for code review before it lands",
+    "// a peer review of the protocol",
+    "// pass by value, never by reference",
+    "// the first pass of the loop flushes it",
+    "// a second pass over the buffer",
+    "// a two-pass scan of the headers",
+    "// the bytes pass through untouched",
+    "// the build passes the test suite",
+    "// the Authorization header carries the role of the user",
+    "-- SET ROLE reporting; a PostgreSQL role owns the schema",
+    "// So round 1 below is what actually flushes it; only round 2 present fails it",
+    "// a round trip of 40 ms",
+    "// construction and onInit() are pass 0; pass 2: the batch",
+    "// past the sixteenth pass, where it abandons what those passes left",
+    "// so that the compiler is the reviewer",
+    "## Anything a reviewer should know",
+    '{"istio-pilot", "15011"},',
+    "- **Shipping a native binary to other machines.** It can fault.",
+    "// tuned for the machine that built it; a state machine; the M4 Pro",
+    "An independent review then found it; nine rounds of independent review, the last clean.",
+    "// the review of the six entries below",
+    "// a reviewer can act on it -- it compiles",
+    "// the MAC of the record is checked before anything reads it",
+    "// X-Forwarded-For and X-Request-Id are read, and X-API-KEY",
+]
+
+
+class Runner:
+    def __init__(self, guard: str, work: str) -> None:
+        self.guard = guard
+        self.work = work
+        self.hooks = os.path.join(work, "no-hooks")
+        os.makedirs(self.hooks)
+        self.env = dict(os.environ, GIT_CEILING_DIRECTORIES=work, PYTHONIOENCODING="utf-8")
+        self.n = 0
+        self.caught = self.confirmed = 0
+        self.missed: list[str] = []
+
+    def git(self, repo: str, *args: str) -> None:
+        subprocess.run(["git", "-C", repo, "-c", "core.autocrlf=false", "-c", "core.safecrlf=false",
+                        "-c", "core.hooksPath=" + self.hooks, "-c", "user.name=selftest",
+                        "-c", "user.email=selftest@invalid", "-c", "commit.gpgsign=false", *args],
+                       check=True, capture_output=True, env=self.env)
+
+    def repo(self, files: dict[str, bytes], git: bool = True) -> str:
+        """A scratch repository holding `files`, every one asserted landed and tracked."""
+        self.n += 1
+        root = os.path.join(self.work, f"case-{self.n:03d}")
+        os.makedirs(root)
+        if git:
+            subprocess.run(["git", "-c", "init.defaultBranch=main", "init", "-q", root], check=True,
+                           capture_output=True, env=self.env)
+        for rel, data in files.items():
+            path = os.path.join(root, *rel.split("/"))
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "wb") as fh:
+                fh.write(data)
+            with open(path, "rb") as fh:
+                if fh.read() != data:
+                    raise RuntimeError(f"the plant did not land: {rel}")
+        if git and files:
+            self.git(root, "add", "--", *files)
+            listed = subprocess.run(["git", "-C", root, "ls-files", "-z"], capture_output=True, check=True,
+                                    env=self.env).stdout.decode().split("\0")
+            if sorted(f for f in listed if f) != sorted(files):
+                raise RuntimeError(f"git does not track the plants: {listed}")
+        return root
+
+    def run(self, *args: str) -> tuple[int, str]:
+        r = subprocess.run([sys.executable, self.guard, *args], capture_output=True, env=self.env)
+        out = (r.stdout + r.stderr).decode("utf-8", "replace").replace("\r\n", "\n")
+        return r.returncode, out
+
+    def verdict(self, ok: bool, polarity: str, label: str, why: str = "") -> None:
+        if ok:
+            print(f"  {polarity:9s} {label}")
+            if polarity == "CAUGHT":
+                self.caught += 1
+            else:
+                self.confirmed += 1
+        else:
+            print(f"  MISSED    {label}: {why}")
+            self.missed.append(label)
+
+
+def hit_lines(out: str) -> list[str]:
+    return [ln for ln in out.split("\n") if ln and not ln.startswith((" ", "::", "OK ", "census ")) and ": " in ln
+            and ln.split(": ", 1)[0].rsplit(":", 1)[-1].isdigit()]
+
+
+def census(out: str) -> dict[str, int]:
+    """The per-pattern block of a census."""
+    counts, inside = {}, False
+    for ln in out.split("\n"):
+        if ln.strip() == "per pattern:":
+            inside = True
+            continue
+        if inside:
+            if not ln.startswith("    "):
+                break
+            name, n = ln.split()
+            counts[name] = int(n)
+    return counts
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(prog=PROG)
+    ap.add_argument("--guard", default=os.path.join(HERE, GUARD_NAME), help="the guard to control (default: beside "
+                    "this file)")
+    a = ap.parse_args()
+    guard = os.path.abspath(a.guard)
+    if not os.path.isfile(guard) or shutil.which("git") is None:
+        print(f"::error::{PROG}: cannot run: guard {guard} {'found' if os.path.isfile(guard) else 'missing'}, git "
+              f"{'found' if shutil.which('git') else 'missing'}", file=sys.stderr)
+        return 2
+    print(f"{PROG}: controlling {guard}")
+    with tempfile.TemporaryDirectory(prefix="process-words-selftest-") as work:
+        r = Runner(guard, work)
+
+        print("each pattern, each form, planted alone:")
+        for pattern, line, words in PLANTS:
+            repo = r.repo({"notes/plant.cpp": ("// a file of the tree\n" + line + "\n").encode()})
+            rc, out = r.run("--root", repo)
+            got = hit_lines(out)
+            want = f"notes/plant.cpp:2: {words}"
+            crc, cout = r.run("--root", repo, "--census")
+            counts = census(cout)
+            ok = rc == 1 and got == [want] and crc == 0 and counts.get(pattern) == 1 and sum(counts.values()) == 1
+            r.verdict(ok, "CAUGHT", f"{pattern}: {line.strip()!r}",
+                      f"exit {rc}, hits {got}, census exit {crc} {counts}")
+
+        print("a phrase across a line break, one hit on its first line:")
+        for pattern, text, words in SPLITS:
+            repo = r.repo({"src/split.h": ("// head\n" + text + "\n").encode()})
+            rc, out = r.run("--root", repo)
+            got = hit_lines(out)
+            ok = rc == 1 and got == [f"src/split.h:2: {words}"]
+            r.verdict(ok, "CAUGHT", f"{pattern} split: {text.splitlines()[0].strip()!r}", f"exit {rc}, hits {got}")
+
+        print("each near-miss planted alone, never caught:")
+        for line in NEAR_MISSES:
+            repo = r.repo({"notes/miss.md": ("# a page\n" + line + "\n").encode()})
+            rc, out = r.run("--root", repo)
+            r.verdict(rc == 0 and not hit_lines(out), "CONFIRMED", f"not a target: {line.strip()!r}",
+                      f"exit {rc}, hits {hit_lines(out)}")
+
+        print("the vacuous runs, refused:")
+        repo = r.repo({})
+        rc, out = r.run("--root", repo)
+        r.verdict(rc == 2 and "VACUOUS" in out, "CAUGHT", "an empty repository (zero files read)", f"exit {rc}")
+        repo = r.repo({"a.txt": b"one\n", "b.txt": b"two\n"})
+        rc, out = r.run("--root", repo, "--min-files", "3")
+        r.verdict(rc == 2 and "VACUOUS" in out, "CAUGHT", "two files read under a floor of three", f"exit {rc}")
+        rc, out = r.run("--root", repo, "--min-files", "3", "--census")
+        r.verdict(rc == 2 and "VACUOUS" in out, "CAUGHT", "the same floor holds a census", f"exit {rc}")
+        repo = r.repo({"blob.bin": b"\0\1" + ("the " + "pilot" + "'s decision\n").encode()})
+        rc, out = r.run("--root", repo)
+        r.verdict(rc == 2 and "VACUOUS" in out, "CAUGHT", "a binary file alone (zero text files read)", f"exit {rc}")
+        rc, out = r.run("--root", repo, "--min-files", "0")
+        r.verdict(rc == 2 and "at least 1" in out, "CAUGHT", "a floor of zero is a usage error", f"exit {rc}")
+        plain = r.repo({"x.txt": b"x\n"}, git=False)
+        rc, out = r.run("--root", plain)
+        r.verdict(rc == 2, "CAUGHT", "a directory git does not know", f"exit {rc}")
+
+        print("line ends, binary files, paths, revisions:")
+        body = ["// head", FIRST["review-number"][1], "// the " + "thirteenth", "// pass read it",
+                FIRST["round-number"][1], "// tail"]
+        repo = r.repo({"lf/f.cpp": ("\n".join(body) + "\n").encode(),
+                       "crlf/f.cpp": ("\r\n".join(body) + "\r\n").encode()})
+        rc, out = r.run("--root", repo)
+        got = hit_lines(out)
+        lf = sorted(h.split("/", 1)[1] for h in got if h.startswith("lf/"))
+        crlf = sorted(h.split("/", 1)[1] for h in got if h.startswith("crlf/"))
+        r.verdict(rc == 1 and len(lf) == 3 and lf == crlf, "CONFIRMED", "a CRLF file reads exactly as its LF twin",
+                  f"exit {rc}, LF {lf}, CRLF {crlf}")
+        repo = r.repo({"img.png": b"\x89PNG\0" + ("round" + " 12").encode(), "ok.txt": b"clean\n"})
+        rc, out = r.run("--root", repo)
+        r.verdict(rc == 0 and "1 binary skipped" in out, "CONFIRMED", "a binary file is skipped and said",
+                  f"exit {rc}, {out.strip()[-120:]!r}")
+        repo = r.repo({"a/b/c.txt": ("x\n" + FIRST["pilot"][1] + "\n").encode()})
+        rc, out = r.run("--root", repo)
+        r.verdict(rc == 1 and hit_lines(out) == ["a/b/c.txt:2: " + FIRST["pilot"][2]], "CAUGHT",
+                  "a nested path is printed joined with /", f"exit {rc}, hits {hit_lines(out)}")
+        repo = r.repo({"t.md": ("x\n" + FIRST["machine"][1] + "\n").encode()})
+        r.git(repo, "commit", "-q", "-m", "plant")
+        with open(os.path.join(repo, "t.md"), "wb") as fh:
+            fh.write(b"x\nclean now\n")
+        r.git(repo, "add", "t.md")  # the index holds the clean file too: only the revision's tree holds the plant
+        rc_wt, out_wt = r.run("--root", repo)
+        rc_rev, out_rev = r.run("--root", repo, "--rev", "HEAD")
+        r.verdict(rc_wt == 0 and rc_rev == 1 and hit_lines(out_rev) == ["t.md:2: " + FIRST["machine"][2]], "CAUGHT",
+                  "--rev reads the committed plant the working tree no longer holds",
+                  f"working tree exit {rc_wt}, --rev exit {rc_rev} {hit_lines(out_rev)}")
+
+        print("the census:")
+        repo = r.repo({"src/a.h": (FIRST["review-number"][1] + "\n" + FIRST["round-number"][1] + "\n").encode(),
+                       "tests/b.cpp": (FIRST["pilot"][1] + "\n").encode(), "README.md": b"clean\n"})
+        rc, out = r.run("--root", repo, "--census")
+        dirs = {ln.split()[0]: int(ln.split()[1]) for ln in out.split("per pattern:")[0].split("\n")
+                if ln.startswith("    ")}
+        ok = (rc == 0 and dirs == {"(root)": 0, "src": 2, "tests": 1} and
+              census(out) == {p: (1 if p in ("review-number", "round-number", "pilot") else 0) for p in PATTERNS})
+        r.verdict(ok, "CONFIRMED", "a census counts per top-level directory and per pattern, exit 0",
+                  f"exit {rc}, {dirs}, {census(out)}")
+
+        print("the guard's own files:")
+        own = {"scripts/" + GUARD_NAME: guard, "scripts/" + PROG: os.path.abspath(__file__),
+               ".github/workflows/format-check.yml": WORKFLOW}
+        missing = [p for p in own.values() if not os.path.isfile(p)]
+        if missing:
+            r.verdict(False, "CONFIRMED", "the guard's own files read clean", f"cannot read {missing}")
+        else:
+            files = {}
+            for rel, src in own.items():
+                with open(src, "rb") as fh:
+                    files[rel] = fh.read()
+            repo = r.repo(files)
+            rc, out = r.run("--root", repo)
+            r.verdict(rc == 0 and "3 text files" in out, "CONFIRMED",
+                      "its patterns, its docstring, this control and the workflow read clean",
+                      f"exit {rc}, hits {hit_lines(out)}")
+
+        print("a guard whose patterns are not live, refused before it reads:")
+        with open(guard, encoding="utf-8") as fh:
+            src = fh.read()
+        clean = r.repo({"ok.txt": b"clean\n"})
+        # Each mutation names the guard's own source text: it must occur exactly once (the plant landed) or the case
+        # is MISSED, never skipped -- a guard rewritten past this control is a control to rewrite with it.
+        for k, (label, old, new) in enumerate((
+                ("the role noun's word no longer read", r'r"pilot\b|(?<![\w-])pilot" + APOS',
+                 r'r"pil0t\b|(?<![\w-])pil0t" + APOS'),
+                ("a number after the word no longer read", r'"(?:\d+[\w-]*|X[A-Z]*', r'"(?:\d{9}[\w-]*|X[A-Z]*'),
+                ("the first round read, a near-miss", r'(?:[3-9]|[1-9]\d+)', r'(?:[1-9]|[1-9]\d+)'))):
+            if src.count(old) != 1:
+                r.verdict(False, "CAUGHT", label, f"the mutation did not land: {old!r} occurs {src.count(old)} time(s)")
+                continue
+            mutant = os.path.join(work, f"mutant-{k}.py")
+            with open(mutant, "w", encoding="utf-8", newline="\n") as fh:
+                fh.write(src.replace(old, new))
+            res = subprocess.run([sys.executable, mutant, "--root", clean], capture_output=True, env=r.env)
+            out = (res.stdout + res.stderr).decode("utf-8", "replace")
+            r.verdict(res.returncode == 2 and "NOT LIVE" in out, "CAUGHT", f"a guard not live: {label}",
+                      f"exit {res.returncode}")
+
+        total = r.caught + r.confirmed + len(r.missed)
+        print(f"{PROG}: {r.caught} CAUGHT, {r.confirmed} CONFIRMED, {len(r.missed)} MISSED of {total} case(s)")
+        return 1 if r.missed else 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    except AttributeError:  # pragma: no cover
+        pass
+    sys.exit(main())
