@@ -322,7 +322,9 @@ class native_backend final : public backend {
     bool                                  _ever_started          = false; ///< a start got past its validation
     bool                                  _closing               = false;
     bool                                  _close_event_queued    = false;
-    bool _close_queued_ahead = false; ///< the queued close was told ahead of its frame (the ALPN check's, Huly QB-1284)
+    /// The position in `_events` of a close queued ahead of its frame (the ALPN check's), until its frame leaves, the
+    /// events are drained or the backend starts again: the event unwritten() zeroes if no frame leaves (Huly QB-1284).
+    std::optional<std::size_t> _close_queued_ahead;
     struct lost_close {
         disconnect_reason    why     = disconnect_reason::none;
         std::uint64_t        code    = 0;
@@ -397,7 +399,7 @@ public:
         _server_tls            = std::move(server_tls);
         _closing               = false;
         _close_event_queued    = false;
-        _close_queued_ahead    = false;
+        _close_queued_ahead.reset();
         _reset_here.clear();
         _peer_opened.clear();
         _lost_close.pending = false;
@@ -640,6 +642,7 @@ public:
         }
         auto out = std::move(_events);
         _events.clear();
+        _close_queued_ahead.reset(); // told: its event is the endpoint's now
         return out;
     }
 
@@ -853,6 +856,7 @@ public:
         // connection closed, its event made again once closed (review 21, F1: made first and thrown, it left every
         // connection open).
         std::exception_ptr failed;
+        const bool         own  = !_lost_close.pending; // the event prepared is this close's, not a kept one's
         auto               told = try_prepare_close_event(application_close, application_code_written(application_error_code), reason,
                                                           application_space_written(), failed);
         if (_server_parent) {
@@ -875,7 +879,7 @@ public:
                     failed = std::current_exception();
             }
             if (_stats.packets_sent == sent) // its packet not kept -- not written, or its push threw --: no code left
-                std::tie(code, space) = unwritten(told, code);
+                std::tie(code, space) = unwritten(told, own);
         }
         queue_close_after(std::move(told), application_close, code, reason, space, failed);
         _stats.active_connections = 0;
@@ -1840,16 +1844,17 @@ private:
     void
     close_with(disconnect_reason why, std::uint64_t code, std::string_view reason, close_code_space space, Write &&write) {
         std::exception_ptr failed;
+        const bool         own  = !_lost_close.pending; // the event prepared is this close's, not a kept one's
         auto               told = try_prepare_close_event(why, code, reason, space, failed);
         try { // `write` answers whether its packet was kept; one that throws kept none
             if (write())
-                _close_queued_ahead = false; // its frame left with it
+                _close_queued_ahead.reset(); // its frame left with it
             else
-                std::tie(code, space) = unwritten(told, code);
+                std::tie(code, space) = unwritten(told, own);
         } catch (...) {
             if (!failed)
                 failed = std::current_exception();
-            std::tie(code, space) = unwritten(told, code); // a close nothing carried exchanged no code (Huly QB-1284)
+            std::tie(code, space) = unwritten(told, own); // a close nothing carried exchanged no code (Huly QB-1284)
         }
         queue_close_after(std::move(told), why, code, reason, space, failed);
         if (failed)
@@ -2190,7 +2195,8 @@ private:
             self->queue_close_event(handshake_failed,                        // the code the read that fails writes, by the same function
                                     local_failure_error(NGTCP2_ERR_CALLBACK_FAILURE, SSL_AD_NO_APPLICATION_PROTOCOL, {}).error_code,
                                     "QUIC ALPN negotiation failed", close_code_space::local_transport);
-            self->_close_queued_ahead = true;   // its frame not written yet: unwritten() tells 0 if none leaves
+            if (!self->_events.empty() && self->_events.back().type == backend_event::kind::connection_closed)
+                self->_close_queued_ahead = self->_events.size() - 1; // its frame not written yet: unwritten() tells 0 if none leaves
             return NGTCP2_ERR_CALLBACK_FAILURE; // never a CONNECTION_CLOSE from inside a callback (ngtcp2_conn_write_connection_close)
         }
         self->_events.push_back({backend_event::kind::connected, self->_connection_id, 0, 0, self->negotiated_alpn(), {}});
@@ -2202,17 +2208,17 @@ private:
 
     /// A close whose CONNECTION_CLOSE left nothing -- ngtcp2 wrote no frame (a close type that writes none, a state that
     /// allows none), or its packet was not kept (its push threw) -- exchanged no code: its event tells 0, in no space
-    /// (Huly QB-1284: a close tells the code a frame carried, 0 when none left this side). Its event is the one made
-    /// before the write, or the one queued ahead of its frame (the ALPN check's); a prepared event that is another
-    /// close's -- a lost one, told first -- keeps its own.
+    /// (Huly QB-1284: a close tells the code a frame carried, 0 when none left this side). Its event, by identity --
+    /// never by an equal code: the one prepared before the write when it is this close's own (`own`: no close was kept
+    /// before it), or the one queued ahead of its frame (the ALPN check's, by its position). A prepared event that is
+    /// another close's -- a kept one, told first, whose frame left or which was the peer's -- keeps its own.
     std::pair<std::uint64_t, close_code_space>
-    unwritten(std::optional<backend_event> &told, std::uint64_t code) noexcept {
-        backend_event *event = told ? &*told : nullptr;
-        if (!event && std::exchange(_close_queued_ahead, false))
-            for (auto it = _events.rbegin(); it != _events.rend() && !event; ++it)
-                if (it->type == backend_event::kind::connection_closed && it->connection_id == _connection_id)
-                    event = &*it;
-        if (event && event->error_code == code) {
+    unwritten(std::optional<backend_event> &told, bool own) noexcept {
+        backend_event *event = told && own ? &*told : nullptr;
+        if (!told && _close_queued_ahead && *_close_queued_ahead < _events.size())
+            event = &_events[*_close_queued_ahead];
+        _close_queued_ahead.reset();
+        if (event) {
             event->error_code = 0;
             event->code_space = close_code_space::none;
         }

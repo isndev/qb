@@ -74,6 +74,9 @@ thread_local std::size_t t_fail_in = 0;
 thread_local bool t_fired = false;
 /// Every allocation from the armed one on fails, until disarmed: a failure that lasts.
 thread_local bool t_lasting = false;
+/// 0: no size fails. s > 0: every allocation of exactly `s` bytes fails while set -- one string's buffer, whatever else
+/// allocates around it.
+thread_local std::size_t t_fail_size = 0;
 
 void
 arm(std::size_t const nth) noexcept {
@@ -111,6 +114,10 @@ resume(std::size_t const left) noexcept {
 
 void *
 allocate(std::size_t const size) {
+    if (t_fail_size != 0 && size == t_fail_size) {
+        t_fired = true;
+        throw std::bad_alloc{};
+    }
     if (t_fail_in != 0 && --t_fail_in == 0) {
         t_fired = true;
         if (t_lasting)
@@ -1491,9 +1498,95 @@ TEST(QuicNativeAllocFailure, ACloseKeptWithoutItsEventIsToldWithItsOwnReasonWhat
     ASSERT_EQ(told.count, 1u) << "the connection's close was not told once";
     EXPECT_EQ(told.last.text, "QUIC stream TX frame queue limit exceeded") << "the close made after it took the kept close's place";
     EXPECT_EQ(told.last.connection_reason, qb::io::quic::disconnect_reason::buffer_overflow);
-    EXPECT_EQ(told.last.code_space,
-              told.last.error_code == 0 ? qb::io::quic::close_code_space::none : qb::io::quic::close_code_space::local_transport)
-        << "the kept close was told with the space of the close made after it: code " << told.last.error_code; // Huly QB-1284
+    // No CONNECTION_CLOSE of this side left: the limit's close kept no packet, and the program's close after it writes
+    // none (the connection is closing). A close tells the code a frame carried: 0, in no space -- the one outcome, and
+    // the peer read no close of this side (Huly QB-1284).
+    EXPECT_EQ(told.last.error_code, 0u) << "the kept close was told a code no frame carried";
+    EXPECT_EQ(told.last.code_space, qb::io::quic::close_code_space::none) << "the kept close was told a space";
+    auto written = pair.client->drain_packets();
+    quic_native_alloc_failure_test::give(written, *pair.server);
+    EXPECT_EQ(quic_native_alloc_failure_test::closes_in(pair.server->drain_events()).count, 0u)
+        << "a CONNECTION_CLOSE of this side reached the peer: its code left";
+}
+
+/**
+ * @test A kept close is told with its own code and space when the close made after it gives the same code
+ * @brief Huly QB-1284: a close that left nothing -- its packet not kept -- tells 0 in no space, and the event zeroed was
+ *        found by its CODE: a kept close whose code equals the later close's was taken for that close's own event and
+ *        told 0 in no space, although its frame left and the peer read the code (A), or although it was the peer's (B).
+ *        An event is zeroed only when it is the event of the close whose packet was not kept, by identity. A: the
+ *        client's close(7) whose event's text cannot be allocated (every 80-byte allocation fails: the 77-byte reason's
+ *        buffer) -- its packet built and kept --, then close(7) or close(9). B: the server's close(7) that the client's
+ *        read cannot tell (the same allocation), then the client's close(7) or close(9). Each tells the kept close.
+ */
+TEST(QuicNativeAllocFailure, AKeptCloseIsToldWithItsOwnCodeWhateverCodeTheCloseAfterItGives) {
+    if (kStlAllocatesInNoexcept)
+        GTEST_SKIP() << "MSVC's debug STL allocates a container proxy in noexcept moves: an injected failure there terminates in the library";
+    ASSERT_TRUE(qb::io::test::require_ssl_files()) << "QUIC build ships its TLS certs; their absence is a packaging regression";
+    namespace t = quic_native_alloc_failure_test;
+    const std::string reason(77, 'r'); // its buffer, 80 bytes: the allocation this side's close fails
+    for (const bool peers : {false, true})
+        for (const std::uint64_t later : {std::uint64_t{7}, std::uint64_t{9}}) {
+            SCOPED_TRACE(std::string(peers ? "the peer's close(7) untold" : "this side's close(7) kept") + ", then close("
+                         + std::to_string(later) + ")");
+            t::Pair pair;
+            ASSERT_TRUE(pair.connect()) << "the in-memory handshake did not complete";
+            static_cast<void>(pair.client->drain_events());
+            static_cast<void>(pair.server->drain_events());
+            if (!peers) {
+                t::t_fail_size = 80;
+                try {
+                    pair.client->close(7, reason);
+                } catch (std::bad_alloc const &) {
+                }
+                t::t_fail_size = 0;
+                ASSERT_TRUE(t::disarm()) << "no 80-byte allocation failed: the case proves nothing";
+                ASSERT_FALSE(pair.client->drain_packets().empty()) << "the first close kept no packet: its frame never left";
+            } else { // the first allocation whose failure makes the client's read of the peer's close throw: kept
+                pair.server->close(7, reason);
+                const auto packets = pair.server->drain_packets();
+                ASSERT_FALSE(packets.empty()) << "the server wrote no CONNECTION_CLOSE";
+                bool kept = false;
+                for (std::size_t n = 1; n < t::kBound && !kept; ++n) {
+                    t::Pair probe;
+                    ASSERT_TRUE(probe.connect());
+                    static_cast<void>(probe.client->drain_events());
+                    static_cast<void>(probe.server->drain_events());
+                    probe.server->close(7, reason);
+                    auto probe_packets = probe.server->drain_packets();
+                    t::arm(n);
+                    bool threw = false;
+                    try {
+                        t::give(probe_packets, *probe.client);
+                    } catch (std::bad_alloc const &) {
+                        threw = true;
+                    }
+                    if (!t::disarm())
+                        break; // the read made no n-th allocation
+                    if (!threw)
+                        continue;
+                    kept = true;
+                    pair.client.swap(probe.client); // the client whose read could not tell the peer's close
+                    pair.server.swap(probe.server);
+                }
+                ASSERT_TRUE(kept) << "no allocation of the read failed it: the case proves nothing";
+            }
+            try {
+                pair.client->close(later, "again");
+            } catch (...) {
+                ADD_FAILURE() << "the later close threw";
+            }
+            const auto told = t::closes_in(pair.client->drain_events());
+            std::cout << "[  KEPT    ] " << (peers ? "peer's" : "own") << " close(7), then close(" << later << "): told " << told.count
+                      << ", last {reason " << static_cast<int>(told.last.connection_reason) << ", code " << told.last.error_code << ", space "
+                      << static_cast<int>(told.last.code_space) << ", text \"" << told.last.text.substr(0, 12) << "\"}\n";
+            ASSERT_EQ(told.count, 1u) << "the connection's close was not told once";
+            EXPECT_EQ(told.last.connection_reason, qb::io::quic::disconnect_reason::application_close);
+            EXPECT_EQ(told.last.error_code, 7u) << "the kept close was told another code";
+            EXPECT_EQ(told.last.code_space,
+                      peers ? qb::io::quic::close_code_space::peer_application : qb::io::quic::close_code_space::local_application)
+                << "the kept close was told another space";
+        }
 }
 
 /**
