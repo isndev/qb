@@ -11,8 +11,9 @@
 #   a filter that matches no case, a list       -> 0;
 #   a binary with its own main()                -> its own (42), the archive's never run;
 #   the entries named                           -> SKIP_RETURN_CODE == CODE;
-# and a `REQUIRES live` entry as qb_add_test() registers it, run by CTest with that entry's own properties: its binary
-# prints the modules' daemon phrase in a case that skips --
+# and a `REQUIRES live` entry as qb_add_test() registers it, run by CTest with that entry's own properties, its binary
+# planted to print the modules' daemon phrase in a case that skips -- (the suite's own run of that entry plants nothing:
+# two cases pass, none skipped)
 #   its other case passed                       -> Passed;       its other case failed -> Failed;
 #   its other case skipped too (no case ran)    -> Skipped, by the exit code.
 # What a binary prints decides no verdict: a skip expression on the entry reads the failure as Skipped (Huly QB-1284).
@@ -85,18 +86,15 @@ if(NOT "${LIVE_SKIP_REGEX}" STREQUAL "" AND NOT "${LIVE_SKIP_REGEX}" STREQUAL "N
     string(APPEND _live_props " SKIP_REGULAR_EXPRESSION [==[${LIVE_SKIP_REGEX}]==]")
 endif()
 set(_live_file "")
-foreach(_shape IN ITEMS passed fail skip)
+foreach(_shape IN ITEMS phrase fail skip)
     set(_plant "${_shape}")
-    if(_shape STREQUAL "passed")
-        set(_plant "")
-    endif()
     string(APPEND _live_file "add_test(live-${_shape} [==[${LIVE}]==])\n"
            "set_tests_properties(live-${_shape} PROPERTIES ${_live_props} ENVIRONMENT [==[QB_LIVE_REGISTRATION_PLANT=${_plant}]==])\n")
 endforeach()
 file(WRITE "${WORK_DIR}/CTestTestfile.cmake" "${_live_file}")
 execute_process(COMMAND "${CTEST}" --output-on-failure WORKING_DIRECTORY "${WORK_DIR}" OUTPUT_VARIABLE _live_out
                 ERROR_VARIABLE _live_err)
-foreach(_pair IN ITEMS "passed|Passed|the phrase printed, its other case passed"
+foreach(_pair IN ITEMS "phrase|Passed|the phrase printed, its other case passed"
                        "fail|\\*\\*\\*Failed|the phrase printed, its other case failed"
                        "skip|\\*\\*\\*Skipped|every case skipped, no case ran")
     string(REPLACE "|" ";" _p "${_pair}")

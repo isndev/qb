@@ -9,10 +9,11 @@
 /**
  * @file unit/build-contracts/live-registration/fixture.cpp
  * @brief A binary registered as a `REQUIRES live` entry is (qb_add_test(), cmake/qbFunctions.cmake), whose verdict
- *        under CTest no-case-ran.cmake reads for each shape (Huly QB-1284): one case prints the phrase the modules'
- *        live fixtures print when their daemon is unreachable, and skips; the other runs. By default the other passes
- *        -- its entry reads Passed in every suite, the phrase printed. QB_LIVE_REGISTRATION_PLANT=fail makes it fail
- *        (Failed, the phrase printed beside it); =skip makes it skip (no case ran: Skipped, by the exit code).
+ *        under CTest no-case-ran.cmake reads for each shape (Huly QB-1284). Unplanted, its two cases run and pass,
+ *        nothing printed: the suite's own entry gains no skipped case on any row. Planted
+ *        (QB_LIVE_REGISTRATION_PLANT, set by the contract alone), the first case prints the phrase the modules' live
+ *        fixtures print when their daemon is unreachable, and skips; the second passes (=phrase: Passed), fails
+ *        (=fail: Failed) or skips too (=skip: no case ran, Skipped by the exit code).
  */
 
 #include <cstdlib>
@@ -31,7 +32,8 @@ plant() {
 } // namespace live_registration_fixture
 
 TEST(LiveRegistration, ItsDaemonIsUnreachable) {
-    GTEST_SKIP() << "QBM_INTEGRATION_SKIP_DAEMON_UNREACHABLE -- the phrase a module's live fixture prints: no verdict";
+    if (!live_registration_fixture::plant().empty())
+        GTEST_SKIP() << "QBM_INTEGRATION_SKIP_DAEMON_UNREACHABLE -- the phrase a module's live fixture prints: no verdict";
 }
 
 TEST(LiveRegistration, RunsWithoutTheDaemon) {

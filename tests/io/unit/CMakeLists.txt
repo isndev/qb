@@ -584,10 +584,10 @@ foreach(_qb_ncr fixture own-main)
     endif()
 endforeach()
 get_test_property(qb-io-test-unit-uri-parse SKIP_RETURN_CODE _qb_ncr_code)
-# live-registration (Huly QB-1284): a `REQUIRES live` entry as qb_add_test() registers it. Its binary prints the phrase
-# the modules' live fixtures print, in a case that skips, and runs another: the entry reads Passed in every suite. The
-# no-case-ran contract runs it again under CTest with the properties the function gave this entry: the phrase beside a
-# failure is Failed, every case skipped is Skipped -- what it printed decides nothing.
+# live-registration (Huly QB-1284): a `REQUIRES live` entry as qb_add_test() registers it. In the suite its two cases
+# run and pass, none skipped (no row's list moves for it). The no-case-ran contract runs it again under a CTest of its
+# own with the properties the function gave this entry, planted to print the phrase the modules' live fixtures print in
+# a case that skips: beside a pass, Passed; beside a failure, Failed; every case skipped, Skipped -- by the code.
 qb_add_test(MODULE qb-io TIER unit NAME live-registration SOURCES build-contracts/live-registration/fixture.cpp REQUIRES live)
 get_test_property(qb-io-test-unit-live-registration SKIP_RETURN_CODE _qb_ncr_live_code)
 get_test_property(qb-io-test-unit-live-registration SKIP_REGULAR_EXPRESSION _qb_ncr_live_regex)
