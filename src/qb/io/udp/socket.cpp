@@ -59,7 +59,7 @@ clamp_io_len(std::size_t len) noexcept {
 // Whether an AF_UNIX address names no socket: what XNU and the BSDs report for every unbound one (sun_noname, a family
 // and no path). On Linux a first octet of '\0' with a length past it is an ABSTRACT name, which names its socket as a
 // path does -- recvfrom() reports one for every autobound sender --: only an address that stops at its family names
-// nothing there (Huly QB-1284, review 6 m1: taken for no name since round 7 ran names_peer() on Linux, the peer a
+// nothing there (Huly QB-1284: taken for no name once names_peer() ran on Linux, the peer a
 // socket bound to a path is connected to was not its peer, and a third socket was).
 [[nodiscard]] bool
 is_nameless(const qb::io::endpoint &address) noexcept {
@@ -70,8 +70,8 @@ is_nameless(const qb::io::endpoint &address) noexcept {
 #endif
 }
 
-// The name an AF_UNIX address carries, as the system resolves it -- never its spelling as a sockaddr (Huly QB-1284,
-// review 7 m1). A path is a C string that ends at its first NUL or at the address's length, whichever comes first:
+// The name an AF_UNIX address carries, as the system resolves it -- never its spelling as a sockaddr (Huly QB-1284).
+// A path is a C string that ends at its first NUL or at the address's length, whichever comes first:
 // Linux binds a path as its octets and one NUL whatever length bind() was given, XNU keeps the address as bind()
 // passed it -- the whole of a sockaddr_un, or SUN_LEN() with no NUL counted --, and both take any of those lengths
 // from a sender. Compared with its length, a peer bound one way was not the peer of a socket that named it another:
@@ -118,8 +118,8 @@ names_peer(const udp::socket &s, const qb::io::endpoint &to) noexcept {
             // no socket names the peer only when the peer has no name AND this socket has none either. An unbound
             // socket has no address to be sent to at: only its pair -- a socketpair's other end -- can have sent what
             // it read, and the answer is its pair's. A bound one may hear an unbound third socket, as nameless as its
-            // peer: that answer must not go to the peer (Huly QB-1284, review 4 m2: round 5 refused every nameless
-            // destination, so a socket pair's every answer was dropped on macOS). Linux reports an unbound sender
+            // peer: that answer must not go to the peer (Huly QB-1284: refusing every nameless
+            // destination would drop a socket pair's every answer on macOS). Linux reports an unbound sender
             // with no address at all: an empty destination, the connected peer's, which is not compared here.
             if (is_nameless(to)) {
                 const qb::io::endpoint local = s.local_endpoint();
@@ -189,7 +189,7 @@ stop_icmp_reports([[maybe_unused]] socket_type handle) noexcept {
 namespace {
 // The AF_UNIX peer `s` is connected to -- getpeername(), the last error left as it was --, with its name or with none
 // (a socket pair's other end, unbound: Linux answers the family alone); empty when it is connected to none or to
-// another family (Huly QB-1284; review X-SEAMS-E, m4; review X-SEAMS-F, m2).
+// another family (Huly QB-1284).
 [[nodiscard]] qb::io::endpoint
 unix_peer_of(const udp::socket &s) noexcept {
     const int              error = errno;
@@ -303,11 +303,11 @@ int
 socket::write(const void *data, std::size_t len, qb::io::endpoint const &to) const noexcept {
 #if defined(__linux__)
     // A datagram named to the AF_UNIX peer this socket was adopted connected to goes through the association, unnamed
-    // (Huly QB-1284; review X-SEAMS-E, m4): sent by name, it reached whatever socket the path designates now -- a
+    // (Huly QB-1284): sent by name, it reached whatever socket the path designates now -- a
     // server bound there again, whose answers the kernel refused (EPERM: this socket still connected to the one that
     // exited) --, the client told nothing; through the association, a peer gone answers ECONNREFUSED. In memory: this
     // const member reads `_peer` and writes nothing -- a name the peer took after the adoption is learned by the
-    // object's transport, on its thread, before it sends (`learn_peer_name()`; review X-SEAMS-H, d3).
+    // object's transport, on its thread, before it sends (`learn_peer_name()`).
     if (to.len() && is_its_peer(to))
         return sendto(data, clamp_io_len(len), qb::io::endpoint{});
 #endif
@@ -376,9 +376,9 @@ socket::write_again(const void *data, std::size_t len, qb::io::endpoint const &t
     // Under the whole now -- and what is charged to a socket only falls between two of its own sends: its receivers
     // read, nobody else sends on it --, so the send made here is not refused for this socket's buffer, and what it
     // answers is its destination's. One reading of the charge said less: a receiver that read one datagram between
-    // the refusal and the reading made the socket's own buffer a destination's queue (review 6, M1). The peer this
+    // the refusal and the reading made the socket's own buffer a destination's queue. The peer this
     // socket is connected to is sent to UNNAMED, the socket itself: what its name designates now may be another one.
-    // Never a wait: a blocking socket with a send timeout waited it a second time here (review 7, d5).
+    // Never a wait: a blocking socket with a send timeout waited it a second time here.
     const bool peer = !to.len() || names_peer(*this, to);
     const int  ret  = sendto(data, clamp_io_len(len), peer ? qb::io::endpoint{} : to, MSG_NOSIGNAL | MSG_DONTWAIT);
     its_destination = ret < 0 && !peer && (errno == EAGAIN || errno == EWOULDBLOCK);
@@ -549,7 +549,7 @@ socket::address_family() const noexcept {
 
     // Read whole from the system, never through local_endpoint(): that one empties an address an endpoint cannot hold
     // (an AF_UNIX path past sun_path) and sets the error -- and the family is asked on the path of a refused send too,
-    // whose error its caller reads next (Huly QB-1284, round 7c).
+    // whose error its caller reads next (Huly QB-1284).
     const int        error = qb::io::socket::get_last_errno();
     sockaddr_storage name{};
     socklen_t        size   = sizeof(name);

@@ -313,7 +313,7 @@ public:
 std::vector<qb::io::endpoint> resolve_endpoints(int af, std::string const &host, uint16_t port);
 
 /**
- * @brief The same, the resolver's answer kept in `ec` (since 3.4, review X-SEAMS-L): empty when an address of the family
+ * @brief The same, the resolver's answer kept in `ec` (since 3.4): empty when an address of the family
  *        came back. Else, on POSIX, `EAI_SYSTEM` is the thread's error in `std::system_category()` and any other answer of
  *        `getaddrinfo()` is that `EAI_*` code in `qb::io::resolver_category()`; on Windows the answer, a system code, in
  *        `std::system_category()`; a resolver that answered with no address of the family, EADDRNOTAVAIL in
@@ -336,7 +336,7 @@ qb::duration connect_attempt_budget(qb::duration remaining, std::size_t left) no
 namespace qb::io {
 
 /**
- * @brief The category of a resolver's answer (since 3.4, review X-SEAMS-L): name "qb.resolver", the value an `EAI_*`
+ * @brief The category of a resolver's answer (since 3.4): name "qb.resolver", the value an `EAI_*`
  *        code of `getaddrinfo()`, the message `gai_strerror()`'s -- Asio's addrinfo category, the same split
  *        (`tcp::resolve_endpoints()`). Never destroyed and allocates nothing, as the TLS categories (`ssl/error.h`).
  *        On Windows the resolver answers system codes, told in `std::system_category()`: this one is not used there.

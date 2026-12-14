@@ -230,7 +230,7 @@ public:
      *          may hear an unbound third one, whose answer never goes to the peer. An AF_UNIX path names the peer as
      *          the system resolves it, whatever length it is passed with -- a C string that ends at its first NUL or
      *          at the address's length: padded to a whole `sockaddr_un`, `SUN_LEN()` with no NUL counted, or its
-     *          octets and one NUL are one name (review 7, m1: compared as addresses, a server bound with a whole
+     *          octets and one NUL are one name (Huly QB-1284: compared as addresses, a server bound with a whole
      *          `sockaddr_un` was not the peer of a socket that named it through `endpoint::as_un()`, and every
      *          datagram to it was dropped) --; a Linux abstract name, by every octet to its length. A name all the
      *          same, never the socket: another spelling of the same path -- relative, through a symbolic link -- is
@@ -239,7 +239,7 @@ public:
      *          Linux takes a name, and sends to whatever socket it designates now: a socket made from an `io::socket`
      *          connected to a named AF_UNIX peer sends a datagram named to that peer unnamed too, through the
      *          association -- the peer read once when it was made, compared in memory, no system call more: a server
-     *          gone answers there, never one bound at its path since (Huly QB-1284; review X-SEAMS-E, m4).
+     *          gone answers there, never one bound at its path since (Huly QB-1284).
      * @see qb::io::socket::sendto(const void*, int, const endpoint&, int)
      */
     int write(const void *data, std::size_t len, qb::io::endpoint const &to) const noexcept;
@@ -303,7 +303,7 @@ public:
      * @details Read from the system (`getsockname()`) whole, even where the address it reports passes what an endpoint
      *          holds -- an AF_UNIX path past `sun_path` --, and the last error left as it was: the family of the peer a
      *          datagram with no destination goes to is asked on the path of a refused send -- on macOS and the BSDs,
-     *          when that send answered `ENOBUFS` (Huly QB-1284, round 7c; review 6 d3: on no other refusal).
+     *          when that send answered `ENOBUFS` (Huly QB-1284: on no other refusal).
      */
     int address_family() const noexcept;
 
@@ -326,7 +326,7 @@ public:
      *          and reaches every holder of a shared descriptor (`dup()`, `fork()`, SCM_RIGHTS, a socket-activation
      *          manager), whose sends it then refuses: close with `close(QB_SD_NONE)` to leave them the socket as it is
      *          (Huly QB-1284). macOS and the BSDs take the shutdown of a connected socket alone: an unconnected one's
-     *          is refused (ENOTCONN, measured), and its holders send on (review X-SEAMS-F, d2).
+     *          is refused (ENOTCONN, measured), and its holders send on.
      */
     int disconnect() const noexcept;
 
@@ -375,18 +375,18 @@ protected:
      *          and refused again, it is that destination's alone (`its_destination`). The second send is what makes
      *          the answer exact: what is charged to a socket only falls between two of its own sends, so once it reads
      *          under the whole, that send cannot be refused for the socket's own buffer -- one reading alone took a
-     *          buffer that a receiver had just read from for a destination's queue (Huly QB-1284, review 6 M1). The
+     *          buffer that a receiver had just read from for a destination's queue (Huly QB-1284). The
      *          socket's writability tells none of them apart: Linux reports an AF_UNIX datagram socket writable only
      *          under a quarter of its buffer charged, while its sends succeed up to the whole. Two system calls when
      *          the buffer is this socket's own; otherwise four for a destination named -- the two readings, the name
      *          of the peer, the send -- and three with none: on the path of a refused send alone.
      *
      *          The second send never waits (`MSG_DONTWAIT`), whatever the socket's mode: on a blocking socket with a
-     *          send timeout it waited that timeout a second time (review 7, d5). And "the peer" is the SOCKET this
+     *          send timeout it waited that timeout a second time. And "the peer" is the SOCKET this
      *          one is connected to, which its name may no longer designate: a peer still alive whose path another
      *          socket has bound since is named like that other one -- a datagram named so lands at the name's new
      *          holder when the first send takes it, and at the connected socket when that send is refused and this
-     *          one, unnamed, is taken (review 7, d6).
+     *          one, unnamed, is taken.
      */
     [[nodiscard]] int write_again(const void *data, std::size_t len, qb::io::endpoint const &to, bool &its_destination) const noexcept;
 
@@ -396,7 +396,7 @@ protected:
      *        any destination. True when a reading fails: the send itself then tells.
      * @details What `transport::udp` asks before a datagram kept for a would-block is tried again later: Linux reports
      *          an AF_UNIX datagram socket writable, and wakes it, only under a QUARTER of that buffer charged, so a
-     *          kept datagram is tried at a bounded rate where no writability comes (Huly QB-1284, review 7 M1). Two
+     *          kept datagram is tried at a bounded rate where no writability comes (Huly QB-1284). Two
      *          system calls.
      */
     [[nodiscard]] bool send_buffer_has_room() const noexcept;
@@ -425,10 +425,10 @@ protected:
 
     /// The name the peer of `connected_to_an_unnamed_peer()` took since -- a bind, a SO_PASSCRED autobind -- asked of
     /// the peer itself (getpeername()), and kept as the peer's when there is one: a datagram named to it then goes
-    /// through the association (review X-SEAMS-G, m2, d6). The last error left as it was. Called by `transport::udp`
+    /// through the association. The last error left as it was. Called by `transport::udp`
     /// before it sends a datagram named to an AF_UNIX destination, on the object's thread: `write()`, const, reads
-    /// `_peer` and writes nothing, so two threads sending through one socket are as in 3.3.0 between const calls (review
-    /// X-SEAMS-H, d3; X-SEAMS-I, d8: a thread that sends while the object's transport learns still meets that one write).
+    /// `_peer` and writes nothing, so two threads sending through one socket are as in 3.3.0 between const calls
+    /// (a thread that sends while the object's transport learns still meets that one write).
     /// Its price: one getpeername() per datagram named to an AF_UNIX destination, on a socket adopted connected to an
     /// unnamed peer, for as long as that peer has no name -- for ever if it never takes one.
     void learn_peer_name() noexcept;
@@ -439,10 +439,10 @@ private:
     /// socket closed or handed away (`close()`, `release_handle()`) is live again only through one of those three. A
     /// datagram named to it is sent UNNAMED, through the association (`write()`): a peer gone answers there --
     /// ECONNREFUSED --, where a send by name reached whatever socket its path designates now, a server bound there
-    /// again whose answers the kernel refused (EPERM), the client told nothing (Huly QB-1284; review X-SEAMS-E, m4).
+    /// again whose answers the kernel refused (EPERM), the client told nothing (Huly QB-1284).
     /// A socket the application connects or disconnects itself, behind the object, is not seen: connected to another
     /// peer, a datagram named to the first goes to the new one, unnamed; disconnected, it answers ENOTCONN and is
-    /// dropped, for ever, where its name would have reached the first (review X-SEAMS-F, d6). A peer with no name at
+    /// dropped, for ever, where its name would have reached the first. A peer with no name at
     /// the adoption is kept nameless, and its name learned by the object's transport before it sends a datagram named
     /// to an AF_UNIX destination (`learn_peer_name()`) -- one getpeername() per such datagram, on a socket adopted
     /// connected to an unnamed peer, for as long as that peer has no name (for ever if it never takes one).

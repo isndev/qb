@@ -490,7 +490,7 @@ class QB_API socket : public tcp::socket {
      */
     bool end_session_(session_end how) noexcept;
 
-    /// What `tls_failure()` holds: three integers, no string (review X-SEAMS-K, d3), in the record's own fields.
+    /// What `tls_failure()` holds: three integers, no string, in the record's own fields.
     enum failure_kind : std::uint8_t { failure_none, failure_system, failure_stream, failure_openssl };
 
     /**
@@ -505,7 +505,7 @@ class QB_API socket : public tcp::socket {
 
     /**
      * @brief A handshake that did not complete: what failed it recorded or kept -- the error of the call that failed,
-     *        read before the close and set again after it (review X-SEAMS-K, m3) --, the socket disconnected. Cold.
+     *        read before the close and set again after it --, the socket disconnected. Cold.
      * @return -1.
      * @private
      */
@@ -1036,7 +1036,7 @@ public:
     std::string get_last_ssl_error_string() const noexcept;
 
     /**
-     * @brief What ended this connection's TLS stream, when TLS did (Huly QB-1284, reviews X-SEAMS-J and K): a handshake
+     * @brief What ended this connection's TLS stream, when TLS did (Huly QB-1284): a handshake
      *        that did not complete -- a certificate refused, an alert, the peer's end before it completed --, a TLS error
      *        after it, the stream cut without the peer's `close_notify` (`qb::io::ssl::error::stream_truncated`), or a
      *        call OpenSSL suspended for a callback qb does not resume. Empty for a clean end and for a socket error,
@@ -1256,11 +1256,11 @@ private:
      */
     void release_ssl_() noexcept;
 
-    /// Where a connect begins: the record of an earlier connection cleared (review X-SEAMS-L, m2). The connector calls
+    /// Where a connect begins: the record of an earlier connection cleared. The connector calls
     /// it for a STARTTLS connect, which reaches this socket only at its upgrade.
     void begin_connect_() noexcept;
 
-    /// Which part of the TLS setup was refused: the record's detail for `ssl::error::setup_failed` (review X-SEAMS-L, m1).
+    /// Which part of the TLS setup was refused: the record's detail for `ssl::error::setup_failed`.
     enum setup_refusal : int { setup_context_not_ok = 1, setup_session_refused = 2, setup_setting_refused = 3 };
 
     /// The TLS setup refused before any handshake (`how`), recorded -- OpenSSL's reason when it queued one, the entry
@@ -1270,7 +1270,7 @@ private:
     int setup_refused_(setup_refusal how) noexcept;
 
     /// -1 with `error` as the thread's last error: a public call that fails with no call of its own failing tells a value
-    /// of qb's (review X-SEAMS-L, m1) -- ENOTCONN with no TLS session, EADDRNOTAVAIL with no address, EAFNOSUPPORT, ENOMEM.
+    /// of qb's -- ENOTCONN with no TLS session, EADDRNOTAVAIL with no address, EAFNOSUPPORT, ENOMEM.
     static int fail_with_(int error) noexcept;
     /// The answer to `ssl::attach_socket()` refusing: EBADF for a descriptor this socket does not hold, else ENOMEM.
     int not_attached_() noexcept;

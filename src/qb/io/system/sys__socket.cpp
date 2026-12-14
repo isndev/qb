@@ -162,7 +162,7 @@ constexpr socklen_t kAddressNotHeld = static_cast<socklen_t>(-1);
 // The length at which `ep` holds the address a system call wrote into it and reported `reported` octets long, or
 // kAddressNotHeld. An address reported longer than an endpoint holds is held only when what is cut is the NUL the
 // system appended: one octet, inside the endpoint object, and zero -- Linux's whole sun_path, all of it in what is
-// kept. Any other is not held (Huly QB-1284, review 4 d1): cut, XNU's long path would name whatever is bound at its
+// kept. Any other is not held (Huly QB-1284): cut, XNU's long path would name whatever is bound at its
 // prefix -- two such senders one identity, an answer sent to a stranger --, and nothing NUL-terminates it inside the
 // object, which endpoint::as_is(const sockaddr *) reads as a string.
 [[nodiscard]] socklen_t
@@ -1045,7 +1045,7 @@ socket::recvfrom(void *buf, int len, endpoint &from, int flags) const {
 #endif
     const socklen_t held = held_address_length(from, addrlen);
     if (held == kAddressNotHeld) [[unlikely]] {
-        // A sender no endpoint holds (review 4, d1). This call took its datagram off the socket -- unless it only
+        // A sender no endpoint holds. This call took its datagram off the socket -- unless it only
         // peeked --, and a datagram is never delivered under an address that is not its sender's: the endpoint is
         // emptied and the call answers a failure, ENAMETOOLONG -- that datagram's, not the socket's (`transport::udp`
         // drops it and reads on). A failure that named such a sender keeps its own error.
@@ -1058,7 +1058,7 @@ socket::recvfrom(void *buf, int len, endpoint &from, int flags) const {
     }
     if (held == 0) [[unlikely]] {
         // No address reported -- an AF_UNIX sender bound to nothing, on Linux --: the kernel wrote none, and the endpoint
-        // is emptied, never left holding the previous sender's family and path under a length of 0 (review 5, d3).
+        // is emptied, never left holding the previous sender's family and path under a length of 0.
         from.zeroset();
         return n;
     }
@@ -1276,7 +1276,7 @@ socket::shutdown(int how) const {
     // peer's FIN has arrived, read or not -- without shutting the sending side: no FIN leaves, and a peer that waits
     // for one waits until the descriptor is closed (measured on macOS 26, Huly QB-1270). Linux and Windows send it.
     // The sending side alone then; XNU's own call stays the call wherever it is taken. A fallback that succeeds leaves
-    // the thread's error as it found it: the call it replaced is no error of this one (review X-SEAMS-K, m3).
+    // the thread's error as it found it: the call it replaced is no error of this one.
     if (how == SHUT_RDWR) {
         const int before = errno;
         if (::shutdown(this->fd, SHUT_RDWR) == 0)

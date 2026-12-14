@@ -58,9 +58,9 @@ struct listen_options {
  * Closing it shuts the listening socket down first, as in 3.3.0 -- `close()` (QB_SD_BOTH by default), its destruction,
  * and `disconnect()`, which is the shutdown alone. On Linux that shutdown wakes a thread blocked in `accept()`, and it
  * stops the socket listening for every holder of a shared descriptor (`dup()`, `fork()`, SCM_RIGHTS, a
- * socket-activation manager): new connections refused, queued ones reset (read; Huly QB-1284, review X-SEAMS-E m7).
+ * socket-activation manager): new connections refused, queued ones reset (read; Huly QB-1284).
  * To leave a shared listening socket to its other holders, close it with `close(QB_SD_NONE)`. macOS and the BSDs
- * refuse a listener's shutdown (ENOTCONN, measured): the listener accepts on until it is closed (review X-SEAMS-F, d2).
+ * refuse a listener's shutdown (ENOTCONN, measured): the listener accepts on until it is closed.
  */
 class QB_API listener : private io::socket {
 public:

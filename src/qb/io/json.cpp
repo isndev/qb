@@ -117,7 +117,7 @@ put_json(pipe<char> &out, const qb::json &val) {
 
 } // namespace
 
-/// The whole value or nothing (Huly QB-1284, round 11): what the recursion wrote before a `dump()` threw -- `{"k":` of
+/// The whole value or nothing (Huly QB-1284): what the recursion wrote before a `dump()` threw -- `{"k":` of
 /// a member whose string is no UTF-8 -- is taken back, the pipe left as it found it, and the exception rethrown as it
 /// came. Kept, it went out on the wire: a stream's peer read a frame cut in the middle, and a datagram transport's
 /// record no longer described its queue. One rollback, at the outermost call: the recursion is the helper's.

@@ -115,7 +115,7 @@ cid_key(ngtcp2_cid const &cid) {
     return cid_key(cid.data, cid.datalen);
 }
 
-// What the transport's drain threw once a send had queued its data (Huly QB-1283, review 11; a DATAGRAM's, review 13):
+// What the transport's drain threw once a send had queued its data (Huly QB-1283; a DATAGRAM's too):
 // logged, never the send's refusal -- the data is taken, the attempt stays due, and a failure that persists comes back
 // from the next drain.
 QB_NOINLINE QB_COLD void
@@ -237,7 +237,7 @@ to_time_point(ngtcp2_tstamp ts, std::chrono::steady_clock::time_point base) {
 }
 
 /// Room for `more` elements past the end of `items`, grown as a push grows it (twice the capacity at least): pushes
-/// into it then allocate nothing -- what comes in moves in whole or not at all (Huly QB-1283, review 20, 4).
+/// into it then allocate nothing -- what comes in moves in whole or not at all (Huly QB-1283).
 template <typename T>
 void
 make_room(std::vector<T> &items, std::size_t more) {
@@ -248,7 +248,7 @@ make_room(std::vector<T> &items, std::size_t more) {
 // What the native backend moves between its lists -- a server's packets and events, a close's event -- moves without
 // throwing: a vector's insert then fails at its allocation only, before anything moved. A packet's copy of its two
 // endpoints let MSVC's insert move the new packets in first and then fail copying the old ones -- a connection got its
-// packets back hollow -- and made every growth of a packet list copy each payload (Huly QB-1283, review 20, 6).
+// packets back hollow -- and made every growth of a packet list copy each payload (Huly QB-1283).
 static_assert(std::is_nothrow_move_constructible_v<packet> && std::is_nothrow_move_assignable_v<packet>);
 static_assert(std::is_nothrow_move_constructible_v<backend_event>);
 
@@ -337,7 +337,7 @@ class native_backend final : public backend {
         view() const noexcept {
             return {text.data(), length};
         }
-    } _lost_close;                   ///< a close whose event could not be made (`keep_lost_close()`, review 22, D1)
+    } _lost_close;                   ///< a close whose event could not be made (`keep_lost_close()`)
     bool _transport_pending = false; // a read- or credit-triggered writer attempt is due; this does not promise positive output
     // Chunks of the streams ngtcp2 refused for lack of their own flow-control credit, in stream order,
     // out of the writer's way until extend_max_stream_data_cb reports the peer raised that credit.
@@ -384,7 +384,7 @@ public:
         refuse_a_second_start();
         // Validated, and every copy made, before any member changes: a start its validation -- or an allocation --
         // refused leaves the backend as it was -- a server's state left behind routed a later client start's reads to
-        // the accept path (Huly QB-1283, review 12, d1) --, and nothing throws past its flag (review 13, m4).
+        // the accept path (Huly QB-1283) --, and nothing throws past its flag.
         auto wire_alpn = make_wire_alpn(alpn_protocols);
         validate_server_tls_config(tls);
         auto alpn              = alpn_protocols;
@@ -411,7 +411,7 @@ public:
     start_client(qb::io::endpoint const &local, qb::io::endpoint const &remote, std::vector<std::string> const &alpn_protocols,
                  tls_config const &tls) override {
         refuse_a_second_start();
-        auto wire_alpn = make_wire_alpn(alpn_protocols); // validated before any member changes (review 12, d1)
+        auto wire_alpn = make_wire_alpn(alpn_protocols); // validated before any member changes
         _ever_started  = true;                           // its native resources open from here
         _server        = false;
         _local         = local;
@@ -463,7 +463,7 @@ public:
             queue_close_event(received_close_reason(_conn), conn_get_ccerr(_conn)->error_code, received_close_phrase(_conn), // as sent
                               received_close_space(_conn));
         } else {
-            write_connection_close(rv, "QUIC packet read failed"); // a literal: a text built first could fail before the close (review 22, R4)
+            write_connection_close(rv, "QUIC packet read failed"); // a literal: a text built first could fail before the close
         }
         update_stats();
         _transport_pending = _conn && _started && !_closing;
@@ -473,7 +473,7 @@ public:
     on_timeout(std::chrono::steady_clock::time_point now) override {
         if (_server_parent) {
             // Every connection served, the first failure going on after the last: stopped at it, the connections after
-            // it waited for the next pass (Huly QB-1283, review 23).
+            // it waited for the next pass (Huly QB-1283).
             std::exception_ptr failed;
             for (auto &entry : _server_connections) {
                 try {
@@ -502,7 +502,7 @@ public:
     std::chrono::steady_clock::time_point
     next_timeout() const override {
         // A close kept without its event -- a connection's, a listener's own --: due at once, told by the next drain
-        // (review 22, D1; review 23, d3: a listener's was never due, the connections' deadlines answering for it).
+        // (Huly QB-1283: a listener's was never due, the connections' deadlines answering for it).
         if (_lost_close.pending) [[unlikely]]
             return _base;
         if (_server_parent) {
@@ -514,9 +514,9 @@ public:
         if (!_conn)
             return std::chrono::steady_clock::time_point::max();
         // Once its close is queued: due at once while that close waits to be drained -- a close a start's own first
-        // flush queued is followed by no drain of its events, and nothing else would tell it (Huly QB-1283, review 21,
-        // F2) --, then none: on_timeout() has nothing left to do -- ngtcp2's expiry stays in the past after an idle
-        // close, and an endpoint re-arming at it spun its loop until the program closed or connected again (review 20).
+        // flush queued is followed by no drain of its events, and nothing else would tell it (Huly QB-1283) --,
+        // then none: on_timeout() has nothing left to do -- ngtcp2's expiry stays in the past after an idle
+        // close, and an endpoint re-arming at it spun its loop until the program closed or connected again.
         if (_close_event_queued)
             return _events.empty() ? std::chrono::steady_clock::time_point::max() : _base;
         return to_time_point(conn_get_expiry(_conn), _base);
@@ -548,9 +548,9 @@ public:
                     _packets.insert(_packets.end(), std::make_move_iterator(packets.begin()), std::make_move_iterator(packets.end()));
                 } catch (...) {
                     // Not taken -- the insert's allocation, before any packet moved: a packet's move cannot throw
-                    // (asserted above; review 20, 6) --: given back whole for the next drain, never lost -- a
+                    // (asserted above) --: given back whole for the next drain, never lost -- a
                     // connection's CONNECTION_CLOSE among them --; the child's list was just moved out, and the move
-                    // back allocates nothing (Huly QB-1283, review 19, 6).
+                    // back allocates nothing (Huly QB-1283).
                     entry.second->_packets = std::move(packets);
                     throw;
                 }
@@ -580,7 +580,7 @@ public:
 
     std::vector<backend_event>
     drain_events() override {
-        if (_lost_close.pending) [[unlikely]] // queued before the events go: its failure goes on, the endpoint backs off (review 22, D1)
+        if (_lost_close.pending) [[unlikely]] // queued before the events go: its failure goes on, the endpoint backs off
             queue_close_event(_lost_close.why, _lost_close.code, _lost_close.view(), _lost_close.space);
         if (_server_parent) {
             // Retire each closed connection's CID entries through the keys the child already
@@ -625,7 +625,7 @@ public:
                 // Room for all of them first, then the moves, which cannot fail: an allocation that fails gives the
                 // child its events back whole, for the next drain. Pushed one by one, a push that failed lost the rest
                 // of the child's events -- received bytes, its close --, and a close that failed to be recorded left
-                // the child among the connections, never erased (Huly QB-1283, review 20, 4).
+                // the child among the connections, never erased (Huly QB-1283).
                 try {
                     make_room(_events, events.size());
                     make_room(_server_closed_connections, closes);
@@ -702,8 +702,8 @@ public:
         item.fin        = fin;
         const auto size = item.data.size();
         // Counted once queued: a queue that cannot take the chunk (an allocation) throws with nothing taken -- the
-        // send's refusal -- and counted before, its bytes and its offset were never given back (Huly QB-1283, review
-        // 10).
+        // send's refusal -- and counted before, its bytes and its offset were never given back (Huly
+        // QB-1283).
         if (!_credit_blocked_streams.empty()) [[unlikely]] {
             if (auto parked = _credit_blocked_streams.find(stream_id); parked != _credit_blocked_streams.end()) {
                 parked->second.push_back(std::move(item)); // behind its stream's refused chunks
@@ -717,7 +717,7 @@ public:
             drain_transport();
         } catch (...) {
             // The data is taken: what its drain throws is not the send's refusal. The attempt stays due -- the next
-            // drain_packets() writes it, and a failure that persists comes back from that drain (review 10: held for
+            // drain_packets() writes it, and a failure that persists comes back from that drain (Huly QB-1283: held for
             // the next drain_packets(), it cost that drain every packet and event, and a server's loop over its
             // connections).
             _transport_pending = _started && !_closing;
@@ -746,7 +746,7 @@ public:
         const auto id = static_cast<int64_t>(stream_id);
         const auto rv = ngtcp2_conn_extend_max_stream_offset(_conn, id, bytes);
         // A stream this side opened one-way receives nothing: no credit, its own or the connection's, and no write due
-        // (review 23: ngtcp2's INVALID_ARGUMENT closed the whole connection; a stream gone, which ngtcp2 answers 0,
+        // (Huly QB-1283: ngtcp2's INVALID_ARGUMENT closed the whole connection; a stream gone, which ngtcp2 answers 0,
         // gets both).
         if (rv == NGTCP2_ERR_INVALID_ARGUMENT) [[unlikely]]
             return;
@@ -808,7 +808,7 @@ public:
         if (_closing || data.empty())
             return;
         // A DATAGRAM the configuration refuses closes the connection as a stream's queue limit does: on the wire
-        // (review 23: only an event was queued, and the peer learnt of the end by its idle timeout).
+        // (Huly QB-1283: only an event was queued, and the peer learnt of the end by its idle timeout).
         if (!_config.enable_datagrams) {
             close_on_local_failure(disconnect_reason::protocol_error, "QUIC DATAGRAM is not enabled");
             return;
@@ -833,7 +833,7 @@ public:
         const auto size = item.data.size();
         // Counted once queued, as a stream's chunk: a queue that cannot take it (an allocation) throws with nothing
         // taken -- the send's refusal --, and counted before, its bytes and its frame were never given back (Huly
-        // QB-1283, review 13, m4: found by the DATAGRAM half of the allocation sweep).
+        // QB-1283: found by the DATAGRAM half of the allocation sweep).
         _pending_datagrams.push_back(std::move(item));
         ++_next_datagram_id;
         _queued_datagram_bytes += size;
@@ -842,7 +842,7 @@ public:
             drain_transport();
         } catch (...) {
             // The DATAGRAM is taken: what its drain throws is not the send's refusal -- thrown on, the program read a
-            // DATAGRAM that went out as refused. The attempt stays due, as a stream send's (review 10).
+            // DATAGRAM that went out as refused. The attempt stays due, as a stream send's.
             _transport_pending = _started && !_closing;
             log_send_drain_failure("DATAGRAM");
         }
@@ -853,9 +853,9 @@ public:
         // What fails on the way -- an allocation building a CONNECTION_CLOSE --: every connection is closed all the
         // same, and the close queued, then the first failure goes on. Unwound from there, a server left its connections
         // after it open and its listener's close unqueued -- the facades never cleared their registry --, and a
-        // client's close was never told (Huly QB-1283, review 19, 6). Its own event is made first, before anything
-        // closes: queued after, it cannot fail (review 20, 2); one that cannot be made stops nothing -- every
-        // connection closed, its event made again once closed (review 21, F1: made first and thrown, it left every
+        // client's close was never told (Huly QB-1283). Its own event is made first, before anything
+        // closes: queued after, it cannot fail; one that cannot be made stops nothing -- every
+        // connection closed, its event made again once closed (made first and thrown, it left every
         // connection open).
         std::exception_ptr failed;
         const bool         own  = !_lost_close.pending; // the event prepared is this close's, not a kept one's
@@ -1268,7 +1268,7 @@ private:
         _started            = true;
     }
 
-    /// One start per native backend (Huly QB-1283, review 11): a second one built a new ngtcp2 connection over the
+    /// One start per native backend (Huly QB-1283): a second one built a new ngtcp2 connection over the
     /// first, which leaked, and kept its queues, its offsets and its events -- the old connection's data went out, and
     /// its events were told, on the new one. The endpoint refreshes a backend it made itself; one the caller attached
     /// is the caller's to replace. A start its own validation refused (an ALPN list, the server's TLS files) opened
@@ -1547,8 +1547,8 @@ private:
             return;
         // What throws below -- an allocation, before or between the packets -- leaves the attempt due again, as the
         // sends' catch does: consumed, a failure before the first packet left wants_write() false, and nothing but a
-        // datagram or ngtcp2's expiry -- the idle one on an idle connection -- tried again (Huly QB-1283, review 19,
-        // 2).
+        // datagram or ngtcp2's expiry -- the idle one on an idle connection -- tried again (Huly
+        // QB-1283).
         struct due_again_on_failure {
             native_backend &self;
             int             unwinding = std::uncaught_exceptions();
@@ -1587,7 +1587,7 @@ private:
             // What ngtcp2 takes in the write is its own from then on -- it keeps no copy of stream data: our chunk must
             // live until acked, kept among those in flight -- so what records it is made before the write and the
             // packet built after: built first, an allocation that failed there left the bytes ngtcp2 had taken still
-            // queued, and the next drain wrote them again -- the stream's data twice (Huly QB-1283, review 12, d6). A
+            // queued, and the next drain wrote them again -- the stream's data twice (Huly QB-1283). A
             // chunk this write may end gets its place in flight now (one larger than a packet cannot end here), a
             // DATAGRAM its ledger entry; each released when the write does not take it.
             struct in_flight_place {
@@ -1606,8 +1606,8 @@ private:
                 }
             } entry;
             if (stream_id >= 0 && vec.len <= buf.size()) {
-                // No stream's id (QUIC's are below 2^62): nothing that matches chunks in flight by stream finds it
-                // (review 13, d4).
+                // No stream's id (QUIC's are below 2^62): nothing that matches chunks in flight by
+                // stream finds it.
                 _inflight_streams.emplace_back().stream_id = std::numeric_limits<std::uint64_t>::max();
                 place.streams                              = &_inflight_streams;
             } else if (datagram) {
@@ -1639,7 +1639,7 @@ private:
                         drop_front_datagram(false);
                         continue;
                     }
-                    write_connection_close(static_cast<int>(written), "QUIC DATAGRAM packet write failed"); // fatal (review 23, m3)
+                    write_connection_close(static_cast<int>(written), "QUIC DATAGRAM packet write failed"); // fatal
                     break;
                 }
                 if (written == NGTCP2_ERR_STREAM_DATA_BLOCKED) {
@@ -1660,7 +1660,7 @@ private:
                     }
                     continue;
                 }
-                // Fatal: ngtcp2 asks for a CONNECTION_CLOSE, as for a read's (review 23, m3: only an event was queued
+                // Fatal: ngtcp2 asks for a CONNECTION_CLOSE, as for a read's (Huly QB-1283: only an event was queued
                 // -- nothing on the wire, and nothing kept when that event could not be made).
                 write_connection_close(static_cast<int>(written), "QUIC packet write failed");
                 break;
@@ -1716,12 +1716,12 @@ private:
     void
     write_connection_close(int liberr, std::string_view reason) {
         if (!_conn || _closing)
-            return; // closing already: a close whose event could not be made is kept, and told by the next drain (review 22, D1)
+            return; // closing already: a close whose event could not be made is kept, and told by the next drain
         const std::uint8_t alert = conn_get_tls_alert(_conn);
         // The close it writes (local_failure_error(), at the end of the class: the TLS stack's or qb's own failure closes
         // with CRYPTO_ERROR + its alert or INTERNAL_ERROR, RFC 9001 §4.8; a violation of the peer, an idle close: ngtcp2
         // infers it) tells its code; ngtcp2's own error is said in the phrase, never in the code (Huly QB-1284), composed
-        // without allocating -- a text built on the heap could fail before the close (review 22, R4).
+        // without allocating -- a text built on the heap could fail before the close.
         const phrase_buffer said{reason, ngtcp2_strerror(liberr)};
         close_writing(alert ? handshake_failed : transport_error, local_failure_error(liberr, alert, said.view()), said.view());
     }
@@ -1734,7 +1734,7 @@ private:
         ngtcp2_pkt_info pi{};
         const auto      written = ngtcp2_conn_write_connection_close(_conn, &ps.path, &pi, buf.data(), buf.size(), &ccerr,
                                                                      timestamp(std::chrono::steady_clock::now()));
-        _closing                = true; // ngtcp2 is closing from here, whether its packet is kept or not (Huly QB-1283, review 19, 6)
+        _closing                = true; // ngtcp2 is closing from here, whether its packet is kept or not (Huly QB-1283)
         if (written > 0) {
             packet pkt;
             fill_packet_path(pkt, ps);
@@ -1764,7 +1764,7 @@ private:
 
     /// A connection's close, queued now -- a close kept without its event first (`prepare_close_event()`). Its own
     /// failure keeps the close (`keep_lost_close()`) and goes on: thrown with nothing kept, the peer's close a read
-    /// could not tell was told by the idle expiry ~30 s later, its reason lost (Huly QB-1283, review 23, m3).
+    /// could not tell was told by the idle expiry ~30 s later, its reason lost (Huly QB-1283).
     void
     queue_close_event(disconnect_reason why, std::uint64_t code, std::string_view reason, close_code_space space = close_code_space::none) {
         _transport_pending = false;
@@ -1780,13 +1780,13 @@ private:
     /// bytes, at a UTF-8 sequence's start -- made first by the next close's event, whoever closes
     /// (`prepare_close_event()`), and due at once meanwhile (`next_timeout()`): told with its own reason, at the next
     /// pass, never as the peer's close a later read in CLOSING made of it, nor as a close the program made after it,
-    /// nor by the idle expiry (Huly QB-1283, review 22, D1; review 23, m2).
+    /// nor by the idle expiry (Huly QB-1283).
     void
     keep_lost_close(disconnect_reason why, std::uint64_t code, std::string_view reason, close_code_space space) noexcept {
         if (_close_event_queued || _lost_close.pending)
             return;
         auto length = std::min(reason.size(), _lost_close.text.size());
-        if (length < reason.size()) // cut: at a UTF-8 sequence's first byte, never inside it (review 23, d4)
+        if (length < reason.size()) // cut: at a UTF-8 sequence's first byte, never inside it
             while (length > 0 && (static_cast<unsigned char>(reason[length]) & 0xC0u) == 0x80u)
                 --length;
         _lost_close.why    = why;
@@ -1821,7 +1821,7 @@ private:
     }
 
     /// Queues the close `prepare_close_event()` made, unless one is queued already. Marked once queued: marked first, a
-    /// push that failed left the close marked and never queued -- told by no later close (Huly QB-1283, review 19, 6).
+    /// push that failed left the close marked and never queued -- told by no later close (Huly QB-1283).
     void
     queue_prepared_close(std::optional<backend_event> &&event) {
         _transport_pending = false;
@@ -1839,8 +1839,8 @@ private:
     /// its event made first, queued after the write, also when the write threw past ngtcp2's close. Queued after a
     /// write that threw at its packet, it was never queued -- `_closing` set, every later close returned there -- and
     /// the close was told only by the peer's next datagram, as a close it received, or by the idle timeout (Huly
-    /// QB-1283, review 20, 2). An event that cannot be made stops nothing: the close is written all the same and its
-    /// event made again after it (review 21, F1: made first and thrown, nothing was written, the connection left open).
+    /// QB-1283). An event that cannot be made stops nothing: the close is written all the same and its
+    /// event made again after it (made first and thrown, nothing was written, the connection left open).
     /// The first failure goes on.
     template <typename Write>
     void
@@ -1922,7 +1922,7 @@ private:
     // stream's parked list, and room in it --, then the moves, which allocate nothing: pushed one by one, a push that
     // failed left moved-from chunks in the writer's queue -- written empty, or with a length below zero --, and the
     // first push failing left an empty parked list that later sends joined, ahead of the stream's chunks still queued
-    // (Huly QB-1283, review 20, 5).
+    // (Huly QB-1283).
     QB_NOINLINE QB_COLD void
     park_credit_blocked_stream(std::uint64_t id) {
         const auto chunks = static_cast<std::size_t>(std::count_if(_pending_streams.begin(), _pending_streams.end(),
@@ -1954,7 +1954,7 @@ private:
 
     // The peer raised the stream's credit: its chunks rejoin the writer's queue, behind the others -- room for them
     // made first, then the moves, which allocate nothing: moved one by one, a push that failed left moved-from chunks
-    // in the parked list (Huly QB-1283, review 21, F6; a failure here fails ngtcp2's callback, which closes the
+    // in the parked list (Huly QB-1283; a failure here fails ngtcp2's callback, which closes the
     // connection).
     void
     unpark_credit_blocked_stream(std::uint64_t id) {

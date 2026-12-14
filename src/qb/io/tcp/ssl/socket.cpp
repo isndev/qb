@@ -534,7 +534,7 @@ constexpr int tls_session_aborted      = ECONNABORTED;
 
 // Whether OpenSSL ended the session: its error state, which SSL_state_string() names "SSLERR" (OpenSSL 4 enters it on
 // a socket error a receive or a write of application data met; OpenSSL 3 never does on one -- Huly QB-1270). Out of line:
-// failure paths alone, and kept out of handCheck(), whose connected path every read and write takes (review X-SEAMS-K, d3).
+// failure paths alone, and kept out of handCheck(), whose connected path every read and write takes.
 QB_NOINLINE QB_COLD bool
 ended_by_openssl(SSL *ssl) noexcept {
     const char *state = SSL_state_string(ssl);
@@ -827,8 +827,8 @@ socket::apply_client_verification_(const std::string &hostname) noexcept {
 
 namespace {
 // The error of the call a handshake step met and kept for a step made again (`handCheck()`: ENOBUFS, an EINTR), which
-// the io layer is told as a would-block: a blocking connect, for which no step is made again, tells this one (review
-// X-SEAMS-L, d1). Written by `handCheck()` right before it answers, read by its caller right after.
+// the io layer is told as a would-block: a blocking connect, for which no step is made again, tells this one.
+// Written by `handCheck()` right before it answers, read by its caller right after.
 thread_local int handshake_kept_error = 0;
 } // namespace
 
@@ -868,7 +868,7 @@ socket::handCheck() noexcept {
             default:
                 // A handshake that did not complete tells why, with the error of the call that failed: OpenSSL's, a
                 // socket error, the peer's end before it completed, an answer qb does not resume -- never the close's
-                // own error (`shutdown()`), never a clean end, whoever ended it (reviews X-SEAMS-J, d1, and K, m3).
+                // own error (`shutdown()`), never a clean end, whoever ended it.
                 return handshake_failed_(err);
         }
     }
@@ -883,9 +883,9 @@ socket::handCheck() noexcept {
 
 int
 socket::connect(std::vector<qb::io::endpoint> const &endpoints, std::string const &hostname) noexcept {
-    begin_connect_(); // a record speaks of the connect that carries it (review X-SEAMS-L, m2)
+    begin_connect_(); // a record speaks of the connect that carries it
     if (endpoints.empty())
-        return fail_with_(EADDRNOTAVAIL); // no address to try (review X-SEAMS-L, m1)
+        return fail_with_(EADDRNOTAVAIL); // no address to try
     const bool own_fd = !is_open();
     auto       ret    = -1;
     auto       err    = 0;
@@ -905,9 +905,9 @@ socket::connect(std::vector<qb::io::endpoint> const &endpoints, std::string cons
 
 int
 socket::connect(std::vector<qb::io::endpoint> const &endpoints, std::string const &hostname, qb::duration wtimeout) noexcept {
-    begin_connect_(); // a record speaks of the connect that carries it (review X-SEAMS-L, m2)
+    begin_connect_(); // a record speaks of the connect that carries it
     if (endpoints.empty())
-        return fail_with_(EADDRNOTAVAIL); // no address to try (review X-SEAMS-L, m1)
+        return fail_with_(EADDRNOTAVAIL); // no address to try
     const bool own_fd   = !is_open();
     auto const deadline = qb::mono_now() + wtimeout;
     auto       ret      = -1;
@@ -928,7 +928,7 @@ socket::connect(std::vector<qb::io::endpoint> const &endpoints, std::string cons
 
 int
 socket::connect_in(int af, std::string const &host, uint16_t port) noexcept {
-    begin_connect_(); // a record speaks of the connect that carries it (review X-SEAMS-L, m2)
+    begin_connect_(); // a record speaks of the connect that carries it
     try {
         return connect(tcp::resolve_endpoints(af, host, port), host);
     } catch (...) {
@@ -938,7 +938,7 @@ socket::connect_in(int af, std::string const &host, uint16_t port) noexcept {
 
 int
 socket::connect_in(int af, std::string const &host, uint16_t port, qb::duration wtimeout) noexcept {
-    begin_connect_(); // a record speaks of the connect that carries it (review X-SEAMS-L, m2)
+    begin_connect_(); // a record speaks of the connect that carries it
     try {
         return connect(tcp::resolve_endpoints(af, host, port), host, wtimeout);
     } catch (...) {
@@ -969,7 +969,7 @@ socket::finish_client_connect_(int ret, int err, const std::string &hostname) no
     if (handshake == 0 && _handshake_retry) {
         // A socket error handCheck() kept for a step made again (Huly QB-1270): a blocking connect makes none, its -1 is
         // final, and it tells the error of the call that failed -- never the would-block handCheck() answers the io
-        // layer, which says the opposite (review X-SEAMS-L, d1) --, set again over the close: a shutdown() FAILS on POSIX
+        // layer, which says the opposite --, set again over the close: a shutdown() FAILS on POSIX
         // once the peer has reset the connection (ENOTCONN), and one that succeeds clears the last error on Windows.
         const int kept = handshake_kept_error;
         disconnect();
@@ -981,7 +981,7 @@ socket::finish_client_connect_(int ret, int err, const std::string &hostname) no
 
 int
 socket::connect(endpoint const &ep, std::string const &hostname) noexcept {
-    begin_connect_(); // a record speaks of the connect that carries it (review X-SEAMS-L, m2)
+    begin_connect_(); // a record speaks of the connect that carries it
     const auto ret = tcp::socket::connect(ep);
     const int  err = qb::io::socket::get_last_errno();
     return finish_client_connect_(ret, err, hostname);
@@ -989,7 +989,7 @@ socket::connect(endpoint const &ep, std::string const &hostname) noexcept {
 
 int
 socket::connect(endpoint const &ep, std::string const &hostname, qb::duration wtimeout) noexcept {
-    begin_connect_(); // a record speaks of the connect that carries it (review X-SEAMS-L, m2)
+    begin_connect_(); // a record speaks of the connect that carries it
     const auto ret = tcp::socket::connect(ep, wtimeout);
     const int  err = qb::io::socket::get_last_errno();
     return finish_client_connect_(ret, err, hostname);
@@ -997,7 +997,7 @@ socket::connect(endpoint const &ep, std::string const &hostname, qb::duration wt
 
 int
 socket::connect(uri const &u) noexcept {
-    begin_connect_(); // a record speaks of the connect that carries it (review X-SEAMS-L, m2)
+    begin_connect_(); // a record speaks of the connect that carries it
     switch (u.af()) {
         case AF_INET:
         case AF_INET6:
@@ -1012,7 +1012,7 @@ socket::connect(uri const &u) noexcept {
 
 int
 socket::connect(uri const &u, qb::duration wtimeout) noexcept {
-    begin_connect_(); // a record speaks of the connect that carries it (review X-SEAMS-L, m2)
+    begin_connect_(); // a record speaks of the connect that carries it
     switch (u.af()) {
         case AF_INET:
         case AF_INET6:
@@ -1044,11 +1044,11 @@ socket::connect_un(std::filesystem::path const &path) noexcept {
 // one in progress, or connected, gets the client TLS state here and is the caller's to complete.
 int
 socket::n_connect_in(int af, std::string const &host, uint16_t port) noexcept {
-    begin_connect_(); // a record speaks of the connect that carries it (review X-SEAMS-L, m2)
+    begin_connect_(); // a record speaks of the connect that carries it
     try {
         const bool own_fd    = !is_open();
         auto const endpoints = tcp::resolve_endpoints(af, host, port);
-        auto       ret       = endpoints.empty() ? fail_with_(EADDRNOTAVAIL) : -1; // no address to try (review X-SEAMS-L, m1)
+        auto       ret       = endpoints.empty() ? fail_with_(EADDRNOTAVAIL) : -1; // no address to try
         for (std::size_t i = 0; i < endpoints.size(); ++i) {
             if (i > 0) {
                 if (!own_fd)
@@ -1099,7 +1099,7 @@ socket::init_client(std::string const &hostname) noexcept {
 
 int
 socket::n_connect(endpoint const &ep, std::string const &hostname) noexcept {
-    begin_connect_(); // a record speaks of the connect that carries it (review X-SEAMS-L, m2)
+    begin_connect_(); // a record speaks of the connect that carries it
     const auto ret = tcp::socket::n_connect(ep);
     // Read the connect's errno BEFORE minting the SSL state, and hand it back AFTER. On Windows the
     // thread's last-error (WSAGetLastError) is the same slot every successful Win32 call may clear,
@@ -1154,7 +1154,7 @@ socket::handshake_complete() const noexcept {
 
 int
 socket::n_connect(uri const &u) noexcept {
-    begin_connect_(); // a record speaks of the connect that carries it (review X-SEAMS-L, m2)
+    begin_connect_(); // a record speaks of the connect that carries it
     switch (u.af()) {
         case AF_INET:
         case AF_INET6:
@@ -1291,7 +1291,7 @@ socket::read(void *data, std::size_t size) noexcept {
             // tcp::socket::read() reports an EOF: once the peer's close_notify is read OpenSSL answers every read
             // at once, with no system call, and a would-block an earlier call left would read as "nothing yet" to
             // the io layer, for ever on a descriptor that stays readable (Huly QB-1270).
-            // A clean end reads no slot: no call of this read failed, whatever an earlier one left (review X-SEAMS-L, Q1).
+            // A clean end reads no slot: no call of this read failed, whatever an earlier one left.
             qb::io::socket::set_last_errno(0);
             return -1;
         }
@@ -1328,8 +1328,8 @@ socket::read(void *data, std::size_t size) noexcept {
                 break;
             case SSL_ERROR_SSL:
                 // A TLS error of this read -- a bad record, a decode error, the stream cut without the peer's
-                // close_notify (OpenSSL's "unexpected eof while reading") -- is told as one, never a clean end (review
-                // X-SEAMS-J): OpenSSL queued it, its queue emptied before the read.
+                // close_notify (OpenSSL's "unexpected eof while reading") -- is told as one, never a clean end:
+                // OpenSSL queued it, its queue emptied before the read.
                 if (ERR_peek_error() != 0) [[unlikely]] {
                     record_failure_(err);
                     qb::io::socket::set_last_errno(qb::io::ssl::failure_marker);
@@ -1344,7 +1344,7 @@ socket::read(void *data, std::size_t size) noexcept {
                 return -1;
             default:
                 // An answer this read does not handle -- a call OpenSSL suspended for a callback qb never resumes -- is
-                // told as one, never with whatever the thread's error held (the pilot's addendum to review X-SEAMS-K).
+                // told as one, never with whatever the thread's error held.
                 record_failure_(err);
                 qb::io::socket::set_last_errno(qb::io::ssl::failure_marker);
                 return -1;
@@ -1374,7 +1374,7 @@ socket::write(const void *data, std::size_t size) noexcept {
         ERR_clear_error(); // empty the thread error queue so SSL_get_error is reliable (see handCheck)
         qb::io::socket::set_last_errno(0);
         ret = SSL_write(ssl_handle(), data, static_cast<int>(size));
-        // The system error cleared before it: what is read after the write is its own, or none (review X-SEAMS-I, m1).
+        // The system error cleared before it: what is read after the write is its own, or none.
         // Consult SSL_get_error for ret <= 0, not just ret < 0. The io layer writes only when size > 0 --
         // stream::write() returns before handing it an empty buffer (Huly QB-1176) -- where SSL_write() returns 0 to
         // signal a failed write (connection closed / SSL_ERROR_ZERO_RETURN / SSL_ERROR_SYSCALL). The previous
@@ -1406,7 +1406,7 @@ socket::write(const void *data, std::size_t size) noexcept {
                 case SSL_ERROR_ZERO_RETURN: // a socket write refused after the peer's close_notify, on OpenSSL 3.0 (below)
                 case SSL_ERROR_SSL:
                     // A TLS error of the write's own -- OpenSSL queued it, this side's close_notify not sent -- is told
-                    // as one (review X-SEAMS-J). A refusal after this side's end stays a write after a shutdown, below.
+                    // as one. A refusal after this side's end stays a write after a shutdown, below.
                     if (err == SSL_ERROR_SSL && !(SSL_get_shutdown(ssl_handle()) & SSL_SENT_SHUTDOWN) && ERR_peek_error() != 0) [[unlikely]] {
                         record_failure_(err);
                         qb::io::socket::set_last_errno(qb::io::ssl::failure_marker);
@@ -1428,7 +1428,7 @@ socket::write(const void *data, std::size_t size) noexcept {
                     return -1;
                 default:
                     // An answer this write does not handle -- a call OpenSSL suspended for a callback qb never resumes:
-                    // told as one, never the error cleared before it, a clean end (the pilot's addendum to review K).
+                    // told as one, never the error cleared before it, a clean end.
                     record_failure_(err);
                     qb::io::socket::set_last_errno(qb::io::ssl::failure_marker);
                     return -1;
@@ -1770,24 +1770,24 @@ socket::insecure() noexcept {
     return *this;
 }
 
-// What ended the stream, when TLS did (review X-SEAMS-J; Boost.Asio's mapping). For `SSL_ERROR_SSL` and
+// What ended the stream, when TLS did (Boost.Asio's mapping). For `SSL_ERROR_SSL` and
 // `SSL_ERROR_SYSCALL`: the error the SSL library raised for the call, else its first -- the queue is emptied before
 // each call (Huly QB-1284) --, a truncation for its "unexpected eof while reading" (OpenSSL 3 reports a stream cut
 // without the peer's close_notify so, unless an application set SSL_OP_IGNORE_UNEXPECTED_EOF, which makes it the clean
 // end it asked for), or, nothing queued, a system error OpenSSL saw with none set. For the peer's proper end inside the
-// handshake (`SSL_ERROR_ZERO_RETURN`), `handshake_not_completed`; for any other answer, `unexpected_result` (review
-// X-SEAMS-K). Three integers, no string: the message is built when asked (`tls_failure_message()`). Its caller leaves
+// handshake (`SSL_ERROR_ZERO_RETURN`), `handshake_not_completed`; for any other answer, `unexpected_result`.
+// Three integers, no string: the message is built when asked (`tls_failure_message()`). Its caller leaves
 // the thread's error at the marker once nothing else can change it.
 QB_NOINLINE QB_COLD void
 socket::record_failure_(int const answer) noexcept {
     if (_failure_kind != failure_none)
-        return; // the first is the cause: OpenSSL 3 answers a call made again SSL_ERROR_SYSCALL, nothing queued (review L, d5)
+        return; // the first is the cause: OpenSSL 3 answers a call made again SSL_ERROR_SYSCALL, nothing queued
     _failure_kind   = failure_stream;
     _failure_detail = 0;
     if (answer == SSL_ERROR_ZERO_RETURN) {
         // Which proper end: the peer's close_notify, or -- the application having set SSL_OP_IGNORE_UNEXPECTED_EOF -- its
         // end of stream, which OpenSSL answers the same; the socket BIO says whether it met the end of its stream
-        // (BIO_eof()), 0 as surely as 1 (review X-SEAMS-L, d6). A read BIO that is not a socket's says neither surely.
+        // (BIO_eof()), 0 as surely as 1. A read BIO that is not a socket's says neither surely.
         _failure_value = static_cast<int>(qb::io::ssl::error::handshake_not_completed);
         if (BIO *const rbio = _ssl_handle ? SSL_get_rbio(_ssl_handle.get()) : nullptr;
             rbio && (SSL_get_options(_ssl_handle.get()) & SSL_OP_IGNORE_UNEXPECTED_EOF) != 0)
@@ -1818,7 +1818,7 @@ socket::record_failure_(int const answer) noexcept {
     }
 }
 
-// A handshake that did not complete (review X-SEAMS-K, m3): the error of the call that failed is read BEFORE the close
+// A handshake that did not complete: the error of the call that failed is read BEFORE the close
 // and set again AFTER it -- `disconnect()` is a `shutdown()`, which fails with ENOTCONN on macOS after the peer's FIN or
 // its reset, and the object kept that as the read's own. A socket error keeps its own: a reset is ECONNRESET, on both
 // sides. One OpenSSL kept no session for -- the retry the arm above makes was not made -- is the session aborted, as in
@@ -1893,7 +1893,7 @@ ssl_error_name(int answer) noexcept {
 } // namespace
 
 // Built when asked, from the record alone: OpenSSL's static reason for a code, the verification's own, qb's words for
-// its own values. An allocation that fails gives the empty message: the end is told all the same (review X-SEAMS-K, d7).
+// its own values. An allocation that fails gives the empty message: the end is told all the same.
 std::string
 socket::tls_failure_message() const noexcept try {
     switch (_failure_kind) {
@@ -1924,7 +1924,7 @@ socket::tls_failure_message() const noexcept try {
                            : _failure_detail == 1 ? "handshake not completed: the peer's end of stream (SSL_OP_IGNORE_UNEXPECTED_EOF)"
                                                   : "handshake not completed: the peer's close_notify or its end of stream "
                                                     "(SSL_OP_IGNORE_UNEXPECTED_EOF)";
-                case qb::io::ssl::error::setup_failed: // built when asked: no string enters the record (review X-SEAMS-L, m1)
+                case qb::io::ssl::error::setup_failed: // built when asked: no string enters the record
                     if (_failure_detail == setup_session_refused)
                         return "the TLS setup was refused before any handshake: OpenSSL refused the session object";
                     if (_failure_detail == setup_setting_refused)
@@ -1955,7 +1955,7 @@ socket::socket(socket &&rhs)
 
 // Where a connect begins -- every connect entry above, and the async connector's run() for a STARTTLS connect, which
 // reaches this socket only at its upgrade: the record of an earlier connection, kept after its end, is cleared, so that
-// a failure told with the connect's socket is that connect's own (review X-SEAMS-L, m2).
+// a failure told with the connect's socket is that connect's own.
 void
 socket::begin_connect_() noexcept {
     _failure_kind   = failure_none;
@@ -1965,7 +1965,7 @@ socket::begin_connect_() noexcept {
 
 int
 socket::setup_refused_(setup_refusal const how) noexcept {
-    if (_failure_kind == failure_none) { // the first failure is the cause (review X-SEAMS-L, d5)
+    if (_failure_kind == failure_none) { // the first failure is the cause
         // A refused session object or setting: OpenSSL's reason when it queued one -- the entry a handshake's record
         // names, kept in "qb.ssl" whatever its library --, the queue left as the refusing call left it.
         const unsigned long raised = how == setup_context_not_ok ? 0 : ssl_library_reason();
