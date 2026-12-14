@@ -21,7 +21,7 @@
  * point. The death test then holds the child's exit code (the judge's verdict) and the scheduler's report line (the
  * order it names). A judge is never the destructor of a static: one that does not return is MSVC's C4722.
  *
- * What the base read (qb 9053b0c7, before the change) is said case by case: there the scheduler abandoned in every
+ * What the base read (qb before this change) is said case by case: there the scheduler abandoned in every
  * order, counted the SUSPENDED set rather than what it owned, and destroyed its queued frames after the loop.
  *
  * Copyright (c) 2011-2026 qb - isndev (cpp.actor). All rights reserved.
@@ -430,7 +430,7 @@ a_static_scheduler_holds_a_frame_whose_watcher_fired() {
 }
 #endif
 
-// ---- Change 2: on another thread -----------------------------------------------------------------------------------
+// ---- On another thread ---------------------------------------------------------------------------------------------
 
 void
 judge_foreign_thread() {
@@ -508,7 +508,7 @@ exit_from_a_nested_coroutine(bool const exit_in_child) {
     setup_failed("no coroutine exited");
 }
 
-// ---- Change 4: the cleanups of tasks with static storage after an exit from a coroutine body -----------------------
+// ---- The cleanups of tasks with static storage after an exit from a coroutine body ---------------------------------
 
 int g_task_locals   = 0; ///< locals of the two roots driven by hand
 int g_helper_locals = 0; ///< locals of the operations their combinators run (tasks the combinators own)
@@ -597,7 +597,7 @@ exit_with_static_tasks_parked_on_helpers() {
     setup_failed("no coroutine exited");
 }
 
-// ---- Change 1: destructors that keep spawning ----------------------------------------------------------------------
+// ---- Destructors that keep spawning --------------------------------------------------------------------------------
 
 CoroutineScheduler *g_dying   = nullptr;
 int                 g_respawn = 0;
@@ -875,7 +875,7 @@ TEST(SchedulerTeardownOrdersDeathTest, AFrameWhoseWatcherFiredIsNotDestroyedAfte
 #endif
 
 /**
- * @test Change 2. A scheduler with static storage built on a worker thread -- alive, with its loop -- is destroyed
+ * @test A scheduler with static storage built on a worker thread -- alive, with its loop -- is destroyed
  *       by `exit()` on the main thread: it destroys nothing (its coroutine waits on the worker's loop) and the line
  *       says ON ANOTHER THREAD. Base: abandoned too (tally +1, nothing destroyed), but the line named no order.
  */
@@ -899,7 +899,7 @@ TEST(SchedulerTeardownOrdersDeathTest, ExitFromACoroutineBodyDestroysNothing) {
 }
 
 /**
- * @test Change 7a. The drain resumes the LEAF a waker queued, never its root: `exit(0)` from a child awaited by a
+ * @test The drain resumes the LEAF a waker queued, never its root: `exit(0)` from a child awaited by a
  *       spawned root destroys nothing (three roots abandoned: the parent, the sleeping bystander, the finished
  *       sender). Base: heap-use-after-free in `~channel` (g++ and clang); in a g++ Release build three locals
  *       destroyed after the exit.
@@ -910,7 +910,7 @@ TEST(SchedulerTeardownOrdersDeathTest, ExitFromANestedCoroutineDestroysNothing) 
 }
 
 /**
- * @test Change 7a. `exit(0)` from the parent its child's end resumed: the handle the drain resumed is a finished
+ * @test `exit(0)` from the parent its child's end resumed: the handle the drain resumed is a finished
  *       frame by then, so excluding "the resumed frame" could not work; nothing is destroyed. Base:
  *       heap-use-after-free (in `coroutine_handle::done()` with g++, in `~task` with clang), SIGSEGV in a g++ Release
  *       build.
@@ -921,7 +921,7 @@ TEST(SchedulerTeardownOrdersDeathTest, ExitFromAParentResumedByItsChildDestroysN
 }
 
 /**
- * @test Change 4. After `exit(0)` from a coroutine body, two tasks with static storage parked on `when_any` and on
+ * @test After `exit(0)` from a coroutine body, two tasks with static storage parked on `when_any` and on
  *       `coro_with_timeout` are destroyed by their tasks, after the loop: the four coroutines the thread's scheduler
  *       owned (two branches, a runner, the one that exited) are abandoned and counted, the tasks' cleanups of them
  *       are dropped, and the child reaches its judge. Base: heap-use-after-free in `ev_timer_stop` (g++ and clang);
@@ -933,7 +933,7 @@ TEST(SchedulerTeardownOrdersDeathTest, ExitDropsTheCleanupsOfStaticTasksParkedOn
 }
 
 /**
- * @test Change 1. A coroutine local whose destructor spawns on the dying scheduler and pumps it at every pass: the
+ * @test A coroutine local whose destructor spawns on the dying scheduler and pumps it at every pass: the
  *       teardown is bounded -- the destructor returns after sixteen passes, the one coroutine left is abandoned and
  *       counted, and the line says its destructors kept spawning. An unbounded repeat stops at the run-away guard
  *       (exit 9). Base: the destructor destroyed no parked frame (no generation), counted the one it held as

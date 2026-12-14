@@ -681,7 +681,7 @@ TEST(QuicAdapterEndpoint, StreamStartedEventsExposeDirectionAndOriginForClientRo
 /**
  * @test A connector with no stream session dispatches stream_data / ack / datagram with payloads
  * @brief stream_data appends the exact bytes, stream_data_acked records the acked byte count into the
- *        dedicated `last_acked_bytes` field, and datagram appends its payload — proving the §7.4 split
+ *        dedicated `last_acked_bytes` field, and datagram appends its payload — proving the sinks are split
  *        (an ack writes last_acked_bytes, NOT the close-error sink).
  */
 TEST(QuicAdapterEndpoint, ConnectorWithoutStreamSessionDispatchesAllEventKinds) {
@@ -711,7 +711,7 @@ TEST(QuicAdapterEndpoint, ConnectorWithoutStreamSessionDispatchesAllEventKinds) 
     EXPECT_EQ(client.received, "ping");
     EXPECT_EQ(client.stream_acked, 1);
     EXPECT_EQ(client.last_acked_bytes, 123u);
-    EXPECT_EQ(client.last_close_error_code, 0u) << "an ack must NOT write the close-error sink (§7.4 split)";
+    EXPECT_EQ(client.last_close_error_code, 0u) << "an ack must NOT write the close-error sink";
     EXPECT_EQ(client.datagrams, 1);
     EXPECT_EQ(client.datagram_received, "dg");
 }
@@ -2907,7 +2907,7 @@ TEST(QuicAdapterServer, AFlushWhoseSendDeliversItsStreamsCloseKeepsTheSessionAli
 
 /**
  * @test A finish whose send delivers the close of the session's own stream sends no FIN and keeps the session alive
- * @brief The finish's form: the hand-over's send delivered the stream's close and the registry forgot the
+ * @brief The same in the finish's form: the hand-over's send delivered the stream's close and the registry forgot the
  *        session; the finish then sent a FIN on a stream that had closed, said it finished it, and its keep-alive was
  *        the session's last owner.
  */
@@ -2982,7 +2982,7 @@ TEST(QuicAdapterServer, AStreamThatClosesUnderASessionStillGoingOnGivesBackWhatI
 
 /**
  * @test A stream that closes in the middle of its session's read is given back whole, once
- * @brief The read's form: a facade of one's own feeds outside a drain, and a frame's handler sends -- the
+ * @brief The same in the read's form: a facade of one's own feeds outside a drain, and a frame's handler sends -- the
  *        send delivers the stream's close, which forgets the session in the middle of its read. Given back at the
  *        close, its input would be counted twice (the frames the read goes on to consume are credited by the read);
  *        left to the read, which credited only what it consumed, the rest was lost. The read gives back the whole of
@@ -3044,7 +3044,7 @@ TEST(QuicAdapterServer, ASessionHeldPastItsStreamsCloseLeavesNoMarkWhenItEnds) {
 
 /**
  * @test A session its protocol ended whose stream closes under its delivering send gets no FIN, and the finish says so
- * @brief Huly QB-1283: the close its own send delivers was handled for a session going on only. A session its
+ * @brief Huly QB-1283: the close a session's own send delivers was handled for one going on only. A session its
  *        protocol ended delivers what it published, and the stream's close that send's drain delivered forgot it; the
  *        hand-over then sent a FIN on that closed stream, and the finish said it had sent one.
  */
@@ -3164,7 +3164,7 @@ TEST(QuicAdapterServer, ASessionAHandlerUnderItsHandOverUnregistersGoesOn) {
 
 /**
  * @test One FIN per stream: a finish under the finish's own FIN send, and a second finish, send none
- * @brief Huly QB-1283: one FIN per stream held for a finish of itself from on(event::eos) only. The FIN was
+ * @brief Huly QB-1283: one FIN per stream once held for a finish of itself from on(event::eos) only. The FIN was
  *        counted after its send: a handler under that send that finished the same session sent a second FIN; and two
  *        finishes in a row each sent one, each saying so. The FIN is counted before it is sent, on the session, and
  *        nothing it publishes after leaves.
@@ -5678,7 +5678,7 @@ TEST(QuicAdapterEndpoint, ATransportTheFlushFailedArmsNoTimerAndIsClosedOnce) {
 
 /**
  * @test A failed transport's close is told once, whatever closes the endpoint or drains after it
- * @brief Huly QB-1283: the timer of a failed transport was kept unarmed, and every other packet
+ * @brief Huly QB-1283: the fix of the case before kept the timer of a failed transport unarmed, but every other packet
  *        drain still wrote on its closed socket. A close() after the failure -- the program's, or one from the close's
  *        own handler, as qbm-http's HTTP/3 client makes -- closed the backend, whose CONNECTION_CLOSE the flush wrote
  *        on the closed socket: the transport failed again and its close was told again, then the backend's own close
@@ -6529,7 +6529,7 @@ TEST(QuicAdapterServer, ARefusedSendWhoseResetAndCreditBothFailSaysBoth) {
 }
 
 // =============================================================================
-// QB-1283: A CONNECTION A HANDLER OPENS OR ENDS UNDER A DISPATCH, A LISTENER'S CLOSE, WHAT A READ CONSUMED
+// QB-1283: A CONNECTION A HANDLER OPENS OR ENDS UNDER A DISPATCH, A LISTENER'S CLOSE, WHAT A READ CONSUMED, SETTLED()
 // =============================================================================
 
 namespace quic_adapter_test {
@@ -6959,7 +6959,7 @@ TEST(QuicAdapterConnector, DataWhoseSessionsHandlerEndedTheTransportIsNotToldToT
 }
 
 // =============================================================================
-// QB-1283: WHAT A TRANSPORT ENDED OR A BACKEND REPLACED UNDER A HANDLER LEAVES TOLD, CLEARED OR SENT
+// QB-1283: WHAT AN ENDED TRANSPORT OR A REPLACED BACKEND LEAVES TOLD, CLEARED OR SENT, A START AFTER A CLOSE
 // =============================================================================
 
 namespace quic_adapter_test {
@@ -7389,7 +7389,7 @@ queue_connected(FakeQuicBackend &backend, std::uint64_t connection_id) {
  *        listen() from the same handler came before them. A backend replaced took them with it (no close told, and what
  *        was built on those connections stayed); one started again told them after the listen(), as the new listener's
  *        -- its own close among them, which closed it, and the next connection dropped. Told inside the listen()
- *        instead (as first tried), they ran under the dispatch of one of those connections -- the drain's rule
+ *        instead (as a first fix did), they ran under the dispatch of one of those connections -- the drain's rule
  *        broken. Each connection told connected is told closed after the handler, with the text its backend gave,
  *        before anything of the new generation; the listener's own close is superseded by the start, and a connection
  *        never told connected has none told.
@@ -7518,7 +7518,7 @@ TEST(QuicAdapterServer, AServerWhoseBackendReportedNoCloseOfAConnectionIsToldOne
  * @brief Huly QB-1283: its close() under a dispatch left the connection's close to the drain, and the
  *        connect() from the same handler came before it. A backend started again told it after the connect(), as the
  *        new connection's -- which closed it -- and the new connection's events were dropped; told inside the connect()
- *        (as first tried), qbm-http's HTTP/3 client read its own connection's close as its redial's failure.
+ *        (as a first fix did), qbm-http's HTTP/3 client read its own connection's close as its redial's failure.
  *        The start supersedes the endpoint's own close, drops what else was held of the old connection, and clears the
  *        sessions it left.
  */
@@ -9011,7 +9011,7 @@ TEST(QuicAdapterConnector, ACloseToldUnderCloseIsNotToldAgainByTheCreditDrainTha
  * @test A close the backend reported is told once, whatever its leftovers meet later
  * @brief Huly QB-1283: after a client's close the backend reported, the writable event the failure guard
  *        asked for flushed what the backend still held: a datagram the system refused failed the transport and told the
- *        close a second time (the same with what an EAGAIN or the write budget left).
+ *        close a second time (the same, pre-existing, with what an EAGAIN or the write budget left).
  */
 TEST(QuicAdapterConnector, ACloseTheBackendReportedIsToldOnceWhateverItsLeftoversMeetLater) {
     quic_adapter_test::reset_quic_witnesses();

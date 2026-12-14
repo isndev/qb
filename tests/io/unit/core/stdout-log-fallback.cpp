@@ -152,7 +152,7 @@ TEST(StdoutLogFallback, AFieldThatFailsItsStreamEndsItsLineWhereItWasCut) {
 /**
  * @test A line writer cut short writes what it holds, and marks the cut -- cout and cerr
  * @brief A named writer collects complete lines, and a
- *        throw after them left its scope -- all were dropped; each is written, and its unended tail ended with
+ *        throw after them left its scope -- all were once dropped; each is now written, and its unended tail ended with
  *        ` [cut]`, a cut after a complete line marked `[cut]` on a line of its own. A writer built in a destructor an
  *        unwinding runs writes its line as it is, the exception in flight already when it was built -- and one a second
  *        throw cuts there is marked. `cerr` the same, a failed stream included: both writers share one rule.
