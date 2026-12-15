@@ -638,7 +638,7 @@ public:
      * @note A parked wait holds a watchdog `ev_timer` on its thread's loop, as `sleep()` does, and is
      *       registered with the thread's scheduler while it is armed: the listener's teardown destroys
      *       it with the frames it owns when a spawned coroutine waits, else it is the task's (QB-1220);
-     *       a frame kept beyond that listener must not be destroyed after it -- `timer_awaiter`'s contract.
+     *       a frame kept beyond that listener may be destroyed after it: its loop detached the watchdog (QB-1246).
      */
     task<std::optional<T>>
     recv_for(qb::duration timeout) {
