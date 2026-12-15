@@ -525,6 +525,10 @@ def self_test(script=__file__):
     nested = (three + "[ RUN      ] Planted.Parent\n" + child + "[       OK ] Planted.Parent (1 ms)\n"
               + "".join(f"[ RUN      ] Planted.{c}\n[       OK ] Planted.{c} (0 ms)\n" for c in "BC")
               + "[==========] 3 tests from 1 test suite ran. (2 ms total)\n[  PASSED  ] 3 tests.\n")
+    twin = ("[==========] Running 3 tests from 2 test suites.\n"
+            + "".join(f"[ RUN      ] {c}\n[       OK ] {c} (0 ms)\n" for c in ("Child.A", "Child.B", "Other.C"))
+            + "[==========] 3 tests from 2 test suites ran. (0 ms total)\n[  PASSED  ] 3 tests.\n")
+    nested_twin = nested.replace(child, twin)
     cut = "\n[This part of the test output was removed since it exceeds the threshold of {} bytes.]\n"
     cut_old = "\nThe rest of the test output was removed since it exceeds the threshold of {} bytes.\n"
     colour = "".join(f"[NON-XML-CHAR-0x1B][0;32m{line[:13]}[NON-XML-CHAR-0x1B][m{line[13:]}\n"
@@ -798,6 +802,8 @@ def self_test(script=__file__):
                "[       OK ] Planted.Ran (0 ms)\n[==========] 1 test from 1 test suite ran. (0 ms total)\n"
                "[  PASSED  ] 1 test.\n"), [], "row", 0, [], []),
         ("a whole output holding a nested run", gtest(nested), [], "row", 0, [], []),
+        ("a whole output holding a nested run of the same test count, other suites", gtest(nested_twin), [], "row", 0,
+         [], []),
         ("an entry of no GoogleTest", gtest("-- a contract: ok\n"), [], "row", 0, [], []),
         ("an entry ctest skipped and its case's skip, listed",
          gtest(all_skipped, "planted-no-case-ran", "notrun", "SKIP_RETURN_CODE=75"),
