@@ -162,10 +162,10 @@ a macro pastes has none of its own, two bodies one macro writes share one). A lo
 lambda, a generic one's included -- (`not-laid-out.txt` lists, with its reason, the one no record can be made from;
 an entry excuses the body it was written for, held by the digest of that body's lines: edited or replaced, the entry
 fails). Every class template and alias template with a default template argument is listed in `default-arguments.txt`
-with its use, the template with every default left out: the run writes each use and fails where what it names -- the
-specialization, every argument as the compiler resolved it, by its mangled name -- differs (a line may end with
-facts of the floors key, `ssl=ON`, and is judged where they hold); a variable template's default is refused, a
-function template's is not held. The census is total over the release
+with its use, the template with every default left out: the run writes each use, lays it out where it names a class
+(its record compared), and fails where what it names -- the specialization, by its mangled name -- differs (a line
+may end with facts of the floors key, `ssl=ON`, and is judged where they hold); a variable template's default is
+refused, a function template's is not held. The census is total over the release
 mode's dump, every line of which it holds to the dump's grammar (a type printed on several lines is joined to its
 node): every record definition of qb's headers is a body judged, a body that holds no storage, a record made from a
 body, a closure's class or a record placed by the name clang gives its layout, or the entry fails, saying what it

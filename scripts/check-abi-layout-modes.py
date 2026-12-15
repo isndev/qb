@@ -176,9 +176,11 @@ line a template, `<header> <qualified name> <use> [<fact> ...]`: the header of i
 declaration), the template's qualified name, and the USE -- the template named with the arguments that have no
 default, every default left out, written without a blank (`qb::ring_buffer<int,4>`, `qb::io::async::task<>`). No line
 says its kind: the node tells a class template from an alias template, as C++ declares no two of one qualified name.
-The run writes each use into the unit after the instantiation header, on the list's line -- `using u<line> = <use>;`
-and the explicit instantiation of an empty function template of its own whose argument is the use
-(`template void qb_abi_layout_use_u<line><u<line>>();`) -- and an error the use causes names the list's line, the
+The run writes each use into the unit after the instantiation header, on the list's line -- `using u<line> = <use>;`,
+the explicit instantiation of an empty function template of its own whose argument is the use
+(`template void qb_abi_layout_use_u<line><u<line>>();`), and the use's size where it names a class (a constant of
+`sizeof`, which completes the class; a class the unit cannot complete fails the line by a `static_assert` that says to
+list a use a consumer can hold by value) -- and an error the use causes names the list's line, the
 error's own or the note's that requires it where the error is at the template's line (a default that does not compile
 for the use's argument). Each mode's AST dump says what the use writes: the template it names must be the line's, and
 the arguments it writes as many as the template's parameters without a default -- both counted on the compiler's
@@ -187,13 +189,21 @@ and index), is refused: how many arguments leave every default out cannot be tol
 COMPILER'S NAME of it: the second compile dumps the uses' function templates alone as JSON, and the mangled name of
 each instantiation (its `mangledName` field) is the specialization the use names, every argument resolved to any
 depth -- a template-id, a template template argument, a value, a character, an alias seen through --, compared whole,
-mode against mode (the name a record is printed by leaves out an argument equal to its default: never that). A
-specialization of any namespace is compared so, the alias templates of qb's tree that name `ska`'s maps and sets as
-any; a CLASS template of a namespace the filtered dumps do not hold is refused, what its use writes not read in the
-filtered modes. A default that holds a closure has one name whatever the closure does: refused, by its line, saying
-to write it as a named type or a value (qb's tree holds none). The run says how many uses it compared and how many
-named another specialization in some mode, by the list's line with both, demangled where llvm-cxxfilt or c++filt is
-found -- after it compared them. A line may end with facts of the floors key, each as the key
+mode against mode (the name a record is printed by leaves out an argument equal to its default: never that). The
+two compares hold two things. The NAME holds which specialization a consumer gets with every default left out: a
+default that chooses another one in some mode is named, by the list's line with both. The LAYOUT holds what that one
+specialization is: a use that names a class is laid out in every mode, its record compared like any -- a default
+whose name is one in every mode while what it holds follows it (an alias template given as a template template
+argument, a reference or a pointer to a constant, a policy's member, a named function object) is named by the record
+it lays out. Neither holds a use with no record -- one that names no class (a function type, a pointer) has its name
+alone compared -- nor a default whose name and layout are one while its BEHAVIOUR follows the mode: that is outside a
+layout oracle. A specialization of any namespace is compared so, the alias templates of qb's tree that name `ska`'s
+maps and sets as any; a CLASS template of a namespace the filtered dumps do not hold is refused, what its use writes
+not read in the filtered modes. A default that holds a closure has one name whatever the closure does: refused, by its
+line, saying to write it as a named type or a value, whose layout the record then holds (qb's tree holds none). The
+run says how many uses it wrote, how many it laid out in every mode, how many it compared by their names and how many
+named another specialization in some mode, demangled where llvm-cxxfilt or c++filt is found -- after it compared
+them. A line may end with facts of the floors key, each as the key
 spells it (`ssl=ON`; several: all must hold; no negation, no alternative -- a token that is no fact, a fact twice and
 two facts of one field are refused): where they hold, the line is judged as any line; where they do not, it is not
 judged (its use not written), the run saying how many lines and the facts that kept them out, and the template must
@@ -398,7 +408,8 @@ WHAT IT DOES NOT SEE
     lays out -- the census asks for a record of each body, not of each argument. A class or an alias template's
     default is held by `--default-arguments`, a variable template's refused, above; a FUNCTION template's is not held
     (it selects a function, whose name carries its arguments); a default that holds a closure is refused, its name one
-    whatever the closure does;
+    whatever the closure does; a listed use that names no class has its name alone compared; and a default whose name
+    and layout are one while its behaviour follows the mode is no layout's;
   * a probe through a spelling that names one entity in the probe and another in the record (rule 3) when both
     are enumerations of one printed name -- a namesake enumeration of the global namespace and the local class's:
     the probe holds, of the other one; a typedef a FUNCTION declares of a builtin's name (`nullptr_t`,
@@ -1635,6 +1646,7 @@ AST_DEFAULTED = {"ClassTemplateDecl": "defaulted", "TypeAliasTemplateDecl": "def
 USES_NAMESPACE = "abi_layout_default_uses"
 USES_HEADER = "abi-layout-default-uses.h"
 USES_FUNCTION = "qb_abi_layout_use_"
+USES_LAID = "_laid"  # the suffix of a use's second function: instantiated where the use is laid out
 AST_ADDRESS_RE = re.compile(r"0x[0-9a-fA-F]+")
 AST_METHODS = frozenset(("CXXMethodDecl", "CXXDestructorDecl", "CXXConversionDecl"))
 AST_BASES = frozenset(("public", "protected", "private", "virtual"))
@@ -2876,12 +2888,27 @@ def defaults_unjudged(listed: dict[tuple[str, str], tuple[int, str, tuple[str, .
             for n, _, facts in sorted(listed.values()) if not set(facts) <= holds]
 
 
-def use_line(scope: str, n: str, use: str) -> str:
-    """One use as the census writes it, on one line: what it writes (`using <n> = <use>;`, read in the AST dump) and the
+# What a use that names a class this unit cannot complete is refused with (the compiler says it, on the list's line)
+USES_INCOMPLETE = ("the use names a class this unit cannot complete, so its layout cannot be compared: list a use a "
+                   "consumer can hold by value")
+
+
+def use_line(scope: str, n: str, use: str, laid: bool = True) -> str:
+    """One use as the census writes it, on one line: what it writes (`using <n> = <use>;`, read in the AST dump); the
     explicit instantiation of an empty function template of its own whose argument is the use -- the compiler's
-    mangled name of that instantiation names the specialization the use names, every argument resolved."""
-    return "namespace %s { using %s = %s; template <class> void %s%s() {} template void %s%s<%s>(); }" % (
-        scope, n, use, USES_FUNCTION, n, USES_FUNCTION, n, n)
+    mangled name of that instantiation names the specialization the use names, every argument resolved --; and,
+    `laid`, the use's size where it names a class: a variable template whose partial specialization matches a
+    complete class or union only takes `sizeof` of it through a second function of its own (`..._laid`, its
+    instantiation in the same JSON dump says the use was laid out), so the record a consumer gets is laid out in every
+    mode and compared like any. A class it cannot complete fails the line by its own `static_assert`; a use that
+    names no class (a function type, a pointer) is named only. The canary's uses are declared only: never laid."""
+    size, fn = "qb_abi_layout_size_" + n, USES_FUNCTION + n + USES_LAID
+    return "namespace %s { using %s = %s; template <class> void %s%s() {} template void %s%s<%s>();%s }" % (
+        scope, n, use, USES_FUNCTION, n, USES_FUNCTION, n, n,
+        (" template <class T> constexpr bool %s() { return sizeof(T) != 0; } template <class T, class V> "
+         "constexpr bool %s = !__is_class(T) && !__is_union(T); template <class T> constexpr bool %s<T, "
+         "decltype(void(sizeof(T)), void(static_cast<int T::*>(nullptr)))> = %s<T>(); static_assert(%s<%s, void>, "
+         "\"%s\");" % (fn, size, size, fn, size, n, USES_INCOMPLETE)) if laid else "")
 
 
 def uses_text(scope: str, judged: dict[tuple[str, str], tuple[int, str, tuple[str, ...]]]) -> str:
@@ -2954,7 +2981,8 @@ def use_read(census: Census, mode: str, n: str) -> dict | None:
         return None
     tp = census.tparams.get(mode, {}).get(u["decl"]) if u["decl"] else None
     names = census.names.get(mode, {}).get(USES_FUNCTION + n, [])
-    return {"written": u["written"], "template": tp, "name": names[0] if len(names) == 1 else None}
+    return {"written": u["written"], "template": tp, "name": names[0] if len(names) == 1 else None,
+            "laid": bool(census.names.get(mode, {}).get(USES_FUNCTION + n + USES_LAID))}
 
 
 def demangled(compiler: str, names: list[str]) -> dict[str, str]:
@@ -2978,16 +3006,17 @@ def demangled(compiler: str, names: list[str]) -> dict[str, str]:
 
 
 def uses_compared(census: Census, judged: dict[tuple[str, str], tuple[int, str, tuple[str, ...]]], path: str,
-                  compiler: str) -> tuple[list[str], int]:
+                  compiler: str) -> tuple[list[str], int, int]:
     """Each use the census wrote, held: it names its line's template, writes exactly the arguments that have no
     default, and names the same specialization in every mode -- the compiler's mangled name of it, every argument
-    resolved to any depth, compared whole. -> (what is wrong, the uses compared)."""
+    resolved to any depth, compared whole. -> (what is wrong, the uses compared, those laid out in every mode)."""
     name = os.path.basename(path)
     wrong: list[str] = []
-    compared = 0
+    compared = laid = 0
     for key, (n, use, _) in sorted(judged.items(), key=lambda kv: kv[1][0]):
         where = "%s:%d: `%s`" % (name, n, use)
         read = {m: use_read(census, m, "u%d" % n) for m in MODE_NAMES}
+        laid += all(r is not None and r["laid"] for r in read.values())  # its record compared, whatever follows
         # not read: its template is no node of that mode's dump (a class template outside the namespace a filtered
         # dump holds), the use is not, or its function's explicit instantiation has not one mangled name there
         unread = [m for m, r in read.items() if r is None or r["template"] is None or r["name"] is None]
@@ -3020,7 +3049,8 @@ def uses_compared(census: Census, judged: dict[tuple[str, str], tuple[int, str, 
         if closures:
             wrong.append("%s -- a default template argument of `%s` holds a closure (%s): a closure's type has one "
                          "name whatever its body does, so what the use names cannot be compared -- write that default "
-                         "as a named type or a value" % (where, qual, ", ".join("%s:%d" % p[:2] for p in closures)))
+                         "as a named type or a value (a named type's use is laid out, its record compared)"
+                         % (where, qual, ", ".join("%s:%d" % p[:2] for p in closures)))
             continue
         compared += 1
         groups: dict[str, list[str]] = {}
@@ -3032,7 +3062,7 @@ def uses_compared(census: Census, judged: dict[tuple[str, str], tuple[int, str, 
                          "a default that follows the build mode" % (
                              where, qual, "; ".join("`%s` (`%s`) in %s" % (said[k], k, ",".join(ms))
                                                     for k, ms in groups.items())))
-    return wrong, compared
+    return wrong, compared, laid
 
 
 def variables_wrong(census: Census) -> list[str]:
@@ -3456,11 +3486,11 @@ class Canary:
             "using default_follows_alias = ::%s::default_target<T, N>;" % out,
             "} // namespace %s" % ns,
             # the canary's uses, as the census writes a line's
-            use_line("%s::%s" % (namespace, USES_NAMESPACE), "c0", "%s::default_follows<int>" % ns),
-            use_line("%s::%s" % (namespace, USES_NAMESPACE), "c1", "%s::default_follows_alias<int>" % ns),
-            use_line("%s::%s" % (namespace, USES_NAMESPACE), "c2", "%s::pack_type<int>" % ns),
-            use_line("%s::%s" % (namespace, USES_NAMESPACE), "c3", "%s::pack_value<int>" % ns),
-            use_line("%s::%s" % (namespace, USES_NAMESPACE), "c4", "%s::pack_template<int>" % ns),
+            use_line("%s::%s" % (namespace, USES_NAMESPACE), "c0", "%s::default_follows<int>" % ns, False),
+            use_line("%s::%s" % (namespace, USES_NAMESPACE), "c1", "%s::default_follows_alias<int>" % ns, False),
+            use_line("%s::%s" % (namespace, USES_NAMESPACE), "c2", "%s::pack_type<int>" % ns, False),
+            use_line("%s::%s" % (namespace, USES_NAMESPACE), "c3", "%s::pack_value<int>" % ns, False),
+            use_line("%s::%s" % (namespace, USES_NAMESPACE), "c4", "%s::pack_template<int>" % ns, False),
         ]
         data, base, virtual, alignment = FACTS
         cls, partial, member_template, member_class, local_class, member_spec = BODY_KINDS
@@ -5037,6 +5067,58 @@ SELF_TEST_HEADERS.update({
                                                 "    T t[N];\n};\ninline int after = [] { return 1; }();\n"
                                                 "inline constexpr std::size_t used = sizeof(lam<int>) + "
                                                 "sizeof(plain_ring<int>);\n"),
+    # defaults whose name is one in every mode while what they hold follows it -- an alias template given as a template
+    # template argument, a reference and a function pointer to a constant, a policy's member, a named functor, a
+    # closure named through a variable --: the use names one specialization, and laid out, its record differs
+    "planted/h_lay/t.h": _width_tree("h_lay", "template <class U>\nstruct wide {\n    U u[4];\n};\n"
+                                              "template <class U>\nstruct narrow {\n    U u;\n};\n"
+                                              "template <class U>\nusing pick = std::conditional_t<dbg, wide<U>, "
+                                              "narrow<U>>;\ntemplate <class U>\nusing fixed_t = narrow<U>;\n"
+                                              "template <class T, template <class> class C = pick>\nstruct holder {\n"
+                                              "    T t;\n    C<T> c;\n};\n"
+                                              "template <class T, template <class> class C = pick>\n"
+                                              "using hold_t = holder<T, C>;\n"
+                                              "inline constexpr int width = dbg ? 8 : 4;\ninline constexpr int two = 2;\n"
+                                              "template <class T, const int &N = width>\nstruct ring {\n    T t[N];\n};\n"
+                                              "constexpr int pick_n() noexcept {\n    return dbg ? 8 : 4;\n}\n"
+                                              "constexpr int pick_two() noexcept {\n    return 2;\n}\n"
+                                              "template <class T, int (*F)() noexcept = pick_n>\nstruct fring {\n"
+                                              "    T t[F()];\n};\n"
+                                              "struct policy {\n    static constexpr std::size_t size = dbg ? 64 : 32;\n};\n"
+                                              "struct policy_one {\n    static constexpr std::size_t size = 1;\n};\n"
+                                              "template <class T, class P = policy>\nstruct pring {\n    T t;\n"
+                                              "    char b[P::size];\n};\n"
+                                              "struct pick_t {\n    constexpr int operator()() const noexcept {\n"
+                                              "        return dbg ? 8 : 4;\n    }\n};\n"
+                                              "struct one_t {\n    constexpr int operator()() const noexcept {\n"
+                                              "        return 1;\n    }\n};\n"
+                                              "template <class T, class F = pick_t>\nstruct lam {\n    T t[F{}()];\n};\n"
+                                              "inline constexpr auto pickl = [] { return dbg ? 8 : 4; };\n"
+                                              "template <class T, class F = decltype(pickl)>\nstruct lring {\n"
+                                              "    T t[F{}()];\n};\n"
+                                              "inline constexpr std::size_t used = sizeof(wide<int>) + sizeof(narrow<int>) "
+                                              "+ sizeof(holder<int, fixed_t>) + sizeof(ring<int, two>) + "
+                                              "sizeof(fring<int, pick_two>) + sizeof(pring<int, policy_one>) + "
+                                              "sizeof(lam<int, one_t>) + sizeof(lring<int, one_t>);\n"),
+    "planted/h_lay_list.txt": "planted/h_lay/t.h qb::h_lay::holder qb::h_lay::holder<int>\n"
+                              "planted/h_lay/t.h qb::h_lay::hold_t qb::h_lay::hold_t<int>\n"
+                              "planted/h_lay/t.h qb::h_lay::ring qb::h_lay::ring<int>\n"
+                              "planted/h_lay/t.h qb::h_lay::fring qb::h_lay::fring<int>\n"
+                              "planted/h_lay/t.h qb::h_lay::pring qb::h_lay::pring<int>\n"
+                              "planted/h_lay/t.h qb::h_lay::lam qb::h_lay::lam<int>\n"
+                              "planted/h_lay/t.h qb::h_lay::lring qb::h_lay::lring<int>\n",
+    # a use of a class template declared only: no class to lay out -- refused by its line, saying what to list
+    "planted/h_dinc/t.h": _width_tree("h_dinc", "template <class T, int N = 2>\nstruct declared_only;\n"
+                                                "template <class T>\nstruct twin {\n    T t;\n};\n"
+                                                "inline constexpr std::size_t used = sizeof(twin<int>);\n"),
+    "planted/h_dinc_list.txt": "planted/h_dinc/t.h qb::h_dinc::declared_only qb::h_dinc::declared_only<int>\n",
+    # alias templates naming no class -- a function type, a pointer --: compared by their names, nothing to lay out
+    "planted/h_dnoc/t.h": _width_tree("h_dnoc", "template <class R = int>\nusing fn_of = R();\n"
+                                                "template <class T = int>\nusing ptr_of = T *;\n"
+                                                "template <class T>\nstruct twin {\n    T t;\n};\n"
+                                                "inline constexpr std::size_t used = sizeof(twin<int>);\n"),
+    "planted/h_dnoc_list.txt": "planted/h_dnoc/t.h qb::h_dnoc::fn_of qb::h_dnoc::fn_of<>\n"
+                               "planted/h_dnoc/t.h qb::h_dnoc::ptr_of qb::h_dnoc::ptr_of<>\n",
     "planted/h_dlam_list.txt": "planted/h_dlam/t.h qb::h_dlam::lam qb::h_dlam::lam<int>\n"
                                "planted/h_dlam/t.h qb::h_dlam::plain_ring qb::h_dlam::plain_ring<int>\n",
     # two overloads whose local classes are one text: their digests are one, the entry's line tells them apart
@@ -6227,7 +6309,7 @@ def self_test(compiler: str, flags_file: str | None, jobs: int, shard: tuple[int
               "names", "h_dtid_list.txt:4: `qb::h_dtid::ring_of<int>` -- what it names", "h_dtid_list.txt:5: "
               "`qb::h_dtid::via<int>` -- what it names", "h_dtid_list.txt:6: `qb::h_dtid::delimited<int,':'>` -- what "
               "it names", "is not the same in every mode", "in release,Os;", "-- 6 named another specialization",
-              Absent("differ between build modes"))),
+              "struct qb::h_dtid::ring<int> -- of a project namespace")),
             ("an alias template of the tree naming a template of a namespace the filtered dumps do not hold, its "
              "default following the mode: its line named", [
                 compiler, "--include-root", inc, "--tree", "planted/h_dalias", "--floor", "1", "--body-floor", "1",
@@ -6240,6 +6322,31 @@ def self_test(compiler: str, flags_file: str | None, jobs: int, shard: tuple[int
                 compiler, "--include-root", inc, "--tree", "planted/h_dfn", "--floor", "1", "--body-floor", "1",
                 "--default-arguments", os.path.join(inc, "planted/h_dfn_list.txt"), "--", "-std=c++20"], 0,
              ("OK -- ", "; 2 function template(s) carry one, not held")),
+            ("defaults whose name is one in every mode while what they hold follows it -- an alias template as a "
+             "template template argument, a reference, a function pointer, a policy's member, a named functor, a "
+             "closure named through a variable --: each use laid out, its record named differing", [
+                compiler, "--include-root", inc, "--tree", "planted/h_lay", "--floor", "1", "--body-floor", "1",
+                "--default-arguments", os.path.join(inc, "planted/h_lay_list.txt")], 1,
+             ("6 record(s) differ between build modes", "struct qb::h_lay::holder<int> -- of a project namespace",
+              "struct qb::h_lay::ring<int> -- of a project namespace", "struct qb::h_lay::fring<int> -- of a project "
+              "namespace", "struct qb::h_lay::pring<int> -- of a project namespace", "struct qb::h_lay::lam<int> -- "
+              "of a project namespace", "struct qb::h_lay::lring<int> -- of a project namespace",
+              "7 use(s) the run wrote from its lines", "7 laid out in every mode",
+              "-- 0 named another specialization in some mode")),
+            ("the same tree with no list: no use lays its defaults out, and the run passes saying the defaults are not "
+             "held", [
+                compiler, "--include-root", inc, "--tree", "planted/h_lay", "--floor", "1", "--body-floor", "1"], 0,
+             ("OK -- ", "default arguments: NOT held")),
+            ("a use of a class template declared only is refused by its line: no class to lay out", [
+                compiler, "--include-root", inc, "--tree", "planted/h_dinc", "--floor", "1", "--body-floor", "1",
+                "--default-arguments", os.path.join(inc, "planted/h_dinc_list.txt")], 1,
+             ("a line's use does not compile -- h_dinc_list.txt:1 (`qb::h_dinc::declared_only<int>`)",
+              USES_INCOMPLETE)),
+            ("alias templates that name no class -- a function type, a pointer -- are compared by their names, nothing "
+             "laid out: a sound tree passes", [
+                compiler, "--include-root", inc, "--tree", "planted/h_dnoc", "--floor", "1", "--body-floor", "1",
+                "--default-arguments", os.path.join(inc, "planted/h_dnoc_list.txt")], 0,
+             ("OK -- ", "2 use(s) the run wrote from its lines", "0 laid out in every mode", "2 compared in the 7 modes")),
             ("a default whose type is a closure is refused, by its line: one name whatever the closure does", [
                 compiler, "--include-root", inc, "--tree", "planted/h_dlam", "--floor", "1", "--body-floor", "1",
                 "--default-arguments", os.path.join(inc, "planted/h_dlam_list.txt"), "--", "-std=c++20"], 1,
@@ -6905,19 +7012,20 @@ def check_one(compiler: str, flags: list[str], args: argparse.Namespace, namespa
             defaults_found = defaulted_set(census)[0]
             unjudged = defaults_unjudged(default_listed, here)
             set_wrong = defaults_wrong(census, default_listed, args.default_arguments, here)
-            use_wrong, compared = uses_compared(
+            use_wrong, compared, laid = uses_compared(
                 census, {k: v for k, v in judged.items() if k in defaults_found}, args.default_arguments, compiler)
             defaults_failed += set_wrong + use_wrong
             # said after it is done: what the run held, and of how many
             say("  default arguments: %d class template(s) and %d alias template(s) of the tree carry a default "
                 "template argument, the set of %s; %d use(s) the run wrote from its lines, each naming its template "
-                "with every default left out, %d compared in the %d modes by the name the compiler gives the "
-                "specialization it names (its mangled name: every argument resolved, to any depth) -- %d named "
-                "another specialization in some mode; %d function template(s) carry one, not held (a "
-                "function's name carries its arguments); %s" % (
+                "with every default left out, %d laid out in every mode (a class: its record compared like any), "
+                "%d compared in the %d modes by the name the compiler gives the specialization it names (its "
+                "mangled name: every argument resolved, to any depth) -- %d named another specialization in some "
+                "mode; %d function template(s) carry one, not held (a function's name carries its arguments); "
+                "%s" % (
                     sum(1 for d in defaults_found.values() if d.kind == "class template"),
                     sum(1 for d in defaults_found.values() if d.kind == "alias template"),
-                    os.path.basename(args.default_arguments), len(judged), compared, len(MODE_NAMES),
+                    os.path.basename(args.default_arguments), len(judged), laid, compared, len(MODE_NAMES),
                     sum(1 for w in use_wrong if "is not the same in every mode" in w), functions,
                     "%d line(s) not judged in this configuration, `%s`, their facts not its own: line %s" % (
                         len(unjudged), here, ", line ".join(unjudged)) if unjudged else "every line judged here"))

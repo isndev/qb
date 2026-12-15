@@ -411,6 +411,9 @@ template struct qb::test::detail::ScenarioRunnerOf<qb_abi_reach::scenario_stub>;
 template class qb::test::detail::ScenarioDriver<qb_abi_reach::scenario_stub>;
 template class qb::protocol::netstring<qb_abi_reach::protocol_io_stub>;
 template class qb::protocol::base::byte_terminated<qb_abi_reach::protocol_io_stub, '\0'>;
+// two specializations the uses of default-arguments.txt lay out: netstring_view<>, basic_text<> with its default char
+template class qb::protocol::netstring<qb_abi_reach::protocol_io_stub, const std::string_view>;
+template class qb::protocol::text::basic_text<qb_abi_reach::protocol_io_stub, std::string>;
 template class qb::protocol::base::byte_terminated<qb_abi_reach::tcp_session_stub, '\n'>;
 template class qb::protocol::base::byte_terminated<qb_abi_reach::tcp_client_stub, '\n'>;
 template class qb::protocol::text::basic_text<qb_abi_reach::tcp_session_stub, std::string, '\n'>;
