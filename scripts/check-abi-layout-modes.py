@@ -1529,6 +1529,10 @@ AST_SCOPES = frozenset(("TranslationUnitDecl", "NamespaceDecl", "LinkageSpecDecl
                         "CXXRecordDecl", "ClassTemplatePartialSpecializationDecl", "ClassTemplateSpecializationDecl"))
 AST_RECORDS = frozenset(("CXXRecordDecl", "ClassTemplatePartialSpecializationDecl", "ClassTemplateSpecializationDecl"))
 AST_TEMPLATE_PARMS = frozenset(("TemplateTypeParmDecl", "NonTypeTemplateParmDecl", "TemplateTemplateParmDecl"))
+# A template parameter's node ends with its depth and its index, then ` ...` where it is a pack, then its name where it
+# has one -- of each kind: `class depth 0 index 0 ... Ts`, `'int' depth 0 index 1 ... Ns` (a non-type parameter's type
+# printed BEFORE it), `depth 0 index 1 ... Tts`. A node that does not end so is not read: whether it is a pack unknown.
+AST_PARM_TAIL_RE = re.compile(r" depth \d+ index \d+( \.\.\.)?(?: [A-Za-z_]\w*)?$")
 # The templates whose parameters' defaults the census reads, each into its own set: a class template's, an alias
 # template's (both held by --default-arguments), a variable template's (refused)
 AST_DEFAULTED = {"ClassTemplateDecl": "defaulted", "TypeAliasTemplateDecl": "defaulted_alias",
@@ -1952,7 +1956,10 @@ def read_ast(lines, mode: str, census: Census) -> None:
             if kind in AST_TEMPLATE_PARMS and parent.kind in AST_DEFAULTED and parent.addr:
                 tp = tparams.setdefault(parent.addr, [_join(parent.qual, parent.name), parent.kind, 0, 0, False])
                 tp[2] += 1
-                tp[4] = tp[4] or "..." in rest[pos:].split("'", 1)[0].split()
+                tail = AST_PARM_TAIL_RE.search(rest.rstrip())
+                # whether the template has a pack: True as soon as one parameter is, unknown (None) where one is not read
+                tp[4] = True if tp[4] is True or (tail is not None and tail.group(1)) else \
+                    None if tp[4] is None or tail is None else False
             if kind == "TemplateArgument" and parent.kind in AST_TEMPLATE_PARMS and len(stack) > 1 \
                     and stack[-2].kind in AST_DEFAULTED:
                 if stack[-2].addr in tparams and parent.addr and parent.addr not in dflt_seen:
@@ -2827,6 +2834,11 @@ def uses_compared(census: Census, judged: dict[tuple[str, str], tuple[int, str, 
         if qual != key[1]:
             wrong.append("%s names `%s`, not the line's `%s`" % (where, qual, key[1]))
             continue
+        if pack is None:
+            wrong.append("%s -- a template parameter of `%s` is not read as clang prints one (its depth, its index, ` "
+                         "...` for a pack, its name): whether it is a pack is not known, and how many arguments leave "
+                         "every default out cannot be told" % (where, qual))
+            continue
         if pack:
             wrong.append("%s -- `%s` has a parameter pack: how many arguments leave every default out cannot be told; "
                          "say how it is held before it is listed" % (where, qual))
@@ -3160,6 +3172,14 @@ class Canary:
             "#endif",
             "template <typename T, int N = default_follows_n>",
             "struct default_follows;",
+            # a class template with a default and a parameter pack of each kind -- of types, of values, of templates
+            # --, declared only: each read as having one
+            "template <typename T, typename U = int, typename... Ts>",
+            "struct pack_type;",
+            "template <typename T, int N = 1, int... Ns>",
+            "struct pack_value;",
+            "template <typename T, int N = 1, template <typename> class... Tts>",
+            "struct pack_template;",
             # a local class of a generic lambda (its call operator a function template) and of a default member
             # initializer's lambda (its closure's class printed as a member of the class): one body each
             "template <typename T>",
@@ -3272,6 +3292,9 @@ class Canary:
             # the canary's uses, as the census writes a line's
             use_line("%s::%s" % (namespace, USES_NAMESPACE), "c0", "%s::default_follows<int>" % ns),
             use_line("%s::%s" % (namespace, USES_NAMESPACE), "c1", "%s::default_follows_alias<int>" % ns),
+            use_line("%s::%s" % (namespace, USES_NAMESPACE), "c2", "%s::pack_type<int>" % ns),
+            use_line("%s::%s" % (namespace, USES_NAMESPACE), "c3", "%s::pack_value<int>" % ns),
+            use_line("%s::%s" % (namespace, USES_NAMESPACE), "c4", "%s::pack_template<int>" % ns),
         ]
         data, base, virtual, alignment = FACTS
         cls, partial, member_template, member_class, local_class, member_spec = BODY_KINDS
@@ -3443,7 +3466,7 @@ class Canary:
                 read = {m: use_read(census, m, use) for m in MODE_NAMES}
                 held = {m: (r["name"] if r else None) for m, r in read.items()}
                 ok = all(r is not None and r["written"] == 1 and r["template"] is not None
-                         and r["template"][0] == "%s::%s" % (self.ns, template) and r["template"][2:4] == [2, 1]
+                         and r["template"][0] == "%s::%s" % (self.ns, template) and r["template"][2:5] == [2, 1, False]
                          for r in read.values())
                 ok = ok and all(h is not None for h in held.values()) and len({held[m] for m in ndebug}) == 1 \
                     and len({held[m] for m in other}) == 1 and held[ndebug[0]] != held[other[0]]
@@ -3455,6 +3478,17 @@ class Canary:
                                        "%s: %s" % (m, "nothing" if r is None else "%s, %d written, of %s" % (
                                            "`%s`" % r["name"] if r["name"] else "no one name", r["written"],
                                            r["template"] and r["template"][0])) for m, r in read.items())))
+            for use, template in (("c2", "pack_type"), ("c3", "pack_value"), ("c4", "pack_template")):
+                read = {m: use_read(census, m, use) for m in MODE_NAMES}
+                if not all(r is not None and r["template"] is not None and r["template"][0] == "%s::%s" % (
+                        self.ns, template) and r["template"][2:5] == [3, 1, True] for r in read.values()):
+                    out.append("the canary's `%s::%s`, a template of three parameters, one defaulted, the last a pack, "
+                               "read as %s" % (self.ns, template, "; ".join(
+                                   "%s: %s" % (m, "nothing" if r is None or r["template"] is None else
+                                               "%s, %d parameter(s), %d defaulted, a pack %s" % (
+                                                   r["template"][0], r["template"][2], r["template"][3],
+                                                   {True: "read", False: "not read", None: "unknown"}[r["template"][4]]))
+                                   for m, r in read.items())))
         if census.listing and (self.ns + "::alias_defaulted") not in census.defaulted_alias:
             out.append("`%s::alias_defaulted` not read as an alias template with a default template argument" % self.ns)
         if census.listing and (self.ns + "::variable_defaulted") not in census.defaulted_variable:
@@ -4709,6 +4743,16 @@ SELF_TEST_HEADERS.update({
                                                   "    T t;\n    U u;\n};\n"
                                                   "inline constexpr std::size_t used = sizeof(packed<int>);\n"),
     "planted/h_dpack_list.txt": "planted/h_dpack/t.h qb::h_dpack::packed qb::h_dpack::packed<int>\n",
+    # a pack of values after a default (its type printed before its `...`), and a pack of templates: each a pack
+    "planted/h_dpackn/t.h": _width_tree("h_dpackn", "template <class T = W, int... Ns>\nstruct packed_n {\n    T t;\n};\n"
+                                                    "template <class T, class U = W, template <class> class... Tts>\n"
+                                                    "struct packed_tt {\n    T t;\n    U u;\n};\n"
+                                                    "inline constexpr std::size_t used = sizeof(packed_n<int>) + "
+                                                    "sizeof(packed_tt<int, int>);\n"),
+    "planted/h_dpackn_left.txt": "planted/h_dpackn/t.h qb::h_dpackn::packed_n qb::h_dpackn::packed_n<>\n"
+                                 "planted/h_dpackn/t.h qb::h_dpackn::packed_tt qb::h_dpackn::packed_tt<int>\n",
+    "planted/h_dpackn_written.txt": "planted/h_dpackn/t.h qb::h_dpackn::packed_n qb::h_dpackn::packed_n<int>\n"
+                                    "planted/h_dpackn/t.h qb::h_dpackn::packed_tt qb::h_dpackn::packed_tt<int,int>\n",
     "planted/h_dside/t.h": ("#pragma once\n#include <cstddef>\nnamespace other_side {\ntemplate <class T, int N = 2>\n"
                             "struct side {\n    T t[N];\n};\ninline constexpr std::size_t side_used = sizeof(side<int>);\n"
                             "} // namespace other_side\nnamespace qb::h_dside {\ntemplate <class T>\nstruct twin {\n"
@@ -5828,6 +5872,20 @@ def self_test(compiler: str, flags_file: str | None, jobs: int, shard: tuple[int
                 compiler, "--include-root", inc, "--tree", "planted/h_dpack", "--floor", "1", "--body-floor", "1",
                 "--default-arguments", os.path.join(inc, "planted/h_dpack_list.txt")], 1,
              ("h_dpack_list.txt:1: `qb::h_dpack::packed<int>` -- `qb::h_dpack::packed` has a parameter pack",)),
+            ("a template with a pack of values or of templates and a default is refused by that reason, whichever "
+             "arguments its use writes", [
+                compiler, "--include-root", inc, "--tree", "planted/h_dpackn", "--floor", "1", "--body-floor", "1",
+                "--default-arguments", os.path.join(inc, "planted/h_dpackn_left.txt")], 1,
+             ("h_dpackn_left.txt:1: `qb::h_dpackn::packed_n<>` -- `qb::h_dpackn::packed_n` has a parameter pack: how "
+              "many arguments leave every default out cannot be told", "h_dpackn_left.txt:2: "
+              "`qb::h_dpackn::packed_tt<int>` -- `qb::h_dpackn::packed_tt` has a parameter pack",
+              Absent("without one and leaves every default out"))),
+            ("a template with a pack of values or of templates, its use writing the default: refused by that reason", [
+                compiler, "--include-root", inc, "--tree", "planted/h_dpackn", "--floor", "1", "--body-floor", "1",
+                "--default-arguments", os.path.join(inc, "planted/h_dpackn_written.txt")], 1,
+             ("h_dpackn_written.txt:1: `qb::h_dpackn::packed_n<int>` -- `qb::h_dpackn::packed_n` has a parameter "
+              "pack", "h_dpackn_written.txt:2: `qb::h_dpackn::packed_tt<int,int>` -- `qb::h_dpackn::packed_tt` has a "
+              "parameter pack")),
             ("a use the census did not read is no use compared: the run says so", [
                 stubs.get("ast_hide_tree_use", compiler), "--include-root", inc, "--tree", "planted/h_dpack", "--floor",
                 "1", "--body-floor", "1", "--default-arguments", os.path.join(inc, "planted/h_dpack_list.txt")], 1,
