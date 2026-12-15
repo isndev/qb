@@ -25,7 +25,15 @@
 #ifndef QB_UNORDERED_SET_H
 #define QB_UNORDERED_SET_H
 #include <set>
+// The pragma qb/system/container/unordered_map.h puts around this include, whichever of the two comes first (Huly QB-1284).
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wmaybe-uninitialized"
+#endif
 #include <qb/vendor/ska_hash/unordered_map.hpp>
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic pop
+#endif
 #include <unordered_set>
 
 namespace qb {

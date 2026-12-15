@@ -561,6 +561,13 @@ protected:
     template <typename _Event>
     inline void
     dispose(_Event &event) const noexcept {
+        // g++ 16 (16.2.0 at -O3, not g++ 14), devirtualizing a router's resolver speculatively, inlines another event
+        // type's destructor here and reads the event routed as one of that type, in a branch never taken: the table holds
+        // each id's own type's resolver. For a consumer's own unit too, routing through qb::router (Huly QB-1284).
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Warray-bounds"
+#endif
         if constexpr (!std::is_trivially_destructible_v<_Event>) {
             // C++20: use concept directly instead of trait with ::value
             if constexpr (qb::has_is_alive<_Event>) {
@@ -571,6 +578,9 @@ protected:
             } else
                 event.~_Event();
         }
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic pop
+#endif
     }
 };
 
@@ -1300,6 +1310,11 @@ private:
          */
         void
         dispose(_RawEvent *event) final {
+            // As EventPolicy::dispose() (Huly QB-1284).
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Warray-bounds"
+#endif
             if constexpr (!std::is_trivially_destructible_v<T>) {
                 auto *typed = reinterpret_cast<T *>(event);
                 if constexpr (qb::has_is_alive<T>) {
@@ -1313,6 +1328,9 @@ private:
             } else {
                 (void) event;
             }
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic pop
+#endif
         }
     };
 

@@ -30,7 +30,18 @@
 #include <cstring>
 #include <functional>
 #include <map>
+// g++ 16 (16.2.0, not g++ 14) reads ska's clear(), inlined into the destructor of a table that a std::optional held,
+// reset and emplaced again across a loop and a catch, as reading a member never written: the optional's state hides
+// that a reset one holds no table. Here, at the including site, and for a consumer's own unit too, which meets it
+// with qb's headers as SYSTEM; unordered_set.h includes ska the same way (Huly QB-1284).
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wmaybe-uninitialized"
+#endif
 #include <qb/vendor/ska_hash/unordered_map.hpp>
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic pop
+#endif
 #include <stdexcept>
 #include <string>
 #include <string_view>

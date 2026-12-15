@@ -28,8 +28,8 @@
 #define QB_UUID_H
 
 // g++ 16 (16.2.0, not g++ 14) reads sha1::process_byte()'s store, inlined into get_digest(), as one past m_block, the
-// member hiding that its index is in [0, 63] at every entry; here, not in the vendored file, which records no local
-// change, and for a consumer's own unit too, which meets it with qb's headers as SYSTEM (Huly QB-1284).
+// member hiding that its index is in [0, 63] at every entry; here, at the including site, the vendored code left as
+// it is, and for a consumer's own unit too, which meets it with qb's headers as SYSTEM (Huly QB-1284).
 #if defined(__GNUC__) && !defined(__clang__)
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wstringop-overflow"

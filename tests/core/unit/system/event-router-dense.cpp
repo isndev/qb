@@ -421,17 +421,8 @@ TYPED_TEST(DenseMemh, UnsubscribeByIdWalksEveryRegisteredEvent) {
         OtherEvent o;
         h.dest = target->id();
         o.dest = target->id();
-        // g++ 16 (16.2.0 at -O3, not g++ 14) devirtualizes the resolver call speculatively into DisposeEvent's too and
-        // reads `h` and `o` as one there, a branch never taken: the table it hides holds each id's own type's resolver.
-#if defined(__GNUC__) && !defined(__clang__)
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Warray-bounds"
-#endif
         router.route(h, on_error);
         router.route(o, on_error);
-#if defined(__GNUC__) && !defined(__clang__)
-#pragma GCC diagnostic pop
-#endif
     }
     EXPECT_EQ(errors, 0u); // both ids stay REGISTERED; only the first actor's slot is empty
     EXPECT_EQ(a.hits, 0u);
