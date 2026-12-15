@@ -1069,23 +1069,27 @@ policy.
   revision, a leading `v`, an untold version, a consumer's own FindNgtcp2, a prefix that recorded only the floor or
   nothing; a consumer project that runs the printed remedy). `INSTALL.md`, `quic_transport.md` and `qb.llm.md` say so.
 
-- **A qb test binary of which every case skipped itself exits 75, and its ctest entry reads Skipped, where it read
-  Passed (Huly QB-1284).** ctest counts an entry Passed when its binary exits 0, and a GoogleTest binary whose every
-  case skipped itself exits 0: in 3.3.0 such an entry read Passed and proved nothing, unless it was registered
-  `REQUIRES live` and its skip printed `QBM_INTEGRATION_SKIP_DAEMON_UNREACHABLE`, which its `SKIP_REGULAR_EXPRESSION`
-  reads as Skipped, as before. Every binary `qb_add_test()` builds -- qb's own, and a module's through
-  `qb_register_module_test()` -- now links `qb-test-main`, an archive whose `main()` takes the place of
+- **A qb test binary of which no case ran -- every case skipped itself, or it had none to run -- exits 75, and its ctest
+  entry reads Skipped, where it read Passed (Huly QB-1284).** ctest counts an entry Passed when its binary exits 0, and
+  a GoogleTest binary whose every case skipped itself exits 0: in 3.3.0 such an entry read Passed and proved nothing,
+  unless it was registered `REQUIRES live` and its skip printed `QBM_INTEGRATION_SKIP_DAEMON_UNREACHABLE`, which its
+  `SKIP_REGULAR_EXPRESSION` reads as Skipped, as before. Every binary `qb_add_test()` builds -- qb's own, and a module's
+  through `qb_register_module_test()` -- now links `qb-test-main`, an archive whose `main()` takes the place of
   `gtest_main`'s. It returns `QB_TEST_NO_CASE_RAN_EXIT_CODE` (75) when every case the binary was asked to run skipped
   itself and none failed, and prints a line that says so; otherwise what `RUN_ALL_TESTS()` returned. Each entry sets
   that code as its `SKIP_RETURN_CODE`: ctest reports it Skipped, by name. A process that fails after its cases -- a
   static destructor or an exit handler that ends it, a sanitizer that sets its own exit code at exit, a crash -- exits
-  otherwise and stays Failed. A binary asked to run no case -- none registered, a filter that matches none,
-  `--gtest_list_tests` -- exits 0 as before. A test whose own unit defines `main()` keeps it, the archive's member
-  never pulled, and can return `qb::test::no_case_ran_or(RUN_ALL_TESTS())` itself
-  (`tests/shared/qb_test_no_case_ran.h`, on its include path through `qb-test-main`). Witnessed in
-  `qb-io-test-unit-no-case-ran`: every case skipped, one case passed or failed, an exit code or an abort after the
-  cases, a filter that matches none, the list of the cases, a binary with its own `main()`, and a qb entry's
-  `SKIP_RETURN_CODE`.
+  otherwise and stays Failed. A binary asked for every case -- no filter, no shard, as ctest runs an entry -- that had
+  none to run exits with the same code: none registered (every case compiled out by a condition its build made false) or
+  every one `DISABLED_`. A part asked for that holds no case -- a filter that matches none (`--gtest_filter`,
+  `GTEST_FILTER`, `TESTBRIDGE_TEST_ONLY`), an empty shard (`GTEST_TOTAL_SHARDS` above 1) --, `--gtest_list_tests` and
+  `--help` exit 0 as before: a caller that selects cases or asks for a list reads GoogleTest's own answer. A test whose
+  own unit defines `main()` keeps it, the archive's member never pulled, and can return
+  `qb::test::no_case_ran_or(RUN_ALL_TESTS())` itself (`tests/shared/qb_test_no_case_ran.h`, on its include path through
+  `qb-test-main`). Witnessed in `qb-io-test-unit-no-case-ran`: every case skipped, none registered, every one disabled,
+  one case passed or failed, an exit code or an abort after the cases, a filter that matches none (given and from the
+  environment), an empty shard and one shard of one, the list of the cases, the help, a binary with its own `main()`,
+  and a qb entry's `SKIP_RETURN_CODE`.
 
 - **A `CoroutineScheduler` destroys the coroutines it owns when it is destroyed, and abandons them only in the
   orders where it cannot (Huly QB-1246).** Each spawned root goes with its chain down to the awaiter parked on a
@@ -1252,7 +1256,10 @@ policy.
   connect, it is the connect's one final failure, at once. The error is what asking the descriptor answers -- ENOMEM for
   one still valid, EBADF for one closed behind the connector; WSAENOBUFS and WSAENOTSOCK on Windows --, in the thread's
   error and the typed completion's code. EV_UNDEF is no kill. Witnessed in `qb-io-test-system-connector-kill` (a plain
-  connect under way, a second address, a TLS connect before and after its TCP connect, STARTTLS in each phase).
+  connect under way, a second address, a TLS connect before and after its TCP connect, STARTTLS in each phase; the
+  loop's own kill of a descriptor closed behind the connect, made and read as a failure in every build -- where a build
+  with the loop's assertions stops at it (epoll, poll, kqueue), the stop is held as that backend's assertion and the
+  kill is then made on a select loop of its own).
 
 - **An accepted connection whose TLS session is refused is aborted, and the listener goes on (Huly QB-1284).** When
   `SSL_new()` or the socket's attach refused the session of an accepted connection, `ssl::listener::accept()` closed the
