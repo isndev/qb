@@ -1650,6 +1650,7 @@ class Body:
         self.generic = False  # a local class of a generic lambda: its use calls that lambda
         self.variable = False  # a local class of a variable template's initializer: its use names the variable
         self.end = None  # the last place of its definition's range, as the compiler gives it
+        self.start = None  # a local class's: the first line of its function's declaration, where its digest begins
         self.via = None  # its function is no use's to name: ("local", the member of a local class), ("friend", class)
 
     def where(self) -> str:
@@ -1678,7 +1679,7 @@ class Made:
 
 class _Frame:
     __slots__ = ("depth", "kind", "name", "role", "body", "inst", "local", "made", "argument_of", "tmpl", "qual",
-                 "spell", "in_record", "pending_key", "addr", "text", "at", "first", "via")
+                 "spell", "in_record", "pending_key", "addr", "text", "at", "first", "via", "begin")
 
     def __init__(self, depth: int, kind: str, name: str, role: str, body: Body | None, inst: bool, local: bool,
                  made: Made | None = None, argument_of: Made | None = None, qual: str = "", spell: str = "",
@@ -1709,8 +1710,10 @@ class Census:
     """What the AST of every mode says of the tree's bodies."""
 
     def body_digest(self, body: "Body") -> str | None:
-        """The digest of a body's own lines: from its name's line to the last line of its definition's range (where
-        that is in its own header), each stripped; None where the header cannot be read."""
+        """The digest of a body's own lines: from its name's line -- a local class's, from the first line of its
+        function's declaration, which holds the condition around it and the template head its reason stands on -- to
+        the last line of its definition's range (where that is in its own header), each stripped; None where the
+        header cannot be read."""
         path = os.path.join(self.root, body.place[0])
         if path not in self._text:
             try:
@@ -1724,7 +1727,7 @@ class Census:
         last = body.place[1]
         if body.end and body.end[0] and _path_key(body.end[0]) == _path_key(path) and body.end[1] >= last:
             last = body.end[1]
-        return lines_digest(lines[body.place[1] - 1:last])
+        return lines_digest(lines[(body.start or body.place[1]) - 1:last])
 
     def __init__(self, tree: dict[str, str], stub_headers: list[str]) -> None:
         self.tree = tree  # a header's normalised path -> its name in the tree
@@ -2135,6 +2138,7 @@ def read_ast(lines, mode: str, census: Census) -> None:
             frame = _Frame(depth, kind, own, role, None, inst, local, argument_of=argument_of, qual=qual, spell=spell)
             if kind in AST_FUNCTIONS:
                 frame.via = via
+                frame.begin = census.place(begin) or census.place(loc)  # where a local class's digest begins
             if kind in ("VarTemplateDecl", "TypeAliasTemplateDecl", "FunctionTemplateDecl"):
                 frame.at = where(loc, begin)
                 frame.addr = addr
@@ -2270,6 +2274,9 @@ def read_ast(lines, mode: str, census: Census) -> None:
                         if body is None:
                             body = census.bodies[(p, qual)] = Body(p, body_kind, qual, spell, tag)
                             body.end = range_last
+                            if body_kind == BODY_KINDS[4] and fn is not None and fn.begin is not None \
+                                    and fn.begin[0] == p[0] and fn.begin[1] <= p[1]:
+                                body.start = fn.begin[1]
                             body.generic = any(f.kind == "FunctionTemplateDecl" and i and stack[i - 1].role == "closure"
                                                for i, f in enumerate(stack))
                             # the function its spelling names (a closure's call operator is none): how a use reaches it
@@ -3555,6 +3562,14 @@ class Canary:
                            self.ns, "%s:%d" % (census.tree.get(_path_key(held_body.end[0] or ""), held_body.end[0]),
                                                held_body.end[1]) if held_body.end else "nothing",
                            CANARY_HEADER, held_body.place[1] + 2))
+        local_at = next(((p, q) for p, q in self.bodies if q == self.ns + "::local_in()::local_t"), None)
+        local_body = census.bodies.get(local_at) if local_at else None
+        local_fn = self.lines.index("std::size_t local_in() {") + 1
+        if local_body is not None and local_body.start != local_fn:
+            out.append("the first line of `%s::local_in()`'s declaration read at %s in place of %s:%d: the digest of a "
+                       "local class's lines cannot be trusted" % (
+                           self.ns, "%s:%d" % (CANARY_HEADER, local_body.start) if local_body.start else "nothing",
+                           CANARY_HEADER, local_fn))
         if census.listing and (self.ns + "::defaulted") not in census.defaulted:
             out.append("`%s::defaulted` not read as a class template with a default template argument" % self.ns)
         if census.listing:
@@ -4563,12 +4578,12 @@ SELF_TEST_HEADERS.update({
     # the list of bodies no record can be made from: an entry excuses its body; a stale one, one that names no body, a
     # malformed line fail the run
     "planted/g_local_list.txt": ("# planted\nplanted/g_local/t.h:19 qb::g_local::with_local::f()::loc "
-                                 "@D:planted/g_local/t.h:19@ -- planted: its function is never called\n"),
+                                 "@D:planted/g_local/t.h:18-19@ -- planted: its function is never called\n"),
     "planted/g_bad_list.txt": "planted/g_local/t.h:3 qb::g_local::nothing 000000000000 -- planted: no such body\n",
     "planted/g_malformed_list.txt": "planted/g_local/t.h:19 qb::g_local::with_local::f()::loc -- planted: no digest\n",
     # held by its header and its qualified name: a line another edit moved is information, corrected in a note
     "planted/g_local_moved_list.txt": ("planted/g_local/t.h:7 qb::g_local::with_local::f()::loc "
-                                       "@D:planted/g_local/t.h:19@ -- planted: its function is never called, its line "
+                                       "@D:planted/g_local/t.h:18-19@ -- planted: its function is never called, its line "
                                        "moved\n"),
     # a listed body laid out in some modes only: the list's reason is not true there
     "planted/h_part/t.h": _width_tree("h_part", "template <class T>\nstruct holder {\n    W w;\n    T t;\n};\n"
@@ -4588,7 +4603,7 @@ SELF_TEST_HEADERS.update({
                                               "    };\n    return sizeof(loc);\n}\ntemplate <class T>\n"
                                               "std::size_t f(T, int) {\n    struct loc {\n        W w;\n        T t;\n"
                                               "    };\n    return sizeof(loc);\n}\n"),
-    "planted/h_nlo_list.txt": ("planted/h_nlo/t.h:22 qb::h_nlo::f()::loc @D:planted/h_nlo/t.h:22@ -- planted: the "
+    "planted/h_nlo_list.txt": ("planted/h_nlo/t.h:22 qb::h_nlo::f()::loc @D:planted/h_nlo/t.h:21-22@ -- planted: the "
                                "first overload is never called\n"),
     "planted/h_nlo_noline_list.txt": "planted/h_nlo/t.h:3 qb::h_nlo::f()::loc 000000000000 -- planted: which of the two?\n",
     # the body an entry was written for replaced by another of its header and name: the entry is not the new one's
@@ -4596,7 +4611,7 @@ SELF_TEST_HEADERS.update({
                                                "inline constexpr std::size_t used = sizeof(twin<int>);\n"
                                                "template <class T>\nstd::size_t f(T, int) {\n    struct loc {\n"
                                                "        W w;\n        T t;\n    };\n    return sizeof(loc);\n}\n"),
-    "planted/h_nlob_list.txt": ("planted/h_nlob/t.h:22 qb::h_nlo::f()::loc @D:planted/h_nlo/t.h:22@ -- planted: the "
+    "planted/h_nlob_list.txt": ("planted/h_nlob/t.h:22 qb::h_nlo::f()::loc @D:planted/h_nlo/t.h:21-22@ -- planted: the "
                                 "first overload is never called\n"),
     "planted/h_nlo3/t.h": _width_tree("h_nlo3", "template <class T>\nstruct twin {\n    T t;\n};\n"
                                                 "inline constexpr std::size_t used = sizeof(twin<int>);\n"
@@ -4608,7 +4623,26 @@ SELF_TEST_HEADERS.update({
                                                 "        return sizeof(loc);\n    }\n};\n"
                                                 "inline constexpr std::size_t outer_used = sizeof(outer<int>) + "
                                                 "sizeof(outer<int *>);\n"),
-    "planted/h_nlo3_list.txt": ("planted/h_nlo3/t.h:24 qb::h_nlo3::outer::f()::loc @D:planted/h_nlo3/t.h:24@ -- "
+    # an entry's reason stands on the condition around its local class: the condition changed so that a record can be
+    # made, the entry written for the body as it was no longer holds (its digest begins at its function's first line)
+    "planted/h_nloctx/t.h": _width_tree("h_nloctx", "template <class T>\nstruct twin {\n    T t;\n};\n"
+                                                    "inline constexpr std::size_t used = sizeof(twin<int>);\n"
+                                                    "template <class T>\nstd::size_t f(T) {\n"
+                                                    "    if constexpr (sizeof(T) > 1) {\n        struct loc {\n"
+                                                    "            W w;\n            T t;\n        };\n"
+                                                    "        return sizeof(loc);\n    }\n    return 0;\n}\n"),
+    "planted/h_nloctx_was/t.h": _width_tree("h_nloctx", "template <class T>\nstruct twin {\n    T t;\n};\n"
+                                                        "inline constexpr std::size_t used = sizeof(twin<int>);\n"
+                                                        "template <class T>\nstd::size_t f(T) {\n"
+                                                        "    if constexpr (false) {\n        struct loc {\n"
+                                                        "            W w;\n            T t;\n        };\n"
+                                                        "        return sizeof(loc);\n    }\n    return 0;\n}\n"),
+    "planted/h_nloctx_list.txt": ("planted/h_nloctx/t.h:23 qb::h_nloctx::f()::loc @D:planted/h_nloctx_was/t.h:21-23@ -- "
+                                  "planted: the `if constexpr (false)` branch that declares it is discarded\n"),
+    "planted/h_nloctx_was_list.txt": ("planted/h_nloctx_was/t.h:23 qb::h_nloctx::f()::loc "
+                                      "@D:planted/h_nloctx_was/t.h:21-23@ -- planted: the `if constexpr (false)` branch "
+                                      "that declares it is discarded\n"),
+    "planted/h_nlo3_list.txt": ("planted/h_nlo3/t.h:24 qb::h_nlo3::outer::f()::loc @D:planted/h_nlo3/t.h:23-24@ -- "
                                 "planted: the primary's function is never called\n"),
     # a type printed on several lines (a lambda's body in a `noexcept`-specifier) before a data member: the members
     # after it are the class's, read as such (C++20: a lambda in an unevaluated operand)
@@ -4933,14 +4967,16 @@ SELF_TEST_HEADERS.update({
     # two overloads whose local classes are one text: their digests are one, the entry's line tells them apart
     "planted/h_nlo2/t.h": _width_tree("h_nlo2", "template <class T>\nstruct twin {\n    T t;\n};\n"
                                                 "inline constexpr std::size_t used = sizeof(twin<int>);\n"
-                                                "template <class T>\nstd::size_t f(T) {\n    struct loc {\n        W w;\n"
-                                                "    };\n    return sizeof(loc);\n}\ntemplate <class T>\n"
-                                                "std::size_t f(T, int) {\n    struct loc {\n        W w;\n    };\n"
-                                                "    return sizeof(loc);\n}\n"),
-    "planted/h_nlo2_list.txt": ("planted/h_nlo2/t.h:22 qb::h_nlo2::f()::loc @D:planted/h_nlo2/t.h:22@ -- planted: the "
-                                "first overload is never called\n"),
-    "planted/h_nlo2_off_list.txt": ("planted/h_nlo2/t.h:3 qb::h_nlo2::f()::loc @D:planted/h_nlo2/t.h:22@ -- planted: "
-                                    "which of the two?\n"),
+                                                "template <class T>\nstruct outer {\n    static std::size_t f() {\n"
+                                                "        struct loc {\n            W w;\n        };\n"
+                                                "        return sizeof(loc);\n    }\n};\ntemplate <class T>\n"
+                                                "struct outer<T *> {\n    static std::size_t f() {\n"
+                                                "        struct loc {\n            W w;\n        };\n"
+                                                "        return sizeof(loc);\n    }\n};\n"),
+    "planted/h_nlo2_list.txt": ("planted/h_nlo2/t.h:23 qb::h_nlo2::outer::f()::loc @D:planted/h_nlo2/t.h:22-23@ -- "
+                                "planted: the primary's function is never called\n"),
+    "planted/h_nlo2_off_list.txt": ("planted/h_nlo2/t.h:3 qb::h_nlo2::outer::f()::loc @D:planted/h_nlo2/t.h:22-23@ -- "
+                                    "planted: which of the two?\n"),
     "planted/floors_high.txt": "row c++20 ssl=OFF compression=OFF logging=OFF jthread=fallback expected=qb records 2 bodies 9\n",
     "planted/floors_bad.txt": "records c++20 ssl=OFF 2\n",
     "planted/g_closure/t.h": _width_tree("g_closure", "template <class T>\nstruct with_closure {\n    T t;\n"
@@ -5231,13 +5267,14 @@ def local_member_form(compiler: str, flags: list[str]) -> str:
     return "whole" if "f()::probe_outer::probe_inner" in proc.stdout else "local"
 
 
-# In a planted list of bodies not laid out, `@D:<header>:<line>@` is the digest of that planted header's body whose
-# name is on that line, through the brace that closes it -- the lines the compiler's range gives the census.
-PLANTED_DIGEST_RE = re.compile(r"@D:(\S+?):(\d+)@")
+# In a planted list of bodies not laid out, `@D:<header>:[<from>-]<line>@` is the digest of that planted header's body
+# whose name is on that line, through the brace that closes it -- the lines the compiler's range gives the census --,
+# from the line `from` where it is given (a local class's: its function's first line).
+PLANTED_DIGEST_RE = re.compile(r"@D:(\S+?):(?:(\d+)-)?(\d+)@")
 
 
-def planted_digest(rel: str, line: int) -> str:
-    """The digest of a planted body, from its name's line to the brace that closes it."""
+def planted_digest(rel: str, line: int, start: int | None = None) -> str:
+    """The digest of a planted body, from its name's line (or `start`) to the brace that closes it."""
     lines = SELF_TEST_HEADERS[rel].split("\n")
     depth, end = 0, line - 1
     for i in range(line - 1, len(lines)):
@@ -5245,7 +5282,7 @@ def planted_digest(rel: str, line: int) -> str:
         end = i
         if depth <= 0 and "}" in lines[i]:
             break
-    return lines_digest(lines[line - 1:end + 1])
+    return lines_digest(lines[(start or line) - 1:end + 1])
 
 
 def self_test(compiler: str, flags_file: str | None, jobs: int, shard: tuple[int, int] | None = None,
@@ -5258,7 +5295,8 @@ def self_test(compiler: str, flags_file: str | None, jobs: int, shard: tuple[int
         for rel, text in SELF_TEST_HEADERS.items():
             os.makedirs(os.path.dirname(os.path.join(inc, rel)), exist_ok=True)
             with open(os.path.join(inc, rel), "w", encoding="utf-8") as f:
-                f.write(PLANTED_DIGEST_RE.sub(lambda m: planted_digest(m.group(1), int(m.group(2))), text))
+                f.write(PLANTED_DIGEST_RE.sub(lambda m: planted_digest(m.group(1), int(m.group(3)), int(m.group(2))
+                                                                       if m.group(2) else None), text))
         stubs = {}
         if os.name != "nt":  # a compiler that is a shell script: POSIX only
             for name, body in (("refuses", DUMP_ONLY + "if [ $dump = 1 ]; then\n    echo \"clang: error: unknown argument: "
@@ -6060,12 +6098,23 @@ def self_test(compiler: str, flags_file: str | None, jobs: int, shard: tuple[int
             ("two bodies of one text and one name: the entry's line tells which it excuses, the other judged", [
                 compiler, "--include-root", inc, "--tree", "planted/h_nlo2", "--floor", "1", "--body-floor", "1",
                 "--not-laid-out", os.path.join(inc, "planted/h_nlo2_list.txt")], 1,
-             ("planted/h_nlo2/t.h:29: local class qb::h_nlo2::f()::loc holds a data member; no record is made from it",
-              Absent("planted/h_nlo2/t.h:22: local class"), "1 listed as no record can be made from them")),
+             ("planted/h_nlo2/t.h:32: local class qb::h_nlo2::outer::f()::loc holds a data member; no record is made "
+              "from it", Absent("planted/h_nlo2/t.h:23: local class"), "1 listed as no record can be made from them")),
+            ("an entry written for a local class behind a condition that discards it: the condition changed so that a "
+             "record can be made, the entry no longer holds -- its digest holds its function's lines from the first", [
+                compiler, "--include-root", inc, "--tree", "planted/h_nloctx", "--floor", "1", "--body-floor", "1",
+                "--not-laid-out", os.path.join(inc, "planted/h_nloctx_list.txt")], 1,
+             ("planted/h_nloctx/t.h:23: the list of bodies not laid out names qb::h_nloctx::f()::loc with the digest ",
+              "no body of that name holding storage has it now")),
+            ("the same entry on the body it was written for: excused", [
+                compiler, "--include-root", inc, "--tree", "planted/h_nloctx_was", "--floor", "1", "--body-floor", "1",
+                "--not-laid-out", os.path.join(inc, "planted/h_nloctx_was_list.txt")], 0,
+             ("OK -- ", "1 listed as no record can be made from them")),
             ("two bodies of one text and one name, the entry's line neither: refused, naming none as its", [
                 compiler, "--include-root", inc, "--tree", "planted/h_nlo2", "--floor", "1", "--body-floor", "1",
                 "--not-laid-out", os.path.join(inc, "planted/h_nlo2_off_list.txt")], 1,
-             ("planted/h_nlo2/t.h:3: the list of bodies not laid out names qb::h_nlo2::f()::loc with the digest ",
+             ("planted/h_nlo2/t.h:3: the list of bodies not laid out names qb::h_nlo2::outer::f()::loc with the "
+              "digest ",
               "several of its text do, none at its line")),
             ("the canary's body read with a range that ends on its first line: the digest of a body's lines cannot "
              "be trusted, and the run fails by the canary", [
