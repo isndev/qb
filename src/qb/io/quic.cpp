@@ -486,17 +486,30 @@ public:
     void
     on_timeout(std::chrono::steady_clock::time_point now) override {
         if (_server_parent) {
-            // Every connection served, the first failure going on after the last: stopped at it, the connections after
-            // it waited for the next pass (Huly QB-1283).
+            // The connections due at `now` only -- whose kept deadline (settle(): the library's own reading after their
+            // last call) has passed: ngtcp2 asks its expiry handled once that time has passed (ngtcp2.h of 1.26.0,
+            // ngtcp2_conn_get_expiry2() and ngtcp2_conn_handle_expiry(), 4765-4794), and a connection changes under
+            // its own calls only (Huly QB-1284). Taken out of the heap first, so a connection still due after its
+            // service -- a kept close -- is served once a pass; each served, the first failure going on after the
+            // last: stopped at it, the connections after it waited for the next pass (Huly QB-1283).
+            native_backend *due = nullptr, *last = nullptr;
+            while (!_deadline_heap.empty() && _deadline_heap.front()->_deadline <= now) {
+                native_backend &child = *_deadline_heap.front();
+                deadline_heap_remove(child);
+                (last ? last->_due_next : due) = &child;
+                last                           = &child;
+            }
             std::exception_ptr failed;
-            for (auto &entry : _server_connections) {
+            for (native_backend *child = due; child;) {
+                native_backend *const next = std::exchange(child->_due_next, nullptr);
                 QB_IO_QUIC_VISITED();
                 try {
-                    access(*entry.second)->on_timeout(now);
+                    access(*child)->on_timeout(now); // settled after: back in the heap at its new deadline
                 } catch (...) {
                     if (!failed)
                         failed = std::current_exception();
                 }
+                child = next;
             }
             if (failed)
                 std::rethrow_exception(failed);
@@ -520,14 +533,8 @@ public:
         // (Huly QB-1283: a listener's was never due, the connections' deadlines answering for it).
         if (_lost_close.pending) [[unlikely]]
             return _base;
-        if (_server_parent) {
-            auto next = std::chrono::steady_clock::time_point::max();
-            for (auto const &entry : _server_connections) {
-                QB_IO_QUIC_VISITED();
-                next = std::min(next, entry.second->next_timeout());
-            }
-            return next;
-        }
+        if (_server_parent) // the earliest kept deadline of the connections not listed (settle()), in O(1) (Huly QB-1284)
+            return _deadline_heap.empty() ? std::chrono::steady_clock::time_point::max() : _deadline_heap.front()->_deadline;
         if (!_conn)
             return std::chrono::steady_clock::time_point::max();
         // Once its close is queued: due at once while that close waits to be drained -- a close a start's own first
@@ -571,6 +578,7 @@ public:
                     // connection's CONNECTION_CLOSE among them --; the child's list was just moved out, and the move
                     // back allocates nothing (Huly QB-1283).
                     entry.second->_packets = std::move(packets);
+                    settle(*entry.second);
                     throw;
                 }
                 // Index the child's CURRENT SCID set NOW -- the child's drain_transport() above is
@@ -652,6 +660,7 @@ public:
                     make_room(_server_closed_connections, closes);
                 } catch (...) {
                     entry.second->_events = std::move(events);
+                    settle(*entry.second); // its events back: its deadline with them (a close queued: due at once)
                     throw;
                 }
                 for (auto &event : events) {
@@ -1236,7 +1245,8 @@ private:
             _server_cid_index.emplace(child->_local_cid_key, id);
         if (!child->_original_dcid_key.empty())
             _server_cid_index.emplace(child->_original_dcid_key, id);
-        make_room(_rtt_heap, 1); // its slot's room, before the table holds it: settle() allocates nothing
+        make_room(_rtt_heap, 1); // its slots' room, before the table holds it: settle() allocates nothing
+        make_room(_deadline_heap, 1);
         auto [it, inserted] = _server_connections.emplace(id, std::move(child));
         (void) inserted;
         settle(*it->second);
@@ -2418,6 +2428,13 @@ private:
     /// A listener's: the sums of its children's `_counted`, and a max-heap of those not listed by their smoothed RTT.
     stats                         _children_counted{};
     std::vector<native_backend *> _rtt_heap;
+    /// A child's: its deadline as the library read it after its last call (settle()), its slot in the listener's
+    /// `_deadline_heap` (`no_slot` when it holds none), its link in a timer pass's list of the due connections.
+    std::chrono::steady_clock::time_point _deadline      = std::chrono::steady_clock::time_point::max();
+    std::size_t                           _deadline_slot = static_cast<std::size_t>(-1);
+    native_backend                       *_due_next      = nullptr;
+    /// A listener's: a min-heap of its children not listed by their kept deadline -- next_timeout() is its top.
+    std::vector<native_backend *> _deadline_heap;
 
     // A listener's statistics follow its children (Huly QB-1284): after every access to a child -- `access()`, whose
     // guard settles it at the end of the expression that made it, an exception included --, settle() replaces what the
@@ -2493,12 +2510,65 @@ private:
         remove_counted(_children_counted, child._counted);
         child._counted = child._close_listed ? stats{} : child._stats;
         add_counted(_children_counted, child._counted);
-        if (child._close_listed)
+        if (child._close_listed) {
             rtt_heap_remove(child);
-        else if (child._rtt_slot == no_slot)
+            deadline_heap_remove(child); // told closed: no deadline of its own until the drain after erases it
+            return;
+        }
+        if (child._rtt_slot == no_slot)
             rtt_heap_push(child); // at accept, its room made there
         else
             rtt_heap_sift(child._rtt_slot);
+        // The library's own reading after the call: no reasoning about which call moves it (Huly QB-1284).
+        child._deadline = child.next_timeout();
+        if (child._deadline_slot == no_slot)
+            deadline_heap_push(child); // at accept, or after a timer pass took it out; its room made at accept
+        else
+            deadline_heap_sift(child._deadline_slot);
+    }
+
+    void
+    deadline_heap_place(std::size_t slot, native_backend *child) noexcept {
+        _deadline_heap[slot]  = child;
+        child->_deadline_slot = slot;
+    }
+
+    /// The child at `slot` moved up or down to where its deadline belongs.
+    void
+    deadline_heap_sift(std::size_t slot) noexcept {
+        native_backend *const child = _deadline_heap[slot];
+        while (slot > 0 && child->_deadline < _deadline_heap[(slot - 1) / 2]->_deadline) {
+            deadline_heap_place(slot, _deadline_heap[(slot - 1) / 2]);
+            slot = (slot - 1) / 2;
+        }
+        for (std::size_t earlier = 2 * slot + 1; earlier < _deadline_heap.size(); earlier = 2 * slot + 1) {
+            if (earlier + 1 < _deadline_heap.size() && _deadline_heap[earlier + 1]->_deadline < _deadline_heap[earlier]->_deadline)
+                ++earlier;
+            if (!(_deadline_heap[earlier]->_deadline < child->_deadline))
+                break;
+            deadline_heap_place(slot, _deadline_heap[earlier]);
+            slot = earlier;
+        }
+        deadline_heap_place(slot, child);
+    }
+
+    void
+    deadline_heap_push(native_backend &child) noexcept {
+        _deadline_heap.push_back(&child); // within the capacity accept reserved: no allocation
+        deadline_heap_sift(_deadline_heap.size() - 1);
+    }
+
+    void
+    deadline_heap_remove(native_backend &child) noexcept {
+        if (child._deadline_slot == no_slot)
+            return;
+        const auto slot = std::exchange(child._deadline_slot, no_slot);
+        auto      *last = _deadline_heap.back();
+        _deadline_heap.pop_back();
+        if (last != &child) {
+            deadline_heap_place(slot, last);
+            deadline_heap_sift(slot);
+        }
     }
 
     [[nodiscard]] static std::uint64_t
@@ -2594,16 +2664,31 @@ public:
             if (child._close_listed) {
                 if (child._rtt_slot != no_slot)
                     broken("a listed connection holds a slot in the RTT heap", entry.first);
+                if (child._deadline_slot != no_slot)
+                    broken("a listed connection holds a slot in the deadline heap", entry.first);
+                if (child.next_timeout() != std::chrono::steady_clock::time_point::max())
+                    broken("a listed connection has a deadline, which the deadline heap does not hold", entry.first);
                 continue;
             }
             if (child._rtt_slot >= _rtt_heap.size() || _rtt_heap[child._rtt_slot] != &child)
                 broken("a connection's slot in the RTT heap is wrong", entry.first);
+            if (child._deadline != child.next_timeout())
+                broken("a connection's kept deadline is not the library's reading (a change not settled)", entry.first);
+            if (child._deadline_slot >= _deadline_heap.size() || _deadline_heap[child._deadline_slot] != &child)
+                broken("a connection's slot in the deadline heap is wrong", entry.first);
+            if (child._due_next)
+                broken("a connection is left in a timer pass's list of the due", entry.first);
             ++in_heap;
         }
         if (marked != _listed_closes)
             broken("the count of the closes listed is not the number of marked connections", 0);
         if (in_heap != _rtt_heap.size())
             broken("the RTT heap holds another set than the connections not listed", 0);
+        if (in_heap != _deadline_heap.size())
+            broken("the deadline heap holds another set than the connections not listed", 0);
+        for (std::size_t slot = 1; slot < _deadline_heap.size(); ++slot)
+            if (_deadline_heap[slot]->_deadline < _deadline_heap[(slot - 1) / 2]->_deadline)
+                broken("the deadline heap is out of order", _deadline_heap[slot]->_connection_id);
         for (std::size_t slot = 1; slot < _rtt_heap.size(); ++slot)
             if (rtt_of(_rtt_heap[(slot - 1) / 2]) < rtt_of(_rtt_heap[slot]))
                 broken("the RTT heap is out of order", _rtt_heap[slot]->_connection_id);

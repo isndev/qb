@@ -5132,6 +5132,40 @@ TEST(QuicNativeServerTurn, ATurnThatTellsEveryCloseVisitsEachConnectionAFewTimes
 }
 
 /**
+ * @test A timer pass of a native server with nothing due visits no connection, and its deadline is read without a walk
+ * @brief Huly QB-1284: on_timeout() served every connection at every pass -- its expiry handled before its deadline, a
+ *        write attempt nothing asked for --, and next_timeout() walked them all for the earliest. 200 connections held
+ *        idle: a pass at a time before the earliest deadline, and the deadline read twice, visit none. The clock is read
+ *        as the time the library is given, never in a verdict.
+ */
+TEST(QuicNativeServerTurn, ATimerPassWithNothingDueVisitsNoConnection) {
+    namespace t = quic_handshake_order_test;
+    ASSERT_TRUE(require_ssl_files());
+    t::peers   p;
+    const auto c = p.connect(200).size();
+    ASSERT_EQ(c, 200u) << "the peers did not all connect";
+    // ngtcp2 takes no time earlier than one it was given (an assertion of its conn_update_timestamp): a pass's time is
+    // the clock read after the last call, as the library's input. Passes at that time serve what is due until the
+    // earliest deadline lies after it -- then a time exists at which nothing is due.
+    auto at   = std::chrono::steady_clock::now();
+    auto next = p.server->next_timeout();
+    for (int pass = 0; pass < 100 && next <= at; ++pass) {
+        p.server->on_timeout(at);
+        at   = std::chrono::steady_clock::now();
+        next = p.server->next_timeout();
+    }
+    ASSERT_NE(next, std::chrono::steady_clock::time_point::max()) << "an idle connection has no deadline: the case proves nothing";
+    ASSERT_GT(next, at) << "the connections never had a deadline ahead of the time they were given";
+    const auto before = qb::io::quic::test::server_children_visited(*p.server);
+    p.server->on_timeout(at); // before the earliest deadline: nothing is due
+    EXPECT_EQ(p.server->next_timeout(), next) << "a pass with nothing due moved the earliest deadline";
+    const auto idle_pass = qb::io::quic::test::server_children_visited(*p.server) - before;
+    std::cout << "[  COST    ] " << c << " idle connections, a timer pass with nothing due and two reads of the deadline: " << idle_pass
+              << " connections visited\n";
+    EXPECT_EQ(idle_pass, 0u);
+}
+
+/**
  * @test Two native servers on two threads each count the connections their own listener visits
  * @brief Huly QB-1284: the oracle's count of the visits is the listener's, written by its own calls only -- two servers
  *        on two cores share no object. Each thread connects 20 peers to its server, then makes one turn of it; the two
