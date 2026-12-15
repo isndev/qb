@@ -25,11 +25,11 @@ an end line with no start line (gtest's brief form, GTEST_BRIEF, prints no start
 skip count announced with no names or with fewer names than it counts, cases counted and none started (a global
 environment's SetUp() that skips stops every case before it starts, and the summary counts them passed). Its readings
 -- the lines that open with a bracketed marker of the case's own, `[  NAME    ] `, never one of GoogleTest's (`RUN`,
-`OK`, `FAILED`, `SKIPPED`, `PASSED`, `DISABLED`, `DEATH`, `WARNING`, the rules) -- are shown. A disabled case --
-`DISABLED_` opens its suite's name or its own -- is a skip by another door, read and held as one: gtest names each
-disabled case of a suite that runs (`[ DISABLED ] Suite.DISABLED_Case`, no time) and only counts the others, at its end
-(`YOU HAVE N DISABLED TESTS`, after the binary's own end line): a suite whose every case is disabled never starts, and
-no line of the output names its cases. An entry ctest did not run is one too: one it skipped (a <skipped> element), and
+`OK`, `FAILED`, `SKIPPED`, `PASSED`, `DISABLED`, `DEATH`, `WARNING`, the rules) -- are shown. The cases GoogleTest
+disables by their name (DISABLED_) are a skip by another door, held by GoogleTest's own count of them, after the
+binary's own end line (`  YOU HAVE N DISABLED TESTS`), every one of them in it; the `[ DISABLED ] Suite.Case` line it
+prints among the cases' output, for a disabled case of a suite that runs only, is not read. An entry ctest did not run
+is a skip by another door too: one it skipped (a <skipped> element), and
 one with the DISABLED property (status="disabled", no <skipped> element, "Disabled" for its output). The output of an
 entry ctest skipped is read as any other's: a qb test binary of which no case ran exits with the no-case-ran code,
 which ctest reports Skipped (cmake/qbTestMain.cmake), and its cases' skips and their messages are still the row's. A
@@ -45,8 +45,8 @@ WHAT IT HOLDS
 -------------
 `--list <file>`: one header line naming the row it is read for (`# <row>: ...`, the `--row` given; a list with no
 header, or with another row's, is refused), then one name a line, each once -- `Suite.Case` for a gtest case
-(parameterised names as gtest writes them; a disabled case gtest names, `Suite.DISABLED_Case`, the same),
-`disabled:<entry>:<n>` for the n disabled cases of an entry that gtest counts and names nowhere, `ctest:<entry>` for an
+(parameterised names as gtest writes them), `disabled:<entry>:<n>` for GoogleTest's count of an entry's disabled
+cases, `ctest:<entry>` for an
 entry ctest skipped or disabled. Names only: a reason or a `file:line` an edit of the case can make false is printed by
 the run (`[skip]`), never committed -- a list holding another `#` line, or a blank one, is refused. A skip not listed
 fails the row; so does a listed name that ran, or that the row never registered -- judged only when every entry's
@@ -76,10 +76,10 @@ one holding a nested run must not, the closing summary's names must be held -- a
 follows a partial line, untimed, a name with a space -- and a skip line a case prints must not, an end line with no
 start line, a count with no names or fewer, cases counted and none started, colours around gtest's words and an end
 line with no summary must each fail by their words, an entry ctest failed whose skips are unread must be told, and a
-listed name not seen skipped must not be judged while one is, a disabled case gtest names, the disabled cases it only
-counts (an entry of nothing else
-among them) and an entry ctest disabled must each be held, what a list cannot say must hold as this doc says and be
-said here, and a reading must be found and a gtest marker must not.
+listed name not seen skipped must not be judged while one is, GoogleTest's count of the disabled cases must be held
+whole (one named, three with one named, an entry of nothing else) and a disabled line or count a case prints must not,
+an entry ctest disabled must be held, what a list cannot say must hold as this doc says and be said here, and a
+reading must be found and a gtest marker must not.
 """
 
 import argparse
@@ -104,8 +104,7 @@ END = re.compile(r"\[==========\] (\d+) tests? from (\d+) test suites? ran\.")
 PASSED = re.compile(r"^\[  PASSED  \] \d+ tests?\.$")
 SKIP_COUNT = re.compile(r"^\[  SKIPPED \] (\d+) tests?(, listed below:|\.)$")
 SKIP_NAME = re.compile(r"^\[  SKIPPED \] (.+)$")
-DISABLED = re.compile(r"\[ DISABLED \] (\S+)$")
-DISABLED_COUNT = re.compile(r"YOU HAVE (\d+) DISABLED TESTS?$")
+DISABLED_COUNT = re.compile(r"^  YOU HAVE (\d+) DISABLED TESTS?$")
 HEADER = re.compile(r"^# (\S+):")
 
 
@@ -166,24 +165,10 @@ def closing_summary(lines, end):
     return names, None
 
 
-def entry_disabled(entry, lines, end):
-    """{name: message} of the cases an entry's output says are disabled (`DISABLED_` opens the suite's or the case's
-    name): each case gtest names, `[ DISABLED ] Suite.DISABLED_Case`, read before the binary's own end line as a skip
-    line is; and, as `disabled:<entry>:<n>`, the n more that its closing count after that line holds (`YOU HAVE N
-    DISABLED TESTS`) -- the cases of a suite whose every case is disabled: that suite never starts, and gtest names
-    none of them."""
-    disabled = {}
-    for line in lines[:end]:
-        match = DISABLED.search(line)
-        if match:
-            disabled.setdefault(match.group(1), "disabled by its name (DISABLED_): gtest does not run it")
-    counts = [int(match.group(1)) for match in map(DISABLED_COUNT.search, lines[end + 1:] if end is not None else [])
-              if match]
-    more = counts[-1] - len(disabled) if counts else 0
-    if more > 0:
-        disabled[f"disabled:{entry}:{more}"] = (f"{more} case(s) gtest counts as disabled ({counts[-1]} in all) and "
-                                                "names nowhere: a suite whose every case is disabled never starts")
-    return disabled
+def disabled_count(lines, end):
+    """GoogleTest's own count of the cases it disabled by their name (DISABLED_), every one of them: the first
+    `  YOU HAVE N DISABLED TESTS` line after the binary's own end line, 0 when there is none."""
+    return next((int(match.group(1)) for match in map(DISABLED_COUNT.match, lines[end + 1:]) if match), 0)
 
 
 def is_gtest(output):
@@ -256,8 +241,10 @@ def read_suite(entries):
         reasons = case_reasons(lines[:end])
         for name in names:
             skipped.setdefault(name, reasons.get(name, "(no message of the case's own before its skip line)"))
-        for name, message in entry_disabled(entry, lines, end).items():
-            skipped.setdefault(name, message)
+        disabled = disabled_count(lines, end)
+        if disabled:
+            skipped[f"disabled:{entry}:{disabled}"] = (f"GoogleTest counts {disabled} case(s) of it disabled by their "
+                                                       "name (DISABLED_), which it does not run")
     return skipped, seen, problems
 
 
@@ -454,25 +441,32 @@ def self_test():
         problems = read(text)[2]
         if not any(words in problem for problem in problems):
             failures.append(f"{what} was not refused by its words ({words!r}): {problems}")
-    # Skips by another door. gtest names a disabled case of a suite that runs (`[ DISABLED ] ...`) and only counts, at
-    # its end, the cases of a suite whose every case is disabled (that suite never starts); ctest writes an entry with
-    # the DISABLED property as status="disabled", no <skipped> element, "Disabled" as its output.
+    # Skips by another door. The cases GoogleTest disables by their name are held by its own count after the binary's
+    # own end line, every one of them -- the `[ DISABLED ]` line it prints for one of a suite that runs, and a line a case
+    # prints that looks like it, held as nothing; ctest writes an entry with the DISABLED property as status="disabled",
+    # no <skipped> element, "Disabled" as its output.
     def disabled(text):
         return read_suite([("planted-disabled-cases", False, False, text)])[0]
     off = ("[==========] Running 1 test from 1 test suite.\n[ RUN      ] Planted.Ran\n[       OK ] Planted.Ran (1 ms)\n"
            "[ DISABLED ] Planted.DISABLED_Off\n[==========] 1 test from 1 test suite ran. (1 ms total)\n"
            "[  PASSED  ] 1 test.\n\n  YOU HAVE {} DISABLED TESTS\n\n")
-    named = disabled(off.format(1).replace("TESTS", "TEST"))
-    if set(named) != {"Planted.DISABLED_Off"}:
-        failures.append(f"a case disabled by its name was not held: {named}")
-    counted = disabled(off.format(3))
-    if set(counted) != {"Planted.DISABLED_Off", "disabled:planted-disabled-cases:2"}:
-        failures.append(f"disabled cases gtest counts and does not name were not held: {counted}")
-    nothing_ran = disabled("[==========] Running 0 tests from 0 test suites.\n"
-                           "[==========] 0 tests from 0 test suites ran. (0 ms total)\n[  PASSED  ] 0 tests.\n\n"
-                           "  YOU HAVE 2 DISABLED TESTS\n\n")
-    if set(nothing_ran) != {"disabled:planted-disabled-cases:2"}:
-        failures.append(f"an entry whose every case is disabled was not read: {nothing_ran}")
+    for what, text, held in (
+            ("one disabled case, named", off.format(1).replace("TESTS", "TEST"), {"disabled:planted-disabled-cases:1"}),
+            ("three disabled cases, one named", off.format(3), {"disabled:planted-disabled-cases:3"}),
+            ("an entry whose every case is disabled",
+             "[==========] Running 0 tests from 0 test suites.\n[==========] 0 tests from 0 test suites ran. (0 ms "
+             "total)\n[  PASSED  ] 0 tests.\n\n  YOU HAVE 2 DISABLED TESTS\n\n", {"disabled:planted-disabled-cases:2"}),
+            ("a case printing gtest's disabled line and count before the end line, none disabled",
+             off.replace("[ DISABLED ] Planted.DISABLED_Off\n", "").replace(
+                 "[       OK ] Planted.Ran", "child said: [ DISABLED ] Child.DISABLED_Case\n  YOU HAVE 9 DISABLED TESTS\n"
+                 "[       OK ] Planted.Ran").split("\n\n  YOU HAVE")[0] + "\n", set()),
+            ("GoogleTest's count, then a line printed at exit that looks like it",
+             off.format(2) + "  YOU HAVE 9 DISABLED TESTS\n", {"disabled:planted-disabled-cases:2"}),
+            ("no count of GoogleTest's, then a line printed at exit that holds its words",
+             off.split("\n\n  YOU HAVE")[0] + "\na destructor says:  YOU HAVE 9 DISABLED TESTS\n", set())):
+        found = disabled(text)
+        if set(found) != held:
+            failures.append(f"{what}: held {sorted(found)} -- expected {sorted(held)}, GoogleTest's own count")
     with tempfile.TemporaryDirectory() as work:
         junit = os.path.join(work, "disabled.xml")
         root = ET.Element("testsuite")

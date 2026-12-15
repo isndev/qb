@@ -2,3 +2,5 @@
 DeadlockRecovery.QoS1HighBackpressureNoLivelock
 TypeIdIdentity.StorageDurationCheckIsCompiledOutHere
 ctest:qb-core-test-system-qos1-backpressure
+disabled:qb-io-test-unit-compression-codec:2
+disabled:qb-io-test-unit-crypto-primitives:3

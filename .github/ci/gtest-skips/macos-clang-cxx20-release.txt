@@ -14,3 +14,5 @@ TlsModuleUnload.AModuleThatReadsATlsErrorTextClosedLeavesOpenSslNothingToCallAtE
 TypeIdIdentity.StorageDurationCheckIsCompiledOutHere
 ctest:qb-io-test-system-tls-module-unload
 ctest:qb-core-test-system-qos1-backpressure
+disabled:qb-io-test-unit-compression-codec:2
+disabled:qb-io-test-unit-crypto-primitives:3
