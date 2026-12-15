@@ -49,13 +49,16 @@ header, or with another row's, is refused), then one name a line, each once -- `
 cases, `ctest:<entry>` for an
 entry ctest skipped or disabled. Names only: a reason or a `file:line` an edit of the case can make false is printed by
 the run (`[skip]`), never committed -- a list holding another `#` line, or a blank one, is refused. A skip not listed
-fails the row; so does a listed name that ran, or that the row never registered -- judged only when every entry's
-skips were read: with one unread (a failure of the row, by its words), a listed name not seen skipped may be one of
-them, and is not judged. A listed case that ran on a tree that
-did not change is the designed signal that the RUNNER changed: a list holds facts about runners -- the cores a case
-needs, the OpenSSL the package manager installs --, and its message says so, and says what to do: remove the name
-from the row's list. A row whose list does not exist is MEASURED: the script prints the list it would hold, in that
-file's format, and fails nothing -- the lists are measured from a run, never typed.
+fails the row; so does a listed name the row did not skip -- it ran, or the row no longer registers it: one finding,
+whose action is to remove the name; on a tree that did not change, it is the designed signal that the RUNNER changed: a
+list holds facts about runners -- the cores a case needs, the OpenSSL the package manager installs. That one is judged
+only when every entry's skips were read: with one unread (a failure of the row, by its words), a listed name not seen
+skipped may be one of them, and is not judged. A row whose list does not exist fails: the script prints the list to
+commit, this run's skips, and the path to commit it at -- the lists are measured from a run, never typed. A list no row
+reads is refused too: `--workflow` names the workflow whose build-test matrix the rows are, every `<name>.txt` beside
+the row's list must be a row's, and the row the step runs for must be among the rows read, or the reading of the
+matrix is refused (it reads the `- name:` items under the job's `include:`, as text; anchors, flow style, `exclude:`
+and a matrix given by an expression are not read -- the workflow has none).
 
 WHAT A LIST CANNOT SAY
 ----------------------
@@ -68,10 +71,12 @@ A list is one set of names per row, and two things follow, by design:
   another premise, another line -- holds as the first did. Its `[skip]` line prints the message the run gave, and
   nothing compares that message with an earlier run's.
 
-`--self-test` is the step's negative control: a planted skip not listed must fail the comparison, a listed case that
-ran must fail it and be told as a runner's change with what to do, a list that matches must pass it, a list holding a
-reason line, no header or another row's, or a name twice must be refused and a names-only one read (the one the
-measuring mode prints among them), an output cut before its end line or after a nested run's must fail and a whole
+`--self-test` is the step's negative control: a planted skip not listed must fail the comparison, a listed name the
+row did not skip must fail it in one sentence true whether it ran or is no longer registered, with what to do and the
+runner named, a list that matches must pass it, a list holding a reason line, no header or another row's, or a name
+twice must be refused and a names-only one read (the one printed to commit among them), the matrix's rows must be read
+as the workflow names them and a list no row reads and a row not among them refused, a row with no list must fail
+with the list to commit and its path, an output cut before its end line or after a nested run's must fail and a whole
 one holding a nested run must not, the closing summary's names must be held -- after an end or a start line that
 follows a partial line, untimed, a name with a space -- and a skip line a case prints must not, an end line with no
 start line, a count with no names or fewer, cases counted and none started, colours around gtest's words and an end
@@ -83,6 +88,8 @@ reading must be found and a gtest marker must not.
 """
 
 import argparse
+import contextlib
+import io
 import os
 import re
 import sys
@@ -222,15 +229,13 @@ def junit_entries(junit_path):
 
 
 def read_suite(entries):
-    """What the entries say: {name: message} skipped, every name that ran or was skipped, the problems of reading."""
-    skipped, seen, problems = {}, set(), []
+    """What the entries say: {name: message} skipped, and the problems of reading."""
+    skipped, problems = {}, []
     for entry, not_run, failed, output in entries:
-        seen.add(f"ctest:{entry}")
         if not_run:
             skipped.setdefault(f"ctest:{entry}", not_run)  # and its cases are read below, as any entry's
         if not is_gtest(output):
             continue  # no GoogleTest entry
-        seen.update(RUN.findall(output))
         lines = output.splitlines()
         end, problem = own_end(lines)
         if problem is None:
@@ -245,7 +250,7 @@ def read_suite(entries):
         if disabled:
             skipped[f"disabled:{entry}:{disabled}"] = (f"GoogleTest counts {disabled} case(s) of it disabled by their "
                                                        "name (DISABLED_), which it does not run")
-    return skipped, seen, problems
+    return skipped, problems
 
 
 def readings(output):
@@ -263,7 +268,7 @@ def readings(output):
 
 
 def list_header(row):
-    """The first line of a row's list, as the measuring mode prints it."""
+    """The first line of a row's list, as the script prints the list to commit for a row that has none."""
     return f"# {row}: the cases this row skips, measured from a run (each reason: the run's [skip] lines)"
 
 
@@ -291,30 +296,59 @@ def read_list(path, row):
     return names, problems
 
 
-def compare(skipped, seen, listed, where="the row's list", judged=True):
-    """The problems: a skip not listed, and, when every entry's skips were read (judged), a listed name that ran or
-    that the row never registered: with an entry's skips unread, a listed name not seen skipped may be one of them."""
+def matrix_rows(workflow):
+    """The names of the rows of the build-test job's matrix in the workflow at that path, read as text: the `- name:`
+    items under its `include:`, a commented one left out."""
+    rows, job, include = [], None, None
+    with open(workflow, encoding="utf-8") as handle:
+        for line in handle.read().splitlines():
+            text, indent = line.strip(), len(line) - len(line.lstrip(" "))
+            if not text or text.startswith("#"):
+                continue
+            if indent == 2 and text.endswith(":"):
+                job, include = text[:-1], None
+            elif job == "build-test" and text == "include:":
+                include = indent
+            elif include is not None and indent <= include:
+                include = None
+            elif include is not None and text.startswith("- name:"):
+                rows.append(text[len("- name:"):].strip().strip("'\""))
+    return rows
+
+
+def unread_lists(workflow, row, where):
+    """The problems of the lists against the rows of the workflow's matrix: the row this step runs for not among them
+    (the reading of the matrix is wrong), a `<name>.txt` beside the row's list that no row reads."""
+    rows = matrix_rows(workflow)
+    if row not in rows:
+        return [f"{row} is not among the {len(rows)} row(s) read from the build-test matrix of {workflow} -- the "
+                "reading of the matrix no longer fits the workflow (scripts/ci-gtest-skips.py, matrix_rows)"]
+    folder = os.path.dirname(where) or "."
+    return [f"{os.path.join(folder, name)}: a list no row reads -- no row of the build-test matrix of {workflow} is "
+            f"named {name[:-len('.txt')]}: remove the list, or name it after its row"
+            for name in sorted(os.listdir(folder)) if name.endswith(".txt") and name[:-len(".txt")] not in rows]
+
+
+def compare(skipped, listed, where="the row's list", judged=True):
+    """The problems: a skip not listed, and, when every entry's skips were read (judged), a listed name the row did not
+    skip: with an entry's skips unread, a listed name not seen skipped may be one of them."""
     problems = []
     for name in sorted(set(skipped) - listed):
         problems.append(f"skipped and not listed: {name}")
     if not judged:
         return problems
     for name in sorted(listed - set(skipped)):
-        if name in seen:
-            problems.append(f"listed and ran: {name} -- it no longer skips on this row: a change of the tree, or, with "
-                            f"none, the designed signal that the RUNNER changed (its cores, the OpenSSL its package "
-                            f"manager installs); remove the name from {where}")
-        else:
-            problems.append(f"listed and never registered on this row: {name}")
+        problems.append(f"listed and not skipped: {name} -- it ran on this row, or the row no longer registers it: "
+                        f"remove the name from {where}; with no change of the tree, this is the designed signal that "
+                        "the RUNNER changed (its cores, the OpenSSL its package manager installs)")
     return problems
 
 
 def run(args):
     entries = junit_entries(args.junit)
-    skipped, seen, problems = read_suite(entries)
+    skipped, problems = read_suite(entries)
     gtest_entries = sum(1 for _, _, _, output in entries if is_gtest(output))
-    print(f"== {args.row}: {len(entries)} ctest entries ({gtest_entries} GoogleTest), {len(seen) - len(entries)} distinct cases "
-          f"run, {len(skipped)} skipped")
+    print(f"== {args.row}: {len(entries)} ctest entries ({gtest_entries} GoogleTest), {len(skipped)} skipped")
     for name in sorted(skipped):
         print(f"[skip] {name}: {skipped[name]}")
     shown = 0
@@ -323,23 +357,27 @@ def run(args):
             print(f"[read] {entry}: {line}")
             shown += 1
     print(f"== {args.row}: {shown} reading line(s)")
-    for problem in problems:
-        print(f"::error::{args.row}: {problem}")
-
+    unread = bool(problems)  # an entry's skips unread: a listed name not seen skipped may be one of them
+    problems += unread_lists(args.workflow, args.row, args.list)
     if not os.path.exists(args.list):
-        print(f"::warning::{args.row}: no list at {args.list} -- MEASURED, nothing held. The list this row would hold:")
+        problems.append(f"no list at {args.list} -- a row's skips are held against its own list: commit the one "
+                        "printed below, this run's skips, at that path")
+        for problem in problems:
+            print(f"::error::{args.row}: {problem}")
+        print(f"----- {args.list}")
         print(list_header(args.row))
         for name in sorted(skipped):
             print(name)
-        return 1 if problems else 0
+        print("-----")
+        return 1
     listed, malformed = read_list(args.list, args.row)
-    held = malformed + compare(skipped, seen, listed, args.list, judged=not problems)
-    unjudged = len(listed - set(skipped)) if problems else 0
-    if unjudged:
-        print(f"== {args.row}: {unjudged} listed name(s) not seen skipped, not judged -- an entry's skips are unread")
-    for problem in held:
+    problems += malformed + compare(skipped, listed, args.list, judged=not unread)
+    if unread and listed - set(skipped):
+        print(f"== {args.row}: {len(listed - set(skipped))} listed name(s) not seen skipped, not judged -- an entry's "
+              "skips are unread")
+    for problem in problems:
         print(f"::error::{args.row}: {problem}")
-    return 1 if problems or held else 0
+    return 1 if problems else 0
 
 
 def self_test():
@@ -366,17 +404,17 @@ def self_test():
     no_case_ran = read_suite(entries[2:])
     if set(no_case_ran[0]) != {"ctest:planted-no-case-ran", "Planted.Skips"}:
         failures.append(f"an entry ctest skipped hid its cases' skips: {no_case_ran[0]}")
-    skipped, seen, problems = read_suite(entries[:1])
+    skipped, problems = read_suite(entries[:1])
     if skipped != {"Planted.Skips": "a premise (f.cpp:12)"}:
         failures.append(f"the planted skip was not read: {skipped}")
     if problems:
         failures.append(f"a whole output was taken for a cut one: {problems}")
-    if not read_suite(entries[1:])[2]:
+    if not read_suite(entries[1:])[1]:
         failures.append("an output cut before gtest's end line passed")
     # A run nested in a case -- the binary run again from inside one, a child printing its own run -- has start and end
     # lines of its own: an output cut after such an end line is cut all the same.
     def cut(text):
-        return read_suite([("planted-nested", False, False, text)])[2]
+        return read_suite([("planted-nested", False, False, text)])[1]
     start = "[==========] Running 3 tests from 1 test suite.\n[----------] Global test environment set-up.\n"
     child = ("[==========] Running 1 test from 1 test suite.\n[ RUN      ] Planted.Child\n"
              "[       OK ] Planted.Child (0 ms)\n[==========] 1 test from 1 test suite ran. (0 ms total)\n"
@@ -423,8 +461,8 @@ def self_test():
              "[       OK ] Planted.Ran (0 ms)\n[==========] 1 test from 1 test suite ran. (0 ms total)\n"
              "[  PASSED  ] 1 test.\n", {})):
         found = read(text)
-        if found[0] != held or found[2]:
-            failures.append(f"{what}: held {found[0]}, problems {found[2]} -- expected {held} and none")
+        if found[0] != held or found[1]:
+            failures.append(f"{what}: held {found[0]}, problems {found[1]} -- expected {held} and none")
     brief = "dir/f.cpp:12: Skipped\na premise\n\n" + ran + "[  SKIPPED ] 1 test.\n"
     colour = "".join(f"[NON-XML-CHAR-0x1B][0;32m{line[:13]}[NON-XML-CHAR-0x1B][m{line[13:]}\n"
                      for line in (two + skips + ran + listed).splitlines() if line.startswith("["))
@@ -438,7 +476,7 @@ def self_test():
              + ran.replace("1 test.", "2 tests."), "started none"),
             ("colours around gtest's words (GTEST_COLOR)", colour, "no end line"),
             ("an end line with no summary after it", two + skips + ran.split("\n")[0] + "\n", "no closing summary")):
-        problems = read(text)[2]
+        problems = read(text)[1]
         if not any(words in problem for problem in problems):
             failures.append(f"{what} was not refused by its words ({words!r}): {problems}")
     # Skips by another door. The cases GoogleTest disables by their name are held by its own count after the binary's
@@ -476,27 +514,26 @@ def self_test():
         disabled_entry = read_suite(junit_entries(junit))[0]
     if set(disabled_entry) != {"ctest:planted-disabled-entry"}:
         failures.append(f"an entry ctest disabled (its DISABLED property) was not held: {disabled_entry}")
-    if compare(skipped, seen, set()) == []:
+    if compare(skipped, set()) == []:
         failures.append("a skip not listed passed")
-    if compare(skipped, seen, {"Planted.Skips", "Planted.Ran"}) == []:
-        failures.append("a listed case that ran passed")
-    # A listed case that ran on a tree that did not change is a fact of the runner: the message says so, and what to do.
-    told = [problem for problem in compare(skipped, seen, {"Planted.Skips", "Planted.Ran"}) if "Planted.Ran" in problem]
-    if not told or "RUNNER" not in told[0] or "remove the name" not in told[0]:
-        failures.append(f"a listed case that ran is not told as the designed signal of a runner's change, with what to do: "
-                        f"{told}")
-    if compare(skipped, seen, {"Planted.Skips", "Planted.Gone"}) == []:
-        failures.append("a listed case never registered passed")
-    if compare(skipped, seen, {"Planted.Skips"}) != []:
+    # A listed name the row did not skip -- it ran, or the row no longer registers it -- is one finding, in words true
+    # of both, with what to do; on a tree that did not change, a fact of the runner, and the message says so.
+    for name in ("Planted.Ran", "Planted.Gone"):
+        told = [problem for problem in compare(skipped, {"Planted.Skips", name}) if name in problem]
+        if not told or not all(words in told[0] for words in ("it ran on this row, or the row no longer registers it",
+                                                               "remove the name", "RUNNER")):
+            failures.append(f"a listed name the row did not skip ({name}) is not told in the one sentence true of "
+                            f"both, with what to do: {told}")
+    if compare(skipped, {"Planted.Skips"}) != []:
         failures.append("a list that matches was refused")
     # An entry whose skips are unread fails the row by its own words -- one ctest failed too (a crash, a timeout) -- and
     # a listed name not seen skipped may be one of its skips: not judged, while a skip not listed still is.
-    crashed = read_suite([("planted-crash", None, True, two + "[ RUN      ] Planted.Crash\n")])[2]
+    crashed = read_suite([("planted-crash", None, True, two + "[ RUN      ] Planted.Crash\n")])[1]
     if not any("(ctest failed it)" in problem for problem in crashed):
         failures.append(f"an entry ctest failed, its skips unread, was not told: {crashed}")
-    if compare(skipped, seen, {"Planted.Skips", "Planted.Gone"}, judged=False) != []:
+    if compare(skipped, {"Planted.Skips", "Planted.Gone"}, judged=False) != []:
         failures.append("a listed name not seen skipped was judged while an entry's skips were unread")
-    if compare(skipped, seen, set(), judged=False) == []:
+    if compare(skipped, set(), judged=False) == []:
         failures.append("a skip not listed passed while an entry's skips were unread")
     with tempfile.TemporaryDirectory() as work:
         def written(name, text):
@@ -519,7 +556,41 @@ def self_test():
                 failures.append(f"{what} was read: {read_list(written(name, text), 'row')}")
         measured = read_list(written("measured.txt", list_header("row") + "\nPlanted.Skips\n"), "row")
         if measured != ({"Planted.Skips"}, []):
-            failures.append(f"the list the measuring mode prints was refused: {measured}")
+            failures.append(f"the list the script prints to commit was refused: {measured}")
+        # The rows are the workflow's: its build-test matrix read as text, a commented row and another job's include
+        # left out; a list no row reads is refused, and so is a row not among those read.
+        flow = written("flow.yml", "jobs:\n  other:\n    strategy:\n      matrix:\n        include:\n"
+                       "          - name: not-a-row\n  build-test:\n    strategy:\n      matrix:\n        include:\n"
+                       "          - name: row\n            os: x\n\n          # - name: commented\n"
+                       "          - name: 'quoted'\n    steps:\n      - name: a step\n")
+        if matrix_rows(flow) != ["row", "quoted"]:
+            failures.append(f"the matrix's rows were not read as the workflow names them: {matrix_rows(flow)}")
+        os.makedirs(os.path.join(work, "lists"))
+        for name in ("row.txt", "quoted.txt"):
+            written(os.path.join("lists", name), "")
+        mine = os.path.join(work, "lists", "row.txt")
+        if unread_lists(flow, "row", mine):
+            failures.append(f"the lists of the matrix's rows were refused: {unread_lists(flow, 'row', mine)}")
+        if not unread_lists(flow, "renamed", mine):
+            failures.append("a row not among the matrix's rows read passed")
+        written(os.path.join("lists", "gone.txt"), "")
+        if not any("gone.txt: a list no row reads" in problem for problem in unread_lists(flow, "row", mine)):
+            failures.append(f"a list no row reads passed: {unread_lists(flow, 'row', mine)}")
+        # A row whose list does not exist fails, printing the list to commit and its path.
+        junit = os.path.join(work, "junit.xml")
+        root = ET.Element("testsuite")
+        case = ET.SubElement(root, "testcase", name="planted")
+        ET.SubElement(case, "system-out").text = output
+        ET.ElementTree(root).write(junit)
+        os.remove(os.path.join(work, "lists", "gone.txt"))
+        absent = os.path.join(work, "lists", "quoted.txt")
+        os.remove(absent)
+        printed = io.StringIO()
+        with contextlib.redirect_stdout(printed):
+            code = run(argparse.Namespace(junit=junit, row="quoted", list=absent, workflow=flow))
+        if code != 1 or f"----- {absent}\n{list_header('quoted')}\nPlanted.Skips\n-----\n" not in printed.getvalue():
+            failures.append(f"a row with no list did not fail with the list to commit and its path: exit {code}, "
+                            f"{printed.getvalue()!r}")
     # What a list cannot say, by design: the entries of a row are merged -- a case skipped under one backend's entry
     # and run under another's holds as one skipped under every entry -- and a listed case is held by its name -- a
     # second skip inside it, another message at another line, holds as the first did. The doc must say both, and the
@@ -534,9 +605,9 @@ def self_test():
                          ("under every entry", [("planted", None, False, output), ("planted-ev-b", None, False, output)]),
                          ("at another line, for another reason", [("planted", None, False, elsewhere)])):
         held = read_suite(merged)
-        if compare(held[0], held[1], {"Planted.Skips"}):
+        if compare(held[0], {"Planted.Skips"}):
             failures.append(f"a listed case that skips {what} no longer holds as the doc says a list does (one set of "
-                            f"names per row, names only): {compare(held[0], held[1], {'Planted.Skips'})}")
+                            f"names per row, names only): {compare(held[0], {'Planted.Skips'})}")
     said = " ".join(__doc__.split()).lower()
     missing = [words for words in ("what a list cannot say", "the entries of a row are merged",
                                    "held by its name, never by its reason or its site") if words not in said]
@@ -556,11 +627,12 @@ def main():
     parser.add_argument("--junit")
     parser.add_argument("--row")
     parser.add_argument("--list")
+    parser.add_argument("--workflow")
     args = parser.parse_args()
     if args.self_test:
         return self_test()
-    if not (args.junit and args.row and args.list):
-        parser.error("--junit, --row and --list are needed")
+    if not (args.junit and args.row and args.list and args.workflow):
+        parser.error("--junit, --row, --list and --workflow are needed")
     return run(args)
 
 

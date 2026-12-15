@@ -421,9 +421,10 @@ jobs:
       # A GTEST_SKIP() inside an entry whose other cases pass is "Passed" and prints nothing, nor does a line a case
       # prints as its reading: this step prints every skipped case with its message and every reading line of every
       # entry, and holds the skips against the row's list (.github/ci/gtest-skips/<row>.txt): a skip not listed fails
-      # the row, so does a listed case that ran, and so does a passed entry whose output was cut before gtest's end line.
-      # A row with no list is measured -- the list it would hold printed, nothing held. The self-test first: a planted
-      # skip not listed, and an output cut, must each fail (scripts/ci-gtest-skips.py).
+      # the row, so does a listed name the row did not skip, and so does an entry whose skips the step cannot read.
+      # A row with no list fails, printing the list to commit and its path; a list no row of this matrix reads fails
+      # every row (--workflow: the rows are this file's). The self-test first: a planted skip not listed, and an output
+      # cut, must each fail (scripts/ci-gtest-skips.py).
       - name: Show every skip and every reading, and hold the skips
         if: ${{ !cancelled() }}
         shell: bash
@@ -432,7 +433,7 @@ jobs:
           python3 scripts/ci-gtest-skips.py --self-test
           python3 scripts/ci-gtest-skips.py \
             --junit "${{ runner.temp }}/qb-cmake-results.xml" --row "${{ matrix.name }}" \
-            --list ".github/ci/gtest-skips/${{ matrix.name }}.txt"
+            --list ".github/ci/gtest-skips/${{ matrix.name }}.txt" --workflow .github/workflows/cmake.yml
 
       # What the descriptor census of the close-after-peer fixtures noted in the run above and failed nothing for:
       # another thread's descriptor, open for an instant as a case started or ended. A passing test's output, which
