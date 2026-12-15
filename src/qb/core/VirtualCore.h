@@ -186,7 +186,7 @@ private:
      * moves owning pointers, never actors; services never resize a row to their encoded slot.
      */
     using ActorMap    = allocator::region_vector<std::unique_ptr<Actor>>;
-    using CallbackMap = qb::unordered_map<ActorId, ICallback *>;
+    using CallbackMap = qb::unordered_map<ActorId, std::size_t>; // each ticking actor's place in `_callback_list`
     using PipeMap     = std::vector<VirtualPipe>;
     /**
      * @brief The kill queue: ids `killActor()` received since the last reap, in order.
@@ -402,9 +402,9 @@ private:
     /**
      * @brief Flat, cache-friendly snapshot of registered callbacks.
      * @details
-     * Maintained in sync with `_actor_callbacks` on register / unregister so the
-     * workflow loop can iterate without rebuilding a thread-local vector on every
-     * iteration. Each entry pairs the callback pointer (owned by the
+     * Maintained in sync with `_actor_callbacks`, which holds each entry's position here: a
+     * removal moves the last entry into the removed one's place, found by id, never by a search
+     * (`detail::erase_ticking`, Huly QB-1284). Each entry pairs the callback pointer (owned by the
      * actor instance) with the actor itself and its id, so the workflow loop can skip
      * the callback of an actor that was killed earlier in the *same* dispatch pass by
      * reading `actor->is_alive()` -- `Actor::kill()` is the only writer of that flag,
@@ -1238,7 +1238,7 @@ VirtualCore::registerCallback(_Actor &actor) noexcept {
     // destroyed by appendActor()).
     if (unlikely(!actor.id().is_valid()))
         return;
-    auto [it, inserted] = _actor_callbacks.insert({actor.id(), &actor});
+    auto [it, inserted] = _actor_callbacks.insert({actor.id(), _callback_list.size()}); // the place its entry takes below
     if (inserted) {
         // Maintain the flat snapshot for the workflow loop (2.6).
         _callback_list.push_back({&actor, &actor, actor.id()});
@@ -1717,6 +1717,34 @@ Actor::spawn(std::string_view name, Func &&func) const {
 
     coro_scheduler_->spawn(name, detail::actor_scoped_coro_wrapper(std::forward<Func>(func), std::move(ctx), active_coroutines_));
 }
+
+namespace detail {
+/**
+ * @brief Removes the entry of @p id from a core's list of ticking actors (`VirtualCore::_callback_list`, Huly QB-1284).
+ * @details @p at holds each entry's position in @p list, by its actor's id (`registerCallback()` records it as it
+ *          appends). The entry is found there, the last entry moves into its place and the position recorded for that
+ *          entry follows it: two lookups and one move, whatever the number of ticking actors -- where the search it
+ *          replaced read every entry ahead of the one it removed. The others tick in the order the search left too: the
+ *          last entry in the removed one's place, every other where it was. False when @p id has no entry. A template so
+ *          that a test runs this step on entries and ids that count what it reads; the core calls it with its own.
+ */
+template <typename List, typename Index, typename Id>
+bool
+erase_ticking(List &list, Index &at, Id const &id) noexcept {
+    const auto found = at.find(id);
+    if (found == at.end())
+        return false;
+    const auto hole = found->second;
+    at.erase(found);
+    if (hole + 1 != list.size()) {
+        list[hole] = list.back();
+        if (const auto moved = at.find(list[hole].id); moved != at.end())
+            moved->second = hole;
+    }
+    list.pop_back();
+    return true;
+}
+} // namespace detail
 
 } // namespace qb
 #endif // QB_CORE_H

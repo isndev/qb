@@ -1444,16 +1444,16 @@ VirtualCore::killActor(ActorId const id) noexcept {
 }
 void
 VirtualCore::__unregisterCallback(ActorId const id) noexcept {
-    auto it = _actor_callbacks.find(id);
-    if (it != _actor_callbacks.end()) {
-        _actor_callbacks.erase(it);
-        // Keep the flat callback snapshot in sync (2.6).
-        auto vit = std::ranges::find_if(_callback_list, [id](CallbackEntry const &e) { return e.id == id; });
-        if (vit != _callback_list.end()) {
-            *vit = _callback_list.back();
-            _callback_list.pop_back();
-        }
-    }
+    // Keep the flat callback list in sync (2.6) at the cost of the removed entry alone (Huly QB-1284):
+    // `_actor_callbacks` holds the position of each entry, the last entry moves into the hole and its
+    // recorded position follows -- one move, never a search of every ticking actor of the core. The
+    // others keep their order (the last in the hole, each other where it was), which is the order the
+    // pass's snapshot ticks them in; a removal made while a tick runs changes the list, never the
+    // snapshot being walked. An id that never ticked, or was removed already, finds no entry and
+    // changes nothing.
+    //
+    // The step is `detail::erase_ticking` (the tail of VirtualCore.h).
+    detail::erase_ticking(_callback_list, _actor_callbacks, id);
 }
 
 void

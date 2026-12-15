@@ -27,18 +27,28 @@
  *     the callback snapshot dispatch.)
  *   - `LoopEvent` carries a coherent context: `now == Actor::time()` and non-zero, `iteration`
  *     strictly monotonic across passes.
+ *   - the removal of a ticking actor reads its own entry whatever the number of ticking actors, and
+ *     leaves the others ticking in the order it left them -- the last moved into the removed one's
+ *     place -- whether it withdrew from its own tick, was killed by another's or by itself (Huly QB-1284).
  *
  * No wall-clock oracle: every actor self-terminates on a counter / control event, the ctest TIMEOUT
  * is the only backstop. Every in-actor outcome is mirrored to a process-global atom asserted after
  * `join()` so a never-scheduled actor cannot let a case pass vacuously.
  */
 
+#include <algorithm>
+#include <array>
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
+#include <cstdio>
+#include <functional>
+#include <vector>
 
 #include <gtest/gtest.h>
 #include <qb/actor.h>
 #include <qb/main.h>
+#include <qb/system/container/unordered_map.h>
 
 namespace {
 
@@ -236,3 +246,229 @@ TEST(CallbackActor, LoopEventCarriesLoopContext) {
 }
 
 } // namespace
+
+// ---------------------------------------------------------------------------
+// Case 5: the removal of a ticking actor (Huly QB-1284). Its step, `qb::detail::erase_ticking`, finds the
+// removed entry by the position the core recorded for it and moves the last entry into its place: what it
+// reads does not grow with the number of ticking actors, and the others tick in the order that move leaves.
+// ---------------------------------------------------------------------------
+namespace actor_callback_removal_test {
+
+/// What the step read: the ids it hashed or compared, and the entries it copied.
+struct Reads {
+    std::uint64_t ids     = 0;
+    std::uint64_t entries = 0;
+};
+Reads g_reads;
+
+/// An actor id whose every comparison is counted.
+struct CountedId {
+    std::uint64_t value = 0;
+
+    friend bool
+    operator==(CountedId const &a, CountedId const &b) noexcept {
+        ++g_reads.ids;
+        return a.value == b.value;
+    }
+};
+
+/// An entry of the list (`VirtualCore::CallbackEntry` keeps its actor's id under the same name), its copies counted.
+struct CountedEntry {
+    CountedId id;
+
+    explicit CountedEntry(CountedId const i) noexcept
+        : id(i) {}
+    CountedEntry(CountedEntry const &other) noexcept
+        : id(other.id) {
+        ++g_reads.entries;
+    }
+    CountedEntry &
+    operator=(CountedEntry const &other) noexcept {
+        id = other.id;
+        ++g_reads.entries;
+        return *this;
+    }
+};
+
+} // namespace actor_callback_removal_test
+
+template <>
+struct std::hash<actor_callback_removal_test::CountedId> {
+    std::size_t
+    operator()(actor_callback_removal_test::CountedId const &id) const noexcept {
+        ++actor_callback_removal_test::g_reads.ids;
+        return std::hash<std::uint64_t>{}(id.value);
+    }
+};
+
+namespace actor_callback_removal_test {
+
+/// A core's list of ticking actors and the positions it records, built as `registerCallback()` builds them.
+struct TickList {
+    std::vector<CountedEntry>                 list;
+    qb::unordered_map<CountedId, std::size_t> at;
+
+    explicit TickList(std::uint64_t const n) {
+        for (std::uint64_t i = 1; i <= n; ++i)
+            if (at.insert({CountedId{i}, list.size()}).second)
+                list.push_back(CountedEntry{CountedId{i}});
+    }
+    [[nodiscard]] std::vector<std::uint64_t>
+    ids() const {
+        std::vector<std::uint64_t> out;
+        for (auto const &e : list)
+            out.push_back(e.id.value);
+        return out;
+    }
+};
+
+/// What N removals read, the most one of them read included.
+struct Cost {
+    std::uint64_t total = 0;
+    std::uint64_t most  = 0;
+};
+
+Cost
+remove_all(std::uint64_t const n, bool const newest_first) {
+    TickList t(n);
+    Cost     cost;
+    for (std::uint64_t k = 1; k <= n; ++k) {
+        const CountedId id{newest_first ? n + 1 - k : k};
+        g_reads           = {};
+        const bool erased = qb::detail::erase_ticking(t.list, t.at, id);
+        const auto read   = g_reads.ids + g_reads.entries;
+        EXPECT_TRUE(erased);
+        cost.total += read;
+        cost.most = std::max(cost.most, read);
+    }
+    EXPECT_TRUE(t.list.empty());
+    EXPECT_TRUE(t.at.empty());
+    return cost;
+}
+
+// No clock: the case counts what the step reads. 1 000 and 16 000 ticking actors, all removed in one reap, oldest
+// or newest first: each removal reads a few ids and copies one entry at most, the same at both sizes -- the search it
+// replaced read every entry ahead of the removed one (up to 16 000 for one removal, 64 008 000 in all).
+TEST(TickingActors, ARemovalReadsItsOwnEntryWhateverTheNumberOfTickingActors) {
+    constexpr std::uint64_t kMostPerRemoval = 16; // two lookups, an erase and one copy, with room for a collision chain
+    for (const std::uint64_t n : {std::uint64_t{1000}, std::uint64_t{16000}}) {
+        for (const bool newest_first : {false, true}) {
+            const Cost cost = remove_all(n, newest_first);
+            std::printf("        [%llu ticking, %s first] %llu reads in all, at most %llu in one removal\n", static_cast<unsigned long long>(n),
+                        newest_first ? "newest" : "oldest", static_cast<unsigned long long>(cost.total),
+                        static_cast<unsigned long long>(cost.most));
+            EXPECT_LE(cost.most, kMostPerRemoval) << n << " ticking actors: one removal read more than its own entry";
+            EXPECT_LE(cost.total, kMostPerRemoval * n) << n << " ticking actors";
+        }
+    }
+}
+
+// The order the others are left in, against the rule restated naively: the last entry in the removed one's place,
+// every other where it was -- the order the search left. 64 removals in a seeded order: a position recorded wrongly
+// shows as a wrong entry removed later. An id without an entry, removed or never there, changes nothing.
+TEST(TickingActors, ARemovalMovesTheLastEntryIntoItsPlace) {
+    constexpr std::uint64_t    kN = 64;
+    TickList                   t(kN);
+    std::vector<std::uint64_t> model = t.ids();
+    std::uint64_t              seed  = 0x9e3779b97f4a7c15ull;
+    while (!model.empty()) {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        const std::uint64_t victim = model[seed % model.size()];
+        const auto          hole   = static_cast<std::size_t>(std::find(model.begin(), model.end(), victim) - model.begin());
+        model[hole]                = model.back();
+        model.pop_back();
+        ASSERT_TRUE(qb::detail::erase_ticking(t.list, t.at, CountedId{victim}));
+        ASSERT_EQ(t.ids(), model) << "after the removal of " << victim;
+        EXPECT_FALSE(qb::detail::erase_ticking(t.list, t.at, CountedId{victim})) << "removed twice";
+        EXPECT_EQ(t.ids(), model);
+    }
+    EXPECT_FALSE(qb::detail::erase_ticking(t.list, t.at, CountedId{kN + 1})) << "an id that never ticked";
+}
+
+// On a core: five ticking actors, removed from their own tick, by another's during the walk, and by a kill reaped at
+// the end of the pass. Each pass after a removal ticks the others in the order the move leaves (the conductor, first,
+// never moves). The trace is written on the core's thread and read after join().
+std::vector<std::vector<int>> g_trace; ///< per pass of the conductor, the tags that ticked, in their order
+int                           g_pass = 0;
+
+class Ticker final
+    : public qb::Actor
+    , public qb::ICallback {
+    int _tag;
+
+public:
+    explicit Ticker(int const tag)
+        : _tag(tag) {}
+    qb::io::async::task<bool>
+    onInit() override {
+        registerCallback(*this);
+        co_return true;
+    }
+    void
+    on(qb::LoopEvent const &) final {
+        g_trace[static_cast<std::size_t>(g_pass)].push_back(_tag);
+        if (_tag == 1 && g_pass == 2)
+            unregisterCallback(); // from its own tick: gone from the list at the next pass's receive
+        if (_tag == 3 && g_pass == 6)
+            kill(); // from its own tick, after it ticked: removed at this pass's reap
+    }
+};
+
+class Conductor final
+    : public qb::Actor
+    , public qb::ICallback {
+    std::array<qb::RefActorHandle<Ticker>, 4> _tickers{};
+
+public:
+    qb::io::async::task<bool>
+    onInit() override {
+        registerCallback(*this); // first in the list, never moved: it ticks first in every pass
+        for (int tag = 1; tag <= 4; ++tag)
+            _tickers[static_cast<std::size_t>(tag - 1)] = addRefHandle<Ticker>(tag);
+        co_return true;
+    }
+    void
+    on(qb::LoopEvent const &) final {
+        ++g_pass;
+        g_trace.emplace_back();
+        if (g_pass == 4) {
+            if (auto *t4 = _tickers[3].get())
+                t4->kill(); // by another's tick, during the walk: skipped in this pass, removed at its reap
+        } else if (g_pass == 8) {
+            for (auto &t : _tickers)
+                if (auto *alive = t.get())
+                    alive->kill();
+            kill();
+        }
+    }
+};
+
+TEST(TickingActors, TheOthersTickInTheOrderTheRemovalLeaves) {
+    g_trace.assign(1, {});
+    g_pass = 0;
+    {
+        qb::Main main;
+        main.addActor<Conductor>(0);
+        main.start(false);
+        main.join();
+        EXPECT_FALSE(main.hasError());
+    }
+    std::vector<std::vector<int>> passes;
+    for (std::size_t p = 1; p <= 8 && p < g_trace.size(); ++p)
+        passes.push_back(g_trace[p]);
+    const std::vector<std::vector<int>> expected{
+        {1, 2, 3, 4}, // 1
+        {1, 2, 3, 4}, // 2: ticker 1 withdraws its callback from its tick
+        {4, 2, 3},    // 3: removed at the receive -- the last, 4, took its place
+        {2, 3},       // 4: 4 killed by the conductor's tick, earlier in the walk: skipped
+        {3, 2},       // 5: removed at the reap -- the last, 3, took its place
+        {3, 2},       // 6: 3 kills itself from its tick
+        {2},          // 7
+        {},           // 8: the conductor's tick, first, ends the rest before they tick
+    };
+    EXPECT_EQ(passes, expected);
+}
+
+} // namespace actor_callback_removal_test
