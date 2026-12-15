@@ -19,8 +19,10 @@ they write it and nowhere else:
   it for an entry whose cases passed -- after the PASSED line and the skipped block, its spacer line, then
   `  YOU HAVE n DISABLED TESTS`. Of an entry ctest failed it is not read (GoogleTest prints it after its FAILED
   blocks, which are not read), and a listed `disabled:` name of that entry is not judged;
-- `ctest:<entry>`: an entry ctest did not run by its own property -- status="notrun" with the message
-  `SKIP_RETURN_CODE=<n>` or `SKIP_REGULAR_EXPRESSION_MATCHED`, or status="disabled". Its output is read as any other's.
+- `ctest:<entry>`: an entry CTest gives the status `notrun` by its own property -- the message `SKIP_RETURN_CODE=<n>`
+  (the binary ran and exited with that code: "not run" is CTest's word), or `SKIP_REGULAR_EXPRESSION_MATCHED` of an
+  entry whose output is no GoogleTest's --, or the status `disabled` (its DISABLED property: never started). Its output
+  is read as any other's.
 A GoogleTest entry is one whose output holds gtest's rule, `[==========] `. Its start and end lines are read wherever
 they start in their line (a TearDown() or stderr can leave a partial line before them) and end as gtest ends them; its
 own end line is the last one, counting the cases and the suites its first start line counted. What a case prints is
@@ -40,9 +42,11 @@ Each an `::error::` line that says why; the step exits 1:
   side); a skip count with no names, or fewer names than the count; a line of the summary's count form --
   `[  SKIPPED ] K tests, listed below:`, `  YOU HAVE n DISABLED TESTS` -- printed after the end line anywhere but its
   place (the disabled line of an entry ctest failed is not judged). An entry ctest failed with such an output is named
-  with its failure. One ctest did not run for another reason (an executable not found, a fixture that failed), never a
-  skip. A status ctest does not write. While one is unread, a listed name not seen skipped is not judged: it may be
-  one of its skips;
+  with its failure. A GoogleTest entry CTest skipped by its SKIP_REGULAR_EXPRESSION: CTest ranks the expression above
+  the exit code, so a case of it may have failed -- the expression is to be removed (qb_add_test() sets none). An
+  entry of the status `notrun` with any other message (an executable not found, a fixture that failed, CTest 4.5's
+  SKIP_INSUFFICIENT_RESOURCES): no skip a list holds, and the row cannot be judged. A status ctest does not write.
+  While one is unread, a listed name not seen skipped is not judged: it may be one of its skips;
 - a skip not listed; a listed name the row did not skip -- it ran, or the row no longer registers it: remove it; on a
   tree that did not change, the designed signal that the RUNNER changed (a list holds facts about runners);
 - a list that is not the row's names: its first line `# <row>: ...` naming the row it is read for, then one name a
@@ -102,9 +106,10 @@ SKIP_COUNT = re.compile(r"^\[  SKIPPED \] (\d+) tests?(, listed below:|\.)$")
 SKIP_NAME = re.compile(r"^\[  SKIPPED \] (.+)$")
 DISABLED_COUNT = re.compile(r"^  YOU HAVE (\d+) DISABLED TESTS?$")
 HEADER = re.compile(r"^# (\S+):")
-# CTest's own words (Source/CTest, cmCTestRunTest.cxx and cmCTestTestHandler.cxx: 3.24.0 to 4.5.1 read, the same): the
-# line it writes where it cut an entry's output, in every truncation mode, and the <skipped> message of an entry its own
-# SKIP_RETURN_CODE or SKIP_REGULAR_EXPRESSION skipped.
+# CTest's own words (Source/CTest, cmCTestRunTest.cxx and cmCTestTestHandler.cxx at 3.24.0, 3.28.3, 3.31.10, 4.0.0,
+# 4.2.0, 4.4.5 and 4.5.1 read): the line it writes where it cut an entry's output, in every truncation mode, the same in
+# all; the <skipped> message of an entry its own SKIP_RETURN_CODE or SKIP_REGULAR_EXPRESSION skipped, the same in all.
+# 4.5 adds one more, SKIP_INSUFFICIENT_RESOURCES (cmCTestMultiProcessHandler.cxx), which no list holds.
 CTEST_CUT = re.compile(r"^\[This part of the test output was removed since it exceeds the threshold of (\d+) bytes\.\]$",
                        re.M)
 CTEST_SKIP = re.compile(r"SKIP_RETURN_CODE=-?\d+|SKIP_REGULAR_EXPRESSION_MATCHED")
@@ -242,12 +247,17 @@ def read_suite(entries):
     skipped, problems, unjudged = {}, [], []
     for entry, status, message, output in entries:
         if status == "disabled":
-            skipped.setdefault(f"ctest:{entry}", "disabled (its DISABLED property): ctest did not run it")
+            skipped.setdefault(f"ctest:{entry}", "disabled (its DISABLED property): ctest did not start it")
+        elif status == "notrun" and message == "SKIP_REGULAR_EXPRESSION_MATCHED" and is_gtest(output):
+            problems.append(f"{entry}: ctest skipped it by its SKIP_REGULAR_EXPRESSION and its output is GoogleTest's "
+                            "-- CTest ranks the expression above the exit code, so a case of it may have failed: "
+                            "remove the expression from the entry")
+            continue
         elif status == "notrun" and CTEST_SKIP.fullmatch(message):
             skipped.setdefault(f"ctest:{entry}", f"skipped by ctest ({message})")  # and its cases are read below
         elif status == "notrun":
-            problems.append(f"{entry}: ctest did not run it ({message or 'no reason written'}) -- a failure of the Test "
-                            "step, never a skip a list holds")
+            problems.append(f"{entry}: ctest's status notrun, {message or 'with no message'} -- not a skip a list "
+                            "holds, and the row cannot be judged")
             continue
         elif status not in ("run", "fail"):
             problems.append(f"{entry}: ctest wrote status={status!r}, which this step does not read -- its skips are "
@@ -579,11 +589,20 @@ def self_test(script=__file__):
         ("an entry ctest could not run (an executable it could not find), listed as a skip",
          gtest("Unable to find executable: /planted", "planted-missing", "notrun", "Unable to find executable"),
          ["ctest:planted-missing"], "row", 1,
-         ["planted-missing: ctest did not run it (Unable to find executable) -- a failure of the Test step, never a "
-          "skip a list holds", "not judged"], ["[skip] ctest:planted-missing", "listed and not skipped"]),
+         ["planted-missing: ctest's status notrun, Unable to find executable -- not a skip a list holds, and the row "
+          "cannot be judged", "not judged"], ["[skip] ctest:planted-missing", "listed and not skipped"]),
         ("an entry ctest did not run as its fixture failed",
          gtest("", "planted-fixture", "notrun", "Fixture dependency failed"), [], "row", 1,
-         ["planted-fixture: ctest did not run it (Fixture dependency failed)"], ["skipped and not listed"]),
+         ["planted-fixture: ctest's status notrun, Fixture dependency failed"], ["skipped and not listed"]),
+        ("an entry CTest 4.5 skipped for its resources",
+         gtest("", "planted-res", "notrun", "SKIP_INSUFFICIENT_RESOURCES"), ["ctest:planted-res"], "row", 1,
+         ["planted-res: ctest's status notrun, SKIP_INSUFFICIENT_RESOURCES -- not a skip a list holds, and the row "
+          "cannot be judged"], ["[skip] ctest:planted-res", "failure of the Test step"]),
+        ("a GoogleTest entry its SKIP_REGULAR_EXPRESSION skipped",
+         gtest(failed, "planted-regex", "notrun", "SKIP_REGULAR_EXPRESSION_MATCHED"),
+         good + ["ctest:planted-regex"], "row", 1,
+         ["planted-regex: ctest skipped it by its SKIP_REGULAR_EXPRESSION and its output is GoogleTest's",
+          "remove the expression from the entry", "not judged"], ["[skip] ctest:planted-regex", "[skip] Planted"]),
         ("an entry of a status ctest does not write", gtest(output, status="weird"), good, "row", 1,
          ["ctest wrote status='weird'"], []),
         ("no JUnit document (the Test step did not run)", None, good, "row", 1,
@@ -654,7 +673,7 @@ def self_test(script=__file__):
          good + ["ctest:planted-no-case-ran"], "row", 0, [], []),
         ("an entry ctest disabled, listed", gtest("Disabled", "planted-off", "disabled"), ["ctest:planted-off"], "row",
          0, [], []),
-        ("an entry its SKIP_REGULAR_EXPRESSION skipped, listed",
+        ("an entry of no GoogleTest its SKIP_REGULAR_EXPRESSION skipped, listed",
          gtest("planted-regex: SKIPPED -- no clang here\n", "planted-regex", "notrun", "SKIP_REGULAR_EXPRESSION_MATCHED"),
          ["ctest:planted-regex"], "row", 0, ["[skip] ctest:planted-regex: skipped by ctest (SKIP_REGULAR_EXPRESSION_MATCHED)"],
          []),
