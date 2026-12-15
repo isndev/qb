@@ -54,7 +54,7 @@ what they do lands outside the lines a reason is written about, in one mode only
     name nothing follows (`N = f() ? 64 : 32` sizes a record by it), on a branch's line as on a line governed on its
     own;
   * a governed `#pragma`, `_Pragma` or `__pragma` (a packing, a saved macro, a diagnostic for every later line);
-  * a governed `#include`, `#include_next`, `#import` or `#embed` (what it brings);
+  * a governed `#include`, `#include_next` or `#import` (what it brings);
   * a governed `#line` (every later line's number);
   * `__COUNTER__` on a governed line, in a nested conditional's directive, or in a governing conditional's own (every
     later use's value).
@@ -74,9 +74,14 @@ one line, fixed by rewriting the text it names:
     next line, MSVC only from C++23 on: in C++20 a `//` comment ends there for one and goes on for the others);
   * a character outside every comment and literal is not ASCII (where a compiler's identifier ends is not modelled);
   * a header-name `<...>` (of `#include`, `#include_next`, `#import`, `__has_include`, `__has_include_next`) holds
-    `/*` (a compiler that does not evaluate it -- a group it skips, a `#define` -- reads tokens and a comment);
+    `/*`, `//`, `'` or `"` (a compiler that does not evaluate it -- a group it skips, a `#define`, the extra tokens
+    of another directive -- reads tokens, and these open a comment or a literal there);
   * a header-name of these, `<...>` or `"..."`, holds a backslash (Clang reads the character behind it into the
     name; GCC, and MSVC in C++20, end the name at the next quote or `>`);
+  * a block comment between one of these keywords and its name or its parenthesis, or behind that parenthesis (a
+    compiler reads it as a blank; this reading reads a header-name behind blanks alone);
+  * `#embed` or `__has_embed`, and `import` followed by a header-name in code (C++20's header unit): what follows
+    is a header-name this reading does not read;
   * a `#pragma`, `#error` or `#warning` line holds `/*`, wherever on the line (which text a compiler reads as written
     there is not modelled -- RUN: behind `#pragma mark` Clang 19 reads `/*` as written where GCC 14 opens a comment;
     behind `#pragma pack` both open one);
@@ -226,7 +231,8 @@ at a line feed or a carriage return before one; then a backslash before a line e
 the two: refused whole, above); then comments, string and character literals (an encoding prefix, a raw string -- its
 prefix a token of its own, its splices undone between its quotes), numbers (a digit separator and an exponent's sign
 are in a number), and the header-name, `<...>` or `"..."`, of `#include`, `#include_next`, `#import`, `__has_include`
-and `__has_include_next`, which ends at the next `>` or quote. A directive written `%:` is a directive; a trigraph is
+and `__has_include_next` -- read only behind its keyword and blanks, inside its parenthesis for the last two, in any
+directive --, which ends at the next `>` or quote. A directive written `%:` is a directive; a trigraph is
 read as written. Where this reading and a compiler's can part, the file is refused whole (above); the reading is held
 by the forms of this script's negative control. The two rules that name MSVC were RUN on their texts under GCC 14.2,
 Clang 19.1 and MSVC 19.51 (`/std:c++20`; under `/std:c++latest` it joins the lines as the two others do, and reads a
@@ -334,7 +340,7 @@ NOT_ASCII = re.compile(r"[^\x00-\x7f]")
 RAW_OPENER = re.compile(r'(?<![A-Za-z0-9_$])(?:u8|u|U|L)?R"[^()\\ \t\f\v\n]*\(')  # a raw string's opener, as spelled
 KEYWORD = re.compile(r"[ \t\f\v]*#[ \t\f\v]*([A-Za-z_][A-Za-z0-9_]*)")  # a directive's keyword (`%:` read as `#`)
 DIAGNOSTIC_KEYWORDS = ("pragma", "error", "warning")  # a line of these holding `/*`: refused whole
-INCLUDING_KEYWORDS = ("include", "include_next", "import", "embed")
+INCLUDING_KEYWORDS = ("include", "include_next", "import")
 PRAGMA_OPERATORS = ("_Pragma", "__pragma")
 BLANKS = re.compile(r"\s+")
 MARKER = re.compile(r"abi-lint\s*:")
@@ -342,6 +348,7 @@ PLACED = re.compile(r"//[ \t]*abi-lint[ \t]*:[ \t]*(?P<verb>[A-Za-z_]*)(?P<rest>
 PINNED = re.compile(r"[ \t]+(?P<digest>[0-9a-f]{%d})(?![0-9A-Za-z_])(?P<reason>.*)" % DIGEST_LENGTH, re.S)
 HEADER_NAME_AFTER = re.compile(r"[ \t\f\v]*[<\"]")  # `#include <...>`, `#include "..."`: a header-name, no code
 HEADER_NAME_IN_PARENS = re.compile(r"[ \t\f\v]*\([ \t\f\v]*[<\"]")  # `__has_include(<...>)`, `__has_include("...")`
+COMMENT_BEHIND = re.compile(r"[ \t\f\v]*(?:\([ \t\f\v]*)?/\*")  # a block comment where a header-name may follow
 RAW_DELIMITER = re.compile(r'"([^()\\ \t\f\v\n]{0,16})\(')
 RAW_PREFIXES = ("R", "u8R", "uR", "UR", "LR")
 NOT_A_NEWLINE = re.compile(r"[^\n]")
@@ -435,15 +442,27 @@ class Text:
                 while j < n and is_name_char(t[j]):
                     j += 1
                 name = t[i:j]
-                if directive and not keyword:
+                after = None  # where a header-name is read behind this name: blanks alone, then `<` or a quote
+                first = directive and not keyword  # the directive's keyword
+                if first:
                     keyword = name
-                    if name in ("include", "include_next", "import"):
-                        m = HEADER_NAME_AFTER.match(t, j)
-                        if m and self.header_name(m.end() - 1):
-                            i = self.literals[-1][1]
-                            continue
+                    after = HEADER_NAME_AFTER if name in ("include", "include_next", "import") else None
                 elif directive and name in ("__has_include", "__has_include_next"):
-                    m = HEADER_NAME_IN_PARENS.match(t, j)
+                    after = HEADER_NAME_IN_PARENS
+                if name == "__has_embed" or (first and name == "embed"):
+                    self.refuse("line %d: `#embed` or `__has_embed`, whose header-name is not read here -- embed the "
+                                "data from a source file, which is not scanned, or test for it in the build" %
+                                self.line_of(i))
+                if not directive and name == "import" and HEADER_NAME_AFTER.match(t, j):
+                    self.refuse("line %d: `import` followed by a header-name, which C++20 reads as a header unit's "
+                                "name and this reading does not -- `#include` the header, or import it from a source "
+                                "file" % self.line_of(i))
+                if after is not None:
+                    if COMMENT_BEHIND.match(t, j):
+                        self.refuse("line %d: a block comment between `%s` and its header-name, which a compiler "
+                                    "reads as a blank and this reading does not -- write the comment behind the "
+                                    "directive as a `//` comment, or on a line of its own" % (self.line_of(i), name))
+                    m = after.match(t, j)
                     if m and self.header_name(m.end() - 1):
                         i = self.literals[-1][1]
                         continue
@@ -482,6 +501,10 @@ class Text:
                 continue
             i += 1
 
+    def line_of(self, k: int) -> int:
+        """The physical line, from 1, of logical offset `k`."""
+        return self.physical.count("\n", 0, self.to_physical(k)) + 1
+
     def header_name(self, at: int) -> bool:
         """A header-name at `at`, `<...>` or `"..."`, closed on its line by the next `>` or quote -- no character
         escapes another in it: recorded as a literal."""
@@ -490,17 +513,16 @@ class Text:
         eol = t.find("\n", at)
         if end < 0 or (0 <= eol < end):
             return False
-        line = self.physical.count("\n", 0, self.to_physical(at)) + 1
-        if t[at] == "<" and "/*" in t[at:end + 1]:  # a compiler that skips the group lexes tokens there, and `/*`
-            # opens a comment; between quotes every compiler reads a string
-            self.refuse("a header-name holds `/*` (line %d) -- write it without `/*`: where a compiler does not "
-                        "evaluate it -- a group it skips, a `#define` -- it reads tokens, and `/*` opens a comment" %
-                        line)
-        if "\\" in t[at:end + 1]:  # measured: `"q\"` and `<q\>` end at that quote and that `>` for GCC 14 and for MSVC
-            # 19.51 in C++20, one character later for Clang 19
-            self.refuse("a header-name holds a backslash (line %d) -- write `/` between its names: Clang reads the "
-                        "character behind a backslash into the name, GCC and MSVC end the name at the next quote or "
-                        "`>`, so what follows is a comment or a directive for one compiler alone" % line)
+        # where a compiler does not evaluate the name -- a group it skips, a `#define`, the extra tokens of another
+        # directive -- it reads tokens, and in `<...>` these open a comment or a literal; between quotes every compiler
+        # reads a string. Measured: `"q\"` and `<q\>` end at that quote and that `>` for GCC 14 and for MSVC 19.51 in
+        # C++20, one character later for Clang 19
+        held = [s for s in ("/*", "//", "'", '"', "\\") if s in t[at + 1:end] and (t[at] == "<" or s == "\\")]
+        if held:
+            self.refuse("a header-name holds %s (line %d) -- write it without: in `<...>` a compiler that does not "
+                        "evaluate the name reads `/*`, `//` and a quote as the start of a comment or a literal; at a "
+                        "backslash Clang reads the next character into the name where GCC and MSVC end it -- write `/` "
+                        "between its names" % (" and ".join("`%s`" % s for s in held), self.line_of(at)))
         self.literals.append((at, end + 1))
         return True
 
