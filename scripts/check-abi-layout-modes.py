@@ -593,6 +593,16 @@ class Skip(Exception):
     """The compiler dumps no layout: said, exit status 77."""
 
 
+class UsesFailure(Failure):
+    """The unit does not compile in a mode where it does without the uses the census wrote: the uses' failure, said by
+    the lines of the list (check_one) -- wherever the compiler puts the error, the use a note's line or its own."""
+
+    def __init__(self, mode: str, rc: int, stderr: str) -> None:
+        super().__init__("the %s mode does not compile the uses the census wrote from --default-arguments (exit status "
+                         "%d)" % (mode, rc))
+        self.mode, self.rc, self.stderr = mode, rc, stderr
+
+
 def say(msg: str = "") -> None:
     print(msg, flush=True)
 
@@ -1266,11 +1276,14 @@ def _names(probe: Probe, key: str) -> bool:
 
 def lay_out(compiler: str, flags: list[str], tu: str, jobs: int, what: str, census: Census | None = None,
             ast_namespace: str = "", alone: str | None = None, attempts: int = PROBE_ATTEMPTS,
-            whole_mode: str | None = WHOLE_MODE) -> Layout:
+            whole_mode: str | None = WHOLE_MODE, uses_free: str | None = None) -> Layout:
     """Compile `tu` in every mode, then again with a probe for every member of a record of every mode that may be an
     enumeration; a probe that does not compile is dropped, and the second compile runs again. With a census, the
-    first compile dumps the AST of the declarations of `ast_namespace` too, read into it. `alone`: the TU less its
-    instantiation header, compiled in a mode where the TU does not, to say whose failure it is."""
+    first compile dumps the AST of the declarations of `ast_namespace` too, read into it. Where the TU does not
+    compile in a mode, whose failure it is is said by what compiles there: `alone`, the TU less its instantiation
+    header and its uses -- the headers' failure where it does not --, then `uses_free`, the TU less the uses the census
+    wrote (where it wrote some) -- the uses' failure where it compiles (UsesFailure), the instantiation header's
+    where it does not."""
     census_crash = None
     if census is None:
         first_runs = run_modes(compiler, flags, tu, jobs)
@@ -1332,10 +1345,9 @@ def lay_out(compiler: str, flags: list[str], tu: str, jobs: int, what: str, cens
                 if failed and run_mode(compiler, flags, failed[0], alone).rc == 0:
                     r = first_runs[failed[0]]
                     errors = first_errors(r.stderr)
-                    if any(USES_HEADER in line for line in errors):
-                        raise Failure("the %s mode compiles the headers and the instantiation header, and not the uses "
-                                      "the census wrote from --default-arguments (exit status %d): a line's use does "
-                                      "not compile:\n%s" % (failed[0], r.rc, "\n".join("    " + line for line in errors)))
+                    if uses_free is not None and (uses_free == alone
+                                                  or run_mode(compiler, flags, failed[0], uses_free).rc == 0):
+                        raise UsesFailure(failed[0], r.rc, r.stderr)
                     raise Failure("the %s mode compiles the headers alone and not the instantiation header after them "
                                   "(exit status %d): the instantiation header's failure:\n%s"
                                   % (failed[0], r.rc, "\n".join("    " + line for line in errors)))
@@ -2749,6 +2761,25 @@ def uses_text(scope: str, judged: dict[tuple[str, str], tuple[int, str, tuple[st
     for n, use, _ in judged.values():
         lines[n - 1] = use_line(scope, "u%d" % n, use)
     return "\n".join(lines) + "\n"
+
+
+def uses_failure_text(exc: UsesFailure, path: str, judged: dict[tuple[str, str], tuple[int, str, tuple[str, ...]]]
+                      ) -> str:
+    """What a run says when the uses do not compile: the lines of the list whose use the compiler's words cite -- the
+    error's own line, or a note's (`in instantiation of default argument for ... required here`) where the error is at
+    the template's line --, then those words, each line of the uses header said as the list's line and its use."""
+    name = os.path.basename(path)
+    by_line = {n: u for n, u, _ in judged.values()}
+    lines = [ANSI_RE.sub("", line) for line in exc.stderr.splitlines() if line.strip()]
+    cited = sorted({int(n) for line in lines for n in re.findall(re.escape(USES_HEADER) + r":(\d+):", line)})
+    shown = [line for line in lines if "error" in line.lower() or USES_HEADER in line][:24]
+    said = [re.sub(r"\S*%s:(\d+):\d+:" % re.escape(USES_HEADER), lambda m: "%s:%s: the use `%s`:" % (
+        name, m.group(1), by_line.get(int(m.group(1)), "?")), line) for line in shown]
+    return ("the %s mode compiles the headers and the instantiation header, and not the uses the census wrote from "
+            "--default-arguments (exit status %d): a line's use does not compile -- %s:\n%s" % (
+                exc.mode, exc.rc, ", ".join("%s:%d (`%s`)" % (name, n, by_line.get(n, "?")) for n in cited)
+                if cited else "the compiler's words cite no line of the uses",
+                "\n".join("    " + line for line in said)))
 
 
 def uses_json_options(scope: str) -> tuple[str, ...]:
@@ -4748,6 +4779,16 @@ SELF_TEST_HEADERS.update({
                                                   "    T t;\n    U u;\n};\n"
                                                   "inline constexpr std::size_t used = sizeof(packed<int>);\n"),
     "planted/h_dpack_list.txt": "planted/h_dpack/t.h qb::h_dpack::packed qb::h_dpack::packed<int>\n",
+    # a default that does not compile for the argument a use writes: the error is at the template's line, the use a
+    # note's; an instantiation header beside it, sound or not
+    "planted/h_dinst/t.h": _width_tree("h_dinst", "struct with_session {\n    using session = int;\n};\n"
+                                                  "template <class T, class S = typename T::session>\nstruct conn {\n"
+                                                  "    T t;\n};\ninline constexpr std::size_t used = "
+                                                  "sizeof(conn<with_session>);\n"),
+    "planted/h_dinst_list.txt": "planted/h_dinst/t.h qb::h_dinst::conn qb::h_dinst::conn<int>\n",
+    "planted/h_dinst_sound.txt": "planted/h_dinst/t.h qb::h_dinst::conn qb::h_dinst::conn<qb::h_dinst::with_session>\n",
+    "planted/h_dinst_inst.h": "#include <planted/h_dinst/t.h>\nnamespace qb_planted_h_dinst {\nstruct stub {};\n}\n",
+    "planted/h_dinst_inst_broken.h": "#include <planted/h_dinst/t.h>\nnamespace qb_planted_h_dinst {\nno_such_name x;\n}\n",
     # a class template whose name ends in `operator`, explicitly specialized at namespace scope: placed by its name
     "planted/h_opx/t.h": _width_tree("h_opx", "template <class T>\nstruct binary_operator {\n    T t;\n};\n"
                                               "template <>\nstruct binary_operator<int> {\n    int x;\n    long y;\n};\n"
@@ -6029,6 +6070,23 @@ def self_test(compiler: str, flags_file: str | None, jobs: int, shard: tuple[int
             ("instantiated whole, it passes", [
                 compiler, "--include-root", inc, "--tree", "planted/b3", "--floor", "1", "--body-floor", "1",
                 "--instantiations", os.path.join(inc, "planted/b3_inst_whole.h")], 0, "OK -- "),
+            ("a use whose default does not compile for its argument -- the error at the template's line, the use a "
+             "note's -- is said by the list's line, no instantiation header given", [
+                compiler, "--include-root", inc, "--tree", "planted/h_dinst", "--floor", "1", "--body-floor", "1",
+                "--default-arguments", os.path.join(inc, "planted/h_dinst_list.txt")], 1,
+             ("a line's use does not compile -- h_dinst_list.txt:1 (`qb::h_dinst::conn<int>`)",
+              "h_dinst_list.txt:1: the use `qb::h_dinst::conn<int>`: note: ", Absent("instantiation header's failure"))),
+            ("the same use beside a sound instantiation header: the uses' failure, by the list's line", [
+                compiler, "--include-root", inc, "--tree", "planted/h_dinst", "--floor", "1", "--body-floor", "1",
+                "--instantiations", os.path.join(inc, "planted/h_dinst_inst.h"), "--default-arguments",
+                os.path.join(inc, "planted/h_dinst_list.txt")], 1,
+             ("a line's use does not compile -- h_dinst_list.txt:1 (`qb::h_dinst::conn<int>`)",
+              Absent("instantiation header's failure"))),
+            ("an instantiation header that does not compile, beside uses that do: its own failure", [
+                compiler, "--include-root", inc, "--tree", "planted/h_dinst", "--floor", "1", "--body-floor", "1",
+                "--instantiations", os.path.join(inc, "planted/h_dinst_inst_broken.h"), "--default-arguments",
+                os.path.join(inc, "planted/h_dinst_sound.txt")], 1,
+             ("the instantiation header's failure", "no_such_name", Absent("a line's use does not compile"))),
             ("an instantiation header that does not compile is said as its failure", [
                 compiler, "--include-root", inc, "--tree", "planted/b3", "--floor", "1", "--body-floor", "1",
                 "--instantiations", os.path.join(inc, "planted/b3_inst_broken.h")], 1,
@@ -6447,13 +6505,17 @@ def check_one(compiler: str, flags: list[str], args: argparse.Namespace, namespa
         if args.instantiations:  # after the tree: the specializations that lay out the bodies of its templates
             alone = tu + last
             tu += '#include "%s"\n' % os.path.abspath(args.instantiations).replace(os.sep, "/")
+        uses_free = None
         if census is not None:  # the defaults' uses, after the instantiation header (a use may name its stubs)
             alone = alone if alone is not None else tu + last
+            uses_free = tu + last if judged else None
             tu += '#include "%s"\n' % uses_path.replace(os.sep, "/")
         tu += last
         try:
             layout = lay_out(compiler, flags, tu, args.jobs, "the headers", census, namespaces[0], alone,
-                             args.probe_attempts, args.whole_mode)
+                             args.probe_attempts, args.whole_mode, uses_free)
+        except UsesFailure as exc:  # said by the lines of the list, wherever the compiler put the error
+            raise Failure(uses_failure_text(exc, args.default_arguments, judged)) from exc
         except Failure as exc:  # a use's error, said by the list's line (the uses header's line n is the list's)
             if not args.default_arguments or USES_HEADER not in str(exc):
                 raise
