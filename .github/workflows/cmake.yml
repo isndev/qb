@@ -410,9 +410,14 @@ jobs:
           --parallel ${{ steps.build.outputs.jobs }}
 
       - name: Test
+        id: test
         working-directory: ${{ steps.build.outputs.dir }}
         # The JUnit file holds each entry's output, a passed one's kept whole (CTest cuts it at 1024 bytes otherwise):
-        # the next step reads every skip and every reading from it.
+        # the next step reads every skip and every reading from it, in GoogleTest's plain form -- its brief form names
+        # no skipped case and colours put escapes around its words, and that step refuses an output in either.
+        env:
+          GTEST_BRIEF: '0'
+          GTEST_COLOR: 'no'
         run: >
           ctest --build-config ${{ matrix.build_type }} --output-on-failure --parallel 4
           --output-junit "${{ runner.temp }}/qb-cmake-results.xml"
@@ -421,10 +426,11 @@ jobs:
       # A GTEST_SKIP() inside an entry whose other cases pass is "Passed" and prints nothing, nor does a line a case
       # prints as its reading: this step prints every skipped case with its message and every reading line of every
       # entry, and holds the skips against the row's list (.github/ci/gtest-skips/<row>.txt): a skip not listed fails
-      # the row, so does a listed name the row did not skip, and so does an entry whose skips the step cannot read.
-      # A row with no list fails, printing the list to commit and its path; a list no row of this matrix reads fails
-      # every row (--workflow: the rows are this file's). The self-test first: a planted skip not listed, and an output
-      # cut, must each fail (scripts/ci-gtest-skips.py).
+      # the row, so does a listed name the row did not skip, and so does an entry whose skips the step cannot read (an
+      # output CTest cut: its message names the flag to raise). A row with no list fails, printing the list to commit
+      # and its path; a list no row of this matrix reads fails every row (--workflow: the rows are this file's); no
+      # JUnit document (the Test step did not run) is one line and a failure. The self-test first: the step itself on
+      # planted documents, each verdict as planted (scripts/ci-gtest-skips.py).
       - name: Show every skip and every reading, and hold the skips
         if: ${{ !cancelled() }}
         shell: bash
@@ -444,7 +450,11 @@ jobs:
         shell: bash
         run: bash scripts/ci-descriptor-census-notes.sh "${{ steps.build.outputs.dir }}"
 
+      # This gate and the layout oracle's run whenever the Test step ran, whatever the skip step said: a red skip step
+      # -- a skip not listed, a runner that changed -- leaves their evidence on the row. Not after a failed build: no
+      # JUnit document, nothing to gate.
       - name: Assert TLS tests executed without CTest skips
+        if: ${{ !cancelled() && steps.test.outcome != 'skipped' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -472,7 +482,7 @@ jobs:
           PY
 
       - name: Assert the layout oracle's entries executed without CTest skips (clang rows)
-        if: startsWith(matrix.cpp_compiler, 'clang')
+        if: ${{ !cancelled() && steps.test.outcome != 'skipped' && startsWith(matrix.cpp_compiler, 'clang') }}
         shell: bash
         run: |
           set -euo pipefail
@@ -532,7 +542,7 @@ jobs:
               set_tests_properties(${name} PROPERTIES SKIP_REGULAR_EXPRESSION "${name}: SKIPPED")
           endforeach()
           CM
-          cmake -S "$d" -B "$d/build" "-DNAMES=$(echo $QB_ABI_LAYOUT_CTESTS | tr ' ' ';')" > /dev/null
+          cmake -S "$d" -B "$d/build" "-DNAMES=$(echo "$QB_ABI_LAYOUT_CTESTS" | tr ' ' ';')" > /dev/null
           ctest --test-dir "$d/build" --output-junit "$d/junit.xml" > /dev/null || true
           # The gate must refuse it by its own words, exit code 1 -- a junit that is not there (a traceback, exit 1)
           # would pass a test of the code alone; its output stays out of the log, where `::error::` is an annotation.

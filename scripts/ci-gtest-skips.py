@@ -29,15 +29,25 @@ environment's SetUp() that skips stops every case before it starts, and the summ
 disables by their name (DISABLED_) are a skip by another door, held by GoogleTest's own count of them, after the
 binary's own end line (`  YOU HAVE N DISABLED TESTS`), every one of them in it; the `[ DISABLED ] Suite.Case` line it
 prints among the cases' output, for a disabled case of a suite that runs only, is not read. An entry ctest did not run
-is a skip by another door too: one it skipped (a <skipped> element), and
-one with the DISABLED property (status="disabled", no <skipped> element, "Disabled" for its output). The output of an
-entry ctest skipped is read as any other's: a qb test binary of which no case ran exits with the no-case-ran code,
-which ctest reports Skipped (cmake/qbTestMain.cmake), and its cases' skips and their messages are still the row's. A
-GoogleTest entry that passed and whose output holds no end line of the binary's own was cut: its skips are unread, and
-the row fails. The binary's own end line (`[==========] N tests from M test suites ran.`) is the LAST end line of the
-output, counting what its FIRST start line counted (`[==========] Running N tests from M test suites.`), with no case
-started after it: a run nested in a case -- the binary run again from inside one, a child printing its own run -- has
-end lines of its own, and an output cut after one of them is cut all the same.
+is a skip by another door too when its own property made it so: status="notrun" with the <skipped> message ctest
+writes for its SKIP_RETURN_CODE (`SKIP_RETURN_CODE=<n>`) or its SKIP_REGULAR_EXPRESSION
+(`SKIP_REGULAR_EXPRESSION_MATCHED`), and status="disabled" (its DISABLED property; no <skipped> element, "Disabled"
+for its output). Any other entry ctest did not run -- an executable it could not find, a fixture that failed, a
+required file missing -- is a failure of the Test step and fails the row by its words, never a skip a list holds. The
+output of an entry ctest skipped is read as any other's: a qb test binary of which no case ran exits with the
+no-case-ran code, which ctest reports Skipped (cmake/qbTestMain.cmake), and its cases' skips and their messages are
+still the row's. An entry whose output ctest cut fails the row, whatever the truncation mode and whatever the entry:
+ctest writes its own line where it cut, `[This part of the test output was removed since it exceeds the threshold of
+N bytes.]`, and the message names the flag to raise (`--test-output-size-passed` for an entry that passed,
+`--test-output-size-failed` for any other). The binary's own end line (`[==========] N tests from M test suites
+ran.`) is the LAST end line of the output, counting what its FIRST start line counted (`[==========] Running N tests
+from M test suites.`): a run nested in a case -- the binary run again from inside one, a child printing its own run --
+has end lines of its own, and a last end line that counts otherwise means the binary ended before its own. What that
+cannot tell: a binary that exits 0 inside a case, after a run nested in that case that counts what the binary counts,
+reads as whole, its later skips unread -- GoogleTest marks no such exit (only with TEST_PREMATURE_EXIT_FILE set), and
+no qb entry nests a run. An entry ctest failed is read as any other: its summary, when it is there, is held; when it is
+not (a crash, a timeout), the row fails by its words. No JUnit document -- the Test step did not run -- is one line,
+and a failure.
 gtest's XML (GTEST_OUTPUT) is not read: one document per entry, where a binary two entries run at once would write one
 file over the other.
 
@@ -78,8 +88,11 @@ fail the row, a listed name the row did not skip must fail it in one sentence tr
 runner named, a list that matches must pass it, a list holding a reason line, no header or another row's, or a name
 twice must be refused and a names-only one read (the one printed to commit among them), the matrix's rows must be read
 as the workflow names them and a list no row reads and a row not among them refused, a row with no list must fail
-with the list to commit and its path, an output cut before its end line or after a nested run's must fail and a whole
-one holding a nested run must not, the closing summary's names must be held -- after an end or a start line that
+with the list to commit and its path, an output ctest cut must fail naming the flag to raise -- in the tail or the
+middle, of an entry that passed, failed or was skipped, of no GoogleTest --, an entry ctest could not run must fail and
+never be held, one its SKIP_REGULAR_EXPRESSION skipped must be held, a status ctest does not write, no document and
+one that is no XML must each fail by their words, an output that ends before its end line or after a nested run of
+other counts must fail and a whole one holding a nested run must not, the closing summary's names must be held -- after an end or a start line that
 follows a partial line, untimed, a name with a space -- and a skip line a case prints must not, an end line with no
 start line, a count with no names or fewer, cases counted and none started, colours around gtest's words and an end
 line with no summary must each fail by their words, an entry ctest failed whose skips are unread must be told, and a
@@ -114,6 +127,12 @@ SKIP_COUNT = re.compile(r"^\[  SKIPPED \] (\d+) tests?(, listed below:|\.)$")
 SKIP_NAME = re.compile(r"^\[  SKIPPED \] (.+)$")
 DISABLED_COUNT = re.compile(r"^  YOU HAVE (\d+) DISABLED TESTS?$")
 HEADER = re.compile(r"^# (\S+):")
+# CTest's own words (Source/CTest, cmCTestRunTest.cxx and cmCTestTestHandler.cxx: 3.24.0 to 4.5.1 read, the same): the
+# line it writes where it cut an entry's output, in every truncation mode, and the <skipped> message of an entry its own
+# SKIP_RETURN_CODE or SKIP_REGULAR_EXPRESSION skipped.
+CTEST_CUT = re.compile(r"^\[This part of the test output was removed since it exceeds the threshold of (\d+) bytes\.\]$",
+                       re.M)
+CTEST_SKIP = re.compile(r"SKIP_RETURN_CODE=-?\d+|SKIP_REGULAR_EXPRESSION_MATCHED")
 
 
 def one_line(lines):
@@ -187,14 +206,11 @@ def is_gtest(output):
 
 def own_end(lines):
     """(index, problem) -- the binary's own end line among an entry's output lines: the LAST end line, counting the
-    cases and suites the FIRST start line counted, no case started after it; both read wherever they start in their
-    line. An end line followed by a case's start, or counting what another start line counted, closes a nested run --
-    the binary run again from inside a case, a child printing its own run -- and an output cut after it is cut all the
-    same. A problem when there is none, in words that say why."""
+    cases and suites the FIRST start line counted, both read wherever they start in their line. An end line counting
+    what another start line counted closes a run nested in a case -- the binary run again from inside one, a child
+    printing its own run --: the binary ended before its own. A problem when there is none, in words that say why."""
     start = next((match for match in map(START.search, lines) if match), None)
     for index in range(len(lines) - 1, -1, -1):
-        if RUN.match(lines[index]):
-            return None, "a case started after its last end line: the binary's own end line is not in its output (cut)"
         end = END.search(lines[index])
         if end is None:
             continue
@@ -204,37 +220,50 @@ def own_end(lines):
         if end.groups() != start.groups():
             return None, (f"its last end line counts {end.group(1)} test(s) from {end.group(2)} suite(s), its start "
                           f"line {start.group(1)} from {start.group(2)}: the binary's own end line is not in its "
-                          "output (cut after a nested run's)")
+                          "output -- it ended after a run nested in a case")
         if int(start.group(1)) > 0 and not any(STARTED in line for line in lines):
             return None, (f"GoogleTest counted {start.group(1)} case(s) to run and started none -- a global "
                           "environment's SetUp() that skips stops every case before it starts, and the summary counts "
                           "them passed")
         return index, None
-    return None, ("no end line of GoogleTest (`[==========] N tests from M test suites ran.`) in the form read -- cut, "
-                  "a crash, or colours (GTEST_COLOR) around its words")
+    return None, ("no end line of GoogleTest (`[==========] N tests from M test suites ran.`) in the form read -- the "
+                  "binary ended before it, or colours (GTEST_COLOR) are around its words")
 
 
 def junit_entries(junit_path):
-    """[(entry, why ctest did not run it or None, it failed, output)] of every ctest entry: ctest writes an entry it
-    skipped with a <skipped> element, and one with the DISABLED property as status="disabled", with none."""
+    """[(entry, status, message, output)] of every ctest entry, as ctest writes them (cmCTestTestHandler.cxx): status
+    run, fail with a <failure message>, notrun with a <skipped message>, disabled (its DISABLED property) with none."""
     entries = []
     for case in ET.parse(junit_path).getroot().iter("testcase"):
         out = case.find("system-out")
-        failed = case.find("failure") is not None or case.find("error") is not None
-        if case.get("status") == "disabled":
-            not_run = "disabled (its DISABLED property): ctest did not run it"
-        else:
-            not_run = "skipped by ctest" if case.find("skipped") is not None else None
-        entries.append((case.get("name"), not_run, failed, (out.text or "") if out is not None else ""))
+        note = next((element for element in (case.find("skipped"), case.find("failure")) if element is not None), None)
+        entries.append((case.get("name"), case.get("status"), note.get("message", "") if note is not None else "",
+                        (out.text or "") if out is not None else ""))
     return entries
 
 
 def read_suite(entries):
     """What the entries say: {name: message} skipped, and the problems of reading."""
     skipped, problems = {}, []
-    for entry, not_run, failed, output in entries:
-        if not_run:
-            skipped.setdefault(f"ctest:{entry}", not_run)  # and its cases are read below, as any entry's
+    for entry, status, message, output in entries:
+        if status == "disabled":
+            skipped.setdefault(f"ctest:{entry}", "disabled (its DISABLED property): ctest did not run it")
+        elif status == "notrun" and CTEST_SKIP.fullmatch(message):
+            skipped.setdefault(f"ctest:{entry}", f"skipped by ctest ({message})")  # and its cases are read below
+        elif status == "notrun":
+            problems.append(f"{entry}: ctest did not run it ({message or 'no reason written'}) -- a failure of the Test "
+                            "step, never a skip a list holds")
+            continue
+        elif status not in ("run", "fail"):
+            problems.append(f"{entry}: ctest wrote status={status!r}, which this step does not read -- its skips are "
+                            "unread")
+            continue
+        cut = CTEST_CUT.search(output)
+        if cut:
+            flag = "--test-output-size-passed" if status == "run" else "--test-output-size-failed"
+            problems.append(f"{entry}: ctest cut its output at {cut.group(1)} bytes -- its skips are unread: raise "
+                            f"{flag} in the Test step")
+            continue
         if not is_gtest(output):
             continue  # no GoogleTest entry
         lines = output.splitlines()
@@ -242,7 +271,8 @@ def read_suite(entries):
         if problem is None:
             names, problem = closing_summary(lines, end)
         if problem is not None:
-            problems.append(f"{entry}: {problem} -- its skips are unread{' (ctest failed it)' if failed else ''}")
+            failed = f" (ctest failed it: {message})" if status == "fail" else ""
+            problems.append(f"{entry}: {problem} -- its skips are unread{failed}")
             continue
         reasons = case_reasons(lines[:end])
         for name in names:
@@ -346,7 +376,16 @@ def compare(skipped, listed, where="the row's list", judged=True):
 
 
 def run(args):
-    entries = junit_entries(args.junit)
+    try:
+        entries = junit_entries(args.junit)
+    except FileNotFoundError:
+        print(f"::error::{args.row}: no JUnit document at {args.junit} -- the Test step wrote none (it did not run: a "
+              "step before it failed), and no skip of this row is read")
+        return 1
+    except ET.ParseError as error:
+        print(f"::error::{args.row}: {args.junit} is no JUnit document ctest wrote ({error}) -- no skip of this row is "
+              "read")
+        return 1
     skipped, problems = read_suite(entries)
     gtest_entries = sum(1 for _, _, _, output in entries if is_gtest(output))
     print(f"== {args.row}: {len(entries)} ctest entries ({gtest_entries} GoogleTest), {len(skipped)} skipped")
@@ -409,6 +448,7 @@ def self_test(script=__file__):
     nested = (three + "[ RUN      ] Planted.Parent\n" + child + "[       OK ] Planted.Parent (1 ms)\n"
               + "".join(f"[ RUN      ] Planted.{c}\n[       OK ] Planted.{c} (0 ms)\n" for c in "BC")
               + "[==========] 3 tests from 1 test suite ran. (2 ms total)\n[  PASSED  ] 3 tests.\n")
+    cut = "\n[This part of the test output was removed since it exceeds the threshold of {} bytes.]\n"
     colour = "".join(f"[NON-XML-CHAR-0x1B][0;32m{line[:13]}[NON-XML-CHAR-0x1B][m{line[13:]}\n"
                      for line in output.splitlines() if line.startswith("[=") or line.startswith("[ "))
     off = (start.replace("2 tests", "1 test") + ran_lines + "[ DISABLED ] Planted.DISABLED_Off\n"
@@ -448,12 +488,24 @@ def self_test(script=__file__):
         ("GoogleTest's count of disabled cases moved", gtest(off.format(3)), ["disabled:planted:2"], "row", 1,
          ["skipped and not listed: disabled:planted:3", "listed and not skipped: disabled:planted:2"], []),
         ("an output cut before its end line", gtest(output.split("[==========] 2 tests")[0]), good, "row", 1,
-         ["planted: ", "-- its skips are unread"], []),
-        ("an output cut after a nested run's end line, a case started after it",
-         gtest(three + "[ RUN      ] Planted.Parent\n" + again + "[       OK ] Planted.Parent (1 ms)\n"
-               "[ RUN      ] Planted.Next\n"), [], "row", 1, ["a case started after its last end line"], []),
-        ("an output cut after a nested end line of other counts", gtest(three + "[ RUN      ] Planted.Parent\n" + child),
-         [], "row", 1, ["its last end line counts 1 test(s) from 1 suite(s), its start line 3 from 1"], []),
+         ["planted: no end line of GoogleTest"], []),
+        ("an output ctest cut after a nested run's end line of the same counts",
+         gtest(three + "[ RUN      ] Planted.Parent\n" + again + "..." + cut.format(348)), [], "row", 1,
+         ["planted: ctest cut its output at 348 bytes", "raise --test-output-size-passed in the Test step"], []),
+        ("an output ctest cut in the middle, its start, end and summary kept",
+         gtest(start + ran_lines[:20] + "..." + cut.format(300) + "..." + ran + listed), good, "row", 1,
+         ["planted: ctest cut its output at 300 bytes"], []),
+        ("an output ctest cut, of an entry it failed",
+         gtest(output.split("[==========] 2 tests")[0] + "..." + cut.format(200), status="fail", message="Failed"),
+         good, "row", 1, ["raise --test-output-size-failed"], []),
+        ("an output ctest cut, of an entry it skipped",
+         gtest(all_skipped[:90] + "..." + cut.format(90), "planted-no-case-ran", "notrun", "SKIP_RETURN_CODE=75"),
+         good + ["ctest:planted-no-case-ran"], "row", 1, ["raise --test-output-size-failed"], []),
+        ("an output ctest cut, of an entry of no GoogleTest", gtest("-- a contract: ..." + cut.format(20)), [], "row",
+         1, ["planted: ctest cut its output at 20 bytes"], []),
+        ("an end line of other counts than the start line's (the binary ended after a nested run)",
+         gtest(three + "[ RUN      ] Planted.Parent\n" + child), [], "row", 1,
+         ["its last end line counts 1 test(s) from 1 suite(s), its start line 3 from 1"], []),
         ("an end line and no start line (the brief form)",
          gtest("dir/f.cpp:12: Skipped\na premise\n\n" + ran + "[  SKIPPED ] 1 test.\n"), [], "row", 1,
          ["an end line and no start line"], []),
@@ -471,7 +523,21 @@ def self_test(script=__file__):
          "row", 1, ["no closing summary"], []),
         ("an entry ctest failed, its skips unread: a listed name not seen skipped is not judged",
          gtest(start + ran_lines + skips + "[ RUN      ] Planted.Crash\n", status="fail", message="SEGFAULT"),
-         good + ["Planted.Gone"], "row", 1, ["(ctest failed it)", "not judged"], ["listed and not skipped"]),
+         good + ["Planted.Gone"], "row", 1, ["(ctest failed it: SEGFAULT)", "not judged"], ["listed and not skipped"]),
+        ("an entry ctest could not run (an executable it could not find), listed as a skip",
+         gtest("Unable to find executable: /planted", "planted-missing", "notrun", "Unable to find executable"),
+         ["ctest:planted-missing"], "row", 1,
+         ["planted-missing: ctest did not run it (Unable to find executable) -- a failure of the Test step, never a "
+          "skip a list holds", "not judged"], ["[skip] ctest:planted-missing", "listed and not skipped"]),
+        ("an entry ctest did not run as its fixture failed",
+         gtest("", "planted-fixture", "notrun", "Fixture dependency failed"), [], "row", 1,
+         ["planted-fixture: ctest did not run it (Fixture dependency failed)"], ["skipped and not listed"]),
+        ("an entry of a status ctest does not write", gtest(output, status="weird"), good, "row", 1,
+         ["ctest wrote status='weird'"], []),
+        ("no JUnit document (the Test step did not run)", None, good, "row", 1,
+         ["no JUnit document at"], ["Traceback"]),
+        ("a JUnit document that is no XML", "<testsuite", good, "row", 1, ["is no JUnit document ctest wrote"],
+         ["Traceback"]),
         ("a list with no header", gtest(output), "Planted.Skips\n", "row", 1, ["no header line"], []),
         ("an empty list", gtest(output), "", "row", 1, ["no header line"], []),
         ("a list headed for another row", gtest(output), "# another-row: measured\nPlanted.Skips\n", "row", 1,
@@ -526,6 +592,10 @@ def self_test(script=__file__):
          good + ["ctest:planted-no-case-ran"], "row", 0, [], []),
         ("an entry ctest disabled, listed", gtest("Disabled", "planted-off", "disabled"), ["ctest:planted-off"], "row",
          0, [], []),
+        ("an entry its SKIP_REGULAR_EXPRESSION skipped, listed",
+         gtest("planted-regex: SKIPPED -- no clang here\n", "planted-regex", "notrun", "SKIP_REGULAR_EXPRESSION_MATCHED"),
+         ["ctest:planted-regex"], "row", 0, ["[skip] ctest:planted-regex: skipped by ctest (SKIP_REGULAR_EXPRESSION_MATCHED)"],
+         []),
         ("one disabled case, named and counted", gtest(off.format(1).replace("TESTS", "TEST")), ["disabled:planted:1"],
          "row", 0, [], []),
         ("three disabled cases, one named", gtest(off.format(3)), ["disabled:planted:3"], "row", 0, [], []),
@@ -556,8 +626,8 @@ def self_test(script=__file__):
             here = os.path.join(work, str(number))
             lists = os.path.join(here, "lists")
             os.makedirs(lists)
-            root = ET.Element("testsuite", name="(empty)", tests=str(len(entries)))
-            for name, status, message, text in entries:
+            root = ET.Element("testsuite", name="(empty)")
+            for name, status, message, text in entries if isinstance(entries, list) else []:
                 case = ET.SubElement(root, "testcase", name=name, classname=name, time="0", status=status)
                 if status == "notrun":
                     ET.SubElement(case, "skipped", message=message)
@@ -566,7 +636,11 @@ def self_test(script=__file__):
                 ET.SubElement(case, "properties")
                 ET.SubElement(case, "system-out").text = text
             junit = os.path.join(here, "junit.xml")
-            ET.ElementTree(root).write(junit, encoding="UTF-8", xml_declaration=True)
+            if isinstance(entries, str):
+                with open(junit, "w", encoding="utf-8") as handle:
+                    handle.write(entries)
+            elif entries is not None:
+                ET.ElementTree(root).write(junit, encoding="UTF-8", xml_declaration=True)
             with open(os.path.join(here, "cmake.yml"), "w", encoding="utf-8") as handle:
                 handle.write(flow)
             for each in ("row", "quoted") if row in ("row", "quoted") else (row,):
