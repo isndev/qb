@@ -172,14 +172,27 @@ qb_add_library(
         DEFINES ${IO_DEFINITIONS}
 )
 
+# The native QUIC server's oracle in qb-io itself, asked for by name (QB_TESTS_QUIC_SERVER_ORACLE, cmake/qbFunctions.cmake;
+# Huly QB-1284): a definition private to qb-io, which only quic.cpp reads -- nothing a consumer compiles or installs
+# carries it. Never in a library that ships.
+if (QB_TESTS_QUIC_SERVER_ORACLE AND QB_HAS_QUIC)
+    if (QB_INSTALL)
+        message(FATAL_ERROR "qb: QB_TESTS_QUIC_SERVER_ORACLE compiles into qb-io a check that ends the process on a "
+                            "violation and walks every connection at each listener call: it never ships -- set "
+                            "QB_INSTALL=OFF, or drop the option")
+    endif ()
+    target_compile_definitions(${PROJECT_NAME} PRIVATE QB_IO_QUIC_SERVER_ORACLE=1)
+endif ()
+
 # The native QUIC backend's test hooks (QB_IO_QUIC_TEST_HOOKS, Huly QB-1284): qb::io::quic::test's functions -- a
 # RESET_STREAM of the write half alone, failing CSPRNG fills and connection writes, the ALPN NOACK, the close a peer
-# received, the chunks it holds queued -- are compiled into a VARIANT of qb-io, never into qb-io itself: the same
-# sources, dependencies and definitions plus the macro, built only as the dependency of the two suites that call them
-# (quic-handshake, quic-native-alloc-failure), which link it INSTEAD of qb-io. It is in no install or export set and has
-# no alias: in every tree, whatever QB_INSTALL says, qb-io holds no hook and every other suite tests the qb-io that
-# ships. No shipped header reads the macro (quic.cpp alone). A test target that links both stops the configure
-# (qb_require_one_qb_io(), below); a suite that calls a hook and links qb-io does not link.
+# received, the chunks it holds queued, a listener's visits -- and the server's oracle are compiled into a VARIANT of
+# qb-io, never into qb-io itself: the same sources, dependencies and definitions plus the macro, built only as the
+# dependency of the suites that run a native QUIC server (tests/io/system's CMakeLists names them), which link it
+# INSTEAD of qb-io -- so each runs with the oracle in every build type. It is in no install or export set and has no
+# alias: in every tree, whatever QB_INSTALL says, qb-io holds no hook. No shipped header reads the macro (quic.cpp
+# alone). A test target that links both stops the configure (qb_require_one_qb_io(), below); a suite that calls a hook
+# and links qb-io does not link.
 if (QB_HAS_QUIC AND QB_BUILD_TESTS)
     qb_add_library(
             NAME qb-io-quic-test-hooks

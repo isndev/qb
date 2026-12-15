@@ -66,6 +66,14 @@ option(QB_TESTS_SHUFFLE "Run GoogleTest binaries in a randomised order (--gtest_
 set(QB_TESTS_SHUFFLE_SEED "0" CACHE STRING
     "Seed for QB_TESTS_SHUFFLE; 0 = seed from the clock (GoogleTest prints the seed it used)")
 
+# Compile the native QUIC server's oracle into qb-io itself (Huly QB-1284): after each public call of a listener, its
+# kept state is checked against a walk of its connections, and a violation ends the process naming the invariant
+# (src/qb/io/quic.cpp, checked_native_backend). For a row that runs another library's QUIC suites over qb-io -- a
+# module's HTTP/3 through a superbuild. qb's own QUIC suites get the oracle from qb-io's hooks variant in every tree,
+# whatever this says; no build type turns it on. Off by default, and refused with QB_INSTALL (src/qb/io's CMakeLists):
+# a library that ships never holds it -- each listener call would cost a walk of the connections.
+option(QB_TESTS_QUIC_SERVER_ORACLE "Compile the native QUIC server's oracle into qb-io (test rows only; refused with QB_INSTALL)" OFF)
+
 # Apply -Werror / /WX to a test or benchmark target, only when QB_TESTS_WERROR is ON.
 # The repo strict-warning *set* is applied separately by qb_apply_compiler_flags(); this
 # only flips the promote-to-error switch.

@@ -240,8 +240,18 @@ qb_add_test(MODULE qb-io TIER system NAME tls-starttls-upgrade  SOURCES tls/tls-
 qb_add_test(MODULE qb-io TIER system NAME tls-worker-deadline SOURCES tls/tls-worker-deadline.cpp DEPENDS ${PROJECT_NAME} REQUIRES ssl network)
 
 # --- session (text/binary command loopback / json / text protocol roundtrip) ---
-qb_add_test(MODULE qb-io TIER system NAME text-session-loopback SOURCES session/text-session-loopback.cpp DEPENDS ${PROJECT_NAME} REQUIRES network)
-qb_add_test(MODULE qb-io TIER system NAME session-json          SOURCES session/session-json.cpp          DEPENDS ${PROJECT_NAME} REQUIRES network)
+# Every suite that runs a native QUIC server links qb-io's hooks variant INSTEAD of qb-io (src/qb/io's CMakeLists.txt,
+# Huly QB-1284): the server's oracle checks each listener call of theirs in every build type, and the two that call a
+# hook (quic-handshake, quic-native-alloc-failure) run every case wherever QUIC and the tests are built. The six are
+# those a listener holding connections is checked in (a probe of the oracle, run on every suite of QUIC code):
+# quic-handshake, quic-native-alloc-failure, quic-endpoint-loop, quic-endpoint-static-exit, session-json and
+# text-session-loopback. quic-adapter's endpoints run on mock backends: it links qb-io.
+set(_qb_io_with_hooks ${PROJECT_NAME})
+if (TARGET qb-io-quic-test-hooks)
+    set(_qb_io_with_hooks qb-io-quic-test-hooks)
+endif ()
+qb_add_test(MODULE qb-io TIER system NAME text-session-loopback SOURCES session/text-session-loopback.cpp DEPENDS ${_qb_io_with_hooks} REQUIRES network)
+qb_add_test(MODULE qb-io TIER system NAME session-json          SOURCES session/session-json.cpp          DEPENDS ${_qb_io_with_hooks} REQUIRES network)
 qb_add_test(MODULE qb-io TIER system NAME read-suspension       SOURCES session/read-suspension.cpp       DEPENDS ${PROJECT_NAME} REQUIRES network)
 # Huly QB-1284: output a write pass leaves queued is watched for on a stream transport too -- a handler's raw out() build past the socket's send buffer arrives whole, the peer only reading (over TCP, and over TLS as pins).
 qb_add_test(MODULE qb-io TIER system NAME raw-output-drains     SOURCES session/raw-output-drains.cpp     DEPENDS ${PROJECT_NAME} REQUIRES network)
@@ -256,17 +266,11 @@ set(_qb_quic_label "")
 if (QB_HAS_QUIC)
     set(_qb_quic_label quic)
 endif ()
-# The two suites that call the native backend's test hooks link qb-io's hooks variant INSTEAD of qb-io (src/qb/io's
-# CMakeLists.txt, Huly QB-1284): every case of theirs runs wherever QUIC and the tests are built.
-set(_qb_io_with_hooks ${PROJECT_NAME})
-if (TARGET qb-io-quic-test-hooks)
-    set(_qb_io_with_hooks qb-io-quic-test-hooks)
-endif ()
 # quic-handshake: without QUIC, its two availability cases (the build says no QUIC; connect() throws).
 qb_add_test(MODULE qb-io TIER system NAME quic-handshake   SOURCES quic/quic-handshake.cpp DEPENDS ${_qb_io_with_hooks} REQUIRES network LABELS ${_qb_quic_label})
-qb_add_test(MODULE qb-io TIER system NAME quic-endpoint-loop SOURCES quic/quic-endpoint-loop.cpp DEPENDS ${PROJECT_NAME} REQUIRES quic ssl network)
+qb_add_test(MODULE qb-io TIER system NAME quic-endpoint-loop SOURCES quic/quic-endpoint-loop.cpp DEPENDS ${_qb_io_with_hooks} REQUIRES quic ssl network)
 # Huly QB-1246: close() no longer arms its timer, so an endpoint with static storage -- closed after its thread's loop -- ends cleanly at exit.
-qb_add_test(MODULE qb-io TIER system NAME quic-endpoint-static-exit SOURCES quic/quic-endpoint-static-exit.cpp DEPENDS ${PROJECT_NAME} REQUIRES quic ssl network LABELS coroutine)
+qb_add_test(MODULE qb-io TIER system NAME quic-endpoint-static-exit SOURCES quic/quic-endpoint-static-exit.cpp DEPENDS ${_qb_io_with_hooks} REQUIRES quic ssl network LABELS coroutine)
 # Huly QB-1283: a native send whose allocations fail says what it did -- operator new replaced, in
 # memory. Alone in its binary, not under the sanitizers of clang off Apple whose runtime defines those functions: it
 # replaces the global allocation functions, each a duplicate definition of that runtime's own (close-after-peer-alloc's

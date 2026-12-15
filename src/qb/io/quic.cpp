@@ -254,10 +254,13 @@ make_room(std::vector<T> &items, std::size_t more) {
 static_assert(std::is_nothrow_move_constructible_v<packet> && std::is_nothrow_move_assignable_v<packet>);
 static_assert(std::is_nothrow_move_constructible_v<backend_event>);
 
-// The oracle of a server's turn (Huly QB-1284): compiled where the suites run unoptimised or link the hooks' variant,
-// never into a Release library. See checked_native_backend, below the class.
-#if !defined(NDEBUG) || defined(QB_IO_QUIC_TEST_HOOKS)
+// The oracle of a server's turn (Huly QB-1284), compiled only where its builder asked for it by name: qb-io's hooks
+// variant, which qb's QUIC suites link, and qb-io itself under QB_TESTS_QUIC_SERVER_ORACLE (cmake/qbFunctions.cmake).
+// No build type compiles it. See checked_native_backend, below the class.
+#if defined(QB_IO_QUIC_TEST_HOOKS) && !defined(QB_IO_QUIC_SERVER_ORACLE)
 #define QB_IO_QUIC_SERVER_ORACLE 1
+#endif
+#ifdef QB_IO_QUIC_SERVER_ORACLE
 inline std::uint64_t server_children_visited = 0; ///< children a listener's walks visited, every walk (the cost cases)
 #define QB_IO_QUIC_VISITED() ++server_children_visited
 #else
