@@ -483,27 +483,25 @@ policy.
   other close is told), in `qb-io-test-system-quic-native-alloc-failure` and in `qb-io-test-unit-quic-adapter`
   (`AKillsErrorAndAPeersTransportCodeOfTheSameNumberAreToldApart`, `EveryCloseOfTheEndpointTellsTheSpaceOfItsCode`).
 
-- **A QUIC peer's STOP_SENDING is told when it is received (Huly QB-1284).** 3.3.0 set ngtcp2's `stream_stop_sending`
-  -- its notice that THIS side stopped reading -- and not the callback of the peer's frame: an endpoint learnt that its
-  peer asked it to stop sending on a stream only when the stream closed, and kept producing data nobody would read
-  until then.
-  `event::peer_stop_sending { connection_id; id; error_code; }` tells it at its receipt, with the frame's code, once
-  per stream, never after the connection's close (`backend_event::kind::peer_stop_sending`; the endpoint's
+- **A QUIC peer's STOP_SENDING is told when it is received (Huly QB-1284).** 3.3.0 set ngtcp2's `stream_stop_sending` --
+  its notice that THIS side stopped reading -- and not the callback of the peer's frame: an endpoint learnt that its
+  peer asked it to stop sending on a stream only when the stream closed, and kept producing data nobody would read until
+  then. `event::peer_stop_sending { connection_id; id; error_code; }` tells it at its receipt, with the frame's code,
+  once per stream, never after the connection's close (`backend_event::kind::peer_stop_sending`; the endpoint's
   `dispatch(event::peer_stop_sending const &)`, default nothing; the facades forward it to an `on()` the program
   declares -- a program whose `on()` is a template taking any event receives this one as it receives every other).
   Nothing of the stream ends there: it stays open, its session registered, the peer's data still arrives on a
-  bidirectional stream; what this side sends on the stream from then on is dropped for that stream alone, the
-  connection untouched; and the stream's whole close is told as before (`stream_closed`, `reset`, the stop's code).
-  A backend says whether it tells it: `backend::tells_received_stop_sending()` (non-pure, default `false`) -- the
-  native backend does when qb is built against the headers of ngtcp2 1.24.0 or later, whose `recv_stop_sending` it
-  then sets; built against older headers, the stop is known only at the close. The headers decide it, not the
-  library a program loads, which must be a release at least as recent as those headers. A custom backend rebuilds for
-  the extended vtable. Witnessed in `qb-io-test-system-quic-handshake`
+  bidirectional stream; what this side sends on the stream from then on is dropped for that stream alone, the connection
+  untouched; and the stream's whole close is told as before (`stream_closed`, `reset`, the stop's code). A backend says
+  whether it tells it: `backend::tells_received_stop_sending()` (non-pure, default `false`) -- the native backend does
+  when qb is built against the headers of ngtcp2 1.24.0 or later, whose `recv_stop_sending` it then sets; built against
+  older headers, the stop is known only at the close. The headers decide it, not the library a program loads, which must
+  be of those headers' minor release or a later one within their major (an installed qb holds a consumer to it). A
+  custom backend rebuilds for the extended vtable. Witnessed in `qb-io-test-system-quic-handshake`
   (`APeersStopSendingIsToldAtItsReceiptOnceAndTheStreamGoesOn`: each side opening, a bidirectional and a unidirectional
   stream, `peer_stop_sending` 0x77 at the receipt and no close, 5 x 4000 bytes sent after it reaching nothing, the
   connection intact, never told again; `OnAStreamThePeerStoppedWhatThePeerSendsStillArrives`) and in
-  `qb-io-test-unit-quic-adapter`
-  (`APeersStopSendingReachesTheProgramAndTheStreamsSessionGoesOnReading`).
+  `qb-io-test-unit-quic-adapter` (`APeersStopSendingReachesTheProgramAndTheStreamsSessionGoesOnReading`).
 
 ### Changed
 
@@ -549,14 +547,14 @@ policy.
   gathered them -- still the table's --, then the peers' closes, sorted by connection id: a connection's close is the
   last event told of it. The close a server's `close()` makes (connection 0's) is told first in its drain, also when a
   drain an allocation refused left the peers' events behind; a failed transport's closes are the endpoint's own: the
-  peers', then connection 0's. A peer whose handshake completes in the drain where another peer closes is therefore told
-  `connected` before that close, on every platform; 3.3.0 told the two in its table's order, which with g++ put the
-  close first when peer 1 closed as peer 2 completed its handshake. In that `connected` handler the closing peer is
-  still one of the server's peers: `open_bidirectional_stream()` and `open_unidirectional_stream()` without a connection
-  id -- connection 0, the sole peer -- throw "Cannot open a QUIC stream on connection 0: the server has several peers",
-  and `send_datagram()` without an id or `close_connection(0)` acts on no connection, where 3.3.0, in that case, acted
-  on the new peer. Name the peer by the id its `connected` event carries. The order of the closes is witnessed in
-  `qb-io-test-system-quic-handshake` (`ThePeersAServersCloseEndsAreToldInTheOrderOfTheirIds`,
+  peers', then connection 0's. Since the peers' closes come last, a peer whose handshake completes in the drain where
+  another peer closes is told `connected` before that close, on every platform; 3.3.0 told the two in its table's order,
+  which with g++ put the close first when peer 1 closed as peer 2 completed its handshake. In that `connected` handler
+  the closing peer is still one of the server's peers: `open_bidirectional_stream()` and `open_unidirectional_stream()`
+  without a connection id -- connection 0, the sole peer -- throw "Cannot open a QUIC stream on connection 0: the server
+  has several peers", and `send_datagram()` without an id or `close_connection(0)` acts on no connection, where 3.3.0,
+  in that case, acted on the new peer. Name the peer by the id its `connected` event carries. The order of the closes is
+  witnessed in `qb-io-test-system-quic-handshake` (`ThePeersAServersCloseEndsAreToldInTheOrderOfTheirIds`,
   `AConnectionsCloseIsTheLastEventToldOfItInADrain`, `AServersCloseTellsConnectionZerosCloseFirstInItsDrain`) and
   `qb-io-test-system-quic-native-alloc-failure`
   (`ThePeersAServersCloseEndsAreToldInTheOrderOfTheirIdsAcrossADrainAnAllocationRefused`); the `connected` first and the
@@ -648,7 +646,8 @@ policy.
   Witnessed in `qb-io-test-system-tls-close-notify` (`AHandshakeThatFailsIsToldWhatFailedItNeverACleanEnd`,
   `AStreamCutWithoutThePeersCloseNotifyIsToldATruncation`,
   `AServerSessionIsToldThePlainTextAndTheCutStreamOfItsClients`, `APeersCloseNotifyThenItsFinIsTheOneCleanEnd`,
-  `AHandshakeThatFailsUnderTheConnectorHandsBackASocketNeverOpenThatSaysWhy` among them) and in
+  `AHandshakeThatFailsUnderTheConnectorHandsBackASocketNeverOpenThatSaysWhy`,
+  `TheQueueATlsFailureReadPutsADatumThatIsNoStringBackWithoutIt` among them) and in
   `qb-io-test-system-connector-async` (a refusal and several addresses, by callback and by awaiter).
 
 - **A datagram to an AF_UNIX destination whose queue is full is dropped at that refusal, and counted (Huly
@@ -1019,8 +1018,8 @@ policy.
   on, `QB_REQUIRE_FEATURES` or not, since such an install cannot build qb's QUIC at any version. One at or past the
   floor that lacks a part of it names what is missing and what to install for that part -- "libngtcp2 <version> (<its
   include directory>) was found without <the entries> -- install" its core library (libngtcp2), its OpenSSL helper
-  (libngtcp2_crypto_ossl) or the header its crypto helpers share (ngtcp2/ngtcp2_crypto.h, which Debian ships in
-  libngtcp2-dev) -- where 3.3.0 said "libngtcp2 not found" too; a parent project's FindNgtcp2 that reports libngtcp2 not
+  (libngtcp2_crypto_ossl) or the header its crypto helpers share (ngtcp2/ngtcp2_crypto.h) -- Debian ships it in
+  libngtcp2-dev -- where 3.3.0 said "libngtcp2 not found" too; a parent project's FindNgtcp2 that reports libngtcp2 not
   found with every entry qb reads set is named instead ("point that module ... at a complete libngtcp2"). A development
   snapshot of the floor's release (`1.16.0-DEV`, a version CMake alone reads as 1.16.0) is older than the floor: refused
   as a complete 1.15.0 is -- conservatively, since no snapshot says how late it is --; only `-DEV` marks a snapshot, and
@@ -1028,63 +1027,67 @@ policy.
   pkg-config, and a libngtcp2 found is said with it ("Found libngtcp2 QUIC transport stack: 1.23.0 (<its include
   directory>)"); one whose version neither gives is said so, the floor not checked. Witnessed in
   `qb-io-test-unit-quic-openssl-verdict` (a planted 1.15.0 refused, a planted 1.20.0 said; each missing part named with
-  its remedy; a too-old one without its helper in each mode; a 1.16.0-DEV refused, a 1.16.0-1 and a 1.17.0-DEV found).
-  `INSTALL.md` says the minimum.
+  its remedy; a too-old one without its helper with QUIC automatic and asked for; a 1.16.0-DEV refused, a 1.16.0-1 and a
+  1.17.0-DEV found). `INSTALL.md` says the minimum.
 
 - **An installed qb whose consumer finds OpenSSL, or a libngtcp2, on another major than qb's reports qb not found, with
   the remedy (Huly QB-1256).** In 3.3.0 the generated `qbConfig.cmake` warned on an OpenSSL major other than qb's and
   went on -- a qb built against OpenSSL 3 then linked a libssl 4, across OpenSSL types in qb's public API (`SSL_CTX*` is
-  in its signatures), and failed at link or at load, its cause scrolled away -- and compared nothing of libngtcp2,
-  which on another OpenSSL major than the project's crashes at the first QUIC handshake. Both now set `qb_FOUND` false
-  (under the name the consumer asked for) with the reason: the OpenSSL versions and paths, or both majors with each
-  library, and a remedy on a line of its own, which CMake prints unwrapped -- this project's OpenSSL entries removed
-  with `OPENSSL_ROOT_DIR` at an OpenSSL of qb's major (`LIB_EAY*` and `SSL_EAY*` on Windows), or, where libngtcp2 is
-  the side off qb's major, its five entries removed with `Ngtcp2_ROOT` at one built against it; or a rebuild. Only the
-  major is compared: a newer minor of qb's passes in silence. This project's OpenSSL libraries read off qb's major
-  where its headers are on it are the same boundary and report qb not found too -- on Darwin and Linux, where a
-  library's file name carries its release's major, and on Windows, where OpenSSL names its DLLs by it; on another
-  system the readings are compared with each other alone, and a conflict prints both sides' remedies. `Ngtcp2_ROOT`
-  reaches the search whatever the consumer's minimum: `qbConfig.cmake` sets CMP0074 in its own policy scope. The
-  consumer's module path is restored and `qbConfig.cmake`'s own variables unset; the records of its searches stay in
-  the cache. Witnessed in `qb-io-test-unit-installed-quic-openssl`: each report, a found qb where nothing differs (a
-  newer minor included), and a consumer project that takes each printed command from the output and runs it as
-  printed on the build directory the report stopped -- it finds what it names, and qb. `INSTALL.md`,
+  in its signatures), and failed at link or at load, its cause scrolled away -- and compared nothing of libngtcp2, which
+  on another OpenSSL major than the project's crashes at the first QUIC handshake. Both now set `qb_FOUND` false (under
+  the name the consumer asked for) with the reason: the OpenSSL versions and paths, or both majors with each library,
+  and a remedy on a line of its own, which CMake prints unwrapped -- this project's OpenSSL entries removed with
+  `OPENSSL_ROOT_DIR` at an OpenSSL of qb's major (`LIB_EAY*` and `SSL_EAY*` on Windows), or, where libngtcp2 is the side
+  off qb's major, its five entries removed with `Ngtcp2_ROOT` at one built against it; or a rebuild. Only OpenSSL's
+  major is compared: a newer OpenSSL minor of qb's passes in silence. This project's OpenSSL libraries read off qb's
+  major where its headers are on it are the same boundary and report qb not found too -- on Darwin and Linux, where a
+  library's file name carries its release's major, and on Windows, where OpenSSL names its DLLs by it; on another system
+  the readings are compared with each other alone, and a conflict prints both sides' remedies. `Ngtcp2_ROOT` reaches the
+  search whatever the consumer's minimum: `qbConfig.cmake` sets CMP0074 in its own policy scope. The consumer's module
+  path is restored and `qbConfig.cmake`'s own variables unset; the records of its searches stay in the cache. Witnessed
+  in `qb-io-test-unit-installed-quic-openssl`: each report, a found qb where nothing differs (a newer minor included),
+  and a consumer project that takes each printed command from the output and runs it as printed on the build directory
+  the report stopped -- it finds what it names, and qb. `INSTALL.md`, `quic_transport.md` and `qb.llm.md` say so.
+
+- **An installed qb with QUIC reports itself not found beside a libngtcp2 of an older minor than the release it was
+  built against, or of another libngtcp2 major, with the remedy (Huly QB-1284).** The generated `qbConfig.cmake`
+  records the libngtcp2 release qb was built against and compares the one the consumer's FindNgtcp2 reads, by major,
+  then by minor within that major -- not by patch: the version arms of `quic.cpp` select on minor releases, so a qb
+  built against 1.22.1 calls nothing a 1.22.0 lacks, and is found beside it --: within one major libngtcp2 runs a
+  binary built against an older release of itself, not a newer one -- a qb built against 1.23.0 calls functions
+  1.23.0 added --, and across a major nothing is promised (a new major may drop what the last one deprecated); where
+  no release was recorded, the 1.16.0 floor stands in, any major. In 3.3.0 the installed config re-ran
+  `find_dependency(Ngtcp2)` and compared no version: an older libngtcp2 failed at the consumer's link or at load -- or,
+  by ngtcp2's sources, at its first QUIC connection --, the cause nowhere in its configure. A development snapshot
+  (`X.Y.Z-DEV`) counts as older than the release it precedes, as at qb's own configure; a distribution's revision
+  (`1.22.0-1`) is the release; a leading `v` is read past. The reason names both versions and the libngtcp2 found; the
+  remedy -- its command on a line of its own -- points `Ngtcp2_ROOT` at a libngtcp2 of that release's minor or later
+  within its major (1.22.0 or later within major 1 for a qb built against 1.22.1), its five cached entries removed,
+  and offers a rebuild of qb against the one found where qb's configure would accept it; when the consumer's own
+  FindNgtcp2 told the version, the remedy names that module. A libngtcp2 whose version nothing tells, or that is no
+  release number, is said in a status line and not compared. The OpenSSL-major report's libngtcp2 remedy names the
+  release needed too. Witnessed in `qb-io-test-unit-installed-quic-openssl` (an older minor, another major either way,
+  snapshots, a distribution's revision, a leading `v`, an untold version, a consumer's own FindNgtcp2, a prefix that
+  recorded only the floor or nothing; a consumer project, on POSIX, that runs the printed remedy). `INSTALL.md`,
   `quic_transport.md` and `qb.llm.md` say so.
 
-- **An installed qb with QUIC reports itself not found beside a libngtcp2 older than the release it was built against,
-  or of another major, with the remedy (Huly QB-1284).** The generated `qbConfig.cmake` records the libngtcp2 release
-  qb was built against and compares the one the consumer's FindNgtcp2 reads, by major, then by minor within that major:
-  within one major libngtcp2 runs a binary built against an older release of itself, not a newer one -- a qb built
-  against 1.23.0 calls functions 1.23.0 added --, and across a major nothing is kept; where no release was recorded,
-  the 1.16.0 floor stands in, any major. In 3.3.0 the installed config re-ran `find_dependency(Ngtcp2)` and compared no
-  version: an older libngtcp2 failed at the consumer's link, at load or at the first QUIC connection, the cause nowhere
-  in its configure. A development snapshot (`X.Y.Z-DEV`) counts as older than the release it precedes, as at qb's own
-  configure; a distribution's revision (`1.22.0-1`) is the release; a leading `v` is read past. The reason names both
-  versions and the libngtcp2 found; the remedy, on a line of its own, points `Ngtcp2_ROOT` at that release or later
-  within its major, its five cached entries removed, and offers a rebuild of qb against the one found where qb's
-  configure would accept it; when the consumer's own FindNgtcp2 told the version, the remedy names that module. A
-  libngtcp2 whose version nothing tells, or that is no release number, is said in a status line and not compared. The
-  OpenSSL-major report's libngtcp2 remedy names the release needed too. Witnessed in
-  `qb-io-test-unit-installed-quic-openssl` (an older minor, another major either way, snapshots, a distribution's
-  revision, a leading `v`, an untold version, a consumer's own FindNgtcp2, a prefix that recorded only the floor or
-  nothing; a consumer project that runs the printed remedy). `INSTALL.md`, `quic_transport.md` and `qb.llm.md` say so.
-
-- **A qb test binary of which no case ran -- every case skipped itself, or it had none to run -- exits 75, and its ctest
-  entry reads Skipped, where it read Passed (Huly QB-1284).** ctest counts an entry Passed when its binary exits 0, and
-  a GoogleTest binary whose every case skipped itself exits 0: in 3.3.0 such an entry read Passed and proved nothing,
-  unless it was registered `REQUIRES live` and its skip printed `QBM_INTEGRATION_SKIP_DAEMON_UNREACHABLE`, which its
-  `SKIP_REGULAR_EXPRESSION` reads as Skipped, as before. Every binary `qb_add_test()` builds -- qb's own, and a module's
-  through `qb_register_module_test()` -- now links `qb-test-main`, an archive whose `main()` takes the place of
-  `gtest_main`'s. It returns `QB_TEST_NO_CASE_RAN_EXIT_CODE` (75) when every case the binary was asked to run skipped
-  itself and none failed, and prints a line that says so; otherwise what `RUN_ALL_TESTS()` returned. Each entry sets
-  that code as its `SKIP_RETURN_CODE`: ctest reports it Skipped, by name. A process that fails after its cases -- a
-  static destructor or an exit handler that ends it, a sanitizer that sets its own exit code at exit, a crash -- exits
-  otherwise and stays Failed. A binary asked for every case -- no filter, no shard, as ctest runs an entry -- that had
-  none to run exits with the same code: none registered (every case compiled out by a condition its build made false) or
-  every one `DISABLED_`. A part asked for that holds no case -- a filter that matches none (`--gtest_filter`,
-  `GTEST_FILTER`, `TESTBRIDGE_TEST_ONLY`), an empty shard (`GTEST_TOTAL_SHARDS` above 1) --, `--gtest_list_tests` and
-  `--help` exit 0 as before: a caller that selects cases or asks for a list reads GoogleTest's own answer. A test whose
-  own unit defines `main()` keeps it, the archive's member never pulled, and can return
+- **A qb test binary of which no case ran -- every case skipped itself, or, asked for every case, it had none -- exits
+  75, and its ctest entry reads Skipped, where it read Passed (Huly QB-1284).** ctest counts an entry Passed when its
+  binary exits 0, and a GoogleTest binary whose every case skipped itself exits 0: in 3.3.0 such an entry read Passed
+  and proved nothing, unless it was registered `REQUIRES live` and its skip printed
+  `QBM_INTEGRATION_SKIP_DAEMON_UNREACHABLE`, which its `SKIP_REGULAR_EXPRESSION` reads as Skipped, as before. Every
+  binary `qb_add_test()` builds -- qb's own, and a module's through `qb_register_module_test()` -- now links
+  `qb-test-main`, an archive whose `main()` takes the place of `gtest_main`'s. It returns
+  `QB_TEST_NO_CASE_RAN_EXIT_CODE` (75) when no case ran and none failed -- every case the binary was asked to run
+  skipped itself, or it had none to run (below) --, and prints a line that says so; otherwise what `RUN_ALL_TESTS()`
+  returned. Each entry sets that code as its `SKIP_RETURN_CODE`: ctest reports it Skipped, by name. A process that fails
+  after its cases -- a static destructor or an exit handler that ends it, a sanitizer that sets its own exit code at
+  exit, a crash -- exits otherwise and stays Failed. A binary asked for every case -- no filter, no shard, as ctest runs
+  an entry -- that had none to run exits with the same code: none registered (every case compiled out by a condition its
+  build made false) or every one `DISABLED_`. A part asked for that holds no case -- a filter that matches none
+  (`--gtest_filter`, `GTEST_FILTER`, `TESTBRIDGE_TEST_ONLY`), an empty shard (`GTEST_TOTAL_SHARDS` above 1) --,
+  `--gtest_list_tests` and `--help` exit 0 as before: a caller that selects cases or asks for a list reads GoogleTest's
+  own answer. A test whose own unit defines `main()` keeps it, the archive's member never pulled, and can return
   `qb::test::no_case_ran_or(RUN_ALL_TESTS())` itself (`tests/shared/qb_test_no_case_ran.h`, on its include path through
   `qb-test-main`). Witnessed in `qb-io-test-unit-no-case-ran`: every case skipped, none registered, every one disabled,
   one case passed or failed, an exit code or an abort after the cases, a filter that matches none (given and from the
@@ -1258,8 +1261,9 @@ policy.
   error and the typed completion's code. EV_UNDEF is no kill. Witnessed in `qb-io-test-system-connector-kill` (a plain
   connect under way, a second address, a TLS connect before and after its TCP connect, STARTTLS in each phase; the
   loop's own kill of a descriptor closed behind the connect, made and read as a failure in every build -- where a build
-  with the loop's assertions stops at it (epoll, poll, kqueue), the stop is held as that backend's assertion and the
-  kill is then made on a select loop of its own).
+  with the loop's assertions stops at it (epoll on Linux, poll, kqueue, linux aio, event ports; select, io_uring and
+  Windows' epoll kill it), the stop is held as that backend's assertion and the kill is then made on a select loop of
+  its own).
 
 - **An accepted connection whose TLS session is refused is aborted, and the listener goes on (Huly QB-1284).** When
   `SSL_new()` or the socket's attach refused the session of an accepted connection, `ssl::listener::accept()` closed the
@@ -1967,11 +1971,11 @@ policy.
     armed again; a `close()` after the failure closes nothing of the backend again (a later `listen()` or `connect()`
     starts it anew); nothing the backend reports after it is dispatched; no stream is opened on it
     (`open_*_stream_session()` throws); `stats()` counts no connection and no stream.
-  - A transport fails once. A second `fail_transport()` -- protected, the failure a derived class reports -- queued
-    connection 0's close again and the next drain told it again, as 3.3.0 told it at each call, on a server and on a
-    client, at the top level or from the handler of that close. Until a `listen()` or `connect()` returns, a call
-    after the first now releases what it may still hold, tells nothing and does not move `transport_epoch()`.
-    Witnessed in `qb-io-test-unit-quic-adapter` (`ATransportFailedTwiceTellsConnectionZerosCloseOnce`).
+  - A transport fails once (Huly QB-1284). A second `fail_transport()` -- protected, the failure a derived class
+    reports -- told connection 0's close again, as 3.3.0 told it at each call, on a server and on a client, at the top
+    level or from the handler of that close. Until a `listen()` or `connect()` succeeds, a call after the first now
+    releases what it may still hold, tells nothing and does not move `transport_epoch()`. Witnessed in
+    `qb-io-test-unit-quic-adapter` (`ATransportFailedTwiceTellsConnectionZerosCloseOnce`).
   - A client's failed read fails its transport as a failed write does, once what was read before it is drained -- it
     closed the endpoint, as `close()` does --, and a reconnect from that close's handler is taken. The read takes the
     largest UDP payload, an IPv6 datagram's 65527 bytes: past IPv4's 65507 (`qb::io::udp::socket::MaxDatagramSize`),
@@ -3204,56 +3208,62 @@ policy.
   `scripts/test-ci-linux-dependencies.py` holds each of these against a stubbed apt, sudo and network, in the `cmake`
   workflow; every Linux lane of qb that installs clang or clang-format goes through the script.
 
-- **The exceptions of `qb::crypto` name their own call's OpenSSL error -- in full for its key operations, on failure
-  alone for its ciphers, digests and random bytes (Huly QB-1284).** A TLS call that failed on the thread leaves its
-  entries in the queue for the application to read (`tls_failure()` says so), and an application leaves its own there,
-  under its marks. `qb::crypto`'s members end their message with OpenSSL's reason ("Failed to finalize decryption:
-  ...", "Signing failed: ...", "Key derivation failed: ..."), and they named the queue's FIRST entry, whoever queued
-  it, taking it off the queue: after a failed handshake on the thread, a CBC decrypt whose padding is bad threw "Failed
-  to finalize decryption: error:0A00010B:SSL routines::wrong version number" for its own "bad decrypt", and the TLS
-  failure's entry was gone; an entry the application raised under a mark was named and taken the same way, its mark
-  with it. Two contracts now, by what reading the queue twice costs (some 445 instructions a call):
+- **The exceptions of `qb::crypto` no longer name, nor take off the thread's OpenSSL queue, an error another call left
+  there when their own call queued one, and its key operations leave that queue as they found it (Huly QB-1284).** A TLS
+  call that failed on the thread leaves its entries in the queue for the application to read (`tls_failure()` says so),
+  and an application leaves its own there, under its marks. `qb::crypto`'s members end their message with OpenSSL's
+  reason ("Failed to finalize decryption: ...", "Signing failed: ...", "Key derivation failed: ..."), and they named the
+  queue's FIRST entry, whoever queued it, taking it off the queue: after a failed handshake on the thread, a CBC decrypt
+  whose padding is bad threw "Failed to finalize decryption: error:0A00010B:SSL routines::wrong version number" for its
+  own "bad decrypt", and the TLS failure's entry was gone; an entry the application raised under a mark was named and
+  taken the same way, its mark with it. Two contracts now, by what reading the queue twice costs (some 445 instructions
+  a call; callgrind, OpenSSL 3.5.7):
   - The key operations -- PEM conversion, the RSA, EC, Ed25519 and X25519 key pairs, Ed25519 signatures, X25519 key
     exchange, RSA and EC signatures -- name the newest entry their own call queued (OpenSSL's text for no error when it
     queued none), and every call, failed, refused or done, removes what it queued and leaves what it found, marks
-    included: a refused signature check queues an entry ("invalid padding" for RSA; "provider signature failure" for EC
-    and Ed25519 on OpenSSL 3.5.7 and 3.6.3, nothing for either on 3.0.2), which 3.3.0 left on the thread. The cost is
-    under 0.3 % of each (callgrind; an EC signature, some 508 thousand instructions, the cheapest; a lone X25519
-    exchange +893 of 1.07 million).
+    included -- but what OpenSSL drops itself past the 15 entries its queue keeps: a refused signature check queues
+    entries ("invalid padding" first for RSA; "provider signature failure" for EC and Ed25519 on OpenSSL 3.5.7 and
+    3.6.3, nothing for either on 3.0.2), which 3.3.0 left on the thread. The cost is under 0.3 % of each measured
+    (callgrind, OpenSSL 3.5.7, the release preset; an EC signature, some 508 thousand instructions, the cheapest
+    measured -- the key-pair generations were not --; a lone X25519 exchange +893 of 1.07 million).
   - The symmetric ciphers (`encrypt()`, `decrypt()`, `decrypt_authenticated()`), `hash()`, `hmac()` and
-    `generate_random_bytes()` -- 4 to 7 thousand instructions, where it would cost up to 12 % -- name the queue's
-    newest entry on a failure and take nothing off the queue: a failure that queued an entry is named by its own
-    newest, whatever stood before it, and nothing found is taken off, marks included; a failure that queued nothing is
-    named by the newest entry another call left; and the call's own entries stay in the queue. A call that succeeds
-    runs no added instruction.
+    `generate_random_bytes()` -- an AES-256-GCM `encrypt()` or `decrypt()` of 64 octets some 6 thousand instructions,
+    `generate_random_bytes(32)` 3.7 thousand (callgrind, OpenSSL 3.5.7), where a scope would cost 7 to 12 %; `hash()`
+    and `hmac()` follow them unmeasured -- name the queue's newest entry on a failure and take nothing off the queue: a
+    failure that queued an entry is named by its own newest, whatever stood before it, and nothing found is taken off,
+    marks included; a failure that queued nothing is named by the newest entry another call left; and the call's own
+    entries stay in the queue. A call that succeeds runs no added instruction.
   - A member built on these keeps its callee's contract: `hkdf()` and `derive_key()`'s HKDF path (`hmac()`);
-    `generate_token()`, `verify_token()`, `encrypt_with_metadata()` and `decrypt_with_metadata()` (`encrypt()`,
-    `decrypt()`); ECIES, both (its key agreement a key operation, its cipher a symmetric one); `qb::jwt`'s signatures
-    and checks (`hmac()`, or a key operation).
+    `generate_iv()` and `generate_key()` (`generate_random_bytes()`); `generate_token()`, `verify_token()`,
+    `encrypt_with_metadata()` and `decrypt_with_metadata()` (`encrypt()`, `decrypt()`); ECIES, both (its key pair and
+    key agreement on the full contract, its HKDF and its cipher on the failure-only one); `qb::jwt`'s signatures and
+    checks (`hmac()`, or a key operation).
 
   What reads differently from 3.3.0: a failure that queued several entries is named by its newest, where its first was
   named; a key operation's entries all leave the queue with it; a cipher's, digest's or random draw's entries all stay
-  in the queue, where the first was taken -- a failure that queued one entry, which 3.3.0 took off the queue, now
-  leaves it, and a later failure on the thread that queues nothing is named by it. The PBKDF2 helpers, `hmac_sha256()`
-  and the JWT signature conversions read no reason and are unchanged. Witnessed in `qb-io-test-system-tls-close-notify`
+  in the queue, where the first was taken -- a failure that queued one entry, which 3.3.0 took off the queue, now leaves
+  it, and a later failure on the thread that queues nothing is named by it. The PBKDF2 helpers, `hmac_sha256()` and the
+  JWT signature conversions read no reason and are unchanged. Witnessed in `qb-io-test-system-tls-close-notify`
   (`ACryptoFailureAfterAFailedTlsCallOnTheThreadNamesItsOwnReason`) and `qb-io-test-unit-crypto-reachable-edges`
   (`CryptoOpensslErrorQueue.AHotPrimitiveFailureNamesTheNewestEntryAndTakesNothingOffTheQueue`,
   `AKeyOperationNamesItsOwnReasonAndLeavesTheQueueAsItFoundIt`), red before on OpenSSL 3.6.3, 3.5.7 and 3.0.2.
+
 - **The `error()` of a refused `ssl::Context` setting names the OpenSSL error of its own call, and the thread's OpenSSL
-  error queue keeps what the call found there -- where OpenSSL does not empty it itself (Huly QB-1284).** The
-  configuration calls (`min_version()`, `max_version()`, `trust()`, `trust_system()`, `identity()`, `alpn()`,
-  `ciphers()`, `ciphersuites()`, `curves()`, `dh_params()`) named the queue's NEWEST entry in `error()`, whoever queued
-  it, then emptied the queue whole, as 3.3.0 documented ("The thread's OpenSSL error queue is emptied after a refused
-  call"). OpenSSL refuses an unknown group with nothing queued (3.0.2, 3.5.7 and 3.6.3, measured):
-  `curves("not-a-curve")` after a handshake that failed on the thread read "SSL_CTX_set1_curves_list failed: wrong
-  version number", and the entries that failed call left for the application, and the application's own, were gone. A
-  refused call now names the newest entry it queued itself, or no reason when it queued none, and every call removes
-  what it queued, refused or not; the entries and the marks it found stay -- the contract of `qb::crypto`'s key
+  error queue keeps what the call found there -- where OpenSSL does not empty it, or drop its oldest past 15 entries,
+  itself (Huly QB-1284).** The configuration calls (`min_version()`, `max_version()`, `trust()`, `trust_system()`,
+  `identity()`, `alpn()`, `ciphers()`, `ciphersuites()`, `curves()`, `dh_params()`) named the queue's NEWEST entry in
+  `error()`, whoever queued it, then emptied the queue whole, as 3.3.0 documented ("The thread's OpenSSL error queue is
+  emptied after a refused call"). OpenSSL refuses an unknown group with nothing queued (3.0.2, 3.5.7 and 3.6.3,
+  measured): `curves("not-a-curve")` after a handshake that failed on the thread read "SSL_CTX_set1_curves_list failed:
+  wrong version number", and the entries that failed call left for the application, and the application's own, were
+  gone. A refused call now names the newest entry it queued itself, or no reason when it queued none, and every call
+  removes what it queued, refused or not; the entries and the marks it found stay -- the contract of `qb::crypto`'s key
   operations. OpenSSL empties the whole queue itself in two loaders: its certificate-chain loader before it reads, so
-  `identity()` and `Context::server()` leave the queue empty, refused or not; its default store's loader once it
-  loaded, so `trust_system()` and `Context::client()` leave it empty when they succeed. Witnessed in
-  `qb-io-test-unit-ssl-context-guards` (`ARefusedConfigurationNamesItsOwnReasonAndLeavesTheQueueAsItFoundIt`, red
-  before on OpenSSL 3.6.3, 3.5.7 and 3.0.2; `IdentityAndAServerContextEmptyTheQueueAsOpenSslsChainLoaderDoes`).
+  `identity()` and `Context::server()` leave the queue empty, refused or not; its default store's loader, by OpenSSL's
+  source (no case holds it), once it loaded, so `trust_system()` and `Context::client()` leave it empty when they
+  succeed. Witnessed in `qb-io-test-unit-ssl-context-guards`
+  (`ARefusedConfigurationNamesItsOwnReasonAndLeavesTheQueueAsItFoundIt`, red before on OpenSSL 3.6.3, 3.5.7 and 3.0.2;
+  `IdentityAndAServerContextEmptyTheQueueAsOpenSslsChainLoaderDoes`).
 
 ### Documentation
 
