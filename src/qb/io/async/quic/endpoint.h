@@ -653,7 +653,7 @@ protected:
 
     void
     fail_transport(std::uint64_t error_code, std::string_view reason, qb::io::quic::close_code_space space = {}) { // space: none
-        const bool failed_before = std::exchange(_transport_failed, true); // it fails once, until a start returns
+        const bool failed_before = std::exchange(_transport_failed, true); // it fails once, until a start succeeds
         if (!failed_before)
             ++_transport_epoch;
         _pending_udp_packets.clear();

@@ -51,8 +51,8 @@ namespace qb {
 // call removes what it queued, failed or not, leaving what it found in the thread's queue, marks included: a TLS call
 // that failed on the thread leaves its entries there for the application to read. The scope looks OpenSSL's thread
 // state up twice, some 445 instructions: under 0.3 % of each key operation measured (callgrind, OpenSSL 3.5.7).
-// crypto_modern.cpp's 64-octet AES-256-GCM run some 6 thousand, a 32-octet random draw 3.7, where it would cost 7 to 12
-// % (hash() and hmac() unmeasured): they name the queue's newest entry on a failure alone and take nothing off it
+// crypto_modern.cpp's 64-octet AES-256-GCM run some 6 thousand, a 32-octet random draw 3.7, where it would cost 7 to
+// 12 % (hash() and hmac() unmeasured): they name the queue's newest entry on a failure alone and take nothing off it
 // (get_openssl_error() there), their own entries left in the queue.
 
 // Helper to convert EVP_PKEY to string
