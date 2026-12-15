@@ -754,7 +754,7 @@ class datagram_builder {
     explicit datagram_builder(Base &object) noexcept
         : _object(object)
         , _unwinding(std::uncaught_exceptions()) {
-#ifndef NDEBUG // abi-lint: allow 3ed7c1121d5e bookkeeping only debug checks read (a thread-local table, a mark): no layout, no definition
+#ifndef NDEBUG // abi-lint: allow 3ed7c1121d5e a call in a constructor's body: nothing returned, nothing declared
         keep_its_pass();
 #endif
         if (unlikely(output_access::seal_completes(derived())))
@@ -858,7 +858,7 @@ public:
     ~datagram_builder() {
         if (unlikely(std::uncaught_exceptions() > _unwinding)) {
             unwound();
-#ifndef NDEBUG // abi-lint: allow 47e8d5d30a47 debug bookkeeping forgotten, read by debug checks alone: no layout, no value, no definition
+#ifndef NDEBUG // abi-lint: allow 47e8d5d30a47 a call in a destructor's body: nothing returned, nothing declared
             forget_its_pass();
 #endif
             return;
