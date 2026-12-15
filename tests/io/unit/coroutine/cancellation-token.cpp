@@ -29,6 +29,12 @@
  *   - `remove_on_cancel(id)` deregisters exactly one callback by id; it is a safe no-op after
  *     cancellation and for id 0 — this is the core of the unbounded-callback-growth fix, so a
  *     register/remove loop must keep the callback set bounded (size 1 then empty, 10000×).
+ *   - an id is issued once: a removed id never removes a later registration that took its storage,
+ *     and a seeded mix of registrations and removals (live, removed, 0, never issued) holds exactly
+ *     the live set, each of which fires once (QB-1284: both steps O(1), no scan).
+ *   - inside `cancel()`'s walk, a callback removing itself, one already fired or a later one, and a
+ *     registration (run inline, id 0), each with the outcome it has always had; after a callback
+ *     throws, the registrations left stay removable.
  *   - the empty/null token (`null_token`) owns no state: never cancels, allocates nothing,
  *     `on_cancel` returns 0 and drops the callback.
  *   - the refcount: copy = +1, move = transfer, self-assignment is safe, the state lives exactly as
@@ -43,10 +49,16 @@
  * `SUCCEED()` no-op-safety test is strengthened to assert observable callback-set state instead.
  */
 
+#include <array>
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
+#include <random>
+#include <set>
+#include <stdexcept>
 #include <type_traits>
 #include <utility>
+#include <vector>
 
 #include <gtest/gtest.h>
 #include <qb/io/async/coroutine.h>
@@ -191,6 +203,157 @@ TEST(CancellationToken, CallbacksDoNotAccumulateAcrossRegisterRemoveLoop) {
     (void) token.on_cancel([&fired]() { ++fired; });
     token.cancel();
     EXPECT_EQ(fired.load(), 1) << "only the single live callback survives to fire";
+}
+
+// ---------------------------------------------------------------------------
+// remove_on_cancel — an id names one registration for the token's whole life
+// ---------------------------------------------------------------------------
+
+TEST(CancellationToken, ARemovedIdNeverRemovesALaterRegistration) {
+    static_assert(std::is_same_v<cancellation_token::id_type, std::uint64_t>, "the id stays 64 bits wide");
+    cancellation_token                       token;
+    std::vector<cancellation_token::id_type> removed;
+    // Register and remove, over and over: each later registration takes the storage the previous one left.
+    for (int i = 0; i < 1000; ++i) {
+        const auto id = token.on_cancel([]() {});
+        ASSERT_NE(id, 0u);
+        removed.push_back(id);
+        token.remove_on_cancel(id);
+    }
+    int        fired = 0;
+    const auto live  = token.on_cancel([&fired]() { ++fired; });
+    ASSERT_NE(live, 0u);
+    std::set<cancellation_token::id_type> distinct(removed.begin(), removed.end());
+    distinct.insert(live);
+    EXPECT_EQ(distinct.size(), removed.size() + 1) << "an id was issued twice";
+    for (const auto id : removed)
+        token.remove_on_cancel(id); // every earlier id, removed again: none of them is the live registration
+    EXPECT_EQ(token.get_state()->callbacks.size(), 1u) << "a removed id removed a later registration";
+    token.cancel();
+    EXPECT_EQ(fired, 1);
+}
+
+namespace cancellation_token_test {
+// A registration of the model below: its id, and whether it is still registered.
+struct registration {
+    cancellation_token::id_type id;
+    bool                        live;
+};
+} // namespace cancellation_token_test
+
+TEST(CancellationToken, RegistrationsAndRemovalsInAnyOrderMatchAModel) {
+    // A seeded mix of registrations, removals of live ids in any order, removals of ids already removed, of 0 and of
+    // ids never issued. After each step the token holds exactly the live registrations; at cancel() each of them
+    // fires once, and nothing else does.
+    using cancellation_token_test::registration;
+    std::mt19937_64           rng(20261215u);
+    cancellation_token        token;
+    std::vector<registration> all;
+    std::vector<std::size_t>  live; // indices into `all`
+    std::vector<int>          fired;
+    all.reserve(20000);
+    fired.reserve(20000);
+    std::set<cancellation_token::id_type> issued;
+    for (int step = 0; step < 20000; ++step) {
+        const auto pick = rng() % 10;
+        if (pick < 5 || live.empty()) {
+            const std::size_t at = all.size();
+            fired.push_back(0);
+            const auto id = token.on_cancel([&fired, at]() { ++fired[at]; });
+            ASSERT_NE(id, 0u);
+            ASSERT_TRUE(issued.insert(id).second) << "an id was issued twice, at step " << step;
+            all.push_back({id, true});
+            live.push_back(at);
+        } else if (pick < 8) {
+            const std::size_t k = static_cast<std::size_t>(rng() % live.size());
+            token.remove_on_cancel(all[live[k]].id);
+            all[live[k]].live = false;
+            live[k]           = live.back();
+            live.pop_back();
+        } else if (pick < 9) {
+            const auto &any = all[static_cast<std::size_t>(rng() % all.size())];
+            if (!any.live)
+                token.remove_on_cancel(any.id); // removed already: nothing happens
+        } else {
+            auto never = rng();
+            while (issued.count(never) != 0)
+                never = rng();
+            token.remove_on_cancel(rng() % 2 ? never : cancellation_token::id_type{0}); // never issued, or 0: nothing
+        }
+        ASSERT_EQ(token.get_state()->callbacks.size(), live.size()) << "at step " << step;
+    }
+    token.cancel();
+    for (std::size_t i = 0; i < all.size(); ++i)
+        ASSERT_EQ(fired[i], all[i].live ? 1 : 0) << "registration " << i << (all[i].live ? " (live)" : " (removed)");
+}
+
+// ---------------------------------------------------------------------------
+// remove_on_cancel / on_cancel from inside cancel()'s walk
+// ---------------------------------------------------------------------------
+
+namespace cancellation_token_test {
+// Four callbacks on `token`; the one at `remover` removes the registration at `removed` while cancel() walks them.
+std::array<int, 4>
+fire_with_a_removal(std::size_t remover, std::size_t removed) {
+    cancellation_token                         token;
+    std::array<int, 4>                         fired{};
+    std::array<cancellation_token::id_type, 4> ids{};
+    for (std::size_t i = 0; i < ids.size(); ++i)
+        ids[i] = token.on_cancel([&token, &fired, &ids, i, remover, removed]() {
+            ++fired[i];
+            if (i == remover)
+                token.remove_on_cancel(ids[removed]);
+        });
+    token.cancel();
+    EXPECT_TRUE(token.get_state()->callbacks.empty());
+    return fired;
+}
+} // namespace cancellation_token_test
+
+TEST(CancellationToken, ACallbackRemovingItselfWhileCancelWalksLeavesEveryOtherToFire) {
+    EXPECT_EQ(cancellation_token_test::fire_with_a_removal(1, 1), (std::array<int, 4>{1, 1, 1, 1}));
+}
+
+TEST(CancellationToken, ACallbackRemovingOneThatAlreadyFiredLeavesEveryOtherToFire) {
+    EXPECT_EQ(cancellation_token_test::fire_with_a_removal(2, 0), (std::array<int, 4>{1, 1, 1, 1}));
+}
+
+TEST(CancellationToken, ACallbackRemovingALaterOneWhileCancelWalksKeepsItFromFiring) {
+    EXPECT_EQ(cancellation_token_test::fire_with_a_removal(0, 2), (std::array<int, 4>{1, 1, 0, 1}));
+}
+
+TEST(CancellationToken, ACallbackRegisteringWhileCancelWalksRunsItInlineWithIdZero) {
+    cancellation_token          token;
+    int                         inline_fired = 0, other = 0;
+    cancellation_token::id_type late = 1;
+    (void) token.on_cancel([&]() {
+        late = token.on_cancel([&inline_fired]() { ++inline_fired; });
+        EXPECT_EQ(inline_fired, 1) << "a registration on a cancelled token runs at once";
+    });
+    (void) token.on_cancel([&other]() { ++other; });
+    token.cancel();
+    EXPECT_EQ(late, 0u);
+    EXPECT_EQ(inline_fired, 1);
+    EXPECT_EQ(other, 1);
+    EXPECT_TRUE(token.get_state()->callbacks.empty());
+}
+
+TEST(CancellationToken, AfterACallbackThrowsTheRegistrationsLeftStayRemovable) {
+    cancellation_token token;
+    int                fired  = 0;
+    const auto         first  = token.on_cancel([]() { throw std::runtime_error("callback failure"); });
+    const auto         second = token.on_cancel([&fired]() { ++fired; });
+    EXPECT_THROW(token.cancel(), std::runtime_error);
+    EXPECT_TRUE(token.is_cancelled());
+    EXPECT_EQ(fired, 0) << "the walk ends where the callback threw";
+    EXPECT_EQ(token.get_state()->callbacks.size(), 2u);
+    token.remove_on_cancel(second);
+    EXPECT_EQ(token.get_state()->callbacks.size(), 1u);
+    token.remove_on_cancel(first);
+    token.remove_on_cancel(second); // removed already
+    EXPECT_TRUE(token.get_state()->callbacks.empty());
+    token.cancel(); // cancelled already: nothing runs
+    EXPECT_EQ(fired, 0);
 }
 
 // ---------------------------------------------------------------------------

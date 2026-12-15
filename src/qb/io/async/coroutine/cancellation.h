@@ -108,15 +108,15 @@ public:
      * @brief Zero-allocation cancel hook: an intrusive list node the caller EMBEDS in the
      *        object that must learn about cancellation, typically an awaiter living in a
      *        coroutine frame that always deregisters itself on completion.
-     * @details `on_cancel` is the general, owning API — a `std::function` copied into a vector,
-     *          found again by id with a linear scan — and the right one for a callback that
-     *          genuinely lives for the token's lifetime. An awaiter is the opposite shape: it
-     *          registers on every suspension and deregisters on every completion, so on a hot
-     *          request path (`qb::ask`, one per work unit) the `std::function` construction, the
-     *          vector append and the scan-to-remove are pure overhead. `link()` / `unlink()` are
-     *          O(1) pointer splices that touch no allocator. The node must outlive its
-     *          registration (unlink before destruction) and `fire` must not throw. Hooks fire
-     *          in unspecified order relative to each other and BEFORE the `on_cancel` callbacks.
+     * @details `on_cancel` is the general, owning API — a `std::function` stored in the token,
+     *          found again by its id in O(1) — and the right one for a callback that genuinely
+     *          lives for the token's lifetime. An awaiter is the opposite shape: it registers on
+     *          every suspension and deregisters on every completion, so on a hot request path
+     *          (`qb::ask`, one per work unit) the `std::function` construction and the token's
+     *          bookkeeping are pure overhead. `link()` / `unlink()` are O(1) pointer splices that
+     *          touch no allocator. The node must outlive its registration (unlink before
+     *          destruction) and `fire` must not throw. Hooks fire in unspecified order relative
+     *          to each other and BEFORE the `on_cancel` callbacks.
      * @note A null fire is reserved for factory-owned internal nodes. Public link requires
      *       non-null fire/ctx; callers must not manufacture internal propagation nodes.
      */
@@ -173,14 +173,14 @@ public:
         bool          cancelled{false};
         bool          firing{false};       ///< `cancel()` is walking `callbacks` in place (see remove_on_cancel).
         bool          _child_links{false}; ///< internal deletion discriminator; layout not yet certified
-        id_type       next_id{0};
+        std::uint32_t free_slot{~std::uint32_t{0}}; ///< the first free entry of `slots`; all ones: none is free
         /// Circular list of `cancel_hook`s, this sentinel included; empty when it points to itself.
         cancel_hook hooks;
-        // Keyed callbacks so a completing awaiter can DEREGISTER itself (remove_on_cancel)
-        // instead of leaving a dead entry behind. Without this a long-lived (actor-scope)
-        // token accumulated one std::function per sleep/ask/cancellable for the actor's
-        // whole life — unbounded growth in any `co_await ctx.sleep(...)` loop.
+        // The live callbacks, each under its id: a registration that completes DEREGISTERS itself (remove_on_cancel) and
+        // leaves no entry behind. An id is `generation << 32 | slot`; `slots[slot]` is `generation << 32 | link`, the link being the
+        // callback's index here while it is registered, then the next free slot. Both steps are O(1), at any count.
         std::vector<std::pair<id_type, std::function<void()>>> callbacks;
+        std::vector<std::uint64_t>                             slots;
     };
 
 private:
@@ -398,8 +398,8 @@ public:
      * @details The callbacks are fired **in place**, not from a moved-out copy, so a
      *          `remove_on_cancel(id)` issued while they fire (by an awaiter that a previous
      *          callback tore down) still finds its entry and neuters it. That is the contract
-     *          every awaiter relies on: *a callback is never invoked after `remove_on_cancel`
-     *          returned*, even mid-`cancel()`. Before this held, each awaiter carried a
+     *          an awaiter registered by `on_cancel` relies on: *a callback is never invoked after
+     *          `remove_on_cancel` returned*, even mid-`cancel()`. Before this held, each awaiter carried a
      *          `std::shared_ptr<bool>` liveness flag captured into its callback — one heap
      *          control block plus a 24-byte closure (over `std::function`'s small-buffer size
      *          on libstdc++, a second allocation) on EVERY `qb::ask`, semaphore park and
@@ -420,8 +420,8 @@ public:
     /**
      * @brief Register a callback invoked when cancel() is called.
      *
-     * If already cancelled, the callback is invoked immediately (same thread).
-     *
+     * If already cancelled, the callback is invoked immediately (same thread). O(1), amortized,
+     * whatever the number of callbacks registered on the token.
      * @return A registration id for `remove_on_cancel`, or `0` if the token is empty or was
      *         already cancelled (callback ran inline / was dropped — nothing to deregister).
      * @note Awaiters that complete **normally** (without cancellation) should deregister via
@@ -438,9 +438,9 @@ public:
             callback();
             return 0;
         }
-        const id_type id = ++_state->next_id; // 0 reserved for "not registered".
-        _state->callbacks.emplace_back(id, std::move(callback));
-        return id;
+        // A free slot, or a new one. Never 0 (a generation starts at 1), and never the id of an earlier registration:
+        // see remove_on_cancel.
+        return register_callback(*_state, std::move(callback));
     }
 
     /**
@@ -470,31 +470,30 @@ public:
     /**
      * @brief Deregister a callback previously registered with `on_cancel`.
      * @param id The id returned by `on_cancel` (a `0` id is ignored).
-     * @details Idempotent and O(n) over the (normally tiny) live-callback set; safe to call
-     *          after cancellation fired (the entry is already gone → no-op). Same-thread only.
-     *          Called from INSIDE `cancel()`'s walk (an awaiter torn down by an earlier
-     *          callback deregistering itself) it neuters the entry in place instead of
-     *          erasing it, so the walk's indices stay valid and the callback never runs —
-     *          which is what lets an awaiter capture a bare `this` in its callback.
+     * @details Idempotent and O(1), whatever the number of callbacks registered on the token: the
+     *          id names its slot, the slot the callback's place, and the last callback fills that
+     *          place. A slot freed here is reused under its next generation and retired after its
+     *          last one, so an id is issued once in the token's life and a removed id never
+     *          removes a later registration. Safe to call after cancellation fired (the entry is
+     *          already gone → no-op). Same-thread only. Called from INSIDE `cancel()`'s walk (an
+     *          awaiter torn down by an earlier callback deregistering itself) it neuters the entry
+     *          in place instead of erasing it, so the walk's indices stay valid and the callback
+     *          never runs — which is what lets an awaiter capture a bare `this` in its callback.
      */
     void
     remove_on_cancel(id_type id) const noexcept {
-        if (!_state || !id)
-            return;
-        auto &cbs = _state->callbacks;
-        for (auto it = cbs.begin(); it != cbs.end(); ++it) {
-            if (it->first == id) {
-                if (_state->firing) {
-                    it->second = nullptr; // `cancel()` is iterating: keep the slot, drop the callable.
-                    return;
-                }
-                *it = std::move(cbs.back()); // swap-with-back: order is irrelevant on cancel.
-                cbs.pop_back();
-                return;
-            }
-        }
+        if (_state && id)
+            deregister_callback(*_state, id);
     }
 
+private:
+    // The two steps of `state`'s slots, defined at the end of this file: register_callback takes a free slot (or a new
+    // one) and appends the callback; deregister_callback frees the id's slot under its next generation (retires it after
+    // the last one) and moves the last callback into the removed one's place.
+    QB_GNU_ALWAYS_INLINE static id_type register_callback(state &s, std::function<void()> &&callback);
+    QB_GNU_ALWAYS_INLINE static void    deregister_callback(state &s, id_type id) noexcept;
+
+public:
     void
     throw_if_cancelled() const {
         if (_state && _state->cancelled)
@@ -502,8 +501,9 @@ public:
     }
 
     /**
-     * @brief The shared state, for introspection (tests count `callbacks`); `nullptr` for an
-     *        empty token. Non-owning: valid for as long as some token copy holds the state.
+     * @brief The shared state, for introspection (tests count `callbacks`, whose size is the number
+     *        of callbacks registered); `nullptr` for an empty token. Non-owning: valid for as long as
+     *        some token copy holds the state.
      */
     [[nodiscard]] state *
     get_state() const noexcept {
@@ -583,10 +583,10 @@ struct cancellation_awaiter {
 
     cancellation_token      token;
     std::coroutine_handle<> _handle;
-    // No liveness flag: the destructor's `remove_on_cancel` guarantees the callback never
-    // runs after this awaiter is gone, even when the teardown happens INSIDE `cancel()`'s
-    // walk (a when_any loser reclaimed by an earlier callback) — see `cancellation_token::cancel`.
-    cancellation_token::id_type _cancel_id = 0; ///< on_cancel registration, deregistered on teardown.
+    // An embedded hook, linked by its address: no `std::function`, no allocation, O(1) both ways. No liveness flag:
+    // the destructor unlinks it and `cancel()` detaches a hook before firing it, so it never fires once this awaiter
+    // is gone, even when the teardown happens INSIDE `cancel()` (a when_any loser reclaimed by an earlier hook).
+    cancellation_token::cancel_hook _hook{&on_token_cancelled, this}; ///< linked while suspended, unlinked on teardown.
 
     // Explicit constructor: the deleted copy below (a user-declared constructor) makes this type a
     // non-aggregate, so the brace-init in check_cancelled() needs a constructor.
@@ -602,8 +602,8 @@ struct cancellation_awaiter {
     void
     await_suspend(std::coroutine_handle<> h) {
         ::qb::io::async::detail::track_suspension(h.address(), qb_suspension_kind);
-        _handle    = h;
-        _cancel_id = token.on_cancel([h]() { schedule_via_current(h); });
+        _handle = h;
+        (void) token.link(_hook);
     }
 
     void
@@ -611,18 +611,18 @@ struct cancellation_awaiter {
         token.throw_if_cancelled();
     }
 
-    // Neither copyable nor movable (Huly QB-1000): its destructor removes the on_cancel registration by the id the
-    // live wait holds, so a copy destroyed first left the live wait with no hook. check_cancelled() returns a
-    // prvalue.
+    // Neither copyable nor movable (Huly QB-1000): its destructor removes the registration the live wait holds, so a
+    // copy destroyed first left the live wait with no hook. check_cancelled() returns a prvalue.
+    static void on_token_cancelled(void *self) noexcept; ///< `cancel()` fired the hook: queue the coroutine.
     cancellation_awaiter(const cancellation_awaiter &)            = delete;
     cancellation_awaiter(cancellation_awaiter &&)                 = delete;
     cancellation_awaiter &operator=(const cancellation_awaiter &) = delete;
     cancellation_awaiter &operator=(cancellation_awaiter &&)      = delete;
 
     ~cancellation_awaiter() {
-        // Deregister so a normally-completed wait leaves no dead callback on a long-lived token,
-        // and so a callback still parked in the token can never touch a freed frame.
-        token.remove_on_cancel(_cancel_id);
+        // Unlink so a normally-completed wait leaves nothing on a long-lived token, and so a hook
+        // still linked on the token can never touch a freed frame.
+        _hook.unlink();
     }
 };
 
@@ -717,10 +717,10 @@ public:
     struct awaiter {
         static constexpr char const *qb_suspension_kind = "cancellable"; ///< suspension tracking (coroutine/tracking.h)
 
-        std::shared_ptr<shared_state> state;
-        cancellation_token            token;
-        bool                          throw_on_cancel;
-        cancellation_token::id_type   _cancel_id = 0;
+        std::shared_ptr<shared_state>   state;
+        cancellation_token              token;
+        bool                            throw_on_cancel;
+        cancellation_token::cancel_hook _hook{&on_token_cancelled, this}; ///< linked while suspended, if throw_on_cancel
 
         // The deleted copy below makes this a non-aggregate → provide the ctor the
         // brace-init in operator co_await() relies on.
@@ -737,20 +737,20 @@ public:
         awaiter &operator=(awaiter &&)      = delete;
 
         ~awaiter() {
-            // Deregister the cancel hook on normal completion so a long-lived token does
-            // not retain a dead callback per cancellable() wrap.
-            token.remove_on_cancel(_cancel_id);
+            // Unlink the cancel hook on normal completion so a long-lived token keeps nothing
+            // of a cancellable() wrap once it is gone.
+            _hook.unlink();
             // Destroyed while the inner op is still in flight (e.g. a when_any/race loser reclaim
             // with no cancel): the detached task_runner still holds `state` and would later
             // schedule_via_current(state->continuation) on our freed frame. Tear it down and null
-            // the continuation so nothing resumes a dead frame. This mirrors the on_cancel hook's
+            // the continuation so nothing resumes a dead frame. This mirrors the cancel hook's
             // teardown; the task_done guard makes it a no-op on normal completion / after a cancel.
             if (state && !state->task_done) {
                 state->task_done    = true;
                 state->continuation = {};
                 // Destroy the runner FIRST (inner_task's continuation_ points at the runner frame),
                 // scrub the inner frame from the scheduler queues, then drop the inner task — exact
-                // order of the on_cancel path.
+                // order of the cancel hook.
                 if (state->runner_handle)
                     detail::cleanup_cancel_spawned(std::exchange(state->runner_handle, {}));
                 if (auto ih = state->inner_task.handle())
@@ -769,34 +769,34 @@ public:
             ::qb::io::async::detail::track_suspension(h.address(), qb_suspension_kind);
             state->continuation  = h;
             state->runner_handle = coro_scheduler().spawn_tracked(task_runner({state, state->runner_handle}));
-            if (throw_on_cancel) {
-                // Route the cancel wake-up through the shared task_done guard so
-                // it cannot double-resume (or resume a destroyed frame) after the
-                // task_runner path already completed. Capture the shared_state
-                // (outlives the awaiter), never a bare handle.
-                auto s     = state;
-                _cancel_id = token.on_cancel([s]() {
-                    if (!s->task_done) {
-                        s->task_done = true;
-                        // Neither the runner nor the inner task will ever deliver now.
-                        // Tear them down so both frames + the inner op's watcher are
-                        // reclaimed immediately instead of lingering for the inner
-                        // op's full duration. Order matters: destroy the runner FIRST
-                        // (so inner_task's continuation_ — which points at the runner
-                        // frame — can never be used), THEN drop the inner task frame.
-                        if (s->runner_handle)
-                            detail::cleanup_cancel_spawned(std::exchange(s->runner_handle, {}));
-                        // Scrub the inner frame from the scheduler queues before its
-                        // task<T> owner frees it: if the inner op's own watcher fired in
-                        // this same tick it is already queued, and destroying it via the
-                        // dtor would leave a dangling handle for run_ready() to pop (UAF).
-                        if (auto ih = s->inner_task.handle())
-                            detail::cleanup_forget(ih);
-                        s->inner_task = task<T>{};
-                        if (s->continuation)
-                            schedule_via_current(s->continuation);
-                    }
-                });
+            if (throw_on_cancel) // the cancel wake-up goes through on_token_cancelled
+                (void) token.link(_hook);
+        }
+
+        // `cancel()` fired the hook. The shared_state is copied (it outlives the awaiter), never a bare handle,
+        // and its task_done guard keeps a wake-up from double-resuming after the task_runner path completed.
+        static void
+        on_token_cancelled(void *self) noexcept {
+            const auto s = static_cast<awaiter *>(self)->state;
+            if (!s->task_done) {
+                s->task_done = true;
+                // Neither the runner nor the inner task will ever deliver now.
+                // Tear them down so both frames + the inner op's watcher are
+                // reclaimed immediately instead of lingering for the inner
+                // op's full duration. Order matters: destroy the runner FIRST
+                // (so inner_task's continuation_ — which points at the runner
+                // frame — can never be used), THEN drop the inner task frame.
+                if (s->runner_handle)
+                    detail::cleanup_cancel_spawned(std::exchange(s->runner_handle, {}));
+                // Scrub the inner frame from the scheduler queues before its
+                // task<T> owner frees it: if the inner op's own watcher fired in
+                // this same tick it is already queued, and destroying it via the
+                // dtor would leave a dangling handle for run_ready() to pop (UAF).
+                if (auto ih = s->inner_task.handle())
+                    detail::cleanup_forget(ih);
+                s->inner_task = task<T>{};
+                if (s->continuation)
+                    schedule_via_current(s->continuation);
             }
         }
 
@@ -874,10 +874,10 @@ public:
     struct awaiter {
         static constexpr char const *qb_suspension_kind = "cancellable"; ///< suspension tracking (coroutine/tracking.h)
 
-        std::shared_ptr<shared_state> state;
-        cancellation_token            token;
-        bool                          throw_on_cancel;
-        cancellation_token::id_type   _cancel_id = 0;
+        std::shared_ptr<shared_state>   state;
+        cancellation_token              token;
+        bool                            throw_on_cancel;
+        cancellation_token::cancel_hook _hook{&on_token_cancelled, this}; ///< linked while suspended, if throw_on_cancel
 
         awaiter(std::shared_ptr<shared_state> s, cancellation_token t, bool toc)
             : state(std::move(s))
@@ -892,7 +892,7 @@ public:
         awaiter &operator=(awaiter &&)      = delete;
 
         ~awaiter() {
-            token.remove_on_cancel(_cancel_id);
+            _hook.unlink();
             // Destroyed while the inner op is still in flight (when_any/race loser reclaim, no
             // cancel): tear down the detached runner + inner task and null the continuation so the
             // runner's late completion cannot resume our freed frame. See the non-void overload.
@@ -917,27 +917,27 @@ public:
             ::qb::io::async::detail::track_suspension(h.address(), qb_suspension_kind);
             state->continuation  = h;
             state->runner_handle = coro_scheduler().spawn_tracked(task_runner({state, state->runner_handle}));
-            if (throw_on_cancel) {
-                // See the non-void specialization: guard the cancel wake-up with
-                // the shared task_done flag to avoid double-resume / use-after-free,
-                // and tear down the detached runner + inner task on cancel so neither
-                // frame lingers past cancellation.
-                auto s     = state;
-                _cancel_id = token.on_cancel([s]() {
-                    if (!s->task_done) {
-                        s->task_done = true;
-                        if (s->runner_handle)
-                            detail::cleanup_cancel_spawned(std::exchange(s->runner_handle, {}));
-                        // Scrub the inner frame from the scheduler queues before its
-                        // task<void> owner frees it (same-tick watcher-fired UAF guard;
-                        // see the non-void specialization).
-                        if (auto ih = s->inner_task.handle())
-                            detail::cleanup_forget(ih);
-                        s->inner_task = task<void>{};
-                        if (s->continuation)
-                            schedule_via_current(s->continuation);
-                    }
-                });
+            if (throw_on_cancel) // the cancel wake-up goes through on_token_cancelled
+                (void) token.link(_hook);
+        }
+
+        // See the non-void specialization: the task_done guard keeps a wake-up from double-resuming, and the detached
+        // runner + inner task are torn down so neither frame lingers past cancellation.
+        static void
+        on_token_cancelled(void *self) noexcept {
+            const auto s = static_cast<awaiter *>(self)->state;
+            if (!s->task_done) {
+                s->task_done = true;
+                if (s->runner_handle)
+                    detail::cleanup_cancel_spawned(std::exchange(s->runner_handle, {}));
+                // Scrub the inner frame from the scheduler queues before its
+                // task<void> owner frees it (same-tick watcher-fired UAF guard;
+                // see the non-void specialization).
+                if (auto ih = s->inner_task.handle())
+                    detail::cleanup_forget(ih);
+                s->inner_task = task<void>{};
+                if (s->continuation)
+                    schedule_via_current(s->continuation);
             }
         }
 
@@ -983,7 +983,7 @@ public:
  *
  * @warning The wrapped @p task must NOT cancel its OWN controlling @p token synchronously from
  *          within its own body (directly, or via a linked/child token, or by killing the actor
- *          whose scope owns this token). Cancellation is delivered as an `on_cancel` hook that
+ *          whose scope owns this token). Cancellation is delivered as a cancel hook (`link()`) that
  *          eagerly tears the inner frame down; if that hook fires while the inner task is the
  *          frame currently executing on the stack, it would destroy a running coroutine.
  *          Cancellation is meant to be driven from OUTSIDE the operation (a coordinator, an actor
@@ -1023,10 +1023,10 @@ struct cancellable_sleep_awaiter {
         std::coroutine_handle<> timer_handle{};
     };
 
-    qb::duration                 duration;
-    cancellation_token           token;
-    cancellation_token::id_type  _cancel_id = 0;
-    std::shared_ptr<sleep_state> state; ///< shared with the cancel hook + the detached timer_task
+    qb::duration                    duration;
+    cancellation_token              token;
+    cancellation_token::cancel_hook _hook{&on_token_cancelled, this}; ///< linked while suspended
+    std::shared_ptr<sleep_state>    state;                            ///< shared with the cancel hook + the detached timer_task
 
     // The deleted copy below → non-aggregate; provide the ctor cancellable_sleep() uses.
     cancellable_sleep_awaiter(qb::duration d, cancellation_token t)
@@ -1042,15 +1042,10 @@ struct cancellable_sleep_awaiter {
 
     ~cancellable_sleep_awaiter() {
         // Without this, a `co_await ctx.sleep(...)` loop on the long-lived actor scope token
-        // accumulated one dead callback per iteration (the original unbounded-growth bug).
-        token.remove_on_cancel(_cancel_id);
-        // Mark the shared state resolved BEFORE reclaiming the timer. cancel()
-        // iterates a MOVED-OUT copy of the callback list, so `remove_on_cancel`
-        // above cannot retract our on_cancel hook if it is still pending in that
-        // in-flight cascade (e.g. an outer cancellable_operation hook, running
-        // first, destroyed this frame). Left unset, that hook would then hit
-        // `if (!resumed) schedule_via_current(handle)` on our freed frame — a
-        // use-after-free. Setting the flag makes it a no-op. Mirrors
+        // accumulated one dead registration per iteration (the original unbounded-growth bug).
+        _hook.unlink();
+        // Mark the shared state resolved BEFORE reclaiming the timer, so nothing that still
+        // holds the state (the detached timer_task) wakes our freed frame. Mirrors
         // cancellable_operation::awaiter's `task_done = true`.
         if (state)
             state->resumed = true;
@@ -1073,21 +1068,11 @@ struct cancellable_sleep_awaiter {
         ::qb::io::async::detail::track_suspension(h.address(), qb_suspension_kind);
         // Member (not a local) so the destructor can reclaim the detached timer on a
         // destroy-while-parked teardown — the awaiter keeps its own ref to the shared state.
-        state               = std::make_shared<sleep_state>();
-        state->handle       = h;
-        auto s              = state;
-        _cancel_id          = token.on_cancel([s]() {
-            if (!s->resumed) {
-                s->resumed = true;
-                // Reclaim the detached timer_task NOW rather than letting it stay
-                // parked on the (e.g. multi-second) original sleep — otherwise its
-                // frame leaks until the timer fires, or for the rest of the thread's
-                // life on a core whose listener is never torn down (Main::start(false)).
-                if (s->timer_handle)
-                    detail::cleanup_cancel_spawned(std::exchange(s->timer_handle, {}));
-                schedule_via_current(s->handle);
-            }
-        });
+        state         = std::make_shared<sleep_state>();
+        state->handle = h;
+        // Linked by its address (this awaiter is neither copied nor moved): `cancel()` fires on_token_cancelled,
+        // which wakes the coroutine at once and reclaims the timer.
+        (void) token.link(_hook);
         state->timer_handle = coro_scheduler().spawn_tracked(timer_task(duration, {state, state->timer_handle}));
     }
 
@@ -1097,6 +1082,21 @@ struct cancellable_sleep_awaiter {
     }
 
 private:
+    static void
+    on_token_cancelled(void *self) noexcept {
+        const auto s = static_cast<cancellable_sleep_awaiter *>(self)->state; // a copy: it outlives the awaiter
+        if (!s->resumed) {
+            s->resumed = true;
+            // Reclaim the detached timer_task NOW rather than letting it stay
+            // parked on the (e.g. multi-second) original sleep — otherwise its
+            // frame leaks until the timer fires, or for the rest of the thread's
+            // life on a core whose listener is never torn down (Main::start(false)).
+            if (s->timer_handle)
+                detail::cleanup_cancel_spawned(std::exchange(s->timer_handle, {}));
+            schedule_via_current(s->handle);
+        }
+    }
+
     // Static function: d and s are VALUE parameters stored in the coroutine frame.
     // Never use a lambda here — the compiler may store a pointer to the local lambda
     // object rather than a copy, causing a dangling reference after await_suspend returns.
@@ -1146,7 +1146,7 @@ struct with_deadline_timeout_awaiter {
     std::shared_ptr<with_deadline_timeout_state> state;
     std::chrono::steady_clock::time_point        deadline;
     cancellation_token                           token;
-    cancellation_token::id_type                  _cancel_id = 0;
+    cancellation_token::cancel_hook              _hook{&on_token_cancelled, this}; ///< linked while suspended
 
     with_deadline_timeout_awaiter(std::shared_ptr<with_deadline_timeout_state> s, std::chrono::steady_clock::time_point dl,
                                   cancellation_token t)
@@ -1162,13 +1162,9 @@ struct with_deadline_timeout_awaiter {
     with_deadline_timeout_awaiter &operator=(with_deadline_timeout_awaiter &&)      = delete;
 
     ~with_deadline_timeout_awaiter() {
-        token.remove_on_cancel(_cancel_id);
-        // Mark the shared state completed BEFORE reclaiming the timer: cancel()
-        // iterates a moved-out copy of the callback list, so `remove_on_cancel`
-        // above cannot retract our still-pending hook if an earlier hook in the
-        // same in-flight cascade already destroyed this frame. Left unset, that
-        // hook would `schedule_via_current(handle)` on the freed frame (UAF).
-        // Mirrors cancellable_operation::awaiter's `task_done = true`.
+        _hook.unlink();
+        // Mark the shared state completed BEFORE reclaiming the timer, so the detached
+        // deadline_timer_task never wakes the freed frame. Mirrors `task_done = true`.
         if (state)
             state->completed = true;
         // Reclaim the detached deadline timer if it is still parked. This fires when the
@@ -1194,17 +1190,7 @@ struct with_deadline_timeout_awaiter {
     await_suspend(std::coroutine_handle<> h) {
         ::qb::io::async::detail::track_suspension(h.address(), qb_suspension_kind);
         state->handle = h;
-        _cancel_id    = token.on_cancel([s = state]() {
-            if (!s->completed) {
-                s->completed = true;
-                s->result    = 1;
-                // Cancel resolved the wait: tear the detached timer down now rather than
-                // leaving it parked on the full remaining-until-deadline sleep.
-                if (s->timer_handle)
-                    detail::cleanup_cancel_spawned(std::exchange(s->timer_handle, {}));
-                schedule_via_current(s->handle);
-            }
-        });
+        (void) token.link(_hook);
 
         auto now       = std::chrono::steady_clock::now();
         auto remaining = std::chrono::duration_cast<qb::duration>(deadline - now);
@@ -1228,6 +1214,20 @@ struct with_deadline_timeout_awaiter {
     }
 
 private:
+    static void
+    on_token_cancelled(void *self) noexcept {
+        const auto s = static_cast<with_deadline_timeout_awaiter *>(self)->state; // a copy: it outlives the awaiter
+        if (!s->completed) {
+            s->completed = true;
+            s->result    = 1;
+            // Cancel resolved the wait: tear the detached timer down now rather than
+            // leaving it parked on the full remaining-until-deadline sleep.
+            if (s->timer_handle)
+                detail::cleanup_cancel_spawned(std::exchange(s->timer_handle, {}));
+            schedule_via_current(s->handle);
+        }
+    }
+
     static task<void>
     deadline_timer_task(detail::spawned_state<with_deadline_timeout_state> s, qb::duration remaining) {
         co_await sleep(remaining);
@@ -1319,6 +1319,73 @@ template <typename T>
 task<T>
 with_deadline(task<T> &&operation, std::chrono::steady_clock::time_point deadline, cancellation_token token = {}) {
     return detail::with_deadline_owned(std::move(operation), deadline, std::move(token));
+}
+
+// `cancel()` fired the hook of a `check_cancelled()` wait: queue its coroutine, which resumes into `cancelled_error`.
+inline void
+cancellation_awaiter::on_token_cancelled(void *self) noexcept {
+    schedule_via_current(static_cast<cancellation_awaiter *>(self)->_handle);
+}
+
+namespace detail {
+// Every slot of `s` is taken: a new one, generation 1, at the head of the free list. Out of line: once per high-water mark.
+QB_NOINLINE inline void
+add_cancel_slot(cancellation_token::state &s) {
+    constexpr std::uint32_t none = ~std::uint32_t{0};
+    if (s.slots.size() >= none)
+        throw std::length_error("cancellation_token: too many callbacks");
+    s.slots.push_back((std::uint64_t{1} << 32) | s.free_slot);
+    s.free_slot = static_cast<std::uint32_t>(s.slots.size() - 1);
+}
+} // namespace detail
+
+// `on_cancel` on a live token: the callback goes at the end of `callbacks`, under an id that names the first free slot
+// of `slots` and that slot's generation. No scan; an allocation only when a vector grows past its high-water mark.
+inline cancellation_token::id_type
+cancellation_token::register_callback(state &s, std::function<void()> &&callback) {
+    constexpr std::uint64_t high = ~std::uint64_t{~std::uint32_t{0}}; // the generation's half of a slot and of an id
+    if (s.free_slot == ~std::uint32_t{0}) [[unlikely]]
+        detail::add_cancel_slot(s);
+    const std::uint32_t slot  = s.free_slot;
+    const std::uint64_t entry = s.slots[slot];
+    const id_type       id    = (entry & high) | slot;
+    const auto          at    = static_cast<std::uint32_t>(s.callbacks.size());
+    s.callbacks.emplace_back(id, std::move(callback)); // may throw: the slot stays free
+    s.free_slot   = static_cast<std::uint32_t>(entry);
+    s.slots[slot] = (entry & high) | at;
+    return id;
+}
+
+// `remove_on_cancel` on a live token: the id's slot says where its callback is, and the entry there must carry the id
+// itself -- a freed slot links to another slot's entry, a reused one to its later registration -- so a removed, fired
+// or never-issued id finds nothing. Touches that entry, the last one and their two slots.
+inline void
+cancellation_token::deregister_callback(state &s, id_type id) noexcept {
+    constexpr std::uint32_t none = ~std::uint32_t{0};
+    constexpr std::uint64_t high = ~std::uint64_t{none};
+    const auto              slot = static_cast<std::uint32_t>(id);
+    if (slot >= s.slots.size())
+        return;
+    const auto        at   = static_cast<std::uint32_t>(s.slots[slot]);
+    const std::size_t size = s.callbacks.size();
+    if (at >= size || s.callbacks[at].first != id)
+        return;
+    if (s.firing) {
+        s.callbacks[at].second = nullptr; // `cancel()` is iterating: keep the entry, drop the callable.
+        return;
+    }
+    if (const std::uint64_t next = (id >> 32) + 1; next <= none) [[likely]] { // free under the slot's next generation...
+        s.slots[slot] = (next << 32) | s.free_slot;
+        s.free_slot   = slot;
+    } else {
+        s.slots[slot] = ~std::uint64_t{0}; // ...or retired after its last one: never reused, so no id comes back
+    }
+    if (at + 1 != size) { // the last callback fills the hole, as swap-with-back always did: `cancel()` walks that order
+        s.callbacks[at]  = std::move(s.callbacks.back());
+        auto &moved_slot = s.slots[static_cast<std::uint32_t>(s.callbacks[at].first)];
+        moved_slot       = (moved_slot & high) | at;
+    }
+    s.callbacks.pop_back();
 }
 
 } // namespace qb::io::async

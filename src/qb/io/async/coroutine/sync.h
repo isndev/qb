@@ -186,7 +186,7 @@ public:
         semaphore                  &sem;
         cancellation_token          token;
         waiter_node                 node;
-        cancellation_token::id_type cancel_id = 0;
+        cancellation_token::cancel_hook _hook{&on_token_cancelled, this}; ///< linked on the token while parked
         std::shared_ptr<bool>       _sem_alive; ///< semaphore liveness; skip retract when false
         bool                        _completed = false;
         bool                        _parked    = false;
@@ -196,15 +196,15 @@ public:
             : sem(s)
             , token(std::move(t)) {}
 
-        // Neither copyable nor movable (Huly QB-1000): see acquire_awaiter; its destructor also removes the on_cancel
-        // registration the live wait holds.
+        // Neither copyable nor movable (Huly QB-1000): see acquire_awaiter; its destructor also unlinks the cancel hook
+        // the live wait holds, which the token links by its address.
         cancel_acquire_awaiter(const cancel_acquire_awaiter &)            = delete;
         cancel_acquire_awaiter(cancel_acquire_awaiter &&)                 = delete;
         cancel_acquire_awaiter &operator=(const cancel_acquire_awaiter &) = delete;
         cancel_acquire_awaiter &operator=(cancel_acquire_awaiter &&)      = delete;
 
         ~cancel_acquire_awaiter() {
-            token.remove_on_cancel(cancel_id); // a callback still parked in the token never fires after this
+            _hook.unlink(); // a hook still linked on the token never fires after this
             if (!_parked || _resumed || !_sem_alive || !*_sem_alive)
                 return;
             // Destroyed while still queued/granted but never resumed (an OUTER when_any/race loser
@@ -238,24 +238,24 @@ public:
             _sem_alive = sem.park_alive();
             _parked    = true;
             sem._waiters.push_back(&node);
-            cancel_id = token.on_cancel([this]() {
-                if (node.granted || node.cancelled)
-                    return; // already granted, or already retracted
-                node.cancelled = true;
-                sem.remove_waiter(&node); // retract so release() will not hand us a permit
-                schedule_via_current(node.h);
-            });
+            // `cancel()` fires on_token_cancelled: unless a permit came first, it retracts the node so release() will
+            // not hand it a permit, and wakes the coroutine, which throws `cancelled_error`.
+            (void) token.link(_hook);
         }
 
         void
         await_resume() {
             _resumed = true;
-            token.remove_on_cancel(cancel_id);
-            cancel_id = 0;
+            _hook.unlink();
             if (_completed || node.granted)
                 return;              // we hold a permit
             throw cancelled_error{}; // cancelled / entry-cancelled — never took a permit
         }
+
+        // The cancel hook's function. The hook is an embedded node: no `std::function` and no allocation per wait,
+        // O(1) to link and to unlink whatever else waits on the token; `cancel()` fires the hooks before the
+        // `on_cancel` callbacks. Defined at the end of this file.
+        static void on_token_cancelled(void *self) noexcept;
     };
 
     /**
@@ -1563,6 +1563,16 @@ with_lock(async_mutex &mtx, F f) -> task<std::invoke_result_t<F>> {
     detail::assert_sync_callable<F>();
     auto guard = co_await mtx.scoped_lock();
     co_return f();
+}
+
+inline void
+semaphore::cancel_acquire_awaiter::on_token_cancelled(void *self) noexcept {
+    auto &awaiter = *static_cast<cancel_acquire_awaiter *>(self);
+    if (awaiter.node.granted || awaiter.node.cancelled)
+        return; // already granted, or already retracted
+    awaiter.node.cancelled = true;
+    awaiter.sem.remove_waiter(&awaiter.node); // retract so release() will not hand us a permit
+    schedule_via_current(awaiter.node.h);
 }
 
 } // namespace qb::io::async

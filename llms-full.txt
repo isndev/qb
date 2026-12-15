@@ -2291,7 +2291,7 @@ C++20 coroutines. Single-thread per scheduler; bridges to libev. From within an 
 *   `class timeout_error : public std::runtime_error`
 
 ### Cancellation (`cancellation.h`)
-*   `class cancellation_token` — shared same-thread signal: `cancel()`, `is_cancelled()`, `on_cancel(cb)` → `id_type` / `remove_on_cancel(id)`, `link(cancel_hook&)` → `bool` (an EMBEDDED node, no allocation; `hook.unlink()` on normal completion — the `qb::ask` path), `throw_if_cancelled()`. Copyable: copies share an intrusively refcounted state whose count is NOT atomic, so a copy is one increment and every copy must live on the owning thread. Cross-thread cancel must go via an actor event.
+*   `class cancellation_token` — shared same-thread signal: `cancel()`, `is_cancelled()`, `on_cancel(cb)` → `id_type` / `remove_on_cancel(id)` (each O(1) whatever the number of callbacks; an id is never issued twice), `link(cancel_hook&)` → `bool` (an EMBEDDED node, no allocation, O(1); `hook.unlink()` on normal completion — what every awaiter of qb-io and `qb::ask` use; hooks fire before the callbacks), `throw_if_cancelled()`. Copyable: copies share an intrusively refcounted state whose count is NOT atomic, so a copy is one increment and every copy must live on the owning thread. Cross-thread cancel must go via an actor event.
 *   `class cancelled_error : public std::runtime_error`
 *   `inline cancellation_awaiter check_cancelled(const cancellation_token&)`
 *   `inline yield_awaiter yield_or_cancel(const cancellation_token&)`

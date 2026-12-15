@@ -319,7 +319,7 @@ TEST_F(CoroutineCaptureSafety, RAIIGuardDestructsOnCancellationUnwind) {
     });
 
     // Ensure it is parked (guard constructed, not yet destroyed), then cancel mid-flight.
-    EXPECT_TRUE(qb::io::test::pump_until([&] { return token.get_state()->callbacks.size() == 1u; }))
+    EXPECT_TRUE(qb::io::test::pump_until([&] { return qb::io::test::linked_cancel_hooks(token) == 1u; }))
         << "guarded coroutine never parked on cancellable_sleep";
     EXPECT_FALSE(guard_destroyed.load());
     token.cancel();

@@ -258,7 +258,8 @@ TEST_F(CoroutineTimerSleep, CancelWhileParkedOnSleepUnwindsPromptly) {
         done = true;
     });
 
-    EXPECT_TRUE(qb::io::test::pump_until([&] { return token.get_state()->callbacks.size() == 1u; })) << "coroutine never parked on the sleep";
+    EXPECT_TRUE(qb::io::test::pump_until([&] { return qb::io::test::linked_cancel_hooks(token) == 1u; }))
+        << "coroutine never parked on the sleep";
     EXPECT_FALSE(done.load());
 
     token.cancel();

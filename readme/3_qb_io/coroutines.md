@@ -379,17 +379,17 @@ Public `cancel_hook` callbacks run before propagation to linked children (`src/q
 
 This is the table to read before you rely on cancellation for anything. **`cancel()` does not stop a coroutine.** It sets a flag and runs the callbacks registered against that token — and only five awaitables in the whole layer register one. A coroutine parked on anything else is listening to nothing: it stays parked until its own operation completes naturally, and then resumes into a world that may have moved on.
 
-The distinction the vocabulary draws, and which the rest of this section depends on: **cancellation-aware** means the awaiter registers on the token — an `on_cancel` callback, or an embedded `cancel_hook` through `link()` (zero allocation, O(1) unlink; what `qb::ask` uses) — so `cancel()` wakes it. **Cancellable** means you can *wrap* it so that something else wakes on your behalf — which is what `make_cancellable`, `with_deadline` and `when_any` are for. Everything can be made cancellable; almost nothing is cancellation-aware.
+The distinction the vocabulary draws, and which the rest of this section depends on: **cancellation-aware** means the awaiter registers on the token — an embedded `cancel_hook` through `link()` (zero allocation, O(1) to link and to unlink; what every awaiter below and `qb::ask` use), or an `on_cancel` callback (a `std::function` the token stores, O(1) to register and to remove whatever the number registered) — so `cancel()` wakes it. `cancel()` fires the hooks first, in no promised order among them, then the `on_cancel` callbacks. **Cancellable** means you can *wrap* it so that something else wakes on your behalf — which is what `make_cancellable`, `with_deadline` and `when_any` are for. Everything can be made cancellable; almost nothing is cancellation-aware.
 
 ### Cancellation-aware — `cancel()` wakes these
 
 | Awaitable | Parks on | Hook | On cancel |
 |---|---|---|---|
-| `co_await cancellable_sleep(d, tok)` | a spawned timer task (`sleep(d)` inside it) | `on_cancel` — `cancellation.h:1079` | wakes now, tears the spawned timer down through `cancel_spawned`, and `await_resume` throws `cancelled_error` |
-| `co_await make_cancellable(std::move(t), tok, throw_on_cancel)` | a spawned `task_runner` driving the inner task | `on_cancel` — `cancellation.h:778` (`:926` for `void`) | destroys the runner frame **first**, then `forget`s and drops the inner task, then resumes the waiter; throws `cancelled_error` when `throw_on_cancel` |
-| `co_await with_deadline(std::move(op), deadline, tok)` | `when_any(op, timeout_branch)`; the timeout branch owns the hook | `on_cancel` — `cancellation.h:1197` | resolves the branch with `result == 1`, reclaims the deadline timer, and `with_deadline` throws `cancelled_error` |
-| `co_await check_cancelled(tok)` | nothing but the token itself | `on_cancel` — `cancellation.h:606` | resumes and throws `cancelled_error` |
-| `co_await sem.acquire(tok)` | the semaphore's `_waiters` deque | `on_cancel` — `sync.h:241` | marks the node cancelled, retracts it from the queue, resumes, and throws `cancelled_error` |
+| `co_await cancellable_sleep(d, tok)` | a spawned timer task (`sleep(d)` inside it) | `link()` — `cancellation.h:1075` | wakes now, tears the spawned timer down through `cancel_spawned`, and `await_resume` throws `cancelled_error` |
+| `co_await make_cancellable(std::move(t), tok, throw_on_cancel)` | a spawned `task_runner` driving the inner task | `link()` — `cancellation.h:773` (`:921` for `void`) | destroys the runner frame **first**, then `forget`s and drops the inner task, then resumes the waiter; throws `cancelled_error` when `throw_on_cancel` |
+| `co_await with_deadline(std::move(op), deadline, tok)` | `when_any(op, timeout_branch)`; the timeout branch owns the hook | `link()` — `cancellation.h:1193` | resolves the branch with `result == 1`, reclaims the deadline timer, and `with_deadline` throws `cancelled_error` |
+| `co_await check_cancelled(tok)` | nothing but the token itself | `link()` — `cancellation.h:606` | resumes and throws `cancelled_error` |
+| `co_await sem.acquire(tok)` | the semaphore's `_waiters` deque | `link()` — `sync.h:243` | marks the node cancelled, retracts it from the queue, resumes, and throws `cancelled_error` |
 
 `yield_or_cancel(tok)` is a near miss worth naming: it re-enqueues the coroutine at the back of the ready queue and **checks** the token when it resumes — `yield_or_cancel` (`cancellation.h:647-678`), so it observes cancellation promptly in a loop — but it registers no hook, so it cannot be woken by `cancel()` from a longer sleep.
 

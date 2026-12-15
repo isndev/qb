@@ -132,7 +132,7 @@ TEST_F(CancellationAwaiters, CheckCancelledThrowsAfterCancel) {
     });
 
     // Let the worker park on check_cancelled, then cancel.
-    EXPECT_TRUE(qb::io::test::pump_until([&] { return token.get_state()->callbacks.size() == 1u; }))
+    EXPECT_TRUE(qb::io::test::pump_until([&] { return qb::io::test::linked_cancel_hooks(token) == 1u; }))
         << "worker never parked on check_cancelled";
     token.cancel();
 
@@ -158,8 +158,8 @@ TEST_F(CancellationAwaiters, CancellableSleepThrowsOnCancelMidSleep) {
         done = true;
     });
 
-    // It must still be sleeping (one on_cancel hook registered, not resumed).
-    EXPECT_TRUE(qb::io::test::pump_until([&] { return token.get_state()->callbacks.size() == 1u; })) << "cancellable_sleep never parked";
+    // It must still be sleeping (one cancel hook linked, not resumed).
+    EXPECT_TRUE(qb::io::test::pump_until([&] { return qb::io::test::linked_cancel_hooks(token) == 1u; })) << "cancellable_sleep never parked";
     EXPECT_FALSE(done.load());
 
     token.cancel();
@@ -226,8 +226,9 @@ TEST_F(CancellationAwaiters, CancellableSleepLoopDeregistersOnEachIteration) {
     });
 
     EXPECT_TRUE(qb::io::test::pump_until([&] { return iterations.load() == 50; })) << "cancellable_sleep loop stalled";
-    // The token outlives the coroutine; every per-sleep on_cancel must have been removed — this is
+    // The token outlives the coroutine; every per-sleep registration must have been removed — this is
     // the awaiter-level proof of the unbounded-growth fix.
+    EXPECT_EQ(qb::io::test::linked_cancel_hooks(token), 0u) << "cancellable_sleep left hooks linked — the unbounded-growth bug is back";
     EXPECT_TRUE(token.get_state()->callbacks.empty())
         << "cancellable_sleep left " << token.get_state()->callbacks.size() << " dead callbacks — the unbounded-growth bug is back";
 }
@@ -389,10 +390,10 @@ TEST_F(CancellationAwaiters, MakeCancellablePropagatesInnerExceptionWhenNotCance
 
 // Regression (destroy-while-parked, nested-cancel variant): a cancellable_operation
 // whose inner task parks in cancellable_sleep, BOTH on the same token. On cancel(),
-// the operation hook (registered first) synchronously destroys the parked inner
-// frame; the sleep hook (still pending in cancel()'s moved-out callback list — its
-// remove_on_cancel no-ops against the emptied list) must NOT then reschedule that
-// freed frame. QB_RECLAIM_PARK's >4KiB local escapes the coroutine frame pool so
+// the hooks fire newest first: the sleep hook queues the parked inner frame, then the
+// operation hook (linked first) forgets that queued frame and synchronously destroys
+// it -- which must NOT then be resumed by the drain. Whatever the order, a hook a
+// teardown unlinked never fires. QB_RECLAIM_PARK's >4KiB local escapes the coroutine frame pool so
 // ASan sees the stray free; its post-suspend write trips g_resumed_after_reclaim if
 // the freed frame is wrongly resumed. Reachable in practice via
 // `co_await ctx.cancellable(worker())` where worker `co_await ctx.sleep(...)`, then
@@ -419,7 +420,7 @@ TEST_F(CancellationAwaiters, NestedCancellableSleepFrameNotRescheduledOnCancel) 
 
     // Wait until BOTH hooks are registered: the operation hook (make_cancellable's
     // await_suspend) and the sleep hook (when the inner parker parks).
-    EXPECT_TRUE(qb::io::test::pump_until([&] { return token.get_state()->callbacks.size() == 2u; }))
+    EXPECT_TRUE(qb::io::test::pump_until([&] { return qb::io::test::linked_cancel_hooks(token) == 2u; }))
         << "operation + sleep hooks never both parked on the token";
 
     token.cancel(); // operation hook destroys the parked inner frame; sleep hook must not reschedule it
@@ -594,6 +595,7 @@ check_stored_result(bool fail, bool cancel_after_store, bool throwing) {
     }
     EXPECT_EQ(observation->unexpected, 0);
     EXPECT_TRUE(token.get_state()->callbacks.empty());
+    EXPECT_EQ(qb::io::test::linked_cancel_hooks(token), 0u);
     EXPECT_EQ(coro_scheduler().pending_count(), 0u);
 }
 
@@ -653,6 +655,7 @@ check_construct_only(bool throwing) {
     EXPECT_EQ(observation->created, 1);
     EXPECT_EQ(observation->destroyed, 1);
     EXPECT_TRUE(token.get_state()->callbacks.empty());
+    EXPECT_EQ(qb::io::test::linked_cancel_hooks(token), 0u);
     EXPECT_EQ(coro_scheduler().pending_count(), 0u);
 }
 #endif // QB_PRIVATE_OMIT_QB842

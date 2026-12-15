@@ -113,6 +113,7 @@
 #define QB_IO_TESTS_SHARED_COROUTINE_TEST_SUPPORT_H
 
 #include <chrono>
+#include <cstddef>
 #include <functional>
 
 #include <gtest/gtest.h>
@@ -200,6 +201,20 @@ public:
         qb::io::async::listener::current.clear();
     }
 };
+
+// linked_cancel_hooks -- the waits parked on a token through an embedded hook (`cancellation_token::link()`): every
+// awaiter of qb-io registers that way while it waits; `get_state()->callbacks` holds the `on_cancel` callbacks alone.
+// A linked child token's own node is not counted. 0 for an empty token.
+template <typename Token>
+std::size_t
+linked_cancel_hooks(Token const &token) {
+    auto const *const state = token.get_state();
+    std::size_t       count = 0;
+    if (state)
+        for (auto const *h = state->hooks.next; h != &state->hooks; h = h->next)
+            count += h->fire != nullptr ? 1 : 0;
+    return count;
+}
 
 } // namespace qb::io::test
 
