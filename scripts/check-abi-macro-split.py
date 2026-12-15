@@ -32,7 +32,8 @@ expands it --, with one exception: `DEBUG` behind `::`, `.` or `->` is a member'
 layout. Every branch of a governing conditional is governed, `#else` too, and everything nested in it.
 
   * A GOVERNED LINE is any line of a governed branch that holds something once comments are blanked, the
-    conditionals' own directives aside: `#define`, `#undef`, `#error` too, and the inner lines of a raw string.
+    conditionals' own directives aside: `#define`, `#undef`, `#error` too, and every inner line of a raw string, an
+    empty or a blank one too.
   * A macro is DERIVED when a `#define` or an `#undef` of it stands in a governed branch, or when its replacement
     names a build-mode macro, a derived one or the identifier `debug` (over every header read, to a fixpoint); a
     conditional on a derived macro governs. One exception: `EV_FEATURES` derives nothing by the two `#define` lines
@@ -59,7 +60,7 @@ what they do lands outside the lines a reason is written about, in one mode only
     own;
   * a governed `#pragma`, `_Pragma` or `__pragma` (a packing, a saved macro, a diagnostic for every later line);
   * a governed `#include`, `#include_next` or `#import` (what it brings);
-  * a governed `#line` (every later line's number);
+  * a governed `#line`, or a line marker `# 100 "file"`, its GNU spelling (every later line's number);
   * `__COUNTER__` on a governed line, in a nested conditional's directive, or in a governing conditional's own (every
     later use's value);
   * in a header's template, a `#cmakedefine`, a `#cmakedefine01`, a `@VAR@` or a `${VAR}` on a unit's line, and a
@@ -131,7 +132,7 @@ The first 12 hex digits of the SHA-256 of these lines, joined by line feeds, in 
   2. for a branch, the directives that select it: the conditional's opening directive, then each sibling up to the
      branch's own;
   3. every line of the unit -- of the branch, nested conditionals' directives included, or the line governed on its own
-     -- that holds something once comments are blanked; a raw string's inner lines are lines of it;
+     -- that holds something once comments are blanked; every inner line of a raw string is one, an empty one too;
   4. for every name the unit holds (its lines, and the directives of its conditional), and every name a definition so
      read holds -- in its replacement, a function-like macro's parameters aside, which stand for its arguments, and in
      the directives that select it, which decide which definition is in force --, and so on to a fixpoint, in the order
@@ -431,6 +432,7 @@ RETURNS = re.compile(r"(?<![\w$])(?:return|co_return|co_yield)(?![\w$])")  # a v
 ASSERT = re.compile(r"(?<![A-Za-z0-9_$])assert[ \t\f\v]*\(")  # the library's `assert`: its argument runs in Debug alone
 WRITES = re.compile(r"\+\+|--|(?<![=!<>])=(?!=)|(?:<<|>>|[-+*/%&|^])=")  # in an argument: an increment, a decrement,
 # an assignment that is no comparison's, a compound assignment
+LINE_MARKER = re.compile(r"[ \t\f\v]*#[ \t\f\v]*[0-9]")  # GNU's `# 100 "file"`: a `#line` by another spelling
 LINE_ENDS = re.compile("\r(?!\n)|[\x85\u2028\u2029]")  # a line end that is neither LF nor CR LF (NUL: refused apart)
 NOT_ASCII = re.compile(r"[^\x00-\x7f]")
 RAW_OPENER = re.compile(r'(?<![A-Za-z0-9_$])(?:u8|u|U|L)?R"[^()\\ \t\f\v\n]*\(')  # a raw string's opener, as spelled
@@ -686,12 +688,13 @@ def digest_of(texts: list[str]) -> str:
 
 class Line:
     """A logical line: physical lines `first`..`last` (from 1) spliced, comments and literals blanked."""
-    __slots__ = ("first", "last", "text", "kept", "mask", "kind", "name", "rest", "branch")
+    __slots__ = ("first", "last", "text", "kept", "mask", "inner", "kind", "name", "rest", "branch")
 
     def __init__(self, first: int, last: int, text: str, kept: str, mask: str) -> None:
         self.first, self.last, self.text = first, last, text
         self.kept = kept  # the same line with its literals KEPT (comments blanked alone): what its digest reads
         self.mask = mask  # `L` where `kept` is inside a literal, `.` elsewhere
+        self.inner = False  # the line begins inside a literal: a raw string's inner line, never empty
         self.kind = "code"  # code, empty, open, elif, else, endif, define, undef, directive
         self.name = self.rest = ""
         self.branch: Branch | None = None  # the innermost branch it stands in; a conditional's own lines, the outer
@@ -806,6 +809,7 @@ class Header:
         for part in code:
             ends.append(at + len(part))  # the logical offset of the line feed that ends it
             at += len(part) + 1
+        literal_starts = [a for a, _b in tx.literals]
         i = 0
         while i < len(code):
             directive = bool(DIRECTIVE.match(code[i]))
@@ -822,6 +826,8 @@ class Header:
             last_line = self.physical_line(tx.to_physical(last)) if ends[j] > start or j > i else first_line
             self.lines.append(Line(first_line, max(first_line, last_line), " ".join(parts), " ".join(kept_parts),
                                    ".".join(mask_parts)))
+            k = bisect.bisect_right(literal_starts, start - 1) - 1  # the line feed before it, inside a raw string?
+            self.lines[-1].inner = start > 0 and k >= 0 and tx.literals[k][0] < start - 1 < tx.literals[k][1]
             i = j + 1
         for lg in self.lines:  # a directive line, as written: its physical lines, and the same with its splices done
             if not DIRECTIVE.match(lg.text):
@@ -847,7 +853,7 @@ class Header:
         stack: list[Branch] = []
         for lg in self.lines:
             lg.branch = stack[-1] if stack else None
-            if not lg.kept.strip():
+            if not lg.kept.strip() and not lg.inner:
                 lg.kind = "empty"
                 continue
             if not DIRECTIVE.match(lg.text):
@@ -1076,7 +1082,7 @@ def closed_by(h: Header, k: int) -> str:
             return "pragma"
         if lg.kind == "directive" and keyword in INCLUDING_KEYWORDS:
             return "include"
-        if lg.kind == "directive" and keyword == "line":
+        if lg.kind == "directive" and (keyword == "line" or LINE_MARKER.match(DIGRAPH.sub(r"\1#", lg.text))):
             return "line"
     if h.template and CMAKE_VARIABLE.search(lg.kept):  # a `#cmakedefine` is refused through the name it defines
         return "cmake"
@@ -1177,7 +1183,7 @@ CLOSED_WORDS = {
     "pragma": "is a pragma: its effect lands on every later line in one mode (a packing, a saved macro, a "
               "diagnostic), and no reason answers it",
     "include": "includes a file: what it brings lands outside the unit in one mode, and no reason answers it",
-    "line": "is a `#line`: it renumbers every later line in one mode, and no reason answers it",
+    "line": "is a `#line` or a line marker: it renumbers every later line in one mode, and no reason answers it",
     "counter": "names `__COUNTER__`: each use moves the value of every later one in one mode, and no reason answers it",
     "cmake": ("holds a template's `#cmakedefine` or `@VAR@`, or names a macro whose definitions reach one: what CMake "
               "writes there is decided when the build is configured, no text here holds it, and no reason answers it"),
