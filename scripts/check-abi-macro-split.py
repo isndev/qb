@@ -1074,8 +1074,8 @@ def assert_writes(h: Header, k: int) -> int:
                 break
             argument.append("\n")
             j, at = j + 1, 0
-        if WRITES.search("".join(argument[1:])):
-            last = max(last, min(j, len(h.lines) - 1))
+        if WRITES.search("".join(argument[1:])):  # closed on line j, or read to the last line of code before j
+            last = max(last, j if depth == 0 else j - 1)
     return last
 
 
