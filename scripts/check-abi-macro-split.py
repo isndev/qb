@@ -123,13 +123,15 @@ The first 12 hex digits of the SHA-256 of these lines, joined by line feeds, in 
   4. for every name the unit holds (its lines, and the directives of its conditional), and every name the replacement
      of a definition so read holds, and so on to a fixpoint -- a function-like macro's parameters aside, which stand
      for its arguments --, in the order of the names, every `#define` and `#undef` line of that name in the headers
-     read -- judged and context --, in the order of the headers' paths under their roots, then of the lines.
+     read -- judged and context --, each behind the directives that select it (of every conditional it stands in, the
+     outermost first, each as the second item reads a branch's), in the order of the headers' paths under their
+     roots, then of the lines.
 Each line is a LOGICAL one: its continuation lines spliced; a directive goes on behind a block comment that crosses a
 line end. In each, every comment is a blank; every character of a literal -- a string, a character, a raw string's
 line, a header-name -- is kept as written; outside literals each run of spaces and tabs is one space, and none stands
 at either end. So a changed line, a character changed in a literal, a line added or removed, a changed condition, a
 header moved or renamed and a changed definition of any name the unit holds, or of a macro such a definition expands
-through, however far, change the digest; a comment, a blank line and a re-spacing outside literals do not -- a
+through, however far -- or such a definition put under another conditional --, change the digest; a comment, a blank line and a re-spacing outside literals do not -- a
 directive respelled with `%:` does. The price is paid in harmless edits: a parameter renamed, a word changed in the
 replacement of a macro three expansions away from a unit, in any header read, and the unit is refused until its lines
 are read again. Every run lists each annotated unit, its digest and its reason, and its totals; `--units-to FILE`
@@ -207,8 +209,8 @@ of a translation unit that includes <version>) or READ in the source named:
   EV_FEATURE_DATA        compiled only where no configuration defined EV_FEATURES first (src/qb/ev/ev.h): READ, and held
                          by name. Where qb's CMake target is linked the configuration does: the target's QB_EV_CONFIG_H
                          is PUBLIC (src/qb/ev/CMakeLists.txt) and names the header written from
-                         src/qb/ev/config.h.cmakein, 0x7f in every mode: READ -- no build was configured, no tree
-                         installed to see it.
+                         src/qb/ev/config.h.cmakein, 0x7f in every mode -- a line the two pins' digests read with
+                         the directives around it: READ -- no build was configured, no tree installed to see it.
 Not in the list, not verified: what clang-cl defines under /RTC1. A sanitizer's macros are out of scope: a sanitizer
 build is one whole build, with no consumer's CMAKE_BUILD_TYPE of its own. So are the architecture's feature macros
 (`__AVX2__`, `__ARM_FEATURE_*`) that QB_ENABLE_NATIVE_ARCH adds to Release alone through -march=native: qb's headers
@@ -312,13 +314,15 @@ DIGEST_LENGTH = 12
 # from, the unit's digest, the reason). src/qb/ev/ev.h alone: libev's header, held byte-identical with another
 # repository, and a C header -- no qb comment belongs in it. A header the repository can edit never uses this table.
 # The pins answer ONE file: two files at the path, among the roots judged and the contexts read, are an error.
-EV_REASON = ("libev's fallback, dead where qb's CMake target is linked: ev.h first includes the configuration written "
-             "from config.h.cmakein, whose EV_FEATURES is 0x7f in every mode (a line of this digest); with no "
-             "configuration its value differs by mode, -Os against -O2, in the CODE and DATA bits alone, read only "
-             "through EV_FEATURE_CODE and EV_FEATURE_DATA, build-mode macros by name")
+EV_REASON = ("libev's fallback: where no configuration defined EV_FEATURES first, 0x7c at -Os and 0x7f otherwise -- the "
+             "CODE and DATA bits alone differ, and a conditional on EV_FEATURE_CODE or EV_FEATURE_DATA, which carry "
+             "them, is governed as a build-mode macro's; config.h.cmakein defines it 0x7f inside its include guard "
+             "alone, a line this digest reads with the directives around it; that ev.h includes the header CMake "
+             "writes from it before these lines, in every unit qb's target compiles, is CMake's and ev.h's, read by no "
+             "digest")
 PINNED_IN_SCRIPT = (
-    ("qb/ev/ev.h", "48ea5afe4dcc", EV_REASON),
-    ("qb/ev/ev.h", "67ec4b211f52", EV_REASON),
+    ("qb/ev/ev.h", "88cc9ed2440d", EV_REASON),
+    ("qb/ev/ev.h", "a521c07684d6", EV_REASON),
 )
 PLACEHOLDER = "<why nothing these lines do changes a layout, a value or a definition used elsewhere>"
 QUESTION = "why nothing these lines do changes a layout, a value or a definition used elsewhere, in either mode"
@@ -888,9 +892,21 @@ def derive(headers: list[Header], exempt: set[int]) -> set[str]:
     return derived
 
 
+def enclosure(lg: Line) -> list[str]:
+    """The directives that select each branch a line stands in, the outermost first: of each, its conditional's opening
+    directive, then each sibling up to the branch's own."""
+    out: list[str] = []
+    b = lg.branch
+    while b is not None:
+        out[:0] = [normal(x.head) for x in b.cond.branches[:b.index + 1]]
+        b = b.parent
+    return out
+
+
 def definitions(headers: list[Header]) -> tuple[dict[str, list[str]], dict[str, set[str]]]:
-    """Each macro's `#define` and `#undef` lines over every header read (judged or context), as a digest reads them, in
-    the order of the headers' paths under their roots, then of the lines; and, for each macro, the names its
+    """Each macro's `#define` and `#undef` lines over every header read (judged or context), each behind the directives
+    that select it, as a digest reads them, in the order of the headers' paths under their roots, then of the lines;
+    and, for each macro, the names its
     replacements hold -- a function-like macro's parameters aside: they stand for its arguments, which the line that
     uses it holds."""
     found: dict[str, list[tuple[str, int, str]]] = {}
@@ -898,7 +914,7 @@ def definitions(headers: list[Header]) -> tuple[dict[str, list[str]], dict[str, 
     for h in headers:
         for lg in h.lines:
             if lg.kind in ("define", "undef"):
-                found.setdefault(lg.name, []).append((h.rel, lg.first, normal(lg)))
+                found.setdefault(lg.name, []).append((h.rel, lg.first, "\n".join(enclosure(lg) + [normal(lg)])))
             if lg.kind == "define":
                 body = replacement(lg.rest)
                 holds.setdefault(lg.name, set()).update(names(body) - names(lg.rest[:len(lg.rest) - len(body)]))
