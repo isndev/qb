@@ -277,7 +277,7 @@ public:
 
             const auto start_size = out_buffer.size();
             {
-#ifndef NDEBUG // abi-lint: allow 761c186a1c38 a local object of this block, made and destroyed around one put: no member, nothing returned
+#ifndef NDEBUG // abi-lint: allow 761c186a1c38 links this transport into the thread's chain of puts for one put: a value Debug asserts read
                 const put_in_progress running{proxy}; // this transport is in the chain for the put alone
 #endif
                 out_buffer << std::forward<T>(data);
