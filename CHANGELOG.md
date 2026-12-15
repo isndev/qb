@@ -1007,21 +1007,29 @@ policy.
   `cmake_dependencies.md` and `qb.llm.md` say the minimum.
 
 - **qb's configure turns QUIC off for a libngtcp2 older than 1.16.0, the oldest its QUIC compiles with, and names the
-  version it found (Huly QB-1284).** `quic.cpp` reads `ngtcp2_conn_info::pkt_lost`, which libngtcp2 1.16.0 added.
-  In 3.3.0 the configure enabled QUIC on any libngtcp2 it found, saying "Found libngtcp2 QUIC transport stack", and
-  an older one failed in the compile of `quic.cpp`. Such a libngtcp2 now disables QUIC at configure with the reason
-  -- "libngtcp2 <version> (<its include directory>) is older than 1.16.0, the oldest qb's QUIC compiles with - QUIC
-  support disabled. Install libngtcp2 1.16.0 or later, or set QB_WITH_QUIC=OFF" --, a warning, and a configure error
-  under `QB_REQUIRE_FEATURES=ON`, with QUIC asked for or left automatic. A search that found headers older than the
-  floor but not their OpenSSL helper names the version first -- installing the helper alone would not do -- where
-  3.3.0 said "libngtcp2 not found": a status line where QUIC is automatic, a warning (an error under
-  `QB_REQUIRE_FEATURES=ON`) where `QB_WITH_QUIC=ON`. One at or past the floor that lacks a part of it names what is
-  missing -- "libngtcp2 <version> (<its include directory>) was found without <the entries> -- install its OpenSSL
-  helper (libngtcp2_crypto_ossl)" -- where 3.3.0 said "libngtcp2 not found" too. The version is read from
-  `ngtcp2/version.h`, or from pkg-config, and a libngtcp2 found is said with it ("Found libngtcp2 QUIC transport
-  stack: 1.23.0 (<its include directory>)"); one whose version neither gives is said so, the floor not checked.
-  Witnessed in `qb-io-test-unit-quic-openssl-verdict` (a planted 1.15.0 refused, a planted 1.20.0 said). `INSTALL.md`
-  says the minimum.
+  version it found (Huly QB-1284).** `quic.cpp` reads `ngtcp2_conn_info::pkt_lost`, which libngtcp2 1.16.0 added. In
+  3.3.0 the configure enabled QUIC on any libngtcp2 it found, saying "Found libngtcp2 QUIC transport stack", and an
+  older one failed in the compile of `quic.cpp`. Such a libngtcp2 now disables QUIC at configure with the reason --
+  "libngtcp2 <version> (<its include directory>) is older than 1.16.0, the oldest qb's QUIC compiles with - QUIC support
+  disabled. Install libngtcp2 1.16.0 or later, or set QB_WITH_QUIC=OFF" --, a warning, and a configure error under
+  `QB_REQUIRE_FEATURES=ON`, with QUIC asked for or left automatic. A search that found headers older than the floor but
+  not their OpenSSL helper names the version first -- installing the helper alone would not do -- where 3.3.0 said
+  "libngtcp2 not found": a status line where QUIC is automatic, a warning (an error under `QB_REQUIRE_FEATURES=ON`)
+  where `QB_WITH_QUIC=ON` -- read as absent, Ubuntu 24.04's 0.12.1 among them: with QUIC automatic the configure goes
+  on, `QB_REQUIRE_FEATURES` or not, since such an install cannot build qb's QUIC at any version. One at or past the
+  floor that lacks a part of it names what is missing and what to install for that part -- "libngtcp2 <version> (<its
+  include directory>) was found without <the entries> -- install" its core library (libngtcp2), its OpenSSL helper
+  (libngtcp2_crypto_ossl) or the header its crypto helpers share (ngtcp2/ngtcp2_crypto.h, which Debian ships in
+  libngtcp2-dev) -- where 3.3.0 said "libngtcp2 not found" too; a parent project's FindNgtcp2 that reports libngtcp2 not
+  found with every entry qb reads set is named instead ("point that module ... at a complete libngtcp2"). A development
+  snapshot of the floor's release (`1.16.0-DEV`, a version CMake alone reads as 1.16.0) is older than the floor: refused
+  as a complete 1.15.0 is -- conservatively, since no snapshot says how late it is --; only `-DEV` marks a snapshot, and
+  a distribution's revision (`1.16.0-1`) is the release. The version is read from `ngtcp2/version.h`, or from
+  pkg-config, and a libngtcp2 found is said with it ("Found libngtcp2 QUIC transport stack: 1.23.0 (<its include
+  directory>)"); one whose version neither gives is said so, the floor not checked. Witnessed in
+  `qb-io-test-unit-quic-openssl-verdict` (a planted 1.15.0 refused, a planted 1.20.0 said; each missing part named with
+  its remedy; a too-old one without its helper in each mode; a 1.16.0-DEV refused, a 1.16.0-1 and a 1.17.0-DEV found).
+  `INSTALL.md` says the minimum.
 
 - **An installed qb whose consumer finds OpenSSL, or a libngtcp2, on another major than qb's reports qb not found, with
   the remedy (Huly QB-1256).** In 3.3.0 the generated `qbConfig.cmake` warned on an OpenSSL major other than qb's and
@@ -1042,6 +1050,24 @@ policy.
   newer minor included), and a consumer project that takes each printed command from the output and runs it as
   printed on the build directory the report stopped -- it finds what it names, and qb. `INSTALL.md`,
   `quic_transport.md` and `qb.llm.md` say so.
+
+- **An installed qb with QUIC reports itself not found beside a libngtcp2 older than the release it was built against,
+  or of another major, with the remedy (Huly QB-1284).** The generated `qbConfig.cmake` records the libngtcp2 release
+  qb was built against and compares the one the consumer's FindNgtcp2 reads, by major, then by minor within that major:
+  within one major libngtcp2 runs a binary built against an older release of itself, not a newer one -- a qb built
+  against 1.23.0 calls functions 1.23.0 added --, and across a major nothing is kept; where no release was recorded,
+  the 1.16.0 floor stands in, any major. In 3.3.0 the installed config re-ran `find_dependency(Ngtcp2)` and compared no
+  version: an older libngtcp2 failed at the consumer's link, at load or at the first QUIC connection, the cause nowhere
+  in its configure. A development snapshot (`X.Y.Z-DEV`) counts as older than the release it precedes, as at qb's own
+  configure; a distribution's revision (`1.22.0-1`) is the release; a leading `v` is read past. The reason names both
+  versions and the libngtcp2 found; the remedy, on a line of its own, points `Ngtcp2_ROOT` at that release or later
+  within its major, its five cached entries removed, and offers a rebuild of qb against the one found where qb's
+  configure would accept it; when the consumer's own FindNgtcp2 told the version, the remedy names that module. A
+  libngtcp2 whose version nothing tells, or that is no release number, is said in a status line and not compared. The
+  OpenSSL-major report's libngtcp2 remedy names the release needed too. Witnessed in
+  `qb-io-test-unit-installed-quic-openssl` (an older minor, another major either way, snapshots, a distribution's
+  revision, a leading `v`, an untold version, a consumer's own FindNgtcp2, a prefix that recorded only the floor or
+  nothing; a consumer project that runs the printed remedy). `INSTALL.md`, `quic_transport.md` and `qb.llm.md` say so.
 
 - **A qb test binary of which every case skipped itself exits 75, and its ctest entry reads Skipped, where it read
   Passed (Huly QB-1284).** ctest counts an entry Passed when its binary exits 0, and a GoogleTest binary whose every
