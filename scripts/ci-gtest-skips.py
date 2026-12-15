@@ -455,7 +455,10 @@ def run(args):
         return 1
     skipped, problems, failed = read_suite(entries)
     gtest_entries = sum(1 for _, _, _, output in entries if is_gtest(output))
-    print(f"== {args.row}: {len(entries)} ctest entries ({gtest_entries} GoogleTest), {len(skipped)} skipped")
+    # The count is of the entries read: a failed entry's skips are in no count, and the line says so.
+    unread_failed = f"; {len(failed)} failed entr{'y' if len(failed) == 1 else 'ies'} not read" if failed else ""
+    print(f"== {args.row}: {len(entries)} ctest entries ({gtest_entries} GoogleTest), {len(skipped)} skipped"
+          f"{unread_failed}")
     for name in sorted(skipped):
         print(f"[skip] {name}: {skipped[name]}")
     shown = 0
@@ -762,7 +765,7 @@ def self_test(script=__file__):
         # -- red wrongly: each must pass
         ("a list that matches, the skip's message and the case's reading shown", gtest(output), good, "row", 0,
          ["[skip] Planted.Skips: a premise (f.cpp:12)", "[read] planted: [  WRITE   ] a reading",
-          "== row: 1 reading line(s)"], []),
+          "== row: 1 reading line(s)"], ["not read"]),
         ("the list printed to commit, committed", gtest(output), list_header("row") + "\nPlanted.Skips\n", "row", 0,
          [], []),
         ("a row named with quotes in the matrix", gtest(output), good, "quoted", 0, [], []),
@@ -828,7 +831,8 @@ def self_test(script=__file__):
         ("an entry ctest failed, not read: its listed names not judged, no error of the step's",
          gtest(failed + "  YOU HAVE 2 DISABLED TESTS\n\n", status="fail", message="Failed"),
          good + ["disabled:planted:2", "Planted.Gone"], "row", 0,
-         ["== row: planted: failed: not read", "== row: 3 listed name(s) not seen skipped, not judged",
+         ["== row: 1 ctest entries (1 GoogleTest), 0 skipped; 1 failed entry not read",
+          "== row: planted: failed: not read", "== row: 3 listed name(s) not seen skipped, not judged",
           "== row: 0 reading line(s)"], ["[skip]", "listed and not skipped"]),
         ("an entry ctest failed, its output cut: not read", gtest(output.split("[==========] 2 tests")[0] + "..."
          + cut.format(200), status="fail", message="Failed"), good, "row", 0, ["planted: failed: not read"], ["cut"]),
