@@ -183,9 +183,9 @@ def closing_summary(lines, end):
     disabled count's words anywhere but as the whole line at its place."""
     after = lines[end + 1:]
     if not after or not PASSED.match(after[0]):
-        return [], 0, ("no `[  PASSED  ]` line right after its end line, where GoogleTest's closing summary starts -- "
-                       "a line printed between them: look for what the binary prints while GoogleTest prints its "
-                       "summary (a thread still writing, stderr)")
+        return [], 0, ("no `[  PASSED  ]` line after its end line: the output ends there, or a line was printed "
+                       "between them -- look for how the binary ended, and for what it prints while GoogleTest prints "
+                       "its summary (a thread still writing, stderr)")
     # The skip count's place is the line after PASSED; `place`, the line after the skipped block, where the disabled
     # count's spacer line is.
     names, place = [], 1
@@ -636,10 +636,11 @@ def self_test(script=__file__):
         ("colours around gtest's words (GTEST_COLOR)", gtest(colour), good, "row", 1, ["no end line of GoogleTest"],
          []),
         ("an end line with no summary after it", gtest(start + ran_lines + skips + ran.split("\n")[0] + "\n"), [],
-         "row", 1, ["no `[  PASSED  ]` line right after its end line"], []),
+         "row", 1, ["planted: no `[  PASSED  ]` line after its end line: the output ends there"], []),
         ("a line between gtest's end line and its PASSED line (the safe side)",
          gtest(start + ran_lines + skips + ran.replace("[  PASSED  ]", "worker: still draining\n[  PASSED  ]")
-               + listed), good, "row", 1, ["planted: no `[  PASSED  ]` line right after its end line"], []),
+               + listed), good, "row", 1, ["planted: no `[  PASSED  ]` line after its end line: the output ends "
+                                             "there, or a line was printed between them"], []),
         ("a skipped block printed after GoogleTest's summary, at exit",
          gtest(one_ran + "a static destructor says goodbye\n[  SKIPPED ] 1 test, listed below:\n"
                "[  SKIPPED ] Planted.Ran\n"), ["Planted.Ran"], "row", 1,
