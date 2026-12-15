@@ -1,7 +1,7 @@
 #pragma once
 
-#include <cstddef>
-#include <cstdint>
+#include <cstddef> // qb local modification: this include and the next, for the std::size_t and std::uint64_t below (Huly QB-383)
+#include <cstdint> // qb local modification (Huly QB-383)
 #include <cstring>
 #include <string>
 #include <sstream>
@@ -45,7 +45,7 @@
 #endif
 
 namespace uuids {
-// C++23: Always use std::span
+// qb local modification: always std::span -- upstream fell back to gsl::span before C++20, whose copy was removed
 template <class ElementType, std::size_t Extent>
 using span = std::span<ElementType, Extent>;
 
@@ -138,7 +138,7 @@ public:
 
     uint32_t const *
     get_digest(digest32_t digest) {
-        // The message length in BITS, written on 64 bits, big-endian (FIPS 180-4, 5.1.1). qb fork: the high four bytes
+        // The message length in BITS, written on 64 bits, big-endian (FIPS 180-4, 5.1.1). qb local modification: the high four bytes
         // were written as zeros and the low four from the bit count, so from 2^29 bytes hashed -- 2^32 bits -- the
         // encoded length wrapped and the digest was another message's (Huly QB-383). The byte count is 64-bit too, so
         // a 32-bit size_t does not wrap it first.
@@ -200,7 +200,7 @@ private:
     void
     process_block() {
         uint32_t w[80];
-        for (std::size_t i = 0; i < 16; ++i) {
+        for (std::size_t i = 0; i < 16; ++i) { // qb local modification: std::size_t named whole
             w[i] = (m_block[i * 4 + 0] << 24);
             w[i] |= (m_block[i * 4 + 1] << 16);
             w[i] |= (m_block[i * 4 + 2] << 8);
@@ -252,7 +252,7 @@ private:
     digest32_t    m_digest;
     uint8_t       m_block[64];
     size_t        m_blockByteIndex;
-    std::uint64_t m_byteCount;
+    std::uint64_t m_byteCount; // qb local modification: 64-bit, as the length get_digest() writes (Huly QB-383)
 };
 } // namespace detail
 
@@ -378,7 +378,7 @@ public:
 
     constexpr bool
     is_nil() const noexcept {
-        for (std::size_t i = 0; i < data.size(); ++i)
+        for (std::size_t i = 0; i < data.size(); ++i) // qb local modification: std::size_t named whole
             if (data[i] != 0)
                 return false;
         return true;
@@ -475,7 +475,7 @@ public:
         return uuid{data};
     }
 
-    inline auto
+    inline auto // qb local modification: begin() and end(), the four below, over the 16 bytes
     begin() {
         return std::begin(data);
     }
@@ -525,7 +525,7 @@ operator<(uuid const &lhs, uuid const &rhs) noexcept {
 }
 
 namespace detail {
-// qb fork: the 36 characters of `id`'s canonical text (8-4-4-4-12 hexadecimal digits), written whatever any stream's
+// qb local modification: the 36 characters of `id`'s canonical text (8-4-4-4-12 hexadecimal digits), written whatever any stream's
 // formatting state is -- the text names the identifier, so nothing may change it (Huly QB-382).
 template <typename CharT>
 inline void
@@ -546,7 +546,7 @@ uuid_text(uuid const &id, CharT (&text)[36], bool upper_case) noexcept {
 }
 } // namespace detail
 
-// qb fork (Huly QB-382): the canonical text is built first, whatever the stream's basefield, adjustfield, showbase or
+// qb local modification (Huly QB-382): the canonical text is built first, whatever the stream's basefield, adjustfield, showbase or
 // fill, then inserted as ONE formatted string -- width() pads the whole identifier with the stream's fill on its
 // adjustfield's side, as for a std::string, and is reset to 0. Nothing else of the stream's state changes; uppercase,
 // which writes the same identifier, is honoured. The bytes used to be written one by one with the caller's adjustfield
@@ -560,7 +560,7 @@ operator<<(std::basic_ostream<Elem, Traits> &s, uuid const &id) {
     return s << std::basic_string_view<Elem, Traits>(text, 36);
 }
 
-// qb fork: built from the canonical text directly, no stream -- a std::hash<uuid> (below) is a to_string, and a
+// qb local modification: built from the canonical text directly, no stream -- a std::hash<uuid> (below) is a to_string, and a
 // session table keyed by uuid hashes one per lookup.
 template <class CharT = char, class Traits = std::char_traits<CharT>, class Allocator = std::allocator<CharT>>
 inline std::basic_string<CharT, Traits, Allocator>
@@ -662,7 +662,7 @@ public:
     uuid
     operator()() {
         uint8_t bytes[16];
-        // memcpy the 32-bit draws into the byte array: writing a uint32_t
+        // qb local modification: memcpy the 32-bit draws into the byte array: writing a uint32_t
         // directly through a uint8_t* (reinterpret_cast) is a strict-aliasing
         // violation and an unaligned store — UB that can fault on
         // alignment-strict targets and is flagged by UBSan. memcpy is
@@ -832,7 +832,7 @@ public:
 #endif
 } // namespace uuids
 
-// Only the hash specialisation belongs here: [namespace.std]/2 permits an explicit
+// qb local modification: only the hash specialisation belongs here: [namespace.std]/2 permits an explicit
 // specialisation of a std class template for a program-defined type, and nothing else.
 // A `std::to_string(const uuids::uuid&)` overload used to sit alongside it (a local
 // addition, not upstream stduuid) -- adding a *declaration* to namespace std is UB, and

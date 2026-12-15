@@ -99,6 +99,14 @@ marked "in-header" and have no separate file — the notice travels with the cod
                other version marker inside the header.
    License     MIT
    Vendored    src/qb/vendor/uuid/
+   Modified    yes -- every local change carries a `qb local modification`
+               comment in include/uuid.h: the canonical text written whatever
+               a stream's state (Huly QB-382), the SHA-1 message length on 64
+               bits (Huly QB-383), the random generator's draws stored through
+               memcpy, begin() and end() over the bytes, std::span with no gsl
+               fallback, std::size_t named whole, and a note on what namespace
+               std may hold. The header is also laid out by qb's clang-format,
+               which changed no code.
    Installed   <prefix>/include/qb/vendor/uuid/include/uuid.h
    License at  <prefix>/share/licenses/qb/third-party/uuid/LICENSE
 
