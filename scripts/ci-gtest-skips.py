@@ -4,104 +4,60 @@
 WHY THIS EXISTS
 ---------------
 `ctest --output-on-failure` runs one entry per test binary: a `GTEST_SKIP()` inside an entry whose other cases pass
-is "Passed" and prints nothing, and so is every line a case prints as its reading (`[  WRITE   ] ...`, the version
-it ran on, what OpenSSL answered). A case that skips on a row for good -- its premise broken there -- stays green and
-silent, and a reading a case was written to give is never seen. This script makes both visible, and holds the skips
-against a list committed per row, so that a new skip, or a listed one that runs again, is a change somebody reads.
-
-WHAT IT READS
--------------
-One document: ctest's JUnit (`ctest --output-junit`), each entry's output (`<system-out>`) kept whole for a passed
-entry only with `--test-output-size-passed` raised (CTest cuts it at 1024 bytes otherwise). A GoogleTest entry -- one
-whose output holds gtest's rule, `[==========] ` -- is held by what GoogleTest itself says, where no case writes: the
-skipped cases are the ones its closing summary lists after the binary's own end line, `[  SKIPPED ] K tests, listed
-below:` then K lines, each `[  SKIPPED ] ` and a name, the whole rest of the line the name. The end line and the start
-line are read wherever they start in their line: another writer can leave a partial line before them (an
-environment's TearDown() printing with no newline; stdout and stderr share CTest's pipe). What a case prints is shown,
-never held: its own skip line, `[  SKIPPED ] Suite.Case (N ms)`, and the message gtest printed before it (after
-`file:line: Skipped`) give the `[skip]` line its reason -- the suite's, printed once before its first case, for a case
-its suite's SetUpTestSuite() skipped --, and a line a case prints that looks like gtest's -- a child's
-output logged with a prefix -- is nobody's skip. An output that does not have GoogleTest's form fails the row, by name:
-an end line with no start line (gtest's brief form, GTEST_BRIEF, prints no start line and names no skipped case), a
-skip count announced with no names or with fewer names than it counts, cases counted and none started (a global
-environment's SetUp() that skips stops every case before it starts, and the summary counts them passed). Its readings
--- the lines that open with a bracketed marker of the case's own, `[  NAME    ] `, never one of GoogleTest's (`RUN`,
-`OK`, `FAILED`, `SKIPPED`, `PASSED`, `DISABLED`, `DEATH`, `WARNING`, the rules) -- are shown. The cases GoogleTest
-disables by their name (DISABLED_) are a skip by another door, held by GoogleTest's own count of them, after the
-binary's own end line (`  YOU HAVE N DISABLED TESTS`), every one of them in it; the `[ DISABLED ] Suite.Case` line it
-prints among the cases' output, for a disabled case of a suite that runs only, is not read. An entry ctest did not run
-is a skip by another door too when its own property made it so: status="notrun" with the <skipped> message ctest
-writes for its SKIP_RETURN_CODE (`SKIP_RETURN_CODE=<n>`) or its SKIP_REGULAR_EXPRESSION
-(`SKIP_REGULAR_EXPRESSION_MATCHED`), and status="disabled" (its DISABLED property; no <skipped> element, "Disabled"
-for its output). Any other entry ctest did not run -- an executable it could not find, a fixture that failed, a
-required file missing -- is a failure of the Test step and fails the row by its words, never a skip a list holds. The
-output of an entry ctest skipped is read as any other's: a qb test binary of which no case ran exits with the
-no-case-ran code, which ctest reports Skipped (cmake/qbTestMain.cmake), and its cases' skips and their messages are
-still the row's. An entry whose output ctest cut fails the row, whatever the truncation mode and whatever the entry:
-ctest writes its own line where it cut, `[This part of the test output was removed since it exceeds the threshold of
-N bytes.]`, and the message names the flag to raise (`--test-output-size-passed` for an entry that passed,
-`--test-output-size-failed` for any other). The binary's own end line (`[==========] N tests from M test suites
-ran.`) is the LAST end line of the output, counting what its FIRST start line counted (`[==========] Running N tests
-from M test suites.`): a run nested in a case -- the binary run again from inside one, a child printing its own run --
-has end lines of its own, and a last end line that counts otherwise means the binary ended before its own. What that
-cannot tell: a binary that exits 0 inside a case, after a run nested in that case that counts what the binary counts,
-reads as whole, its later skips unread -- GoogleTest marks no such exit (only with TEST_PREMATURE_EXIT_FILE set), and
-no qb entry nests a run. An entry ctest failed is read as any other: its summary, when it is there, is held; when it is
-not (a crash, a timeout), the row fails by its words. No JUnit document -- the Test step did not run -- is one line,
-and a failure.
-gtest's XML (GTEST_OUTPUT) is not read: one document per entry, where a binary two entries run at once would write one
-file over the other.
+is "Passed" and prints nothing, and so is a line a case prints as its reading. This script shows both, and holds the
+skips against a list committed per row: a new skip, or a listed one that no longer skips, is a change somebody reads.
 
 WHAT IT HOLDS
 -------------
-`--list <file>`: one header line naming the row it is read for (`# <row>: ...`, the `--row` given; a list with no
-header, or with another row's, or saved with a byte-order mark, is refused, the message naming the list's path and
-what to do), then one name a line, each once -- `Suite.Case` for a gtest case
-(parameterised names as gtest writes them), `disabled:<entry>:<n>` for GoogleTest's count of an entry's disabled
-cases, `ctest:<entry>` for an
-entry ctest skipped or disabled. Names only: a reason or a `file:line` an edit of the case can make false is printed by
-the run (`[skip]`), never committed -- a list holding another `#` line, or a blank one, is refused. A skip not listed
-fails the row; so does a listed name the row did not skip -- it ran, or the row no longer registers it: one finding,
-whose action is to remove the name; on a tree that did not change, it is the designed signal that the RUNNER changed: a
-list holds facts about runners -- the cores a case needs, the OpenSSL the package manager installs. That one is judged
-only when every entry's skips were read: with one unread (a failure of the row, by its words), a listed name not seen
-skipped may be one of them, and is not judged. A row whose list does not exist fails: the script prints the list to
-commit, this run's skips, and the path to commit it at -- the lists are measured from a run, never typed. A list no row
-reads is refused too: `--workflow` names the workflow whose build-test matrix the rows are, every `<name>.txt` beside
-the row's list must be a row's, and the row the step runs for must be among the rows read, or the reading of the
-matrix is refused (it reads the `- name:` items under the job's `include:`, as text; anchors, flow style, `exclude:`
-and a matrix given by an expression are not read -- the workflow has none).
+What GoogleTest and CTest say where no case writes, read from the JUnit document ctest writes (`--output-junit`; an
+entry's output kept whole only with `--test-output-size-passed` and `--test-output-size-failed` raised):
+- a case: a name GoogleTest's closing summary lists right after the binary's own end line -- `[  PASSED  ]`, then
+  `[  SKIPPED ] K tests, listed below:` and K lines, each `[  SKIPPED ] ` and a name, the whole rest of the line;
+- `disabled:<entry>:<n>`: GoogleTest's count of the cases it disables by their name, every one of them, the first
+  `  YOU HAVE n DISABLED TESTS` line after that end line;
+- `ctest:<entry>`: an entry ctest did not run by its own property -- status="notrun" with the message
+  `SKIP_RETURN_CODE=<n>` or `SKIP_REGULAR_EXPRESSION_MATCHED`, or status="disabled". Its output is read as any other's.
+A GoogleTest entry is one whose output holds gtest's rule, `[==========] `. Its start and end lines are read wherever
+they start in their line (a TearDown() or stderr can leave a partial line before them); its own end line is the last
+one, counting what its first start line counted. What a case prints is shown, never held: the reason on the `[skip]`
+line (the message before its own skip line, or its suite's, for a case a SetUpTestSuite() skipped), and the `[read]`
+lines -- those that open with a marker of the case's own, never one of GoogleTest's.
 
-WHAT A LIST CANNOT SAY
-----------------------
-A list is one set of names per row, and two things follow, by design:
-- The entries of a row are merged: a name is skipped on the row when one of its entries skipped it. A binary
-  registered once per event-loop backend (QB_IO_EV_TEST_BACKENDS, tests/io/system/CMakeLists.txt) is several entries
-  of one row, and a list cannot say "skips under io_uring, runs under epoll": a listed case that skipped under one of
-  them and now skips under every one holds as before, and so does the reverse.
-- A listed case is held by its name, never by its reason or its site: a second, new skip inside a listed case --
-  another premise, another line -- holds as the first did. Its `[skip]` line prints the message the run gave, and
-  nothing compares that message with an earlier run's.
+WHAT FAILS THE ROW
+------------------
+Each an `::error::` line that says why; the step exits 1:
+- an entry whose skips cannot be read: an output ctest cut (its own line, `[This part of the test output was removed
+  since it exceeds the threshold of N bytes.]`, in every truncation mode -- the flag to raise named), no end line in
+  gtest's form (the binary ended before it; colours), an end line and no start line (gtest's brief form), a last end
+  line counting otherwise than the start line, cases counted and none started (a global environment's SetUp() that
+  skips), no summary after the end line, a skip count with no names or fewer; an entry ctest failed with such an
+  output, named with its failure; one ctest did not run for another reason (an executable not found, a fixture that
+  failed), never a skip; a status ctest does not write. While one is unread, a listed name not seen skipped is not
+  judged: it may be one of its skips;
+- a skip not listed; a listed name the row did not skip -- it ran, or the row no longer registers it: remove it; on a
+  tree that did not change, the designed signal that the RUNNER changed (a list holds facts about runners);
+- a list that is not the row's names: its first line `# <row>: ...` naming the row it is read for, then one name a
+  line, once, nothing else -- no blank, no reason (a reason is the run's, on its `[skip]` line), no byte-order mark;
+  each message about a list names its path and what to do;
+- a row with no list: the list to commit, this run's skips, is printed under its path;
+- a list no row reads: `--workflow` names the workflow, whose rows are the `- name:` items under the build-test job's
+  `include:`, read as text (a commented one left out; anchors, flow style, `exclude:` and a matrix given by an
+  expression are not read, and the workflow has none); the step's own row must be among them -- a reading that no
+  longer fits fails --, and every `<name>.txt` beside its list must be a row's;
+- no JUnit document (the Test step did not run), or one that is no XML: one line.
 
-`--self-test` is the step's negative control, run on the step itself: this script's command line on planted
-documents (a JUnit document as ctest writes one, a list, a workflow), each way the step can go green wrongly a plant
-that must exit 1 with its words, each way it can go red wrongly one that must exit 0. A planted skip not listed must
-fail the row, a listed name the row did not skip must fail it in one sentence true whether it ran or is no longer registered, with what to do and the
-runner named, a list that matches must pass it, a list holding a reason line, no header or another row's, or a name
-twice must be refused and a names-only one read (the one printed to commit among them), the matrix's rows must be read
-as the workflow names them and a list no row reads and a row not among them refused, a row with no list must fail
-with the list to commit and its path, an output ctest cut must fail naming the flag to raise -- in the tail or the
-middle, of an entry that passed, failed or was skipped, of no GoogleTest --, an entry ctest could not run must fail and
-never be held, one its SKIP_REGULAR_EXPRESSION skipped must be held, a status ctest does not write, no document and
-one that is no XML must each fail by their words, an output that ends before its end line or after a nested run of
-other counts must fail and a whole one holding a nested run must not, the closing summary's names must be held -- after an end or a start line that
-follows a partial line, untimed, a name with a space -- and a skip line a case prints must not, an end line with no
-start line, a count with no names or fewer, cases counted and none started, colours around gtest's words and an end
-line with no summary must each fail by their words, an entry ctest failed whose skips are unread must be told, and a
-listed name not seen skipped must not be judged while one is, GoogleTest's count of the disabled cases must be held
-whole (one named, three with one named, an entry of nothing else) and a disabled line or count a case prints must not,
-an entry ctest disabled must be held, what a list cannot say must hold as this doc says and be said here, and a
-reading must be found and a gtest marker must not.
+WHAT A LIST CANNOT SAY, WHAT THE READING CANNOT TELL
+---------------------------------------------------
+- The entries of a row are merged: a name is skipped on the row when one of its entries skipped it, and a list cannot
+  say "skips under io_uring, runs under epoll" (QB_IO_EV_TEST_BACKENDS registers a binary once per backend).
+- A listed case is held by its name, never by its reason or its site: a second skip inside it holds as the first did.
+- A binary that exits 0 inside a case, after a run nested in that case (or a line it printed that ends as gtest's end
+  line does) counting what the binary counts, reads as whole, its later skips unread: GoogleTest marks no such exit
+  unless TEST_PREMATURE_EXIT_FILE is set. No qb entry prints a nested run.
+- Under --gtest_repeat, the last iteration's summary is held. No qb entry repeats.
+
+`--self-test` is the step's negative control: this script's command line on planted documents -- a JUnit document as
+ctest writes one, a list, a workflow --, every rule above a plant that must exit 1 with its words, or exit 0.
 """
 
 import argparse
@@ -606,7 +562,8 @@ def self_test(script=__file__):
          good, "row", 0, ["[skip] Planted.Skips: a premise (f.cpp:12)"], []),
         ("an untimed output (GTEST_PRINT_TIME=0)",
          gtest(start + ran_lines.replace(" (1 ms)", "") + skips.replace(" (0 ms)", "")
-               + ran.replace(" (1 ms total)", "") + listed), good, "row", 0, [], []),
+               + ran.replace(" (1 ms total)", "") + listed), good, "row", 0,
+         ["[skip] Planted.Skips: a premise (f.cpp:12)"], []),
         ("a name with a space (a typed suite's name generator)",
          gtest(start + ran_lines + skips.replace("Planted.Skips", typed) + ran + listed.replace("Planted.Skips", typed)),
          [typed], "row", 0, [], []),
@@ -629,8 +586,9 @@ def self_test(script=__file__):
          gtest("planted-regex: SKIPPED -- no clang here\n", "planted-regex", "notrun", "SKIP_REGULAR_EXPRESSION_MATCHED"),
          ["ctest:planted-regex"], "row", 0, ["[skip] ctest:planted-regex: skipped by ctest (SKIP_REGULAR_EXPRESSION_MATCHED)"],
          []),
-        ("one disabled case, named and counted", gtest(off.format(1).replace("TESTS", "TEST")), ["disabled:planted:1"],
-         "row", 0, [], []),
+        ("one disabled case, named and counted, gtest's disabled line no reading",
+         gtest(off.format(1).replace("TESTS", "TEST")), ["disabled:planted:1"], "row", 0, ["== row: 1 reading line(s)"],
+         []),
         ("three disabled cases, one named", gtest(off.format(3)), ["disabled:planted:3"], "row", 0, [], []),
         ("an entry whose every case is disabled",
          gtest("[==========] Running 0 tests from 0 test suites.\n[==========] 0 tests from 0 test suites ran. (0 ms "
@@ -644,12 +602,19 @@ def self_test(script=__file__):
         ("an entry ctest failed whose summary reads, its skip listed",
          gtest(output.replace("[  PASSED  ] 1 test.\n", "[  PASSED  ] 0 tests.\n") + "[  FAILED  ] 1 test, listed "
                "below:\n[  FAILED  ] Planted.Ran\n\n 1 FAILED TEST\n", status="fail", message="Failed"), good, "row", 0,
-         [], []),
+         ["== row: 1 reading line(s)"], []),
         ("a listed case skipped under one entry of two", gtest(runs) + gtest(output, "planted-ev-b"), good, "row", 0,
          [], []),
         ("a listed case skipped under every entry", gtest(output) + gtest(output, "planted-ev-b"), good, "row", 0, [],
          []),
         ("a listed case skipped at another line, for another reason", gtest(elsewhere), good, "row", 0, [], []),
+        ("what the reading cannot tell: a binary that exits 0 inside a case after a nested run of its counts",
+         gtest(three + "[ RUN      ] Planted.Parent\n" + again), [], "row", 0, [], []),
+        ("what the reading cannot tell: under --gtest_repeat, the last iteration's summary is held",
+         gtest("\nRepeating all tests (iteration 1) . . .\n\n" + start + ran_lines + skips + ran + listed
+               + "\nRepeating all tests (iteration 2) . . .\n\n" + start + ran_lines
+               + "[ RUN      ] Planted.Skips\n[       OK ] Planted.Skips (0 ms)\n" + ran.replace("1 test.", "2 tests.")),
+         [], "row", 0, [], []),
         ("a suite whose SetUpTestSuite() skips, its message shown on each case's [skip] line", gtest(suite_skip),
          ["Suite.One", "Suite.Two", "Late.Skips"], "row", 0,
          ["[skip] Suite.One: the suite's premise (f.cpp:4) -- its suite's SetUpTestSuite(); the case: f.cpp:6",
@@ -702,10 +667,11 @@ def self_test(script=__file__):
                 failures.append(f"{what}: exit {result.returncode}, expected {code}; words missing {missing}, words "
                                 f"said that must not be {wrong}: {errors or said[-300:]!r}")
     said = " ".join(__doc__.split()).lower()
-    missing = [words for words in ("what a list cannot say", "the entries of a row are merged",
-                                   "held by its name, never by its reason or its site") if words not in said]
+    missing = [words for words in ("what a list cannot say, what the reading cannot tell", "the entries of a row are "
+                                   "merged", "held by its name, never by its reason or its site", "exits 0 inside a case",
+                                   "the last iteration's summary is held") if words not in said]
     if missing:
-        failures.append(f"the doc does not say what a list cannot say: {missing}")
+        failures.append(f"the doc does not say what a list cannot say, what the reading cannot tell: {missing}")
     for failure in failures:
         print(f"::error::ci-gtest-skips self-test: {failure}")
     print(f"ci-gtest-skips self-test: {'FAILED' if failures else f'{len(plants)} planted documents, each verdict as planted'}")
