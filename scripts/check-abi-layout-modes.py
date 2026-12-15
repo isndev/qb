@@ -1538,6 +1538,7 @@ def dump_lines(lines, mode: str, census: "Census", place_of=None):
         if held is not None and not known:  # read only before a line that is no node's: none on qb's unit
             state, known = open_quote(held), True
         if held is not None and state:  # a quoted text a lambda's body continues on this line: one line, read whole
+            census.joined_strings += state == '"'  # a string's line break (an attribute's, printed raw)
             held = held.rstrip("\r\n") + " " + raw
             state = open_quote(raw, state)
             census.joined += 1
@@ -1763,6 +1764,7 @@ class Census:
         self.inline_scopes: set[str] = set()  # the inline namespaces: a layout's name leaves them out
         self.lines = 0
         self.joined = 0  # the dump's lines that continue a node's quoted text (a lambda's body printed in a type)
+        self.joined_strings = 0  # of them, the lines that continue a string (an attribute's, printed raw)
         self.dumps_removed = 0  # the AST dumps read and removed once read
         self.largest_dump = 0  # bytes
         self._rel: dict[str, str | None] = {}
@@ -4769,6 +4771,9 @@ SELF_TEST_HEADERS.update({
     "planted/h_dflt_bad.txt": "planted/h_dflt/t.h qb::h_dflt::ring qb::h_dflt::ring<no_such_type>\nplanted/h_dflt/t.h qb::h_dflt::tag_only qb::h_dflt::tag_only<int>\n"
                               "planted/h_dflt/t.h qb::h_dflt::fwd qb::h_dflt::fwd<int>\n",
     "planted/h_dflt_nouse.txt": "planted/h_dflt/t.h qb::h_dflt::ring\n",
+    "planted/h_dflt_fact.txt": "planted/h_dflt/t.h qb::h_dflt::ring ssl=ON\n",
+    "planted/h_dflt_twice.txt": "planted/h_dflt/t.h qb::h_dflt::ring qb::h_dflt::ring<int>\n"
+                                "planted/h_dflt/t.h qb::h_dflt::ring qb::h_dflt::ring<long>\n",
     # two member templates of one qualified name, each with a default: a line of the list cannot say which
     "planted/h_dflt2/t.h": _width_tree("h_dflt2", "template <class T>\nstruct outer {\n    template <class U, int N = 2>\n"
                                                   "    struct inner {\n        U u[N];\n    };\n};\n"
@@ -5034,6 +5039,9 @@ SELF_TEST_HEADERS.update({
     "planted/floors_other_tree.txt": ("# tree 000000000000 -- planted\n"
                                       "row c++20 ssl=OFF compression=OFF logging=OFF jthread=fallback expected=qb records 2 "
                                       "bodies 8\n"),
+    "planted/floors_other_inst.txt": ("# tree @T:planted/b1:planted/g_local_inst.h@ -- planted\n"
+                                      "row c++20 ssl=OFF compression=OFF logging=OFF jthread=fallback expected=qb records 2 "
+                                      "bodies 8\n"),
     "planted/floors_this_tree.txt": ("# tree @T:planted/b1:planted/b1_inst.h@ -- planted\n"
                                      "row c++20 ssl=OFF compression=OFF logging=OFF jthread=fallback expected=qb records 2 "
                                      "bodies 8\n"),
@@ -5223,12 +5231,18 @@ READ_CASES = (
 )
 
 
+# What a run says of the print of a member class of a local class, per form (local_member_form): the ln_ cases hold
+# which reading placed it -- the names compared emptied of their parameter lists where the compiler prints a whole name
+# (LLVM clang 22 and 23), the local names alone where it prints those (Apple clang 21, LLVM clang 19).
+LOCAL_FORM_SAID = {"whole": "a member class of a local class printed by its whole name, as the canary's is",
+                   "local": "a member class of a local class printed by its local names, as the canary's is"}
 # The stand-in compilers of the self-test, one case each (POSIX shell scripts).
 STAND_INS = ("refuses", "silent", "deaf", "blind", "blind_opt", "ast_crash", "ast_flags", "ast_novel", "ast_segv_apple",
              "ast_signal_apple", "ast_crash_llvm", "ast_full", "ast_noroom_apple", "ast_noroom_llvm", "ast_unwritten",
              "ast_layout", "ast_stray", "lay_rename_local_member", "lay_drop_canary_member", "lay_drop_named",
              "lay_drop_unnamed", "ast_hide_defaulted", "ast_hide_use", "ast_col0", "ast_hide_tree_use",
-             "ast_short_range", "ast_stray_root", "ast_block_stray", "json_one_name", "json_stray")
+             "ast_short_range", "ast_stray_root", "ast_block_stray", "json_one_name", "json_stray",
+             "ast_parm_unread")
 # What a compiler prints, measured: Apple clang 21's two lines when its dumper crashed on qbm-http's unit; the first
 # line of `--version` of Apple clang 21 and of clang 22; what clang 22 prints, and Apple clang 21, when its output
 # cannot be written (`ulimit -f`, run by hand on both: clang 22 its bug-report banner and a stack dump first).
@@ -5453,6 +5467,14 @@ def self_test(compiler: str, flags_file: str | None, jobs: int, shard: tuple[int
                                ("json_stray", "js=\nfor a do\n    [ \"$a\" = -ast-dump=json ] && js=1\ndone\n"
                                               "%s \"$@\"\nrc=$?\n[ -n \"$js\" ] && echo '{\"kind\": \"VarDecl\"}'\n"
                                               "exit $rc\n" % shlex.quote(compiler)),
+                               # The real compiler, a non-type template parameter printed without its depth and its
+                               # index: whether it is a pack is not read, and the census must say so.
+                               ("ast_parm_unread", "ast=\nfor a do\n    [ \"$a\" = -ast-dump ] && ast=1\ndone\n"
+                                                   "[ -z \"$ast\" ] && exec %s \"$@\"\nout=$(mktemp) || exit 1\n"
+                                                   "%s \"$@\" > \"$out\"\nrc=$?\n"
+                                                   "sed -e '/NonTypeTemplateParmDecl/s/ depth [0-9]* index [0-9]*//' "
+                                                   "\"$out\"\nrm -f \"$out\"\nexit $rc\n"
+                                                   % (shlex.quote(compiler), shlex.quote(compiler))),
                                # The real compiler, the canary's `held` printed with a range that ends on its first
                                # line: the census must say it cannot trust the digest of a body's lines.
                                ("ast_short_range", "ast=\nfor a do\n    [ \"$a\" = -ast-dump ] && ast=1\ndone\n"
@@ -5709,7 +5731,7 @@ def self_test(compiler: str, flags_file: str | None, jobs: int, shard: tuple[int
             ("types printed on several lines are joined to their node, said, and a sound tree passes", [
                 compiler, "--include-root", inc, "--tree", "planted/h_noexl", "--floor", "1", "--body-floor", "1", "--",
                 "-std=c++20"], 0,
-             ("OK -- ", "joined, a type printed on several lines", Absent("one -- 0 joined"))),
+             ("OK -- ", "joined, a type or a string printed on several lines", Absent("one -- 0 joined"))),
             ("an entry names one body: the second overload's local class of the same name is judged, and named", [
                 compiler, "--include-root", inc, "--tree", "planted/h_nlo", "--floor", "1", "--body-floor", "1",
                 "--not-laid-out", os.path.join(inc, "planted/h_nlo_list.txt")], 1,
@@ -5775,6 +5797,12 @@ def self_test(compiler: str, flags_file: str | None, jobs: int, shard: tuple[int
              ("floors_other_tree.txt was measured on another tree (its `# tree` line says 000000000000), and this "
               "tree's headers' digest is ", "the row `c++20 ssl=OFF compression=OFF logging=OFF jthread=fallback expected=qb` of "
               "floors_other_tree.txt, measured on another tree)")),
+            ("floors measured with another instantiation header: another tree, said", [
+                compiler, "--include-root", inc, "--tree", "planted/b1", "--floors",
+                os.path.join(inc, "planted/floors_other_inst.txt"), "--instantiations",
+                os.path.join(inc, "planted/b1_inst.h"), "--", "-std=c++20", "-UQB_HAS_SSL", "-UQB_HAS_COMPRESSION",
+                "-DQB_COMPAT_FORCE_THREAD_FALLBACK=1", "-UQB_WITH_LOGGING"], 0,
+             ("floors_other_inst.txt was measured on another tree (its `# tree` line says ",)),
             ("floors with no `# tree` line: the run says it", [
                 compiler, "--include-root", inc, "--tree", "planted/b1", "--floors",
                 os.path.join(inc, "planted/floors_untold.txt"),
@@ -6001,6 +6029,14 @@ def self_test(compiler: str, flags_file: str | None, jobs: int, shard: tuple[int
             ('a line without its use is refused, by the grammar', [
                 compiler, "--include-root", inc, "--tree", "planted/h_dflt", "--floor", "1", "--body-floor", "1", "--default-arguments", os.path.join(inc, "planted/h_dflt_nouse.txt")], 1,
              ("h_dflt_nouse.txt:1: not `<header> <qualified name> <use> [<fact of the floors key> ...]`", )),
+            ('a line whose use is a fact of the floors key is refused, by the grammar: the use comes first', [
+                compiler, "--include-root", inc, "--tree", "planted/h_dflt", "--floor", "1", "--body-floor", "1",
+                "--default-arguments", os.path.join(inc, "planted/h_dflt_fact.txt")], 1,
+             ("h_dflt_fact.txt:1: not `<header> <qualified name> <use> [<fact of the floors key> ...]`", )),
+            ('a second line for one template is refused, by its line', [
+                compiler, "--include-root", inc, "--tree", "planted/h_dflt", "--floor", "1", "--body-floor", "1",
+                "--default-arguments", os.path.join(inc, "planted/h_dflt_twice.txt")], 1,
+             ("h_dflt_twice.txt:2: a second line for `qb::h_dflt::ring`", )),
             ('two class templates of one qualified name with a default argument cannot be told apart by a line', [
                 compiler, "--include-root", inc, "--tree", "planted/h_dflt2", "--floor", "1", "--body-floor", "1", "--default-arguments", os.path.join(inc, "planted/h_dflt2_list.txt")], 1,
              ("`qb::h_dflt2::outer::inner`: 2 class templates of one qualified name carry a default template argument (planted/h_dflt2/t.h:18, planted/h_dflt2/t.h:25) -- a line of the list cannot say which; rename one", Absent("h_dflt2_list.txt:1: `planted/h_dflt2/t.h qb::h_dflt2::outer::inner` -- no class"))),
@@ -6069,10 +6105,10 @@ def self_test(compiler: str, flags_file: str | None, jobs: int, shard: tuple[int
                 "-std=c++20"], 0, ("OK -- ", )),
             ("a string printed on two lines, a double-quoted continuation: joined, a sound tree passes", [
                 compiler, "--include-root", inc, "--tree", "planted/g_dq", "--floor", "1", "--body-floor", "1"], 0,
-             ("OK -- ", )),
+             ("OK -- ", Absent(", 0 of them continuing a string"))),
             ("a continuation at column 0: joined as any, a sound tree passes", [
                 stubs.get("ast_col0", compiler), "--include-root", inc, "--tree", "planted/g_dq", "--floor", "1",
-                "--body-floor", "1", "--", "-std=c++20"], 0, ("OK -- ", Absent(" 0 joined"))),
+                "--body-floor", "1", "--", "-std=c++20"], 0, ("OK -- ", Absent(", 0 of them continuing a string"))),
             ("a quote clang prints raw ends a string early: the line after it is no node's and continues none, refused "
              "by the grammar, by its number", [
                 compiler, "--include-root", inc, "--tree", "planted/g_dqraw", "--floor", "1", "--body-floor", "1"], 1,
@@ -6088,23 +6124,31 @@ def self_test(compiler: str, flags_file: str | None, jobs: int, shard: tuple[int
              'by the print this compiler makes, said (its whole name: the names compared; its local names: the case '
              'holds the placing alone)', [
                 compiler, "--include-root", inc, "--tree", "planted/ln_param", "--floor", "1", "--body-floor", "1"], 0,
-             ("OK -- ", "0 UNPLACED")),
-            ('a member class of a local class of a lambda a variable holds: placed', [
+             ("OK -- ", "0 UNPLACED", LOCAL_FORM_SAID[form])),
+            ('a member class of a local class of a lambda a variable holds: placed -- '
+             'by the print this compiler makes, said (its whole name: the names compared; its local names: the case '
+             'holds the placing alone)', [
                 compiler, "--include-root", inc, "--tree", "planted/ln_lambda", "--floor", "1", "--body-floor", "1"], 0,
-             ("OK -- ", "0 UNPLACED")),
-            ('a member class of a local class of a lambda in a function: placed', [
+             ("OK -- ", "0 UNPLACED", LOCAL_FORM_SAID[form])),
+            ('a member class of a local class of a lambda in a function: placed -- '
+             'by the print this compiler makes, said (its whole name: the names compared; its local names: the case '
+             'holds the placing alone)', [
                 compiler, "--include-root", inc, "--tree", "planted/ln_lambda_fn", "--floor", "1", "--body-floor", "1"], 0,
-             ("OK -- ", "0 UNPLACED")),
-            ('a member class of a local class of a function in an inline namespace: placed', [
+             ("OK -- ", "0 UNPLACED", LOCAL_FORM_SAID[form])),
+            ('a member class of a local class of a function in an inline namespace: placed -- '
+             'by the print this compiler makes, said (its whole name: the names compared; its local names: the case '
+             'holds the placing alone)', [
                 compiler, "--include-root", inc, "--tree", "planted/ln_inline", "--floor", "1", "--body-floor", "1"], 0,
-             ("OK -- ", "0 UNPLACED")),
+             ("OK -- ", "0 UNPLACED", LOCAL_FORM_SAID[form])),
             ("an explicit specialization of a class template whose name ends in `operator`: placed by its name, a "
              "sound tree passes", [
                 compiler, "--include-root", inc, "--tree", "planted/h_opx", "--floor", "1", "--body-floor", "1"], 0,
              ("OK -- ", "0 UNPLACED")),
-            ('a member class of a local class of an operator whose name holds `<`, and of one whose name holds `>`: each placed by its own', [
+            ('a member class of a local class of an operator whose name holds `<`, and of one whose name holds `>`: each placed by its own -- '
+             'by the print this compiler makes, said (its whole name: the names compared; its local names: the case '
+             'holds the placing alone)', [
                 compiler, "--include-root", inc, "--tree", "planted/ln_op", "--floor", "1", "--body-floor", "1"], 0,
-             ("OK -- ", "0 UNPLACED")),
+             ("OK -- ", "0 UNPLACED", LOCAL_FORM_SAID[form])),
             ("a local class in a member function of a local class: the use to add is a call of its function, that "
              "member calling the generic lambda", [
                 compiler, "--include-root", inc, "--tree", "planted/h_locgen", "--floor", "1", "--body-floor", "1", "--",
@@ -6121,6 +6165,12 @@ def self_test(compiler: str, flags_file: str | None, jobs: int, shard: tuple[int
                 compiler, "--include-root", inc, "--tree", "planted/h_dpack", "--floor", "1", "--body-floor", "1",
                 "--default-arguments", os.path.join(inc, "planted/h_dpack_list.txt")], 1,
              ("h_dpack_list.txt:1: `qb::h_dpack::packed<int>` -- `qb::h_dpack::packed` has a parameter pack",)),
+            ("a template parameter whose node does not end with its depth and its index: whether it is a pack is "
+             "not read, and the canary says so", [
+                stubs.get("ast_parm_unread", compiler), "--include-root", inc, "--tree", "planted/h_dflt", "--floor",
+                "1", "--body-floor", "1", "--default-arguments", os.path.join(inc, "planted/h_dflt_list.txt")], 1,
+             ("::pack_value`, a template of three parameters, one defaulted, the last a pack, read as ",
+              "a pack unknown", "not read as expected")),
             ("a template with a pack of values or of templates and a default is refused by that reason, whichever "
              "arguments its use writes", [
                 compiler, "--include-root", inc, "--tree", "planted/h_dpackn", "--floor", "1", "--body-floor", "1",
@@ -6784,11 +6834,12 @@ def check_one(compiler: str, flags: list[str], args: argparse.Namespace, namespa
         laid = [b for b in needing if all(m in b.laid for m in b.facts)]
         laid_bodies = len(laid)
         say("  census (the compiler's AST of the TU, the declarations of %s in %d modes and the whole TU in the %s "
-            "mode, %d lines, every one a node's or joined to one -- %d joined, a type printed on several lines; %d AST "
+            "mode, %d lines, every one a node's or joined to one -- %d joined, a type or a string printed on several "
+            "lines, %d of them continuing a string; %d AST "
             "dump(s) read, each removed once read, the largest %.0f MB): %d bodies of the tree's headers become a "
             "record only by instantiation -- %s" % (
                 namespaces[0], len(MODE_NAMES) - (1 if args.whole_mode else 0), args.whole_mode or "no", census.lines,
-                census.joined,
+                census.joined, census.joined_strings,
                 census.dumps_removed, census.largest_dump / 1048576, len(bodies),
                 ", ".join("%s%s %d" % (k, "es:" if k.endswith("ss") else "s:", sum(1 for b in bodies if b.kind == k))
                           for k in BODY_KINDS)))
