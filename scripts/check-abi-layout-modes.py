@@ -159,12 +159,17 @@ made from is listed, with that reason, in `--not-laid-out` (one a line, `<header
 <reason>`): the census holds each entry to the tree, and an entry excuses the body it was written for and no other --
 by its header, its qualified name (no identity: two overloads, a member function of a class template and of its
 partial specialization give local classes of one name) and the DIGEST of that body's own lines, from its name's line
--- a local class's, from the first line of its function's declaration, which holds the condition around it -- to the
-end of its definition's range as the compiler gives it, each line stripped. Moved, the entry holds, its line
-information corrected in a note; edited or replaced, no body of that name has its digest and the run fails, naming
-each with its digest -- whoever edits it re-reads the reason and writes the digest of the one it is for. What a reason
-names outside those lines (a static_assert of the class, the types an argument can be) the digest does not hold: an
-edit there fails the entry only where the unit then lays the body out. One that
+-- a local class's, from the line where the compiler begins its function's own declaration (the return type's; for a
+member defined out of its class template, that template's head), which holds the condition around it -- to the end of
+its definition's range as the compiler gives it, each line stripped (qb lists one local class,
+`qb::VirtualCore::DefaultEventResolver::resolve()::destroy_on_exit`: VirtualCore.h from `resolve`'s return type to the
+class's closing line). A function template's head, a requires-clause or an attribute written above that line is not in
+it: an edit there adds or removes specializations of the function and moves no layout one already has. Moved, the
+entry holds, its line information corrected in a note; edited or replaced, no body of that name has its digest and the
+run fails, naming each with its digest -- whoever edits it re-reads the reason and writes the digest of the one it is
+for. What a reason names outside those lines (a static_assert of the class, the types an argument can be, a function
+template's head) the digest does not hold: an edit there fails the entry only where the unit then lays the body out.
+One that
 names no body holding storage fails the run, and so does one laid out in some mode, for the modes it is not: a
 record IS made from it. The
 bodies laid out in every mode they are defined in are held to `--body-floor`: a census that reads nothing fails. A
@@ -314,7 +319,8 @@ and clang 22 over libstdc++; the uses' names on Apple clang 21, LLVM clang 22 an
 is held by the canary, not by a list.
 A compiler may instantiate a virtual member with its class (clang 19 does, 22 does not): a stub that cannot
 serve one then fails on every compiler, not on one CI row. The TU failing in a mode where the headers alone compile is
-said as the instantiation header's failure. A mode whose compile with the AST dump ends non-zero where its layouts alone
+said as the uses' failure where it compiles without them (by the list's lines the compiler's words cite), as the
+instantiation header's where it does not. A mode whose compile with the AST dump ends non-zero where its layouts alone
 compile died in its AST's part, and that is never the headers' failure. A dump the compiler could not write (clang:
 "IO failure on output stream: <why>", which clang 22 prints after its bug-report banner and a stack dump) fails the
 run on every compiler, saying "no room" where the disk or a size limit refused it (ENOSPC, EDQUOT, EFBIG), the
@@ -530,9 +536,9 @@ layouts, under which the positive control must fail the run; a member
 under `__OPTIMIZE__` and one under `__OPTIMIZE_SIZE__` must be named in the modes their level selects, one under
 `NDEBUG` and `__OPTIMIZE__` together in the modes with both, and `-fno-inline` must leave `__NO_INLINE__` said not
 testable and the run passing; on macOS, two architectures, the second of which a planted header splits.
-`--shard I/N` runs the I-th of N shards of the self-test (the registration deals it to six entries, each a third of
-its time limit at most): the case that compiles qb's own headers (a flags file's) takes the last shard alone, the
-others, in their fixed order, are dealt in turn to the shards left; every shard checks the
+`--shard I/N` runs the I-th of N shards of the self-test (the registration deals it to eight entries, each under two
+thirds of its time limit on CI's slowest row): the case that compiles qb's own headers (a flags file's) takes the last
+shard alone, the others, in their fixed order, are dealt in turn to the shards left; every shard checks the
 whole deal first -- every case in exactly one shard, no shard empty, never more shards than cases -- and that it ran
 every case dealt to it, and says `shard I/N: K of the T case(s)` and the deal (`T dealt a + b + ...`). A deal planted
 wrong (a case left out, a case given twice) and more shards than cases are cases of the self-test.
@@ -1609,8 +1615,9 @@ AST_RECORDS = frozenset(("CXXRecordDecl", "ClassTemplatePartialSpecializationDec
 AST_TEMPLATE_PARMS = frozenset(("TemplateTypeParmDecl", "NonTypeTemplateParmDecl", "TemplateTemplateParmDecl"))
 # A template parameter's node ends with its depth and its index, then ` ...` where it is a pack, then its name where it
 # has one -- of each kind: `class depth 0 index 0 ... Ts`, `'int' depth 0 index 1 ... Ns` (a non-type parameter's type
-# printed BEFORE it), `depth 0 index 1 ... Tts`. A node that does not end so is not read: whether it is a pack unknown.
-AST_PARM_TAIL_RE = re.compile(r" depth \d+ index \d+( \.\.\.)?(?: [A-Za-z_]\w*)?$")
+# printed BEFORE it), `depth 0 index 1 ... Tts`. A node that does not end so -- a name of another character than an
+# ASCII letter, digit or `_` (a letter outside ASCII, `$`) -- is not read: whether it is a pack unknown, refused.
+AST_PARM_TAIL_RE = re.compile(r" depth \d+ index \d+( \.\.\.)?(?: [A-Za-z_]\w*)?$", re.ASCII)
 # The templates whose parameters' defaults the census reads, each into its own set: a class template's, an alias
 # template's (both held by --default-arguments), a variable template's (refused)
 AST_DEFAULTED = {"ClassTemplateDecl": "defaulted", "TypeAliasTemplateDecl": "defaulted_alias",
@@ -1721,10 +1728,10 @@ class Census:
     """What the AST of every mode says of the tree's bodies."""
 
     def body_digest(self, body: "Body") -> str | None:
-        """The digest of a body's own lines: from its name's line -- a local class's, from the first line of its
-        function's declaration, which holds the condition around it and the template head its reason stands on -- to
-        the last line of its definition's range (where that is in its own header), each stripped; None where the
-        header cannot be read."""
+        """The digest of a body's own lines: from its name's line -- a local class's, from the line where the compiler
+        begins its function's own declaration (a function template's head and a requires-clause above it are not in
+        it) -- to the last line of its definition's range (where that is in its own header), each stripped; None where
+        the header cannot be read."""
         path = os.path.join(self.root, body.place[0])
         if path not in self._text:
             try:
@@ -2975,9 +2982,10 @@ def uses_compared(census: Census, judged: dict[tuple[str, str], tuple[int, str, 
             wrong.append("%s names `%s`, not the line's `%s`" % (where, qual, key[1]))
             continue
         if pack is None:
-            wrong.append("%s -- a template parameter of `%s` is not read as clang prints one (its depth, its index, ` "
-                         "...` for a pack, its name): whether it is a pack is not known, and how many arguments leave "
-                         "every default out cannot be told" % (where, qual))
+            wrong.append("%s -- a template parameter of `%s` has a name of another character than an ASCII letter, "
+                         "digit or `_` (a letter outside ASCII, a `$`), which this run does not read after its depth "
+                         "and its index: whether it is a pack, and so how many arguments leave every default out, "
+                         "cannot be told -- name that parameter in ASCII" % (where, qual))
             continue
         if pack:
             wrong.append("%s -- `%s` has a parameter pack: how many arguments leave every default out cannot be told; "
@@ -4914,6 +4922,11 @@ SELF_TEST_HEADERS.update({
                                                   "    T t;\n    U u;\n};\n"
                                                   "inline constexpr std::size_t used = sizeof(packed<int>);\n"),
     "planted/h_dpack_list.txt": "planted/h_dpack/t.h qb::h_dpack::packed qb::h_dpack::packed<int>\n",
+    # a class template whose defaulted parameter is named outside ASCII (`\u00dc`, a letter clang 21 to 23 accept)
+    "planted/h_putf8/t.h": _width_tree("h_putf8", "template <class T, class \u00dc = int>\nstruct p_utf8 {\n    T t;\n"
+                                                  "    \u00dc u;\n};\ninline constexpr std::size_t used = "
+                                                  "sizeof(p_utf8<int>);\n"),
+    "planted/h_putf8_list.txt": "planted/h_putf8/t.h qb::h_putf8::p_utf8 qb::h_putf8::p_utf8<int>\n",
     # a default that does not compile for the argument a use writes: the error is at the template's line, the use a
     # note's; an instantiation header beside it, sound or not
     "planted/h_dinst/t.h": _width_tree("h_dinst", "struct with_session {\n    using session = int;\n};\n"
@@ -6162,6 +6175,11 @@ def self_test(compiler: str, flags_file: str | None, jobs: int, shard: tuple[int
                 compiler, "--include-root", inc, "--tree", "planted/h_dpack", "--floor", "1", "--body-floor", "1",
                 "--default-arguments", os.path.join(inc, "planted/h_dpack_list.txt")], 1,
              ("h_dpack_list.txt:1: `qb::h_dpack::packed<int>` -- `qb::h_dpack::packed` has a parameter pack",)),
+            ("a template parameter named outside ASCII is refused, the words saying what was met and what to write", [
+                compiler, "--include-root", inc, "--tree", "planted/h_putf8", "--floor", "1", "--body-floor", "1",
+                "--default-arguments", os.path.join(inc, "planted/h_putf8_list.txt")], 1,
+             ("h_putf8_list.txt:1: `qb::h_putf8::p_utf8<int>` -- a template parameter of `qb::h_putf8::p_utf8` has a "
+              "name of another character than an ASCII letter, digit or `_`", "name that parameter in ASCII")),
             ("a template parameter whose node does not end with its depth and its index: whether it is a pack is "
              "not read, and the canary says so", [
                 stubs.get("ast_parm_unread", compiler), "--include-root", inc, "--tree", "planted/h_dflt", "--floor",

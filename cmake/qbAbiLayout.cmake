@@ -58,8 +58,8 @@
 # never the build system's idea of it; a configuration with no row is not checked, said among the run's first lines
 # and in its last, unless REQUIRE_FLOORS is true: then it fails, naming the key and the command (qb's registration
 # passes its option QB_ABI_LAYOUT_REQUIRE_FLOORS, OFF unless the cmake workflow's four clang rows turn it ON).
-# SELF_TEST registers <module>-test-unit-<name>-refusals-<i>-of-6 beside it, six entries: the script's --self-test
-# --shard i/6, the self-test dealt to six (each a third of its TIMEOUT at most on CI's slowest row), its refusals on
+# SELF_TEST registers <module>-test-unit-<name>-refusals-<i>-of-8 beside it, eight entries: the script's --self-test
+# --shard i/8, the self-test dealt to eight (each under two thirds of its TIMEOUT, measured below), its refusals on
 # planted cases (a missing compiler, a mode that does not compile, a floor not met, an exclusion that excludes nothing,
 # an enumeration no probe reaches, a probe that names another entity, the census and the body floor, a header entered by
 # two spellings of its path, a compiler that dumps nothing, one blind to the macros, under which the control must fail;
@@ -379,20 +379,21 @@ function(qb_add_abi_layout_test)
             set(_al_skip "no Python 3.9 or later was found to run scripts/check-abi-layout-modes.py")
         endif()
     endif()
-    # No entry of this file runs above a third of its TIMEOUT on the slowest row CI measured (CI run 48574571372, at
-    # ff5c4f05). The self-test ran 297.7 s on macOS with 82 cases (244.7 s on clang C++23, 199.0 s on clang 19,
-    # 184.9 s on clang C++20), against 300: it is dealt to _al_shards entries, <name>-refusals-<i>-of-<n> (the script's
-    # --shard i/n: every shard checking the whole deal first) -- six: the case that compiles qb's own headers, a third
-    # of the whole by itself (34.7 of 218.5 s at --jobs 2 here), takes the last shard alone, the others are dealt in
-    # turn to the five left; the slowest shard near 20 % of the whole, near 60 s on CI's macOS (round-robin over six:
-    # 32 %, and 25 % still over ten). That case is placed by name (the script's SHARD_ALONE) for what it compiles, not
-    # for a timing; a second case that compiles qb's headers must be listed the same way -- every shard refuses a deal
-    # where such a case shares its shard. The compare itself is one run: 96.1 s on clang C++23 (80.8 s on
-    # macOS, 79.3 s on clang 19, 78.4 s on clang C++20) -- its TIMEOUT 360, a third of which is 120 s. The census's
+    # The self-test is dealt to _al_shards entries, <name>-refusals-<i>-of-<n> (the script's --shard i/n: every shard
+    # checking the whole deal first): the case that compiles qb's own headers takes the last shard alone (the script's
+    # SHARD_ALONE, placed by name for what it compiles, not for a timing; a second such case must be listed the same way
+    # -- every shard refuses a deal where one shares its shard), the others are dealt in turn to the shards left. The
+    # margin: an entry stays under two thirds of its TIMEOUT on the slowest row CI measured -- 200 s of 300 for a shard,
+    # 240 s of 360 for the compare. Measured with six shards (CI run 49542454616: 276 cases, 55 a dealt shard), the
+    # dearest shard and the compare: macOS (Apple clang) 220.5 s and 78.2 s, clang 22 C++20 115.0 and 82.4, clang 19
+    # 113.9 and 79.6, clang 22 C++23 101.2 and 76.3; on two more runs of the same script (49543445166, 49545767686) the
+    # dearest shard took 189.5 and 185.6 s on macOS, 93.2 and 196.8 s on clang 22 C++23: one row's time moves twofold
+    # from run to run. 220.5 s is past the margin: eight shards, seven dealt (about 40 cases each, near 160 s at that
+    # run's time a case -- arithmetic, not measured); the last shard, qb's headers alone, took 20 to 48 s. The census's
     # dumps go to the temporary directory, each removed once read: at most _al_jobs at once, the release mode's whole
     # (about 400 MB for qb's unit, 531 MB for qbm-http's), the others filtered (53 MB, 117 MB) -- about 720 MB at peak
     # for qb's entry, 1.2 GB for qbm-http's.
-    set(_al_shards 6)
+    set(_al_shards 8)
     set(_al_tests ${_al_test})
     if(AL_SELF_TEST)
         foreach(_al_i RANGE 1 ${_al_shards})

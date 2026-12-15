@@ -26,17 +26,19 @@ jobs:
         qb-io-test-unit-ssl-context-config
         qb-io-test-unit-ssl-context-value
         qb-io-test-unit-ssl-context-guards
-      # The compiled layout oracle (cmake/qbAbiLayout.cmake): the compare and its self-test's six shards. Registered
+      # The compiled layout oracle (cmake/qbAbiLayout.cmake): the compare and its self-test's eight shards. Registered
       # on every row; run where the compiler is clang, and a SKIPPED one there is green to CTest -- a census or a
       # self-test that did not run (Huly QB-1284). On the gcc rows they are registered as skips.
       QB_ABI_LAYOUT_CTESTS: >-
         qb-core-test-unit-abi-layout-modes
-        qb-core-test-unit-abi-layout-modes-refusals-1-of-6
-        qb-core-test-unit-abi-layout-modes-refusals-2-of-6
-        qb-core-test-unit-abi-layout-modes-refusals-3-of-6
-        qb-core-test-unit-abi-layout-modes-refusals-4-of-6
-        qb-core-test-unit-abi-layout-modes-refusals-5-of-6
-        qb-core-test-unit-abi-layout-modes-refusals-6-of-6
+        qb-core-test-unit-abi-layout-modes-refusals-1-of-8
+        qb-core-test-unit-abi-layout-modes-refusals-2-of-8
+        qb-core-test-unit-abi-layout-modes-refusals-3-of-8
+        qb-core-test-unit-abi-layout-modes-refusals-4-of-8
+        qb-core-test-unit-abi-layout-modes-refusals-5-of-8
+        qb-core-test-unit-abi-layout-modes-refusals-6-of-8
+        qb-core-test-unit-abi-layout-modes-refusals-7-of-8
+        qb-core-test-unit-abi-layout-modes-refusals-8-of-8
 
     strategy:
       fail-fast: false
