@@ -435,8 +435,8 @@ policy.
   width a template argument selects in a specialization no unit lays out, an enumeration held only through a
   pointer, a reference or a heap container, nor an enumerator's value: the script's docstring lists what it does not
   see, and `scripts/check-abi-macro-split.py` stays the early warning. `qb_add_abi_layout_test()`
-  (`cmake/qbAbiLayout.cmake`) registers the compare and six entries of the script's self-test (`-refusals-1-of-6` to
-  `-6-of-6`), and is the hook a qbm module calls for its own headers; the entries skip, saying why, under GCC, under
+  (`cmake/qbAbiLayout.cmake`) registers the compare and eight entries of the script's self-test (`-refusals-1-of-8` to
+  `-8-of-8`), and is the hook a qbm module calls for its own headers; the entries skip, saying why, under GCC, under
   MSVC and on the Microsoft ABI, and so does a compare whose census Apple clang 21's AST dumper crashes on. Measured
   on qb's unit (Apple clang 21, Release, C++20, every feature): 156 headers and the instantiation header, 24 633
   records compared in seven modes, 1077 of `qb`, `nanolog`, `ska` and `uuids`, 246 members probed, 262 bodies

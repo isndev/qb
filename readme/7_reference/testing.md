@@ -163,9 +163,11 @@ lambda, a generic one's included -- (`not-laid-out.txt` lists, with its reason, 
 an entry excuses the body it was written for, held by the digest of that body's lines: edited or replaced, the entry
 fails). Every class template and alias template with a default template argument is listed in `default-arguments.txt`
 with its use, the template with every default left out: the run writes each use, lays it out where it names a class
-(its record compared), and fails where what it names -- the specialization, by its mangled name -- differs (a line
-may end with facts of the floors key, `ssl=ON`, and is judged where they hold); a variable template's default is
-refused, a function template's is not held. The census is total over the release
+(its own record compared -- not a record the default shapes behind a pointer, a container or a member template, nor
+an enumeration the use names), and fails where what it names -- the specialization, by its mangled name -- differs (a
+line may end with facts of the floors key, `ssl=ON`, and is judged where they hold); a class template the unit
+declares only is counted, nothing of it to lay out; a variable template's default is refused, a function template's
+is not held (a function has no layout here). The census is total over the release
 mode's dump, every line of which it holds to the dump's grammar (a type printed on several lines is joined to its
 node): every record definition of qb's headers is a body judged, a body that holds no storage, a record made from a
 body, a closure's class or a record placed by the name clang gives its layout, or the entry fails, saying what it
@@ -184,8 +186,8 @@ and every specialization keyed by
 a stub of the header that has a virtual function must be instantiated whole there. Apple clang's AST dumper crash
 (21 on qbm-http's headers) is the one skip: its layouts are compared as ever, and a clean compare ends skipped,
 naming the compiler; LLVM clang 22 or later runs the census. Any other compiler's dying AST compile fails the entry,
-and so does a dump that cannot be written, saying no room. qb's workflow holds the oracle's seven entries executed
-and not skipped on its clang rows.
+and so does a dump that cannot be written, saying no room. qb's workflow holds the oracle's nine entries (the
+compare and the self-test's eight shards) executed and not skipped on its clang rows.
 Every record present in every mode whose layout differs fails it, whoever owns it -- a key that names several records
 (a local class's name, a closure's place) differs when two modes each hold a layout the other holds fewer of; so does a
 record of `qb`, `nanolog`, `ska` or `uuids` -- qb's call owns the vendored namespaces -- that exists in some modes only,

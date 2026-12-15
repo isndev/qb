@@ -159,8 +159,9 @@ made from is listed, with that reason, in `--not-laid-out` (one a line, `<header
 <reason>`): the census holds each entry to the tree, and an entry excuses the body it was written for and no other --
 by its header, its qualified name (no identity: two overloads, a member function of a class template and of its
 partial specialization give local classes of one name) and the DIGEST of that body's own lines, from its name's line
--- a local class's, from the line where the compiler begins its function's own declaration (the return type's; for a
-member defined out of its class template, that template's head), which holds the condition around it -- to the end of
+-- a local class's, from the line where the compiler begins its function's own declaration (the return type's, or a
+GNU `__attribute__((...))` line's above it -- clang begins the node there, never at a `[[...]]` line; for a member
+defined out of its class template, that template's head), which holds the condition around it -- to the end of
 its definition's range as the compiler gives it, each line stripped (qb lists one local class,
 `qb::VirtualCore::DefaultEventResolver::resolve()::destroy_on_exit`: VirtualCore.h from `resolve`'s return type to the
 class's closing line). A function template's head, a requires-clause or an attribute written above that line is not in
@@ -176,7 +177,8 @@ bodies laid out in every mode they are defined in are held to `--body-floor`: a 
 template's DEFAULT template argument chooses for its user. `--default-arguments FILE` holds this, whatever any layout
 says: for every CLASS template and every ALIAS template of the tree that carries a default template argument in some
 declaration (a template parameter's own `TemplateArgument` child in the dump; whatever the template holds or names),
-the run fails when what its name denotes with the defaulted arguments left out is not the same in every mode. One
+the run fails when the specialization its use names with the defaulted arguments left out is not the same in every
+mode, or where its use names a class, when that class's OWN record differs. One
 line a template, `<header> <qualified name> <use> [<fact> ...]`: the header of its definition (or of its first
 declaration), the template's qualified name, and the USE -- the template named with the arguments that have no
 default, every default left out, written without a blank (`qb::ring_buffer<int,4>`, `qb::io::async::task<>`). No line
@@ -198,13 +200,18 @@ each instantiation (its `mangledName` field) is the specialization the use names
 depth -- a template-id, a template template argument, a value, a character, an alias seen through --, compared whole,
 mode against mode (the name a record is printed by leaves out an argument equal to its default: never that). The
 two compares hold two things. The NAME holds which specialization a consumer gets with every default left out: a
-default that chooses another one in some mode is named, by the list's line with both. The LAYOUT holds what that one
-specialization is: a use that names a class is laid out in every mode, its record compared like any -- a default
-whose name is one in every mode while what it holds follows it (an alias template given as a template template
-argument, a reference or a pointer to a constant, a policy's member, a named function object) is named by the record
-it lays out. Neither holds a use with no record -- one that names no class (a function type, a pointer) has its name
-alone compared -- nor a default whose name and layout are one while its BEHAVIOUR follows the mode: that is outside a
-layout oracle. A specialization of any namespace is compared so, the alias templates of qb's tree that name `ska`'s
+default that chooses another one in some mode is named, by the list's line with both. The LAYOUT holds the use's OWN
+record: a use that names a class is laid out in every mode, its record compared like any -- a default whose name is
+one in every mode while what it holds follows it (an alias template given as a template template argument, a
+reference or a pointer to a constant, a policy's member, a named function object) is named by the record it lays out;
+an array of a class lays the element out, its record compared the same way. Neither holds a record the default shapes
+that the use reaches only through a pointer, a container or a member template (a member class held by pointer, a
+node of a container, a member template's specialization: none is laid out by the use), an enumeration a use names
+(named only: no probe of it), a use with no record (a function type, a pointer: its name alone compared), nor a
+default whose name and layout are one while its BEHAVIOUR follows the mode -- outside a layout oracle. The bound of
+those: where the build mode reaches such a value through a conditional line (`#ifdef NDEBUG`),
+`check-abi-macro-split.py` refuses that line or wants its reason; where it reaches it through what an `assert` does in
+a constant expression, no guard sees it unless a record of the unit lays it out. A specialization of any namespace is compared so, the alias templates of qb's tree that name `ska`'s
 maps and sets as any; a CLASS template of a namespace the filtered dumps do not hold is refused, what its use writes
 not read in the filtered modes. A default that holds a closure has one name whatever the closure does: refused, by its
 line, saying to write it as a named type or a value, whose layout the record then holds (qb's tree holds none). The
@@ -220,8 +227,9 @@ AST's set and the lines judged differ: a template of the set not listed (the lin
 none (remove it), two templates of one qualified name each with a default (two chains of declarations: a line
 cannot say which -- rename one; a template of that name without a default is no second). A VARIABLE template with a
 default template argument is refused, by name: no list holds one (qb's tree declares none). A FUNCTION template's
-default is a bound: it selects a function, whose name -- its mangling -- carries its arguments; the run counts those
-of the tree -- never a member template's copy in a specialization, never a deduction guide the compiler makes -- and
+default is not held: a function has no layout here, and a record it returns through its default is compared only where
+a record of the unit lays that record out (one name, `make<int>`, whose return type follows the mode passes); the run
+counts those of the tree -- never a member template's copy in a specialization, never a deduction guide the compiler makes -- and
 asks no use of them. A run given no list says the defaults are not held there. The canary proves the readings on
 every run: a class template declared only, and an alias template of a template of a namespace the filtered dumps do
 not hold, each with a default that follows `NDEBUG`, each used -- the census must read one argument written of two
@@ -241,8 +249,8 @@ entry's output, `ctest -V` shows it whole, and a plain `ctest` shows nothing of 
 `--require-floors` it fails, naming the key and the command (qb's registration passes it where qb's option
 QB_ABI_LAYOUT_REQUIRE_FLOORS is ON: the four clang rows of qb's cmake workflow -- clang 22 at C++20 and C++23, clang 19,
 Apple clang on macOS --, which read the registered command back; the sanitize and sanitize-thread workflows build with
-clang and leave it OFF). The cmake workflow's floors job measures the sixteen configurations on every push and fails
-where a row moved, printing the file to commit. The
+clang and leave it OFF). The cmake workflow's floors job measures the sixteen configurations on a push to `main` or
+`develop` and on a pull request to either, and fails where a row moved, printing the file to commit. The
 same AST says which specializations the instantiation header's stubs key -- a record it declares, in whatever
 namespace (the whole dump holds them all; the filter's name once decided it), named in a template
 argument, by its qualified name -- and which of them have a virtual function: each must be instantiated whole in the
@@ -335,8 +343,8 @@ constraint, which qbm-http instantiates in `tcp::connector`, saying "unable to e
 again without the dump and compared as ever -- a difference fails the run, exit 1 -- and a clean compare ends
 SKIPPED, exit 77, naming the compiler and its version, what it said, the last nodes it printed, and what runs the
 census (LLVM clang 22 or later). Any other compiler's dying AST compile FAILS the run, exit 1, naming what it said:
-the census must run there. CTest counts a skip as passed: qb's workflow holds the oracle's seven
-entries executed and not skipped on its clang rows. Its cost, measured on qb's unit before it was written (the
+the census must run there. CTest counts a skip as passed: qb's workflow holds the oracle's nine
+entries (the compare and the self-test's eight shards) executed and not skipped on its clang rows. Its cost, measured on qb's unit before it was written (the
 three compilers here, the release mode): a filtered dump is 53 MB, the whole one about 400 MB (531 MB on qbm-http's
 unit), the whole one adding 1.2 to 1.6 s to that mode's compile and about 6 s of reading. Each dump is read as a stream
 in the run's own thread as its compile ends, the other modes compiling meanwhile, and removed once read: at most
@@ -413,9 +421,12 @@ WHAT IT DOES NOT SEE
     `--body-floor`, any body no record is made from; and a width a template's ARGUMENT selects in a specialization no TU
     lays out -- the census asks for a record of each body, not of each argument. A class or an alias template's
     default is held by `--default-arguments`, a variable template's refused, above; a FUNCTION template's is not held
-    (it selects a function, whose name carries its arguments); a default that holds a closure is refused, its name one
-    whatever the closure does; a listed use that names no class has its name alone compared; and a default whose name
-    and layout are one while its behaviour follows the mode is no layout's;
+    (a function has no layout here: a record its default makes it return is compared only where the unit lays it
+    out); a default that holds a closure is refused, its name one whatever the closure does; a listed use's record
+    is laid out, not what the default shapes behind a pointer, a container or a member template of it, nor an
+    enumeration a use names; a listed use that names no class has its name alone compared; and a default whose name
+    and layout are one while its behaviour follows the mode is no layout's -- each held, where the mode reaches it
+    through a conditional line, by `check-abi-macro-split.py`;
   * a probe through a spelling that names one entity in the probe and another in the record (rule 3) when both
     are enumerations of one printed name -- a namesake enumeration of the global namespace and the local class's:
     the probe holds, of the other one; a typedef a FUNCTION declares of a builtin's name (`nullptr_t`,
@@ -5127,6 +5138,103 @@ SELF_TEST_HEADERS.update({
                               "planted/h_lay/t.h qb::h_lay::pring qb::h_lay::pring<int>\n"
                               "planted/h_lay/t.h qb::h_lay::lam qb::h_lay::lam<int>\n"
                               "planted/h_lay/t.h qb::h_lay::lring qb::h_lay::lring<int>\n",
+    # stated limits, in the review's own trees: a record the default shapes that the use reaches only through a
+    # container or a member template (l_q1d), through a pointer to a member class, an enumeration a use names, a
+    # function template's default (l_q1b) -- each follows NDEBUG while the run passes. A change that holds one turns
+    # its case red: then the limit is no longer one, and its texts must say so
+    "planted/l_q1d/t.h": (
+        "#pragma once\n"
+        "#include <cstddef>\n"
+        "#include <cstdint>\n"
+        "#include <type_traits>\n"
+        "#include <vector>\n"
+        "namespace qb::l_q1d {\n"
+        "#ifdef NDEBUG\n"
+        "inline constexpr bool dbg = false;\n"
+        "#else\n"
+        "inline constexpr bool dbg = true;\n"
+        "#endif\n"
+        "struct anchor {\n"
+        "    int a;\n"
+        "};\n"
+        "// a policy whose member follows the mode, and one that does not\n"
+        "struct policy {\n"
+        "    static constexpr std::size_t size = dbg ? 64 : 32;\n"
+        "    enum class kind : std::conditional_t<dbg, std::uint64_t, std::uint8_t> { a, b };\n"
+        "};\n"
+        "struct fixed {\n"
+        "    static constexpr std::size_t size = 8;\n"
+        "};\n"
+        "template <class T, class P>\n"
+        "struct cell {\n"
+        "    T t;\n"
+        "    char b[P::size];\n"
+        "};\n"
+        "// a container of what the default makes: the vector's record is the same, its element's is not\n"
+        "template <class T, class P = policy>\n"
+        "using slots_t = std::vector<cell<T, P>>;\n"
+        "// a member template of the class the default makes, held through a pointer\n"
+        "template <class T, class P = policy>\n"
+        "struct outer {\n"
+        "    template <class U>\n"
+        "    struct in {\n"
+        "        U u;\n"
+        "        char b[P::size];\n"
+        "    };\n"
+        "    in<T> *p = nullptr;\n"
+        "};\n"
+        "inline constexpr std::size_t used = sizeof(cell<int, fixed>) + sizeof(outer<int, fixed>::in<int>);\n"
+        "} // namespace qb::l_q1d\n"),
+    "planted/l_q1d_list.txt": "planted/l_q1d/t.h qb::l_q1d::slots_t qb::l_q1d::slots_t<int>\n"
+                              "planted/l_q1d/t.h qb::l_q1d::outer qb::l_q1d::outer<int>\n",
+    "planted/l_q1b/t.h": (
+        "#pragma once\n"
+        "#include <cstddef>\n"
+        "#include <cstdint>\n"
+        "#include <type_traits>\n"
+        "namespace qb::l_q1b {\n"
+        "#ifdef NDEBUG\n"
+        "inline constexpr bool dbg = false;\n"
+        "#else\n"
+        "inline constexpr bool dbg = true;\n"
+        "#endif\n"
+        "struct anchor {\n"
+        "    int a;\n"
+        "};\n"
+        "// a policy whose member follows the mode, and one that does not\n"
+        "struct policy {\n"
+        "    static constexpr std::size_t size = dbg ? 64 : 32;\n"
+        "    enum class kind : std::conditional_t<dbg, std::uint64_t, std::uint8_t> { a, b };\n"
+        "};\n"
+        "struct fixed {\n"
+        "    static constexpr std::size_t size = 8;\n"
+        "};\n"
+        "template <class T, class P>\n"
+        "struct cell {\n"
+        "    T t;\n"
+        "    char b[P::size];\n"
+        "};\n"
+        "// (B) an alias naming an enumeration the default holds\n"
+        "template <class T, class P = policy>\n"
+        "using kind_t = typename P::kind;\n"
+        "// (D) a member class made from the default, the class holding it through a pointer\n"
+        "template <class T, class P = policy>\n"
+        "struct pimpl {\n"
+        "    struct impl {\n"
+        "        T t;\n"
+        "        char b[P::size];\n"
+        "    };\n"
+        "    impl *p = nullptr;\n"
+        "};\n"
+        "// (E) a function template whose default selects the class it returns\n"
+        "template <class T, class P = policy>\n"
+        "cell<T, P> make_cell() {\n"
+        "    return {};\n"
+        "}\n"
+        "inline constexpr std::size_t used = sizeof(cell<int, fixed>) + sizeof(pimpl<int, fixed>::impl);\n"
+        "} // namespace qb::l_q1b\n"),
+    "planted/l_q1b_list.txt": "planted/l_q1b/t.h qb::l_q1b::kind_t qb::l_q1b::kind_t<int>\n"
+                              "planted/l_q1b/t.h qb::l_q1b::pimpl qb::l_q1b::pimpl<int>\n",
     # a class template the unit declares only (an extension point a consumer defines): nothing to lay out -- its use
     # named and counted, listed or not
     "planted/h_dinc/t.h": _width_tree("h_dinc", "template <class T, int N = 2>\nstruct declared_only;\n"
@@ -6358,6 +6466,16 @@ def self_test(compiler: str, flags_file: str | None, jobs: int, shard: tuple[int
              "held", [
                 compiler, "--include-root", inc, "--tree", "planted/h_lay", "--floor", "1", "--body-floor", "1"], 0,
              ("OK -- ", "default arguments: NOT held")),
+            ("a limit, stated: a record the default shapes that the use reaches only through a container or a member "
+             "template is not laid out -- the run passes while the element and the member template follow NDEBUG", [
+                compiler, "--include-root", inc, "--tree", "planted/l_q1d", "--floor", "1", "--body-floor", "1",
+                "--default-arguments", os.path.join(inc, "planted/l_q1d_list.txt")], 0,
+             ("OK -- ", "2 laid out in every mode")),
+            ("a limit, stated: a member class held by pointer, an enumeration a use names and a function template's "
+             "default are not laid out -- the run passes while each follows NDEBUG", [
+                compiler, "--include-root", inc, "--tree", "planted/l_q1b", "--floor", "1", "--body-floor", "1",
+                "--default-arguments", os.path.join(inc, "planted/l_q1b_list.txt")], 0,
+             ("OK -- ", "1 laid out in every mode", "1 function template(s) carry one, not held")),
             ("a class template the unit declares only, listed: nothing to lay out -- its use named, the template "
              "counted, a sound tree passes", [
                 compiler, "--include-root", inc, "--tree", "planted/h_dinc", "--floor", "1", "--body-floor", "1",
@@ -7066,7 +7184,7 @@ def check_one(compiler: str, flags: list[str], args: argparse.Namespace, namespa
                 "with every default left out, %d laid out in every mode (a class: its record compared like any), "
                 "%d compared in the %d modes by the name the compiler gives the specialization it names (its "
                 "mangled name: every argument resolved, to any depth) -- %d named another specialization in some "
-                "mode; %d function template(s) carry one, not held (a function's name carries its arguments); "
+                "mode; %d function template(s) carry one, not held (a function has no layout here); "
                 "%s" % (
                     sum(1 for d in defaults_found.values() if d.kind == "class template"),
                     sum(1 for d in defaults_found.values() if d.kind == "alias template"),

@@ -242,11 +242,15 @@ compares qb's configuration against qb's configuration. It cannot see, and does 
   MSVC builds skip it. A default template argument is held too: for every class and alias template
   with one, the test writes a use that leaves the defaults out and fails where what it names -- the
   specialization, every argument as the compiler resolved it: the name the compiler mangles it by --
-  is not the same in every mode, and lays each use that names a class out, its record compared (a
-  template with a pack: refused, how many arguments leave the defaults out cannot be told; a closure
-  default: refused); a variable template's default is refused, and a
-  function template's is not held -- a function's name carries its arguments. Neither guard holds a
-  width a template's argument selects in a specialization that no translation unit lays out.
+  is not the same in every mode, and lays each use that names a class out, its OWN record compared
+  (a template with a pack: refused, how many arguments leave the defaults out cannot be told; a
+  closure default: refused); a variable template's default is refused, and a function template's
+  is not held -- a function has no layout here. Not held either: a record the default shapes that
+  the use reaches only through a pointer, a container or a member template, and an enumeration a
+  use names; where the mode reaches those through a conditional line, the text guard holds that
+  line, and through an `assert`'s effect in a constant expression, neither guard does. Neither
+  guard holds a width a template's argument selects in a specialization that no translation unit
+  lays out.
   One residual is **open and stated rather than papered over**: `assert()` sites inside `inline` and
   template bodies in shipped headers mean two translation units that disagree about `NDEBUG` emit two
   bodies under one vague-linkage symbol, and object order alone decides which survives — so a

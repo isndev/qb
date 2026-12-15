@@ -4,17 +4,20 @@
 # line says its kind: the census tells a class template from an alias template by its node. The use names the template
 # with the arguments that have no default and leaves every default out, written without a blank: the run writes it into
 # the unit, holds that it names this template and writes as many arguments as the template has parameters without a
-# default, lays it out where it names a class (a consumer's record, compared in every mode like any), and fails where
-# what it names -- the specialization, every argument as the compiler resolved it, by its mangled name -- is not the
-# same in every mode. A template with a parameter pack and a default whose type is a closure are refused. A line may end
-# with facts of the floors key, each spelled as the key spells it (`ssl=ON`): it is judged where all of them hold and
-# nowhere else -- a template declared only under a feature --, and where they do not the template must not be declared;
-# no negation, no alternative. The census holds the SET: the run fails on a template with a default no line judged here
-# names -- a class template the unit declares only (no definition, no partial or explicit specialization: an extension
-# point a consumer defines) needs no line, nothing of it to lay out: it is counted, and its use, listed, named --, and
-# on a line judged here that names none; a listed use of a class the unit cannot complete is refused by its line;
-# scripts/abi-layout-floors.py fails on a line no configuration judges. A variable template with a default template
-# argument is refused, by name; a function template's is not held (its name carries its arguments).
+# default, lays its OWN record out where it names a class (compared in every mode like any -- not a record the default
+# shapes that the use reaches only through a pointer, a container or a member template, nor an enumeration it names:
+# where the mode reaches those through a conditional line, scripts/check-abi-macro-split.py holds that line), and fails
+# where what it names -- the specialization, every argument as the compiler resolved it, by its mangled name -- is not
+# the same in every mode. A template with a parameter pack and a default whose type is a closure are refused. A line may
+# end with facts of the floors key, each spelled as the key spells it (`ssl=ON`): it is judged where all of them hold
+# and nowhere else -- a template declared only under a feature --, and where they do not the template must not be
+# declared; no negation, no alternative. The census holds the SET: the run fails on a template with a default no line
+# judged here names -- a class template the unit declares only (no definition, no partial or explicit specialization: an
+# extension point a consumer defines) needs no line, nothing of it to lay out: it is counted, and its use, listed, named
+# --, and on a line judged here that names none; a listed use of a class the unit cannot complete is refused by its
+# line; scripts/abi-layout-floors.py fails on a line no configuration judges. A variable template with a default
+# template argument is refused, by name; a function template's is not held (a function has no layout here: a record its
+# default makes it return is compared only where the unit lays that record out).
 qb/io/async.h qb::io::use::input qb::io::use<qb_abi_reach::input_stub>::input<>
 qb/io/async.h qb::io::use::io qb::io::use<qb_abi_reach::io_stub>::io<>
 qb/io/async.h qb::io::use::output qb::io::use<qb_abi_reach::output_stub>::output<>
