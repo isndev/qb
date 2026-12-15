@@ -581,7 +581,7 @@ private:
             std::coroutine_handle<> const h = frames_to_destroy_.back();
             frames_to_destroy_.pop_back();
             if (h && owned_frames_.erase(h.address()) == 0)
-                scrub_elsewhere(this, h);
+                scrub_elsewhere(this, h, false); // deferred once, here: in no other deferred list
             if (h)
                 h.destroy();
         }
@@ -683,13 +683,13 @@ public:
         // completed, it is in no deferred list. Every step reads this frame's own entries: O(1) at any count.
         const bool completed     = h.done();
         const bool deferred_here = completed && take_deferred(h);
-        scrub_elsewhere(this, h, completed && !deferred_here);
+        scrub_elsewhere(this, h, completed && !deferred_here); // completed elsewhere: its entry by the same index
         // Freed now, as a reclaim always freed it, completed or not: the deferred entry it had is null or gone.
         h.destroy();
     }
 
 private: // `h` out of the thread's other schedulers: queues (Huly QB-1245), ownership, deferred list (QB-1243). At the end.
-    static void scrub_elsewhere(CoroutineScheduler const *self, std::coroutine_handle<> h, bool completed = true) noexcept;
+    static void scrub_elsewhere(CoroutineScheduler const *self, std::coroutine_handle<> h, bool deferred_elsewhere) noexcept;
 
 public:
     /**
@@ -948,7 +948,7 @@ public:
             frames_to_destroy_.pop_back();
             if (h) {
                 if (owned_frames_.erase(h.address()) == 0)
-                    scrub_elsewhere(this, h);
+                    scrub_elsewhere(this, h, false); // deferred once, here: in no other deferred list
                 h.destroy();
             }
         }
@@ -1151,7 +1151,7 @@ public:
                 // waker queued in another live scheduler, current when it fired (Huly QB-1245) -- must not outlive the
                 // frame it names: that run_ready() would call done() on freed memory.
                 forget(handle);
-                scrub_elsewhere(this, handle);
+                scrub_elsewhere(this, handle, handle.done() && !deferred);
                 QB_SCHED_TRACE("destroy_all_suspended destroying owned root handle=%p", (void *) addr);
                 handle.destroy();
             }
@@ -1714,20 +1714,21 @@ private:
  * the one destroying its frames when the table has no slot for them (a thread with more than 16) -- both alive, so both
  * reachable. Each drops it from its queues and sets (Huly QB-1245), from its ownership set and from its deferred
  * destructions (Huly QB-1243): a root completes where it was resumed, and its destruction is deferred to the scheduler
- * current then, so its owner keeps a handle the other one frees, or the other one an entry its owner frees. Nulled, not
- * erased: a drain skips a null. An owner beyond the table that is neither current nor destroying is not reached.
+ * current then, so its owner keeps a handle the other one frees, or the other one an entry its owner frees. Found by the
+ * index the frame's promise kept, never searched; nulled, not erased: a drain skips a null. An owner beyond the table
+ * that is neither current nor destroying is not reached.
  */
 QB_NOINLINE inline void // out of line: run_ready()'s drain calls it on its foreign path only
-CoroutineScheduler::scrub_elsewhere(CoroutineScheduler const *self, std::coroutine_handle<> h, bool completed) noexcept {
-    auto const scrub = [self, h, completed](CoroutineScheduler *const other) noexcept {
+CoroutineScheduler::scrub_elsewhere(CoroutineScheduler const *self, std::coroutine_handle<> h, bool deferred_elsewhere) noexcept {
+    auto const scrub = [self, h, deferred_elsewhere](CoroutineScheduler *const other) noexcept {
         if (other == nullptr || other == self)
             return;
         other->forget(h);
         other->owned_frames_.erase(h.address());
-        if (completed) // a deferred destruction names a completed frame only
-            for (std::coroutine_handle<> &deferred : other->frames_to_destroy_)
-                if (deferred == h)
-                    deferred = {};
+        // A completed spawned frame waits in ONE deferred list, the one current when it completed, at the index its
+        // promise kept: take_deferred() checks that entry in each list and nulls it where it names h. O(1) a list.
+        if (deferred_elsewhere)
+            (void) other->take_deferred(h);
     };
     CoroutineScheduler *const        current       = current_ptr();
     CoroutineScheduler *const        destroying    = detail::destroying_scheduler();
