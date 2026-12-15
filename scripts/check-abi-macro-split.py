@@ -127,24 +127,24 @@ The first 12 hex digits of the SHA-256 of these lines, joined by line feeds, in 
      branch's own;
   3. every line of the unit -- of the branch, nested conditionals' directives included, or the line governed on its own
      -- that holds something once comments are blanked; a raw string's inner lines are lines of it;
-  4. for every name the unit holds (its lines, and the directives of its conditional), and every name the replacement
-     of a definition so read holds, and so on to a fixpoint -- a function-like macro's parameters aside, which stand
-     for its arguments --, in the order of the names, every `#define` and `#undef` line of that name in the headers
-     read -- judged and context --, each behind the directives that select it (of every conditional it stands in, the
-     outermost first, each as the second item reads a branch's), in the order of the headers' paths under their
-     roots, then of the lines.
+  4. for every name the unit holds (its lines, and the directives of its conditional), and every name a definition so
+     read holds -- in its replacement, a function-like macro's parameters aside, which stand for its arguments, and in
+     the directives that select it, which decide which definition is in force --, and so on to a fixpoint, in the order
+     of the names, every `#define` and `#undef` line of that name in the headers read -- judged and context --, each
+     behind the directives that select it (of every conditional it stands in, the outermost first, each as the second
+     item reads a branch's), in the order of the headers' paths under their roots, then of the lines.
 Each line is a LOGICAL one: its continuation lines spliced; a directive goes on behind a block comment that crosses a
 line end. In each, every comment is a blank; every character of a literal -- a string, a character, a raw string's line,
 a header-name -- is kept as written; outside literals each run of spaces and tabs is one space, and none stands at
 either end. So a changed line, a character changed in a literal, a line added or removed, a changed condition, a header
-moved or renamed and a changed definition of any name the unit holds, or of a macro such a definition expands through,
-however far -- or such a definition put under another conditional --, change the digest (a chain that reaches a macro
-whose value CMake writes refuses the unit, above); a comment, a blank line and a re-spacing outside literals do not -- a
-directive respelled with `%:` does. The price is paid in harmless edits: a parameter renamed, a word changed in the
-replacement of a macro three expansions away from a unit, in any header read, and the unit is refused until its lines
-are read again. Every run lists each annotated unit, its digest and its reason, and its totals; `--units-to FILE` writes
-one line a pinned unit (the root, the header's path under it, the digest, the governed lines, the reason) for a list
-read in the change that alters it.
+moved or renamed and a changed definition of any name the unit holds, of a macro such a definition expands through or of
+one the directives that select it name, however far -- or such a definition put under another conditional --, change the
+digest (a chain that reaches a macro whose value CMake writes refuses the unit, above); a comment, a blank line and a
+re-spacing outside literals do not -- a directive respelled with `%:` does. The price is paid in harmless edits: a
+parameter renamed, a word changed in the replacement of a macro three expansions away from a unit, in any header read,
+and the unit is refused until its lines are read again. Every run lists each annotated unit, its digest and its reason,
+and its totals; `--units-to FILE` writes one line a pinned unit (the root, the header's path under it, the digest, the
+governed lines, the reason) for a list read in the change that alters it.
 
 A file that cannot carry the comment -- src/qb/ev/ev.h, libev's C header, held byte-identical with another repository
 -- has its units pinned in this script's own table, PINNED_IN_SCRIPT (its path under the root scanned, the digest, the
@@ -336,12 +336,12 @@ DIGEST_LENGTH = 12
 EV_REASON = ("libev's fallback: where no configuration defined EV_FEATURES first, 0x7c at -Os and 0x7f otherwise -- "
              "the CODE and DATA bits alone differ, and a conditional on EV_FEATURE_CODE or EV_FEATURE_DATA, which "
              "carry them, is governed as a build-mode macro's; config.h.cmakein defines it 0x7f inside its include "
-             "guard alone, a line this digest reads with the directives around it; that ev.h includes the header "
-             "CMake writes from it before these lines, in every unit qb's target compiles, is CMake's and ev.h's, read "
-             "by no digest")
+             "guard alone, a line this digest reads with the directives around it and the definitions of what they "
+             "name; that ev.h includes the header CMake writes from it before these lines, in every unit qb's target "
+             "compiles, is CMake's and ev.h's, read by no digest")
 PINNED_IN_SCRIPT = (
-    ("qb/ev/ev.h", "88cc9ed2440d", EV_REASON),
-    ("qb/ev/ev.h", "a521c07684d6", EV_REASON),
+    ("qb/ev/ev.h", "4be82122026a", EV_REASON),
+    ("qb/ev/ev.h", "9ffae4a88fef", EV_REASON),
 )
 PLACEHOLDER = "<why nothing these lines do changes a layout, a value or a definition used elsewhere>"
 QUESTION = "why nothing these lines do changes a layout, a value or a definition used elsewhere, in either mode"
@@ -974,13 +974,13 @@ def derive(headers: list[Header], exempt: set[int], base: set[str]) -> set[str]:
     return derived
 
 
-def enclosure(lg: Line) -> list[str]:
+def enclosure(lg: Line) -> list[Line]:
     """The directives that select each branch a line stands in, the outermost first: of each, its conditional's opening
     directive, then each sibling up to the branch's own."""
-    out: list[str] = []
+    out: list[Line] = []
     b = lg.branch
     while b is not None:
-        out[:0] = [normal(x.head) for x in b.cond.branches[:b.index + 1]]
+        out[:0] = [x.head for x in b.cond.branches[:b.index + 1]]
         b = b.parent
     return out
 
@@ -988,8 +988,9 @@ def enclosure(lg: Line) -> list[str]:
 def definitions(headers: list[Header]) -> tuple[dict[str, list[str]], dict[str, set[str]], set[str]]:
     """Each macro's `#define` and `#undef` lines over every header read (judged or context), each behind the directives
     that select it, as a digest reads them, in the order of the headers' paths under their roots, then of the lines;
-    for each macro, the names its replacements hold -- a function-like macro's parameters aside: they stand for its
-    arguments, which the line that uses it holds; and the macros whose value CMake writes, which no text here holds: a
+    for each macro, the names those lines hold -- its replacements', a function-like macro's parameters aside: they
+    stand for its arguments, which the line that uses it holds; and those of the directives that select each line, which
+    decide which definition is in force --; and the macros whose value CMake writes, which no text here holds: a
     template's `#cmakedefine` of them, or a `@VAR@` in a template's `#define` of them."""
     found: dict[str, list[tuple[str, int, str]]] = {}
     holds: dict[str, set[str]] = {}
@@ -997,7 +998,10 @@ def definitions(headers: list[Header]) -> tuple[dict[str, list[str]], dict[str, 
     for h in headers:
         for lg in h.lines:
             if lg.kind in ("define", "undef"):
-                found.setdefault(lg.name, []).append((h.rel, lg.first, "\n".join(enclosure(lg) + [normal(lg)])))
+                selecting = enclosure(lg)
+                found.setdefault(lg.name, []).append((h.rel, lg.first, "\n".join([normal(x) for x in selecting]
+                                                                                 + [normal(lg)])))
+                holds.setdefault(lg.name, set()).update(*[names(x.text) for x in selecting])
             if lg.kind == "define":
                 body = replacement(lg.rest)
                 holds.setdefault(lg.name, set()).update(names(body) - names(lg.rest[:len(lg.rest) - len(body)]))
@@ -1534,8 +1538,8 @@ def main(argv: list[str]) -> int:
             print("changes a layout, a value or a definition used elsewhere, in either mode. The digest pins the")
             print("lines, every character of their literals, the directives that select them, the header's path and")
             print("the definitions of every name they hold, each with the directives that select it, through every")
-            print("macro these expand to -- not the lines around them, which the reader of every later change reads")
-            print("again.")
+            print("macro these expand to or those directives name -- not the lines around them, which the reader of")
+            print("every later change reads again.")
         if rewrites:  # what no comment answers: a header refused whole, a line no reason answers, the table's pins
             print("A finding that prints no comment to write -- a header refused whole, a line no reason answers, an")
             print("annotation where none is read, a pin of the script's table -- is rewritten as its finding says.")
