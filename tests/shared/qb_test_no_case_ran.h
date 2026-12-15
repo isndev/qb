@@ -26,8 +26,9 @@
  * static destructor that ends it, a sanitizer that reports at exit and sets its own code, a crash -- does not exit with
  * that code and stays Failed. A line on stdout says which it was to a reader. One printed line decides too: the
  * summary GoogleTest prints of a run of which no case passed, each entry's FAIL_REGULAR_EXPRESSION (qbTestMain.cmake),
- * matched on any line the binary prints -- under the code an entry reads Skipped (only the skip code ranks before it),
- * under exit 0 (a main() that returns RUN_ALL_TESTS() as it is, a filter that matches no case) Failed.
+ * matched on any line the binary prints -- under the code an entry reads Skipped (the skip code ranks before it, as a
+ * matched skip expression does: measured under CTest 4.5.1 and 3.22.1; qb's entries carry none), under exit 0 (a
+ * main() that returns RUN_ALL_TESTS() as it is, a filter that matches no case) Failed.
  *
  * A threadsafe death test's child is the binary run again for its case, through the same main(): a child that skips
  * before its statement exits with this code, which EXPECT_DEATH takes for a death. A death test whose child may skip
