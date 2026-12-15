@@ -248,7 +248,9 @@ endpoint.set_settings(cfg);
 With id `0`, it selects the client's connection or a server's sole connected peer. An unavailable estimate,
 unknown/closing peer, or an ambiguous server selection produces no value. The native backend reads that
 connection's ngtcp2 estimate; the server statistic `current_stats().smoothed_rtt_us` remains the maximum
-across its live children and is not substituted for a missing peer estimate.
+across its live children and is not substituted for a missing peer estimate. A server's `current_stats()` costs the
+same whatever its number of connections and of closes listed: the listener keeps the sums and the largest RTT as each
+connection changes, and a per-connection call finds a connection whose close is listed by a mark on it (3.4).
 <!-- src: qb/src/qb/io/async/quic/endpoint.h:1127-1131 (smoothed_rtt); qb/src/qb/io/quic.cpp:893-930 (aggregate and per-connection RTT) -->
 
 `endpoint::set_accepting_connections(false)` asks a live listener to refuse new handshakes without closing
