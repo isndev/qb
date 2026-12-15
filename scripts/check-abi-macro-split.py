@@ -165,7 +165,21 @@ that a module judged alone, where no macro qb derives is one, says so itself.
 THE BUILD-MODE MACROS
 ---------------------
 Each with where it comes from, RUN on the host that wrote this list (Apple clang 21, GCC 16.2, CMake 4.5.1; `-dM -E`
-of a translation unit that includes <version>) or READ in the source named:
+of a translation unit that includes <version>) or READ in the source named. The list is not closed, and is not claimed
+to be: a standard library adds switches with its releases, and defines some only in the headers that use them, where
+that method does not look. So every name under the configuration prefix of the three libraries is one, none listed:
+  _LIBCPP_*, _GLIBCXX_*, _MSVC_STL_*
+                         libc++'s, libstdc++'s and MSVC's library's own names, which follow a build mode or a -D. Among
+                         them: _GLIBCXX_ASSERTIONS where __OPTIMIZE__ is not defined, _GLIBCXX_EXTERN_TEMPLATE -1 at -O0
+                         against 1 at -O2 (RUN, GCC 16); _LIBCPP_VECTORIZE_ALGORITHMS 1 at -O0, -O2 and -O3 and 0 at
+                         -Os, defined through <vector> and not through <version> (RUN, Apple clang 21); _GLIBCXX_DEBUG,
+                         which "changes the sizes and behavior" of libstdc++'s containers (READ: its manual, "Using the
+                         Debug Mode"); _LIBCPP_HARDENING_MODE, a vendor's default or a -D (READ: its documentation, the
+                         mode itself changes no ABI, a header that tests it may change a layout); _MSVC_STL_HARDENING
+                         and the eighteen _MSVC_STL_HARDENING_<type> that follow it, 0 by default, and
+                         _MSVC_STL_DESTRUCTOR_TOMBSTONES, 0 by default (READ: microsoft/STL's stl/inc/yvals.h at
+                         b0610f7b, through a fetch of the public repository -- no toolset of Microsoft's on the host).
+                         A name a library spells outside these prefixes is listed below by name.
   NDEBUG                 CMake's Release, RelWithDebInfo and MinSizeRel flags (`-DNDEBUG`): RUN.
   _DEBUG                 MSVC's /MDd, /MTd and /LDd, the runtime library CMake's Debug selects: READ (Microsoft's
                          documentation of /MD, /MT, /LD and of predefined macros; CMake's
@@ -177,34 +191,29 @@ of a translation unit that includes <version>) or READ in the source named:
   __SSP__                Apple clang's default stack protector, defined at -O3 and not under qb's Debug flags
                          (-fstack-protector-strong defines __SSP_STRONG__ alone there): RUN.
   __SSP_STRONG__         -fstack-protector-strong, in qb's own Debug flags (cmake/qbCompiler.cmake): RUN.
-  _GLIBCXX_ASSERTIONS    libstdc++ (GCC 16) where __OPTIMIZE__ is not defined: RUN.
-  _GLIBCXX_EXTERN_TEMPLATE  libstdc++ (GCC 16): -1 at -O0 against 1 at -O2: RUN.
   __FAST_MATH__          -ffast-math, which QB_ENABLE_FAST_MATH adds to Release (cmake/qbCompiler.cmake): RUN, both.
   __FINITE_MATH_ONLY__   0 against 1 under -ffast-math: RUN, GCC and Clang.
   __ARM_FP_FAST          defined under -ffast-math on arm64: RUN, Apple clang 21 and GCC 16.
-  _GLIBCXX_FAST_MATH, __NO_MATH_ERRNO__, __NO_SIGNED_ZEROS__, __NO_TRAPPING_MATH__, __RECIPROCAL_MATH__,
-  __ASSOCIATIVE_MATH__, __GCC_IEC_559, __GCC_IEC_559_COMPLEX
-                         GCC's -ffast-math family (each defined, undefined or valued otherwise under it): RUN, GCC 16.
+  __NO_MATH_ERRNO__, __NO_SIGNED_ZEROS__, __NO_TRAPPING_MATH__, __RECIPROCAL_MATH__, __ASSOCIATIVE_MATH__,
+  __GCC_IEC_559, __GCC_IEC_559_COMPLEX
+                         GCC's -ffast-math family, with libstdc++'s _GLIBCXX_FAST_MATH (each defined, undefined or valued
+                         otherwise under it): RUN, GCC 16.
   _M_FP_FAST, _M_FP_PRECISE, _M_FP_CONTRACT  MSVC's /fp:fast, which QB_ENABLE_FAST_MATH adds to MSVC's Release
                          (cmake/qbCompiler.cmake), defines the first and the third and not the second: READ
                          (Microsoft's documentation of predefined macros; the third since Visual Studio 2022, and
                          under /fp:contract).
   __MSVC_RUNTIME_CHECKS  any /RTC option; CMake's and qb's Debug flags for MSVC hold /RTC1: READ (Microsoft's
                          documentation of /RTC; CMake's module; cmake/qbCompiler.cmake).
-  _ITERATOR_DEBUG_LEVEL  MSVC's library: 2 by default in Debug, 0 in Release: READ (Microsoft's documentation).
+  _ITERATOR_DEBUG_LEVEL  MSVC's library: 2 by default in Debug, 0 in Release: READ (Microsoft's documentation of
+                         _ITERATOR_DEBUG_LEVEL; microsoft/STL's yvals.h at b0610f7b).
   _HAS_ITERATOR_DEBUGGING, _SECURE_SCL  MSVC's library, the two it derives _ITERATOR_DEBUG_LEVEL from: the first 1
                          under _DEBUG and 0 otherwise, the second following the first: READ (<yvals.h> of MSVC 14.44
-                         and 14.51).
+                         and 14.51; microsoft/STL's at b0610f7b).
   _CONTAINER_DEBUG_LEVEL MSVC's library: 0 where _ITERATOR_DEBUG_LEVEL is 0, 1 otherwise: READ (microsoft/STL's
-                         <yvals.h> at vs-2022-17.0; today's refuses it, STL1006, superseded by _MSVC_STL_HARDENING).
+                         <yvals.h> at vs-2022-17.0; at b0610f7b it refuses it, STL1006, superseded by
+                         _MSVC_STL_HARDENING).
   _FORTIFY_SOURCE        the C library's checked functions: READ (the macOS SDK's <_types.h> sets 2 by default, in every
                          mode); that a distribution's compiler defines it when optimizing is not verified here.
-  _MSVC_STL_HARDENING    MSVC's library's hardening, 0 by default in both modes, a -D otherwise: READ (<yvals.h> of
-                         MSVC 14.44 and 14.51); as libc++'s below, a header that tests it may change a layout.
-  _GLIBCXX_DEBUG         libstdc++'s debug mode, which "changes the sizes and behavior" of its containers: READ (its
-                         manual, "Using the Debug Mode").
-  _LIBCPP_HARDENING_MODE libc++'s hardening mode, a vendor's default or a -D: READ (its documentation: the mode itself
-                         changes no ABI; a header that tests it may change a layout).
   EV_FEATURE_CODE        libev's two bits of EV_FEATURES that -Os and -O2 set differently in ev.h's fallback, which is
   EV_FEATURE_DATA        compiled only where no configuration defined EV_FEATURES first (src/qb/ev/ev.h): READ, and held
                          by name. Where qb's CMake target is linked the configuration does: the target's QB_EV_CONFIG_H
@@ -250,9 +259,9 @@ LIMITS
     one-line unit inside a longer declaration whose other lines change, the same block pasted elsewhere in the SAME
     header; what a name that is no macro stands for -- the body of a function the lines call, a constant's value,
     a type: the fourth item follows `#define` lines, nothing else;
-  * a macro defined outside the paths read -- a compiler's or a library's not in the list, a project's passed by `-D`
-    -- is no build-mode macro here. The known instance is the library's own `assert`: it expands differently under
-    NDEBUG and is not seen, and what it can change is not a function's body alone -- in an unevaluated operand it
+  * a macro defined outside the paths read -- a compiler's not in the list, a library's neither in it nor under the
+    three prefixes, a project's passed by `-D` -- is no build-mode macro here. The known instance is the library's own
+    `assert` (MSVC's `_STL_ASSERT` is of its kind): it expands differently under NDEBUG and is not seen, and what it can change is not a function's body alone -- in an unevaluated operand it
     selects a type with no line under a conditional and nothing naming `qb::debug` (a default template argument
     `!noexcept(assert(true))`);
   * a definition in a root that depends on the one judged (a module's `#define` of a macro qb's unit uses) is not in
@@ -297,13 +306,12 @@ import sys
 import traceback
 
 BUILD_MODE_MACROS = ("NDEBUG", "_DEBUG", "DEBUG", "__OPTIMIZE__", "__NO_INLINE__", "__OPTIMIZE_SIZE__", "__SSP__",
-                     "__SSP_STRONG__", "_GLIBCXX_ASSERTIONS", "_GLIBCXX_EXTERN_TEMPLATE", "__FAST_MATH__",
-                     "__FINITE_MATH_ONLY__", "_GLIBCXX_FAST_MATH", "__NO_MATH_ERRNO__", "__NO_SIGNED_ZEROS__",
-                     "__NO_TRAPPING_MATH__", "__RECIPROCAL_MATH__", "__ASSOCIATIVE_MATH__", "__GCC_IEC_559",
-                     "__GCC_IEC_559_COMPLEX", "__MSVC_RUNTIME_CHECKS", "_ITERATOR_DEBUG_LEVEL",
-                     "_CONTAINER_DEBUG_LEVEL", "_FORTIFY_SOURCE", "_GLIBCXX_DEBUG", "_LIBCPP_HARDENING_MODE",
-                     "EV_FEATURE_CODE", "EV_FEATURE_DATA", "__ARM_FP_FAST", "_M_FP_FAST", "_M_FP_PRECISE",
-                     "_M_FP_CONTRACT", "_HAS_ITERATOR_DEBUGGING", "_SECURE_SCL", "_MSVC_STL_HARDENING")
+                     "__SSP_STRONG__", "__FAST_MATH__", "__FINITE_MATH_ONLY__", "__NO_MATH_ERRNO__",
+                     "__NO_SIGNED_ZEROS__", "__NO_TRAPPING_MATH__", "__RECIPROCAL_MATH__", "__ASSOCIATIVE_MATH__",
+                     "__GCC_IEC_559", "__GCC_IEC_559_COMPLEX", "__MSVC_RUNTIME_CHECKS", "_ITERATOR_DEBUG_LEVEL",
+                     "_CONTAINER_DEBUG_LEVEL", "_FORTIFY_SOURCE", "EV_FEATURE_CODE", "EV_FEATURE_DATA", "__ARM_FP_FAST",
+                     "_M_FP_FAST", "_M_FP_PRECISE", "_M_FP_CONTRACT", "_HAS_ITERATOR_DEBUGGING", "_SECURE_SCL")
+LIBRARY_PREFIXES = ("_LIBCPP_", "_GLIBCXX_", "_MSVC_STL_")  # every name under them is a build-mode macro (the head)
 MEMBER_NAMED = ("DEBUG",)  # the one build-mode macro whose name behind `::`, `.` or `->` is no macro (see the head)
 NOT_DERIVED = ("EV_FEATURES",)  # derives nothing by a `#define` or `#undef` that stands in a unit the script pins
 HEADER_SUFFIXES = (".h", ".hh", ".hpp", ".hxx", ".tpp", ".ipp", ".inl")
@@ -842,10 +850,10 @@ def replacement(rest: str) -> str:
     return rest
 
 
-def derive(headers: list[Header], exempt: set[int]) -> set[str]:
+def derive(headers: list[Header], exempt: set[int], base: set[str]) -> set[str]:
     """The derived macros, over every header read (judged or context): each macro and each conditional handled once.
-    `exempt`: the `#define` and `#undef` lines that derive nothing (those of NOT_DERIVED in a unit the script pins)."""
-    base = set(BUILD_MODE_MACROS)
+    `exempt`: the `#define` and `#undef` lines that derive nothing (those of NOT_DERIVED in a unit the script pins);
+    `base`: the build-mode macros."""
     conds_naming: dict[str, list[Cond]] = {}
     defines_naming: dict[str, list[str]] = {}
     derived: set[str] = set()
@@ -1350,6 +1358,8 @@ def main(argv: list[str]) -> int:
         return 2
     readable = [h for h in headers + context if not h.refused]
     defs, holds = definitions(readable)
+    base = set(BUILD_MODE_MACROS) | {name for h in readable for lg in h.lines for name in names(lg.text)
+                                     if name.startswith(LIBRARY_PREFIXES)}
     out: list[str] = []
     total = 0
     # the script's pins: each path answers ONE file among the headers read; their NOT_DERIVED lines derive nothing
@@ -1368,15 +1378,15 @@ def main(argv: list[str]) -> int:
             continue
         h = at_path[0]
         digests = {d for p, d, _r in PINNED_IN_SCRIPT if p == pin_path}
-        base_units = units_of(h, set(BUILD_MODE_MACROS), defs, holds)
+        base_units = units_of(h, base, defs, holds)
         if digests <= {u.digest for u in base_units}:  # every pin answers a unit; a definition of the macro added
             # anywhere, in this file or another, is in the digests' fourth item and stops that: the lines below are the
             # pinned units' own
             exempt |= {id(lg) for lg in h.lines if lg.kind in ("define", "undef") and lg.name in NOT_DERIVED}
         if h in headers:
             pinned_file[pin_path] = h
-    derived = derive(readable, exempt)
-    macros = set(BUILD_MODE_MACROS) | derived
+    derived = derive(readable, exempt, base)
+    macros = base | derived
     pinned_units = pinned_lines = script_units = annotations = 0
     comments = rewrites = 0  # the findings a comment answers, and those only a rewriting does
     used: set[int] = set()
