@@ -47,8 +47,8 @@ layout. Every branch of a governing conditional is governed, `#else` too, and ev
     Anything else named `debug` in a scanned header is renamed, or its line carries its reason.
 
 A UNIT is the governed lines of one branch of an OUTERMOST governing conditional (nested conditionals included), or one
-line governed on its own. A unit is refused unless it is annotated -- and five things no annotation answers, because
-what they do lands outside the lines a reason is written about, in one mode only:
+line governed on its own. A unit is refused unless it is annotated -- and six things no annotation answers, because
+what they do lands outside the lines a reason is written about, in one mode only, or is written by CMake:
   * a governed line that returns a value: `return`, `co_return` or `co_yield` followed by anything but `;` -- the next
     thing written, on a later line too; within the line on a `#define`. A function's value is the build mode under a
     name nothing follows (`N = f() ? 64 : 32` sizes a record by it), on a branch's line as on a line governed on its
@@ -57,13 +57,17 @@ what they do lands outside the lines a reason is written about, in one mode only
   * a governed `#include`, `#include_next` or `#import` (what it brings);
   * a governed `#line` (every later line's number);
   * `__COUNTER__` on a governed line, in a nested conditional's directive, or in a governing conditional's own (every
-    later use's value).
-The refusal says what to do: let the statement that differs return nothing, or make the two values equal; define a
-function in both modes (one defined under the conditional is a declaration a build mode selects); drop a conditional
-around an `assert`, which is redundant (the library's `assert` is a limit below); define above the conditional, in both
-modes, the lambda a debug-only check that is no `assert` calls; write the directive in both modes. One shape has no way
-through, and its refusal says so: a pragma only one mode can hold (MSVC's `#pragma comment(lib, ...)` naming a debug
-library) -- the build selects the library, not a header.
+    later use's value);
+  * in a header's template, a `#cmakedefine`, a `#cmakedefine01`, a `@VAR@` or a `${VAR}` on a unit's line, and a
+    unit anywhere that names a macro whose definitions -- through the digest's fourth item, below -- reach one: what
+    CMake writes there is decided when the build is configured, and no text here holds it.
+Every refusal says what to do, from one table, REMEDIES: let the statement that differs return nothing, or make the two
+values equal; define a function in both modes (one defined under the conditional is a declaration a build mode
+selects); drop a conditional around an `assert`, which is redundant (the library's `assert` is a limit below); define
+above the conditional, in both modes, the lambda a debug-only check that is no `assert` calls; write the directive in
+both modes; define the macro with `#define` in a header. One shape has no way through, and its refusal says so: a
+pragma only one mode can hold (MSVC's `#pragma comment(lib, ...)` naming a debug library) -- the build selects the
+library, not a header.
 
 A FILE IS REFUSED WHOLE, not read and not answerable, where this reading and a compiler's can part -- each a rule of
 one line, fixed by rewriting the text it names:
@@ -89,7 +93,9 @@ one line, fixed by rewriting the text it names:
   * a literal is followed directly by a raw string's prefix (GCC reads a suffix, Clang a raw string);
   * a physical or a logical line that begins with a conditional's directive is read as the inside of a comment or a
     literal (the tripwire, for what none of the rules above sees);
-  * its conditionals do not balance.
+  * its conditionals do not balance;
+  * it is a header's template named otherwise than `<header>.cmakein` (`config.h.in`, `config.h.cmake`): the one
+    template of the trees scanned is a `.cmakein`, read as such, and no other suffix is read.
 
 HOW TO ANSWER A REFUSAL
 -----------------------
@@ -107,9 +113,10 @@ is an error: a unit with no annotation; an annotation whose digest is not its un
 most annotations of a run are stale at once, the run says first that the root named is not the one they were pinned
 under); one with no reason, or the placeholder for one; one on a line that is no unit's place; `abi-lint:` anywhere
 else -- in a string literal, in a block comment, in a `//` comment a backslash continues, or not at a `//` comment's
-start; the form with no digest, `// abi-lint: allow <reason>`, and `// abi-lint: unfollowed`, which no longer exist.
-A run that fails ends on what answers its findings: the comment to write, where a finding prints one; a rewriting of
-the text, where none is printed -- a header refused whole, a line no reason answers.
+start; the form with no digest, `// abi-lint: allow <reason>`, which no longer exists. A run that fails ends on what
+answers its findings: the comment to write, where a finding prints one; a rewriting of the text, where none is printed
+-- a header refused whole, a line no reason answers, an annotation where none is read, a unit pinned twice, a pin of
+the script's table that answers nothing.
 
 THE DIGEST
 ----------
@@ -127,16 +134,17 @@ The first 12 hex digits of the SHA-256 of these lines, joined by line feeds, in 
      outermost first, each as the second item reads a branch's), in the order of the headers' paths under their
      roots, then of the lines.
 Each line is a LOGICAL one: its continuation lines spliced; a directive goes on behind a block comment that crosses a
-line end. In each, every comment is a blank; every character of a literal -- a string, a character, a raw string's
-line, a header-name -- is kept as written; outside literals each run of spaces and tabs is one space, and none stands
-at either end. So a changed line, a character changed in a literal, a line added or removed, a changed condition, a
-header moved or renamed and a changed definition of any name the unit holds, or of a macro such a definition expands
-through, however far -- or such a definition put under another conditional --, change the digest; a comment, a blank line and a re-spacing outside literals do not -- a
+line end. In each, every comment is a blank; every character of a literal -- a string, a character, a raw string's line,
+a header-name -- is kept as written; outside literals each run of spaces and tabs is one space, and none stands at
+either end. So a changed line, a character changed in a literal, a line added or removed, a changed condition, a header
+moved or renamed and a changed definition of any name the unit holds, or of a macro such a definition expands through,
+however far -- or such a definition put under another conditional --, change the digest (a chain that reaches a macro
+whose value CMake writes refuses the unit, above); a comment, a blank line and a re-spacing outside literals do not -- a
 directive respelled with `%:` does. The price is paid in harmless edits: a parameter renamed, a word changed in the
 replacement of a macro three expansions away from a unit, in any header read, and the unit is refused until its lines
-are read again. Every run lists each annotated unit, its digest and its reason, and its totals; `--units-to FILE`
-writes one line a pinned unit (the root, the header's path under it, the digest, the governed lines, the reason) for a
-list read in the change that alters it.
+are read again. Every run lists each annotated unit, its digest and its reason, and its totals; `--units-to FILE` writes
+one line a pinned unit (the root, the header's path under it, the digest, the governed lines, the reason) for a list
+read in the change that alters it.
 
 A file that cannot carry the comment -- src/qb/ev/ev.h, libev's C header, held byte-identical with another repository
 -- has its units pinned in this script's own table, PINNED_IN_SCRIPT (its path under the root scanned, the digest, the
@@ -196,8 +204,8 @@ that method does not look. So every name under the configuration prefix of the t
   __ARM_FP_FAST          defined under -ffast-math on arm64: RUN, Apple clang 21 and GCC 16.
   __NO_MATH_ERRNO__, __NO_SIGNED_ZEROS__, __NO_TRAPPING_MATH__, __RECIPROCAL_MATH__, __ASSOCIATIVE_MATH__,
   __GCC_IEC_559, __GCC_IEC_559_COMPLEX
-                         GCC's -ffast-math family, with libstdc++'s _GLIBCXX_FAST_MATH (each defined, undefined or valued
-                         otherwise under it): RUN, GCC 16.
+                         GCC's -ffast-math family, with libstdc++'s _GLIBCXX_FAST_MATH (each defined, undefined or
+                         valued otherwise under it): RUN, GCC 16.
   _M_FP_FAST, _M_FP_PRECISE, _M_FP_CONTRACT  MSVC's /fp:fast, which QB_ENABLE_FAST_MATH adds to MSVC's Release
                          (cmake/qbCompiler.cmake), defines the first and the third and not the second: READ
                          (Microsoft's documentation of predefined macros; the third since Visual Studio 2022, and
@@ -229,8 +237,9 @@ READING A FILE
 --------------
 The headers under the path given whose name ends in `.h`, `.hh`, `.hpp`, `.hxx`, `.tpp`, `.ipp` or `.inl` -- in any
 case: a file system that folds case opens `LAYOUT.H` for `#include "layout.h"` --, and the templates a build writes a
-header from, named as a header with `.in` or `.cmakein` behind (src/qb/ev/config.h.cmakein, from which CMake writes the
-`ev_config.h` every unit includes before ev.h's own defaults), outside any directory named `vendor`, `modules`,
+header from, named as a header with `.cmakein` behind (src/qb/ev/config.h.cmakein, from which CMake writes the
+`ev_config.h` every unit includes before ev.h's own defaults: the one template of qb's, the modules' and the examples'
+trees), outside any directory named `vendor`, `modules`,
 `build`, `tests` or `third_party` under the root. A template is read as the text it is, before the build writes it: a
 limit below; a file given is read whatever its
 name, under its own name (its digests then read that name, not its path under its directory). A directory is named under
@@ -261,9 +270,9 @@ LIMITS
     a type: the fourth item follows `#define` lines, nothing else;
   * a macro defined outside the paths read -- a compiler's not in the list, a library's neither in it nor under the
     three prefixes, a project's passed by `-D` -- is no build-mode macro here. The known instance is the library's own
-    `assert` (MSVC's `_STL_ASSERT` is of its kind): it expands differently under NDEBUG and is not seen, and what it can change is not a function's body alone -- in an unevaluated operand it
-    selects a type with no line under a conditional and nothing naming `qb::debug` (a default template argument
-    `!noexcept(assert(true))`);
+    `assert` (MSVC's `_STL_ASSERT` is of its kind): it expands differently under NDEBUG and is not seen, and what it can
+    change is not a function's body alone -- in an unevaluated operand it selects a type with no line under a
+    conditional and nothing naming `qb::debug` (a default template argument `!noexcept(assert(true))`);
   * a definition in a root that depends on the one judged (a module's `#define` of a macro qb's unit uses) is not in
     the judged root's run, so not in its digests: a module that redefines a qb macro is read by the module's run alone;
   * a name made by `##` (`#define QB_CAT(a, b) a##b`, then `#if QB_CAT(ND, EBUG)`) is not seen;
@@ -276,12 +285,11 @@ LIMITS
     only where it is asked to;
   * libev's bits read under another name than the two above (`#if (EV_FEATURES) & 2`) where EV_FEATURES is the one
     src/qb/ev/ev.h defines, its two units pinned: that macro is not derived there;
-  * a header's template is read as its text stands, not as the header a build writes from it: a `#cmakedefine` or
-    `#cmakedefine01` line is a directive that defines nothing here -- the macro it will define is not derived, and no
-    digest reads it --, and `@VAR@` is read as written, not as what CMake puts there. A line of these under a
-    build-mode conditional is governed, and refused or pinned, as any line is; in src/qb/ev/config.h.cmakein, the one
-    template of qb's `src`, they write the `EV_USE_*` and `HAVE_*` answers, the watcher families and the link names,
-    under no build-mode macro;
+  * a header's template is read as its text stands, not as the header a build writes from it: the macro a
+    `#cmakedefine` or `#cmakedefine01` line will define is not derived (a conditional on it governs nothing), and
+    `@VAR@` is read as written. A unit that holds one, or reaches one, is refused (above); in
+    src/qb/ev/config.h.cmakein they write the `EV_USE_*` and `HAVE_*` answers, the watcher families and the link
+    names, under no build-mode macro, and none of qb's units reaches one;
   * a file the scan excludes, or that is no header, is not read: what an unconditional `#include` brings from such a
     file -- enumerators into an enumeration, members into a class (qb/io/system/sys__socket.h includes a `.cpp` under
     QB_HEADER_ONLY) -- is not seen;
@@ -315,25 +323,91 @@ LIBRARY_PREFIXES = ("_LIBCPP_", "_GLIBCXX_", "_MSVC_STL_")  # every name under t
 MEMBER_NAMED = ("DEBUG",)  # the one build-mode macro whose name behind `::`, `.` or `->` is no macro (see the head)
 NOT_DERIVED = ("EV_FEATURES",)  # derives nothing by a `#define` or `#undef` that stands in a unit the script pins
 HEADER_SUFFIXES = (".h", ".hh", ".hpp", ".hxx", ".tpp", ".ipp", ".inl")
-TEMPLATE_SUFFIXES = (".in", ".cmakein")  # behind a header's name: the template a build writes that header from
+TEMPLATE_SUFFIXES = (".cmakein", ".in", ".cmake")  # behind a header's name: a template a build writes it from
+TEMPLATE_READ = ".cmakein"  # the one template suffix the trees use, and the one read: the others refuse the file
+CMAKE_DEFINES = ("cmakedefine", "cmakedefine01")  # a template's directives whose value CMake writes
+CMAKE_VARIABLE = re.compile(r"@[A-Za-z_][A-Za-z0-9_]*@|\$\{[^}\n]*\}")  # what configure_file() replaces
 EXCLUDED_NAMES = ("vendor", "modules", "build", "tests", "third_party")
 DIGEST_LENGTH = 12
 # Units of a file that cannot carry an annotation, each answered here: (the file's path under the root it is scanned
 # from, the unit's digest, the reason). src/qb/ev/ev.h alone: libev's header, held byte-identical with another
 # repository, and a C header -- no qb comment belongs in it. A header the repository can edit never uses this table.
 # The pins answer ONE file: two files at the path, among the roots judged and the contexts read, are an error.
-EV_REASON = ("libev's fallback: where no configuration defined EV_FEATURES first, 0x7c at -Os and 0x7f otherwise -- the "
-             "CODE and DATA bits alone differ, and a conditional on EV_FEATURE_CODE or EV_FEATURE_DATA, which carry "
-             "them, is governed as a build-mode macro's; config.h.cmakein defines it 0x7f inside its include guard "
-             "alone, a line this digest reads with the directives around it; that ev.h includes the header CMake "
-             "writes from it before these lines, in every unit qb's target compiles, is CMake's and ev.h's, read by no "
-             "digest")
+EV_REASON = ("libev's fallback: where no configuration defined EV_FEATURES first, 0x7c at -Os and 0x7f otherwise -- "
+             "the CODE and DATA bits alone differ, and a conditional on EV_FEATURE_CODE or EV_FEATURE_DATA, which "
+             "carry them, is governed as a build-mode macro's; config.h.cmakein defines it 0x7f inside its include "
+             "guard alone, a line this digest reads with the directives around it; that ev.h includes the header "
+             "CMake writes from it before these lines, in every unit qb's target compiles, is CMake's and ev.h's, read "
+             "by no digest")
 PINNED_IN_SCRIPT = (
     ("qb/ev/ev.h", "88cc9ed2440d", EV_REASON),
     ("qb/ev/ev.h", "a521c07684d6", EV_REASON),
 )
 PLACEHOLDER = "<why nothing these lines do changes a layout, a value or a definition used elsewhere>"
 QUESTION = "why nothing these lines do changes a layout, a value or a definition used elsewhere, in either mode"
+# Each refusal and what answers it, printed behind its words; the negative control reads each one's words. A tuple is
+# printed one line a remedy, each saying the shape it is for.
+REMEDIES = {
+    # a file refused whole
+    "not-utf8": "save the file as UTF-8",
+    "nul": "save the file as UTF-8; a NUL meant in a literal is written as its escape, `\\0`, in an ordinary literal",
+    "line-end": ("end every line with a line feed, or a carriage return and a line feed; where the character itself is "
+                 "meant in an ordinary literal, write its escape, `%s` -- a raw string holds no escape: write that "
+                 "literal as an ordinary one, with the escape"),
+    "splice-blanks": "remove the blanks behind the backslash, or end the line with another character",
+    "not-ascii": "write the name in ASCII (prose goes in a comment, text in a literal)",
+    "header-name": "write the name without it, `/` between its names",
+    "comment-behind": "write the comment behind the directive as a `//` comment, or on a line of its own",
+    "embed": "embed the data from a source file, which is not scanned, or test for it in the build",
+    "import": "`#include` the header, or import it from a source file",
+    "literal-raw": "put a blank between them",
+    "diagnostic": "write the text without `/*`; a comment goes behind `//`, or on a line of its own",
+    "raw-directive": "write the string as an ordinary literal, or in code",
+    "tripwire": "begin the line with another character, or rewrite what opens the comment or the literal before it",
+    "unopened": "remove it, or open the conditional it belongs to",
+    "unclosed": "close it with `#endif`",
+    "template": ("name it `<header>.cmakein`, the one template's name read here (in its configure_file() too), or move "
+                 "it out of the root scanned"),
+    # a unit, and an annotation that answers it or does not
+    "unit": "to keep it, end line %d with: %s",
+    "unit-replace": "to keep it, replace the `//` comment that ends line %d with: %s",
+    "unit-continued": ("to keep it, remove the `//` comment that a backslash continues from line %d onto line %d, then "
+                       "end line %d with: %s"),
+    "annotation": "write: %s",
+    "marker": ("move the annotation to the end of the line that selects its lines -- the line a refusal names -- as "
+               "`// abi-lint: allow <digest> <reason>`; a text that is no annotation writes `abi-lint` apart from its "
+               "colon"),
+    "verb": "write `// abi-lint: allow <digest> <reason>`",
+    "pinned-twice": "remove the comment: the script's table holds the reason",
+    # the script's own table
+    "two-files": "judge each in a run of its own, the other read in neither run's context",
+    "stale-pin": "remove it from the script's table, or pin the unit as it is now",
+    # a line no reason answers
+    "returns": ("the statement that differs returns nothing -- it checks, logs or throws --, or the two values are "
+                "made equal;",
+                "a function DEFINED under the conditional (a member function too) is a declaration a build mode "
+                "selects: define it in both modes;",
+                "a lambda inside a debug-only `assert(...)`: the conditional around an `assert` is redundant -- "
+                "remove it (the library's `assert` under NDEBUG is a written limit of this script);",
+                "a lambda that returns a value in a debug-only check that is no `assert`: define it above the "
+                "conditional, in both modes, and name it under it (`[[maybe_unused]] const auto ordered = [](int a, "
+                "int b) { return a < b; };`);",
+                "`return` and its `;` on two lines return nothing: they are not refused."),
+    "pragma": ("move it out of the conditional, or write it the same in both modes;",
+               "a pragma only one mode can hold -- MSVC's `#pragma comment(lib, ...)` naming a debug library -- has "
+               "no way through here: select the library where the build links it (CMake's `debug` and `optimized` "
+               "keywords of target_link_libraries), not in a header."),
+    "include": ("include the file in both modes, and select inside it.",),
+    "line": ("remove it, or write it the same in both modes.",),
+    "counter": ("name `__COUNTER__` outside the conditional, or not at all.",),
+    "cmake": ("move the line out of the conditional, or let it name no macro whose value CMake writes: define that "
+              "macro with `#define` in a header, not with a template's `#cmakedefine` or `@VAR@`.",),
+}
+
+
+def whole(what: str, remedy: str, *args: object) -> str:
+    """A file refused whole: what is refused, then what answers it."""
+    return "%s: refused whole, not read -- %s" % (what, REMEDIES[remedy] % args if args else REMEDIES[remedy])
 
 SPLICE = re.compile(r"\\\n")  # translation phase 2: a backslash before a line end joins two lines
 SPLICE_BEHIND_BLANKS = re.compile(r"\\[ \t\f\v]+$", re.M)  # a splice for GCC and Clang, for MSVC only from C++23 on
@@ -462,26 +536,26 @@ class Text:
                 elif directive and name in ("__has_include", "__has_include_next"):
                     after = HEADER_NAME_IN_PARENS
                 if name == "__has_embed" or (first and name == "embed"):
-                    self.refuse("line %d: `#embed` or `__has_embed`, whose header-name is not read here -- embed the "
-                                "data from a source file, which is not scanned, or test for it in the build" %
-                                self.line_of(i))
+                    self.refuse(whole("line %d: `#embed` or `__has_embed`, whose header-name this reading does not "
+                                      "read" % self.line_of(i), "embed"))
                 if not directive and name == "import" and HEADER_NAME_AFTER.match(t, j):
-                    self.refuse("line %d: `import` followed by a header-name, which C++20 reads as a header unit's "
-                                "name and this reading does not -- `#include` the header, or import it from a source "
-                                "file" % self.line_of(i))
+                    self.refuse(whole("line %d: `import` followed by a header-name, which C++20 reads as a header "
+                                      "unit's name and this reading does not" % self.line_of(i), "import"))
                 if after is not None:
                     if COMMENT_BEHIND.match(t, j):
-                        self.refuse("line %d: a block comment between `%s` and its header-name, which a compiler "
-                                    "reads as a blank and this reading does not -- write the comment behind the "
-                                    "directive as a `//` comment, or on a line of its own" % (self.line_of(i), name))
+                        self.refuse(whole("line %d: a block comment between `%s` and its header-name, which a "
+                                          "compiler reads as a blank and this reading does not" % (self.line_of(i),
+                                                                                                    name),
+                                          "comment-behind"))
                     m = after.match(t, j)
                     if m and self.header_name(m.end() - 1):
                         i = self.literals[-1][1]
                         continue
                 if j < n and t[j] == '"' and name in RAW_PREFIXES:
                     if i == last_literal_end:
-                        self.refuse("a literal followed directly by `%s\"` -- put a blank between them: GCC reads a "
-                                    "suffix and an ordinary string, clang a raw string" % name)
+                        self.refuse(whole("line %d: a literal followed directly by `%s\"`: GCC reads a suffix and "
+                                          "an ordinary string, Clang a raw string" % (self.line_of(i), name),
+                                          "literal-raw"))
                     end = self.raw_string(j)
                     if end is not None:
                         self.literals.append((j, end))
@@ -531,10 +605,10 @@ class Text:
         # C++20, one character later for Clang 19
         held = [s for s in ("/*", "//", "'", '"', "\\") if s in t[at + 1:end] and (t[at] == "<" or s == "\\")]
         if held:
-            self.refuse("a header-name holds %s (line %d) -- write it without: in `<...>` a compiler that does not "
-                        "evaluate the name reads `/*`, `//` and a quote as the start of a comment or a literal; at a "
-                        "backslash Clang reads the next character into the name where GCC and MSVC end it -- write `/` "
-                        "between its names" % (" and ".join("`%s`" % s for s in held), self.line_of(at)))
+            self.refuse(whole("a header-name holds %s (line %d): in `<...>` a compiler that does not evaluate the "
+                              "name reads `/*`, `//` and a quote as the start of a comment or a literal; at a "
+                              "backslash Clang reads the next character into the name where GCC and MSVC end it" % (
+                                  " and ".join("`%s`" % s for s in held), self.line_of(at)), "header-name"))
         self.literals.append((at, end + 1))
         return True
 
@@ -649,6 +723,7 @@ class Header:
         self.path = path  # as printed
         self.rel = rel if rel is not None else os.path.basename(path)  # its path under its root, `/` between names
         self.root = root
+        self.template = template_suffix(self.rel)  # the suffix of a header's template, "" for a header
         self.refused = ""  # why the file is not read
         self.raw: list[str] = []
         self.joined = self.blanked = ""
@@ -658,26 +733,29 @@ class Header:
         self.line_starts: list[int] = [0]
 
     def read(self) -> None:
+        if self.template and self.template != TEMPLATE_READ:
+            self.refused = whole("a header's template named `%s`, which this script does not read" % self.template,
+                                 "template")
+            return
         with open(self.path, "rb") as fh:
             data = fh.read()
         try:
             text = data.decode("utf-8")
         except UnicodeDecodeError as exc:
-            self.refused = "not UTF-8 (byte %d): not read -- a compiler may find a conditional in it" % exc.start
+            self.refused = whole("not UTF-8 (byte %d), where a compiler may find a conditional" % exc.start,
+                                 "not-utf8")
             return
         if "\x00" in text:
-            self.refused = "holds a NUL character (UTF-16?): not read -- a compiler may find a conditional in it"
+            self.refused = whole("holds a NUL character (UTF-16?), where a compiler may find a conditional", "nul")
             return
         if text.startswith("\ufeff"):
             text = text[1:]
         m = LINE_ENDS.search(text)
         if m:
             escape = "\\r" if m.group() == "\r" else "\\u%04X" % ord(m.group())
-            self.refused = ("line %d ends with %s, neither a line feed nor a carriage return before one: refused "
-                            "whole, not read -- compilers and editors do not agree where such a line ends: end every "
-                            "line with a line feed, or a carriage return and a line feed; where the character itself "
-                            "is meant, in a literal, write its escape, `%s`" % (
-                                text.count("\n", 0, m.start()) + 1, "U+%04X" % ord(m.group()), escape))
+            self.refused = whole("line %d ends with U+%04X, neither a line feed nor a carriage return before one: "
+                                 "compilers and editors do not agree where such a line ends" % (
+                                     text.count("\n", 0, m.start()) + 1, ord(m.group())), "line-end", escape)
             return
         self.raw = text.replace("\r\n", "\n").split("\n")
         if self.raw and self.raw[-1] == "":
@@ -685,26 +763,24 @@ class Header:
         self.joined = "\n".join(self.raw)
         m = SPLICE_BEHIND_BLANKS.search(self.joined)
         if m:  # measured: MSVC 19.51 in C++20 ends the line there (warning C5333), GCC 14 and Clang 19 join the two
-            self.refused = ("line %d ends with a backslash and blanks: refused whole, not read -- GCC and Clang join "
-                            "such a line with the next, MSVC only from C++23 on: remove the blanks behind the "
-                            "backslash, or end the line with another character" % (
-                                self.joined.count("\n", 0, m.start()) + 1))
+            self.refused = whole("line %d ends with a backslash and blanks: GCC and Clang join such a line with the "
+                                 "next, MSVC only from C++23 on" % (self.joined.count("\n", 0, m.start()) + 1),
+                                 "splice-blanks")
             return
         for line in self.raw:
             self.line_starts.append(self.line_starts[-1] + len(line) + 1)
         tx = self.text = Text(self.joined)
         tx.scan()
         if tx.refused:
-            self.refused = tx.refused + ": refused whole, not read"
+            self.refused = tx.refused
             return
         self.blanked = tx.blanked(keep_literals=False)
         kept, mask = tx.blanked(keep_literals=True), tx.literal_mask()
         m = NOT_ASCII.search(self.blanked)
         if m:  # where a compiler's identifier ends is not modelled: such a character is refused, never read
-            self.refused = ("line %d holds U+%04X outside every comment and literal: a character in code that is not "
-                            "ASCII is not read -- a compiler may continue a name with it where this script ends one: "
-                            "refused whole, not read: write the name in ASCII (prose goes in a comment, text in a "
-                            "literal)" % (self.physical_line(tx.to_physical(m.start())), ord(m.group())))
+            self.refused = whole("line %d holds U+%04X outside every comment and literal: a compiler may continue a "
+                                 "name with a character that is not ASCII where this script ends one" % (
+                                     self.physical_line(tx.to_physical(m.start())), ord(m.group())), "not-ascii")
             return
         # the logical lines; a directive goes on behind a block comment that crosses a line end (phase 3: one blank)
         crossing = set()
@@ -744,16 +820,15 @@ class Header:
             keyword = KEYWORD.match(DIGRAPH.sub(r"\1#", lg.text))
             keyword = keyword.group(1) if keyword else ""
             if keyword in DIAGNOSTIC_KEYWORDS and "/*" in written:
-                self.refused = ("line %d: a `#%s` line holds `/*`: which text a compiler reads as written behind "
-                                "`#pragma`, `#error` or `#warning` is not modelled here -- behind `#pragma mark` Clang "
-                                "reads `/*` as written where GCC opens a comment; behind `#pragma pack` both open one "
-                                "-- refused whole, not read: write the text without `/*`; a comment goes behind `//`, "
-                                "or on a line of its own" % (lg.first, keyword))
+                self.refused = whole("line %d: a `#%s` line holds `/*`: which text a compiler reads as written behind "
+                                     "`#pragma`, `#error` or `#warning` is not modelled here (behind `#pragma mark` "
+                                     "Clang reads `/*` as written where GCC opens a comment; behind `#pragma pack` "
+                                     "both open one)" % (lg.first, keyword), "diagnostic")
                 return
             if RAW_OPENER.search(written):
-                self.refused = ("line %d: a directive line holds a raw string's opener (`R\"...(`): where a compiler "
-                                "does not evaluate the line it may read another token there -- refused whole, not "
-                                "read: write the string as an ordinary literal, or in code" % lg.first)
+                self.refused = whole("line %d: a directive line holds a raw string's opener (`R\"...(`): where a "
+                                     "compiler does not evaluate the line it may read another token there" % lg.first,
+                                     "raw-directive")
                 return
         self.tripwire()
         if self.refused:
@@ -781,8 +856,8 @@ class Header:
             m = COND_ELIF.match(text)
             if m:
                 if not stack:
-                    self.refused = "line %d: `#%s` with no conditional open: refused whole, not read" % (lg.first,
-                                                                                                    m.group(1))
+                    self.refused = whole("line %d: `#%s` with no conditional open" % (lg.first, m.group(1)),
+                                         "unopened")
                     return
                 lg.kind = "else" if m.group(1) == "else" else "elif"
                 cond = stack[-1].cond
@@ -794,7 +869,7 @@ class Header:
                 continue
             if COND_CLOSE.match(text):
                 if not stack:
-                    self.refused = "line %d: `#endif` with no conditional open: refused whole, not read" % lg.first
+                    self.refused = whole("line %d: `#endif` with no conditional open" % lg.first, "unopened")
                     return
                 lg.kind = "endif"
                 lg.branch = stack.pop().cond.parent
@@ -807,8 +882,8 @@ class Header:
                 continue
             lg.kind = "directive"
         if stack:
-            self.refused = ("line %d: a conditional never closed: refused whole, not read" % stack[-1].cond.branches[0]
-                            .head.first)
+            self.refused = whole("line %d: a conditional never closed" % stack[-1].cond.branches[0].head.first,
+                                 "unclosed")
 
     def physical_line(self, offset: int) -> int:
         return bisect.bisect_right(self.line_starts, offset)
@@ -831,10 +906,9 @@ class Header:
         for at in sorted(begins):
             k = bisect.bisect_right(starts, at) - 1
             if k >= 0 and spans[k][0] <= at < spans[k][1]:
-                self.refused = ("line %d begins with a conditional's directive that this reading takes for the inside "
-                                "of a comment or a literal: refused whole, not read -- begin the line with another "
-                                "character, or rewrite what opens the comment or the literal before it" %
-                                self.physical_line(tx.to_physical(at)))
+                self.refused = whole("line %d begins with a conditional's directive that this reading takes for the "
+                                     "inside of a comment or a literal" % self.physical_line(tx.to_physical(at)),
+                                     "tripwire")
                 return
 
 
@@ -911,14 +985,15 @@ def enclosure(lg: Line) -> list[str]:
     return out
 
 
-def definitions(headers: list[Header]) -> tuple[dict[str, list[str]], dict[str, set[str]]]:
+def definitions(headers: list[Header]) -> tuple[dict[str, list[str]], dict[str, set[str]], set[str]]:
     """Each macro's `#define` and `#undef` lines over every header read (judged or context), each behind the directives
     that select it, as a digest reads them, in the order of the headers' paths under their roots, then of the lines;
-    and, for each macro, the names its
-    replacements hold -- a function-like macro's parameters aside: they stand for its arguments, which the line that
-    uses it holds."""
+    for each macro, the names its replacements hold -- a function-like macro's parameters aside: they stand for its
+    arguments, which the line that uses it holds; and the macros whose value CMake writes, which no text here holds: a
+    template's `#cmakedefine` of them, or a `@VAR@` in a template's `#define` of them."""
     found: dict[str, list[tuple[str, int, str]]] = {}
     holds: dict[str, set[str]] = {}
+    unvouched: set[str] = set()
     for h in headers:
         for lg in h.lines:
             if lg.kind in ("define", "undef"):
@@ -926,7 +1001,14 @@ def definitions(headers: list[Header]) -> tuple[dict[str, list[str]], dict[str, 
             if lg.kind == "define":
                 body = replacement(lg.rest)
                 holds.setdefault(lg.name, set()).update(names(body) - names(lg.rest[:len(lg.rest) - len(body)]))
-    return {name: [text for _r, _n, text in sorted(lines)] for name, lines in found.items()}, holds
+            if h.template and lg.kind == "define" and CMAKE_VARIABLE.search(lg.kept):
+                unvouched.add(lg.name)
+            text = DIGRAPH.sub(r"\1#", lg.text)
+            m = KEYWORD.match(text) if h.template and lg.kind == "directive" else None
+            defined = NAME.search(text, m.end()) if m and m.group(1) in CMAKE_DEFINES else None
+            if defined:
+                unvouched.add(defined.group())
+    return {name: [text for _r, _n, text in sorted(lines)] for name, lines in found.items()}, holds, unvouched
 
 
 def returns_value(h: Header, k: int) -> bool:
@@ -958,6 +1040,8 @@ def closed_by(h: Header, k: int) -> str:
             return "include"
         if lg.kind == "directive" and keyword == "line":
             return "line"
+    if h.template and CMAKE_VARIABLE.search(lg.kept):  # a `#cmakedefine` is refused through the name it defines
+        return "cmake"
     if "__COUNTER__" in named:
         return "counter"
     if named & set(PRAGMA_OPERATORS) and lg.kind in ("code", "define", "directive"):
@@ -968,19 +1052,20 @@ def closed_by(h: Header, k: int) -> str:
 
 
 def units_of(h: Header, macros: set[str], defs: dict[str, list[str]] | None = None,
-             holds: dict[str, set[str]] | None = None) -> list[Unit]:
-    """The units of a header, in the order of their places. `defs` and `holds`: what definitions() read."""
-    defs, holds = defs or {}, holds or {}
+             holds: dict[str, set[str]] | None = None, unvouched: set[str] | None = None) -> list[Unit]:
+    """The units of a header, in the order of their places. `defs`, `holds` and `unvouched`: what definitions() read."""
+    defs, holds, unvouched = defs or {}, holds or {}, unvouched or set()
     index = {id(lg): k for k, lg in enumerate(h.lines)}
 
-    def uses(named: set[str]) -> list[str]:
+    def uses(named: set[str]) -> tuple[list[str], bool]:
         """The definitions, in the headers read, of every name a unit holds, and of every name the replacement of a
-        definition so read holds -- to a fixpoint: a macro is pinned with all it expands through."""
+        definition so read holds -- to a fixpoint: a macro is pinned with all it expands through; and whether a name
+        so reached is one whose value CMake writes."""
         reached = more = set(named)
         while more:
             more = {held for name in more for held in holds.get(name, ())} - reached
             reached = reached | more
-        return [text for name in sorted(reached & set(defs)) for text in defs[name]]
+        return [text for name in sorted(reached & set(defs)) for text in defs[name]], bool(reached & unvouched)
 
     for cond in h.conds:  # in the order they open: an outer one first
         cond.governs = bool(cond.names & macros)
@@ -995,8 +1080,9 @@ def units_of(h: Header, macros: set[str], defs: dict[str, list[str]] | None = No
             outer.lines.append(lg)
         elif (lg.kind == "code" and (names(lg.text) & macros or names_qb_debug(lg.text))) or (
                 lg.kind == "directive" and names(lg.text) & macros):
-            what = closed_by(h, index[id(lg)])
-            units.append(Unit(lg.last, [lg], 1, digest_of([h.rel, normal(lg)] + uses(names(lg.text))), "",
+            read, cmake = uses(names(lg.text))
+            what = closed_by(h, index[id(lg)]) or ("cmake" if cmake else "")
+            units.append(Unit(lg.last, [lg], 1, digest_of([h.rel, normal(lg)] + read), "",
                               (lg.first, what) if what else None))
     for cond in h.conds:
         if not cond.governs or cond.branches[0].outer is not cond.branches[0]:
@@ -1015,8 +1101,10 @@ def units_of(h: Header, macros: set[str], defs: dict[str, list[str]] | None = No
                 named = set(cond.names)
                 for lg in branch.lines:
                     named |= names(lg.text)
+                read, cmake = uses(named)
+                closed = closed or ((governed or [branch.head])[0].first, "cmake") if cmake else closed
                 units.append(Unit(branch.head.last, governed or [branch.head], len(governed),
-                                  digest_of([h.rel] + selectors + body + uses(named)),
+                                  digest_of([h.rel] + selectors + body + read),
                                   " / ".join("`%s`" % t for t in selectors), closed))
     return sorted(units, key=lambda u: u.place)
 
@@ -1047,25 +1135,8 @@ CLOSED_WORDS = {
     "include": "includes a file: what it brings lands outside the unit in one mode, and no reason answers it",
     "line": "is a `#line`: it renumbers every later line in one mode, and no reason answers it",
     "counter": "names `__COUNTER__`: each use moves the value of every later one in one mode, and no reason answers it",
-}
-CLOSED_REMEDIES = {
-    "returns": ["the statement that differs returns nothing -- it checks, logs or throws --, or the two values are "
-                "made equal;",
-                "a function DEFINED under the conditional (a member function too) is a declaration a build mode "
-                "selects: define it in both modes;",
-                "a lambda inside a debug-only `assert(...)`: the conditional around an `assert` is redundant -- "
-                "remove it (the library's `assert` under NDEBUG is a written limit of this script);",
-                "a lambda that returns a value in a debug-only check that is no `assert`: define it above the "
-                "conditional, in both modes, and name it under it (`[[maybe_unused]] const auto ordered = [](int a, "
-                "int b) { return a < b; };`);",
-                "`return` and its `;` on two lines return nothing: they are not refused."],
-    "pragma": ["move it out of the conditional, or write it the same in both modes;",
-               "a pragma only one mode can hold -- MSVC's `#pragma comment(lib, ...)` naming a debug library -- has "
-               "no way through here: select the library where the build links it (CMake's `debug` and `optimized` "
-               "keywords of target_link_libraries), not in a header."],
-    "include": ["include the file in both modes, and select inside it."],
-    "line": ["remove it, or write it the same in both modes."],
-    "counter": ["name `__COUNTER__` outside the conditional, or not at all."],
+    "cmake": ("holds a template's `#cmakedefine` or `@VAR@`, or names a macro whose definitions reach one: what CMake "
+              "writes there is decided when the build is configured, no text here holds it, and no reason answers it"),
 }
 
 
@@ -1109,23 +1180,18 @@ def check(h: Header, units: list[Unit], macros: set[str], pins: dict[str, tuple[
             where = "not at the start of its `//` comment"
         placed = PLACED.match(tx.logical, tx.comments[k][0], tx.comments[k][1]) if not where else None
         verb, rest = (placed.group("verb"), placed.group("rest")) if placed else ("", "")
-        if not where and verb == "unfollowed":
-            findings.append(Finding(n, "`// abi-lint: unfollowed` no longer exists: every header is read whole, and "
-                                       "a line a build mode compiles is answered by `// abi-lint: allow <digest> "
-                                       "<reason>` on the line that selects it", []))
-            continue
         if not where and verb != "allow":
-            findings.append(Finding(n, "`abi-lint: %s` is no annotation: write `// abi-lint: allow <digest> <reason>`"
-                                       % verb, []))
+            findings.append(Finding(n, "`abi-lint: %s` is no annotation -- %s" % (verb, REMEDIES["verb"]), [], True))
             continue
         if not where and n not in at_place:
             where = "on a line that is no unit's place"
         if where:
-            findings.append(Finding(n, "`abi-lint:` %s: an annotation stands at the end of the line that selects its "
-                                       "lines (a governing conditional's `#if...`, `#elif...` or `#else`), or of the "
-                                       "line governed on its own, as the comment every refusal prints" % where, []))
+            findings.append(Finding(n, "`abi-lint:` %s, where no annotation is read -- %s" % (
+                where, REMEDIES["marker"]), [], True))
             continue
         unit = at_place[n]
+        if unit.closed:  # no comment answers it: its own finding says what does
+            continue
         pinned = PINNED.match(rest)
         if not pinned:
             words = "an annotation with no digest, a form that no longer exists: the digest pins it to its lines"
@@ -1142,7 +1208,7 @@ def check(h: Header, units: list[Unit], macros: set[str], pins: dict[str, tuple[
         else:
             answered[n] = pinned.group("reason").strip()
             continue
-        finding = Finding(n, words, shown(unit) + ["  write: %s" % comment_to_write(unit)])
+        finding = Finding(n, words, shown(unit) + ["  " + REMEDIES["annotation"] % comment_to_write(unit)])
         answered[n] = finding
         findings.append(finding)
     annotated: list[tuple[Unit, str, bool]] = []
@@ -1155,14 +1221,14 @@ def check(h: Header, units: list[Unit], macros: set[str], pins: dict[str, tuple[
             line, what = u.closed
             under = ("under %s" % u.selector) if u.selector else "governed on its own"
             findings.append(Finding(u.place, "line %d, %s, %s" % (line, under, CLOSED_WORDS[what]),
-                                    shown(u) + ["  " + r for r in CLOSED_REMEDIES[what]], rewrite=True))
+                                    shown(u) + ["  " + r for r in REMEDIES[what]], rewrite=True))
             continue
         if pin is not None:
             used.add(pin[0])
             if said is not None:  # one reason, one place: the pair is refused
                 findings.append(Finding(u.place, "this unit is pinned twice, by a comment in the header and by the "
-                                                 "script's own table: one reason in one place -- remove the comment",
-                                        shown(u)))
+                                                 "script's own table: one reason in one place -- %s" %
+                                        REMEDIES["pinned-twice"], shown(u), True))
             else:
                 annotated.append((u, pin[1], True))
         elif isinstance(said, str):
@@ -1178,11 +1244,9 @@ def check(h: Header, units: list[Unit], macros: set[str], pins: dict[str, tuple[
             ending = [line_of(a) for a, b, kind in tx.comments
                       if kind == "//" and line_of(max(a, b - 1)) == u.place]  # a `//` comment ends the place
             if ending and ending[0] < u.place:  # begun above, a backslash continues it onto the place
-                how = ("to keep it, remove the `//` comment that a backslash continues from line %d onto line %d, "
-                       "then end line %d with: %s" % (ending[0], u.place, ending[0], comment_to_write(u)))
+                how = REMEDIES["unit-continued"] % (ending[0], u.place, ending[0], comment_to_write(u))
             else:
-                how = ("to keep it, replace the `//` comment that ends line %d with: %s" if ending
-                       else "to keep it, end line %d with: %s") % (u.place, comment_to_write(u))
+                how = REMEDIES["unit-replace" if ending else "unit"] % (u.place, comment_to_write(u))
             findings.append(Finding(u.place, what + "; no reason is pinned to it", shown(u) + ["  " + how]))
     return sorted(findings, key=lambda f: f.line), annotated
 
@@ -1197,15 +1261,15 @@ def printed(path: str) -> str:
     return path.replace(os.sep, "/") if os.sep != "/" else path
 
 
-def is_header(name: str) -> bool:
-    """Whether a file's name is a header's, or that of a header's template (`config.h.cmakein`): compared without
-    regard to case."""
+def template_suffix(name: str) -> str:
+    """The template suffix behind a header's name (`config.h.cmakein`), "" for none: compared without regard to case."""
     name = name.lower()
-    for suffix in TEMPLATE_SUFFIXES:
-        if name.endswith(suffix):
-            name = name[:-len(suffix)]
-            break
-    return name.endswith(HEADER_SUFFIXES)
+    return next((t for t in TEMPLATE_SUFFIXES if name.endswith(t) and name[:-len(t)].endswith(HEADER_SUFFIXES)), "")
+
+
+def is_header(name: str) -> bool:
+    """Whether a file's name is a header's, or that of a header's template: compared without regard to case."""
+    return name.lower().endswith(HEADER_SUFFIXES) or bool(template_suffix(name))
 
 
 def collect(root: str, seen: set[str], into: list[tuple[str, str, str]]) -> None:
@@ -1260,15 +1324,16 @@ def main(argv: list[str]) -> int:
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8", errors="backslashreplace")
     args = argv[1:]
-    if any(a in ("-h", "--help") for a in args):
-        print(USAGE)
-        return 0
     units_to = None
     contexts: list[str] = []
     paths: list[str] = []
-    while args:  # an option stands before the path or behind it
+    while args:  # an option stands before the path or behind it; an option's value is never read as an option
+        if args[0] in ("-h", "--help"):
+            print(USAGE)
+            return 0
         if args[0] in ("--units-to", "--context"):
-            if len(args) < 2 or not args[1] or (args[0] == "--units-to" and units_to is not None):
+            if len(args) < 2 or not args[1] or args[1].startswith("-") or (args[0] == "--units-to"
+                                                                            and units_to is not None):
                 print(USAGE, file=sys.stderr)
                 return 2
             if args[0] == "--units-to":
@@ -1357,11 +1422,12 @@ def main(argv: list[str]) -> int:
               file=sys.stderr)
         return 2
     readable = [h for h in headers + context if not h.refused]
-    defs, holds = definitions(readable)
+    defs, holds, unvouched = definitions(readable)
     base = set(BUILD_MODE_MACROS) | {name for h in readable for lg in h.lines for name in names(lg.text)
                                      if name.startswith(LIBRARY_PREFIXES)}
     out: list[str] = []
     total = 0
+    comments = rewrites = 0  # the findings a comment answers, and those only a rewriting does
     # the script's pins: each path answers ONE file among the headers read; their NOT_DERIVED lines derive nothing
     # only while that file's units carry the pinned digests, every one
     pinned_file: dict[str, Header] = {}
@@ -1370,15 +1436,17 @@ def main(argv: list[str]) -> int:
         at_path = [h for h in headers + context if h.rel == pin_path and os.path.isdir(h.root)]
         if len(at_path) > 1:
             total += 1
+            rewrites += 1
             out.append("%s: error: the script pins units of %s, and %d files are read at that path (%s): its pins "
-                       "answer one file -- none of them is answered, and their definitions derive as any other's" % (
-                           os.path.basename(__file__), pin_path, len(at_path), ", ".join(h.path for h in at_path)))
+                       "answer one file, so none of them is answered, and their definitions derive as any other's -- "
+                       "%s" % (os.path.basename(__file__), pin_path, len(at_path), ", ".join(h.path for h in at_path),
+                               REMEDIES["two-files"]))
             continue
         if not at_path or at_path[0].refused:
             continue
         h = at_path[0]
         digests = {d for p, d, _r in PINNED_IN_SCRIPT if p == pin_path}
-        base_units = units_of(h, base, defs, holds)
+        base_units = units_of(h, base, defs, holds, unvouched)
         if digests <= {u.digest for u in base_units}:  # every pin answers a unit; a definition of the macro added
             # anywhere, in this file or another, is in the digests' fourth item and stops that: the lines below are the
             # pinned units' own
@@ -1388,7 +1456,6 @@ def main(argv: list[str]) -> int:
     derived = derive(readable, exempt, base)
     macros = base | derived
     pinned_units = pinned_lines = script_units = annotations = 0
-    comments = rewrites = 0  # the findings a comment answers, and those only a rewriting does
     used: set[int] = set()
     stale: list[int] = []
     listed: list[tuple[str, str, str, int, str]] = []
@@ -1396,7 +1463,7 @@ def main(argv: list[str]) -> int:
         if h.refused:  # never judged; but what it defines is not read, and every derivation may differ: an error
             total += 1
             rewrites += 1
-            out.append("%s: error: %s -- read as a context, so its definitions are not read" % (h.path, h.refused))
+            out.append("%s: error: read as a context, so its definitions are not read: %s" % (h.path, h.refused))
     for h in headers:
         if h.refused:
             total += 1
@@ -1407,7 +1474,7 @@ def main(argv: list[str]) -> int:
         for i, (pin_path, pin_digest, reason) in enumerate(PINNED_IN_SCRIPT):
             if pinned_file.get(pin_path) is h:
                 mine[pin_digest] = (i, reason)
-        findings, annotated = check(h, units_of(h, macros, defs, holds), macros, mine, used, stale)
+        findings, annotated = check(h, units_of(h, macros, defs, holds, unvouched), macros, mine, used, stale)
         for f in findings:
             total += 1
             rewrites += f.rewrite
@@ -1429,9 +1496,10 @@ def main(argv: list[str]) -> int:
         met = [r for r in roots if os.path.isdir(r) and os.path.isdir(os.path.join(r, os.path.dirname(pin_path)))]
         if met and i not in used:
             total += 1
+            rewrites += 1
             out.append("%s: error: the script pins a unit of %s (digest %s) that the file no longer holds under %s: a "
-                       "stale pin never stays -- remove it, or pin the unit as it is now" % (
-                           os.path.basename(__file__), pin_path, pin_digest, ", ".join(printed(r) for r in met)))
+                       "stale pin never stays -- %s" % (os.path.basename(__file__), pin_path, pin_digest,
+                                                        ", ".join(printed(r) for r in met), REMEDIES["stale-pin"]))
     if sink is not None:
         with sink:
             for root, rel, digest, governed, reason in listed:
@@ -1464,12 +1532,13 @@ def main(argv: list[str]) -> int:
             print("so whether it changes a layout is a human's decision. Move it out of the conditional, or end the")
             print("line named with the comment printed under it, its reason written: why nothing these lines do")
             print("changes a layout, a value or a definition used elsewhere, in either mode. The digest pins the")
-            print("lines, the directives that select them, the header's path and the definitions of every name they")
-            print("hold, through every macro these expand to -- not the lines around them, which the reader of every")
-            print("later change reads again.")
-        if rewrites:  # a header refused whole, a line no reason answers
-            print("A finding that prints no comment to write is answered by none: a header refused whole, a line no")
-            print("reason answers, is rewritten as its finding says.")
+            print("lines, every character of their literals, the directives that select them, the header's path and")
+            print("the definitions of every name they hold, each with the directives that select it, through every")
+            print("macro these expand to -- not the lines around them, which the reader of every later change reads")
+            print("again.")
+        if rewrites:  # what no comment answers: a header refused whole, a line no reason answers, the table's pins
+            print("A finding that prints no comment to write -- a header refused whole, a line no reason answers, an")
+            print("annotation where none is read, a pin of the script's table -- is rewritten as its finding says.")
         print("check-abi-macro-split: %d finding(s) in %s; %s." % (total, scanned, counted))
         return 1
     for line in out:
