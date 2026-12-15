@@ -43,8 +43,11 @@ foreach(_v FIXTURE OWN_MAIN NONE_REGISTERED ALL_DISABLED OWN_MAIN_GTEST CODE ENT
         message(FATAL_ERROR "no-case-ran: ${_v} is required")
     endif()
 endforeach()
+# Matched without regard to case: Windows' getenv() finds GTEST_FILTER under any spelling.
 execute_process(COMMAND "${CMAKE_COMMAND}" -E environment OUTPUT_VARIABLE _env)
-string(REGEX MATCHALL "(^|\n)(GTEST_[A-Za-z0-9_]*|TESTBRIDGE_TEST_ONLY)=" _inherited "${_env}")
+set(_names "[Gg][Tt][Ee][Ss][Tt]_[A-Za-z0-9_]*|")
+string(APPEND _names "[Tt][Ee][Ss][Tt][Bb][Rr][Ii][Dd][Gg][Ee]_[Tt][Ee][Ss][Tt]_[Oo][Nn][Ll][Yy]")
+string(REGEX MATCHALL "(^|\n)(${_names})=" _inherited "${_env}")
 foreach(_g IN LISTS _inherited)
     string(REGEX REPLACE "^\n?(.*)=$" "\\1" _g "${_g}")
     unset(ENV{${_g}})
