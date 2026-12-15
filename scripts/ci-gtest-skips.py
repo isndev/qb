@@ -449,11 +449,16 @@ def self_test(script=__file__):
         return [(name, status, message, text)]
 
     good = ["Planted.Skips"]
+    flow = ("jobs:\n  other:\n    strategy:\n      matrix:\n        include:\n          - name: not-a-row\n"
+            "  build-test:\n    strategy:\n      matrix:\n        include:\n          - name: row\n            os: x\n\n"
+            "          # - name: commented\n          - name: 'quoted'\n    steps:\n      - name: a step\n")
     plants = [
-        # (what, entries, the list (names; a str is the file's whole text; None, no list), row, exit, words said, not)
+        # (what, entries, the list (names; a str is the file's whole text, bytes its bytes; None, no list), row, exit,
+        #  words said, words never said[, what else the plant lays: files beside the list, no lists folder, a workflow
+        #  of its own -- None, none])
         # -- green wrongly: each must fail the row, by its words
         ("a skip not listed", gtest(output), [], "row", 1,
-         ["skipped and not listed: Planted.Skips -- a new skip of this row: add the name to {lists}/row.txt"], []),
+         ["skipped and not listed: Planted.Skips -- a new skip of this row: add the name to {list}"], []),
         ("a listed name that ran", gtest(output), good + ["Planted.Ran"], "row", 1,
          ["listed and not skipped: Planted.Ran -- it ran on this row, or the row no longer registers it",
           "remove the name", "RUNNER"], []),
@@ -523,25 +528,25 @@ def self_test(script=__file__):
         ("a JUnit document that is no XML", "<testsuite", good, "row", 1, ["is no JUnit document ctest wrote"],
          ["Traceback"]),
         ("a list with no header", gtest(output), "Planted.Skips\n", "row", 1,
-         ["{lists}/row.txt:1: no header line -- open it with `" + list_header("row") + "`"], []),
+         ["{list}:1: no header line -- open it with `" + list_header("row") + "`"], []),
         ("a list saved with a byte-order mark", gtest(output), "\ufeff" + list_header("row") + "\nPlanted.Skips\n", "row",
-         1, ["{lists}/row.txt:1: saved with a byte-order mark -- save it as UTF-8 without one"],
+         1, ["{list}:1: saved with a byte-order mark -- save it as UTF-8 without one"],
          ["no header line", "listed and not skipped"]),
         ("an empty list", gtest(output), "", "row", 1, ["no header line"], []),
         ("a list headed for another row", gtest(output), "# another-row: measured\nPlanted.Skips\n", "row", 1,
          ["the header of another row, another-row"], []),
         ("a list holding a reason line", gtest(output), "# row: measured\n# a premise (f.cpp:12)\nPlanted.Skips\n",
-         "row", 1, ["{lists}/row.txt:2: a list holds names only, one a line: '# a premise (f.cpp:12)' -- remove the line"],
-         []),
+         "row", 1, ["{list}:2: a list holds names only, one a line: '# a premise (f.cpp:12)' -- remove the line"], []),
         ("a list holding a blank line", gtest(output), "# row: measured\n\nPlanted.Skips\n", "row", 1,
          ["a list holds names only"], []),
         ("a list holding a name with a blank after it", gtest(output), "# row: measured\nPlanted.Skips \n", "row", 1,
          ["a list holds names only"], []),
         ("a list naming a case twice", gtest(output), "# row: measured\nPlanted.Skips\nPlanted.Skips\n", "row", 1,
-         ["{lists}/row.txt:3: Planted.Skips is listed twice -- remove one"], []),
+         ["{list}:3: Planted.Skips is listed twice -- remove one"], []),
         ("a row with no list", gtest(output), None, "row", 1,
-         ["no list at", "----- {lists}/row.txt\n" + list_header("row") + "\nPlanted.Skips\n-----\n"], []),
-        ("a list no row reads", gtest(output), good, "row", 1, ["gone.txt: a list no row reads"], []),
+         ["no list at", "----- {list}\n" + list_header("row") + "\nPlanted.Skips\n-----\n"], []),
+        ("a list no row reads", gtest(output), good, "row", 1, ["{gone}: a list no row reads"], [],
+         {"files": {"gone.txt": list_header("gone") + "\n"}}),
         ("a row not among the matrix's rows", gtest(output), good, "renamed", 1, ["renamed is not among the 2 row(s)"],
          []),
         ("a commented row of the matrix", gtest(output), good, "commented", 1, ["commented is not among"], []),
@@ -621,14 +626,12 @@ def self_test(script=__file__):
           "[skip] Suite.Two: the suite's premise (f.cpp:4) -- its suite's SetUpTestSuite(); the case: f.cpp:7",
           "[skip] Late.Skips: (f.cpp:9)"], []),
     ]
-    flow = ("jobs:\n  other:\n    strategy:\n      matrix:\n        include:\n          - name: not-a-row\n"
-            "  build-test:\n    strategy:\n      matrix:\n        include:\n          - name: row\n            os: x\n\n"
-            "          # - name: commented\n          - name: 'quoted'\n    steps:\n      - name: a step\n")
     with tempfile.TemporaryDirectory() as work:
-        for number, (what, entries, names, row, code, says, never) in enumerate(plants):
+        for number, (what, entries, names, row, code, says, never, *rest) in enumerate(plants):
+            lays = rest[0] if rest else {}
             here = os.path.join(work, str(number))
-            lists = os.path.join(here, "lists")
-            os.makedirs(lists)
+            lists = os.path.join(here, "lists") if lays.get("lists", True) else os.path.join(here, "absent")
+            os.makedirs(lists if lays.get("lists", True) else here)
             root = ET.Element("testsuite", name="(empty)")
             for name, status, message, text in entries if isinstance(entries, list) else []:
                 case = ET.SubElement(root, "testcase", name=name, classname=name, time="0", status=status)
@@ -644,24 +647,38 @@ def self_test(script=__file__):
                     handle.write(entries)
             elif entries is not None:
                 ET.ElementTree(root).write(junit, encoding="UTF-8", xml_declaration=True)
-            with open(os.path.join(here, "cmake.yml"), "w", encoding="utf-8") as handle:
-                handle.write(flow)
-            for each in ("row", "quoted") if row in ("row", "quoted") else (row,):
+            workflow = os.path.join(here, "cmake.yml")
+            if lays.get("workflow", flow) is not None:
+                with open(workflow, "w", encoding="utf-8") as handle:
+                    handle.write(lays.get("workflow", flow))
+            for each in (("row", "quoted") if row in ("row", "quoted") else (row,)) if lays.get("lists", True) else ():
                 if names is None and each == row:
                     continue
-                text = names if isinstance(names, str) else "".join(f"{line}\n" for line in [list_header(each)] + (
-                    names if each == row else []))
-                with open(os.path.join(lists, f"{each}.txt"), "w", encoding="utf-8") as handle:
-                    handle.write(text if each == row else list_header(each) + "\n")
-            if what == "a list no row reads":
-                with open(os.path.join(lists, "gone.txt"), "w", encoding="utf-8") as handle:
-                    handle.write(list_header("gone") + "\n")
+                if each == row and isinstance(names, bytes):
+                    data = names
+                elif each == row and isinstance(names, str):
+                    data = names.encode("utf-8")
+                else:
+                    data = "".join(f"{line}\n" for line in [list_header(each)] + (names if each == row else [])).encode()
+                with open(os.path.join(lists, f"{each}.txt"), "wb") as handle:
+                    handle.write(data)
+            for name, text in lays.get("files", {}).items():
+                with open(os.path.join(lists, name), "w", encoding="utf-8") as handle:
+                    handle.write(text)
+            # The paths the words name, built as the step builds them.
+            paths = {"{list}": os.path.join(lists, f"{row}.txt"), "{gone}": os.path.join(lists, "gone.txt"),
+                     "{quoted}": os.path.join(lists, "quoted.txt"), "{workflow}": workflow}
             result = subprocess.run([sys.executable, "-I", os.path.abspath(script), "--junit", junit, "--row", row,
-                                     "--list", os.path.join(lists, f"{row}.txt"), "--workflow",
-                                     os.path.join(here, "cmake.yml")], capture_output=True, text=True)
+                                     "--list", paths["{list}"], "--workflow", workflow], capture_output=True, text=True)
             said = result.stdout + result.stderr
             errors = "\n".join(line for line in said.splitlines() if line.startswith("::error::"))
-            missing = [words for words in says if words.replace("{lists}", lists) not in said]
+
+            def filled(words):
+                for key, value in paths.items():
+                    words = words.replace(key, value)
+                return words
+
+            missing = [words for words in says if filled(words) not in said]
             wrong = [words for words in never if words in said]
             if result.returncode != code or missing or wrong or (code and not errors) or (not code and errors):
                 failures.append(f"{what}: exit {result.returncode}, expected {code}; words missing {missing}, words "
