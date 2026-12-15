@@ -30,7 +30,11 @@
 #   its other case skipped too (no case ran)    -> Skipped, by the exit code, which CTest reads before the expression;
 # and the GoogleTest binary with its own main()
 #   every case skipped, RUN_ALL_TESTS() as is   -> Failed, the expression named on its line, in plain words and in
-#                                                  colour (GTEST_COLOR=yes puts its reset between the bracket and 0);
+#                                                  colour (GTEST_COLOR=yes puts its reset between the bracket and 0),
+#                                                  the colour row's own output holding GoogleTest's escape -- where
+#                                                  the binary writes none into a pipe (GoogleTest's Windows build
+#                                                  colours the console instead), the row is not run and one line says
+#                                                  so;
 #   the same through no_case_ran_or()           -> Skipped, by the exit code;   ten cases passed -> Passed.
 # One printed line decides a verdict: GoogleTest's summary of no case passed, on any line. A skip expression on the
 # entry reads a failure as Skipped (Huly QB-1284).
@@ -148,7 +152,23 @@ foreach(_shape IN ITEMS phrase fail skip)
     string(APPEND _live_file "add_test(live-${_shape} [==[${LIVE}]==])\n"
            "set_tests_properties(live-${_shape} PROPERTIES ${_live_props} ENVIRONMENT [==[QB_LIVE_REGISTRATION_PLANT=${_plant}]==])\n")
 endforeach()
-foreach(_own IN ITEMS "skip|skip|0|no" "colour|skip|0|yes" "device|skip|1|no" "pass|pass|0|no")
+# The colour row runs where GoogleTest writes its escape into a pipe: the binary is asked once, as the row will run it.
+# Off Windows it always runs -- GoogleTest writes ANSI escapes there, and an output without one fails the row below.
+string(ASCII 27 _esc)
+set(ENV{QB_OWN_MAIN_GTEST} skip)
+set(ENV{GTEST_COLOR} yes)
+execute_process(COMMAND "${OWN_MAIN_GTEST}" OUTPUT_VARIABLE _probe ERROR_VARIABLE _probe_err)
+unset(ENV{QB_OWN_MAIN_GTEST})
+unset(ENV{GTEST_COLOR})
+set(_owns "skip|skip|0|no" "colour|skip|0|yes" "device|skip|1|no" "pass|pass|0|no")
+set(_colour_row TRUE)
+if(CMAKE_HOST_WIN32 AND NOT _probe MATCHES "${_esc}\\[0;32m")
+    list(REMOVE_ITEM _owns "colour|skip|0|yes")
+    set(_colour_row FALSE)
+    message(STATUS "no-case-ran: under CTest, own main(), every case skipped, in colour: not run -- this GoogleTest "
+                   "colours the console, not its output: no escape reaches a pipe")
+endif()
+foreach(_own IN LISTS _owns)
     string(REPLACE "|" ";" _o "${_own}")
     list(GET _o 0 _shape)
     list(GET _o 1 _plant)
@@ -161,6 +181,22 @@ endforeach()
 file(WRITE "${WORK_DIR}/CTestTestfile.cmake" "${_live_file}")
 execute_process(COMMAND "${CTEST}" --output-on-failure WORKING_DIRECTORY "${WORK_DIR}" OUTPUT_VARIABLE _live_out
                 ERROR_VARIABLE _live_err)
+# The colour row's own output, which ctest prints after its line: GoogleTest's escape in it, or the row tested nothing.
+if(_colour_row)
+    string(REGEX MATCH "own-colour [ .]+[^\n]*\n" _line "${_live_out}")
+    string(FIND "${_live_out}" "${_line}" _at)
+    string(LENGTH "${_line}" _len)
+    math(EXPR _at "${_at} + ${_len}")
+    string(SUBSTRING "${_live_out}" ${_at} -1 _colour_out)
+    string(FIND "${_colour_out}" "Start " _next)
+    string(SUBSTRING "${_colour_out}" 0 ${_next} _colour_out)
+    if(_line STREQUAL "" OR NOT _colour_out MATCHES "${_esc}\\[0;32m")
+        message(STATUS "no-case-ran: under CTest, own main(), every case skipped, in colour: FAILED -- own-colour's "
+                       "output holds no colour escape: GTEST_COLOR=yes did not reach the binary, and the row tested "
+                       "nothing\n${_live_out}${_live_err}")
+        list(APPEND _failed "under CTest: own-colour, its output in no colour")
+    endif()
+endif()
 foreach(_pair IN ITEMS "live-phrase|Passed|live entry, the phrase printed, its other case passed"
                        "live-fail|\\*\\*\\*Failed|live entry, the phrase printed, its other case failed"
                        "live-skip|\\*\\*\\*Skipped|live entry, every case skipped, no case ran"
@@ -172,6 +208,9 @@ foreach(_pair IN ITEMS "live-phrase|Passed|live entry, the phrase printed, its o
     list(GET _p 0 _entry)
     list(GET _p 1 _verdict)
     list(GET _p 2 _what)
+    if(_entry STREQUAL "own-colour" AND NOT _colour_row)
+        continue()
+    endif()
     if(_live_out MATCHES "${_entry} [ .]+${_verdict}")
         message(STATUS "no-case-ran: under CTest, ${_what}: ${CMAKE_MATCH_0}")
     else()
