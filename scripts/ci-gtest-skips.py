@@ -34,7 +34,9 @@ WHAT FAILS THE ROW
 ------------------
 Each an `::error::` line that says why and what to change; the step exits 1:
 - an entry whose skips cannot be read: an output ctest cut (its own line, `[This part of the test output was removed
-  since it exceeds the threshold of N bytes.]`, in every truncation mode -- the flag to raise named); no end line in
+  since it exceeds the threshold of N bytes.]` or `The rest of the test output was removed since it exceeds the
+  threshold of N bytes.`, measured under CTest 4.5.1 and 3.22.1, in every truncation mode -- the flag to raise
+  named); no end line in
   gtest's form (the binary ended before it; colours); an end line and no start line (gtest's brief form); a second
   start line counting what the first counts (GoogleTest ran twice in one output: one run's summary would hide the
   other's skips); a last end line counting otherwise than the first start line; cases counted and none started (a
@@ -123,10 +125,12 @@ DISABLED_WORDS = re.compile(r"YOU HAVE \d+ DISABLED TESTS?")
 HEADER = re.compile(r"^# (\S+):")
 # CTest's own words (Source/CTest, cmCTestRunTest.cxx and cmCTestTestHandler.cxx at 3.24.0, 3.28.3, 3.31.10, 4.0.0,
 # 4.2.0, 4.4.5 and 4.5.1 read): the line it writes where it cut an entry's output, in every truncation mode, the same in
-# all; the <skipped> message of an entry its own SKIP_RETURN_CODE or SKIP_REGULAR_EXPRESSION skipped, the same in all.
-# 4.5 adds one more, SKIP_INSUFFICIENT_RESOURCES (cmCTestMultiProcessHandler.cxx), which no list holds.
-CTEST_CUT = re.compile(r"^\[This part of the test output was removed since it exceeds the threshold of (\d+) bytes\.\]$",
-                       re.M)
+# all -- and the one CTest 3.22.1 writes instead, measured; the <skipped> message of an entry its own SKIP_RETURN_CODE
+# or SKIP_REGULAR_EXPRESSION skipped, the same in all. 4.5 adds one more, SKIP_INSUFFICIENT_RESOURCES
+# (cmCTestMultiProcessHandler.cxx), which no list holds.
+CTEST_CUT = re.compile(r"^(?:\[This part of the test output was removed since it exceeds the threshold of (\d+) "
+                       r"bytes\.\]|The rest of the test output was removed since it exceeds the threshold of (\d+) "
+                       r"bytes\.)$", re.M)
 CTEST_SKIP = re.compile(r"SKIP_RETURN_CODE=\d+|SKIP_REGULAR_EXPRESSION_MATCHED")
 
 
@@ -295,7 +299,8 @@ def read_suite(entries):
         cut = CTEST_CUT.search(output)
         if cut:
             flag = "--test-output-size-passed" if status == "run" else "--test-output-size-failed"
-            problems.append(f"{entry}: ctest cut its output at {cut.group(1)} bytes -- its skips are unread: raise "
+            size = cut.group(1) or cut.group(2)
+            problems.append(f"{entry}: ctest cut its output at {size} bytes -- its skips are unread: raise "
                             f"{flag} in the Test step")
             continue
         if not is_gtest(output):
@@ -521,6 +526,7 @@ def self_test(script=__file__):
               + "".join(f"[ RUN      ] Planted.{c}\n[       OK ] Planted.{c} (0 ms)\n" for c in "BC")
               + "[==========] 3 tests from 1 test suite ran. (2 ms total)\n[  PASSED  ] 3 tests.\n")
     cut = "\n[This part of the test output was removed since it exceeds the threshold of {} bytes.]\n"
+    cut_old = "\nThe rest of the test output was removed since it exceeds the threshold of {} bytes.\n"
     colour = "".join(f"[NON-XML-CHAR-0x1B][0;32m{line[:13]}[NON-XML-CHAR-0x1B][m{line[13:]}\n"
                      for line in output.splitlines() if line.startswith("[=") or line.startswith("[ "))
     off = (start.replace("2 tests", "1 test") + ran_lines + "[ DISABLED ] Planted.DISABLED_Off\n"
@@ -597,6 +603,10 @@ def self_test(script=__file__):
         ("an output ctest cut in the middle, its start, end and summary kept",
          gtest(start + ran_lines[:20] + "..." + cut.format(300) + "..." + ran + listed), good, "row", 1,
          ["planted: ctest cut its output at 300 bytes"], []),
+        ("an output CTest 3.22.1 cut, in its own words",
+         gtest(start + ran_lines[:20] + "..." + cut_old.format(120)), good, "row", 1,
+         ["planted: ctest cut its output at 120 bytes", "raise --test-output-size-passed in the Test step"],
+         ["no end line"]),
         ("an output ctest cut, of an entry it skipped",
          gtest(all_skipped[:90] + "..." + cut.format(90), "planted-no-case-ran", "notrun", "SKIP_RETURN_CODE=75"),
          good + ["ctest:planted-no-case-ran"], "row", 1, ["raise --test-output-size-failed"], []),
