@@ -31,14 +31,14 @@
 #include <vector>
 #include <qb/core/Actor.h>
 #include <qb/core/VirtualCore.h> // also carries Actor's template bodies (was qb/core/Actor.tpp); <windows.h> on Windows
+#include <qb/core/detail/deadline_order.h>
 #include <qb/io/async/listener.h>
 #include <qb/system/time.h>
 
 namespace qb {
 
 // ---------------------------------------------------------------------------
-// ask() pattern — per-worker-thread correlation registry (Layer 3).
-// Strictly mono-thread per VirtualCore: a plain thread_local table, no locks.
+// ask() pattern — per-worker-thread correlation registry (Layer 3): strictly mono-thread per VirtualCore, a plain thread_local table, no locks.
 // Slots are owned by the awaiter living in the asking coroutine's frame; the
 // registry only stores raw pointers, in a slot table the correlation id indexes.
 // ---------------------------------------------------------------------------
@@ -444,18 +444,14 @@ coarse_ns() noexcept {
 }
 #endif
 
-inline void
-deadline_unlink(deadline_list &l, request_deadline &d) noexcept {
-    if (d.prev)
-        d.prev->next = d.next;
-    else
-        l.head = d.next;
-    if (d.next)
-        d.next->prev = d.prev;
-    else
-        l.tail = d.prev;
-    d.prev = d.next = nullptr;
-}
+// The steps of the core's order of deadlines (Huly QB-1284): a deadline armed no earlier than the list's tail -- the
+// common case, requests that share one timeout -- is appended to the list in O(1); any other goes into a red-black tree
+// the node carries, in O(log n) of the core's n deadlines, where it once walked back over every later one in the list.
+// `first` is the earliest of both; a pass reads it alone while nothing is due. See `detail::deadline_order`.
+// Nothing is allocated: the list's links and the tree's are the nodes' own, and the nodes live in the
+// awaiters that arm them. libev's timers (`ev_timer_start`, src/qb/ev/ev.c) keep a 4-heap in an array
+// that grows by allocation, which no arm here may make, and give two timers of one instant no order.
+using deadline_steps = deadline_order<deadline_list, request_deadline>;
 } // namespace
 
 void
@@ -463,8 +459,10 @@ deadline_arm(request_deadline &d, qb::duration const timeout, void (*fire)(void 
     // The calling thread's core: an ask, a stream, a discovery can only be armed from an actor
     // context, i.e. on a live core thread.
     auto &l = VirtualCore::_handler->_deadlines;
+    // Re-arming removes the node first, then inserts it with a fresh count: it fires after any
+    // deadline of the same instant armed before it, as a first arm would.
     if (d.armed())
-        deadline_unlink(l, d);
+        deadline_steps::remove(l, d);
     // One precise read: the deadline is absolute in the precise clock. A non-positive timeout is
     // one nanosecond, so that a deadline armed from a firing one (`at` >= this pass's reading)
     // fires on the NEXT pass rather than inside the check that is running.
@@ -472,32 +470,25 @@ deadline_arm(request_deadline &d, qb::duration const timeout, void (*fire)(void 
     d.at                    = now + (timeout.count() > 0 ? static_cast<std::uint64_t>(timeout.count()) : 1u);
     d.fire                  = fire;
     d.ctx                   = ctx;
-    // Sorted insert from the tail: equal timeouts armed in order -- the common case -- land
-    // after the tail in O(1); a shorter one walks back past the longer ones ahead of it.
-    request_deadline *after = l.tail;
-    while (after && after->at > d.at)
-        after = after->prev;
-    d.prev = after;
-    d.next = after ? after->next : l.head;
-    if (d.next)
-        d.next->prev = &d;
-    else
-        l.tail = &d;
-    if (after)
-        after->next = &d;
-    else
-        l.head = &d;
+    // Equal timeouts armed in order -- the common case -- land after the list's tail in O(1); a
+    // shorter one, or a deadline propagated from an older request, goes into the tree in O(log n),
+    // whatever the number of later deadlines pending. Two deadlines of one instant fire in the order
+    // they were armed: the order compares `at`, then the arm's count (`seq`), which the insert sets.
+    deadline_steps::insert(l, d);
 }
 
 void
 deadline_disarm_armed(request_deadline &d) noexcept {
     // A frame destroyed after its core thread has withdrawn (`_handler` null: the listener's
     // teardown runs at thread exit) has no list to leave; clearing the node is the whole job.
+    // A removal reads O(1) nodes in the list and O(log n) in the tree; when the node was the
+    // earliest, the next earliest is found in O(log n) (the tree's leftmost against the list's head).
+    // The reply that disarms an ask in the common case removes the list's head: O(1), the tree empty.
     if (VirtualCore *const core = VirtualCore::_handler; core)
-        deadline_unlink(core->_deadlines, d);
-    d.prev = d.next = nullptr;
-    d.fire          = nullptr;
-    d.ctx           = nullptr;
+        deadline_steps::remove(core->_deadlines, d);
+    d.prev = d.next = d.up = nullptr;
+    d.fire                 = nullptr;
+    d.ctx                  = nullptr;
 }
 
 bool
@@ -508,7 +499,7 @@ deadlines_armed() noexcept {
 
 std::uint64_t
 deadlines_next_in(const deadline_list &l, std::uint64_t const now_ns) noexcept {
-    const request_deadline *const h = l.head;
+    const request_deadline *const h = l.first;
     if (!h)
         return ~std::uint64_t{0};
     return h->at > now_ns ? h->at - now_ns : 0u;
@@ -516,7 +507,7 @@ deadlines_next_in(const deadline_list &l, std::uint64_t const now_ns) noexcept {
 
 void
 deadlines_check(deadline_list &l, std::uint64_t now_ns) noexcept {
-    if (!l.head)
+    if (!l.first)
         return;
     if (now_ns == 0) {
         const std::uint64_t coarse = coarse_ns();
@@ -524,7 +515,7 @@ deadlines_check(deadline_list &l, std::uint64_t now_ns) noexcept {
             // The latest the precise clock can read now (see deadline_list): if even that is
             // before the earliest deadline, nothing can have expired -- no precise read.
             const std::uint64_t bound = l.ref_precise_ns + (coarse - l.ref_coarse_ns) + coarse_tick_ns;
-            if (bound < l.head->at)
+            if (bound < l.first->at)
                 return;
         }
         now_ns           = mono_ns();
@@ -533,10 +524,19 @@ deadlines_check(deadline_list &l, std::uint64_t now_ns) noexcept {
         l.have_ref       = true;
     }
     // Fire in deadline order. The node is unlinked and disarmed BEFORE its callback runs, so the
-    // callback may arm or disarm anything, itself included; the head is re-read after each.
-    while (l.head && l.head->at <= now_ns) {
-        request_deadline &d = *l.head;
-        deadline_unlink(l, d);
+    // callback may arm or disarm anything, itself included; the earliest is re-read after each.
+    // What a callback may do, each case read here as it was when the deadlines were one list:
+    //  - re-arm its own node, or arm another: `at` lands past `now_ns` (a timeout of zero is one
+    //    nanosecond past a later reading), so the node fires on a later pass, never in this loop;
+    //  - disarm a node still armed, due or not, the next earliest included: the node leaves the
+    //    list or the tree before `first` is re-read, so it is never fired;
+    //  - destroy a frame whose node is armed: its destructor disarms it, the case above;
+    //  - destroy the frame the fired node lives in: nothing reads the node after `fire(ctx)`.
+    // Each fire costs the removal of the earliest node -- O(1) from the list, O(log n) from the
+    // tree -- and the search of the next earliest, O(log n); a pass with nothing due reads `first`.
+    while (l.first && l.first->at <= now_ns) {
+        request_deadline &d = *l.first;
+        deadline_steps::remove(l, d);
         auto *const fire = d.fire;
         void *const ctx  = d.ctx;
         d.fire           = nullptr;

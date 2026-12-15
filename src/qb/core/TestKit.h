@@ -800,7 +800,7 @@ struct asker_pass {
     asker_pass &operator=(const asker_pass &) = delete;
     asker_pass &operator=(asker_pass &&)      = delete;
     ~asker_pass() {
-        qb::detail::deadline_disarm(deadline); // a frame destroyed while it waits: the core's list no longer names it
+        qb::detail::deadline_disarm(deadline); // a frame destroyed while it waits: the core's deadlines no longer name it
     }
 
     [[nodiscard]] bool

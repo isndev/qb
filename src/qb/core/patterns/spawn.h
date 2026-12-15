@@ -211,7 +211,7 @@ inline constexpr qb::duration spawner_watch_period = std::chrono::milliseconds(1
 
 /**
  * @brief A wait on the core's own clock that only a PASS of the core ends: `co_await core_wait{d}`.
- * @details A request deadline (`request_deadline`), like the timeout of a `qb::ask`: linked in the core's list, fired
+ * @details A request deadline (`request_deadline`), like the timeout of a `qb::ask`: linked among the core's deadlines, fired
  *          at the head of a pass, resumed through the scheduler in that pass's run. Two things a timer or a yield
  *          does not give `spawn_on`. A pump of the loop does not end it: an `onInit()` that runs its thread's loop
  *          before the engine's start barrier (`qb::io::async::run_for`, a module's blocking call) resumes every
@@ -237,7 +237,7 @@ struct core_wait {
     core_wait &operator=(const core_wait &) = delete;
     core_wait &operator=(core_wait &&)      = delete;
     ~core_wait() {
-        deadline_disarm(deadline); // a frame destroyed while it waits: the core's list no longer names it
+        deadline_disarm(deadline); // a frame destroyed while it waits: the core's deadlines no longer name it
     }
 
     [[nodiscard]] bool

@@ -1,11 +1,11 @@
 /**
  * @file qb/tests/core/system/coroutine/ask-deadlines.cpp
- * @brief Request timeouts without a libev timer (Huly QB-189): the per-core deadline list.
+ * @brief Request timeouts without a libev timer (Huly QB-189): the per-core deadlines.
  *
  * A timed `ask` (and `ask_stream::next()`, `ping`, `require`) used to arm an `ev_timer`, which
  * kept the io loop's active count above zero for the whole wait, so every pass of the core ran
  * `ev_run` for the one request in flight. The deadline lives in the core's own clock now: an
- * intrusive node in a per-thread list, checked by the pass against a coarse clock first and
+ * intrusive node of the core's deadlines, checked by the pass against a coarse clock first and
  * against the precise one only within a scheduler tick of the earliest deadline. These cases pin
  * the contract in both directions -- what fires, when, in which order, and that the loop is NOT
  * involved -- rather than only that a timeout still throws.
@@ -33,9 +33,13 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
+#include <cstdint>
+#include <set>
 #include <utility>
 #include <gtest/gtest.h>
 #include <qb/actor.h>
+#include <qb/core/detail/deadline_order.h>
 #include <qb/core/patterns.h>
 #include <qb/io/async.h>
 #include <qb/io/async/coroutine.h>
@@ -677,4 +681,464 @@ TEST(AskDeadlines, AParkingCoreWakesForTheDeadline_LoopPark) {
     run_parked(true);
 }
 
+// ---------------------------------------------------------------------------
+// 8. Many deadlines, of several timeouts (Huly QB-1284). Arming one, disarming one and firing the earliest read
+//    O(log n) of the n deadlines pending at most -- O(1) for a deadline armed in order, the one-timeout case -- where
+//    an arm once walked back over every later deadline of the core. A short timeout among long ones fires first, and
+//    a fire that disarms or re-arms keeps today's outcome.
+// ---------------------------------------------------------------------------
+class ShortAmongLong : public qb::Actor {
+    static constexpr int kLong = 64;
+    qb::ActorId          _market;
+
+public:
+    explicit ShortAmongLong(qb::ActorId m)
+        : _market(m) {}
+    qb::io::async::task<bool>
+    onInit() override {
+        registerEvent<Ping>(*this);
+        registerEvent<Done>(*this);
+        auto mkt = _market;
+        for (int i = 0; i < kLong; ++i) // pending until the kill: each a deadline 30 s away, the tail of the list
+            spawn([mkt, i](qb::ScopedCoroContext ctx) -> qb::io::async::task<void> {
+                try {
+                    co_await qb::ask(ctx, mkt, Ping{i}, 30s);
+                } catch (const qb::io::async::timeout_error &) {
+                    ++g_timeouts; // never: the kill ends them first
+                } catch (const qb::io::async::cancelled_error &) {
+                }
+            });
+        spawn([mkt](qb::ScopedCoroContext ctx) -> qb::io::async::task<void> {
+            const auto t0 = qb::mono_now();
+            try {
+                co_await qb::ask(ctx, mkt, Ping{-1}, 30ms); // earlier than every pending one
+            } catch (const qb::io::async::timeout_error &) {
+                g_fire_delay_us = std::chrono::duration_cast<std::chrono::microseconds>(qb::mono_now() - t0).count();
+                g_replies       = g_timeouts.load(); // the long ones that had fired by then: none
+                ++g_timeouts;
+            }
+            g_armed_after = qb::detail::deadlines_armed() ? 1 : 0; // the long ones stay armed
+            ctx.push<Done>();
+        });
+        co_return true;
+    }
+    void
+    on(Ping &e) {
+        resolve_ask(e);
+    }
+    void
+    on(const Done &) {
+        push<qb::KillEvent>(_market);
+        kill();
+    }
+};
+
+TEST(AskDeadlines, AShortTimeoutAmongLongOnesPendingFiresFirstAndAlone) {
+    reset();
+    qb::Main main;
+    unpin(main);
+    auto mkt = main.addActor<SilentMarket>(0);
+    main.addActor<ShortAmongLong>(0, mkt);
+    main.start(false);
+    main.join();
+    EXPECT_FALSE(main.hasError());
+    EXPECT_EQ(g_timeouts.load(), 1) << "only the short ask may time out";
+    EXPECT_EQ(g_replies.load(), 0) << "no long ask fired before the short one";
+    EXPECT_EQ(g_armed_after.load(), 1) << "the long asks' deadlines stay armed after the short one fired";
+    EXPECT_GE(g_fire_delay_us.load(), 30'000) << "never early";
+    EXPECT_LT(g_fire_delay_us.load(), 30'000 + 500'000);
+}
+
+// Deadlines armed from an onInit(), all in one pass: `late` (50 ms) is the list's tail, so `first`, `doomed` and `last`
+// (a timeout of zero each, one nanosecond past their arm) go into the tree, in that order. The check that finds them due
+// fires `first`, whose callback disarms `doomed` -- due, and next -- and re-arms itself, twice in all; `last` fires in
+// the same check, `doomed` never; each re-arm of `first` fires on a later pass, never in the check that re-armed it.
+struct FireLog {
+    std::vector<std::pair<int, std::uint64_t>> fired; ///< (tag, the core's pass) for each fire, in order
+};
+
+class FiresUnderTheCheck : public qb::Actor {
+    struct Pending {
+        qb::detail::request_deadline deadline;
+        FiresUnderTheCheck          *owner = nullptr;
+        int                          tag   = 0;
+    };
+    std::array<Pending, 4> _p{}; // first, doomed, last, late
+    int                    _rearms = 0;
+
+    static void
+    fired(void *arg) noexcept {
+        auto &p    = *static_cast<Pending *>(arg);
+        auto &self = *p.owner;
+        g_log.fired.emplace_back(p.tag, self.getCoreStats().loop_passes);
+        if (p.tag == 0) {
+            qb::detail::deadline_disarm(self._p[1].deadline); // the next due one, in the tree, left before it fires
+            if (self._rearms++ < 2)
+                qb::detail::deadline_arm(p.deadline, qb::duration::zero(), &fired, &p); // fires on a later pass
+        }
+        if (p.tag == 3)
+            self.push<Done>(self.id());
+    }
+
+public:
+    static inline FireLog g_log;
+
+    ~FiresUnderTheCheck() override {
+        for (auto &p : _p)
+            qb::detail::deadline_disarm(p.deadline);
+    }
+    qb::io::async::task<bool>
+    onInit() override {
+        registerEvent<Done>(*this);
+        for (int i = 0; i < 4; ++i) {
+            _p[static_cast<std::size_t>(i)].owner = this;
+            _p[static_cast<std::size_t>(i)].tag   = i;
+        }
+        qb::detail::deadline_arm(_p[3].deadline, 50ms, &fired, &_p[3]);
+        for (int i = 0; i < 3; ++i)
+            qb::detail::deadline_arm(_p[static_cast<std::size_t>(i)].deadline, qb::duration::zero(), &fired, &_p[static_cast<std::size_t>(i)]);
+        co_return true;
+    }
+    void
+    on(const Done &) {
+        kill();
+    }
+};
+
+TEST(AskDeadlines, AFireThatDisarmsTheNextDueOrReArmsItselfKeepsTheCheckToWhatWasDue) {
+    reset();
+    FiresUnderTheCheck::g_log = {};
+    qb::Main main;
+    unpin(main);
+    main.addActor<FiresUnderTheCheck>(0);
+    main.start(false);
+    main.join();
+    EXPECT_FALSE(main.hasError());
+    const auto      &fired = FiresUnderTheCheck::g_log.fired;
+    std::vector<int> tags;
+    for (auto const &[tag, pass] : fired)
+        tags.push_back(tag);
+    EXPECT_EQ(tags, (std::vector<int>{0, 2, 0, 0, 3})) << "first, then last in the same check; first twice more; late; doomed never";
+    ASSERT_EQ(fired.size(), 5u);
+    EXPECT_EQ(fired[0].second, fired[1].second) << "first and last are due in one check";
+    EXPECT_LT(fired[1].second, fired[2].second) << "a re-arm from a fire fires on a later pass";
+    EXPECT_LT(fired[2].second, fired[3].second) << "a re-arm from a fire fires on a later pass";
+}
+
 } // namespace ask_deadlines_test
+
+// The steps themselves, on nodes and lists of the test's own whose every read of a link and of an `at` is counted
+// (`qb::detail::deadline_order` is a template for this; the core instantiates it with `request_deadline` and
+// `deadline_list`). No clock is read.
+namespace deadline_order_test {
+
+struct Reads {
+    std::uint64_t links = 0; ///< links followed: the nodes a step stepped onto
+    std::uint64_t keys  = 0; ///< `at` compared
+    [[nodiscard]] std::uint64_t
+    total() const noexcept {
+        return links + keys;
+    }
+};
+Reads g_reads;
+
+/// A link whose reads are counted; a write reads no node.
+template <typename T>
+class Link {
+    T *_p = nullptr;
+
+public:
+    Link() = default;
+    Link(T *p) noexcept // NOLINT: a link is set from a node pointer, as `request_deadline`'s are
+        : _p(p) {}
+    Link &
+    operator=(T *p) noexcept {
+        _p = p;
+        return *this;
+    }
+    operator T *() const noexcept { // NOLINT: read as a node pointer, as `request_deadline`'s are
+        ++g_reads.links;
+        return _p;
+    }
+    T *
+    operator->() const noexcept {
+        ++g_reads.links;
+        return _p;
+    }
+    [[nodiscard]] T *
+    raw() const noexcept { // the checks' own reads, not counted
+        return _p;
+    }
+};
+
+/// An `at` whose comparisons are counted.
+struct Key {
+    std::uint64_t v = 0;
+    friend bool
+    operator<(Key const a, Key const b) noexcept {
+        ++g_reads.keys;
+        return a.v < b.v;
+    }
+    friend bool
+    operator>(Key const a, Key const b) noexcept {
+        ++g_reads.keys;
+        return a.v > b.v;
+    }
+    friend bool
+    operator==(Key const a, Key const b) noexcept {
+        ++g_reads.keys;
+        return a.v == b.v;
+    }
+};
+
+struct Node {
+    Key           at;
+    std::uint64_t seq = 0;
+    Link<Node>    prev;
+    Link<Node>    next;
+    Link<Node>    up;
+    std::uint8_t  place = 0;
+    bool          armed = false; // the test's own bookkeeping
+};
+
+struct List {
+    Link<Node>    first;
+    Link<Node>    head;
+    Link<Node>    tail;
+    Link<Node>    root;
+    std::uint64_t seq = 0;
+};
+
+using order = qb::detail::deadline_order<List, Node>;
+
+/// What one step read.
+template <typename Step>
+std::uint64_t
+counted(Step &&step) {
+    g_reads = {};
+    step();
+    return g_reads.total();
+}
+
+std::uint64_t
+arm(List &l, Node &d, std::uint64_t const at) {
+    if (d.armed)
+        order::remove(l, d);
+    d.at    = Key{at};
+    d.armed = true;
+    return counted([&] { order::insert(l, d); });
+}
+
+std::uint64_t
+disarm(List &l, Node &d) {
+    d.armed = false;
+    return counted([&] { order::remove(l, d); });
+}
+
+/// The pass's loop: the earliest node, removed, as `deadlines_check` fires it.
+std::uint64_t
+fire_first(List &l, Node *&fired) {
+    return counted([&] {
+        fired        = l.first;
+        fired->armed = false;
+        order::remove(l, *fired);
+    });
+}
+
+/// The most a step may read with n deadlines armed: a constant number of reads per level of the tree, whose height is
+/// at most 2 log2(n + 1), and a constant.
+std::uint64_t
+log_bound(std::uint64_t const n) {
+    const auto levels = 2 * static_cast<std::uint64_t>(std::bit_width(n + 1));
+    return 8 * levels + 16;
+}
+
+constexpr std::uint64_t kInOrder = 12; ///< the most an arm in order, or the removal of the list's head, may read
+
+struct Most {
+    std::uint64_t most = 0;
+    std::uint64_t all  = 0;
+    void
+    add(std::uint64_t const r) {
+        most = std::max(most, r);
+        all += r;
+    }
+};
+
+void
+print(char const *what, std::uint64_t const n, Most const &m, std::uint64_t const steps) {
+    std::printf("        [%s, n=%llu] %llu steps read %llu in all, at most %llu in one\n", what, static_cast<unsigned long long>(n),
+                static_cast<unsigned long long>(steps), static_cast<unsigned long long>(m.all), static_cast<unsigned long long>(m.most));
+}
+
+// One timeout for every request, armed in order: each arm and each removal of the earliest reads a constant, at 1 000
+// and at 16 000 deadlines pending -- what the list read too.
+TEST(DeadlineOrder, ArmedInOrderAnArmAndTheEarliestsRemovalReadAConstant) {
+    for (const std::uint64_t n : {std::uint64_t{1000}, std::uint64_t{16000}}) {
+        std::vector<Node> nodes(n);
+        List              l;
+        Most              arms;
+        Most              fires;
+        for (std::uint64_t i = 0; i < n; ++i)
+            arms.add(arm(l, nodes[i], 30'000'000'000ull + i / 4)); // four arms share each instant
+        for (std::uint64_t i = 0; i < n; ++i) {
+            Node *fired = nullptr;
+            fires.add(fire_first(l, fired));
+            ASSERT_EQ(fired, &nodes[i]) << "fired out of arming order";
+        }
+        print("armed in order", n, arms, n);
+        print("the earliest removed", n, fires, n);
+        EXPECT_LE(arms.most, kInOrder) << n;
+        EXPECT_LE(fires.most, kInOrder) << n;
+    }
+}
+
+// Two timeouts: n requests pending at 30 s, then n armed at 1 s -- each short one earlier than every long one. Then
+// the deadline `ask_by` propagates: n requests' first stages at one budget each, then their second stages, armed at
+// the same instants, each earlier than the later requests' first stages. Every arm, every removal in a seeded order and
+// every fire reads O(log n), at 1 000 and at 16 000 per side -- where an arm walked back over every later deadline
+// (16 000 for each short arm, 256 000 000 for the burst).
+TEST(DeadlineOrder, AnArmADisarmAndAFireReadLogNWhateverTheTimeouts) {
+    for (const std::uint64_t n : {std::uint64_t{1000}, std::uint64_t{16000}}) {
+        const std::uint64_t bound = log_bound(2 * n);
+        {
+            std::vector<Node> nodes(2 * n);
+            List              l;
+            Most              longs;
+            Most              shorts;
+            Most              disarms;
+            for (std::uint64_t i = 0; i < n; ++i)
+                longs.add(arm(l, nodes[i], 30'000'000'000ull + i));
+            for (std::uint64_t i = 0; i < n; ++i)
+                shorts.add(arm(l, nodes[n + i], 1'000'000'000ull + i));
+            std::uint64_t            seed = 0x2545f4914f6cdd1dull;
+            std::vector<std::size_t> order_of(2 * n);
+            for (std::size_t i = 0; i < order_of.size(); ++i)
+                order_of[i] = i;
+            for (std::size_t i = order_of.size() - 1; i > 0; --i) {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                std::swap(order_of[i], order_of[seed % (i + 1)]);
+            }
+            for (const std::size_t i : order_of)
+                disarms.add(disarm(l, nodes[i]));
+            EXPECT_EQ(l.first.raw(), nullptr);
+            EXPECT_EQ(l.head.raw(), nullptr);
+            EXPECT_EQ(l.root.raw(), nullptr);
+            print("30 s pending, armed in order", n, longs, n);
+            print("1 s armed after them", n, shorts, n);
+            print("all disarmed, seeded order", 2 * n, disarms, 2 * n);
+            EXPECT_LE(longs.most, kInOrder) << n;
+            EXPECT_LE(shorts.most, bound) << n << " long deadlines pending: a short arm read more than log n";
+            EXPECT_LE(disarms.most, bound) << n;
+        }
+        {
+            std::vector<Node> first_stage(2 * n);
+            std::vector<Node> second_stage(n);
+            List              l;
+            Most              seconds;
+            Most              fires;
+            for (std::uint64_t r = 0; r < 2 * n; ++r)
+                arm(l, first_stage[r], 5'000'000'000ull + 1000 * r);
+            for (std::uint64_t r = 0; r < n; ++r) // request r's second stage: its budget's instant, propagated
+                seconds.add(arm(l, second_stage[r], 5'000'000'000ull + 1000 * r));
+            for (std::uint64_t k = 0; k < 3 * n; ++k) {
+                Node *fired = nullptr;
+                fires.add(fire_first(l, fired));
+            }
+            EXPECT_EQ(l.first.raw(), nullptr);
+            print("ask_by second stages", n, seconds, n);
+            print("fired in order", 3 * n, fires, 3 * n);
+            EXPECT_LE(seconds.most, bound) << n << " requests in flight: a propagated deadline read more than log n";
+            EXPECT_LE(fires.most, bound) << n;
+        }
+    }
+}
+
+// The order, against a model: a seeded run of arms (few instants, so that many fall on one), re-arms, disarms and
+// fires of the earliest, over 512 nodes. After each step the earliest is the model's -- the least `at`, then the
+// earliest arm -- and the tree is a red-black tree: a black root, no red node under a red one, one count of black
+// nodes on every path, each node its children's parent, in order; the list in order; every armed node in one of them.
+struct Shape {
+    std::size_t count = 0;
+    bool        ok    = true;
+};
+
+int
+black_height(Node const *n, Node const *parent, Node const *&previous, Shape &shape) {
+    if (n == nullptr)
+        return 1;
+    shape.ok =
+        shape.ok && n->up.raw() == parent && (n->place == qb::detail::deadline_place::red || n->place == qb::detail::deadline_place::black);
+    if (n->place == qb::detail::deadline_place::red)
+        shape.ok = shape.ok && (parent == nullptr || parent->place != qb::detail::deadline_place::red);
+    const int left = black_height(n->prev.raw(), n, previous, shape);
+    if (previous != nullptr)
+        shape.ok = shape.ok && (previous->at.v < n->at.v || (previous->at.v == n->at.v && previous->seq < n->seq));
+    previous = n;
+    ++shape.count;
+    const int right = black_height(n->next.raw(), n, previous, shape);
+    shape.ok        = shape.ok && left == right;
+    return left + (n->place == qb::detail::deadline_place::black ? 1 : 0);
+}
+
+TEST(DeadlineOrder, TheEarliestIsTheModelsAndTheTreeStaysRedBlack) {
+    constexpr std::size_t                             kNodes = 512;
+    std::vector<Node>                                 nodes(kNodes);
+    List                                              l;
+    std::set<std::pair<std::uint64_t, std::uint64_t>> model; // (at, seq) of every armed node
+    std::uint64_t                                     seed  = 0x9e3779b97f4a7c15ull;
+    std::uint64_t                                     clock = 1000;
+    std::size_t                                       ties  = 0; // fires that chose between two nodes of one instant
+    for (int step = 0; step < 200'000; ++step) {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        Node     &d    = nodes[seed % kNodes];
+        const int what = static_cast<int>((seed >> 32) % 8);
+        if (what < 4) { // arm or re-arm: now plus one of four timeouts, the clock moving slowly
+            clock += (seed >> 40) % 3;
+            if (d.armed)
+                model.erase({d.at.v, d.seq});
+            arm(l, d, clock + std::array<std::uint64_t, 4>{1, 50, 50, 400}[static_cast<std::size_t>((seed >> 20) % 4)]);
+            model.insert({d.at.v, d.seq});
+        } else if (what < 6) {
+            if (d.armed) {
+                model.erase({d.at.v, d.seq});
+                disarm(l, d);
+            }
+        } else if (!model.empty()) {
+            Node *fired = nullptr;
+            fire_first(l, fired);
+            ASSERT_EQ(std::make_pair(fired->at.v, fired->seq), *model.begin()) << "step " << step << ": not the earliest";
+            if (std::next(model.begin()) != model.end() && std::next(model.begin())->first == fired->at.v)
+                ++ties;
+            model.erase(model.begin());
+        }
+        ASSERT_EQ(l.first.raw() == nullptr, model.empty()) << "step " << step;
+        if (!model.empty()) {
+            ASSERT_EQ(std::make_pair(l.first.raw()->at.v, l.first.raw()->seq), *model.begin()) << "step " << step;
+        }
+        if (step % 64 == 0 || step > 199'000) {
+            Shape       shape;
+            Node const *previous = nullptr;
+            const Node *root     = l.root.raw();
+            black_height(root, nullptr, previous, shape);
+            ASSERT_TRUE(shape.ok) << "step " << step << ": not a red-black tree in order";
+            ASSERT_TRUE(root == nullptr || root->place == qb::detail::deadline_place::black) << "step " << step;
+            std::size_t listed = 0;
+            for (Node const *n = l.head.raw(); n != nullptr; n = n->next.raw()) {
+                ASSERT_EQ(n->place, qb::detail::deadline_place::list) << "step " << step;
+                Node const *const after = n->next.raw();
+                ASSERT_TRUE(after == nullptr || n->at.v <= after->at.v) << "step " << step << ": the list out of order";
+                ++listed;
+            }
+            ASSERT_EQ(listed + shape.count, model.size()) << "step " << step << ": an armed node in neither";
+        }
+    }
+    std::printf("        [model] 200000 steps, %zu fires chose between two deadlines of one instant\n", ties);
+    EXPECT_GT(ties, 100u) << "the run must fire deadlines of one instant: the order between them is what it checks";
+}
+
+} // namespace deadline_order_test

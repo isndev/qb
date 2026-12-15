@@ -1862,26 +1862,24 @@ void ask_register_type(qb::Event::id_type type) noexcept;
 
 /**
  * @brief A request's deadline, kept by the core in its own clock -- no libev watcher (Huly QB-189).
- * @details Every timed request (`ask`, `ask_stream::next()`, `ping`, `require`) used to arm an
- *          `ev_timer`: an `ev_now_update` and a heap insert to arm, a heap remove to disarm, and --
- *          the part that cost -- a referenced active watcher for the whole wait, so
- *          `listener::has_work()` stayed true and EVERY pass of the core ran `ev_run` for the one
- *          request in flight (22 ns a pass once qev's pass reached its floor, 31 on Windows). A
- *          deadline is an intrusive node in its core's list (`deadline_list`), sorted by `at`:
- *          armed from the awaiter it lives in (a precise `mono_now()` read plus a tail insert,
- *          O(1) for the equal-timeout common case), disarmed in O(1) on reply, cancel or
- *          teardown, and checked by the core once per pass -- against a COARSE clock first (the
- *          scheduler tick, a memory read of ~3-5 ns), and against the precise one only when the
- *          coarse reading cannot rule out that the earliest deadline has passed, i.e. within one
- *          tick of it. The loop is out of the request path entirely: no watcher, no `ev_run`, and
- *          `has_work()` is false on a core whose only "watcher" is a pending request.
- *          Fires on the core's thread, from the pass, outside any handler; the node is unlinked
- *          before `fire` runs, so `fire` may arm or disarm anything, itself included.
+ * @details Every timed request (`ask`, `ask_stream::next()`, `ping`, `require`) used to arm an `ev_timer`: a referenced
+ *          active watcher for the whole wait, so `listener::has_work()` stayed true and EVERY pass of the core ran `ev_run`
+ *          for the one request in flight (22 ns a pass once qev's pass reached its floor, 31 on Windows). A deadline is an
+ *          intrusive node of its core's `deadline_list`: armed from the awaiter it lives in (a precise `mono_now()` read),
+ *          disarmed on reply, cancel or teardown -- each reading O(1) nodes when armed in order, the equal-timeout common
+ *          case, and O(log n) of the core's n deadlines at most otherwise (`detail::deadline_order`, Huly QB-1284) -- and
+ *          checked by the core once per pass, against a COARSE clock first (the scheduler tick, a memory read of ~3-5 ns),
+ *          against the precise one only within one tick of the earliest deadline. No watcher, no `ev_run`: `has_work()` is
+ *          false on a core whose only "watcher" is a pending request. Fires on the core's thread, from the pass, outside
+ *          any handler; the node is unlinked before `fire` runs, so `fire` may arm or disarm anything, itself included.
  */
 struct request_deadline {
     std::uint64_t     at             = 0;       ///< monotonic ns (`qb::mono_now()`'s epoch)
-    request_deadline *prev           = nullptr; ///< list links; the list is sorted by `at`
-    request_deadline *next           = nullptr;
+    std::uint64_t     seq            = 0;       ///< the core's count of arms when armed: two deadlines of one `at` fire in it
+    request_deadline *prev           = nullptr; ///< the list's previous node, or the tree's left child
+    request_deadline *next           = nullptr; ///< the list's next node, or the tree's right child
+    request_deadline *up             = nullptr; ///< the tree's parent; null in the list and at the tree's root
+    std::uint8_t      place          = 0;       ///< `detail::deadline_place`: in the list, or a red or a black tree node
     void (*fire)(void *ctx) noexcept = nullptr; ///< non-null while armed
     void *ctx                        = nullptr;
     [[nodiscard]] bool
@@ -1891,22 +1889,24 @@ struct request_deadline {
 };
 
 /**
- * @brief A core's request deadlines, sorted by `at`, oldest first -- a `VirtualCore` member.
- * @details A member rather than a thread_local so that the pass's gate (`armed()`, read on EVERY
- *          pass of every core) is a load off the core object the pass already has in hand:
- *          measured, an out-of-line call cost ~0.5 ns a pass on g++ and an inline thread_local
- *          read ~1 ns on MSVC (its TLS access is four dependent loads), where a member load is
- *          nothing. The clocks and the reference pair are documented in Actor.cpp.
+ * @brief A core's request deadlines -- a `VirtualCore` member: a list of those armed in order, a tree of the others.
+ * @details A member rather than a thread_local so that the pass's gate (`armed()`, read on EVERY pass of every core) is a
+ *          load off the core object the pass already has in hand: measured, an out-of-line call cost ~0.5 ns a pass on
+ *          g++ and an inline thread_local read ~1 ns on MSVC (its TLS access is four dependent loads), where a member
+ *          load is nothing. The order is `detail::deadline_order`'s; the clocks and the reference pair are in Actor.cpp.
  */
 struct deadline_list {
-    request_deadline *head           = nullptr;
+    request_deadline *first          = nullptr; ///< the earliest deadline armed: the list's head or the tree's leftmost
+    request_deadline *head           = nullptr; ///< the list: deadlines armed no earlier than its tail, in order
     request_deadline *tail           = nullptr;
-    std::uint64_t     ref_precise_ns = 0;     ///< the last precise reading ...
-    std::uint64_t     ref_coarse_ns  = 0;     ///< ... and the coarse reading taken beside it
-    bool              have_ref       = false; ///< whether the pair above exists yet
+    request_deadline *root           = nullptr; ///< the tree: every other deadline
+    std::uint64_t     seq            = 0;       ///< arms so far: the next arm's `request_deadline::seq`
+    std::uint64_t     ref_precise_ns = 0;       ///< the last precise reading ...
+    std::uint64_t     ref_coarse_ns  = 0;       ///< ... and the coarse reading taken beside it
+    bool              have_ref       = false;   ///< whether the pair above exists yet
     [[nodiscard]] bool
     armed() const noexcept {
-        return head != nullptr;
+        return first != nullptr;
     }
 };
 
@@ -1916,8 +1916,8 @@ void deadline_arm(request_deadline &d, qb::duration timeout, void (*fire)(void *
 /// Unlink an ARMED `d` (the out-of-line half of `deadline_disarm`). Safe after the core is gone (a
 /// frame destroyed at thread teardown): the node is cleared, there is no list to unlink from.
 void deadline_disarm_armed(request_deadline &d) noexcept;
-/// Unlink `d`. Idempotent and O(1); a node that is not armed -- an untimed request's, the common
-/// case on the hot path -- costs the inline test and no call.
+/// Unlink `d`. Idempotent: O(1) in the list, O(log n) in the tree; a node that is not armed -- an
+/// untimed request's, the common case on the hot path -- costs the inline test and no call.
 inline void
 deadline_disarm(request_deadline &d) noexcept {
     if (d.armed())
@@ -2164,7 +2164,7 @@ private:
  *        completing / the timeout / the waiting actor's scope cancelled), the shape of
  *        `ask_awaiter` (Huly QB-62).
  * @details Lives in the `ready_async` coroutine frame (address-stable, non-movable: the core's
- *          waiter list and the deadline list hold it by address). `await_ready` asks the core
+ *          waiter list and the core's deadlines hold it by address). `await_ready` asks the core
  *          what the target is: an active actor or one that will never be answers at once,
  *          without suspending; an Activating one links the waiter and the coroutine suspends.
  *          The timeout is a `request_deadline` in the core's own clock -- no `ev_timer`, no
