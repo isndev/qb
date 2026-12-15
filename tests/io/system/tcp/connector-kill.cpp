@@ -8,8 +8,9 @@
  * SO_ERROR of a connect still under way read 0, and the connect was delivered connected; past the TCP connect, the
  * handshake waited on a watcher nobody would start again -- with no deadline, for ever. The kill is planted on the
  * connector's own watcher through the test's door to its private members (qb_test_private_member.h), both steps
- * of the loop's act (`qb::io::test::plant_the_loops_kill()`); a build without the loop's assertions also kills a
- * descriptor closed behind the loop for real, the loop's own `fd_kill()`.
+ * of the loop's act (`qb::io::test::plant_the_loops_kill()`); a descriptor closed behind the loop is also killed for
+ * real, the loop's own `fd_kill()` -- and where the loop asserts such a descriptor away, it stops at that line and the
+ * kill is made on a select loop.
  *
  * Every case forces its precondition: the connect IS under way when the kill lands -- SO_ERROR reads 0 and the
  * descriptor is not writable -- to an address that does not answer: a full accept queue drops the SYN on Linux, a port
@@ -38,11 +39,18 @@
 
 #include <chrono>
 #include <cstdint>
+#include <cstdlib>
 #include <ctime>
+#include <fstream>
+#include <future>
 #include <iostream>
+#include <iterator>
 #include <memory>
+#include <optional>
 #include <string>
 #include <system_error>
+#include <thread>
+#include <utility>
 #include <vector>
 
 #if !defined(_WIN32) // on Windows qb/io/config.h gives socket_type, socklen_t, pollfd and poll (WSAPoll)
@@ -512,47 +520,50 @@ TEST_F(ConnectorKill, AnOrdinaryCompletionAndEvUndefAreNoKill) {
     }
 }
 
-// The loop's own kill, in a build without its assertions: a descriptor closed behind the loop while the connect is
-// under way -- the backend reports it, `fd_kill()` stops the watcher and feeds the three bits. The planted kill above
-// is that act; here the loop makes it. The error is what asking a closed descriptor answers, EBADF (WSAENOTSOCK on
-// Windows, `refused_descriptor_error()`). Run: kqueue, poll and select on macOS, epoll on CI's Linux rows -- each told
-// it, at the first loop pass after the close (measured: kqueue, poll and select). The loop is stepped a bounded number
-// of passes, each a poll of the backend -- not a span of wall time a loaded host shortens --; with no completion the
-// door says which it was, a failure either way: the watcher still active -- the case's premise, the backend's report
-// of the closed descriptor, not met --, or stopped by the loop -- the kill made and the connector told nothing.
-//
-// The number closed here is still the connector's: it shuts that number down and closes it when it fails. Nothing
-// else of this process may take the number in between -- a descriptor another thread opened there would be asked and
-// closed in its place. The one other thread that opens a file here is the logger's writer, which has the C library
-// read the local time zone at its first line (as CleanLoop's census found): the case asks for that read first (tzset()), so no lazy open
-// is left to land on the number. Were one to land there, the connector would ask a file, not a closed number: it would
-// tell ENOTSOCK, not EBADF -- the error asserted below says it.
-TEST_F(ConnectorKill, TheLoopsOwnKillOfAClosedDescriptorIsAFailure) {
-#ifndef NDEBUG
-    GTEST_SKIP() << "a build with the loop's assertions stops at a descriptor closed behind it: the loop's own kill runs "
-                    "where they are compiled out (NDEBUG)";
-#else
-    Silent silent;
-    if (silent.port == 0)
-        GTEST_SKIP() << "neither a full accept queue nor a bound port leaves a connect under way here";
-    using C               = connector_of<qb::io::tcp::socket>;
-    auto       o          = std::make_shared<Outcome>();
-    const auto registered = qb::io::async::listener::current.size();
-    auto       op         = std::make_shared<C>(completion<qb::io::tcp::socket>(o), std::vector<endpoint>{loopback(silent.port)}, "", 0.0);
+namespace connector_kill_test {
+
+/// What a connect left once its descriptor was closed behind it: its outcome, the listener's count before it, and the
+/// connector -- alive while it holds itself.
+struct ClosedBehind {
+    std::shared_ptr<Outcome>     outcome    = std::make_shared<Outcome>();
+    std::size_t                  registered = 0;
+    std::weak_ptr<tcp_connector> connector;
+};
+
+/// A connect under way to @p port, its descriptor closed behind the connector and its loop, then the loop stepped until
+/// the connector tells something, @p passes passes at most: each a poll of the backend, not a span of wall time a
+/// loaded host shortens.
+void
+close_behind_and_step(std::uint16_t const port, int const passes, ClosedBehind &out) {
+    out.registered = qb::io::async::listener::current.size();
+    std::vector<endpoint> peer{loopback(port)};
+
+    auto op = std::make_shared<tcp_connector>(completion<qb::io::tcp::socket>(out.outcome), std::move(peer), "", 0.0);
     op->run();
-    const socket_type fd = door<C>::descriptor(*op);
+    const socket_type fd = door<tcp_connector>::descriptor(*op);
     ASSERT_TRUE(under_way(fd));
 #if !defined(_WIN32)
     ::tzset(); // the C library's lazy read of the local time zone, done now: no other thread's open lands on `fd`
 #endif
-    const std::weak_ptr<C> connector = op;
+    out.connector = op;
     QB_CLOSESOCKET(fd); // behind the connector and its loop
     op.reset();
-    constexpr int passes = 1000; // each a poll of the backend; every backend measured tells it at the first
-    for (int pass = 0; pass < passes && o->calls == 0; ++pass)
+    for (int pass = 0; pass < passes && out.outcome->calls == 0; ++pass)
         qb::io::async::run(EVRUN_NOWAIT);
+}
+
+/// The loop's kill of a descriptor closed behind it, told as a failure, on the calling thread's loop: a connect under
+/// way to @p port, its descriptor closed behind the connector, the loop stepped @p passes passes at most, and what the
+/// connector told -- one completion, never a connected socket, the error asking a closed descriptor answers -- and its
+/// watcher released once.
+void
+expect_the_loops_kill_is_a_failure(std::uint16_t const port, int const passes) {
+    using C = tcp_connector;
+    ClosedBehind left;
+    ASSERT_NO_FATAL_FAILURE(close_behind_and_step(port, passes, left));
+    auto const &o = left.outcome;
     if (o->calls == 0) {
-        const auto alive = connector.lock();
+        const auto alive = left.connector.lock();
         ASSERT_NE(alive, nullptr) << "the connector is gone and told nothing";
         auto *const w = door<C>::watcher(*alive);
         ASSERT_NE(w, nullptr) << "the connector unregistered its watcher and told nothing";
@@ -571,6 +582,220 @@ TEST_F(ConnectorKill, TheLoopsOwnKillOfAClosedDescriptorIsAFailure) {
     constexpr int closed = EBADF;
 #endif
     EXPECT_EQ(o->code, std::error_code(closed, std::system_category())) << o->code.message();
-    EXPECT_EQ(qb::io::async::listener::current.size(), registered);
+    EXPECT_EQ(qb::io::async::listener::current.size(), left.registered);
+}
+
+/// The line a build with the loop's assertions prints where its @p backend refuses a descriptor closed behind the loop,
+/// by backend (src/qb/ev): epoll's epoll_ctl (ev_epoll.c, one line for EBADF, ELOOP and EINVAL alike), poll's POLLNVAL
+/// (ev_poll.c), kqueue's EV_ERROR (ev_kqueue.c), linux aio's submission (ev_linuxaio.c), event ports' association
+/// (ev_port.c). Null where the loop kills such a descriptor with no assertion: select and io_uring. Windows' epoll is
+/// answered ENOTSOCK, which its assertion lets through: the loop kills it there in every build. Compiled in every
+/// build: LoopAssertionLines holds each line to its source wherever connector-kill is built.
+[[nodiscard]] char const *
+the_loops_assertion_at_a_closed_descriptor(unsigned int const backend) {
+    switch (backend) {
+        case EVBACKEND_EPOLL:
+            return "libev: I/O watcher with invalid fd found in epoll_ctl";
+        case EVBACKEND_POLL:
+            return "libev: poll found invalid fd in poll set";
+        case EVBACKEND_KQUEUE:
+            return "libev: kqueue found invalid fd";
+        case EVBACKEND_LINUXAIO:
+            return "libev: event loop rejected bad fd";
+        case EVBACKEND_PORT:
+            return "libev: port_associate found invalid fd";
+        default:
+            return nullptr;
+    }
+}
+
+#if !defined(NDEBUG) && !defined(_WIN32)
+/// QB_EV_BACKEND given back the value it had when this was made: at `restore()`, or when this goes -- an exception
+/// between the variable's set and its restore leaves no select behind for the loops built after it.
+class backend_variable_kept {
+public:
+    backend_variable_kept() {
+        if (char const *const value = std::getenv("QB_EV_BACKEND"))
+            before_ = value;
+    }
+    backend_variable_kept(backend_variable_kept const &)            = delete;
+    backend_variable_kept &operator=(backend_variable_kept const &) = delete;
+    ~backend_variable_kept() {
+        restore();
+    }
+
+    void
+    restore() noexcept {
+        if (restored_)
+            return;
+        restored_ = true;
+        if (before_)
+            ::setenv("QB_EV_BACKEND", before_->c_str(), 1);
+        else
+            ::unsetenv("QB_EV_BACKEND");
+    }
+
+private:
+    std::optional<std::string> before_;
+    bool                       restored_ = false;
+};
+
+/// The loop's kill, told as a failure, on a thread of its own whose loop is built on select -- the backend every POSIX
+/// build of the loop has that kills a descriptor closed behind it with no assertion --: where this thread's loop stops
+/// at the descriptor, the connector's own handling of the kill still runs, under the build's sanitizers. A thread's
+/// loop takes its backend from QB_EV_BACKEND when it is built (`listener::_resolve_backend_flags()`), the one way to
+/// ask for one: the variable names select while that thread builds its loop, this thread waiting, and is given its
+/// value back before the kill -- by `backend_variable_kept`, on every path. In that window the thread building its loop
+/// reads the environment (QB_EV_BACKEND, LIBEV_FLAGS), after the set by the thread's start and before the restore by
+/// the promise it keeps; no other thread does. The logger's writer reads TZ only at its first time conversion, the C
+/// library reading the time zone then -- and a line the building thread logs (`_resolve_backend_flags()` on a
+/// fallback) may be that first one --: the zone is read here first (tzset()), so that conversion reads nothing. Returns
+/// the backend that thread's loop came up on: the kill is made only on select.
+unsigned int
+expect_the_loops_kill_on_a_select_loop(std::uint16_t const port, int const passes) {
+    ::tzset(); // the time zone read now, before the window: the logger's writer reads nothing of the environment in it
+    backend_variable_kept kept;
+    ::setenv("QB_EV_BACKEND", "select", 1);
+    std::promise<unsigned int> built;
+    std::promise<bool>         go;
+    auto                       came_up = built.get_future();
+    auto                       told    = go.get_future();
+    std::thread                killer([&built, &told, port, passes] {
+        built.set_value(qb::io::async::listener::current.backend()); // this thread's loop, built now
+        if (told.get())
+            expect_the_loops_kill_is_a_failure(port, passes);
+        qb::io::async::listener::current.clear();
+    });
+
+    unsigned int const backend = came_up.get();
+    kept.restore();
+    go.set_value(backend == EVBACKEND_SELECT);
+    killer.join();
+    EXPECT_EQ(backend, EVBACKEND_SELECT) << "a thread's loop asked for select came up on another: no kill was made";
+    return backend;
+}
 #endif
+
+} // namespace connector_kill_test
+
+// The loop's own kill: a descriptor closed behind the loop while the connect is under way -- the backend reports it,
+// `fd_kill()` stops the watcher and feeds the three bits. The planted kill above is that act; here the loop makes it.
+// The error is what asking a closed descriptor answers, EBADF (WSAENOTSOCK on Windows, `refused_descriptor_error()`).
+// Run: kqueue, poll and select on macOS, epoll on CI's Linux rows -- each told it, at the first loop pass after the
+// close (measured: kqueue, poll and select). With no completion the door says which it was, a failure either way: the
+// watcher still active -- the case's premise, the backend's report of the closed descriptor, not met --, or stopped by
+// the loop -- the kill made and the connector told nothing.
+//
+// A build with the loop's assertions makes that kill on select, io_uring and Windows' epoll. On the others -- epoll on
+// Linux, kqueue, poll -- the loop asserts that a descriptor its backend refused was open, and stops there: the case
+// holds that stop, a death test whose matcher is that backend's line (`the_loops_assertion_at_a_closed_descriptor()`),
+// never an empty one -- a child that skips (its own Silent not silent) exits with the no-case-ran code, which
+// EXPECT_DEATH takes for a death, and prints no such line --; then it makes the kill on a select loop of a thread of
+// its own (`expect_the_loops_kill_on_a_select_loop()`), so that a Debug row -- every sanitizer's and coverage's, on
+// epoll -- runs the connector's handling of the kill too. Each reading ([ OWN KILL ]) is printed after the verdict it
+// states, and only when the case holds.
+//
+// The number closed here is still the connector's: it shuts that number down and closes it when it fails. Nothing
+// else of this process may take the number in between -- a descriptor another thread opened there would be asked and
+// closed in its place. The one other thread that opens a file here is the logger's writer, which has the C library
+// read the local time zone at its first line (as CleanLoop's census found): the case asks for that read first (tzset()), so no lazy open
+// is left to land on the number. Were one to land there, the connector would ask a file, not a closed number: it would
+// tell ENOTSOCK, not EBADF -- the error asserted below says it.
+TEST_F(ConnectorKill, AClosedDescriptorIsAFailureWhereTheLoopKillsItAndAStopWhereTheLoopAsserts) {
+    Silent silent;
+    if (silent.port == 0)
+        GTEST_SKIP() << "neither a full accept queue nor a bound port leaves a connect under way here";
+    constexpr int      passes  = 1000; // each a poll of the backend; every backend measured tells it at the first
+    unsigned int const backend = qb::io::async::listener::current.backend();
+    char const *const  name    = qb::io::async::listener::backend_name(backend);
+#if !defined(NDEBUG) && !defined(_WIN32)
+    if (char const *const assertion = the_loops_assertion_at_a_closed_descriptor(backend)) {
+        GTEST_FLAG_SET(death_test_style, "threadsafe");
+        auto const closed_behind = [port = silent.port] {
+            ClosedBehind in_the_child;
+            close_behind_and_step(port, passes, in_the_child);
+        };
+        EXPECT_DEATH(closed_behind(), assertion)
+            << name << ", a build with the loop's assertions: the loop did not stop at the descriptor closed behind it";
+        if (!::testing::Test::HasFailure())
+            std::cout << "[ OWN KILL ] " << name << ", a build with the loop's assertions: the loop stopped at it\n";
+        unsigned int const killed_on = expect_the_loops_kill_on_a_select_loop(silent.port, passes);
+        if (!::testing::Test::HasFailure())
+            std::cout << "[ OWN KILL ] " << qb::io::async::listener::backend_name(killed_on)
+                      << ", a thread of its own: the loop's kill, told as a failure\n";
+        return;
+    }
+#endif
+    ASSERT_NO_FATAL_FAILURE(expect_the_loops_kill_is_a_failure(silent.port, passes));
+    if (!::testing::Test::HasFailure())
+        std::cout << "[ OWN KILL ] " << name << ": the loop's kill, told as a failure\n";
+}
+
+#ifndef QB_TEST_EV_SOURCE_DIR
+#error "QB_TEST_EV_SOURCE_DIR: the loop's sources (src/qb/ev), given to this test by tests/io/system/CMakeLists.txt"
+#endif
+
+namespace connector_kill_test {
+
+/// Whether the string literal of @p length at @p at in @p text is an EV_ASSERT_MSG's message: its last argument --
+/// `, "<line>");`, nothing but blanks between --, with no comment from the macro's parenthesis to it.
+[[nodiscard]] bool
+the_message_of_an_assertion(std::string const &text, std::size_t const at, std::size_t const length) {
+    auto const call = text.rfind("EV_ASSERT_MSG(", at);
+    if (call == std::string::npos || text.find(';', call) < at)
+        return false;
+    std::string const head = text.substr(call, at - call);
+    if (head.find("/*") != std::string::npos || head.find("//") != std::string::npos)
+        return false;
+    auto const comma = head.find_last_not_of(" \t\r\n");
+    if (comma == std::string::npos || head[comma] != ',')
+        return false;
+    auto const close = text.find_first_not_of(" \t\r\n", at + length);
+    if (close == std::string::npos || text[close] != ')')
+        return false;
+    auto const end = text.find_first_not_of(" \t\r\n", close + 1);
+    return end != std::string::npos && text[end] == ';';
+}
+
+} // namespace connector_kill_test
+
+// The line each asserting backend prints, as the case above matches it, is the loop's own: it is, as written, the
+// message -- the last argument -- of an EV_ASSERT_MSG in that backend's source (src/qb/ev/ev_<backend>.c), as many
+// times as the loop asserts it there. An edit of one, in the loop or here, fails here in every build of connector-kill
+// on every platform -- not only where a Debug build runs that backend: kqueue's on macOS alone, poll's where it is
+// asked for, linux aio's and event ports' nowhere. connector-kill requires SSL: a build without it (the feature-gates
+// preset's) has neither this case nor the death test. It reads text: an assertion a condition around it compiles out
+// (EV_VERIFY's, say), or a message the macro is given otherwise, is seen only by the death test of a build with
+// assertions on that backend. select and io_uring have none.
+TEST(LoopAssertionLines, EachBackendsLineIsTheOneItsSourceAsserts) {
+    struct asserting {
+        unsigned int backend;
+        char const  *source;
+        std::size_t  times; // the EV_ASSERT_MSG that print it there
+    };
+    constexpr asserting backends[] = {
+        {EVBACKEND_EPOLL, "ev_epoll.c", 1},
+        {EVBACKEND_POLL, "ev_poll.c", 1},
+        {EVBACKEND_KQUEUE, "ev_kqueue.c", 2},
+        {EVBACKEND_LINUXAIO, "ev_linuxaio.c", 1},
+        {EVBACKEND_PORT, "ev_port.c", 1}
+    };
+    for (auto const &b : backends) {
+        char const *const line = the_loops_assertion_at_a_closed_descriptor(b.backend);
+        ASSERT_NE(line, nullptr) << b.source << ": no line for a backend that asserts";
+        std::string const path = std::string(QB_TEST_EV_SOURCE_DIR) + "/" + b.source;
+        std::ifstream     in(path, std::ios::binary);
+        ASSERT_TRUE(in) << "cannot read " << path;
+        std::string const text{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+        std::string const literal = std::string("\"") + line + "\"";
+        std::size_t       found   = 0;
+        for (auto at = text.find(literal); at != std::string::npos; at = text.find(literal, at + literal.size())) {
+            EXPECT_TRUE(the_message_of_an_assertion(text, at, literal.size()))
+                << path << ": " << literal << " is not the message of an EV_ASSERT_MSG";
+            ++found;
+        }
+        EXPECT_EQ(found, b.times) << path << ": " << literal << ", the line an asserting build's death test waits for";
+    }
+    EXPECT_EQ(the_loops_assertion_at_a_closed_descriptor(EVBACKEND_SELECT), nullptr);
+    EXPECT_EQ(the_loops_assertion_at_a_closed_descriptor(EVBACKEND_IOURING), nullptr);
 }
