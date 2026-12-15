@@ -25,8 +25,80 @@
 #include <cstddef>
 #include <vector>
 #include <qb/core/Actor.h>
+#include <qb/core/detail/ordered_table.h>
 
 namespace qb {
+
+namespace detail {
+
+/**
+ * @brief The subscribers of a `PubSub` bus (Huly QB-1284), in the order they subscribed (`ordered_table`).
+ * @details `add()` and `remove()` look the subscriber up by its id, O(1) expected and amortized, whatever the number
+ *          of the others; a removal leaves the others in the order they subscribed. The dead are reclaimed by
+ *          `prune()`, one walk that keeps the order, which `add()` runs only once the list has doubled since the last
+ *          prune kept what it kept: a prune of n entries follows at least n / 2 adds, so a subscribe pays O(1) alive
+ *          checks amortized, and between two prunes the list holds at most twice the entries the last one kept, plus
+ *          one -- each of them alive then, so at most 2 (L + D) + 1 for L subscribers alive now and D dead since --,
+ *          its slots at most twice that, plus one. `ids()` hands the subscribers over with no hole among them, packing
+ *          first when an unsubscribe left one: a publication's loop tests nothing per subscriber. Before, every
+ *          subscribe asked every subscriber whether it was alive, then scanned them all for a duplicate, and every
+ *          unsubscribe walked them all. `Id` is `qb::ActorId`; a test instantiates the list with ids that count what
+ *          it reads.
+ */
+template <typename Id>
+class subscriber_list {
+    ordered_table<Id, no_value> _ids;
+    std::size_t                 _prune_at = 1; ///< `add()` prunes first once the list holds this many
+
+public:
+    /// The subscribers, in the order they subscribed, with no hole among them.
+    [[nodiscard]] std::vector<Id> const &
+    ids() noexcept {
+        return _ids.keys();
+    }
+    /// The subscribers held, dead ones not yet reclaimed included.
+    [[nodiscard]] std::size_t
+    size() const noexcept {
+        return _ids.size();
+    }
+    /// The slots held, the holes an unsubscribe leaves until a pack included.
+    [[nodiscard]] std::size_t
+    slots() const noexcept {
+        return _ids.slots();
+    }
+    /// Appends @p who unless it is in the list, after a prune when the list has doubled since the last one;
+    /// @p alive tells a live id from a dead one. False when @p who was in the list already.
+    template <typename Alive>
+    bool
+    add(Id const &who, Alive &&alive) {
+        if (_ids.contains(who))
+            return false;
+        if (_ids.size() >= _prune_at)
+            prune(alive);
+        return _ids.insert(who);
+    }
+    /// Visits `f(id)` for each subscriber, in the order they subscribed.
+    template <typename F>
+    void
+    for_each(F &&f) const {
+        _ids.for_each([&f](Id const &id, no_value const &) { f(id); });
+    }
+    /// Removes @p who, the others keeping their order. False when @p who is not in the list.
+    bool
+    remove(Id const &who) noexcept {
+        return _ids.erase(who);
+    }
+    /// Removes every id @p alive says is dead, the others keeping their order; the next prune waits for twice what is
+    /// left.
+    template <typename Alive>
+    void
+    prune(Alive &&alive) {
+        _ids.erase_if([&alive](Id const &id, no_value const &) { return !alive(id); });
+        _prune_at = 2 * _ids.size() > 1 ? 2 * _ids.size() : 1;
+    }
+};
+
+} // namespace detail
 
 /**
  * @class PubSub
@@ -44,12 +116,16 @@ namespace qb {
  * it is there: the router finds no handler for a dead id, so a publication to it is not delivered,
  * and `subscriber_count()` filters by `Actor::is_actor_alive` so it is not counted either.
  *
- * The list is kept bounded by `subscribe()`, which prunes dead ids before appending — that is the
- * only place `_subscribers` can grow, so that is where the bound belongs. `publish()` deliberately
- * does **not** prune per call (measured at 10-14% of dispatch throughput); it only runs one
- * amortized sweep every `kPruneEveryPublishes` publishes, covering the one case `subscribe()`
+ * The list is kept bounded by `subscribe()`, which prunes dead ids once the list has doubled since
+ * the last prune — that is the only place `_subscribers` can grow, so that is where the bound
+ * belongs (`detail::subscriber_list`: at most twice what the last prune kept, plus one; a subscribe
+ * and an unsubscribe look the subscriber up by its id, O(1) amortized, Huly QB-1284). `publish()`
+ * deliberately does **not** prune per call (measured at 10-14% of dispatch throughput); it only runs
+ * one amortized sweep every `kPruneEveryPublishes` publishes, covering the one case `subscribe()`
  * cannot: every subscriber dies and no new one ever arrives. Calling `unsubscribe()` explicitly
- * remains the cheapest and most deterministic option when a subscriber knows it is going away.
+ * remains the cheapest and most deterministic option when a subscriber knows it is going away. A
+ * publication walks the subscribers in the order they subscribed; an unsubscribe or a reclaim of the
+ * dead leaves the others in that order.
  * @code
  * // subscriber onInit (same core as the bus):
  * registerEvent<PriceTick>(*this);
@@ -63,13 +139,13 @@ class PubSub : public qb::ServiceActor<PubSub<Topic>> {
     /// One amortized sweep every N publishes — see `publish()` for why this is not per-publish.
     static constexpr std::size_t kPruneEveryPublishes = 1024;
 
-    std::vector<qb::ActorId> _subscribers;
-    std::size_t              _publishes_since_prune = 0;
+    detail::subscriber_list<qb::ActorId> _subscribers;
+    std::size_t                          _publishes_since_prune = 0;
 
     /// Drop ids whose actor no longer exists on this core.
     void
     prune_dead() {
-        std::erase_if(_subscribers, [this](qb::ActorId s) { return !this->is_actor_alive(s); });
+        _subscribers.prune([this](qb::ActorId s) { return this->is_actor_alive(s); });
     }
 
 public:
@@ -81,24 +157,21 @@ public:
     /** @brief Subscribe an actor (idempotent). It must register a `Topic` handler to receive. */
     void
     subscribe(qb::ActorId who) {
-        // Prune FIRST, before the duplicate scan: this is the only path that can grow the list.
-        // Exact instance IDs stop resolving after death even when their slot is reused. Logical
-        // service addresses intentionally track the current incarnation; is_actor_alive applies
-        // the same active/alive phase gate to them. Pruning first bounds stale bookkeeping and
-        // shortens the duplicate scan that follows.
+        // A duplicate is found by its id; a new subscriber is appended, after a prune when the list
+        // has doubled since the last one (Huly QB-1284): a prune of n ids follows n / 2 subscribes at
+        // least, so no subscribe walks the others unless it pays for itself. Exact instance IDs stop
+        // resolving after death even when their slot is reused. Logical service addresses
+        // intentionally track the current incarnation; is_actor_alive applies the same active/alive
+        // phase gate to them.
         //
         // This is the only place `_subscribers` can grow, so it is where the bound belongs.
         // Pruning on every publish instead cost a measured 10-14% of dispatch throughput.
-        prune_dead();
-        for (auto const s : _subscribers)
-            if (s == who)
-                return;
-        _subscribers.push_back(who);
+        _subscribers.add(who, [this](qb::ActorId s) { return this->is_actor_alive(s); });
     }
-    /** @brief Unsubscribe an actor (no-op if not subscribed). */
+    /** @brief Unsubscribe an actor (no-op if not subscribed): found by its id, the others keeping their order. */
     void
     unsubscribe(qb::ActorId who) {
-        _subscribers.erase(std::remove(_subscribers.begin(), _subscribers.end(), who), _subscribers.end());
+        _subscribers.remove(who);
     }
     /**
      * @brief Number of id slots the bus is holding, live or not — a diagnostic, not a subscriber
@@ -116,8 +189,9 @@ public:
     /** @brief Number of subscribers that are still alive (dead ids are not counted). */
     [[nodiscard]] std::size_t
     subscriber_count() const noexcept {
-        return static_cast<std::size_t>(
-            std::count_if(_subscribers.begin(), _subscribers.end(), [this](qb::ActorId s) { return this->is_actor_alive(s); }));
+        std::size_t alive = 0;
+        _subscribers.for_each([this, &alive](qb::ActorId const s) { alive += this->is_actor_alive(s) ? 1 : 0; });
+        return alive;
     }
 
     /**
@@ -144,7 +218,7 @@ public:
             _publishes_since_prune = 0;
             prune_dead();
         }
-        for (auto const s : _subscribers)
+        for (auto const s : _subscribers.ids())
             this->template push<Topic>(s, args...);
     }
 };

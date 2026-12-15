@@ -605,18 +605,26 @@ spawn([prod, count, to](qb::ScopedCoroContext c) -> qb::io::async::task<void> {
 
 | Symbol | Signature | Source |
 |---|---|---|
-| `qb::PubSub<Topic>` | `class PubSub : public qb::ServiceActor<PubSub<Topic>>` | `pubsub.h:61-62` |
-| `PubSub::subscribe` | `void subscribe(ActorId who)` (idempotent) | `pubsub.h:81-97` |
-| `PubSub::unsubscribe` | `void unsubscribe(ActorId who)` | `pubsub.h:98-102` |
-| `PubSub::publish` | `template <class... Args> void publish(Args const &...args)` | `pubsub.h:123-149` |
-| `PubSub::subscriber_count` | `std::size_t subscriber_count() const noexcept` | `pubsub.h:116-121` |
+| `qb::PubSub<Topic>` | `class PubSub : public qb::ServiceActor<PubSub<Topic>>` | `pubsub.h:137-138` |
+| `PubSub::subscribe` | `void subscribe(ActorId who)` (idempotent) | `pubsub.h:157-170` |
+| `PubSub::unsubscribe` | `void unsubscribe(ActorId who)` | `pubsub.h:171-175` |
+| `PubSub::publish` | `template <class... Args> void publish(Args const &...args)` | `pubsub.h:197-223` |
+| `PubSub::subscriber_count` | `std::size_t subscriber_count() const noexcept` | `pubsub.h:189-195` |
 
 `PubSub<Topic>` is a `ServiceActor` (one instance per `VirtualCore`); add it with
 `main.addActor<qb::PubSub<Topic>>(coreId)`. Same-core actors reach it via
 `getService<qb::PubSub<Topic>>()`. A subscriber calls `subscribe(id())` (and registers a `Topic`
 handler); a publisher calls `publish(args…)`, which builds a `Topic{args…}` and pushes a copy to
 every current subscriber. **Per-core by design** — a publication reaches subscribers on the bus's own
-core only; add a bus per core for cross-core topics (`pubsub.h:36-40`).
+core only; add a bus per core for cross-core topics (`pubsub.h:108-112`).
+
+`subscribe()` and `unsubscribe()` find the subscriber by its id: O(1) amortized whatever the number of
+subscribers. A killed subscriber's id is reclaimed by a sweep that a `subscribe()` runs once the list
+has doubled since the last sweep, and that `publish()` runs every 1 024 publications: the list holds at
+most twice what the last sweep kept, plus one, and a subscribe pays O(1) alive checks amortized (since
+3.4, Huly QB-1284; every subscribe swept the whole list and scanned it for a duplicate). A publication
+walks the subscribers in the order they subscribed; an unsubscribe leaves a hole, packed in order once
+the holes outnumber the subscribers, and a sweep keeps that order too (`pubsub.h:34-99`).
 
 ### Example
 
@@ -981,7 +989,7 @@ qb::io::async::task<bool> onInit() override {
 | Throttle call rate | resilience | `qb::rate_limiter` (`resilience.h:279`) |
 | Cap concurrent calls to a resource | resilience | `qb::bulkhead` (`resilience.h:371`) |
 | One request, many replies | streaming | `qb::ask_stream` + `qb::yield_answer` / `qb::end_stream` (`streaming.h:316,352,368`) |
-| Fan an event to many subscribers (per core) | pub/sub | `qb::PubSub<Topic>` (`pubsub.h:62`) |
+| Fan an event to many subscribers (per core) | pub/sub | `qb::PubSub<Topic>` (`pubsub.h:138`) |
 | Restart child actors on failure | supervision | `qb::Supervisor` + `qb::SupervisedActor` (`supervisor.h:147,88`); `qb::supervision::watch` also restarts a child that died without `stop()` (`:56`) |
 | Distribute work across workers | routing | `qb::WorkerPool` (`routing.h:48`) |
 | Run a retried side effect at most once | idempotency | `qb::answer_idempotent` + `qb::dedup_map` (`idempotency.h:197,65`) |
@@ -1003,7 +1011,7 @@ qb::io::async::task<bool> onInit() override {
 - **`batcher` is the exception:** hold it as an actor member and let `on_flush` reference the actor;
   the scope-bound timer guarantees no post-death flush (`aggregate.h:53-63`).
 - **Pub/sub is per core.** A publication reaches only subscribers on the bus's own `VirtualCore`; add
-  a bus per core for cross-core topics (`pubsub.h:39-41`).
+  a bus per core for cross-core topics (`pubsub.h:111-113`).
 - **Supervision is cooperative by default.** A child must call `stop()` (or
   `notify_supervisor_down()`); a child that dies silently is not auto-restarted
   (`supervisor.h:136-146`) — unless the supervisor runs in `qb::supervision::watch` mode, which

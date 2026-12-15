@@ -26,11 +26,15 @@
  * counted and stop being published to.
  */
 
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <algorithm>
+#include <cstdint>
 #include <cstdio>
 #include <cstddef>
+#include <functional>
+#include <set>
 #include <gtest/gtest.h>
 #include <vector>
 #include <qb/actor.h>
@@ -142,6 +146,9 @@ TEST(PubSubDeadSubscribers, KilledSubscribersAreNeitherCountedNorPublishedTo) {
 // `subscribe()` — pruning on every publish cost a measured 10-14% of dispatch throughput and was
 // moved out — so a later `subscribe()` must reclaim the slots of subscribers that died while
 // others stayed alive (their ids are NOT recycled, since the survivors still hold theirs).
+// Since 3.4 the subscribe that prunes is the one that finds the list doubled since the last prune
+// (Huly QB-1284): the eight ids were kept by the prune the fifth subscribe made at four, so the
+// next is due at eight -- the late subscriber's. `SubscriberList.*` below holds the bound itself.
 // ---------------------------------------------------------------------------------------------
 
 namespace {
@@ -350,4 +357,378 @@ TEST(PubSubDeadSubscribers, LogicalServiceSubscriberSurvivesPruningAndFollowsThe
     EXPECT_TRUE(g_replacement_alive.load());
     EXPECT_EQ(g_count_after_replacement.load(), 2u);
     EXPECT_EQ(g_service_delivered.load(), 2) << "both service instances must receive the retained logical subscription";
+}
+
+// ---------------------------------------------------------------------------------------------
+// What a subscribe and an unsubscribe read (Huly QB-1284). The bus's list (`qb::detail::subscriber_list`) finds a
+// subscriber by its id, and reclaims the dead in a prune that a subscribe runs only once the list has doubled since
+// the last one: no subscribe walks the others unless it pays for itself, and the list stays within twice what the
+// last prune kept, plus one. An unsubscribe leaves a hole, packed once the holes outnumber the subscribers or when a
+// publication asks for the list; the subscribers keep the order they subscribed in. Run on ids and an alive check of
+// the test's own, which count; no clock is read.
+// ---------------------------------------------------------------------------------------------
+namespace pubsub_subscriber_list_test {
+
+std::uint64_t g_ids    = 0; ///< ids hashed or compared
+std::uint64_t g_checks = 0; ///< alive checks asked
+
+struct CountedId {
+    std::uint64_t value = 0;
+    friend bool
+    operator==(CountedId const &a, CountedId const &b) noexcept {
+        ++g_ids;
+        return a.value == b.value;
+    }
+};
+
+} // namespace pubsub_subscriber_list_test
+
+template <>
+struct std::hash<pubsub_subscriber_list_test::CountedId> {
+    std::size_t
+    operator()(pubsub_subscriber_list_test::CountedId const &id) const noexcept {
+        ++pubsub_subscriber_list_test::g_ids;
+        return std::hash<std::uint64_t>{}(id.value);
+    }
+};
+
+namespace pubsub_subscriber_list_test {
+
+using List = qb::detail::subscriber_list<CountedId>;
+
+/// An alive check over the ids the test killed.
+struct Alive {
+    std::set<std::uint64_t> const *dead;
+    bool
+    operator()(CountedId const &id) const {
+        ++g_checks;
+        return dead->count(id.value) == 0;
+    }
+};
+
+/// A seeded sequence (xorshift64).
+struct Seeded {
+    std::uint64_t state;
+    std::uint64_t
+    next() noexcept {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        return state;
+    }
+};
+
+// n subscribers, all alive, subscribe one by one, then unsubscribe oldest first, newest first or in a seeded order,
+// for n = 1 000 and 16 000; then n subscribers again, and n steps that each unsubscribe a seeded one and subscribe a
+// new one. The subscribes ask a few alive checks each on the whole (a prune runs each time the list has doubled) and
+// read a few ids each -- a rehash when the index grows reads them all once, as a hash map does --, and the
+// unsubscribes a few ids each, amortized: one of them packs the list once the holes outnumber the subscribers, a walk
+// paid for by the unsubscribes before it. Pruning first and scanning for a duplicate on every subscribe asked n^2/2
+// checks; the removal read n^2/2.
+TEST(SubscriberList, ASubscribeAndAnUnsubscribeReadTheirOwnEntryWhateverTheOtherSubscribers) {
+    constexpr std::uint64_t       kPer = 16;
+    const std::set<std::uint64_t> none;
+    for (const std::uint64_t n : {std::uint64_t{1000}, std::uint64_t{16000}}) {
+        for (const int order : {0, 1, 2}) { // oldest first, newest first, seeded
+            List list;
+            g_ids    = 0;
+            g_checks = 0;
+            for (std::uint64_t i = 1; i <= n; ++i)
+                ASSERT_TRUE(list.add(CountedId{i}, Alive{&none}));
+            const std::uint64_t ids_subscribe = g_ids;
+            const std::uint64_t checks        = g_checks;
+            g_ids                             = 0;
+            ASSERT_FALSE(list.add(CountedId{1}, Alive{&none})) << "a subscribe is idempotent";
+            const std::uint64_t ids_duplicate = g_ids;
+            ASSERT_EQ(list.size(), n);
+            std::vector<std::uint64_t> leaving(n);
+            for (std::uint64_t k = 0; k < n; ++k)
+                leaving[k] = order == 1 ? n - k : k + 1;
+            Seeded random{n};
+            if (order == 2)
+                for (std::uint64_t k = n; k > 1; --k)
+                    std::swap(leaving[k - 1], leaving[random.next() % k]);
+            g_ids = 0;
+            for (const std::uint64_t id : leaving)
+                ASSERT_TRUE(list.remove(CountedId{id}));
+            const std::uint64_t ids_unsubscribe = g_ids;
+            EXPECT_TRUE(list.ids().empty());
+            EXPECT_EQ(list.slots(), 0u);
+            std::printf("        [%llu subscribers, %s] subscribes: %llu alive checks, %llu ids; a duplicate %llu ids; the unsubscribes "
+                        "%llu ids\n",
+                        static_cast<unsigned long long>(n),
+                        order == 0   ? "oldest first"
+                        : order == 1 ? "newest first"
+                                     : "seeded",
+                        static_cast<unsigned long long>(checks), static_cast<unsigned long long>(ids_subscribe),
+                        static_cast<unsigned long long>(ids_duplicate), static_cast<unsigned long long>(ids_unsubscribe));
+            EXPECT_LE(checks, 2 * n) << n << " subscribes: the prunes asked more than they are paid for";
+            EXPECT_LE(ids_subscribe, kPer * n) << n << " subscribes";
+            EXPECT_LE(ids_duplicate, kPer) << n << " subscribers: a duplicate subscribe read more than its own entry";
+            EXPECT_LE(ids_unsubscribe, kPer * n) << n << " subscribers: the unsubscribes read more than their own entries";
+        }
+        List                       list;
+        std::vector<std::uint64_t> live;
+        for (std::uint64_t i = 1; i <= n; ++i) {
+            list.add(CountedId{i}, Alive{&none});
+            live.push_back(i);
+        }
+        Seeded        random{3 * n};
+        std::uint64_t next = n + 1;
+        std::size_t   most = 0;
+        g_ids              = 0;
+        g_checks           = 0;
+        for (std::uint64_t step = 0; step < n; ++step) {
+            const std::size_t at = random.next() % live.size();
+            ASSERT_TRUE(list.remove(CountedId{live[at]}));
+            live[at] = next;
+            ASSERT_TRUE(list.add(CountedId{next++}, Alive{&none}));
+            most = std::max(most, list.slots());
+        }
+        std::printf("        [%llu subscribers] %llu unsubscribes and as many subscribes, mixed: %llu ids, %llu alive checks, at most %zu "
+                    "slots\n",
+                    static_cast<unsigned long long>(n), static_cast<unsigned long long>(n), static_cast<unsigned long long>(g_ids),
+                    static_cast<unsigned long long>(g_checks), most);
+        EXPECT_EQ(list.size(), n);
+        EXPECT_LE(g_ids, 2 * kPer * n) << n << " subscribers: a mix of unsubscribes and subscribes read more than their own entries";
+        EXPECT_LE(g_checks, 4 * n) << n << " subscribers: the prunes asked more than the subscribes pay for";
+        EXPECT_LE(most, 2 * n) << n << " subscribers: the holes outnumber them";
+    }
+}
+
+// The dead are still reclaimed: 64 subscribers alive at all times, one killed and one new subscribed at each of 20 000
+// steps, nobody unsubscribing. The list never holds more than twice the live ones plus one (2 x 64 + 1), every id at
+// most once, every live subscriber, and only ids that subscribed; the checks stay a few per subscribe. Without the
+// prune the list would hold all 20 064.
+TEST(SubscriberList, TheDeadAreReclaimedAndTheListStaysWithinTwiceTheLiveOnesPlusOne) {
+    constexpr std::uint64_t    kLive  = 64;
+    constexpr int              kSteps = 20'000;
+    std::set<std::uint64_t>    dead;
+    std::vector<std::uint64_t> live;
+    List                       list;
+    std::uint64_t              next = 1;
+    for (; next <= kLive; ++next) {
+        list.add(CountedId{next}, Alive{&dead});
+        live.push_back(next);
+    }
+    g_checks           = 0;
+    std::uint64_t seed = 0x9e3779b97f4a7c15ull;
+    std::size_t   most = 0;
+    for (int step = 0; step < kSteps; ++step) {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        const std::size_t victim = seed % live.size();
+        dead.insert(live[victim]);
+        live[victim] = next;
+        list.add(CountedId{next++}, Alive{&dead});
+        const auto &ids = list.ids();
+        most            = std::max(most, ids.size());
+        ASSERT_LE(ids.size(), 2 * kLive + 1) << "step " << step << ": the dead are not reclaimed";
+        ASSERT_EQ(list.slots(), ids.size()) << "step " << step << ": a hole with nobody unsubscribing";
+        if (step % 256 == 0 || step == kSteps - 1) {
+            std::set<std::uint64_t> seen;
+            for (auto const &id : ids) {
+                ASSERT_TRUE(seen.insert(id.value).second) << "step " << step << ": " << id.value << " twice";
+                ASSERT_LT(id.value, next) << "step " << step << ": an id that never subscribed";
+            }
+            for (auto const id : live)
+                ASSERT_EQ(seen.count(id), 1u) << "step " << step << ": the live subscriber " << id << " is missing";
+        }
+    }
+    std::printf("        [churn] %d steps: at most %zu ids held for %llu alive, %llu alive checks\n", kSteps, most,
+                static_cast<unsigned long long>(kLive), static_cast<unsigned long long>(g_checks));
+    EXPECT_LE(g_checks, 4u * kSteps) << "the prunes asked more than the subscribes pay for";
+}
+
+// Every removal removes its own subscriber and no other, and the others keep the order they subscribed in: 64
+// subscribers removed in a seeded order, the rest compared, in order, with a vector that erases in place after each --
+// past the point where the holes outnumber them and the list is packed --; then 64 more, half of them dead, a sweep,
+// and the rest removed the same way. A position recorded wrongly shows as a wrong id removed, a move as a wrong order.
+TEST(SubscriberList, ARemovalAndASweepRemoveTheirOwnSubscribersAndLeaveTheOthersInOrder) {
+    std::set<std::uint64_t>    dead;
+    List                       list;
+    std::vector<std::uint64_t> model; // in the order they subscribed
+    const auto                 held = [&list] {
+        std::vector<std::uint64_t> out;
+        list.for_each([&out](CountedId const &id) { out.push_back(id.value); });
+        return out;
+    };
+    const auto packed = [&list] {
+        std::vector<std::uint64_t> out;
+        for (auto const &id : list.ids())
+            out.push_back(id.value);
+        return out;
+    };
+    Seeded     random{0x2545f4914f6cdd1dull};
+    const auto drain = [&] {
+        while (!model.empty()) {
+            const std::size_t   at     = random.next() % model.size();
+            const std::uint64_t victim = model[at];
+            model.erase(model.begin() + static_cast<std::ptrdiff_t>(at));
+            ASSERT_TRUE(list.remove(CountedId{victim})) << victim;
+            ASSERT_EQ(held(), model) << "after the removal of " << victim;
+            ASSERT_FALSE(list.remove(CountedId{victim})) << victim << " removed twice";
+            ASSERT_LE(list.slots(), 2 * list.size()) << "after the removal of " << victim << ": the holes outnumber the subscribers";
+        }
+    };
+    for (std::uint64_t i = 1; i <= 64; ++i) {
+        const std::uint64_t id = random.next() | 1; // the order they subscribe in is not the order of their ids
+        list.add(CountedId{id}, Alive{&dead});
+        model.push_back(id);
+    }
+    ASSERT_EQ(packed(), model);
+    drain();
+    if (HasFatalFailure())
+        return; // a list a wrong removal broke is not swept: the sweep could loop on it
+    for (std::uint64_t i = 1; i <= 64; ++i) {
+        const std::uint64_t id = random.next() | 1;
+        list.add(CountedId{id}, Alive{&dead});
+        model.push_back(id);
+        if (i % 2 == 0)
+            dead.insert(id);
+    }
+    for (std::uint64_t k = 0; k < 8; ++k) { // holes before the sweep
+        const std::size_t at = random.next() % model.size();
+        ASSERT_TRUE(list.remove(CountedId{model[at]}));
+        model.erase(model.begin() + static_cast<std::ptrdiff_t>(at));
+    }
+    list.prune(Alive{&dead});
+    std::erase_if(model, [&dead](std::uint64_t const id) { return dead.count(id) != 0; });
+    ASSERT_EQ(held(), model) << "the sweep removes the dead and no other, and leaves the others in order";
+    ASSERT_EQ(list.slots(), model.size()) << "the sweep packs as it goes";
+    for (std::uint64_t i = 1; i <= 8; ++i) { // subscribed after the sweep: after the others
+        const std::uint64_t id = random.next() | 1;
+        list.add(CountedId{id}, Alive{&dead});
+        model.push_back(id);
+    }
+    ASSERT_EQ(packed(), model);
+    drain();
+    EXPECT_TRUE(list.ids().empty());
+}
+
+} // namespace pubsub_subscriber_list_test
+
+// ---------------------------------------------------------------------------------------------
+// On the engine, one core: a publication reaches the subscribers in the order they subscribed (Huly QB-1284). 64
+// subscribe in a seeded order; a seeded 16 unsubscribe and 16 others are killed; 20 more subscribe later -- the
+// seventeenth finds the list doubled since the last prune, which reclaims the 16 dead -- and 2 unsubscribe; then one
+// publication. The pushes of one core are handled in the order they were made, so each subscriber's place in what it
+// heard is its place in the publication.
+// ---------------------------------------------------------------------------------------------
+namespace pubsub_order_test {
+
+constexpr std::size_t kFirst = 64;
+constexpr std::size_t kLate  = 20;
+
+struct Note : public qb::Event {};
+
+std::vector<std::size_t>                g_heard;    // written by core 0 only, as the two below
+std::vector<std::size_t>                g_expected; // the subscribers alive, in the order they subscribed
+std::size_t                             g_slots_after_reclaim = 0;
+std::array<qb::ActorId, kFirst + kLate> g_ids{};
+
+class OrderedSub final : public qb::Actor {
+    const std::size_t _n;
+
+public:
+    explicit OrderedSub(std::size_t const n)
+        : _n(n) {}
+    qb::io::async::task<bool>
+    onInit() override {
+        registerEvent<Note>(*this);
+        co_return true;
+    }
+    void
+    on(Note const &) {
+        g_heard.push_back(_n);
+    }
+};
+
+/// The seeded order of the positions 0..n-1 (xorshift64).
+std::vector<std::size_t>
+shuffled(std::size_t const n, std::uint64_t seed) {
+    std::vector<std::size_t> out(n);
+    for (std::size_t k = 0; k < n; ++k)
+        out[k] = k;
+    for (std::size_t k = n; k > 1; --k) {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        std::swap(out[k - 1], out[seed % k]);
+    }
+    return out;
+}
+
+class OrderDriver final
+    : public qb::Actor
+    , public qb::ICallback {
+    int                      _pass = 0;
+    std::vector<std::size_t> _model; // in the order they subscribed
+    std::vector<std::size_t> _dead;
+
+    void
+    leave(std::size_t const n) {
+        getService<qb::PubSub<Note>>()->unsubscribe(g_ids[n]);
+        _model.erase(std::find(_model.begin(), _model.end(), n));
+    }
+
+public:
+    qb::io::async::task<bool>
+    onInit() final {
+        registerCallback(*this);
+        co_return true;
+    }
+    void
+    on(qb::LoopEvent const &) final {
+        ++_pass;
+        auto *bus = getService<qb::PubSub<Note>>();
+        if (_pass == 1) {
+            const auto order = shuffled(kFirst, 0x9e3779b97f4a7c15ull);
+            for (const auto n : order) {
+                bus->subscribe(g_ids[n]);
+                _model.push_back(n);
+            }
+            const auto picked = shuffled(kFirst, 0x2545f4914f6cdd1dull);
+            for (std::size_t k = 0; k < 16; ++k)
+                leave(picked[k]);
+            for (std::size_t k = 16; k < 32; ++k) { // killed without unsubscribing
+                push<qb::KillEvent>(g_ids[picked[k]]);
+                _dead.push_back(picked[k]);
+            }
+        } else if (_pass == 4) { // the killed are gone
+            for (const auto k : shuffled(kLate, 0x5851f42d4c957f2dull)) {
+                bus->subscribe(g_ids[kFirst + k]);
+                _model.push_back(kFirst + k);
+            }
+            g_slots_after_reclaim = bus->tracked_slot_count();
+            std::erase_if(_model, [this](std::size_t const n) { return std::find(_dead.begin(), _dead.end(), n) != _dead.end(); });
+            leave(_model[3]);
+            leave(_model[_model.size() - 5]);
+            g_expected = _model;
+            bus->publish();
+        } else if (_pass == 8) {
+            push<qb::KillEvent>(qb::BroadcastId(getIndex()));
+        }
+    }
+};
+
+} // namespace pubsub_order_test
+
+TEST(PubSubDeadSubscribers, APublicationReachesTheSubscribersInTheOrderTheySubscribed) {
+    using namespace pubsub_order_test;
+    g_heard.clear();
+    g_expected.clear();
+    g_slots_after_reclaim = 0;
+    qb::Main main;
+    main.addActor<qb::PubSub<Note>>(0);
+    for (std::size_t n = 0; n < kFirst + kLate; ++n)
+        g_ids[n] = main.addActor<OrderedSub>(0, n);
+    main.addActor<OrderDriver>(0);
+    main.start(false);
+    main.join();
+    ASSERT_FALSE(main.hasError());
+    EXPECT_EQ(g_slots_after_reclaim, kFirst - 32 + kLate) << "the late subscribe that found the list doubled reclaimed the dead";
+    ASSERT_EQ(g_expected.size(), kFirst - 32 + kLate - 2);
+    EXPECT_EQ(g_heard, g_expected) << "each subscriber alive hears the publication once, in the order they subscribed";
 }
