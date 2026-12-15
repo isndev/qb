@@ -261,8 +261,7 @@ static_assert(std::is_nothrow_move_constructible_v<backend_event>);
 #define QB_IO_QUIC_SERVER_ORACLE 1
 #endif
 #ifdef QB_IO_QUIC_SERVER_ORACLE
-inline std::uint64_t server_children_visited = 0; ///< children a listener's walks visited, every walk (the cost cases)
-#define QB_IO_QUIC_VISITED() ++server_children_visited
+#define QB_IO_QUIC_VISITED() ++_children_visited // the listener's own count (the cost cases)
 #else
 #define QB_IO_QUIC_VISITED() static_cast<void>(0)
 #endif
@@ -2616,6 +2615,9 @@ public:
 private:
     /// A child's, during one check: the list named it (check_server_invariants() sets it and clears it in the same call).
     mutable bool _oracle_seen = false;
+    /// A listener's: the children its walks visited, each walk -- written by its own calls only, so two listeners on two
+    /// threads share nothing (`QB_IO_QUIC_VISITED()`; read by the hooks).
+    mutable std::uint64_t _children_visited = 0;
 #endif
 
 #ifdef QB_IO_QUIC_TEST_HOOKS
@@ -2644,6 +2646,10 @@ public:
             return std::pair{_queued_stream_frames, _queued_stream_bytes};
         const auto it = _server_connections.find(connection_id);
         return it == _server_connections.end() ? std::nullopt : it->second->queued_stream_for_test(0);
+    }
+    [[nodiscard]] std::uint64_t
+    children_visited_for_test() const noexcept {
+        return _children_visited;
     }
     // The step a server's drain orders its list with, on `events` (Huly QB-1284): the drain's own for `backend_event`,
     // the same step on the counting element of `test::order_drain_list_cost()`.
@@ -2905,8 +2911,8 @@ queued_stream(backend &peer, std::uint64_t connection_id) {
 }
 
 std::uint64_t
-server_children_visited() {
-    return ::qb::io::quic::server_children_visited;
+server_children_visited(backend &server) {
+    return native(server).children_visited_for_test();
 }
 
 namespace {

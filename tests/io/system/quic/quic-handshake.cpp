@@ -5097,7 +5097,7 @@ TEST(QuicNativeDrainOrder, TheStepCostsOnePassAndASortOfTheCloses) {
  *        a comparison of every listed id with those before it. 200 connections, the server's close(), then one turn as
  *        the endpoint makes it -- its deadline and its write test twice, its packets and its events twice, the
  *        statistics three times and once for every close told --: the connections the listener's walks visited in that
- *        turn, counted by the oracle's counter (the hooks' variant), at most 2 c ceil(log2 c) for c = 200 closes. No
+ *        turn, counted by its listener's own count (the hooks' variant), at most 2 c ceil(log2 c) for c = 200 closes. No
  *        clock is read.
  */
 TEST(QuicNativeServerTurn, ATurnThatTellsEveryCloseVisitsEachConnectionAFewTimesNotOnceAClose) {
@@ -5108,7 +5108,7 @@ TEST(QuicNativeServerTurn, ATurnThatTellsEveryCloseVisitsEachConnectionAFewTimes
     const std::size_t c         = connected.size();
     ASSERT_EQ(c, 200u) << "the peers did not all connect";
     p.server->close(5, "the server's close");
-    const auto  before = qb::io::quic::test::server_children_visited();
+    const auto  before = qb::io::quic::test::server_children_visited(*p.server);
     std::size_t told   = 0;
     for (int half = 0; half < 2; ++half) {
         static_cast<void>(p.server->next_timeout());
@@ -5123,11 +5123,40 @@ TEST(QuicNativeServerTurn, ATurnThatTellsEveryCloseVisitsEachConnectionAFewTimes
     }
     for (int sample = 0; sample < 3; ++sample)
         static_cast<void>(p.server->current_stats());
-    const auto visited = qb::io::quic::test::server_children_visited() - before;
+    const auto visited = qb::io::quic::test::server_children_visited(*p.server) - before;
     const auto bound   = 2 * c * quic_drain_order_test::ceil_log2(c);
     std::cout << "[  COST    ] " << c << " closes told in one turn: " << visited << " connections visited, bound " << bound << '\n';
     ASSERT_EQ(told, c) << "not every close was told in the turn";
     EXPECT_LE(visited, bound);
     EXPECT_EQ(p.server->current_stats().active_connections, 0u) << "a connection told closed is still counted";
+}
+
+/**
+ * @test Two native servers on two threads each count the connections their own listener visits
+ * @brief Huly QB-1284: the oracle's count of the visits is the listener's, written by its own calls only -- two servers
+ *        on two cores share no object. Each thread connects 20 peers to its server, then makes one turn of it; the two
+ *        turns are the same, so each reads the same count of its own. Under ThreadSanitizer, a count that both write is
+ *        a race it reports.
+ */
+TEST(QuicNativeServerTurn, TwoServersOnTwoThreadsEachCountTheirOwnListenersVisits) {
+    namespace t = quic_handshake_order_test;
+    ASSERT_TRUE(require_ssl_files());
+    std::array<std::uint64_t, 2> visited{};
+    std::array<std::size_t, 2>   connected{};
+    const auto                   serve = [&](std::size_t k) {
+        t::peers p;
+        connected[k]      = p.connect(20).size();
+        const auto before = qb::io::quic::test::server_children_visited(*p.server);
+        static_cast<void>(p.server->next_timeout());
+        static_cast<void>(p.server->drain_packets());
+        static_cast<void>(p.server->drain_events());
+        visited[k] = qb::io::quic::test::server_children_visited(*p.server) - before;
+    };
+    std::thread one(serve, 0), two(serve, 1);
+    one.join();
+    two.join();
+    ASSERT_EQ(connected[0], 20u);
+    ASSERT_EQ(connected[1], 20u);
+    EXPECT_EQ(visited[0], visited[1]) << "a server's count holds another listener's visits";
 }
 #endif // QB_HAS_QUIC

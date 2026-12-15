@@ -96,8 +96,8 @@ std::optional<std::pair<std::uint64_t, std::uint64_t>> queued_stream(backend &pe
 void order_drain_list(std::vector<backend_event> &events);
 // The same step run on a copy of `events` that counts what it does: {element moves, comparisons of a connection id}.
 std::pair<std::uint64_t, std::uint64_t> order_drain_list_cost(std::vector<backend_event> const &events);
-// The children a native listener's walks visited, every walk and every listener of the process, since it started.
-std::uint64_t server_children_visited();
+// The children the native listener `server` visited in its walks, every walk, since it started: its own count.
+std::uint64_t server_children_visited(backend &server);
 } // namespace qb::io::quic::test
 #endif
 
