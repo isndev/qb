@@ -125,11 +125,12 @@ The first 12 hex digits of the SHA-256 of these lines, joined by line feeds, in 
      for its arguments --, in the order of the names, every `#define` and `#undef` line of that name in the headers
      read -- judged and context --, in the order of the headers' paths under their roots, then of the lines.
 Each line is a LOGICAL one: its continuation lines spliced; a directive goes on behind a block comment that crosses a
-line end. In each, every comment is a blank, a literal is kept as written but for its blanks, a directive's `%:` is
-read as `#`, each run of blanks is one space -- inside a literal too --, and none stands at either end. So a changed
-line, a line added or removed, a changed condition, a header moved or renamed and a changed definition of any name the
-unit holds, or of a macro such a definition expands through, however far, change the digest; a comment, a blank line
-and a re-spacing inside a line do not. The price is paid in harmless edits: a parameter renamed, a word changed in the
+line end. In each, every comment is a blank; every character of a literal -- a string, a character, a raw string's
+line, a header-name -- is kept as written; outside literals each run of spaces and tabs is one space, and none stands
+at either end. So a changed line, a character changed in a literal, a line added or removed, a changed condition, a
+header moved or renamed and a changed definition of any name the unit holds, or of a macro such a definition expands
+through, however far, change the digest; a comment, a blank line and a re-spacing outside literals do not -- a
+directive respelled with `%:` does. The price is paid in harmless edits: a parameter renamed, a word changed in the
 replacement of a macro three expansions away from a unit, in any header read, and the unit is refused until its lines
 are read again. Every run lists each annotated unit, its digest and its reason, and its totals; `--units-to FILE`
 writes one line a pinned unit (the root, the header's path under it, the digest, the governed lines, the reason) for a
@@ -246,8 +247,7 @@ LIMITS
   * what no digest reads: the lines around a unit -- a function's head made a class's around a pinned unit, a
     one-line unit inside a longer declaration whose other lines change, the same block pasted elsewhere in the SAME
     header; what a name that is no macro stands for -- the body of a function the lines call, a constant's value,
-    a type: the fourth item follows `#define` lines, nothing else; and a run of blanks inside a literal, which a
-    digest reads as one space as it does outside (`' '` and a tab between two quotes are one digest: 32 against 9);
+    a type: the fourth item follows `#define` lines, nothing else;
   * a macro defined outside the paths read -- a compiler's or a library's not in the list, a project's passed by `-D`
     -- is no build-mode macro here. The known instance is the library's own `assert`: it expands differently under
     NDEBUG and is not seen, and what it can change is not a function's body alone -- in an unevaluated operand it
@@ -342,7 +342,7 @@ KEYWORD = re.compile(r"[ \t\f\v]*#[ \t\f\v]*([A-Za-z_][A-Za-z0-9_]*)")  # a dire
 DIAGNOSTIC_KEYWORDS = ("pragma", "error", "warning")  # a line of these holding `/*`: refused whole
 INCLUDING_KEYWORDS = ("include", "include_next", "import")
 PRAGMA_OPERATORS = ("_Pragma", "__pragma")
-BLANKS = re.compile(r"\s+")
+BLANK_RUN = re.compile(r"[ \t]+")  # outside literals, what a digest reads as one space
 MARKER = re.compile(r"abi-lint\s*:")
 PLACED = re.compile(r"//[ \t]*abi-lint[ \t]*:[ \t]*(?P<verb>[A-Za-z_]*)(?P<rest>.*)", re.S)
 PINNED = re.compile(r"[ \t]+(?P<digest>[0-9a-f]{%d})(?![0-9A-Za-z_])(?P<reason>.*)" % DIGEST_LENGTH, re.S)
@@ -538,6 +538,15 @@ class Text:
             return len(self.logical)
         return self.to_logical(close + len(m.group(1)) + 2)
 
+    def literal_mask(self) -> str:
+        """The logical text as `L` inside its literals, `.` outside, every line feed kept: what a digest folds."""
+        out = ["\n" if ch == "\n" else "." for ch in self.logical]
+        for a, b in self.literals:
+            for k in range(a, b):
+                if out[k] != "\n":
+                    out[k] = "L"
+        return "".join(out)
+
     def blanked(self, keep_literals: bool) -> str:
         """The logical text with its comments made blanks -- and, unless kept, the inside of its literals -- every
         line feed kept."""
@@ -568,9 +577,11 @@ def names_qb_debug(text: str) -> bool:
     return DEBUG_WORD.search(text) is not None
 
 
-def normal(text: str) -> str:
-    """A line as its digest reads it: a directive's `%:` as `#`, each run of blanks one space, none at either end."""
-    return BLANKS.sub(" ", DIGRAPH.sub(r"\1#", text)).strip()
+def normal(lg: Line) -> str:
+    """A line as its digest reads it: every character of a literal as written; outside literals, comments blanked, each
+    run of spaces and tabs one space, and none at either end (a NUL marks a run: the text holds none)."""
+    out = BLANK_RUN.sub(lambda m: m.group() if lg.mask[m.start()] == "L" else "\0", lg.kept)
+    return out.strip("\0").replace("\0", " ")
 
 
 def digest_of(texts: list[str]) -> str:
@@ -579,11 +590,12 @@ def digest_of(texts: list[str]) -> str:
 
 class Line:
     """A logical line: physical lines `first`..`last` (from 1) spliced, comments and literals blanked."""
-    __slots__ = ("first", "last", "text", "kept", "kind", "name", "rest", "branch")
+    __slots__ = ("first", "last", "text", "kept", "mask", "kind", "name", "rest", "branch")
 
-    def __init__(self, first: int, last: int, text: str, kept: str) -> None:
+    def __init__(self, first: int, last: int, text: str, kept: str, mask: str) -> None:
         self.first, self.last, self.text = first, last, text
         self.kept = kept  # the same line with its literals KEPT (comments blanked alone): what its digest reads
+        self.mask = mask  # `L` where `kept` is inside a literal, `.` elsewhere
         self.kind = "code"  # code, empty, open, elif, else, endif, define, undef, directive
         self.name = self.rest = ""
         self.branch: Branch | None = None  # the innermost branch it stands in; a conditional's own lines, the outer
@@ -674,7 +686,7 @@ class Header:
             self.refused = tx.refused + ": refused whole, not read"
             return
         self.blanked = tx.blanked(keep_literals=False)
-        kept = tx.blanked(keep_literals=True)
+        kept, mask = tx.blanked(keep_literals=True), tx.literal_mask()
         m = NOT_ASCII.search(self.blanked)
         if m:  # where a compiler's identifier ends is not modelled: such a character is refused, never read
             self.refused = ("line %d holds U+%04X outside every comment and literal: a character in code that is not "
@@ -690,7 +702,7 @@ class Header:
                 while 0 <= k < b:
                     crossing.add(k)
                     k = tx.logical.find("\n", k + 1, b)
-        code, kept_lines, ends = self.blanked.split("\n"), kept.split("\n"), []
+        code, kept_lines, mask_lines, ends = self.blanked.split("\n"), kept.split("\n"), mask.split("\n"), []
         at = 0
         for part in code:
             ends.append(at + len(part))  # the logical offset of the line feed that ends it
@@ -699,16 +711,18 @@ class Header:
         while i < len(code):
             directive = bool(DIRECTIVE.match(code[i]))
             j = i
-            parts, kept_parts = [code[i]], [kept_lines[i]]
+            parts, kept_parts, mask_parts = [code[i]], [kept_lines[i]], [mask_lines[i]]
             while directive and ends[j] in crossing and j + 1 < len(code):
                 j += 1
                 parts.append(code[j])
                 kept_parts.append(kept_lines[j])
+                mask_parts.append(mask_lines[j])
             start = ends[i] - len(code[i])
             last = max(start, ends[j] - 1)
             first_line = self.physical_line(tx.to_physical(start))
             last_line = self.physical_line(tx.to_physical(last)) if ends[j] > start or j > i else first_line
-            self.lines.append(Line(first_line, max(first_line, last_line), " ".join(parts), " ".join(kept_parts)))
+            self.lines.append(Line(first_line, max(first_line, last_line), " ".join(parts), " ".join(kept_parts),
+                                   ".".join(mask_parts)))
             i = j + 1
         for lg in self.lines:  # a directive line, as written: its physical lines, and the same with its splices done
             if not DIRECTIVE.match(lg.text):
@@ -884,7 +898,7 @@ def definitions(headers: list[Header]) -> tuple[dict[str, list[str]], dict[str, 
     for h in headers:
         for lg in h.lines:
             if lg.kind in ("define", "undef"):
-                found.setdefault(lg.name, []).append((h.rel, lg.first, normal(lg.kept)))
+                found.setdefault(lg.name, []).append((h.rel, lg.first, normal(lg)))
             if lg.kind == "define":
                 body = replacement(lg.rest)
                 holds.setdefault(lg.name, set()).update(names(body) - names(lg.rest[:len(lg.rest) - len(body)]))
@@ -958,14 +972,14 @@ def units_of(h: Header, macros: set[str], defs: dict[str, list[str]] | None = No
         elif (lg.kind == "code" and (names(lg.text) & macros or names_qb_debug(lg.text))) or (
                 lg.kind == "directive" and names(lg.text) & macros):
             what = closed_by(h, index[id(lg)])
-            units.append(Unit(lg.last, [lg], 1, digest_of([h.rel, normal(lg.kept)] + uses(names(lg.text))), "",
+            units.append(Unit(lg.last, [lg], 1, digest_of([h.rel, normal(lg)] + uses(names(lg.text))), "",
                               (lg.first, what) if what else None))
     for cond in h.conds:
         if not cond.governs or cond.branches[0].outer is not cond.branches[0]:
             continue
         selectors: list[str] = []
         for branch in cond.branches:
-            selectors.append(normal(branch.head.kept))
+            selectors.append(normal(branch.head))
             governed = [lg for lg in branch.lines if lg.kind in ("code", "directive", "define", "undef")]
             # what no reason answers: a governed line's, a nested conditional's directive's, or -- `__COUNTER__` --
             # the branch's own directive's, which a build mode evaluates or not
@@ -973,7 +987,7 @@ def units_of(h: Header, macros: set[str], defs: dict[str, list[str]] | None = No
                            for what in [closed_by(h, index[id(lg)]) if lg is not branch.head
                                         else ("counter" if "__COUNTER__" in names(lg.text) else "")] if what), None)
             if governed or closed:
-                body = [normal(lg.kept) for lg in branch.lines if lg.kind != "empty"]
+                body = [normal(lg) for lg in branch.lines if lg.kind != "empty"]
                 named = set(cond.names)
                 for lg in branch.lines:
                     named |= names(lg.text)
