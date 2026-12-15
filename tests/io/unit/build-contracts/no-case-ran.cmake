@@ -29,26 +29,30 @@
 #   its other case passed                       -> Passed;       its other case failed -> Failed;
 #   its other case skipped too (no case ran)    -> Skipped, by the exit code, which CTest reads before the expression;
 # and the GoogleTest binary with its own main()
-#   every case skipped, RUN_ALL_TESTS() as is   -> Failed, the expression named on its line;
+#   every case skipped, RUN_ALL_TESTS() as is   -> Failed, the expression named on its line, in plain words and in
+#                                                  colour (GTEST_COLOR=yes puts its reset between the bracket and 0);
 #   the same through no_case_ran_or()           -> Skipped, by the exit code;   ten cases passed -> Passed.
-# One printed line decides a verdict, toward Failed only: GoogleTest's own summary of no case passed. A skip expression
-# on the entry reads a failure as Skipped (Huly QB-1284).
+# One printed line decides a verdict: GoogleTest's summary of no case passed, on any line. A skip expression on the
+# entry reads a failure as Skipped (Huly QB-1284).
 # Each condition is a plant of its own: a device that returned CODE for every exit, or 0 for every exit, that took a
-# part asked for, a list or a help for a binary with no case to run, or a link that lost the binary's own main(), fails
-# a line here. GoogleTest's environment that selects, lists or repeats is cleared for every run: each sets its own.
+# part asked for, a list or a help for a binary with no case to run, a link that lost the binary's own main(), or an
+# expression that a colour code defeats, fails a line here. Every GTEST_ variable and Bazel's TESTBRIDGE_TEST_ONLY of
+# whoever runs this file is cleared first, for its own runs and for the CTest it runs: a row sets what it needs.
 foreach(_v FIXTURE OWN_MAIN NONE_REGISTERED ALL_DISABLED OWN_MAIN_GTEST CODE ENTRY_CODES LIVE LIVE_SKIP_CODE CTEST WORK_DIR)
     if(NOT DEFINED ${_v} OR "${${_v}}" STREQUAL "")
         message(FATAL_ERROR "no-case-ran: ${_v} is required")
     endif()
 endforeach()
+execute_process(COMMAND "${CMAKE_COMMAND}" -E environment OUTPUT_VARIABLE _env)
+string(REGEX MATCHALL "(^|\n)(GTEST_[A-Za-z0-9_]*|TESTBRIDGE_TEST_ONLY)=" _inherited "${_env}")
+foreach(_g IN LISTS _inherited)
+    string(REGEX REPLACE "^\n?(.*)=$" "\\1" _g "${_g}")
+    unset(ENV{${_g}})
+endforeach()
 set(_failed "")
 function(_run name expect)
     cmake_parse_arguments(R "" "MATCH;NOT" "ENV;ARGS" ${ARGN})
     # The binary run itself, its environment set here: a signal reads as one ("Subprocess aborted"), not as a wrapper's 1.
-    foreach(_g GTEST_OUTPUT GTEST_FILTER GTEST_TOTAL_SHARDS GTEST_SHARD_INDEX GTEST_ALSO_RUN_DISABLED_TESTS
-               GTEST_LIST_TESTS GTEST_REPEAT TESTBRIDGE_TEST_ONLY)
-        unset(ENV{${_g}})
-    endforeach()
     foreach(_kv IN LISTS R_ENV)
         string(REGEX MATCH "^([^=]+)=(.*)$" _ "${_kv}")
         set(ENV{${CMAKE_MATCH_1}} "${CMAKE_MATCH_2}")
@@ -141,13 +145,15 @@ foreach(_shape IN ITEMS phrase fail skip)
     string(APPEND _live_file "add_test(live-${_shape} [==[${LIVE}]==])\n"
            "set_tests_properties(live-${_shape} PROPERTIES ${_live_props} ENVIRONMENT [==[QB_LIVE_REGISTRATION_PLANT=${_plant}]==])\n")
 endforeach()
-foreach(_own IN ITEMS "skip|skip;QB_OWN_MAIN_GTEST_DEVICE=0" "device|skip;QB_OWN_MAIN_GTEST_DEVICE=1" "pass|pass;QB_OWN_MAIN_GTEST_DEVICE=0")
+foreach(_own IN ITEMS "skip|skip|0|no" "colour|skip|0|yes" "device|skip|1|no" "pass|pass|0|no")
     string(REPLACE "|" ";" _o "${_own}")
     list(GET _o 0 _shape)
     list(GET _o 1 _plant)
     list(GET _o 2 _device)
+    list(GET _o 3 _colour)
     string(APPEND _live_file "add_test(own-${_shape} [==[${OWN_MAIN_GTEST}]==])\n"
-           "set_tests_properties(own-${_shape} PROPERTIES ${_live_props} ENVIRONMENT [==[QB_OWN_MAIN_GTEST=${_plant};${_device}]==])\n")
+           "set_tests_properties(own-${_shape} PROPERTIES ${_live_props} ENVIRONMENT "
+           "[==[QB_OWN_MAIN_GTEST=${_plant};QB_OWN_MAIN_GTEST_DEVICE=${_device};GTEST_COLOR=${_colour}]==])\n")
 endforeach()
 file(WRITE "${WORK_DIR}/CTestTestfile.cmake" "${_live_file}")
 execute_process(COMMAND "${CTEST}" --output-on-failure WORKING_DIRECTORY "${WORK_DIR}" OUTPUT_VARIABLE _live_out
@@ -156,6 +162,7 @@ foreach(_pair IN ITEMS "live-phrase|Passed|live entry, the phrase printed, its o
                        "live-fail|\\*\\*\\*Failed|live entry, the phrase printed, its other case failed"
                        "live-skip|\\*\\*\\*Skipped|live entry, every case skipped, no case ran"
                        "own-skip|\\*\\*\\*Failed +Error regular expression found in output|own main(), every case skipped, RUN_ALL_TESTS() as it is"
+                       "own-colour|\\*\\*\\*Failed +Error regular expression found in output|own main(), every case skipped, in colour"
                        "own-device|\\*\\*\\*Skipped|own main(), every case skipped, through no_case_ran_or()"
                        "own-pass|Passed|own main(), ten cases passed")
     string(REPLACE "|" ";" _p "${_pair}")

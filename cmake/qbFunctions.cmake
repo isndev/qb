@@ -742,12 +742,12 @@ function(qb_add_test)
 
     set_property(GLOBAL APPEND PROPERTY QB_TEST_TARGETS ${TEST_NAME})
 
-    # CTest integration: labels (tier:/module:/feature), per-tier timeout, resource locks, the no-case-ran code as the
-    # skip -- never a skip regex --, and GoogleTest's own summary of no case passed as a failure, APPENDED to what the
-    # entry holds: the one printed line that decides a verdict, toward Failed only (qbTestMain.cmake).
+    # CTest integration: labels (tier:/module:/feature), per-tier timeout, resource locks, and the verdict properties
+    # every entry of a qb_add_test() binary gets from _qb_test_verdict() (qbTestMain.cmake): the no-case-ran code as the
+    # skip -- never a skip regex --, and GoogleTest's summary of no case passed, appended, as a failure on any line.
     set_tests_properties(${TEST_NAME} PROPERTIES TIMEOUT "${_TC_TIMEOUT}"
-        LABELS "${_TC_LABELS}" SKIP_RETURN_CODE "${QB_TEST_NO_CASE_RAN_EXIT_CODE}") # no case ran: Skipped (qbTestMain.cmake)
-    set_property(TEST ${TEST_NAME} APPEND PROPERTY FAIL_REGULAR_EXPRESSION "${QB_TEST_NO_CASE_PASSED_EXPRESSION}")
+        LABELS "${_TC_LABELS}")
+    _qb_test_verdict(${TEST_NAME}) # no case ran: Skipped; no case passed, exit 0: Failed (qbTestMain.cmake)
     if(_TC_LOCKS)
         set_tests_properties(${TEST_NAME} PROPERTIES RESOURCE_LOCK "${_TC_LOCKS}")
     endif()
