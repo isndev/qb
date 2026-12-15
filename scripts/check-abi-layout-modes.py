@@ -12,9 +12,10 @@ how the installed archive was built.
 `check-abi-macro-split.py` reads the headers' TEXT: it refuses each line a build-mode conditional compiles unless a
 reason is pinned to it, and, with no reason possible, a value returned, a pragma, an include, a `#line` or
 `__COUNTER__` under one. A reader of text is not a compiler, and what a line selects through other code it does not
-follow -- a default template argument that follows the mode through an `assert` in an unevaluated operand
-(`!noexcept(assert(true))`) has no line under a conditional: this script's uses hold it (`--default-arguments`,
-below). This script asks the
+follow -- a default template argument that follows the mode through what an `assert` does in a constant expression
+(`constexpr bool checked() { int n = 0; assert(++n); return n != 0; }`: true where it runs, false under `NDEBUG`,
+on macOS and over glibc alike) has no line under a conditional: this script's uses hold it
+(`--default-arguments`, below). This script asks the
 compiler. It compiles ONE translation unit of the given headers once per build mode and compares the layout
 clang computed for every record, record by record, and the underlying type of every enumeration a record of
 every mode holds by value as a member, whatever its spelling. It is the authority for the layouts the TU lays
@@ -158,9 +159,12 @@ made from is listed, with that reason, in `--not-laid-out` (one a line, `<header
 <reason>`): the census holds each entry to the tree, and an entry excuses the body it was written for and no other --
 by its header, its qualified name (no identity: two overloads, a member function of a class template and of its
 partial specialization give local classes of one name) and the DIGEST of that body's own lines, from its name's line
-to the end of its definition's range as the compiler gives it, each line stripped. Moved, the entry holds, its line
+-- a local class's, from the first line of its function's declaration, which holds the condition around it -- to the
+end of its definition's range as the compiler gives it, each line stripped. Moved, the entry holds, its line
 information corrected in a note; edited or replaced, no body of that name has its digest and the run fails, naming
-each with its digest -- whoever edits it re-reads the reason and writes the digest of the one it is for. One that
+each with its digest -- whoever edits it re-reads the reason and writes the digest of the one it is for. What a reason
+names outside those lines (a static_assert of the class, the types an argument can be) the digest does not hold: an
+edit there fails the entry only where the unit then lays the body out. One that
 names no body holding storage fails the run, and so does one laid out in some mode, for the modes it is not: a
 record IS made from it. The
 bodies laid out in every mode they are defined in are held to `--body-floor`: a census that reads nothing fails. A
@@ -172,18 +176,24 @@ line a template, `<header> <qualified name> <use> [<fact> ...]`: the header of i
 declaration), the template's qualified name, and the USE -- the template named with the arguments that have no
 default, every default left out, written without a blank (`qb::ring_buffer<int,4>`, `qb::io::async::task<>`). No line
 says its kind: the node tells a class template from an alias template, as C++ declares no two of one qualified name.
-The run writes each use into the unit after the instantiation header (`using u<line> = <use>;`, on the list's line:
-an error in it names the list's line), and reads each mode's dump of it: the template it names must be the line's,
-and the arguments it writes as many as the template's parameters without a default -- both counted on the
-compiler's nodes; what it names is compared mode against mode by the arguments of that specialization's own node,
-every one as the compiler resolved it, addresses and places taken out (the name a record is printed by leaves out an
-argument equal to its default: never that). A specialization of a namespace the filtered dumps do not hold -- the
-alias templates of qb's tree that name `ska`'s maps and sets -- is compared by its type as printed: an alias
-template's own defaults are written there as arguments of the template it names, printed unless equal to that
-template's own default in that mode, so the print can hide only a default of the vendored template itself that
-follows the mode -- a bound, said; a CLASS template of such a namespace is refused, its use not read in the filtered
-modes. The run says how many uses it compared each way, and how many named another specialization in some mode --
-after it compared them. A line may end with facts of the floors key, each as the key
+The run writes each use into the unit after the instantiation header, on the list's line -- `using u<line> = <use>;`
+and the explicit instantiation of an empty function template of its own whose argument is the use
+(`template void qb_abi_layout_use_u<line><u<line>>();`) -- and an error the use causes names the list's line, the
+error's own or the note's that requires it where the error is at the template's line (a default that does not compile
+for the use's argument). Each mode's AST dump says what the use writes: the template it names must be the line's, and
+the arguments it writes as many as the template's parameters without a default -- both counted on the compiler's
+nodes; a template with a parameter pack of any kind, read where clang prints it (` ...` after the parameter's depth
+and index), is refused: how many arguments leave every default out cannot be told. What the use names is the
+COMPILER'S NAME of it: the second compile dumps the uses' function templates alone as JSON, and the mangled name of
+each instantiation (its `mangledName` field) is the specialization the use names, every argument resolved to any
+depth -- a template-id, a template template argument, a value, a character, an alias seen through --, compared whole,
+mode against mode (the name a record is printed by leaves out an argument equal to its default: never that). A
+specialization of any namespace is compared so, the alias templates of qb's tree that name `ska`'s maps and sets as
+any; a CLASS template of a namespace the filtered dumps do not hold is refused, what its use writes not read in the
+filtered modes. A default that holds a closure has one name whatever the closure does: refused, by its line, saying
+to write it as a named type or a value (qb's tree holds none). The run says how many uses it compared and how many
+named another specialization in some mode, by the list's line with both, demangled where llvm-cxxfilt or c++filt is
+found -- after it compared them. A line may end with facts of the floors key, each as the key
 spells it (`ssl=ON`; several: all must hold; no negation, no alternative -- a token that is no fact, a fact twice and
 two facts of one field are refused): where they hold, the line is judged as any line; where they do not, it is not
 judged (its use not written), the run saying how many lines and the facts that kept them out, and the template must
@@ -194,10 +204,13 @@ none (remove it), two templates of one qualified name each with a default (two c
 cannot say which -- rename one; a template of that name without a default is no second). A VARIABLE template with a
 default template argument is refused, by name: no list holds one (qb's tree declares none). A FUNCTION template's
 default is a bound: it selects a function, whose name -- its mangling -- carries its arguments; the run counts those
-of the tree and asks no use of them. A run given no list says the defaults are not held there. The canary proves both
-readings on every run: a class template declared only, and an alias template of a template of a namespace the
-filtered dumps do not hold, each with a default that follows `NDEBUG` -- the census must read two argument lists of
-the first and two printed types of the second, one with NDEBUG and one without, or the run fails.
+of the tree -- never a member template's copy in a specialization, never a deduction guide the compiler makes -- and
+asks no use of them. A run given no list says the defaults are not held there. The canary proves the readings on
+every run: a class template declared only, and an alias template of a template of a namespace the filtered dumps do
+not hold, each with a default that follows `NDEBUG`, each used -- the census must read one argument written of two
+parameters, one defaulted, no pack, and two names of what each use names, one with NDEBUG and one without --, and a
+class template with a default and a pack of each kind, types, values and templates, each read as having one; anything
+else fails the run.
 `--floors FILE` gives both floors from a table of MEASURES, one row a configuration (scripts/abi-layout-floors.py
 measures every configuration CMake makes and prints the file): the row is the one of the configuration the COMPILER and
 its standard library name, asked with the release mode's flags of a unit that includes `<version>`, never a build
@@ -209,7 +222,12 @@ plain build's row). A configuration with no row is not checked -- the compare an
 verdicts -- and the run says so among its first lines and in its last: a JUnit document keeps the head of a passing
 entry's output, `ctest -V` shows it whole, and a plain `ctest` shows nothing of a passing entry. Under
 `--require-floors` it fails, naming the key and the command (qb's registration passes it where qb's option
-QB_ABI_LAYOUT_REQUIRE_FLOORS is ON: qb's clang CI rows, which read the registered command back). The
+QB_ABI_LAYOUT_REQUIRE_FLOORS is ON: the four clang rows of qb's cmake workflow -- clang 22 at C++20 and C++23, clang 19,
+Apple clang on macOS --, which read the registered command back; the sanitize and sanitize-thread workflows build with
+clang and leave it OFF). The file says the tree it was measured on (its `# tree <digest>` line: the digest of every
+header under the trees and of the instantiation header), and a run that reads another tree says so among its first
+lines and in its final one -- the floors may be an older tree's: re-measured, the file the command prints is the one
+to commit. The
 same AST says which specializations the instantiation header's stubs key -- a record it declares, in whatever
 namespace (the whole dump holds them all; the filter's name once decided it), named in a template
 argument, by its qualified name -- and which of them have a virtual function: each must be instantiated whole in the
@@ -244,9 +262,12 @@ line, after a block's `Dumping <name>:` line or the blank line after a block --,
 or a line that continues the node above while a quote that node's text opened is open (a backslash escapes in every
 quote: `'\\''`, `'\\x00'`) -- joined to it, counted, and read as one line, the words clang prints after a type that
 spans lines read with it. Any other line fails the run, by its number and its text: a line that is no node's never pops
-a frame or adds a fact. clang prints an attribute's string raw: a quote escaped in its source ends it there, and the
-line after is refused. The quote is read only before a line that is no node's (none on qb's unit: the check costs about
-a tenth of the reading).
+a frame or adds a fact. clang prints an attribute's string raw (a pragma's too): a quote escaped in its source ends it
+there, and the line after is refused, by the header and the line of the attribute, saying to write the string without
+the escaped quote or on one line; and such a string still open where a node's line, a block or the dump's end begins is
+refused the same way -- a node's line written in a string is never read as a node. The quote is read only before a
+line that is no node's, and before a node's line where the line above is an attribute's that holds a `"` (on qb's
+unit, Apple clang 21: none left open of the 19 766 such lines of its whole dump).
 
 THE LISTING
 -----------
@@ -261,12 +282,13 @@ template the reader reads above it, placed by the name clang gives it, its layou
 or an unnamed record by its place -- the place of its node, and the place in the name clang gives its type, `(lambda at
 P)`, `(unnamed struct at P)`, the expansion's where a macro writes it --, a named record by its qualified name (its
 arguments and its inline namespaces left out, as the layouts print it), a local class by its bare name, a member
-class of a local class by the ONE name its compiler prints -- its local names (`outer::inner`, Apple clang 21) or its
-whole name (LLVM clang 22 and 23: the function with its parameter types, a closure's call operator as
+class of a local class by the ONE name its compiler prints -- its local names (`outer::inner`, Apple clang 21 and LLVM
+clang 19) or its whole name (LLVM clang 22 and 23: the function with its parameter types, a closure's call operator as
 `(lambda)::operator()()`, no inline namespace -- `qb::f(int)::(lambda)::operator()()::outer::inner`), read every run
 from the canary's own (a function with a parameter, in a lambda, in an inline namespace), never either; the reader's
 name and the layout's are compared with every parameter list emptied, a closure's call operator taken out and the
-inline namespaces left out (what clang 19 prints there is not known: no clang 19 was run) --; or
+inline namespaces left out, where the compiler prints a whole name; where it prints the local names, those are
+compared as printed, and the run says which print placed it --; or
 UNPLACED, which fails the run naming its place, its kind, its name, what the census looked for and what the dump holds
 of that name. Two records that print one string cannot be placed -- a layout bears that string alone: two local classes
 of the tree of one local name, or a local class and a record of namespace scope of any header that prints the same --:
@@ -283,7 +305,8 @@ node (no object of it leaves its operand); a body every token of which a macro o
 excluded or a vendored header) has no place of the tree -- clang prints spelling places only --, and is not listed.
 The census's reading of bodies has run on Apple clang 21, LLVM clang 19, 22 and 23 (glibc's libstdc++ and libc++) and
 the NDK's clang 18 for the AST alone; the listing and the grammar on Apple clang 21, LLVM clang 22 and 23 over libc++
-and clang 22 over libstdc++; any other compiler is held by the canary, not by a list.
+and clang 22 over libstdc++; the uses' names on Apple clang 21, LLVM clang 22 and 23 over libc++; any other compiler
+is held by the canary, not by a list.
 A compiler may instantiate a virtual member with its class (clang 19 does, 22 does not): a stub that cannot
 serve one then fails on every compiler, not on one CI row. The TU failing in a mode where the headers alone compile is
 said as the instantiation header's failure. A mode whose compile with the AST dump ends non-zero where its layouts alone
@@ -374,9 +397,8 @@ WHAT IT DOES NOT SEE
     `--body-floor`, any body no record is made from; and a width a template's ARGUMENT selects in a specialization no TU
     lays out -- the census asks for a record of each body, not of each argument. A class or an alias template's
     default is held by `--default-arguments`, a variable template's refused, above; a FUNCTION template's is not held
-    (it selects a function, whose name carries its arguments), and an alias template naming a template of a vendored
-    namespace is held by the type as printed, which can hide only a default of that vendored template that follows the
-    mode;
+    (it selects a function, whose name carries its arguments); a default that holds a closure is refused, its name one
+    whatever the closure does;
   * a probe through a spelling that names one entity in the probe and another in the record (rule 3) when both
     are enumerations of one printed name -- a namesake enumeration of the global namespace and the local class's:
     the probe holds, of the other one; a typedef a FUNCTION declares of a builtin's name (`nullptr_t`,
@@ -6995,7 +7017,7 @@ def main(argv: list[str]) -> int:
                     "lines judged differ (the census on)")
     ap.add_argument("--require-floors", action="store_true",
                     help="a configuration --floors has no row for fails the run, not only goes unchecked (qb's "
-                         "registration passes it where QB_ABI_LAYOUT_REQUIRE_FLOORS is ON: qb's clang CI rows)")
+                         "registration passes it where QB_ABI_LAYOUT_REQUIRE_FLOORS is ON: the clang rows of qb's cmake workflow)")
     ap.add_argument("--floors", help="the floors measured in each configuration (scripts/abi-layout-floors.py prints "
                     "it); the row is the one the compiler's own preprocessor names")
     ap.add_argument("--dump-dir")
@@ -7084,9 +7106,10 @@ def main(argv: list[str]) -> int:
             other_tree = here_tree is not None and measured_on != here_tree
             if row is None and args.require_floors:
                 say("%s: FAIL -- no floor for `%s` (the compiler's word) in %s, and floors are required here "
-                    "(--require-floors: qb's clang CI rows configure QB_ABI_LAYOUT_REQUIRE_FLOORS=ON): this configuration "
-                    "was not measured -- `%s` on this tree measures it, and the file holds the rows the cmake "
-                    "workflow's job makes, no other: a configuration it does not make has no floors to require"
+                    "(--require-floors: the clang rows of qb's cmake workflow configure "
+                    "QB_ABI_LAYOUT_REQUIRE_FLOORS=ON): this configuration was not measured -- `%s` on this tree measures "
+                    "it, and the file holds the rows the cmake workflow's job makes, no other: a configuration it does "
+                    "not make has no floors to require"
                     % (PROG, key, args.floors, FLOORS_COMMAND))
                 return 1
             if row is None:

@@ -57,7 +57,7 @@
 # SSL, compression, logging, the jthread and the `expected` the headers use, asked with the release mode's flags --,
 # never the build system's idea of it; a configuration with no row is not checked, said among the run's first lines
 # and in its last, unless REQUIRE_FLOORS is true: then it fails, naming the key and the command (qb's registration
-# passes its option QB_ABI_LAYOUT_REQUIRE_FLOORS, OFF unless qb's clang CI rows turn it ON).
+# passes its option QB_ABI_LAYOUT_REQUIRE_FLOORS, OFF unless the cmake workflow's four clang rows turn it ON).
 # SELF_TEST registers <module>-test-unit-<name>-refusals-<i>-of-6 beside it, six entries: the script's --self-test
 # --shard i/6, the self-test dealt to six (each a third of its TIMEOUT at most on CI's slowest row), its refusals on
 # planted cases (a missing compiler, a mode that does not compile, a floor not met, an exclusion that excludes nothing,

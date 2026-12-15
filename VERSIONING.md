@@ -241,9 +241,9 @@ compares qb's configuration against qb's configuration. It cannot see, and does 
   between two places of a function (the script's docstring lists what it does not see), and GCC and
   MSVC builds skip it. A default template argument is held too: for every class and alias template
   with one, the test writes a use that leaves the defaults out and fails where what it names -- the
-  specialization, every argument as the compiler resolved it -- is not the same in every mode (an
-  alias naming a template of a vendored namespace is compared by its printed type, which can hide
-  only that vendored template's own default); a variable template's default is refused, and a
+  specialization, every argument as the compiler resolved it: the name the compiler mangles it by --
+  is not the same in every mode (a template with a pack, a default that holds a closure: refused,
+  what the use names cannot be told); a variable template's default is refused, and a
   function template's is not held -- a function's name carries its arguments. Neither guard holds a
   width a template's argument selects in a specialization that no translation unit lays out.
   One residual is **open and stated rather than papered over**: `assert()` sites inside `inline` and

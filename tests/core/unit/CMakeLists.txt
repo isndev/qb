@@ -128,12 +128,12 @@ qb_add_test(MODULE qb-core TIER unit NAME actor-header-closure SOURCES core/acto
 # library's), runs this entry in each with its floors at 1 and prints the file. A configuration with no row is not
 # checked, said among the run's first lines and in its last (`ctest -V` shows them; a plain ctest shows nothing of a
 # passing entry); it fails the entry where QB_ABI_LAYOUT_REQUIRE_FLOORS is ON -- an option of qb's, OFF by default,
-# which qb's clang CI rows turn ON (the workflow reads the registered command back): a packager's or a consumer's build,
-# in a CI or not, gets no red test for a figure nobody measured. The cmake workflow's abi-layout-floors job runs the
-# command on Linux and holds this file to its output: a stale row, a missing one, a row of a key it does not make is
-# red there, the measured file printed in its log to commit. A change that adds or removes a record re-measures, and
-# a merge re-measures on its own tree. Neither holds one header that compiles to nothing under a macro -- a header's
-# records are a few of the measure -- and nothing checks that each header contributes one.
+# which the cmake workflow's four clang rows turn ON (they read the registered command back; the sanitize workflows'
+# clang builds leave it OFF): a packager's or a consumer's build gets no red test for a figure nobody measured. The
+# cmake workflow's abi-layout-floors job runs the command on Linux and holds this file to its output: a stale row, a
+# missing one, a row of a key it does not make is red there, the measured file printed in its log to commit. The file
+# says the tree it was measured on, the entry when it reads another. Neither holds one header that compiles to nothing
+# under a macro -- a header's records are a few of the measure -- and nothing checks that each header contributes one.
 option(QB_ABI_LAYOUT_REQUIRE_FLOORS
        "qb-core-test-unit-abi-layout-modes fails a configuration floors.txt has no row for (qb's own CI lanes)" OFF)
 set(_qb_abi_layout_exclude "^qb/(ev|vendor)/")

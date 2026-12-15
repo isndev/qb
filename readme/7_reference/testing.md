@@ -163,7 +163,7 @@ lambda, a generic one's included -- (`not-laid-out.txt` lists, with its reason, 
 an entry excuses the body it was written for, held by the digest of that body's lines: edited or replaced, the entry
 fails). Every class template and alias template with a default template argument is listed in `default-arguments.txt`
 with its use, the template with every default left out: the run writes each use and fails where what it names -- the
-specialization, every argument as the compiler resolved it -- is not the same in every mode (a line may end with
+specialization, every argument as the compiler resolved it, by its mangled name -- differs (a line may end with
 facts of the floors key, `ssl=ON`, and is judged where they hold); a variable template's default is refused, a
 function template's is not held. The census is total over the release
 mode's dump, every line of which it holds to the dump's grammar (a type printed on several lines is joined to its
@@ -177,7 +177,7 @@ in any mode needs no layout; the records compared and the bodies laid out are he
 jthread and the `expected` qb uses --, printed by `scripts/abi-layout-floors.py`; the row is the one the compiler and
 its library name; a configuration with no row is not checked, said among the entry's first lines and in its last --
 `ctest -V` shows them, a plain `ctest` nothing of a passing entry --, unless qb's option `QB_ABI_LAYOUT_REQUIRE_FLOORS`
-is ON, as qb's clang CI rows set it; the cmake workflow's `abi-layout-floors` job holds the file to the command's output
+is ON, as the cmake workflow's four clang rows set it; its `abi-layout-floors` job holds the file to the command's output
 on Linux, its rows and no other), so that one body leaving the census
 fails it;
 and every specialization keyed by

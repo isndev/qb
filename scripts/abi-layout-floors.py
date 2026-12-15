@@ -9,9 +9,10 @@ the compiler and its standard library). This command configures qb in each confi
 configuration that cannot have what it asks fails, never measures another); the jthread and the `expected` are the
 standard library's word, read, not asked --, reads the entry each registers (`ctest --show-only=json-v1`: its
 compiler, flags, exclusions and instantiation header, as the build runs it), runs it with its floors lowered to 1,
-reads what it printed, and prints `tests/core/unit/build-contracts/abi-layout/floors.txt`: one row a configuration,
-keyed by the oracle's own function on the entry's own compiler and flags -- the rows to paste over those of the same
-keys, nothing to retype. A configuration whose compiler names another standard, SSL, compression or logging than the one
+reads what it printed, and prints `tests/core/unit/build-contracts/abi-layout/floors.txt` whole: the `# tree` line of
+the tree measured (the oracle's tree_digest of the entry's trees and instantiation header), then one row a configuration
+keyed by the oracle's own function on the entry's own compiler and flags -- the file to commit, nothing to retype. A
+configuration whose compiler names another standard, SSL, compression or logging than the one
 asked is refused. A line of the entry's default-arguments list that ends with facts of the key is judged where they
 hold: one no configuration measured judges fails the measure, named after the rows -- it holds nothing.
 
