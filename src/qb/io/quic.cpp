@@ -322,6 +322,10 @@ class native_backend final : public backend {
     bool                                  _ever_started          = false; ///< a start got past its validation
     bool                                  _closing               = false;
     bool                                  _close_event_queued    = false;
+    /// A child's: a drain listed its close (`_server_closed_connections`), told; the drain after erases it (Huly QB-1284).
+    bool _close_listed = false;
+    /// A listener's: its children marked `_close_listed` -- the listed closes the next drain erases.
+    std::size_t _listed_closes = 0;
     /// The position in `_events` of a close queued ahead of its frame (the ALPN check's), until its frame leaves, the
     /// events are drained or the backend starts again: the event unwritten() zeroes if no frame leaves (Huly QB-1284).
     std::optional<std::size_t> _close_queued_ahead;
@@ -610,6 +614,7 @@ public:
                     drop(key);
                 drop(child->_local_cid_key);
                 drop(child->_original_dcid_key);
+                _listed_closes -= child->_close_listed ? 1 : 0;
                 _server_connections.erase(conn_it);
             }
             _server_closed_connections.clear();
@@ -635,8 +640,11 @@ public:
                 }
                 for (auto &event : events) {
                     event.connection_id = entry.first;
-                    if (event.type == backend_event::kind::connection_closed)
+                    if (event.type == backend_event::kind::connection_closed && !entry.second->_close_listed) {
                         _server_closed_connections.push_back(entry.first);
+                        entry.second->_close_listed = true; // marked where it is listed: no reader scans the list
+                        ++_listed_closes;
+                    }
                     _events.push_back(std::move(event));
                 }
             }
@@ -907,10 +915,10 @@ public:
     current_stats() const noexcept override {
         if (_server_parent) {
             auto aggregate               = _stats;
-            aggregate.active_connections = _server_connections.size() - deferred_closed_connection_count();
+            aggregate.active_connections = _server_connections.size() - _listed_closes;
             aggregate.active_streams     = 0;
             for (auto const &entry : _server_connections) {
-                if (is_deferred_closed_connection(entry.first))
+                if (entry.second->_close_listed)
                     continue;
                 auto child = entry.second->current_stats();
                 aggregate.bytes_sent += child.bytes_sent;
@@ -958,42 +966,21 @@ public:
     }
 
 private:
-    bool
-    is_deferred_closed_connection(std::uint64_t connection_id) const noexcept {
-        return std::find(_server_closed_connections.begin(), _server_closed_connections.end(), connection_id)
-               != _server_closed_connections.end();
-    }
-
-    std::size_t
-    deferred_closed_connection_count() const noexcept {
-        std::size_t count = 0;
-        for (std::size_t i = 0; i < _server_closed_connections.size(); ++i) {
-            auto const id = _server_closed_connections[i];
-            if (_server_connections.find(id) == _server_connections.end())
-                continue;
-            bool already_counted = false;
-            for (std::size_t j = 0; j < i; ++j) {
-                if (_server_closed_connections[j] == id) {
-                    already_counted = true;
-                    break;
-                }
-            }
-            if (!already_counted)
-                ++count;
-        }
-        return count;
-    }
-
+    // A child whose close a drain listed is marked there (`_close_listed`) and counted (`_listed_closes`) until the drain
+    // after erases it: the readers below -- a per-connection call, the statistics -- read the mark, never the list
+    // (Huly QB-1284: each read the whole list, and the count compared every listed id with those before it). The list
+    // holds a child once: a backend queues one close in its life (queue_prepared_close(), one start), the gather that
+    // moves it marks the child, and the next drain erases every listed child before it gathers again.
     native_backend *
     server_connection(std::uint64_t connection_id) noexcept {
         auto it = _server_connections.find(connection_id);
-        return it == _server_connections.end() || is_deferred_closed_connection(connection_id) ? nullptr : it->second.get();
+        return it == _server_connections.end() || it->second->_close_listed ? nullptr : it->second.get();
     }
 
     native_backend const *
     server_connection(std::uint64_t connection_id) const noexcept {
         auto it = _server_connections.find(connection_id);
-        return it == _server_connections.end() || is_deferred_closed_connection(connection_id) ? nullptr : it->second.get();
+        return it == _server_connections.end() || it->second->_close_listed ? nullptr : it->second.get();
     }
 
     /// Whether `connection_id` names another connection than this one -- a client's, or a server's child: 0 and its own id
