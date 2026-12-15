@@ -2129,7 +2129,9 @@ def read_ast(lines, mode: str, census: Census) -> None:
                     spell, via = fname, ("friend", friend_of.spell)
             named = [w for w in rest[pos:].split() if not w.endswith("-linkage")]  # clang 23 prints a linkage last
             if kind in ("VarTemplateDecl", "TypeAliasTemplateDecl", "FunctionTemplateDecl") and named:
-                own = named[-1]
+                head = rest[pos:].split("'", 1)[0]
+                own = head[head.index("<deduction guide for "):head.index(">", head.index("<deduction guide for ")) + 1] \
+                    if "<deduction guide for " in head else named[-1]  # a guide: named as clang names it
             elif kind == "VarDecl":  # a variable's name: the last word before its quoted type
                 words = rest[pos:].split("'", 1)[0].split()
                 own = next((w for w in reversed(words) if not w.endswith("-linkage")), "")
@@ -2140,7 +2142,11 @@ def read_ast(lines, mode: str, census: Census) -> None:
                 frame.via = via
                 frame.begin = census.place(begin) or census.place(loc)  # where a local class's digest begins
             if kind in ("VarTemplateDecl", "TypeAliasTemplateDecl", "FunctionTemplateDecl"):
-                frame.at = where(loc, begin)
+                # a template of the tree's has its place: never one the compiler makes (an implicit deduction guide),
+                # never a member template's copy in a specialization (its pattern is the tree's, counted once)
+                made = (parent is not None and parent.inst) or (
+                    kind == "FunctionTemplateDecl" and "implicit" in rest[pos:].split("'", 1)[0].split())
+                frame.at = None if made else where(loc, begin)
                 frame.addr = addr
             elif kind in AST_TEMPLATE_PARMS:  # a parameter's own node: its default is counted once
                 m_addr = AST_ADDRESS_RE.match(rest.lstrip())
@@ -4908,6 +4914,17 @@ SELF_TEST_HEADERS.update({
                             "} // namespace other_side\nnamespace qb::h_dside {\ntemplate <class T>\nstruct twin {\n"
                             "    T t;\n};\ninline constexpr std::size_t used = sizeof(twin<int>);\n}\n"),
     "planted/h_dside_list.txt": "planted/h_dside/t.h other_side::side other_side::side<int>\n",
+    # the function templates of the tree that carry a default: a constructor template of a class template, its class
+    # instantiated (the specialization holds a copy of it) and deduced (the compiler makes a guide of it), and a
+    # function template -- two, each once
+    "planted/h_dfn/t.h": _width_tree("h_dfn", "template <class E>\nstruct holder {\n    template <class G = E>\n"
+                                              "    explicit holder(G &&g) : e(static_cast<G &&>(g)) {}\n    E e;\n};\n"
+                                              "template <class E>\nholder(E) -> holder<E>;\n"
+                                              "inline holder<int> made{1};\ninline holder deduced{2};\n"
+                                              "template <class T, int N = 2>\nconstexpr int fn() {\n    return N;\n}\n"
+                                              "inline constexpr std::size_t used = sizeof(holder<int>) + "
+                                              "std::size_t(fn<int>());\n"),
+    "planted/h_dfn_list.txt": "# planted: no class or alias template of the tree carries a default\n",
     # defaults that follow the mode and resolve to a template-id -- a size, a boolean, a selection of two
     # specializations, an alias seen through --, to a template template argument, and one whose use writes the
     # character `':'`: each use names one specialization a mode, its name another in each
@@ -6080,6 +6097,11 @@ def self_test(compiler: str, flags_file: str | None, jobs: int, shard: tuple[int
              ("h_dalias_list.txt:1: `qb::h_dalias::target_of<int>` -- what it names, `qb::h_dalias::target_of` with "
               "every default left out, is not the same in every mode", "-- 1 named another specialization",
               Absent("differ between build modes"))),
+            ("the function templates of the tree with a default are counted once each: never a specialization's copy, "
+             "never a guide the compiler makes", [
+                compiler, "--include-root", inc, "--tree", "planted/h_dfn", "--floor", "1", "--body-floor", "1",
+                "--default-arguments", os.path.join(inc, "planted/h_dfn_list.txt"), "--", "-std=c++20"], 0,
+             ("OK -- ", "; 2 function template(s) carry one, not held")),
             ("a default whose type is a closure is refused, by its line: one name whatever the closure does", [
                 compiler, "--include-root", inc, "--tree", "planted/h_dlam", "--floor", "1", "--body-floor", "1",
                 "--default-arguments", os.path.join(inc, "planted/h_dlam_list.txt"), "--", "-std=c++20"], 1,
