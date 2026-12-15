@@ -4987,6 +4987,11 @@ SELF_TEST_HEADERS.update({
                                                   "    \u00dc u;\n};\ninline constexpr std::size_t used = "
                                                   "sizeof(p_utf8<int>);\n"),
     "planted/h_putf8_list.txt": "planted/h_putf8/t.h qb::h_putf8::p_utf8 qb::h_putf8::p_utf8<int>\n",
+    # one named outside ASCII past its first letter (`T\u00fc`): read ASCII-only, refused as the first
+    "planted/h_putf8b/t.h": _width_tree("h_putf8b", "template <class T, class T\u00fc = int>\nstruct p_utf8b {\n"
+                                                    "    T t;\n    T\u00fc u;\n};\ninline constexpr std::size_t used = "
+                                                    "sizeof(p_utf8b<int>);\n"),
+    "planted/h_putf8b_list.txt": "planted/h_putf8b/t.h qb::h_putf8b::p_utf8b qb::h_putf8b::p_utf8b<int>\n",
     # a default that does not compile for the argument a use writes: the error is at the template's line, the use a
     # note's; an instantiation header beside it, sound or not
     "planted/h_dinst/t.h": _width_tree("h_dinst", "struct with_session {\n    using session = int;\n};\n"
@@ -6279,6 +6284,12 @@ def self_test(compiler: str, flags_file: str | None, jobs: int, shard: tuple[int
                 "--default-arguments", os.path.join(inc, "planted/h_putf8_list.txt")], 1,
              ("h_putf8_list.txt:1: `qb::h_putf8::p_utf8<int>` -- a template parameter of `qb::h_putf8::p_utf8` has a "
               "name of another character than an ASCII letter, digit or `_`", "name that parameter in ASCII")),
+            ("a template parameter named in ASCII but for a later letter is refused the same way: the name is read "
+             "ASCII-only, every letter of it", [
+                compiler, "--include-root", inc, "--tree", "planted/h_putf8b", "--floor", "1", "--body-floor", "1",
+                "--default-arguments", os.path.join(inc, "planted/h_putf8b_list.txt")], 1,
+             ("h_putf8b_list.txt:1: `qb::h_putf8b::p_utf8b<int>` -- a template parameter of `qb::h_putf8b::p_utf8b` "
+              "has a name of another character than an ASCII letter, digit or `_`", "name that parameter in ASCII")),
             ("a template parameter whose node does not end with its depth and its index: whether it is a pack is "
              "not read, and the canary says so", [
                 stubs.get("ast_parm_unread", compiler), "--include-root", inc, "--tree", "planted/h_dflt", "--floor",
@@ -6336,7 +6347,7 @@ def self_test(compiler: str, flags_file: str | None, jobs: int, shard: tuple[int
              "template template argument, a reference, a function pointer, a policy's member, a named functor, a "
              "closure named through a variable --: each use laid out, its record named differing", [
                 compiler, "--include-root", inc, "--tree", "planted/h_lay", "--floor", "1", "--body-floor", "1",
-                "--default-arguments", os.path.join(inc, "planted/h_lay_list.txt")], 1,
+                "--default-arguments", os.path.join(inc, "planted/h_lay_list.txt"), "--", "-std=c++20"], 1,
              ("6 record(s) differ between build modes", "struct qb::h_lay::holder<int> -- of a project namespace",
               "struct qb::h_lay::ring<int> -- of a project namespace", "struct qb::h_lay::fring<int> -- of a project "
               "namespace", "struct qb::h_lay::pring<int> -- of a project namespace", "struct qb::h_lay::lam<int> -- "
