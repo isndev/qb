@@ -5824,21 +5824,23 @@ struct declining_negotiator {
     }
 };
 
-/// What a connect to a_path_nobody_listens_on() is refused with: ENOENT -- Windows' AF_UNIX answers a path that holds no
-/// socket WSAECONNREFUSED (measured on Windows 11 26100).
-#if defined(_WIN32)
-constexpr int nobody_listens_error = WSAECONNREFUSED;
-#else
-constexpr int nobody_listens_error = ENOENT;
-#endif
-
-/// An AF_UNIX path nobody listens on: a connect to it is refused at once, `nobody_listens_error`, before any TLS.
+/// An AF_UNIX path nobody listens on, at the root of the file system: a directory every platform has. "/tmp" is the MSVC
+/// CRT's <drive>:\tmp, which nothing guarantees exists -- a Windows runner answered a connect there WSAENETDOWN, a
+/// Windows 11 host WSAECONNREFUSED. A connect to it fails at once, before any TLS.
 std::string
 a_path_nobody_listens_on() {
-    std::string     path = "/tmp/qb-tls-nowhere-" + std::to_string(::getpid()) + ".sock";
+    std::string     path = "/qb-tls-nowhere-" + std::to_string(::getpid()) + ".sock";
     std::error_code ignored;
     std::filesystem::remove(path, ignored);
     return path;
+}
+
+/// What this platform answers a plain socket's connect to `path` -- the thread's error after it --, measured: the code a
+/// connect that fails there before TLS tells, whatever the platform's own (0 if that connect did not fail).
+int
+what_a_plain_connect_to(std::string const &path) {
+    qb::io::tcp::socket plain;
+    return plain.connect(qb::io::endpoint().as_un(path.c_str())) == 0 ? 0 : qb::io::socket::get_last_errno();
 }
 
 } // namespace tls_close_notify_test
@@ -5867,13 +5869,16 @@ a_refused_first_life(qb::io::tcp::listener &listener, std::uint16_t port, qb::io
 } // namespace
 
 // A connect that fails before TLS began -- refused at once on a path nobody listens on -- tells its own failure, never the
-// record of an earlier connection the socket carried: the callback's socket answers no TLS failure, the awaiter's error()
-// is ENOENT (WSAECONNREFUSED on Windows). The record is cleared where a connect BEGINS. Before this fix both told the
-// earlier certificate refusal.
+// record of an earlier connection the socket carried: the callback's socket answers no TLS failure, the thread's error and
+// the awaiter's error() are what a plain socket's connect to that path answers on this platform, measured first. The
+// record is cleared where a connect BEGINS. Before this fix both told the earlier certificate refusal.
 TEST_F(TlsCloseNotify, AConnectThatFailsBeforeTlsTellsNoEarlierLifesFailure) {
     const qb::io::test::coroutine_scope_cleanup cleanup;
     const std::string                           nowhere = a_path_nobody_listens_on();
-    qb::io::tcp::ssl::socket                    kept;
+    ASSERT_TRUE(std::filesystem::is_directory(std::filesystem::path(nowhere).parent_path())) << nowhere;
+    const int nobody_listens_error = what_a_plain_connect_to(nowhere);
+    ASSERT_NE(nobody_listens_error, 0) << "the case proves nothing: a plain connect to " << nowhere << " did not fail";
+    qb::io::tcp::ssl::socket kept;
     ASSERT_NO_FATAL_FAILURE(a_refused_first_life(listener, port, kept));
     Completion second;
     qb::io::async::tcp::connect(std::move(kept), std::vector<qb::io::endpoint>{qb::io::endpoint().as_un(nowhere.c_str())},
