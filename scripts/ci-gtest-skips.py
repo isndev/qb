@@ -48,16 +48,20 @@ Each an `::error::` line that says why; the step exits 1:
   SKIP_INSUFFICIENT_RESOURCES): no skip a list holds, and the row cannot be judged. A status ctest does not write.
   While one is unread, a listed name not seen skipped is not judged: it may be one of its skips;
 - a skip not listed; a listed name the row did not skip -- it ran, or the row no longer registers it: remove it; on a
-  tree that did not change, the designed signal that the RUNNER changed (a list holds facts about runners);
+  tree that did not change, the designed signal that the RUNNER changed (a list holds facts about runners); a disabled
+  count that moved: the count read, the count listed, the line to write;
 - a list that is not the row's names: its first line `# <row>: ...` naming the row it is read for, then one name a
-  line, once, nothing else -- no blank, no reason (a reason is the run's, on its `[skip]` line), no byte-order mark;
-  each message about a list names its path and what to do;
-- a row with no list: the list to commit, this run's skips, is printed under its path;
+  line, once, nothing else -- no blank, no reason (a reason is the run's, on its `[skip]` line), no byte-order mark,
+  UTF-8; each message about a list names its path and what to do;
+- a row with no list (its folder absent too): the list to commit, this run's skips, is printed under its path;
 - a list no row reads: `--workflow` names the workflow, whose rows are the `- name:` items under the build-test job's
-  `include:`, read as text (a commented one left out; anchors, flow style, `exclude:` and a matrix given by an
-  expression are not read, and the workflow has none); the step's own row must be among them -- a reading that no
-  longer fits fails --, and every `<name>.txt` beside its list must be a row's;
-- no JUnit document (the Test step did not run), or one that is no XML: one line.
+  `include:`, read as text; the step's own row must be among them, and every `<name>.txt` beside its list must be a
+  row's. Where the reading does not fit, the words name both causes -- a list that is no row's, a matrix written in a
+  form the reading does not follow -- and say to check the matrix first. The form the matrix keeps: each row an item
+  `- name: <row>`, its name its first key and nothing after the name on its line; a comment on a line of its own, at
+  any indentation. Not read: anchors, flow style, `exclude:`, a matrix given by an expression; an `include:` of the
+  job that is no matrix's (a step's input) would be read as rows. The workflow has none of them;
+- a workflow that cannot be read, no JUnit document, or one that is no XML: one line.
 
 WHAT A LIST CANNOT SAY, WHAT THE READING CANNOT TELL
 ---------------------------------------------------
@@ -79,6 +83,7 @@ ctest writes one, a list, a workflow --, every rule above a plant that must exit
 """
 
 import argparse
+import io
 import os
 import re
 import subprocess
@@ -310,11 +315,18 @@ def list_header(row):
 
 
 def read_list(path, row):
-    """The names a list holds, and its problems: a first line that is not the header of the row it is read for
-    (`# <row>: ...`), and anything but names after it -- a reason, a blank line, a name listed twice."""
+    """The names a list holds, and its problems: a list that is not UTF-8 (no names: None), a first line that is not
+    the header of the row it is read for (`# <row>: ...`), and anything but names after it -- a reason, a blank line, a
+    name listed twice."""
     names, problems = set(), []
-    with open(path, encoding="utf-8") as handle:
-        lines = [line.rstrip("\n") for line in handle]
+    with open(path, "rb") as handle:
+        data = handle.read()
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError as error:
+        number = data[:error.start].count(b"\n") + 1
+        return None, [f"{path}:{number}: not UTF-8 -- save the list as UTF-8, without a byte-order mark"]
+    lines = [line.rstrip("\n") for line in io.StringIO(text, newline=None)]
     if lines and lines[0].startswith("\ufeff"):
         problems.append(f"{path}:1: saved with a byte-order mark -- save it as UTF-8 without one")
         lines[0] = lines[0][1:]
@@ -339,7 +351,7 @@ def read_list(path, row):
 
 def matrix_rows(workflow):
     """The names of the rows of the build-test job's matrix in the workflow at that path, read as text: the `- name:`
-    items under its `include:`, a commented one left out."""
+    items under its `include:`; a comment, on a line of its own, is no line of the matrix."""
     rows, job, include = [], None, None
     with open(workflow, encoding="utf-8") as handle:
         for line in handle.read().splitlines():
@@ -357,24 +369,44 @@ def matrix_rows(workflow):
     return rows
 
 
+MATRIX_FORM = ("a matrix written in a form this reading does not follow (a comment after a row's name, a `name:` that "
+               "is not its row's first key)")
+
+
 def unread_lists(workflow, row, where):
-    """The problems of the lists against the rows of the workflow's matrix: the row this step runs for not among them
-    (the reading of the matrix is wrong), a `<name>.txt` beside the row's list that no row reads."""
-    rows = matrix_rows(workflow)
+    """The problems of the lists against the rows of the workflow's matrix: the workflow that cannot be read, the row
+    this step runs for not among the rows read, a `<name>.txt` beside the row's list that no row read is named after.
+    Where the reading does not fit, the words name both causes and say to check the matrix first."""
+    try:
+        rows = matrix_rows(workflow)
+    except (OSError, UnicodeDecodeError) as error:
+        return [f"the workflow {workflow} cannot be read ({error}) -- --workflow names the workflow whose build-test "
+                "matrix holds the rows"]
     if row not in rows:
-        return [f"{row} is not among the {len(rows)} row(s) read from the build-test matrix of {workflow} -- the "
-                "reading of the matrix no longer fits the workflow (scripts/ci-gtest-skips.py, matrix_rows)"]
+        return [f"{row} is not among the {len(rows)} row(s) read from the build-test matrix of {workflow} -- the step "
+                f"was given a row that is not the matrix's, or {MATRIX_FORM}: check the matrix first"]
     folder = os.path.dirname(where) or "."
-    return [f"{os.path.join(folder, name)}: a list no row reads -- no row of the build-test matrix of {workflow} is "
-            f"named {name[:-len('.txt')]}: remove the list, or name it after its row"
-            for name in sorted(os.listdir(folder)) if name.endswith(".txt") and name[:-len(".txt")] not in rows]
+    return [f"{os.path.join(folder, name)}: a list no row reads, or {MATRIX_FORM} -- no row read from the build-test "
+            f"matrix of {workflow} is named {name[:-len('.txt')]}: check the matrix first; if it is as read, the list is "
+            "no row's: remove it, or name it after its row"
+            for name in (sorted(os.listdir(folder)) if os.path.isdir(folder) else [])
+            if name.endswith(".txt") and name[:-len(".txt")] not in rows]
 
 
 def compare(skipped, listed, where, judged):
-    """The problems: a skip not listed, and a listed name the row did not skip, when it is judged -- with an entry's
-    skips unread, a listed name not seen skipped may be one of them."""
+    """The problems: a skip not listed, whatever is unread; a disabled count that moved, read and listed; and a listed
+    name the row did not skip, when it is judged -- with an entry's skips unread, a listed name not seen skipped may be
+    one of them."""
     problems = []
     new, gone = sorted(set(skipped) - listed), sorted(listed - set(skipped))
+    counts = [{name.rpartition(":")[0]: name for name in names if name.startswith("disabled:")} for names in (new, gone)]
+    for entry in sorted(set(counts[0]) & set(counts[1])):
+        read, held = counts[0][entry], counts[1][entry]
+        problems.append(f"{entry}: GoogleTest counts {read.rpartition(':')[2]} case(s) of it disabled by their name, "
+                        f"{where} holds {held.rpartition(':')[2]} -- a case was disabled, or enabled again: write "
+                        f"`{read}` in place of `{held}`")
+        new.remove(read)
+        gone.remove(held)
     for name in new:
         problems.append(f"skipped and not listed: {name} -- a new skip of this row: add the name to {where} if its "
                         "reason (its [skip] line) is the row's for good, else fix what made it skip")
@@ -389,8 +421,7 @@ def run(args):
     try:
         entries = junit_entries(args.junit)
     except FileNotFoundError:
-        print(f"::error::{args.row}: no JUnit document at {args.junit} -- the Test step wrote none (it did not run: a "
-              "step before it failed), and no skip of this row is read")
+        print(f"::error::{args.row}: no JUnit document at {args.junit} -- no skip of this row is read")
         return 1
     except ET.ParseError as error:
         print(f"::error::{args.row}: {args.junit} is no JUnit document ctest wrote ({error}) -- no skip of this row is "
@@ -421,17 +452,18 @@ def run(args):
         print("-----")
         return 1
     listed, malformed = read_list(args.list, args.row)
+    problems += malformed
+    if listed is not None:
+        def judged(name):
+            return not unread and not name.startswith(tuple(unjudged))
 
-    def judged(name):
-        return not unread and not name.startswith(tuple(unjudged))
-
-    problems += malformed + compare(skipped, listed, args.list, judged)
-    if unread and listed - set(skipped):
-        print(f"== {args.row}: {len(listed - set(skipped))} listed name(s) not seen skipped, not judged -- an entry's "
-              "skips are unread")
-    for name in sorted(name for name in listed - set(skipped) if not unread and not judged(name)):
-        print(f"== {args.row}: {name} not judged -- ctest failed its entry, whose disabled count GoogleTest prints after "
-              "its FAILED blocks, which are not read")
+        problems += compare(skipped, listed, args.list, judged)
+        if unread and listed - set(skipped):
+            print(f"== {args.row}: {len(listed - set(skipped))} listed name(s) not seen skipped, not judged -- an "
+                  "entry's skips are unread")
+        for name in sorted(name for name in listed - set(skipped) if not unread and not judged(name)):
+            print(f"== {args.row}: {name} not judged -- ctest failed its entry, whose disabled count GoogleTest prints "
+                  "after its FAILED blocks, which are not read")
     for problem in problems:
         print(f"::error::{args.row}: {problem}")
     return 1 if problems else 0
@@ -527,7 +559,9 @@ def self_test(script=__file__):
         ("GoogleTest's count of disabled cases, not listed", gtest(off.format(3)), [], "row", 1,
          ["skipped and not listed: disabled:planted:3"], []),
         ("GoogleTest's count of disabled cases moved", gtest(off.format(3)), ["disabled:planted:2"], "row", 1,
-         ["skipped and not listed: disabled:planted:3", "listed and not skipped: disabled:planted:2"], []),
+         ["disabled:planted: GoogleTest counts 3 case(s) of it disabled by their name, {list} holds 2 -- a case was "
+          "disabled, or enabled again: write `disabled:planted:3` in place of `disabled:planted:2`"],
+         ["skipped and not listed", "listed and not skipped"]),
         ("an output cut before its end line", gtest(output.split("[==========] 2 tests")[0]), good, "row", 1,
          ["planted: no end line of GoogleTest"], []),
         ("an output ctest cut after a nested run's end line of the same counts",
@@ -606,7 +640,7 @@ def self_test(script=__file__):
         ("an entry of a status ctest does not write", gtest(output, status="weird"), good, "row", 1,
          ["ctest wrote status='weird'"], []),
         ("no JUnit document (the Test step did not run)", None, good, "row", 1,
-         ["no JUnit document at"], ["Traceback"]),
+         ["no JUnit document at"], ["Traceback", "did not run"]),
         ("a JUnit document that is no XML", "<testsuite", good, "row", 1, ["is no JUnit document ctest wrote"],
          ["Traceback"]),
         ("a list with no header", gtest(output), "Planted.Skips\n", "row", 1,
@@ -614,6 +648,8 @@ def self_test(script=__file__):
         ("a list saved with a byte-order mark", gtest(output), "\ufeff" + list_header("row") + "\nPlanted.Skips\n", "row",
          1, ["{list}:1: saved with a byte-order mark -- save it as UTF-8 without one"],
          ["no header line", "listed and not skipped"]),
+        ("a list that is not UTF-8", gtest(output), (list_header("row") + "\nPlanted.Skips\nCaf").encode() + b"\xe9.Case\n",
+         "row", 1, ["{list}:3: not UTF-8 -- save the list as UTF-8"], ["Traceback", "skipped and not listed"]),
         ("an empty list", gtest(output), "", "row", 1, ["no header line"], []),
         ("a list headed for another row", gtest(output), "# another-row: measured\nPlanted.Skips\n", "row", 1,
          ["the header of another row, another-row"], []),
@@ -627,12 +663,22 @@ def self_test(script=__file__):
          ["{list}:3: Planted.Skips is listed twice -- remove one"], []),
         ("a row with no list", gtest(output), None, "row", 1,
          ["no list at", "----- {list}\n" + list_header("row") + "\nPlanted.Skips\n-----\n"], []),
-        ("a list no row reads", gtest(output), good, "row", 1, ["{gone}: a list no row reads"], [],
+        ("a row with no list, its folder absent", gtest(output), None, "row", 1,
+         ["no list at {list}", "----- {list}\n"], ["Traceback"], {"lists": False}),
+        ("a list no row reads", gtest(output), good, "row", 1,
+         ["{gone}: a list no row reads, or a matrix written in a form this reading does not follow",
+          "is named gone: check the matrix first; if it is as read, the list is no row's: remove it"], [],
          {"files": {"gone.txt": list_header("gone") + "\n"}}),
-        ("a row not among the matrix's rows", gtest(output), good, "renamed", 1, ["renamed is not among the 2 row(s)"],
-         []),
+        ("a row's name followed by a comment in the matrix", gtest(output), good, "row", 1,
+         ["{quoted}: a list no row reads, or a matrix written in a form this reading does not follow (a comment after "
+          "a row's name", "check the matrix first"], ["remove the list, or name it after its row"],
+         {"workflow": flow.replace("- name: 'quoted'", "- name: 'quoted' # a note")}),
+        ("a row not among the matrix's rows", gtest(output), good, "renamed", 1,
+         ["renamed is not among the 2 row(s)", "check the matrix first"], []),
         ("a commented row of the matrix", gtest(output), good, "commented", 1, ["commented is not among"], []),
         ("another job's row", gtest(output), good, "not-a-row", 1, ["not-a-row is not among"], []),
+        ("a workflow that cannot be read", gtest(output), good, "row", 1,
+         ["the workflow {workflow} cannot be read"], ["Traceback"], {"workflow": None}),
         # -- red wrongly: each must pass
         ("a list that matches, the skip's message and the case's reading shown", gtest(output), good, "row", 0,
          ["[skip] Planted.Skips: a premise (f.cpp:12)", "[read] planted: [  WRITE   ] a reading",
@@ -783,7 +829,7 @@ def self_test(script=__file__):
     missing = [words for words in ("what a list cannot say, what the reading cannot tell", "the entries of a row are "
                                    "merged", "held by its name, never by its reason or its site", "exits 0 inside a case",
                                    "or in an earlier one", "the passed line's count", "the last iteration's summary is "
-                                   "held") if words not in said]
+                                   "held", "the form the matrix keeps") if words not in said]
     if missing:
         failures.append(f"the doc does not say what a list cannot say, what the reading cannot tell: {missing}")
     for failure in failures:
