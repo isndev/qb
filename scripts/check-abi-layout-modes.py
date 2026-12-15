@@ -184,8 +184,10 @@ says its kind: the node tells a class template from an alias template, as C++ de
 The run writes each use into the unit after the instantiation header, on the list's line -- `using u<line> = <use>;`,
 the explicit instantiation of an empty function template of its own whose argument is the use
 (`template void qb_abi_layout_use_u<line><u<line>>();`), and the use's size where it names a class (a constant of
-`sizeof`, which completes the class; a class the unit cannot complete fails the line by a `static_assert` that says to
-list a use a consumer can hold by value) -- and an error the use causes names the list's line, the
+`sizeof`, which completes the class; a class the unit cannot complete is refused by the list's line, saying to list a
+use a consumer can hold by value -- unless its template is one the unit declares only, with no definition and no
+partial or explicit specialization, an extension point a consumer defines: nothing of it to lay out, it is named,
+counted and said, listed or not) -- and an error the use causes names the list's line, the
 error's own or the note's that requires it where the error is at the template's line (a default that does not compile
 for the use's argument). Each mode's AST dump says what the use writes: the template it names must be the line's, and
 the arguments it writes as many as the template's parameters without a default -- both counted on the compiler's
@@ -1657,6 +1659,7 @@ USES_NAMESPACE = "abi_layout_default_uses"
 USES_HEADER = "abi-layout-default-uses.h"
 USES_FUNCTION = "qb_abi_layout_use_"
 USES_LAID = "_laid"  # the suffix of a use's second function: instantiated where the use is laid out
+USES_OPEN = "_open"  # and of its third: instantiated where the use names a class the unit cannot complete
 AST_ADDRESS_RE = re.compile(r"0x[0-9a-fA-F]+")
 AST_METHODS = frozenset(("CXXMethodDecl", "CXXDestructorDecl", "CXXConversionDecl"))
 AST_BASES = frozenset(("public", "protected", "private", "virtual"))
@@ -2841,6 +2844,8 @@ def defaults_wrong(census: Census, listed: dict[tuple[str, str], tuple[int, str,
     for key, d in sorted(found.items()):
         if key in judged:
             continue
+        if d.kind == "class template" and declared_only(census, key[1]) and key not in listed:
+            continue  # nothing of it to lay out: named and counted (main)
         if key in listed:
             n, use, facts = listed[key]
             wrong.append("%s: %s %s carries a default template argument here, and its line %s:%d holds only where "
@@ -2867,7 +2872,8 @@ def defaults_unjudged(listed: dict[tuple[str, str], tuple[int, str, tuple[str, .
             for n, _, facts in sorted(listed.values()) if not set(facts) <= holds]
 
 
-# What a use that names a class this unit cannot complete is refused with (the compiler says it, on the list's line)
+# What a use that names a class this unit cannot complete is refused with, by its line -- unless its template is one
+# the unit declares only (declared_only): nothing of it to lay out
 USES_INCOMPLETE = ("the use names a class this unit cannot complete, so its layout cannot be compared: list a use a "
                    "consumer can hold by value")
 
@@ -2879,15 +2885,18 @@ def use_line(scope: str, n: str, use: str, laid: bool = True) -> str:
     `laid`, the use's size where it names a class: a variable template whose partial specialization matches a
     complete class or union only takes `sizeof` of it through a second function of its own (`..._laid`, its
     instantiation in the same JSON dump says the use was laid out), so the record a consumer gets is laid out in every
-    mode and compared like any. A class it cannot complete fails the line by its own `static_assert`; a use that
-    names no class (a function type, a pointer) is named only. The canary's uses are declared only: never laid."""
-    size, fn = "qb_abi_layout_size_" + n, USES_FUNCTION + n + USES_LAID
+    mode and compared like any. A class it cannot complete instantiates a third function instead (`..._open`): the
+    run refuses that line, or counts it where its template is declared only; a use that names no class (a function
+    type, a pointer) instantiates neither and is named only. The canary's uses are declared only: never laid."""
+    size, cls, fn, op = ("qb_abi_layout_size_" + n, "qb_abi_layout_class_" + n, USES_FUNCTION + n + USES_LAID,
+                         USES_FUNCTION + n + USES_OPEN)
     return "namespace %s { using %s = %s; template <class> void %s%s() {} template void %s%s<%s>();%s }" % (
         scope, n, use, USES_FUNCTION, n, USES_FUNCTION, n, n,
-        (" template <class T> constexpr bool %s() { return sizeof(T) != 0; } template <class T, class V> "
-         "constexpr bool %s = !__is_class(T) && !__is_union(T); template <class T> constexpr bool %s<T, "
-         "decltype(void(sizeof(T)), void(static_cast<int T::*>(nullptr)))> = %s<T>(); static_assert(%s<%s, void>, "
-         "\"%s\");" % (fn, size, size, fn, size, n, USES_INCOMPLETE)) if laid else "")
+        (" template <class T> constexpr bool %s() { return sizeof(T) != 0; } template <class T> constexpr bool %s() "
+         "{ return true; } template <class T, class V> constexpr bool %s = %s<T>(); template <class T> constexpr bool "
+         "%s<T, decltype(void(sizeof(T)))> = %s<T>(); template <class T, class V> constexpr bool %s = true; template "
+         "<class T> constexpr bool %s<T, decltype(void(static_cast<int T::*>(nullptr)))> = %s<T, void>; "
+         "static_assert(%s<%s, void>);" % (fn, op, size, op, size, fn, cls, cls, size, cls, n)) if laid else "")
 
 
 def uses_text(scope: str, judged: dict[tuple[str, str], tuple[int, str, tuple[str, ...]]]) -> str:
@@ -2961,7 +2970,8 @@ def use_read(census: Census, mode: str, n: str) -> dict | None:
     tp = census.tparams.get(mode, {}).get(u["decl"]) if u["decl"] else None
     names = census.names.get(mode, {}).get(USES_FUNCTION + n, [])
     return {"written": u["written"], "template": tp, "name": names[0] if len(names) == 1 else None,
-            "laid": bool(census.names.get(mode, {}).get(USES_FUNCTION + n + USES_LAID))}
+            "laid": bool(census.names.get(mode, {}).get(USES_FUNCTION + n + USES_LAID)),
+            "open": bool(census.names.get(mode, {}).get(USES_FUNCTION + n + USES_OPEN))}
 
 
 def demangled(compiler: str, names: list[str]) -> dict[str, str]:
@@ -2982,6 +2992,14 @@ def demangled(compiler: str, names: list[str]) -> dict[str, str]:
                 out[mangled] = m.group(1) if m else text.strip()
             return out
     return {n: n for n in names}
+
+
+def declared_only(census: Census, qual: str) -> bool:
+    """Whether the unit declares the class template `qual` only: no definition of it, no partial and no explicit
+    specialization (an extension point a consumer defines) -- nothing of it to lay out, its use named only."""
+    return not any(b.name == qual for b in census.bodies.values()) and not any(
+        e["qual"] == qual and e["kind"] == "ClassTemplateSpecializationDecl" and not e["made"]
+        for e in census.listing.values())
 
 
 def uses_compared(census: Census, judged: dict[tuple[str, str], tuple[int, str, tuple[str, ...]]], path: str,
@@ -3031,6 +3049,9 @@ def uses_compared(census: Census, judged: dict[tuple[str, str], tuple[int, str, 
                          "name whatever its body does, so what the use names cannot be compared -- write that default "
                          "as a named type or a value (a named type's use is laid out, its record compared)"
                          % (where, qual, ", ".join("%s:%d" % p[:2] for p in closures)))
+            continue
+        if any(r["open"] for r in read.values()) and not declared_only(census, qual):
+            wrong.append("%s -- %s" % (where, USES_INCOMPLETE))
             continue
         compared += 1
         groups: dict[str, list[str]] = {}
@@ -5101,11 +5122,20 @@ SELF_TEST_HEADERS.update({
                               "planted/h_lay/t.h qb::h_lay::pring qb::h_lay::pring<int>\n"
                               "planted/h_lay/t.h qb::h_lay::lam qb::h_lay::lam<int>\n"
                               "planted/h_lay/t.h qb::h_lay::lring qb::h_lay::lring<int>\n",
-    # a use of a class template declared only: no class to lay out -- refused by its line, saying what to list
+    # a class template the unit declares only (an extension point a consumer defines): nothing to lay out -- its use
+    # named and counted, listed or not
     "planted/h_dinc/t.h": _width_tree("h_dinc", "template <class T, int N = 2>\nstruct declared_only;\n"
                                                 "template <class T>\nstruct twin {\n    T t;\n};\n"
                                                 "inline constexpr std::size_t used = sizeof(twin<int>);\n"),
     "planted/h_dinc_list.txt": "planted/h_dinc/t.h qb::h_dinc::declared_only qb::h_dinc::declared_only<int>\n",
+    "planted/h_dinc_none.txt": "",
+    # a class template the unit defines, only for some arguments (a partial specialization), whose listed use selects
+    # no definition: a class this unit cannot complete -- refused by its line, saying what to list
+    "planted/h_dsel/t.h": _width_tree("h_dsel", "template <class T, class Enable = void>\nstruct sel;\n"
+                                                "template <class T>\nstruct sel<T, std::enable_if_t<std::is_floating_point_v"
+                                                "<T>>> {\n    T t;\n};\n"
+                                                "inline constexpr std::size_t used = sizeof(sel<double>);\n"),
+    "planted/h_dsel_list.txt": "planted/h_dsel/t.h qb::h_dsel::sel qb::h_dsel::sel<int>\n",
     # alias templates naming no class -- a function type, a pointer --: compared by their names, nothing to lay out
     "planted/h_dnoc/t.h": _width_tree("h_dnoc", "template <class R = int>\nusing fn_of = R();\n"
                                                 "template <class T = int>\nusing ptr_of = T *;\n"
@@ -6317,11 +6347,22 @@ def self_test(compiler: str, flags_file: str | None, jobs: int, shard: tuple[int
              "held", [
                 compiler, "--include-root", inc, "--tree", "planted/h_lay", "--floor", "1", "--body-floor", "1"], 0,
              ("OK -- ", "default arguments: NOT held")),
-            ("a use of a class template declared only is refused by its line: no class to lay out", [
+            ("a class template the unit declares only, listed: nothing to lay out -- its use named, the template "
+             "counted, a sound tree passes", [
                 compiler, "--include-root", inc, "--tree", "planted/h_dinc", "--floor", "1", "--body-floor", "1",
-                "--default-arguments", os.path.join(inc, "planted/h_dinc_list.txt")], 1,
-             ("a line's use does not compile -- h_dinc_list.txt:1 (`qb::h_dinc::declared_only<int>`)",
-              USES_INCOMPLETE)),
+                "--default-arguments", os.path.join(inc, "planted/h_dinc_list.txt")], 0,
+             ("OK -- ", "(1 of the class templates declared only, nothing to lay out: `qb::h_dinc::declared_only`)",
+              "1 use(s) the run wrote from its lines", "0 laid out in every mode", "1 compared in the 7 modes")),
+            ("the same template not listed: counted, not refused", [
+                compiler, "--include-root", inc, "--tree", "planted/h_dinc", "--floor", "1", "--body-floor", "1",
+                "--default-arguments", os.path.join(inc, "planted/h_dinc_none.txt")], 0,
+             ("OK -- ", "(1 of the class templates declared only, nothing to lay out: `qb::h_dinc::declared_only`)",
+              Absent("does not list it"))),
+            ("a class template defined for some arguments, its listed use selecting no definition: refused by its "
+             "line, saying what to list", [
+                compiler, "--include-root", inc, "--tree", "planted/h_dsel", "--floor", "1", "--body-floor", "1",
+                "--default-arguments", os.path.join(inc, "planted/h_dsel_list.txt")], 1,
+             ("h_dsel_list.txt:1: `qb::h_dsel::sel<int>` -- " + USES_INCOMPLETE, Absent("declared only"))),
             ("alias templates that name no class -- a function type, a pointer -- are compared by their names, nothing "
              "laid out: a sound tree passes", [
                 compiler, "--include-root", inc, "--tree", "planted/h_dnoc", "--floor", "1", "--body-floor", "1",
@@ -7007,8 +7048,10 @@ def check_one(compiler: str, flags: list[str], args: argparse.Namespace, namespa
                 census, {k: v for k, v in judged.items() if k in defaults_found}, args.default_arguments, compiler)
             defaults_failed += set_wrong + use_wrong
             # said after it is done: what the run held, and of how many
+            declared = sorted(d.qual for d in defaults_found.values()
+                              if d.kind == "class template" and declared_only(census, d.qual))
             say("  default arguments: %d class template(s) and %d alias template(s) of the tree carry a default "
-                "template argument, the set of %s; %d use(s) the run wrote from its lines, each naming its template "
+                "template argument, the set of %s%s; %d use(s) the run wrote from its lines, each naming its template "
                 "with every default left out, %d laid out in every mode (a class: its record compared like any), "
                 "%d compared in the %d modes by the name the compiler gives the specialization it names (its "
                 "mangled name: every argument resolved, to any depth) -- %d named another specialization in some "
@@ -7016,7 +7059,10 @@ def check_one(compiler: str, flags: list[str], args: argparse.Namespace, namespa
                 "%s" % (
                     sum(1 for d in defaults_found.values() if d.kind == "class template"),
                     sum(1 for d in defaults_found.values() if d.kind == "alias template"),
-                    os.path.basename(args.default_arguments), len(judged), laid, compared, len(MODE_NAMES),
+                    os.path.basename(args.default_arguments),
+                    " (%d of the class templates declared only, nothing to lay out: %s)" % (
+                        len(declared), ", ".join("`%s`" % q for q in declared)) if declared else "",
+                    len(judged), laid, compared, len(MODE_NAMES),
                     sum(1 for w in use_wrong if "is not the same in every mode" in w), functions,
                     "%d line(s) not judged in this configuration, `%s`, their facts not its own: line %s" % (
                         len(unjudged), here, ", line ".join(unjudged)) if unjudged else "every line judged here"))
