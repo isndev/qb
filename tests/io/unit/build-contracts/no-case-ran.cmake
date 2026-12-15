@@ -1,8 +1,10 @@
 # no-case-ran.cmake -- the verdict of qb's test main() (cmake/qbTestMain.cmake, Huly QB-1284), run with `cmake -P`:
 #   cmake -DFIXTURE=<fixture> -DOWN_MAIN=<own-main> -DNONE_REGISTERED=<none-registered> -DALL_DISABLED=<all-disabled>
+#         -DOWN_MAIN_GTEST=<own-main-gtest>
 #         -DCODE=<QB_TEST_NO_CASE_RAN_EXIT_CODE> -DENTRY_CODES=<the SKIP_RETURN_CODE of each entry named in the list>
 #         -DLIVE=<the live-registration binary> -DLIVE_SKIP_CODE=<its entry's SKIP_RETURN_CODE>
-#         -DLIVE_SKIP_REGEX=<its entry's SKIP_REGULAR_EXPRESSION, NOTFOUND when none> -DCTEST=<ctest> -DWORK_DIR=<dir>
+#         -DLIVE_SKIP_REGEX=<its entry's SKIP_REGULAR_EXPRESSION, NOTFOUND when none>
+#         -DLIVE_FAIL_REGEX=<its entry's FAIL_REGULAR_EXPRESSION, NOTFOUND when none> -DCTEST=<ctest> -DWORK_DIR=<dir>
 #         -P <this file>
 # The fixtures' exits under each condition their code must tell apart, the own-main binary's, and the entries' property:
 #   every case skipped                          -> CODE, and its line;
@@ -16,17 +18,25 @@
 #   every case disabled                         -> CODE, and its line; run anyway -> 1 (its case fails);
 #                                                  a filter from the environment, its list -> 0;
 #   a binary with its own main()                -> its own (42), the archive's never run;
+#   a GoogleTest binary with its own main()     -> every case skipped, RUN_ALL_TESTS() returned as it is: 0, under
+#                                                  GoogleTest's summary of no case passed; through no_case_ran_or():
+#                                                  CODE, and its line; ten cases passed: 0;
 #   the entries named                           -> SKIP_RETURN_CODE == CODE;
-# and a `REQUIRES live` entry as qb_add_test() registers it, run by CTest with that entry's own properties, its binary
-# planted to print the modules' daemon phrase in a case that skips -- (the suite's own run of that entry plants nothing:
-# two cases pass, none skipped)
+# and, run by CTest with the properties qb_add_test() gave the `REQUIRES live` entry -- its SKIP_RETURN_CODE, its
+# FAIL_REGULAR_EXPRESSION on GoogleTest's summary of no case passed, its SKIP_REGULAR_EXPRESSION if it has one --, the
+# live binary planted to print the modules' daemon phrase in a case that skips (the suite's own run of that entry plants
+# nothing: two cases pass, none skipped)
 #   its other case passed                       -> Passed;       its other case failed -> Failed;
-#   its other case skipped too (no case ran)    -> Skipped, by the exit code.
-# What a binary prints decides no verdict: a skip expression on the entry reads the failure as Skipped (Huly QB-1284).
+#   its other case skipped too (no case ran)    -> Skipped, by the exit code, which CTest reads before the expression;
+# and the GoogleTest binary with its own main()
+#   every case skipped, RUN_ALL_TESTS() as is   -> Failed, the expression named on its line;
+#   the same through no_case_ran_or()           -> Skipped, by the exit code;   ten cases passed -> Passed.
+# One printed line decides a verdict, toward Failed only: GoogleTest's own summary of no case passed. A skip expression
+# on the entry reads a failure as Skipped (Huly QB-1284).
 # Each condition is a plant of its own: a device that returned CODE for every exit, or 0 for every exit, that took a
 # part asked for, a list or a help for a binary with no case to run, or a link that lost the binary's own main(), fails
 # a line here. GoogleTest's environment that selects, lists or repeats is cleared for every run: each sets its own.
-foreach(_v FIXTURE OWN_MAIN NONE_REGISTERED ALL_DISABLED CODE ENTRY_CODES LIVE LIVE_SKIP_CODE CTEST WORK_DIR)
+foreach(_v FIXTURE OWN_MAIN NONE_REGISTERED ALL_DISABLED OWN_MAIN_GTEST CODE ENTRY_CODES LIVE LIVE_SKIP_CODE CTEST WORK_DIR)
     if(NOT DEFINED ${_v} OR "${${_v}}" STREQUAL "")
         message(FATAL_ERROR "no-case-ran: ${_v} is required")
     endif()
@@ -95,6 +105,11 @@ _run("every case disabled, a filter from the environment" 0 ENV GTEST_FILTER=NoC
 _run("every case disabled, its list" 0 ARGS --gtest_list_tests MATCH "DISABLED_FailsWhenRun")
 set(FIXTURE_OR_OWN "${OWN_MAIN}")
 _run("a binary with its own main()" 42 MATCH "the binary's own main")
+set(FIXTURE_OR_OWN "${OWN_MAIN_GTEST}")
+_run("own main(), every case skipped, RUN_ALL_TESTS() as it is" 0 MATCH "\\[  PASSED  \\] 0 tests\\.")
+_run("own main(), every case skipped, through no_case_ran_or()" ${CODE} ENV QB_OWN_MAIN_GTEST_DEVICE=1
+     MATCH "every case of this binary skipped itself \\(10\\)")
+_run("own main(), ten cases passed" 0 ENV QB_OWN_MAIN_GTEST=pass MATCH "\\[  PASSED  \\] 10 tests\\.")
 foreach(_entry_code IN LISTS ENTRY_CODES)
     string(REPLACE "=" ";" _pair "${_entry_code}")
     list(GET _pair 0 _entry)
@@ -106,11 +121,17 @@ foreach(_entry_code IN LISTS ENTRY_CODES)
         message(STATUS "no-case-ran: ${_entry}: SKIP_RETURN_CODE ${_code}")
     endif()
 endforeach()
-# The live registration under CTest: three entries of a CTest directory written here, each with the properties the
-# function gave the live entry, run by ctest, each verdict read from its line.
+# Under CTest: entries of a CTest directory written here, each with the properties the function gave the live entry,
+# run by ctest, each verdict read from its line.
 file(REMOVE_RECURSE "${WORK_DIR}")
 file(MAKE_DIRECTORY "${WORK_DIR}")
-set(_live_props "SKIP_RETURN_CODE [==[${LIVE_SKIP_CODE}]==]")
+set(_live_props "") # each property the entry holds, none it does not
+if(NOT "${LIVE_SKIP_CODE}" STREQUAL "NOTFOUND")
+    string(APPEND _live_props " SKIP_RETURN_CODE [==[${LIVE_SKIP_CODE}]==]")
+endif()
+if(NOT "${LIVE_FAIL_REGEX}" STREQUAL "" AND NOT "${LIVE_FAIL_REGEX}" STREQUAL "NOTFOUND")
+    string(APPEND _live_props " FAIL_REGULAR_EXPRESSION [==[${LIVE_FAIL_REGEX}]==]")
+endif()
 if(NOT "${LIVE_SKIP_REGEX}" STREQUAL "" AND NOT "${LIVE_SKIP_REGEX}" STREQUAL "NOTFOUND")
     string(APPEND _live_props " SKIP_REGULAR_EXPRESSION [==[${LIVE_SKIP_REGEX}]==]")
 endif()
@@ -120,22 +141,33 @@ foreach(_shape IN ITEMS phrase fail skip)
     string(APPEND _live_file "add_test(live-${_shape} [==[${LIVE}]==])\n"
            "set_tests_properties(live-${_shape} PROPERTIES ${_live_props} ENVIRONMENT [==[QB_LIVE_REGISTRATION_PLANT=${_plant}]==])\n")
 endforeach()
+foreach(_own IN ITEMS "skip|skip;QB_OWN_MAIN_GTEST_DEVICE=0" "device|skip;QB_OWN_MAIN_GTEST_DEVICE=1" "pass|pass;QB_OWN_MAIN_GTEST_DEVICE=0")
+    string(REPLACE "|" ";" _o "${_own}")
+    list(GET _o 0 _shape)
+    list(GET _o 1 _plant)
+    list(GET _o 2 _device)
+    string(APPEND _live_file "add_test(own-${_shape} [==[${OWN_MAIN_GTEST}]==])\n"
+           "set_tests_properties(own-${_shape} PROPERTIES ${_live_props} ENVIRONMENT [==[QB_OWN_MAIN_GTEST=${_plant};${_device}]==])\n")
+endforeach()
 file(WRITE "${WORK_DIR}/CTestTestfile.cmake" "${_live_file}")
 execute_process(COMMAND "${CTEST}" --output-on-failure WORKING_DIRECTORY "${WORK_DIR}" OUTPUT_VARIABLE _live_out
                 ERROR_VARIABLE _live_err)
-foreach(_pair IN ITEMS "phrase|Passed|the phrase printed, its other case passed"
-                       "fail|\\*\\*\\*Failed|the phrase printed, its other case failed"
-                       "skip|\\*\\*\\*Skipped|every case skipped, no case ran")
+foreach(_pair IN ITEMS "live-phrase|Passed|live entry, the phrase printed, its other case passed"
+                       "live-fail|\\*\\*\\*Failed|live entry, the phrase printed, its other case failed"
+                       "live-skip|\\*\\*\\*Skipped|live entry, every case skipped, no case ran"
+                       "own-skip|\\*\\*\\*Failed +Error regular expression found in output|own main(), every case skipped, RUN_ALL_TESTS() as it is"
+                       "own-device|\\*\\*\\*Skipped|own main(), every case skipped, through no_case_ran_or()"
+                       "own-pass|Passed|own main(), ten cases passed")
     string(REPLACE "|" ";" _p "${_pair}")
-    list(GET _p 0 _shape)
+    list(GET _p 0 _entry)
     list(GET _p 1 _verdict)
     list(GET _p 2 _what)
-    if(_live_out MATCHES "live-${_shape} [ .]+${_verdict}")
-        message(STATUS "no-case-ran: live entry, ${_what}: ${CMAKE_MATCH_0}")
+    if(_live_out MATCHES "${_entry} [ .]+${_verdict}")
+        message(STATUS "no-case-ran: under CTest, ${_what}: ${CMAKE_MATCH_0}")
     else()
-        message(STATUS "no-case-ran: live entry, ${_what}: FAILED -- not ${_verdict} (SKIP_REGULAR_EXPRESSION "
-                       "\"${LIVE_SKIP_REGEX}\")\n${_live_out}${_live_err}")
-        list(APPEND _failed "live entry: ${_what}")
+        message(STATUS "no-case-ran: under CTest, ${_what}: FAILED -- not ${_verdict} (SKIP_RETURN_CODE \"${LIVE_SKIP_CODE}\" "
+                       "FAIL_REGULAR_EXPRESSION \"${LIVE_FAIL_REGEX}\" SKIP_REGULAR_EXPRESSION \"${LIVE_SKIP_REGEX}\")\n${_live_out}${_live_err}")
+        list(APPEND _failed "under CTest: ${_what}")
     endif()
 endforeach()
 list(REMOVE_ITEM _failed "")

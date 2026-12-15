@@ -122,6 +122,14 @@ The helper injects `tier:`/`module:` labels, a label per `REQUIRES` token, the p
 toggle. `REQUIRES ssl|quic|compression` compile-gates on the matching `QB_HAS_*` feature
 (absent → the target is silently not registered, never a build error).
 
+It links qb's `main()` (`qb-test-main`) and gives the entry its verdict rules: a binary of which
+no case ran exits 75, the entry's `SKIP_RETURN_CODE` -- Skipped --; and GoogleTest's own summary
+of a run of which no case passed, `[  PASSED  ] 0 tests.`, is APPENDED to the entry's
+`FAIL_REGULAR_EXPRESSION`. A test that defines its own `main()` returns
+`qb::test::no_case_ran_or(RUN_ALL_TESTS())`: returned as it is, `RUN_ALL_TESTS()` exits 0 when
+every case skipped, and the entry reads Failed on that line, never Passed. It is the one printed
+line that decides a verdict, toward Failed only; the exit code is read before it.
+
 ### Naming
 
 - Files: `<subject>-<aspect>.cpp` under the tier dir (drop the legacy `test-`/`bm-` prefix).

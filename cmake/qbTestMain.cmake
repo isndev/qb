@@ -15,7 +15,12 @@
 # AFTER its cases -- a static destructor that ends it, a sanitizer's report at exit, a crash -- stays Failed.
 #
 # An archive, as gtest_main is: a test whose own unit defines main() keeps it -- the archive's member is never pulled
-# -- and may return qb::test::no_case_ran_or() itself (the header is on its include path through qb-test-main). The same
+# -- and returns qb::test::no_case_ran_or(RUN_ALL_TESTS()) itself (the header is on its include path through
+# qb-test-main). One that returns RUN_ALL_TESTS() as it is exits 0 when every case skipped, under GoogleTest's own
+# summary that no case passed: every entry qb_add_test() registers appends that line to its FAIL_REGULAR_EXPRESSION
+# (QB_TEST_NO_CASE_PASSED_EXPRESSION, below), so such an entry reads Failed, the expression named on its line, never
+# Passed. Through the device the binary exits with the code, which CTest reads before any expression: Skipped. It is
+# the one printed line that decides a verdict, toward Failed only, and it is GoogleTest's, not a program's. The same
 # directory holds the tests' doors to a private member of qb (qb_test_private_member.h, qb_test_registered_event_access.h):
 # a module's test reaches one as qb's own tests do, with nothing in a shipped header.
 #
@@ -24,6 +29,14 @@
 # links it. 75: no sanitizer's default exit code (compiler-rt: ASan, UBSan, MSan 1, LeakSanitizer 23, ThreadSanitizer
 # 66, HWASan 99), not GoogleTest's failure (1), not a shell's or a signal's (126 and above), not Windows' abort (3).
 set(QB_TEST_NO_CASE_RAN_EXIT_CODE 75 CACHE INTERNAL "The exit code of a qb test binary of which no case ran (SKIP_RETURN_CODE)")
+
+# GoogleTest's summary line when no case of a run passed -- `[  PASSED  ] 0 tests.` --, the entries'
+# FAIL_REGULAR_EXPRESSION: the colour codes GTEST_COLOR=yes puts after the bracket are no digits (`[^0-9]*`), and a run
+# that passed ten does not match. A filter that matches no case prints it too, exit 0: an entry registered with one
+# would read Failed -- qb_add_test() registers none. Measured under CTest 4.5.1 and 3.22.1 (the CTest of a CMake below
+# qb's floor: the two bracket it), the skip code ranks first: exit 75 under the line reads Skipped.
+set(QB_TEST_NO_CASE_PASSED_EXPRESSION "\\[  PASSED  \\] [^0-9]*0 tests\\."
+    CACHE INTERNAL "GoogleTest's summary of a run of which no case passed (FAIL_REGULAR_EXPRESSION)")
 
 # _qb_link_test_main(<target>): GoogleTest and qb-test-main for a test target -- in place of gtest_main.
 function(_qb_link_test_main target)

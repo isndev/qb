@@ -570,9 +570,10 @@ set_tests_properties(qb-io-test-unit-build-contract-verdict PROPERTIES LABELS "t
 # no-case-ran (Huly QB-1284): the main() of qb's test binaries (cmake/qbTestMain.cmake) tells apart a binary of which no
 # case ran -- every case skipped, none registered, every one disabled: its code, the entries' SKIP_RETURN_CODE --, one
 # that ran, failed, ended badly after its cases or was asked for a part that holds no case, a list or a help; and a
-# binary with its own main() keeps it. Four fixtures, built as every test binary is and never entries of their own, run
-# by build-contracts/no-case-ran.cmake.
-foreach(_qb_ncr fixture own-main none-registered all-disabled)
+# binary with its own main() keeps it -- a GoogleTest one that returns RUN_ALL_TESTS() as it is reads Failed under CTest
+# when no case passed, the entries' FAIL_REGULAR_EXPRESSION. Five fixtures, built as every test binary is and never
+# entries of their own, run by build-contracts/no-case-ran.cmake.
+foreach(_qb_ncr fixture own-main none-registered all-disabled own-main-gtest)
     add_executable(qb-io-test-unit-no-case-ran-${_qb_ncr} build-contracts/no-case-ran/${_qb_ncr}.cpp)
     _qb_apply_target_properties(qb-io-test-unit-no-case-ran-${_qb_ncr})
     _qb_set_runtime_output_dir(qb-io-test-unit-no-case-ran-${_qb_ncr} "${CMAKE_BINARY_DIR}/bin/tests")
@@ -589,19 +590,22 @@ get_test_property(qb-io-test-unit-uri-parse SKIP_RETURN_CODE _qb_ncr_code)
 # live-registration (Huly QB-1284): a `REQUIRES live` entry as qb_add_test() registers it. In the suite its two cases
 # run and pass, none skipped (no row's list moves for it). The no-case-ran contract runs it again under a CTest of its
 # own with the properties the function gave this entry, planted to print the phrase the modules' live fixtures print in
-# a case that skips: beside a pass, Passed; beside a failure, Failed; every case skipped, Skipped -- by the code.
+# a case that skips: beside a pass, Passed; beside a failure, Failed; every case skipped, Skipped -- by the code; and the
+# own-main GoogleTest fixture with the same properties.
 qb_add_test(MODULE qb-io TIER unit NAME live-registration SOURCES build-contracts/live-registration/fixture.cpp REQUIRES live)
 get_test_property(qb-io-test-unit-live-registration SKIP_RETURN_CODE _qb_ncr_live_code)
 get_test_property(qb-io-test-unit-live-registration SKIP_REGULAR_EXPRESSION _qb_ncr_live_regex)
+get_test_property(qb-io-test-unit-live-registration FAIL_REGULAR_EXPRESSION _qb_ncr_live_fail)
 add_test(NAME qb-io-test-unit-no-case-ran
          COMMAND "${CMAKE_COMMAND}" "-DFIXTURE=$<TARGET_FILE:qb-io-test-unit-no-case-ran-fixture>"
                  "-DOWN_MAIN=$<TARGET_FILE:qb-io-test-unit-no-case-ran-own-main>"
                  "-DNONE_REGISTERED=$<TARGET_FILE:qb-io-test-unit-no-case-ran-none-registered>"
                  "-DALL_DISABLED=$<TARGET_FILE:qb-io-test-unit-no-case-ran-all-disabled>"
+                 "-DOWN_MAIN_GTEST=$<TARGET_FILE:qb-io-test-unit-no-case-ran-own-main-gtest>"
                  "-DCODE=${QB_TEST_NO_CASE_RAN_EXIT_CODE}"
                  "-DENTRY_CODES=qb-io-test-unit-uri-parse=${_qb_ncr_code}"
                  "-DLIVE=$<TARGET_FILE:qb-io-test-unit-live-registration>" "-DLIVE_SKIP_CODE=${_qb_ncr_live_code}"
-                 "-DLIVE_SKIP_REGEX=${_qb_ncr_live_regex}" "-DCTEST=${CMAKE_CTEST_COMMAND}"
+                 "-DLIVE_SKIP_REGEX=${_qb_ncr_live_regex}" "-DLIVE_FAIL_REGEX=${_qb_ncr_live_fail}" "-DCTEST=${CMAKE_CTEST_COMMAND}"
                  "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/no-case-ran-live"
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/build-contracts/no-case-ran.cmake")
 set_tests_properties(qb-io-test-unit-no-case-ran PROPERTIES LABELS "tier:unit;module:qb-io" TIMEOUT 60)
@@ -609,4 +613,5 @@ unset(_qb_ncr)
 unset(_qb_ncr_code)
 unset(_qb_ncr_live_code)
 unset(_qb_ncr_live_regex)
+unset(_qb_ncr_live_fail)
 unset(_qb_ncr_deployer)

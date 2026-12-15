@@ -615,10 +615,10 @@ function(qb_add_test)
     _qb_link_openssl_first(${TEST_NAME})
     # GoogleTest, and qb's main() in place of gtest_main's -- from an ARCHIVE, so that a test with its own main() keeps
     # it: a binary of which no case ran exits with QB_TEST_NO_CASE_RAN_EXIT_CODE, the entry's SKIP_RETURN_CODE below,
-    # and is reported Skipped by name, never Passed (cmake/qbTestMain.cmake, Huly QB-1284). A module's tests take it
-    # through qb_register_module_test(), which calls this function; a failure after the cases -- a static destructor,
-    # a sanitizer's report at exit, a crash -- exits otherwise and stays Failed. A filter or a shard that holds no
-    # case, --gtest_list_tests and --help exit 0 as they did.
+    # and is reported Skipped by name, never Passed (cmake/qbTestMain.cmake, Huly QB-1284); an own main() that exits 0
+    # under GoogleTest's summary of no case passed reads Failed (the FAIL_REGULAR_EXPRESSION below). A module's tests
+    # take it through qb_register_module_test(); a failure after the cases -- a static destructor, a sanitizer's report
+    # at exit, a crash -- stays Failed. A filter or a shard that holds no case, a list and a help exit 0 as they did.
     _qb_link_test_main(${TEST_NAME})
 
     _qb_apply_dependencies(${TEST_NAME} "${_test_depends_filtered}")
@@ -742,12 +742,12 @@ function(qb_add_test)
 
     set_property(GLOBAL APPEND PROPERTY QB_TEST_TARGETS ${TEST_NAME})
 
-    # CTest integration: labels (tier:/module:/feature), per-tier timeout, resource locks, and the
-    # no-case-ran code as the skip -- never a skip regex: what a binary prints decides no verdict.
-    set_tests_properties(${TEST_NAME} PROPERTIES
-        TIMEOUT "${_TC_TIMEOUT}"
-        LABELS "${_TC_LABELS}" SKIP_RETURN_CODE "${QB_TEST_NO_CASE_RAN_EXIT_CODE}" # no case ran: Skipped (qbTestMain.cmake)
-    )
+    # CTest integration: labels (tier:/module:/feature), per-tier timeout, resource locks, the no-case-ran code as the
+    # skip -- never a skip regex --, and GoogleTest's own summary of no case passed as a failure, APPENDED to what the
+    # entry holds: the one printed line that decides a verdict, toward Failed only (qbTestMain.cmake).
+    set_tests_properties(${TEST_NAME} PROPERTIES TIMEOUT "${_TC_TIMEOUT}"
+        LABELS "${_TC_LABELS}" SKIP_RETURN_CODE "${QB_TEST_NO_CASE_RAN_EXIT_CODE}") # no case ran: Skipped (qbTestMain.cmake)
+    set_property(TEST ${TEST_NAME} APPEND PROPERTY FAIL_REGULAR_EXPRESSION "${QB_TEST_NO_CASE_PASSED_EXPRESSION}")
     if(_TC_LOCKS)
         set_tests_properties(${TEST_NAME} PROPERTIES RESOURCE_LOCK "${_TC_LOCKS}")
     endif()

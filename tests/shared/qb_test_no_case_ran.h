@@ -22,9 +22,12 @@
  * A part asked for that holds no case -- a filter that matches none (--gtest_filter, GTEST_FILTER), an empty shard
  * (GTEST_TOTAL_SHARDS, GTEST_SHARD_INDEX) --, --gtest_list_tests and --help return what RUN_ALL_TESTS() returned, 0:
  * a caller that selects cases or asks for a list reads GoogleTest's own answer. A binary of which one case ran --
- * passed or failed -- returns it too. The verdict rides on the exit code, not on a line: a process that fails AFTER its
- * cases -- a static destructor that ends it, a sanitizer that reports at exit and sets its own code, a crash -- does
- * not exit with that code and stays Failed. A line on stdout says which it was to a reader.
+ * passed or failed -- returns it too. The verdict rides on the exit code: a process that fails AFTER its cases -- a
+ * static destructor that ends it, a sanitizer that reports at exit and sets its own code, a crash -- does not exit with
+ * that code and stays Failed. A line on stdout says which it was to a reader. One printed line decides too, toward
+ * Failed only: GoogleTest's own summary of a run of which no case passed, each entry's FAIL_REGULAR_EXPRESSION
+ * (cmake/qbTestMain.cmake) -- under the code an entry reads Skipped, under exit 0 (a main() that returns RUN_ALL_TESTS()
+ * as it is, a filter that matches no case) Failed.
  *
  * A threadsafe death test's child is the binary run again for its case, through the same main(): a child that skips
  * before its statement exits with this code, which EXPECT_DEATH takes for a death. A death test whose child may skip

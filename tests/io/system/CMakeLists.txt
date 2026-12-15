@@ -594,10 +594,12 @@ if (QB_IO_EV_TEST_BACKENDS)
             set_tests_properties(${_qb_tgt} PROPERTIES RESOURCE_LOCK "${_qb_lock}")
             get_test_property(${_qb_tgt} LABELS _qb_base_labels)
             get_test_property(${_qb_tgt} TIMEOUT _qb_base_timeout)
+            get_test_property(${_qb_tgt} FAIL_REGULAR_EXPRESSION _qb_base_fail)
             foreach (_qb_be ${QB_IO_EV_TEST_BACKENDS})
                 add_test(NAME ${_qb_tgt}-ev-${_qb_be} COMMAND ${_qb_tgt})
                 set_tests_properties(${_qb_tgt}-ev-${_qb_be} PROPERTIES
                         SKIP_RETURN_CODE "${QB_TEST_NO_CASE_RAN_EXIT_CODE}" # as its base entry (cmake/qbTestMain.cmake)
+                        FAIL_REGULAR_EXPRESSION "${_qb_base_fail}"          # as its base entry: no case passed, Failed
                         ENVIRONMENT "QB_EV_BACKEND=${_qb_be}"
                         WORKING_DIRECTORY "$<TARGET_FILE_DIR:${_qb_tgt}>"
                         RESOURCE_LOCK "${_qb_lock}"
