@@ -178,8 +178,8 @@ TEST_F(ChannelAsync, TrySendCopyThenMoveWakesParkedReceiverInOrder) {
 
 // Regression: on a rendezvous (cap-0) channel, send_for() must deliver to a
 // recv_for()/select() waiter that is ALREADY parked. recv_for parks in the
-// channel's select list (not _recv_waiters); send_for's fast path used to consult only
-// _recv_waiters/buffer, so it took the timed slow path and BOTH sides stayed
+// channel's select list (not the receivers' list); send_for's fast path used to consult only
+// the receivers' list/buffer, so it took the timed slow path and BOTH sides stayed
 // parked until their timeouts elapsed instead of matching immediately. The op
 // timeouts (10s) far exceed pump_until's window (2s), so with the bug neither
 // side completes in-window and pump_until fails loudly; with the fix they match
@@ -1294,7 +1294,7 @@ TEST_F(ChannelAsync, RecvDepth2WaiterWokenThenReclaimedNoUAF) {
 
 // ---------------------------------------------------------------------------
 // Wake-token-loss for channel recv(): a sender hands its value into the parked receiver's _result
-// and pops it from _recv_waiters (try_send / send_awaiter). If that receiver is reclaimed before it
+// and unlinks it from the receivers' list (try_send / send_awaiter). If that receiver is reclaimed before it
 // resumes (a when_any/race loser, woken-then-reclaimed), the value is destroyed with the frame — a
 // LOST MESSAGE, even though the sender reported success. The recv_awaiter dtor must re-buffer the
 // unconsumed value so the next receiver still gets it (mirrors the sync-primitive wake-token return).

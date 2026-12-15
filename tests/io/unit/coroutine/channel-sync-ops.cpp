@@ -263,7 +263,7 @@ TEST_F(ChannelSyncOps, SendAndRecvAwaitersAreNeitherCopyableNorMovable) {
 }
 
 // try_send must hand its value to a PARKED select waiter, mirroring the coroutine send() path.
-// Regression for the cap-0 rendezvous gap: try_send only checked _recv_waiters + the buffer, so
+// Regression for the cap-0 rendezvous gap: try_send only checked the receivers' list + the buffer, so
 // with a parked select()/recv_for() waiter and no usable buffer (cap 0) it returned false and the
 // rendezvous deadlocked, even though a partner was ready.
 TEST_F(ChannelSyncOps, TrySendSatisfiesParkedSelectWaiterOnRendezvousChannel) {
@@ -499,7 +499,7 @@ protected:
 
 // ---------------------------------------------------------------------------
 // try_send(const T&) — lvalue copy overload hands a value to a parked receiver
-// (deliver()'s _recv_waiters direct-handoff branch, reached through the *copy*
+// (deliver()'s direct hand-off to the first parked receiver, reached through the *copy*
 // overload; the existing sync tests only drive the buffer-full / closed paths).
 // ---------------------------------------------------------------------------
 
@@ -522,7 +522,7 @@ TEST_F(ChannelLoopOps, TrySendCopyOverloadHandsValueToParkedReceiver) {
     EXPECT_TRUE(pump_until([&] { return parked.load(); }, 200ms)) << "receiver never reached recv()";
     EXPECT_FALSE(received.load()) << "the receiver must still be parked (no value sent yet)";
 
-    // lvalue (copy) overload: must take the _recv_waiters direct-handoff branch.
+    // lvalue (copy) overload: must take the direct hand-off to the parked receiver.
     const std::string payload = "handoff";
     EXPECT_TRUE(ch.try_send(payload)) << "try_send(const T&) to a parked receiver must succeed";
 
@@ -566,7 +566,7 @@ TEST_F(ChannelLoopOps, SendForParkedThenClosedReportsFailure) {
 // send_for — a parked sender woken by a newly-arrived receiver hands the value
 // directly: an unbuffered channel, so the sender parks first and a later
 // receiver parks behind it; recv()'s wake_one_sender() hands the sender's value
-// straight to that receiver (deliver()'s _recv_waiters branch), then resumes it.
+// straight to that receiver (deliver()'s parked-receiver branch), then resumes it.
 // ---------------------------------------------------------------------------
 
 TEST_F(ChannelLoopOps, SendForParkedDeliversDirectlyToLaterReceiver) {
@@ -651,7 +651,7 @@ TEST_F(ChannelLoopOps, SelectSuspendsOnEmptyOpenChannelsThenResolvesOnSend) {
 
 // ---------------------------------------------------------------------------
 // recv_awaiter de-registration on frame destruction (~recv_awaiter): a recv
-// parked in _recv_waiters whose coroutine frame is torn down must erase its
+// parked in the receivers' list whose coroutine frame is torn down must unlink its
 // queue entry so a later send cannot write through the dangling &_result. Driven
 // deterministically as a `when_any` loser: the recv branch parks, the other
 // branch wins, and resolving the race destroys the still-parked recv frame.
@@ -692,7 +692,7 @@ TEST_F(ChannelLoopOps, ParkedRecvDeregistersWhenFrameDestroyedAsWhenAnyLoser) {
     EXPECT_EQ(winner.load(), 1u) << "the cancellation branch must win the race";
 
     // The de-registration is proven safe: a post-teardown send must NOT crash
-    // (no dangling _recv_waiters entry survived) and simply buffers.
+    // (no dangling receiver node survived) and simply buffers.
     EXPECT_FALSE(ch.try_send(5)) << "unbuffered channel with no live receiver must reject try_send";
 }
 
@@ -869,4 +869,55 @@ TEST_F(ChannelLoopOps, WokenSenderReclaimedBeforeItResumesHasDeliveredExactlyOnc
     ASSERT_TRUE(pump_until([&] { return done.load(); })) << "the race never resolved";
     EXPECT_EQ(ch.try_recv(), std::optional<int>{2}) << "the value handed over at the wake was lost with the sender";
     EXPECT_FALSE(ch.try_recv().has_value()) << "the value was delivered twice";
+}
+
+namespace channel_sync_ops_test {
+/// Parks on `ch`, records what it received in `*got`.
+inline task<void>
+receive_into(channel<int> *ch, int *got) {
+    if (auto v = co_await ch->recv())
+        *got = *v;
+}
+
+/// The same inside a race against `token`: cancelled, the race reclaims the parked receive.
+inline task<void>
+receive_or_cancel(channel<int> *ch, int *got, cancellation_token token) {
+    auto recv_op = [ch, got]() -> task<void> {
+        if (auto v = co_await ch->recv())
+            *got = *v;
+    };
+    auto cancel_op = [token]() -> task<void> {
+        co_await check_cancelled(token);
+    };
+    (void) co_await when_any(recv_op(), cancel_op());
+}
+} // namespace channel_sync_ops_test
+
+// ---------------------------------------------------------------------------
+// The parked receivers are served in the order they parked, and a receiver retracted from the middle (its frame
+// reclaimed while parked) leaves the others' order and the census exact (QB-1284: the receivers are an intrusive list,
+// each receive's end touching its own node).
+// ---------------------------------------------------------------------------
+
+TEST_F(ChannelLoopOps, ParkedReceiversAreServedInTheOrderTheyParkedAroundARetraction) {
+    channel<int>       ch(0);
+    cancellation_token token;
+    int                got[4] = {0, 0, 0, 0};
+    coro_scheduler().spawn(channel_sync_ops_test::receive_into(&ch, &got[0]));
+    coro_scheduler().spawn(channel_sync_ops_test::receive_or_cancel(&ch, &got[1], token));
+    coro_scheduler().spawn(channel_sync_ops_test::receive_into(&ch, &got[2]));
+    coro_scheduler().spawn(channel_sync_ops_test::receive_into(&ch, &got[3]));
+    ASSERT_TRUE(pump_until([&] { return ch.waiter_census().receivers == 4u; })) << "the four receivers never parked";
+    token.cancel(); // the second receiver's race is reclaimed: it retracts itself from the middle
+    ASSERT_TRUE(pump_until([&] { return ch.waiter_census().receivers == 3u; })) << "the reclaimed receiver is still counted";
+    ASSERT_TRUE(ch.try_send(10));
+    ASSERT_TRUE(ch.try_send(20));
+    ASSERT_TRUE(ch.try_send(30));
+    EXPECT_FALSE(ch.try_send(40)) << "a rendezvous channel with no receiver left took a value";
+    ASSERT_TRUE(pump_until([&] { return got[3] != 0; })) << "the last receiver never resumed";
+    EXPECT_EQ(got[0], 10);
+    EXPECT_EQ(got[1], 0) << "the retracted receiver was served";
+    EXPECT_EQ(got[2], 20);
+    EXPECT_EQ(got[3], 30);
+    EXPECT_EQ(ch.waiter_census().receivers, 0u);
 }

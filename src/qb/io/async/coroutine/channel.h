@@ -299,10 +299,14 @@ public:
     struct recv_awaiter {
         static constexpr char const *qb_suspension_kind = "channel recv"; ///< suspension tracking (coroutine/tracking.h)
 
-        channel              &ch;
-        std::optional<T>      _result;
-        bool                  _resumed = false; ///< set in await_resume: distinguishes woken-then-reclaimed
-        std::shared_ptr<bool> _ch_alive;        ///< channel liveness; skip ch access when false
+        channel                &ch;
+        std::optional<T>        _result;
+        bool                    _resumed = false; ///< set in await_resume: distinguishes woken-then-reclaimed
+        bool                    _parked  = false; ///< in ch's receivers: cleared by the hand-off, close() and retraction
+        std::shared_ptr<bool>   _ch_alive;        ///< channel liveness; skip ch access when false
+        std::coroutine_handle<> _handle{};        ///< while parked: the coroutine the hand-off resumes
+        recv_awaiter           *_prev = nullptr;  ///< ch's receivers: an intrusive FIFO, this awaiter its own node
+        recv_awaiter           *_next = nullptr;
 
         // Explicit constructor: the deleted copy below (a user-declared constructor) makes this a
         // non-aggregate, so recv() needs a constructor for brace-init.
@@ -311,16 +315,15 @@ public:
             , _result(std::move(r))
             , _ch_alive(c._alive) {}
 
-        // If this receiver is still parked when its coroutine frame is destroyed
-        // (e.g. scheduler teardown / a cancelled parent), remove its entry from
-        // _recv_waiters so a later send()/try_send() cannot write through the
-        // now-dangling &_result into freed memory (use-after-free).
+        // If this receiver is still parked when its coroutine frame is destroyed (scheduler teardown, a cancelled
+        // parent), it unlinks itself from the channel's receivers -- O(1), it is its own node -- so a later send cannot
+        // write through the now-dangling &_result into freed memory (use-after-free).
         //
         // Wake-token preservation: a sender (send_awaiter / try_send) hands its value by writing
-        // *result_ptr (our _result) and POPPING us from _recv_waiters. If we are reclaimed before
+        // our _result and UNLINKING us from the receivers. If we are reclaimed before
         // resuming (a when_any/race loser, woken-then-reclaimed), that value would be destroyed with
-        // the frame — a LOST MESSAGE, though the sender reported success. Detect it (we are no longer
-        // in _recv_waiters AND never resumed AND _result holds a value) and give it back so the next
+        // the frame — a LOST MESSAGE, though the sender reported success. Detect it (no longer
+        // parked AND never resumed AND _result holds a value) and give it back so the next
         // receiver gets it. Gated on !_resumed: on the normal path await_resume std::move's _result
         // (which leaves the optional engaged-but-moved-from), so without the gate we would give back a
         // moved-from value (double/garbage delivery).
@@ -334,14 +337,11 @@ public:
         ~recv_awaiter() {
             if (!*_ch_alive)
                 return; // channel already freed: nothing to de-register
-            auto &w = ch._recv_waiters;
-            for (auto it = w.begin(); it != w.end(); ++it) {
-                if (it->second == &_result) {
-                    w.erase(it); // still parked: no value handed yet, just retract
-                    return;
-                }
+            if (_parked) {
+                ch.unlink_receiver(*this); // still parked: no value handed yet, just retract -- O(1)
+                return;
             }
-            // Not in the queue ⇒ a sender/buffer-drain already handed us a value. Reclaimed before
+            // Not parked ⇒ a sender/buffer-drain already handed us a value (or close() woke us). Reclaimed before
             // consuming it → return it to the channel so the message is not lost: through the one hand-off first
             // -- a receiver or a select waiter parked since takes it, as it would have taken a send -- and to the
             // buffer only when nobody can (Huly QB-273: straight to the buffer, it skipped a parked receiver, which
@@ -374,7 +374,7 @@ public:
             } else if (ch._closed) {
                 schedule_via_current(h);
             } else {
-                ch._recv_waiters.push_back({h, &_result});
+                ch.link_receiver(*this, h); // at the tail: receivers are served in the order they parked
                 // Rendezvous (capacity==0) sender-first: if a sender is already parked,
                 // wake one -- the wake hands its value straight to this newly parked receiver.
                 ch.wake_one_sender();
@@ -460,11 +460,11 @@ public:
         if (_closed)
             return;
         _closed = true;
-        for (auto &[h, result_ptr] : _recv_waiters) {
-            (void) result_ptr;
-            schedule_via_current(h);
+        while (auto *const receiver = _recv_head) {  // each parked receiver, in the order it parked
+            unlink_receiver(*receiver);              // not parked any more: its destructor retracts nothing
+            schedule_via_current(receiver->_handle); // it resumes into nullopt
         }
-        _recv_waiters.clear();
+        // (the senders' and the select waiters' lists, below, are emptied the same way)
         while (auto *entry = _send_head) {
             unlink_sender(*entry); // its awaiter's destructor finds nothing to retract
             if (entry->guard && *entry->guard)
@@ -511,7 +511,7 @@ public:
      */
     [[nodiscard]] channel_waiter_census
     waiter_census() const noexcept {
-        return {_recv_waiters.size(), _send_count, _select_count};
+        return {_recv_count, _send_count, _select_count};
     }
 
     /**
@@ -592,9 +592,9 @@ public:
     /**
      * @brief True iff a `select()` / `recv_for()` waiter is currently parked and
      *        unresolved — i.e. `send()`'s fast path can hand it a value right now.
-     * @details `send_for()` must consult this (not just `_recv_waiters` / buffer
+     * @details `send_for()` must consult this (not just the parked receivers / buffer
      *          space): a `recv_for()` parks in the select waiters' list, not
-     *          `_recv_waiters`, so a `send_for()` that ignored it would take the
+     *          among the receivers, so a `send_for()` that ignored it would take the
      *          slow path and park with a timer while a ready rendezvous partner
      *          waits — both then time out. The skip of a resolved entry is REQUIRED (see
      *          `channel_select_state`): a multi-channel select resolved elsewhere keeps its entry
@@ -853,7 +853,7 @@ public:
         // otherwise time out despite a match. It counts only for a copyable T: no send hands a move-only value to
         // a select waiter (offer_to_select_waiter), so for one the fast path's send() parked with no watchdog and
         // ignored the timeout (Huly QB-273).
-        if (_buffer.size() < _capacity || !_recv_waiters.empty() || (std::is_copy_constructible_v<T> && has_live_select_waiter())) {
+        if (_buffer.size() < _capacity || _recv_head != nullptr || (std::is_copy_constructible_v<T> && has_live_select_waiter())) {
             co_await send(std::move(value));
             co_return true;
         }
@@ -1081,8 +1081,8 @@ private:
     }
 
     size_t _capacity;
-    using recv_waiter_entry = std::pair<std::coroutine_handle<>, std::optional<T> *>;
-
+    void   link_receiver(recv_awaiter &receiver, std::coroutine_handle<> h) noexcept; // the receivers' list, defined at
+    void   unlink_receiver(recv_awaiter &receiver) noexcept;                          // the end of this file: O(1) each
     /**
      * @brief Hand `value` to whoever can take it NOW: the first waiting receiver, else the first live `select()` /
      *        `recv_for()` waiter, else a free buffer slot.
@@ -1095,11 +1095,11 @@ private:
     template <typename U>
     bool
     deliver(U &&value) {
-        if (!_recv_waiters.empty()) {
-            auto [recv_h, result_ptr] = _recv_waiters.front();
-            _recv_waiters.pop_front();
-            *result_ptr = std::forward<U>(value);
-            schedule_via_current(recv_h);
+        if (auto *const receiver = _recv_head) { // the first parked: FIFO
+            // Unlinked before it is handed the value: its destructor knows it is not parked any more.
+            unlink_receiver(*receiver);
+            receiver->_result = std::forward<U>(value);
+            schedule_via_current(receiver->_handle);
             return true;
         }
         if (offer_to_select_waiter(std::forward<U>(value)))
@@ -1172,22 +1172,22 @@ private:
 #endif
     }
 
-    qb::growable_ring<T>                 _buffer;
-    qb::growable_ring<recv_waiter_entry> _recv_waiters;
-    send_waiter_entry                   *_send_head    = nullptr; ///< parked senders, FIFO (Huly QB-273: an intrusive list)
-    send_waiter_entry                   *_send_tail    = nullptr;
-    select_waiter_entry                 *_select_head  = nullptr; ///< select() / recv_for() registrations, FIFO
-    select_waiter_entry                 *_select_tail  = nullptr;
-    std::size_t                          _send_count   = 0;
-    std::size_t                          _select_count = 0;
-    bool                                 _closed       = false;
-    // Liveness token, set false by ~channel. close() resumes parked waiters via the
-    // scheduler (deferred), and if the channel owner frees the channel before that
-    // resume runs — e.g. a coroutine suspended on `co_await consumer.receive()` while
-    // the consumer is destroyed — the resumed await_resume() and the awaiter destructor
-    // would touch freed channel state (_buffer, the receivers' ring, the senders' list). Each
-    // awaiter captures this token by value and no-ops its channel access when it is
-    // false, so the deferred resume completes (recv → nullopt, send → channel_closed)
+    qb::growable_ring<T> _buffer;
+    recv_awaiter        *_recv_head    = nullptr; ///< parked receivers, FIFO: an intrusive list, the awaiters its nodes
+    recv_awaiter        *_recv_tail    = nullptr;
+    send_waiter_entry   *_send_head    = nullptr; ///< parked senders, FIFO (Huly QB-273: an intrusive list)
+    send_waiter_entry   *_send_tail    = nullptr;
+    select_waiter_entry *_select_head  = nullptr; ///< select() / recv_for() registrations, FIFO
+    select_waiter_entry *_select_tail  = nullptr;
+    std::size_t          _recv_count   = 0;
+    std::size_t          _send_count   = 0;
+    std::size_t          _select_count = 0;
+    bool                 _closed       = false;
+    // Liveness token, set false by ~channel. close() resumes parked waiters via the scheduler (deferred), and if the
+    // channel owner frees the channel before that resume runs — e.g. a coroutine suspended on `co_await
+    // consumer.receive()` while the consumer is destroyed — the resumed await_resume() and the awaiter destructor would
+    // touch freed channel state (_buffer, the three lists). Each awaiter captures this token by value and no-ops its
+    // channel access when it is false, so the deferred resume completes (recv → nullopt, send → channel_closed)
     // without a use-after-free.
     std::shared_ptr<bool> _alive{std::make_shared<bool>(true)};
 };
@@ -1697,6 +1697,30 @@ template <typename T>
 auto
 select(std::vector<channel<T> *> chs) {
     return channel_select_vector_awaiter<T>(std::move(chs));
+}
+
+// The receivers' list: FIFO, each node a parked recv_awaiter (neither copied nor moved while parked), so parking
+// allocates nothing and leaving -- a hand-off, close(), a retraction -- unlinks it in O(1) wherever it sits.
+template <typename T>
+void
+channel<T>::link_receiver(recv_awaiter &receiver, std::coroutine_handle<> h) noexcept {
+    receiver._handle                              = h;
+    receiver._prev                                = _recv_tail;
+    receiver._next                                = nullptr;
+    (_recv_tail ? _recv_tail->_next : _recv_head) = &receiver;
+    _recv_tail                                    = &receiver;
+    receiver._parked                              = true;
+    ++_recv_count;
+}
+
+template <typename T>
+void
+channel<T>::unlink_receiver(recv_awaiter &receiver) noexcept {
+    (receiver._prev ? receiver._prev->_next : _recv_head) = receiver._next;
+    (receiver._next ? receiver._next->_prev : _recv_tail) = receiver._prev;
+    receiver._prev = receiver._next = nullptr;
+    receiver._parked                = false;
+    --_recv_count;
 }
 
 } // namespace qb::io::async
