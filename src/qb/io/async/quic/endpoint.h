@@ -23,6 +23,7 @@
 #include <string_view>
 #include <utility>
 #include <vector>
+#include <qb/system/container/unordered_set.h>
 #include <qb/utility/branch_hints.h> /* QB_NOINLINE, QB_COLD */
 #include "../../uri.h"
 #include "../../udp/socket.h"
@@ -113,7 +114,55 @@ private:
     // Server role: the connections that reported `connected` and have not closed, so connection id 0
     // -- what the single-argument forms pass -- can address the sole one by its real id. Kept past the endpoint's own
     // close until each one's close is told -- by the close's drain, or by the next start (restart_after_close()).
-    std::vector<std::uint64_t> _connected_peers;
+    // A hash set of the ids and their XOR, which is the sole peer's id when the set holds one (Huly QB-1284).
+    struct peer_set {
+        qb::unordered_flat_set<std::uint64_t> ids; ///< allocates when an insert grows it, never on an erase or a clear
+        std::uint64_t                         xor_of_ids = 0;
+
+        bool
+        add(std::uint64_t id) {
+            if (!ids.insert(id).second)
+                return false;
+            xor_of_ids ^= id;
+            return true;
+        }
+        bool
+        remove(std::uint64_t id) noexcept {
+            if (ids.erase(id) == 0)
+                return false;
+            xor_of_ids ^= id;
+            return true;
+        }
+        void
+        clear() noexcept {
+            ids.clear();
+            xor_of_ids = 0;
+        }
+        [[nodiscard]] std::size_t
+        size() const noexcept {
+            return ids.size();
+        }
+        [[nodiscard]] bool
+        empty() const noexcept {
+            return ids.empty();
+        }
+        [[nodiscard]] bool
+        contains(std::uint64_t id) const noexcept {
+            return ids.find(id) != ids.end();
+        }
+        /// The sole peer's id; 0 when there is none or several.
+        [[nodiscard]] std::uint64_t
+        sole() const noexcept {
+            return ids.size() == 1 ? xor_of_ids : 0;
+        }
+        /// The ids in ascending order: one sort, where the closes made from the set need their order.
+        [[nodiscard]] std::vector<std::uint64_t>
+        in_id_order() const {
+            std::vector<std::uint64_t> sorted(ids.begin(), ids.end());
+            std::sort(sorted.begin(), sorted.end());
+            return sorted;
+        }
+    } _connected_peers;
     // The closes left to tell (Huly QB-1283): kept by a start after
     // a close, or by a set_backend() after one -- each connection of a server told connected and not told closed,
     // always told --, and the endpoint's own (`own`): a client's connection, a server's listener, a failed transport's
@@ -298,7 +347,7 @@ protected:
     connection_for(std::uint64_t connection_id) const noexcept {
         if (connection_id != 0 || !_server_role) [[likely]]
             return connection_id;
-        return _connected_peers.size() == 1 ? _connected_peers.front() : 0;
+        return _connected_peers.sole();
     }
 
     void
@@ -362,11 +411,10 @@ protected:
     /// backend's drain -- comes before anything moves: a failure leaves it all for the next take-out.
     void
     take_out_previous_generation() {
-        const bool        server = _server_role;
-        std::vector<bool> kept(server ? _connected_peers.size() : 0);
-        _pending_closes.reserve(_pending_closes.size() + (server ? _connected_peers.size() : 0) + 1); // every move below is noexcept
-        if (server)
-            std::sort(_connected_peers.begin(), _connected_peers.end());
+        const bool                       server = _server_role;
+        const std::vector<std::uint64_t> peers  = server ? _connected_peers.in_id_order() : std::vector<std::uint64_t>{};
+        std::vector<bool>                kept(peers.size());
+        _pending_closes.reserve(_pending_closes.size() + peers.size() + 1); // every move below is noexcept
         std::vector<qb::io::quic::backend_event> held;
         if (_backend)
             held = _backend->drain_events();
@@ -390,10 +438,10 @@ protected:
             }
             if (!server)
                 return;
-            const auto at = std::lower_bound(_connected_peers.begin(), _connected_peers.end(), event.connection_id);
-            if (at == _connected_peers.end() || *at != event.connection_id)
+            const auto at = std::lower_bound(peers.begin(), peers.end(), event.connection_id);
+            if (at == peers.end() || *at != event.connection_id)
                 return; // never told connected
-            const auto peer = static_cast<std::size_t>(at - _connected_peers.begin());
+            const auto peer = static_cast<std::size_t>(at - peers.begin());
             if (kept[peer])
                 return; // its close reported twice: told once
             kept[peer] = true;
@@ -404,12 +452,12 @@ protected:
                 take(_batch[i]);
         for (auto &event : held)
             take(event);
-        for (std::size_t i = 0; server && i < _connected_peers.size(); ++i) {
+        for (std::size_t i = 0; i < peers.size(); ++i) {
             if (kept[i])
                 continue;
             qb::io::quic::backend_event made; // its backend reported none: the listener's close ended it
             made.type              = qb::io::quic::backend_event::kind::connection_closed;
-            made.connection_id     = _connected_peers[i];
+            made.connection_id     = peers[i];
             made.connection_reason = reason;
             set_code(made, code.first, code.second);
             _pending_closes.push_back(pending_close{std::move(made), false});
@@ -1024,7 +1072,7 @@ protected:
             return;
         if (event.type == qb::io::quic::backend_event::kind::connected) {
             _state = state::connected;
-            // A server's peer, listed at its place -- the list kept sorted, each id once (Huly QB-1284).
+            // A server's peer, listed once (Huly QB-1284).
             if (_server_role && event.connection_id != 0)
                 list_connected_peer(event.connection_id);
             dispatch(qb::io::async::quic::event::connected{event.connection_id, event.text});
@@ -1981,29 +2029,23 @@ private:
         _listener_close_space = event.code_space;
     }
 
-    // A server's peers told `connected` and not told closed (`_connected_peers`), kept SORTED by id, each once: a
-    // `connected` lists its peer at its place, a close forgets it at its place, an open asks for it -- each a search, so
-    // a server's open costs what it costs with one peer, as in 3.3.0, whatever the number of its peers (Huly QB-1284).
-    // The closes made from the list -- a failed transport's, a restart's -- come in the order of their ids.
+    // A server's peers told `connected` and not told closed (`_connected_peers`), each once: a `connected` lists its
+    // peer, a close forgets it, an open asks for it -- each a search, O(1) expected whatever the number of the peers and
+    // the order of their closes (Huly QB-1284). The closes made from them -- a failed transport's, a restart's -- come in
+    // the order of their ids: sorted once, where they are made.
     void
     list_connected_peer(std::uint64_t peer) {
-        const auto at = std::lower_bound(_connected_peers.begin(), _connected_peers.end(), peer);
-        if (at == _connected_peers.end() || *at != peer)
-            _connected_peers.insert(at, peer);
+        static_cast<void>(_connected_peers.add(peer));
     }
 
     [[nodiscard]] bool
     forget_connected_peer(std::uint64_t peer) noexcept {
-        const auto at = std::lower_bound(_connected_peers.begin(), _connected_peers.end(), peer);
-        if (at == _connected_peers.end() || *at != peer)
-            return false;
-        _connected_peers.erase(at);
-        return true;
+        return _connected_peers.remove(peer);
     }
 
     [[nodiscard]] bool
     is_connected_peer(std::uint64_t peer) const noexcept {
-        return std::binary_search(_connected_peers.begin(), _connected_peers.end(), peer);
+        return _connected_peers.contains(peer);
     }
 
     /// A server's failed transport (`fail_transport()`, Huly QB-1284): each peer it told `connected` and has not told
@@ -2093,7 +2135,7 @@ private:
         const auto before = _pending_closes.size();
         try {
             _pending_closes.reserve(before + _connected_peers.size() + 1); // the endpoint's own too
-            for (const auto peer : _connected_peers) {
+            for (const auto peer : _connected_peers.in_id_order()) {
                 pending_close close;
                 close.event.type              = qb::io::quic::backend_event::kind::connection_closed;
                 close.event.connection_id     = peer;

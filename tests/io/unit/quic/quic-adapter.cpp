@@ -11933,3 +11933,101 @@ TEST(QuicAdapterServer, TheCallsWithoutAnIdInTheNextPeersConnectedNameNoPeerWhil
         EXPECT_EQ(server.did, expected);
     }
 }
+
+namespace quic_adapter_peer_set_test {
+
+/// A server whose program opens a stream on connection 0 -- a server's sole peer -- and writes what the open did.
+class ZeroOpener : public qb::io::async::quic::endpoint {
+public:
+    using endpoint::endpoint;
+    std::string told;
+
+    std::string
+    open_on_zero() {
+        try {
+            return "on " + std::to_string(open_bidirectional_stream().connection_id());
+        } catch (std::exception const &e) {
+            return std::string("threw: ") + e.what();
+        }
+    }
+
+protected:
+    void
+    dispatch(qb::io::async::quic::event::connected const &ev) override {
+        told += " +" + std::to_string(ev.connection_id);
+    }
+    void
+    dispatch(qb::io::async::quic::event::connection_closed const &ev) override {
+        told += " -" + std::to_string(ev.connection_id);
+    }
+};
+
+} // namespace quic_adapter_peer_set_test
+
+/**
+ * @test An open on connection 0 names a server's sole peer, and is refused when it has none or several -- a peer told
+ *       `connected` twice counted once
+ * @brief Huly QB-1284: the endpoint keeps a server's peers as a set of ids, and the sole one by the XOR of the ids.
+ *        None, one (told connected twice), two, then each one's close: the open names the sole peer or is refused
+ *        with the message of its case.
+ */
+TEST(QuicAdapterServer, AnOpenOnConnectionZeroNamesTheSolePeerAndIsRefusedWithNoneOrSeveral) {
+    namespace t          = quic_adapter_peer_set_test;
+    FakeQuicBackend *raw = nullptr;
+    t::ZeroOpener    server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    const std::string none    = "threw: Cannot open a QUIC stream: the server has no connected peer";
+    const std::string several = "threw: Cannot open a QUIC stream on connection 0: the server has several peers";
+    EXPECT_EQ(server.open_on_zero(), none);
+    tell_connected(server, *raw, {7});
+    tell_connected(server, *raw, {7}); // its `connected` told twice: one peer
+    EXPECT_EQ(server.open_on_zero(), "on 7");
+    tell_connected(server, *raw, {9});
+    EXPECT_EQ(server.open_on_zero(), several);
+    quic_adapter_generation_test::queue_close(*raw, 7, "seven ended");
+    raw->stats.active_connections = 1;
+    server.poll();
+    EXPECT_EQ(server.open_on_zero(), "on 9");
+    quic_adapter_generation_test::queue_close(*raw, 9, "nine ended");
+    raw->stats.active_connections = 0;
+    server.poll();
+    EXPECT_EQ(server.open_on_zero(), none);
+    EXPECT_EQ(server.told, " +7 +7 +9 -7 -9");
+}
+
+/**
+ * @test The closes a server makes when it listens again come in the order of their ids, whatever the order its peers
+ *       connected in, each once
+ * @brief Huly QB-1284: a backend whose listener's close came without its connections' leaves them untold; the next
+ *        start makes each one's close from the endpoint's peers (`take_out_previous_generation()`). The peers are a
+ *        set now: the made closes are sorted where they are made. Peers 9, 3, 7 and 5 told connected in that order, 7's
+ *        close carried twice by the batch the listener's close is in: 7's told first -- the batch's -- and once, then
+ *        the made ones, 3, 5, 9.
+ */
+TEST(QuicAdapterServer, TheClosesAServerMakesWhenItListensAgainComeInTheOrderOfTheirIdsEachOnce) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                                   *raw = nullptr;
+    quic_adapter_generation_test::RestartingQuicServer server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    for (const std::uint64_t peer : {9u, 3u, 7u, 5u})
+        quic_adapter_generation_test::queue_connected(*raw, peer);
+    server.poll();
+    raw->queued_events.push_back(
+        {qb::io::quic::backend_event::kind::connection_closed,
+         0,
+         0,
+         7,
+         "listener closed",
+         {},
+         qb::io::quic::disconnect_reason::application_close});
+    quic_adapter_generation_test::queue_close(*raw, 7, "seven ended");
+    quic_adapter_generation_test::queue_close(*raw, 7, "seven ended");
+    server.close_step = [](quic_adapter_generation_test::RestartingQuicServer &s) {
+        static_cast<void>(s.listen_again());
+    };
+    server.poll();
+    EXPECT_EQ(server.log, (std::vector<std::string>{
+                              "connected 9", "connected 3", "connected 7", "connected 5", "closed 0 listener closed", "started again",
+                              "closed 7 seven ended", "closed 3 ", "closed 5 ", "closed 9 "
+                          }));
+}
