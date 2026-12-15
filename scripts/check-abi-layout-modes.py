@@ -2649,6 +2649,37 @@ def read_floors(path: str, key: str) -> tuple[int, int, str] | None:
         key, os.path.basename(path), rows[key][0], rows[key][1]),)
 
 
+# The tree a floors file was measured on: its `# tree <digest>` line (scripts/abi-layout-floors.py writes it), the digest
+# of the headers the entry reads and of its instantiation header (tree_digest).
+FLOORS_TREE_RE = re.compile(r"^# tree ([0-9a-f]{12})(?: |$)", re.M)
+
+
+def tree_digest(include_root: str, trees: list[str], instantiations: str | None) -> str:
+    """The digest of what a measure of the floors reads: every header (`.h`, `.hpp`) under each tree of the include
+    root, by its path there and its bytes (line ends as LF), then the instantiation header's bytes -- 12 hex digits of
+    the sha256. A header that changes changes it, whether or not the change moves a record."""
+    h = hashlib.sha256()
+    for tree in sorted(trees):
+        found = []
+        for d, _, names in os.walk(os.path.join(include_root, tree)):
+            found += [os.path.relpath(os.path.join(d, n), include_root).replace(os.sep, "/") for n in names
+                      if n.endswith(HEADER_SUFFIXES)]
+        for rel in sorted(found):
+            with open(os.path.join(include_root, rel), "rb") as f:
+                h.update(rel.encode("utf-8") + b"\0" + f.read().replace(b"\r\n", b"\n") + b"\0")
+    if instantiations:
+        with open(instantiations, "rb") as f:
+            h.update(b"instantiations\0" + f.read().replace(b"\r\n", b"\n"))
+    return h.hexdigest()[:12]
+
+
+def floors_tree(path: str) -> str | None:
+    """The tree a floors file says it was measured on (its `# tree <digest>` line), None where it says none."""
+    with open(path, encoding="utf-8") as f:
+        m = FLOORS_TREE_RE.search(f.read())
+    return m.group(1) if m else None
+
+
 NOT_LAID_OUT_RE = re.compile(r"(\S+):(\d+) (\S.*?) ([0-9a-f]{12}) -- (\S.*)")
 BODY_DIGEST_LEN = 12  # hex digits of the sha256 of a body's own lines, each stripped, joined by newlines
 
@@ -4695,7 +4726,7 @@ SELF_TEST_HEADERS.update({
                                                 "    T t;\n};\ninline constexpr std::size_t used = "
                                                 "sizeof(not_abi_layout_canary_global<int>);\n"),
     # the floors, keyed by what the compiler says (-std and -D/-U of the case pick the row)
-    "planted/floors.txt": ("# planted\n"
+    "planted/floors.txt": ("# planted\n# tree @T:planted/b1:planted/b1_inst.h@ -- planted\n"
                            "row c++20 ssl=OFF compression=OFF logging=OFF jthread=fallback expected=qb records 2 bodies 8\n"
                            "row c++23 ssl=OFF compression=OFF logging=OFF jthread=fallback expected=std records 3 bodies 7\n"
                            "row c++20 ssl=ON compression=OFF logging=OFF jthread=fallback expected=qb records 999 bodies 8\n"
@@ -4996,6 +5027,16 @@ SELF_TEST_HEADERS.update({
                                     "planted: which of the two?\n"),
     "planted/floors_high.txt": "row c++20 ssl=OFF compression=OFF logging=OFF jthread=fallback expected=qb records 2 bodies 9\n",
     "planted/floors_bad.txt": "records c++20 ssl=OFF 2\n",
+    # the floors of planted/floors.txt, said measured on another tree, and on the tree the run reads (`@T:<tree>:<the
+    # instantiation header>@` is that tree's digest, written once the planted files are)
+    "planted/floors_untold.txt": ("row c++20 ssl=OFF compression=OFF logging=OFF jthread=fallback expected=qb records 2 "
+                                  "bodies 8\n"),
+    "planted/floors_other_tree.txt": ("# tree 000000000000 -- planted\n"
+                                      "row c++20 ssl=OFF compression=OFF logging=OFF jthread=fallback expected=qb records 2 "
+                                      "bodies 8\n"),
+    "planted/floors_this_tree.txt": ("# tree @T:planted/b1:planted/b1_inst.h@ -- planted\n"
+                                     "row c++20 ssl=OFF compression=OFF logging=OFF jthread=fallback expected=qb records 2 "
+                                     "bodies 8\n"),
     "planted/g_closure/t.h": _width_tree("g_closure", "template <class T>\nstruct with_closure {\n    T t;\n"
                                                       "    auto make(W w) {\n        return [w, this] { return w + "
                                                       "sizeof(*this); };\n    }\n};\n"
@@ -5314,6 +5355,11 @@ def self_test(compiler: str, flags_file: str | None, jobs: int, shard: tuple[int
             with open(os.path.join(inc, rel), "w", encoding="utf-8") as f:
                 f.write(PLANTED_DIGEST_RE.sub(lambda m: planted_digest(m.group(1), int(m.group(3)), int(m.group(2))
                                                                        if m.group(2) else None), text))
+        for rel, text in SELF_TEST_HEADERS.items():  # a tree's digest, once every planted file is written
+            if "@T:" in text:
+                with open(os.path.join(inc, rel), "w", encoding="utf-8") as f:
+                    f.write(re.sub(r"@T:(\S+?):(\S+?)@", lambda m: tree_digest(inc, [m.group(1)], os.path.join(
+                        inc, m.group(2))), text))
         stubs = {}
         if os.name != "nt":  # a compiler that is a shell script: POSIX only
             for name, body in (("refuses", DUMP_ONLY + "if [ $dump = 1 ]; then\n    echo \"clang: error: unknown argument: "
@@ -5721,6 +5767,26 @@ def self_test(compiler: str, flags_file: str | None, jobs: int, shard: tuple[int
               "floors.txt): records 2, bodies 8",
               "(floor 2, the row `c++20 ssl=OFF compression=OFF logging=OFF jthread=fallback expected=qb` of floors.txt)",
               "(floor 8, the row `c++20 ssl=OFF compression=OFF logging=OFF jthread=fallback expected=qb` of floors.txt)")),
+            ("floors measured on another tree: the run says so, with both digests, and judges by the row", [
+                compiler, "--include-root", inc, "--tree", "planted/b1", "--floors",
+                os.path.join(inc, "planted/floors_other_tree.txt"), "--instantiations",
+                os.path.join(inc, "planted/b1_inst.h"), "--", "-std=c++20", "-UQB_HAS_SSL", "-UQB_HAS_COMPRESSION",
+                "-DQB_COMPAT_FORCE_THREAD_FALLBACK=1", "-UQB_WITH_LOGGING"], 0,
+             ("floors_other_tree.txt was measured on another tree (its `# tree` line says 000000000000), and this "
+              "tree's headers' digest is ", "the row `c++20 ssl=OFF compression=OFF logging=OFF jthread=fallback expected=qb` of "
+              "floors_other_tree.txt, measured on another tree)")),
+            ("floors with no `# tree` line: the run says it", [
+                compiler, "--include-root", inc, "--tree", "planted/b1", "--floors",
+                os.path.join(inc, "planted/floors_untold.txt"),
+                "--instantiations", os.path.join(inc, "planted/b1_inst.h"), "--", "-std=c++20", "-UQB_HAS_SSL",
+                "-UQB_HAS_COMPRESSION", "-DQB_COMPAT_FORCE_THREAD_FALLBACK=1", "-UQB_WITH_LOGGING"], 0,
+             ("floors_untold.txt says no tree it was measured on (no `# tree` line)",)),
+            ("floors measured on the tree the run reads: nothing said of another tree", [
+                compiler, "--include-root", inc, "--tree", "planted/b1", "--floors",
+                os.path.join(inc, "planted/floors_this_tree.txt"), "--instantiations",
+                os.path.join(inc, "planted/b1_inst.h"), "--", "-std=c++20", "-UQB_HAS_SSL", "-UQB_HAS_COMPRESSION",
+                "-DQB_COMPAT_FORCE_THREAD_FALLBACK=1", "-UQB_WITH_LOGGING"], 0,
+             ("OK -- ", "(floor 2, the row", Absent("another tree"))),
             ("the same flags, the standard changed: the other row, `expected` the library's (the key follows the "
              "compiler, not an argument)", [
                 compiler, "--include-root", inc, "--tree", "planted/b1", "--floors", os.path.join(inc, "planted/floors.txt"),
@@ -6956,9 +7022,15 @@ def main(argv: list[str]) -> int:
             try:
                 key = floors_key(args.compiler, per_arch[0])
                 row = read_floors(args.floors, key)
+                measured_on = floors_tree(args.floors)
             except Failure as exc:
                 say("%s: FAIL -- %s" % (PROG, exc))
                 return 1
+            # the tree the floors were measured on, against the one this run reads: a measure of another tree may be
+            # under or over what this one makes -- said, never a verdict (the floors job measures every push)
+            here_tree = tree_digest(args.include_root, args.tree, args.instantiations) \
+                if args.include_root and args.tree else None
+            other_tree = here_tree is not None and measured_on != here_tree
             if row is None and args.require_floors:
                 say("%s: FAIL -- no floor for `%s` (the compiler's word) in %s, and floors are required here "
                     "(--require-floors: qb's clang CI rows configure QB_ABI_LAYOUT_REQUIRE_FLOORS=ON): this configuration "
@@ -6974,8 +7046,17 @@ def main(argv: list[str]) -> int:
                     "measures it" % (PROG, key, os.path.basename(args.floors), FLOORS_COMMAND))
             else:
                 args.floor, args.body_floor, said = row
-                args.floors_row = ", the row `%s` of %s" % (key, os.path.basename(args.floors))
+                args.floors_row = ", the row `%s` of %s%s" % (key, os.path.basename(args.floors), (
+                    ", measured on another tree" if measured_on else ", which names no tree") if other_tree else "")
                 say("%s: %s" % (PROG, said))
+            if other_tree:
+                say("%s: %s %s, and this tree's headers' digest is %s: the floors may be an older tree's (a floor is a "
+                    "lower bound: a row that moved down fails, one that moved up holds); `%s` on this tree measures it -- "
+                    "the cmake workflow's floors job does on every push and fails where a row moved -- and the file it "
+                    "prints, its `# tree` line with it, is the one to commit"
+                    % (PROG, os.path.basename(args.floors),
+                       "was measured on another tree (its `# tree` line says %s)" % measured_on if measured_on
+                       else "says no tree it was measured on (no `# tree` line)", here_tree, FLOORS_COMMAND))
         say("%s: %s, %d flag(s), %d compiler(s) at once%s" % (
             PROG, compiler_version(args.compiler), len(flags), args.jobs,
             (", %d architectures: one run each" % len(per_arch)) if len(per_arch) > 1 else ""))
