@@ -14,10 +14,9 @@
  * it. `unreachable` is a fact, not the end of a wait: no `Spawner` took the request, and nothing was created -- none
  * was added on that core, the core does not exist, or the one that was asked ended before the request reached it.
  *
- * The constructor arguments travel by value: they are moved into a type-erased factory on the calling
- * core, and moved into the constructor on the target core. Only the factory's pointer crosses the
- * mailbox, so any movable argument works -- a `std::string` included -- but none may refer to the
- * calling actor's state.
+ * The constructor arguments travel by value: they are moved into a type-erased factory on the calling core, and moved
+ * into the constructor on the target core. Only the factory's pointer crosses the mailbox, so any movable argument
+ * works -- a `std::string` included -- but none may refer to the calling actor's state.
  *
  * @author qb - C++ Actor Framework
  * @copyright Copyright (c) 2011-2026 qb - isndev (cpp.actor)
@@ -46,6 +45,7 @@
 #include <vector>
 #include <qb/core/Actor.h>
 #include <qb/core/VirtualCore.h> // addRefActor / registerEvent / spawn bodies (the tail of VirtualCore.h)
+#include <qb/core/detail/ordered_table.h>
 #include <qb/core/patterns/request.h>
 #include <qb/io.h> // QB_LOG_WARN
 #include <qb/io/async/coroutine.h>
@@ -328,11 +328,11 @@ class Spawner : public qb::ServiceActor<Spawner> {
     };
     std::shared_ptr<bool> _serving = std::make_shared<bool>(true); ///< Until it ends; its waits hold it too. Declared first:
                                                                    ///< nothing is in the census if this throws
-    std::vector<pending>      _pending;
-    std::uint64_t             _born; ///< Its entry in the census
-    std::uint64_t             _next_ticket = 0;
-    std::bitset<qb::MaxCores> _answered; ///< The cores it sent, after a wait or at its kill, what an actor is
-    std::bitset<qb::MaxCores> _asked;    ///< The cores a kill asked, until each says it has read
+    detail::ordered_table<std::uint64_t, pending> _pending;        ///< By ticket, in ticket order (Huly QB-1284)
+    std::uint64_t                                 _born;           ///< Its entry in the census
+    std::uint64_t                                 _next_ticket = 0;
+    std::bitset<qb::MaxCores>                     _answered; ///< The cores it sent, after a wait or at its kill, what an actor is
+    std::bitset<qb::MaxCores>                     _asked;    ///< The cores a kill asked, until each says it has read
 
     /// What a request is answered once its actor exists: what the actor is when the answer is written. The wait only
     /// says when to look: its own verdict is read at the head of a pass, ahead of the turn that ends an init, and
@@ -425,7 +425,7 @@ public:
         }
         factory->created.store(created.raw64()); // from here the caller knows of it, answer or none
         const auto ticket = ++_next_ticket;
-        _pending.push_back(pending{ticket, e.getSource(), e.correlation_id, created, factory});
+        _pending.insert(ticket, pending{ticket, e.getSource(), e.correlation_id, created, factory});
         // A wait may end after the kill answered its request, in the Spawner's last pass: a settlement pushed then is
         // read once the Spawner is dead -- a dead letter of the core's, for an event no user sent. The wait reads
         // whether the Spawner still serves, in a flag both hold: the Spawner itself is not its to read.
@@ -443,11 +443,11 @@ public:
     on(detail::SpawnSettled const &s) {
         if (s.getSource() != id())
             return;
-        const auto it = std::find_if(_pending.begin(), _pending.end(), [&s](pending const &p) { return p.ticket == s.ticket; });
-        if (it == _pending.end())
-            return;
-        answer(*it);
-        _pending.erase(it);
+        // Found by its ticket, O(1) amortized, the others left in ticket order (Huly QB-1284); none once a kill answered it.
+        if (pending const *const p = _pending.find(s.ticket)) {
+            answer(*p);
+            _pending.erase(s.ticket);
+        }
     }
 
     /// A kill. An asker waits for this `Spawner`'s answer and for nothing else, so it leaves none behind: every
@@ -461,9 +461,9 @@ public:
     void
     on(qb::KillEvent const &) {
         *_serving = false;
-        for (pending const &p : _pending)
-            answer(p);
-        _pending.clear();
+        // In the order of their tickets, the order the requests were taken in and the table keeps
+        // (Huly QB-1284).
+        _pending.drain([this](std::uint64_t, pending const &p) { answer(p); });
         _asked = _answered;
         _asked.set(getIndex());
         for (std::size_t core = 0; core < _asked.size(); ++core)

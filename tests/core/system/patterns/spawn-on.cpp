@@ -33,11 +33,15 @@
 #include <qb/testkit.h>
 
 #include "../../shared/InitFixtures.h"
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <csignal>
 #include <cstdint>
+#include <cstdio>
+#include <functional>
 #include <memory>
+#include <qb/core/detail/ordered_table.h>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -1871,3 +1875,204 @@ TEST(SpawnOn, ARequestAnsweredByItsSettlementIsNotAnsweredAgainByAKill) {
     EXPECT_EQ(answers->status.load(), static_cast<int>(qb::spawn_status::spawned));
     EXPECT_EQ(answers->given.load(), 1) << "the asker's handler was given more than one answer to one request";
 }
+
+// ---------------------------------------------------------------------------------------------------------------------
+// What a settlement reads (Huly QB-1284). A `Spawner` holds the requests it waits on in `qb::detail::ordered_table`, by
+// ticket, in the order they came -- the order of their tickets: a settlement finds its request by its ticket and leaves
+// a hole, packed once the holes outnumber the requests, and a kill answers what is left in that order. Run on entries
+// and tickets of the test's own, which count what they read; no clock is read.
+// ---------------------------------------------------------------------------------------------------------------------
+namespace spawn_ordered_table_test {
+
+std::uint64_t g_reads = 0; ///< tickets hashed or compared, and entries moved
+
+struct CountedTicket {
+    std::uint64_t value = 0;
+    friend bool
+    operator==(CountedTicket const &a, CountedTicket const &b) noexcept {
+        ++g_reads;
+        return a.value == b.value;
+    }
+};
+
+} // namespace spawn_ordered_table_test
+
+template <>
+struct std::hash<spawn_ordered_table_test::CountedTicket> {
+    std::size_t
+    operator()(spawn_ordered_table_test::CountedTicket const &t) const noexcept {
+        ++spawn_ordered_table_test::g_reads;
+        return std::hash<std::uint64_t>{}(t.value);
+    }
+};
+
+namespace spawn_ordered_table_test {
+
+/// A request waiting, as `Spawner`'s are: its ticket, and what its moves cost.
+struct Waiting {
+    std::uint64_t ticket = 0;
+    Waiting(std::uint64_t const t) noexcept
+        : ticket(t) {}
+    Waiting(Waiting const &other) noexcept
+        : ticket(other.ticket) {
+        ++g_reads;
+    }
+    Waiting(Waiting &&other) noexcept
+        : ticket(other.ticket) {
+        ++g_reads;
+    }
+    Waiting &
+    operator=(Waiting const &other) noexcept {
+        ticket = other.ticket;
+        ++g_reads;
+        return *this;
+    }
+    Waiting &
+    operator=(Waiting &&other) noexcept {
+        ticket = other.ticket;
+        ++g_reads;
+        return *this;
+    }
+};
+
+using Table = qb::detail::ordered_table<CountedTicket, Waiting>;
+
+/// A seeded sequence (xorshift64).
+struct Seeded {
+    std::uint64_t state;
+    std::uint64_t
+    next() noexcept {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        return state;
+    }
+};
+
+/// The `Spawner`'s settlement: found by its ticket, answered, removed. False when no request holds the ticket.
+template <typename Answer>
+bool
+settle(Table &table, std::uint64_t const ticket, Answer &&answer) {
+    Waiting const *const w = table.find(CountedTicket{ticket});
+    if (w == nullptr)
+        return false;
+    answer(*w);
+    table.erase(CountedTicket{ticket});
+    return true;
+}
+
+// K requests waiting, settled one by one in ticket order (as requests handled in one pass settle), newest first or in a
+// seeded order, for K = 1 000 and 16 000: the settlements read a few tickets and move a few requests each, amortized --
+// one of them packs the table once the holes outnumber the requests, a walk paid for by the settlements before it --,
+// and the table never holds more than twice the requests waiting. A search from the first and an erase moved K^2/2
+// requests in ticket order, and stepped as many tickets newest first.
+TEST(OrderedTable, ASettlementReadsItsOwnRequestWhateverTheNumberWaiting) {
+    constexpr std::uint64_t kPer = 16;
+    for (const std::uint64_t k : {std::uint64_t{1000}, std::uint64_t{16000}}) {
+        for (const int order : {0, 1, 2}) { // ticket order, newest first, seeded
+            Table table;
+            for (std::uint64_t t = 1; t <= k; ++t)
+                ASSERT_TRUE(table.insert(CountedTicket{t}, Waiting{t}));
+            std::vector<std::uint64_t> tickets(k);
+            for (std::uint64_t n = 0; n < k; ++n)
+                tickets[n] = order == 1 ? k - n : n + 1;
+            Seeded random{k};
+            if (order == 2)
+                for (std::uint64_t n = k; n > 1; --n)
+                    std::swap(tickets[n - 1], tickets[random.next() % n]);
+            std::uint64_t answered = 0;
+            bool          within   = true;
+            g_reads                = 0;
+            for (const std::uint64_t t : tickets) {
+                ASSERT_TRUE(settle(table, t, [&](Waiting const &w) {
+                    EXPECT_EQ(w.ticket, t);
+                    ++answered;
+                }));
+                within = within && table.slots() <= 2 * table.size();
+            }
+            const std::uint64_t reads = g_reads;
+            EXPECT_EQ(answered, k);
+            EXPECT_EQ(table.size(), 0u);
+            EXPECT_EQ(table.slots(), 0u);
+            std::printf("        [%llu waiting, %s] the settlements read %llu\n", static_cast<unsigned long long>(k),
+                        order == 0   ? "ticket order"
+                        : order == 1 ? "newest first"
+                                     : "seeded",
+                        static_cast<unsigned long long>(reads));
+            EXPECT_LE(reads, kPer * k) << k << " requests waiting: the settlements read more than their own requests";
+            EXPECT_TRUE(within) << k << " requests waiting: the table held more than twice the requests";
+        }
+    }
+}
+
+// The table on its own, as the three users drive it: n entries, then n steps that each remove a seeded entry and append
+// a new one, for n = 1 000 and 16 000. The steps read O(n) in all, the packs included; the table never holds more than
+// twice the live entries; each entry is still found as itself, and the walk reads them in the order they came.
+TEST(OrderedTable, ASeededMixOfRemovalsAndInsertionsReadsLinearlyAndKeepsTheOrder) {
+    constexpr std::uint64_t kPer = 16;
+    for (const std::uint64_t n : {std::uint64_t{1000}, std::uint64_t{16000}}) {
+        Table                      table;
+        std::vector<std::uint64_t> model; // in the order they came
+        for (std::uint64_t t = 1; t <= n; ++t) {
+            table.insert(CountedTicket{t}, Waiting{t});
+            model.push_back(t);
+        }
+        Seeded        random{n};
+        std::uint64_t next   = n + 1;
+        std::uint64_t reads  = 0;
+        bool          within = true;
+        for (std::uint64_t step = 0; step < n; ++step) {
+            const std::size_t   at     = random.next() % model.size();
+            const std::uint64_t victim = model[at];
+            g_reads                    = 0;
+            ASSERT_TRUE(table.erase(CountedTicket{victim}));
+            ASSERT_TRUE(table.insert(CountedTicket{next}, Waiting{next}));
+            reads += g_reads;
+            model.erase(model.begin() + static_cast<std::ptrdiff_t>(at));
+            model.push_back(next++);
+            within                    = within && table.slots() <= 2 * table.size();
+            const std::uint64_t probe = model[random.next() % model.size()];
+            Waiting const      *found = table.find(CountedTicket{probe});
+            ASSERT_NE(found, nullptr) << probe;
+            ASSERT_EQ(found->ticket, probe) << "step " << step << ": the position recorded for " << probe << " is another's";
+        }
+        std::printf("        [%llu entries] %llu removals and as many insertions, mixed, read %llu\n", static_cast<unsigned long long>(n),
+                    static_cast<unsigned long long>(n), static_cast<unsigned long long>(reads));
+        EXPECT_LE(reads, 2 * kPer * n) << n << " entries: the removals and insertions read more than their own entries";
+        EXPECT_TRUE(within) << n << " entries: the table held more than twice the live entries";
+        std::vector<std::uint64_t> walked;
+        table.for_each([&walked](CountedTicket const &t, Waiting const &w) {
+            EXPECT_EQ(t.value, w.ticket);
+            walked.push_back(w.ticket);
+        });
+        EXPECT_EQ(walked, model) << n << " entries: the walk reads them in the order they came";
+    }
+}
+
+// A kill answers what is left in the order of the tickets -- the order the requests were taken in, which the table
+// keeps whatever the settlements before it removed; a settled request is not answered again, and a settlement of a
+// ticket the table no longer holds answers nothing.
+TEST(OrderedTable, AKillAnswersWhatIsLeftInTheOrderOfItsTickets) {
+    constexpr std::uint64_t kN = 64;
+    Table                   table;
+    for (std::uint64_t t = 1; t <= kN; ++t)
+        table.insert(CountedTicket{t}, Waiting{t});
+    std::set<std::uint64_t> left;
+    for (std::uint64_t t = 1; t <= kN; ++t)
+        left.insert(t);
+    Seeded random{0x2545f4914f6cdd1dull};
+    for (int n = 0; n < 48; ++n) { // settlements in a seeded order, past the point where the holes outnumber the rest
+        const std::uint64_t t       = 1 + random.next() % kN;
+        int                 answers = 0;
+        const bool          settled = settle(table, t, [&answers](Waiting const &) { ++answers; });
+        EXPECT_EQ(settled, left.erase(t) == 1) << "ticket " << t;
+        EXPECT_EQ(answers, settled ? 1 : 0) << "ticket " << t;
+    }
+    std::vector<std::uint64_t> drained;
+    table.drain([&drained](CountedTicket const &, Waiting const &w) { drained.push_back(w.ticket); });
+    EXPECT_EQ(drained, (std::vector<std::uint64_t>(left.begin(), left.end()))) << "a kill answers in the order of the tickets";
+    EXPECT_EQ(table.size(), 0u);
+    EXPECT_FALSE(settle(table, *left.begin(), [](Waiting const &) { ADD_FAILURE() << "answered twice"; }));
+}
+
+} // namespace spawn_ordered_table_test
