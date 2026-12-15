@@ -2557,8 +2557,8 @@ public:
     /// A listener's kept state held against the walks it replaced, after each of its public calls (checked_native_backend):
     /// (iii) the statistics' sums and largest RTT equal a walk over its children, each child's part is its statistics --
     /// none once its close is listed --, every child not listed holds its slot in an ordered heap; (iv) the marks and
-    /// their count equal the list of the closes listed, which holds no id twice. A violation ends the process on one line
-    /// that names the invariant and the connection.
+    /// their count equal the list of the closes listed, which holds no id twice. One pass over the list, one over the
+    /// children: O(N + L). A violation ends the process on one line that names the invariant and the connection.
     void
     check_server_invariants() const noexcept {
         if (!_server_parent)
@@ -2568,14 +2568,23 @@ public:
             std::fflush(stderr);
             std::abort();
         };
+        // (iv), the list: each id names a marked child, once -- the child's `_oracle_seen` says the list named it.
+        for (auto const id : _server_closed_connections) {
+            const auto it = _server_connections.find(id);
+            if (it == _server_connections.end())
+                broken("a listed close names no connection the listener holds", id);
+            if (!it->second->_close_listed)
+                broken("a listed close's connection is not marked", id);
+            if (std::exchange(it->second->_oracle_seen, true))
+                broken("the list of the closes holds an id twice", id);
+        }
         stats       walked{};
         std::size_t marked = 0, in_heap = 0;
         for (auto const &entry : _server_connections) {
-            auto const &child  = *entry.second;
-            const bool  listed = std::find(_server_closed_connections.begin(), _server_closed_connections.end(), entry.first)
-                                 != _server_closed_connections.end();
-            if (child._close_listed != listed)
-                broken(listed ? "a listed close's connection is not marked" : "a marked connection's close is not listed", entry.first);
+            auto const &child = *entry.second;
+            if (child._close_listed && !child._oracle_seen)
+                broken("a marked connection's close is not listed", entry.first);
+            child._oracle_seen = false;
             marked += child._close_listed ? 1 : 0;
             stats const part = child._close_listed ? stats{} : child._stats;
             if (std::memcmp(&part, &child._counted, sizeof(stats)) != 0)
@@ -2592,10 +2601,6 @@ public:
         }
         if (marked != _listed_closes)
             broken("the count of the closes listed is not the number of marked connections", 0);
-        for (std::size_t i = 0; i < _server_closed_connections.size(); ++i)
-            for (std::size_t j = 0; j < i; ++j)
-                if (_server_closed_connections[i] == _server_closed_connections[j])
-                    broken("the list of the closes holds an id twice", _server_closed_connections[i]);
         if (in_heap != _rtt_heap.size())
             broken("the RTT heap holds another set than the connections not listed", 0);
         for (std::size_t slot = 1; slot < _rtt_heap.size(); ++slot)
@@ -2604,6 +2609,10 @@ public:
         if (std::memcmp(&walked, &_children_counted, sizeof(stats)) != 0)
             broken("the statistics' sums are not a walk's over the connections", 0);
     }
+
+private:
+    /// A child's, during one check: the list named it (check_server_invariants() sets it and clears it in the same call).
+    mutable bool _oracle_seen = false;
 #endif
 
 #ifdef QB_IO_QUIC_TEST_HOOKS
