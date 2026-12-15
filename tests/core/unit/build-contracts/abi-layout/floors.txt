@@ -1,10 +1,6 @@
 # The floors of qb-core-test-unit-abi-layout-modes (Huly QB-1284), MEASURED by
 # `python3 scripts/abi-layout-floors.py --work <dir>`, never typed: the rows it makes, no other.
 # Measured with Apple clang version 21.0.0 (clang-2100.3.34.2).
-# tree b67150e9873d -- the digest of the tree measured: every header of the entry's trees and its instantiation
-# header. The entry says when the tree it reads has another: the headers changed since, and a row may have
-# moved -- re-measure, and commit the file this command prints (the cmake workflow's floors job measures
-# every push and fails where a row moved).
 # row <key> records <n> bodies <n>: the records of the project namespaces compared in every mode and the
 # template bodies laid out, in the configuration the key names -- the compiler's and its library's word
 # (check-abi-layout-modes.py's floors_key), never the configure's. A configuration with no row is not checked

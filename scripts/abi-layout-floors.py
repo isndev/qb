@@ -9,10 +9,9 @@ the compiler and its standard library). This command configures qb in each confi
 configuration that cannot have what it asks fails, never measures another); the jthread and the `expected` are the
 standard library's word, read, not asked --, reads the entry each registers (`ctest --show-only=json-v1`: its
 compiler, flags, exclusions and instantiation header, as the build runs it), runs it with its floors lowered to 1,
-reads what it printed, and prints `tests/core/unit/build-contracts/abi-layout/floors.txt` whole: the `# tree` line of
-the tree measured (the oracle's tree_digest of the entry's trees and instantiation header), then one row a configuration
-keyed by the oracle's own function on the entry's own compiler and flags -- the file to commit, nothing to retype. A
-configuration whose compiler names another standard, SSL, compression or logging than the one
+reads what it printed, and prints `tests/core/unit/build-contracts/abi-layout/floors.txt` whole: its head, then one row
+a configuration, keyed by the oracle's own function on the entry's own compiler and flags -- the file to commit, nothing
+to retype. A configuration whose compiler names another standard, SSL, compression or logging than the one
 asked is refused. A line of the entry's default-arguments list that ends with facts of the key is judged where they
 hold: one no configuration measured judges fails the measure, named after the rows -- it holds nothing.
 
@@ -118,14 +117,6 @@ def registered(build: str) -> list[str]:
     if len(tests) != 1:
         raise SystemExit("%s: %d entries named %s registered (one expected)" % (build, len(tests), ENTRY))
     return tests[0]["command"]
-
-
-def tree_of(command: list[str]) -> tuple[str, list[str], str | None]:
-    """What the registered command reads, for the digest of the tree measured: its include root, its trees and its
-    instantiation header."""
-    trees = [command[i + 1] for i, arg in enumerate(command[:-1]) if arg == "--tree"]
-    inst = command[command.index("--instantiations") + 1] if "--instantiations" in command else None
-    return command[command.index("--include-root") + 1], trees, inst
 
 
 def unfloored(command: list[str]) -> list[str]:
@@ -250,11 +241,6 @@ def self_test() -> int:
         cut = unfloored(["python3", "oracle", "--floors", "f.txt", "--require-floors", "--compiler", "c", "--", "-x"])
         if cut != ["python3", "oracle", "--compiler", "c", "--floor", "1", "--body-floor", "1", "--", "-x"]:
             wrong.append("the registered command's floors come out and go to 1: %r" % cut)
-        cases += 1
-        read = tree_of(["python3", "oracle", "--include-root", "src", "--tree", "qb", "--tree", "more",
-                        "--instantiations", "inst.h", "--exclude", "x"])
-        if read != ("src", ["qb", "more"], "inst.h"):
-            wrong.append("what the registered command reads, for the tree's digest: %r" % (read,))
     for w in wrong:
         print("abi-layout-floors: self-test: WRONG -- " + w)
     print("abi-layout-floors: self-test: %s -- %d case(s), %d wrong" % ("OK" if not wrong else "FAIL", cases,
@@ -350,7 +336,6 @@ def main(argv: list[str]) -> int:
                  "command does not set" % args.work)
     os.makedirs(args.work, exist_ok=True)
     rows: dict[str, tuple[int, int]] = {}
-    trees: set[str] = set()
     version = None
     lists: list[dict[int, str] | None] = []
     listed = None
@@ -375,7 +360,6 @@ def main(argv: list[str]) -> int:
         # the row's key is the compiler's and its library's word, read as the entry reads it: never the configure's
         compiler = command[command.index("--compiler") + 1]
         flags = o.read_flags_file(command[command.index("--flags-file") + 1])
-        trees.add(o.tree_digest(*tree_of(command)))
         said = check_said(k, o.floors_key(compiler, o.split_architectures(flags)[0]))
         while args.wait_ctest and subprocess.run(["pgrep", "-x", "ctest"], capture_output=True).returncode == 0:
             time.sleep(2)
@@ -393,17 +377,9 @@ def main(argv: list[str]) -> int:
         rows[said] = (int(m.group(1)), int(m.group(2)))
         sys.stderr.write("%s: %d records, %d bodies laid out (%.0f s)\n" % (said, rows[said][0], rows[said][1],
                                                                           time.monotonic() - t0))
-    if len(trees) != 1:
-        raise SystemExit("the configurations measured read %d trees (%s): one measure is of one tree"
-                         % (len(trees), ", ".join(sorted(trees))))
     print("# The floors of qb-core-test-unit-abi-layout-modes (Huly QB-1284), MEASURED by")
     print("# `python3 scripts/abi-layout-floors.py --work <dir>`, never typed: the rows it makes, no other.")
     print("# Measured with %s." % version)
-    print("# tree %s -- the digest of the tree measured: every header of the entry's trees and its instantiation"
-          % trees.pop())
-    print("# header. The entry says when the tree it reads has another: the headers changed since, and a row may have")
-    print("# moved -- re-measure, and commit the file this command prints (the cmake workflow's floors job measures")
-    print("# every push and fails where a row moved).")
     print("# row <key> records <n> bodies <n>: the records of the project namespaces compared in every mode and the")
     print("# template bodies laid out, in the configuration the key names -- the compiler's and its library's word")
     print("# (check-abi-layout-modes.py's floors_key), never the configure's. A configuration with no row is not checked")

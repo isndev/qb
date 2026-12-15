@@ -131,9 +131,9 @@ qb_add_test(MODULE qb-core TIER unit NAME actor-header-closure SOURCES core/acto
 # which the cmake workflow's four clang rows turn ON (they read the registered command back; the sanitize workflows'
 # clang builds leave it OFF): a packager's or a consumer's build gets no red test for a figure nobody measured. The
 # cmake workflow's abi-layout-floors job runs the command on Linux and holds this file to its output: a stale row, a
-# missing one, a row of a key it does not make is red there, the measured file printed in its log to commit. The file
-# says the tree it was measured on, the entry when it reads another. Neither holds one header that compiles to nothing
-# under a macro -- a header's records are a few of the measure -- and nothing checks that each header contributes one.
+# missing one, a row of a key it does not make is red there, the measured file printed in its log to commit.
+# Neither holds one header that compiles to nothing under a macro -- a header's records are a few of the measure --
+# and nothing checks that each header contributes one.
 option(QB_ABI_LAYOUT_REQUIRE_FLOORS
        "qb-core-test-unit-abi-layout-modes fails a configuration floors.txt has no row for (qb's own CI lanes)" OFF)
 set(_qb_abi_layout_exclude "^qb/(ev|vendor)/")
