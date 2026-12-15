@@ -250,7 +250,9 @@ unknown/closing peer, or an ambiguous server selection produces no value. The na
 connection's ngtcp2 estimate; the server statistic `current_stats().smoothed_rtt_us` remains the maximum
 across its live children and is not substituted for a missing peer estimate. A server's `current_stats()` costs the
 same whatever its number of connections and of closes listed: the listener keeps the sums and the largest RTT as each
-connection changes, and a per-connection call finds a connection whose close is listed by a mark on it (3.4).
+connection changes, and a per-connection call finds a connection whose close is listed by a mark on it (3.4). Its
+`next_timeout()` costs the same too, and a timer pass serves the connections due at its time only: each connection's
+deadline is kept as ngtcp2 reads it after the connection's last call, in a heap (3.4).
 <!-- src: qb/src/qb/io/async/quic/endpoint.h:1127-1131 (smoothed_rtt); qb/src/qb/io/quic.cpp:893-930 (aggregate and per-connection RTT) -->
 
 `endpoint::set_accepting_connections(false)` asks a live listener to refuse new handshakes without closing
