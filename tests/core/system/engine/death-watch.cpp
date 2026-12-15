@@ -37,6 +37,9 @@
  *   - the engine shuts down cleanly, without a dead letter, with watches in place across cores;
  *   - a core that stops tells the cores that watched one of its actors and no other: after one cross-core watch, a
  *     core that never talked to anyone takes in no event when the watched core stops (Huly QB-203).
+ *   - many watchers of one actor, on its core and another, each told once, and none that withdrew; opening a watch
+ *     and withdrawing one read that watch whatever the actor's other watchers, a second request replaces the ticket,
+ *     and the last withdrawal leaves no entry (Huly QB-1284).
  *
  * Results are written on the cores' threads and read after `join()`, which orders them.
  */
@@ -49,14 +52,18 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <functional>
 #include <mutex>
 #include <stdexcept>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include <gtest/gtest.h>
 #include <qb/actor.h>
+#include <qb/core/DeathWatch.h>
 #include <qb/main.h>
+#include <qb/system/container/unordered_map.h>
 
 namespace death_watch_test {
 
@@ -1341,3 +1348,656 @@ TEST(DeathWatch, AWatchStillOnItsWayWhenItsTargetsCoreStopsIsAnsweredCoreStopped
 }
 
 } // namespace death_watch_test
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Many watchers of one actor, many watches of one watcher (Huly QB-1284). A core holds its actors' watchers by watched
+// actor, then by watcher (`qb::detail::watcher_table`), and the watches its actors hold open by watcher, then by target
+// (`qb::detail::open_watches`), each in the order it came (`qb::detail::ordered_table`): opening a watch, withdrawing
+// one and the answer that closes one read that watch, amortized, whatever the number of the others -- where vectors
+// were searched before each push and walked whole by each withdrawal and each answer. The order stays theirs.
+// ---------------------------------------------------------------------------------------------------------------------
+namespace death_watch_table_test {
+
+/// The ids the table hashed or compared.
+std::uint64_t g_reads = 0;
+
+/// An actor id whose every comparison is counted.
+struct CountedId {
+    std::uint64_t value = 0;
+    friend bool
+    operator==(CountedId const &a, CountedId const &b) noexcept {
+        ++g_reads;
+        return a.value == b.value;
+    }
+};
+
+} // namespace death_watch_table_test
+
+template <>
+struct std::hash<death_watch_table_test::CountedId> {
+    std::size_t
+    operator()(death_watch_table_test::CountedId const &id) const noexcept {
+        ++death_watch_table_test::g_reads;
+        return std::hash<std::uint64_t>{}(id.value);
+    }
+};
+
+namespace death_watch_table_test {
+
+using Table = qb::detail::watcher_table<CountedId, std::uint64_t, qb::unordered_map>;
+using Open  = qb::detail::open_watches<CountedId, std::uint64_t, qb::unordered_map>;
+
+/// A seeded sequence (xorshift64).
+struct Seeded {
+    std::uint64_t state;
+    std::uint64_t
+    next() noexcept {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        return state;
+    }
+};
+
+enum class Order { oldest_first, newest_first, seeded };
+
+char const *
+order_name(Order const order) {
+    return order == Order::oldest_first ? "oldest first" : order == Order::newest_first ? "newest first" : "seeded";
+}
+
+/// The positions 0..n-1 in the order given.
+std::vector<std::uint64_t>
+positions(std::uint64_t const n, Order const order, std::uint64_t const seed) {
+    std::vector<std::uint64_t> out(n);
+    for (std::uint64_t k = 0; k < n; ++k)
+        out[k] = order == Order::newest_first ? n - 1 - k : k;
+    if (order == Order::seeded) {
+        Seeded random{seed};
+        for (std::uint64_t k = n; k > 1; --k)
+            std::swap(out[k - 1], out[random.next() % k]);
+    }
+    return out;
+}
+
+// No clock: the case counts the ids the table reads. n watchers of one actor open their watches, then withdraw them,
+// oldest first, newest first or in a seeded order, for n = 1 000 and 16 000; then n watchers again, and n steps that
+// each withdraw a seeded one and open a new one. Each step reads a few ids, amortized: one open rehashes the
+// actor's watchers when their index grows, as a hash map does, and one withdrawal packs them once the withdrawn
+// outnumber the others -- each a walk of them all, paid for by the steps before it. The vector read n^2/2 ids for the
+// opens and as many for the withdrawals.
+TEST(WatcherTable, OpeningAndWithdrawingAWatchReadThatWatchWhateverTheActorsOtherWatchers) {
+    constexpr std::uint64_t kPerWatch = 16; // a lookup of the actor and one of the watcher, with room for collisions and packs
+    for (const std::uint64_t n : {std::uint64_t{1000}, std::uint64_t{16000}}) {
+        for (const Order order : {Order::oldest_first, Order::newest_first, Order::seeded}) {
+            Table           table;
+            const CountedId target{1};
+            g_reads = 0;
+            for (std::uint64_t w = 1; w <= n; ++w)
+                table.open(target, CountedId{1000 + w}, w);
+            const std::uint64_t opens = g_reads;
+            ASSERT_EQ(table.watchers(target), n);
+            g_reads = 0;
+            for (const std::uint64_t at : positions(n, order, n))
+                table.withdraw(target, CountedId{1001 + at});
+            const std::uint64_t withdrawals = g_reads;
+            EXPECT_TRUE(table.empty()) << "the last withdrawal drops the actor's entry";
+            std::printf("        [%llu watchers, %s] opens read %llu ids, withdrawals %llu\n", static_cast<unsigned long long>(n),
+                        order_name(order), static_cast<unsigned long long>(opens), static_cast<unsigned long long>(withdrawals));
+            EXPECT_LE(opens, kPerWatch * n) << n << " watchers: the opens read more than their own watches";
+            EXPECT_LE(withdrawals, kPerWatch * n)
+                << n << " watchers, " << order_name(order) << ": the withdrawals read more than their own watches";
+        }
+        Table                      table;
+        const CountedId            target{1};
+        std::vector<std::uint64_t> live;
+        for (std::uint64_t w = 1; w <= n; ++w) {
+            table.open(target, CountedId{w}, w);
+            live.push_back(w);
+        }
+        Seeded        random{n};
+        std::uint64_t next = n + 1;
+        g_reads            = 0;
+        for (std::uint64_t step = 0; step < n; ++step) {
+            const std::size_t at = random.next() % live.size();
+            table.withdraw(target, CountedId{live[at]});
+            live[at] = next;
+            table.open(target, CountedId{next}, next);
+            ++next;
+        }
+        std::printf("        [%llu watchers] %llu withdrawals and as many opens, mixed, read %llu ids\n", static_cast<unsigned long long>(n),
+                    static_cast<unsigned long long>(n), static_cast<unsigned long long>(g_reads));
+        EXPECT_EQ(table.watchers(target), n);
+        EXPECT_LE(g_reads, 2 * kPerWatch * n) << n << " watchers: a mix of withdrawals and opens read more than their own watches";
+    }
+}
+
+// One registration per watcher, a second request replacing its ticket where it stands; a withdrawal of a watch never
+// opened, or of an actor nobody watches, changes nothing; `take()` hands every watcher over once, in the order they
+// registered, then the actor has no entry.
+TEST(WatcherTable, ASecondRequestReplacesTheTicketAndTheLastWithdrawalLeavesNoEntry) {
+    Table           table;
+    const CountedId target{1};
+    table.open(target, CountedId{11}, 1);
+    table.open(target, CountedId{10}, 2);
+    table.open(target, CountedId{11}, 3); // the same watcher again: its ticket replaced, its place kept
+    EXPECT_EQ(table.watchers(target), 2u);
+    table.withdraw(target, CountedId{12});       // never opened
+    table.withdraw(CountedId{2}, CountedId{10}); // an actor nobody watches
+    EXPECT_EQ(table.watchers(target), 2u);
+    EXPECT_EQ(table.watchers(CountedId{2}), 0u);
+    std::vector<std::pair<std::uint64_t, std::uint64_t>> told;
+    table.take(target, [&told](CountedId const &w, std::uint64_t const ticket) { told.emplace_back(w.value, ticket); });
+    EXPECT_EQ(told, (std::vector<std::pair<std::uint64_t, std::uint64_t>>{{11, 3}, {10, 2}}));
+    EXPECT_TRUE(table.empty());
+    table.take(target, [](CountedId const &, std::uint64_t) { ADD_FAILURE() << "told twice"; });
+    table.open(target, CountedId{10}, 4);
+    table.withdraw(target, CountedId{10});
+    EXPECT_TRUE(table.empty()) << "the last withdrawal leaves nothing for an actor nobody watches";
+}
+
+// The watchers of one actor are handed over in the order they registered, whatever was withdrawn: 1 000 watchers with
+// seeded ids register; a seeded 700 of them withdraw, in a seeded order -- past the point where the withdrawn outnumber
+// the others and the table packs --, some of those left request again (their tickets replaced where they stand) and 200
+// new ones register after them. Compared, in order, with a vector that erases in place.
+TEST(WatcherTable, AnActorsWatchersAreHandedOverInTheOrderTheyRegisteredWhateverWasWithdrawn) {
+    Table                                                table;
+    const CountedId                                      target{1};
+    std::vector<std::pair<std::uint64_t, std::uint64_t>> model; // watcher, ticket
+    Seeded                                               random{0x9e3779b97f4a7c15ull};
+    std::uint64_t                                        ticket = 0;
+    const auto                                           join   = [&](std::uint64_t const w) {
+        table.open(target, CountedId{w}, ++ticket);
+        model.emplace_back(w, ticket);
+    };
+    for (int k = 0; k < 1000; ++k)
+        join(random.next() | 1); // odd: never 0, never one of the late ones below
+    for (int k = 0; k < 700; ++k) {
+        const std::size_t at = random.next() % model.size();
+        table.withdraw(target, CountedId{model[at].first});
+        model.erase(model.begin() + static_cast<std::ptrdiff_t>(at));
+        if (k % 7 == 0) { // a second request of one still registered
+            auto &again  = model[random.next() % model.size()];
+            again.second = ++ticket;
+            table.open(target, CountedId{again.first}, again.second);
+        }
+    }
+    for (std::uint64_t w = 2; w <= 400; w += 2)
+        join(w);
+    ASSERT_EQ(table.watchers(target), model.size());
+    std::vector<std::pair<std::uint64_t, std::uint64_t>> told;
+    table.take(target, [&told](CountedId const &w, std::uint64_t const t) { told.emplace_back(w.value, t); });
+    EXPECT_EQ(told, model) << "the watchers are handed over in the order they registered";
+    EXPECT_TRUE(table.empty());
+}
+
+// One watcher opens n watches, for n = 1 000 and 16 000, as `__watch__` does (is it open? then open it); then answers
+// close them, oldest first, newest first or in a seeded order -- or the watcher withdraws them, in a seeded order. Each
+// step reads a few ids, amortized (a rehash as the index grows, a pack once the closed outnumber the others). The
+// vector of the watcher's watches read n^2/2 ids to open them and as many to close them.
+TEST(OpenWatches, OpeningClosingAndWithdrawingAWatchReadThatWatchWhateverTheWatchersOtherWatches) {
+    constexpr std::uint64_t kPerWatch = 16;
+    for (const std::uint64_t n : {std::uint64_t{1000}, std::uint64_t{16000}}) {
+        for (const int mode : {0, 1, 2, 3}) { // closed oldest first, newest first, seeded; withdrawn, seeded
+            const Order     order = mode == 0 ? Order::oldest_first : mode == 1 ? Order::newest_first : Order::seeded;
+            Open            open;
+            const CountedId watcher{1};
+            g_reads = 0;
+            for (std::uint64_t t = 1; t <= n; ++t) {
+                if (!open.holds(watcher, CountedId{1000 + t}))
+                    open.open(watcher, CountedId{1000 + t}, t);
+            }
+            const std::uint64_t opens = g_reads;
+            ASSERT_EQ(open.watches(watcher), n);
+            g_reads = 0;
+            for (const std::uint64_t at : positions(n, order, n + mode)) {
+                if (mode == 3)
+                    ASSERT_TRUE(open.withdraw(watcher, CountedId{1001 + at}));
+                else
+                    ASSERT_TRUE(open.close(watcher, CountedId{1001 + at}, at + 1));
+            }
+            const std::uint64_t closes = g_reads;
+            EXPECT_TRUE(open.empty()) << "the last one drops the watcher's entry";
+            std::printf("        [%llu watches, %s %s] opens read %llu ids, the %s %llu\n", static_cast<unsigned long long>(n),
+                        mode == 3 ? "withdrawn" : "closed", order_name(order), static_cast<unsigned long long>(opens),
+                        mode == 3 ? "withdrawals" : "answers", static_cast<unsigned long long>(closes));
+            EXPECT_LE(opens, kPerWatch * n) << n << " watches: the opens read more than their own watches";
+            EXPECT_LE(closes, kPerWatch * n) << n << " watches, " << (mode == 3 ? "withdrawn " : "closed ") << order_name(order)
+                                             << ": they read more than their own watches";
+        }
+    }
+}
+
+// An answer closes a watch only when both its target and its ticket are the open watch's; a watch opened twice is
+// opened once, its ticket the first; a withdrawal or an answer leaves the others in the order they were opened, and
+// what reads them all -- a core's stop, the watcher's removal -- reads them in that order: 1 000 watches opened, a
+// seeded 700 closed or withdrawn, past the point where the table packs, 200 opened after them.
+TEST(OpenWatches, AnAnswerClosesOnlyTheWatchOfItsTargetAndTicketAndTheOthersKeepTheirOrder) {
+    Open            open;
+    const CountedId watcher{1};
+    for (std::uint64_t t = 1; t <= 6; ++t)
+        ASSERT_TRUE(open.open(watcher, CountedId{100 + t}, t));
+    EXPECT_FALSE(open.open(watcher, CountedId{103}, 9)) << "a watch open already is not opened again";
+    EXPECT_FALSE(open.close(watcher, CountedId{103}, 9)) << "its ticket is the first";
+    EXPECT_FALSE(open.close(watcher, CountedId{102}, 3)) << "another watch's ticket";
+    EXPECT_FALSE(open.close(CountedId{2}, CountedId{102}, 2)) << "another watcher";
+    EXPECT_FALSE(open.close(watcher, CountedId{107}, 2)) << "a target not watched";
+    EXPECT_EQ(open.watches(watcher), 6u);
+    EXPECT_TRUE(open.close(watcher, CountedId{102}, 2));
+    EXPECT_FALSE(open.close(watcher, CountedId{102}, 2)) << "closed twice";
+    EXPECT_TRUE(open.withdraw(watcher, CountedId{104}));
+    EXPECT_FALSE(open.withdraw(watcher, CountedId{104})) << "withdrawn twice";
+    EXPECT_FALSE(open.holds(watcher, CountedId{104}));
+    EXPECT_TRUE(open.holds(watcher, CountedId{103}));
+    std::vector<std::pair<std::uint64_t, std::uint64_t>> held;
+    open.take(watcher, [&held](CountedId const &t, std::uint64_t const ticket) { held.emplace_back(t.value, ticket); });
+    EXPECT_EQ(held, (std::vector<std::pair<std::uint64_t, std::uint64_t>>{{101, 1}, {103, 3}, {105, 5}, {106, 6}}));
+    EXPECT_TRUE(open.empty());
+
+    std::vector<std::pair<std::uint64_t, std::uint64_t>> model; // target, ticket
+    Seeded                                               random{0x2545f4914f6cdd1dull};
+    std::uint64_t                                        ticket = 0;
+    const auto                                           start  = [&](std::uint64_t const t) {
+        ASSERT_TRUE(open.open(watcher, CountedId{t}, ++ticket));
+        model.emplace_back(t, ticket);
+    };
+    for (int k = 0; k < 1000; ++k)
+        start(random.next() | 1);
+    for (int k = 0; k < 700; ++k) {
+        const std::size_t at = random.next() % model.size();
+        if (k % 2 == 0)
+            ASSERT_TRUE(open.close(watcher, CountedId{model[at].first}, model[at].second));
+        else
+            ASSERT_TRUE(open.withdraw(watcher, CountedId{model[at].first}));
+        model.erase(model.begin() + static_cast<std::ptrdiff_t>(at));
+        for (int probe = 0; probe < 3; ++probe) { // the others are still found, each by its own ticket
+            auto const &[t, tk] = model[random.next() % model.size()];
+            ASSERT_TRUE(open.holds(watcher, CountedId{t})) << t;
+            ASSERT_FALSE(open.close(watcher, CountedId{t}, tk + 1)) << t << ": closed by another ticket";
+        }
+    }
+    for (std::uint64_t t = 2; t <= 400; t += 2)
+        start(t);
+    std::vector<std::pair<std::uint64_t, std::uint64_t>> walked;
+    open.for_each([&](CountedId const &w, CountedId const &t, std::uint64_t const tk) {
+        EXPECT_EQ(w.value, watcher.value);
+        walked.emplace_back(t.value, tk);
+    });
+    EXPECT_EQ(walked, model) << "a walk of every watch reads them in the order they were opened";
+    held.clear();
+    open.take(watcher, [&held](CountedId const &t, std::uint64_t const tk) { held.emplace_back(t.value, tk); });
+    EXPECT_EQ(held, model) << "the watcher's removal reads them in the order they were opened";
+    EXPECT_TRUE(open.empty());
+}
+
+// On the engine: 64 watchers of one actor on its core and 64 on another core open their watches, half of each withdraw
+// theirs, and the actor is killed. Each watcher that kept its watch hears one DownEvent; each that withdrew hears none.
+// Every step is ordered by the one pipe between two cores: a watcher's ack follows its request, so the conductor kills
+// the actor once every watch and every withdrawal has reached its core, and its last word to each watcher follows any
+// answer that core sent it.
+constexpr int kPerCore = 64;
+
+struct Ready : qb::Event {
+    int n = 0;
+    explicit Ready(int const number)
+        : n(number) {}
+};
+struct Leave : qb::Event {};
+struct Left : qb::Event {};
+struct Told : qb::Event {};
+struct End : qb::Event {};
+
+std::atomic<int> g_heard[2 * kPerCore];
+std::atomic<int> g_ended{0};
+
+class Watched : public qb::Actor {};
+
+class ManyWatcher : public qb::Actor {
+    const qb::ActorId _target;
+    const qb::ActorId _conductor;
+    const int         _n;
+
+public:
+    ManyWatcher(qb::ActorId target, qb::ActorId conductor, int n)
+        : _target(target)
+        , _conductor(conductor)
+        , _n(n) {}
+    qb::io::async::task<bool>
+    onInit() override {
+        registerEvent<qb::DownEvent>(*this);
+        registerEvent<Leave>(*this);
+        registerEvent<End>(*this);
+        watch(_target);
+        push<Ready>(_conductor, _n); // behind the watch request, in the one pipe to the target's core
+        co_return true;
+    }
+    void
+    on(qb::DownEvent const &e) {
+        if (e.watched == _target)
+            ++g_heard[_n];
+        push<Told>(_conductor);
+    }
+    void
+    on(Leave const &) {
+        unwatch(_target);
+        push<Left>(_conductor); // behind the withdrawal
+    }
+    void
+    on(End const &) {
+        ++g_ended;
+        kill();
+    }
+};
+
+class WatchConductor : public qb::Actor {
+    const qb::ActorId                     _target;
+    std::array<qb::ActorId, 2 * kPerCore> _watchers{};
+    int                                   _ready = 0;
+    int                                   _left  = 0;
+    int                                   _told  = 0;
+
+public:
+    explicit WatchConductor(qb::ActorId target)
+        : _target(target) {}
+    qb::io::async::task<bool>
+    onInit() override {
+        registerEvent<Ready>(*this);
+        registerEvent<Left>(*this);
+        registerEvent<Told>(*this);
+        co_return true;
+    }
+    void
+    on(Ready const &e) {
+        _watchers[static_cast<std::size_t>(e.n)] = e.getSource();
+        if (++_ready < 2 * kPerCore)
+            return;
+        for (int n = 1; n < 2 * kPerCore; n += 2) // the odd ones withdraw
+            push<Leave>(_watchers[static_cast<std::size_t>(n)]);
+    }
+    void
+    on(Left const &) {
+        if (++_left == kPerCore)
+            push<qb::KillEvent>(_target); // every watch and every withdrawal has reached the target's core
+    }
+    void
+    on(Told const &) {
+        if (++_told < kPerCore)
+            return;
+        for (auto const w : _watchers) // behind every answer the target's core sent
+            push<End>(w);
+        kill();
+    }
+};
+
+TEST(DeathWatch, EachOfManyWatchersOfOneActorIsToldOnceAndAWithdrawnOneIsNot) {
+    for (auto &heard : g_heard)
+        heard = 0;
+    g_ended = 0;
+    qb::Main   engine;
+    const auto target    = engine.addActor<Watched>(0);
+    const auto conductor = engine.addActor<WatchConductor>(0, target);
+    for (int n = 0; n < 2 * kPerCore; ++n)
+        engine.addActor<ManyWatcher>(n < kPerCore ? 0 : 1, target, conductor, n);
+    engine.start();
+    engine.join();
+    ASSERT_FALSE(engine.hasError());
+    EXPECT_EQ(g_ended.load(), 2 * kPerCore);
+    for (int n = 0; n < 2 * kPerCore; ++n)
+        EXPECT_EQ(g_heard[n].load(), n % 2 == 0 ? 1 : 0)
+            << "watcher " << n << " on core " << (n < kPerCore ? 0 : 1) << (n % 2 == 0 ? ": kept its watch" : ": withdrew its watch");
+}
+
+// On the engine, one core: 64 watchers of one actor register their watches in a seeded order -- each when the
+// conductor tells it to, and the pushes of one core are handled in the order they were made --, a seeded half withdraw
+// theirs in a seeded order, and the actor is killed. The others are told, once each, in the order they registered.
+constexpr int kOrdered = 64;
+
+std::vector<int> g_pushed_order; // the conductor's; written by core 0 only, as the three below
+std::vector<int> g_registered;   // as the watchers registered
+std::vector<int> g_withdrawn;
+std::vector<int> g_told_order;
+
+struct WatchIt : qb::Event {};
+
+class OrderedWatcher : public qb::Actor {
+    const qb::ActorId _target;
+    const qb::ActorId _conductor;
+    const int         _n;
+
+public:
+    OrderedWatcher(qb::ActorId target, qb::ActorId conductor, int n)
+        : _target(target)
+        , _conductor(conductor)
+        , _n(n) {}
+    qb::io::async::task<bool>
+    onInit() override {
+        registerEvent<qb::DownEvent>(*this);
+        registerEvent<WatchIt>(*this);
+        registerEvent<Leave>(*this);
+        registerEvent<End>(*this);
+        push<Ready>(_conductor, _n);
+        co_return true;
+    }
+    void
+    on(WatchIt const &) {
+        watch(_target); // same core: registered on the target's table now
+        g_registered.push_back(_n);
+    }
+    void
+    on(Leave const &) {
+        unwatch(_target);
+        g_withdrawn.push_back(_n);
+    }
+    void
+    on(qb::DownEvent const &e) {
+        if (e.watched == _target)
+            g_told_order.push_back(_n);
+        push<Told>(_conductor);
+    }
+    void
+    on(End const &) {
+        kill();
+    }
+};
+
+class OrderConductor : public qb::Actor {
+    const qb::ActorId                 _target;
+    std::array<qb::ActorId, kOrdered> _watchers{};
+    int                               _ready = 0;
+    int                               _told  = 0;
+
+public:
+    explicit OrderConductor(qb::ActorId target)
+        : _target(target) {}
+    qb::io::async::task<bool>
+    onInit() override {
+        registerEvent<Ready>(*this);
+        registerEvent<Told>(*this);
+        co_return true;
+    }
+    void
+    on(Ready const &e) {
+        _watchers[static_cast<std::size_t>(e.n)] = e.getSource();
+        if (++_ready < kOrdered)
+            return;
+        for (const auto at : positions(kOrdered, Order::seeded, 0x5851f42d4c957f2dull)) {
+            push<WatchIt>(_watchers[at]);
+            g_pushed_order.push_back(static_cast<int>(at));
+        }
+        const auto leaving = positions(kOrdered, Order::seeded, 0x14057b7ef767814full);
+        for (std::size_t k = 0; k < kOrdered / 2; ++k)
+            push<Leave>(_watchers[leaving[k]]);
+        push<qb::KillEvent>(_target); // behind every registration and every withdrawal
+    }
+    void
+    on(Told const &) {
+        if (++_told < kOrdered / 2)
+            return;
+        for (auto const w : _watchers)
+            push<End>(w);
+        kill();
+    }
+};
+
+TEST(DeathWatch, TheWatchersOfOneActorAreToldInTheOrderTheyRegisteredWhateverWasWithdrawn) {
+    g_pushed_order.clear();
+    g_registered.clear();
+    g_withdrawn.clear();
+    g_told_order.clear();
+    {
+        qb::Main   engine;
+        const auto target    = engine.addActor<Watched>(0);
+        const auto conductor = engine.addActor<OrderConductor>(0, target);
+        for (int n = 0; n < kOrdered; ++n)
+            engine.addActor<OrderedWatcher>(0, target, conductor, n);
+        engine.start();
+        engine.join();
+        ASSERT_FALSE(engine.hasError());
+    }
+    ASSERT_EQ(g_registered, g_pushed_order) << "the watchers registered in the order the conductor told them to";
+    ASSERT_EQ(g_withdrawn.size(), static_cast<std::size_t>(kOrdered / 2));
+    std::vector<int> expected;
+    for (const int n : g_registered)
+        if (std::find(g_withdrawn.begin(), g_withdrawn.end(), n) == g_withdrawn.end())
+            expected.push_back(n);
+    EXPECT_EQ(g_told_order, expected) << "the watchers that kept their watch are told once each, in the order they registered";
+}
+
+// On the engine, the watcher's side: one watcher opens watches of 64 actors on its core and 64 on another, in a seeded
+// order, and withdraws a seeded half of each, in a seeded order. It kills the actors of its core, then sets off a
+// throw that ends the other core with its actors alive: its own core then answers each watch still open there, in
+// the order the watcher opened them (`core_stopped`). Each watch kept is answered once; a withdrawn one is not.
+constexpr int kSide = 64;
+
+using namespace std::chrono_literals;
+
+struct SetOff : qb::Event {};
+struct Due : qb::Event {};
+
+class SideBomb
+    : public qb::Actor
+    , public qb::ICallback {
+public:
+    qb::io::async::task<bool>
+    onInit() override {
+        registerEvent<SetOff>(*this);
+        co_return true;
+    }
+    void
+    on(SetOff const &) {
+        registerCallback(*this);
+    }
+    void
+    on(qb::LoopEvent const &) override {
+        throw std::runtime_error("ends its core, on purpose");
+    }
+};
+
+struct Heard {
+    qb::ActorId    watched{};
+    qb::DownReason reason = qb::DownReason::killed;
+};
+
+std::vector<Heard>       g_heard_by_one; // written by core 0 only
+std::vector<qb::ActorId> g_opened;       // in the order opened
+std::vector<qb::ActorId> g_kept;
+
+class OneWatcherOfMany : public qb::Actor {
+    const std::vector<qb::ActorId> _here;
+    const std::vector<qb::ActorId> _there;
+    const qb::ActorId              _bomb;
+
+public:
+    OneWatcherOfMany(std::vector<qb::ActorId> here, std::vector<qb::ActorId> there, qb::ActorId bomb)
+        : _here(std::move(here))
+        , _there(std::move(there))
+        , _bomb(bomb) {}
+    qb::io::async::task<bool>
+    onInit() override {
+        registerEvent<qb::DownEvent>(*this);
+        registerEvent<Due>(*this);
+        std::vector<qb::ActorId> all(_here);
+        all.insert(all.end(), _there.begin(), _there.end());
+        for (const auto at : positions(all.size(), Order::seeded, 0xda942042e4dd58b5ull)) {
+            watch(all[at]);
+            g_opened.push_back(all[at]);
+        }
+        for (auto const *side : {&_here, &_there}) {
+            const auto               leaving = positions(side->size(), Order::seeded, side == &_here ? 0x1ull : 0x2ull);
+            std::vector<qb::ActorId> gone;
+            for (std::size_t k = 0; k < side->size() / 2; ++k) {
+                unwatch((*side)[leaving[k]]);
+                gone.push_back((*side)[leaving[k]]);
+            }
+            for (auto const id : g_opened)
+                if (id.index() == side->front().index() && std::find(gone.begin(), gone.end(), id) == gone.end())
+                    g_kept.push_back(id);
+        }
+        for (const auto at : positions(_here.size(), Order::seeded, 0x3ull))
+            push<qb::KillEvent>(_here[at]);
+        push<SetOff>(_bomb); // behind every request and withdrawal sent to its core
+        spawn([](qb::ScopedCoroContext ctx) -> qb::io::async::task<void> {
+            co_await ctx.sleep(30s);
+            ctx.push<Due>();
+        });
+        co_return true;
+    }
+    void
+    on(qb::DownEvent const &e) {
+        g_heard_by_one.push_back({e.watched, e.reason});
+        if (g_heard_by_one.size() == g_kept.size())
+            finish(); // every watch kept was answered
+    }
+    void
+    on(Due const &) { // the deadline: answers are missing
+        finish();
+    }
+
+private:
+    void
+    finish() {
+        qb::Main::stop();
+        kill();
+    }
+};
+
+TEST(DeathWatch, OneWatcherOfManyActorsOnTwoCoresIsAnsweredOnceForEachWatchItKept) {
+    g_heard_by_one.clear();
+    g_opened.clear();
+    g_kept.clear();
+    qb::Main                 engine;
+    std::vector<qb::ActorId> here;
+    std::vector<qb::ActorId> there;
+    for (int n = 0; n < kSide; ++n) {
+        here.push_back(engine.addActor<Watched>(0));
+        there.push_back(engine.addActor<Watched>(1));
+    }
+    const auto bomb = engine.addActor<SideBomb>(1);
+    engine.addActor<OneWatcherOfMany>(0, here, there, bomb);
+    engine.start();
+    engine.join();
+    EXPECT_TRUE(engine.hasError()) << "the other core ended on the throw";
+    ASSERT_EQ(g_kept.size(), static_cast<std::size_t>(kSide));
+    std::vector<qb::ActorId> heard_here;
+    std::vector<qb::ActorId> heard_there;
+    for (auto const &h : g_heard_by_one) {
+        if (h.watched.index() == 0) {
+            EXPECT_EQ(h.reason, qb::DownReason::killed) << qb::down_reason_name(h.reason);
+            heard_here.push_back(h.watched);
+        } else {
+            EXPECT_EQ(h.reason, qb::DownReason::core_stopped) << qb::down_reason_name(h.reason);
+            heard_there.push_back(h.watched);
+        }
+    }
+    std::vector<qb::ActorId> kept_here;
+    std::vector<qb::ActorId> kept_there;
+    for (auto const id : g_kept)
+        (id.index() == 0 ? kept_here : kept_there).push_back(id);
+    std::sort(heard_here.begin(), heard_here.end());
+    std::vector<qb::ActorId> sorted_here = kept_here;
+    std::sort(sorted_here.begin(), sorted_here.end());
+    EXPECT_EQ(heard_here, sorted_here) << "each watch kept on its own core is answered once, a withdrawn one never";
+    EXPECT_EQ(heard_there, kept_there) << "the stopped core's watches are answered once each, in the order they were opened";
+}
+
+} // namespace death_watch_table_test

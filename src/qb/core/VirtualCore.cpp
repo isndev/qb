@@ -1831,11 +1831,11 @@ void
 VirtualCore::__watch__(ActorId const watcher, ActorId const target) noexcept {
     if (target == watcher)
         return; // watching oneself would announce a death to the dead
-    auto &open = _watching[watcher];
-    if (std::ranges::any_of(open, [target](WatchEntry const &w) { return w.peer == target; }))
-        return; // open already: its one answer is on its way, or will be
+    if (_watching.holds(watcher, target))
+        return; // open already: its one answer is on its way, or will be (one lookup, Huly QB-1284)
     const std::uint64_t ticket = ++_watch_tickets;
-    open.push_back({target, ticket});
+    // Appended after the watcher's other open watches: the order it opened them is the order kept.
+    _watching.open(watcher, target, ticket);
     const CoreId core = target.index();
     if (core == _index) {
         __register_watch__(target, watcher, ticket);
@@ -1861,11 +1861,11 @@ VirtualCore::__watch__(ActorId const watcher, ActorId const target) noexcept {
 
 void
 VirtualCore::__unwatch__(ActorId const watcher, ActorId const target) noexcept {
-    const auto it = _watching.find(watcher);
-    if (it == _watching.end() || std::erase_if(it->second, [target](WatchEntry const &w) { return w.peer == target; }) == 0)
+    if (!_watching.withdraw(watcher, target))
         return; // not open: never watched, or answered already
-    if (it->second.empty())
-        _watching.erase(it);
+    // Found by the watcher, then by its target, the watcher's other watches left in the order it opened
+    // them: one lookup each, whatever their number (Huly QB-1284). The target's core withdraws its side
+    // of the watch, here or on an `UnwatchRequest`.
     const CoreId core = target.index();
     if (core == _index)
         __unregister_watch__(target, watcher);
@@ -1882,31 +1882,31 @@ VirtualCore::__register_watch__(ActorId const target, ActorId const watcher, std
         return;
     }
     // One registration per watcher: its core opens one watch of an actor at a time, and a withdrawal
-    // reaches this core before the next request (one ordered pipe).
-    auto &watchers = _watchers_of[target];
-    if (const auto at = std::ranges::find(watchers, watcher, &WatchEntry::peer); at != watchers.end())
-        at->ticket = ticket;
-    else
-        watchers.push_back({watcher, ticket});
+    // reaches this core before the next request (one ordered pipe). The watcher is looked up by its
+    // id among the target's watchers, whatever their number (Huly QB-1284): a second request
+    // replaces the ticket of the registration it finds, a first one adds its own. The table is
+    // `detail::watcher_table` (DeathWatch.h), which holds no entry for an actor nobody watches;
+    // its cost does not depend on how many other watchers the target has, on this core or any.
+    _watchers_of.open(target, watcher, ticket);
 }
 
 void
 VirtualCore::__unregister_watch__(ActorId const target, ActorId const watcher) noexcept {
-    const auto it = _watchers_of.find(target);
-    if (it == _watchers_of.end())
-        return;
-    std::erase_if(it->second, [watcher](WatchEntry const &w) { return w.peer == watcher; });
-    if (it->second.empty())
-        _watchers_of.erase(it);
+    // The watch is looked up by its target, then by its watcher: one lookup each, whatever the
+    // number of the target's other watchers; the last withdrawal of a target's watches drops its
+    // entry, so a long-lived target never keeps one for watchers that are gone. No registration
+    // (never opened here, answered already, withdrawn twice): nothing changes. Reached from
+    // `unwatch()`, from an `UnwatchRequest` of another core, and from the watcher's removal.
+    _watchers_of.withdraw(target, watcher);
 }
 
 void
 VirtualCore::__on_watch_down__(ActorId const watcher, ActorId const target, DownReason const reason, std::uint64_t const ticket) {
-    const auto it = _watching.find(watcher);
-    if (it == _watching.end() || std::erase_if(it->second, [&](WatchEntry const &w) { return w.peer == target && w.ticket == ticket; }) == 0)
+    // The watch is found by its watcher and its target, and closed only when the ticket is the open watch's.
+    if (!_watching.close(watcher, target, ticket))
         return; // withdrawn by unwatch(), answered already, or its watcher is gone
-    if (it->second.empty())
-        _watching.erase(it);
+    // One lookup each, whatever the number of the watcher's other watches (Huly QB-1284); the others stay
+    // in the order the watcher opened them.
     // Delivered now, in the step that closed the watch: a handler that watches the id again opens
     // a new watch. Built as `push` builds an event in a pipe slot -- the storage a pipe slot spans,
     // prepared, then the header -- so a `reply()` or `forward()` of it copies defined bytes.
@@ -1927,10 +1927,10 @@ VirtualCore::__on_core_stopping__(CoreId const core) noexcept {
     // open on it is one it never received. Answered through the same `WatchDown` as any other, so
     // a watch answered already but not yet delivered (stashed for an activating watcher, or seen
     // stopped by `__watch__`) still delivers one `DownEvent`.
-    for (auto const &[watcher, open] : _watching)
-        for (WatchEntry const &w : open)
-            if (w.peer.index() == core)
-                push<detail::WatchDown>(watcher, w.peer, DownReason::core_stopped, w.ticket);
+    _watching.for_each([this, core](ActorId const watcher, ActorId const target, std::uint64_t const ticket) {
+        if (target.index() == core) // each watcher's in the order it opened them
+            push<detail::WatchDown>(watcher, target, DownReason::core_stopped, ticket);
+    });
 }
 
 void
@@ -1970,34 +1970,34 @@ VirtualCore::__on_actor_down__(ActorId const id, DownReason const reason) noexce
     // Logical service watches retain the requested address as their ticket key, while
     // instance watches retain the exact generation. Retiring blocks replacement until teardown.
     auto notify = [this, reason](ActorId const target) {
-        if (const auto it = _watchers_of.find(target); it != _watchers_of.end()) {
-            const std::vector<WatchEntry> watchers = std::move(it->second);
-            _watchers_of.erase(it);
-            for (WatchEntry const &w : watchers) {
-                if (w.peer.index() == _index) {
-                    Actor const *const actor = __actor_slot__(w.peer);
-                    if (actor == nullptr || !actor->is_alive())
-                        continue;
-                }
-                push<detail::WatchDown>(w.peer, target, reason, w.ticket);
+        // Its watchers leave the table first, then each is told: one answer each, in the order
+        // their watches were registered on this core.
+        // A watcher of this core that is gone, or dying, is told nothing: its watch closes with it.
+        _watchers_of.take(target, [this, reason, target](ActorId const watcher, std::uint64_t const ticket) {
+            if (watcher.index() == _index) {
+                Actor const *const actor = __actor_slot__(watcher);
+                if (actor == nullptr || !actor->is_alive())
+                    return;
             }
-        }
+            push<detail::WatchDown>(watcher, target, reason, ticket);
+        });
+        // Not watched: no entry, nothing to tell.
     };
     notify(id);
     if (id.is_service_instance())
         notify(ActorId::service_address(id.service_tag(), id.index()));
     // Its own watches: closed and withdrawn, so a long-lived target never accumulates dead watchers.
-    if (const auto it = _watching.find(id); it != _watching.end()) {
-        const std::vector<WatchEntry> open = std::move(it->second);
-        _watching.erase(it);
-        for (WatchEntry const &w : open) {
-            const CoreId core = w.peer.index();
-            if (core == _index)
-                __unregister_watch__(w.peer, id);
-            else if (_engine._core_set.raw().contains(core) && !_engine.is_core_stopped(_engine._core_set.resolve(core)))
-                push<detail::UnwatchRequest>(BroadcastId(core), id, w.peer);
-        }
-    }
+    // They leave the table before any is withdrawn, so that nothing reached from here finds one of
+    // them; then one walk reads each once, in the order the watcher opened them, whatever their
+    // number (Huly QB-1284), and withdraws it on its target's core: here at once, elsewhere by a
+    // request.
+    _watching.take(id, [this, id](ActorId const target, std::uint64_t) {
+        const CoreId core = target.index();
+        if (core == _index)
+            __unregister_watch__(target, id);
+        else if (_engine._core_set.raw().contains(core) && !_engine.is_core_stopped(_engine._core_set.resolve(core)))
+            push<detail::UnwatchRequest>(BroadcastId(core), id, target);
+    });
 }
 
 // The service registry (Huly QB-1007). Cold, and at the END of the file like the other cold bodies here: a tag

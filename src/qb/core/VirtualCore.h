@@ -631,13 +631,13 @@ private:
     // only the timed instantiation of the loop touches the recorder.
     bool                   _pass_timing = false;
     detail::TimingRecorder _pass_recorder;
-    // Death watch (Huly QB-51). `_watchers_of`: who watches each actor of this core, from any core. `_watching`: the watches each actor of this
-    // core holds open, on any core -- one entry per watch, closed by its one answer (`__on_watch_down__`), by `unwatch()` or by the watcher's
-    // removal. Touched by `watch()` / `unwatch()`, by the control events and by the removal of an actor that is in either -- never by the pass.
-    qb::unordered_map<ActorId, std::vector<WatchEntry>> _watchers_of;
-    qb::unordered_map<ActorId, std::vector<WatchEntry>> _watching;
-    std::uint64_t                                       _watch_tickets = 0;     ///< the last ticket a watch of this core got
-    bool                                                _tearing_down  = false; ///< terminal teardown refuses new actors
+    // Death watch (Huly QB-51). `_watchers_of`: who watches each actor of this core, from any core, as they registered. `_watching`: the
+    // watches each actor of this core holds open, on any core, as it opened them -- one per watch, closed by its one answer, by `unwatch()`
+    // or by the watcher's removal; each found by its two ids (QB-1284). Touched by the watch calls, the control events and a removal.
+    detail::watcher_table<ActorId, std::uint64_t, qb::unordered_map> _watchers_of;
+    detail::open_watches<ActorId, std::uint64_t, qb::unordered_map>  _watching;
+    std::uint64_t                                                    _watch_tickets = 0;     ///< the last ticket a watch of this core got
+    bool                                                             _tearing_down  = false; ///< terminal teardown refuses new actors
     /// The tick phase's snapshot of `_callback_list` (Huly QB-257): a tick handler may register or
     /// unregister actors during the dispatch (`addRefActor`), so the dispatch walks a copy. A member rather
     /// than the `thread_local` it was in the loop, whose guard and destructor registration were a TLS derivation
