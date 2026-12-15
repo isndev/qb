@@ -3004,13 +3004,16 @@ struct counts_destruction {
     }
 };
 
-/// A spawned coroutine in a frame beyond the pool that ends at once; its frame counts its destruction.
+/// A spawned coroutine in a frame beyond the pool that ends at once; its frame counts its destruction. The local lives
+/// across an await that does not suspend, which is what places it in the frame (a local no await crosses may stay on
+/// the stack, and the frame in the pool).
 inline task<void>
 finishes_at_once_in_a_big_frame(counts_destruction guard) {
     beyond_the_pool pad{};
     pad.bytes[0] = 1;
+    co_await std::suspend_never{};
+    pad.bytes[1] = pad.bytes[0];
     (void) guard;
-    co_return;
 }
 
 /// Reclaims `*target` through `sched`, in its own turn of the drain.
