@@ -92,6 +92,10 @@ void fail_next_connection_writes(std::size_t count);
 // The stream chunks `peer` holds queued as {frames, bytes} -- a listener: its child `connection_id`, whatever its state;
 // no value when it holds no such child (Huly QB-1284).
 std::optional<std::pair<std::uint64_t, std::uint64_t>> queued_stream(backend &peer, std::uint64_t connection_id);
+// The step a native server's drain puts its list in order with, run on `events` (Huly QB-1284).
+void order_drain_list(std::vector<backend_event> &events);
+// The same step run on a copy of `events` that counts what it does: {element moves, comparisons of a connection id}.
+std::pair<std::uint64_t, std::uint64_t> order_drain_list_cost(std::vector<backend_event> const &events);
 } // namespace qb::io::quic::test
 #endif
 

@@ -71,6 +71,7 @@
 #include <gtest/gtest.h>
 #include <qb/io/async.h>
 #include <qb/io/async/quic.h>
+#include <qb/system/container/unordered_map.h>
 
 #ifdef QB_HAS_QUIC
 #include <ngtcp2/ngtcp2.h>
@@ -4882,5 +4883,210 @@ TEST(QuicHandshakeNativeBackend, APeerWhoseHandshakeCompletesInTheDrainWhereAnot
     ASSERT_GE(close_at, 0) << "A's close is not in this drain: the case's premise";
     ASSERT_GE(connected_at, 0) << "B's connected is not in this drain: the case's premise";
     EXPECT_LT(connected_at, close_at) << "B's connected was not told before A's close:" << told;
+}
+
+namespace quic_drain_order_test {
+
+using event_kind = qb::io::quic::backend_event::kind;
+
+/// splitmix64: one sequence on every standard library, which std's distributions are not.
+struct splitmix64 {
+    std::uint64_t state;
+
+    std::uint64_t
+    next() noexcept {
+        std::uint64_t z = (state += 0x9e3779b97f4a7c15ULL);
+        z               = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ULL;
+        z               = (z ^ (z >> 27)) * 0x94d049bb133111ebULL;
+        return z ^ (z >> 31);
+    }
+    std::uint64_t
+    below(std::uint64_t const bound) noexcept {
+        return next() % bound;
+    }
+};
+
+/// An event of connection `id`, its place in the list as queued held in `stream_id`: a field the order never reads.
+qb::io::quic::backend_event
+event_of(event_kind const type, std::uint64_t const id, std::size_t const place) {
+    qb::io::quic::backend_event event;
+    event.type          = type;
+    event.connection_id = id;
+    event.stream_id     = place;
+    return event;
+}
+
+/// The places of `list`'s events, in its order.
+std::vector<std::uint64_t>
+places(std::vector<qb::io::quic::backend_event> const &list) {
+    std::vector<std::uint64_t> out;
+    out.reserve(list.size());
+    for (auto const &event : list)
+        out.push_back(event.stream_id);
+    return out;
+}
+
+/// The order the drain's contract states, restated naively: connection 0's closes first, in their queued order; every
+/// other event in its queued order; the peers' closes last, by ascending id.
+std::vector<std::uint64_t>
+contract_order(std::vector<qb::io::quic::backend_event> const &list) {
+    std::vector<std::uint64_t>                           out;
+    std::vector<std::uint64_t>                           others;
+    std::vector<std::pair<std::uint64_t, std::uint64_t>> peers; // {id, place}
+    for (auto const &event : list) {
+        if (event.type != event_kind::connection_closed)
+            others.push_back(event.stream_id);
+        else if (event.connection_id == 0)
+            out.push_back(event.stream_id);
+        else
+            peers.emplace_back(event.connection_id, event.stream_id);
+    }
+    std::stable_sort(peers.begin(), peers.end(), [](auto const &a, auto const &b) { return a.first < b.first; });
+    out.insert(out.end(), others.begin(), others.end());
+    for (auto const &peer : peers)
+        out.push_back(peer.second);
+    return out;
+}
+
+/// The ids 1..n in the order a native server's table holds them -- a `qb::unordered_map` keyed by them, filled as its
+/// accepts fill it --: the order its drain gathers its connections in.
+std::vector<std::uint64_t>
+table_order(std::size_t const n) {
+    qb::unordered_map<std::uint64_t, int> table;
+    for (std::uint64_t id = 1; id <= n; ++id)
+        table.emplace(id, 0);
+    std::vector<std::uint64_t> ids;
+    ids.reserve(n);
+    for (auto const &entry : table)
+        ids.push_back(entry.first);
+    return ids;
+}
+
+/// The drain of one act that ends every peer of `ids` -- a close(), a restart --: connection 0's close, then each peer's
+/// close alone, or one other event of it and then its close, in the table's order.
+std::vector<qb::io::quic::backend_event>
+one_act_ends_every_peer(std::vector<std::uint64_t> const &ids, bool const an_event_before_each_close) {
+    std::vector<qb::io::quic::backend_event> list;
+    list.reserve(1 + ids.size() * (an_event_before_each_close ? 2 : 1));
+    list.push_back(event_of(event_kind::connection_closed, 0, list.size()));
+    for (const auto id : ids) {
+        if (an_event_before_each_close)
+            list.push_back(event_of(event_kind::stream_closed, id, list.size()));
+        list.push_back(event_of(event_kind::connection_closed, id, list.size()));
+    }
+    return list;
+}
+
+/// A list as drains leave one: what gathers an allocation refused moved -- each peer's events in their order, its close
+/// last if it has one --, connection 0's close queued after them or not, an event of connection 0 or of a peer after
+/// its close now and then, and a gather of other peers. The ids are drawn without repetition: a list holds one close
+/// of a peer at most, and one of connection 0.
+std::vector<qb::io::quic::backend_event>
+a_drain_list(splitmix64 &random) {
+    constexpr event_kind                     kOther[] = {event_kind::connected,           event_kind::stream_started,   event_kind::stream_data,
+                                                         event_kind::stream_data_acked,   event_kind::stream_closed,    event_kind::datagram,
+                                                         event_kind::stream_limit_raised, event_kind::peer_stop_sending};
+    std::vector<qb::io::quic::backend_event> list;
+    std::vector<std::uint64_t>               used;
+    const auto                               fresh_id = [&] {
+        for (;;) {
+            const std::uint64_t id = 1 + random.below(200);
+            if (std::find(used.begin(), used.end(), id) == used.end()) {
+                used.push_back(id);
+                return id;
+            }
+        }
+    };
+    const auto gather = [&](std::size_t const peers) {
+        for (std::size_t p = 0; p < peers; ++p) {
+            const auto id = fresh_id();
+            for (auto e = random.below(4); e > 0; --e)
+                list.push_back(event_of(kOther[random.below(std::size(kOther))], id, list.size()));
+            if (random.below(10) < 8)
+                list.push_back(event_of(event_kind::connection_closed, id, list.size()));
+            if (random.below(10) == 0) // an event of it after its close
+                list.push_back(event_of(kOther[random.below(std::size(kOther))], id, list.size()));
+        }
+    };
+    gather(random.below(6)); // what refused gathers moved
+    if (random.below(2) == 0)
+        list.push_back(event_of(event_kind::connection_closed, 0, list.size())); // a close() made in between
+    if (random.below(4) == 0)
+        list.push_back(event_of(kOther[random.below(std::size(kOther))], 0, list.size()));
+    gather(random.below(12)); // the drain's own gather
+    return list;
+}
+
+/// ceil(log2(n)), 0 for n <= 1.
+std::uint64_t
+ceil_log2(std::uint64_t const n) {
+    std::uint64_t k = 0;
+    while ((std::uint64_t{1} << k) < n)
+        ++k;
+    return k;
+}
+
+} // namespace quic_drain_order_test
+
+/**
+ * @test A native server's drain tells its list in the order its contract states, on every list
+ * @brief Huly QB-1284: connection 0's close first, every other event in its queued order, the peers' closes last by
+ *        ascending id -- the step's result asserted equal to the contract restated naively in the test, over 20 000
+ *        seeded lists as drains leave them (refused gathers' leftovers, connection 0's close among them, events of
+ *        connection 0 and after a peer's close, peers without a close, empty lists) and over the two lists of one act
+ *        that ends 1 000 peers in the server's table order.
+ */
+TEST(QuicNativeDrainOrder, TheListIsToldInTheOrderItsContractStates) {
+    namespace t = quic_drain_order_test;
+    t::splitmix64 random{0x51b1};
+    for (int round = 0; round < 20000; ++round) {
+        auto       list     = t::a_drain_list(random);
+        const auto expected = t::contract_order(list);
+        qb::io::quic::test::order_drain_list(list);
+        ASSERT_EQ(t::places(list), expected) << "list " << round << " of the seed";
+    }
+    for (const bool an_event_before_each_close : {false, true}) {
+        auto       list     = t::one_act_ends_every_peer(t::table_order(1000), an_event_before_each_close);
+        const auto expected = t::contract_order(list);
+        qb::io::quic::test::order_drain_list(list);
+        EXPECT_EQ(t::places(list), expected) << (an_event_before_each_close ? "an event before each close" : "the closes alone");
+    }
+}
+
+/**
+ * @test The order step costs one pass over the list and a sort of its closes
+ * @brief Huly QB-1284: one act that ends many peers -- close(), a restart, a failed transport -- puts as many closes in
+ *        one drain. The step's element moves and comparisons of a connection id, counted on the step itself by the
+ *        hooks' counting element, for 1 000, 10 000 and 100 000 peers in the server's table order, their closes alone or
+ *        each after one other event of its connection: each count under 4 (n + c log2 c), n the events and c the closes.
+ *        A list whose closes already stand in their order costs no move and a comparison a close. No clock is read.
+ */
+TEST(QuicNativeDrainOrder, TheStepCostsOnePassAndASortOfTheCloses) {
+    namespace t = quic_drain_order_test;
+    for (const bool an_event_before_each_close : {false, true})
+        for (const std::size_t peers : {std::size_t{1000}, std::size_t{10000}, std::size_t{100000}}) {
+            const auto          list        = t::one_act_ends_every_peer(t::table_order(peers), an_event_before_each_close);
+            const std::uint64_t n           = list.size();
+            const std::uint64_t c           = peers + 1;
+            const std::uint64_t bound       = 4 * (n + c * t::ceil_log2(c));
+            const auto [moves, comparisons] = qb::io::quic::test::order_drain_list_cost(list);
+            std::cout << "[  COST    ] " << peers << " peers, "
+                      << (an_event_before_each_close ? "an event before each close" : "the closes alone") << ": " << moves << " moves, "
+                      << comparisons << " comparisons, bound " << bound << '\n';
+            EXPECT_LE(moves, bound);
+            EXPECT_LE(comparisons, bound);
+            if (HasFailure())
+                return; // over its bound here, the step would run far longer at the next size: no clock stops it
+        }
+    // Every close already in its place: connection 0's first, the peers' last and ascending.
+    std::vector<qb::io::quic::backend_event> list;
+    list.push_back(t::event_of(t::event_kind::connection_closed, 0, 0));
+    for (std::uint64_t id = 1; id <= 1000; ++id)
+        list.push_back(t::event_of(t::event_kind::stream_data, id, list.size()));
+    for (std::uint64_t id = 1; id <= 1000; ++id)
+        list.push_back(t::event_of(t::event_kind::connection_closed, id, list.size()));
+    const auto [moves, comparisons] = qb::io::quic::test::order_drain_list_cost(list);
+    EXPECT_EQ(moves, 0u) << "a list in order was moved";
+    EXPECT_LE(comparisons, 2u * 1001u) << "a list in order cost more than a comparison or two a close";
 }
 #endif // QB_HAS_QUIC

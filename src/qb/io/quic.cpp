@@ -640,7 +640,7 @@ public:
                     _events.push_back(std::move(event));
                 }
             }
-            told_in_the_order_of_their_ids();
+            told_in_the_order_of_their_ids(_events);
         }
         auto out = std::move(_events);
         _events.clear();
@@ -2209,39 +2209,39 @@ private:
     // class: the lines other repositories cite above it do not move.
 
     /// The order a server's drain tells its list in (Huly QB-1284): connection 0's close -- the server's own -- first,
-    /// every other event in its order, then the connections' closes, last and in the order of their ids. Peers that
-    /// one act ends -- close(), a restart -- are told in that order whatever the table's (a hash table: `3 1 2` under
-    /// libstdc++, another order under MSVC's hash), and a connection's close stays the last event told of it -- each
-    /// close leaves its place for the end of the list, every other event keeping its order (a close swapped into
-    /// another's place went before its own connection's data, told after it), then the closes are sorted there. The
-    /// whole list, not only what one gather added: a gather an allocation refused leaves in the list what it moved
-    /// before the refusal, which the next drain tells ahead of its own gather -- ordered from that gather's start, the
-    /// refused drain's closes went first whatever their ids --, and a close() made in between queues connection 0's
-    /// close after them. In place, by rotations and swaps: no allocation, and the closes of one drain are few.
-    void
-    told_in_the_order_of_their_ids() noexcept {
-        const auto at = [this](std::size_t i) {
-            return _events.begin() + static_cast<std::ptrdiff_t>(i);
-        };
-        std::size_t lead = 0;              // connection 0's closes moved so far lie in [0, lead)
-        std::size_t tail = _events.size(); // the connections' closes moved so far lie in [tail, end)
-        std::size_t next = tail;           // [lead, next) is not read yet
-        while (next > lead) {
-            const std::size_t i = next - 1;
-            if (_events[i].type != backend_event::kind::connection_closed) {
-                next = i;
-            } else if (_events[i].connection_id == 0) {
-                std::rotate(at(lead), at(i), at(i + 1)); // first: what lay before it -- left to read -- one place on
-                ++lead;
-            } else {
-                std::rotate(at(i), at(i + 1), at(tail));
-                --tail;
-                next = i;
-            }
+    /// every other event in its order, then the connections' closes, last and in the order of their ids. Peers that one
+    /// act ends -- close(), a restart, a failed transport -- are told in that order whatever the table's (a hash table:
+    /// `3 1 2` under libstdc++, another order under MSVC's hash), and a connection's close stays the last event told of
+    /// it (a close swapped into another's place went before its own connection's data, told after it). The whole list,
+    /// not only what one gather added: a gather an allocation refused leaves in it what it moved, which the next drain
+    /// tells ahead of its own gather, and a close() made in between queues connection 0's close after them. A list has
+    /// one close of a connection at most -- a backend queues one in its life (queue_prepared_close(), one start), and
+    /// the drain after a gather erases each connection whose close it moved --: the ids sort the closes whole. One pass
+    /// keeps every other event in its order, the closes behind; connection 0's is rotated to the front, the peers'
+    /// sorted: O(n + c log c) for n events and c closes, O(n) when no close moves; in place, nothing allocated. `Event`
+    /// is `backend_event`: the test hooks count this step's moves and comparisons on an element of their own.
+    template <typename Event>
+    static void
+    told_in_the_order_of_their_ids(std::vector<Event> &events) noexcept {
+        std::size_t kept = 0; // [0, kept): every event that is no peer's close, in its order; [kept, read): closes
+        for (std::size_t read = 0; read < events.size(); ++read) {
+            if (events[read].type == backend_event::kind::connection_closed && events[read].connection_id != 0)
+                continue;
+            if (kept != read) // the close at `kept` goes where this event was: the closes are sorted below
+                std::swap(events[kept], events[read]);
+            ++kept;
         }
-        for (std::size_t i = tail + 1; i < _events.size(); ++i) // the closes, by id: an insertion sort
-            for (std::size_t j = i; j > tail && _events[j - 1].connection_id > _events[j].connection_id; --j)
-                std::swap(_events[j - 1], _events[j]);
+        const auto closes = events.begin() + static_cast<std::ptrdiff_t>(kept);
+        const auto own    = std::find_if(events.begin(), closes, [](Event const &event) { // connection 0's: one at most
+            return event.type == backend_event::kind::connection_closed;
+        });
+        if (own != closes)
+            std::rotate(events.begin(), own, std::next(own));
+        const auto by_id = [](Event const &a, Event const &b) {
+            return a.connection_id < b.connection_id;
+        };
+        if (!std::is_sorted(closes, events.end(), by_id))
+            std::sort(closes, events.end(), by_id);
     }
 
     /// A close whose CONNECTION_CLOSE left nothing -- ngtcp2 wrote no frame (a close type that writes none, a state that
@@ -2442,6 +2442,13 @@ public:
         const auto it = _server_connections.find(connection_id);
         return it == _server_connections.end() ? std::nullopt : it->second->queued_stream_for_test(0);
     }
+    // The step a server's drain orders its list with, on `events` (Huly QB-1284): the drain's own for `backend_event`,
+    // the same step on the counting element of `test::order_drain_list_cost()`.
+    template <typename Event>
+    static void
+    order_for_test(std::vector<Event> &events) noexcept {
+        told_in_the_order_of_their_ids(events);
+    }
 #endif
 };
 
@@ -2562,6 +2569,69 @@ fail_next_connection_writes(std::size_t count) {
 std::optional<std::pair<std::uint64_t, std::uint64_t>>
 queued_stream(backend &peer, std::uint64_t connection_id) {
     return native(peer).queued_stream_for_test(connection_id);
+}
+
+namespace {
+std::uint64_t counted_moves       = 0; ///< the element moves of the order step on `counted_event`s
+std::uint64_t counted_comparisons = 0; ///< its comparisons of a connection id
+
+// A connection id whose comparisons are counted: the order step compares one to 0 and two to each other.
+struct counted_id {
+    std::uint64_t value = 0;
+
+    friend bool
+    operator!=(counted_id const &id, std::uint64_t other) noexcept {
+        ++counted_comparisons;
+        return id.value != other;
+    }
+    friend bool
+    operator<(counted_id const &a, counted_id const &b) noexcept {
+        ++counted_comparisons;
+        return a.value < b.value;
+    }
+};
+
+// An event as the order step reads one -- its kind, its connection id --, whose moves are counted.
+struct counted_event {
+    backend_event::kind type = backend_event::kind::connected;
+    counted_id          connection_id;
+
+    counted_event(backend_event::kind kind, std::uint64_t id) noexcept
+        : type(kind)
+        , connection_id{id} {}
+    counted_event(counted_event &&other) noexcept
+        : type(other.type)
+        , connection_id(other.connection_id) {
+        ++counted_moves;
+    }
+    counted_event &
+    operator=(counted_event &&other) noexcept {
+        type          = other.type;
+        connection_id = other.connection_id;
+        ++counted_moves;
+        return *this;
+    }
+    counted_event(counted_event const &)            = delete;
+    counted_event &operator=(counted_event const &) = delete;
+    ~counted_event()                                = default;
+};
+} // namespace
+
+void
+order_drain_list(std::vector<backend_event> &events) {
+    native_backend::order_for_test(events);
+}
+
+std::pair<std::uint64_t, std::uint64_t>
+order_drain_list_cost(std::vector<backend_event> const &events) {
+    std::vector<counted_event> counted;
+    counted.reserve(events.size());
+    for (auto const &event : events)
+        counted.emplace_back(event.type, event.connection_id);
+    counted_moves       = 0;
+    counted_comparisons = 0;
+    native_backend::order_for_test(counted);
+    return {counted_moves, counted_comparisons};
 }
 } // namespace test
 #endif
