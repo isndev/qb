@@ -543,20 +543,26 @@ policy.
   `TheIdleTimeoutTellsZeroOnBothEnds`), and in `qb-io-test-system-quic-native-alloc-failure`.
 
 - **A QUIC server tells its peers' closes last in a drain, in the order of their connection ids (Huly QB-1284).** In
-  3.3.0 a server's drain told each connection's events in the order of its table, a hash table, each close where it
-  fell among them: the closes of three peers that one `close()` ended came out `3 1 2` with libstdc++, and those of
-  two peers `2 1` with MSVC, whose `std::hash` differs. qb's native backend now tells the other events of a drain in
-  the order it gathered them -- still the table's --, then the peers' closes, sorted by connection id: a connection's
-  close is the last event told of it. The server's own close (connection 0) is told where it was, before them. A peer
-  whose handshake completes in the drain where another peer closes is therefore told `connected` before that close,
-  on every platform; 3.3.0 told the two in its table's order, which with g++ put the close first when peer 1 closed as
-  peer 2 completed its handshake. In that `connected` handler the closing peer is still one of the server's peers:
-  `open_bidirectional_stream()` and `open_unidirectional_stream()` without a connection id -- connection 0, the sole
-  peer -- throw "Cannot open a QUIC stream on connection 0: the server has several peers", and `send_datagram()`
-  without an id or `close_connection(0)` acts on no connection, where 3.3.0, in that case, acted on the new peer. Name
-  the peer by the id its `connected` event carries. The order of the closes is witnessed in
+  3.3.0 a server's drain told each connection's events in the order of its table, a hash table, each close where it fell
+  among them: the closes of three peers that one `close()` ended came out `3 1 2` with libstdc++, and those of two peers
+  `2 1` with MSVC, whose `std::hash` differs. qb's native backend now tells the other events of a drain in the order it
+  gathered them -- still the table's --, then the peers' closes, sorted by connection id: a connection's close is the
+  last event told of it. The close a server's `close()` makes (connection 0's) is told first in its drain, also when a
+  drain an allocation refused left the peers' events behind; a failed transport's closes are the endpoint's own: the
+  peers', then connection 0's. A peer whose handshake completes in the drain where another peer closes is therefore told
+  `connected` before that close, on every platform; 3.3.0 told the two in its table's order, which with g++ put the
+  close first when peer 1 closed as peer 2 completed its handshake. In that `connected` handler the closing peer is
+  still one of the server's peers: `open_bidirectional_stream()` and `open_unidirectional_stream()` without a connection
+  id -- connection 0, the sole peer -- throw "Cannot open a QUIC stream on connection 0: the server has several peers",
+  and `send_datagram()` without an id or `close_connection(0)` acts on no connection, where 3.3.0, in that case, acted
+  on the new peer. Name the peer by the id its `connected` event carries. The order of the closes is witnessed in
   `qb-io-test-system-quic-handshake` (`ThePeersAServersCloseEndsAreToldInTheOrderOfTheirIds`,
-  `AConnectionsCloseIsTheLastEventToldOfItInADrain`).
+  `AConnectionsCloseIsTheLastEventToldOfItInADrain`, `AServersCloseTellsConnectionZerosCloseFirstInItsDrain`) and
+  `qb-io-test-system-quic-native-alloc-failure`
+  (`ThePeersAServersCloseEndsAreToldInTheOrderOfTheirIdsAcrossADrainAnAllocationRefused`); the `connected` first and the
+  calls without an id in `qb-io-test-system-quic-handshake`
+  (`APeerWhoseHandshakeCompletesInTheDrainWhereAnotherPeerClosesIsToldConnectedFirst`) and
+  `qb-io-test-unit-quic-adapter` (`TheCallsWithoutAnIdInTheNextPeersConnectedNameNoPeerWhileAClosingPeerIsListed`).
 
 - **`socket::set_nonblocking()` is one system call on POSIX (Huly QB-1284).** It sets the mode with one
   `ioctl(FIONBIO)` where 3.3.0 made two `fcntl()` calls (`F_GETFL`, `F_SETFL`), as libuv and nginx set it; `fcntl()`
@@ -1928,6 +1934,11 @@ policy.
     armed again; a `close()` after the failure closes nothing of the backend again (a later `listen()` or `connect()`
     starts it anew); nothing the backend reports after it is dispatched; no stream is opened on it
     (`open_*_stream_session()` throws); `stats()` counts no connection and no stream.
+  - A transport fails once. A second `fail_transport()` -- protected, the failure a derived class reports -- queued
+    connection 0's close again and the next drain told it again, as 3.3.0 told it at each call, on a server and on a
+    client, at the top level or from the handler of that close. Until a `listen()` or `connect()` returns, a call
+    after the first now releases what it may still hold, tells nothing and does not move `transport_epoch()`.
+    Witnessed in `qb-io-test-unit-quic-adapter` (`ATransportFailedTwiceTellsConnectionZerosCloseOnce`).
   - A client's failed read fails its transport as a failed write does, once what was read before it is drained -- it
     closed the endpoint, as `close()` does --, and a reconnect from that close's handler is taken. The read takes the
     largest UDP payload, an IPv6 datagram's 65527 bytes: past IPv4's 65507 (`qb::io::udp::socket::MaxDatagramSize`),
