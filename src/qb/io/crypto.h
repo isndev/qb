@@ -1155,18 +1155,18 @@ namespace detail {
  * found, and their marks, as they were -- unless OpenSSL drops them itself: its ring keeps 15 entries and drops the
  * oldest past them, and some of its calls empty the queue whole.
  *
- * A scope's start and end each look OpenSSL's thread state up, some 445 instructions together, so `qb::crypto` gives
- * two contracts. Its key operations (crypto_asymmetric.cpp: PEM conversion, the RSA, EC, Ed25519 and X25519 key pairs,
- * Ed25519 signatures, X25519 key exchange, RSA and EC signatures) open one in every member that names OpenSSL's
- * reason: the contract above, the scopes a call opens under 0.3 % of it (measured, a lone X25519 exchange included; an
- * EC signature, some 508 thousand instructions, is the cheapest). Its hot primitives (crypto_modern.cpp: `encrypt()`,
- * `decrypt()`, `decrypt_authenticated()`, `hash()`, `hmac()`, `generate_random_bytes()`), 4 to 7 thousand
- * instructions, where a scope would cost up to 12 %, open none: a failure names the queue's newest entry -- its own
- * when it queued one, another call's when it queued none -- and the queue is left as it is, the call's own entries in
- * it. A member built on these keeps its callee's contract: `hkdf()` and `derive_key()`'s HKDF path (`hmac()`);
- * `generate_token()`, `verify_token()`, `encrypt_with_metadata()` and `decrypt_with_metadata()` (`encrypt()`,
- * `decrypt()`); ECIES, both (its key agreement a key operation, its cipher a hot primitive); `qb::jwt`'s signatures
- * and checks (`hmac()`, or a key operation). The PBKDF2 helpers and `hmac_sha256()` name no reason of OpenSSL's.
+ * A scope's start and end each look OpenSSL's thread state up, some 445 instructions (callgrind, OpenSSL 3.5.7), so
+ * `qb::crypto` gives two contracts. Its key operations (crypto_asymmetric.cpp: PEM conversion, key pairs, signatures,
+ * X25519 key exchange) open one in every member that names OpenSSL's reason: the contract above, under 0.3 % of each
+ * one measured (an EC signature, some 508 thousand instructions, the cheapest; the key-pair generations not). Its hot
+ * primitives (crypto_modern.cpp: `encrypt()`, `decrypt()`, `decrypt_authenticated()`, `hash()`, `hmac()`,
+ * `generate_random_bytes()`; a 64-octet AES-256-GCM some 6 thousand instructions, a 32-octet draw 3.7, where a scope
+ * would cost 7 to 12 %, `hash()` and `hmac()` unmeasured) open none: a failure names the queue's newest entry -- its
+ * own when it queued one, another call's when it queued none -- and the queue is left as it is, the call's own entries
+ * in it. A member built on these keeps its callee's contract: `hkdf()` and `derive_key()`'s HKDF (`hmac()`);
+ * `generate_iv()` and `generate_key()`; `generate_token()`, `verify_token()`, `encrypt_with_metadata()` and
+ * `decrypt_with_metadata()` (`encrypt()`, `decrypt()`); ECIES (its key pair and agreement key operations, its HKDF and
+ * cipher hot primitives); `qb::jwt`'s signatures and checks. PBKDF2 and `hmac_sha256()` name no reason of OpenSSL's.
  * Defined at the end of crypto_asymmetric.cpp.
  *
  * `qb::io::ssl::Context`'s configuration calls open one too (context.cpp): a refused call names the newest entry it

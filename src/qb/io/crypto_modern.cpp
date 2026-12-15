@@ -30,7 +30,7 @@
 namespace qb {
 
 // On a failure alone, the newest entry of the thread's OpenSSL queue -- the call's own when it queued one --, and the
-// queue left as it is (Huly QB-1284): a scope costs up to 12 % of these calls (crypto_asymmetric.cpp's open one).
+// queue left as it is (Huly QB-1284): a scope would cost 7 to 12 % of the calls measured (crypto.h says which).
 static std::string
 get_openssl_error() {
     char err_buf[256];
