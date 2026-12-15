@@ -1559,12 +1559,14 @@ def dump_lines(lines, mode: str, census: "Census", place_of=None):
         return "the `%s` of %s" % (kind, where) if where else "the `%s`" % kind
 
     def refused_tree(n: int, raw: str, why: str) -> Failure:
+        # the node whose string the line break is in: the line above where it prints raw, else the one before it
+        raw_one = held if held is not None and prints_raw(node_kind(held)) else above
         return Failure("the AST dump of the %s mode is not read as expected: its line %d is a node's line %s -- %r "
-                       "(after line %d, %r, read as a node's line after %r)%s: a string clang prints raw puts the text "
-                       "after its line break on a line of its own, and a line of a node's shape there reads as the "
-                       "dump's own -- write that string on one line; the census cannot be trusted" % (
+                       "(the line above, %d: %r; before it: %r)%s: a string clang prints raw puts the text after its "
+                       "line break on a line of its own, and a line of a node's shape there reads as the dump's own -- "
+                       "write that string on one line; the census cannot be trusted" % (
                            mode, n, why, raw.rstrip()[:160], held_at, (held or "").rstrip()[:120],
-                           (above or "").rstrip()[:120], " -- %s" % said_of(above) if above else ""))
+                           (above or "").rstrip()[:120], " -- %s" % said_of(raw_one) if raw_one else ""))
 
     held, held_at, state, known = None, 0, "", True  # known: the quote the held line leaves open is read (lazily)
     above = None  # the node's line before the held one
