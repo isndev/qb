@@ -47,9 +47,9 @@ Each an `::error::` line that says why; the step exits 1:
   entry of the status `notrun` with any other message (an executable not found, a fixture that failed, CTest 4.5's
   SKIP_INSUFFICIENT_RESOURCES): no skip a list holds, and the row cannot be judged. A status ctest does not write.
   While one is unread, a listed name not seen skipped is not judged: it may be one of its skips;
-- a skip not listed; a listed name the row did not skip -- it ran, or the row no longer registers it: remove it; on a
-  tree that did not change, the designed signal that the RUNNER changed (a list holds facts about runners); a disabled
-  count that moved: the count read, the count listed, the line to write;
+- a skip not listed, whether an entry is unread or not; a listed name the row did not skip -- it ran, or the row no
+  longer registers it: remove it; on a tree that did not change, the designed signal that the RUNNER changed (a list
+  holds facts about runners); a disabled count that moved: the count read, the count listed, the line to write;
 - a list that is not the row's names: its first line `# <row>: ...` naming the row it is read for, then one name a
   line, once, nothing else -- no blank, no reason (a reason is the run's, on its `[skip]` line), no byte-order mark,
   UTF-8; each message about a list names its path and what to do;
@@ -68,6 +68,7 @@ WHAT A LIST CANNOT SAY, WHAT THE READING CANNOT TELL
 - The entries of a row are merged: a name is skipped on the row when one of its entries skipped it, and a list cannot
   say "skips under io_uring, runs under epoll" (QB_IO_EV_TEST_BACKENDS registers a binary once per backend).
 - A listed case is held by its name, never by its reason or its site: a second skip inside it holds as the first did.
+- `disabled:<entry>:<n>` is a count: a case disabled while another is enabled again holds, the count unchanged.
 - A binary that exits 0 inside a case after a run nested in that case or in an earlier one (or after a line it printed
   that ends as gtest's end line does) counting what the binary counts reads as whole, the skips of the cases after the
   nested run unread: GoogleTest marks no such exit unless TEST_PREMATURE_EXIT_FILE is set. No qb entry prints a nested
@@ -77,6 +78,12 @@ WHAT A LIST CANNOT SAY, WHAT THE READING CANNOT TELL
   as GoogleTest's: what would tell it, the PASSED line's count or a case's own skip line, is not read. No qb entry
   prints them.
 - Under --gtest_repeat, the last iteration's summary is held. No qb entry repeats.
+- A GoogleTest binary that prints no rule -- its main() takes the default printer out, or returns before
+  RUN_ALL_TESTS() -- reads as no GoogleTest entry: its skips are neither held nor refused. Nothing in the JUnit
+  document tells it from an entry that runs no GoogleTest binary: those carry the same `tier:` and `module:` labels.
+  No qb entry does it: no listener, no main() but qb's test main.
+- The none-started refusal takes a `[ RUN      ] ` printed anywhere in the output for a start: one printed before the
+  start line or after the summary defeats it.
 
 `--self-test` is the step's negative control: this script's command line on planted documents -- a JUnit document as
 ctest writes one, a list, a workflow --, every rule above a plant that must exit 1 with its words, or exit 0.
@@ -484,7 +491,8 @@ def self_test(script=__file__):
     listed = "[  SKIPPED ] 1 test, listed below:\n[  SKIPPED ] Planted.Skips\n"
     gtest_own = ("[  DEATH   ] a child's line\n[WARNING] gtest's own\n[  INFO ] gtest-port.cc:1:: its log\n"
                  "[ ERROR ] gtest-port.cc:2:: its log\n[ FATAL ] gtest-port.cc:3:: its log\n")
-    output = "Running main() from gtest_main.cc\n" + start + ran_lines + skips + gtest_own + ran + listed
+    output = ("Running main() from gtest_main.cc\n" + start + "[----------] 2 tests from Planted\n" + ran_lines + skips
+              + gtest_own + ran + listed)
     all_skipped = output.replace(ran_lines, "")
     typed = "Typed/unsigned int.Case"
     # One case that runs, and the summary of that run alone: no skipped block, no disabled count.
@@ -562,6 +570,8 @@ def self_test(script=__file__):
          ["disabled:planted: GoogleTest counts 3 case(s) of it disabled by their name, {list} holds 2 -- a case was "
           "disabled, or enabled again: write `disabled:planted:3` in place of `disabled:planted:2`"],
          ["skipped and not listed", "listed and not skipped"]),
+        ("a name line past the count is no skip of GoogleTest's", gtest(output + "[  SKIPPED ] Planted.Ran\n"),
+         good + ["Planted.Ran"], "row", 1, ["listed and not skipped: Planted.Ran"], []),
         ("an output cut before its end line", gtest(output.split("[==========] 2 tests")[0]), good, "row", 1,
          ["planted: no end line of GoogleTest"], []),
         ("an output ctest cut after a nested run's end line of the same counts",
@@ -581,6 +591,9 @@ def self_test(script=__file__):
         ("an end line of other counts than the start line's (the binary ended after a nested run)",
          gtest(three + "[ RUN      ] Planted.Parent\n" + child), [], "row", 1,
          ["its last end line counts 1 test(s) from 1 suite(s), its first start line 3 from 1"], []),
+        ("an end line of the start line's cases and other suites",
+         gtest(start + ran_lines + skips + ran.replace("from 1 test suite ran", "from 2 test suites ran") + listed), good,
+         "row", 1, ["its last end line counts 2 test(s) from 2 suite(s), its first start line 2 from 1"], []),
         ("an end line and no start line (the brief form)",
          gtest("dir/f.cpp:12: Skipped\na premise\n\n" + ran + "[  SKIPPED ] 1 test.\n"), [], "row", 1,
          ["an end line and no start line"], []),
@@ -620,6 +633,9 @@ def self_test(script=__file__):
         ("an entry ctest failed, its skips unread: a listed name not seen skipped is not judged",
          gtest(start + ran_lines + skips + "[ RUN      ] Planted.Crash\n", status="fail", message="SEGFAULT"),
          good + ["Planted.Gone"], "row", 1, ["(ctest failed it: SEGFAULT)", "not judged"], ["listed and not skipped"]),
+        ("an entry unread, another entry's skip not listed",
+         gtest(start + ran_lines + "[ RUN      ] Planted.Crash\n", "planted-crash", "fail", "SEGFAULT")
+         + gtest(output), [], "row", 1, ["(ctest failed it: SEGFAULT)", "skipped and not listed: Planted.Skips"], []),
         ("an entry ctest could not run (an executable it could not find), listed as a skip",
          gtest("Unable to find executable: /planted", "planted-missing", "notrun", "Unable to find executable"),
          ["ctest:planted-missing"], "row", 1,
@@ -686,13 +702,25 @@ def self_test(script=__file__):
         ("the list printed to commit, committed", gtest(output), list_header("row") + "\nPlanted.Skips\n", "row", 0,
          [], []),
         ("a row named with quotes in the matrix", gtest(output), good, "quoted", 0, [], []),
+        ("a row after a comment at another indentation", gtest(output), good, "quoted", 0, [], [],
+         {"workflow": flow.replace("          - name: 'quoted'", "    # a comment\n          - name: 'quoted'")}),
+        ("a file beside the lists that is no list", gtest(output), good, "row", 0, [], [],
+         {"files": {"README.md": "the lists of the rows\n"}}),
         ("an end line after a partial line", gtest(start + ran_lines + skips + "teardown note: done " + ran + listed),
          good, "row", 0, [], []),
         ("a start line after a partial line", gtest("static init... " + start + ran_lines + skips + ran + listed), good,
          "row", 0, [], []),
+        ("a line before the start line holding gtest's start line, and more words after it",
+         gtest("static init: [==========] Running 9 tests from 9 test suites. (quoted)\n" + output), good, "row", 0, [],
+         []),
         ("a line printed at exit holding gtest's end line, and more words after it",
          gtest(output + "at exit: [==========] 2 tests from 1 test suite ran. (1 ms total), it said\n"), good, "row", 0,
          [], []),
+        ("a line holding CTest's cut line, and more words around it",
+         gtest(output.replace("a reading", "quoting [This part of the test output was removed since it exceeds the "
+                              "threshold of 5 bytes.] in a reading")), good, "row", 0, [], []),
+        ("a line right after the PASSED line holding the count's words after others",
+         gtest(one_ran + "note: [  SKIPPED ] 1 test, listed below:\n[  SKIPPED ] Planted.Ran\n"), [], "row", 0, [], []),
         ("a case's skip line after a partial line, its message shown",
          gtest(start + ran_lines + skips.replace("[  SKIPPED ]", "progress 3/7...[  SKIPPED ]") + ran + listed),
          good, "row", 0, ["[skip] Planted.Skips: a premise (f.cpp:12)"], []),
@@ -827,9 +855,11 @@ def self_test(script=__file__):
                                 f"said that must not be {wrong}: {errors or said[-300:]!r}")
     said = " ".join(__doc__.split()).lower()
     missing = [words for words in ("what a list cannot say, what the reading cannot tell", "the entries of a row are "
-                                   "merged", "held by its name, never by its reason or its site", "exits 0 inside a case",
+                                   "merged", "held by its name, never by its reason or its site", "is a count: a case "
+                                   "disabled while another is enabled again holds", "exits 0 inside a case",
                                    "or in an earlier one", "the passed line's count", "the last iteration's summary is "
-                                   "held", "the form the matrix keeps") if words not in said]
+                                   "held", "prints no rule", "printed anywhere in the output for a start",
+                                   "the form the matrix keeps") if words not in said]
     if missing:
         failures.append(f"the doc does not say what a list cannot say, what the reading cannot tell: {missing}")
     for failure in failures:
