@@ -1376,7 +1376,7 @@ cancellation_token::deregister_callback(state &s, id_type id) noexcept {
         return;
     std::uint64_t    &place = detail::cancel_slot(s, slot);
     const auto        at    = static_cast<std::uint32_t>(place);
-    const std::size_t size = s.callbacks.size();
+    const std::size_t size  = s.callbacks.size();
     if (at >= size || s.callbacks[at].first != id)
         return;
     if (s.firing) {

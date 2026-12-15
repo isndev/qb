@@ -183,14 +183,14 @@ public:
     struct cancel_acquire_awaiter {
         static constexpr char const *qb_suspension_kind = "semaphore"; ///< suspension tracking (coroutine/tracking.h)
 
-        semaphore                  &sem;
-        cancellation_token          token;
-        waiter_node                 node;
+        semaphore                      &sem;
+        cancellation_token              token;
+        waiter_node                     node;
         cancellation_token::cancel_hook _hook{&on_token_cancelled, this}; ///< linked on the token while parked
-        std::shared_ptr<bool>       _sem_alive; ///< semaphore liveness; skip retract when false
-        bool                        _completed = false;
-        bool                        _parked    = false;
-        bool                        _resumed   = false; ///< set in await_resume: distinguishes granted-then-reclaimed
+        std::shared_ptr<bool>           _sem_alive;                       ///< semaphore liveness; skip retract when false
+        bool                            _completed = false;
+        bool                            _parked    = false;
+        bool                            _resumed   = false; ///< set in await_resume: distinguishes granted-then-reclaimed
 
         cancel_acquire_awaiter(semaphore &s, cancellation_token t)
             : sem(s)
