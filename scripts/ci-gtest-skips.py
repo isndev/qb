@@ -783,9 +783,13 @@ def self_test(script=__file__):
         ("a line printed at exit holding gtest's end line, and more words after it",
          gtest(output + "at exit: [==========] 2 tests from 1 test suite ran. (1 ms total), it said\n"), good, "row", 0,
          [], []),
-        ("a line holding CTest's cut line, and more words around it",
-         gtest(output.replace("a reading", "quoting [This part of the test output was removed since it exceeds the "
-                              "threshold of 5 bytes.] in a reading")), good, "row", 0, [], []),
+        ("lines holding CTest's cut lines, and more words before, after or around them",
+         gtest(output.replace("[  WRITE   ] a reading", "[  WRITE   ] quoting [This part of the test output was removed "
+                              "since it exceeds the threshold of 5 bytes.] in a reading, and The rest of the test "
+                              "output was removed since it exceeds the threshold of 5 bytes.\n[This part of the test "
+                              "output was removed since it exceeds the threshold of 5 bytes.] was quoted\nThe rest of "
+                              "the test output was removed since it exceeds the threshold of 5 bytes. was quoted")),
+         good, "row", 0, [], []),
         ("a case's skip line after a partial line, its message shown",
          gtest(start + ran_lines + skips.replace("[  SKIPPED ]", "progress 3/7...[  SKIPPED ]") + ran + listed),
          good, "row", 0, ["[skip] Planted.Skips: a premise (f.cpp:12)"], []),
