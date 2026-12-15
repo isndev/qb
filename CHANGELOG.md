@@ -391,12 +391,13 @@ policy.
   literals and directives: each line of a branch of a conditional that names a build-mode macro or a macro derived
   from one -- the list, and where each comes from, is in the script's head, and every name under `_LIBCPP_`,
   `_GLIBCXX_` or `_MSVC_STL_` is one --, and each line outside such a branch that names one or the identifier `debug`
-  (read as `qb::debug`), is refused unless the line that selects it ends with the comment the run prints, `//
-  abi-lint: allow <digest> <reason>`, its reason written. The digest reads the lines, every character of their
-  literals, the directives that select them, the header's path under its root and every `#define` and `#undef` of each
-  name they hold, with the conditions it stands under and the definitions of the macros those conditions test, through
-  every macro those definitions expand to, so that any change but a comment or a re-spacing outside literals refuses
-  them again; it does not say the reason is true. No reason answers a governed line that returns a value, a governed
+  (read as `qb::debug`), or on which the argument of `assert` writes (`++`, `--`, an assignment: it runs in Debug
+  alone), is refused unless the line that selects it ends with the comment the run prints, `// abi-lint: allow
+  <digest> <reason>`, its reason written. The digest reads the lines, every character of their literals, the
+  directives that select them, the header's path under its root and every `#define` and `#undef` of each name they
+  hold, with the conditions it stands under and the definitions of the macros those conditions test, through every
+  macro those definitions expand to, so that any change but a comment or a re-spacing outside literals refuses them
+  again; it does not say the reason is true. No reason answers a governed line that returns a value, a governed
   `#pragma`, `#include` or `#line`, `__COUNTER__` in a governed place, nor a line that holds, or whose macros reach,
   what CMake writes in a template (a `#cmakedefine`, a `@VAR@`): there the chain stops, and the line is refused. A
   header is refused whole where the script's reading and a compiler's are known to part -- its head lists these texts,

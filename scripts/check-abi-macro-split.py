@@ -8,7 +8,8 @@ compiled with. When a build-mode macro selects a type, a member, a base, a virtu
 enumerator in a shipped header, qb and its consumer disagree about a layout and nothing says so: the linker sees one
 name, find_package() runs before any flag of the consumer's is known, and qb's events are memcpy-relocated across
 cores. It happened twice: `qb::unordered_map` picked another container under NDEBUG, and `qb::Event::id_type` moved
-`Event::dest` from byte 8 to byte 16.
+`Event::dest` from byte 8 to byte 16. An `assert` whose argument writes does the same with no conditional written: its
+argument runs where NDEBUG is not defined alone (`assert(++n)`, then `n` read).
 
 WHAT IT IS FOR, AND WHAT BOUNDS IT
 ----------------------------------
@@ -39,8 +40,11 @@ layout. Every branch of a governing conditional is governed, `#else` too, and ev
     this script pins (below); by any other line, in any file, it derives as any macro does.
   * Outside every governed branch, a line of code that names a derived macro, a build-mode macro or the identifier
     `debug`, and a directive other than a conditional's, `#define` and `#undef` that names a derived or a build-mode
-    macro, is GOVERNED ON ITS OWN: what it names expands, or selects, differently by build mode. A `#define` whose
-    replacement names one derives, and is no finding.
+    macro, is GOVERNED ON ITS OWN: what it names expands, or selects, differently by build mode. So is a line of code
+    on which the argument of `assert` writes -- `++`, `--`, an `=` that is no comparison's, a compound assignment --,
+    the argument read, comments and literals blanked, to its closing parenthesis over the next lines of code: the
+    unit is those lines, its comment ends the last. A `#define` whose replacement names one derives, and is no
+    finding.
   * `qb::debug` -- qb/io.h's constant, `true` where NDEBUG is not defined -- is read as the identifier `debug`, in a
     line of code or in a `#define`'s replacement: qualified or not, by anything, behind `.` or `->` too, at a line's
     start or not. A directive other than `#define` (`#include <debug/vector>`, `#pragma`, `#error`) is not read for it.
@@ -107,7 +111,8 @@ definition used elsewhere, in either mode: every refusal prints the comment to w
     #endif
 
 The comment ends the LAST physical line of the branch's own directive (`#if...`, `#elif...`, `#else`), or the line
-governed on its own (its last physical line, when a backslash continues it); a `//` comment already there is replaced.
+governed on its own (its last physical line, when a backslash continues it; for an `assert` read over several lines,
+the last of them); a `//` comment already there is replaced.
 Its reason is words -- at least one letter, of any script --, and not the placeholder the refusal prints. Each of these
 is an error: a unit with no annotation; an annotation whose digest is not its unit's (the new comment is printed; when
 most annotations of a run are stale at once, the run says first that the root named is not the one they were pinned
@@ -270,9 +275,11 @@ LIMITS
     a type: the fourth item follows `#define` lines, nothing else;
   * a macro defined outside the paths read -- a compiler's not in the list, a library's neither in it nor under the
     three prefixes, a project's passed by `-D` -- is no build-mode macro here. The known instance is the library's own
-    `assert` (MSVC's `_STL_ASSERT` is of its kind): it expands differently under NDEBUG and is not seen, and what it can
-    change is not a function's body alone -- in an unevaluated operand it selects a type with no line under a
-    conditional and nothing naming `qb::debug` (a default template argument `!noexcept(assert(true))`);
+    `assert` (MSVC's `_STL_ASSERT` is of its kind): it expands differently under NDEBUG and is not seen -- but where
+    its argument, written on the line, writes (above) --, and what it can change is not a function's body alone: in an
+    unevaluated operand it selects a type with no line under a conditional and nothing naming `qb::debug` (a default
+    template argument `!noexcept(assert(true))`); a side effect made by a function the argument calls is not read,
+    nor an `assert` a macro's replacement holds;
   * a definition in a root that depends on the one judged (a module's `#define` of a macro qb's unit uses) is not in
     the judged root's run, so not in its digests: a module that redefines a qb macro is read by the module's run alone;
   * a name made by `##` (`#define QB_CAT(a, b) a##b`, then `#if QB_CAT(ND, EBUG)`) is not seen;
@@ -421,6 +428,9 @@ DEFINE = re.compile(r"\s*#\s*(define|undef)\s+([A-Za-z_$][A-Za-z0-9_$]*)(.*)", r
 NAME = re.compile(r"(?<![A-Za-z0-9_$])[A-Za-z_$][A-Za-z0-9_$]*")  # a name: ASCII alone, as a file read holds in code
 DEBUG_WORD = re.compile(r"(?<![\w$])debug(?![\w$])")
 RETURNS = re.compile(r"(?<![\w$])(?:return|co_return|co_yield)(?![\w$])")  # a value returned, unless `;` follows
+ASSERT = re.compile(r"(?<![A-Za-z0-9_$])assert[ \t\f\v]*\(")  # the library's `assert`: its argument runs in Debug alone
+WRITES = re.compile(r"\+\+|--|(?<![=!<>])=(?!=)|(?:<<|>>|[-+*/%&|^])=")  # in an argument: an increment, a decrement,
+# an assignment that is no comparison's, a compound assignment
 LINE_ENDS = re.compile("\r(?!\n)|[\x85\u2028\u2029]")  # a line end that is neither LF nor CR LF (NUL: refused apart)
 NOT_ASCII = re.compile(r"[^\x00-\x7f]")
 RAW_OPENER = re.compile(r'(?<![A-Za-z0-9_$])(?:u8|u|U|L)?R"[^()\\ \t\f\v\n]*\(')  # a raw string's opener, as spelled
@@ -709,13 +719,14 @@ class Cond:
 
 
 class Unit:
-    __slots__ = ("place", "lines", "governed", "digest", "selector", "closed")
+    __slots__ = ("place", "lines", "governed", "digest", "selector", "closed", "writes")
 
     def __init__(self, place: int, lines: list[Line], governed: int, digest: str, selector: str,
-                 closed: tuple[int, str] | None = None) -> None:
+                 closed: tuple[int, str] | None = None, writes: bool = False) -> None:
         self.place, self.lines, self.governed, self.digest = place, lines, governed, digest
         self.selector = selector  # the directives that select a branch, as its digest reads them; "" for a line
         self.closed = closed  # (the line, what it does) that no reason answers: a value, a pragma, an include, ...
+        self.writes = writes  # a line governed on its own by an `assert` whose argument writes
 
 
 class Header:
@@ -1030,6 +1041,29 @@ def returns_value(h: Header, k: int) -> bool:
     return False
 
 
+def assert_writes(h: Header, k: int) -> int:
+    """The last line of an `assert` that starts on line `k` of `h`, a line of code, and whose argument writes -- read to
+    its closing parenthesis over the next lines of code --; -1 for none. Its argument runs where NDEBUG is not defined
+    alone, so what it writes is a value a build mode selects."""
+    last = -1
+    for m in ASSERT.finditer(h.lines[k].text):
+        argument, depth, j, at = [], 0, k, m.end() - 1
+        while j < len(h.lines) and (j == k or h.lines[j].kind in ("code", "empty")):
+            text = h.lines[j].text
+            for c in text[at:]:
+                depth += (c == "(") - (c == ")")
+                if depth == 0:
+                    break
+                argument.append(c)
+            if depth == 0:
+                break
+            argument.append("\n")
+            j, at = j + 1, 0
+        if WRITES.search("".join(argument[1:])):
+            last = max(last, min(j, len(h.lines) - 1))
+    return last
+
+
 def closed_by(h: Header, k: int) -> str:
     """What line `k` of `h`, governed, does that no reason answers: its effect lands outside the unit, or it returns
     the build mode as a value -- "" for none."""
@@ -1082,12 +1116,18 @@ def units_of(h: Header, macros: set[str], defs: dict[str, list[str]] | None = No
         outer = lg.branch.outer if lg.branch is not None else None
         if outer is not None:
             outer.lines.append(lg)
-        elif (lg.kind == "code" and (names(lg.text) & macros or names_qb_debug(lg.text))) or (
+        elif (lg.kind == "code" and (names(lg.text) & macros or names_qb_debug(lg.text)
+                                     or assert_writes(h, index[id(lg)]) >= 0)) or (
                 lg.kind == "directive" and names(lg.text) & macros):
-            read, cmake = uses(names(lg.text))
-            what = closed_by(h, index[id(lg)]) or ("cmake" if cmake else "")
-            units.append(Unit(lg.last, [lg], 1, digest_of([h.rel, normal(lg)] + read), "",
-                              (lg.first, what) if what else None))
+            k = index[id(lg)]
+            end = assert_writes(h, k) if lg.kind == "code" else -1
+            span = h.lines[k:max(k, end) + 1]  # an `assert` that writes: the unit is its lines, to its parenthesis
+            named = set().union(*[names(x.text) for x in span])
+            read, cmake = uses(named)
+            what = next((w for w in (closed_by(h, index[id(x)]) for x in span) if w), "") or ("cmake" if cmake else "")
+            body = [normal(x) for x in span if x.kind != "empty"]
+            units.append(Unit(span[-1].last, span, len(body), digest_of([h.rel] + body + read), "",
+                              (lg.first, what) if what else None, end >= 0))
     for cond in h.conds:
         if not cond.governs or cond.branches[0].outer is not cond.branches[0]:
             continue
@@ -1245,6 +1285,10 @@ def check(h: Header, units: list[Unit], macros: set[str], pins: dict[str, tuple[
                 named += ["`debug` (read as `qb::debug`)"] if (u.lines[0].kind == "code"
                                                                and names_qb_debug(u.lines[0].text)) else []
                 what = "a line that names %s: it expands, or selects, differently by build mode" % ", ".join(named)
+                if u.writes:  # `assert`'s argument runs where NDEBUG is not defined alone
+                    what = ((what + ", and ") if named else "a line ") + (
+                        "whose `assert` argument writes (`++`, `--`, an assignment), which runs where NDEBUG is not "
+                        "defined alone")
             ending = [line_of(a) for a, b, kind in tx.comments
                       if kind == "//" and line_of(max(a, b - 1)) == u.place]  # a `//` comment ends the place
             if ending and ending[0] < u.place:  # begun above, a backslash continues it onto the place
