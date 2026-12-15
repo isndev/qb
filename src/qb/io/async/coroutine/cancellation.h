@@ -173,14 +173,14 @@ public:
         bool          cancelled{false};
         bool          firing{false};       ///< `cancel()` is walking `callbacks` in place (see remove_on_cancel).
         bool          _child_links{false}; ///< internal deletion discriminator; layout not yet certified
-        std::uint32_t free_slot{~std::uint32_t{0}}; ///< the first free entry of `slots`; all ones: none is free
+        std::uint32_t free_slot{0};        ///< the first free slot (a fresh token's: 0, inline); all ones: none
         /// Circular list of `cancel_hook`s, this sentinel included; empty when it points to itself.
         cancel_hook hooks;
-        // The live callbacks, each under its id: a registration that completes DEREGISTERS itself (remove_on_cancel) and
-        // leaves no entry behind. An id is `generation << 32 | slot`; `slots[slot]` is `generation << 32 | link`, the link being the
-        // callback's index here while it is registered, then the next free slot. Both steps are O(1), at any count.
+        // The live callbacks, each under its id `generation << 32 | slot`; slot 0 is `slot0`, slot k `slots[k - 1]`,
+        // each `generation << 32 | link`: the callback's index here while registered, then the next free slot.
         std::vector<std::pair<id_type, std::function<void()>>> callbacks;
         std::vector<std::uint64_t>                             slots;
+        std::uint64_t slot0{(std::uint64_t{1} << 32) | ~std::uint32_t{0}}; ///< inline: one callback allocates no slot
     };
 
 private:
@@ -1328,14 +1328,21 @@ cancellation_awaiter::on_token_cancelled(void *self) noexcept {
 }
 
 namespace detail {
-// Every slot of `s` is taken: a new one, generation 1, at the head of the free list. Out of line: once per high-water mark.
+// Every slot of `s` is taken: a new one, generation 1, at the head of the free list -- slot k > 0 is `slots[k - 1]`, slot
+// 0 the inline `slot0` a fresh token starts with. Out of line: once per high-water mark past the first callback.
 QB_NOINLINE inline void
 add_cancel_slot(cancellation_token::state &s) {
     constexpr std::uint32_t none = ~std::uint32_t{0};
-    if (s.slots.size() >= none)
+    if (s.slots.size() >= none - 1) // slots 0 .. none - 1: all ones names no slot
         throw std::length_error("cancellation_token: too many callbacks");
     s.slots.push_back((std::uint64_t{1} << 32) | s.free_slot);
-    s.free_slot = static_cast<std::uint32_t>(s.slots.size() - 1);
+    s.free_slot = static_cast<std::uint32_t>(s.slots.size());
+}
+
+// Slot `slot` of `s` (at most `s.slots.size()`): the inline one, or one of the vector.
+[[nodiscard]] inline std::uint64_t &
+cancel_slot(cancellation_token::state &s, std::uint32_t slot) noexcept {
+    return slot == 0 ? s.slot0 : s.slots[slot - 1];
 }
 } // namespace detail
 
@@ -1347,12 +1354,13 @@ cancellation_token::register_callback(state &s, std::function<void()> &&callback
     if (s.free_slot == ~std::uint32_t{0}) [[unlikely]]
         detail::add_cancel_slot(s);
     const std::uint32_t slot  = s.free_slot;
-    const std::uint64_t entry = s.slots[slot];
+    std::uint64_t      &place = detail::cancel_slot(s, slot);
+    const std::uint64_t entry = place;
     const id_type       id    = (entry & high) | slot;
     const auto          at    = static_cast<std::uint32_t>(s.callbacks.size());
     s.callbacks.emplace_back(id, std::move(callback)); // may throw: the slot stays free
-    s.free_slot   = static_cast<std::uint32_t>(entry);
-    s.slots[slot] = (entry & high) | at;
+    s.free_slot = static_cast<std::uint32_t>(entry);
+    place       = (entry & high) | at;
     return id;
 }
 
@@ -1364,9 +1372,10 @@ cancellation_token::deregister_callback(state &s, id_type id) noexcept {
     constexpr std::uint32_t none = ~std::uint32_t{0};
     constexpr std::uint64_t high = ~std::uint64_t{none};
     const auto              slot = static_cast<std::uint32_t>(id);
-    if (slot >= s.slots.size())
+    if (slot > s.slots.size()) // slots 0 (inline) .. slots.size()
         return;
-    const auto        at   = static_cast<std::uint32_t>(s.slots[slot]);
+    std::uint64_t    &place = detail::cancel_slot(s, slot);
+    const auto        at    = static_cast<std::uint32_t>(place);
     const std::size_t size = s.callbacks.size();
     if (at >= size || s.callbacks[at].first != id)
         return;
@@ -1375,14 +1384,14 @@ cancellation_token::deregister_callback(state &s, id_type id) noexcept {
         return;
     }
     if (const std::uint64_t next = (id >> 32) + 1; next <= none) [[likely]] { // free under the slot's next generation...
-        s.slots[slot] = (next << 32) | s.free_slot;
-        s.free_slot   = slot;
+        place       = (next << 32) | s.free_slot;
+        s.free_slot = slot;
     } else {
-        s.slots[slot] = ~std::uint64_t{0}; // ...or retired after its last one: never reused, so no id comes back
+        place = ~std::uint64_t{0}; // ...or retired after its last one: never reused, so no id comes back
     }
     if (at + 1 != size) { // the last callback fills the hole, as swap-with-back always did: `cancel()` walks that order
         s.callbacks[at]  = std::move(s.callbacks.back());
-        auto &moved_slot = s.slots[static_cast<std::uint32_t>(s.callbacks[at].first)];
+        auto &moved_slot = detail::cancel_slot(s, static_cast<std::uint32_t>(s.callbacks[at].first));
         moved_slot       = (moved_slot & high) | at;
     }
     s.callbacks.pop_back();

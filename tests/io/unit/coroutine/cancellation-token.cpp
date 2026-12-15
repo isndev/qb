@@ -356,6 +356,28 @@ TEST(CancellationToken, AfterACallbackThrowsTheRegistrationsLeftStayRemovable) {
     EXPECT_EQ(fired, 0);
 }
 
+// A fresh token's first callback takes the slot the state carries inline: registering one callback at a time -- a
+// child token's one `on_cancel`, a wait that registers and removes -- allocates no slot, however often it repeats.
+TEST(CancellationToken, OneCallbackAtATimeUsesTheInlineSlotAndAllocatesNone) {
+    cancellation_token token;
+    for (int round = 0; round < 3; ++round) {
+        auto const id = token.on_cancel([] {});
+        EXPECT_NE(id, 0u);
+        EXPECT_TRUE(token.get_state()->slots.empty()) << "round " << round << ": one callback took a slot of the vector";
+        token.remove_on_cancel(id);
+    }
+    auto const first  = token.on_cancel([] {});
+    auto const second = token.on_cancel([] {});
+    EXPECT_EQ(token.get_state()->slots.size(), 1u) << "a second live callback takes the vector's first slot";
+    EXPECT_NE(first, second);
+    int fired = 0;
+    token.on_cancel([&fired] { ++fired; });
+    token.remove_on_cancel(first);
+    token.remove_on_cancel(second);
+    token.cancel();
+    EXPECT_EQ(fired, 1);
+}
+
 // ---------------------------------------------------------------------------
 // Empty / null token — owns no state, never cancels, allocates nothing
 // ---------------------------------------------------------------------------
