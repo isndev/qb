@@ -4947,6 +4947,10 @@ SELF_TEST_HEADERS.update({
                                                   "    [[deprecated(\"the first line\\n`-DQB_LEGACY_API` restores "
                                                   "it\")]] void old_api();\n    W w;\n    T t;\n};\n"
                                                   "inline constexpr std::size_t used = sizeof(twin<int>);\n"),
+    # the same flag on a function of namespace qb itself: the line after the string sits where a sibling of a last
+    # child, or a child under a `|` its parent did not print, would -- the tree's marks refuse it, at no depth jump
+    "planted/g_dsib/t.h": (_width_tree("g_dsib", "") + "namespace qb {\n[[deprecated(\"the first line\\n"
+                                                        "`-DQB_LEGACY_API` restores it\")]] void old_api_dsib();\n}\n"),
     "planted/g_dqraw/t.h": _width_tree("g_dqraw", "template <class T>\nstruct holder {\n"
                                                   "    [[deprecated(\"the 5\\\" API is gone\\nuse the other one\")]] "
                                                   "void old_api();\n    W w;\n    T t;\n};\n"),
@@ -6336,6 +6340,11 @@ def self_test(compiler: str, flags_file: str | None, jobs: int, shard: tuple[int
                 compiler, "--include-root", inc, "--tree", "planted/g_dnode", "--floor", "1", "--body-floor", "1"], 1,
              ("is not read as expected: its line ", "`-DQB_LEGACY_API` restores it",
               "the `DeprecatedAttr` of planted/g_dnode/t.h:", "write that string on one line")),
+            ("an attribute's string on a function of namespace qb whose second line begins as a node's line: refused "
+             "by the tree's marks -- no sibling after a last child, no `|` its parent did not print", [
+                compiler, "--include-root", inc, "--tree", "planted/g_dsib", "--floor", "1", "--body-floor", "1"], 1,
+             ("is not read as expected: its line ", "its tree does not continue",
+              "write that string on one line")),
             ("a quote clang prints raw ends a string early: the line after it is no node's and continues none, refused "
              "by the grammar, by its number", [
                 compiler, "--include-root", inc, "--tree", "planted/g_dqraw", "--floor", "1", "--body-floor", "1"], 1,
