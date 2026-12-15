@@ -5288,7 +5288,7 @@ STAND_INS = ("refuses", "silent", "deaf", "blind", "blind_opt", "ast_crash", "as
              "ast_layout", "ast_stray", "lay_rename_local_member", "lay_drop_canary_member", "lay_drop_named",
              "lay_drop_unnamed", "ast_hide_defaulted", "ast_hide_use", "ast_col0", "ast_hide_tree_use",
              "ast_short_range", "ast_stray_root", "ast_block_stray", "json_one_name", "json_stray",
-             "ast_parm_unread")
+             "ast_parm_unread", "json_two_names", "ast_fn_begin")
 # What a compiler prints, measured: Apple clang 21's two lines when its dumper crashed on qbm-http's unit; the first
 # line of `--version` of Apple clang 21 and of clang 22; what clang 22 prints, and Apple clang 21, when its output
 # cannot be written (`ulimit -f`, run by hand on both: clang 22 its bug-report banner and a stack dump first).
@@ -5503,6 +5503,26 @@ def self_test(compiler: str, flags_file: str | None, jobs: int, shard: tuple[int
                                                  "sed -e 's/\"mangledName\": \"[^\"]*\"/\"mangledName\": \"_Z1xv\"/' "
                                                  "\"$out\"\nrm -f \"$out\"\nexit $rc\n"
                                                  % (shlex.quote(compiler), shlex.quote(compiler))),
+                               # The real compiler, a second mangled name in every function template of its JSON dump
+                               # of the uses (an instantiation more): a use reads one name, or none.
+                               ("json_two_names", "js=\nfor a do\n    [ \"$a\" = -ast-dump=json ] && js=1\ndone\n"
+                                                  "[ -z \"$js\" ] && exec %s \"$@\"\nout=$(mktemp) || exit 1\n"
+                                                  "%s \"$@\" > \"$out\"\nrc=$?\n"
+                                                  "sed -e 's/^  ]$/  ,{\"kind\": \"FunctionDecl\", \"mangledName\": "
+                                                  "\"_Z1yv\"}\\\n  ]/' \"$out\"\nrm -f \"$out\"\nexit $rc\n"
+                                                  % (shlex.quote(compiler), shlex.quote(compiler))),
+                               # The real compiler, a function template's node printed from its template head's line
+                               # (the canary's `local_in`; clang 23 ends the template's line with `external-linkage`):
+                               # where a local class's digest begins must be read right.
+                               ("ast_fn_begin", "ast=\nfor a do\n    [ \"$a\" = -ast-dump ] && ast=1\ndone\n"
+                                                "[ -z \"$ast\" ] && exec %s \"$@\"\nout=$(mktemp) || exit 1\n"
+                                                "%s \"$@\" > \"$out\"\nrc=$?\n"
+                                                "awk '/FunctionTemplateDecl/ && (/ local_in$/ || / local_in /) { if (match($0, "
+                                                "/<line:[0-9]+:[0-9]+/)) b = substr($0, RSTART + 1, RLENGTH - 1) }\n"
+                                                "/-FunctionDecl/ && / local_in / && b != \"\" { sub(/<line:[0-9]+:"
+                                                "[0-9]+/, \"<\" b); b = \"\" }\n{ print }' \"$out\"\n"
+                                                "rm -f \"$out\"\nexit $rc\n" % (shlex.quote(compiler),
+                                                                                   shlex.quote(compiler))),
                                # The real compiler, a declaration of another kind printed after its JSON dump of the
                                # uses: what the run reads there must be the uses' function templates alone.
                                ("json_stray", "js=\nfor a do\n    [ \"$a\" = -ast-dump=json ] && js=1\ndone\n"
@@ -6269,6 +6289,17 @@ def self_test(compiler: str, flags_file: str | None, jobs: int, shard: tuple[int
                 "--body-floor", "1", "--", '-UQB_HAS_SSL'], 1,
              ("the canary's use of `", "::default_follows<int>`, whose default follows NDEBUG, read as",
               "::default_follows_alias<int>`, whose default follows NDEBUG, read as", "not read as expected")),
+            ("two names of one use's specialization in a mode: the use is not read, and the run fails by the canary", [
+                stubs.get("json_two_names", compiler), "--include-root", inc, "--tree", "planted/h_dfla", "--floor",
+                "1", "--body-floor", "1", "--", '-UQB_HAS_SSL'], 1,
+             ("the canary's use of `", "::default_follows<int>`, whose default follows NDEBUG, read as",
+              "no one name", "not read as expected")),
+            ("a function template's node begun at its template head's line: where the canary's local class's digest "
+             "begins is not where it must, and the run fails by the canary", [
+                stubs.get("ast_fn_begin", compiler), "--include-root", inc, "--tree", "planted/g_local", "--floor",
+                "1", "--body-floor", "1", "--not-laid-out", os.path.join(inc, "planted/g_local_list.txt")], 1,
+             ("the first line of `", "::local_in()`'s declaration read at abi-layout-canary.h:",
+              "the digest of a local class's lines cannot be trusted", "not read as expected")),
             ("a declaration of another kind in the JSON dump of the uses fails the run, by its kind", [
                 stubs.get("json_stray", compiler), "--include-root", inc, "--tree", "planted/h_dfla", "--floor", "1",
                 "--body-floor", "1", "--", '-UQB_HAS_SSL'], 1,
