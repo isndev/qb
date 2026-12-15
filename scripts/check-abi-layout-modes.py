@@ -679,7 +679,8 @@ def parse_dump(text: str) -> tuple[dict[str, Layouts], int]:
 
 
 # An operator whose name holds `<` or `>` (a local class of one is named through it): its name, never an argument list
-OPERATOR_ANGLES_RE = re.compile(r"operator\s*(<=>|<<=|>>=|<<|>>|<=|>=|->\*|->|<|>)")
+# -- `operator` a whole word (`binary_operator<int>` is a template's name and its arguments)
+OPERATOR_ANGLES_RE = re.compile(r"\boperator\s*(<=>|<<=|>>=|<<|>>|<=|>=|->\*|->|<|>)")
 
 
 def own_name(key: str) -> str:
@@ -709,7 +710,11 @@ OWN_NAME_CASES = (  # a record's key -> its own qualified name
      "qb::ln_op::cls::operator>(const cls &)::local_more::nested_more"),
     ("struct qb::ln_op::cls::operator<=>(const cls &)::local_cmp", "qb::ln_op::cls::operator<=>(const cls &)::local_cmp"),
     ("struct qb::ln_op::cls::operator->()::local_arrow", "qb::ln_op::cls::operator->()::local_arrow"),
-    ("struct qb::holder<int, qb::other<char>>::inner<long>", "qb::holder::inner"))
+    ("struct qb::holder<int, qb::other<char>>::inner<long>", "qb::holder::inner"),
+    ("struct qb::binary_operator<int>", "qb::binary_operator"),
+    ("struct qb::holder<qb::less_operator<int>>", "qb::holder"),
+    ("struct qb::ops::operator_<int>::operator<(const qb::ops::operator_<int> &)::local",
+     "qb::ops::operator_::operator<(const qb::ops::operator_ &)::local"))
 
 
 def local_print_key(name: str, inline_scopes: set[str] | frozenset[str] = frozenset()) -> str:
@@ -4743,6 +4748,11 @@ SELF_TEST_HEADERS.update({
                                                   "    T t;\n    U u;\n};\n"
                                                   "inline constexpr std::size_t used = sizeof(packed<int>);\n"),
     "planted/h_dpack_list.txt": "planted/h_dpack/t.h qb::h_dpack::packed qb::h_dpack::packed<int>\n",
+    # a class template whose name ends in `operator`, explicitly specialized at namespace scope: placed by its name
+    "planted/h_opx/t.h": _width_tree("h_opx", "template <class T>\nstruct binary_operator {\n    T t;\n};\n"
+                                              "template <>\nstruct binary_operator<int> {\n    int x;\n    long y;\n};\n"
+                                              "inline constexpr std::size_t used = sizeof(binary_operator<char>) + "
+                                              "sizeof(binary_operator<int>);\n"),
     # a pack of values after a default (its type printed before its `...`), and a pack of templates: each a pack
     "planted/h_dpackn/t.h": _width_tree("h_dpackn", "template <class T = W, int... Ns>\nstruct packed_n {\n    T t;\n};\n"
                                                     "template <class T, class U = W, template <class> class... Tts>\n"
@@ -5852,6 +5862,10 @@ def self_test(compiler: str, flags_file: str | None, jobs: int, shard: tuple[int
              ("OK -- ", "0 UNPLACED")),
             ('a member class of a local class of a function in an inline namespace: placed', [
                 compiler, "--include-root", inc, "--tree", "planted/ln_inline", "--floor", "1", "--body-floor", "1"], 0,
+             ("OK -- ", "0 UNPLACED")),
+            ("an explicit specialization of a class template whose name ends in `operator`: placed by its name, a "
+             "sound tree passes", [
+                compiler, "--include-root", inc, "--tree", "planted/h_opx", "--floor", "1", "--body-floor", "1"], 0,
              ("OK -- ", "0 UNPLACED")),
             ('a member class of a local class of an operator whose name holds `<`, and of one whose name holds `>`: each placed by its own', [
                 compiler, "--include-root", inc, "--tree", "planted/ln_op", "--floor", "1", "--body-floor", "1"], 0,
