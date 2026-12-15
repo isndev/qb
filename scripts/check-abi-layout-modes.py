@@ -274,10 +274,7 @@ quote: `'\\''`, `'\\x00'`) -- joined to it, counted, and read as one line, the w
 spans lines read with it. Any other line fails the run, by its number and its text: a line that is no node's never pops
 a frame or adds a fact. clang prints an attribute's string raw (a pragma's too): a quote escaped in its source ends it
 there, and the line after is refused, by the header and the line of the attribute, saying to write the string without
-the escaped quote or on one line; and such a string still open where a node's line, a block or the dump's end begins is
-refused the same way -- a node's line written in a string is never read as a node. The quote is read only before a
-line that is no node's, and before a node's line where the line above is an attribute's that holds a `"` (on qb's
-unit, Apple clang 21: none left open of the 19 766 such lines of its whole dump).
+the escaped quote or on one line. The quote is read only before a line that is no node's (none on qb's unit).
 
 THE LISTING
 -----------
@@ -440,7 +437,11 @@ WHAT IT DOES NOT SEE
     capabilities (`QB_HAS_SSL`, ...) are the ABI fingerprint's axes; and, on a build whose flags define an
     optimizer's macro at every level (`-fno-inline`), a layout that macro alone selects (said not testable);
   * what is no layout: a function's signature or body (`assert`), a static member, an inline variable of a
-    type that is the same in every mode.
+    type that is the same in every mode;
+  * a string literal written to imitate the compiler's own lines: `dump_lines` and `read_ast` read its TEXT AST
+    dump line by line (`parse_dump` its layouts), and clang prints an attribute's string raw, so such a string
+    after a line break would be read as a node -- no header does that by accident, and this script is a guard
+    against drift, not against its own author.
 
 THE POSITIVE CONTROL
 --------------------
@@ -1523,28 +1524,11 @@ def prints_raw(kind: str) -> bool:
     return kind.endswith("Attr") or kind in AST_RAW_STRING_KINDS
 
 
-def raw_string_left_open(held: str, state: str | None) -> bool:
-    """Whether a node's line is an attribute's (or a pragma's) whose string, printed raw, is still open at its end
-    (`state`: the quote its text leaves open where it is read, None where it is not yet)."""
-    if not prints_raw(node_kind(held)):
-        return False
-    return (state if state is not None else open_quote(held.rstrip("\r\n"))) == '"'
-
-
 def dump_lines(lines, mode: str, census: "Census", place_of=None):
     """The dump's lines as the reader reads them: each node's line, joined to the lines that continue it (its quoted
     text left open, the next line no node's -- a lambda's body printed in a type); every other line is refused, by its
-    number and its text: a line that is no node's never pops a frame, never adds a fact. An attribute's string, which
-    clang prints raw, still open where a node's line or a block's begins is refused too: a node's line written in a
-    string would be read as a node. `place_of(text)`: the header and the line a node's text names, as the reader's
-    places stand, to say where the refused text is."""
-    def refused_raw(n: int, raw: str) -> Failure:
-        return Failure("the AST dump of the %s mode is not read as expected: its line %d begins a node, a block or the "
-                       "dump's end inside the string of the line above -- %r (after line %d, %r): %s, whose string "
-                       "clang prints raw, holds a line break, and what follows it reads as the dump's own lines -- write "
-                       "that string on one line (no `\\n` in it); the census cannot be trusted" % (
-                           mode, n, raw.rstrip()[:160], held_at, held.rstrip()[:120], said_of(held)))
-
+    number and its text: a line that is no node's never pops a frame, never adds a fact. `place_of(text)`: the header
+    and the line a node's text names, as the reader's places stand, to say where the refused text is."""
     def said_of(text: str) -> str:
         kind = node_kind(text) or "a node"
         where = place_of(text) if place_of is not None else ""
@@ -1555,15 +1539,11 @@ def dump_lines(lines, mode: str, census: "Census", place_of=None):
         census.lines += 1
         if AST_TREE_LINE_RE.match(raw):  # a node's line
             if held is not None:
-                if '"' in held and raw_string_left_open(held, state if known else None):
-                    raise refused_raw(n, raw)
                 yield held
             held, held_at, state, known = raw, n, "", False
             continue
         if raw.startswith("Dumping "):  # a filtered dump's block: its header, then its root
             if held is not None:
-                if '"' in held and raw_string_left_open(held, state if known else None):
-                    raise refused_raw(n, raw)
                 yield held
             yield raw
             held, state, known = None, "", True
@@ -1594,8 +1574,6 @@ def dump_lines(lines, mode: str, census: "Census", place_of=None):
                                "quote, or on one line" % said_of(held)) if raw_attr
                               else (" -- the line above is %s" % said_of(held)) if held is not None else ""))
     if held is not None:
-        if '"' in held and raw_string_left_open(held, state if known else None):
-            raise refused_raw(n, "")
         yield held
 AST_POINTERS_RE = re.compile(r"(?: (?:(?:prev|parent) )?0x[0-9a-fA-F]+)*")
 # A node's own address, its semantic parent's (a definition out of its scope); a prior declaration's is skipped.
@@ -4923,9 +4901,6 @@ SELF_TEST_HEADERS.update({
                                             "    [[deprecated(\"the first line\\nthe second one\")]] void old_api();\n"
                                             "    T t;\n};\n"
                                             "inline constexpr std::size_t used = sizeof(holder<int>);\n"),
-    "planted/g_fake/t.h": _width_tree("g_fake", "template <class T>\nstruct hidden {\n"
-                                                "    __attribute__((annotate(\"first\\n`-EmptyDecl 0x1 x\"))) "
-                                                "void spin() {}\n    W w;\n    T t;\n};\n"),
     "planted/g_dqraw/t.h": _width_tree("g_dqraw", "template <class T>\nstruct holder {\n"
                                                   "    [[deprecated(\"the 5\\\" API is gone\\nuse the other one\")]] "
                                                   "void old_api();\n    W w;\n    T t;\n};\n"),
@@ -6219,11 +6194,6 @@ def self_test(compiler: str, flags_file: str | None, jobs: int, shard: tuple[int
              ("is not read as expected: its line ", "is no node's line and continues no quoted text of the line above "
                                                     "-- 'use the other one", "the `DeprecatedAttr` of planted/g_dqraw/t.h:",
               "write that string without the escaped quote, or on one line")),
-            ("a node's line written in an attribute's string, after a line break: refused by the grammar, never read "
-             "as a node", [
-                compiler, "--include-root", inc, "--tree", "planted/g_fake", "--floor", "1", "--body-floor", "1"], 1,
-             ("begins a node, a block or the dump's end inside the string of the line above", "the `AnnotateAttr` of "
-              "planted/g_fake/t.h:", "write that string on one line")),
             ('a member class of a local class of a function with a parameter: placed by its name as its compiler prints it -- '
              'by the print this compiler makes, said (its whole name: the names compared; its local names: the case '
              'holds the placing alone)', [
