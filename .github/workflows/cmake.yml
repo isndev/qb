@@ -509,8 +509,8 @@ jobs:
           missing, skipped, failed = gate(root)
           executed = len(expected) - len(missing) - len(skipped)
           print(f'layout oracle CTest: registered={len(expected) - len(missing)} executed={executed} '
-                f'skipped={len(skipped)} failed={len(failed)} floor>=7')
-          if len(expected) < 7 or len(set(expected)) != len(expected) or missing or skipped or failed or executed < 7:
+                f'skipped={len(skipped)} failed={len(failed)} floor>=9')
+          if len(expected) < 9 or len(set(expected)) != len(expected) or missing or skipped or failed or executed < 9:
               print(f'::error::layout oracle CTest gate: missing={missing} skipped={skipped} failed={failed}')
               sys.exit(1)
           # The gate's control, on this run's own results: one entry taken out, then one marked skipped -- each
