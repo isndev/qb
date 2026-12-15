@@ -437,12 +437,12 @@ TEST_F(UriAlloc, TheFactoriesAndTheMovingAssignmentLeaveAnInvalidUriWhenTheyCann
 // The copying constructor and assignment are not noexcept: the copy of the text throws std::bad_alloc, as a
 // std::string's does -- the assigned uri as it was --, and the query map's failures leave a uri that is not valid.
 TEST_F(UriAlloc, TheCopyingConstructorAndAssignmentThrowOnTheCopyAndReportTheQueryMap) {
-    const std::string  text{reference_text};
-    std::optional<uri> u;
+    const std::string text{reference_text};
     for (const bool assign : {false, true}) {
         SCOPED_TRACE(assign ? "operator=(std::string const &)" : "uri(std::string const &)");
         int failing = 0;
         for (; failing < max_allocations; ++failing) {
+            std::optional<uri> u; // each attempt's own: g++ 16 lost, across the loop, that a reset one holds no uri
             if (assign)
                 u.emplace(std::string{previous_text});
             else

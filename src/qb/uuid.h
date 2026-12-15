@@ -27,7 +27,17 @@
 #ifndef QB_UUID_H
 #define QB_UUID_H
 
+// g++ 16 (16.2.0, not g++ 14) reads sha1::process_byte()'s store, inlined into get_digest(), as one past m_block, the
+// member hiding that its index is in [0, 63] at every entry; here, not in the vendored file, which records no local
+// change, and for a consumer's own unit too, which meets it with qb's headers as SYSTEM (Huly QB-1284).
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wstringop-overflow"
+#endif
 #include <qb/vendor/uuid/include/uuid.h>
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic pop
+#endif
 // Documented entry point: `qb::generate_random_uuid()` is defined in libqb-io, so a translation
 // unit may reach the archive through this header alone. Carrying the link-time ABI contract here
 // keeps the property "every top-level qb/*.h entry point fingerprints its configuration" true

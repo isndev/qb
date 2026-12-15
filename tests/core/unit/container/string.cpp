@@ -108,7 +108,16 @@ operator delete(void *p, std::nothrow_t const &) noexcept {
 #if defined(__cpp_sized_deallocation)
 void
 operator delete(void *p, std::size_t) noexcept {
+    // g++ 16 (16.2.0, not g++ 14) pairs this free() with an inlined ::operator new as mismatched, not reading that the
+    // replacement above takes every scalar block from malloc.
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wmismatched-new-delete"
+#endif
     std::free(p);
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic pop
+#endif
 }
 #endif
 #endif // QB_STRING_PROBE_REPLACES_ALLOCATOR
