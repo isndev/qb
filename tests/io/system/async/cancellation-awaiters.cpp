@@ -82,6 +82,35 @@ cancel_token_after(cancellation_token tok, qb::duration d) {
 
 } // namespace
 
+namespace cancellation_awaiters_test {
+/// Sleeps once on `token` through the awaiter itself, in a frame beyond the coroutine frame pool (a >4 KiB local): a
+/// hook left linked in that frame after it is freed is a heap-use-after-free AddressSanitizer reports.
+inline task<void>
+sleeps_once_in_a_big_frame(cancellation_token token, std::atomic<bool> *done) {
+    volatile char big[8192];
+    big[0] = 1;
+    co_await cancellable_sleep_awaiter{1ms, token};
+    big[1] = big[0];
+    done->store(true, std::memory_order_relaxed);
+}
+} // namespace cancellation_awaiters_test
+
+// ---------------------------------------------------------------------------
+// A cancellable_sleep that ENDED (its timer fired) leaves no hook on its token: its awaiter unlinked it on the way
+// out (QB-1284: the awaiters link an embedded cancel_hook), so a later cancel() reaches nothing of its freed frame.
+// ---------------------------------------------------------------------------
+
+TEST_F(CancellationAwaiters, CancellableSleepThatEndedLeavesNoHookOnItsToken) {
+    cancellation_token token;
+    std::atomic<bool>  done{false};
+    coro_scheduler().spawn(cancellation_awaiters_test::sleeps_once_in_a_big_frame(token, &done));
+    ASSERT_TRUE(qb::io::test::pump_until([&] { return done.load(std::memory_order_relaxed); })) << "the sleep never ended";
+    ASSERT_TRUE(qb::io::test::pump_until([] { return !coro_scheduler().has_work(); })) << "the ended frame was never freed";
+    EXPECT_EQ(qb::io::test::linked_cancel_hooks(token), 0u) << "the ended sleep left its hook linked on the token";
+    token.cancel(); // a hook left in the freed frame would fire here
+    EXPECT_TRUE(token.is_cancelled());
+}
+
 // ---------------------------------------------------------------------------
 // Polling loop that observes is_cancelled()
 // ---------------------------------------------------------------------------
