@@ -385,27 +385,39 @@ policy.
 
 - **`scripts/check-abi-macro-split.py` refuses every line a build-mode conditional compiles in a scanned header,
   unless the line that selects it carries a reason pinned to those lines by a digest (Huly QB-1284).** In 3.3.0 it
-  read the declarations at class scope under `NDEBUG`, `_DEBUG` or `DEBUG` to tell a data member from a function, and
-  a text cannot tell a function's body from a class's. It now reads no declaration, only lines, comments, literals
-  and directives: each line of a branch of a conditional that names a build-mode macro or a macro derived from one --
-  the list, and where each comes from, is in the script's head --, and each line outside such a branch that names
-  one or the identifier `debug` (read as `qb::debug`), is refused unless the line that selects it ends with the
-  comment the run prints, `// abi-lint: allow <digest> <reason>`, its reason written. The digest reads the lines, the
-  directives that select them, the header's path under its root and every `#define` and `#undef` of each name they
-  hold, so that a change of any refuses them again; it does not say the reason is true. No reason answers a governed
-  line that returns a value, a governed `#pragma`, `#include` or `#line`, or `__COUNTER__` in a governed place. A
-  header is refused whole where the script's reading and a compiler's can part: not UTF-8, a line end other than a
-  line feed or a carriage return before one, a character outside comments and literals that is not ASCII, `/*` in a
-  header-name or on a `#pragma`, `#error` or `#warning` line, a raw string's opener on a directive line, a literal
-  followed by a raw string's prefix, a conditional's directive read as inside a comment or a literal, conditionals
-  that do not balance. One root is judged a run; `--context DIR` reads a directory's definitions without judging it,
-  so that a module is judged with qb's; `--units-to FILE` writes the pinned units. The 3.3.0 annotation
-  `// abi-lint: allow <reason>`, with no digest, is no longer accepted. On qb's `src` it pins 11 units: seven
-  statements of functions' bodies in four headers and the two definitions of `qb::debug` in `qb/io.h`, annotated in
-  comments alone, and two of libev's in `src/qb/ev/ev.h`, pinned in the script's own table. Two headers change with
-  it: the pre-C++11 workaround that redefined `constexpr` in `qb/utility/build_macros.h` is gone, and the `#error` of
-  `qb/io/tcp/ssl/openssl_required.h` names its directory in words. What the script does not see is listed in its
-  head; what bounds it is the compiled check of `scripts/check-abi-layout-modes.py` (next entry).
+  matched four shapes anywhere in a conditional on `NDEBUG`, `_DEBUG` or `DEBUG` -- a type alias, a class's
+  definition, an alignment or a packing, a line shaped like a data member --, and a text cannot tell a data member
+  from a local variable, nor a function's body from a class's. It now reads no declaration, only lines, comments,
+  literals and directives: each line of a branch of a conditional that names a build-mode macro or a macro derived
+  from one -- the list, and where each comes from, is in the script's head, and every name under `_LIBCPP_`,
+  `_GLIBCXX_` or `_MSVC_STL_` is one --, and each line outside such a branch that names one or the identifier `debug`
+  (read as `qb::debug`), is refused unless the line that selects it ends with the comment the run prints, `//
+  abi-lint: allow <digest> <reason>`, its reason written. The digest reads the lines, every character of their
+  literals, the directives that select them, the header's path under its root and every `#define` and `#undef` of each
+  name they hold with the directives that select it, through every macro those definitions expand to, so that any
+  change but a comment or a re-spacing outside literals refuses them again; it does not say the reason is true. No
+  reason answers a governed line that returns a value, a governed `#pragma`, `#include` or `#line`, `__COUNTER__` in a
+  governed place, nor a line that holds, or whose macros reach, what CMake writes in a template (a `#cmakedefine`, a
+  `@VAR@`): there the chain stops, and the line is refused. A header is refused whole where the script's reading and a
+  compiler's are known to part -- its head lists these texts, and what it may misread without refusing --: not UTF-8,
+  a line end other than a line feed or a carriage return before one, a backslash and blanks before a line end, a
+  character outside comments and literals that is not ASCII, a header-name holding `/*`, `//`, a quote or a backslash
+  or written behind a comment, `#embed` and `__has_embed`, `/*` on a `#pragma`, `#error` or `#warning` line, a raw
+  string's opener on a directive line, a literal followed by a raw string's prefix, a conditional's directive read as
+  inside a comment or a literal, conditionals that do not balance, a header's template named otherwise than
+  `.cmakein`; each refusal says what to rewrite. A header's suffix is read in any case, and the template CMake writes
+  ev.h's configuration from, `src/qb/ev/config.h.cmakein`, is read as the text it is. One root is judged a run, where
+  3.3.0 took several (`DIR [DIR...]` is now a usage error); `--context DIR` reads a directory's definitions without
+  judging it, so that a module is judged with qb's and qb with no module's, and a run's last line says which contexts
+  it read, or that it read none; `--units-to FILE` writes the pinned units for a list read with each change. The 3.3.0
+  annotation `// abi-lint: allow <reason>`, with no digest, is no longer accepted. On qb's `src` it pins 11 units:
+  seven statements of functions' bodies in four headers and the two definitions of `qb::debug` in `qb/io.h`, annotated
+  in comments alone, and two of libev's in `src/qb/ev/ev.h`, pinned in the script's own table. Three headers change
+  with it: `qb/io/async/listener.h` lost the `#ifndef NDEBUG` that wrapped one `assert` and nothing else, the
+  pre-C++11 workaround that redefined `constexpr` in `qb/utility/build_macros.h` is gone, and the `#error` of
+  `qb/io/tcp/ssl/openssl_required.h` names its directory in words. What the script does not see is listed in its head;
+  what bounds it is the compiled check of `scripts/check-abi-layout-modes.py` (next entry), for the records it lays
+  out, the macros it varies, on the host that runs it.
 
 - **`qb-core-test-unit-abi-layout-modes`: the compiler checks that no build mode changes a layout of qb's (Huly
   QB-1284).** `NDEBUG`, `_DEBUG`, `DEBUG` and the optimizer's level are no part of qb's ABI fingerprint -- a consumer

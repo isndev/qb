@@ -216,12 +216,12 @@ compares qb's configuration against qb's configuration. It cannot see, and does 
   were removed in 3.0 (`qb::unordered_map`/`unordered_set`, and `qb::Event::id_type`). Two guards hold
   it, each for what it reads. [`scripts/check-abi-macro-split.py`](./scripts/check-abi-macro-split.py)
   reads the text of qb's own headers in CI: it refuses every line a conditional on a build-mode
-  macro of its list, or on a macro derived from one, compiles -- a virtual function added under one
-  among them -- and every line that names `qb::debug`, unless a reason is pinned; a value returned,
-  a pragma, an include, a `#line` or `__COUNTER__` under such a conditional is refused with no
-  reason possible, and a header is refused whole where its reading and a compiler's are known to
-  part (its head lists those texts, and what it may misread without refusing); not the vendored
-  headers, nor a width another constant derived from them selects, which it does not follow. Since 3.4 the
+  macro -- of its list, or under `_LIBCPP_`, `_GLIBCXX_` or `_MSVC_STL_` --, or on a macro derived from one, compiles
+  -- a virtual function added under one among them -- and every line that names `qb::debug`, unless a reason is
+  pinned; a value returned, a pragma, an include, a `#line`, `__COUNTER__` or what CMake writes in a template, under
+  such a conditional, is refused with no reason possible, and a header is refused whole where its reading and a
+  compiler's are known to part (its head lists those texts, and what it may misread without refusing); not the
+  vendored headers, nor a width another constant derived from them selects, which it does not follow. Since 3.4 the
   test `qb-core-test-unit-abi-layout-modes` compiles qb's headers with clang in seven modes, each a
   build (CMake's four configurations, the two debug macros and both at `-O0`, `-O2` without
   `NDEBUG`) and fails

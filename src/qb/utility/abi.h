@@ -84,20 +84,20 @@
  *
  * Deliberately **excluded**, each for a reason that must be re-argued before it changes:
  *
- * - **`NDEBUG`** — changes **no** record layout, nor do `_DEBUG`, `DEBUG` and the optimizer's level; two guards, one reads, one measures:
+ * - **`NDEBUG`** — selects **no** layout of a record qb declares, nor do `_DEBUG`, `DEBUG` and the optimizer's level. Under MSVC `_DEBUG` also
+ *   picks the debug standard library (`_ITERATOR_DEBUG_LEVEL` 2), whose containers, and a qb record holding one, are laid out otherwise, and
+ *   that library's `#pragma detect_mismatch` makes the linker refuse the mix (LNK2038). Two guards hold qb's part, one reads, one measures:
  *   `qb/scripts/check-abi-macro-split.py` refuses each line of qb's headers a build-mode conditional compiles that no pinned reason answers;
  *   ctest `qb-core-test-unit-abi-layout-modes` (clang) compares every record one TU lays out in seven modes, each body of qb's headers holding
  *   storage laid out but those listed (no vtable), and what a class or alias template names with defaults left out. Neither holds a width in a
  *   specialization no TU lays out. A Debug consumer of a Release archive is *supported, CI-tested*: `.github/workflows/install-consume.yml`
  *   builds Release, Debug **and** an unset `CMAKE_BUILD_TYPE`, CMake's **default**; `NDEBUG` in the fingerprint would make it a link failure.
  *
- *   The residual is **open, not fixed** — say so here rather than describing a remedy as though it
- *   had been applied. 39 `assert(` sites and 7 `#if*NDEBUG` blocks still sit inside `inline` and
- *   template bodies in shipped headers, so two translation units that disagree about `NDEBUG` emit
- *   two bodies under one vague-linkage symbol and **object order alone** decides which survives.
- *   Measured with the same two objects on macOS/ld-prime and Linux/GNU ld 2.44:
- *   `main.o tu_dbg.o` -> `exit=0` (no assert), `tu_dbg.o main.o` -> `exit=134`
- *   (`async_mutex::unlock`, `qb/io/async/coroutine/sync.h`).
+ *   The residual is **open, not fixed** — say so here rather than describing a remedy as though it had been applied. 39 `assert(` sites and 7
+ *   `#if*NDEBUG` blocks still sit inside `inline` and template bodies in shipped headers, so two translation units that disagree about `NDEBUG`
+ *   emit two bodies under one vague-linkage symbol and **object order alone** decides which survives. Measured with the same two objects on
+ *   macOS/ld-prime and Linux/GNU ld 2.44: `main.o tu_dbg.o` -> `exit=0` (no assert), `tu_dbg.o main.o` -> `exit=134` (`async_mutex::unlock`,
+ *   `qb/io/async/coroutine/sync.h`).
  *
  *   It stays open because every candidate fix costs more than it saves: compiling the asserts
  *   unconditionally puts a branch on `schedule_via_current` and `generator<T>::iterator::operator*`
