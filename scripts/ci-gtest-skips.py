@@ -39,14 +39,17 @@ Each an `::error::` line that says why; the step exits 1:
   gtest's form (the binary ended before it; colours); an end line and no start line (gtest's brief form); a last end
   line counting otherwise than the first start line; cases counted and none started (a global environment's SetUp()
   that skips); no `[  PASSED  ]` right after the end line (a line printed between them fails a sound row: the safe
-  side); a skip count with no names, or fewer names than the count; a line of the summary's count form --
-  `[  SKIPPED ] K tests, listed below:`, `  YOU HAVE n DISABLED TESTS` -- printed after the end line anywhere but its
-  place (the disabled line of an entry ctest failed is not judged). An entry ctest failed with such an output is named
-  with its failure. A GoogleTest entry CTest skipped by its SKIP_REGULAR_EXPRESSION: CTest ranks the expression above
-  the exit code, so a case of it may have failed -- the expression is to be removed (qb_add_test() sets none). An
-  entry of the status `notrun` with any other message (an executable not found, a fixture that failed, CTest 4.5's
-  SKIP_INSUFFICIENT_RESOURCES): no skip a list holds, and the row cannot be judged. A status ctest does not write.
-  While one is unread, a listed name not seen skipped is not judged: it may be one of its skips;
+  side); a skip count with no names, or fewer names than the count; after the end line, a line that holds a count of
+  the summary -- `[  SKIPPED ] K tests, listed below:` or `[  SKIPPED ] K tests.`, `YOU HAVE n DISABLED TESTS` --
+  anywhere but as the whole line at its place: printed outside the summary, or a quote of its words, or GoogleTest's
+  own count after another writer's partial line, which the text cannot tell apart -- the safe side (in an entry ctest
+  failed the disabled form is not judged; the skip form is, GoogleTest printing none in its FAILED blocks). An entry
+  ctest failed with such an output is named with its failure. A GoogleTest entry CTest skipped by its
+  SKIP_REGULAR_EXPRESSION: CTest ranks the expression above the exit code, so a case of it may have failed -- the
+  expression is to be removed (qb_add_test() sets none). An entry of the status `notrun` with any other message (an
+  executable not found, a fixture that failed, CTest 4.5's SKIP_INSUFFICIENT_RESOURCES): no skip a list holds, and the
+  row cannot be judged. A status ctest does not write. While one is unread, a listed name not seen skipped is not
+  judged: it may be one of its skips;
 - a skip not listed, whether an entry is unread or not; a listed name the row did not skip -- it ran, or the row no
   longer registers it: remove it; on a tree that did not change, the designed signal that the RUNNER changed (a list
   holds facts about runners); a disabled count that moved: the count read, the count listed, the line to write;
@@ -117,6 +120,9 @@ PASSED = re.compile(r"^\[  PASSED  \] \d+ tests?\.$")
 SKIP_COUNT = re.compile(r"^\[  SKIPPED \] (\d+) tests?(, listed below:|\.)$")
 SKIP_NAME = re.compile(r"^\[  SKIPPED \] (.+)$")
 DISABLED_COUNT = re.compile(r"^  YOU HAVE (\d+) DISABLED TESTS?$")
+# The words of either count wherever they stand in a line: after the end line, held nowhere, refused but at the place.
+COUNT_WORDS = (re.compile(r"\[  SKIPPED \] \d+ tests?(?:, listed below:|\.)"),
+               re.compile(r"YOU HAVE \d+ DISABLED TESTS?"))
 HEADER = re.compile(r"^# (\S+):")
 # CTest's own words (Source/CTest, cmCTestRunTest.cxx and cmCTestTestHandler.cxx at 3.24.0, 3.28.3, 3.31.10, 4.0.0,
 # 4.2.0, 4.4.5 and 4.5.1 read): the line it writes where it cut an entry's output, in every truncation mode, the same in
@@ -174,7 +180,8 @@ def closing_summary(lines, end, failed):
     TESTS` -- 0 when there is none. Of an entry ctest failed, the disabled count is not read (None): GoogleTest prints
     it after its FAILED blocks. A problem when the summary cannot be read: no PASSED line right after the end line, a
     count with no names (the brief form, GTEST_BRIEF), fewer names than the count, a line of the count form printed
-    after the end line anywhere but its place."""
+    after the end line anywhere but its place, a line that holds a count's words anywhere but as that whole line at its
+    place (for an entry ctest failed, the disabled words are not judged)."""
     after = lines[end + 1:]
     if not after or not PASSED.match(after[0]):
         return [], None, "no `[  PASSED  ]` line right after its end line, where GoogleTest's closing summary starts"
@@ -204,6 +211,11 @@ def closing_summary(lines, end, failed):
         if SKIP_COUNT.match(line) or not failed and DISABLED_COUNT.match(line):
             return names, None, (f"a line of GoogleTest's summary form printed outside its summary, {index} line(s) "
                                  f"after its end line: {line!r} -- GoogleTest prints it in its summary only")
+        if COUNT_WORDS[0].search(line) or not failed and COUNT_WORDS[1].search(line):
+            return names, None, (f"a line that holds the words of GoogleTest's count, {index} line(s) after its end "
+                                 f"line, not as the whole line at its place: {line!r} -- a quote of the count's words, "
+                                 "or GoogleTest's own count after another writer's partial line: the step cannot "
+                                 "tell which")
     return names, disabled, None
 
 
@@ -630,6 +642,21 @@ def self_test(script=__file__):
         ("a disabled count after a line that is not the spacer",
          gtest(off.replace("\n\n  YOU HAVE", "\nat exit\n  YOU HAVE").format(2)), ["disabled:planted:2"], "row", 1,
          ["a line of GoogleTest's summary form printed outside its summary, 2 line(s) after its end line"], []),
+        ("GoogleTest's own skip count after another writer's partial line, its skip not listed",
+         gtest(start + ran_lines + skips + ran + "worker: " + listed), [], "row", 1,
+         ["planted: a line that holds the words of GoogleTest's count, 1 line(s) after its end line, not as the whole "
+          "line at its place: 'worker: [  SKIPPED ] 1 test, listed below:' -- a quote of the count's words, or "
+          "GoogleTest's own count after another writer's partial line: the step cannot tell which"], []),
+        ("GoogleTest's own disabled count after another writer's partial line, not listed",
+         gtest(off.replace("\n\n  YOU HAVE", "\n\nworker:   YOU HAVE").format(3)), [], "row", 1,
+         ["a line that holds the words of GoogleTest's count, 2 line(s) after its end line, not as the whole line at "
+          "its place: 'worker:   YOU HAVE 3 DISABLED TESTS'"], []),
+        ("a line right after the PASSED line holding the count's words after others",
+         gtest(one_ran + "note: [  SKIPPED ] 1 test, listed below:\n[  SKIPPED ] Planted.Ran\n"), [], "row", 1,
+         ["a line that holds the words of GoogleTest's count, 1 line(s) after its end line"], ["[skip] Planted.Ran"]),
+        ("no count of GoogleTest's, then a line printed at exit holding its words",
+         gtest(off.split("\n  YOU HAVE")[0] + "\na destructor says:  YOU HAVE 9 DISABLED TESTS\n"), [], "row", 1,
+         ["a line that holds the words of GoogleTest's count, 2 line(s) after its end line"], ["disabled:planted:9"]),
         ("an entry ctest failed, its skips unread: a listed name not seen skipped is not judged",
          gtest(start + ran_lines + skips + "[ RUN      ] Planted.Crash\n", status="fail", message="SEGFAULT"),
          good + ["Planted.Gone"], "row", 1, ["(ctest failed it: SEGFAULT)", "not judged"], ["listed and not skipped"]),
@@ -719,8 +746,6 @@ def self_test(script=__file__):
         ("a line holding CTest's cut line, and more words around it",
          gtest(output.replace("a reading", "quoting [This part of the test output was removed since it exceeds the "
                               "threshold of 5 bytes.] in a reading")), good, "row", 0, [], []),
-        ("a line right after the PASSED line holding the count's words after others",
-         gtest(one_ran + "note: [  SKIPPED ] 1 test, listed below:\n[  SKIPPED ] Planted.Ran\n"), [], "row", 0, [], []),
         ("a case's skip line after a partial line, its message shown",
          gtest(start + ran_lines + skips.replace("[  SKIPPED ]", "progress 3/7...[  SKIPPED ]") + ran + listed),
          good, "row", 0, ["[skip] Planted.Skips: a premise (f.cpp:12)"], []),
@@ -761,9 +786,6 @@ def self_test(script=__file__):
          gtest("[==========] Running 0 tests from 0 test suites.\n[==========] 0 tests from 0 test suites ran. (0 ms "
                "total)\n[  PASSED  ] 0 tests.\n\n  YOU HAVE 2 DISABLED TESTS\n\n"), ["disabled:planted:2"], "row", 0,
          [], []),
-        ("no count of GoogleTest's, then a line printed at exit holding its words",
-         gtest(off.split("\n  YOU HAVE")[0] + "\na destructor says:  YOU HAVE 9 DISABLED TESTS\n"), [], "row", 0, [],
-         []),
         ("an entry ctest failed whose summary reads, its skip listed", gtest(failed, status="fail", message="Failed"),
          good, "row", 0, ["== row: 1 reading line(s)"], []),
         ("an entry ctest failed, its disabled count after its FAILED blocks: not read, its listed count not judged",
