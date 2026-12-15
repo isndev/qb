@@ -2587,6 +2587,8 @@ public:
             child._oracle_seen = false;
             marked += child._close_listed ? 1 : 0;
             stats const part = child._close_listed ? stats{} : child._stats;
+            // Compared as bytes: every field a std::uint64_t, no padding -- equal bytes, equal values.
+            static_assert(std::has_unique_object_representations_v<stats>);
             if (std::memcmp(&part, &child._counted, sizeof(stats)) != 0)
                 broken("a connection's part of the statistics is not its statistics (a change not settled)", entry.first);
             add_counted(walked, part);
@@ -2606,6 +2608,7 @@ public:
         for (std::size_t slot = 1; slot < _rtt_heap.size(); ++slot)
             if (rtt_of(_rtt_heap[(slot - 1) / 2]) < rtt_of(_rtt_heap[slot]))
                 broken("the RTT heap is out of order", _rtt_heap[slot]->_connection_id);
+        static_assert(std::has_unique_object_representations_v<stats>); // as above
         if (std::memcmp(&walked, &_children_counted, sizeof(stats)) != 0)
             broken("the statistics' sums are not a walk's over the connections", 0);
     }
