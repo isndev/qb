@@ -5144,7 +5144,7 @@ SELF_TEST_HEADERS.update({
                               "planted/h_lay/t.h qb::h_lay::pring qb::h_lay::pring<int>\n"
                               "planted/h_lay/t.h qb::h_lay::lam qb::h_lay::lam<int>\n"
                               "planted/h_lay/t.h qb::h_lay::lring qb::h_lay::lring<int>\n",
-    # stated limits, in the review's own trees: a record the default shapes that the use reaches only through a
+    # stated limits, as found: a record the default shapes that the use reaches only through a
     # container or a member template (l_q1d), through a pointer to a member class, an enumeration a use names, a
     # function template's default (l_q1b) -- each follows NDEBUG while the run passes. A change that holds one turns
     # its case red: then the limit is no longer one, and its texts must say so
