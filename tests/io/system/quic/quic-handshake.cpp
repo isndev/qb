@@ -5089,4 +5089,45 @@ TEST(QuicNativeDrainOrder, TheStepCostsOnePassAndASortOfTheCloses) {
     EXPECT_EQ(moves, 0u) << "a list in order was moved";
     EXPECT_LE(comparisons, 2u * 1001u) << "a list in order cost more than a comparison or two a close";
 }
+/**
+ * @test A turn that tells the close of every connection of a native server visits each connection a few times, not once
+ *       a close
+ * @brief Huly QB-1284: the endpoint reads its backend's statistics at every connection's close it dispatches
+ *        (current_stats()), and a server's statistics were a walk over its connections, its count of the closes listed
+ *        a comparison of every listed id with those before it. 200 connections, the server's close(), then one turn as
+ *        the endpoint makes it -- its deadline and its write test twice, its packets and its events twice, the
+ *        statistics three times and once for every close told --: the connections the listener's walks visited in that
+ *        turn, counted by the oracle's counter (the hooks' variant), at most 2 c ceil(log2 c) for c = 200 closes. No
+ *        clock is read.
+ */
+TEST(QuicNativeServerTurn, ATurnThatTellsEveryCloseVisitsEachConnectionAFewTimesNotOnceAClose) {
+    namespace t = quic_handshake_order_test;
+    ASSERT_TRUE(require_ssl_files());
+    t::peers          p;
+    const auto        connected = p.connect(200);
+    const std::size_t c         = connected.size();
+    ASSERT_EQ(c, 200u) << "the peers did not all connect";
+    p.server->close(5, "the server's close");
+    const auto  before = qb::io::quic::test::server_children_visited();
+    std::size_t told   = 0;
+    for (int half = 0; half < 2; ++half) {
+        static_cast<void>(p.server->next_timeout());
+        static_cast<void>(p.server->wants_write());
+        static_cast<void>(p.server->drain_packets());
+        for (auto const &event : p.server->drain_events()) {
+            if (event.type == qb::io::quic::backend_event::kind::connection_closed && event.connection_id != 0) {
+                ++told;
+                static_cast<void>(p.server->current_stats()); // the endpoint's read at each close it dispatches
+            }
+        }
+    }
+    for (int sample = 0; sample < 3; ++sample)
+        static_cast<void>(p.server->current_stats());
+    const auto visited = qb::io::quic::test::server_children_visited() - before;
+    const auto bound   = 2 * c * quic_drain_order_test::ceil_log2(c);
+    std::cout << "[  COST    ] " << c << " closes told in one turn: " << visited << " connections visited, bound " << bound << '\n';
+    ASSERT_EQ(told, c) << "not every close was told in the turn";
+    EXPECT_LE(visited, bound);
+    EXPECT_EQ(p.server->current_stats().active_connections, 0u) << "a connection told closed is still counted";
+}
 #endif // QB_HAS_QUIC

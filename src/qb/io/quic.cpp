@@ -10,6 +10,8 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <deque>
 #include <exception>
@@ -252,6 +254,16 @@ make_room(std::vector<T> &items, std::size_t more) {
 static_assert(std::is_nothrow_move_constructible_v<packet> && std::is_nothrow_move_assignable_v<packet>);
 static_assert(std::is_nothrow_move_constructible_v<backend_event>);
 
+// The oracle of a server's turn (Huly QB-1284): compiled where the suites run unoptimised or link the hooks' variant,
+// never into a Release library. See checked_native_backend, below the class.
+#if !defined(NDEBUG) || defined(QB_IO_QUIC_TEST_HOOKS)
+#define QB_IO_QUIC_SERVER_ORACLE 1
+inline std::uint64_t server_children_visited = 0; ///< children a listener's walks visited, every walk (the cost cases)
+#define QB_IO_QUIC_VISITED() ++server_children_visited
+#else
+#define QB_IO_QUIC_VISITED() static_cast<void>(0)
+#endif
+
 class native_backend final : public backend {
     struct queued_stream {
         std::uint64_t          stream_id = 0;
@@ -476,6 +488,7 @@ public:
             // it waited for the next pass (Huly QB-1283).
             std::exception_ptr failed;
             for (auto &entry : _server_connections) {
+                QB_IO_QUIC_VISITED();
                 try {
                     access(*entry.second)->on_timeout(now);
                 } catch (...) {
@@ -507,8 +520,10 @@ public:
             return _base;
         if (_server_parent) {
             auto next = std::chrono::steady_clock::time_point::max();
-            for (auto const &entry : _server_connections)
+            for (auto const &entry : _server_connections) {
+                QB_IO_QUIC_VISITED();
                 next = std::min(next, entry.second->next_timeout());
+            }
             return next;
         }
         if (!_conn)
@@ -528,6 +543,7 @@ public:
             if (!_packets.empty())
                 return true;
             for (auto const &entry : _server_connections) {
+                QB_IO_QUIC_VISITED();
                 if (entry.second->wants_write())
                     return true;
             }
@@ -543,6 +559,7 @@ public:
     drain_packets() override {
         if (_server_parent) {
             for (auto &entry : _server_connections) {
+                QB_IO_QUIC_VISITED();
                 auto packets = access(*entry.second)->drain_packets();
                 try {
                     _packets.insert(_packets.end(), std::make_move_iterator(packets.begin()), std::make_move_iterator(packets.end()));
@@ -617,6 +634,7 @@ public:
 
             // After what the list holds -- connection 0's close, a refused gather's events --, the whole ordered below
             for (auto &entry : _server_connections) {
+                QB_IO_QUIC_VISITED();
                 auto events = access(*entry.second)->drain_events();
                 if (events.empty())
                     continue;
@@ -2530,6 +2548,61 @@ private:
         }
     }
 
+#ifdef QB_IO_QUIC_SERVER_ORACLE
+
+public:
+    /// A listener's kept state held against the walks it replaced, after each of its public calls (checked_native_backend):
+    /// (iii) the statistics' sums and largest RTT equal a walk over its children, each child's part is its statistics --
+    /// none once its close is listed --, every child not listed holds its slot in an ordered heap; (iv) the marks and
+    /// their count equal the list of the closes listed, which holds no id twice. A violation ends the process on one line
+    /// that names the invariant and the connection.
+    void
+    check_server_invariants() const noexcept {
+        if (!_server_parent)
+            return;
+        const auto broken = [](char const *what, std::uint64_t id) noexcept {
+            std::fprintf(stderr, "qb: a QUIC server's kept state is wrong: %s (connection %llu)\n", what, static_cast<unsigned long long>(id));
+            std::fflush(stderr);
+            std::abort();
+        };
+        stats       walked{};
+        std::size_t marked = 0, in_heap = 0;
+        for (auto const &entry : _server_connections) {
+            auto const &child  = *entry.second;
+            const bool  listed = std::find(_server_closed_connections.begin(), _server_closed_connections.end(), entry.first)
+                                 != _server_closed_connections.end();
+            if (child._close_listed != listed)
+                broken(listed ? "a listed close's connection is not marked" : "a marked connection's close is not listed", entry.first);
+            marked += child._close_listed ? 1 : 0;
+            stats const part = child._close_listed ? stats{} : child._stats;
+            if (std::memcmp(&part, &child._counted, sizeof(stats)) != 0)
+                broken("a connection's part of the statistics is not its statistics (a change not settled)", entry.first);
+            add_counted(walked, part);
+            if (child._close_listed) {
+                if (child._rtt_slot != no_slot)
+                    broken("a listed connection holds a slot in the RTT heap", entry.first);
+                continue;
+            }
+            if (child._rtt_slot >= _rtt_heap.size() || _rtt_heap[child._rtt_slot] != &child)
+                broken("a connection's slot in the RTT heap is wrong", entry.first);
+            ++in_heap;
+        }
+        if (marked != _listed_closes)
+            broken("the count of the closes listed is not the number of marked connections", 0);
+        for (std::size_t i = 0; i < _server_closed_connections.size(); ++i)
+            for (std::size_t j = 0; j < i; ++j)
+                if (_server_closed_connections[i] == _server_closed_connections[j])
+                    broken("the list of the closes holds an id twice", _server_closed_connections[i]);
+        if (in_heap != _rtt_heap.size())
+            broken("the RTT heap holds another set than the connections not listed", 0);
+        for (std::size_t slot = 1; slot < _rtt_heap.size(); ++slot)
+            if (rtt_of(_rtt_heap[(slot - 1) / 2]) < rtt_of(_rtt_heap[slot]))
+                broken("the RTT heap is out of order", _rtt_heap[slot]->_connection_id);
+        if (std::memcmp(&walked, &_children_counted, sizeof(stats)) != 0)
+            broken("the statistics' sums are not a walk's over the connections", 0);
+    }
+#endif
+
 #ifdef QB_IO_QUIC_TEST_HOOKS
 
 public:
@@ -2566,6 +2639,132 @@ public:
     }
 #endif
 };
+
+#ifdef QB_IO_QUIC_SERVER_ORACLE
+/// The native backend as make_native_backend() returns it where the oracle is compiled: each public call forwarded, and
+/// after each one that can change a listener -- the statistics read included -- its kept state checked against the walks
+/// it replaced (`check_server_invariants()`). Same allocation as the backend alone: it holds the backend, not a pointer.
+class checked_native_backend final : public backend {
+    struct checked_after {
+        native_backend const &backend;
+        ~checked_after() {
+            backend.check_server_invariants();
+        }
+    };
+
+public:
+    native_backend inner;
+
+    void
+    configure(settings const &config) override {
+        inner.configure(config);
+    }
+    void
+    start_server(qb::io::endpoint const &local, std::vector<std::string> const &alpn_protocols, tls_config const &tls) override {
+        checked_after after{inner};
+        inner.start_server(local, alpn_protocols, tls);
+    }
+    void
+    start_client(qb::io::endpoint const &local, qb::io::endpoint const &remote, std::vector<std::string> const &alpn_protocols,
+                 tls_config const &tls) override {
+        inner.start_client(local, remote, alpn_protocols, tls);
+    }
+    void
+    on_udp_datagram(packet_view datagram) override {
+        checked_after after{inner};
+        inner.on_udp_datagram(datagram);
+    }
+    void
+    on_timeout(std::chrono::steady_clock::time_point now) override {
+        checked_after after{inner};
+        inner.on_timeout(now);
+    }
+    [[nodiscard]] std::chrono::steady_clock::time_point
+    next_timeout() const override {
+        return inner.next_timeout();
+    }
+    [[nodiscard]] bool
+    wants_write() const noexcept override {
+        return inner.wants_write();
+    }
+    std::vector<packet>
+    drain_packets() override {
+        checked_after after{inner};
+        return inner.drain_packets();
+    }
+    std::vector<backend_event>
+    drain_events() override {
+        checked_after after{inner};
+        return inner.drain_events();
+    }
+    [[nodiscard]] std::uint64_t
+    open_stream(stream_direction direction) override {
+        checked_after after{inner};
+        return inner.open_stream(direction);
+    }
+    [[nodiscard]] std::uint64_t
+    open_stream(std::uint64_t connection_id, stream_direction direction) override {
+        checked_after after{inner};
+        return inner.open_stream(connection_id, direction);
+    }
+    void
+    send_stream_data(std::uint64_t connection_id, std::uint64_t stream_id, std::span<const std::byte> data, bool fin) override {
+        checked_after after{inner};
+        inner.send_stream_data(connection_id, stream_id, data, fin);
+    }
+    void
+    extend_stream_credit(std::uint64_t connection_id, std::uint64_t stream_id, std::uint64_t bytes) override {
+        checked_after after{inner};
+        inner.extend_stream_credit(connection_id, stream_id, bytes);
+    }
+    void
+    reset_stream(std::uint64_t connection_id, std::uint64_t stream_id, std::uint64_t application_error_code) override {
+        checked_after after{inner};
+        inner.reset_stream(connection_id, stream_id, application_error_code);
+    }
+    void
+    stop_stream(std::uint64_t connection_id, std::uint64_t stream_id, std::uint64_t application_error_code) override {
+        checked_after after{inner};
+        inner.stop_stream(connection_id, stream_id, application_error_code);
+    }
+    void
+    send_datagram(std::uint64_t connection_id, std::span<const std::byte> data) override {
+        checked_after after{inner};
+        inner.send_datagram(connection_id, data);
+    }
+    void
+    close_connection(std::uint64_t connection_id, std::uint64_t application_error_code, std::string_view reason) override {
+        checked_after after{inner};
+        inner.close_connection(connection_id, application_error_code, reason);
+    }
+    void
+    close(std::uint64_t application_error_code, std::string_view reason) override {
+        checked_after after{inner};
+        inner.close(application_error_code, reason);
+    }
+    [[nodiscard]] stats
+    current_stats() const noexcept override {
+        checked_after after{inner};
+        return inner.current_stats();
+    }
+    [[nodiscard]] std::optional<qb::duration>
+    smoothed_rtt(std::uint64_t connection_id) const noexcept override {
+        return inner.smoothed_rtt(connection_id);
+    }
+    [[nodiscard]] bool
+    set_accepting_connections(bool accepting) noexcept override {
+        return inner.set_accepting_connections(accepting);
+    }
+    [[nodiscard]] std::optional<std::uint64_t>
+    local_streams_left(std::uint64_t connection_id, stream_direction direction) const noexcept override {
+        return inner.local_streams_left(connection_id, direction);
+    }
+    [[nodiscard]] bool
+    tells_received_stop_sending() const noexcept override {
+        return inner.tells_received_stop_sending();
+    }
+};
+#endif
 
 } // namespace
 #undef QB_IO_NGTCP2_HAS_CALLBACKS_V3
@@ -2608,7 +2807,9 @@ native_backend_ready() noexcept {
 
 std::unique_ptr<backend>
 make_native_backend() {
-#ifdef QB_HAS_QUIC
+#if defined(QB_HAS_QUIC) && defined(QB_IO_QUIC_SERVER_ORACLE)
+    return std::make_unique<checked_native_backend>();
+#elif defined(QB_HAS_QUIC)
     return std::make_unique<native_backend>();
 #else
     throw std::runtime_error(unavailable_reason());
@@ -2639,6 +2840,8 @@ namespace test {
 namespace {
 native_backend &
 native(backend &peer) {
+    if (auto *checked = dynamic_cast<checked_native_backend *>(&peer))
+        return checked->inner;
     auto *found = dynamic_cast<native_backend *>(&peer);
     if (!found)
         throw std::invalid_argument("test peer must use the native QUIC backend");
@@ -2684,6 +2887,11 @@ fail_next_connection_writes(std::size_t count) {
 std::optional<std::pair<std::uint64_t, std::uint64_t>>
 queued_stream(backend &peer, std::uint64_t connection_id) {
     return native(peer).queued_stream_for_test(connection_id);
+}
+
+std::uint64_t
+server_children_visited() {
+    return ::qb::io::quic::server_children_visited;
 }
 
 namespace {
