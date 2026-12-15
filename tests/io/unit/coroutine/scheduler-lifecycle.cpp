@@ -2988,3 +2988,193 @@ TEST_F(CoroutineSchedulerTests, ATeardownDrainWhoseDestructionCancelsAnotherFini
     }
     EXPECT_EQ(detail::CoroutineFrameAllocator::live_frames, baseline) << "a frame was freed twice, or never";
 }
+
+namespace scheduler_lifecycle_test {
+/// Counts, in `*count`, the destructions of the frame that holds it as its parameter.
+struct counts_destruction {
+    int *count;
+    explicit counts_destruction(int *c) noexcept
+        : count(c) {}
+    counts_destruction(counts_destruction &&other) noexcept
+        : count(std::exchange(other.count, nullptr)) {}
+    counts_destruction &operator=(counts_destruction &&) = delete;
+    ~counts_destruction() {
+        if (count)
+            ++*count;
+    }
+};
+
+/// A spawned coroutine in a frame beyond the pool that ends at once; its frame counts its destruction.
+inline task<void>
+finishes_at_once_in_a_big_frame(counts_destruction guard) {
+    beyond_the_pool pad{};
+    pad.bytes[0] = 1;
+    (void) guard;
+    co_return;
+}
+
+/// Reclaims `*target` through `sched`, in its own turn of the drain.
+inline task<void>
+reclaims(CoroutineScheduler *sched, std::coroutine_handle<> *target) {
+    sched->cancel_spawned(*target);
+    co_return;
+}
+
+/// Parks until woken, twice; counts each resumption in `*resumed`.
+inline task<void>
+parks_counting(int *resumed) {
+    co_await std::suspend_always{};
+    ++*resumed;
+    co_await std::suspend_always{};
+    ++*resumed;
+}
+
+/// Parks once, in a frame beyond the pool; counts its resumption.
+inline task<void>
+parks_counting_in_a_big_frame(int *resumed) {
+    beyond_the_pool pad{};
+    pad.bytes[0] = 1;
+    co_await std::suspend_always{};
+    ++*resumed;
+    pad.bytes[1] = pad.bytes[0];
+}
+
+/// Parks, keeping its handle in `*at` for the case to wake.
+struct park_at {
+    std::coroutine_handle<> *at;
+    bool
+    await_ready() const noexcept {
+        return false;
+    }
+    void
+    await_suspend(std::coroutine_handle<> h) noexcept {
+        *at = h;
+    }
+    void
+    await_resume() const noexcept {}
+};
+
+/// A branch of a race in a frame beyond the pool: parks until woken, counts its resumption, returns `value`.
+inline task<int>
+branch_in_a_big_frame(std::coroutine_handle<> *at, int *resumed, int value) {
+    beyond_the_pool pad{};
+    pad.bytes[0] = 1;
+    co_await park_at{at};
+    ++*resumed;
+    co_return value + pad.bytes[0] - 1;
+}
+} // namespace scheduler_lifecycle_test
+
+/**
+ * @test A spawned frame that ended earlier in the same drain, then reclaimed through `cancel_spawned()`, is destroyed
+ *       once: by the reclaim.
+ * @brief The ended frame waits in the drain's deferred destructions and is still owned. The reclaim destroys it and
+ *        nulls its entry there, found by the index its promise kept; a reclaim that left the entry had the drain's end
+ *        destroy the frame a second time (a double free under AddressSanitizer, the frame being beyond the pool).
+ */
+TEST_F(CoroutineSchedulerTests, AFrameThatEndedEarlierInTheDrainAndIsReclaimedIsDestroyedOnce) {
+    const long              baseline  = detail::CoroutineFrameAllocator::live_frames;
+    int                     destroyed = 0;
+    CoroutineScheduler      standalone;
+    std::coroutine_handle<> ended;
+    {
+        scheduler_lifecycle_test::scoped_current const bound{&standalone};
+        ended = standalone.spawn_tracked(
+            scheduler_lifecycle_test::finishes_at_once_in_a_big_frame(scheduler_lifecycle_test::counts_destruction{&destroyed}));
+        standalone.spawn(scheduler_lifecycle_test::reclaims(&standalone, &ended));
+        standalone.run_ready(); // `ended` runs to its end, the reclaim runs, then the drain's deferred destructions
+    }
+    EXPECT_EQ(destroyed, 1) << "the ended frame was destroyed " << destroyed << " time(s)";
+    EXPECT_FALSE(standalone.has_work());
+    EXPECT_EQ(detail::CoroutineFrameAllocator::live_frames, baseline);
+}
+
+/**
+ * @test A spawned frame woken -- queued -- and reclaimed before the drain reaches it is never resumed, and no longer
+ *       counted as queued.
+ * @brief The reclaim leaves its entry in the ready queue and takes the frame out of the in-flight set; the drain skips
+ *        an entry whose frame is not in flight. A drain that resumed it read and ran the freed frame (a
+ *        heap-use-after-free under AddressSanitizer, the frame being beyond the pool).
+ */
+TEST_F(CoroutineSchedulerTests, AWokenFrameReclaimedBeforeTheDrainIsNeverResumed) {
+    const long         baseline = detail::CoroutineFrameAllocator::live_frames;
+    int                resumed  = 0;
+    CoroutineScheduler standalone;
+    {
+        scheduler_lifecycle_test::scoped_current const bound{&standalone};
+        auto const h = standalone.spawn_tracked(scheduler_lifecycle_test::parks_counting_in_a_big_frame(&resumed));
+        standalone.run_ready();        // it parks
+        standalone.schedule_resume(h); // woken: queued
+        ASSERT_EQ(standalone.pending_count(), 1u);
+        standalone.cancel_spawned(h);
+        EXPECT_EQ(standalone.pending_count(), 0u) << "the reclaimed frame is still counted as queued";
+        EXPECT_FALSE(standalone.has_ready());
+        EXPECT_FALSE(standalone.has_work());
+        EXPECT_EQ(standalone.active_count(), 0u);
+        EXPECT_EQ(standalone.run_ready(), 0u) << "the drain resumed the reclaimed frame";
+    }
+    EXPECT_EQ(resumed, 0);
+    EXPECT_EQ(detail::CoroutineFrameAllocator::live_frames, baseline);
+}
+
+/**
+ * @test A coroutine whose frame takes the block of a woken-then-reclaimed one, then is queued itself, is resumed once per
+ *       wake -- never a second time through the entry the reclaimed frame left in the queue.
+ * @brief The frame pool hands the freed block to the next frame of its size, so the two queue entries name one address.
+ *        The drain resumes that address once, for the one wake it holds.
+ */
+TEST_F(CoroutineSchedulerTests, AFrameInTheBlockOfAReclaimedQueuedOneIsResumedOncePerWake) {
+    const long         baseline = detail::CoroutineFrameAllocator::live_frames;
+    int                first = 0, second = 0;
+    CoroutineScheduler standalone;
+    {
+        scheduler_lifecycle_test::scoped_current const bound{&standalone};
+        auto const                                     reclaimed = standalone.spawn_tracked(scheduler_lifecycle_test::parks_counting(&first));
+        standalone.run_ready();                // it parks at its first suspension
+        standalone.schedule_resume(reclaimed); // woken: queued
+        standalone.cancel_spawned(reclaimed);
+        auto const next = standalone.spawn_tracked(scheduler_lifecycle_test::parks_counting(&second)); // queued: its start
+        ASSERT_EQ(next.address(), reclaimed.address()) << "the pool did not hand the freed block on: this case needs it";
+        EXPECT_EQ(standalone.pending_count(), 1u);
+        standalone.run_ready();
+        EXPECT_EQ(second, 0) << "the drain resumed `next` past its first suspension: twice for one wake";
+        standalone.schedule_resume(next);
+        standalone.run_ready();
+        EXPECT_EQ(second, 1);
+        standalone.cancel_spawned(next);
+    }
+    EXPECT_EQ(first, 0);
+    EXPECT_EQ(detail::CoroutineFrameAllocator::live_frames, baseline);
+}
+
+/**
+ * @test A `when_any` whose two branches are woken in the same tick: the winner reclaims the other, still queued, which is
+ *       never resumed; every frame goes once.
+ * @brief The loser's inner frame sits in the ready queue behind the winner's; the reclaim forgets it and its task
+ *        destroys it. A drain that resumed it ran a freed frame (a heap-use-after-free under AddressSanitizer, the frames
+ *        being beyond the pool).
+ */
+TEST_F(CoroutineSchedulerTests, AWhenAnyWhoseBranchesAreWokenTogetherNeverResumesTheLoser) {
+    const long              baseline = detail::CoroutineFrameAllocator::live_frames;
+    std::coroutine_handle<> a, b;
+    int                     a_resumed = 0, b_resumed = 0, got = -1;
+    bool                    done  = false;
+    auto                   &sched = coro_scheduler();
+    sched.spawn([&a, &b, &a_resumed, &b_resumed, &got, &done]() -> task<void> {
+        auto r = co_await when_any(scheduler_lifecycle_test::branch_in_a_big_frame(&a, &a_resumed, 10),
+                                   scheduler_lifecycle_test::branch_in_a_big_frame(&b, &b_resumed, 20));
+        got    = static_cast<int>(r.index);
+        done   = true;
+    });
+    sched.run_ready(); // the race starts: both branches park
+    ASSERT_TRUE(a && b);
+    sched.schedule_resume(a); // both woken in the same tick, `a` first
+    sched.schedule_resume(b);
+    sched.run_ready();
+    EXPECT_TRUE(done);
+    EXPECT_EQ(got, 0);
+    EXPECT_EQ(a_resumed, 1);
+    EXPECT_EQ(b_resumed, 0) << "the reclaimed branch was resumed";
+    EXPECT_FALSE(sched.has_ready());
+    EXPECT_EQ(detail::CoroutineFrameAllocator::live_frames, baseline);
+}

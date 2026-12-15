@@ -916,6 +916,13 @@ private:
     handle_type handle_;
 };
 
+namespace detail {
+// Defined in scheduler.h, `inline` for the reason defer_frame_destruction() is: the hand-over of a completed spawned
+// task<void> frame to the current scheduler for destruction, its index in that scheduler's deferred destructions kept in
+// `at` -- what lets CoroutineScheduler::cancel_spawned() take it out of that list without searching it.
+inline void defer_spawned_frame_destruction(std::coroutine_handle<> handle, std::uint32_t &at) noexcept;
+} // namespace detail
+
 /**
  * @brief Specialization for void return type
  * @ingroup Coroutine
@@ -948,6 +955,9 @@ public:
          * @brief Completion flag
          */
         bool completed_ = false;
+
+        /// A spawned frame that completed: its index in the deferred destructions of the scheduler current then.
+        std::uint32_t deferred_at_ = 0;
 
 #ifdef QB_DEBUG_COROUTINES
         static inline std::atomic<std::size_t> next_id{0};
@@ -1003,7 +1013,7 @@ public:
                         // be destroyed unobserved. Report it rather than drop it.
                         if (promise_ && promise_->exception_)
                             report_detached_coroutine_exception(promise_->exception_);
-                        defer_frame_destruction(h);
+                        detail::defer_spawned_frame_destruction(h, promise_->deferred_at_);
                     }
                     return std::noop_coroutine();
                 }
