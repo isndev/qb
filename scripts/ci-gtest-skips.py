@@ -12,27 +12,32 @@ against a list committed per row, so that a new skip, or a listed one that runs 
 WHAT IT READS
 -------------
 One document: ctest's JUnit (`ctest --output-junit`), each entry's output (`<system-out>`) kept whole for a passed
-entry only with `--test-output-size-passed` raised (CTest cuts it at 1024 bytes otherwise). From a GoogleTest entry's
-output: every case it ran (`[ RUN      ] Suite.Case`), every case it skipped with the message gtest printed before it
-(after `file:line: Skipped`), and its readings -- the lines that open with a bracketed marker of the case's own,
-`[  NAME    ] `, never one of GoogleTest's (`RUN`, `OK`, `FAILED`, `SKIPPED`, `PASSED`, `DISABLED`, `DEATH`, `WARNING`,
-the rules). A case's skip is its own line, `[  SKIPPED ] Suite.Case (N ms)`, read wherever it starts in a line
-(another writer can leave a partial line before it: stdout and stderr share CTest's pipe) and with or without its
-elapsed time (GTEST_PRINT_TIME=0 prints none). gtest's closing summary repeats every skipped name with no time either
-(`[  SKIPPED ] N tests, listed below:`, then one name a line); it follows the binary's own end line, and nothing after
-that line is read as a case's skip. A disabled case -- `DISABLED_` opens its suite's name or its own -- is a skip by
-another door, read and held as one: gtest names each disabled case of a suite that runs (`[ DISABLED ]
-Suite.DISABLED_Case`, no time) and only counts the others, at its end (`YOU HAVE N DISABLED TESTS`, after the binary's
-own end line): a suite whose every case is disabled never starts, and no line of the output names its cases. An entry
-ctest did not run is one too: one it skipped (a <skipped> element), and one with the DISABLED property
-(status="disabled", no <skipped> element, "Disabled" for its output). The output of an entry ctest skipped is read as
-any other's: a qb test binary of which no case ran exits with the no-case-ran code, which ctest reports Skipped
-(cmake/qbTestMain.cmake), and its cases' skips and their messages are still the row's. A GoogleTest entry -- one whose
-output holds a case's start or gtest's start line -- that passed and whose output holds no end line of the binary's own
-was cut: its skips are unread, and the row fails. The binary's own end line (`[==========] N tests from M test suites
-ran.`) is the LAST end line of the output, counting what its FIRST start line counted (`[==========] Running N tests
-from M test suites.`), with no case started after it: a run nested in a case -- the binary run again from inside one,
-a child printing its own run -- has end lines of its own, and an output cut after one of them is cut all the same.
+entry only with `--test-output-size-passed` raised (CTest cuts it at 1024 bytes otherwise). A GoogleTest entry -- one
+whose output holds gtest's rule, `[==========] ` -- is held by what GoogleTest itself says, where no case writes: the
+skipped cases are the ones its closing summary lists after the binary's own end line, `[  SKIPPED ] K tests, listed
+below:` then K lines, each `[  SKIPPED ] ` and a name, the whole rest of the line the name. The end line and the start
+line are read wherever they start in their line: another writer can leave a partial line before them (an
+environment's TearDown() printing with no newline; stdout and stderr share CTest's pipe). What a case prints is shown,
+never held: its own skip line, `[  SKIPPED ] Suite.Case (N ms)`, and the message gtest printed before it (after
+`file:line: Skipped`) give the `[skip]` line its reason, and a line a case prints that looks like gtest's -- a child's
+output logged with a prefix -- is nobody's skip. An output that does not have GoogleTest's form fails the row, by name:
+an end line with no start line (gtest's brief form, GTEST_BRIEF, prints no start line and names no skipped case), a
+skip count announced with no names or with fewer names than it counts, cases counted and none started (a global
+environment's SetUp() that skips stops every case before it starts, and the summary counts them passed). Its readings
+-- the lines that open with a bracketed marker of the case's own, `[  NAME    ] `, never one of GoogleTest's (`RUN`,
+`OK`, `FAILED`, `SKIPPED`, `PASSED`, `DISABLED`, `DEATH`, `WARNING`, the rules) -- are shown. A disabled case --
+`DISABLED_` opens its suite's name or its own -- is a skip by another door, read and held as one: gtest names each
+disabled case of a suite that runs (`[ DISABLED ] Suite.DISABLED_Case`, no time) and only counts the others, at its end
+(`YOU HAVE N DISABLED TESTS`, after the binary's own end line): a suite whose every case is disabled never starts, and
+no line of the output names its cases. An entry ctest did not run is one too: one it skipped (a <skipped> element), and
+one with the DISABLED property (status="disabled", no <skipped> element, "Disabled" for its output). The output of an
+entry ctest skipped is read as any other's: a qb test binary of which no case ran exits with the no-case-ran code,
+which ctest reports Skipped (cmake/qbTestMain.cmake), and its cases' skips and their messages are still the row's. A
+GoogleTest entry that passed and whose output holds no end line of the binary's own was cut: its skips are unread, and
+the row fails. The binary's own end line (`[==========] N tests from M test suites ran.`) is the LAST end line of the
+output, counting what its FIRST start line counted (`[==========] Running N tests from M test suites.`), with no case
+started after it: a run nested in a case -- the binary run again from inside one, a child printing its own run -- has
+end lines of its own, and an output cut after one of them is cut all the same.
 gtest's XML (GTEST_OUTPUT) is not read: one document per entry, where a binary two entries run at once would write one
 file over the other.
 
@@ -44,7 +49,9 @@ header, or with another row's, is refused), then one name a line, each once -- `
 `disabled:<entry>:<n>` for the n disabled cases of an entry that gtest counts and names nowhere, `ctest:<entry>` for an
 entry ctest skipped or disabled. Names only: a reason or a `file:line` an edit of the case can make false is printed by
 the run (`[skip]`), never committed -- a list holding another `#` line, or a blank one, is refused. A skip not listed
-fails the row; so does a listed name that ran, or that the row never registered. A listed case that ran on a tree that
+fails the row; so does a listed name that ran, or that the row never registered -- judged only when every entry's
+skips were read: with one unread (a failure of the row, by its words), a listed name not seen skipped may be one of
+them, and is not judged. A listed case that ran on a tree that
 did not change is the designed signal that the RUNNER changed: a list holds facts about runners -- the cores a case
 needs, the OpenSSL the package manager installs --, and its message says so, and says what to do: remove the name
 from the row's list. A row whose list does not exist is MEASURED: the script prints the list it would hold, in that
@@ -65,8 +72,12 @@ A list is one set of names per row, and two things follow, by design:
 ran must fail it and be told as a runner's change with what to do, a list that matches must pass it, a list holding a
 reason line, no header or another row's, or a name twice must be refused and a names-only one read (the one the
 measuring mode prints among them), an output cut before its end line or after a nested run's must fail and a whole
-one holding a nested run must not, a skip line after a partial line or without its time must be read and a name of
-the closing summary must not, a disabled case gtest names, the disabled cases it only counts (an entry of nothing else
+one holding a nested run must not, the closing summary's names must be held -- after an end or a start line that
+follows a partial line, untimed, a name with a space -- and a skip line a case prints must not, an end line with no
+start line, a count with no names or fewer, cases counted and none started, colours around gtest's words and an end
+line with no summary must each fail by their words, an entry ctest failed whose skips are unread must be told, and a
+listed name not seen skipped must not be judged while one is, a disabled case gtest names, the disabled cases it only
+counts (an entry of nothing else
 among them) and an entry ctest disabled must each be held, what a list cannot say must hold as this doc says and be
 said here, and a reading must be found and a gtest marker must not.
 """
@@ -83,10 +94,16 @@ MARKER = re.compile(r"^\[ *([^\]]*?) *\] ")
 
 
 RUN = re.compile(r"^\[ RUN      \] (\S+)$", re.M)
-SKIPPED = re.compile(r"\[  SKIPPED \] (\S+)(?: \(\d+ ms\))?$")
+STARTED = "[ RUN      ] "
+SKIPPED = re.compile(r"\[  SKIPPED \] (.+?)(?: \(\d+ ms\))?$")
 SKIP_AT = re.compile(r"^(.*):(\d+): Skipped$")
-START = re.compile(r"^\[==========\] Running (\d+) tests? from (\d+) test suites?\.$")
-END = re.compile(r"^\[==========\] (\d+) tests? from (\d+) test suites? ran")
+# GoogleTest's own lines (gtest.cc, PrettyUnitTestResultPrinter: 1.14.0, 1.15.2, 1.17.0 and 1.18.0 read, the same).
+RULE = "[==========] "
+START = re.compile(r"\[==========\] Running (\d+) tests? from (\d+) test suites?\.$")
+END = re.compile(r"\[==========\] (\d+) tests? from (\d+) test suites? ran\.")
+PASSED = re.compile(r"^\[  PASSED  \] \d+ tests?\.$")
+SKIP_COUNT = re.compile(r"^\[  SKIPPED \] (\d+) tests?(, listed below:|\.)$")
+SKIP_NAME = re.compile(r"^\[  SKIPPED \] (.+)$")
 DISABLED = re.compile(r"\[ DISABLED \] (\S+)$")
 DISABLED_COUNT = re.compile(r"YOU HAVE (\d+) DISABLED TESTS?$")
 HEADER = re.compile(r"^# (\S+):")
@@ -101,19 +118,17 @@ def one_line(lines):
     return " ".join(lines)
 
 
-def entry_skips(lines):
-    """{name: message} of the cases an entry's output lines say they skipped: a case's own `[  SKIPPED ]` line, read
-    wherever it starts in a line -- another writer can leave a partial line before it -- and with or without its
-    elapsed time. Given the lines BEFORE the binary's own end line: gtest's closing summary after it repeats the skipped
-    names, with no time either, and is no case's own line."""
-    skipped, pending = {}, None
+def case_reasons(lines):
+    """{name: message} -- shown, never held: the message gtest printed before a case's own `[  SKIPPED ]` line, read
+    among the lines before the binary's own end line, wherever the skip line starts and with or without its time."""
+    reasons, pending = {}, None
     for line in lines:
         if SKIP_AT.match(line):
             pending = [line]
             continue
         match = SKIPPED.search(line)
         if match:
-            skipped.setdefault(match.group(1), one_line(pending or []))
+            reasons.setdefault(match.group(1), one_line(pending or []))
             pending = None
             continue
         if pending is not None:
@@ -121,7 +136,34 @@ def entry_skips(lines):
                 pending = None
             else:
                 pending.append(line)
-    return skipped
+    return reasons
+
+
+def closing_summary(lines, end):
+    """([name], problem) -- the skipped cases GoogleTest lists after the binary's own end line: its `[  PASSED  ]` line
+    right after it, then, when a case skipped, `[  SKIPPED ] K tests, listed below:` and K lines, each `[  SKIPPED ] `
+    and a name, the whole rest of the line. A problem when they cannot be read: no summary, a count announced with no
+    names (the brief form, GTEST_BRIEF), fewer names than the count."""
+    after = lines[end + 1:]
+    if not after or not PASSED.match(after[0]):
+        return [], "no closing summary of GoogleTest right after its end line"
+    at = next((index for index in range(1, len(after)) if SKIP_COUNT.match(after[index])), None)
+    if at is None:
+        return [], None
+    count = SKIP_COUNT.match(after[at])
+    announced = int(count.group(1))
+    if count.group(2) == ".":
+        return [], (f"GoogleTest counts {announced} skipped case(s) and names none -- its brief form (GTEST_BRIEF), "
+                    "which no list can be held against")
+    names = []
+    for line in after[at + 1:at + 1 + announced]:
+        match = SKIP_NAME.match(line)
+        if match is None:
+            break
+        names.append(match.group(1))
+    if len(names) != announced:
+        return names, f"GoogleTest counts {announced} skipped case(s) and {len(names)} name(s) follow its count"
+    return names, None
 
 
 def entry_disabled(entry, lines, end):
@@ -144,25 +186,39 @@ def entry_disabled(entry, lines, end):
     return disabled
 
 
-def is_gtest(lines):
-    """Whether an entry's output is a GoogleTest binary's: a case's start or gtest's own start line (a binary whose
-    every case is disabled starts none)."""
-    return any(RUN.match(line) or START.match(line) for line in lines)
+def is_gtest(output):
+    """Whether an entry's output is a GoogleTest binary's: it holds gtest's rule, `[==========] `, wherever in a line --
+    in every form gtest prints (its brief form has no start line, its colours put escapes around the rule)."""
+    return RULE in output
 
 
 def own_end(lines):
-    """The index of the binary's own end line among an entry's output lines, None when there is none (cut, a crash):
-    the LAST end line, counting the cases and suites the FIRST start line counted, no case started after it. An end
-    line followed by a case's start, or counting what another start line counted, closes a nested run -- the binary
-    run again from inside a case, a child printing its own run -- and an output cut after it is cut all the same."""
-    start = next((match for match in map(START.match, lines) if match), None)
+    """(index, problem) -- the binary's own end line among an entry's output lines: the LAST end line, counting the
+    cases and suites the FIRST start line counted, no case started after it; both read wherever they start in their
+    line. An end line followed by a case's start, or counting what another start line counted, closes a nested run --
+    the binary run again from inside a case, a child printing its own run -- and an output cut after it is cut all the
+    same. A problem when there is none, in words that say why."""
+    start = next((match for match in map(START.search, lines) if match), None)
     for index in range(len(lines) - 1, -1, -1):
         if RUN.match(lines[index]):
-            return None
-        end = END.match(lines[index])
-        if end:
-            return index if start is not None and end.groups() == start.groups() else None
-    return None
+            return None, "a case started after its last end line: the binary's own end line is not in its output (cut)"
+        end = END.search(lines[index])
+        if end is None:
+            continue
+        if start is None:
+            return None, ("an end line and no start line (`[==========] Running N tests from M test suites.`) -- "
+                          "GoogleTest's brief form (GTEST_BRIEF) prints none, and names no skipped case")
+        if end.groups() != start.groups():
+            return None, (f"its last end line counts {end.group(1)} test(s) from {end.group(2)} suite(s), its start "
+                          f"line {start.group(1)} from {start.group(2)}: the binary's own end line is not in its "
+                          "output (cut after a nested run's)")
+        if int(start.group(1)) > 0 and not any(STARTED in line for line in lines):
+            return None, (f"GoogleTest counted {start.group(1)} case(s) to run and started none -- a global "
+                          "environment's SetUp() that skips stops every case before it starts, and the summary counts "
+                          "them passed")
+        return index, None
+    return None, ("no end line of GoogleTest (`[==========] N tests from M test suites ran.`) in the form read -- cut, "
+                  "a crash, or colours (GTEST_COLOR) around its words")
 
 
 def junit_entries(junit_path):
@@ -187,17 +243,21 @@ def read_suite(entries):
         seen.add(f"ctest:{entry}")
         if not_run:
             skipped.setdefault(f"ctest:{entry}", not_run)  # and its cases are read below, as any entry's
-        lines = output.splitlines()
-        if not is_gtest(lines):
+        if not is_gtest(output):
             continue  # no GoogleTest entry
         seen.update(RUN.findall(output))
-        end = own_end(lines)
-        for name, message in entry_skips(lines[:end]).items():  # the whole output when it holds no end line of its own
-            skipped.setdefault(name, message)
+        lines = output.splitlines()
+        end, problem = own_end(lines)
+        if problem is None:
+            names, problem = closing_summary(lines, end)
+        if problem is not None:
+            problems.append(f"{entry}: {problem} -- its skips are unread{' (ctest failed it)' if failed else ''}")
+            continue
+        reasons = case_reasons(lines[:end])
+        for name in names:
+            skipped.setdefault(name, reasons.get(name, "(no message of the case's own before its skip line)"))
         for name, message in entry_disabled(entry, lines, end).items():
             skipped.setdefault(name, message)
-        if end is None and not failed:
-            problems.append(f"{entry}: its output holds no end line of the binary's own -- cut, its skips unread")
     return skipped, seen, problems
 
 
@@ -244,11 +304,14 @@ def read_list(path, row):
     return names, problems
 
 
-def compare(skipped, seen, listed, where="the row's list"):
-    """The problems: a skip not listed, a listed name that ran, a listed name never registered."""
+def compare(skipped, seen, listed, where="the row's list", judged=True):
+    """The problems: a skip not listed, and, when every entry's skips were read (judged), a listed name that ran or
+    that the row never registered: with an entry's skips unread, a listed name not seen skipped may be one of them."""
     problems = []
     for name in sorted(set(skipped) - listed):
         problems.append(f"skipped and not listed: {name}")
+    if not judged:
+        return problems
     for name in sorted(listed - set(skipped)):
         if name in seen:
             problems.append(f"listed and ran: {name} -- it no longer skips on this row: a change of the tree, or, with "
@@ -262,7 +325,7 @@ def compare(skipped, seen, listed, where="the row's list"):
 def run(args):
     entries = junit_entries(args.junit)
     skipped, seen, problems = read_suite(entries)
-    gtest_entries = sum(1 for _, _, _, output in entries if is_gtest(output.splitlines()))
+    gtest_entries = sum(1 for _, _, _, output in entries if is_gtest(output))
     print(f"== {args.row}: {len(entries)} ctest entries ({gtest_entries} GoogleTest), {len(seen) - len(entries)} distinct cases "
           f"run, {len(skipped)} skipped")
     for name in sorted(skipped):
@@ -283,7 +346,10 @@ def run(args):
             print(name)
         return 1 if problems else 0
     listed, malformed = read_list(args.list, args.row)
-    held = malformed + compare(skipped, seen, listed, args.list)
+    held = malformed + compare(skipped, seen, listed, args.list, judged=not problems)
+    unjudged = len(listed - set(skipped)) if problems else 0
+    if unjudged:
+        print(f"== {args.row}: {unjudged} listed name(s) not seen skipped, not judged -- an entry's skips are unread")
     for problem in held:
         print(f"::error::{args.row}: {problem}")
     return 1 if problems or held else 0
@@ -340,27 +406,54 @@ def self_test():
              + "[==========] 3 tests from 1 test suite ran. (2 ms total)\n[  PASSED  ] 3 tests.\n")
     if cut(whole):
         failures.append(f"a whole output holding a nested run was taken for a cut one: {cut(whole)}")
-    # A case's own skip line after a partial line another writer left (stdout and stderr share CTest's pipe), and one
-    # without its elapsed time (GTEST_PRINT_TIME=0); gtest's closing summary, after the binary's own end line, repeats
-    # the skipped names with no time either and is no case's own line.
+    # The skips held are the ones GoogleTest lists in its closing summary, after the binary's own end line, a name the
+    # whole rest of its line; what a case prints is shown, never held. The end and start lines are read after a partial
+    # line another writer left (stdout and stderr share CTest's pipe), an untimed output (GTEST_PRINT_TIME=0) as a timed
+    # one; an output not in that form fails, by name.
     def read(text):
         return read_suite([("planted-lines", False, False, text)])
-    two = "[==========] Running 2 tests from 1 test suite.\n[ RUN      ] Planted.Ran\n"
-    glued = read(two + "[       OK ] Planted.Ran (1 ms)\n[ RUN      ] Planted.Glued\ndir/f.cpp:12: Skipped\na premise\n\n"
-                 "progress 3/7...[  SKIPPED ] Planted.Glued (0 ms)\n"
-                 "[==========] 2 tests from 1 test suite ran. (1 ms total)\n[  PASSED  ] 1 test.\n")
-    if glued[0] != {"Planted.Glued": "a premise (f.cpp:12)"} or glued[2]:
-        failures.append(f"a skip line that follows a partial line was not read: {glued[0]} {glued[2]}")
-    untimed = read(two + "[       OK ] Planted.Ran\n[ RUN      ] Planted.Untimed\ndir/f.cpp:12: Skipped\na premise\n\n"
-                   "[  SKIPPED ] Planted.Untimed\n[==========] 2 tests from 1 test suite ran.\n[  PASSED  ] 1 test.\n"
-                   "[  SKIPPED ] 1 test, listed below:\n[  SKIPPED ] Planted.Untimed\n")
-    if untimed[0] != {"Planted.Untimed": "a premise (f.cpp:12)"} or untimed[2]:
-        failures.append(f"a skip line printed without its elapsed time was not read: {untimed[0]} {untimed[2]}")
-    summary = read(two + "[       OK ] Planted.Ran (1 ms)\n[ RUN      ] Planted.Skips\n[  SKIPPED ] Planted.Skips (0 ms)\n"
-                   "[==========] 2 tests from 1 test suite ran. (1 ms total)\n[  PASSED  ] 1 test.\n"
-                   "[  SKIPPED ] 2 tests, listed below:\n[  SKIPPED ] Planted.Skips\n[  SKIPPED ] Planted.OnlyListed\n")
-    if set(summary[0]) != {"Planted.Skips"}:
-        failures.append(f"a name of gtest's closing summary was read as a case's own skip: {sorted(summary[0])}")
+    two = "[==========] Running 2 tests from 1 test suite.\n[ RUN      ] Planted.Ran\n[       OK ] Planted.Ran (1 ms)\n"
+    ran = "[==========] 2 tests from 1 test suite ran. (1 ms total)\n[  PASSED  ] 1 test.\n"
+    listed = "[  SKIPPED ] 1 test, listed below:\n[  SKIPPED ] Planted.Skips\n"
+    skips = "[ RUN      ] Planted.Skips\ndir/f.cpp:12: Skipped\na premise\n\n[  SKIPPED ] Planted.Skips (0 ms)\n"
+    premise, typed = {"Planted.Skips": "a premise (f.cpp:12)"}, "Typed/unsigned int.Case"
+    for what, text, held in (
+            ("an end line after a partial line", two + skips + "teardown note: done " + ran + listed, premise),
+            ("a start line after a partial line", "static init... " + two + skips + ran + listed, premise),
+            ("a case's skip line after a partial line (its message shown)",
+             two + skips.replace("[  SKIPPED ]", "progress 3/7...[  SKIPPED ]") + ran + listed, premise),
+            ("an untimed output (GTEST_PRINT_TIME=0)",
+             two.replace(" (1 ms)", "") + skips.replace(" (0 ms)", "") + ran.replace(" (1 ms total)", "") + listed,
+             premise),
+            ("a name with a space (a typed suite's name generator)",
+             two + skips.replace("Planted.Skips", typed) + ran + listed.replace("Planted.Skips", typed),
+             {typed: "a premise (f.cpp:12)"}),
+            ("a case's line holding gtest's skip marker (a child's output logged), no case skipped",
+             two + "[ RUN      ] Planted.Logs\nchild said: [  SKIPPED ] Child.Case (3 ms)\n"
+             "[       OK ] Planted.Logs (0 ms)\n" + ran.replace("1 test.", "2 tests."), {}),
+            ("a case's start after a partial line, its only case",
+             "[==========] Running 1 test from 1 test suite.\nwarming up... [ RUN      ] Planted.Ran\n"
+             "[       OK ] Planted.Ran (0 ms)\n[==========] 1 test from 1 test suite ran. (0 ms total)\n"
+             "[  PASSED  ] 1 test.\n", {})):
+        found = read(text)
+        if found[0] != held or found[2]:
+            failures.append(f"{what}: held {found[0]}, problems {found[2]} -- expected {held} and none")
+    brief = "dir/f.cpp:12: Skipped\na premise\n\n" + ran + "[  SKIPPED ] 1 test.\n"
+    colour = "".join(f"[NON-XML-CHAR-0x1B][0;32m{line[:13]}[NON-XML-CHAR-0x1B][m{line[13:]}\n"
+                     for line in (two + skips + ran + listed).splitlines() if line.startswith("["))
+    for what, text, words in (
+            ("an end line with no start line (the brief form)", brief, "no start line"),
+            ("a count announced with no names", two + skips + ran + "[  SKIPPED ] 1 test.\n", "names none"),
+            ("fewer names than the count", two + skips + ran + listed.replace("1 test,", "2 tests,") + "a line\n",
+             "1 name(s) follow"),
+            ("cases counted and none started (a global environment's SetUp() that skips)",
+             "[==========] Running 2 tests from 1 test suite.\ndir/f.cpp:3: Skipped\nno daemon\n\n"
+             + ran.replace("1 test.", "2 tests."), "started none"),
+            ("colours around gtest's words (GTEST_COLOR)", colour, "no end line"),
+            ("an end line with no summary after it", two + skips + ran.split("\n")[0] + "\n", "no closing summary")):
+        problems = read(text)[2]
+        if not any(words in problem for problem in problems):
+            failures.append(f"{what} was not refused by its words ({words!r}): {problems}")
     # Skips by another door. gtest names a disabled case of a suite that runs (`[ DISABLED ] ...`) and only counts, at
     # its end, the cases of a suite whose every case is disabled (that suite never starts); ctest writes an entry with
     # the DISABLED property as status="disabled", no <skipped> element, "Disabled" as its output.
@@ -402,6 +495,15 @@ def self_test():
         failures.append("a listed case never registered passed")
     if compare(skipped, seen, {"Planted.Skips"}) != []:
         failures.append("a list that matches was refused")
+    # An entry whose skips are unread fails the row by its own words -- one ctest failed too (a crash, a timeout) -- and
+    # a listed name not seen skipped may be one of its skips: not judged, while a skip not listed still is.
+    crashed = read_suite([("planted-crash", None, True, two + "[ RUN      ] Planted.Crash\n")])[2]
+    if not any("(ctest failed it)" in problem for problem in crashed):
+        failures.append(f"an entry ctest failed, its skips unread, was not told: {crashed}")
+    if compare(skipped, seen, {"Planted.Skips", "Planted.Gone"}, judged=False) != []:
+        failures.append("a listed name not seen skipped was judged while an entry's skips were unread")
+    if compare(skipped, seen, set(), judged=False) == []:
+        failures.append("a skip not listed passed while an entry's skips were unread")
     with tempfile.TemporaryDirectory() as work:
         def written(name, text):
             path = os.path.join(work, name)
