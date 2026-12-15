@@ -71,8 +71,10 @@ A list is one set of names per row, and two things follow, by design:
   another premise, another line -- holds as the first did. Its `[skip]` line prints the message the run gave, and
   nothing compares that message with an earlier run's.
 
-`--self-test` is the step's negative control: a planted skip not listed must fail the comparison, a listed name the
-row did not skip must fail it in one sentence true whether it ran or is no longer registered, with what to do and the
+`--self-test` is the step's negative control, run on the step itself: this script's command line on planted
+documents (a JUnit document as ctest writes one, a list, a workflow), each way the step can go green wrongly a plant
+that must exit 1 with its words, each way it can go red wrongly one that must exit 0. A planted skip not listed must
+fail the row, a listed name the row did not skip must fail it in one sentence true whether it ran or is no longer registered, with what to do and the
 runner named, a list that matches must pass it, a list holding a reason line, no header or another row's, or a name
 twice must be refused and a names-only one read (the one printed to commit among them), the matrix's rows must be read
 as the workflow names them and a list no row reads and a row not among them refused, a row with no list must fail
@@ -88,10 +90,9 @@ reading must be found and a gtest marker must not.
 """
 
 import argparse
-import contextlib
-import io
 import os
 import re
+import subprocess
 import sys
 import tempfile
 import xml.etree.ElementTree as ET
@@ -380,244 +381,222 @@ def run(args):
     return 1 if problems else 0
 
 
-def self_test():
-    """The negative control: each planted defect must be refused, the clean case accepted."""
+def self_test(script=__file__):
+    """The step's negative control, run on the step itself: this script's command line on planted documents -- a JUnit
+    document as ctest writes one, a list, a workflow --, its exit status and its words. Each way the step can go green
+    wrongly is a plant that must exit 1 with the words that say why, each way it can go red wrongly a plant that must
+    exit 0."""
     failures = []
-    output = ("Running main() from gtest_main.cc\n[==========] Running 2 tests from 1 test suite.\n"
-              "[ RUN      ] Planted.Ran\n[  WRITE   ] a reading\n[       OK ] Planted.Ran (1 ms)\n"
-              "[ RUN      ] Planted.Skips\ndir/f.cpp:12: Skipped\na premise\n\n[  SKIPPED ] Planted.Skips (0 ms)\n"
-              "[  DEATH   ] a child's line\n[WARNING] gtest's own\n"
-              "[==========] 2 tests from 1 test suite ran. (1 ms total)\n[  PASSED  ] 1 test.\n"
-              "[  SKIPPED ] 1 test, listed below:\n[  SKIPPED ] Planted.Skips\n")
-    with tempfile.TemporaryDirectory() as work:
-        junit = os.path.join(work, "junit.xml")
-        root = ET.Element("testsuite")
-        all_skipped = output.replace("[ RUN      ] Planted.Ran\n[  WRITE   ] a reading\n[       OK ] Planted.Ran (1 ms)\n", "")
-        for name, text in (("planted", output), ("planted-cut", output.split("[==========] 2 tests")[0]),
-                           ("planted-no-case-ran", all_skipped)):
-            case = ET.SubElement(root, "testcase", name=name)
-            ET.SubElement(case, "system-out").text = text
-            if name == "planted-no-case-ran":
-                ET.SubElement(case, "skipped")  # ctest skipped it: its binary exited with the no-case-ran code
-        ET.ElementTree(root).write(junit)
-        entries = junit_entries(junit)
-    no_case_ran = read_suite(entries[2:])
-    if set(no_case_ran[0]) != {"ctest:planted-no-case-ran", "Planted.Skips"}:
-        failures.append(f"an entry ctest skipped hid its cases' skips: {no_case_ran[0]}")
-    skipped, problems = read_suite(entries[:1])
-    if skipped != {"Planted.Skips": "a premise (f.cpp:12)"}:
-        failures.append(f"the planted skip was not read: {skipped}")
-    if problems:
-        failures.append(f"a whole output was taken for a cut one: {problems}")
-    if not read_suite(entries[1:])[1]:
-        failures.append("an output cut before gtest's end line passed")
+    # A GoogleTest output, whole: a case that runs and prints a reading of its own, a case that skips, lines of gtest's
+    # own markers that are no reading, the closing summary.
+    ran_lines = "[ RUN      ] Planted.Ran\n[  WRITE   ] a reading\n[       OK ] Planted.Ran (1 ms)\n"
+    skips = "[ RUN      ] Planted.Skips\ndir/f.cpp:12: Skipped\na premise\n\n[  SKIPPED ] Planted.Skips (0 ms)\n"
+    start = "[==========] Running 2 tests from 1 test suite.\n"
+    ran = "[==========] 2 tests from 1 test suite ran. (1 ms total)\n[  PASSED  ] 1 test.\n"
+    listed = "[  SKIPPED ] 1 test, listed below:\n[  SKIPPED ] Planted.Skips\n"
+    output = ("Running main() from gtest_main.cc\n" + start + ran_lines + skips
+              + "[  DEATH   ] a child's line\n[WARNING] gtest's own\n" + ran + listed)
+    all_skipped = output.replace(ran_lines, "")
+    typed = "Typed/unsigned int.Case"
     # A run nested in a case -- the binary run again from inside one, a child printing its own run -- has start and end
-    # lines of its own: an output cut after such an end line is cut all the same.
-    def cut(text):
-        return read_suite([("planted-nested", False, False, text)])[1]
-    start = "[==========] Running 3 tests from 1 test suite.\n[----------] Global test environment set-up.\n"
+    # lines of its own.
+    three = "[==========] Running 3 tests from 1 test suite.\n[----------] Global test environment set-up.\n"
     child = ("[==========] Running 1 test from 1 test suite.\n[ RUN      ] Planted.Child\n"
              "[       OK ] Planted.Child (0 ms)\n[==========] 1 test from 1 test suite ran. (0 ms total)\n"
              "[  PASSED  ] 1 test.\n")
-    again = (start + "".join(f"[ RUN      ] Planted.{c}\n[       OK ] Planted.{c} (0 ms)\n" for c in "ABC")
+    again = (three + "".join(f"[ RUN      ] Planted.{c}\n[       OK ] Planted.{c} (0 ms)\n" for c in "ABC")
              + "[==========] 3 tests from 1 test suite ran. (1 ms total)\n[  PASSED  ] 3 tests.\n")
-    if not cut(start + "[ RUN      ] Planted.Parent\n" + again + "[       OK ] Planted.Parent (1 ms)\n"
-               "[ RUN      ] Planted.Next\n"):
-        failures.append("an output cut after a nested run's end line, a case started after it, passed")
-    if not cut(start + "[ RUN      ] Planted.Parent\n" + child):
-        failures.append("an output cut after a nested end line counting other cases than its start line passed")
-    whole = (start + "[ RUN      ] Planted.Parent\n" + child + "[       OK ] Planted.Parent (1 ms)\n"
-             + "".join(f"[ RUN      ] Planted.{c}\n[       OK ] Planted.{c} (0 ms)\n" for c in "BC")
-             + "[==========] 3 tests from 1 test suite ran. (2 ms total)\n[  PASSED  ] 3 tests.\n")
-    if cut(whole):
-        failures.append(f"a whole output holding a nested run was taken for a cut one: {cut(whole)}")
-    # The skips held are the ones GoogleTest lists in its closing summary, after the binary's own end line, a name the
-    # whole rest of its line; what a case prints is shown, never held. The end and start lines are read after a partial
-    # line another writer left (stdout and stderr share CTest's pipe), an untimed output (GTEST_PRINT_TIME=0) as a timed
-    # one; an output not in that form fails, by name.
-    def read(text):
-        return read_suite([("planted-lines", False, False, text)])
-    two = "[==========] Running 2 tests from 1 test suite.\n[ RUN      ] Planted.Ran\n[       OK ] Planted.Ran (1 ms)\n"
-    ran = "[==========] 2 tests from 1 test suite ran. (1 ms total)\n[  PASSED  ] 1 test.\n"
-    listed = "[  SKIPPED ] 1 test, listed below:\n[  SKIPPED ] Planted.Skips\n"
-    skips = "[ RUN      ] Planted.Skips\ndir/f.cpp:12: Skipped\na premise\n\n[  SKIPPED ] Planted.Skips (0 ms)\n"
-    premise, typed = {"Planted.Skips": "a premise (f.cpp:12)"}, "Typed/unsigned int.Case"
-    for what, text, held in (
-            ("an end line after a partial line", two + skips + "teardown note: done " + ran + listed, premise),
-            ("a start line after a partial line", "static init... " + two + skips + ran + listed, premise),
-            ("a case's skip line after a partial line (its message shown)",
-             two + skips.replace("[  SKIPPED ]", "progress 3/7...[  SKIPPED ]") + ran + listed, premise),
-            ("an untimed output (GTEST_PRINT_TIME=0)",
-             two.replace(" (1 ms)", "") + skips.replace(" (0 ms)", "") + ran.replace(" (1 ms total)", "") + listed,
-             premise),
-            ("a name with a space (a typed suite's name generator)",
-             two + skips.replace("Planted.Skips", typed) + ran + listed.replace("Planted.Skips", typed),
-             {typed: "a premise (f.cpp:12)"}),
-            ("a case's line holding gtest's skip marker (a child's output logged), no case skipped",
-             two + "[ RUN      ] Planted.Logs\nchild said: [  SKIPPED ] Child.Case (3 ms)\n"
-             "[       OK ] Planted.Logs (0 ms)\n" + ran.replace("1 test.", "2 tests."), {}),
-            ("a case's start after a partial line, its only case",
-             "[==========] Running 1 test from 1 test suite.\nwarming up... [ RUN      ] Planted.Ran\n"
-             "[       OK ] Planted.Ran (0 ms)\n[==========] 1 test from 1 test suite ran. (0 ms total)\n"
-             "[  PASSED  ] 1 test.\n", {})):
-        found = read(text)
-        if found[0] != held or found[1]:
-            failures.append(f"{what}: held {found[0]}, problems {found[1]} -- expected {held} and none")
-    brief = "dir/f.cpp:12: Skipped\na premise\n\n" + ran + "[  SKIPPED ] 1 test.\n"
+    nested = (three + "[ RUN      ] Planted.Parent\n" + child + "[       OK ] Planted.Parent (1 ms)\n"
+              + "".join(f"[ RUN      ] Planted.{c}\n[       OK ] Planted.{c} (0 ms)\n" for c in "BC")
+              + "[==========] 3 tests from 1 test suite ran. (2 ms total)\n[  PASSED  ] 3 tests.\n")
     colour = "".join(f"[NON-XML-CHAR-0x1B][0;32m{line[:13]}[NON-XML-CHAR-0x1B][m{line[13:]}\n"
-                     for line in (two + skips + ran + listed).splitlines() if line.startswith("["))
-    for what, text, words in (
-            ("an end line with no start line (the brief form)", brief, "no start line"),
-            ("a count announced with no names", two + skips + ran + "[  SKIPPED ] 1 test.\n", "names none"),
-            ("fewer names than the count", two + skips + ran + listed.replace("1 test,", "2 tests,") + "a line\n",
-             "1 name(s) follow"),
-            ("cases counted and none started (a global environment's SetUp() that skips)",
-             "[==========] Running 2 tests from 1 test suite.\ndir/f.cpp:3: Skipped\nno daemon\n\n"
-             + ran.replace("1 test.", "2 tests."), "started none"),
-            ("colours around gtest's words (GTEST_COLOR)", colour, "no end line"),
-            ("an end line with no summary after it", two + skips + ran.split("\n")[0] + "\n", "no closing summary")):
-        problems = read(text)[1]
-        if not any(words in problem for problem in problems):
-            failures.append(f"{what} was not refused by its words ({words!r}): {problems}")
-    # Skips by another door. The cases GoogleTest disables by their name are held by its own count after the binary's
-    # own end line, every one of them -- the `[ DISABLED ]` line it prints for one of a suite that runs, and a line a case
-    # prints that looks like it, held as nothing; ctest writes an entry with the DISABLED property as status="disabled",
-    # no <skipped> element, "Disabled" as its output.
-    def disabled(text):
-        return read_suite([("planted-disabled-cases", False, False, text)])[0]
-    off = ("[==========] Running 1 test from 1 test suite.\n[ RUN      ] Planted.Ran\n[       OK ] Planted.Ran (1 ms)\n"
-           "[ DISABLED ] Planted.DISABLED_Off\n[==========] 1 test from 1 test suite ran. (1 ms total)\n"
-           "[  PASSED  ] 1 test.\n\n  YOU HAVE {} DISABLED TESTS\n\n")
-    for what, text, held in (
-            ("one disabled case, named", off.format(1).replace("TESTS", "TEST"), {"disabled:planted-disabled-cases:1"}),
-            ("three disabled cases, one named", off.format(3), {"disabled:planted-disabled-cases:3"}),
-            ("an entry whose every case is disabled",
-             "[==========] Running 0 tests from 0 test suites.\n[==========] 0 tests from 0 test suites ran. (0 ms "
-             "total)\n[  PASSED  ] 0 tests.\n\n  YOU HAVE 2 DISABLED TESTS\n\n", {"disabled:planted-disabled-cases:2"}),
-            ("a case printing gtest's disabled line and count before the end line, none disabled",
-             off.replace("[ DISABLED ] Planted.DISABLED_Off\n", "").replace(
-                 "[       OK ] Planted.Ran", "child said: [ DISABLED ] Child.DISABLED_Case\n  YOU HAVE 9 DISABLED TESTS\n"
-                 "[       OK ] Planted.Ran").split("\n\n  YOU HAVE")[0] + "\n", set()),
-            ("GoogleTest's count, then a line printed at exit that looks like it",
-             off.format(2) + "  YOU HAVE 9 DISABLED TESTS\n", {"disabled:planted-disabled-cases:2"}),
-            ("no count of GoogleTest's, then a line printed at exit that holds its words",
-             off.split("\n\n  YOU HAVE")[0] + "\na destructor says:  YOU HAVE 9 DISABLED TESTS\n", set())):
-        found = disabled(text)
-        if set(found) != held:
-            failures.append(f"{what}: held {sorted(found)} -- expected {sorted(held)}, GoogleTest's own count")
-    with tempfile.TemporaryDirectory() as work:
-        junit = os.path.join(work, "disabled.xml")
-        root = ET.Element("testsuite")
-        case = ET.SubElement(root, "testcase", name="planted-disabled-entry", status="disabled")
-        ET.SubElement(case, "system-out").text = "Disabled"
-        ET.ElementTree(root).write(junit)
-        disabled_entry = read_suite(junit_entries(junit))[0]
-    if set(disabled_entry) != {"ctest:planted-disabled-entry"}:
-        failures.append(f"an entry ctest disabled (its DISABLED property) was not held: {disabled_entry}")
-    if compare(skipped, set()) == []:
-        failures.append("a skip not listed passed")
-    # A listed name the row did not skip -- it ran, or the row no longer registers it -- is one finding, in words true
-    # of both, with what to do; on a tree that did not change, a fact of the runner, and the message says so.
-    for name in ("Planted.Ran", "Planted.Gone"):
-        told = [problem for problem in compare(skipped, {"Planted.Skips", name}) if name in problem]
-        if not told or not all(words in told[0] for words in ("it ran on this row, or the row no longer registers it",
-                                                               "remove the name", "RUNNER")):
-            failures.append(f"a listed name the row did not skip ({name}) is not told in the one sentence true of "
-                            f"both, with what to do: {told}")
-    if compare(skipped, {"Planted.Skips"}) != []:
-        failures.append("a list that matches was refused")
-    # An entry whose skips are unread fails the row by its own words -- one ctest failed too (a crash, a timeout) -- and
-    # a listed name not seen skipped may be one of its skips: not judged, while a skip not listed still is.
-    crashed = read_suite([("planted-crash", None, True, two + "[ RUN      ] Planted.Crash\n")])[1]
-    if not any("(ctest failed it)" in problem for problem in crashed):
-        failures.append(f"an entry ctest failed, its skips unread, was not told: {crashed}")
-    if compare(skipped, {"Planted.Skips", "Planted.Gone"}, judged=False) != []:
-        failures.append("a listed name not seen skipped was judged while an entry's skips were unread")
-    if compare(skipped, set(), judged=False) == []:
-        failures.append("a skip not listed passed while an entry's skips were unread")
-    with tempfile.TemporaryDirectory() as work:
-        def written(name, text):
-            path = os.path.join(work, name)
-            with open(path, "w", encoding="utf-8") as handle:
-                handle.write(text)
-            return path
-        reasoned = written("reasoned.txt", "# row: measured\n# a premise (f.cpp:12)\nPlanted.Skips\n")
-        plain = written("plain.txt", "# row: measured\nPlanted.Skips\n")
-        if not read_list(reasoned, "row")[1]:
-            failures.append("a list holding a reason line was read")
-        if read_list(plain, "row") != ({"Planted.Skips"}, []):
-            failures.append(f"a names-only list was not read: {read_list(plain, 'row')}")
-        # The list is the row's: its header names the row it is read for, and a name is held once.
-        for name, text, what in (("headless.txt", "Planted.Skips\n", "a list with no header line"),
-                                 ("empty.txt", "", "an empty list"),
-                                 ("another.txt", "# another-row: measured\nPlanted.Skips\n", "a list headed for another row"),
-                                 ("twice.txt", "# row: measured\nPlanted.Skips\nPlanted.Skips\n", "a name listed twice")):
-            if not read_list(written(name, text), "row")[1]:
-                failures.append(f"{what} was read: {read_list(written(name, text), 'row')}")
-        measured = read_list(written("measured.txt", list_header("row") + "\nPlanted.Skips\n"), "row")
-        if measured != ({"Planted.Skips"}, []):
-            failures.append(f"the list the script prints to commit was refused: {measured}")
-        # The rows are the workflow's: its build-test matrix read as text, a commented row and another job's include
-        # left out; a list no row reads is refused, and so is a row not among those read.
-        flow = written("flow.yml", "jobs:\n  other:\n    strategy:\n      matrix:\n        include:\n"
-                       "          - name: not-a-row\n  build-test:\n    strategy:\n      matrix:\n        include:\n"
-                       "          - name: row\n            os: x\n\n          # - name: commented\n"
-                       "          - name: 'quoted'\n    steps:\n      - name: a step\n")
-        if matrix_rows(flow) != ["row", "quoted"]:
-            failures.append(f"the matrix's rows were not read as the workflow names them: {matrix_rows(flow)}")
-        os.makedirs(os.path.join(work, "lists"))
-        for name in ("row.txt", "quoted.txt"):
-            written(os.path.join("lists", name), "")
-        mine = os.path.join(work, "lists", "row.txt")
-        if unread_lists(flow, "row", mine):
-            failures.append(f"the lists of the matrix's rows were refused: {unread_lists(flow, 'row', mine)}")
-        if not unread_lists(flow, "renamed", mine):
-            failures.append("a row not among the matrix's rows read passed")
-        written(os.path.join("lists", "gone.txt"), "")
-        if not any("gone.txt: a list no row reads" in problem for problem in unread_lists(flow, "row", mine)):
-            failures.append(f"a list no row reads passed: {unread_lists(flow, 'row', mine)}")
-        # A row whose list does not exist fails, printing the list to commit and its path.
-        junit = os.path.join(work, "junit.xml")
-        root = ET.Element("testsuite")
-        case = ET.SubElement(root, "testcase", name="planted")
-        ET.SubElement(case, "system-out").text = output
-        ET.ElementTree(root).write(junit)
-        os.remove(os.path.join(work, "lists", "gone.txt"))
-        absent = os.path.join(work, "lists", "quoted.txt")
-        os.remove(absent)
-        printed = io.StringIO()
-        with contextlib.redirect_stdout(printed):
-            code = run(argparse.Namespace(junit=junit, row="quoted", list=absent, workflow=flow))
-        if code != 1 or f"----- {absent}\n{list_header('quoted')}\nPlanted.Skips\n-----\n" not in printed.getvalue():
-            failures.append(f"a row with no list did not fail with the list to commit and its path: exit {code}, "
-                            f"{printed.getvalue()!r}")
+                     for line in output.splitlines() if line.startswith("[=") or line.startswith("[ "))
+    off = (start.replace("2 tests", "1 test") + ran_lines + "[ DISABLED ] Planted.DISABLED_Off\n"
+           + ran.replace("2 tests", "1 test") + "\n  YOU HAVE {} DISABLED TESTS\n\n")
     # What a list cannot say, by design: the entries of a row are merged -- a case skipped under one backend's entry
     # and run under another's holds as one skipped under every entry -- and a listed case is held by its name -- a
-    # second skip inside it, another message at another line, holds as the first did. The doc must say both, and the
-    # code must do what the doc says.
-    runs = output.replace("dir/f.cpp:12: Skipped\na premise\n\n[  SKIPPED ] Planted.Skips (0 ms)\n",
-                          "[       OK ] Planted.Skips (1 ms)\n").replace(
-        "[  PASSED  ] 1 test.\n[  SKIPPED ] 1 test, listed below:\n[  SKIPPED ] Planted.Skips\n", "[  PASSED  ] 2 tests.\n")
+    # second skip inside it, another message at another line, holds as the first did.
+    runs = output.replace(skips, "[ RUN      ] Planted.Skips\n[       OK ] Planted.Skips (1 ms)\n").replace(
+        "[  PASSED  ] 1 test.\n" + listed, "[  PASSED  ] 2 tests.\n")
     elsewhere = output.replace("dir/f.cpp:12: Skipped\na premise\n", "dir/f.cpp:99: Skipped\nanother premise\n")
-    if "[  SKIPPED ]" in runs or elsewhere == output:
-        failures.append("a plant of what a list cannot say did not land")
-    for what, merged in (("under one entry of two", [("planted", None, False, runs), ("planted-ev-b", None, False, output)]),
-                         ("under every entry", [("planted", None, False, output), ("planted-ev-b", None, False, output)]),
-                         ("at another line, for another reason", [("planted", None, False, elsewhere)])):
-        held = read_suite(merged)
-        if compare(held[0], {"Planted.Skips"}):
-            failures.append(f"a listed case that skips {what} no longer holds as the doc says a list does (one set of "
-                            f"names per row, names only): {compare(held[0], {'Planted.Skips'})}")
+    if "[  SKIPPED ]" in runs or elsewhere == output or ran_lines not in output:
+        failures.append("a plant did not land")
+
+    def gtest(text, name="planted", status="run", message=None):
+        return [(name, status, message, text)]
+
+    good = ["Planted.Skips"]
+    plants = [
+        # (what, entries, the list (names; a str is the file's whole text; None, no list), row, exit, words said, not)
+        # -- green wrongly: each must fail the row, by its words
+        ("a skip not listed", gtest(output), [], "row", 1, ["skipped and not listed: Planted.Skips"], []),
+        ("a listed name that ran", gtest(output), good + ["Planted.Ran"], "row", 1,
+         ["listed and not skipped: Planted.Ran -- it ran on this row, or the row no longer registers it",
+          "remove the name", "RUNNER"], []),
+        ("a listed name the row does not register", gtest(output), good + ["Planted.Gone"], "row", 1,
+         ["listed and not skipped: Planted.Gone -- it ran on this row, or the row no longer registers it"], []),
+        ("an entry ctest skipped, its case's skip not listed",
+         gtest(all_skipped, "planted-no-case-ran", "notrun", "SKIP_RETURN_CODE=75"), ["ctest:planted-no-case-ran"],
+         "row", 1, ["skipped and not listed: Planted.Skips"], []),
+        ("an entry ctest skipped, not listed",
+         gtest(all_skipped, "planted-no-case-ran", "notrun", "SKIP_RETURN_CODE=75"), good, "row", 1,
+         ["skipped and not listed: ctest:planted-no-case-ran"], []),
+        ("an entry ctest disabled, not listed", gtest("Disabled", "planted-off", "disabled"), [], "row", 1,
+         ["skipped and not listed: ctest:planted-off"], []),
+        ("GoogleTest's count of disabled cases, not listed", gtest(off.format(3)), [], "row", 1,
+         ["skipped and not listed: disabled:planted:3"], []),
+        ("GoogleTest's count of disabled cases moved", gtest(off.format(3)), ["disabled:planted:2"], "row", 1,
+         ["skipped and not listed: disabled:planted:3", "listed and not skipped: disabled:planted:2"], []),
+        ("an output cut before its end line", gtest(output.split("[==========] 2 tests")[0]), good, "row", 1,
+         ["planted: ", "-- its skips are unread"], []),
+        ("an output cut after a nested run's end line, a case started after it",
+         gtest(three + "[ RUN      ] Planted.Parent\n" + again + "[       OK ] Planted.Parent (1 ms)\n"
+               "[ RUN      ] Planted.Next\n"), [], "row", 1, ["a case started after its last end line"], []),
+        ("an output cut after a nested end line of other counts", gtest(three + "[ RUN      ] Planted.Parent\n" + child),
+         [], "row", 1, ["its last end line counts 1 test(s) from 1 suite(s), its start line 3 from 1"], []),
+        ("an end line and no start line (the brief form)",
+         gtest("dir/f.cpp:12: Skipped\na premise\n\n" + ran + "[  SKIPPED ] 1 test.\n"), [], "row", 1,
+         ["an end line and no start line"], []),
+        ("a count announced with no names", gtest(start + ran_lines + skips + ran + "[  SKIPPED ] 1 test.\n"), [],
+         "row", 1, ["counts 1 skipped case(s) and names none"], []),
+        ("fewer names than the count",
+         gtest(start + ran_lines + skips + ran + listed.replace("1 test,", "2 tests,") + "a line\n"), good, "row", 1,
+         ["counts 2 skipped case(s) and 1 name(s) follow"], []),
+        ("cases counted and none started (a global environment's SetUp() that skips)",
+         gtest(start + "dir/f.cpp:3: Skipped\nno daemon\n\n" + ran.replace("1 test.", "2 tests.")), [], "row", 1,
+         ["counted 2 case(s) to run and started none"], []),
+        ("colours around gtest's words (GTEST_COLOR)", gtest(colour), good, "row", 1, ["no end line of GoogleTest"],
+         []),
+        ("an end line with no summary after it", gtest(start + ran_lines + skips + ran.split("\n")[0] + "\n"), [],
+         "row", 1, ["no closing summary"], []),
+        ("an entry ctest failed, its skips unread: a listed name not seen skipped is not judged",
+         gtest(start + ran_lines + skips + "[ RUN      ] Planted.Crash\n", status="fail", message="SEGFAULT"),
+         good + ["Planted.Gone"], "row", 1, ["(ctest failed it)", "not judged"], ["listed and not skipped"]),
+        ("a list with no header", gtest(output), "Planted.Skips\n", "row", 1, ["no header line"], []),
+        ("an empty list", gtest(output), "", "row", 1, ["no header line"], []),
+        ("a list headed for another row", gtest(output), "# another-row: measured\nPlanted.Skips\n", "row", 1,
+         ["the header of another row, another-row"], []),
+        ("a list holding a reason line", gtest(output), "# row: measured\n# a premise (f.cpp:12)\nPlanted.Skips\n",
+         "row", 1, ["a list holds names only"], []),
+        ("a list holding a blank line", gtest(output), "# row: measured\n\nPlanted.Skips\n", "row", 1,
+         ["a list holds names only"], []),
+        ("a list holding a name with a blank after it", gtest(output), "# row: measured\nPlanted.Skips \n", "row", 1,
+         ["a list holds names only"], []),
+        ("a list naming a case twice", gtest(output), "# row: measured\nPlanted.Skips\nPlanted.Skips\n", "row", 1,
+         ["Planted.Skips is listed twice"], []),
+        ("a row with no list", gtest(output), None, "row", 1,
+         ["no list at", "----- {lists}/row.txt\n" + list_header("row") + "\nPlanted.Skips\n-----\n"], []),
+        ("a list no row reads", gtest(output), good, "row", 1, ["gone.txt: a list no row reads"], []),
+        ("a row not among the matrix's rows", gtest(output), good, "renamed", 1, ["renamed is not among the 2 row(s)"],
+         []),
+        ("a commented row of the matrix", gtest(output), good, "commented", 1, ["commented is not among"], []),
+        ("another job's row", gtest(output), good, "not-a-row", 1, ["not-a-row is not among"], []),
+        # -- red wrongly: each must pass
+        ("a list that matches, the skip's message and the case's reading shown", gtest(output), good, "row", 0,
+         ["[skip] Planted.Skips: a premise (f.cpp:12)", "[read] planted: [  WRITE   ] a reading",
+          "== row: 1 reading line(s)"], []),
+        ("the list printed to commit, committed", gtest(output), list_header("row") + "\nPlanted.Skips\n", "row", 0,
+         [], []),
+        ("a row named with quotes in the matrix", gtest(output), good, "quoted", 0, [], []),
+        ("an end line after a partial line", gtest(start + ran_lines + skips + "teardown note: done " + ran + listed),
+         good, "row", 0, [], []),
+        ("a start line after a partial line", gtest("static init... " + start + ran_lines + skips + ran + listed), good,
+         "row", 0, [], []),
+        ("a case's skip line after a partial line, its message shown",
+         gtest(start + ran_lines + skips.replace("[  SKIPPED ]", "progress 3/7...[  SKIPPED ]") + ran + listed),
+         good, "row", 0, ["[skip] Planted.Skips: a premise (f.cpp:12)"], []),
+        ("an untimed output (GTEST_PRINT_TIME=0)",
+         gtest(start + ran_lines.replace(" (1 ms)", "") + skips.replace(" (0 ms)", "")
+               + ran.replace(" (1 ms total)", "") + listed), good, "row", 0, [], []),
+        ("a name with a space (a typed suite's name generator)",
+         gtest(start + ran_lines + skips.replace("Planted.Skips", typed) + ran + listed.replace("Planted.Skips", typed)),
+         [typed], "row", 0, [], []),
+        ("lines a case prints holding gtest's skip and disabled markers and count, nothing skipped",
+         gtest(start + ran_lines + "[ RUN      ] Planted.Logs\nchild said: [  SKIPPED ] Child.Case (3 ms)\n"
+               "child said: [ DISABLED ] Child.DISABLED_Case\n  YOU HAVE 9 DISABLED TESTS\n"
+               "[       OK ] Planted.Logs (0 ms)\n" + ran.replace("1 test.", "2 tests.")), [], "row", 0, [], []),
+        ("a single case started after a partial line",
+         gtest("[==========] Running 1 test from 1 test suite.\nwarming up... [ RUN      ] Planted.Ran\n"
+               "[       OK ] Planted.Ran (0 ms)\n[==========] 1 test from 1 test suite ran. (0 ms total)\n"
+               "[  PASSED  ] 1 test.\n"), [], "row", 0, [], []),
+        ("a whole output holding a nested run", gtest(nested), [], "row", 0, [], []),
+        ("an entry of no GoogleTest", gtest("-- a contract: ok\n"), [], "row", 0, [], []),
+        ("an entry ctest skipped and its case's skip, listed",
+         gtest(all_skipped, "planted-no-case-ran", "notrun", "SKIP_RETURN_CODE=75"),
+         good + ["ctest:planted-no-case-ran"], "row", 0, [], []),
+        ("an entry ctest disabled, listed", gtest("Disabled", "planted-off", "disabled"), ["ctest:planted-off"], "row",
+         0, [], []),
+        ("one disabled case, named and counted", gtest(off.format(1).replace("TESTS", "TEST")), ["disabled:planted:1"],
+         "row", 0, [], []),
+        ("three disabled cases, one named", gtest(off.format(3)), ["disabled:planted:3"], "row", 0, [], []),
+        ("an entry whose every case is disabled",
+         gtest("[==========] Running 0 tests from 0 test suites.\n[==========] 0 tests from 0 test suites ran. (0 ms "
+               "total)\n[  PASSED  ] 0 tests.\n\n  YOU HAVE 2 DISABLED TESTS\n\n"), ["disabled:planted:2"], "row", 0,
+         [], []),
+        ("GoogleTest's count, then a line printed at exit that looks like it",
+         gtest(off.format(2) + "  YOU HAVE 9 DISABLED TESTS\n"), ["disabled:planted:2"], "row", 0, [], []),
+        ("no count of GoogleTest's, then a line printed at exit holding its words",
+         gtest(off.split("\n  YOU HAVE")[0] + "\na destructor says:  YOU HAVE 9 DISABLED TESTS\n"), [], "row", 0, [],
+         []),
+        ("an entry ctest failed whose summary reads, its skip listed",
+         gtest(output.replace("[  PASSED  ] 1 test.\n", "[  PASSED  ] 0 tests.\n") + "[  FAILED  ] 1 test, listed "
+               "below:\n[  FAILED  ] Planted.Ran\n\n 1 FAILED TEST\n", status="fail", message="Failed"), good, "row", 0,
+         [], []),
+        ("a listed case skipped under one entry of two", gtest(runs) + gtest(output, "planted-ev-b"), good, "row", 0,
+         [], []),
+        ("a listed case skipped under every entry", gtest(output) + gtest(output, "planted-ev-b"), good, "row", 0, [],
+         []),
+        ("a listed case skipped at another line, for another reason", gtest(elsewhere), good, "row", 0, [], []),
+    ]
+    flow = ("jobs:\n  other:\n    strategy:\n      matrix:\n        include:\n          - name: not-a-row\n"
+            "  build-test:\n    strategy:\n      matrix:\n        include:\n          - name: row\n            os: x\n\n"
+            "          # - name: commented\n          - name: 'quoted'\n    steps:\n      - name: a step\n")
+    with tempfile.TemporaryDirectory() as work:
+        for number, (what, entries, names, row, code, says, never) in enumerate(plants):
+            here = os.path.join(work, str(number))
+            lists = os.path.join(here, "lists")
+            os.makedirs(lists)
+            root = ET.Element("testsuite", name="(empty)", tests=str(len(entries)))
+            for name, status, message, text in entries:
+                case = ET.SubElement(root, "testcase", name=name, classname=name, time="0", status=status)
+                if status == "notrun":
+                    ET.SubElement(case, "skipped", message=message)
+                elif status == "fail":
+                    ET.SubElement(case, "failure", message=message)
+                ET.SubElement(case, "properties")
+                ET.SubElement(case, "system-out").text = text
+            junit = os.path.join(here, "junit.xml")
+            ET.ElementTree(root).write(junit, encoding="UTF-8", xml_declaration=True)
+            with open(os.path.join(here, "cmake.yml"), "w", encoding="utf-8") as handle:
+                handle.write(flow)
+            for each in ("row", "quoted") if row in ("row", "quoted") else (row,):
+                if names is None and each == row:
+                    continue
+                text = names if isinstance(names, str) else "".join(f"{line}\n" for line in [list_header(each)] + (
+                    names if each == row else []))
+                with open(os.path.join(lists, f"{each}.txt"), "w", encoding="utf-8") as handle:
+                    handle.write(text if each == row else list_header(each) + "\n")
+            if what == "a list no row reads":
+                with open(os.path.join(lists, "gone.txt"), "w", encoding="utf-8") as handle:
+                    handle.write(list_header("gone") + "\n")
+            result = subprocess.run([sys.executable, "-I", os.path.abspath(script), "--junit", junit, "--row", row,
+                                     "--list", os.path.join(lists, f"{row}.txt"), "--workflow",
+                                     os.path.join(here, "cmake.yml")], capture_output=True, text=True)
+            said = result.stdout + result.stderr
+            errors = "\n".join(line for line in said.splitlines() if line.startswith("::error::"))
+            missing = [words for words in says if words.replace("{lists}", lists) not in said]
+            wrong = [words for words in never if words in said]
+            if result.returncode != code or missing or wrong or (code and not errors) or (not code and errors):
+                failures.append(f"{what}: exit {result.returncode}, expected {code}; words missing {missing}, words "
+                                f"said that must not be {wrong}: {errors or said[-300:]!r}")
     said = " ".join(__doc__.split()).lower()
     missing = [words for words in ("what a list cannot say", "the entries of a row are merged",
                                    "held by its name, never by its reason or its site") if words not in said]
     if missing:
         failures.append(f"the doc does not say what a list cannot say: {missing}")
-    if readings(output) != ["[  WRITE   ] a reading"]:
-        failures.append(f"the readings are not the case's own lines: {readings(output)}")
     for failure in failures:
         print(f"::error::ci-gtest-skips self-test: {failure}")
-    print(f"ci-gtest-skips self-test: {'FAILED' if failures else 'every planted defect refused, the clean case accepted'}")
+    print(f"ci-gtest-skips self-test: {'FAILED' if failures else f'{len(plants)} planted documents, each verdict as planted'}")
     return 1 if failures else 0
 
 
