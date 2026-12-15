@@ -71,13 +71,8 @@ sleep_worker(std::chrono::milliseconds ms) {
 }
 
 task<void>
-ordered_worker(std::vector<int> *order, int tag, std::chrono::milliseconds delay) {
-    co_await sleep(delay);
-    order->push_back(tag);
-}
-
-task<void>
-join_all_waiter(coroutine_scope *scope, int *counter) {
+join_all_waiter(coroutine_scope *scope, int *counter, std::atomic<int> *parked) {
+    parked->fetch_add(1);
     co_await scope->join_all();
     ++(*counter);
 }
@@ -107,12 +102,48 @@ short_sleep_then_throw(std::chrono::milliseconds ms) {
     throw std::runtime_error("inner void boom");
 }
 
-// Cancels `token` after `delay` — drives a make_cancellable<void> op into mid-flight cancellation.
+// A gate a worker waits on until the case opens it (`try_send`): a fact the case makes, never a duration, decides when
+// that worker ends -- two sleeps armed in one drain end in either order when the loop stalls between their arms.
+using gate = std::shared_ptr<channel<int>>;
+
+gate
+make_gate() {
+    return std::make_shared<channel<int>>(1);
+}
+
+// Counts itself in `parked`, then waits on `wait` and ends. Parameters by value in the frame.
 task<void>
-delayed_cancel(std::chrono::milliseconds delay, cancellation_token token) {
-    co_await sleep(delay);
+gated_worker(gate wait, std::atomic<int> *parked) {
+    parked->fetch_add(1);
+    co_await wait->recv();
+}
+
+// As gated_worker, then records `tag` in `order` as it ends.
+task<void>
+gated_ordered_worker(gate wait, std::atomic<int> *parked, std::vector<int> *order, int tag) {
+    parked->fetch_add(1);
+    co_await wait->recv();
+    order->push_back(tag);
+}
+
+// Tells `parked` it is about to wait, then waits for `ms` -- longer than any run of the case lasts: only a cancellation
+// ends it --, then sets `completed`.
+task<void>
+told_long_sleep_then_set(gate parked, std::chrono::milliseconds ms, std::atomic<bool> *completed) {
+    (void) parked->try_send(1);
+    co_await sleep(ms);
+    completed->store(true);
+}
+
+// Cancels `token` once `parked` says the operation it controls waits: a cancellation known to land mid-flight.
+task<void>
+cancel_once_parked(gate parked, cancellation_token token) {
+    co_await parked->recv();
     token.cancel();
 }
+
+// A timeout no run of the case reaches: what ends the wait is a fact the case makes.
+constexpr std::chrono::milliseconds never_within_the_case = std::chrono::hours{1};
 
 } // namespace
 
@@ -179,31 +210,43 @@ TEST_F(ScopeStructuredConcurrency, JoinAllRethrowsWorkerExceptionWithoutHanging)
     EXPECT_TRUE(rethrew.load()) << "join_all must rethrow the worker's uncaught exception";
 }
 
+// Index 0 ends first because its gate alone is opened; index 1's is opened once join_any() answered.
 TEST_F(ScopeStructuredConcurrency, JoinAnyReturnsFirstCompletedIndex) {
+    const gate          first = make_gate(), second = make_gate();
+    std::atomic<int>    parked{0};
     std::atomic<bool>   done{false};
     std::atomic<size_t> index{99};
 
-    coro_scheduler().spawn([&]() -> task<void> {
+    coro_scheduler().spawn([&, first, second]() -> task<void> {
         coroutine_scope scope;
-        scope.spawn([]() -> task<void> { co_await sleep(10ms); });  // index 0, fast
-        scope.spawn([]() -> task<void> { co_await sleep(100ms); }); // index 1, slow
+        scope.spawn(gated_worker(first, &parked));  // index 0
+        scope.spawn(gated_worker(second, &parked)); // index 1
 
         index.store(co_await scope.join_any());
+        (void) second->try_send(1);
+        co_await scope.join_all();
         done.store(true);
     });
 
+    ASSERT_TRUE(pump_until([&] { return parked.load() == 2; })) << "the two workers never parked on their gates";
+    ASSERT_TRUE(first->try_send(1));
     EXPECT_TRUE(pump_until([&] { return done.load(); })) << "join_any coordinator never finished";
-    EXPECT_EQ(index.load(), 0u) << "the fast worker (index 0) must complete first";
+    EXPECT_EQ(index.load(), 0u) << "index 0 completed first";
 }
 
+// The worker cannot end before join_all_for() answers: its gate is opened after.
 TEST_F(ScopeStructuredConcurrency, JoinAllForReturnsFalseOnTimeout) {
+    const gate        held = make_gate();
+    std::atomic<int>  parked{0};
     std::atomic<bool> done{false};
     std::atomic<bool> completed{true};
 
-    coro_scheduler().spawn([&]() -> task<void> {
+    coro_scheduler().spawn([&, held]() -> task<void> {
         coroutine_scope scope;
-        scope.spawn([]() -> task<void> { co_await sleep(500ms); });
+        scope.spawn(gated_worker(held, &parked));
         completed.store(co_await scope.join_all_for(50ms));
+        (void) held->try_send(1);
+        co_await scope.join_all();
         done.store(true);
     });
 
@@ -211,50 +254,59 @@ TEST_F(ScopeStructuredConcurrency, JoinAllForReturnsFalseOnTimeout) {
     EXPECT_FALSE(completed.load()) << "join_all_for must return false when the worker outlives the timeout";
 }
 
+// Both workers end on gates the case opens once they wait; the timeout is one no run of the case reaches.
 TEST_F(ScopeStructuredConcurrency, JoinAllForReturnsTrueOnCompletion) {
-    std::atomic<int>  counter{0};
+    const gate        open = make_gate(), also_open = make_gate();
+    std::atomic<int>  parked{0};
     std::atomic<bool> done{false};
     std::atomic<bool> completed{false};
 
-    auto worker = [&counter]() -> task<void> {
-        co_await sleep(10ms);
-        counter.fetch_add(1);
-    };
-
-    coro_scheduler().spawn([&]() -> task<void> {
+    coro_scheduler().spawn([&, open, also_open]() -> task<void> {
         coroutine_scope scope;
-        scope.spawn(worker());
-        scope.spawn(worker());
-        completed.store(co_await scope.join_all_for(200ms));
+        scope.spawn(gated_worker(open, &parked));
+        scope.spawn(gated_worker(also_open, &parked));
+        completed.store(co_await scope.join_all_for(never_within_the_case));
         done.store(true);
     });
 
+    ASSERT_TRUE(pump_until([&] { return parked.load() == 2; })) << "the two workers never parked on their gates";
+    ASSERT_TRUE(open->try_send(1));
+    ASSERT_TRUE(also_open->try_send(1));
     EXPECT_TRUE(pump_until([&] { return done.load(); })) << "join_all_for success coordinator never finished";
     EXPECT_TRUE(completed.load());
-    EXPECT_EQ(counter.load(), 2);
 }
 
+// The count is read once one task is KNOWN to have ended -- join_any() answers it, woken by that task's completion -- and
+// the other KNOWN not to: its gate is opened after the read. A 10 ms sleep raced a 50 ms one here: the Windows gate
+// read 2, as a stall planted between the two arms of one drain makes it read here.
 TEST_F(ScopeStructuredConcurrency, ActiveCountDecrementsMidFlight) {
+    const gate          slow = make_gate(), fast = make_gate();
+    std::atomic<int>    parked{0};
     std::atomic<size_t> active_at_start{0};
+    std::atomic<size_t> ended_first{99};
     std::atomic<size_t> active_after_one{0};
     std::atomic<bool>   done{false};
 
-    coro_scheduler().spawn([&]() -> task<void> {
+    coro_scheduler().spawn([&, slow, fast]() -> task<void> {
         coroutine_scope scope;
-        scope.spawn([]() -> task<void> { co_await sleep(100ms); });
-        scope.spawn([]() -> task<void> { co_await sleep(10ms); });
+        scope.spawn(gated_worker(slow, &parked)); // index 0
+        scope.spawn(gated_worker(fast, &parked)); // index 1
         active_at_start.store(scope.active_count());
 
-        co_await sleep(50ms); // the fast one completes in this window
+        ended_first.store(co_await scope.join_any()); // index 1: its gate alone is open
         active_after_one.store(scope.active_count());
 
+        (void) slow->try_send(1);
         co_await scope.join_all();
         EXPECT_EQ(scope.active_count(), 0u);
         done.store(true);
     });
 
+    ASSERT_TRUE(pump_until([&] { return parked.load() == 2; })) << "the two workers never parked on their gates";
+    ASSERT_TRUE(fast->try_send(1));
     EXPECT_TRUE(pump_until([&] { return done.load(); })) << "active-count coordinator never finished";
     EXPECT_EQ(active_at_start.load(), 2u);
+    EXPECT_EQ(ended_first.load(), 1u) << "the task whose gate was opened ended first";
     EXPECT_EQ(active_after_one.load(), 1u) << "active_count must drop as a task completes";
 }
 
@@ -265,10 +317,10 @@ TEST_F(ScopeStructuredConcurrency, RethrowIfErrorPropagatesFirstException) {
     coro_scheduler().spawn([&]() -> task<void> {
         coroutine_scope scope;
         scope.spawn([]() -> task<void> {
-            co_await sleep(5ms);
             throw std::runtime_error("task failed");
+            co_return;
         });
-        co_await sleep(40ms);
+        (void) co_await scope.join_any(); // the task ended: its failure is recorded, whatever the loop's pace
         try {
             scope.rethrow_if_error();
         } catch (const std::runtime_error &e) {
@@ -286,25 +338,28 @@ TEST_F(ScopeStructuredConcurrency, CancelAllStopsCooperativeWorker) {
     // A scope worker loops on cancellable_sleep against the scope's own token. cancel_all()
     // signals that token; the next cancellable_sleep throws cancelled_error, the worker
     // unwinds early (never reaching its completion line), and the scope drains.
+    // The cancellation is made once the worker is KNOWN to wait at its stop point (it says so first), and its wait is one
+    // no run of the case outlasts: 50 ms raced a hundred 10 ms sleeps here.
     auto              worker_completed = std::make_shared<std::atomic<bool>>(false);
     auto              worker_cancelled = std::make_shared<std::atomic<bool>>(false);
+    const gate        parked           = make_gate();
     std::atomic<bool> done{false};
 
-    coro_scheduler().spawn([worker_completed, worker_cancelled, &done]() -> task<void> {
+    coro_scheduler().spawn([worker_completed, worker_cancelled, parked, &done]() -> task<void> {
         coroutine_scope scope; // default policy: cancel_all
         auto            tok = scope.cancel_token();
 
-        scope.spawn([worker_completed, worker_cancelled, tok]() -> task<void> {
+        scope.spawn([worker_completed, worker_cancelled, parked, tok]() -> task<void> {
             try {
-                for (int i = 0; i < 100; ++i)
-                    co_await cancellable_sleep(10ms, tok);
+                (void) parked->try_send(1);
+                co_await cancellable_sleep(never_within_the_case, tok);
                 worker_completed->store(true); // only reached if never cancelled
             } catch (const cancelled_error &) {
                 worker_cancelled->store(true); // the cooperative stop point
             }
         });
 
-        co_await sleep(50ms);
+        co_await parked->recv();
         scope.cancel_all();
         co_await scope.join_all(); // the worker has unwound; the scope drains
         done.store(true);
@@ -324,23 +379,25 @@ TEST_F(ScopeStructuredConcurrency, CancelAllJoinAllAbsorbsUncaughtWorkerCancella
     // rethrow before its post-join line, which from the outside reads as a hung join_all
     // (the original symptom this guards against). The CancelAllStopsCooperativeWorker
     // test above only avoided it by having the worker swallow cancelled_error itself.
+    // As above: cancelled once the worker is known to wait, a wait no run of the case outlasts.
     auto              worker_completed = std::make_shared<std::atomic<bool>>(false);
+    const gate        parked           = make_gate();
     std::atomic<bool> joined_cleanly{false};
     std::atomic<bool> join_threw{false};
     std::atomic<bool> done{false};
 
-    coro_scheduler().spawn([worker_completed, &joined_cleanly, &join_threw, &done]() -> task<void> {
+    coro_scheduler().spawn([worker_completed, parked, &joined_cleanly, &join_threw, &done]() -> task<void> {
         coroutine_scope scope; // default policy: cancel_all
         auto            tok = scope.cancel_token();
 
         // No try/catch: cancelled_error escapes the worker body entirely.
-        scope.spawn([worker_completed, tok]() -> task<void> {
-            for (int i = 0; i < 100; ++i)
-                co_await cancellable_sleep(10ms, tok);
+        scope.spawn([worker_completed, parked, tok]() -> task<void> {
+            (void) parked->try_send(1);
+            co_await cancellable_sleep(never_within_the_case, tok);
             worker_completed->store(true); // only reached if never cancelled
         });
 
-        co_await sleep(50ms);
+        co_await parked->recv();
         scope.cancel_all();
         try {
             co_await scope.join_all(); // must drain cleanly, NOT rethrow our own cancellation
@@ -504,47 +561,55 @@ TEST_F(ScopeStructuredConcurrency, JoinAllWakesImmediatelyWhenEmpty) {
     EXPECT_TRUE(pump_until([&] { return done.load(); })) << "empty join_all never woke";
 }
 
-// The 5ms between the two workers is not a jitter margin, so do not "fix" a failure here by
-// widening it: invariant I1 (shared/coroutine_test_support.h) holds the order. `scope.spawn` routes
-// to `coro_scheduler().spawn`, which only enqueues, so both workers arm in the same loop turn into
-// one deadline-ordered heap and a stall delays both equally. Measured under 40ms SIGSTOP stalls:
-// the realized gap collapsed from 5.30ms to 0.023ms — 0.5% of the nominal 5ms — with zero
-// inversions in 60 runs, and injecting a 20ms stall BETWEEN the two spawns also changed nothing.
-// The residual exposure is a stall landing between the two ARMS inside the drain, a window of a
-// few microseconds that widening the 5ms would not shrink. A real inversion means resume order
-// stopped following deadline order; that is the regression to look for.
+// The completion order is the case's: the second worker's gate opened first, the first's once the second has ended --
+// not two sleeps, whose order is the loop's deadline heap's (invariant I1, shared/coroutine_test_support.h, held by the
+// timer cases). join_all() resumes once both have ended, in the order they ended.
 TEST_F(ScopeStructuredConcurrency, JoinAllResumesInCompletionOrder) {
+    const gate        one = make_gate(), two = make_gate();
+    std::atomic<int>  parked{0};
     std::atomic<bool> done{false};
     std::vector<int>  order;
 
-    coro_scheduler().spawn([&]() -> task<void> {
+    coro_scheduler().spawn([&, one, two]() -> task<void> {
         coroutine_scope scope;
-        scope.spawn(ordered_worker(&order, 1, 15ms));
-        scope.spawn(ordered_worker(&order, 2, 10ms));
+        scope.spawn(gated_ordered_worker(one, &parked, &order, 1));
+        scope.spawn(gated_ordered_worker(two, &parked, &order, 2));
         co_await scope.join_all();
         done.store(true);
     });
 
+    ASSERT_TRUE(pump_until([&] { return parked.load() == 2; })) << "the two workers never parked on their gates";
+    ASSERT_TRUE(two->try_send(1));
+    ASSERT_TRUE(pump_until([&] { return order.size() == 1; })) << "the second worker never ended";
+    EXPECT_FALSE(done.load()) << "join_all resumed with a task still running";
+    ASSERT_TRUE(one->try_send(1));
     EXPECT_TRUE(pump_until([&] { return done.load(); })) << "ordered join_all coordinator never finished";
     ASSERT_EQ(order.size(), 2u);
-    EXPECT_EQ(order[0], 2) << "the 10ms task finishes first";
+    EXPECT_EQ(order[0], 2) << "the task whose gate opened first ends first";
     EXPECT_EQ(order[1], 1);
 }
 
+// Index 1 wins because its gate alone is opened while join_any() waits; index 0's is opened after the answer.
 TEST_F(ScopeStructuredConcurrency, JoinAnyEventDrivenReturnsFasterIndex) {
+    const gate          later = make_gate(), sooner = make_gate();
+    std::atomic<int>    parked{0};
     std::atomic<bool>   done{false};
     std::atomic<size_t> winner_idx{99};
 
-    coro_scheduler().spawn([&]() -> task<void> {
+    coro_scheduler().spawn([&, later, sooner]() -> task<void> {
         coroutine_scope scope;
-        scope.spawn(sleep_worker(50ms)); // index 0
-        scope.spawn(sleep_worker(5ms));  // index 1
+        scope.spawn(gated_worker(later, &parked));  // index 0
+        scope.spawn(gated_worker(sooner, &parked)); // index 1
         winner_idx.store(co_await scope.join_any());
+        (void) later->try_send(1);
+        co_await scope.join_all();
         done.store(true);
     });
 
+    ASSERT_TRUE(pump_until([&] { return parked.load() == 2; })) << "the two workers never parked on their gates";
+    ASSERT_TRUE(sooner->try_send(1));
     EXPECT_TRUE(pump_until([&] { return done.load(); })) << "join_any event-driven coordinator never finished";
-    EXPECT_EQ(winner_idx.load(), 1u) << "the 5ms task (index 1) wins";
+    EXPECT_EQ(winner_idx.load(), 1u) << "the task whose gate opened (index 1) wins";
 }
 
 // join_any() answers the task that completed FIRST, not the lowest index among the completed ones.
@@ -582,21 +647,29 @@ TEST_F(ScopeStructuredConcurrency, JoinAnyAnswersTheFirstCompletionWhenSeveralPr
     EXPECT_EQ(winner_idx.load(), 1u) << "index 1 completed first; index 0 completed before the caller resumed";
 }
 
+// The worker ends once both waiters wait (its gate opened then); the scope lives until the case saw both woken -- a
+// 20 ms worker raced the coordinator's 100 ms here.
 TEST_F(ScopeStructuredConcurrency, MultipleConcurrentJoinAllWaiters) {
+    const gate        work = make_gate(), release = make_gate();
+    std::atomic<int>  parked{0};
     int               woken = 0;
     std::atomic<bool> done{false};
 
-    coro_scheduler().spawn([&]() -> task<void> {
+    coro_scheduler().spawn([&, work, release]() -> task<void> {
         coroutine_scope scope;
-        scope.spawn(sleep_worker(20ms));
-        coro_scheduler().spawn(join_all_waiter(&scope, &woken));
-        coro_scheduler().spawn(join_all_waiter(&scope, &woken));
-        co_await sleep(100ms);
+        scope.spawn(gated_worker(work, &parked));
+        coro_scheduler().spawn(join_all_waiter(&scope, &woken, &parked));
+        coro_scheduler().spawn(join_all_waiter(&scope, &woken, &parked));
+        co_await release->recv();
         done.store(true);
     });
 
+    ASSERT_TRUE(pump_until([&] { return parked.load() == 3; })) << "the worker and the two waiters never parked";
+    EXPECT_EQ(woken, 0) << "a join_all waiter woke with the worker still running";
+    ASSERT_TRUE(work->try_send(1));
+    EXPECT_TRUE(pump_until([&] { return woken == 2; })) << "both join_all waiters must wake when the scope drains";
+    ASSERT_TRUE(release->try_send(1));
     EXPECT_TRUE(pump_until([&] { return done.load(); })) << "multi-waiter coordinator never finished";
-    EXPECT_EQ(woken, 2) << "both join_all waiters must wake when the scope drains";
 }
 
 // =============================================================================
@@ -792,16 +865,17 @@ TEST_F(ScopeStructuredConcurrency, MakeCancellableVoidThrowsOnMidFlightCancel) {
     std::atomic<bool> threw_cancelled{false};
     std::atomic<bool> inner_completed{false};
 
-    coro_scheduler().spawn([&]() -> task<void> {
+    const gate parked = make_gate();
+    coro_scheduler().spawn([&, parked]() -> task<void> {
         cancellation_token token;
 
-        // Cancel the token shortly after the inner op parks on its long sleep (free-function
-        // driver — token is copied by value into its frame, no dangling closure).
-        coro_scheduler().spawn(delayed_cancel(20ms, token));
+        // Cancel the token once the inner op says it parks on its sleep, one no run of the case outlasts (free-function
+        // driver — gate and token copied by value into its frame, no dangling closure): 20 ms raced 500 ms here.
+        coro_scheduler().spawn(cancel_once_parked(parked, token));
 
         try {
             // Inner op is a free function whose flag pointer lives by value in its frame.
-            co_await make_cancellable(long_sleep_then_set(500ms, &inner_completed), token,
+            co_await make_cancellable(told_long_sleep_then_set(parked, never_within_the_case, &inner_completed), token,
                                       /*throw_on_cancel=*/true);
         } catch (const cancelled_error &) {
             threw_cancelled.store(true);
@@ -946,7 +1020,7 @@ TEST_F(ScopeStructuredConcurrency, JoinAnyFastPathWhenTaskAlreadyDone) {
     coro_scheduler().spawn([&]() -> task<void> {
         coroutine_scope scope;
         scope.spawn([]() -> task<void> { co_return; }); // completes on first drain, index 0
-        co_await sleep(20ms);                           // ensure it is marked completed
+        co_await scope.join_all();                      // known completed -- a 20 ms sleep assumed it
         EXPECT_EQ(scope.active_count(), 0u);
         idx.store(co_await scope.join_any()); // await_ready() is already true
         done.store(true);
@@ -1030,7 +1104,7 @@ TEST_F(ScopeStructuredConcurrency, JoinAllForFastPathWhenAllAlreadyDone) {
     coro_scheduler().spawn([&]() -> task<void> {
         coroutine_scope scope;
         scope.spawn([]() -> task<void> { co_await sleep(5ms); });
-        co_await sleep(25ms); // let the worker finish first
+        (void) co_await scope.join_any(); // the worker is known to have ended -- a 25 ms sleep raced its 5 ms
         EXPECT_EQ(scope.active_count(), 0u);
         completed.store(co_await scope.join_all_for(50ms)); // awaiter await_ready true
         done.store(true);
