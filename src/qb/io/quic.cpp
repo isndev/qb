@@ -322,10 +322,6 @@ class native_backend final : public backend {
     bool                                  _ever_started          = false; ///< a start got past its validation
     bool                                  _closing               = false;
     bool                                  _close_event_queued    = false;
-    /// A child's: a drain listed its close (`_server_closed_connections`), told; the drain after erases it (Huly QB-1284).
-    bool _close_listed = false;
-    /// A listener's: its children marked `_close_listed` -- the listed closes the next drain erases.
-    std::size_t _listed_closes = 0;
     /// The position in `_events` of a close queued ahead of its frame (the ALPN check's), until its frame leaves, the
     /// events are drained or the backend starts again: the event unwritten() zeroes if no frame leaves (Huly QB-1284).
     std::optional<std::size_t> _close_queued_ahead;
@@ -440,7 +436,7 @@ public:
     on_udp_datagram(packet_view datagram) override {
         if (_server_parent) {
             if (auto *connection = find_or_accept_server_connection(datagram)) {
-                connection->on_udp_datagram(datagram);
+                access(*connection)->on_udp_datagram(datagram);
                 // Reading the packet may have made ngtcp2 issue fresh Source Connection IDs (via
                 // new_connection_id_cb) that the peer can migrate to. Index the child's CURRENT SCID
                 // set so a later packet carrying a rotated DCID still routes to this connection
@@ -481,7 +477,7 @@ public:
             std::exception_ptr failed;
             for (auto &entry : _server_connections) {
                 try {
-                    entry.second->on_timeout(now);
+                    access(*entry.second)->on_timeout(now);
                 } catch (...) {
                     if (!failed)
                         failed = std::current_exception();
@@ -547,7 +543,7 @@ public:
     drain_packets() override {
         if (_server_parent) {
             for (auto &entry : _server_connections) {
-                auto packets = entry.second->drain_packets();
+                auto packets = access(*entry.second)->drain_packets();
                 try {
                     _packets.insert(_packets.end(), std::make_move_iterator(packets.begin()), std::make_move_iterator(packets.end()));
                 } catch (...) {
@@ -621,7 +617,7 @@ public:
 
             // After what the list holds -- connection 0's close, a refused gather's events --, the whole ordered below
             for (auto &entry : _server_connections) {
-                auto events = entry.second->drain_events();
+                auto events = access(*entry.second)->drain_events();
                 if (events.empty())
                     continue;
                 const auto closes = static_cast<std::size_t>(std::count_if(events.begin(), events.end(), [](backend_event const &event) {
@@ -644,6 +640,7 @@ public:
                         _server_closed_connections.push_back(entry.first);
                         entry.second->_close_listed = true; // marked where it is listed: no reader scans the list
                         ++_listed_closes;
+                        settle(*entry.second); // its statistics leave the listener's
                     }
                     _events.push_back(std::move(event));
                 }
@@ -667,7 +664,7 @@ public:
             const bool sole = connection_id == 0 && _server_connections.size() == 1;                        // id 0 alone names the sole child
             const auto it   = sole ? _server_connections.begin() : _server_connections.find(connection_id); // never another one
             if (it != _server_connections.end()) // held until the drain after its close erases it, its ngtcp2 connection too
-                return it->second->open_stream(0, direction);
+                return access(*it->second)->open_stream(0, direction);
             throw std::runtime_error("Cannot open a QUIC stream on an unknown connection"); // no child held (Huly QB-1284)
         }
         if (names_another_connection(connection_id)) // a client's, or a child's: one connection, 0 or its own id names it
@@ -686,7 +683,7 @@ public:
     send_stream_data(std::uint64_t connection_id, std::uint64_t stream_id, std::span<const std::byte> data, bool fin) override {
         if (_server_parent) {
             if (auto *connection = server_connection(connection_id))
-                connection->send_stream_data(0, stream_id, data, fin);
+                access(*connection)->send_stream_data(0, stream_id, data, fin);
             return;
         }
         if (names_another_connection(connection_id))
@@ -744,7 +741,7 @@ public:
     extend_stream_credit(std::uint64_t connection_id, std::uint64_t stream_id, std::uint64_t bytes) override {
         if (_server_parent) {
             if (auto *connection = server_connection(connection_id))
-                connection->extend_stream_credit(0, stream_id, bytes);
+                access(*connection)->extend_stream_credit(0, stream_id, bytes);
             return;
         }
         if (names_another_connection(connection_id))
@@ -772,7 +769,7 @@ public:
     reset_stream(std::uint64_t connection_id, std::uint64_t stream_id, std::uint64_t application_error_code) override {
         if (_server_parent) {
             if (auto *connection = server_connection(connection_id))
-                connection->reset_stream(0, stream_id, application_error_code);
+                access(*connection)->reset_stream(0, stream_id, application_error_code);
             return;
         }
         if (names_another_connection(connection_id) || close_told_last())
@@ -793,7 +790,7 @@ public:
     stop_stream(std::uint64_t connection_id, std::uint64_t stream_id, std::uint64_t application_error_code) override {
         if (_server_parent) {
             if (auto *connection = server_connection(connection_id))
-                connection->stop_stream(0, stream_id, application_error_code);
+                access(*connection)->stop_stream(0, stream_id, application_error_code);
             return;
         }
         if (names_another_connection(connection_id) || close_told_last())
@@ -808,7 +805,7 @@ public:
     send_datagram(std::uint64_t connection_id, std::span<const std::byte> data) override {
         if (_server_parent) {
             if (auto *connection = server_connection(connection_id))
-                connection->send_datagram(0, data);
+                access(*connection)->send_datagram(0, data);
             return;
         }
         if (names_another_connection(connection_id))
@@ -872,7 +869,7 @@ public:
         if (_server_parent) {
             for (auto &entry : _server_connections) {
                 try {
-                    entry.second->close(application_error_code, reason);
+                    access(*entry.second)->close(application_error_code, reason);
                 } catch (...) {
                     if (!failed)
                         failed = std::current_exception();
@@ -903,7 +900,7 @@ public:
     close_connection(std::uint64_t connection_id, std::uint64_t application_error_code, std::string_view reason) override {
         if (_server_parent) {
             if (auto *connection = server_connection(connection_id))
-                connection->close(application_error_code, reason);
+                access(*connection)->close(application_error_code, reason);
             return;
         }
         if (names_another_connection(connection_id))
@@ -914,28 +911,14 @@ public:
     stats
     current_stats() const noexcept override {
         if (_server_parent) {
+            // The children's part is kept as they move (settle()): the sums over those whose close is not listed, the
+            // largest RTT at the heap's top -- what a walk over every child summed here, read in O(1) (Huly QB-1284).
             auto aggregate               = _stats;
             aggregate.active_connections = _server_connections.size() - _listed_closes;
             aggregate.active_streams     = 0;
-            for (auto const &entry : _server_connections) {
-                if (entry.second->_close_listed)
-                    continue;
-                auto child = entry.second->current_stats();
-                aggregate.bytes_sent += child.bytes_sent;
-                aggregate.bytes_received += child.bytes_received;
-                aggregate.packets_sent += child.packets_sent;
-                aggregate.packets_received += child.packets_received;
-                aggregate.packets_lost += child.packets_lost;
-                aggregate.retransmits += child.retransmits;
-                aggregate.datagrams_sent += child.datagrams_sent;
-                aggregate.datagrams_received += child.datagrams_received;
-                aggregate.datagrams_lost += child.datagrams_lost;
-                aggregate.datagrams_acked += child.datagrams_acked;
-                aggregate.active_streams += child.active_streams;
-                aggregate.bytes_in_flight += child.bytes_in_flight;
-                aggregate.congestion_window += child.congestion_window;
-                aggregate.smoothed_rtt_us = std::max(aggregate.smoothed_rtt_us, child.smoothed_rtt_us);
-            }
+            add_counted(aggregate, _children_counted);
+            if (!_rtt_heap.empty())
+                aggregate.smoothed_rtt_us = std::max(aggregate.smoothed_rtt_us, _rtt_heap.front()->_counted.smoothed_rtt_us);
             return aggregate;
         }
         return _stats;
@@ -1233,8 +1216,10 @@ private:
             _server_cid_index.emplace(child->_local_cid_key, id);
         if (!child->_original_dcid_key.empty())
             _server_cid_index.emplace(child->_original_dcid_key, id);
+        make_room(_rtt_heap, 1); // its slot's room, before the table holds it: settle() allocates nothing
         auto [it, inserted] = _server_connections.emplace(id, std::move(child));
         (void) inserted;
+        settle(*it->second);
         return it->second.get();
     }
 
@@ -2400,6 +2385,149 @@ private:
         backend_event event{backend_event::kind::stream_limit_raised, _connection_id, 0, limit, {}, {}};
         event.direction = direction;
         _events.push_back(std::move(event));
+    }
+
+    /// A child's: a drain listed its close (`_server_closed_connections`), told; the drain after erases it (Huly QB-1284).
+    bool _close_listed = false;
+    /// A listener's: its children marked `_close_listed` -- the listed closes the next drain erases.
+    std::size_t _listed_closes = 0;
+    /// A child's: the statistics it contributes to its listener's, as last settled -- none once its close is listed.
+    stats _counted{};
+    /// A child's: its slot in the listener's `_rtt_heap`, `no_slot` when it holds none.
+    std::size_t _rtt_slot = static_cast<std::size_t>(-1);
+    /// A listener's: the sums of its children's `_counted`, and a max-heap of those not listed by their smoothed RTT.
+    stats                         _children_counted{};
+    std::vector<native_backend *> _rtt_heap;
+
+    // A listener's statistics follow its children (Huly QB-1284): after every access to a child -- `access()`, whose
+    // guard settles it at the end of the expression that made it, an exception included --, settle() replaces what the
+    // child contributed last by what it contributes now (nothing once its close is listed) and moves its slot in the RTT
+    // heap. current_stats() reads the sums and the heap's top. A child changes under its own calls only, each made
+    // through `access()` -- or, at accept and at the listing of its close, followed by settle() --, so the sums are
+    // those a walk over the children would make at every call.
+    class child_access {
+    public:
+        child_access(native_backend &listener, native_backend &child) noexcept
+            : _listener(listener)
+            , _child(child) {}
+        child_access(child_access const &)            = delete;
+        child_access &operator=(child_access const &) = delete;
+        ~child_access() {
+            _listener.settle(_child);
+        }
+        native_backend *
+        operator->() const noexcept {
+            return &_child;
+        }
+
+    private:
+        native_backend &_listener;
+        native_backend &_child;
+    };
+
+    [[nodiscard]] child_access
+    access(native_backend &child) noexcept {
+        return {*this, child};
+    }
+
+    static constexpr std::size_t no_slot = static_cast<std::size_t>(-1);
+
+    /// The fields a listener sums over its children, `part` added to `into` (modulo 2^64, as the sums were).
+    static void
+    add_counted(stats &into, stats const &part) noexcept {
+        into.bytes_sent += part.bytes_sent;
+        into.bytes_received += part.bytes_received;
+        into.packets_sent += part.packets_sent;
+        into.packets_received += part.packets_received;
+        into.packets_lost += part.packets_lost;
+        into.retransmits += part.retransmits;
+        into.datagrams_sent += part.datagrams_sent;
+        into.datagrams_received += part.datagrams_received;
+        into.datagrams_lost += part.datagrams_lost;
+        into.datagrams_acked += part.datagrams_acked;
+        into.active_streams += part.active_streams;
+        into.bytes_in_flight += part.bytes_in_flight;
+        into.congestion_window += part.congestion_window;
+    }
+
+    /// The same fields of `part` taken out of `from`.
+    static void
+    remove_counted(stats &from, stats const &part) noexcept {
+        from.bytes_sent -= part.bytes_sent;
+        from.bytes_received -= part.bytes_received;
+        from.packets_sent -= part.packets_sent;
+        from.packets_received -= part.packets_received;
+        from.packets_lost -= part.packets_lost;
+        from.retransmits -= part.retransmits;
+        from.datagrams_sent -= part.datagrams_sent;
+        from.datagrams_received -= part.datagrams_received;
+        from.datagrams_lost -= part.datagrams_lost;
+        from.datagrams_acked -= part.datagrams_acked;
+        from.active_streams -= part.active_streams;
+        from.bytes_in_flight -= part.bytes_in_flight;
+        from.congestion_window -= part.congestion_window;
+    }
+
+    void
+    settle(native_backend &child) noexcept {
+        remove_counted(_children_counted, child._counted);
+        child._counted = child._close_listed ? stats{} : child._stats;
+        add_counted(_children_counted, child._counted);
+        if (child._close_listed)
+            rtt_heap_remove(child);
+        else if (child._rtt_slot == no_slot)
+            rtt_heap_push(child); // at accept, its room made there
+        else
+            rtt_heap_sift(child._rtt_slot);
+    }
+
+    [[nodiscard]] static std::uint64_t
+    rtt_of(native_backend const *child) noexcept {
+        return child->_counted.smoothed_rtt_us;
+    }
+
+    void
+    rtt_heap_place(std::size_t slot, native_backend *child) noexcept {
+        _rtt_heap[slot]  = child;
+        child->_rtt_slot = slot;
+    }
+
+    /// The child at `slot` moved up or down to where its RTT belongs.
+    void
+    rtt_heap_sift(std::size_t slot) noexcept {
+        native_backend *const child = _rtt_heap[slot];
+        while (slot > 0 && rtt_of(_rtt_heap[(slot - 1) / 2]) < rtt_of(child)) {
+            rtt_heap_place(slot, _rtt_heap[(slot - 1) / 2]);
+            slot = (slot - 1) / 2;
+        }
+        for (std::size_t larger = 2 * slot + 1; larger < _rtt_heap.size(); larger = 2 * slot + 1) {
+            if (larger + 1 < _rtt_heap.size() && rtt_of(_rtt_heap[larger + 1]) > rtt_of(_rtt_heap[larger]))
+                ++larger;
+            if (rtt_of(_rtt_heap[larger]) <= rtt_of(child))
+                break;
+            rtt_heap_place(slot, _rtt_heap[larger]);
+            slot = larger;
+        }
+        rtt_heap_place(slot, child);
+    }
+
+    void
+    rtt_heap_push(native_backend &child) noexcept {
+        _rtt_heap.push_back(&child); // within the capacity accept reserved: no allocation
+        rtt_heap_sift(_rtt_heap.size() - 1);
+    }
+
+    void
+    rtt_heap_remove(native_backend &child) noexcept {
+        if (child._rtt_slot == no_slot)
+            return;
+        const auto slot = std::exchange(child._rtt_slot, no_slot);
+        auto      *last = _rtt_heap.back();
+        _rtt_heap.pop_back();
+        if (last != &child) {
+            rtt_heap_place(slot, last);
+            rtt_heap_sift(slot);
+        }
     }
 
 #ifdef QB_IO_QUIC_TEST_HOOKS
