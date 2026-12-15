@@ -19,7 +19,8 @@ below:` then K lines, each `[  SKIPPED ] ` and a name, the whole rest of the lin
 line are read wherever they start in their line: another writer can leave a partial line before them (an
 environment's TearDown() printing with no newline; stdout and stderr share CTest's pipe). What a case prints is shown,
 never held: its own skip line, `[  SKIPPED ] Suite.Case (N ms)`, and the message gtest printed before it (after
-`file:line: Skipped`) give the `[skip]` line its reason, and a line a case prints that looks like gtest's -- a child's
+`file:line: Skipped`) give the `[skip]` line its reason -- the suite's, printed once before its first case, for a case
+its suite's SetUpTestSuite() skipped --, and a line a case prints that looks like gtest's -- a child's
 output logged with a prefix -- is nobody's skip. An output that does not have GoogleTest's form fails the row, by name:
 an end line with no start line (gtest's brief form, GTEST_BRIEF, prints no start line and names no skipped case), a
 skip count announced with no names or with fewer names than it counts, cases counted and none started (a global
@@ -54,7 +55,8 @@ file over the other.
 WHAT IT HOLDS
 -------------
 `--list <file>`: one header line naming the row it is read for (`# <row>: ...`, the `--row` given; a list with no
-header, or with another row's, is refused), then one name a line, each once -- `Suite.Case` for a gtest case
+header, or with another row's, or saved with a byte-order mark, is refused, the message naming the list's path and
+what to do), then one name a line, each once -- `Suite.Case` for a gtest case
 (parameterised names as gtest writes them), `disabled:<entry>:<n>` for GoogleTest's count of an entry's disabled
 cases, `ctest:<entry>` for an
 entry ctest skipped or disabled. Names only: a reason or a `file:line` an edit of the case can make false is printed by
@@ -114,7 +116,6 @@ GTEST_MARKERS = {"RUN", "OK", "FAILED", "SKIPPED", "PASSED", "DISABLED", "DEATH"
 MARKER = re.compile(r"^\[ *([^\]]*?) *\] ")
 
 
-RUN = re.compile(r"^\[ RUN      \] (\S+)$", re.M)
 STARTED = "[ RUN      ] "
 SKIPPED = re.compile(r"\[  SKIPPED \] (.+?)(?: \(\d+ ms\))?$")
 SKIP_AT = re.compile(r"^(.*):(\d+): Skipped$")
@@ -136,32 +137,41 @@ CTEST_SKIP = re.compile(r"SKIP_RETURN_CODE=-?\d+|SKIP_REGULAR_EXPRESSION_MATCHED
 
 
 def one_line(lines):
-    """A skip's message on one line, gtest's `file:line` at its end."""
+    """(message, `file:line`) of a skip, as gtest printed it: `file:line: Skipped`, then the message."""
     lines = [line.strip() for line in lines if line.strip()]
-    if lines and SKIP_AT.match(lines[0]):
-        where = SKIP_AT.match(lines[0])
-        lines = lines[1:] + [f"({os.path.basename(where.group(1))}:{where.group(2)})"]
-    return " ".join(lines)
+    where = SKIP_AT.match(lines[0]) if lines else None
+    if where is None:
+        return " ".join(lines), ""
+    return " ".join(lines[1:]), f"{os.path.basename(where.group(1))}:{where.group(2)}"
 
 
 def case_reasons(lines):
     """{name: message} -- shown, never held: the message gtest printed before a case's own `[  SKIPPED ]` line, read
-    among the lines before the binary's own end line, wherever the skip line starts and with or without its time."""
-    reasons, pending = {}, None
+    among the lines before the binary's own end line, wherever the skip line starts and with or without its time. A
+    case whose own message is empty shows its suite's: a SetUpTestSuite() that skips prints its message once, before
+    the suite's first case starts, and each case of the suite then skips with its `file:line` alone."""
+    reasons, pending, suite = {}, None, None
     for line in lines:
-        if SKIP_AT.match(line):
+        if line.startswith("[----------] "):
+            pending, suite = None, None  # a suite starts or ends
+        elif SKIP_AT.match(line):
             pending = [line]
-            continue
-        match = SKIPPED.search(line)
-        if match:
-            reasons.setdefault(match.group(1), one_line(pending or []))
-            pending = None
-            continue
-        if pending is not None:
-            if RUN.match(line):
-                pending = None
+        elif SKIPPED.search(line):
+            message, where = one_line(pending or [])
+            if message:
+                reason = f"{message} ({where})" if where else message
+            elif suite is not None:
+                reason = f"{suite[0]} ({suite[1]}) -- its suite's SetUpTestSuite(); the case: {where}"
             else:
-                pending.append(line)
+                reason = f"({where})" if where else ""
+            reasons.setdefault(SKIPPED.search(line).group(1), reason)
+            pending = None
+        elif STARTED in line:
+            if pending is not None and suite is None:
+                suite = one_line(pending)  # printed before the suite's first case: its SetUpTestSuite()
+            pending = None
+        elif pending is not None:
+            pending.append(line)
     return reasons
 
 
@@ -307,21 +317,25 @@ def read_list(path, row):
     """The names a list holds, and its problems: a first line that is not the header of the row it is read for
     (`# <row>: ...`), and anything but names after it -- a reason, a blank line, a name listed twice."""
     names, problems = set(), []
-    base = os.path.basename(path)
     with open(path, encoding="utf-8") as handle:
         lines = [line.rstrip("\n") for line in handle]
+    if lines and lines[0].startswith("\ufeff"):
+        problems.append(f"{path}:1: saved with a byte-order mark -- save it as UTF-8 without one")
+        lines[0] = lines[0][1:]
     header = HEADER.match(lines[0]) if lines else None
     if header is None:
-        problems.append(f"{base}:1: no header line -- a list opens with `# {row}: ...`, the row it is read for")
+        problems.append(f"{path}:1: no header line -- open it with `{list_header(row)}`, the row it is read for")
     elif header.group(1) != row:
-        problems.append(f"{base}:1: the header of another row, {header.group(1)} -- this list is read for {row}")
+        problems.append(f"{path}:1: the header of another row, {header.group(1)} -- this list is read for {row}: "
+                        "copied from another row's? give it this row's header and names")
     for number, line in enumerate(lines, 1):
         if number == 1 and (header is not None or line.startswith("#")):
             continue  # the header, or the line that stands in its place (refused above)
         if not line or line.startswith("#") or line != line.strip():
-            problems.append(f"{base}:{number}: a list holds names only, one a line: {line!r}")
+            problems.append(f"{path}:{number}: a list holds names only, one a line: {line!r} -- remove the line, or "
+                            "the blanks around the name (a reason is the run's, on its [skip] line)")
         elif line in names:
-            problems.append(f"{base}:{number}: {line} is listed twice")
+            problems.append(f"{path}:{number}: {line} is listed twice -- remove one")
         else:
             names.add(line)
     return names, problems
@@ -365,7 +379,8 @@ def compare(skipped, listed, where="the row's list", judged=True):
     skip: with an entry's skips unread, a listed name not seen skipped may be one of them."""
     problems = []
     for name in sorted(set(skipped) - listed):
-        problems.append(f"skipped and not listed: {name}")
+        problems.append(f"skipped and not listed: {name} -- a new skip of this row: add the name to {where} if its "
+                        "reason (its [skip] line) is the row's for good, else fix what made it skip")
     if not judged:
         return problems
     for name in sorted(listed - set(skipped)):
@@ -462,6 +477,18 @@ def self_test(script=__file__):
     if "[  SKIPPED ]" in runs or elsewhere == output or ran_lines not in output:
         failures.append("a plant did not land")
 
+    # A suite whose SetUpTestSuite() skips: its message printed once, before its first case starts; each case then
+    # skips with its file:line alone. A later suite's case that skips with no message of its own shows none.
+    suite_skip = (
+        "[==========] Running 4 tests from 3 test suites.\n[----------] 1 test from Other\n[ RUN      ] Other.Runs\n"
+        "[       OK ] Other.Runs (0 ms)\n[----------] 1 test from Other (0 ms total)\n\n[----------] 2 tests from "
+        "Suite\ndir/f.cpp:4: Skipped\nthe suite's premise\n\n[ RUN      ] Suite.One\ndir/f.cpp:6: Skipped\n\n"
+        "[  SKIPPED ] Suite.One (0 ms)\n[ RUN      ] Suite.Two\ndir/f.cpp:7: Skipped\n\n[  SKIPPED ] Suite.Two (0 ms)\n"
+        "[----------] 2 tests from Suite (0 ms total)\n\n[----------] 1 test from Late\n[ RUN      ] Late.Skips\n"
+        "dir/f.cpp:9: Skipped\n\n[  SKIPPED ] Late.Skips (0 ms)\n[----------] 1 test from Late (0 ms total)\n\n"
+        "[==========] 4 tests from 3 test suites ran. (0 ms total)\n[  PASSED  ] 1 test.\n[  SKIPPED ] 3 tests, "
+        "listed below:\n[  SKIPPED ] Suite.One\n[  SKIPPED ] Suite.Two\n[  SKIPPED ] Late.Skips\n")
+
     def gtest(text, name="planted", status="run", message=None):
         return [(name, status, message, text)]
 
@@ -469,7 +496,8 @@ def self_test(script=__file__):
     plants = [
         # (what, entries, the list (names; a str is the file's whole text; None, no list), row, exit, words said, not)
         # -- green wrongly: each must fail the row, by its words
-        ("a skip not listed", gtest(output), [], "row", 1, ["skipped and not listed: Planted.Skips"], []),
+        ("a skip not listed", gtest(output), [], "row", 1,
+         ["skipped and not listed: Planted.Skips -- a new skip of this row: add the name to {lists}/row.txt"], []),
         ("a listed name that ran", gtest(output), good + ["Planted.Ran"], "row", 1,
          ["listed and not skipped: Planted.Ran -- it ran on this row, or the row no longer registers it",
           "remove the name", "RUNNER"], []),
@@ -538,18 +566,23 @@ def self_test(script=__file__):
          ["no JUnit document at"], ["Traceback"]),
         ("a JUnit document that is no XML", "<testsuite", good, "row", 1, ["is no JUnit document ctest wrote"],
          ["Traceback"]),
-        ("a list with no header", gtest(output), "Planted.Skips\n", "row", 1, ["no header line"], []),
+        ("a list with no header", gtest(output), "Planted.Skips\n", "row", 1,
+         ["{lists}/row.txt:1: no header line -- open it with `" + list_header("row") + "`"], []),
+        ("a list saved with a byte-order mark", gtest(output), "\ufeff" + list_header("row") + "\nPlanted.Skips\n", "row",
+         1, ["{lists}/row.txt:1: saved with a byte-order mark -- save it as UTF-8 without one"],
+         ["no header line", "listed and not skipped"]),
         ("an empty list", gtest(output), "", "row", 1, ["no header line"], []),
         ("a list headed for another row", gtest(output), "# another-row: measured\nPlanted.Skips\n", "row", 1,
          ["the header of another row, another-row"], []),
         ("a list holding a reason line", gtest(output), "# row: measured\n# a premise (f.cpp:12)\nPlanted.Skips\n",
-         "row", 1, ["a list holds names only"], []),
+         "row", 1, ["{lists}/row.txt:2: a list holds names only, one a line: '# a premise (f.cpp:12)' -- remove the line"],
+         []),
         ("a list holding a blank line", gtest(output), "# row: measured\n\nPlanted.Skips\n", "row", 1,
          ["a list holds names only"], []),
         ("a list holding a name with a blank after it", gtest(output), "# row: measured\nPlanted.Skips \n", "row", 1,
          ["a list holds names only"], []),
         ("a list naming a case twice", gtest(output), "# row: measured\nPlanted.Skips\nPlanted.Skips\n", "row", 1,
-         ["Planted.Skips is listed twice"], []),
+         ["{lists}/row.txt:3: Planted.Skips is listed twice -- remove one"], []),
         ("a row with no list", gtest(output), None, "row", 1,
          ["no list at", "----- {lists}/row.txt\n" + list_header("row") + "\nPlanted.Skips\n-----\n"], []),
         ("a list no row reads", gtest(output), good, "row", 1, ["gone.txt: a list no row reads"], []),
@@ -617,6 +650,11 @@ def self_test(script=__file__):
         ("a listed case skipped under every entry", gtest(output) + gtest(output, "planted-ev-b"), good, "row", 0, [],
          []),
         ("a listed case skipped at another line, for another reason", gtest(elsewhere), good, "row", 0, [], []),
+        ("a suite whose SetUpTestSuite() skips, its message shown on each case's [skip] line", gtest(suite_skip),
+         ["Suite.One", "Suite.Two", "Late.Skips"], "row", 0,
+         ["[skip] Suite.One: the suite's premise (f.cpp:4) -- its suite's SetUpTestSuite(); the case: f.cpp:6",
+          "[skip] Suite.Two: the suite's premise (f.cpp:4) -- its suite's SetUpTestSuite(); the case: f.cpp:7",
+          "[skip] Late.Skips: (f.cpp:9)"], []),
     ]
     flow = ("jobs:\n  other:\n    strategy:\n      matrix:\n        include:\n          - name: not-a-row\n"
             "  build-test:\n    strategy:\n      matrix:\n        include:\n          - name: row\n            os: x\n\n"
