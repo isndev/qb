@@ -219,10 +219,11 @@ compares qb's configuration against qb's configuration. It cannot see, and does 
   or under `_LIBCPP_`, `_GLIBCXX_` or `_MSVC_STL_` --, or on a macro derived from one, compiles -- a virtual function
   added under one among them --, every line that names `qb::debug` and every line whose `assert` argument writes
   (`++`, `--`, an assignment: it runs in Debug alone), unless a reason is pinned; a value returned, a pragma, an
-  include, a `#line`, `__COUNTER__` or what CMake writes in a template, under such a conditional, is refused with no
-  reason possible, and a header is refused whole where its reading and a compiler's are known to part (its head lists
-  those texts, and what it may misread without refusing); not the vendored headers, nor a width another constant
-  derived from them selects, which it does not follow. Since 3.4 the
+  include, a `#line`, `__COUNTER__` or what CMake writes in a template, written on a line such a conditional governs,
+  is refused with no reason possible (one a macro's replacement holds is answered as any line is), and a header is
+  refused whole where its reading and a compiler's are known to part (its head lists those texts, and what it may
+  misread without refusing); not the vendored headers, nor a width another constant derived from them selects, which
+  it does not follow. Since 3.4 the
   test `qb-core-test-unit-abi-layout-modes` compiles qb's headers with clang in seven modes, each a
   build (CMake's four configurations, the two debug macros and both at `-O0`, `-O2` without
   `NDEBUG`) and fails

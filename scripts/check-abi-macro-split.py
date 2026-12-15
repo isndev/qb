@@ -52,8 +52,11 @@ layout. Every branch of a governing conditional is governed, `#else` too, and ev
     Anything else named `debug` in a scanned header is renamed, or its line carries its reason.
 
 A UNIT is the governed lines of one branch of an OUTERMOST governing conditional (nested conditionals included), or one
-line governed on its own. A unit is refused unless it is annotated -- and six things no annotation answers, because
-what they do lands outside the lines a reason is written about, in one mode only, or is written by CMake:
+line governed on its own. A unit is refused unless it is annotated -- and six things WRITTEN on a governed line no
+annotation answers, because what they do lands outside the lines a reason is written about, in one mode only, or is
+written by CMake (one a macro's replacement holds -- a packing macro, `DISABLE_WARNING_PUSH`, a counter behind a name
+-- is an annotated line like another: its reason's reader sees the macro's name, and the compiled layout check bounds
+it for the records it lays out):
   * a governed line that returns a value: `return`, `co_return` or `co_yield` followed by anything but `;` -- the next
     thing written, on a later line too; within the line on a `#define`. A function's value is the build mode under a
     name nothing follows (`N = f() ? 64 : 32` sizes a record by it), on a branch's line as on a line governed on its
@@ -87,8 +90,9 @@ one line, fixed by rewriting the text it names:
     of another directive -- reads tokens, and these open a comment or a literal there);
   * a header-name of these, `<...>` or `"..."`, holds a backslash (Clang reads the character behind it into the
     name; GCC, and MSVC in C++20, end the name at the next quote or `>`);
-  * a block comment between one of these keywords and its name or its parenthesis, or behind that parenthesis (a
-    compiler reads it as a blank; this reading reads a header-name behind blanks alone);
+  * a block comment directly behind one of these keywords, or behind the parenthesis that follows it, whether a
+    name follows the comment or not (a compiler reads it as a blank; this reading reads a header-name behind blanks
+    alone);
   * `#embed` or `__has_embed`, and `import` followed by a header-name in code (C++20's header unit): what follows
     is a header-name this reading does not read;
   * a `#pragma`, `#error` or `#warning` line holds `/*`, wherever on the line (which text a compiler reads as written
@@ -135,7 +139,7 @@ The first 12 hex digits of the SHA-256 of these lines, joined by line feeds, in 
      -- that holds something once comments are blanked; every inner line of a raw string is one, an empty one too;
   4. for every name the unit holds (its lines, and the directives of its conditional), and every name a definition so
      read holds -- in its replacement, a function-like macro's parameters aside, which stand for its arguments, and in
-     the directives that select it, which decide which definition is in force --, and so on to a fixpoint, in the order
+     the directives that select it --, and so on to a fixpoint, in the order
      of the names, every `#define` and `#undef` line of that name in the headers read -- judged and context --, each
      behind the directives that select it (of every conditional it stands in, the outermost first, each as the second
      item reads a branch's), in the order of the headers' paths under their roots, then of the lines.
@@ -145,12 +149,13 @@ a header-name -- is kept as written; outside literals each run of spaces and tab
 either end. So a changed line, a character changed in a literal, a line added or removed, a changed condition, a header
 moved or renamed and a changed definition of any name the unit holds, of a macro such a definition expands through or of
 one the directives that select it name, however far -- or such a definition put under another conditional --, change the
-digest (a chain that reaches a macro whose value CMake writes refuses the unit, above); a comment, a blank line and a
-re-spacing outside literals do not -- a directive respelled with `%:` does. The price is paid in harmless edits: a
-parameter renamed, a word changed in the replacement of a macro three expansions away from a unit, in any header read,
-and the unit is refused until its lines are read again. Every run lists each annotated unit, its digest and its reason,
-and its totals; `--units-to FILE` writes one line a pinned unit (the root, the header's path under it, the digest, the
-governed lines, the reason) for a list read in the change that alters it.
+digest (a chain that reaches a macro whose value CMake writes refuses the unit, above); a comment or a blank line added
+or removed beside blanks, and a run of spaces and tabs made longer or shorter, outside literals, do not -- a run, or a
+comment, added or removed between two tokens does, and so does a directive respelled with `%:`. The price is paid in
+harmless edits: a parameter renamed, a word changed in the replacement of a macro three expansions away from a unit, in
+any header read, and the unit is refused until its lines are read again. Every run lists each annotated unit, its digest
+and its reason, and its totals; `--units-to FILE` writes one line a pinned unit (the root, the header's path under it,
+the digest, the governed lines, the reason) for a list read in the change that alters it.
 
 A file that cannot carry the comment -- src/qb/ev/ev.h, libev's C header, held byte-identical with another repository
 -- has its units pinned in this script's own table, PINNED_IN_SCRIPT (its path under the root scanned, the digest, the
@@ -236,8 +241,10 @@ that method does not look. So every name under the configuration prefix of the t
                          the directives around it: READ -- no build was configured, no tree installed to see it.
 Not in the list, not verified: what clang-cl defines under /RTC1. A sanitizer's macros are out of scope: a sanitizer
 build is one whole build, with no consumer's CMAKE_BUILD_TYPE of its own. So are the architecture's feature macros
-(`__AVX2__`, `__ARM_FEATURE_*`) that QB_ENABLE_NATIVE_ARCH adds to Release alone through -march=native: qb's headers
-test `__SSE2__`, a baseline of every x86-64 target, and no other.
+(`__AVX2__`, `__ARM_FEATURE_*`) that QB_ENABLE_NATIVE_ARCH adds to Release alone through -march=native (or MSVC's
+`/arch:AVX2`, on 64-bit x86 alone): qb's headers test `__SSE2__`, a baseline of every x86-64 target, and the target's
+own names (`_M_X64`, `_M_IX86`, `_M_IX86_FP`, `_M_ARM64`, `__aarch64__`), which neither changes: READ
+(cmake/qbCompiler.cmake).
 
 READING A FILE
 --------------
@@ -245,31 +252,34 @@ The headers under the path given whose name ends in `.h`, `.hh`, `.hpp`, `.hxx`,
 case: a file system that folds case opens `LAYOUT.H` for `#include "layout.h"` --, and the templates a build writes a
 header from, named as a header with `.cmakein` behind (src/qb/ev/config.h.cmakein, from which CMake writes the
 `ev_config.h` every unit includes before ev.h's own defaults: the one template of qb's, the modules' and the examples'
-trees), outside any directory named `vendor`, `modules`,
-`build`, `tests` or `third_party` under the root. A template is read as the text it is, before the build writes it: a
-limit below; a file given is read whatever its
-name, under its own name (its digests then read that name, not its path under its directory). A directory is named under
-its root by its real path when that lies under the root's real path -- a link named `tests` to a directory of the tree
-does not hide it -- else by the link that reaches it; each is read once, and so is each file. A directory that cannot be
-listed, an entry that cannot be told a directory or a file (a link to nothing, or to what cannot be reached), and a file
-that cannot be read are errors.
-The text is read as translation phases 1 to 3 read it, in their order: UTF-8, its byte order mark dropped, a line ends
-at a line feed or a carriage return before one; then a backslash before a line end splices two lines (blanks between
-the two: refused whole, above); then comments, string and character literals (an encoding prefix, a raw string -- its
-prefix a token of its own, its splices undone between its quotes), numbers (a digit separator and an exponent's sign
-are in a number), and the header-name, `<...>` or `"..."`, of `#include`, `#include_next`, `#import`, `__has_include`
-and `__has_include_next` -- read only behind its keyword and blanks, inside its parenthesis for the last two, in any
-directive --, which ends at the next `>` or quote. A directive written `%:` is a directive; a trigraph is
-read as written. Where this reading and a compiler's can part, the file is refused whole (above); the reading is held
-by the forms of this script's negative control. The two rules that name MSVC were RUN on their texts under GCC 14.2,
-Clang 19.1 and MSVC 19.51 (`/std:c++20`; under `/std:c++latest` it joins the lines as the two others do, and reads a
-quoted name as Clang does); MSVC's reading of any other text -- Ctrl+Z as an end of file, what it reads on a `#pragma`
-or an `#error` line -- is not verified.
+trees), outside any directory named `vendor`, `modules`, `build`, `tests` or `third_party` under the root. A template is
+read as the text it is, before the build writes it: a limit below; a file given is read whatever its name -- but a
+header's template not named `.cmakein`, refused whole as under a directory --, under its own name (its digests then read
+that name, not its path under its directory). A directory is named under its root by its real path when that lies under
+the root's real path -- a link named `tests` to a directory of the tree does not hide it -- else by the link that
+reaches it; each is read once, and so is each file. A directory that cannot be listed, an entry that cannot be told a
+directory or a file (a link to nothing, or to what cannot be reached), and a file that cannot be read are errors. The
+text is read as translation phases 1 to 3 read it, in their order: UTF-8, its byte order mark dropped, a line ends at a
+line feed or a carriage return before one; then a backslash before a line end splices two lines (blanks between the two:
+refused whole, above); then comments, string and character literals (an encoding prefix, a raw string -- its prefix a
+token of its own, its splices undone between its quotes), numbers (a digit separator and an exponent's sign are in a
+number), and the header-name, `<...>` or `"..."`, of `#include`, `#include_next`, `#import`, `__has_include` and
+`__has_include_next` -- read only behind its keyword and blanks, inside its parenthesis for the last two, in any
+directive --, which ends at the next `>` or quote. A directive written `%:` is a directive; a trigraph is read as
+written. Where this reading and a compiler's can part, the file is refused whole (above); the reading is held by the
+forms of this script's negative control. The two rules that name MSVC were RUN on their texts under GCC 14.2, Clang 19.1
+and MSVC 19.51 (`/std:c++20`; under `/std:c++latest` it joins the lines as the two others do, and reads a quoted name as
+Clang does); MSVC's reading of any other text -- Ctrl+Z as an end of file, what it reads on a `#pragma` or an `#error`
+line -- is not verified.
 
 LIMITS
 ------
   * a text this reading misreads where none of the whole-file refusals sees anything -- a conditional's directive
-    spelled with a comment between `#` and its keyword, inside a span the reading takes for a comment, among them;
+    spelled with a comment between `#` and its keyword, inside a span the reading takes for a comment; a keyword a
+    macro spells (`#define QB_HAS __has_include`, then `QB_HAS(<...>)`), whose header-name is not read; among them;
+  * which definition of a name is in force at a unit -- what another header's `#include` brings first, the order of
+    a definition and the unit, a `#pragma push_macro` / `pop_macro` --: the fourth item reads every definition of the
+    name in the headers read, each behind its directives, and none of what decides which one the unit sees;
   * what no digest reads: the lines around a unit -- a function's head made a class's around a pinned unit, a
     one-line unit inside a longer declaration whose other lines change, the same block pasted elsewhere in the SAME
     header; what a name that is no macro stands for -- the body of a function the lines call, a constant's value,
@@ -555,10 +565,9 @@ class Text:
                                       "unit's name and this reading does not" % self.line_of(i), "import"))
                 if after is not None:
                     if COMMENT_BEHIND.match(t, j):
-                        self.refuse(whole("line %d: a block comment between `%s` and its header-name, which a "
-                                          "compiler reads as a blank and this reading does not" % (self.line_of(i),
-                                                                                                    name),
-                                          "comment-behind"))
+                        self.refuse(whole("line %d: a block comment behind `%s`, where a header-name may follow: a "
+                                          "compiler reads the comment as a blank, this reading reads a header-name "
+                                          "behind blanks alone" % (self.line_of(i), name), "comment-behind"))
                     m = after.match(t, j)
                     if m and self.header_name(m.end() - 1):
                         i = self.literals[-1][1]
@@ -1007,7 +1016,7 @@ def definitions(headers: list[Header]) -> tuple[dict[str, list[str]], dict[str, 
     that select it, as a digest reads them, in the order of the headers' paths under their roots, then of the lines;
     for each macro, the names those lines hold -- its replacements', a function-like macro's parameters aside: they
     stand for its arguments, which the line that uses it holds; and those of the directives that select each line, which
-    decide which definition is in force --; and the macros whose value CMake writes, which no text here holds: a
+    select it --; and the macros whose value CMake writes, which no text here holds: a
     template's `#cmakedefine` of them, or a `@VAR@` in a template's `#define` of them."""
     found: dict[str, list[tuple[str, int, str]]] = {}
     holds: dict[str, set[str]] = {}
@@ -1248,9 +1257,10 @@ def check(h: Header, units: list[Unit], macros: set[str], pins: dict[str, tuple[
         elif pinned.group("digest") != unit.digest:
             stale.append(n)
             words = ("what this annotation pinned changed since its reason was written -- the lines, the directives "
-                     "that select them, the header's path under the root named, or a definition of a name they hold "
-                     "or of a macro it expands through: if none of these changed, the root named is not the one it "
-                     "was pinned under (scan that one); otherwise read them again and write the new digest")
+                     "that select them, the header's path under the root named, a definition of a name they hold or "
+                     "of a macro it expands through, the directives that select such a definition, or a definition of "
+                     "a macro those name: if none of these changed, the root named is not the one it was pinned under "
+                     "(scan that one); otherwise read them again and write the new digest")
         elif not any(ch.isalpha() for ch in pinned.group("reason")):
             words = "an annotation with no reason: write %s" % QUESTION
         elif placeholder_in(pinned.group("reason")):
@@ -1586,10 +1596,11 @@ def main(argv: list[str]) -> int:
             print("so whether it changes a layout is a human's decision. Move it out of the conditional, or end the")
             print("line named with the comment printed under it, its reason written: why nothing these lines do")
             print("changes a layout, a value or a definition used elsewhere, in either mode. The digest pins the")
-            print("lines, every character of their literals, the directives that select them, the header's path and")
-            print("the definitions of every name they hold, each with the directives that select it, through every")
-            print("macro these expand to or those directives name -- not the lines around them, which the reader of")
-            print("every later change reads again.")
+            print("lines, every character of their literals, the directives of the governing conditional that select")
+            print("them, the header's path and the definitions of every name they hold, each with the directives that")
+            print("select it, through every macro these expand to or those directives name -- not which of those")
+            print("definitions is in force there, nor the lines around them, which the reader of every later change")
+            print("reads again.")
         if rewrites:  # what no comment answers: a header refused whole, a line no reason answers, the table's pins
             print("A finding that prints no comment to write -- a header refused whole, a line no reason answers, an")
             print("annotation where none is read, a pin of the script's table -- is rewritten as its finding says.")
