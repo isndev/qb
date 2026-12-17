@@ -405,8 +405,11 @@ REMEDIES = {
                 "made equal;",
                 "a function DEFINED under the conditional (a member function too) is a declaration a build mode "
                 "selects: define it in both modes;",
-                "a lambda inside a debug-only `assert(...)`: the conditional around an `assert` is redundant -- "
-                "remove it (the library's `assert` under NDEBUG is a written limit of this script);",
+                "a lambda inside an `assert(...)`: capture by name (`[limit]`, not `[=]`) where the lambda writes "
+                "nothing, or define the lambda -- or the whole expression -- above the `assert`, `[[maybe_unused]]`, "
+                "and name it there: an `=` that is no comparison's makes the argument read as one that writes; a "
+                "conditional around the `assert`, where there is one, is then redundant -- remove it (the library's "
+                "`assert` under NDEBUG is a written limit of this script);",
                 "a lambda that returns a value in a debug-only check that is no `assert`: define it above the "
                 "conditional, in both modes, and name it under it (`[[maybe_unused]] const auto ordered = [](int a, "
                 "int b) { return a < b; };`);",
@@ -1075,7 +1078,7 @@ def assert_writes(h: Header, k: int) -> int:
             argument.append("\n")
             j, at = j + 1, 0
         if WRITES.search("".join(argument[1:])):  # closed on line j, or read to the last line of code before j
-            last = max(last, j if depth == 0 else j - 1)
+            last = max(last, j if depth == 0 else max(x for x in range(k, j) if h.lines[x].kind == "code"))
     return last
 
 
@@ -1139,10 +1142,10 @@ def units_of(h: Header, macros: set[str], defs: dict[str, list[str]] | None = No
             span = h.lines[k:max(k, end) + 1]  # an `assert` that writes: the unit is its lines, to its parenthesis
             named = set().union(*[names(x.text) for x in span])
             read, cmake = uses(named)
-            what = next((w for w in (closed_by(h, index[id(x)]) for x in span) if w), "") or ("cmake" if cmake else "")
+            closed = next(((x.first, w) for x in span for w in [closed_by(h, index[id(x)])] if w), None)
             body = [normal(x) for x in span if x.kind != "empty"]
             units.append(Unit(span[-1].last, span, len(body), digest_of([h.rel] + body + read), "",
-                              (lg.first, what) if what else None, end >= 0))
+                              closed or ((lg.first, "cmake") if cmake else None), end >= 0))
     for cond in h.conds:
         if not cond.governs or cond.branches[0].outer is not cond.branches[0]:
             continue
