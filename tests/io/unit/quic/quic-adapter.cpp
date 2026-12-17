@@ -5800,6 +5800,43 @@ TEST(QuicAdapterEndpoint, ACallScopeLetsWhatItHeldGoOnFromTheOutermostCallOnly) 
     EXPECT_EQ(quic_adapter_held_test::what_poll_throws(endpoint), "") << "a later call heard what an earlier call held";
 }
 
+namespace quic_adapter_held_test {
+/// The endpoint's count of the calls open on it, read through qb_test_private_member.h's door, opened below.
+struct calls_open {
+    using type = std::uint32_t qb::io::async::quic::endpoint::*;
+};
+} // namespace quic_adapter_held_test
+template struct qb::io::test::private_member_door<quic_adapter_held_test::calls_open, &qb::io::async::quic::endpoint::_call_depth>;
+
+/**
+ * @test A handler under a public call of the endpoint sees one call open, and so does one under a class's own drain
+ * @brief Huly QB-1283: one call, one scope. The event drain a public call ends with opened a scope of its own under
+ *        the call's -- a count taken and given back, a test at each end, for nothing: under an open call a scope lets
+ *        nothing go on. The drain opens one only where no call hands it its frame: a class's own drain, a start's, a
+ *        failed transport's.
+ */
+TEST(QuicAdapterEndpoint, AHandlerUnderAPublicCallSeesOneCallOpen) {
+    namespace h          = quic_adapter_held_test;
+    FakeQuicBackend *raw = nullptr;
+    h::HeldEndpoint  endpoint{make_fake(raw)};
+    ASSERT_TRUE(endpoint.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+    std::uint32_t open = 0;
+    endpoint.on_data   = [&open](h::HeldEndpoint &ep, qb::io::async::quic::event::stream_data const &) {
+        open = static_cast<qb::io::async::quic::endpoint &>(ep).*qb::io::test::private_member<h::calls_open>::pointer;
+    };
+    const auto told_under = [&](auto &&call) {
+        open = 0;
+        raw->queued_events.push_back(h::data_event(0, 0, 'a'));
+        call();
+        return open;
+    };
+    EXPECT_EQ(told_under([&] { endpoint.poll(); }), 1u) << "poll()";
+    EXPECT_EQ(told_under([&] { endpoint.send_stream_data(0, 0, std::string_view{"x"}); }), 1u) << "a send";
+    EXPECT_EQ(told_under([&] { endpoint.extend_stream_credit(0, 0, 1); }), 1u) << "a credit";
+    EXPECT_EQ(told_under([&] { endpoint.send_datagram(0, std::string_view{"x"}); }), 1u) << "a datagram";
+    EXPECT_EQ(told_under([&] { endpoint.drain_events_now(); }), 1u) << "a class's own drain";
+}
+
 /**
  * @test An endpoint closed while an exception unwinds logs what a handler under the close threw
  * @brief Huly QB-1283: a destructor that closes its endpoint during an unwinding -- an object on the
