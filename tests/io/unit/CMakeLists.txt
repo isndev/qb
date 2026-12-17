@@ -219,6 +219,11 @@ qb_add_test(MODULE qb-io TIER unit NAME handler-detection SOURCES async/handler-
 # listener-dispatch-timing pins listener::set_dispatch_timing (Huly QB-165): a timed bare listener shows a slow
 # callback as its longest dispatch, an untimed one reports zero, and turning it off leaves the stats alone.
 qb_add_test(MODULE qb-io TIER unit NAME listener-dispatch-timing SOURCES async/listener-dispatch-timing.cpp DEPENDS ${PROJECT_NAME})
+# constructor-names-derived pins the constructors of qb-io's CRTP bases that name their derived object while it is under
+# construction (tcp::client x2, udp::client, udp::server, file, the QUIC stream session, base<>): the protocol they
+# attach keeps the complete object and is there before the derived constructor's body; each derived class is polymorphic
+# behind a polymorphic first base, the shape clang's -fsanitize=vptr reported in those constructors.
+qb_add_test(MODULE qb-io TIER unit NAME constructor-names-derived SOURCES async/constructor-names-derived.cpp DEPENDS ${PROJECT_NAME})
 
 qb_debug_message("Configured qb-io unit tests")
 

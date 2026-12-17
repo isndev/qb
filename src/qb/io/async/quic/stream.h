@@ -278,7 +278,7 @@ public:
     }
 
 private:
-    void
+    QB_NO_SANITIZE_VPTR void // the constructors' own: `Derived` is under construction, its protocol only keeps the reference
     attach_protocol_if_declared() {
         if constexpr (qb::has_type_Protocol<Derived>) {
             if constexpr (!std::is_void_v<typename Derived::Protocol>) {

@@ -79,11 +79,11 @@ public:
      * @brief Constructor with server reference
      *
      * Creates a new client associated with the given server. If the derived class defines a Protocol type that is not
-     * void, an instance of that protocol is created and attached to the client.
-     *
+     * void, an instance of that protocol is created and attached to the client: it is handed `_Derived`, which is under
+     * construction here, and only keeps the reference.
      * @param server Reference to the associated server
      */
-    explicit client(_Server &server)
+    QB_NO_SANITIZE_VPTR explicit client(_Server &server)
         : _uuid(generate_random_uuid())
         , _server(server) {
         if constexpr (qb::has_type_Protocol<_Derived>) {
@@ -205,10 +205,10 @@ public:
     using _Transport::set_max_read_buffer_size; /**< Import its setter: a session sets its own (Huly QB-86) */
 
     /**
-     * @brief Default constructor
-     * @details Creates a new standalone client. If the derived class defines a Protocol type that is not void, an
-     *          instance of that protocol is created and attached to the client.
+     * @brief Default constructor: attaches an instance of the Protocol type the derived class defines, unless void.
+     * @details The protocol is handed `_Derived`, which is under construction here, and only keeps the reference.
      */
+    QB_NO_SANITIZE_VPTR
     client() noexcept {
         if constexpr (qb::has_type_Protocol<_Derived>) {
             if constexpr (!std::is_void_v<typename _Derived::Protocol>) {

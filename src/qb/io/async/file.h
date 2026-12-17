@@ -64,11 +64,11 @@ public:
     /**
      * @brief Constructor
      *
-     * Creates a new asynchronous file handler. If the derived class
-     * defines a Protocol type that is not void, an instance of that
-     * protocol is created and attached to the file handler.
+     * Creates a new asynchronous file handler. If the derived class defines a Protocol type that is not void, an
+     * instance of that protocol is created and attached to the file handler: it is handed `_Derived`, which is under
+     * construction here, and only keeps the reference.
      */
-    explicit file() {
+    QB_NO_SANITIZE_VPTR explicit file() {
         if constexpr (qb::has_type_Protocol<_Derived>) {
             if constexpr (!std::is_void_v<typename _Derived::Protocol>) {
                 this->template switch_protocol<typename _Derived::Protocol>(static_cast<_Derived &>(*this));

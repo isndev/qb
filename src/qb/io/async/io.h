@@ -215,10 +215,10 @@ protected:
     _EV_EVENT &_async_event; /**< Reference to the registered libev-based event watcher. */
 
     /**
-     * @brief Constructor that registers the event watcher with the current listener.
-     * @details The `_async_event` member is initialized by calling `listener::current.registerEvent`,
-     *          associating the derived class instance (`Derived`) as the handler for this event type.
+     * @brief Registers the event watcher with the current listener: `_async_event` is what `registerEvent` returns for
+     *        `Derived`, kept as this event type's handler -- under construction here, and nothing of it is used.
      */
+    QB_NO_SANITIZE_VPTR
     base()
         : _async_event(listener::current.registerEvent<_EV_EVENT>(Derived)) {}
 

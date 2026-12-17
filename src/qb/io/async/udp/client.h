@@ -66,10 +66,10 @@ public:
     /**
      * @brief Constructor
      *
-     * Creates a new UDP client. If the derived class defines a Protocol type
-     * that is not void, an instance of that protocol is created and attached
-     * to the client.
+     * Creates a new UDP client. If the derived class defines a Protocol type that is not void, an instance of that
+     * protocol is created and attached: it is handed `_Derived`, under construction here, and only keeps the reference.
      */
+    QB_NO_SANITIZE_VPTR
     client() {
         if constexpr (qb::has_type_Protocol<_Derived>) {
             if constexpr (!std::is_void_v<typename _Derived::Protocol>) {

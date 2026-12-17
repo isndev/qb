@@ -3352,6 +3352,29 @@ policy.
   (`ARefusedConfigurationNamesItsOwnReasonAndLeavesTheQueueAsItFoundIt`, red before on OpenSSL 3.6.3, 3.5.7 and 3.0.2;
   `IdentityAndAServerContextEmptyTheQueueAsOpenSslsChainLoaderDoes`).
 
+- **A polymorphic class that is a qb-io component is constructed without a report from clang's `-fsanitize=vptr` (Huly
+  QB-1284).** `tcp::client` (standalone, and a server's session), `udp::client`, `udp::server`, `file` and a QUIC
+  stream session attach the protocol their derived class declares from their own constructor --
+  `switch_protocol<typename _Derived::Protocol>(static_cast<_Derived &>(*this))`, which is why `protocol()` is usable
+  in the derived constructor's body --, and `base<>` registers its derived object as its event's handler the same way.
+  The reference names an object under construction and is only kept: by the protocol's constructor, by the
+  registration. clang's vptr check reads the object's vptr at that cast, and during the base's construction the vptr
+  still names a base constructed before it, or nothing: a program of the canonical shape, `class C : public qb::Actor,
+  public qb::io::use<C>::tcp::client<> { using Protocol = ...; };`, built with clang 19 and `-fsanitize=undefined`,
+  printed "runtime error: downcast of address ... which does not point to an object of type 'C'" at qb's own line for
+  every such object, and stopped there under `-fno-sanitize-recover`. clang's `undefined` group holds `vptr` through
+  clang 20; from clang 21 the check is asked for by name (`-fsanitize=undefined,vptr`). Those seven functions --
+  six constructors and the QUIC stream session's `attach_protocol_if_declared()`, which its three constructors call --
+  now carry `QB_NO_SANITIZE_VPTR`, a new macro of `qb/utility/branch_hints.h`: clang's `no_sanitize("vptr")`, nothing
+  on any other compiler. It takes the vptr check out of those functions alone; every other check runs in them, every
+  other function keeps its vptr checks, and no signature or behaviour changes. g++ 14 puts no vptr check on a
+  reference downcast and reported nothing; clang-cl refuses `-fsanitize=vptr` for its target. Witnessed in
+  `qb-io-test-unit-constructor-names-derived`, one case a constructor, each derived class polymorphic behind a
+  polymorphic first base: every case aborted before under clang 19 with the `sanitize` preset, as
+  `qb-core-test-system-actor-close-after-peer` and `qb-core-test-system-actor-udp-datagrams` did, whose actors are
+  clients; with no sanitizer the cases hold that the protocol keeps the complete object's address and is attached
+  before the derived constructor's body.
+
 ### Documentation
 
 - **`qb::io::transport::udp::read()` documented `0` as "the read would block".** `0` is, as in 3.3.0, a datagram of

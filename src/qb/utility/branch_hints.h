@@ -153,4 +153,37 @@ unlikely(bool expr) noexcept {
 #define QB_GNU_ALWAYS_INLINE inline
 #endif
 
+/**
+ * @def QB_NO_SANITIZE_VPTR
+ * @brief On the constructor of a CRTP base that names its derived object and hands the reference on: clang's
+ *        `-fsanitize=vptr` does not check that function.
+ *
+ * `tcp::client<_Derived, ...>`'s constructor attaches the protocol `_Derived` declares --
+ * `switch_protocol<typename _Derived::Protocol>(static_cast<_Derived &>(*this))` -- while the base is constructed, before
+ * the derived constructor's body, where `protocol()` is usable for that reason. The cast names the enclosing object
+ * (C++20 [expr.static.cast]/2: the result refers to the enclosing `D` when the `B` is a base class subobject of a `D`);
+ * for an object under construction [basic.life]/6-7 defer to [class.cdtor], whose paragraph 3 restricts the conversion
+ * TO a base class and says nothing of this one. Nothing is done with the reference there but keeping it: the protocol's
+ * constructor stores it (`AProtocol::_io`), a listener's registration stores it (`base<>`), and no member of the derived
+ * object is read or called before its own constructor runs.
+ *
+ * clang's vptr check reads the object's vptr at such a cast, and while the base is constructed that vptr names a base
+ * constructed before it (`qb::Actor`, for an actor that is a client), or nothing yet. A program of the canonical shape
+ * -- `class C : public qb::Actor, public qb::io::use<C>::tcp::client<> { using Protocol = ...; };` -- was reported in
+ * qb's header for it by every clang whose `-fsanitize=undefined` includes `vptr`: through clang 20; clang 21 took it
+ * out of the group, where `-fsanitize=undefined,vptr` asks for it again. The attribute takes the vptr check out of THAT
+ * function alone: every other check of the group still runs in it, and every other function keeps its vptr checks -- a
+ * member function of the base that names its derived object once constructed is checked as before.
+ *
+ * Only for a constructor or a destructor (or a function they alone call) of a base whose derived object is, there,
+ * not yet or no longer what its vptr says, and that does nothing with the reference but hand it on. Clang only, and
+ * nothing on any other compiler: g++ puts no vptr check on a reference downcast (g++ 14 reports neither this one nor a
+ * wrong one of a complete object), MSVC has no such check, and clang-cl refuses `-fsanitize=vptr` for its target.
+ */
+#if defined(__clang__)
+#define QB_NO_SANITIZE_VPTR __attribute__((no_sanitize("vptr")))
+#else
+#define QB_NO_SANITIZE_VPTR
+#endif
+
 #endif /* QB_UTILS_BRANCH_HINTS_H */
