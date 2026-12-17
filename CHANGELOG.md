@@ -2922,6 +2922,17 @@ policy.
   its own process (registered where it can: not on Windows, a shared qb-core on macOS or a statically linked standard
   library).
 
+- **An activation whose stash overflowed fails, even when its `onInit()` returns `true` before the core cancels it
+  (Huly QB-1284).** An event that finds the stash of an Activating actor full (`VirtualCore::kActivationStashCap`) is a
+  `stash_overflow` dead letter and fails the activation on the next pass, which cancels the `onInit()`. In 3.3.0 an
+  `onInit()` that returned `true` in between -- its await done in the pass that followed the overflow -- activated the
+  actor: what its stash held was delivered and the event past the bound lost, reported by that dead letter alone. The
+  activation now fails however the `onInit()` ends: each event held is an `init_failed` dead letter, its watchers are
+  told `init_failed`, a `ready_async()` on it answers false. A pass slow enough to put an await's end there (MSVC Debug
+  on a loaded host) turned
+  `PubSubDeadSubscribers.AnActivatingSubscriberIsHeldUpToTheCoresBoundAndOneMoreFailsItsActivation` red; the case now
+  releases its subscriber right after the overflow, and no longer waits on a clock.
+
 - **The async TCP connector delivers a deadline already past when an attempt arms it from the loop, not inside
   `connect()` (Huly QB-1200).** An attempt arms the connect's deadline once its TCP connect is in progress. In 3.3.0 a
   deadline already behind the clock by then -- a name resolution, which `run()` makes synchronously, longer than the
