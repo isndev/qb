@@ -23,8 +23,8 @@
  *     is in an actor that is a client: while the qb-io base is constructed the object's vptr names that first base.
  *     clang's `-fsanitize=vptr` reads the vptr at such a cast and reported every one of these constructors
  *     ("downcast of address ... which does not point to an object of type ..."): under a build that carries the
- *     check -- the `sanitize` preset with a clang whose `undefined` group includes `vptr` -- a case whose constructor
- *     is reported aborts. `QB_NO_SANITIZE_VPTR` (qb/utility/branch_hints.h) is what keeps the check out of them.
+ *     check -- the `sanitize` preset with clang, where qb asks for `vptr` by name beside `undefined` -- a case whose
+ *     constructor is reported aborts. `QB_NO_SANITIZE_VPTR` (qb/utility/branch_hints.h) keeps the check out of them.
  *
  * No socket is opened and no file is watched: the objects are constructed and destroyed.
  */

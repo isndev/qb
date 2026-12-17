@@ -490,6 +490,40 @@ if(QB_SANITIZE)
         )
         list(APPEND QB_SANITIZE_LINK_OPTS "-fsanitize=${QB_SANITIZE}")
         qb_status_message("Sanitizers enabled: ${QB_SANITIZE}")
+
+        # With clang, `undefined` asks for the vptr check BY NAME too (Huly QB-1284). clang's `undefined` group held
+        # `vptr` through clang 20; clang 21 took it out ("-fsanitize=vptr is no longer a part of -fsanitize=undefined",
+        # its release notes), so the same QB_SANITIZE checked less from one clang to the next and said nothing: clang
+        # 19 stopped two of qb's tests on a downcast in a constructor, and clang 22 puts no such check under
+        # `undefined` alone. Asked by name it is the same check on every clang, and a second mention where the group
+        # still holds it. Not where clang cannot take it, each measured (clang 19.1.7 and 22.1.7):
+        #   - a target of the MSVC ABI, from either driver: "unsupported option '-fsanitize=vptr' for target
+        #     'x86_64-pc-windows-msvc'" (clang-cl is on the MSVC branch below; this is clang++ with that target);
+        #   - `-fno-rtti`: by name beside it clang REFUSES the check ("invalid argument '-fsanitize=vptr' not allowed
+        #     with '-fno-rtti'"), where it only dropped it from the group without a word. qb-core cannot be compiled
+        #     without RTTI (Event.h's typeid), a target of a consumer's own can: the flags this scope can read are
+        #     read, and the check is left out with a warning. A target that sets `-fno-rtti` on itself AFTER this and
+        #     takes qb's sanitizer options is not seen: it adds `-fno-sanitize=vptr`, which clang takes beside both.
+        # g++ keeps `vptr` in its group (14: a wrong member call is reported under `undefined` alone): nothing to add.
+        string(REPLACE "," ";" _qb_san_asked "${QB_SANITIZE}")
+        if(QB_COMPILER_CLANG AND NOT "${CMAKE_CXX_SIMULATE_ID}" STREQUAL "MSVC"
+           AND "undefined" IN_LIST _qb_san_asked AND NOT "vptr" IN_LIST _qb_san_asked)
+            get_directory_property(_qb_san_seen COMPILE_OPTIONS)
+            list(APPEND _qb_san_seen ${CMAKE_CXX_FLAGS})
+            foreach(_qb_san_config IN LISTS CMAKE_BUILD_TYPE CMAKE_CONFIGURATION_TYPES)
+                string(TOUPPER "${_qb_san_config}" _qb_san_config)
+                list(APPEND _qb_san_seen ${CMAKE_CXX_FLAGS_${_qb_san_config}})
+            endforeach()
+            if(" ${_qb_san_seen} " MATCHES "[ ;]-fno-rtti[ ;]")
+                qb_warning_message("QB_SANITIZE='${QB_SANITIZE}' with -fno-rtti: clang's vptr check needs RTTI and is NOT asked for (by name clang refuses it beside -fno-rtti; from the `undefined` group it drops it without a word). Do not report this build as covering vptr.")
+            else()
+                list(APPEND QB_SANITIZE_COMPILE_OPTS "-fsanitize=vptr")
+                list(APPEND QB_SANITIZE_LINK_OPTS "-fsanitize=vptr")
+                qb_status_message("Sanitizers enabled: vptr, by name (clang 21 took it out of `undefined`)")
+            endif()
+            unset(_qb_san_seen)
+        endif()
+        unset(_qb_san_asked)
     elseif(QB_COMPILER_MSVC)
         # MSVC only ships AddressSanitizer.
         if(QB_SANITIZE MATCHES "address")

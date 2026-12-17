@@ -1284,6 +1284,23 @@ policy.
   categories and a socket's record, and a message asked after an explicit `OPENSSL_cleanup()` follows what OpenSSL
   says of its strings (qb's text on 3, OpenSSL's reason on 4).
 
+- **With clang, `undefined` in `QB_SANITIZE` asks for the `vptr` check by name (Huly QB-1284).** clang's `undefined`
+  group held `vptr` through clang 20, and clang 21 took it out: the same `QB_SANITIZE=address,undefined` -- the
+  `sanitize` preset, `QB_DEBUG_MEMORY` -- checked less from one clang to the next and said nothing, and clang 22 puts
+  no check, under `undefined` alone, on the kind of cast clang 19 reported in qb's constructors (under Fixed).
+  `cmake/qbCompiler.cmake` now adds `-fsanitize=vptr` beside the list, on every compile and link line, when the
+  compiler is clang and the list names `undefined` without `vptr`: the same check on every clang, and a second mention
+  where the group still holds it. It is not added where clang refuses it. For a target of the MSVC ABI: clang-cl takes
+  qb's MSVC branch, and `clang++` with that target is told by `CMAKE_CXX_SIMULATE_ID`. And beside `-fno-rtti`, where
+  clang refuses the check by name ("invalid argument '-fsanitize=vptr' not allowed with '-fno-rtti'") while it only
+  dropped it from the group: `-fno-rtti` is read in `CMAKE_CXX_FLAGS`, in its per-configuration variants and in the
+  directory's compile options, and the configure then warns that vptr is not covered -- qb-io compiles without RTTI,
+  qb-core does not (`Event.h` uses `typeid`). A target that sets `-fno-rtti` on itself after qb's configuration and
+  takes qb's sanitizer options is not seen: it adds `-fno-sanitize=vptr`, which clang accepts beside both. g++ keeps
+  `vptr` in its group, and nothing is added there. qb's sanitize lane holds it: the step that proves the instrumentation
+  on the compile lines counts `-fsanitize=vptr` as it counts `-fsanitize=address,undefined`, each a word of its own on
+  at least 100 lines, and fails on a tree or a compiler that loses it.
+
 ### Fixed
 
 - **A QUIC stream's stop of its own reading is told once, and nothing follows the whole close of its own reset (Huly

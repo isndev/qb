@@ -82,18 +82,25 @@ jobs:
           import json, os, sys
           path = os.path.join(sys.argv[1], "compile_commands.json")
           db = json.load(open(path))
-          want = "-fsanitize=address,undefined"
-          hits = [e for e in db if want in (e.get("command") or " ".join(e.get("arguments", [])))]
+          # Two options, each a word of its own on the line. The second is the vptr check, asked by name
+          # (cmake/qbCompiler.cmake): clang 21 took it out of `undefined`, and this lane, on a clang
+          # after that, built without it and said nothing. Read as a word: "-fsanitize=vptr" is never
+          # taken from inside another option, and a clang or a CMake change that loses it is red here.
+          wants = ["-fsanitize=address,undefined", "-fsanitize=vptr"]
           print(f"compile database: {path}")
           print(f"compile_commands.json entries: {len(db)}")
-          print(f"entries carrying {want}: {len(hits)}")
-          if hits:
-              cmd = hits[0].get("command") or " ".join(hits[0]["arguments"])
-              print("\nfirst instrumented compile line (verbatim):\n  " + cmd)
-          if len(hits) < 100:
-              print(f"::error::only {len(hits)} TUs carry {want}; the sanitize lane is not "
-                    f"instrumenting the build it claims to instrument.")
-              sys.exit(1)
+          failed = False
+          for want in wants:
+              hits = [e for e in db if want in (e.get("command") or " ".join(e.get("arguments", []))).split()]
+              print(f"entries carrying {want}: {len(hits)}")
+              if hits and want == wants[0]:
+                  cmd = hits[0].get("command") or " ".join(hits[0]["arguments"])
+                  print("\nfirst instrumented compile line (verbatim):\n  " + cmd + "\n")
+              if len(hits) < 100:
+                  print(f"::error::only {len(hits)} TUs carry {want}; the sanitize lane is not "
+                        f"instrumenting the build it claims to instrument.")
+                  failed = True
+          sys.exit(1 if failed else 0)
           PY
 
       - name: Prove pinned GoogleTest is instrumented, with negative controls
