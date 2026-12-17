@@ -93,11 +93,11 @@ struct discovery_state {
 struct discovery_awaiter {
     static constexpr char const *qb_suspension_kind = "require"; ///< suspension tracking (coroutine/tracking.h)
 
-    std::shared_ptr<discovery_state>           st;
-    qb::duration                               timeout;
-    std::uint64_t                              id;
-    qb::detail::request_deadline               deadline{}; ///< the window, in the core's clock (no `ev_timer`)
-    qb::io::async::cancellation_token::id_type cancel_id = 0;
+    std::shared_ptr<discovery_state>               st;
+    qb::duration                                   timeout;
+    std::uint64_t                                  id;
+    qb::detail::request_deadline                   deadline{}; ///< the window, in the core's clock (no `ev_timer`)
+    qb::io::async::cancellation_token::cancel_hook _hook{&on_timeout, this};
 
     discovery_awaiter(std::shared_ptr<discovery_state> s, qb::duration t, std::uint64_t i)
         : st(std::move(s))
@@ -107,7 +107,7 @@ struct discovery_awaiter {
     discovery_awaiter &operator=(const discovery_awaiter &) = delete;
     ~discovery_awaiter() {
         stop_timer();
-        st->token.remove_on_cancel(cancel_id);
+        _hook.unlink();                 // out of the token's hooks, O(1), whether or not cancel() fired it
         qb::detail::ask_unregister(id); // idempotent; covers a destroy-without-resume (matches ask_awaiter)
     }
 
@@ -121,13 +121,13 @@ struct discovery_awaiter {
         st->waiter = h;
         if (timeout.count() > 0)
             qb::detail::deadline_arm(deadline, timeout, &discovery_awaiter::on_timeout, this);
-        cancel_id = st->token.on_cancel([this]() { st->wake(); });
+        (void) st->token.link(_hook); // O(1), nothing built: cancel() wakes it as the window's end does
     }
     void
     await_resume() {
         stop_timer();
-        st->token.remove_on_cancel(cancel_id);
-        cancel_id  = 0;
+        // Out of the token's hooks, O(1), whether or not cancel() fired it (it is linked again at the next wait).
+        _hook.unlink();
         st->waiter = {};
         qb::detail::ask_unregister(id); // leave the continuation registry
         if (st->token.is_cancelled())

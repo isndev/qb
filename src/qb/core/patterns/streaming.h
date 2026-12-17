@@ -159,12 +159,12 @@ template <class E>
 struct stream_next_awaiter {
     static constexpr char const *qb_suspension_kind = "ask stream"; ///< suspension tracking (coroutine/tracking.h)
 
-    std::shared_ptr<stream_state<E>>           st;
-    qb::duration                               timeout;
-    qb::detail::request_deadline               deadline{};
-    bool                                       timed_out = false;
-    qb::io::async::cancellation_token::id_type cancel_id = 0;
-    std::coroutine_handle<>                    parked{}; ///< handle we stored in st->waiter (cleared on teardown)
+    std::shared_ptr<stream_state<E>>               st;
+    qb::duration                                   timeout;
+    qb::detail::request_deadline                   deadline{};
+    bool                                           timed_out = false;
+    qb::io::async::cancellation_token::cancel_hook _hook{&on_token_cancelled, this};
+    std::coroutine_handle<>                        parked{}; ///< handle we stored in st->waiter (cleared on teardown)
 
     stream_next_awaiter(std::shared_ptr<stream_state<E>> s, qb::duration t)
         : st(std::move(s))
@@ -184,16 +184,14 @@ struct stream_next_awaiter {
         parked     = h;
         if (timeout.count() > 0)
             qb::detail::deadline_arm(deadline, timeout, &stream_next_awaiter::on_timeout, this);
-        cancel_id = st->token.on_cancel([this]() {
-            st->wake(); // await_resume will see token cancelled and throw
-        });
+        // O(1), nothing built: cancel() wakes it (already cancelled: at once); await_resume sees it and throws.
+        (void) st->token.link(_hook);
     }
 
     std::optional<E>
     await_resume() {
         stop_timer();
-        st->token.remove_on_cancel(cancel_id);
-        cancel_id  = 0;
+        _hook.unlink();
         st->waiter = {};
         if (!st->queue.empty()) {
             E v = std::move(st->queue.front());
@@ -213,7 +211,7 @@ struct stream_next_awaiter {
 
     ~stream_next_awaiter() {
         stop_timer();
-        st->token.remove_on_cancel(cancel_id);
+        _hook.unlink(); // out of the token's hooks, O(1), whether or not cancel() fired it
         // Destroyed while still parked (await_resume never ran — e.g. a when_any/race loser reclaim
         // where the `stream` is owned in an outer frame that keeps the registry slot alive): clear
         // our handle from the shared state so a later chunk's deliver_thunk → st->wake() does not
@@ -223,6 +221,8 @@ struct stream_next_awaiter {
         if (parked && st->waiter == parked)
             st->waiter = {};
     }
+
+    static void on_token_cancelled(void *self) noexcept; // the hook's: wake the parked next() (end of the file)
 
 private:
     void
@@ -369,6 +369,13 @@ end_stream(qb::Actor &self, E const &request) {
     auto &ev          = self.template push<E>(request.getSource());
     ev.correlation_id = request.correlation_id;
     ev.stream_done    = true;
+}
+
+// `cancel()` fired the hook of a parked next(): wake it -- await_resume() sees the token cancelled and throws.
+template <class E>
+inline void
+detail::stream_next_awaiter<E>::on_token_cancelled(void *self) noexcept {
+    static_cast<stream_next_awaiter *>(self)->st->wake();
 }
 
 } // namespace qb
