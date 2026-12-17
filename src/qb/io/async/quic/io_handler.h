@@ -1362,9 +1362,9 @@ private:
     /// a disposal outside their end -- settled (`abandon_taken_out()`), not only at their own stream's next event,
     /// which may never come. Run after each drain of the facade's endpoint's events
     /// (`endpoint::drained()`): a read, the timer, a call that sends, credits, resets or stops -- never under a call
-    /// that holds a session it has not kept alive. One call of the endpoint: what a handler
-    /// under its resets throws goes on from it. Allocates nothing; one whose reset or credit fails is
-    /// logged, and the others are settled.
+    /// that holds a session it has not kept alive. One call of the endpoint: what a handler under its resets throws goes
+    /// on from it. It allocates the list of the entries to settle and each stream's mark as ended (a list it cannot make
+    /// counts one more death); one whose reset or credit fails is logged, and the others are settled.
     template <typename Endpoint>
     void
     settle_taken_out(Endpoint &ep, bool server_role) {
@@ -2099,7 +2099,8 @@ private:
     /// sessions first, then the ended streams, then the sessions taken out -- the order of the walks. The sessions' own
     /// destructors may list the connection again, its list erased: a sibling they take out, a stream they end, a session
     /// they admit. What they listed is read with the rest by the ended streams' and the taken-out sessions' lookups --
-    /// which run nothing of the program's --, and the list keeps the sessions they admitted alone, or goes.
+    /// which run nothing of the program's --, and the list keeps the sessions they admitted alone, or goes. The sessions
+    /// are let go in the order their ids were listed (a compaction sorts them), where a walking close follows the table.
     void
     clear_indexed_connection_(std::uint64_t connection_id) noexcept {
         const auto listed = _keys_of.find(connection_id);

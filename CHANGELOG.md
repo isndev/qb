@@ -561,7 +561,9 @@ policy.
   low one, so that ids which differ in one byte, in one half, in both alike, or which count upwards spread over the
   slots of `qb::unordered_map` and `qb::unordered_flat_map` as random ids do. A lookup, an insertion and an erasure in
   `io_handler`'s session table hash that way. A value is the process's, as any `std::hash`: nothing in qb stores or
-  sends one.
+  sends one. A value, and with it the order a table keyed by uuid walks in -- a broadcast's, a walk of `sessions()` --,
+  is the same on every platform of one byte order: the text's hash was the standard library's, and differed between
+  libstdc++, libc++ and MSVC.
 - **A QUIC connection's close reads its own streams' entries (Huly QB-1284).** `quic::io_handler::clearSessions(connection_id)`,
   which qb's facades call at each connection's close, reads the stream ids an index keeps for that connection -- each
   looked up in the sessions, the ended streams and the sessions taken out, in that order --, nothing the other
@@ -574,7 +576,8 @@ policy.
   holds. A close leaves nothing of its connection in the index, whatever the destructors it runs put back: a sibling
   one of them takes out, a stream it ends, a stream it admits and takes out are cleared with the rest; a session it
   admits under the connection outlives that close, registered and listed, and the next close of that connection id or
-  `clearSessions()` lets it go. A settlement of the sessions taken out lists the ones left unended in one walk of
+  `clearSessions()` lets it go. The close through the index lets the sessions go in the order their ids were listed, a
+  walking close in the table's. A settlement of the sessions taken out lists the ones left unended in one walk of
   their table, then settles each. The id-only `session()`, `session_handle()`, `stream_session()`,
   `flush_stream_session()` and `finish_stream_session()` say what they read: every session when no connection 0 holds
   the id -- on a server, name the connection. `quic::io_handler` is 48 bytes larger (192 bytes on macOS arm64 with

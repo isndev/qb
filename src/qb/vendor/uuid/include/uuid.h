@@ -845,7 +845,8 @@ struct hash<uuids::uuid> {
 
     // qb local modification: the 16 bytes are read -- no text built, nothing allocated --, each half through MurmurHash3's
     // 64-bit finalizer (the high one before it meets the low one, the two after): ids that differ in one byte, in one
-    // half, in both alike, or that count upwards spread over a table's slots.
+    // half, in both alike, or that count upwards spread over a table's slots. A value, and the order a table keyed by
+    // uuid walks in, are the same on every platform of one byte order (the text's hash was the standard library's).
     result_type
     operator()(argument_type const &uuid) const noexcept {
         const auto finalize = [](std::uint64_t bits) noexcept {

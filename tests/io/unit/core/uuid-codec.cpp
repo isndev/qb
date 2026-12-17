@@ -28,6 +28,7 @@
  *    upwards or differ in one half only spread over both table families' slots (Huly QB-1284).
  */
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cstddef>
@@ -319,8 +320,11 @@ TEST(UuidHash, AThousandHashesAllocateNothing) {
  *       slots
  * @brief Huly QB-1284: 65 536 ids each way from a fixed id. Indexed as qb's tables index them (their fibonacci policy) at
  *        one slot an id, the ids sharing a slot with an earlier one stay within 2 % of a random hash's 1/e of them
- *        (24 109); and a qb::unordered_flat_map holding them needs no slot beyond its load factor's (2 an id) -- a
- *        probe longer than its limit would have grown it -- nor a qb::unordered_map beyond its own (1 an id).
+ *        (24 109); a qb::unordered_flat_map holding them needs no slot beyond its load factor's (2 an id) -- a probe
+ *        longer than its limit would have grown it --; and a qb::unordered_map holding them chains no more than 16 ids
+ *        to a slot (8 or 9 for random ids). Its bucket count says nothing of the hash: a chained table grows by its load
+ *        factor alone, one slot an id whatever the hash; a hash that sends a few hundred ids to one slot keeps the shared
+ *        count within 2 % and fails the chain.
  */
 TEST(UuidHash, IdsThatCountUpwardsSpreadOverBothTableFamilies) {
     constexpr std::size_t count = std::size_t{1} << 16;
@@ -348,6 +352,10 @@ TEST(UuidHash, IdsThatCountUpwardsSpreadOverBothTableFamilies) {
         }
         EXPECT_EQ(flat.size(), count);
         EXPECT_EQ(flat.bucket_count(), 2 * count) << way.name << ": the flat table grew past its load factor";
-        EXPECT_EQ(chained.bucket_count(), count) << way.name;
+        std::vector<std::size_t> chain(chained.bucket_count(), 0); // qb::unordered_map has no bucket_size()
+        std::size_t              longest = 0;
+        for (auto const &id : ids)
+            longest = std::max(longest, ++chain[chained.bucket(id)]);
+        EXPECT_LE(longest, 16u) << way.name << ": " << longest << " ids chained to one slot";
     }
 }
