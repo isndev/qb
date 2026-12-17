@@ -204,10 +204,16 @@ public:
         _holes = 0;
         return removed;
     }
-    /// Visits `f(key, value)` for each live entry, in the order they came.
+    /// Visits `f(key, value)` for each live entry, in the order they came: with no hole, every slot, no test; else
+    /// one test a slot.
     template <typename F>
     void
     for_each(F &&f) const {
+        if (_holes == 0) {
+            for (std::size_t i = 0; i < _keys.size(); ++i)
+                f(static_cast<Key const &>(_keys[i]), static_cast<Value const &>(*_values[i]));
+            return;
+        }
         for (std::size_t i = 0; i < _keys.size(); ++i)
             if (_values[i])
                 f(static_cast<Key const &>(_keys[i]), static_cast<Value const &>(*_values[i]));
