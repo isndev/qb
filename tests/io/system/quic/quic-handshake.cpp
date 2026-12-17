@@ -60,6 +60,7 @@
 #include <cstdint>
 #include <iostream>
 #include <map>
+#include <numeric>
 #include <memory>
 #include <optional>
 #include <span>
@@ -5093,13 +5094,12 @@ TEST(QuicNativeDrainOrder, TheStepCostsOnePassAndASortOfTheCloses) {
 /**
  * @test A turn that tells the close of every connection of a native server visits each connection a few times, not once
  *       a close
- * @brief Huly QB-1284: the endpoint reads its backend's statistics at every connection's close it dispatches
- *        (current_stats()), and a server's statistics were a walk over its connections, its count of the closes listed
- *        a comparison of every listed id with those before it. 200 connections, the server's close(), then one turn as
- *        the endpoint makes it -- its deadline and its write test twice, its packets and its events twice, the
- *        statistics three times and once for every close told --: the connections the listener's walks visited in that
- *        turn, counted by its listener's own count (the hooks' variant), at most 2 c ceil(log2 c) for c = 200 closes. No
- *        clock is read.
+ * @brief Huly QB-1284: the endpoint reads its backend's statistics at every close it dispatches (current_stats()), which
+ *        a listener answers from the sums it keeps. 200 connections, the server's close(), then one turn as the endpoint
+ *        makes it -- its deadline and its write test twice, its packets and its events twice, the statistics three times
+ *        and once for every close told --: the connections the listener's walks visited in that turn, counted by its
+ *        listener's own count (the hooks' variant): the packet drain that sends each close and the event drain that
+ *        tells it, 2 c at most for c = 200 closes. No clock is read.
  */
 TEST(QuicNativeServerTurn, ATurnThatTellsEveryCloseVisitsEachConnectionAFewTimesNotOnceAClose) {
     namespace t = quic_handshake_order_test;
@@ -5125,7 +5125,7 @@ TEST(QuicNativeServerTurn, ATurnThatTellsEveryCloseVisitsEachConnectionAFewTimes
     for (int sample = 0; sample < 3; ++sample)
         static_cast<void>(p.server->current_stats());
     const auto visited = qb::io::quic::test::server_children_visited(*p.server) - before;
-    const auto bound   = 2 * c * quic_drain_order_test::ceil_log2(c);
+    const auto bound   = 2 * c;
     std::cout << "[  COST    ] " << c << " closes told in one turn: " << visited << " connections visited, bound " << bound << '\n';
     ASSERT_EQ(told, c) << "not every close was told in the turn";
     EXPECT_LE(visited, bound);
@@ -5169,10 +5169,10 @@ TEST(QuicNativeServerTurn, ATimerPassWithNothingDueVisitsNoConnection) {
 /**
  * @test A turn of a native server in which one connection among 200 idle ones has work visits that connection alone, and
  *       gives no other a write attempt
- * @brief Huly QB-1284: every drain of a server walked every connection -- a write attempt for each, nothing asked for --,
- *        and its write test read each one. 200 connections held idle; one peer sends a stream's bytes, read by the
- *        server; the turn the endpoint makes of it (the deadline and the write test twice, the packets and the events
- *        twice): each drain visits at most the connection that has work, and no other connection is given a write
+ * @brief Huly QB-1284: a drain visits the connections that have work and those due at its time. 200 connections held
+ *        idle; one peer sends a stream's bytes, read by the server; the turn the endpoint makes of it (the deadline and
+ *        the write test twice, the packets and the events twice): the packet drain that answers the read and the event
+ *        drain that tells its bytes visit that connection, twice in all, and no other connection is given a write
  *        attempt (counted per connection by the hooks). Then a send made outside any dispatch, on that connection: its
  *        flush visits that one alone. The drains' time is given (the hooks), one at which no idle connection is due:
  *        the clock is read as the time the library is given, never in a verdict.
@@ -5217,7 +5217,7 @@ TEST(QuicNativeServerTurn, OneConnectionWithWorkAmongIdleOnesIsTheOnlyOneATurnVi
     }
     const auto turn = h::server_children_visited(*p.server) - before;
     std::cout << "[  COST    ] " << ids.size() << " connections, one with a stream's bytes, its turn: " << turn << " connections visited\n";
-    EXPECT_LE(turn, 4u) << "a drain visited a connection that has no work";
+    EXPECT_LE(turn, 2u) << "a drain visited a connection that has no work";
     std::size_t others_written = 0;
     for (std::size_t i = 0; i < ids.size(); ++i)
         if (i != k && h::write_attempts(*p.server, ids[i]).value_or(0) != attempts[i])
@@ -5317,6 +5317,231 @@ TEST(QuicNativeServerTurn, TwoServersOnTwoThreadsEachCountTheirOwnListenersVisit
     ASSERT_EQ(connected[0], 20u);
     ASSERT_EQ(connected[1], 20u);
     EXPECT_EQ(visited[0], visited[1]) << "a server's count holds another listener's visits";
+}
+
+namespace quic_handshake_ready_test {
+
+// A native server and in-memory peers, each handshaken by hand (no socket, no loop); the server's packets routed to
+// the peer whose address they carry.
+struct peers {
+    std::unique_ptr<qb::io::quic::backend>              server = qb::io::quic::make_native_backend();
+    std::vector<std::unique_ptr<qb::io::quic::backend>> clients;
+    std::vector<std::uint64_t>                          ids;
+
+    void
+    start(std::size_t n, qb::io::quic::settings const &client_settings) {
+        qb::io::quic::tls_config server_tls;
+        server_tls.certificate_file = ssl_resource_path("cert.pem");
+        server_tls.private_key_file = ssl_resource_path("key.pem");
+        server->start_server(qb::io::endpoint{"127.0.0.1", 4433}, {"h3"}, server_tls);
+        for (std::size_t i = 0; i < n; ++i) {
+            auto c = qb::io::quic::make_native_backend();
+            c->configure(client_settings);
+            qb::io::quic::tls_config client_tls;
+            client_tls.server_name = "localhost";
+            client_tls.verify_peer = false;
+            c->start_client(qb::io::endpoint{"127.0.0.1", static_cast<std::uint16_t>(54321 + i)}, qb::io::endpoint{"127.0.0.1", 4433}, {"h3"},
+                            client_tls);
+            bool          connected = false;
+            std::uint64_t id        = 0;
+            drive_two_backend_handshake(*c, *server, connected, id);
+            static_cast<void>(server->drain_events());
+            static_cast<void>(c->drain_events());
+            ids.push_back(connected ? id : 0);
+            clients.push_back(std::move(c));
+        }
+    }
+
+    // The server's packets to their peers: the number routed.
+    std::size_t
+    route_server() {
+        std::size_t routed = 0;
+        for (auto &packet : server->drain_packets()) {
+            // deliver_quic_packets() hands the server a peer's packet with its two addresses as the peer wrote them: the
+            // server's answers carry the peer's address as their `local`.
+            std::size_t i = static_cast<std::size_t>(packet.remote.port()) - 54321;
+            if (i >= clients.size())
+                i = static_cast<std::size_t>(packet.local.port()) - 54321;
+            if (i < clients.size()) {
+                clients[i]->on_udp_datagram(
+                    {packet.remote, packet.local, std::span<const std::byte>{packet.payload.data(), packet.payload.size()}});
+                ++routed;
+            }
+        }
+        return routed;
+    }
+
+    void
+    route_clients() {
+        for (auto &c : clients)
+            deliver_quic_packets(*c, *server);
+    }
+};
+
+inline std::span<const std::byte>
+bytes_of(std::string const &text) {
+    return {reinterpret_cast<const std::byte *>(text.data()), text.size()};
+}
+
+} // namespace quic_handshake_ready_test
+
+/**
+ * @test A connection whose peer withholds its credit is neither visited nor given a write attempt by a drain, and its
+ *       bytes arrive once the peer grants it
+ * @brief Huly QB-1284: a connection is in its listener's list while a write attempt made now can give a datagram or an
+ *        event. Bytes that wait for the peer's credit wait for a read, which makes the attempt due. 100 peers that let
+ *        the server send 16 bytes on a stream it opens; the server sends 64 on one stream of each; then one turn with no
+ *        input (the packets and the events twice, at a time no deadline has reached, given through the hooks): no
+ *        connection visited, no write attempt, no packet. Then every peer grants the credit: every byte arrives.
+ */
+TEST(QuicNativeServerTurn, AConnectionWhosePeerWithholdsItsCreditIsNeitherVisitedNorAttemptedUntilItGrantsIt) {
+    namespace t = quic_handshake_ready_test;
+    namespace h = qb::io::quic::test;
+    ASSERT_TRUE(require_ssl_files());
+    t::peers               p;
+    qb::io::quic::settings withholding;
+    withholding.max_stream_data_bidi_remote = 16; // what a peer lets the server send on a stream the server opens
+    constexpr std::size_t n                 = 100;
+    p.start(n, withholding);
+    ASSERT_EQ(static_cast<std::size_t>(std::count_if(p.ids.begin(), p.ids.end(), [](auto id) { return id != 0; })), n)
+        << "the peers did not all connect";
+    const std::string          payload(64, 'w');
+    std::vector<std::uint64_t> streams, got(n, 0);
+    for (const auto id : p.ids) {
+        streams.push_back(p.server->open_stream(id, qb::io::quic::stream_direction::bidirectional));
+        p.server->send_stream_data(id, streams.back(), t::bytes_of(payload), false);
+    }
+    const auto take = [&] {
+        for (std::size_t i = 0; i < n; ++i)
+            for (auto const &event : p.clients[i]->drain_events())
+                if (event.type == qb::io::quic::backend_event::kind::stream_data && event.stream_id == streams[i])
+                    got[i] += event.payload.size();
+    };
+    for (int round = 0; round < 10; ++round) { // what the credit lets through, and the acknowledgements
+        p.route_server();
+        p.route_clients();
+        static_cast<void>(p.server->drain_events());
+        take();
+    }
+    std::size_t parked = 0;
+    for (const auto id : p.ids)
+        if (auto queued = h::queued_stream(*p.server, id); queued && queued->first > 0)
+            ++parked;
+    ASSERT_EQ(parked, n) << "the peers' credit held nothing back: the case proves nothing";
+    std::vector<std::uint64_t> attempts;
+    for (const auto id : p.ids)
+        attempts.push_back(h::write_attempts(*p.server, id).value_or(0));
+    h::give_drain_time(std::chrono::steady_clock::time_point{}); // before every deadline: nothing is due at the drains
+    const auto  before  = h::server_children_visited(*p.server);
+    std::size_t packets = 0;
+    for (int half = 0; half < 2; ++half) {
+        packets += p.server->drain_packets().size();
+        static_cast<void>(p.server->drain_events());
+    }
+    const auto visited = h::server_children_visited(*p.server) - before;
+    h::give_drain_time(std::nullopt);
+    std::uint64_t given = 0;
+    for (std::size_t i = 0; i < n; ++i)
+        given += h::write_attempts(*p.server, p.ids[i]).value_or(0) - attempts[i];
+    std::cout << "[  COST    ] " << n << " connections whose peer withholds its credit, one turn with no input: " << visited
+              << " connections visited, " << given << " write attempts, " << packets << " packets\n";
+    EXPECT_EQ(visited, 0u);
+    EXPECT_EQ(given, 0u);
+    EXPECT_EQ(packets, 0u);
+    for (std::size_t i = 0; i < n; ++i)
+        p.clients[i]->extend_stream_credit(0, streams[i], 1 << 20);
+    std::uint64_t total = 0;
+    for (int round = 0; round < 200 && total < n * payload.size(); ++round) {
+        p.route_clients();
+        static_cast<void>(p.server->drain_events());
+        p.route_server();
+        take();
+        total = std::accumulate(got.begin(), got.end(), std::uint64_t{0});
+    }
+    EXPECT_EQ(total, n * payload.size()) << "the bytes held for the peers' credit did not all arrive once it was granted";
+}
+
+/**
+ * @test A write the library holds back for its pacing leaves at the timer passes its expiry asks for, with no drain
+ *       giving the connection an attempt
+ * @brief Huly QB-1284: bytes that wait for the library's pacing instant do not put a connection in its listener's list:
+ *        the library's expiry makes it due, and the timer pass writes them. One peer; the server sends 12 000 bytes at
+ *        once, again after the peer acknowledged the last burst, until the library holds part of a burst back -- the
+ *        peer reading what the send wrote, fewer bytes than were sent -- (not observed in 50 bursts: a failure of its
+ *        own). Then nothing is handed to the server: a drain at a time no deadline has reached (given through the
+ *        hooks) visits nothing, gives no attempt and no packet; the timer passes at the server's deadlines, each
+ *        followed by the drain of its packets, bring the peer every held byte, the server's next deadline never more
+ *        than a second away while bytes are held.
+ */
+TEST(QuicNativeServerTurn, AWriteTheLibraryHoldsForItsPacingLeavesAtTheTimerPassesWithNoDrainAttemptingIt) {
+    namespace t = quic_handshake_ready_test;
+    namespace h = qb::io::quic::test;
+    ASSERT_TRUE(require_ssl_files());
+    t::peers p;
+    p.start(1, {});
+    ASSERT_NE(p.ids[0], 0u) << "the peer did not connect";
+    const auto id     = p.ids[0];
+    auto      &client = *p.clients[0];
+    const auto settle = [&] { // the handshake's tail and the acknowledgements: timers at the clock's time, both ways
+        for (int round = 0; round < 6; ++round) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(30));
+            const auto now = std::chrono::steady_clock::now();
+            if (p.server->next_timeout() <= now)
+                p.server->on_timeout(now);
+            if (client.next_timeout() <= now)
+                client.on_timeout(std::chrono::steady_clock::now());
+            p.route_server();
+            p.route_clients();
+            static_cast<void>(p.server->drain_events());
+        }
+    };
+    settle();
+    const auto        stream = p.server->open_stream(id, qb::io::quic::stream_direction::bidirectional);
+    const std::string burst(12000, 'p');
+    std::uint64_t     sent = 0, got = 0;
+    const auto        take = [&] {
+        for (auto const &event : client.drain_events())
+            if (event.type == qb::io::quic::backend_event::kind::stream_data && event.stream_id == stream)
+                got += event.payload.size();
+    };
+    int  bursts = 0;
+    bool held   = false;
+    for (; bursts < 50 && !held; ++bursts) {
+        p.server->send_stream_data(id, stream, t::bytes_of(burst), false);
+        sent += burst.size();
+        p.route_server(); // what the send wrote
+        take();
+        held = got < sent;
+        if (!held)
+            settle();
+    }
+    ASSERT_TRUE(held) << "no write held back for the library's pacing in " << bursts << " bursts of " << burst.size()
+                      << " bytes: not observed, the case proves nothing";
+    const auto attempts = h::write_attempts(*p.server, id).value_or(0);
+    h::give_drain_time(std::chrono::steady_clock::time_point{});
+    const auto before = h::server_children_visited(*p.server);
+    const auto early  = p.server->drain_packets().size();
+    static_cast<void>(p.server->drain_events());
+    const auto visited = h::server_children_visited(*p.server) - before;
+    h::give_drain_time(std::nullopt);
+    EXPECT_EQ(early, 0u) << "a drain that is not the timer's sent held bytes";
+    EXPECT_EQ(visited, 0u) << "a drain visited a connection whose bytes wait for the library's expiry";
+    EXPECT_EQ(h::write_attempts(*p.server, id).value_or(0), attempts) << "a drain gave it a write attempt";
+    const auto held_back = sent - got;
+    int        passes    = 0;
+    for (; passes < 20 && got < sent; ++passes) {
+        const auto at = p.server->next_timeout();
+        ASSERT_LE(at, std::chrono::steady_clock::now() + std::chrono::seconds(1))
+            << "held bytes and the server's next deadline more than a second away";
+        while (std::chrono::steady_clock::now() < at) {
+        }
+        p.server->on_timeout(std::chrono::steady_clock::now());
+        p.route_server();
+        take();
+    }
+    std::cout << "[  COUNT   ] burst " << bursts << " of " << burst.size() << " bytes held " << held_back << " of them back; they left in "
+              << passes << " timer passes\n";
+    EXPECT_EQ(got, sent) << "held bytes did not arrive through the timer passes";
 }
 
 namespace quic_handshake_due_test {

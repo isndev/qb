@@ -635,7 +635,7 @@ public:
                 child = next;
             }
         }
-        _attempt_owed = false; // a connection's: this is its write attempt (access() owes one at every call)
+        _attempt_owed = false; // a connection's: this is the write attempt owed it
         drain_transport();
         auto out = std::move(_packets);
         _packets.clear();
@@ -855,6 +855,7 @@ public:
             _reset_here.insert(stream_id);
         if (_conn)
             (void) ngtcp2_conn_shutdown_stream(_conn, 0, static_cast<int64_t>(stream_id), application_error_code);
+        _attempt_owed = true; // its RESET_STREAM and STOP_SENDING wait in the library for a write (Huly QB-1284)
         erase_queued_stream_data(stream_id);
         queue_stream_close_event(stream_id, stream_close_reason::reset, application_error_code, "stream reset");
     }
@@ -870,6 +871,7 @@ public:
             return; // an id naming no connection of this one acts on nothing; nothing is told after its close (Huly QB-1284)
         if (_conn)
             (void) ngtcp2_conn_shutdown_stream_read(_conn, 0, static_cast<int64_t>(stream_id), application_error_code);
+        _attempt_owed = true; // its STOP_SENDING waits in the library for a write (Huly QB-1284)
         queue_stream_close_event(stream_id, stream_close_reason::stop_sending, application_error_code, "stream stopped",
                                  true); // our read stopped: our sending half goes on
     }
@@ -1293,8 +1295,7 @@ private:
         make_room(_deadline_heap, 1);
         auto [it, inserted] = _server_connections.emplace(id, std::move(child));
         (void) inserted;
-        it->second->_attempt_owed = true; // its first datagram was a call on it
-        settle(*it->second);
+        settle(*it->second); // its first datagram's read made a write attempt due (`_transport_pending`)
         return it->second.get();
     }
 
@@ -2483,7 +2484,8 @@ private:
     native_backend                       *_due_next      = nullptr;
     /// A listener's: a min-heap of its children not listed by their kept deadline -- next_timeout() is its top.
     std::vector<native_backend *> _deadline_heap;
-    /// A child's: a call was made on it since its last write attempt (access(); its drain_packets() clears it).
+    /// A child's: a write attempt is owed it -- by a call that left something for the library to write and nothing that
+    /// says so (a reset, a stop), or by a drain that found it due --; its drain_packets() pays it.
     bool _attempt_owed = false;
     /// A child's: whether it is in its listener's list of the connections that have work, and its links there.
     bool            _ready      = false;
@@ -2525,7 +2527,6 @@ private:
 
     [[nodiscard]] child_access
     access(native_backend &child) noexcept {
-        child._attempt_owed = true; // a call on it: a write attempt is owed it, its drain_packets() pays it (Huly QB-1284)
         return {*this, child};
     }
 
@@ -2596,16 +2597,16 @@ private:
             deadline_heap_sift(child._deadline_slot);
     }
 
-    /// Whether a connection has work for its listener's drains -- the safe side: a call on it since its last write
-    /// attempt, a write attempt due, packets or events it holds, a close kept without its event, stream data or
-    /// DATAGRAMs queued (waiting for credit, the congestion window or pacing: tried at every drain, as when every
-    /// connection was) (Huly QB-1284). A connection with none of these has nothing a drain would take: what the library
-    /// has to say of it at a time is said once its deadline is due -- a drain then gives it a write attempt
-    /// (drain_packets()), the timer pass its expiry.
+    /// Whether a write attempt made now can give a connection's drains something -- a datagram or an event: an attempt
+    /// owed by a call that left something to write, one a read or a credit made due, packets or events it holds, a close
+    /// kept without its event (Huly QB-1284). Stream data and DATAGRAMs left queued are not: every queue was offered to
+    /// the library when it was filled, and what is left waits for what a read brings -- credit, an acknowledgement that
+    /// opens the window -- or for the library's expiry -- its pacing instant, a loss timer --: the read makes the attempt
+    /// due, the expiry makes the connection due at its deadline (a drain then gives it a write attempt, drain_packets(),
+    /// the timer pass its expiry).
     [[nodiscard]] bool
     has_work() const noexcept {
-        return _attempt_owed || _transport_pending || !_packets.empty() || !_events.empty() || _lost_close.pending || !_pending_streams.empty()
-               || !_pending_datagrams.empty() || !_credit_blocked_streams.empty();
+        return _attempt_owed || _transport_pending || !_packets.empty() || !_events.empty() || _lost_close.pending;
     }
 
     void

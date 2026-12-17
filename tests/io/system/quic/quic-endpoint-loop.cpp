@@ -499,12 +499,13 @@ held_past_its_timer(qb::io::test::CountingNativeBackend const &server, std::uint
 /**
  * @test What a server writes on a quiet connection leaves in the drain after the write, or at the timer the library
  *       asks for -- never at a later deadline of the connection's
- * @brief Huly QB-1284: a server's drain attempts the connections that have work and those due at its time; what the
- *        library holds back -- its pacing -- leaves at the endpoint's timer, armed at the library's own expiry. A
- *        connection quiet at both ends (no deadline in the next two seconds), then five writes made outside any
- *        dispatch, each after the connection is quiet again: the loop passes until the client holds the bytes, every
- *        pass but the client's read one of the server's timer (its calls counted). A server that left the bytes unsent
- *        with its next deadline over a second away holds them for a later deadline: refused at once.
+ * @brief Huly QB-1284: the write a send makes is attempted in the drain after it, under a running loop and over the
+ *        qb-io that installs. A connection quiet at both ends (no deadline in the next two seconds), then five writes
+ *        made outside any dispatch, each after the connection is quiet again: the loop passes until the client holds
+ *        the bytes, every pass but the client's read one of the server's timer (its calls counted). A server that left
+ *        the bytes unsent with its next deadline over a second away holds them for a later deadline: refused at once.
+ *        These writes are small: the library holds none of them back. A write it holds for its pacing is staged, and
+ *        followed to its timer passes, by QuicNativeServerTurn's case in quic-handshake.
  */
 TEST(QuicEndpointLoop, WhatAServerWritesLeavesInTheDrainAfterTheWriteOrAtTheTimerTheLibraryAsksFor) {
     namespace t = quic_endpoint_loop_turn_test;
