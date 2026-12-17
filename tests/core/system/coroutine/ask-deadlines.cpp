@@ -1131,7 +1131,9 @@ TEST(DeadlineOrder, TheEarliestIsTheModelsAndTheTreeStaysRedBlack) {
             for (Node const *n = l.head.raw(); n != nullptr; n = n->next.raw()) {
                 ASSERT_EQ(n->place, qb::detail::deadline_place::list) << "step " << step;
                 Node const *const after = n->next.raw();
-                ASSERT_TRUE(after == nullptr || n->at.v <= after->at.v) << "step " << step << ": the list out of order";
+                ASSERT_TRUE(after == nullptr || n->at.v < after->at.v || (n->at.v == after->at.v && n->seq < after->seq))
+                    << "step " << step << ": the list out of order";
+                ASSERT_TRUE(after == nullptr ? l.tail.raw() == n : after->prev.raw() == n) << "step " << step << ": a back link";
                 ++listed;
             }
             ASSERT_EQ(listed + shape.count, model.size()) << "step " << step << ": an armed node in neither";
@@ -1139,6 +1141,45 @@ TEST(DeadlineOrder, TheEarliestIsTheModelsAndTheTreeStaysRedBlack) {
     }
     std::printf("        [model] 200000 steps, %zu fires chose between two deadlines of one instant\n", ties);
     EXPECT_GT(ties, 100u) << "the run must fire deadlines of one instant: the order between them is what it checks";
+}
+
+// One or a few longer requests armed first, then requests that share one shorter timeout, armed in order: each of
+// those falls before the longer ones. With 3 or 4 longer deadlines -- at most `step_back` (4) of the list's after it --
+// each arm steps back over them into the list: it reads the same at 16 as at 16 000 deadlines pending. With 5, each
+// goes into the tree: O(log n). Where an arm read 2 or 3 nodes from the tail before 3.4, the tree read up to 213 at 16
+// 000 behind a single longer deadline.
+TEST(DeadlineOrder, AnArmWithFourOfTheListsDeadlinesAfterItReadsTheSameAt16AsAt16000) {
+    static_assert(order::step_back == 4);
+    for (const std::uint64_t longer : {std::uint64_t{1}, std::uint64_t{3}, std::uint64_t{4}, std::uint64_t{5}}) {
+        std::uint64_t most_at[2] = {0, 0};
+        for (std::size_t i = 0; i < 2; ++i) {
+            const std::uint64_t n = i == 0 ? 16 : 16000;
+            std::vector<Node>   nodes(longer + n);
+            List                l;
+            for (std::uint64_t k = 0; k < longer; ++k)
+                arm(l, nodes[k], 30'000'000'000ull + k); // the longer requests: a health check, a ping
+            Most arms;
+            for (std::uint64_t k = 0; k < n; ++k)
+                arms.add(arm(l, nodes[longer + k], 1'000'000'000ull + k)); // one shorter timeout, armed in order
+            most_at[i] = arms.most;
+            print(longer == 1   ? "after 1 longer"
+                  : longer == 3 ? "after 3 longer"
+                  : longer == 4 ? "after 4 longer"
+                                : "after 5 longer",
+                  n, arms, n);
+            for (std::uint64_t k = 0; k < longer + n; ++k) { // they fire in order: the short ones, then the longer
+                Node *fired = nullptr;
+                fire_first(l, fired);
+                ASSERT_EQ(fired, &nodes[k < n ? longer + k : k - n]) << longer << " longer, n=" << n << ": fired out of order";
+            }
+        }
+        if (longer <= order::step_back) {
+            EXPECT_EQ(most_at[1], most_at[0]) << longer << " longer: an arm read more at 16 000 pending than at 16";
+            EXPECT_LE(most_at[1], kInOrder + 2 * longer) << longer << " longer";
+        } else {
+            EXPECT_LE(most_at[1], log_bound(longer + 16000)) << longer << " longer";
+        }
+    }
 }
 
 } // namespace deadline_order_test

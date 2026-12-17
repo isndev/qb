@@ -81,12 +81,12 @@ These behaviours are uniform across the awaitable patterns and are not repeated 
   `qb::io::async::timeout_error`. A `timeout <= 0` waits indefinitely (until reply or kill)
   (`qb/src/qb/core/patterns/request.h:298-302`).
 - **A timeout costs the same whatever the others pending.** It is a deadline of the core's own
-  clock: arming it appends it to the core's list when it falls no earlier than the deadlines armed
-  before it -- requests that share one timeout, O(1) --, and puts it in a red-black tree that the
-  deadline itself carries otherwise -- a shorter timeout, a deadline `ask_by` propagates --, in
-  O(log n) of the n deadlines pending on the core; a reply disarms it at the same cost, and nothing
-  is allocated (since 3.4, Huly QB-1284; an arm used to walk back over every later deadline of the
-  core) (`qb/src/qb/core/detail/deadline_order.h:58-124`).
+  clock: arming it puts it in the core's list, in order, when at most 4 of the list's deadlines fall
+  after it -- requests that share one timeout, with or without one longer request armed before them,
+  O(1) --, and in a red-black tree that the deadline itself carries otherwise -- a shorter timeout, a
+  deadline `ask_by` propagates --, in O(log n) of the n deadlines pending on the core; a reply disarms
+  it at the same cost, and nothing is allocated (since 3.4, Huly QB-1284; an arm used to walk back
+  over every later deadline of the core) (`qb/src/qb/core/detail/deadline_order.h:61-138`).
 - **No teardown residual.** A cross-core ask leaves nothing for LeakSanitizer to report: qb's
   pattern tests run with it on in the `sanitize` lane (3.4, Huly QB-1246), where this page used to
   advise running them with leak detection off (`qb/tests/core/system/coroutine/ask-patterns.cpp:37-38`).

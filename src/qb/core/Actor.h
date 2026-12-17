@@ -1897,7 +1897,7 @@ struct request_deadline {
  */
 struct deadline_list {
     request_deadline *first          = nullptr; ///< the earliest deadline armed: the list's head or the tree's leftmost
-    request_deadline *head           = nullptr; ///< the list: deadlines armed no earlier than its tail, in order
+    request_deadline *head           = nullptr; ///< the list, in order: deadlines armed with at most 4 of its own after them
     request_deadline *tail           = nullptr;
     request_deadline *root           = nullptr; ///< the tree: every other deadline
     std::uint64_t     seq            = 0;       ///< arms so far: the next arm's `request_deadline::seq`

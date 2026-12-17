@@ -444,9 +444,9 @@ coarse_ns() noexcept {
 }
 #endif
 
-// The steps of the core's order of deadlines (Huly QB-1284): a deadline armed no earlier than the list's tail -- the
-// common case, requests that share one timeout -- is appended to the list in O(1); any other goes into a red-black tree
-// the node carries, in O(log n) of the core's n deadlines, where it once walked back over every later one in the list.
+// The steps of the core's order of deadlines (Huly QB-1284): a deadline with at most 4 of the list's after it -- the
+// common case, requests that share one timeout, one longer before them or not -- goes into the list in O(1); any other
+// into a red-black tree the node carries, in O(log n) of the core's n deadlines, where it once walked back over all.
 // `first` is the earliest of both; a pass reads it alone while nothing is due. See `detail::deadline_order`.
 // Nothing is allocated: the list's links and the tree's are the nodes' own, and the nodes live in the
 // awaiters that arm them. libev's timers (`ev_timer_start`, src/qb/ev/ev.c) keep a 4-heap in an array
@@ -470,9 +470,9 @@ deadline_arm(request_deadline &d, qb::duration const timeout, void (*fire)(void 
     d.at                    = now + (timeout.count() > 0 ? static_cast<std::uint64_t>(timeout.count()) : 1u);
     d.fire                  = fire;
     d.ctx                   = ctx;
-    // Equal timeouts armed in order -- the common case -- land after the list's tail in O(1); a
-    // shorter one, or a deadline propagated from an older request, goes into the tree in O(log n),
-    // whatever the number of later deadlines pending. Two deadlines of one instant fire in the order
+    // Equal timeouts armed in order -- the common case -- land in the list in O(1), a few longer ones
+    // armed before them stepped over; a shorter one, or a deadline propagated from an older request,
+    // goes into the tree in O(log n), whatever the number of later deadlines pending. Two deadlines of one instant fire in the order
     // they were armed: the order compares `at`, then the arm's count (`seq`), which the insert sets.
     deadline_steps::insert(l, d);
 }

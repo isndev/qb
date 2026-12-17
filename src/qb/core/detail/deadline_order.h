@@ -27,8 +27,9 @@ namespace qb::detail {
 
 /**
  * @brief Where a core holds a request deadline (`request_deadline::place`, Huly QB-1284).
- * @details In the LIST when it was armed in order -- no earlier than the list's tail, the case of a core whose
- *          requests share one timeout --, else in the TREE, a red-black tree, as a red or a black node.
+ * @details In the LIST when it was armed with at most `deadline_order::step_back` of the list's deadlines after it --
+ *          the case of a core whose requests share one timeout --, else in the TREE, a red-black tree, as a red or a
+ *          black node.
  */
 struct deadline_place {
     static constexpr std::uint8_t list  = 0;
@@ -39,13 +40,15 @@ struct deadline_place {
 /**
  * @brief The order of a core's request deadlines (`deadline_list`, Huly QB-1284), on its nodes (`request_deadline`).
  * @details A node is ordered by `at`, then by `seq` -- the core's count of arms when it was armed --, so two deadlines
- *          of one instant fire in the order they were armed. A deadline armed no earlier than the list's tail is
- *          appended to the list: O(1), what a core whose requests share one timeout pays for each. Any other goes into
- *          a red-black tree that the node itself carries (`prev` and `next` are its children, `up` its parent): no
- *          allocation anywhere, and at most 2 log2(n + 1) levels for n nodes in the tree, so an insert and a removal
- *          read O(log n) nodes and rebalance on the way. `first` is the earliest of the list's head and the tree's
- *          leftmost node, the node a pass reads: O(1) when nothing is due, and a removal of it finds the next in
- *          O(log n). Removing a node never reads another deadline's `at` but to find the new earliest.
+ *          of one instant fire in the order they were armed. A deadline armed with at most `step_back` (4) of the
+ *          list's deadlines after it goes into the list, in order, after stepping back over them: O(1), what a core
+ *          whose requests share one timeout pays for each, and what one longer request armed before them costs them
+ *          too. Any other goes into a red-black tree that the node itself carries (`prev` and `next` are its children,
+ *          `up` its parent): no allocation anywhere, and at most 2 log2(n + 1) levels for n nodes in the tree, so an
+ *          insert and a removal read O(log n) nodes and rebalance on the way. `first` is the earliest of the list's
+ *          head and the tree's leftmost node, the node a pass reads: O(1) when nothing is due, and a removal of it
+ *          finds the next in O(log n). Removing a node never reads another deadline's `at` but to find the new
+ *          earliest.
  *
  *          Before, the list was all there was, sorted by `at` and inserted from its tail: a deadline earlier than
  *          others pending -- a shorter timeout, a deadline `ask_by` propagated -- stepped back over every one of them.
@@ -62,25 +65,36 @@ struct deadline_order {
         return a.at < b.at || (a.at == b.at && a.seq < b.seq);
     }
 
-    /// Links `d`, unlinked, whose `at` is set: after the list's tail when it falls no earlier, else into the tree.
+    /// The most of the list's deadlines an arm steps back over, from its tail, before it goes to the tree.
+    static constexpr unsigned step_back = 4;
+
+    /// Links `d`, unlinked, whose `at` is set: into the list, in order after its equals, when at most `step_back` of
+    /// the list's deadlines follow it -- reading at most `step_back` + 1 of them --, else into the tree.
     static void
     insert(List &l, Node &d) noexcept {
-        d.seq            = ++l.seq;
-        d.up             = nullptr;
-        Node *const tail = l.tail;
-        if (tail == nullptr || !(d.at < tail->at)) { // in order: after the tail, which it cannot precede
-            d.place = deadline_place::list;
-            d.prev  = tail;
-            d.next  = nullptr;
-            if (tail != nullptr)
-                tail->next = &d;
+        d.seq       = ++l.seq;
+        d.up        = nullptr;
+        Node *after = l.tail; // the list's last deadline `d` does not precede: `d` goes after it, after its equals
+        for (unsigned steps = 0; after != nullptr && d.at < after->at; ++steps, after = after->prev) {
+            if (steps == step_back) { // earlier than the list's last `step_back`: O(log n) in the tree
+                tree_insert(l, d);
+                after = &d;
+                break;
+            }
+        }
+        if (after != &d) {
+            Node *const next = after != nullptr ? after->next : l.head;
+            d.place          = deadline_place::list;
+            d.prev           = after;
+            d.next           = next;
+            if (after != nullptr)
+                after->next = &d;
             else
                 l.head = &d;
-            l.tail = &d;
-            if (tail != nullptr)
-                return; // the head, no later than the tail, stays before it, and so does the earliest
-        } else {
-            tree_insert(l, d);
+            if (next != nullptr)
+                next->prev = &d;
+            else
+                l.tail = &d;
         }
         Node *const first = l.first;
         if (first == nullptr || before(d, *first))
