@@ -8149,6 +8149,40 @@ TEST(QuicAdapterConnector, AStartFromAKeptClosesHandlerIsNotToldTheCloseOfTheAtt
 }
 
 /**
+ * @test A start that fails from the handler of a close told after other events of its batch is told that close once
+ * @brief Huly QB-1283: a start after a close takes from the REST of the batch its drain is telling the closes it keeps
+ *        -- the events after the one whose handler started again (`_batch_at`). Read from the batch's first event, the
+ *        close being told was taken again as the endpoint's own, and a start that did not start told it a second time.
+ *        A client's batch: a stream's data, then its connection's close, whose handler connects to no host.
+ */
+TEST(QuicAdapterConnector, AStartThatFailsUnderACloseToldAfterOtherEventsOfItsBatchIsToldThatCloseOnce) {
+    namespace h          = quic_adapter_held_test;
+    FakeQuicBackend *raw = nullptr;
+    h::HeldEndpoint  endpoint{make_fake(raw)};
+    ASSERT_TRUE(endpoint.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+    bool started      = true;
+    endpoint.on_close = [&started](h::HeldEndpoint &ep) {
+        if (ep.closes == 1)
+            started = ep.connect(qb::io::uri{"quic:///missing-host"});
+    };
+    raw->queued_events.push_back(h::data_event(0, 0, 'a'));
+    raw->queued_events.push_back(
+        {qb::io::quic::backend_event::kind::connection_closed,
+         0,
+         0,
+         0,
+         "the peer closed",
+         {},
+         qb::io::quic::disconnect_reason::application_close});
+    endpoint.poll();
+    EXPECT_EQ(endpoint.data_dispatches, 1u);
+    EXPECT_FALSE(started) << "the connect to no host started: the case proves nothing";
+    EXPECT_EQ(endpoint.closes, 1) << "the close under which the start failed was told again";
+    endpoint.poll();
+    EXPECT_EQ(endpoint.closes, 1) << "a later drain told it again";
+}
+
+/**
  * @test A start whose backend throws, and a told close's handler too, lets the start's own exception go on
  * @brief Huly QB-1283: without the start's own scope first, the scope of the tell after a start that
  *        threw was the outermost one; inside the catch handler `std::uncaught_exceptions()` is 0, and its finish()
