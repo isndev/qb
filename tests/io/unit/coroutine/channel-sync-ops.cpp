@@ -982,3 +982,140 @@ TEST_F(ChannelLoopOps, AHandOffWhoseCopyThrowsLeavesTheReceiverParkedForTheNextV
     EXPECT_EQ(second, 9);
     EXPECT_EQ(ch.waiter_census().receivers, 0u);
 }
+
+namespace channel_sync_ops_test {
+/// A value whose copy or move throws when it holds `throw_on` (a hand-off that allocates, failing).
+struct move_may_throw {
+    static inline int throw_on = -1;
+    int               v        = 0;
+    move_may_throw(int x)
+        : v(x) {}
+    move_may_throw(const move_may_throw &o)
+        : v(o.v) {
+        if (o.v == throw_on)
+            throw std::runtime_error("move_may_throw: copy refused");
+    }
+    move_may_throw(move_may_throw &&o)
+        : v(o.v) {
+        if (o.v == throw_on)
+            throw std::runtime_error("move_may_throw: move refused");
+    }
+    move_may_throw &
+    operator=(const move_may_throw &o) {
+        if (o.v == throw_on)
+            throw std::runtime_error("move_may_throw: copy refused");
+        v = o.v;
+        return *this;
+    }
+    move_may_throw &
+    operator=(move_may_throw &&o) {
+        if (o.v == throw_on)
+            throw std::runtime_error("move_may_throw: move refused");
+        v = o.v;
+        return *this;
+    }
+};
+static_assert(!std::is_nothrow_move_constructible_v<move_may_throw>); // the hand-off of its value can throw
+
+/// Sends `v` once; records `v` when the send completed, `-v` when it threw.
+inline task<void>
+send_recording(channel<move_may_throw> *ch, int v, std::vector<int> *sent) {
+    try {
+        co_await ch->send(move_may_throw{v});
+        sent->push_back(v);
+    } catch (std::runtime_error const &) {
+        sent->push_back(-v);
+    }
+}
+
+/// Receives once; records the value, -1 at the end of the channel, -2 when the receive threw.
+inline task<void>
+receive_recording(channel<move_may_throw> *ch, std::vector<int> *got) {
+    try {
+        auto r = co_await ch->recv();
+        got->push_back(r ? r->v : -1);
+    } catch (std::runtime_error const &) {
+        got->push_back(-2);
+    }
+}
+
+/// Every value the channel still holds, read through try_recv() (a parked sender's value included).
+inline std::vector<int>
+drain_values(channel<move_may_throw> &ch) {
+    std::vector<int> out;
+    for (;;) {
+        coro_scheduler().run_ready();
+        auto r = ch.try_recv();
+        if (!r)
+            break;
+        out.push_back(r->v);
+    }
+    coro_scheduler().run_ready();
+    return out;
+}
+} // namespace channel_sync_ops_test
+
+// ---------------------------------------------------------------------------
+// A receive makes room, and the hand-off of the parked sender's value into it throws (QB-1284): the receive keeps the
+// value it took, the throw is told to that sender alone (its send throws), and the room goes to the sender parked
+// behind it. Before, the exception left through the receive: recv() gave its value back at the tail (2 1 3), and
+// try_recv() lost it.
+// ---------------------------------------------------------------------------
+
+TEST_F(ChannelLoopOps, AParkedSendersThrowingHandOffIsToldToThatSenderAndTheReceiveKeepsItsValue) {
+    namespace t = channel_sync_ops_test;
+    channel<t::move_may_throw> ch(2);
+    std::vector<int>           sent, got;
+    ASSERT_TRUE(ch.try_send(t::move_may_throw{1}));
+    ASSERT_TRUE(ch.try_send(t::move_may_throw{2}));
+    coro_scheduler().spawn(t::send_recording(&ch, 3, &sent));
+    coro_scheduler().spawn(t::send_recording(&ch, 4, &sent));
+    ASSERT_TRUE(pump_until([&] { return ch.waiter_census().senders == 2u; })) << "the two senders never parked";
+    t::move_may_throw::throw_on = 3; // the wake's hand-off of 3 into the room the receive makes throws
+    coro_scheduler().spawn(t::receive_recording(&ch, &got));
+    coro_scheduler().run_ready();
+    t::move_may_throw::throw_on = -1;
+    ASSERT_TRUE(pump_until([&] { return sent.size() == 2u; })) << "a sender never resumed";
+    EXPECT_EQ(got, (std::vector<int>{1})) << "the receive was failed for another's value, or lost its own";
+    EXPECT_EQ(sent, (std::vector<int>{-3, 4})) << "the sender of 3 was not told, or the sender of 4 not served";
+    EXPECT_EQ(t::drain_values(ch), (std::vector<int>{2, 4})) << "a value was lost or reordered";
+}
+
+TEST_F(ChannelLoopOps, ATryRecvBeforeAThrowingHandOffReturnsItsValue) {
+    namespace t = channel_sync_ops_test;
+    channel<t::move_may_throw> ch(2);
+    std::vector<int>           sent;
+    ASSERT_TRUE(ch.try_send(t::move_may_throw{1}));
+    ASSERT_TRUE(ch.try_send(t::move_may_throw{2}));
+    coro_scheduler().spawn(t::send_recording(&ch, 3, &sent));
+    coro_scheduler().spawn(t::send_recording(&ch, 4, &sent));
+    ASSERT_TRUE(pump_until([&] { return ch.waiter_census().senders == 2u; })) << "the two senders never parked";
+    t::move_may_throw::throw_on = 3;
+    std::optional<t::move_may_throw> first;
+    EXPECT_NO_THROW(first = ch.try_recv()) << "try_recv() was failed for a parked sender's value";
+    t::move_may_throw::throw_on = -1;
+    ASSERT_TRUE(first.has_value()) << "try_recv() lost the value it took";
+    EXPECT_EQ(first->v, 1);
+    ASSERT_TRUE(pump_until([&] { return sent.size() == 2u; })) << "a sender never resumed";
+    EXPECT_EQ(sent, (std::vector<int>{-3, 4}));
+    EXPECT_EQ(t::drain_values(ch), (std::vector<int>{2, 4}));
+}
+
+TEST_F(ChannelLoopOps, AReceiverThatParksAndWakesAThrowingSenderStaysParkedForTheNextValue) {
+    namespace t = channel_sync_ops_test;
+    channel<t::move_may_throw> ch(0);
+    std::vector<int>           sent, got;
+    coro_scheduler().spawn(t::send_recording(&ch, 5, &sent));
+    ASSERT_TRUE(pump_until([&] { return ch.waiter_census().senders == 1u; })) << "the sender never parked";
+    t::move_may_throw::throw_on = 5; // the receiver parks and wakes the sender: that hand-off throws
+    coro_scheduler().spawn(t::receive_recording(&ch, &got));
+    coro_scheduler().run_ready();
+    t::move_may_throw::throw_on = -1;
+    ASSERT_TRUE(pump_until([&] { return sent.size() == 1u; })) << "the sender was never told";
+    EXPECT_EQ(sent, (std::vector<int>{-5}));
+    EXPECT_TRUE(got.empty()) << "the receiver was failed for the sender's value";
+    EXPECT_EQ(ch.waiter_census().receivers, 1u) << "the receiver left the list";
+    ASSERT_TRUE(ch.try_send(t::move_may_throw{6}));
+    ASSERT_TRUE(pump_until([&] { return !got.empty(); })) << "the receiver never got the next value";
+    EXPECT_EQ(got, (std::vector<int>{6}));
+}

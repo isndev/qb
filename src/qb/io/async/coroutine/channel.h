@@ -106,7 +106,9 @@ struct channel_waiter_census {
 
 /**
  * @brief Multi-Producer Single-Consumer channel
- * @tparam T Type of values passed through the channel
+ * @tparam T Type of values passed through the channel. A copy or a move of `T` that throws is told to the party
+ *           whose value it was -- a sender's own `send`, a receive's own receive -- and to no other; one limit: a
+ *           reclaimed receive gives its value back from its destructor, where a move that throws ends the program.
  *
  * Channels enable communication between coroutines without explicit locks.
  * Multiple producers can send values; a single consumer receives them.
@@ -171,7 +173,19 @@ public:
      *        awaiter embeds one, so parking allocates nothing and leaving -- a hand-off, a timeout, a close, a
      *        reclaim -- unlinks it in O(1) wherever it sits. A node must not move while `linked`.
      */
-    struct send_waiter_entry {
+    /// A parked sender's value is handed over by a move of `T` (into a receiver's result, the buffer, a select waiter's
+    /// `std::any`). When that move can throw, a sender's node and awaiter also carry where that sender is told its own
+    /// failure (`wake_one_sender`); for a `T` that moves without throwing they carry nothing more.
+    static constexpr bool handoff_nothrow = std::is_nothrow_move_constructible_v<T>;
+    struct no_handoff_failure {};
+    struct handoff_failure_slot {
+        std::exception_ptr *handoff_failure{nullptr}; ///< the node's: where its sender is told
+    };
+    struct handoff_failure_held {
+        std::exception_ptr _handoff_failure; ///< the awaiter's: what the hand-off of its own value threw
+    };
+
+    struct send_waiter_entry : std::conditional_t<handoff_nothrow, no_handoff_failure, handoff_failure_slot> {
         std::coroutine_handle<> handle{};
         bool                   *guard{nullptr};     // send_for only: the awaiter's own flag, set by the wake, the watchdog, close()
         T                      *value{nullptr};     // the parked sender's value, handed over by wake_one_sender()
@@ -203,7 +217,7 @@ public:
      * Fast path: await_ready() returns true when send can complete without
      * suspending (buffer has space or a receiver is waiting).
      */
-    struct send_awaiter {
+    struct send_awaiter : std::conditional_t<handoff_nothrow, no_handoff_failure, handoff_failure_held> {
         static constexpr char const *qb_suspension_kind = "channel send"; ///< suspension tracking (coroutine/tracking.h)
 
         channel              &ch;
@@ -263,11 +277,17 @@ public:
             _entry.handle    = h;
             _entry.value     = &value;
             _entry.delivered = &_completed;
+            if constexpr (!handoff_nothrow)
+                _entry.handoff_failure = &this->_handoff_failure;
             ch.link_sender(_entry);
         }
 
         QB_GNU_ALWAYS_INLINE void
         await_resume() {
+            // The wake's hand-off of our value threw: ours to know, and no one else's (the room went to the next sender).
+            if constexpr (!handoff_nothrow)
+                if (this->_handoff_failure)
+                    std::rethrow_exception(this->_handoff_failure);
             // Delivered -- at once, or by the wake that resumed us (the value moved into the channel or straight to a
             // receiver then, Huly QB-272). Nothing of the channel is touched here: it may already be gone.
             if (_completed)
@@ -863,7 +883,7 @@ public:
         // (wake_one_sender), the watchdog, close(), the destructor -- so the others do nothing; the watchdog is
         // stopped when the wait ends and the node unlinked from the channel's sender list by the timeout or the destructor
         // while the channel lives. No shared flag, no spawned timer coroutine, no allocation.
-        struct timed_send_awaiter {
+        struct timed_send_awaiter : std::conditional_t<handoff_nothrow, no_handoff_failure, handoff_failure_held> {
             channel<T>             &ch;
             T                       val;
             qb::duration            timeout_ms;
@@ -942,6 +962,8 @@ public:
                 _entry.guard     = &_guard;
                 _entry.value     = &val;
                 _entry.delivered = &_delivered;
+                if constexpr (!handoff_nothrow)
+                    _entry.handoff_failure = &this->_handoff_failure;
                 ch.link_sender(_entry);
                 if (timeout_ms.count() <= 0) {
                     // One cooperative turn, not a kernel timer (timer_awaiter's rule): a wake in that turn still
@@ -963,7 +985,7 @@ public:
             // buffer). Resumed without it: the watchdog fired, close() woke us, or the channel was destroyed -- false,
             // and nothing of the channel is touched (it may already be gone).
             bool
-            await_resume() noexcept {
+            await_resume() noexcept(handoff_nothrow) {
                 disarm();
                 unregister_suspended();
                 if (!_guard) {
@@ -971,6 +993,9 @@ public:
                     _guard = true;
                     unregister();
                 }
+                if constexpr (!handoff_nothrow)
+                    if (this->_handoff_failure) // the wake's hand-off of our value threw: ours to know
+                        std::rethrow_exception(this->_handoff_failure);
                 return _delivered;
             }
 
@@ -1144,6 +1169,8 @@ private:
      */
     QB_NOINLINE void
     wake_one_sender() {
+        if constexpr (!handoff_nothrow) // a move of T may throw: each failure told to its own sender, at the end of the file
+            return wake_one_sender_telling_failures();
         while (auto *entry = _send_head) {
             if (entry->guard && *entry->guard) {
                 unlink_sender(*entry); // guard already set: a safety net since Huly QB-273 (a timed-out or reclaimed send_for unlinks itself)
@@ -1160,6 +1187,8 @@ private:
             return;
         }
     }
+
+    void wake_one_sender_telling_failures();
 
     /// The pop sites' wake: see `wake_one_sender` for why the test is inline on GCC and Clang and not on MSVC.
     void
@@ -1697,6 +1726,38 @@ template <typename T>
 auto
 select(std::vector<channel<T> *> chs) {
     return channel_select_vector_awaiter<T>(std::move(chs));
+}
+
+// `wake_one_sender()` for a `T` whose move may throw. A hand-off that throws is told to the sender whose value it was,
+// and to no other: that sender is unlinked and resumed, its `send` / `send_for` rethrows the exception, and the room
+// goes to the next parked sender. The receive that made the room keeps the value it took, in its place; a receiver
+// that just parked stays parked (deliver() assigns before it unlinks).
+template <typename T>
+void
+channel<T>::wake_one_sender_telling_failures() {
+    while (auto *entry = _send_head) {
+        if (entry->guard && *entry->guard) {
+            unlink_sender(*entry);
+            continue;
+        }
+        bool handed = false;
+        try {
+            handed = deliver(std::move(*entry->value));
+        } catch (...) {
+            *entry->handoff_failure = std::current_exception();
+        }
+        if (!handed && !*entry->handoff_failure)
+            return; // no room after all: it stays parked, first in line
+        if (handed)
+            *entry->delivered = true;
+        if (entry->guard)
+            *entry->guard = true; // its watchdog must not resume it a second time
+        const auto h = entry->handle;
+        unlink_sender(*entry);
+        schedule_via_current(h);
+        if (handed)
+            return;
+    }
 }
 
 // The receivers' list: FIFO, each node a parked recv_awaiter (neither copied nor moved while parked), so parking

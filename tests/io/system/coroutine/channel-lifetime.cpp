@@ -229,19 +229,27 @@ struct arm_guard {
 
 } // namespace channel_lifetime_test
 
-// A select copies the channel's liveness token BEFORE it registers (Huly QB-273): the registration's wake hands a
-// parked sender's value to the select's node, and when that hand-off throws -- here the payload's move -- the node
-// is still linked (the value goes into its std::any before anything is unlinked), the exception leaves the
-// select's co_await, and the awaiter's destructor must find the token to retract the node. A node left behind
-// would point into the select's freed frame (8 KiB: not pooled, ASan sees it) for the next send to dereference.
-TEST_F(ChannelLifetime, SelectWhoseRegistrationWakeThrowsRetractsItsNodeNoUAF) {
+// A select's registration wakes a parked sender and hands that sender's value to the select's node; when that
+// hand-off throws -- here the payload's move -- the throw is the sender's to know (QB-1284: a copy or a move of T that
+// throws is told to the party whose value it was): its send throws, it leaves the list, and the select stays
+// registered, parked, for the next value. Until QB-1284 the exception left through the select's co_await (Huly
+// QB-273 made its node retracted then). The select's frame is 8 KiB, beyond the pool: a node that outlived it would
+// be a heap-use-after-free for the next send to read.
+TEST_F(ChannelLifetime, SelectWhoseRegistrationWakeThrowsStaysParkedAndTheSenderIsTold) {
     using channel_lifetime_test::move_throws;
     channel<move_throws> ch(0);
     std::atomic<bool>    selector_done{false};
-    std::atomic<bool>    threw{false};
+    std::atomic<bool>    sender_threw{false};
+    std::atomic<bool>    selector_threw{false};
     std::atomic<int>     received{-1};
 
-    coro_scheduler().spawn([&]() -> task<void> { co_await ch.send(move_throws{5}); }); // parks: nobody receives
+    coro_scheduler().spawn([&]() -> task<void> {
+        try {
+            co_await ch.send(move_throws{5}); // parks: nobody receives
+        } catch (std::runtime_error const &) {
+            sender_threw.store(true);
+        }
+    });
     EXPECT_TRUE(pump_until([&] { return ch.waiter_census().senders == 1; })) << "the sender never parked";
 
     {
@@ -250,28 +258,26 @@ TEST_F(ChannelLifetime, SelectWhoseRegistrationWakeThrowsRetractsItsNodeNoUAF) {
             volatile char big[8192];
             big[0] = 7;
             try {
-                (void) co_await select(ch); // register -> wake the sender -> its move throws
+                auto r = co_await select(ch); // register -> wake the sender -> its move throws: the sender's to know
+                received.store(r.closed ? -2 : std::any_cast<move_throws>(r.value).v);
             } catch (std::runtime_error const &) {
-                threw.store(true);
+                selector_threw.store(true);
             }
             big[1] = big[0];
             selector_done.store(true);
         });
-        EXPECT_TRUE(pump_until([&] { return selector_done.load(); })) << "the selector never ended";
+        EXPECT_TRUE(pump_until([&] { return sender_threw.load(); })) << "the sender was not told its hand-off threw";
     }
+    EXPECT_FALSE(selector_threw.load()) << "the select was failed for the sender's value";
+    EXPECT_FALSE(selector_done.load()) << "the select ended without a value";
+    EXPECT_EQ(ch.waiter_census().selects, 1u) << "the select left the list when the sender's hand-off threw";
+    EXPECT_EQ(ch.waiter_census().senders, 0u) << "the told sender is still parked";
+    EXPECT_TRUE(ch.try_send(move_throws{9})) << "the parked select did not take the next value";
+    EXPECT_TRUE(pump_until([&] { return selector_done.load(); })) << "the select never resumed";
+    EXPECT_EQ(received.load(), 9);
     qb::io::async::run_for(5ms); // the selector's frame is gone
-    EXPECT_TRUE(threw.load()) << "the exception of the registration's wake must reach the select's caller";
-    EXPECT_EQ(ch.waiter_census().selects, 0u) << "the throwing registration's node must be retracted with its awaiter";
-    EXPECT_EQ(ch.waiter_census().senders, 1u) << "the sender whose hand-off threw is still parked, its value in place";
-    EXPECT_FALSE(ch.try_send(move_throws{9})) << "no receiver and no live select: a stale node here would be a UAF";
-
-    coro_scheduler().spawn([&]() -> task<void> {
-        auto v = co_await ch.recv(); // its wake hands the parked sender's value over
-        received.store(v ? v->v : -2);
-    });
-    EXPECT_TRUE(pump_until([&] { return received.load() != -1; })) << "the parked sender never reached a receiver";
-    EXPECT_EQ(received.load(), 5);
-    EXPECT_EQ(ch.waiter_census().senders, 0u);
+    EXPECT_EQ(ch.waiter_census().selects, 0u) << "a node outlived the select's frame";
+    EXPECT_FALSE(ch.try_send(move_throws{10})) << "no receiver and no live select: a stale node here would be a UAF";
 }
 
 // ---------------------------------------------------------------------------
