@@ -5099,7 +5099,8 @@ TEST(QuicNativeDrainOrder, TheStepCostsOnePassAndASortOfTheCloses) {
  *        makes it -- its deadline and its write test twice, its packets and its events twice, the statistics three times
  *        and once for every close told --: the connections the listener's walks visited in that turn, counted by its
  *        listener's own count (the hooks' variant): the packet drain that sends each close and the event drain that
- *        tells it, 2 c at most for c = 200 closes. No clock is read.
+ *        tells it, 2 c at most for c = 200 closes; and the active connections the statistics count at each close told,
+ *        none: a close listed is no longer an active connection, before the drain after erases it. No clock is read.
  */
 TEST(QuicNativeServerTurn, ATurnThatTellsEveryCloseVisitsEachConnectionAFewTimesNotOnceAClose) {
     namespace t = quic_handshake_order_test;
@@ -5109,8 +5110,9 @@ TEST(QuicNativeServerTurn, ATurnThatTellsEveryCloseVisitsEachConnectionAFewTimes
     const std::size_t c         = connected.size();
     ASSERT_EQ(c, 200u) << "the peers did not all connect";
     p.server->close(5, "the server's close");
-    const auto  before = qb::io::quic::test::server_children_visited(*p.server);
-    std::size_t told   = 0;
+    const auto    before = qb::io::quic::test::server_children_visited(*p.server);
+    std::size_t   told   = 0;
+    std::uint64_t active = 0; // the most connections counted active at a close told: the closes are listed, not erased
     for (int half = 0; half < 2; ++half) {
         static_cast<void>(p.server->next_timeout());
         static_cast<void>(p.server->wants_write());
@@ -5129,6 +5131,7 @@ TEST(QuicNativeServerTurn, ATurnThatTellsEveryCloseVisitsEachConnectionAFewTimes
     std::cout << "[  COST    ] " << c << " closes told in one turn: " << visited << " connections visited, bound " << bound << '\n';
     ASSERT_EQ(told, c) << "not every close was told in the turn";
     EXPECT_LE(visited, bound);
+    EXPECT_EQ(active, 0u) << "a connection whose close is listed is counted active when its close is told";
     EXPECT_EQ(p.server->current_stats().active_connections, 0u) << "a connection told closed is still counted";
 }
 
