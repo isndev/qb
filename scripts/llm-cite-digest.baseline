@@ -61,7 +61,7 @@ llm/qb.llm.api.md	VirtualCore.cpp:1877-1883	e0bd3673e38a	VirtualCore::__register
 llm/qb.llm.api.md	VirtualCore.cpp:1903-1922	73311f4ebccc	void
 llm/qb.llm.api.md	VirtualCore.cpp:1924-1934	5c14683bf048	void
 llm/qb.llm.api.md	VirtualCore.cpp:674-718	4af0dfc264b3	// Snapshot identities, not pointers: a previous onInit may destroy a...
-llm/qb.llm.api.md	VirtualCore.cpp:883-904	816b2d8fcd16	if (dying || act.cancelling || !ok || actor == nullptr) {
+llm/qb.llm.api.md	VirtualCore.cpp:883-904	28636773047f	if (dying || act.cancelling || overflowed || !ok || actor == nullptr) {
 llm/qb.llm.api.md	VirtualCore.h:1209-1231	4f679e59b3c4	_ServiceActor *
 llm/qb.llm.api.md	VirtualCore.h:1459-1473	090b760196e5	template <typename _Actor>
 llm/qb.llm.api.md	VirtualCore.h:1693-1695	61c0b8a45ff7	Actor::spawn_detached(std::string_view name, Func &&func) const {
@@ -246,7 +246,7 @@ llm/qb.llm.md	VirtualCore.cpp:1903-1933	a67fb186c7ff	void
 llm/qb.llm.md	VirtualCore.cpp:1969-2001	dfd5fc5e25ee	VirtualCore::__on_actor_down__(ActorId const id, DownReason const rea...
 llm/qb.llm.md	VirtualCore.cpp:2194-2198	c8c59098d539	VirtualCore::__send_unpublished__(Event const &event) noexcept {
 llm/qb.llm.md	VirtualCore.cpp:722-735	bb6d481dee8a	// `task` starts suspended: resume once to reach the first `co_await`...
-llm/qb.llm.md	VirtualCore.cpp:892-904	515372bffd2b	__dead_letter__(*ev, DeadLetterReason::init_failed);
+llm/qb.llm.md	VirtualCore.cpp:892-904	8fc5df79bf34	__dead_letter__(*ev, DeadLetterReason::init_failed);
 llm/qb.llm.md	VirtualCore.h:1020-1032	ecd24d637833	* @brief Get the current cached time for this VirtualCore's processin...
 llm/qb.llm.md	VirtualCore.h:1209-1231	4f679e59b3c4	_ServiceActor *
 llm/qb.llm.md	VirtualCore.h:1643-1652	1de53ea4e457	actor_coro_wrapper(Func func, CoroContext ctx, coro_census_ref counte...

@@ -35,10 +35,12 @@
 #include <cstddef>
 #include <functional>
 #include <set>
+#include <string>
 #include <gtest/gtest.h>
 #include <vector>
 #include <qb/actor.h>
 #include <qb/main.h>
+#include <qb/io/async/coroutine.h>
 #include <qb/core/patterns/pubsub.h>
 
 namespace {
@@ -905,41 +907,55 @@ TEST(PubSubDeadSubscribers, ASubscriberActivatingAfterItsSubscribeIsKeptAndRecei
 
 // ---------------------------------------------------------------------------------------------
 // What an Activating subscriber is sent waits for it, up to the core's bound (Huly QB-1284). E subscribes in its
-// onInit() and awaits; meanwhile the publisher makes N publications at once. With N = VirtualCore::kActivationStashCap
-// the core holds them all: E activates and hears 1..N in order, and no dead letter is reported. With one more, the
-// activation fails, loudly: E never activates nor hears a note, the publication past the bound is a `stash_overflow`
-// dead letter and each one held an `init_failed` one.
+// onInit() and awaits; meanwhile the publisher makes N publications at once, then pushes itself a marker, which reaches
+// it after them. With N = VirtualCore::kActivationStashCap the core holds them all: the marker releases E, which
+// activates and hears 1..N in order, and no dead letter is reported. With one more, the activation fails, loudly,
+// however E's onInit() ends: E never activates nor hears a note, its watcher is told `init_failed`, the publication past
+// the bound is a `stash_overflow` dead letter and each one held an `init_failed` one. Released by the marker, E's
+// onInit() returns true in the pass after the overflow, before the core has cancelled it: until 3.4 the core activated
+// E there, delivered what it held and lost the one past the bound. Never released, it is unwound by that cancellation.
+// Nothing here waits on a clock: E slept 150 ms, and a pass slow enough (MSVC Debug on a loaded host) ended that sleep
+// before the notes arrived, or right after the overflow.
 // ---------------------------------------------------------------------------------------------
 namespace pubsub_bound_test {
-
-using namespace std::chrono_literals;
 
 struct Note : public qb::Event {
     std::size_t n;
     explicit Note(std::size_t const x)
         : n(x) {}
 };
+struct Marker : public qb::Event {};
 
 struct Seen {
-    bool                     subscribed = false;
-    bool                     activated  = false;
+    bool                     subscribed    = false;
+    bool                     init_returned = false; ///< E's onInit() reached its co_return
+    bool                     down          = false;
+    qb::DownReason           down_reason   = qb::DownReason::killed;
     std::vector<std::size_t> heard;
     std::size_t              stash_overflow = 0;
     std::size_t              init_failed    = 0;
     std::size_t              other          = 0;
 };
-Seen        g_seen; // written by core 0 only
-qb::ActorId g_e;
+Seen                       g_seen; // written by core 0 only, as the two below
+qb::ActorId                g_e;
+qb::io::async::async_event g_release; // set by the marker's handler, when the run releases E
 
 class Awaiting final : public qb::Actor {
+    const bool _released;
+
 public:
+    explicit Awaiting(bool const released)
+        : _released(released) {}
     qb::io::async::task<bool>
     onInit() override {
         registerEvent<Note>(*this);
         getService<qb::PubSub<Note>>()->subscribe(id());
         g_seen.subscribed = true;
-        co_await context().sleep(150ms); // Activating meanwhile
-        g_seen.activated = true;
+        if (_released)
+            co_await g_release.wait(); // Activating until the marker: it returns in the pass that follows
+        else
+            co_await context().until_cancelled(); // Activating until the core cancels it
+        g_seen.init_returned = true;
         co_return true;
     }
     void
@@ -951,17 +967,32 @@ public:
 class Burst final
     : public qb::Actor
     , public qb::ICallback {
-    const std::size_t                     _n;
-    bool                                  _published = false;
-    std::chrono::steady_clock::time_point _at;
+    const std::size_t _n;
+    const bool        _release;
+    bool              _published = false;
+    bool              _ended     = false;
 
 public:
-    explicit Burst(std::size_t const n)
-        : _n(n) {}
+    Burst(std::size_t const n, bool const release)
+        : _n(n)
+        , _release(release) {}
     qb::io::async::task<bool>
     onInit() override {
+        registerEvent<Marker>(*this);
+        registerEvent<qb::DownEvent>(*this);
         registerCallback(*this);
+        watch(g_e);
         co_return true;
+    }
+    void
+    on(Marker const &) {
+        if (_release)
+            g_release.set(); // every note was routed before this marker: held, or past the bound
+    }
+    void
+    on(qb::DownEvent const &down) {
+        g_seen.down        = true;
+        g_seen.down_reason = down.reason;
     }
     void
     on(qb::LoopEvent const &) final {
@@ -969,9 +1000,11 @@ public:
             auto *bus = getService<qb::PubSub<Note>>();
             for (std::size_t k = 1; k <= _n; ++k)
                 bus->publish(k);
+            push<Marker>(id()); // behind the notes, on the same core
             _published = true;
-            _at        = std::chrono::steady_clock::now();
-        } else if (_published && std::chrono::steady_clock::now() - _at > 600ms) {
+        } else if (_published && !_ended && (g_seen.down || is_actor_alive(g_e))) {
+            _ended = true; // E's activation has ended: failed, or active with what was held delivered
+            unwatch(g_e);  // its death in the kill below is no news
             push<qb::KillEvent>(qb::BroadcastId(getIndex()));
         }
     }
@@ -982,9 +1015,16 @@ public:
 TEST(PubSubDeadSubscribers, AnActivatingSubscriberIsHeldUpToTheCoresBoundAndOneMoreFailsItsActivation) {
     using namespace pubsub_bound_test;
     const std::size_t bound = qb::VirtualCore::kActivationStashCap;
-    for (const std::size_t n : {bound, bound + 1}) {
-        SCOPED_TRACE(n == bound ? "at the bound" : "one past the bound");
+    struct Run {
+        std::size_t n;
+        bool        released;
+    };
+    for (const Run run : {Run{bound, true}, Run{bound + 1, true}, Run{bound + 1, false}}) {
+        SCOPED_TRACE(std::string(run.n == bound ? "at the bound" : "one past the bound")
+                     + (run.released ? ", E released by the marker" : ", E unwound by the cancellation"));
         g_seen = {};
+        g_release.reset();
+        ASSERT_EQ(g_release.waiters_count(), 0u);
         qb::Main main;
         main.core(0).setDeadLetterHandler([](qb::DeadLetter const &d) {
             if (d.destination != g_e)
@@ -997,19 +1037,21 @@ TEST(PubSubDeadSubscribers, AnActivatingSubscriberIsHeldUpToTheCoresBoundAndOneM
                 ++g_seen.other;
         });
         main.addActor<qb::PubSub<Note>>(0);
-        g_e = main.addActor<Awaiting>(0);
-        main.addActor<Burst>(0, n);
+        g_e = main.addActor<Awaiting>(0, run.released);
+        main.addActor<Burst>(0, run.n, run.released);
         main.start(false);
         main.join();
-        if (n == bound) {
-            EXPECT_TRUE(g_seen.activated);
+        ASSERT_FALSE(main.hasError());
+        EXPECT_EQ(g_seen.init_returned, run.released) << "how E's onInit() ended";
+        if (run.n == bound) {
             ASSERT_EQ(g_seen.heard.size(), bound) << "every publication held is heard once the onInit() completes";
             for (std::size_t k = 0; k < bound; ++k)
                 ASSERT_EQ(g_seen.heard[k], k + 1) << "in order";
             EXPECT_EQ(g_seen.stash_overflow + g_seen.init_failed, 0u);
         } else {
-            EXPECT_FALSE(g_seen.activated) << "the publication past the bound fails the activation";
-            EXPECT_TRUE(g_seen.heard.empty());
+            EXPECT_TRUE(g_seen.heard.empty()) << "the publication past the bound fails the activation";
+            EXPECT_TRUE(g_seen.down) << "E's watcher is told";
+            EXPECT_EQ(g_seen.down_reason, qb::DownReason::init_failed);
             EXPECT_EQ(g_seen.stash_overflow, 1u);
             EXPECT_EQ(g_seen.init_failed, bound) << "each publication held is reported";
         }

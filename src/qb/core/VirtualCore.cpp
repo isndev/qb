@@ -807,10 +807,10 @@ VirtualCore::__stash_event__(ActorId const dest, Event *event) noexcept {
         return false; // not actually activating — caller already filtered, defensive only
     auto &stash = act->stash;
     if (unlikely(stash.size() >= kActivationStashCap)) {
-        // A wedged-in-init actor must not OOM the core: drop the overflow and fail the
-        // activation on the next pump by forcing its deadline to expire now -- before the hook runs, which holds no
-        // pointer into the table. Report `false` so the caller disposes the dropped event's payload.
-        act->deadline_ns = 1; // already in the past ⇒ pump cancels + fails it
+        // A wedged-in-init actor must not OOM the core: drop the overflow and fail the activation on the next pump,
+        // whatever its onInit() does meanwhile, by forcing its deadline to 1 -- in the past, and a value no clock gives
+        // -- before the hook runs, which holds no pointer into the table. Report `false`: the caller disposes the event.
+        act->deadline_ns = 1; // the pump cancels it, or fails it done: a `co_return true` meanwhile activates nothing
         __dead_letter__(*event, DeadLetterReason::stash_overflow);
         return false;
     }
@@ -866,9 +866,9 @@ VirtualCore::__pump_activations__() {
         Activation act = std::move(*found);
         _activating.erase(id);
 
-        const bool dying = _dying_with_frame.erase(id) != 0;
-        // Read the init verdict (frame is done): a clean `co_return false`, a thrown
-        // exception, or a deadline/kill cancellation all resolve to "not successful".
+        const bool dying      = _dying_with_frame.erase(id) != 0;
+        const bool overflowed = act.deadline_ns == 1; // the stash overflowed: failed, whatever it returned
+        // Read the init verdict (frame is done): a `co_return false`, a throw or a cancellation is "not successful".
         bool ok    = false;
         bool threw = false;
         if (auto h = act.init.handle(); h && h.done()) {
@@ -880,8 +880,8 @@ VirtualCore::__pump_activations__() {
         act.init = qb::io::async::task<bool>{};
 
         Actor *const actor = __actor_slot__(id);
-        if (dying || act.cancelling || !ok || actor == nullptr) {
-            // Killed during init, failed init, or already gone → complete teardown now
+        if (dying || act.cancelling || overflowed || !ok || actor == nullptr) {
+            // Killed during init, failed init (its stash overflowed included), or already gone → complete teardown now
             // (the deferred-destroy: the actor outlived its own coroutine frame).
             // Dispose the never-replayed stash so any non-trivial event payload (std::string /
             // std::vector in a `push`'d event) is destroyed instead of leaked: the stash holds
@@ -893,11 +893,11 @@ VirtualCore::__pump_activations__() {
                 _router.dispose(*ev);
             }
             if (actor != nullptr) {
-                if (!dying && !ok)
+                if (!dying && (!ok || overflowed))
                     QB_LOG_CRIT(*actor << " async onInit failed — removing");
                 // What its watchers are told (Huly QB-51): killed during its init; failed -- a
-                // `co_return false`, or the deadline's cancellation, which unwinds the frame through
-                // an exception of its own; or threw.
+                // `co_return false`, its stash's overflow, or the deadline's cancellation, which unwinds
+                // the frame through an exception of its own; or threw.
                 removeActor(id, dying            ? DownReason::killed
                                 : act.cancelling ? DownReason::init_failed
                                 : threw          ? DownReason::init_threw
