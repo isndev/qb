@@ -160,12 +160,6 @@ public:
     empty() const noexcept {
         return _of.empty();
     }
-    /// The number of @p target's watchers.
-    [[nodiscard]] std::size_t
-    watchers(Id const &target) const noexcept {
-        const auto it = _of.find(target);
-        return it == _of.end() ? 0 : it->second.size();
-    }
     /// Registers @p watcher's watch of @p target under @p ticket, or replaces the ticket of the one it holds.
     void
     open(Id const &target, Id const &watcher, Ticket const ticket) {
@@ -214,12 +208,6 @@ public:
     [[nodiscard]] bool
     empty() const noexcept {
         return _of.empty();
-    }
-    /// The number of @p watcher's open watches.
-    [[nodiscard]] std::size_t
-    watches(Id const &watcher) const noexcept {
-        const auto it = _of.find(watcher);
-        return it == _of.end() ? 0 : it->second.size();
     }
     /// Whether @p watcher holds a watch of @p target open.
     [[nodiscard]] bool

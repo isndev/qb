@@ -415,7 +415,7 @@ using List = qb::detail::subscriber_list<CountedId>;
 struct Alive {
     std::set<std::uint64_t> const *dead;
     bool
-    operator()(CountedId const &id) const {
+    operator()(CountedId const &id) const noexcept {
         ++g_checks;
         return dead->count(id.value) == 0;
     }

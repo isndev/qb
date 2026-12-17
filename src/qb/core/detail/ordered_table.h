@@ -23,6 +23,7 @@
 
 #include <cstddef>
 #include <optional>
+#include <type_traits>
 #include <utility>
 #include <vector>
 #include <qb/system/container/unordered_map.h>
@@ -44,9 +45,12 @@ struct no_value {};
  *          `drain()`) visits the live entries in the order they came, one test a slot: it packs nothing.
  *
  *          `Key` is hashed by `std::hash` and compared by `==`; a test instantiates the table with keys that count what
- *          they read.
+ *          they read. A pack and `erase_if()` move entries in steps that cannot fail: the table takes only keys and
+ *          values whose moves do not throw, and `erase_if()` only a predicate that does not.
  */
 template <typename Key, typename Value>
+requires(std::is_nothrow_move_constructible_v<Key> && std::is_nothrow_move_assignable_v<Key> && std::is_nothrow_move_constructible_v<Value>
+         && std::is_nothrow_move_assignable_v<Value>)
 class ordered_table {
     std::vector<Key>                    _keys;      ///< insertion order; a hole keeps its slot until a pack
     std::vector<std::optional<Value>>   _values;    ///< beside `_keys`, slot for slot; empty in a hole
@@ -102,6 +106,19 @@ class ordered_table {
     }
 
 public:
+    ordered_table()                                 = default;
+    ordered_table(ordered_table const &)            = default;
+    ordered_table &operator=(ordered_table const &) = default;
+    /// A table moved from is empty, its count of holes included.
+    ordered_table(ordered_table &&other) noexcept {
+        swap(other);
+    }
+    ordered_table &
+    operator=(ordered_table &&other) noexcept {
+        ordered_table taken(std::move(other));
+        swap(taken);
+        return *this;
+    }
     /// The live entries.
     [[nodiscard]] std::size_t
     size() const noexcept {
@@ -163,8 +180,9 @@ public:
     }
     /// Removes every entry for which `pred(key, value)` holds, the others keeping their order: one walk, which packs.
     template <typename Pred>
+    requires std::is_nothrow_invocable_r_v<bool, Pred &, Key const &, Value const &>
     std::size_t
-    erase_if(Pred &&pred) {
+    erase_if(Pred &&pred) noexcept {
         std::size_t to = 0, removed = 0;
         for (std::size_t from = 0; from < _keys.size(); ++from) {
             if (!_values[from])

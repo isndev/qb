@@ -1387,6 +1387,14 @@ namespace death_watch_table_test {
 using Table = qb::detail::watcher_table<CountedId, std::uint64_t, qb::unordered_map>;
 using Open  = qb::detail::open_watches<CountedId, std::uint64_t, qb::unordered_map>;
 
+/// The watches `open` holds, read by its walk.
+std::size_t
+held_watches(Open const &open) {
+    std::size_t n = 0;
+    open.for_each([&n](CountedId const &, CountedId const &, std::uint64_t) { ++n; });
+    return n;
+}
+
 /// A seeded sequence (xorshift64).
 struct Seeded {
     std::uint64_t state;
@@ -1436,8 +1444,7 @@ TEST(WatcherTable, OpeningAndWithdrawingAWatchReadThatWatchWhateverTheActorsOthe
             for (std::uint64_t w = 1; w <= n; ++w)
                 table.open(target, CountedId{1000 + w}, w);
             const std::uint64_t opens = g_reads;
-            ASSERT_EQ(table.watchers(target), n);
-            g_reads = 0;
+            g_reads                   = 0;
             for (const std::uint64_t at : positions(n, order, n))
                 table.withdraw(target, CountedId{1001 + at});
             const std::uint64_t withdrawals = g_reads;
@@ -1467,8 +1474,10 @@ TEST(WatcherTable, OpeningAndWithdrawingAWatchReadThatWatchWhateverTheActorsOthe
         }
         std::printf("        [%llu watchers] %llu withdrawals and as many opens, mixed, read %llu ids\n", static_cast<unsigned long long>(n),
                     static_cast<unsigned long long>(n), static_cast<unsigned long long>(g_reads));
-        EXPECT_EQ(table.watchers(target), n);
         EXPECT_LE(g_reads, 2 * kPerWatch * n) << n << " watchers: a mix of withdrawals and opens read more than their own watches";
+        std::uint64_t told = 0;
+        table.take(target, [&told](CountedId const &, std::uint64_t) { ++told; });
+        EXPECT_EQ(told, n);
     }
 }
 
@@ -1480,12 +1489,10 @@ TEST(WatcherTable, ASecondRequestReplacesTheTicketAndTheLastWithdrawalLeavesNoEn
     const CountedId target{1};
     table.open(target, CountedId{11}, 1);
     table.open(target, CountedId{10}, 2);
-    table.open(target, CountedId{11}, 3); // the same watcher again: its ticket replaced, its place kept
-    EXPECT_EQ(table.watchers(target), 2u);
+    table.open(target, CountedId{11}, 3);        // the same watcher again: its ticket replaced, its place kept
     table.withdraw(target, CountedId{12});       // never opened
     table.withdraw(CountedId{2}, CountedId{10}); // an actor nobody watches
-    EXPECT_EQ(table.watchers(target), 2u);
-    EXPECT_EQ(table.watchers(CountedId{2}), 0u);
+    table.take(CountedId{2}, [](CountedId const &, std::uint64_t) { ADD_FAILURE() << "an actor nobody watches has watchers"; });
     std::vector<std::pair<std::uint64_t, std::uint64_t>> told;
     table.take(target, [&told](CountedId const &w, std::uint64_t const ticket) { told.emplace_back(w.value, ticket); });
     EXPECT_EQ(told, (std::vector<std::pair<std::uint64_t, std::uint64_t>>{{11, 3}, {10, 2}}));
@@ -1524,7 +1531,6 @@ TEST(WatcherTable, AnActorsWatchersAreHandedOverInTheOrderTheyRegisteredWhatever
     }
     for (std::uint64_t w = 2; w <= 400; w += 2)
         join(w);
-    ASSERT_EQ(table.watchers(target), model.size());
     std::vector<std::pair<std::uint64_t, std::uint64_t>> told;
     table.take(target, [&told](CountedId const &w, std::uint64_t const t) { told.emplace_back(w.value, t); });
     EXPECT_EQ(told, model) << "the watchers are handed over in the order they registered";
@@ -1548,7 +1554,7 @@ TEST(OpenWatches, OpeningClosingAndWithdrawingAWatchReadThatWatchWhateverTheWatc
                     open.open(watcher, CountedId{1000 + t}, t);
             }
             const std::uint64_t opens = g_reads;
-            ASSERT_EQ(open.watches(watcher), n);
+            ASSERT_EQ(held_watches(open), n);
             g_reads = 0;
             for (const std::uint64_t at : positions(n, order, n + mode)) {
                 if (mode == 3)
@@ -1582,7 +1588,7 @@ TEST(OpenWatches, AnAnswerClosesOnlyTheWatchOfItsTargetAndTicketAndTheOthersKeep
     EXPECT_FALSE(open.close(watcher, CountedId{102}, 3)) << "another watch's ticket";
     EXPECT_FALSE(open.close(CountedId{2}, CountedId{102}, 2)) << "another watcher";
     EXPECT_FALSE(open.close(watcher, CountedId{107}, 2)) << "a target not watched";
-    EXPECT_EQ(open.watches(watcher), 6u);
+    EXPECT_EQ(held_watches(open), 6u);
     EXPECT_TRUE(open.close(watcher, CountedId{102}, 2));
     EXPECT_FALSE(open.close(watcher, CountedId{102}, 2)) << "closed twice";
     EXPECT_TRUE(open.withdraw(watcher, CountedId{104}));

@@ -41,9 +41,8 @@ namespace detail {
  *          one -- each of them alive then, so at most 2 (L + D) + 1 for L subscribers alive now and D dead since --,
  *          its slots at most twice that, plus one. A publication walks the slots (`for_each()`): one test each, no
  *          pack and no hash -- an unsubscribe's hole is packed only once the holes outnumber the subscribers. Before,
- *          every subscribe asked every subscriber whether it was alive, then scanned them all for a duplicate, and
- *          every unsubscribe walked them all. `Id` is `qb::ActorId`; a test instantiates the list with ids that count
- *          what it reads.
+ *          each subscribe asked every subscriber whether it was alive and scanned them all for a duplicate, each
+ *          unsubscribe walked them all. `Id` is `qb::ActorId`; a test's ids count what the list reads.
  */
 template <typename Id>
 class subscriber_list {
@@ -56,7 +55,7 @@ public:
     size() const noexcept {
         return _ids.size();
     }
-    /// The slots held, the holes an unsubscribe leaves until a pack included.
+    /// The slots held, holes included: the bound on them is stated, and a case reads it here (no product caller).
     [[nodiscard]] std::size_t
     slots() const noexcept {
         return _ids.slots();
@@ -88,7 +87,8 @@ public:
     template <typename Alive>
     void
     prune(Alive &&alive) {
-        _ids.erase_if([&alive](Id const &id, no_value const &) { return !alive(id); });
+        static_assert(std::is_nothrow_invocable_r_v<bool, Alive &, Id const &>, "a prune's test may not throw");
+        _ids.erase_if([&alive](Id const &id, no_value const &) noexcept { return !alive(id); });
         _prune_at = 2 * _ids.size() > 1 ? 2 * _ids.size() : 1;
     }
 };

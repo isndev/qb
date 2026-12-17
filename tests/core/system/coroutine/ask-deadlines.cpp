@@ -825,6 +825,80 @@ TEST(AskDeadlines, AFireThatDisarmsTheNextDueOrReArmsItselfKeepsTheCheckToWhatWa
     EXPECT_LT(fired[2].second, fired[3].second) << "a re-arm from a fire fires on a later pass";
 }
 
+// A deadline re-armed while it is still armed is unlinked first, then linked once. Armed at 60 s, another at 120 s, the
+// first re-armed at 180 s -- past the other --, then both disarmed: nothing is left armed. Armed at 5 ms, another at
+// 1 s, the first re-armed at 40 ms: it fires once, at 40 ms or later. Without the unlink a re-arm links the node a
+// second time while its first links stand: the disarms leave it in the list.
+struct ReArmed {
+    int                                   fires = 0;
+    std::chrono::steady_clock::time_point armed_at;
+    std::int64_t                          fired_after_us     = -1;
+    int                                   armed_after_disarm = -1;
+};
+
+class ReArmsAnArmedDeadline : public qb::Actor {
+    qb::detail::request_deadline _deadline;
+    qb::detail::request_deadline _other;
+
+    static void
+    fired(void *arg) noexcept {
+        auto &self = *static_cast<ReArmsAnArmedDeadline *>(arg);
+        ++g_rearmed.fires;
+        g_rearmed.fired_after_us =
+            std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - g_rearmed.armed_at).count();
+        qb::detail::deadline_disarm(self._other);
+        self.push<Done>(self.id());
+    }
+
+public:
+    static inline ReArmed g_rearmed;
+
+    ~ReArmsAnArmedDeadline() override {
+        qb::detail::deadline_disarm(_deadline);
+        qb::detail::deadline_disarm(_other);
+    }
+    qb::io::async::task<bool>
+    onInit() override {
+        registerEvent<Done>(*this);
+        qb::detail::deadline_arm(_deadline, 60s, &fired, this);
+        qb::detail::deadline_arm(_other, 120s, &fired, this);
+        qb::detail::deadline_arm(_deadline, 180s, &fired, this); // re-armed while armed, past the other
+        qb::detail::deadline_disarm(_deadline);
+        qb::detail::deadline_disarm(_other);
+        g_rearmed.armed_after_disarm = qb::detail::deadlines_armed() ? 1 : 0;
+        if (g_rearmed.armed_after_disarm != 0) { // the list holds a node it no longer should: end before any fire
+            push<Done>(id());
+            co_return true;
+        }
+        g_rearmed.armed_at = std::chrono::steady_clock::now();
+        qb::detail::deadline_arm(_deadline, 5ms, &fired, this);
+        qb::detail::deadline_arm(_other, 1s, &fired, this);
+        qb::detail::deadline_arm(_deadline, 40ms, &fired, this); // re-armed before it fires
+        co_return true;
+    }
+    void
+    on(const Done &) {
+        kill();
+    }
+};
+
+TEST(AskDeadlines, ADeadlineReArmedWhileArmedIsLinkedOnceAndFiresOnceAtTheLaterInstant) {
+    reset();
+    ReArmsAnArmedDeadline::g_rearmed = {};
+    qb::Main main;
+    unpin(main);
+    main.addActor<ReArmsAnArmedDeadline>(0);
+    main.start(false);
+    main.join();
+    EXPECT_FALSE(main.hasError());
+    auto const &r = ReArmsAnArmedDeadline::g_rearmed;
+    EXPECT_EQ(r.armed_after_disarm, 0) << "a re-armed then disarmed deadline left a node armed";
+    EXPECT_EQ(r.fires, r.armed_after_disarm == 0 ? 1 : 0) << "fired once";
+    if (r.armed_after_disarm == 0) {
+        EXPECT_GE(r.fired_after_us, 40'000) << "fired at the later instant, not at the first one";
+    }
+}
+
 } // namespace ask_deadlines_test
 
 // The steps themselves, on nodes and lists of the test's own whose every read of a link and of an `at` is counted

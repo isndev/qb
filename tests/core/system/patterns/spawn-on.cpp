@@ -2075,4 +2075,55 @@ TEST(OrderedTable, AKillAnswersWhatIsLeftInTheOrderOfItsTickets) {
     EXPECT_FALSE(settle(table, *left.begin(), [](Waiting const &) { ADD_FAILURE() << "answered twice"; }));
 }
 
+// A table moved from, by construction or by assignment, is empty, its count of holes included: three entries put in
+// it again and the first of them removed leave one hole beside two live entries, and nothing is packed. A count of
+// holes kept from before the move packed at once.
+TEST(OrderedTable, ATableMovedFromIsEmptyItsHolesIncluded) {
+    const auto with_holes = [] {
+        Table t;
+        for (std::uint64_t k = 1; k <= 8; ++k)
+            t.insert(CountedTicket{k}, Waiting{k});
+        for (std::uint64_t k = 1; k <= 3; ++k)
+            t.erase(CountedTicket{k}); // three holes, five live: no pack
+        return t;
+    };
+    const auto used_again = [](Table &t, std::uint64_t const first) {
+        EXPECT_EQ(t.size(), 0u);
+        EXPECT_EQ(t.slots(), 0u);
+        for (std::uint64_t k = first; k < first + 3; ++k)
+            t.insert(CountedTicket{k}, Waiting{k});
+        t.erase(CountedTicket{first});
+        EXPECT_EQ(t.slots(), 3u) << "one hole beside two live entries: nothing to pack";
+    };
+    Table t = with_holes();
+    ASSERT_EQ(t.slots(), 8u);
+    Table moved(std::move(t));
+    EXPECT_EQ(moved.size(), 5u);
+    EXPECT_EQ(moved.slots(), 8u);
+    used_again(t, 11);
+    Table assigned = with_holes();
+    assigned       = std::move(moved);
+    EXPECT_EQ(assigned.size(), 5u);
+    used_again(moved, 21);
+}
+
+/// A value whose moves may throw, and the predicates `erase_if()` takes: the table refuses what it cannot move or call
+/// in a step that cannot fail, at compile time.
+struct ThrowingMove {
+    ThrowingMove() = default;
+    ThrowingMove(ThrowingMove &&) noexcept(false) {}
+    ThrowingMove &
+    operator=(ThrowingMove &&) noexcept(false) {
+        return *this;
+    }
+};
+template <typename V>
+concept a_table_holds = requires { typename qb::detail::ordered_table<std::uint64_t, V>; };
+static_assert(a_table_holds<Waiting> && a_table_holds<std::uint64_t>);
+static_assert(!a_table_holds<ThrowingMove>, "a value whose move may throw");
+template <typename P>
+concept a_table_erases_by = requires(qb::detail::ordered_table<std::uint64_t, std::uint64_t> &t, P p) { t.erase_if(p); };
+static_assert(a_table_erases_by<bool (*)(std::uint64_t const &, std::uint64_t const &) noexcept>);
+static_assert(!a_table_erases_by<bool (*)(std::uint64_t const &, std::uint64_t const &)>, "a predicate that may throw");
+
 } // namespace spawn_ordered_table_test
