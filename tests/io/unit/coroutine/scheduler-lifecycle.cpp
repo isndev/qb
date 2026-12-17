@@ -46,9 +46,12 @@
  */
 
 #include <atomic>
+#include <cstdint>
+#include <deque>
 #include <functional>
 #include <memory>
 #include <optional>
+#include <random>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -3291,4 +3294,239 @@ TEST_F(CoroutineSchedulerTests, ASpawnTakingTheBlockOfAFrameReclaimedWhileQueued
     sched.cancel_spawned(b);
     sched.cancel_spawned(c);
     EXPECT_FALSE(sched.has_work());
+}
+
+namespace scheduler_lifecycle_test {
+/// The room of one frame in `frame_arena`: a frame built at `arena_slot(i)` takes that address, in every build.
+inline constexpr std::size_t kArenaRoom = 256;
+alignas(64) inline unsigned char frame_arena[std::size_t{1} << 23];
+inline unsigned char *
+arena_slot(std::size_t i) {
+    return frame_arena + i * kArenaRoom;
+}
+
+/// A coroutine built at a chosen address (`where`) that records its id at every resume, its start included.
+struct records_each_resume {
+    struct promise_type {
+        static void *
+        operator new(std::size_t size, unsigned char *where, int, std::vector<int> *) {
+            if (size > kArenaRoom)
+                throw std::bad_alloc{};
+            return where;
+        }
+        static void
+        operator delete(void *) noexcept {}
+        records_each_resume
+        get_return_object() noexcept {
+            return {std::coroutine_handle<promise_type>::from_promise(*this)};
+        }
+        std::suspend_always
+        initial_suspend() const noexcept {
+            return {};
+        }
+        std::suspend_always
+        final_suspend() const noexcept {
+            return {};
+        }
+        void
+        return_void() const noexcept {}
+        void
+        unhandled_exception() const noexcept {
+            std::terminate();
+        }
+    };
+    std::coroutine_handle<promise_type> handle;
+};
+
+inline records_each_resume
+recorder(unsigned char *, int id, std::vector<int> *order) {
+    for (;;) {
+        order->push_back(id);
+        co_await std::suspend_always{};
+    }
+}
+
+/// The scheduler's forgotten_entries::home(), copied: the case chooses addresses that share a home slot.
+inline std::size_t
+table_home(void *p, unsigned shift) {
+    const auto key = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(p)) >> 4;
+    return static_cast<std::size_t>((key * 0x9E3779B97F4A7C15ull) >> shift);
+}
+} // namespace scheduler_lifecycle_test
+
+/**
+ * @test A count is taken with the entry it counted: B, built where a forgotten A was and queued after A's dead entry
+ *       was drained, resumes even while another forgotten entry keeps the table's total above zero.
+ */
+TEST_F(CoroutineSchedulerTests, ATakenForgottenEntryLeavesNoCountForTheNextFrameAtItsAddress) {
+    namespace t = scheduler_lifecycle_test;
+    CoroutineScheduler sched;
+    std::vector<int>   order;
+    auto const         a = t::recorder(t::arena_slot(0), 1, &order).handle;
+    sched.schedule_resume(a);
+    sched.forget(a);
+    a.destroy();
+    sched.run_ready(); // A's dead entry popped: its count taken
+    auto const b = t::recorder(t::arena_slot(0), 2, &order).handle;
+    ASSERT_EQ(static_cast<void *>(b.address()), static_cast<void *>(t::arena_slot(0)));
+    sched.schedule_resume(b);
+    auto const d = t::recorder(t::arena_slot(1), 3, &order).handle; // D forgotten: the total is not zero when B pops
+    sched.schedule_resume(d);
+    sched.forget(d);
+    d.destroy();
+    EXPECT_EQ(sched.run_ready(), 1u);
+    EXPECT_EQ(order, (std::vector<int>{2})) << "B, at an address whose count was taken, was skipped";
+    EXPECT_EQ(sched.pending_count(), 0u);
+    sched.forget(b);
+    b.destroy();
+}
+
+/**
+ * @test The teardown's drain takes the count of a forgotten entry it pops: after recycle(), a frame built at that
+ *       address in the next engine on the thread resumes.
+ */
+TEST_F(CoroutineSchedulerTests, ATeardownDrainTakesTheCountOfTheForgottenEntryItPops) {
+    namespace t = scheduler_lifecycle_test;
+    CoroutineScheduler sched;
+    std::vector<int>   order;
+    auto const         a = t::recorder(t::arena_slot(0), 1, &order).handle;
+    sched.schedule_resume(a);
+    sched.forget(a);
+    a.destroy();
+    sched.recycle(); // the next engine on this thread: the teardown's drain pops A's dead entry
+    auto const b = t::recorder(t::arena_slot(0), 2, &order).handle;
+    sched.schedule_resume(b);
+    EXPECT_EQ(sched.run_ready(), 1u);
+    EXPECT_EQ(order, (std::vector<int>{2})) << "B was skipped for a count the teardown left";
+    EXPECT_EQ(sched.pending_count(), 0u);
+    sched.forget(b);
+    b.destroy();
+}
+
+/**
+ * @test A take keeps the table's probe chain whole: three addresses of one home slot; the first two counted and
+ *       taken, then a live frame at the second address queued before a forgotten one at the third. The live frame
+ *       resumes (a count stranded by a broken backward shift would be found and skip it).
+ */
+TEST_F(CoroutineSchedulerTests, ATakeKeepsTheProbeChainOfAddressesThatShareAHome) {
+    namespace t = scheduler_lifecycle_test;
+    std::vector<std::size_t> same; // three slots whose addresses share one home in the table's first size (16, shift 60)
+    std::size_t const        h0 = t::table_home(t::arena_slot(0), 60);
+    for (std::size_t i = 0; i < sizeof(t::frame_arena) / t::kArenaRoom && same.size() < 3; ++i)
+        if (t::table_home(t::arena_slot(i), 60) == h0)
+            same.push_back(i);
+    ASSERT_EQ(same.size(), 3u) << "precondition: three addresses of one home";
+    CoroutineScheduler sched;
+    std::vector<int>   order;
+    auto const         a = t::recorder(t::arena_slot(same[0]), 1, &order).handle;
+    auto const         b = t::recorder(t::arena_slot(same[1]), 2, &order).handle;
+    sched.schedule_resume(a);
+    sched.schedule_resume(b);
+    sched.forget(a);
+    sched.forget(b);
+    a.destroy();
+    b.destroy();
+    sched.run_ready(); // both counts taken
+    auto const d = t::recorder(t::arena_slot(same[1]), 4, &order).handle;
+    auto const c = t::recorder(t::arena_slot(same[2]), 3, &order).handle;
+    sched.schedule_resume(d);
+    sched.schedule_resume(c);
+    sched.forget(c);
+    c.destroy();
+    EXPECT_EQ(sched.run_ready(), 1u);
+    EXPECT_EQ(order, (std::vector<int>{4})) << "the live frame at the second address was skipped";
+    EXPECT_EQ(sched.pending_count(), 0u);
+    sched.forget(d);
+    d.destroy();
+}
+
+/**
+ * @test Seeded programs of builds at reused addresses, wakes, reclaims of queued and parked frames, bounded and
+ *       unbounded drains and recycle(): after every step the scheduler's resumes and pending_count() match a reference
+ *       queue of the wakes -- in order, once each.
+ */
+TEST_F(CoroutineSchedulerTests, SeededProgramsResumeEveryWakeInOrderOnceAgainstAReferenceQueue) {
+    namespace t                  = scheduler_lifecycle_test;
+    constexpr std::size_t kSlots = 40;
+    for (unsigned seed = 1; seed <= 100; ++seed) {
+        std::mt19937                                                             rng(seed);
+        CoroutineScheduler                                                       sched;
+        std::vector<int>                                                         order, expected;
+        std::vector<std::coroutine_handle<t::records_each_resume::promise_type>> frame(kSlots);
+        std::vector<int>                                                         id(kSlots, 0);
+        std::vector<bool>                                                        queued(kSlots, false);
+        std::deque<std::size_t>                                                  q; // the slots woken, in order
+        int                                                                      next_id = 1;
+        auto const                                                               pick    = [&](bool occupied) -> long {
+            std::size_t const start = rng() % kSlots;
+            for (std::size_t n = 0; n < kSlots; ++n) {
+                std::size_t const i = (start + n) % kSlots;
+                if (static_cast<bool>(frame[i]) == occupied)
+                    return static_cast<long>(i);
+            }
+            return -1;
+        };
+        for (unsigned op = 0; op < 3000; ++op) {
+            unsigned const r = rng() % 100;
+            if (r < 25) { // build a frame in a free slot
+                long const i = pick(false);
+                if (i < 0)
+                    continue;
+                id[i]     = next_id++;
+                frame[i]  = t::recorder(t::arena_slot(static_cast<std::size_t>(i)), id[i], &order).handle;
+                queued[i] = false;
+            } else if (r < 60) { // wake one
+                long const i = pick(true);
+                if (i < 0)
+                    continue;
+                sched.schedule_resume(frame[i]);
+                if (!queued[i]) {
+                    queued[i] = true;
+                    q.push_back(static_cast<std::size_t>(i));
+                }
+            } else if (r < 80) { // reclaim one, queued or not
+                long const i = pick(true);
+                if (i < 0)
+                    continue;
+                sched.forget(frame[i]);
+                frame[i].destroy();
+                frame[i] = {};
+                if (queued[i]) {
+                    queued[i] = false;
+                    for (auto it = q.begin(); it != q.end(); ++it)
+                        if (*it == static_cast<std::size_t>(i)) {
+                            q.erase(it);
+                            break;
+                        }
+                }
+            } else if (r < 98) {                   // a drain, bounded or not
+                std::size_t const max = rng() % 4; // 0: all
+                std::size_t const ran = sched.run_ready(max);
+                std::size_t       n   = max == 0 ? q.size() : std::min(max, q.size());
+                std::size_t const exp = n;
+                while (n--) {
+                    std::size_t const i = q.front();
+                    q.pop_front();
+                    queued[i] = false;
+                    expected.push_back(id[i]);
+                }
+                ASSERT_EQ(ran, exp) << "seed " << seed << " op " << op;
+                ASSERT_EQ(order, expected) << "seed " << seed << " op " << op;
+            } else { // the next engine on the thread: recycle() drops what is queued
+                sched.recycle();
+                for (std::size_t i : q)
+                    queued[i] = false;
+                q.clear();
+            }
+            ASSERT_EQ(sched.pending_count(), q.size()) << "seed " << seed << " op " << op;
+        }
+        for (std::size_t i = 0; i < kSlots; ++i)
+            if (frame[i]) {
+                sched.forget(frame[i]);
+                frame[i].destroy();
+            }
+        sched.run_ready();
+        EXPECT_FALSE(sched.has_ready()) << "seed " << seed;
+        EXPECT_EQ(sched.pending_count(), 0u) << "seed " << seed;
+    }
 }

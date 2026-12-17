@@ -186,3 +186,61 @@ TEST(Discovery, PingCancelledOnKill) {
     EXPECT_FALSE(main.hasError());
     EXPECT_TRUE(g_disc_cancelled.load()) << "a kill while parked on ping must surface as cancelled";
 }
+
+namespace discovery_ping_require_test {
+struct beyond_the_pool {
+    volatile char bytes[8192];
+};
+
+/// A ping()/require() wait driven on the thread's scheduler, no engine, in a frame beyond the pool: 1 returned,
+/// 2 cancelled_error, 3 another exception.
+inline qb::io::async::task<void>
+discovery_wait(std::shared_ptr<qb::detail::discovery_state> st, std::uint64_t id, int *outcome) {
+    beyond_the_pool pad{};
+    pad.bytes[0] = 1;
+    try {
+        qb::detail::discovery_awaiter aw{st, qb::duration{0}, id};
+        co_await aw;
+        *outcome = 1;
+    } catch (qb::io::async::cancelled_error const &) {
+        *outcome = 2;
+    } catch (...) {
+        *outcome = 3;
+    }
+    pad.bytes[1] = pad.bytes[0];
+}
+
+inline std::size_t
+hooks_linked(qb::io::async::cancellation_token const &t) {
+    std::size_t n  = 0;
+    auto       *st = t.get_state();
+    for (auto *h = st->hooks.next; h != &st->hooks; h = h->next)
+        ++n;
+    return n;
+}
+} // namespace discovery_ping_require_test
+
+// A ping()/require() wait reclaimed while parked (a when_any loser) unlinks its hook from the token (QB-1284): the
+// token's later cancel() reaches nothing of the freed frame. Without the unlink in ~discovery_awaiter, that cancel()
+// fires a hook in freed memory (a heap-use-after-free under AddressSanitizer).
+TEST(Discovery, AWaitReclaimedWhileParkedLeavesNoHookOnTheToken) {
+    namespace t = discovery_ping_require_test;
+    qb::io::async::CoroutineScheduler sched;
+    qb::io::async::CoroutineScheduler::set_current(&sched);
+    {
+        qb::io::async::cancellation_token tok;
+        auto                              st = std::make_shared<qb::detail::discovery_state>();
+        st->token                            = tok;
+        std::uint64_t const id               = qb::detail::take_discovery(*st, qb::ActorId{});
+        int                 outcome          = 0;
+        auto const          h                = sched.spawn_tracked(t::discovery_wait(st, id, &outcome));
+        sched.run_ready();
+        EXPECT_EQ(t::hooks_linked(tok), 1u) << "the parked wait linked no hook";
+        sched.cancel_spawned(h); // destroyed while parked
+        EXPECT_EQ(t::hooks_linked(tok), 0u) << "the reclaimed wait left its hook on the token";
+        tok.cancel(); // a hook left linked would fire here, in the freed frame
+        sched.run_ready();
+        EXPECT_EQ(outcome, 0) << "the reclaimed wait was resumed";
+    }
+    qb::io::async::CoroutineScheduler::set_current(nullptr);
+}
