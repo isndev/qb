@@ -111,21 +111,21 @@ public:
  * freshly built `Topic` event out to every current subscriber. Per-core by design — a publication
  * reaches subscribers on the bus's own core only; add a bus per core for cross-core topics.
  *
- * **A killed subscriber leaves its id behind, and that is harmless.** It never gets to call
- * `unsubscribe()`, so its id stays in the list until something reclaims it — but it is inert while
- * it is there: the router finds no handler for a dead id, so a publication to it is not delivered,
- * and `subscriber_count()` filters by `Actor::is_actor_alive` so it is not counted either.
+ * **A subscriber that dies without `unsubscribe()` stays in the list until the next prune.** Until
+ * then every publication pushes a `Topic` to it that no actor receives, and the core reports one
+ * `not_found` dead letter for each: its dead-letter hook, its counter, a WARN line in its log.
+ * `subscriber_count()` does not count it. `unsubscribe()` before dying is what leaves nothing behind.
  *
- * The list is kept bounded by `subscribe()`, which prunes dead ids once the list has doubled since
- * the last prune — that is the only place `_subscribers` can grow, so that is where the bound
- * belongs (`detail::subscriber_list`: at most twice what the last prune kept, plus one; a subscribe
- * and an unsubscribe look the subscriber up by its id, O(1) amortized, Huly QB-1284). `publish()`
- * deliberately does **not** prune per call (measured at 10-14% of dispatch throughput); it only runs
- * one amortized sweep every `kPruneEveryPublishes` publishes, covering the one case `subscribe()`
- * cannot: every subscriber dies and no new one ever arrives. Calling `unsubscribe()` explicitly
- * remains the cheapest and most deterministic option when a subscriber knows it is going away. A
- * publication walks the subscribers in the order they subscribed; an unsubscribe or a reclaim of the
- * dead leaves the others in that order.
+ * A prune keeps every id that names a live actor of this core, one whose `onInit()` still runs
+ * included (`Service::is_actor_alive_or_activating`): an actor that subscribes in its `onInit()` and
+ * then awaits is taken out by nothing but its own `unsubscribe()`. `subscribe()` prunes once the
+ * list has doubled since the last prune, `publish()` once every `kPruneEveryPublishes` publishes;
+ * neither prunes per call (a prune on every publish measured at 10-14% of dispatch throughput). The
+ * list holds at most twice what the last prune kept, plus one (`detail::subscriber_list`; a subscribe
+ * and an unsubscribe find the subscriber by its id, O(1) amortized, Huly QB-1284). An id of another
+ * core is taken out by the first prune, alive or not: the bus is per core. A publication walks the
+ * subscribers in the order they subscribed; an unsubscribe or a prune leaves the others in that
+ * order.
  * @code
  * // subscriber onInit (same core as the bus):
  * registerEvent<PriceTick>(*this);
@@ -142,10 +142,10 @@ class PubSub : public qb::ServiceActor<PubSub<Topic>> {
     detail::subscriber_list<qb::ActorId> _subscribers;
     std::size_t                          _publishes_since_prune = 0;
 
-    /// Drop ids whose actor no longer exists on this core.
+    /// Drop ids that name no live actor of this core (an Activating one is kept).
     void
     prune_dead() {
-        _subscribers.prune([this](qb::ActorId s) { return this->is_actor_alive(s); });
+        _subscribers.prune([this](qb::ActorId s) noexcept { return this->is_actor_alive_or_activating(s); });
     }
 
 public:
@@ -154,19 +154,19 @@ public:
         co_return true;
     }
 
-    /** @brief Subscribe an actor (idempotent). It must register a `Topic` handler to receive. */
+    /**
+     * @brief Subscribe an actor (idempotent). It must register a `Topic` handler to receive. An id of another core is
+     *        not a subscriber of this bus: the bus cannot see it, and the next prune reclaims it -- add a bus on that core.
+     */
     void
     subscribe(qb::ActorId who) {
         // A duplicate is found by its id; a new subscriber is appended, after a prune when the list
         // has doubled since the last one (Huly QB-1284): a prune of n ids follows n / 2 subscribes at
-        // least, so no subscribe walks the others unless it pays for itself. Exact instance IDs stop
-        // resolving after death even when their slot is reused. Logical service addresses
-        // intentionally track the current incarnation; is_actor_alive applies the same active/alive
-        // phase gate to them.
-        //
-        // This is the only place `_subscribers` can grow, so it is where the bound belongs.
-        // Pruning on every publish instead cost a measured 10-14% of dispatch throughput.
-        _subscribers.add(who, [this](qb::ActorId s) { return this->is_actor_alive(s); });
+        // least, so no subscribe walks the others unless it pays for itself. The prune keeps an id
+        // that names a live actor, Activating included; an exact instance id stops naming one at its
+        // death even when its slot is reused, and a logical service address follows the current
+        // incarnation. This is the only place `_subscribers` can grow, so it is where the bound belongs.
+        _subscribers.add(who, [this](qb::ActorId s) noexcept { return this->is_actor_alive_or_activating(s); });
     }
     /** @brief Unsubscribe an actor (no-op if not subscribed): found by its id, the others keeping their order. */
     void
@@ -186,11 +186,11 @@ public:
         return _subscribers.size();
     }
 
-    /** @brief Number of subscribers that are still alive (dead ids are not counted). */
+    /** @brief Number of subscribers a publication is delivered to: those alive, an Activating one included, as a prune keeps. */
     [[nodiscard]] std::size_t
     subscriber_count() const noexcept {
         std::size_t alive = 0;
-        _subscribers.for_each([this, &alive](qb::ActorId const s) { alive += this->is_actor_alive(s) ? 1 : 0; });
+        _subscribers.for_each([this, &alive](qb::ActorId const s) { alive += this->is_actor_alive_or_activating(s) ? 1 : 0; });
         return alive;
     }
 

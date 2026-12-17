@@ -618,13 +618,13 @@ handler); a publisher calls `publish(args…)`, which builds a `Topic{args…}` 
 every current subscriber. **Per-core by design** — a publication reaches subscribers on the bus's own
 core only; add a bus per core for cross-core topics (`pubsub.h:108-112`).
 
-`subscribe()` and `unsubscribe()` find the subscriber by its id: O(1) amortized whatever the number of
-subscribers. A killed subscriber's id is reclaimed by a sweep that a `subscribe()` runs once the list
-has doubled since the last sweep, and that `publish()` runs every 1 024 publications: the list holds at
-most twice what the last sweep kept, plus one, and a subscribe pays O(1) alive checks amortized (since
-3.4, Huly QB-1284; every subscribe swept the whole list and scanned it for a duplicate). A publication
-walks the subscribers in the order they subscribed; an unsubscribe leaves a hole, packed in order once
-the holes outnumber the subscribers, and a sweep keeps that order too (`pubsub.h:34-99`).
+`subscribe()` and `unsubscribe()` find the subscriber by its id, O(1) amortized whatever their number. A
+subscriber that dies without `unsubscribe()` stays in the list until the next sweep -- a `subscribe()` that
+finds the list doubled since the last one, or every 1 024th publication (since 3.4, Huly QB-1284; 3.3 swept at
+every subscribe) --, and each publication meanwhile pushes to it a `Topic` the core reports as a `not_found`
+dead letter: `unsubscribe()` before dying is what leaves nothing behind. A sweep keeps every live actor of this
+core, one whose `onInit()` still runs included; the list holds at most twice what the last sweep kept, plus one.
+A publication walks the subscribers in the order they subscribed, whatever was removed (`pubsub.h:34-99`).
 
 ### Example
 

@@ -708,7 +708,9 @@ Introspection: `has_active_coroutines()`, `active_coroutine_count()`, `has_coro_
   saga (`run_saga`), routing (`WorkerPool`), pub/sub (`PubSub`), supervision (`Supervisor`), run-time
   creation on another core (`spawn_on<A>(ctx, core, timeout, args...)` + a `qb::Spawner` per target core;
   the caller registers `qb::SpawnRequest`; the answer is the Spawner's, the caller times nothing, 3.4). All
-  core-local; coroutine-side helpers are cancel-on-kill.
+  core-local; coroutine-side helpers are cancel-on-kill. A `PubSub` subscriber that dies without `unsubscribe()`
+  stays listed until the bus's next sweep, each publication meanwhile one `not_found` dead letter: unsubscribe
+  before dying; a sweep keeps a subscriber still in its `onInit()` (3.4).
 - **Testing actor code (3.4)** — `#include <qb/testkit.h>`: `qb::test::TestKit kit; auto probe =
   kit.probe<Filled>(0); auto desk = kit.add<Desk>(0, probe); auto run = kit.run([desk, probe](qb::ScopedCoroContext ctx)
   -> qb::io::async::task<void> { ctx.push_to<Order>(desk, 7); auto f = co_await qb::test::expect<Filled>(ctx, probe, 1s);

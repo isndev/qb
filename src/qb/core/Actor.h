@@ -1189,7 +1189,7 @@ public:
      * bare `ActorId`s — a subscriber list, a routing table, a worker registry — and must drop
      * entries whose actor has gone. The framework prunes its **own** such map when an actor dies
      * (`VirtualCore::removeActor` → `unregisterEvents`), so any user-space mirror of it needs
-     * this to stay bounded; `qb::PubSub<Topic>` uses it exactly so.
+     * this to stay bounded (`qb::PubSub<Topic>` keeps one, with a test that keeps an Activating actor too).
      * @attention Same-core only, by construction: an actor map belongs to its own VirtualCore and
      *            is not synchronized. A `false` for a *remote* id is therefore not evidence that
      *            the actor is gone — for cross-core liveness, ask the remote actor
@@ -2426,16 +2426,16 @@ Actor::context() const {
 }
 
 /**
- * @class Service
- * @brief Internal base class for services.
+ * @brief Internal base class for services: special actors, often singletons within a core.
  * @ingroup Actor
- * @details Services are special actors, often used as singletons within a core.
  */
 class Service : public Actor {
 public:
     explicit Service(ServiceId const sid) noexcept;
-};
 
+protected:
+    [[nodiscard]] bool is_actor_alive_or_activating(ActorId id) const noexcept; ///< `is_actor_alive()`, an Activating actor kept
+};
 /**
  * @class ServiceActor
  * @ingroup Actor

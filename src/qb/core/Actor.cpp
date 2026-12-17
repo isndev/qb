@@ -1059,3 +1059,18 @@ qb::detail::pass_mono_nanos() noexcept {
     }
     return core._mono_sample;
 }
+
+// The phase-blind half of `is_actor_alive()` (Huly QB-1284), here at the tail so that it moves no line of this file:
+// an id of this core that names a live actor, or a logical service address whose current incarnation is one, whether
+// its `onInit()` has completed or still runs. What a `PubSub` keeps a subscriber by: one that subscribed in its own
+// `onInit()` and then awaits is Activating, and `is_actor_alive()` withholds it. Same-core only, as that query is.
+bool
+qb::Service::is_actor_alive_or_activating(ActorId const id) const noexcept {
+    if (!id.is_valid())
+        return false;
+    VirtualCore const &core  = *VirtualCore::_handler;
+    Actor const       *actor = core.__actor_slot__(id);
+    if (unlikely(actor == nullptr))
+        actor = core.__service_slot__(id);
+    return actor != nullptr && actor->is_alive();
+}
