@@ -450,6 +450,8 @@ template class qb::router::memh<qb::Event>::EventResolver<qb_abi_reach::event_st
 template struct qb::batcher<int>::state;
 template struct qb::io::async::cancellable_operation<int>::shared_state;
 template struct qb::io::async::cancellable_operation<int>::awaiter;
+template struct qb::io::async::channel<int>::handoff_failure_slot;
+template struct qb::io::async::channel<int>::handoff_failure_held;
 template struct qb::io::async::channel<int>::send_waiter_entry;
 template struct qb::io::async::channel<int>::send_awaiter;
 template struct qb::io::async::channel<int>::recv_awaiter;
