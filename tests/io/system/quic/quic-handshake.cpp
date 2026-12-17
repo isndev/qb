@@ -5770,10 +5770,12 @@ protected:
  *        passed in. A timer pass that fails in a row is the exception: the endpoint then arms its timer no sooner than
  *        the streak's retry, and every drain until then attempts the due connection again. A peer whose loop stops once
  *        connected is sent 1 000 bytes it never acknowledges (its loss timer expires again and again), while a second
- *        peer sends 16 bytes before every pass of the server's loop until the silent connection's timer has served it
- *        twice (not observed in 60 s: a failure of its own). Counted on the server's backend: the empty write attempts
- *        the silent connection got (the hooks' attempts, no packet to it) in drains other than the timer's, between two
- *        timer calls, and the drains of every pass: the first never above the second's largest.
+ *        peer sends 16 bytes before every pass of the server's loop, the passes counted, until the silent connection's
+ *        timer has served it four times (not observed in 60 s: a failure of its own). Measured for the SILENT connection itself, from each of
+ * its timer services to the next -- another connection's timer call ends nothing --: the write attempts drains other than its timer's gave it
+ * (the hooks' attempts; it has no other work, so each is an attempt made because it is due) and the loop passes they fall in. Each wait: those
+ * attempts in ONE loop pass, and no more of them than the packet drains of a pass; and a pass that begins with its kept deadline reached (read
+ * through the hooks) serves it.
  */
 TEST(QuicNativeServerTurn, AConnectionStillDueAfterItsAttemptGetsTheDrainsOfOneLoopPassAtMostBeforeItsTimer) {
     namespace t = quic_handshake_due_test;
@@ -5835,38 +5837,63 @@ TEST(QuicNativeServerTurn, AConnectionStillDueAfterItsAttemptGetsTheDrainsOfOneL
     const auto unacknowledged = server.open_bidirectional_stream(silent_id);
     server.send_stream_data(silent_id, unacknowledged.id(), std::string_view{std::string(1000, 'q')});
 
-    std::uint64_t attempts          = h::write_attempts(s->native(), silent_id).value_or(0);
-    std::uint64_t empty_since_timer = 0, most_empty_between_timers = 0, served_by_timer = 0, empty_in_all = 0;
+    // One wait of the silent connection: from a timer service of it to the next. Its write attempts in drains other than
+    // its timer's, and the first and last loop pass they fell in.
+    struct wait {
+        std::uint64_t attempts = 0, first_pass = 0, last_pass = 0;
+    };
+    std::uint64_t attempts = h::write_attempts(s->native(), silent_id).value_or(0);
+    std::uint64_t pass = 0, served = 0, waits_attempted = 0, most_in_a_wait = 0, most_passes_a_wait = 0, in_all = 0;
+    wait          current;
     s->after_drain = [&](std::vector<qb::io::quic::packet> const &packets, bool timers) {
         const auto now_attempts = h::write_attempts(s->native(), silent_id).value_or(attempts);
         const auto given        = now_attempts - attempts;
         attempts                = now_attempts;
         const auto to_silent =
             std::count_if(packets.begin(), packets.end(), [&](qb::io::quic::packet const &p) { return p.remote.port() == silent_port.load(); });
-        if (timers) { // the timer's drain: what was empty since the previous one is counted, the connection served
-            most_empty_between_timers = std::max(most_empty_between_timers, empty_since_timer);
-            empty_since_timer         = 0;
-            served_by_timer += to_silent > 0 ? 1 : 0;
-        } else if (given > 0 && to_silent == 0) {
-            empty_since_timer += given;
-            empty_in_all += given;
+        if (given == 0 || (!timers && to_silent > 0)) // an attempt that wrote is work -- the 1 000 bytes --, not a wait
+            return;
+        if (timers) { // the timer's drain after a pass that served it: its wait ends here
+            ++served;
+            if (current.attempts > 0) {
+                ++waits_attempted;
+                most_in_a_wait     = std::max(most_in_a_wait, current.attempts);
+                most_passes_a_wait = std::max(most_passes_a_wait, current.last_pass - current.first_pass + 1);
+            }
+            current = {};
+            return;
         }
+        if (current.attempts == 0)
+            current.first_pass = pass;
+        current.last_pass = pass;
+        current.attempts += given;
+        in_all += given;
     };
-    std::uint64_t most_drains_in_a_pass = 0, passes = 0;
+    std::uint64_t most_drains_in_a_pass = 0, due_at_start = 0, not_served_when_due = 0;
     const auto    ceiling = std::chrono::steady_clock::now() + std::chrono::seconds(60);
-    while (served_by_timer < 2 && std::chrono::steady_clock::now() < ceiling) {
+    while (served < 4 && std::chrono::steady_clock::now() < ceiling) {
         busy.send_stream_data(busy_stream.id(), std::string_view{"sixteen bytes..."});
         const auto drains = s->writer_attempts;
+        const auto before = served;
+        // Due when the pass begins: its timer, expired, runs first in this pass and serves it.
+        const auto deadline = h::kept_deadline(s->native(), silent_id);
+        const bool due      = deadline && *deadline <= std::chrono::steady_clock::now();
+        ++pass;
         qb::io::async::run(EVRUN_ONCE);
         most_drains_in_a_pass = std::max<std::uint64_t>(most_drains_in_a_pass, s->writer_attempts - drains);
-        ++passes;
+        due_at_start += due ? 1 : 0;
+        not_served_when_due += due && served == before ? 1 : 0;
     }
     s->after_drain = nullptr;
-    std::cout << "[  COUNT   ] " << passes << " passes, " << s->timer_calls << " timer calls, the silent connection served by "
-              << served_by_timer << " of them; its empty attempts in other drains: " << empty_in_all << ", at most "
-              << most_empty_between_timers << " between two timer calls; the drains of a pass: at most " << most_drains_in_a_pass << '\n';
-    ASSERT_GE(served_by_timer, 2u) << "the silent connection's loss timer was not served twice by the timer: not observed in 60 s";
-    EXPECT_LE(most_empty_between_timers, most_drains_in_a_pass);
+    std::cout << "[  COUNT   ] " << pass << " passes, " << s->timer_calls << " timer calls, the silent connection served by " << served
+              << " of them; " << in_all << " attempts while it waited, in " << waits_attempted << " of its waits: at most " << most_in_a_wait
+              << " in a wait, over " << most_passes_a_wait << " loop pass(es) at most; the packet drains of a pass: at most "
+              << most_drains_in_a_pass << "; due when a pass began: " << due_at_start << " pass(es), " << not_served_when_due
+              << " of them not serving it\n";
+    ASSERT_GE(served, 4u) << "the silent connection's loss timer was not served four times by the timer: not observed in 60 s";
+    EXPECT_LE(most_passes_a_wait, 1u) << "a due connection was attempted in more than one loop pass before its timer served it";
+    EXPECT_LE(most_in_a_wait, most_drains_in_a_pass);
+    EXPECT_EQ(not_served_when_due, 0u) << "a pass that began with the connection due did not serve it";
     busy.close();
     server.close();
     release.store(true);

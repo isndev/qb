@@ -2943,6 +2943,15 @@ public:
         return it == _server_connections.end() ? std::nullopt : std::optional<std::uint64_t>{it->second->_write_attempts};
     }
     std::uint64_t _write_attempts = 0;
+    // The deadline a listener keeps for its child `connection_id` (the library's reading after the child's last call); no
+    // value when it holds no such child, or keeps it in no heap -- its close listed (Huly QB-1284).
+    [[nodiscard]] std::optional<std::chrono::steady_clock::time_point>
+    kept_deadline_for_test(std::uint64_t connection_id) const noexcept {
+        const auto it = _server_connections.find(connection_id);
+        if (!_server_parent || it == _server_connections.end() || it->second->_deadline_slot == no_slot)
+            return std::nullopt;
+        return it->second->_deadline;
+    }
     // One wrong kept datum planted in the child `connection_id`, for the oracle to find (Huly QB-1284): its part of the
     // statistics, its kept deadline, its readiness, or a frame the library holds for it (a reset of `stream_id`) with
     // nothing owing its attempt. False when the listener holds no such child.
@@ -3246,6 +3255,11 @@ write_attempts(backend &peer, std::uint64_t connection_id) {
 void
 give_drain_time(std::optional<std::chrono::steady_clock::time_point> at) {
     drain_time_given = at;
+}
+
+std::optional<std::chrono::steady_clock::time_point>
+kept_deadline(backend &server, std::uint64_t connection_id) {
+    return native(server).kept_deadline_for_test(connection_id);
 }
 
 bool

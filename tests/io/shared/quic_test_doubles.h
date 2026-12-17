@@ -105,6 +105,9 @@ std::optional<std::uint64_t> write_attempts(backend &peer, std::uint64_t connect
 // The time a native server's drain reads instead of the clock's -- no value: the clock again. It is compared with the
 // connections' kept deadlines only, never given to ngtcp2.
 void give_drain_time(std::optional<std::chrono::steady_clock::time_point> at);
+// The deadline a native server keeps for its connection `connection_id` (the library's reading after the connection's
+// last call); no value when it holds no such connection or keeps it in no heap (its close listed).
+std::optional<std::chrono::steady_clock::time_point> kept_deadline(backend &server, std::uint64_t connection_id);
 // One wrong kept datum, planted in a native server's connection for its oracle to find at the listener's next call (a
 // drain for the last family): its part of the statistics, its kept deadline, its readiness, or a reset of `stream_id`
 // the library holds for it with nothing owing its write attempt. False when the server holds no such connection.
