@@ -12157,3 +12157,122 @@ TEST(QuicRegistryIndex, AnIndexShortOfAKeyLeavesTheClosesWalkingUntilOneMakesItA
     EXPECT_TRUE(door::whole(registry)) << "the walking close did not make the index again";
     EXPECT_TRUE(door::counted(registry));
 }
+
+namespace quic_adapter_close_test {
+
+struct Registry;
+
+/// A session of qb's own base whose destruction runs what the case handed its registry, once: the destructor a
+/// connection's close runs when the registry let the session go as its last owner -- the program's code.
+struct Session : public qb::io::async::quic::client<Session, Registry> {
+    using Base = qb::io::async::quic::client<Session, Registry>;
+    using Base::Base;
+    ~Session() noexcept;
+};
+
+struct Registry : public qb::io::async::quic::io_handler<Registry, Session> {
+    std::function<void(Session &)> on_destroyed; ///< run by the first session destroyed after it is set, then cleared
+
+    /// Data for a stream, fed as a facade of one's own feeds it: a stream the cap refuses is remembered as ended.
+    void
+    feed(std::uint64_t connection_id, std::uint64_t stream_id) {
+        qb::io::async::quic::event::stream_data data;
+        data.connection_id = connection_id;
+        data.id            = stream_id;
+        data.payload       = "data";
+        static_cast<void>(feed_stream_data(data));
+    }
+};
+
+inline Session::~Session() noexcept {
+    if (auto act = std::exchange(server().on_destroyed, nullptr))
+        act(*this);
+}
+
+} // namespace quic_adapter_close_test
+
+namespace qb::io::async::quic {
+/// The door this case reads the registry's index through (the product declares it and never defines it).
+template <>
+struct io_handler_test_peer<quic_adapter_close_test::Registry> {
+    using handler = io_handler<quic_adapter_close_test::Registry, quic_adapter_close_test::Session>;
+    /// Whether the index holds a list for the connection, and its ids.
+    static bool
+    lists(handler const &h, std::uint64_t connection_id) {
+        return h._keys_of.find(connection_id) != h._keys_of.end();
+    }
+    static std::size_t
+    listed(handler const &h, std::uint64_t connection_id) {
+        const auto it = h._keys_of.find(connection_id);
+        return it == h._keys_of.end() ? 0 : it->second.first.size();
+    }
+};
+} // namespace qb::io::async::quic
+
+/**
+ * @test A connection's close leaves no entry of it behind, whatever the destructors it runs put back
+ * @brief Huly QB-1284: the close erases the connection's list, then lets its sessions go; a destructor that takes a
+ *        sibling out of the registry (its stream still ours: kept taken out), admits a stream and takes it out, or
+ *        ends one, lists the closed connection again. Connection ids never come back on a server: each such close left
+ *        an entry for good, and the second one a session taken out and a stream remembered as ended for a connection
+ *        that is gone. The close reads what was listed under its connection meanwhile, clears it, and leaves the index
+ *        holding nothing of the connection.
+ */
+TEST(QuicRegistryIndex, AConnectionsCloseLeavesNoEntryOfItWhateverItsDestructorsPutBack) {
+    using door = qb::io::async::quic::io_handler_test_peer<quic_adapter_close_test::Registry>;
+    quic_adapter_close_test::Registry registry;
+    for (std::uint64_t c = 1; c <= 3; ++c)
+        for (std::uint64_t s = 0; s < 4; ++s)
+            ASSERT_NE(registry.registerSession(c, 4 * s), nullptr);
+
+    registry.on_destroyed = [&registry](quic_adapter_close_test::Session &) {
+        registry.unregisterSession(1, 12);
+    };
+    registry.clearSessions(1);
+    EXPECT_FALSE(registry.on_destroyed) << "no session of the connection was destroyed by its close";
+    EXPECT_EQ(registry.session(1, 12), nullptr);
+    EXPECT_EQ(registry.taken_out_count(), 0u);
+    EXPECT_FALSE(door::lists(registry, 1)) << "the close left its connection listed, " << door::listed(registry, 1) << " id(s)";
+
+    registry.on_destroyed = [&registry](quic_adapter_close_test::Session &) {
+        ASSERT_NE(registry.registerSession(2, 100), nullptr); // a stream of its own connection, admitted
+        registry.unregisterSession(2, 100);                   // and taken out: its stream still ours
+        registry.set_max_sessions(1);                         // another one refused at its first data: remembered as ended
+        registry.feed(2, 200);
+        registry.set_max_sessions(0);
+    };
+    registry.clearSessions(2);
+    EXPECT_FALSE(registry.on_destroyed);
+    EXPECT_EQ(registry.session(2, 100), nullptr);
+    EXPECT_EQ(registry.taken_out_count(), 0u) << "a session taken out for a connection that is gone was kept";
+    EXPECT_FALSE(registry.is_ended_stream(2, 200)) << "a stream of a connection that is gone stays remembered as ended";
+    EXPECT_FALSE(door::lists(registry, 2)) << "the close left its connection listed, " << door::listed(registry, 2) << " id(s)";
+
+    EXPECT_EQ(registry.session_count(), 4u);
+    EXPECT_EQ(door::listed(registry, 3), 4u);
+}
+
+/**
+ * @test A session a destructor admits on a connection while it closes outlives that close, listed under it
+ * @brief Huly QB-1284: the close lets go the sessions listed when it began; one admitted under the connection by a
+ *        destructor it runs stays registered, and the index lists it -- the next close of that connection id, or
+ *        clearSessions(), lets it go.
+ */
+TEST(QuicRegistryIndex, ASessionAdmittedWhileItsConnectionClosesStaysListedUntilTheNextClose) {
+    using door = qb::io::async::quic::io_handler_test_peer<quic_adapter_close_test::Registry>;
+    quic_adapter_close_test::Registry registry;
+    for (std::uint64_t s = 0; s < 4; ++s)
+        ASSERT_NE(registry.registerSession(1, 4 * s), nullptr);
+    registry.on_destroyed = [&registry](quic_adapter_close_test::Session &) {
+        ASSERT_NE(registry.registerSession(1, 100), nullptr);
+    };
+    registry.clearSessions(1);
+    EXPECT_FALSE(registry.on_destroyed);
+    EXPECT_NE(registry.session(1, 100), nullptr) << "the session admitted during the close";
+    EXPECT_EQ(registry.session_count(), 1u);
+    EXPECT_EQ(door::listed(registry, 1), 1u) << "a registered session the index does not list";
+    registry.clearSessions(1);
+    EXPECT_EQ(registry.session(1, 100), nullptr) << "the next close of the connection left it registered";
+    EXPECT_FALSE(door::lists(registry, 1));
+    EXPECT_EQ(registry.session_count(), 0u);
+}

@@ -2082,7 +2082,10 @@ private:
     }
 
     /// clearSessions(std::uint64_t) through the index: the connection's ids, each looked up in the three tables, the
-    /// sessions first, then the ended streams, then the sessions taken out -- the order of the walks.
+    /// sessions first, then the ended streams, then the sessions taken out -- the order of the walks. The sessions' own
+    /// destructors may list the connection again, its list erased: a sibling they take out, a stream they end, a session
+    /// they admit. What they listed is read with the rest by the ended streams' and the taken-out sessions' lookups --
+    /// which run nothing of the program's --, and the list keeps the sessions they admitted alone, or goes.
     void
     clear_indexed_connection_(std::uint64_t connection_id) noexcept {
         const auto listed = _keys_of.find(connection_id);
@@ -2096,18 +2099,32 @@ private:
                 static_cast<void>(let_go(it));
             }
         }
-        for (const auto stream_id : streams)
-            if (const auto it = _ended_streams.find({connection_id, stream_id}); it != _ended_streams.end())
-                _ended_streams.erase(it);
-        for (const auto stream_id : streams) {
-            if (const auto it = _taken_out.find({connection_id, stream_id}); it != _taken_out.end()) {
-                if (const auto session = it->second.session.lock()) {
-                    set_stream_gone(*session);
-                    untrack_notice(*session);
+        const auto                 again = _keys_of.find(connection_id); // listed by the destructors above
+        std::vector<std::uint64_t> none;
+        auto const                &later = again == _keys_of.end() ? none : again->second.first;
+        for (auto const *ids : {&streams, &later})
+            for (const auto stream_id : *ids)
+                if (const auto it = _ended_streams.find({connection_id, stream_id}); it != _ended_streams.end())
+                    _ended_streams.erase(it);
+        for (auto const *ids : {&streams, &later}) {
+            for (const auto stream_id : *ids) {
+                if (const auto it = _taken_out.find({connection_id, stream_id}); it != _taken_out.end()) {
+                    if (const auto session = it->second.session.lock()) {
+                        set_stream_gone(*session);
+                        untrack_notice(*session);
+                    }
+                    _taken_out.erase(it);
                 }
-                _taken_out.erase(it);
             }
         }
+        if (again == _keys_of.end())
+            return;
+        auto &[ids, compacted] = again->second;
+        std::erase_if(ids, [&](std::uint64_t stream_id) noexcept { return !_sessions.contains({connection_id, stream_id}); });
+        if (ids.empty())
+            _keys_of.erase(again); // nothing of the connection is left in the tables
+        else
+            compacted = ids.size(); // a session admitted under it while it closed: listed, the next close lets it go
     }
 
     /// clearSessions(std::uint64_t) when the index does not know every session: the ended streams and the sessions taken
