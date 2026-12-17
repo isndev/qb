@@ -5781,7 +5781,113 @@ protected:
     }
 };
 
+/// The waits of one connection, fed at the end of each packet drain. A wait is a maximal stretch in which the connection
+/// is due -- its kept deadline at or before the drain's end -- and its timer has not served it: whatever leaves it not
+/// due ends the wait, the timer's service (a drain after a timer call that gave it an attempt) or an attempt after which
+/// its kept deadline is ahead. A wait's attempts are those of the drains that gave it one and wrote it nothing (an
+/// attempt that wrote is work); its passes, from its first attempt's to its last's.
+struct due_waits {
+    struct wait {
+        std::uint64_t first_pass = 0, last_pass = 0, attempts = 0;
+        std::int64_t  deadline_us = 0; ///< the kept deadline it was due at, in microseconds of the steady clock
+    };
+    std::vector<wait> waits; ///< the waits that held an attempt, closed
+    std::uint64_t     served = 0, in_all = 0;
+    wait              current;
+    bool              open        = false;
+    std::int64_t      deadline_us = 0; ///< the kept deadline read at the last drain's end
+
+    static std::int64_t
+    us(std::chrono::steady_clock::time_point t) {
+        return std::chrono::duration_cast<std::chrono::microseconds>(t.time_since_epoch()).count();
+    }
+
+    void
+    drain(std::uint64_t pass, bool timers, std::uint64_t given, std::size_t to_it, std::chrono::steady_clock::time_point deadline_after,
+          std::chrono::steady_clock::time_point now) {
+        const auto before = deadline_us;
+        deadline_us       = us(deadline_after);
+        if (given == 0)
+            return; // no attempt: nothing of it changed
+        if (timers) {
+            ++served; // the timer's drain after a pass that served it
+            close();
+            return;
+        }
+        if (to_it == 0) { // an attempt that wrote nothing: one of the wait it is due in
+            if (!open) {
+                open                = true;
+                current             = {};
+                current.first_pass  = pass;
+                current.deadline_us = before;
+            }
+            current.last_pass = pass;
+            current.attempts += given;
+            in_all += given;
+        }
+        if (deadline_after > now)
+            close(); // the attempt left it not due: its wait ends
+    }
+
+    void
+    close() {
+        if (open && current.attempts > 0)
+            waits.push_back(current);
+        open = false;
+    }
+
+    [[nodiscard]] wait
+    longest() const {
+        wait most;
+        for (auto const &w : waits)
+            if (w.last_pass - w.first_pass >= most.last_pass - most.first_pass)
+                most = w;
+        return most;
+    }
+};
+
 } // namespace quic_handshake_due_test
+
+/**
+ * @test An attempt that leaves a due connection not due ends its wait: the drains one run recorded on Linux read as
+ *       waits of one loop pass each
+ * @brief Huly QB-1284: the silent connection's packet drains of a run where the timer's own write left the connection
+ *        due again a few microseconds later (its pacing): the second drain of that pass attempted it, and the attempt left
+ *        its deadline one probe timeout ahead. Five thousand passes later that deadline fell inside a pass, a drain
+ *        attempted it, and the next pass's timer served it. Those are two waits of one pass each; counted from one timer
+ *        service to the next, they read as one wait over 5 051 passes. The table is the run's own: the drains that gave
+ *        the connection an attempt, with the kept deadline read after each and the drain's end.
+ */
+TEST(QuicNativeServerTurn, AnAttemptThatLeavesTheConnectionNotDueEndsItsWait) {
+    struct event {
+        std::uint64_t pass;
+        bool          timers;
+        std::uint64_t given;
+        std::size_t   to_it;
+        double        deadline_after_us, now_us;
+    };
+    // pass, after a timer call, attempts given, packets to it, kept deadline after the drain, the drain's end
+    const event recorded[] = {
+        {634, false, 1, 0, 26650.228, 26657.985},    {635, true, 2, 2, 80316.751, 26693.877},    {1875, false, 1, 0, 80316.751, 80333.655},
+        {1876, true, 2, 2, 187638.126, 80368.572},   {4288, true, 2, 2, 187672.376, 187672.669}, {4288, false, 1, 0, 402213.342, 187715.813},
+        {9338, false, 1, 0, 402213.342, 402224.646}, {9339, true, 2, 2, 831351.973, 402263.329},
+    };
+    const auto at = [](double us) {
+        return std::chrono::steady_clock::time_point{std::chrono::nanoseconds{static_cast<std::int64_t>(us * 1000.0)}};
+    };
+    quic_handshake_due_test::due_waits waits;
+    for (auto const &e : recorded)
+        waits.drain(e.pass, e.timers, e.given, e.to_it, at(e.deadline_after_us), at(e.now_us));
+    const auto longest = waits.longest();
+    std::cout << "[  COUNT   ] " << waits.served << " services, " << waits.in_all << " attempts in " << waits.waits.size()
+              << " waits; the longest over passes " << longest.first_pass << ".." << longest.last_pass << "\n";
+    EXPECT_EQ(waits.served, 4u);
+    EXPECT_EQ(waits.waits.size(), 4u);
+    EXPECT_EQ(longest.last_pass - longest.first_pass + 1, 1u)
+        << "a wait over passes " << longest.first_pass << ".." << longest.last_pass << " (deadline " << longest.deadline_us << " us)";
+    for (auto const &w : waits.waits)
+        EXPECT_EQ(w.attempts, 1u) << "the wait of pass " << w.first_pass;
+}
 
 /**
  * @test A server connection that stays due after its write attempt gets, before its timer serves it, the drains of one
@@ -5794,11 +5900,13 @@ protected:
  *        the streak's retry, and every drain until then attempts the due connection again. A peer whose loop stops once
  *        connected is sent 1 000 bytes it never acknowledges (its loss timer expires again and again), while a second
  *        peer sends 16 bytes before every pass of the server's loop, the passes counted, until the silent connection's
- *        timer has served it four times (not observed in 60 s: a failure of its own). Measured for the SILENT connection itself, from each of
- * its timer services to the next -- another connection's timer call ends nothing --: the write attempts drains other than its timer's gave it
- * (the hooks' attempts; it has no other work, so each is an attempt made because it is due) and the loop passes they fall in. Each wait: those
- * attempts in ONE loop pass, and no more of them than the packet drains of a pass; and a pass that begins with its kept deadline reached (read
- * through the hooks) serves it.
+ *        timer has served it four times (not observed in 60 s: a failure of its own). A wait is a maximal stretch in
+ *        which the silent connection is due -- its kept deadline, read through the hooks where each drain ends, at or
+ *        before that end -- and its timer has not served it: the timer's service ends it, and so does an attempt after
+ *        which its deadline is ahead (a deadline the library sets a few microseconds after the timer's own write, for
+ *        its pacing, is settled by the next drain's attempt). Each wait: its attempts -- drains other than the
+ *        timer's that gave it one and wrote it nothing -- fall in ONE loop pass, and number no more than that pass's
+ *        packet drains; and a pass that begins with its kept deadline reached serves it.
  */
 TEST(QuicNativeServerTurn, AConnectionStillDueAfterItsAttemptGetsTheDrainsOfOneLoopPassAtMostBeforeItsTimer) {
     namespace t = quic_handshake_due_test;
@@ -5860,63 +5968,51 @@ TEST(QuicNativeServerTurn, AConnectionStillDueAfterItsAttemptGetsTheDrainsOfOneL
     const auto unacknowledged = server.open_bidirectional_stream(silent_id);
     server.send_stream_data(silent_id, unacknowledged.id(), std::string_view{std::string(1000, 'q')});
 
-    // One wait of the silent connection: from a timer service of it to the next. Its write attempts in drains other than
-    // its timer's, and the first and last loop pass they fell in.
-    struct wait {
-        std::uint64_t attempts = 0, first_pass = 0, last_pass = 0;
-    };
-    std::uint64_t attempts = h::write_attempts(s->native(), silent_id).value_or(0);
-    std::uint64_t pass = 0, served = 0, waits_attempted = 0, most_in_a_wait = 0, most_passes_a_wait = 0, in_all = 0;
-    wait          current;
+    // The silent connection's waits, fed where each drain ends (quic_handshake_due_test::due_waits).
+    std::uint64_t                      attempts = h::write_attempts(s->native(), silent_id).value_or(0);
+    std::uint64_t                      pass     = 0;
+    quic_handshake_due_test::due_waits waits;
     s->after_drain = [&](std::vector<qb::io::quic::packet> const &packets, bool timers) {
         const auto now_attempts = h::write_attempts(s->native(), silent_id).value_or(attempts);
         const auto given        = now_attempts - attempts;
         attempts                = now_attempts;
-        const auto to_silent =
-            std::count_if(packets.begin(), packets.end(), [&](qb::io::quic::packet const &p) { return p.remote.port() == silent_port.load(); });
-        if (given == 0 || (!timers && to_silent > 0)) // an attempt that wrote is work -- the 1 000 bytes --, not a wait
-            return;
-        if (timers) { // the timer's drain after a pass that served it: its wait ends here
-            ++served;
-            if (current.attempts > 0) {
-                ++waits_attempted;
-                most_in_a_wait     = std::max(most_in_a_wait, current.attempts);
-                most_passes_a_wait = std::max(most_passes_a_wait, current.last_pass - current.first_pass + 1);
-            }
-            current = {};
-            return;
-        }
-        if (current.attempts == 0)
-            current.first_pass = pass;
-        current.last_pass = pass;
-        current.attempts += given;
-        in_all += given;
+        const auto to_silent    = static_cast<std::size_t>(std::count_if(
+            packets.begin(), packets.end(), [&](qb::io::quic::packet const &p) { return p.remote.port() == silent_port.load(); }));
+        const auto deadline     = h::kept_deadline(s->native(), silent_id).value_or(std::chrono::steady_clock::time_point::max());
+        waits.drain(pass, timers, given, to_silent, deadline, std::chrono::steady_clock::now());
     };
-    std::uint64_t most_drains_in_a_pass = 0, due_at_start = 0, not_served_when_due = 0;
-    const auto    ceiling = std::chrono::steady_clock::now() + std::chrono::seconds(60);
-    while (served < 4 && std::chrono::steady_clock::now() < ceiling) {
+    std::vector<std::uint64_t> drains_of_pass{0}; // [pass]: its packet drains
+    std::uint64_t              most_drains_in_a_pass = 0, due_at_start = 0, not_served_when_due = 0, first_not_served = 0;
+    const auto                 ceiling = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+    while (waits.served < 4 && std::chrono::steady_clock::now() < ceiling) {
         busy.send_stream_data(busy_stream.id(), std::string_view{"sixteen bytes..."});
         const auto drains = s->writer_attempts;
-        const auto before = served;
+        const auto before = waits.served;
         // Due when the pass begins: its timer, expired, runs first in this pass and serves it.
         const auto deadline = h::kept_deadline(s->native(), silent_id);
         const bool due      = deadline && *deadline <= std::chrono::steady_clock::now();
         ++pass;
         qb::io::async::run(EVRUN_ONCE);
-        most_drains_in_a_pass = std::max<std::uint64_t>(most_drains_in_a_pass, s->writer_attempts - drains);
+        drains_of_pass.push_back(s->writer_attempts - drains);
+        most_drains_in_a_pass = std::max<std::uint64_t>(most_drains_in_a_pass, drains_of_pass.back());
         due_at_start += due ? 1 : 0;
-        not_served_when_due += due && served == before ? 1 : 0;
+        if (due && waits.served == before && not_served_when_due++ == 0)
+            first_not_served = pass;
     }
-    s->after_drain = nullptr;
-    std::cout << "[  COUNT   ] " << pass << " passes, " << s->timer_calls << " timer calls, the silent connection served by " << served
-              << " of them; " << in_all << " attempts while it waited, in " << waits_attempted << " of its waits: at most " << most_in_a_wait
-              << " in a wait, over " << most_passes_a_wait << " loop pass(es) at most; the packet drains of a pass: at most "
-              << most_drains_in_a_pass << "; due when a pass began: " << due_at_start << " pass(es), " << not_served_when_due
-              << " of them not serving it\n";
-    ASSERT_GE(served, 4u) << "the silent connection's loss timer was not served four times by the timer: not observed in 60 s";
-    EXPECT_LE(most_passes_a_wait, 1u) << "a due connection was attempted in more than one loop pass before its timer served it";
-    EXPECT_LE(most_in_a_wait, most_drains_in_a_pass);
-    EXPECT_EQ(not_served_when_due, 0u) << "a pass that began with the connection due did not serve it";
+    s->after_drain     = nullptr;
+    const auto longest = waits.longest();
+    std::cout << "[  COUNT   ] " << pass << " passes, " << s->timer_calls << " timer calls, the silent connection served by " << waits.served
+              << " of them; " << waits.in_all << " attempts while it was due, in " << waits.waits.size() << " waits, the longest over passes "
+              << longest.first_pass << ".." << longest.last_pass << "; the packet drains of a pass: at most " << most_drains_in_a_pass
+              << "; due when a pass began: " << due_at_start << " pass(es), " << not_served_when_due << " of them not serving it\n";
+    ASSERT_GE(waits.served, 4u) << "the silent connection's loss timer was not served four times by the timer: not observed in 60 s";
+    for (auto const &w : waits.waits) {
+        EXPECT_EQ(w.first_pass, w.last_pass) << "a wait over passes " << w.first_pass << ".." << w.last_pass << ", due at " << w.deadline_us
+                                             << " us: attempted in more than one loop pass before its timer served it";
+        EXPECT_LE(w.attempts, drains_of_pass[w.first_pass])
+            << "a wait in pass " << w.first_pass << ", due at " << w.deadline_us << " us: more attempts than the pass's drains";
+    }
+    EXPECT_EQ(not_served_when_due, 0u) << "a pass that began with the connection due did not serve it, the first: pass " << first_not_served;
     busy.close();
     server.close();
     release.store(true);
