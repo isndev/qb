@@ -5644,7 +5644,9 @@ TEST(QuicNativeServerTurn, AWriteTheLibraryHoldsForItsPacingLeavesAtTheTimerPass
  *        call owes the connection its write attempt. One peer, two streams the server opened and wrote on, the
  *        connection quiet; the server resets one (code 7) and stops the other (code 9), its events drained BEFORE its
  *        packets -- the order a user of the backend may take --; one packet drain, its datagrams handed to the peer, no
- *        timer pass: the peer is told the reset of the one and the stop of the other, with their codes.
+ *        timer pass. A packet drain just before each call sends nothing; the one after it sends a datagram -- the call's
+ *        frame, all it left to write --; the peer is told the reset with its code, and the stop with its code where its
+ *        library tells a STOP_SENDING it received (ngtcp2 1.24.0 and later; tells_received_stop_sending()).
  */
 TEST(QuicNativeServerTurn, AResetAndAStopOfAServerLeaveAtItsNextPacketDrainItsEventsDrainedFirst) {
     namespace t = quic_handshake_ready_test;
@@ -5670,20 +5672,33 @@ TEST(QuicNativeServerTurn, AResetAndAStopOfAServerLeaveAtItsNextPacketDrainItsEv
         static_cast<void>(p.server->drain_events());
         static_cast<void>(peer.drain_events());
     }
-    // Each call alone, its events drained before its packets, one packet drain, its datagrams handed to the peer.
-    const auto told = [&](auto act, qb::io::quic::backend_event::kind kind, std::uint64_t stream, std::uint64_t code) {
+    // Each call alone: a packet drain before it, which has nothing to send on the quiet connection; the call, its events
+    // drained before its packets; one packet drain, its datagrams handed to the peer; what the peer was told.
+    struct outcome {
+        std::size_t before = 0, after = 0;
+        bool        told = false;
+    };
+    const auto make = [&](auto act, qb::io::quic::backend_event::kind kind, std::uint64_t stream, std::uint64_t code) {
+        outcome o;
+        o.before = p.route_server();
         act();
         static_cast<void>(p.server->drain_events());
-        const auto routed = p.route_server();
-        bool       seen   = false;
+        o.after = p.route_server();
         for (auto const &event : peer.drain_events())
-            seen = seen || (event.stream_id == stream && event.type == kind && event.error_code == code);
-        return routed > 0 && seen;
+            o.told = o.told || (event.stream_id == stream && event.type == kind && event.error_code == code);
+        return o;
     };
-    EXPECT_TRUE(told([&] { p.server->reset_stream(id, reset, 7); }, qb::io::quic::backend_event::kind::stream_closed, reset, 7))
-        << "the peer was not told the reset at the server's next packet drain";
-    EXPECT_TRUE(told([&] { p.server->stop_stream(id, stop, 9); }, qb::io::quic::backend_event::kind::peer_stop_sending, stop, 9))
-        << "the peer was not told the stop at the server's next packet drain";
+    const auto reset_made = make([&] { p.server->reset_stream(id, reset, 7); }, qb::io::quic::backend_event::kind::stream_closed, reset, 7);
+    EXPECT_EQ(reset_made.before, 0u) << "the connection was not quiet before the reset: the case proves nothing";
+    EXPECT_GT(reset_made.after, 0u) << "the server's next packet drain after the reset sent nothing";
+    EXPECT_TRUE(reset_made.told) << "the peer was not told the reset at the server's next packet drain";
+    const auto stop_made = make([&] { p.server->stop_stream(id, stop, 9); }, qb::io::quic::backend_event::kind::peer_stop_sending, stop, 9);
+    EXPECT_EQ(stop_made.before, 0u) << "the connection was not quiet before the stop: the case proves nothing";
+    // The stop's frame is all it leaves to write: the drain after it sends a datagram where the one before it sent none.
+    // A peer whose library tells a STOP_SENDING it received (ngtcp2 1.24.0 and later) is told it with its code too.
+    EXPECT_GT(stop_made.after, 0u) << "the server's next packet drain after the stop sent nothing";
+    if (peer.tells_received_stop_sending())
+        EXPECT_TRUE(stop_made.told) << "the peer was not told the stop at the server's next packet drain";
 }
 
 /**
