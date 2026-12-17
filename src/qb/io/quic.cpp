@@ -1684,8 +1684,12 @@ private:
                 entry.id     = datagram->id;
             }
 
-            int        datagram_accepted = 0;
-            const auto now               = timestamp(std::chrono::steady_clock::now());
+            int datagram_accepted = 0;
+#ifdef QB_IO_QUIC_SERVER_ORACLE
+            const auto now = timestamp(_oracle_write_time.value_or(std::chrono::steady_clock::now())); // the oracle's: a time it gives
+#else
+            const auto now = timestamp(std::chrono::steady_clock::now());
+#endif
             const auto written = injected_write_failure() ? static_cast<ngtcp2_ssize>(NGTCP2_ERR_NOMEM)
                                  : datagram ? ngtcp2_conn_writev_datagram(_conn, &ps.path, &pi, buf.data(), buf.size(), &datagram_accepted,
                                                                           NGTCP2_WRITE_DATAGRAM_FLAG_NONE, datagram->id, &vec, 1, now)
@@ -2855,15 +2859,14 @@ public:
     }
 
     /// After a drain, the reason for work the list itself may not know: each connection neither listed, nor marked, nor
-    /// due at the time read first gets the write attempt a walk gave every connection, and one that gives a datagram or an
-    /// event -- its deadline not reached meanwhile -- had work its list does not hold. The attempt is the oracle's: not
-    /// counted among the connection's own, taking no injected failure; the connection is settled after it (the attempt
-    /// may move the library's expiry). O(N) attempts after each drain, in the oracle's build only.
+    /// due at the time read first gets the write attempt a walk gave every connection, the library given that time --
+    /// before the connection's expiry, so nothing its expiry asks for is written --, and one that gives a datagram or an
+    /// event had work its list does not hold. The attempt is the oracle's: not counted among the connection's own, taking
+    /// no injected failure; the connection is settled after it. O(N) attempts after each drain, in the oracle's build only.
     /// Its limits. Its attempt is the product's own writer (drain_transport()): a hold that writer makes in front of the
-    /// library -- what it offers first -- is invisible to it. A connection whose deadline is reached between its clock
-    /// read and its check is not a miss: what its attempt wrote stays in the connection's packets, and the product's next
-    /// drain sends them. An allocation that fails in its attempt is swallowed, and the writer then owes the connection an
-    /// attempt (its `_transport_pending`): a hooks build gives that connection one attempt the product build does not.
+    /// library -- what it offers first -- is invisible to it. An allocation that fails in its attempt is swallowed, and the
+    /// writer then owes the connection an attempt (its `_transport_pending`): a hooks build gives that connection one
+    /// attempt the product build does not.
     void
     check_unlisted_have_nothing() noexcept {
         if (!_server_parent || !std::exchange(_oracle_unlisted_check, false))
@@ -2877,17 +2880,18 @@ public:
             const auto counted = child._write_attempts;
             oracle_attempting  = true;
 #endif
+            child._oracle_write_time = before; // the library given the time read first: its expiry not reached at it
             try {
                 child.drain_transport();
             } catch (...) {
                 // an allocation: its attempt is owed again (drain_transport()), and the next drain makes it
             }
+            child._oracle_write_time.reset();
 #ifdef QB_IO_QUIC_TEST_HOOKS
             oracle_attempting     = false;
             child._write_attempts = counted;
 #endif
-            if ((!child._packets.empty() || !child._events.empty() || child._lost_close.pending)
-                && child._deadline > std::chrono::steady_clock::now())
+            if (!child._packets.empty() || !child._events.empty() || child._lost_close.pending)
                 oracle_broken("a connection not in the list of the connections that have work had something to write", entry.first);
             settle(child);
         }
@@ -2904,6 +2908,8 @@ private:
     std::uint64_t                         _oracle_attempted_in = 0;
     /// A listener's: whether check_unlisted_have_nothing() is owed (set by a drain, cleared by the check).
     bool _oracle_unlisted_check = false;
+    /// A child's, during the oracle's own write attempt: the time its writer gives the library instead of the clock's.
+    std::optional<std::chrono::steady_clock::time_point> _oracle_write_time;
     /// A listener's: the children its walks visited, each walk -- written by its own calls only, so two listeners on two
     /// threads share nothing (`QB_IO_QUIC_VISITED()`; read by the hooks).
     mutable std::uint64_t _children_visited = 0;
